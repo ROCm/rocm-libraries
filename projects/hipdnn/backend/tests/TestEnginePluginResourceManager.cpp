@@ -5218,6 +5218,14 @@ protected:
 
 } // namespace
 
+TEST_F(TestEnginePluginOptionalCapabilities, ApplicableEnginesKeepProviderPreference)
+{
+    load(LYING_ENGINE_NAME_PLUGIN_PATH);
+    const auto opGraph = graph();
+    EXPECT_THAT(_plugin->getApplicableEngineIds(_handle, &opGraph),
+                ::testing::ElementsAre(K_LYING_NULL_NAME_ENGINE_ID, K_LYING_EMPTY_NAME_ENGINE_ID));
+}
+
 TEST_F(TestEnginePluginOptionalCapabilities, PredictionAnswerIsReturnedAndReleasedLikeEngineDetails)
 {
     namespace fb = hipdnn_flatbuffers_sdk::data_objects;

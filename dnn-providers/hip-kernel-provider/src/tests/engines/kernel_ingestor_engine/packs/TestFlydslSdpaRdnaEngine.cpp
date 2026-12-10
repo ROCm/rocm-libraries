@@ -10707,6 +10707,125 @@ TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
               "bias tensor (uid 42) is not in the graph");
 }
 
+flatbuffers::FlatBufferBuilder buildCuSeqLenGraph(bool withCuSeqLenQ, bool withCuSeqLenKv)
+{
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    constexpr int64_t CU_SEQ_LEN_Q_UID = 9001;
+    constexpr int64_t CU_SEQ_LEN_KV_UID = 9002;
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t HEADS = 4;
+    constexpr int64_t SEQ_LEN = 64;
+    constexpr int64_t HEAD_DIM = 64;
+
+    const std::vector<int64_t> dims = {BATCH, HEADS, SEQ_LEN, HEAD_DIM};
+    const std::vector<int64_t> strides
+        = {HEADS * SEQ_LEN * HEAD_DIM, SEQ_LEN * HEAD_DIM, HEAD_DIM, 1};
+    const std::vector<int64_t> cuDims = {BATCH + 1, 1, 1, 1};
+    const std::vector<int64_t> cuStrides = {1, 1, 1, 1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
+    const auto addTensor = [&](int64_t uid,
+                               const char* name,
+                               DataType dataType,
+                               const std::vector<int64_t>& tensorStrides,
+                               const std::vector<int64_t>& tensorDims) {
+        tensors.push_back(
+            data_objects::CreateTensorAttributesDirect(builder,
+                                                       uid,
+                                                       name,
+                                                       dataType,
+                                                       &tensorStrides,
+                                                       &tensorDims,
+                                                       false,
+                                                       data_objects::TensorValue::NONE,
+                                                       0,
+                                                       false,
+                                                       flatbuffers::nullopt,
+                                                       16));
+    };
+    addTensor(FLYDSL_SDPA_RDNA_Q_UID, "q", DataType::HALF, strides, dims);
+    addTensor(FLYDSL_SDPA_RDNA_K_UID, "k", DataType::HALF, strides, dims);
+    addTensor(FLYDSL_SDPA_RDNA_V_UID, "v", DataType::HALF, strides, dims);
+    addTensor(FLYDSL_SDPA_RDNA_O_UID, "o", DataType::HALF, strides, dims);
+    if(withCuSeqLenQ)
+    {
+        addTensor(CU_SEQ_LEN_Q_UID, "cu_seq_len_q", DataType::INT32, cuStrides, cuDims);
+    }
+    if(withCuSeqLenKv)
+    {
+        addTensor(CU_SEQ_LEN_KV_UID, "cu_seq_len_kv", DataType::INT32, cuStrides, cuDims);
+    }
+
+    data_objects::SdpaAttributesBuilder attributesBuilder(builder);
+    attributesBuilder.add_q_tensor_uid(FLYDSL_SDPA_RDNA_Q_UID);
+    attributesBuilder.add_k_tensor_uid(FLYDSL_SDPA_RDNA_K_UID);
+    attributesBuilder.add_v_tensor_uid(FLYDSL_SDPA_RDNA_V_UID);
+    attributesBuilder.add_o_tensor_uid(FLYDSL_SDPA_RDNA_O_UID);
+    attributesBuilder.add_padding_mask(true);
+    if(withCuSeqLenQ)
+    {
+        attributesBuilder.add_cu_seq_len_q_tensor_uid(CU_SEQ_LEN_Q_UID);
+    }
+    if(withCuSeqLenKv)
+    {
+        attributesBuilder.add_cu_seq_len_kv_tensor_uid(CU_SEQ_LEN_KV_UID);
+    }
+    const auto attributes = attributesBuilder.Finish();
+
+    std::vector<flatbuffers::Offset<data_objects::Node>> nodes;
+    nodes.push_back(data_objects::CreateNodeDirect(builder,
+                                                   "sdpa",
+                                                   DataType::FLOAT,
+                                                   data_objects::NodeAttributes::SdpaAttributes,
+                                                   attributes.Union()));
+    const auto name = builder.CreateString("flydsl_sdpa_rdna_cu_seq_len");
+    const auto tensorsVector = builder.CreateVector(tensors);
+    const auto nodesVector = builder.CreateVector(nodes);
+
+    data_objects::GraphBuilder graphBuilder(builder);
+    graphBuilder.add_name(name);
+    graphBuilder.add_tensors(tensorsVector);
+    graphBuilder.add_nodes(nodesVector);
+    builder.Finish(graphBuilder.Finish());
+    return builder;
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, AcceptsPairedCuSeqLenQAndKv)
+{
+    const GraphFixture fixture(buildCuSeqLenGraph(/*withCuSeqLenQ=*/true, /*withCuSeqLenKv=*/true));
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                    /*allowCuSeqLen=*/true)
+                    .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesOneSidedCuSeqLenQWithoutKvLength)
+{
+    const GraphFixture fixture(
+        buildCuSeqLenGraph(/*withCuSeqLenQ=*/true, /*withCuSeqLenKv=*/false));
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                     /*allowCuSeqLen=*/true)
+                     .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesDenseOneSidedCuSeqLenKvWithoutQLength)
+{
+    const GraphFixture fixture(
+        buildCuSeqLenGraph(/*withCuSeqLenQ=*/false, /*withCuSeqLenKv=*/true));
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                     /*allowCuSeqLen=*/true)
+                     .has_value());
+}
+
 } // namespace
 
 // The same key-side form through the aiw engine, which declines a rebased query side: K's

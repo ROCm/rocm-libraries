@@ -242,6 +242,7 @@ protected:
         bool deserialized
             = false; ///< Installed by deserialization: no engine config, never filtered
         bool executionPlanFinalized = false; ///< executionPlanDesc is finalized
+        bool ranked = false; ///< Only heuristic plans inherit the graph workspace cap.
     };
 
     // All compiled plans. create_execution_plans() retains all engine configs
@@ -261,7 +262,7 @@ protected:
 
     // Engine filters. They persist until the caller changes them: no create or build call
     // resets them. evaluatePlanFilters() applies them to a plan.
-    int64_t _maxWorkspaceAllowed = -1; // Engine-config workspace limit; -1 = no limit.
+    int64_t _maxWorkspaceAllowed = -1; // Workspace limit; -1 = no limit.
     // Set by deselect_workspace_greater_than().
     // Last-write-wins semantics.
     std::unordered_set<int64_t> _barredEngineIds; // Engine ID exclusion set.
@@ -515,8 +516,23 @@ protected:
     // plan's engine config and execution plan descriptors must already be valid.
     // Returns {ErrorCode::OK, ""} on success, or a populated backend Error
     // identifying the step that failed.
-    static Error finalizePlanDescriptor(CompiledPlan& plan)
+    Error finalizePlanDescriptor(CompiledPlan& plan)
     {
+        if(plan.ranked && _maxWorkspaceAllowed >= 0 && !plan.executionPlanFinalized)
+        {
+            const auto limitStatus = detail::hipdnnBackend()->backendSetAttribute(
+                plan.executionPlanDesc->get(),
+                HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT,
+                HIPDNN_TYPE_INT64,
+                1,
+                &_maxWorkspaceAllowed);
+            // Older same-major backends can still enforce the post-build filter.
+            if(limitStatus != HIPDNN_STATUS_NOT_SUPPORTED)
+            {
+                HIPDNN_RETURN_ON_BACKEND_FAILURE(
+                    limitStatus, "Failed to set the execution plan workspace limit");
+            }
+        }
         const auto setStatus = detail::hipdnnBackend()->backendSetAttribute(
             plan.executionPlanDesc->get(),
             HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
@@ -680,6 +696,41 @@ protected:
         return {ErrorCode::OK, ""};
     }
 
+    // A ranked config can choose a smaller implementation when the workspace knob is
+    // tightened at finalization. Query the capability only when the uncapped estimate
+    // would otherwise remove the plan.
+    static bool canCapRankedPlan(const CompiledPlan& plan)
+    {
+        if(!plan.ranked || plan.executionPlanFinalized)
+        {
+            return false;
+        }
+
+        hipdnnBackendDescriptor_t rawEngine = nullptr;
+        const auto status
+            = detail::hipdnnBackend()->backendGetAttribute(plan.engineConfigDesc->get(),
+                                                           HIPDNN_ATTR_ENGINECFG_ENGINE,
+                                                           HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                           1,
+                                                           nullptr,
+                                                           static_cast<void*>(&rawEngine));
+        const detail::ScopedHipdnnBackendDescriptor engine(rawEngine);
+        if(status != HIPDNN_STATUS_SUCCESS || !engine.valid())
+        {
+            return false;
+        }
+
+        std::vector<Knob> knobs;
+        if(detail::unpackKnobsFromDescriptors(engine.get(), knobs).is_bad())
+        {
+            return false;
+        }
+        return std::any_of(knobs.begin(), knobs.end(), [](const Knob& knob) {
+            return knob.knobId() == "global.workspace_size_limit" && !knob.isDeprecated()
+                   && knob.valueType() == KnobValueType::INT64;
+        });
+    }
+
     // Warn when a built plan's workspace exceeds the workspace its engine config reported,
     // which breaks the plugin contract (IEngine::getMaxWorkspaceSize). Runs only when WARN
     // logging is enabled, because reading a heuristic config's workspace queries the plugin.
@@ -718,10 +769,10 @@ protected:
     }
 
     // Decide whether a filter removes the plan. Filters are checked in the order
-    // deselect_engines(), note filters, engine-config workspace, then the mark an earlier
-    // evaluation left. Notes are read only when a note filter is set, and the engine-config
-    // workspace only when a limit is set; a failed workspace read filters the plan, a failed
-    // note read returns its error. A deserialized plan is never filtered.
+    // deselect_engines(), note filters, workspace, then the mark an earlier evaluation left.
+    // Notes and workspace are only read when their filters are set. A failed workspace
+    // read filters the plan; a failed note read returns its error. A deserialized plan
+    // is never filtered.
     Error evaluatePlanFilters(const CompiledPlan& plan, PlanFilterVerdict& verdict)
     {
         verdict = PlanFilterVerdict{};
@@ -764,16 +815,28 @@ protected:
 
         if(_maxWorkspaceAllowed >= 0)
         {
-            int64_t configWorkspace = 0;
-            const Error readError = readEngineConfigWorkspace(plan, configWorkspace);
-            if(readError.is_bad())
+            // A finalized ranked plan may use a tightened config, not its original estimate.
+            if(plan.ranked && plan.executionPlanFinalized && plan.workspaceSize >= 0)
             {
-                return filtered("workspace unknown: " + readError.get_message());
+                if(plan.workspaceSize > _maxWorkspaceAllowed)
+                {
+                    return filtered("finalized workspace " + std::to_string(plan.workspaceSize)
+                                    + " exceeds limit " + std::to_string(_maxWorkspaceAllowed));
+                }
             }
-            if(configWorkspace > _maxWorkspaceAllowed)
+            else
             {
-                return filtered("workspace " + std::to_string(configWorkspace) + " exceeds limit "
-                                + std::to_string(_maxWorkspaceAllowed));
+                int64_t configWorkspace = 0;
+                const Error readError = readEngineConfigWorkspace(plan, configWorkspace);
+                if(readError.is_bad())
+                {
+                    return filtered("workspace unknown: " + readError.get_message());
+                }
+                if(configWorkspace > _maxWorkspaceAllowed && !canCapRankedPlan(plan))
+                {
+                    return filtered("workspace " + std::to_string(configWorkspace)
+                                    + " exceeds limit " + std::to_string(_maxWorkspaceAllowed));
+                }
             }
         }
 
@@ -1409,6 +1472,7 @@ private:
             CompiledPlan plan;
             plan.engineConfigDesc = std::move(engineConfigs[i]);
             plan.engineId = engineIds[i];
+            plan.ranked = true;
             plans.push_back(std::move(plan));
         }
 
@@ -3304,9 +3368,10 @@ public:
      * filter set (deselect_engines(), a note filter, deselect_workspace_greater_than(), or a
      * plan an earlier build marked barred), answers "is this supported with these filters?":
      * OK when at least one created plan is not filtered, in ranked order. It finalizes and
-     * marks nothing, and a plan whose engine-config workspace cannot be read while a limit is
-     * set counts as filtered. Notes are read only when a note filter is set. A deserialized
-     * plan is never filtered: it counts as passing.
+     * marks nothing. An unreadable engine-config workspace counts as filtered when a limit
+     * is set. A ranked plan that can use the workspace-limit knob remains a candidate for
+     * a capped build. Notes are read only when a note filter is set; a deserialized plan
+     * always passes.
      *
      * @return ErrorCode::OK if supported; ErrorCode::HIPDNN_BACKEND_ERROR if the execution
      *         plan has not been created; ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED
@@ -3909,11 +3974,12 @@ public:
      * Called internally by build() after create_execution_plans().
      *
      * @param policy Controls which plans are compiled. Every engine filter applies:
-     *   deselect_engines(), the note filters, and deselect_workspace_greater_than() (against
-     *   the engine-config workspace). A plan a filter removes is marked barred and is never
-     *   finalized. A plan whose engine-config workspace cannot be read while a limit is set
-     *   counts as filtered. Notes are read only when a note filter is set. A deserialized plan
-     *   is never filtered: ALL skips it.
+     *   deselect_engines(), the note filters, and deselect_workspace_greater_than().
+     *   A plan a filter removes is marked barred and is never finalized. A ranked plan
+     *   with a workspace-limit knob can be tried with the cap even when its uncapped
+     *   estimate exceeds the limit. Other unbuilt plans must report an engine-config
+     *   workspace within the limit. Notes are read only when a note filter is set. A
+     *   deserialized plan is never filtered: ALL skips it.
      *   - HEURISTICS_CHOICE: compile the active plan. The active plan is the
      *     preferred engine's plan when set_preferred_engine_id_ext() names an engine
      *     among the ranked candidates, otherwise the top-ranked plan. If a filter
@@ -3923,8 +3989,7 @@ public:
      *     list; the first one that passes the filters and finalizes becomes active, so a
      *     filter can replace the preferred engine. A finalize failure is logged as a
      *     warning and each plan a filter removes as an info line. A plan that finalizes
-     *     with a workspace over the limit, though its engine config reported less, breaks
-     *     the plugin contract: it is barred with a warning and the walk moves on. If no
+     *     with a workspace over the limit is barred with a warning and the walk moves on. If no
      *     plan is built, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED is returned with a
      *     message listing every skipped or failed engine and its reason, and the active
      *     plan is unchanged. This applies to a single-plan graph too. A repeated call after a
@@ -5353,17 +5418,17 @@ public:
     /**
      * @brief Store a workspace threshold for deferred plan barring
      *
-     * Stores the workspace limit. A plan whose engine-config workspace exceeds the limit,
-     * or cannot be read while the limit is set, is filtered: @c check_support(),
-     * @c build_plans(), @c build_plan_at_index() and @c autotune() skip it. The engine
-     * config bounds the workspace of any plan finalized from it, so the limit is checked
-     * before a plan is finalized; a finalized plan over the limit despite its config is
-     * rejected too. Uses last-write-wins semantics: a subsequent call replaces the previous
-     * threshold. A negative value means no limit. The limit persists until the caller
-     * changes it; creating plans does not reset it, and it applies to plans created later.
-     * A plan an earlier evaluation barred stays barred when a filter is relaxed or cleared,
-     * until the plans are recreated (create_execution_plans(), create_execution_plan_ext(),
-     * rebuilding the operation graph, deserialization or plan-spec autotune()).
+     * Stores a persistent workspace limit. An unbuilt plan whose engine-config
+     * workspace cannot be read or exceeds the limit is filtered before finalization,
+     * except that a ranked plan with a workspace-limit knob may still be tried under
+     * the cap. The engine can use the cap to select a smaller implementation without
+     * changing explicit or autotune-spec knob settings. The finalized workspace is
+     * also checked; for built ranked plans it replaces the original estimate.
+     *
+     * The limit applies to @c check_support(), @c build_plans(), @c build_plan_at_index()
+     * and @c autotune(). The latest call replaces the threshold; a negative value
+     * clears it. Creating plans does not reset it. Relaxing or clearing a filter does
+     * not unbar plans an earlier evaluation marked; recreate the plans to reconsider them.
      *
      * @param workspace Maximum allowed workspace size in bytes
      * @return Reference to @c *this for method chaining

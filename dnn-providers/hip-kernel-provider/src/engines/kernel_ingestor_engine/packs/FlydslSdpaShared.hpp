@@ -4,7 +4,8 @@
 #pragma once
 
 // Redundant with the CMake gate on purpose; see FlydslSdpaRdnaNative.cpp.
-#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
+#if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) \
+    && (defined(HIPDNN_ENGINE_FLYDSL) || defined(HIPDNN_ENGINE_AOTRITON))
 
 #include <algorithm>
 #include <cstddef>
@@ -569,4 +570,4 @@ inline const data_objects::TensorAttributes&
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && HIPDNN_ENGINE_FLYDSL
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR && (HIPDNN_ENGINE_FLYDSL || HIPDNN_ENGINE_AOTRITON)

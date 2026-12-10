@@ -5,6 +5,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <string>
@@ -12,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/BenchmarkPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
@@ -20,9 +22,12 @@
 #include <hipdnn_plugin_sdk/ingestor/SlotProgramBenchmark.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/RestoredIngestorPlan.hpp"
 #include "engines/kernel_ingestor_engine/RestoredSlotProgramPlan.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 #include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 #include "version.h"
@@ -266,11 +271,73 @@ serialization::IngestorMultiKernelPayload multiKernelPayload(std::vector<Capture
 
 serialization::IngestorSavedPlan
     captureSlotProgram(const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>& program,
+                       const hipdnn_plugin_sdk::IPlan<Handle>& originalPlan,
                        const Handle& handle)
 {
+    const auto& slots = program.stages();
+    const auto supportsGraphCapture = [](const auto& stage) {
+        const auto* dispatch
+            = dynamic_cast<const ISlottedDispatchSerialization*>(&stage.plan->handler());
+        return dispatch != nullptr && dispatch->savedSlotName() == stage.slot;
+    };
+    const bool graphAware
+        = !slots.empty() && std::all_of(slots.begin(), slots.end(), supportsGraphCapture);
+    const bool needsGraph = graphAware && [&] {
+        constexpr auto& SPLIT_SLOTS = RestoredSlotProgram::SLOT_NAMES;
+        if(slots.size() == 1)
+        {
+            return slots.front().slot == SDPA_BWD_DECODE_SLOT;
+        }
+        if(slots.size() == 2)
+        {
+            return program.alignedSharedBytes() == 0 && slots[0].slot == SPLIT_SLOTS[1]
+                   && slots[1].slot == SPLIT_SLOTS[2];
+        }
+        if(!std::equal(slots.begin(),
+                       slots.end(),
+                       SPLIT_SLOTS.begin(),
+                       SPLIT_SLOTS.end(),
+                       [](const auto& stage, auto name) { return stage.slot == name; }))
+        {
+            return false;
+        }
+        // gfx1250 split can select policies whose layouts and launches depend on the
+        // original graph. The standard split contract remains HKMP on other devices.
+        const auto& resolver = deviceResolver();
+        const auto device = resolver.deviceId(handle);
+        return device >= 0
+               && hipdnn_plugin_sdk::stripArchFeatures(
+                      resolver.deviceProperties(device).gcnArchName)
+                      == "gfx1250";
+    }();
+    if(needsGraph)
+    {
+        if(!program.savedGraph())
+        {
+            serialization::refuseIngestorPlanSave(IngestorPlanRefusal::INCOMPATIBLE,
+                                                  "the slot program has no saved graph");
+        }
+
+        serialization::SlotProgramPayload payload;
+        payload.graph = *program.savedGraph();
+        payload.alignedSharedBytes = program.alignedSharedBytes();
+        // Preserve workspace advertised by a benchmark, including unselected candidates.
+        payload.workspaceBytes = originalPlan.getWorkspaceSize(handle);
+        payload.providerVersion = HIP_KERNEL_PROVIDER_VERSION_STRING;
+        payload.stages.reserve(slots.size());
+        for(const auto& stage : slots)
+        {
+            const auto& dispatch
+                = dynamic_cast<const ISlottedDispatchSerialization&>(stage.plan->handler());
+            payload.stages.push_back(dispatch.captureSlot(
+                stage.plan->kernel(), stage.plan->prepared(), stage.plan->scratchBytes()));
+        }
+        return payload;
+    }
+
     std::vector<CapturedStage> stages;
-    stages.reserve(program.stages().size());
-    for(const auto& stage : program.stages())
+    stages.reserve(slots.size());
+    for(const auto& stage : slots)
     {
         stages.push_back(captureStage(*stage.plan, stage.slot));
     }
@@ -284,7 +351,8 @@ serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IP
                                                      const Handle& handle)
 {
     if(dynamic_cast<const RestoredIngestorPlan<Handle>*>(&plan) != nullptr
-       || dynamic_cast<const RestoredSlotProgramPlan<Handle>*>(&plan) != nullptr)
+       || dynamic_cast<const RestoredSlotProgramPlan<Handle>*>(&plan) != nullptr
+       || dynamic_cast<const RestoredSlotProgram*>(&plan) != nullptr)
     {
         serialization::refuseIngestorPlanSave(
             IngestorPlanRefusal::INCOMPATIBLE,
@@ -301,12 +369,12 @@ serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IP
         {
             refuseUnchosenPlan();
         }
-        return captureSlotProgram(*served, handle);
+        return captureSlotProgram(*served, plan, handle);
     }
     if(const auto* program
        = dynamic_cast<const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>*>(&plan))
     {
-        return captureSlotProgram(*program, handle);
+        return captureSlotProgram(*program, plan, handle);
     }
 
     const auto* saveable = plan.saveablePlan();
@@ -330,6 +398,12 @@ serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IP
     std::vector<CapturedStage> stages;
     stages.push_back(std::move(stage));
     return multiKernelPayload(std::move(stages), 0, workspaceBytes);
+}
+
+serialization::EncodedIngestorPlan saveIngestorPlan(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                                                    const Handle& handle)
+{
+    return serialization::encodeIngestorPlanToBuffer(captureIngestorPlan(plan, handle));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

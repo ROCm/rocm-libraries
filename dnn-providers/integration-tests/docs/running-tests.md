@@ -482,6 +482,7 @@ Otherwise, you test the old tree.
 | `--benchmark-warmup` | | 30 | Untimed executions before timing. Requires `--benchmark`. |
 | `--graph-capture` | | off | Capture each verified bundle test into a HIP graph and replay it. See [Check stream capture](#5-check-stream-capture---graph-capture). |
 | `--graph-capture-first-execute` | | off | Capture the first execute of a freshly built plan in the Global, ThreadLocal and Relaxed stream capture modes and replay it. Fails the test if free device memory changes across the captured `execute()`. See [First execute](#first-execute---graph-capture-first-execute). |
+| `--require-verified-on-arch <arch>` | | off | On the named base GPU architecture, require at least one numerical bundle comparison (golden, GPU or CPU reference). With `--graph-capture`, also require a verified replay. Skips and expected rejections do not count. |
 | `--benchmark-reference` | | off | Time reference preparation, compute or golden-output loading, and expected-output transfers. See [Time the reference](#6-time-the-reference---benchmark-reference). |
 | `--gtest_*` | | | Passed through to GTest. |
 

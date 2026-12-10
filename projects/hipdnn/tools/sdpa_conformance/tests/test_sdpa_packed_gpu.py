@@ -6,8 +6,7 @@
 ``[T, H, D]`` Q/K/V/O/dO and ``(T, H)`` stats satisfy RFC-0014's span rule, so the
 adapter builds a packed graph. A case passes only when hipDNN computed the
 direction and the result matches the per-sequence reference; a decline is recorded
-as a ``declined:`` skip with hipDNN's own message. Today no engine executes ragged
-offsets, so a decline is the expected outcome.
+as a ``declined:`` skip with hipDNN's own message, not as coverage.
 """
 
 import pytest

@@ -8,7 +8,7 @@
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
 #include "core/Handle.hpp"
-#include "engines/kernel_ingestor_engine/serialization/IngestorPlanPayload.hpp"
+#include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -33,6 +33,10 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 ///         with INTERNAL_ERROR when the provider is inconsistent.
 serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
                                                      const Handle& handle);
+
+/// Encodes either a single selected launch or an ordered slot program.
+serialization::EncodedIngestorPlan saveIngestorPlan(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                                                    const Handle& handle);
 
 /// Refuses to save a plan that no ingestor engine built.
 /// @throws HipdnnPluginException with HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE.

@@ -3,22 +3,35 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <flatbuffers/flatbuffer_builder.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/ingestor/IDeviceResolver.hpp>
+#include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 
+#include "engines/kernel_ingestor_engine/IngestorPlanCapture.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanHeader.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanPayload.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanTestUtilities.hpp"
+#include "utilities/Digest.hpp"
 
 // The header in front of a saved ingestor plan: its exact bytes, and the order of the
 // reader's checks. No GPU is used.
@@ -105,8 +118,8 @@ TEST(TestIngestorPlanHeader, WritesAKindTwoHeaderWithMinorOne)
 
 TEST(TestIngestorPlanHeader, RefusesToWriteAKindThisProviderDoesNotWrite)
 {
-    // The value 0 is never written, and 3 is the next kind no provider version defines yet.
-    for(const uint16_t kind : {uint16_t{0}, uint16_t{3}})
+    // The value 0 is never written, and 4 is not assigned.
+    for(const uint16_t kind : {uint16_t{0}, uint16_t{4}})
     {
         SCOPED_TRACE("kind " + std::to_string(kind));
         expectPluginInternalError(
@@ -187,7 +200,7 @@ TEST(TestIngestorPlanHeader, AFormat1Point0ReaderRefusesAFormat1Point1Payload)
 
 TEST(TestIngestorPlanHeader, RefusesAnUnknownKind)
 {
-    for(const uint16_t kind : {uint16_t{0}, uint16_t{3}})
+    for(const uint16_t kind : {uint16_t{0}, uint16_t{4}})
     {
         SCOPED_TRACE("kind " + std::to_string(kind));
         std::vector<uint8_t> bytes = validHeader();
@@ -202,6 +215,354 @@ TEST(TestIngestorPlanHeader, RefusesAnUnknownKind)
     setU16(bytes, KIND_OFFSET, static_cast<uint16_t>(IngestorPlanKind::MULTI_KERNEL_PLAN));
     EXPECT_EQ(decodeIngestorPlanHeader(bytes.data(), bytes.size()).kind,
               IngestorPlanKind::MULTI_KERNEL_PLAN);
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramUsesTheNewMinorVersion)
+{
+    auto bytes = encodeIngestorPlanHeader(IngestorPlanKind::SLOT_PROGRAM, {});
+    const auto header = decodeIngestorPlanHeader(bytes.data(), bytes.size());
+    EXPECT_EQ(header.kind, IngestorPlanKind::SLOT_PROGRAM);
+    EXPECT_EQ(bytes[KIND_OFFSET], 0x03);
+    EXPECT_EQ(header.formatMinor, 2);
+    setU16(bytes, MINOR_OFFSET, 1);
+    expectHeaderRefusal(bytes, bytes.size(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "kind");
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramProviderVersionIsDiagnostic)
+{
+    SlotProgramPayload payload;
+    payload.graph = {1};
+    payload.providerVersion = "999.0.0";
+    SlotStagePayload stage;
+    stage.name = "prep";
+    stage.dispatch.dispatchSymbol = "hipkernel.test.dispatch.v1";
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode image;
+    image.sourceKind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+    image.symbol = "test_kernel";
+    image.target = "gfx1250";
+    image.codeObject = {42};
+    image.sha256 = utilities::sha256Hex(image.codeObject.data(), image.codeObject.size());
+    stage.launches.emplace_back("", std::move(image));
+    payload.stages.push_back(std::move(stage));
+
+    const auto encoded = encodeSlotProgram(std::move(payload));
+    EXPECT_EQ(decodeSlotProgram(encoded.bytes.get(), encoded.size).providerVersion, "999.0.0");
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramGoldenReadsWithNewAndHistoricalHeaders)
+{
+    // One HKSL body built from the original graph-aware schema, independent of the codec.
+    // Its graph and code bytes are test data; only decoding is exercised here.
+    constexpr std::array<uint8_t, 432> GOLDEN{
+        0x48, 0x4b, 0x49, 0x50, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00,
+        0x00, // Reserved header word before the digest.
+        0x33, 0x57, 0xbe, 0x0e, 0x7a, 0x57, 0x7a, 0xc9, 0x65, 0x7a, 0xa5, 0x79, 0xee, 0x62, 0x6f,
+        0x2a, 0x0c, 0x49, 0xc1, 0x03, 0x69, 0xf0, 0xb9, 0x7a, 0x48, 0x5b, 0x20, 0xaa, 0x0d, 0x64,
+        0x59, 0x04, 0x18, 0x00, 0x00, 0x00, 0x48, 0x4b, 0x53, 0x4c, 0x00, 0x00, 0x0e, 0x00, 0x24,
+        0x00, 0x04, 0x00, 0x10, 0x00, 0x18, 0x00, 0x08, 0x00, 0x0c, 0x00, 0x0e, 0x00, 0x00, 0x00,
+        0x58, 0x01, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x74, 0x65, 0x73, 0x74, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0e, 0x00, 0x2c, 0x00, 0x04, 0x00,
+        0x08, 0x00, 0x18, 0x00, 0x20, 0x00, 0x1c, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x04, 0x01, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xd8, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x4c, 0xff, 0xff, 0xff, 0xa8, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x10, 0x00, 0x1c,
+        0x00, 0x07, 0x00, 0x08, 0x00, 0x0c, 0x00, 0x10, 0x00, 0x14, 0x00, 0x18, 0x00, 0x10, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x80, 0x00, 0x00, 0x00, 0x70, 0x00, 0x00, 0x00, 0x24,
+        0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x36, 0x38, 0x34, 0x38, 0x38, 0x38,
+        0x63, 0x30, 0x65, 0x62, 0x62, 0x31, 0x37, 0x66, 0x33, 0x37, 0x34, 0x32, 0x39, 0x38, 0x62,
+        0x36, 0x35, 0x65, 0x65, 0x32, 0x38, 0x30, 0x37, 0x35, 0x32, 0x36, 0x63, 0x30, 0x36, 0x36,
+        0x30, 0x39, 0x34, 0x63, 0x37, 0x30, 0x31, 0x62, 0x63, 0x63, 0x37, 0x65, 0x62, 0x62, 0x65,
+        0x31, 0x63, 0x31, 0x30, 0x39, 0x35, 0x66, 0x34, 0x39, 0x34, 0x66, 0x63, 0x31, 0x00, 0x00,
+        0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x67, 0x66, 0x78, 0x31, 0x32, 0x35, 0x30, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x08, 0x00, 0x0c, 0x00, 0x04, 0x00, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00,
+        0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x64, 0x00,
+        0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x70, 0x72, 0x65, 0x70, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    const auto expectPayload = [](const auto& bytes) {
+        const auto decoded = decodeIngestorSavedPlan(bytes.data(), bytes.size());
+        ASSERT_TRUE(std::holds_alternative<SlotProgramPayload>(decoded));
+        const auto& slot = std::get<SlotProgramPayload>(decoded);
+        EXPECT_EQ(slot.providerVersion, "test");
+        EXPECT_EQ(slot.graph, std::vector<uint8_t>{1});
+        ASSERT_EQ(slot.stages.size(), 1U);
+        EXPECT_EQ(slot.stages.front().name, "prep");
+        ASSERT_EQ(slot.stages.front().launches.size(), 1U);
+        EXPECT_EQ(slot.stages.front().launches.front().second.codeObject, std::vector<uint8_t>{42});
+    };
+    expectPayload(GOLDEN);
+
+    // Kind 2 carries HKSL only at exactly 1.1; other versions use HKMP.
+    std::vector<uint8_t> legacy(GOLDEN.begin(), GOLDEN.end());
+    setU16(legacy, KIND_OFFSET, static_cast<uint16_t>(IngestorPlanKind::MULTI_KERNEL_PLAN));
+    expectIngestorPlanRefusal(
+        [&] { static_cast<void>(decodeIngestorSavedPlan(legacy.data(), legacy.size())); },
+        HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+        "HKMP");
+    setU16(legacy, MINOR_OFFSET, INGESTOR_PLAN_MULTI_KERNEL_MINOR);
+    expectPayload(legacy);
+}
+
+class StubSlotPreparedDispatch final : public hipdnn_plugin_sdk::ingestor::PreparedDispatch
+{
+};
+
+class NullPreparedSlotHandler final
+    : public hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>,
+      public ISlottedDispatchSerialization
+{
+public:
+    size_t workspaceBytes(
+        const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+        const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+        const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/) const override
+    {
+        return 0;
+    }
+
+    std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch>
+        prepare(const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+                const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+                const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/) const override
+    {
+        return nullptr;
+    }
+
+    void launch(const Handle& /*handle*/,
+                const hipdnn_plugin_sdk::ingestor::PreparedDispatch& /*prepared*/,
+                const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                uint32_t /*numDeviceBuffers*/,
+                void* /*workspace*/) const override
+    {
+    }
+
+    std::string_view savedSlotName() const override
+    {
+        return SDPA_BWD_DECODE_SLOT;
+    }
+
+    SlotStagePayload captureSlot(const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/,
+                                 const hipdnn_plugin_sdk::ingestor::PreparedDispatch& /*prepared*/,
+                                 size_t /*scratchBytes*/) const override
+    {
+        return {};
+    }
+
+    std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch>
+        restoreSlot(const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+                    SlotStagePayload /*stage*/) const override
+    {
+        return nullptr;
+    }
+
+    size_t alignedSharedBytes(
+        const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/) const override
+    {
+        return 0;
+    }
+};
+
+class FixedDeviceResolver final : public hipdnn_plugin_sdk::ingestor::IDeviceResolver<Handle>
+{
+public:
+    FixedDeviceResolver()
+    {
+        _props.gcnArchName = "gfx1250";
+    }
+
+    hipdnn_plugin_sdk::ingestor::DeviceId deviceId(const Handle& /*handle*/) const override
+    {
+        return 0;
+    }
+
+    const hipdnn_plugin_sdk::ingestor::DeviceProperties&
+        deviceProperties(hipdnn_plugin_sdk::ingestor::DeviceId /*device*/) const override
+    {
+        return _props;
+    }
+
+private:
+    hipdnn_plugin_sdk::ingestor::DeviceProperties _props{};
+};
+
+SlotProgramPayload makeValidSlotProgramPayload()
+{
+    SlotProgramPayload payload;
+    payload.graph = {1};
+    payload.alignedSharedBytes = 64;
+    payload.workspaceBytes = 128;
+    payload.providerVersion = "test";
+
+    SlotStagePayload stage;
+    stage.name = "prep";
+    stage.dispatch.dispatchSymbol = "d";
+    stage.scratchBytes = 64;
+
+    hipdnn_plugin_sdk::ingestor::SavedKernelCode code;
+    code.sourceKind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+    code.symbol = "k";
+    code.target = "gfx1250";
+    code.codeObject = {42};
+    code.sha256 = detail::ingestorPlanDigestToHex(
+        detail::computeIngestorPlanBodyDigest(code.codeObject.data(), code.codeObject.size()));
+    stage.launches.emplace_back("l0", std::move(code));
+    payload.stages.push_back(std::move(stage));
+    return payload;
+}
+
+TEST(TestIngestorPlanHeader, RefusesToResaveARestoredSlotProgram)
+{
+    NullPreparedSlotHandler handler;
+    std::array<RestoredSlotProgram::Stage, RestoredSlotProgram::SLOT_NAMES.size()> stages{};
+    stages[0].handler = &handler;
+    stages[0].prepared = std::make_unique<StubSlotPreparedDispatch>();
+    const RestoredSlotProgram plan(std::move(stages), 1, 0);
+    const Handle handle;
+    expectIngestorPlanSaveRefusal([&] { static_cast<void>(saveIngestorPlan(plan, handle)); },
+                                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                                  "loaded from a saved payload");
+}
+
+TEST(TestIngestorPlanHeader, RestoredSlotProgramRejectsInvalidInvariants)
+{
+    NullPreparedSlotHandler handler;
+    expectPluginInternalError(
+        [] {
+            std::array<RestoredSlotProgram::Stage, RestoredSlotProgram::SLOT_NAMES.size()> stages{};
+            const RestoredSlotProgram plan(std::move(stages), 0, 0);
+        },
+        "invalid stage count");
+    expectPluginInternalError(
+        [] {
+            std::array<RestoredSlotProgram::Stage, RestoredSlotProgram::SLOT_NAMES.size()> stages{};
+            const RestoredSlotProgram plan(
+                std::move(stages), RestoredSlotProgram::SLOT_NAMES.size() + 1, 0);
+        },
+        "invalid stage count");
+    expectPluginInternalError(
+        [] {
+            std::array<RestoredSlotProgram::Stage, RestoredSlotProgram::SLOT_NAMES.size()> stages{};
+            stages[0].prepared = std::make_unique<StubSlotPreparedDispatch>();
+            const RestoredSlotProgram plan(std::move(stages), 1, 0);
+        },
+        "stage is incomplete");
+    expectPluginInternalError(
+        [&] {
+            std::array<RestoredSlotProgram::Stage, RestoredSlotProgram::SLOT_NAMES.size()> stages{};
+            stages[0].handler = &handler;
+            const RestoredSlotProgram plan(std::move(stages), 1, 0);
+        },
+        "stage is incomplete");
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramCodecRejectsCorruptPayloads)
+{
+    const auto expectDecodeRefusal = [](SlotProgramPayload payload, const std::string& phrase) {
+        const auto encoded = encodeSlotProgram(std::move(payload));
+        expectIngestorPlanRefusal(
+            [&] { static_cast<void>(decodeSlotProgram(encoded.bytes.get(), encoded.size)); },
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            phrase);
+    };
+
+    // shared > total
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.alignedSharedBytes = 256;
+        payload.workspaceBytes = 128;
+        expectDecodeRefusal(std::move(payload), "invalid slot program workspace");
+    }
+    // scratch > total - shared
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].scratchBytes = 128;
+        expectDecodeRefusal(std::move(payload), "invalid slot name, scratch or launch count");
+    }
+    // empty graph
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.graph.clear();
+        expectDecodeRefusal(std::move(payload), "invalid slot program workspace, graph or stages");
+    }
+    // empty stages
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages.clear();
+        expectDecodeRefusal(std::move(payload), "invalid slot program workspace, graph or stages");
+    }
+    // empty launches
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches.clear();
+        expectDecodeRefusal(std::move(payload), "invalid slot name, scratch or launch count");
+    }
+    // duplicate stage names
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages.push_back(payload.stages[0]);
+        expectDecodeRefusal(std::move(payload), "invalid slot name, scratch or launch count");
+    }
+    // duplicate launch names
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches.push_back(payload.stages[0].launches[0]);
+        expectDecodeRefusal(std::move(payload), "duplicate slot launch name");
+    }
+    // bad kernel SHA-256
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].second.sha256
+            = "0000000000000000000000000000000000000000000000000000000000000000";
+        expectDecodeRefusal(std::move(payload), "kernel digest");
+    }
+    // unknown sourceKind
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].second.sourceKind
+            = static_cast<hipdnn_plugin_sdk::ingestor::KernelSourceKind>(99);
+        expectPluginInternalError([&] { static_cast<void>(encodeSlotProgram(std::move(payload))); },
+                                  "unknown slot launch source kind");
+    }
+}
+
+TEST(TestIngestorPlanHeader, RestoreSlotProgramRefusesNullPreparedDispatch)
+{
+    constexpr const char* SYMBOL = "test.null_prepared.slot";
+    static const NullPreparedSlotHandler s_handler;
+    if(!hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::isRegistered(SYMBOL))
+    {
+        hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::registerSymbol(SYMBOL, &s_handler);
+    }
+
+    flatbuffers::FlatBufferBuilder builder;
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraph(builder);
+    builder.Finish(graphOffset);
+
+    auto payload = makeValidSlotProgramPayload();
+    payload.graph.assign(builder.GetBufferPointer(),
+                         builder.GetBufferPointer() + builder.GetSize());
+    payload.alignedSharedBytes = 0;
+    payload.workspaceBytes = 0;
+    payload.stages[0].name = std::string(SDPA_BWD_DECODE_SLOT);
+    payload.stages[0].dispatch.dispatchSymbol = SYMBOL;
+    payload.stages[0].scratchBytes = 0;
+
+    const Handle handle;
+    const FixedDeviceResolver resolver;
+    const IngestorPlanRestoreEnvironment env{&resolver};
+    expectIngestorPlanRefusal(
+        [&] {
+            static_cast<void>(
+                restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+        },
+        HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+        "null prepared dispatch");
 }
 
 TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)

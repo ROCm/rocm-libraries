@@ -16,7 +16,9 @@
 
 #include <gtest/gtest.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_config_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
+#include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 
 #include <algorithm>
 #include <array>
@@ -140,6 +142,250 @@ TEST_F(TestEngineConfigDescriptor, HeuristicResultDefersSelectionUntilWorkspaceI
         HIPDNN_ATTR_ENGINECFG_WORKSPACE_SIZE, HIPDNN_TYPE_INT64, 1, nullptr, &workspace);
     EXPECT_EQ(workspace, 8192);
     EXPECT_EQ(selections, 1u);
+}
+
+TEST_F(TestEngineConfigDescriptor, WorkspaceLimitTightensOnlyTheAdvertisedChoice)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraphDescriptor()));
+    EXPECT_CALL(*getMockGraphDescriptor(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _, _)).Times(0);
+
+    EngineDetailsT details;
+    details.engine_id = 1;
+    auto knob = std::make_unique<KnobT>();
+    knob->knob_id = NAME;
+    IntValueT defaultValue;
+    defaultValue.value = 1024;
+    knob->default_value.Set(defaultValue);
+    IntConstraintT range;
+    range.max_value = 1024;
+    range.step = 16;
+    knob->constraint.Set(range);
+    details.knobs.push_back(std::move(knob));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(EngineDetails::Pack(builder, &details));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillOnce([&](auto, auto, hipdnnPluginConstData_t* out) {
+            *out = {builder.GetBufferPointer(), builder.GetSize()};
+        });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _));
+
+    setEngine();
+    EngineConfigT ranked;
+    ranked.engine_id = 1;
+    ranked.ranking_metric = "time";
+    for(const auto& [id, value] :
+        std::array<std::pair<const char*, int64_t>, 2>{{{NAME, 512}, {"test.tile", 64}}})
+    {
+        auto setting = std::make_unique<KnobSettingT>();
+        setting->knob_id = id;
+        IntValueT choice;
+        choice.value = value;
+        setting->value.Set(choice);
+        ranked.knobs.push_back(std::move(setting));
+    }
+    const auto config = getEngineConfigDescriptor();
+    config->setEngineConfig(ranked, /*deferWorkspace=*/true);
+    config->finalize();
+
+    EXPECT_EQ(config->withWorkspaceLimit(513), nullptr); // Never loosen 512.
+    const auto limited = config->withWorkspaceLimit(511);
+    ASSERT_NE(limited, nullptr);
+    const auto original
+        = flatbuffers::GetRoot<EngineConfig>(config->getSerializedEngineConfig().ptr);
+    const auto capped
+        = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
+    EXPECT_EQ(original->knobs()->Get(0)->value_as_IntValue()->value(), 512);
+    EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 496);
+    EXPECT_EQ(capped->knobs()->Get(1)->knob_id()->str(), "test.tile");
+    EXPECT_EQ(capped->knobs()->Get(1)->value_as_IntValue()->value(), 64);
+    EXPECT_EQ(capped->ranking_metric()->str(), "time");
+}
+
+TEST_F(TestEngineConfigDescriptor, WorkspaceLimitTightensFromDefaultWhenKnobAbsent)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraphDescriptor()));
+    EXPECT_CALL(*getMockGraphDescriptor(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _, _)).Times(0);
+
+    EngineDetailsT details;
+    details.engine_id = 1;
+    auto knob = std::make_unique<KnobT>();
+    knob->knob_id = NAME;
+    IntValueT defaultValue;
+    defaultValue.value = 1024;
+    knob->default_value.Set(defaultValue);
+    IntConstraintT range;
+    range.max_value = 1024;
+    range.step = 16;
+    knob->constraint.Set(range);
+    details.knobs.push_back(std::move(knob));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(EngineDetails::Pack(builder, &details));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillRepeatedly([&](auto, auto, hipdnnPluginConstData_t* out) {
+            *out = {builder.GetBufferPointer(), builder.GetSize()};
+        });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _)).Times(2);
+
+    setEngine();
+    EngineConfigT ranked;
+    ranked.engine_id = 1;
+    const auto config = getEngineConfigDescriptor();
+    config->setEngineConfig(ranked, /*deferWorkspace=*/true);
+    config->finalize();
+
+    EXPECT_EQ(config->withWorkspaceLimit(1024), nullptr);
+    const auto limited = config->withWorkspaceLimit(511);
+    ASSERT_NE(limited, nullptr);
+    const auto* capped
+        = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
+    ASSERT_EQ(capped->knobs()->size(), 1u);
+    EXPECT_EQ(capped->knobs()->Get(0)->knob_id()->str(), NAME);
+    EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 496);
+}
+
+TEST_F(TestEngineConfigDescriptor, WorkspaceLimitSelectsFromValidValuesOnlyConstraint)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraphDescriptor()));
+    EXPECT_CALL(*getMockGraphDescriptor(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _, _)).Times(0);
+
+    EngineDetailsT details;
+    details.engine_id = 1;
+    auto knob = std::make_unique<KnobT>();
+    knob->knob_id = NAME;
+    IntValueT defaultValue;
+    defaultValue.value = 4096;
+    knob->default_value.Set(defaultValue);
+    IntConstraintT range;
+    range.min_value = 0;
+    range.max_value = 0;
+    range.step = 0;
+    range.valid_values = {64, 256, 1024, 4096};
+    knob->constraint.Set(range);
+    details.knobs.push_back(std::move(knob));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(EngineDetails::Pack(builder, &details));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillRepeatedly([&](auto, auto, hipdnnPluginConstData_t* out) {
+            *out = {builder.GetBufferPointer(), builder.GetSize()};
+        });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _)).Times(2);
+
+    setEngine();
+    EngineConfigT ranked;
+    ranked.engine_id = 1;
+    const auto config = getEngineConfigDescriptor();
+    config->setEngineConfig(ranked, /*deferWorkspace=*/true);
+    config->finalize();
+
+    EXPECT_EQ(config->withWorkspaceLimit(32), nullptr);
+    const auto limited = config->withWorkspaceLimit(500);
+    ASSERT_NE(limited, nullptr);
+    const auto* capped
+        = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
+    ASSERT_EQ(capped->knobs()->size(), 1u);
+    EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 256);
+}
+
+TEST_F(TestEngineConfigDescriptor, WorkspaceLimitReturnsNullWhenLimitBelowMin)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraphDescriptor()));
+    EXPECT_CALL(*getMockGraphDescriptor(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _, _)).Times(0);
+
+    EngineDetailsT details;
+    details.engine_id = 1;
+    auto knob = std::make_unique<KnobT>();
+    knob->knob_id = NAME;
+    IntValueT defaultValue;
+    defaultValue.value = 1024;
+    knob->default_value.Set(defaultValue);
+    IntConstraintT range;
+    range.min_value = 256;
+    range.max_value = 1024;
+    range.step = 64;
+    knob->constraint.Set(range);
+    details.knobs.push_back(std::move(knob));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(EngineDetails::Pack(builder, &details));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillOnce([&](auto, auto, hipdnnPluginConstData_t* out) {
+            *out = {builder.GetBufferPointer(), builder.GetSize()};
+        });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _));
+
+    setEngine();
+    EngineConfigT ranked;
+    ranked.engine_id = 1;
+    const auto config = getEngineConfigDescriptor();
+    config->setEngineConfig(ranked, /*deferWorkspace=*/true);
+    config->finalize();
+
+    EXPECT_EQ(config->withWorkspaceLimit(128), nullptr);
+}
+
+TEST_F(TestEngineConfigDescriptor, WorkspaceLimitSkipsDeprecatedKnob)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraphDescriptor()));
+    EXPECT_CALL(*getMockGraphDescriptor(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _, _)).Times(0);
+
+    EngineDetailsT details;
+    details.engine_id = 1;
+    auto knob = std::make_unique<KnobT>();
+    knob->knob_id = NAME;
+    knob->deprecated = true;
+    IntValueT defaultValue;
+    defaultValue.value = 1024;
+    knob->default_value.Set(defaultValue);
+    IntConstraintT range;
+    range.max_value = 1024;
+    range.step = 16;
+    knob->constraint.Set(range);
+    details.knobs.push_back(std::move(knob));
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(EngineDetails::Pack(builder, &details));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillOnce([&](auto, auto, hipdnnPluginConstData_t* out) {
+            *out = {builder.GetBufferPointer(), builder.GetSize()};
+        });
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _));
+
+    setEngine();
+    EngineConfigT ranked;
+    ranked.engine_id = 1;
+    const auto config = getEngineConfigDescriptor();
+    config->setEngineConfig(ranked, /*deferWorkspace=*/true);
+    config->finalize();
+
+    EXPECT_EQ(config->withWorkspaceLimit(512), nullptr);
 }
 
 // A finalized config is shared by execution plans built on other threads. With a deferred

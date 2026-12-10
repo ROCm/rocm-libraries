@@ -101,6 +101,10 @@ public:
 
     virtual hipdnnPluginConstData_t getSerializedEngineConfig() const;
 
+    /// Returns a finalized configuration with a tighter supported workspace knob, or null
+    /// when the original configuration should be used. Never mutates the ranked configuration.
+    std::shared_ptr<const EngineConfigDescriptor> withWorkspaceLimit(int64_t limit) const;
+
     /// Copies the complete configuration after the matching engine is assigned.
     /// Heuristic results may defer workspace selection until explicitly requested.
     void setEngineConfig(const hipdnn_flatbuffers_sdk::data_objects::EngineConfigT& config,

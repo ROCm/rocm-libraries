@@ -152,12 +152,16 @@ public:
     /// pointer) and an explicit barred flag. Used to drive the compiled-plan
     /// autotune path past the descriptor-validity check without running the
     /// full create_execution_plans()/build_plans() mock sequence.
-    void injectValidCompiledPlan(int64_t engineId, int64_t workspaceSize, bool barred)
+    void injectValidCompiledPlan(int64_t engineId,
+                                 int64_t workspaceSize,
+                                 bool barred,
+                                 bool ranked = false)
     {
         CompiledPlan plan;
         plan.engineId = engineId;
         plan.workspaceSize = workspaceSize;
         plan.barred = barred;
+        plan.ranked = ranked;
         // Distinct non-null sentinel handles per engine; never dereferenced, only
         // used to make the descriptors test as "valid" past the validity check.
         auto engineConfigHandle = engineConfigHandleFor(engineId);
@@ -732,7 +736,8 @@ protected:
     // engine ID in order and the first plan active.
     void prepareFilterGraph(hipdnn_frontend::GraphTestUtils& graph,
                             const std::vector<int64_t>& engineIds,
-                            int64_t workspaceSize = -1)
+                            int64_t workspaceSize = -1,
+                            bool ranked = false)
     {
         installEngineFilterMocks();
         createBasicBatchnormGraph(graph);
@@ -740,7 +745,7 @@ protected:
         EXPECT_TRUE(built.is_good()) << built.get_message();
         for(const int64_t engineId : engineIds)
         {
-            graph.injectValidCompiledPlan(engineId, workspaceSize, /*barred=*/false);
+            graph.injectValidCompiledPlan(engineId, workspaceSize, /*barred=*/false, ranked);
             _engineIdByDesc[GraphTestUtils::engineConfigHandleFor(engineId)] = engineId;
         }
         graph.setActivePlanForTest(0);
@@ -12525,7 +12530,7 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceTopPlanOverEngineConfigWorkspaceBuil
 {
     ::testing::FLAGS_gmock_verbose = "error";
     hipdnn_frontend::GraphTestUtils graph;
-    prepareFilterGraph(graph, {10, 20});
+    prepareFilterGraph(graph, {10, 20}, /*workspaceSize=*/-1, /*ranked=*/true);
     graph.deselect_workspace_greater_than(100);
     _engineConfigWorkspace[10] = 500;
     _engineConfigWorkspace[20] = 50;
@@ -12542,6 +12547,94 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceTopPlanOverEngineConfigWorkspaceBuil
     ASSERT_TRUE(graph.selectedEngineIdForTest().has_value());
     EXPECT_EQ(*graph.selectedEngineIdForTest(), 20);
     EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, false}));
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceUsesExactCapForRankedWorkspaceKnob)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20}, /*workspaceSize=*/-1, /*ranked=*/true);
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 500;
+    _engineConfigWorkspace[20] = 50;
+
+    int engineStorage = 0;
+    int knobStorage = 0;
+    auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(&engineStorage);
+    auto knobDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(&knobStorage);
+    EXPECT_CALL(*_mockBackend,
+                backendGetAttribute(GraphTestUtils::engineConfigHandleFor(10),
+                                    HIPDNN_ATTR_ENGINECFG_ENGINE,
+                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                    1,
+                                    _,
+                                    NotNull()))
+        .WillRepeatedly([engineDesc](hipdnnBackendDescriptor_t,
+                                     hipdnnBackendAttributeName_t,
+                                     hipdnnBackendAttributeType_t,
+                                     int64_t,
+                                     int64_t*,
+                                     void* out) {
+            *static_cast<hipdnnBackendDescriptor_t*>(out) = engineDesc;
+            return HIPDNN_STATUS_SUCCESS;
+        });
+    mockKnobInfoQueryRepeated(_mockBackend, engineDesc, {knobDesc});
+    setupKnobDescriptorMockRepeated(_mockBackend,
+                                    knobDesc,
+                                    "global.workspace_size_limit",
+                                    "Workspace limit",
+                                    false,
+                                    HIPDNN_TYPE_INT64,
+                                    int64_t{500},
+                                    int64_t{0},
+                                    int64_t{500});
+
+    EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
+    EXPECT_CALL(*_mockBackend,
+                backendSetAttribute(GraphTestUtils::executionPlanHandleFor(10),
+                                    HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT,
+                                    HIPDNN_TYPE_INT64,
+                                    1,
+                                    Truly([](const void* value) {
+                                        return value != nullptr
+                                               && *static_cast<const int64_t*>(value) == 100;
+                                    })))
+        .WillOnce(Return(HIPDNN_STATUS_SUCCESS));
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/100);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(0));
+    const auto supported = graph.check_support();
+    ASSERT_TRUE(supported.is_good()) << supported.get_message();
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(_engineConfigWorkspaceReads, (std::vector<int64_t>{10}));
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    ASSERT_TRUE(result.is_good()) << result.get_message();
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    ASSERT_TRUE(graph.isExecutionPlanFinalized());
+    _engineConfigWorkspaceReads.clear();
+    EXPECT_TRUE(graph.check_support().is_good());
+    EXPECT_TRUE(_engineConfigWorkspaceReads.empty());
+}
+
+TEST_F(TestGraph, BuildPlansHeuristicsChoiceRejectsAllPlansFinalizedOverWorkspaceLimit)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10, 20});
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 100;
+    _engineConfigWorkspace[20] = 100;
+
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/101);
+    mockPlanFinalize(20, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/102);
+
+    const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+    EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    EXPECT_NE(result.get_message().find("finalized workspace 101"), std::string::npos);
+    EXPECT_NE(result.get_message().find("finalized workspace 102"), std::string::npos);
+    EXPECT_EQ(graph.getActivePlanIndex(), 0u);
+    EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    EXPECT_EQ(graph.getCompiledPlanBarredFlags(), (std::vector<bool>{true, true}));
 }
 
 TEST_F(TestGraph, BuildPlansHeuristicsChoicePreferredEngineFailureFallsBackFromTopOfList)

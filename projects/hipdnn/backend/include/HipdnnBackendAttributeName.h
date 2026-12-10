@@ -212,6 +212,10 @@ typedef enum
      * extension) */
     HIPDNN_ATTR_EXECUTION_PLAN_IS_OVERRIDE_SHAPE_ENABLED_EXT = 310,
 
+    /** @brief Nonnegative workspace cap in bytes for plan construction (int64_t, write-only).
+     * Tightens the engine's workspace knob when supported. */
+    HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT = 311,
+
     /** @} */
 
     /**

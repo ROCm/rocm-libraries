@@ -83,6 +83,9 @@ IngestorSavedPlan decodeIngestorSavedPlan(const uint8_t* data, size_t size);
 /// payload throws `HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE`.
 IngestorPlanPayload decodeIngestorPlan(const uint8_t* data, size_t size);
 
+EncodedIngestorPlan encodeSlotProgram(SlotProgramPayload payload);
+SlotProgramPayload decodeSlotProgram(const uint8_t* data, size_t size);
+
 /// Returns `text` for use in an error message. Text longer than 80 characters is cut, and
 /// the result gives the full length.
 std::string ingestorPlanMessageText(const std::string& text);
