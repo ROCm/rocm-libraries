@@ -265,6 +265,71 @@ static int make_cfg_rdna4(int idx, rocke_dgrad_conv_spec_t* spec, const char** a
         spec->has_vector_size_b = true;
         spec->vector_size_b = 8;
         break;
+    /* RDNA3 (gfx11-generic). */
+    case 90:
+        *arch = "gfx11-generic";
+        spec->reg_transpose = true;
+        spec->regt_addr_step = true;
+        spec->tap_outer_k = true;
+        break;
+    case 91:
+        *arch = "gfx11-generic";
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->regt_prefetch = 3;
+        spec->regt_addr_step = true;
+        break;
+    case 92:
+        *arch = "gfx11-generic";
+        Hi = Wi = 14;
+        C = K = 128;
+        groups = 2;
+        pad = dil = 2;
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->regt_prefetch = 3;
+        bf16 = true;
+        spec->epilogue = "default";
+        break;
+    case 93:
+        *arch = "gfx11-generic";
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->regt_prefetch = 3;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 2;
+        spec->tile_m = 128;
+        break;
+    case 94:
+        *arch = "gfx11-generic";
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->dy_halo = 2;
+        spec->halo_max_wo = 16;
+        spec->tile_m = 128;
+        break;
+    case 95:
+        /* rejected: regt_prefetch on gfx1201 (gfx11 RDNA only) */
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->regt_prefetch = 3;
+        break;
+    case 96:
+        /* rejected: regt_prefetch without tap_outer_k */
+        *arch = "gfx11-generic";
+        spec->reg_transpose = true;
+        spec->regt_prefetch = 3;
+        break;
+    case 97:
+        /* rejected: regt_prefetch with dy_halo */
+        *arch = "gfx11-generic";
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->regt_prefetch = 3;
+        spec->dy_halo = 2;
+        spec->halo_max_wo = 16;
+        spec->tile_m = 128;
+        break;
     default:
         return -1;
     }
@@ -297,7 +362,7 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
-    if(idx >= 71 && idx <= 89)
+    if(idx >= 71 && idx <= 97)
         return make_cfg_rdna4(idx, spec, arch);
 
     switch(idx)

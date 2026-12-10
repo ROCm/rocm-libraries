@@ -122,6 +122,118 @@ class TestRdna3WgradGates(unittest.TestCase):
         self.assertIn("llvm.amdgcn.sched.barrier", three)
 
 
+def _dgrad(**kw):
+    from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
+    from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+
+    base = dict(
+        problem=ConvProblem(N=2, Hi=12, Wi=12, C=64, K=64, Y=3, X=3, pH=1, pW=1),
+        data=ConvDataSpec(dtype_a="fp16", dtype_b="fp16", dtype_d="fp16"),
+        tile_m=64,
+        tile_n=64,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=16,
+        wave_size=32,
+        pipeline="mem",
+        epilogue="cshuffle",
+        reg_transpose=True,
+        tap_outer_k=True,
+        regt_prefetch=3,
+    )
+    base.update(kw)
+    return DgradConvSpec(**base)
+
+
+class TestRdna3DgradRegtPrefetch(unittest.TestCase):
+    def test_gates(self):
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        for arch in _GFX11:
+            self.assertEqual(is_valid_dgrad_spec(_dgrad(), arch), (True, "ok"))
+            self.assertEqual(
+                is_valid_dgrad_spec(_dgrad(regt_addr_step=True), arch), (True, "ok")
+            )
+        for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+            ok, why = is_valid_dgrad_spec(_dgrad(), arch)
+            self.assertFalse(ok)
+            self.assertIn("gfx11_rdna", why)
+        for kw, msg in (
+            (dict(regt_prefetch=1), "must be one of"),
+            (dict(reg_transpose=False), "set reg_transpose=True"),
+            (dict(tap_outer_k=False), "set tap_outer_k=True"),
+            (dict(dy_halo=2, halo_max_wo=16, tile_m=128), "dy_halo"),
+        ):
+            with self.subTest(**kw):
+                with self.assertRaisesRegex(ValueError, msg):
+                    _dgrad(**kw).validate()
+
+    def test_name_and_identity(self):
+        from dataclasses import replace
+
+        from kernels.conv.kernel_identity import KernelIdentity
+
+        self.assertIn("_regt_rtp3", _dgrad().kernel_name())
+        self.assertNotIn("rtp", _dgrad(regt_prefetch=0).kernel_name())
+        ident = KernelIdentity(
+            arch="gfx11-generic",
+            direction="dgrad",
+            algorithm="implicit_gemm",
+            dtype_a="fp16",
+            dtype_b="fp16",
+            dtype_d="fp16",
+            tile_m=128,
+            tile_n=128,
+            tile_k=64,
+            warp_m=4,
+            warp_n=2,
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=16,
+            pipeline="mem",
+            epilogue="cshuffle",
+            wave_size=32,
+            vector_size_a=8,
+            vector_size_b=8,
+            vector_size_c=8,
+            stride_h=1,
+            stride_w=1,
+            dilation_h=1,
+            dilation_w=1,
+            reg_transpose=True,
+            regt_addr_step=True,
+            tap_outer_k=True,
+            regt_prefetch=3,
+        )
+        self.assertIn("-rtp3-regt-ras-", ident.label())
+        self.assertEqual(KernelIdentity.from_label(ident.label()), ident)
+        self.assertNotEqual(
+            ident.stable_hash(), replace(ident, regt_prefetch=0).stable_hash()
+        )
+
+    def test_lowered_loop(self):
+        from kernels.common.conv_implicit_gemm_dgrad import (
+            build_implicit_gemm_conv_dgrad,
+        )
+        from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+
+        def ll(spec):
+            return _lower_kernel_to_llvm_python(
+                build_implicit_gemm_conv_dgrad(spec, arch="gfx11-generic"),
+                arch="gfx11-generic",
+            )
+
+        three, plain = ll(_dgrad()), ll(_dgrad(regt_prefetch=0))
+        # Two LDS-only gfx11 barriers in the loop, the prefetch pinned.
+        self.assertEqual(three.count("s_waitcnt lgkmcnt(0)"), 2)
+        self.assertIn("llvm.amdgcn.sched.barrier", three)
+        self.assertNotIn("asm sideeffect", plain)
+        self.assertNotIn("llvm.amdgcn.sched.barrier", plain)
+
+
 class TestRdna3WgradGrid(unittest.TestCase):
     ARCH = "gfx11-generic"
 

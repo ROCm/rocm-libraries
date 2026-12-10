@@ -2390,6 +2390,34 @@ def cases():
             ),
         )
 
+    # RDNA3 (gfx11) WMMA dgrad: the register-prefetch tap-outer K loop
+    # (regt_prefetch, the gfx11 LDS-only barrier) over the register-transpose
+    # B load, plain and dilated.
+    for key, problem in (
+        ("g4_regt_rtp3_tapk", dgrad_g4),
+        ("g4_d2_regt_rtp3_tapk", dgrad_dil2),
+    ):
+        add(
+            "conv_dgrad",
+            f"conv_dgrad/gfx11-generic/n1h8c64k64r3_{key}",
+            "gfx11-generic",
+            build_dgrad(
+                f"irhash_dgrad_gfx11_{key}",
+                "gfx11-generic",
+                problem,
+                wave_size=32,
+                wtm=16,
+                wtn=16,
+                wtk=16,
+                tile_m=32,
+                tile_n=16,
+                tile_k=16,
+                epilogue="cshuffle",
+                tap_outer_k=True,
+                extra={"reg_transpose": True, "regt_prefetch": 3},
+            ),
+        )
+
     # TF32 compute (fp32 storage, mma_dtype="tf32") on the implicit-GEMM fwd,
     # dgrad and wgrad: gfx942 issues the native XF32 MFMA, gfx950 the BF16x3
     # split (three bf16 MFMAs per logical atom). Between them the cases cover

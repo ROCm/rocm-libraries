@@ -1244,7 +1244,7 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
-    if 71 <= idx <= 89:
+    if 71 <= idx <= 97:
         return _rdna4_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
@@ -1420,6 +1420,17 @@ def _split_k_cshuffle_spec(idx: int):
 #   87: rejected: regt_addr_step without reg_transpose
 #   88: rejected: dy_halo on a dilated problem
 #   89: rejected: reg_transpose width 8 does not divide cpg=12
+# RDNA3 (gfx11-generic: the same WMMA atom, the gfx11 LDS-only barrier):
+#   90: reg_transpose + regt_addr_step + tap_outer_k
+#   91: 90 + regt_prefetch=3 (the register-prefetch tap-outer loop; width-8 B
+#       under partial participation: guarded reads)
+#   92: reg_transpose + tap_outer_k + regt_prefetch=3, groups=2, bf16,
+#       dilation 2 (pad 2), default epilogue
+#   93: reg_transpose (width 2) + tap_outer_k + regt_prefetch=3, 128-row tile
+#   94: reg_transpose + tap_outer_k + dy_halo=2, halo_max_wo=16, 128-row tile
+#   95: rejected: regt_prefetch on gfx1201 (gfx11 RDNA only)
+#   96: rejected: regt_prefetch without tap_outer_k
+#   97: rejected: regt_prefetch with dy_halo
 def _rdna4_spec(idx: int):
     from kernels.common._conv_implicit_gemm_common import ConvDataSpec
 
@@ -1472,8 +1483,35 @@ def _rdna4_spec(idx: int):
     elif idx == 88:
         prob = dict(Hi=14, Wi=14, pH=2, pW=2, dH=2, dW=2)
         kw = dict(tap_outer_k=True, dy_halo=2, halo_max_wo=16)
-    else:  # 89
+    elif idx == 89:
         prob, kw = dict(C=12), dict(reg_transpose=True, vector_size_b=8)
+    else:
+        arch = "gfx11-generic"
+        rtp = dict(reg_transpose=True, tap_outer_k=True, regt_prefetch=3)
+        if idx == 90:
+            kw = dict(reg_transpose=True, regt_addr_step=True, tap_outer_k=True)
+        elif idx == 91:
+            kw = dict(rtp, regt_addr_step=True)
+        elif idx == 92:
+            prob = dict(Hi=14, Wi=14, C=128, K=128, groups=2, pH=2, pW=2, dH=2, dW=2)
+            kw = dict(rtp, data=bf16, epilogue="default")
+        elif idx == 93:
+            kw = dict(rtp, vector_size_b=2, tile_m=128)
+        elif idx == 94:
+            kw = dict(
+                reg_transpose=True,
+                tap_outer_k=True,
+                dy_halo=2,
+                halo_max_wo=16,
+                tile_m=128,
+            )
+        elif idx == 95:
+            arch = "gfx1201"
+            kw = rtp
+        elif idx == 96:
+            kw = dict(reg_transpose=True, regt_prefetch=3)
+        else:  # 97
+            kw = dict(rtp, dy_halo=2, halo_max_wo=16, tile_m=128)
     pk = dict(N=2, Hi=12, Wi=12, C=64, K=64, Y=3, X=3, pH=1, pW=1)
     pk.update(prob)
     base = dict(
