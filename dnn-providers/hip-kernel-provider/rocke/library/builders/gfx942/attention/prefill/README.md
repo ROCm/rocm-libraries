@@ -194,12 +194,11 @@ non-persistent grid, with a 32-key tile at D128 and a 64-key tile at D64, the wo
 order that follows the mask, and the waves-per-eu of the other configs at bf16 D64: the
 default geometry measured slower with a bias. fp16 at D64 under a causal band is the
 exception: it measured no clear gain there, so it keeps the default geometry. Every other
-bias request keeps the default geometry. The geometry comes from #14904's paired A/B of
-the bias geometry against the default one, both with 4-wide bias loads: D64 and D128,
-bf16 and fp16, causal and unmasked, equal long and mid sequence lengths, on a 304-CU
-gfx942 at LLVM 20, 22, 23 and 24; the A/B harness
-(`library/benchmarks/common/attention_dense_strided_ab.py`) has no bias mode yet, so no
-in-tree command re-measures it. hipDNN serves the bias through the `_addb` variants of
+bias request keeps the default geometry. The geometry was measured as a paired A/B of the
+bias geometry against the default one, both with 4-wide bias loads, at D64 and D128, bf16
+and fp16, causal and unmasked, equal long and mid sequence lengths, on a 304-CU gfx942 at
+LLVM 20, 22, 23 and 24 (source: #14904). No in-tree harness re-measures it yet: the A/B
+harness (`library/benchmarks/common/attention_dense_strided_ab.py`) has no bias mode. hipDNN serves the bias through the `_addb` variants of
 `hipkernel:Gfx942AttentionDense` (see the `gfx942_attention_dense` descriptor README).
 
 ## Why a separate kernel (not an arch branch in the gfx950 file)
