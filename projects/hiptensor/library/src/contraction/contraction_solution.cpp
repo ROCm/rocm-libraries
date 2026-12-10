@@ -24,7 +24,9 @@
  *
  *******************************************************************************/
 
+#include <algorithm>
 #include <new>
+#include <optional>
 
 #include "contraction_solution.hpp"
 #include "hash.hpp"
@@ -32,7 +34,39 @@
 
 namespace hiptensor
 {
-    std::array<std::vector<std::size_t>, 8>
+    bool ContractionModeGroups::fitKernels() const
+    {
+        return numM >= 1 && numM <= std::size_t(MaxNumDimsM) && numN >= 1
+               && numN <= std::size_t(MaxNumDimsN) && numK <= std::size_t(MaxNumDimsK);
+    }
+
+    ContractionModeGroups contractionModeGroups(std::vector<int32_t> const& modesA,
+                                                std::vector<int32_t> const& modesB,
+                                                std::vector<int32_t> const& modesD)
+    {
+        auto contains = [](std::vector<int32_t> const& modes, int32_t mode) {
+            return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend();
+        };
+        ContractionModeGroups groups;
+        for(auto mode : modesD)
+        {
+            if(contains(modesA, mode))
+            {
+                groups.numM++;
+            }
+            else if(contains(modesB, mode))
+            {
+                groups.numN++;
+            }
+        }
+        for(auto mode : modesA)
+        {
+            groups.numK += contains(modesB, mode) ? 1 : 0;
+        }
+        return groups;
+    }
+
+    std::optional<std::array<std::vector<std::size_t>, 8>>
         normalizeTensorModes(std::vector<std::size_t> const& a_ms_ks_lengths,
                              std::vector<std::size_t> const& a_ms_ks_strides,
                              std::vector<int32_t> const&     a_ms_ks_modes,
@@ -43,6 +77,37 @@ namespace hiptensor
                              std::vector<std::size_t> const& e_ms_ns_strides,
                              std::vector<int32_t> const&     e_ms_ns_modes)
     {
+        // The tables below hold at most MaxNumDimsM M, MaxNumDimsN N and MaxNumDimsK K modes,
+        // and the padding of the M and N groups copies the stride of the mode before it, so each
+        // of these groups needs a mode. Other problems have no normalized form. A mode that only
+        // one tensor carries is left out if its extent is 1 (it moves no element); otherwise the
+        // problem has no normalized form either.
+        if(a_ms_ks_lengths.size() != a_ms_ks_modes.size()
+           || a_ms_ks_strides.size() != a_ms_ks_modes.size()
+           || b_ns_ks_lengths.size() != b_ns_ks_modes.size()
+           || b_ns_ks_strides.size() != b_ns_ks_modes.size()
+           || e_ms_ns_lengths.size() != e_ms_ns_modes.size()
+           || e_ms_ns_strides.size() != e_ms_ns_modes.size())
+        {
+            return std::nullopt;
+        }
+        auto contains = [](std::vector<int32_t> const& modes, int32_t mode) {
+            return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend();
+        };
+        for(std::size_t i = 0; i < e_ms_ns_modes.size(); i++)
+        {
+            auto mode = e_ms_ns_modes[i];
+            if(!contains(a_ms_ks_modes, mode) && !contains(b_ns_ks_modes, mode)
+               && e_ms_ns_lengths[i] != 1)
+            {
+                return std::nullopt;
+            }
+        }
+        if(!contractionModeGroups(a_ms_ks_modes, b_ns_ks_modes, e_ms_ns_modes).fitKernels())
+        {
+            return std::nullopt;
+        }
+
         std::vector<std::size_t> normal_a_ms_ks_lengths(MaxNumDimsM + MaxNumDimsK, 1);
         std::vector<std::size_t> normal_a_ms_ks_strides(MaxNumDimsM + MaxNumDimsK, 1);
         std::vector<int32_t>     normal_a_ms_ks_modes(MaxNumDimsM + MaxNumDimsK, -1);
@@ -67,10 +132,10 @@ namespace hiptensor
                 normal_a_ms_ks_strides[mOffset] = a_ms_ks_strides[offset];
                 mOffset++;
             }
-            else
-            {
-                auto bIt
+            else if(auto bIt
                     = std::find(b_ns_ks_modes.cbegin(), b_ns_ks_modes.cend(), e_ms_ns_modes[i]);
+                    bIt != b_ns_ks_modes.cend())
+            {
                 auto offset                     = std::distance(b_ns_ks_modes.cbegin(), bIt);
                 normal_b_ns_ks_modes[nOffset]   = b_ns_ks_modes[offset];
                 normal_b_ns_ks_lengths[nOffset] = b_ns_ks_lengths[offset];
@@ -148,7 +213,7 @@ namespace hiptensor
             }
         }
 
-        return {
+        return std::array<std::vector<std::size_t>, 8>{
             normal_a_ms_ks_lengths,
             normal_a_ms_ks_strides,
             normal_b_ns_ks_lengths,
