@@ -5,8 +5,8 @@
  * gfx950 chunkwise KDA & GDN kernel family (prep, fused, scan).
  *
  * Mirrors library/tests/parity/gfx950_kda_chunkwise_emit.py index-for-index:
- *   0..25  valid prep, fused, and scan configs (including all 20 golden cases)
- *   26..77 invalid specs exercising every reachable refusal path
+ *   0..25, 78..81 valid prep, fused, and scan configs (including all 20 golden cases)
+ *   26..77        invalid specs exercising every reachable refusal path
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -223,6 +223,12 @@ static int make_case(long idx, kda_case_t* c)
               f->tile.tile_atom_m = 16;
               f->tile.scan_atom_m = 16);
 
+        /* ---- 78..81: additional valid parity reach ---- */
+        PREP(78, p->name = "custom_kda_prep");
+        PREP(79, p->head_k = 64);
+        PREP(80, p->raw_inputs = true; p->fuse_qk_l2norm = true);
+        FUSED(81, f->prefetch_inputs = false; f->overlay_lds = false);
+
     default:
         return -1;
     }
@@ -238,7 +244,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..77> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..81> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";
