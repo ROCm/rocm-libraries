@@ -46,6 +46,7 @@ _FWD_DIRS = (
     _PROVIDER / "descriptors/rocKE/gfx950_conv_fwd_aot",
     _PROVIDER / "test_descriptors/integration/rocKE/gfx950_conv_fwd_aot_seed",
 )
+_WGRAD_DIR = _PROVIDER / "descriptors/rocKE/gfx950_conv_wgrad_aot"
 _FILE_SIZE_LIMIT = 50 * 1000 * 1000
 #: An architecture with no dgrad engine.
 _NO_ENGINE_ARCH = "gfx90a"
@@ -393,13 +394,14 @@ def test_generated_config_expands_to_one_kernel_per_instance(tmp_path, arch, spe
 
 
 def test_bundle_ids_are_unique_across_the_conv_aot_bundles():
-    """The fwd, seed and every dgrad bundle load into one process: no document or
-    kernel id may repeat across them, KDPs included."""
+    """The fwd, seed, wgrad and every dgrad bundle load into one process: no
+    document or kernel id may repeat across them, KDPs included."""
     dgrad = [shipped_dir(arch) for arch in ARCHES]
     for folder in dgrad:
         assert any((folder / "artifacts").glob("*.kdp.json")), folder
+    assert any(_WGRAD_DIR.glob("*.kdp.json")), _WGRAD_DIR
     ids = {}
-    for folder in (*_FWD_DIRS, *dgrad):
+    for folder in (*_FWD_DIRS, *dgrad, _WGRAD_DIR):
         # A bundle's KDPs are in its DVC artifacts/ folder.
         for path in (*folder.glob("*.json"), *folder.glob("artifacts/*.json")):
             found = json.loads(path.read_text())
