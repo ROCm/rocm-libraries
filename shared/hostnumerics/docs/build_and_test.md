@@ -83,8 +83,8 @@ The installed package exports `roc::hostnumerics-core`, `roc::hostnumerics`
 and `roc::hostnumerics-amd-gpu-layout`. Core is a static library containing the
 generic reshape/permutation API. It also exposes the scalar and logical layout
 headers. The operations target is a static library that provides scalar ULP
-comparison and MX operand allocation, and links Core transitively. Their
-responsibilities, as implementation lands, are:
+comparison, MX operand allocation and storage guard checks, and links Core
+transitively. The targets have these responsibilities:
 
 | Target | Responsibility |
 | --- | --- |

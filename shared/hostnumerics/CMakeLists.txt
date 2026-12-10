@@ -68,6 +68,7 @@ set_target_properties(hostnumerics-core
 add_library(hostnumerics STATIC
     src/comparison_metrics.cpp
     src/mx.cpp
+    src/comparison_sentinel.cpp
 )
 add_library(roc::hostnumerics ALIAS hostnumerics)
 target_link_libraries(hostnumerics PUBLIC roc::hostnumerics-core)
