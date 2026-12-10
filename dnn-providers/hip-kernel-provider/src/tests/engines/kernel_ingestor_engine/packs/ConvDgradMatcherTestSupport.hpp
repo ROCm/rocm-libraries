@@ -52,6 +52,12 @@ inline TensorSpec nhwc(int64_t n, int64_t c, int64_t h, int64_t w)
     return TensorSpec{{n, c, h, w}, {h * w * c, 1, w * c, c}};
 }
 
+/// dims [N, C, H, W] with packed NCHW strides (a filter as KCYX).
+inline TensorSpec nchw(int64_t n, int64_t c, int64_t h, int64_t w)
+{
+    return TensorSpec{{n, c, h, w}, {c * h * w, h * w, w, 1}};
+}
+
 /// A complete backward-data problem: groups divides c and k; the filter holds c / groups
 /// channels; Hi and Wi are dX's.
 struct DgradShape
@@ -298,6 +304,28 @@ inline KernelDefinition tableUploadKernelOf(const conv_dgrad_aot::Target& target
     kernel.metadata["layout"] = std::string("NHWC");
     kernel.metadata["kernel_family"] = int64_t{2};
     kernel.metadata["direct_variant"] = std::string("table_upload");
+    return kernel;
+}
+
+/// The tile-shaped NCHW transpose kernel of vector width @p width in pack @p pack, with the metadata
+/// its bundle's <bundle>_nchw_transpose.kdp.json gives it (omitted fields completed from
+/// the KMD defaults). Its code is read from @p archive, the archive the engine looks its
+/// transposes up in: the conv kernels a test serves NCHW graphs with name the same one.
+inline KernelDefinition nchwTransposeKernelOf(const conv_dgrad_aot::Target& target,
+                                              uint8_t pack,
+                                              int64_t width,
+                                              const std::string& archive)
+{
+    auto kernel = tableUploadKernelOf(target, pack);
+    kernel.kernelId = idOf(0xFFFFFF00U + static_cast<uint32_t>(width), pack);
+    kernel.name
+        = std::string(target.arch) + "_conv_dgrad_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.source.library = archive;
+    kernel.metadata["vector_size_a"] = width;
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.metadata["pipeline"] = std::string("tile");
     return kernel;
 }
 

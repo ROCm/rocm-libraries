@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -16,7 +15,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -43,6 +41,7 @@
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 
 /// @file ConvDgradAotNative.cpp
 /// hipkernel:Gfx950ConvDgradAot and hipkernel:Gfx1250ConvDgradAot: shape-generic AOT
@@ -59,7 +58,9 @@
 ///
 /// Each engine also ships one HIP kernel of its own, ConvDgradTableUpload (kernel_family 2,
 /// direct_variant "table_upload", never matched): an implicit-GEMM dispatch launches it to
-/// write the plan's record tables into the caller's workspace (isTableUpload).
+/// write the plan's record tables into the caller's workspace (isTableUpload), and the
+/// NCHW transposes of ConvNchwTranspose.hpp: an operand the graph holds packed NCHW (W as
+/// KCYX) runs through an NHWC copy in the workspace.
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
@@ -113,7 +114,7 @@ constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "gfx1250_conv_dgrad.dx.uid",
                                 "_gfx1250_conv_dgrad.problem",
                                 &gfx1250ConvDgradAotKpackModuleCache};
-constexpr size_t PROBLEM_TOKEN_SIZE = 18;
+constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 
 struct Binding
 {
@@ -128,6 +129,8 @@ struct MatchedProblem
     dgrad::Problem problem;
     dgrad::Geometry geometry;
     data_objects::DataType dtype;
+    /// How the graph stores dY, W and dX.
+    std::array<conv_aot::Layout, 3> layouts;
 };
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
@@ -137,13 +140,14 @@ const data_objects::TensorAttributes* findTensor(const MatchContext& context, in
     return it == tensors.end() ? nullptr : it->second;
 }
 
-using conv_aot::hasPackedNhwcStrides;
 using conv_aot::hasSpatialRankTwo;
 using conv_aot::isDeviceTensor;
+using conv_aot::packedLayout;
 
 /// The graph contract: one ConvolutionBwdAttributes node on @p engine's architecture (at
 /// its wave size) with FLOAT accumulation, cross-correlation, 2-D symmetric padding, three
-/// distinct device tensors of one 16-bit dtype in packed NHWC, groups = dX.C / W.dims[1]
+/// distinct device tensors of one 16-bit dtype, each packed NHWC or packed NCHW (W as KYXC
+/// or KCYX, through an NHWC copy: conv_nchw), groups = dX.C / W.dims[1]
 /// in [1, 65535] dividing K, and dY's dims equal to the forward output of dX (whose dims
 /// define the problem: several Hi give one Ho under a stride).
 std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchContext& context)
@@ -186,8 +190,14 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* dx = findTensor(context, binding.dx);
     if(binding.dy == binding.w || binding.dy == binding.dx || binding.w == binding.dx
        || !isDeviceTensor(dy) || !isDeviceTensor(w) || !isDeviceTensor(dx)
-       || !hasPackedNhwcStrides(dy) || !hasPackedNhwcStrides(w) || !hasPackedNhwcStrides(dx)
        || dy->data_type() != w->data_type() || dy->data_type() != dx->data_type())
+    {
+        return std::nullopt;
+    }
+    const auto dyLayout = packedLayout(dy);
+    const auto wLayout = packedLayout(w);
+    const auto dxLayout = packedLayout(dx);
+    if(!dyLayout || !wLayout || !dxLayout)
     {
         return std::nullopt;
     }
@@ -223,11 +233,13 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     {
         return std::nullopt;
     }
-    return MatchedProblem{binding, problem, *geometry, dx->data_type()};
+    return MatchedProblem{
+        binding, problem, *geometry, dx->data_type(), {*dyLayout, *wLayout, *dxLayout}};
 }
 
-/// The problem token's value: the binding, the problem in dgrad::Problem's field order, then
-/// the dtype. The geometry is derived from the problem again on reading.
+/// The problem token's value: the binding, the problem in dgrad::Problem's field order, the
+/// dtype, then the layouts of dY, W and dX. The geometry is derived from the problem again
+/// on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
@@ -248,7 +260,10 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
             p.dilationH,
             p.dilationW,
             p.groups,
-            static_cast<int64_t>(matched.dtype)};
+            static_cast<int64_t>(matched.dtype),
+            static_cast<int64_t>(matched.layouts[0]),
+            static_cast<int64_t>(matched.layouts[1]),
+            static_cast<int64_t>(matched.layouts[2])};
 }
 
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
@@ -272,8 +287,15 @@ std::optional<MatchedProblem>
     {
         return std::nullopt;
     }
-    return MatchedProblem{
-        Binding{v[0], v[1], v[2]}, problem, *geometry, static_cast<data_objects::DataType>(v[17])};
+    const auto layout = [](int64_t value) {
+        return value == static_cast<int64_t>(conv_aot::Layout::NCHW) ? conv_aot::Layout::NCHW
+                                                                     : conv_aot::Layout::NHWC;
+    };
+    return MatchedProblem{Binding{v[0], v[1], v[2]},
+                          problem,
+                          *geometry,
+                          static_cast<data_objects::DataType>(v[17]),
+                          {layout(v[18]), layout(v[19]), layout(v[20])}};
 }
 
 template <const Engine& E>
@@ -349,19 +371,7 @@ struct HelperKey
     }
 };
 
-/// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it; empty for a definition built outside a descriptor tree.
-std::string archiveOf(const KernelDefinition& kernel)
-{
-    if(kernel.source.library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
-}
+using conv_nchw::archiveOf;
 
 /// Where the table-upload kernel is looked up: the same archive and the same engine
 /// (its dispatch). It is no rocKE instance, so it has no pack, dtype or identity of its
@@ -531,8 +541,8 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
 /// The KernelPrepareFn registered under the kernel matcher's symbol: the SDK runs it once
 /// per kernel when the engine loads, so matching a graph reads AotPrepared instead of
 /// parsing some sixty metadata fields per kernel. It also files each helper kernel for
-/// the MFMA pipelines to find, and the table-upload kernel for implicit GEMM. Must not
-/// throw.
+/// the MFMA pipelines to find, the table-upload kernel for implicit GEMM, and the NCHW
+/// transposes (conv_nchw::fileTranspose). Must not throw.
 template <const Engine& E>
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
@@ -548,6 +558,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         else if(!instance && isTableUpload(kernel, E.target))
         {
             tableUploadRegistry().add(TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel);
+        }
+        else if(!instance)
+        {
+            conv_nchw::fileTranspose(E.name, E.target.waveSize, kernel);
         }
         return prepared;
     }
@@ -575,12 +589,33 @@ const char* dtypeName(data_objects::DataType dtype)
     return dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
 }
 
+/// The NHWC copies of @p matched's NCHW operands (dY, W, dX), after @p plan's workspace.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan)
+{
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    return conv_nchw::stage(
+        plan.workspaceBytes(),
+        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
+         conv_nchw::Operand{
+             matched.layouts[1], true, p.k, p.c / p.groups, p.y * p.x, g.tensorBytes[1]},
+         conv_nchw::Operand{matched.layouts[2], false, p.n, p.c, p.hi * p.wi, g.tensorBytes[2]}});
+}
+
+/// An instance's plan on NHWC operands and the NHWC copies it runs on.
+struct StagedPlan
+{
+    dgrad::Plan plan;
+    conv_nchw::Staging staging;
+};
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
-/// contract that computes it: the dtype pinned, then the instance's plan, and every
-/// helper the plan launches present in its pack.
+/// contract that computes it: the dtype pinned, then the instance's plan, every helper
+/// the plan launches present in its pack, and a transpose in its engine for every NCHW
+/// operand.
 template <const Engine& E>
-std::optional<dgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
-                                         const KernelDefinition& kernel)
+std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
+                                        const KernelDefinition& kernel)
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
@@ -601,7 +636,12 @@ std::optional<dgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    return plan;
+    auto staging = stagingOf(matched, *plan);
+    if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
+    {
+        return std::nullopt;
+    }
+    return StagedPlan{std::move(*plan), std::move(staging)};
 }
 
 template <const Engine& E>
@@ -630,7 +670,7 @@ double
         return -1.0;
     }
     AotPrepared scratch;
-    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance, *plan);
+    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance, plan->plan);
 }
 
 /// @p message prefixed with @p engine's name.
@@ -852,7 +892,9 @@ public:
                       std::vector<dgrad::Workspace> workspaces,
                       std::optional<IngestorKernelCode> tableUpload,
                       std::vector<TableChunk> tables,
-                      bool zeroDx)
+                      bool zeroDx,
+                      conv_nchw::Staging staging,
+                      std::vector<conv_nchw::PreparedTranspose> transposes)
         : _binding(binding)
         , _bytes(bytes)
         , _steps(std::move(steps))
@@ -860,6 +902,8 @@ public:
         , _tableUpload(std::move(tableUpload))
         , _tables(std::move(tables))
         , _zeroDx(zeroDx)
+        , _staging(std::move(staging))
+        , _transposes(std::move(transposes))
     {
     }
 
@@ -895,6 +939,16 @@ public:
     {
         return _zeroDx;
     }
+    /// The NHWC copies of the graph's NCHW operands, after the plan's regions.
+    const conv_nchw::Staging& staging() const
+    {
+        return _staging;
+    }
+    /// The loaded transpose of each staged operand.
+    const std::vector<conv_nchw::PreparedTranspose>& transposes() const
+    {
+        return _transposes;
+    }
 
 private:
     Binding _binding;
@@ -905,6 +959,8 @@ private:
     std::optional<IngestorKernelCode> _tableUpload;
     std::vector<TableChunk> _tables;
     bool _zeroDx;
+    conv_nchw::Staging _staging;
+    std::vector<conv_nchw::PreparedTranspose> _transposes;
 };
 
 /// Implicit-GEMM kernel launches this plugin has made, over the process: one per batch
@@ -925,15 +981,16 @@ public:
     }
 
     /// The plan's caller workspace: implicit GEMM's record tables (SUB_GEMM), the MFMA
-    /// pipelines' transposed (and reorganized) weights; none for the single-kernel direct
-    /// pipelines. A kernel the graph does not admit needs none: prepare() refuses it.
+    /// pipelines' transposed (and reorganized) weights, then the NHWC copies of the
+    /// graph's NCHW operands; none for the single-kernel direct pipelines on NHWC. A
+    /// kernel the graph does not admit needs none: prepare() refuses it.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(E, context);
         const auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
-        return plan ? static_cast<size_t>(plan->workspaceBytes()) : 0;
+        return plan ? static_cast<size_t>(plan->staging.workspaceBytes) : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -941,8 +998,8 @@ public:
                                               const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(E, context);
-        auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
-        if(!plan)
+        auto staged = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
+        if(!staged)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -950,6 +1007,7 @@ public:
                     E, "graph or packaged kernel does not satisfy the convolution contract"));
         }
         requireBindings(E, bound, matched->binding);
+        auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf<E>(kernel, scratch);
         // Read before the loop below moves each step (and its table) away.
@@ -988,13 +1046,17 @@ public:
             }
             steps.push_back({loadKernel(_loader, context, *helper, step), std::move(step)});
         }
+        auto transposes = conv_nchw::prepareTransposes(
+            _loader, context, E.name, archiveOf(kernel), staged->staging);
         return std::make_unique<PreparedConvDgrad>(matched->binding,
                                                    matched->geometry.tensorBytes,
                                                    std::move(steps),
                                                    std::move(plan->workspaces),
                                                    std::move(tableUpload),
                                                    std::move(tables),
-                                                   plan->zeroDx);
+                                                   plan->zeroDx,
+                                                   std::move(staged->staging),
+                                                   std::move(transposes));
     }
 
     void launch(const Handle& handle,
@@ -1038,24 +1100,27 @@ public:
                               "storage"));
         }
         const auto& workspaces = dgradPrepared.workspaces();
-        if(!workspaces.empty()
+        const auto& staging = dgradPrepared.staging();
+        if((!workspaces.empty() || !staging.operands.empty())
            && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 engineMessage(E, "requires a workspace aligned to 16 bytes"));
         }
-        // Each buffer a step can bind, with its size: the graph tensors and the regions
-        // of the caller's workspace.
+        // Each buffer a step can bind, with its size: the graph tensors (or their NHWC
+        // copies) and the regions of the caller's workspace.
+        const std::array<void*, 3> tensors{dy, w, dx};
+        const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
         const auto region = [&](dgrad::Buffer name) -> std::pair<char*, int64_t> {
             switch(name)
             {
             case dgrad::Buffer::DY:
-                return {static_cast<char*>(dy), bytes[0]};
+                return {static_cast<char*>(operands[0]), bytes[0]};
             case dgrad::Buffer::W:
-                return {static_cast<char*>(w), bytes[1]};
+                return {static_cast<char*>(operands[1]), bytes[1]};
             case dgrad::Buffer::DX:
-                return {static_cast<char*>(dx), bytes[2]};
+                return {static_cast<char*>(operands[2]), bytes[2]};
             default:
                 break;
             }
@@ -1072,11 +1137,14 @@ public:
         };
         // Every step below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
+        conv_nchw::launchTransposes(dgradPrepared.transposes(), stream, true, tensors, workspace);
         if(dgradPrepared.zeroDx())
         {
             // The records leave some dX rows or columns unwritten (a strided problem whose
             // filter misses a residue): _dx_fully_written.
-            checkHip(hipMemsetAsync(dx, 0, static_cast<size_t>(bytes[2]), stream), "dX zero-fill");
+            checkHip(hipMemsetAsync(operands[2], 0, static_cast<size_t>(bytes[2]), stream),
+                     "dX zero-fill");
         }
         // Every launch writes the record tables: the caller may reuse its workspace for
         // anything between launches. Each chunk reaches the device as kernel arguments,
@@ -1153,6 +1221,8 @@ public:
                 implicitLaunchCount().fetch_add(1, std::memory_order_relaxed);
             }
         }
+        // An NCHW dX out of its NHWC copy, after the last step wrote it.
+        conv_nchw::launchTransposes(dgradPrepared.transposes(), stream, false, tensors, workspace);
     }
 
 private:

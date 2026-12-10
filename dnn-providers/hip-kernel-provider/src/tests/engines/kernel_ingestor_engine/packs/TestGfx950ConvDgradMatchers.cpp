@@ -161,27 +161,44 @@ TEST(TestGfx950ConvDgradGraphMatcher, AcceptsBothStorageTypesAndBindsTheBackward
         ASSERT_NE(problem, bound->end());
         const auto* values = std::get_if<std::vector<int64_t>>(&problem->second);
         ASSERT_NE(values, nullptr);
-        // dY, W, dX, then N, C, K, Hi, Wi, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype.
+        // dY, W, dX, then N, C, K, Hi, Wi, Y, X, sH, sW, pH, pW, dH, dW, groups, dtype, then
+        // the layouts of dY, W and dX (0 NHWC).
         EXPECT_EQ(*values,
-                  (std::vector<int64_t>{1,
-                                        2,
-                                        3,
-                                        2,
-                                        32,
-                                        32,
-                                        14,
-                                        14,
-                                        3,
-                                        3,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        1,
-                                        static_cast<int64_t>(dtype)}));
+                  (std::vector<int64_t>{1, 2, 3, 2, 32, 32, 14, 14, 3,
+                                        3, 1, 1, 1, 1,  1,  1,  1,  static_cast<int64_t>(dtype),
+                                        0, 0, 0}));
         EXPECT_EQ(bound->size(), 4U);
+    }
+}
+
+// Each operand may be packed NCHW (W as KCYX) on its own or with the others; the problem
+// token carries each one's layout (1 NCHW), and the problem is the same as in NHWC.
+TEST(TestGfx950ConvDgradGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayouts)
+{
+    const DgradShape shape;
+    for(const auto& layouts : std::vector<std::array<bool, 3>>{
+            {true, false, false}, {false, true, false}, {false, false, true}, {true, true, true}})
+    {
+        auto spec = graphSpec(shape);
+        for(size_t i = 0; i < layouts.size(); ++i)
+        {
+            if(layouts[i])
+            {
+                const auto& dims = spec.tensors[i].dims;
+                spec.tensors[i].strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+            }
+        }
+        const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        const auto& values = std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)));
+        ASSERT_EQ(values.size(), 21U);
+        EXPECT_EQ((std::vector<int64_t>(values.begin() + 3, values.begin() + 17)),
+                  (std::vector<int64_t>{2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}));
+        for(size_t i = 0; i < layouts.size(); ++i)
+        {
+            EXPECT_EQ(values[18 + i], layouts[i] ? 1 : 0) << i;
+        }
     }
 }
 
@@ -271,9 +288,8 @@ TEST(TestGfx950ConvDgradGraphMatcher, RefusesEverythingOutsideTheGraphContract)
              }
          }},
         {"mixed dtypes", [](auto& s) { s.tensors[1].dtype = data_objects::DataType::BFLOAT16; }},
-        {"NCHW dY", [](auto& s) { s.tensors[0].strides = {6272, 196, 14, 1}; }},
-        {"NCHW W", [](auto& s) { s.tensors[1].strides = {288, 9, 3, 1}; }},
-        {"NCHW dX", [](auto& s) { s.tensors[2].strides = {6272, 196, 14, 1}; }},
+        {"padded NCHW dY row", [](auto& s) { s.tensors[0].strides = {7168, 224, 16, 1}; }},
+        {"CHWN W", [](auto& s) { s.tensors[1].strides = {1, 9 * 32, 3 * 32, 32}; }},
         {"padded dX row", [](auto& s) { s.tensors[2].strides = {7168, 1, 512, 32}; }},
         {"virtual dX", [](auto& s) { s.tensors[2].isVirtual = true; }},
         {"8-byte aligned dY", [](auto& s) { s.tensors[0].alignment = 8; }},
@@ -780,6 +796,93 @@ TEST(TestGfx950ConvDgradDispatch, WorkspaceFollowsThePlanAndPrepareReachesCodeLo
     otherBound[std::string(GFX950_CONV_DGRAD_AOT.outputToken)] = int64_t{7};
     EXPECT_THROW(handler.prepare(mfmaFixture.context(), otherBound, kernels[2]),
                  hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+/// An operand the graph holds NCHW runs through an NHWC copy in the caller's workspace,
+/// after the plan's own regions, each copy aligned to 256 bytes; a kernel serves such a
+/// graph only where its engine ships the transposes in the kernel's archive. The plan
+/// itself is the NHWC one.
+TEST(TestGfx950ConvDgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace)
+{
+    // A process-wide registry files transposes by archive: this test's own.
+    const std::string archive = "test_gfx950_conv_dgrad_nchw.kpack";
+    auto kernels = std::vector<KernelDefinition>{kernelOf(implicitEntry(), 60),
+                                                 kernelOf(depthwiseEntry(3, 2), 60),
+                                                 tableUploadKernelOf(dgrad::GFX950, 60)};
+    for(auto& kernel : kernels)
+    {
+        kernel.source.library = archive;
+    }
+    prepare(kernels);
+    const auto& handler = dispatchHandler(GFX950_CONV_DGRAD_AOT);
+    const auto nchwSpec = [](const DgradShape& shape, std::array<bool, 3> layouts) {
+        auto spec = graphSpec(shape);
+        for(size_t i = 0; i < layouts.size(); ++i)
+        {
+            if(layouts[i])
+            {
+                const auto& dims = spec.tensors[i].dims;
+                spec.tensors[i].strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+            }
+        }
+        return spec;
+    };
+
+    // Depthwise 29x27, stride 2: dY 2x64x15x14 (53760 bytes), W 64x1x3x3 (1152), dX
+    // 2x64x29x27 (200448); the direct plan has no workspace of its own.
+    DgradShape depthwise = depthwiseShape(64);
+    depthwise.h = 29;
+    depthwise.w = 27;
+    depthwise.sH = depthwise.sW = 2;
+    const GraphFixture fixture(buildGraph(nchwSpec(depthwise, {true, true, true})),
+                               gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    // No transpose in the kernel's archive yet: not served.
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[1], *bound));
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, kernels[1]), 0U);
+    EXPECT_THROW(handler.prepare(fixture.context(), *bound, kernels[1]),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+
+    std::vector<KernelDefinition> transposes;
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        transposes.push_back(nchwTransposeKernelOf(dgrad::GFX950, 60, width, archive));
+    }
+    prepare(transposes);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[1], *bound));
+    // dY at 0, then dX at 53760. A depthwise filter [64, 1, 3, 3] is the same bytes in KCYX
+    // and KYXC, so it needs no copy.
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, kernels[1]), 53760U + 200448U);
+    try
+    {
+        handler.prepare(fixture.context(), *bound, kernels[1]);
+        ADD_FAILURE() << "preparation loaded a kernel from a missing archive";
+    }
+    catch(const std::exception& error)
+    {
+        // Loading is the first step that can fail: the transposes were all found.
+        const std::string message = error.what();
+        EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
+        EXPECT_EQ(message.find("NCHW transpose"), std::string::npos) << message;
+    }
+
+    // Implicit GEMM, strided, KCYX W and NCHW dX: its 480 bytes of record tables, then W's
+    // copy (32x32x3x3, 18432 bytes) at 512, then dX's (2x32x15x15, 28800 bytes) at 18944.
+    DgradShape strided;
+    strided.h = strided.w = 15;
+    strided.sH = strided.sW = 2;
+    const GraphFixture stridedFixture(buildGraph(nchwSpec(strided, {false, true, true})),
+                                      gfx950Properties());
+    const auto stridedBound = matchesGraph(GFX950_CONV_DGRAD_AOT, stridedFixture.context());
+    ASSERT_TRUE(stridedBound);
+    EXPECT_EQ(handler.workspaceBytes(stridedFixture.context(), *stridedBound, kernels[0]),
+              18944U + 28800U);
+    // The same graph in NHWC needs only the tables.
+    const auto nhwcFixture = fixtureOf(strided);
+    const auto nhwcBound = matchesGraph(GFX950_CONV_DGRAD_AOT, nhwcFixture.context());
+    ASSERT_TRUE(nhwcBound);
+    EXPECT_EQ(handler.workspaceBytes(nhwcFixture.context(), *nhwcBound, kernels[0]), 480U);
 }
 
 /// An implicit-GEMM plan writes its record tables with its engine's table-upload kernel:
