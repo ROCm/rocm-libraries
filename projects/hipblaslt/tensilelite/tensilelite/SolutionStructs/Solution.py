@@ -3981,10 +3981,14 @@ class Solution(collections.abc.Mapping):
       # SIA 4 is remapped to _ScheduleIterAlg 0 upstream, so it is covered here too.
       if state["_ScheduleIterAlg"] not in (0, 1, 2, 3):
         reject(state, printRejectionReason, "ScheduleIterAlg not supported with Stream-K")
+      # A StaticGrid kernel builds the TDM descriptors, the K offset and the loop counter
+      # again for every tile, so without a prefetch its unroll loop is the non-persistent
+      # one. The dynamic work queue paths have not been checked without a prefetch.
       if state["TDMInst"] == 3 and state["PrefetchGlobalRead"] not in (1, 2) \
-          and not state["UseSubtileImpl"]:
+          and not state["UseSubtileImpl"] and state["WorkAssignment"] != "StaticGrid":
         reject(state, printRejectionReason,
-               "Stream-K + TDMInst=3 requires PrefetchGlobalRead in (1, 2)")
+               "TDMInst=3 with WorkAssignment=%s requires PrefetchGlobalRead in (1, 2)"
+               % state["WorkAssignment"])
       if not state["BufferStore"]:
         reject(state, printRejectionReason, "Persistent execution requires BufferStore")
       _validateStreamKMulticast(state, printRejectionReason, isaInfoMap)
