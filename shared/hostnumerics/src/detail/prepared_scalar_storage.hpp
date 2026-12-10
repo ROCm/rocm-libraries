@@ -11,6 +11,7 @@
 #include <type_traits>
 
 #include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics::detail {
 // Internal codecs for offsets in validated storage. The decode target must be
@@ -52,9 +53,29 @@ inline constexpr ScalarConversionOptions operationLoadOptions() {
             FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
 }
 
+inline constexpr ScalarConversionOptions operationStoreOptions(ScalarType destination) {
+    const IntegerOverflow overflow =
+        destination == ScalarType::Int4 || destination == ScalarType::UInt4
+            ? IntegerOverflow::Saturate
+            : IntegerOverflow::ModuloWrap;
+    return {IntegerRounding::TowardZero,     overflow,
+            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
+            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
+}
+
 template <typename Tag, typename Target>
 Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
     return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());
 }
 
+template <typename Tag, typename Source>
+void preparedEncodeScalarKnown(std::span<std::byte> storage, ptrdiff_t offset, Source value) {
+    const uint64_t bits = static_cast<uint64_t>(offset) * Tag::storageBits;
+    const ScalarCode<Tag> code =
+        encodeTensorScalarCode<Tag>(value, operationStoreOptions(Tag::type));
+    if constexpr (std::is_void_v<typename Tag::Storage>)
+        writePackedCode(storage, bits, Tag::storageBits, code);
+    else
+        std::memcpy(storage.data() + static_cast<size_t>(bits / 8), &code, sizeof(code));
+}
 }  // namespace roc::hostnumerics::detail

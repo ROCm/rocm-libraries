@@ -42,6 +42,10 @@ stages.
 - [MX operands](include/roc/hostnumerics/mx.hpp), which allocate packed
   block-scaled data and its scales, with [C++](tests/mx_storage_test.cpp)
   and [Python](python/tests/test_mx_storage.py) examples.
+- [Block dequantization](include/roc/hostnumerics/block_dequantization.hpp),
+  which decodes packed integer or low-precision codes with per-block scales and
+  optional zero points, with [C++](tests/block_dequantization_test.cpp) and
+  [Python](python/tests/test_block_dequantization.py) examples.
 - [Two-of-four metadata](include/roc/hostnumerics/two_of_four_metadata.hpp),
   which packs retained positions into bytes, with a
   [Python example](python/tests/test_two_of_four_metadata.py).

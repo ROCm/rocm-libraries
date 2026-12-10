@@ -3,6 +3,7 @@
 
 #include <nanobind/stl/optional.h>
 
+#include <roc/hostnumerics/block_dequantization.hpp>
 #include <roc/hostnumerics/mx.hpp>
 
 #include "bindings.hpp"
@@ -12,6 +13,19 @@ using namespace nb::literals;
 
 namespace roc::hostnumerics::python_bindings {
 void registerMxBindings(nb::module_& module) {
+    module.def("dequantize_blocks", &dequantizeBlocks, "data"_a, "scales"_a, "block_axis"_a,
+               "block_size"_a, "output_type"_a, "zero_points"_a = nb::none(),
+               R"doc(
+Decode a matrix of codes of at most eight bits whose block_size consecutive
+elements along block_axis share one scale. scales has the data's axes, with the
+blocked extent replaced by the block count. Each result is
+(code - zero_point) * scale computed in Float32, then rounded once to
+output_type: Float16, BFloat16 or Float32. zero_points uses the data type and
+broadcasts to the scale shape. Invalid metadata raises RuntimeError.
+test_block_dequantization.py decodes [0, 7, 15] with zero point 8 and scales
+[2, 0.5] to [-16, -2, 3.5].
+)doc");
+
     nb::class_<MxTensor>(module, "MxTensor", R"doc(
 A rank-two block-scaled operand: packed data, its natural block scales, and the
 block axis and size that associate them.
