@@ -234,11 +234,11 @@ namespace TensileLite
             {
                 using Single    = SingleSolutionLibrary<MyProblem, MySolution>;
                 using BlobCache = SolutionBlobCache<MySolution>;
-                auto                                                    rows = std::make_shared<std::vector<Element>>();
-                std::unordered_set<MySolution const*>                   seenSolutions;
+                auto rows       = std::make_shared<std::vector<Element>>();
+                std::unordered_set<MySolution const*>                         seenSolutions;
                 std::unordered_map<BlobCache const*, std::unordered_set<int>> seenLazy;
-                BlobCache const*                                        lastCache        = nullptr;
-                std::unordered_set<int>*                                lastCacheIndices = nullptr;
+                BlobCache const*                                              lastCache = nullptr;
+                std::unordered_set<int>* lastCacheIndices                               = nullptr;
                 for(auto const& row : table->GetAll())
                 {
                     auto single = dynamic_cast<Single const*>(row.get());

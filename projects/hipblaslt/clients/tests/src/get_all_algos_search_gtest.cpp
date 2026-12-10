@@ -14,12 +14,14 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <set>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <Tensile/AMDGPU.hpp>
@@ -255,6 +257,7 @@ TEST(GetAllAlgosSearch, smoke_ConcurrentSearchesEachVisitEachSolutionOnce)
     for(auto const& solutions : results)
         EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
     EXPECT_EQ(t.counts(), (std::map<int, int>{{7, threads}, {9, threads}}));
+    EXPECT_EQ(t.table->getAllCalls.load(), 1);
 }
 
 // Distinct solutions that happen to share an index (including the default index 0, or lazy leaves
@@ -319,10 +322,9 @@ TEST(GetAllAlgosSearch, smoke_DeduplicatesByResolvedTargetNotBareIndex)
                 ++parsesA;
                 return *data == 0 ? solA : solC;
             });
-        auto cacheB = std::make_shared<Cache>(
-            std::vector<uint8_t>{0},
-            std::unordered_map<int, Cache::Slice>{{0, {0, 1}}},
-            [&](const uint8_t*, size_t) { return solB; });
+        auto cacheB = std::make_shared<Cache>(std::vector<uint8_t>{0},
+                                              std::unordered_map<int, Cache::Slice>{{0, {0, 1}}},
+                                              [&](const uint8_t*, size_t) { return solB; });
 
         struct CountingLazyLibrary : public SingleContractionLibrary
         {
@@ -344,8 +346,8 @@ TEST(GetAllAlgosSearch, smoke_DeduplicatesByResolvedTargetNotBareIndex)
             }
         };
 
-        std::atomic<int> visitsA{0};
-        std::atomic<int> visitsB{0};
+        std::atomic<int>                  visitsA{0};
+        std::atomic<int>                  visitsB{0};
         ContractionProblemMatchingLibrary library;
         library.table = makeTable({std::make_shared<CountingLazyLibrary>(0, cacheA, visitsA),
                                    std::make_shared<CountingLazyLibrary>(0, cacheB, visitsB),
