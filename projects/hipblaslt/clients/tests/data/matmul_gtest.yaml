@@ -624,8 +624,10 @@ Tests:
 - {name: alpha_beta_zero_NaN, category: pre_checkin, precision: *real_precisions,
    function: matmul, transA: N, transB: N, M: 256, N: 128, K:  64, alpha: [ .NaN, 2 ], beta: [ .NaN, 2 ] }
 
-# Special floating-point inputs on 64x64, FP types only. The inf, neg_inf and nan cases exercise
-# check_special_value_consistency(): CPU and GPU must agree on the IEEE class (no Inf->NaN).
+# Special floating-point inputs on 64x64, FP types only. The inf, neg_inf, inf_neg_inf and nan
+# cases exercise check_special_value_consistency(): CPU and GPU must agree on the IEEE class (no
+# Inf->NaN). inf_neg_inf (A = +Inf, B = -Inf) catches a kernel that sums the operand signs instead
+# of multiplying them (ROCM-35432), which A = B fills cannot.
 # The zero and neg_zero cases are ordinary initialization coverage that flows through the normal
 # unit check; the consistency check does not inspect the sign of zero.
 - name: matmul_special_fp_64x64
@@ -638,7 +640,7 @@ Tests:
   transB: N
   alpha: 1.0
   beta: 0.0
-  initialization: [ zero, neg_zero, inf, neg_inf, nan ]
+  initialization: [ zero, neg_zero, inf, neg_inf, nan, inf_neg_inf ]
 
 # ROCM-1545: hipblasLtMatmul with INF inputs and computeType HIPBLAS_COMPUTE_32F_FAST_TF32
 # returns NaN on gfx950 (MI355). This test expects correct behavior (no NaN in output).
