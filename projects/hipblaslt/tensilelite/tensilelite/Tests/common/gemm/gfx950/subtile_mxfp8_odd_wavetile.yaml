@@ -4,15 +4,16 @@
 # MXFP8 subtile kernels with an odd MIWaveTile of 3 or more (gfx950).
 #
 # An odd number of 16-row MMA tiles per wave does not fill whole 32-row MX-scale
-# swizzle groups.  Two schemes serve such a dimension:
+# swizzle groups.  Two schemes serve such a dimension (subtile_mxfp8_skinny.yaml
+# covers the third, one tile per wave):
 #   "perm"     one wave in the dimension: aligned scale reads plus a byte fix-up
 #              for a workgroup that starts in the second half of a group;
 #   "modtile"  two or more waves: each wave owns whole groups and one "mod"
 #              tile behind them, in the global read, the stores and the edge
 #              guards.
 # The kernels below take "perm" on M, on both dimensions and read in pieces
-# (13 tiles), and "modtile" on M, on N and on both, at DepthU 256
-# (single-period, Stream-K), with float32 and bf16 destinations.
+# (13 tiles), and "modtile" on M, on N and on both, at DepthU 128 (dual-period)
+# and DepthU 256 (single-period, Stream-K), with float32 and bf16 destinations.
 # The epilogue vectors (bias, ScaleAlphaVec) of these kernels are in
 # subtile_mxfp8_odd_wavetile_bias_sav.yaml, which needs other data.
 #
@@ -54,7 +55,79 @@ GlobalParameters:
 
 BenchmarkProblems:
   ########################################
-  # 1) float32 destination, DepthU 256 (single-period, PGR1, Stream-K)
+  # 1) float32 destination, DepthU 128 (dual-period, PGR2)
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 5, 5, 1, 1]  # MT80x80    "perm" on M and N
+          - [16, 16, 128, 1, 1, 3, 4, 1, 2]  # MT48x128   "perm" on M
+          - [16, 16, 128, 1, 1, 5, 4, 2, 2]  # MT160x128  "modtile" on M
+          - [16, 16, 128, 1, 1, 4, 5, 2, 2]  # MT128x160  "modtile" on N
+          - [16, 16, 128, 1, 1, 5, 5, 2, 2]  # MT160x160  "modtile" on M and N
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [0]
+        - DepthU: [128]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [160, 160, 1, 384]   # whole 80 / 160 tiles, K = 3 * DepthU
+          - Exact: [368, 304, 1, 352]   # partial last macrotile in M and N, K tail of 96
+          - Exact: [208, 432, 1, 608]   # other tile boundaries, K = 4 * DepthU + 96
+          - Exact: [177, 143, 1, 480]   # sizes that are not a multiple of 16
+          - Exact: [81, 79, 1, 128]     # one element past / short of an 80 tile, K = DepthU
+  ########################################
+  # 2) bf16 destination, DepthU 128
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: true
+      TransposeB: false
+      UseBeta: True
+      Batched: True
+      ActivationFuncCall: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 5, 5, 1, 1]  # MT80x80    "perm" on M and N
+          - [16, 16, 128, 1, 1, 3, 4, 1, 2]  # MT48x128   "perm" on M
+          - [16, 16, 128, 1, 1, 5, 5, 2, 2]  # MT160x160  "modtile" on M and N
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [0]
+        - DepthU: [128]
+        - UseSubtileImpl: [true]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [160, 160, 1, 384]
+          - Exact: [368, 304, 1, 352]
+          - Exact: [177, 143, 1, 480]
+  ########################################
+  # 3) float32 destination, DepthU 256 (single-period, PGR1, Stream-K)
   ########################################
   -
     - # ProblemType
@@ -97,7 +170,7 @@ BenchmarkProblems:
           - Exact: [209, 131, 1, 352]   # sizes that are not a multiple of 16, K = DepthU + 96
           - Exact: [160, 160, 1, 2304]  # few macrotiles, deep K: Stream-K splits a tile's K range
   ########################################
-  # 2) bf16 destination, DepthU 256
+  # 4) bf16 destination, DepthU 256
   ########################################
   -
     - # ProblemType
