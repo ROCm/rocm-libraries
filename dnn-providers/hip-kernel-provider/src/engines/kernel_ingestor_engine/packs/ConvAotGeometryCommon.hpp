@@ -12,7 +12,8 @@
 #include <string_view>
 
 /// @file ConvAotGeometryCommon.hpp
-/// What the conv AOT engines (gfx950 and gfx1250, forward and dgrad) share: launch geometry,
+/// What the conv AOT engines (forward on gfx950 and gfx1250, dgrad on gfx950, gfx942 and
+/// gfx1250) share: the architecture targets, launch geometry,
 /// ceiling and magic-number division, the tensor-size and buffer-overlap checks, the
 /// windowed depthwise kernel's limits and the forward direct kernels' argument block.
 /// Pure helpers with no dependency on one engine's problem shape; each engine's geometry
