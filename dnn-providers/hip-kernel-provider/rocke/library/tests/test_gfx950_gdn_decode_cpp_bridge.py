@@ -215,6 +215,11 @@ class _HeadCount(enum.IntEnum):
         {"gate_kind": "gdn", "lower_bound": fractions.Fraction(10**400, 1)},
         {
             "gate_kind": "kda",
+            "fuse_gate": True,
+            "lower_bound": fractions.Fraction(-5, 2),
+        },
+        {
+            "gate_kind": "kda",
             "fuse_gate": False,
             "lower_bound": fractions.Fraction(10**400, 1),
         },
@@ -226,6 +231,7 @@ class _HeadCount(enum.IntEnum):
         "np_float64_lower_bound",
         "mixed_integral_real",
         "gdn_huge_fraction_lower_bound",
+        "kda_active_fraction_nondefault_lower_bound",
         "kda_nofg_huge_fraction_lower_bound",
     ],
 )
@@ -268,6 +274,21 @@ def test_binding_strict_real_str_and_unexpected_fields():
         native.gfx950_gdn_decode_lower_llvm(
             gdn_decode_spec_to_dict(kda_overflow), "gfx950"
         )
+    # Active KDA fuse_gate=True with underflowing-to-zero negative Fraction rejects identically
+    kda_underflow = GdnDecodeSpec(
+        gate_kind="kda", fuse_gate=True, lower_bound=fractions.Fraction(-1, 10**400)
+    )
+    with pytest.raises(ValueError) as py_uf:
+        build_gdn_decode(kda_underflow, arch="gfx950")
+    with pytest.raises(ValueError) as cpp_uf:
+        native.gfx950_gdn_decode_lower_llvm(
+            gdn_decode_spec_to_dict(kda_underflow), "gfx950"
+        )
+    assert str(cpp_uf.value) == str(py_uf.value)
+    for backend in ("cpp", "both"):
+        with pytest.raises(ValueError) as routed_uf:
+            lower_gdn_decode(kda_underflow, arch="gfx950", backend=backend)
+        assert str(routed_uf.value) == str(py_uf.value)
     assert str(cpp_ovf.value) == str(py_ovf.value)
     with pytest.raises(OverflowError) as cpp_ir_ovf:
         native.gfx950_gdn_decode_serialize_ir(
