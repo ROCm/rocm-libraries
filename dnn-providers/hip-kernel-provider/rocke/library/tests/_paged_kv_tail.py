@@ -6,7 +6,10 @@ A kernel's last KV tile spans keys past the sequence. They are masked to P = 0, 
 so their K/V has to come from the sequence's own blocks. ``poison`` surrounds each sequence with
 hostile data: NaN in the cache slots after its last key, and block-table entries past its own
 blocks (in every row, also of shorter sequences) that point to a NaN block or to a block id far
-outside the cache. The caches are host arrays in the kernel's storage (raw bits for bf16 and fp8),
+outside the cache. The two modes catch different reads. "nan" catches a read that does not fault:
+the NaN it reads reaches O through P @ V. "far" catches a read that faults or hangs, and a
+non-faulting one only if the memory it reads happens to hold a NaN: a finite value read from far
+outside the cache is multiplied by P = 0 and leaves O unchanged. The caches are host arrays in the kernel's storage (raw bits for bf16 and fp8),
 so the NaN is written as the storage type's NaN pattern. A fault poisons the HIP context and an
 out-of-bounds read can also hang, so ``spawn_results`` runs the cases in fresh processes, a few
 at a time (each process holds its own HIP context), each case with its own deadline. Cases that
@@ -59,7 +62,9 @@ def poison(k, v, table, kv_lens, bs, mode, storage):
     """Return the block table padded with hostile entries ("nan": the NaN-filled spare block;
     "far": a block id outside the cache), after filling the unused slots after each sequence's
     last key with NaN ("nan" only). ``k`` and ``v`` are ``[num_blocks, bs, H, D]`` host arrays
-    in ``storage`` (a key of :data:`NAN_BITS`), changed in place."""
+    in ``storage`` (a key of :data:`NAN_BITS`), changed in place. "far" detects a read
+    that faults or hangs, not one that reads a finite value (times P = 0 it leaves O
+    unchanged); "nan" detects the reads that do not fault."""
     spare = k.shape[0] - 1
     if mode == "nan":
         nan = NAN_BITS[storage]
