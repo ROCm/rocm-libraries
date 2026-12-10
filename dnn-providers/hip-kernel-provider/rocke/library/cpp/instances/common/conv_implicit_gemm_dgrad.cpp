@@ -446,7 +446,7 @@ static bool _dgrad_dy_halo_ok(const rocke_dgrad_conv_spec_t* s, char* reason, si
         snprintf(reason,
                  reason_cap,
                  "dy_halo needs the tap-outer K loop (tap_outer_k: stride 1, "
-                 "dilation 1, kpg %% tile_k == 0, no split-K, wave64)");
+                 "kpg %% tile_k == 0, no split-K)");
         return false;
     }
     const int Ho = rocke_conv_problem_ho(p);
@@ -461,6 +461,14 @@ static bool _dgrad_dy_halo_ok(const rocke_dgrad_conv_spec_t* s, char* reason, si
     if(p->Y * p->X == 1)
     {
         snprintf(reason, reason_cap, "dy_halo needs a filter with more than one tap");
+        return false;
+    }
+    if(p->dH != 1 || p->dW != 1)
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "dy_halo needs dilation 1 (the staged range is the tile shifted "
+                 "by whole pixels)");
         return false;
     }
     if(s->halo_max_wo <= 0)
@@ -813,12 +821,12 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(s->tap_outer_k)
     {
         const int kpg = rocke_conv_problem_kpg(p);
-        if(p->sH != 1 || p->sW != 1 || p->dH != 1 || p->dW != 1)
+        if(p->sH != 1 || p->sW != 1)
         {
             snprintf(reason,
                      reason_cap,
-                     "tap_outer_k needs stride 1 and dilation 1 (the filter tap is the "
-                     "plain (y, x) only there)");
+                     "tap_outer_k needs stride 1 (the filter tap is a plain shift of the "
+                     "pixel only there)");
             return false;
         }
         if(s->tile_k <= 0 || kpg % s->tile_k != 0)
@@ -838,11 +846,11 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      "tap_outer_k needs split_k == 1 (a K slice could start mid-tap)");
             return false;
         }
-        if(s->wave_size != 64 || (s->pipeline && strcmp(s->pipeline, "wavelet") == 0))
+        if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
         {
             snprintf(reason,
                      reason_cap,
-                     "tap_outer_k is a wave64 MFMA K loop (the wavelet pipeline has its "
+                     "tap_outer_k is a synchronous K loop (the wavelet pipeline has its "
                      "own K loop)");
             return false;
         }
@@ -3583,12 +3591,17 @@ static rocke_kernel_def_t*
         tr_grp16 = rocke_b_div(b, m16, c4c);
     }
 
+    /* Python emit_mfma_phase's a_row_map (the dY halo loop): rewrites each A
+     * fragment row before its LDS read. NULL everywhere else. */
+    typedef std::function<rocke_value_t*(rocke_value_t*)> a_row_map_fn;
+
     // ---- helper lambda-equivalent: emit WMMA phase from LDS into accs ----
     // Used by both the wavelet and standard K-loop paths.
     auto emit_wmma_phase = [&](rocke_value_t* A_src,
                                rocke_value_t* B_src,
                                rocke_value_t* const* in_accs,
-                               rocke_value_t** out_accs) {
+                               rocke_value_t** out_accs,
+                               const a_row_map_fn* a_row_map) {
         const rocke_arch_layout_map_t* a_map = rocke_mmaop_a_layout(op, b);
         const rocke_arch_layout_map_t* b_map = rocke_mmaop_b_layout(op, b);
         rocke_value_t* a_row_in_atom = NULL;
@@ -3610,6 +3623,24 @@ static rocke_kernel_def_t*
             {
                 rocke_value_t* atom_row
                     = rocke_b_add(b, warp_m_off, rocke_b_const_i32(b, mi * spec->warp_tile_m));
+                if(a_row_map)
+                {
+                    /* The lane's fragment row, mapped as a whole (the dY halo
+                     * shift and its zero-row select). Operands sequenced into
+                     * temporaries in Python's evaluation order. */
+                    rocke_value_t* full_row = rocke_b_add(b, atom_row, a_row_in_atom);
+                    rocke_value_t* mapped = (*a_row_map)(full_row);
+                    rocke_value_t* zero_base = rocke_b_const_i32(b, 0);
+                    a_rows[mi] = rocke_conv_emit_frag_smem_load(b,
+                                                                A_src,
+                                                                mapped,
+                                                                a_k_in_atom,
+                                                                zero_base,
+                                                                k_tile_base,
+                                                                a_per_lane,
+                                                                smem_dtype);
+                    continue;
+                }
                 a_rows[mi] = rocke_conv_emit_frag_smem_load(b,
                                                             A_src,
                                                             a_row_in_atom,
@@ -3888,7 +3919,7 @@ static rocke_kernel_def_t*
             {
                 dy_tctx.k_off = rocke_b_const_i32(b, it * block_k);
                 w_tctx.k_off = rocke_b_const_i32(b, it * block_k);
-                emit_wmma_phase(A_smem, B_smem, current_accs, new_accs_wv);
+                emit_wmma_phase(A_smem, B_smem, current_accs, new_accs_wv, NULL);
                 for(int i = 0; i < num_accs; i++)
                     current_accs[i] = new_accs_wv[i];
                 rocke_b_sync(b); /* barrier_A */
@@ -3897,7 +3928,7 @@ static rocke_kernel_def_t*
             /* tail MFMA -- no barriers */
             dy_tctx.k_off = rocke_b_const_i32(b, (wavelet_K_iters - 1) * block_k);
             w_tctx.k_off = rocke_b_const_i32(b, (wavelet_K_iters - 1) * block_k);
-            emit_wmma_phase(A_smem, B_smem, current_accs, new_accs_wv);
+            emit_wmma_phase(A_smem, B_smem, current_accs, new_accs_wv, NULL);
             for(int i = 0; i < num_accs; i++)
                 current_accs[i] = new_accs_wv[i];
 
@@ -3976,7 +4007,6 @@ static rocke_kernel_def_t*
     // ---- MFMA phase (shared by every synchronous K loop below) ----
     // Emits exactly the ops of the former inline loop body, so a spec with
     // a single K loop lowers byte-identically.
-    typedef std::function<rocke_value_t*(rocke_value_t*)> a_row_map_fn;
     auto emit_mfma_phase_src = [&](rocke_value_t* const* in_vars,
                                    rocke_value_t** new_accs,
                                    rocke_value_t* B_src,
@@ -4066,7 +4096,7 @@ static rocke_kernel_def_t*
         }
         else if(is_wmma)
         {
-            emit_wmma_phase(A_smem, B_src, in_vars, new_accs);
+            emit_wmma_phase(A_smem, B_src, in_vars, new_accs, a_row_map);
         }
         else
         {
@@ -4324,6 +4354,10 @@ static rocke_kernel_def_t*
         rocke_value_t* c_cs = c_cstride;
         rocke_value_t* c_taps = rocke_b_mul(b, c_Y, c_X);
         rocke_value_t* c_yxc = rocke_b_mul(b, c_taps, c_cs);
+        /* Built for a dilated problem: the dilation is read at run time (the
+         * binary serves every dilation; the AOT identity records 0). A
+         * dilation-1 build emits exactly the former loop. */
+        const bool tap_dilated = (p->dH != 1 || p->dW != 1);
 
         tap_dy_ctx_t tdy;
         tdy.block_m_off = block_m_off_v;
@@ -4347,6 +4381,13 @@ static rocke_kernel_def_t*
             rocke_value_t* ydot = rocke_b_div(b, tap, c_X);
             rocke_value_t* ydot_x = rocke_b_mul(b, ydot, c_X);
             rocke_value_t* xdot = rocke_b_sub(b, tap, ydot_x);
+            if(tap_dilated)
+            {
+                /* A dilated binary: tap (y, x) shifts the pixel by (pH - y*dH,
+                 * pW - x*dW), the dilation a kernarg. */
+                ydot = rocke_b_mul(b, ydot, ctx.p_dH);
+                xdot = rocke_b_mul(b, xdot, ctx.p_dW);
+            }
             tdy.dh = rocke_b_sub(b, ctx.p_pH, ydot);
             tdy.dw = rocke_b_sub(b, ctx.p_pW, xdot);
             rocke_value_t* dh_wo = rocke_b_mul(b, tdy.dh, c_Wo);
