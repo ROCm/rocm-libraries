@@ -69,8 +69,6 @@ struct Engine
     std::string_view scoreSymbol;
     std::string_view dispatchSymbol;
     /// The packs of split-C kernels (make_conv_aot_config.SPLIT_C_DISPATCH): two launches.
-    /// The gfx942 catalog has no split-C kernels and no UDD names its symbol; it is
-    /// registered anyway so both engines share one registration path.
     std::string_view splitCDispatchSymbol;
     std::string_view xToken;
     std::string_view wToken;
@@ -323,15 +321,19 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 /// The problem graphMatches resolved for @p context, read back from @p bound: the SDK
 /// passes every kernel matcher what graph_match bound for that same context. Falls back
 /// to matching the graph when the token is absent, as for a caller with no graph match.
-std::optional<MatchedProblem>
-    matchedFromBound(const Engine& engine, const MatchContext& context, const BoundTokens& bound)
+/// Templated over the engine so the lookup key is one static string per instantiation:
+/// this runs per kernel per graph on the matching hot path.
+template <const Engine& E>
+std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
+                                               const BoundTokens& bound)
 {
-    const auto it = bound.find(std::string(engine.problemToken));
+    static const std::string key(E.problemToken);
+    const auto it = bound.find(key);
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
     if(values == nullptr || values->size() != 18)
     {
-        return matchProblem(engine, context);
+        return matchProblem(E, context);
     }
     const auto& v = *values;
     const conv::Problem problem{
@@ -885,7 +887,7 @@ bool aotKernelMatches(const MatchContext& context,
                       const BoundTokens& bound,
                       const KernelDefinition& kernel)
 {
-    const auto matched = matchedFromBound(E, context, bound);
+    const auto matched = matchedFromBound<E>(context, bound);
     return matched && aotKernelFits(E, *matched, kernel).has_value();
 }
 
@@ -894,7 +896,8 @@ double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
     // Deterministic fallback only. Only kernels the kernel matcher admitted are scored,
-    // so a refusal here is a contract violation, ranked last (-1). A depthwise direct
+    // so a refusal here is a contract violation, ranked last (-1); aotKernelFits already
+    // refuses a windowed-depthwise kernel on an engine that does not launch it. A depthwise direct
     // instance (std, spatial, tiled, col) ranks above every
     // implicit-GEMM one (conv::aotInstanceScore stays in [0, 2)), the default direct arm
     // first: implicit GEMM leaves most lanes idle on one channel per group. An instance
@@ -906,7 +909,7 @@ double
     // implicit-GEMM instance (and above a refusal): an unbenchmarked plan keeps serving
     // implicit GEMM wherever it can, and the direct kernels are chosen by benchmarking,
     // a recorded winner, the kernel_family knob, or where nothing else serves.
-    const auto matched = matchedFromBound(E, context, bound);
+    const auto matched = matchedFromBound<E>(context, bound);
     AotPrepared scratch;
     const auto& instance = preparedOf(kernel, scratch).instance;
     const auto launch = matched && instance ? aotInstanceLaunch(*matched, *instance) : std::nullopt;
@@ -916,10 +919,6 @@ double
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
     {
-        if(direct->variant == conv::DirectVariant::WIN && !E.windowedDepthwise)
-        {
-            return -1.0;
-        }
         // win packages both a pure-depthwise arm (cpg == 1, which competes with
         // std/spatial/tiled/col) and a grouped one (cpg a multiple of 8): only the
         // former is pure depthwise.
