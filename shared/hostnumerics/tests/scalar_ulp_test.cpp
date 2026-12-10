@@ -6,6 +6,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <stdexcept>
 
 #include <roc/hostnumerics/comparison.hpp>
 #include <roc/hostnumerics/scalar_type.hpp>
@@ -46,7 +47,27 @@ TEST(ScalarUlp, SmallFloatEncodings) {
             << scalarTypeName(type);
     }
     EXPECT_EQ(encodedUlpDistance(1.0, 1.5, ScalarType::Float4E2M1), 1.0);
+    EXPECT_EQ(encodedUlpDistance(1.0, 2.0, ScalarType::E4M3), 8.0);
     EXPECT_EQ(encodedUlpDistance(1.0, 2.0, ScalarType::E5M3), 8.0);
+}
+
+TEST(ScalarUlp, UnsignedSmallFloatNegativeInputs) {
+    using namespace roc::hostnumerics;
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    for (const ScalarType type : {ScalarType::E4M3, ScalarType::E5M3}) {
+        SCOPED_TRACE(scalarTypeName(type));
+        EXPECT_EQ(encodedUlpDistance(-1.0, 1.0, type), infinity);
+        EXPECT_EQ(encodedUlpDistance(1.0, -1.0, type), infinity);
+        EXPECT_EQ(encodedUlpDistance(-1.0, 0.0, type), infinity);
+        EXPECT_EQ(encodedUlpDistance(-2.0, -1.0, type), infinity);
+        EXPECT_EQ(encodedUlpDistance(-tiny, 0.0, type), infinity);
+        EXPECT_EQ(encodedUlpDistance(-1.0, -1.0, type), 0.0);
+        EXPECT_EQ(encodedUlpDistance(-0.0, 0.0, type), 0.0);
+    }
+    // Encoded 1.0 is 0x38 (56) in E4M3 and 0x78 (120) in E5M3; -0.0 encodes as 0.
+    EXPECT_EQ(encodedUlpDistance(-0.0, 1.0, ScalarType::E4M3), 56.0);
+    EXPECT_EQ(encodedUlpDistance(-0.0, 1.0, ScalarType::E5M3), 120.0);
 }
 
 TEST(ScalarUlp, ExponentOnlyFallback) {
@@ -90,6 +111,12 @@ TEST(ScalarUlp, IntegralAndNonFiniteInputs) {
     EXPECT_EQ(ulpMantissaBits(ScalarType::ComplexFloat64), 52);
 
     const double infinity = std::numeric_limits<double>::infinity();
+    const double quietNaN = std::numeric_limits<double>::quiet_NaN();
     EXPECT_EQ(ulpDistance(infinity, infinity, 23), 0.0);
+    EXPECT_EQ(ulpDistance(infinity, -infinity, 23), infinity);
+    EXPECT_EQ(ulpDistance(quietNaN, quietNaN, 23), infinity);
     EXPECT_EQ(encodedUlpDistance(1.0, infinity, ScalarType::Float32), infinity);
+    EXPECT_EQ(encodedUlpDistance(quietNaN, quietNaN, ScalarType::Float32), infinity);
+    EXPECT_THROW((void)encodedUlpDistance(1.0, 2.0, ScalarType::Count), std::runtime_error);
+    EXPECT_THROW((void)encodedUlpDistance(1.0, 1.0, ScalarType::Count), std::runtime_error);
 }

@@ -6,9 +6,12 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
+#include <string>
 
 #include <roc/hostnumerics/comparison.hpp>
 #include <roc/hostnumerics/detail/small_float.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
 
 namespace roc::hostnumerics {
 namespace {
@@ -66,6 +69,10 @@ double ulpDistance(double exact, double approximation, int mantissaBits) {
 }
 
 double encodedUlpDistance(double exact, double approximation, ScalarType type) {
+    if (!isConcreteScalarType(type)) {
+        throw std::runtime_error(
+            "Invalid ScalarType: " + std::to_string(static_cast<unsigned>(type)) + ".");
+    }
     if (exact == approximation) return 0.0;
     if (!std::isfinite(exact) || !std::isfinite(approximation))
         return std::numeric_limits<double>::infinity();
@@ -77,6 +84,10 @@ double encodedUlpDistance(double exact, double approximation, ScalarType type) {
         } else if constexpr (scalar == ScalarType::E8M0 || scalar == ScalarType::E8M0Zero) {
             return ulpDistance(exact, approximation, ulpMantissaBits(scalar));
         } else {
+            if constexpr (!scalarTypeInfo(scalar).isSigned) {
+                if (exact < 0.0 || approximation < 0.0)
+                    return std::numeric_limits<double>::infinity();
+            }
             const uint64_t a = orderedEncoding<scalar>(exact);
             const uint64_t b = orderedEncoding<scalar>(approximation);
             return static_cast<double>(a >= b ? a - b : b - a);

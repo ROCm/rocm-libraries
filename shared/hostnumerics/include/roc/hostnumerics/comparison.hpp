@@ -24,6 +24,9 @@ double ulpDistance(double exact, double approximation, int mantissaBits);
 /// Boolean types use absolute difference on the supplied values. E8M0 and
 /// E8M0Zero use ulpDistance with zero fraction bits.
 /// Uses the same non-finite input rules as ulpDistance.
+/// For unsigned formats that encode values (E4M3 and E5M3), negative zero is
+/// treated as zero and unequal pairs containing a negative input give infinity.
+/// Invalid ScalarType values throw std::runtime_error.
 ///
 /// For FP32 1.5 and its next representable value, ulpDistance gives 0.5 and
 /// encodedUlpDistance gives 1. See ScalarUlpTutorial for the executable example.
