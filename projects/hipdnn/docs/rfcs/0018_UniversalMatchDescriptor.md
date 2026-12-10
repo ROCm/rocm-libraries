@@ -492,8 +492,9 @@ Not yet built. No criteria compiler, root-opcode index, or `$kernel.*` memoizati
 engine's `KernelIngestorStateManager` caches its catalog on `CatalogKey` (`MatchContext.hpp`): the
 graph id and the device id. The key has no descriptor-inventory generation. The gfx942
 `attention_dense` figures in this section (2,710 kernels and the figures derived from them) are
-design estimates; no gfx942 `attention_dense` descriptors ship. The shipped attention catalogs are
-`hipkernel:Gfx950AttentionDense` (972 kernels) and `hipkernel:Gfx1151WmmaAttention`.
+design estimates, not the shipped gfx942 catalog. The shipped catalogs and their kernels are the
+generated pack censuses under `dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/`
+(for example `TestGfx950AttentionDensePacks.cpp`).
 
 Both halves are authored as text and compiled once into in-memory structures. The pattern's
 compilation, and the root-opcode index that prunes engines before any pattern runs, belong to the

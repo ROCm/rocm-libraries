@@ -36,8 +36,8 @@ listed. Other GPU tests added after the inventory are not listed here.
 - [Full attention shape matrix](#full-attention-shape-matrix)
 - [Full recurrent shape matrix](#full-recurrent-shape-matrix)
 
-The matrices contain 236 attention and 109 recurrent configuration/shape rows.
-They describe source declarations, including cases that skip in the observed CI.
+The matrices' configuration/shape rows describe source declarations, including
+cases that skip in the observed CI.
 
 Rows are not unique shapes or pytest pass counts. Binary-reuse tests have two
 shape rows; the gfx942 references intentionally duplicate existing cohort
