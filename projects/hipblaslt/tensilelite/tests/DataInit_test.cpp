@@ -29,11 +29,12 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 #ifdef _OPENMP
 #include <omp.h>
@@ -1563,6 +1564,68 @@ TEST(DataInitializationMafPointerArray, Maf2_0SeedsEachBatchLikeHipblaslt)
     }
 }
 
+// As Maf2_0SeedsEachBatchLikeHipblaslt for Maf2_1: batch b of each tensor equals a Maf2_1 fill of
+// one batch with seed index tensor + 3 * b. The first A value of batch 1 is recomputed from
+// hipBLASLt's maf2_1 seed, 1713573849 + 2^30 + 32 * (abc + 3 * batch) (thread 0 starts at
+// element 0 for any thread count), independently of initArrayMaf2_1.
+TEST(DataInitializationMafPointerArray, Maf2_1SeedsEachBatchLikeHipblaslt)
+{
+    using namespace TensileLite::Client;
+    auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
+    for(auto const* name : {"type",
+                            "a-type",
+                            "b-type",
+                            "c-type",
+                            "d-type",
+                            "alpha-type",
+                            "beta-type",
+                            "compute-input-type-A",
+                            "compute-input-type-B",
+                            "f32-xdl-math-op",
+                            "activation-compute-type"})
+        setOption(args, name, rocisa::DataType::Double);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{4, 3, 2, 5}});
+    setOption(args, "batch-mode", 1);
+    for(auto const* name : {"init-a", "init-b", "init-c"})
+        setOption(args, name, InitMode::Maf2_1);
+    ClientProblemFactory factory(args);
+    CPUInputProbe        dataInit(args, factory);
+    auto const&          gemm = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+    ASSERT_EQ(gemm.batchMode(), ContractionProblemGemm::BATCHMODE::POINTER_ARRAY);
+    dataInit.initializeCPUInputs(gemm);
+
+    auto const& batch = gemm.batchIndices().at(0);
+    for(int tensor : {ContractionProblemGemm::TENSOR::A,
+                      ContractionProblemGemm::TENSOR::B,
+                      ContractionProblemGemm::TENSOR::C})
+    {
+        auto const&  desc = gemm.tensors()[tensor];
+        size_t const dim  = tensor == ContractionProblemGemm::TENSOR::A   ? batch.a
+                            : tensor == ContractionProblemGemm::TENSOR::B ? batch.b
+                                                                          : batch.c;
+        ASSERT_EQ(desc.sizes()[dim], 2u);
+        size_t const batchElements = desc.totalAllocatedElements() - desc.strides()[dim];
+        auto const   bytes         = dataInit.cpuBytes(
+            tensor, rocisa::DataType::Double, desc.totalAllocatedElements() * sizeof(double));
+        std::vector<double> data(desc.totalAllocatedElements());
+        std::memcpy(data.data(), bytes.data(), bytes.size());
+        for(size_t b = 0; b < 2; b++)
+        {
+            std::vector<double> expected(batchElements);
+            DataInitialization::initArrayMaf2_1(expected.data(), batchElements, tensor + 3 * b);
+            std::vector<double> const got(data.begin() + b * desc.strides()[dim],
+                                          data.begin() + b * desc.strides()[dim] + batchElements);
+            EXPECT_EQ(got, expected) << "tensor " << tensor << " batch " << b;
+            if(tensor == ContractionProblemGemm::TENSOR::A && b == 1)
+            {
+                std::mt19937                           gen(1713573849u + 0x40000000u + 32u * 3u);
+                std::uniform_real_distribution<double> dist(-1.0, 1.0);
+                EXPECT_EQ(got[0], dist(gen));
+            }
+        }
+    }
+}
+
 // The per-batch byte offset must be exact past 2^24 elements. A batch stride of 2^24 + 3 FP8
 // elements rounds to 2^24 + 4 in float, which would leave batch 1's first byte unwritten and
 // write one byte past the allocation; the CPU copy carries a sentinel tail to see that.
@@ -2826,7 +2889,8 @@ TEST(VaryMXScaleFreeTiles, SkipsMafScales)
     EXPECT_FALSE(dt::shouldVaryMXScaleFreeTiles(InitMode::Random, InitMode::Random, 1, true));
     EXPECT_FALSE(dt::shouldVaryMXScaleFreeTiles(InitMode::Random, InitMode::Random, 2, false));
     // MAF data keeps its prescribed scales (e.g. MAF1.0's 0x7E would become 0x7C).
-    for(auto mode : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale})
+    for(auto mode :
+        {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale, InitMode::Maf2_1})
         EXPECT_FALSE(dt::shouldVaryMXScaleFreeTiles(mode, InitMode::Random, 2, true))
             << TensileLite::Client::ToString(mode);
 }
@@ -2838,7 +2902,8 @@ TEST(DownsampleMXScaleFreeDim, MafKeepsTheFirstScaleOfEachTile)
     using TensileLite::Client::InitMode;
     EXPECT_TRUE(dt::takeMXScaleTileMax(InitMode::Random, true));
     EXPECT_FALSE(dt::takeMXScaleTileMax(InitMode::Random, false));
-    for(auto mode : {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale})
+    for(auto mode :
+        {InitMode::Maf1_0, InitMode::Maf2_0, InitMode::Maf2_0UnitScale, InitMode::Maf2_1})
     {
         EXPECT_FALSE(dt::takeMXScaleTileMax(mode, true)) << TensileLite::Client::ToString(mode);
         std::vector<uint8_t> const src = {0x70, 0x80, 0x85, 0x75}; // 2 tiles x 2 rows, 1 K-block
@@ -3338,6 +3403,38 @@ TEST(Maf2_1Init, UniformRepeatableAndPerTensor)
     double const mean = sum / n;
     EXPECT_NEAR(mean, 0.0, 0.01);
     EXPECT_NEAR(sumSq / n - mean * mean, 1.0 / 3.0, 0.01);
+}
+
+// Maf2_1 rounds each double draw once to BF16. The Double fill of the same tensor draws the same
+// values, so every BF16 element must equal its double rounded to nearest even, computed here
+// without going through float. About one draw in 2^17 lands where rounding to float first
+// changes the result; 4M draws hit a few dozen, and must hit one or the check proves nothing.
+TEST(Maf2_1Init, RoundsOnceToBF16)
+{
+    using TensileLite::Client::DataInitialization;
+    size_t const                       n = size_t(1) << 22;
+    std::vector<double>                d(n);
+    std::vector<TensileLite::BFloat16> bf(n);
+    DataInitialization::initArrayMaf2_1(d.data(), n, ContractionProblemGemm::TENSOR::A);
+    DataInitialization::initArrayMaf2_1(bf.data(), n, ContractionProblemGemm::TENSOR::A);
+    // Nearest even with 8 significant bits; dividing by a power of two is exact.
+    auto bf16 = [](double v) {
+        if(v == 0)
+            return v;
+        double const ulp = std::ldexp(1.0, std::ilogb(v) - 7);
+        return std::nearbyint(v / ulp) * ulp;
+    };
+    size_t wrong = 0, viaFloatDiffers = 0;
+    for(size_t k = 0; k < n; k++)
+    {
+        double const once = bf16(d[k]);
+        if(static_cast<double>(float(bf[k])) != once)
+            wrong++;
+        if(bf16(static_cast<float>(d[k])) != once)
+            viaFloatDiffers++;
+    }
+    EXPECT_EQ(wrong, 0u);
+    EXPECT_GT(viaFloatDiffers, 0u);
 }
 
 TEST(Maf2_1Init, UnsupportedTypesThrow)

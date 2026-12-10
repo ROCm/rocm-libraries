@@ -170,7 +170,7 @@ namespace TensileLite
         static bool IsMaf(InitMode const& mode)
         {
             return mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
-                   || mode == InitMode::Maf2_0UnitScale;
+                   || mode == InitMode::Maf2_0UnitScale || mode == InitMode::Maf2_1;
         }
 
         // Whether `elements` values of `dataType` fill whole bytes. Sub-byte types are packed back
@@ -1072,8 +1072,8 @@ namespace TensileLite
             }
 
             // Maf2_1 draws U[-1, 1] with Maf2_0's seeding scheme from its own base, 2^30 above
-            // Maf2_0's (as hipBLASLt's maf2_1), so the two never share a stream. Conversion as in
-            // initArrayMaf2_0.
+            // Maf2_0's (as hipBLASLt's maf2_1), so the two never share a stream. Each draw is made
+            // in double and rounded once to T (roundMaf1_0), as in initArrayMaf2_0.
             template <typename T>
             static void initArrayMaf2_1(T* array, size_t elements, size_t tensorIndex)
             {
@@ -1093,7 +1093,7 @@ namespace TensileLite
                         std::uniform_real_distribution<double> dist(-1.0, 1.0);
 #pragma omp for schedule(static)
                         for(size_t i = 0; i < elements; i++)
-                            array[i] = static_cast<T>(dist(gen));
+                            array[i] = roundMaf1_0<T>(dist(gen));
                     }
                 }
                 else
