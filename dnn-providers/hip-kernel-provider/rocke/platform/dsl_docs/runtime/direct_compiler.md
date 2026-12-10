@@ -97,7 +97,7 @@ Not lowered on gfx1201: memory fences (gfx12 has no `buffer_gl0_inv` /
 compares, which gfx12 dropped. On any target, a kernel written for a wider wave
 is refused where its IR uses a recognized pattern: a `tile.ds_bpermute` whose
 source lane combines `tile.lane_id()` or `gpu.thread_id` (`^`, `+` or `|`) with
-a constant at or past the target's wave size (`target/gfx12/lanes.rs`); other
+a constant at or past the target's wave size (`rir/lanes.rs`); other
 computed `ds_bpermute` addresses are not statically analyzed. gfx1201's SGPR
 spill and LDS swizzle models are gfx1151's.
 

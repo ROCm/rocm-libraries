@@ -18,6 +18,7 @@ mod idioms;  // W15 climb r0 fix: SWAR popcount -> v_bcnt (`nopopcount` debug fl
 pub mod isa;
 mod hashcons;
 pub mod isel;
+pub mod lanes;
 mod loadorder;
 pub mod lds_swizzle;
 pub mod mir;
@@ -1409,7 +1410,7 @@ fn compile_with(
         crate::target::gfx9::cpol::take_nontemporal(&mut kernel);
     }
     validate::kernel(&kernel)?;
-    crate::target::gfx12::lanes::check(&kernel)?;
+    lanes::check(&kernel)?;
     let (mut lds, lds_size) = analysis::lds_layout(&kernel);
     validate::lds_pool(lds_size, target.info())?;
     laps.lap("parse");
