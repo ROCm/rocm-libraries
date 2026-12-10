@@ -798,6 +798,16 @@ rocke_value_t* rocke_b_global_flag_wait_ge_bounded(rocke_ir_builder_t* b,
     if(strcmp(ordering, "acquire") && strcmp(ordering, "monotonic"))
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "unknown flag wait ordering '%s'", ordering);
+    if(max_polls->op && max_polls->op->opcode == ROCKE_OP_ARITH_CONSTANT)
+    {
+        int64_t mp = 0;
+        if(rocke_attr_get_int(&max_polls->op->attrs, "value", &mp) && mp < 1)
+            return (rocke_value_t*)rocke_i_set_err(
+                b,
+                ROCKE_ERR_VALUE,
+                "global_flag_wait_ge_bounded: constant max_polls must be >= 1, got %lld",
+                (long long)mp);
+    }
     ops[0] = ptr;
     ops[1] = idx;
     ops[2] = expect;

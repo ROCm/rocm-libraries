@@ -4702,6 +4702,13 @@ class IRBuilder:
         self-contained loop) but gives up after ``max_polls`` polls. Returns
         the last observed flag value, so the caller detects a timeout with
         ``result < expect`` and can raise an error flag instead of hanging.
+
+        Contract, identical in every lowerer: the flag is loaded at least once
+        (the loop is do-while), so the result is always the last value read;
+        ``max_polls`` only bounds the number of *further* polls after the
+        first, and a value ``<= 1`` means a single poll. A constant
+        ``max_polls < 1`` is refused here as a likely mistake; a runtime value
+        below 1 behaves as 1.
         """
         _check_flag_ptr("global_flag_wait_ge_bounded", ptr)
         for what, v in (("expect", expect), ("max_polls", max_polls), ("idx", idx)):
@@ -4713,6 +4720,16 @@ class IRBuilder:
             raise ValueError(f"unknown flag scope {scope!r}")
         if ordering not in ("acquire", "monotonic"):
             raise ValueError(f"unknown flag wait ordering {ordering!r}")
+        mp_def = max_polls.op
+        if (
+            mp_def is not None
+            and mp_def.name == "arith.constant"
+            and int(mp_def.attrs["value"]) < 1
+        ):
+            raise ValueError(
+                "global_flag_wait_ge_bounded: constant max_polls must be >= 1, "
+                f"got {int(mp_def.attrs['value'])}"
+            )
         return self._op(
             "memref.global_flag_wait_ge_bounded",
             [ptr, idx, expect, max_polls],

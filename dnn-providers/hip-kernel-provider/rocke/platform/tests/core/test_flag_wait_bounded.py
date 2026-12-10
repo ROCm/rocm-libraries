@@ -4,7 +4,8 @@
 """``global_flag_wait_ge_bounded`` and the ``scope`` of ``global_atomic_add``.
 
 Builder refusals, verifier errors, HIP and LLVM text. A bounded wait always
-polls at least once (``max_polls <= 0`` still loads the flag), in both lowerers.
+polls at least once and returns the last value read, in both lowerers; a
+constant ``max_polls < 1`` is refused by the builder.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 from rocke.core.verify import verify
 
 
-def _kernel(*, scope="agent", ordering="acquire"):
+def _kernel(*, scope="agent", ordering="acquire", max_polls=1000):
     b = IRBuilder("flag_wait_probe")
     b.kernel.attrs["max_workgroup_size"] = 64
     flags = b.param("flags", PtrType(I32, "global"))
@@ -27,7 +28,7 @@ def _kernel(*, scope="agent", ordering="acquire"):
         flags,
         b.const_i32(0),
         b.const_i32(2),
-        b.const_i32(1000),
+        b.const_i32(max_polls),
         scope=scope,
         ordering=ordering,
     )
@@ -47,6 +48,36 @@ def test_builder_refuses_bad_operands_and_attrs():
         b.global_flag_wait_ge_bounded(flags, one, one, b.const_f32(1.0))
     with pytest.raises(ValueError, match="atomic scope"):
         b.global_atomic_add(flags, one, one, scope="galaxy")
+
+
+@pytest.mark.parametrize("max_polls", [0, -3])
+def test_builder_refuses_a_non_positive_constant_max_polls(max_polls):
+    b = IRBuilder("refuse_polls")
+    flags = b.param("flags", PtrType(I32, "global"))
+    one = b.const_i32(1)
+    with pytest.raises(ValueError, match="constant max_polls must be >= 1"):
+        b.global_flag_wait_ge_bounded(flags, one, one, b.const_i32(max_polls))
+
+
+def test_builder_accepts_one_poll_and_a_runtime_max_polls():
+    b = IRBuilder("accept_polls")
+    flags = b.param("flags", PtrType(I32, "global"))
+    polls = b.param("polls", I32)  # a runtime value <= 0 still polls once
+    one = b.const_i32(1)
+    b.global_flag_wait_ge_bounded(flags, one, one, b.const_i32(1))
+    b.global_flag_wait_ge_bounded(flags, one, one, polls)
+
+
+@pytest.mark.parametrize("max_polls", [1, 7])
+def test_one_poll_budget_is_the_same_in_both_lowerers(max_polls):
+    k = _kernel(max_polls=max_polls).kernel
+    ll = _lower_kernel_to_llvm_python(k, arch="gfx950")
+    # the load precedes the budget compare, so a budget of 1 is exactly one poll
+    assert ll.index("load atomic i32") < ll.index(f"icmp sge i32 %poll.next")
+    assert re.search(rf"icmp sge i32 %\S+, {max_polls}\b", ll)
+    src = lower_kernel_to_hip(k)
+    # same shape in HIP: load first, then ``flag >= expect || ++i >= max_polls``
+    assert re.search(r"__hip_atomic_load\(.*\); if \(.*\|\| \+\+\w+ >= \w+\) break;", src)
 
 
 def test_verifier_flags_a_wrong_arity_and_a_bad_ordering():
