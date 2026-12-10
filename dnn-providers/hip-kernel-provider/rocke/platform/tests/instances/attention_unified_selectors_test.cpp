@@ -5,8 +5,8 @@
  * selectors (library/kernels/common/attention_unified.py) return for the same
  * problem and arch, with Python's development knobs unset. Each case targets one
  * selector branch; the expected values were taken from the Python selectors.
- * Every check runs twice: with those knobs unset, then with each set to a
- * non-default value, because the engine reads no process environment.
+ * That the engine reads none of those knobs is checked where both engines run:
+ * library/tests/_python_selector_knobs.py.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,47 +176,6 @@ static void test_shared_and_gfx950(void)
 }
 
 /* ---------------------------------------------------------------- gfx942 */
-
-static void set_env(const char* name, const char* value)
-{
-#ifdef _WIN32
-    _putenv_s(name, value != NULL ? value : "");
-#else
-    if(value != NULL)
-        setenv(name, value, 1);
-    else
-        unsetenv(name);
-#endif
-}
-
-/* Each development knob the Python selectors read, with a value that changes
- * Python's choice for some problem below. */
-static const struct
-{
-    const char* name;
-    const char* non_default;
-} k_python_selector_knobs[] = {
-    {"HIPDNN_GFX942_FLASH_MLIM", "0"},
-    {"HIPDNN_GFX942_K_SLICED_RING", "0"},
-    {"HIPDNN_GFX942_K_SLICE_HD", "8"},
-    {"HIPDNN_GFX942_K_LDSSEQ", "ck"},
-    {"HIPDNN_GFX942_D128_SMALLTILE_DK", "0"},
-    {"HIPDNN_GFX942_BF16_CFVST", "0"},
-    {"HIPDNN_GFX942_FLASH_WIDE", "0"},
-    {"HIPDNN_GFX942_3D_WKV", "0"},
-    {"HIPDNN_GFX950_D128_SMALL_TILE", "0"},
-    {"HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE", "0"},
-};
-
-/* Unset every knob (``set`` false) or set each to its non-default value. */
-static void set_python_selector_knobs(bool set)
-{
-    size_t i;
-
-    for(i = 0; i < sizeof(k_python_selector_knobs) / sizeof(k_python_selector_knobs[0]); ++i)
-        set_env(k_python_selector_knobs[i].name,
-                set ? k_python_selector_knobs[i].non_default : NULL);
-}
 
 static void test_gfx942(void)
 {
@@ -1020,20 +979,13 @@ static void test_bias(void)
 
 int main(void)
 {
-    int pass;
-
-    for(pass = 0; pass < 2; ++pass)
-    {
-        set_python_selector_knobs(pass == 1);
-        test_shared_and_gfx950();
-        test_gfx942();
-        test_bias();
-        test_gfx942_flash();
-        test_fp8_mfma_qk();
-        test_gfx942_spec();
-        test_3d_selectors();
-    }
-    set_python_selector_knobs(false);
+    test_shared_and_gfx950();
+    test_gfx942();
+    test_bias();
+    test_gfx942_flash();
+    test_fp8_mfma_qk();
+    test_gfx942_spec();
+    test_3d_selectors();
 
     if(g_failures != 0)
     {
