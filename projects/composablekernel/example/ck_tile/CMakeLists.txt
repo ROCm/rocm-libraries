@@ -115,5 +115,27 @@ foreach(target IN LISTS CK_TILE_EXAMPLES)
   add_dependencies(tile_examples ${target})
 endforeach()
 
+# The megakernel examples that check themselves on the host (no GPU, a second or less each) are
+# also run. The run is the cleanup of a fixture its build test requires, so it follows the build,
+# and CTest adds it whenever the build test is selected: the selective-test filter names tests by
+# their executable, anchored, and would never select a test with another name by itself.
+set(CK_TILE_MEGAKERNEL_HOST_CHECKS
+  tile_example_megakernel_attention_cpu_check
+  tile_example_megakernel_epilogues_ref_selfcheck
+  tile_example_megakernel_router_reference_test
+  tile_example_megakernel_xgpu_cpu_check
+)
+foreach(target IN LISTS CK_TILE_MEGAKERNEL_HOST_CHECKS)
+  if(target IN_LIST CK_TILE_EXAMPLES)
+    add_test(NAME ${target}_run COMMAND $<TARGET_FILE:${target}>)
+    set_tests_properties(${target} PROPERTIES FIXTURES_REQUIRED ${target}_run)
+    set_tests_properties(${target}_run PROPERTIES
+      LABELS CK_TILE_EXAMPLE
+      FIXTURES_CLEANUP ${target}_run
+      TIMEOUT 600
+    )
+  endif()
+endforeach()
+
 list(LENGTH CK_TILE_EXAMPLES CK_TILE_EXAMPLES_COUNT)
 message(STATUS "Registered ${CK_TILE_EXAMPLES_COUNT} ck_tile example build tests (ctest -L CK_TILE_EXAMPLE)")
