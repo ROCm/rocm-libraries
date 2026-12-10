@@ -218,5 +218,5 @@ compute types, scale types, and bias configurations, see the
 .. note::
 
    Grouped GEMM supports a smaller set of data type combinations than
-   ``hipblasLtMatmul``, and the set depends on the GPU architecture. See
-   :ref:`Grouped GEMM <grouped-gemm>`.
+   ``hipblasLtMatmul`` with ordinary, non-grouped layouts, and the set depends on
+   the GPU architecture. See :ref:`Grouped GEMM <grouped-gemm>`.
