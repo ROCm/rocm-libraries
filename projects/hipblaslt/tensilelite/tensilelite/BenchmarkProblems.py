@@ -1124,7 +1124,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                     def exitNoSolutions():
                         with timing_context("python_kernel_compilation"):
                             filesBuild.kernels.finish()
-                        printExit("write solutions and kernels results 0 valid soultion.")
+                        raise RuntimeError("No valid solutions found")
                     return DeferredExit(exitNoSolutions)
                 # Data/<step>.yaml is also read and updated by cache hits. Publish it
                 # in order after the helper succeeds, together with the cache manifest.

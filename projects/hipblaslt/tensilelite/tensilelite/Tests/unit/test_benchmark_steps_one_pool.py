@@ -876,8 +876,8 @@ def test_zero_surviving_solutions_after_kernel_stages_exits_after_earlier_groups
     tmp_path, stubbedStep, capsys
 ):
     """Group 0 succeeds; Group 1 loses all solutions during kernel stages. Group 0 must
-    publish and collect, Group 1 skips Phase.WRITE and joins its helper, and Tensile::FATAL
-    appears after Group 0's output."""
+    publish and collect, Group 1 skips Phase.WRITE and joins its helper, and the
+    "No valid solutions found" RuntimeError of an unbatched build follows Group 0's output."""
     collected = []
     helperFinished = []
     wroteGroups = []
@@ -908,7 +908,7 @@ def test_zero_surviving_solutions_after_kernel_stages_exits_after_earlier_groups
         print("collected group 0")
         collected.append(errors)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(RuntimeError, match="No valid solutions found"):
         with BP._stepBatchFor(True) as stepBatch:
             _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=0)
             stepBatch.endGroup("group0.csv", 0, collect)
@@ -918,8 +918,8 @@ def test_zero_surviving_solutions_after_kernel_stages_exits_after_earlier_groups
     assert wroteGroups == [0]
     assert helperFinished == [0, 1]
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert lines.index("collected group 0") < len(lines) - 1
-    assert lines[-1].startswith("Tensile::FATAL: write solutions and kernels results 0 valid")
+    assert "collected group 0" in lines
+    assert not any(line.startswith("Tensile::FATAL:") for line in lines)
     assert "stopped by the error above" not in "\n".join(lines)
 
 
@@ -1520,7 +1520,7 @@ def test_group0_zero_solutions_after_derive_stops_later_groups(tmp_path, stubbed
     assert "0 valid solutions" in lines[-1] or any("0 valid solutions" in line for line in lines[-3:])
 
 
-def test_group0_zero_solutions_after_kernel_stages_skips_later_write(tmp_path, stubbedStep, capsys):
+def test_group0_zero_solutions_after_kernel_stages_skips_later_write(tmp_path, stubbedStep):
     """Group 0 losing all solutions in kernel stages must stop Group 1 from running Phase.WRITE."""
     wroteGroups = []
     helperFinished = []
@@ -1547,15 +1547,13 @@ def test_group0_zero_solutions_after_kernel_stages_skips_later_write(tmp_path, s
     stubbedStep.setattr(BP, "prepareBenchmarkFiles", prepareBenchmarkFiles)
     stubbedStep.setattr(BP, "benchmarkKernelStages", kernelStages)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(RuntimeError, match="No valid solutions found"):
         with BP._stepBatchFor(True) as stepBatch:
             _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=0)
             _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=1)
 
     assert wroteGroups == []
     assert helperFinished == [0]
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert lines[-1].startswith("Tensile::FATAL: write solutions and kernels results 0 valid")
 
 
 def test_link_phase_schedules_largest_code_object_first_across_groups():
