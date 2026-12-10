@@ -373,3 +373,50 @@ def test_an_unknown_uid_isnt_found(handle):
     missing = next(u for u in range(1, 1000) if u not in uids)
     with pytest.raises(LookupError, match="no solution for this problem type"):
         hipblaslt.find_algo_by_uid(handle, missing, p.desc, p.la, p.lb, p.lc, p.ld)
+
+
+@pytest.mark.gpu
+def test_a_tf32_recommendation_runs_even_where_the_check_refuses_it(handle):
+    # Where there's no TF32 kernel, the heuristic falls back to FP32 solutions, which
+    # matmulIsAlgoSupported then refuses for a TF32 descriptor. matmul() keeps the heuristic's
+    # answer for a solution it recommended.
+    p = Problem(
+        np.float32, 64, 48, 32, seed=12, compute=c.ComputeType.COMPUTE_32F_FAST_TF32
+    )
+    results = p.heuristic(handle)
+    assert results, "no TF32 recommendation"
+    out = p.run(handle, results[0])
+    # TF32 rounds the inputs to 10 mantissa bits, so the bound uses its precision.
+    ref = p.reference()
+    err = np.abs(out.astype(np.float64) - ref)
+    bound = (
+        p.k
+        * 2.0**-10
+        * (np.abs(p.a.astype(np.float64)) @ np.abs(p.b.astype(np.float64)))
+    )
+    assert float(np.max(err - bound)) <= 0, float(np.max(err))
+
+
+@pytest.mark.gpu
+def test_a_listed_solution_for_row_order_operands_is_refused_clearly(handle):
+    # hipBLASLt's check refuses ROW-order operands, which hipblasLtMatmul rewrites, so a listed
+    # solution can't be checked for this problem.
+    p = Problem(np.float32, 16, 16, 16, seed=13)
+    (r,) = _supported(handle, p, _listed(handle, p), 1)
+    p.la.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+    with pytest.raises(ValueError, match="can't check a listed solution"):
+        p.run(handle, r, workspace=None)
+
+
+@pytest.mark.gpu
+def test_a_solution_without_a_catalog_index_says_so(handle):
+    # Some builds hand back an Algo for a negative index (rocRoller's, for example); others refuse
+    # the index. Either way the binding doesn't return a meaningless number.
+    try:
+        fetched = c.ext.get_algos_from_index(handle, [-1])
+    except hipblaslt.HipblasLtError:
+        return
+    for r in fetched:
+        assert r.algo.solution_index < 0
+        with pytest.raises(ValueError, match="no catalog index"):
+            c.ext.get_index_from_algo(r.algo)
