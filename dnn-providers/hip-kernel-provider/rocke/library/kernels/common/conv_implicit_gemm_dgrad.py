@@ -67,7 +67,7 @@ from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
 from rocke.helpers.geometry import WarpGrid
 from rocke.helpers.grid import chiplet_transform_chunked_runtime
 from rocke.helpers.layouts import LdsLayout
-from rocke.helpers.loads import CoalescedTileLoader
+from rocke.helpers.loads import CoalescedTileLoader, RegTransposeTileLoader
 from rocke.helpers.magic_division import (
     calculate_magic_numbers,
     do_magic_division_dynamic,
@@ -745,6 +745,20 @@ class DgradConvSpec:
     # Default False so every existing dgrad golden stays byte-identical.
     lds_k_outer: bool = False
 
+    # Register-transpose B load (B-only, like lds_k_outer): each thread reads
+    # an 8(K) x v(c) micro-tile of W with ``v``-wide loads along c, regroups it
+    # in registers and writes ``v`` K-contiguous 16-byte rows into the SAME
+    # M-outer (N, K) tile the default path fills, so the fragment reads are
+    # unchanged (rocke.helpers.loads.RegTransposeTileLoader). It is the
+    # transpose-free B path for targets without the LDS transpose read
+    # lds_k_outer needs (the RDNA WMMA targets). ``vector_size_b``, when
+    # given, is the exact width ``v`` (rejected if the B tile cannot be split
+    # 8 x ``v`` per thread); see dgrad_reg_transpose_vec_b.
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name.
+    reg_transpose: bool = False
+
     vector_size_a: Optional[int] = None
     vector_size_b: Optional[int] = None
     vector_size_c: Optional[int] = None
@@ -1104,6 +1118,8 @@ class DgradConvSpec:
                 # in LDS layout would collide on one symbol and an A/B sweep
                 # would silently measure one kernel twice.
                 "kouter": self.lds_k_outer,
+                # A different B load/store body; only tagged when set.
+                "regt": self.reg_transpose,
                 f"spk{self.split_k}": self.split_k > 1,
                 "spkauto": self.split_k == -1,
                 # A different K-loop body; only tagged when set.
@@ -1235,6 +1251,9 @@ class DgradConvSpec:
         _ukd_why = _uniform_k_decode_conflict(self)
         if _ukd_why:
             raise ValueError(_ukd_why)
+        _regt_why = _reg_transpose_conflict(self)
+        if _regt_why:
+            raise ValueError(_regt_why)
         _patch_why = _patch_conflict(self)
         if _patch_why:
             raise ValueError(_patch_why)
@@ -1324,6 +1343,73 @@ def _uniform_k_decode_conflict(spec: "DgradConvSpec") -> str:
             "wavelet load/math split has its own K loop"
         )
     return ""
+
+
+def dgrad_reg_transpose_vec_b(spec: "DgradConvSpec") -> Tuple[int, str]:
+    """``(vec_b, reason)``: the register-transpose B (W) free-axis width.
+
+    An explicit ``vector_size_b`` is taken exactly (each width is its own AOT
+    binary); ``None`` takes the widest width that divides cpg (W's stride-1
+    run) and splits the B tile. ``reason`` is ``""`` when it is usable.
+    """
+    cpg = spec.problem.cpg
+    if spec.vector_size_b is not None:
+        if cpg % spec.vector_size_b:
+            return 0, (
+                f"reg_transpose B width {spec.vector_size_b} does not divide the "
+                f"stride-1 channel run cpg={cpg}"
+            )
+        _, _, why = RegTransposeTileLoader.plan(
+            tile_rows=spec.tile_n,
+            tile_cols=spec.tile_k,
+            block_size=spec.block_size,
+            wave_size=spec.wave_size,
+            vec=spec.vector_size_b,
+        )
+        return (0, f"reg_transpose B: {why}") if why else (spec.vector_size_b, "")
+    cap = next(v for v in (8, 4, 2, 1) if cpg % v == 0)
+    v = RegTransposeTileLoader.choose_vec(
+        tile_rows=spec.tile_n,
+        tile_cols=spec.tile_k,
+        block_size=spec.block_size,
+        wave_size=spec.wave_size,
+        max_vec=cap,
+    )
+    if v is None:
+        return 0, (
+            f"reg_transpose B: no width <= {cap} splits the {spec.tile_n}x"
+            f"{spec.tile_k} tile over {spec.block_size} threads"
+        )
+    return v, ""
+
+
+def _reg_transpose_conflict(spec: "DgradConvSpec") -> str:
+    """Why ``spec.reg_transpose`` cannot be honoured, or ``""`` if it can.
+
+    Arch-free half of the gate (is_valid_dgrad_spec adds the arch family);
+    shared by ``validate`` and ``is_valid_dgrad_spec``.
+    """
+    if not spec.reg_transpose:
+        return ""
+    if spec.data.dtype_b not in ("bf16", "fp16"):
+        return (
+            "reg_transpose requires a 16-bit B dtype (one 16-byte LDS store "
+            f"carries 8 elements); got dtype_b={spec.data.dtype_b!r}"
+        )
+    if spec.lds_k_outer:
+        return (
+            "reg_transpose fills the M-outer B tile; lds_k_outer stores it "
+            "K-outer and needs no transpose at all"
+        )
+    if spec.async_dma:
+        return "reg_transpose is not supported with async_dma on dgrad"
+    if spec.pipeline == "wavelet":
+        return (
+            "reg_transpose is not supported with pipeline='wavelet': the "
+            "wavelet load waves use their own B loader"
+        )
+    _, why = dgrad_reg_transpose_vec_b(spec)
+    return why
 
 
 def _patch_conflict(spec: "DgradConvSpec") -> str:
@@ -1812,6 +1898,15 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _ukd_why = _uniform_k_decode_conflict(spec)
     if _ukd_why:
         return False, _ukd_why
+    if spec.reg_transpose and family != "wmma":
+        # Written for (and measured on) the RDNA WMMA targets, which lack the
+        # LDS transpose read lds_k_outer relies on.
+        return False, (
+            f"reg_transpose is enabled only on WMMA (wave32) targets; got {arch}"
+        )
+    _regt_why = _reg_transpose_conflict(spec)
+    if _regt_why:
+        return False, _regt_why
     _tapk_why = _tap_outer_k_conflict(spec)
     if _tapk_why:
         return False, _tapk_why
@@ -2637,14 +2732,30 @@ def _build_tilde_dgrad(
     _b_tile_rows, _b_tile_cols = (
         (block_k, block_n) if spec.lds_k_outer else (block_n, block_k)
     )
-    b_sync_loader = CoalescedTileLoader(
-        tile_rows=_b_tile_rows,
-        tile_cols=_b_tile_cols,
-        block_size=threads,
-        load_vec=load_vec_b,
-        elem_dtype=ir_dtype_b,
-        vector_axis=axis_b,
-    )
+    if spec.reg_transpose:
+        # Register transpose (reg_transpose): the same M-outer B tile, written
+        # one 16-byte K run per c row instead of one 16-bit store per element.
+        # A drop-in for the sync loader's load / load_global / store_lds.
+        _rt_vb, _rt_why = dgrad_reg_transpose_vec_b(spec)
+        if _rt_why:
+            raise ValueError(_rt_why)
+        b_sync_loader = RegTransposeTileLoader(
+            tile_rows=block_n,
+            tile_cols=block_k,
+            block_size=threads,
+            wave_size=spec.wave_size,
+            vec=_rt_vb,
+            elem_dtype=ir_dtype_b,
+        )
+    else:
+        b_sync_loader = CoalescedTileLoader(
+            tile_rows=_b_tile_rows,
+            tile_cols=_b_tile_cols,
+            block_size=threads,
+            load_vec=load_vec_b,
+            elem_dtype=ir_dtype_b,
+            vector_axis=axis_b,
+        )
     if spec.pipeline == "wavelet":
         a_wavelet_loader, b_wavelet_loader = _build_wavelet_loaders(
             num_load_waves=spec.num_load_waves,
