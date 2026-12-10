@@ -150,6 +150,26 @@ VALU_WRITE_TO_MFMA_READ_SLOTS = 2
 SCALE_FIX_MFMA_WAIT_COMMENT = "scale fix-up -> MFMA: VALU write to MFMA read distance"
 
 
+def scaleFixRegisters(inst, selectorVgprs):
+  """(dst, src0, src1) vgpr indices of a scale fix-up, or None when inst is not one.
+
+  A scale fix-up (InstructionEmitter.emit_scale_fix) is a v_perm_b32 on vgprs
+  whose selector is one of selectorVgprs.  A v_perm_b32 of other code is not:
+  one with a literal selector (the MX 2D splat) has no register there, and an
+  sgpr selector (the packing of the classic local read) can carry the same
+  index as a selector vgpr.
+  """
+  if not isinstance(inst, VPermB32):
+    return None
+  params = inst.getParams()
+  if not all(isinstance(p, RegisterContainer) and p.regType == 'v' for p in params):
+    return None
+  dst, src0, src1, sel = (p.regIdx for p in params)
+  if sel not in selectorVgprs:
+    return None
+  return dst, src0, src1
+
+
 def _instructionSlots(inst):
   """Slots an instruction contributes to a VALU-write -> MFMA-read distance."""
   if isinstance(inst, SNop):
@@ -175,7 +195,7 @@ def insertScaleFixMfmaWait(module, selectorVgprs):
   """
   items = list(module.flatitems())
   def isFix(inst):
-    return isinstance(inst, VPermB32) and inst.getParams()[3].regIdx in selectorVgprs
+    return scaleFixRegisters(inst, selectorVgprs) is not None
   if not any(isFix(inst) for inst in items):
     return module
 
@@ -197,5 +217,5 @@ def insertScaleFixMfmaWait(module, selectorVgprs):
     slots = _instructionSlots(inst)
     since = {r: n + slots for r, n in since.items() if n + slots < VALU_WRITE_TO_MFMA_READ_SLOTS}
     if isFix(inst):
-      since[inst.getParams()[0].regIdx] = 0
+      since[scaleFixRegisters(inst, selectorVgprs)[0]] = 0
   return result if inserted else module

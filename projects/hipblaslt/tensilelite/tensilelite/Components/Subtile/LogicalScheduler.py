@@ -170,8 +170,9 @@ def checkScaleFixOrder(module, selectorVgprs, where):
         a second time.
     """
     from rocisa.code import Label
-    from rocisa.instruction import DSLoadB32, SWaitCnt, VPermB32
+    from rocisa.instruction import DSLoadB32, SWaitCnt
     from .SubtileScaleEmit import OddScaleSchemeError
+    from .WaitAluInsertion import scaleFixRegisters
 
     def fail(what, inst):
         raise OddScaleSchemeError("%s: %s: %s" % (where, what, str(inst).strip()))
@@ -181,13 +182,13 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     fixAt = {}               # register -> indices of its fix-ups
     readAt = {}              # register -> indices of its ds_read_b32
     for i, inst in enumerate(items):
-        if isinstance(inst, VPermB32):
-            dst, src0, src1, sel = (r.regIdx for r in inst.getParams())
-            if sel in selectorVgprs:
-                if dst != src1:
-                    fail("a scale fix-up does not keep its own register's lower bytes", inst)
-                scaleRegs.update((dst, src0))
-                fixAt.setdefault(dst, []).append(i)
+        fix = scaleFixRegisters(inst, selectorVgprs)
+        if fix is not None:
+            dst, src0, src1 = fix
+            if dst != src1:
+                fail("a scale fix-up does not keep its own register's lower bytes", inst)
+            scaleRegs.update((dst, src0))
+            fixAt.setdefault(dst, []).append(i)
         elif isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
             scaleRegs.update((inst.mxsa.regIdx, inst.mxsb.regIdx))
         elif isinstance(inst, DSLoadB32):
@@ -206,8 +207,8 @@ def checkScaleFixOrder(module, selectorVgprs, where):
             if reg in scaleRegs:
                 pending.add(reg)
                 fixed.discard(reg)
-        elif isinstance(inst, VPermB32) and i in fixAt.get(inst.getParams()[0].regIdx, ()):
-            dst, src0 = inst.getParams()[0].regIdx, inst.getParams()[1].regIdx
+        elif scaleFixRegisters(inst, selectorVgprs) is not None:
+            dst, src0, _ = scaleFixRegisters(inst, selectorVgprs)
             if dst in pending or src0 in pending:
                 fail("a scale fix-up comes before the read of v%d has been waited for" % (dst if dst in pending else src0), inst)
             if src0 != dst and src0 in fixed:
