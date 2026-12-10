@@ -13,16 +13,26 @@ option(HOSTNUMERICS_BUILD_TESTING "Build HostNumerics tests." ${PROJECT_IS_TOP_L
 option(HOSTNUMERICS_BUILD_PYTHON "Build the HostNumerics Python module."
        ${PROJECT_IS_TOP_LEVEL})
 
+# HostNumerics parallelizes CPU work with OpenMP and has no serial-only build.
+find_package(OpenMP REQUIRED COMPONENTS CXX)
+
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/include/roc/hostnumerics/version.hpp.in"
     "${CMAKE_CURRENT_BINARY_DIR}/include/roc/hostnumerics/version.hpp"
     @ONLY
 )
 
-# Scalar and layout APIs, including the generic physical-layout descriptor.
-add_library(hostnumerics-core STATIC src/reshape_permutation.cpp)
+# Scalar, layout and Tensor APIs, including the generic physical-layout descriptor.
+add_library(hostnumerics-core STATIC
+    src/periodic_initialization.cpp
+    src/reshape_permutation.cpp
+    src/storage_size.cpp
+    src/tensor.cpp
+    src/detail/tensor_conversion.cpp
+)
 add_library(roc::hostnumerics-core ALIAS hostnumerics-core)
 target_compile_features(hostnumerics-core PUBLIC cxx_std_20)
+target_link_libraries(hostnumerics-core PRIVATE OpenMP::OpenMP_CXX)
 target_sources(hostnumerics-core
     PUBLIC
         FILE_SET HEADERS
@@ -43,6 +53,9 @@ target_sources(hostnumerics-core
             include/roc/hostnumerics/expected.hpp
             include/roc/hostnumerics/layout.hpp
             include/roc/hostnumerics/reshape_permutation.hpp
+            include/roc/hostnumerics/storage_size.hpp
+            include/roc/hostnumerics/tensor.hpp
+            include/roc/hostnumerics/periodic_initialization.hpp
 )
 
 set_target_properties(hostnumerics-core

@@ -29,6 +29,7 @@ Supported CDNA architectures:
 * gfx942 (wave64)
 * gfx950 (wave64)
 * gfx1250 (wave32)
+* gfx1251 (wave32)
 
 .. note::
     gfx9 refers to gfx908, gfx90a, gfx942, and gfx950.

@@ -23,6 +23,9 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed race condition inside `poisson` distribution.
+* Fixed MT19937 allocating four times more memory than needed for its engine states and initialization buffers.
+* `rocrand_generate_poisson` and `rocrand_create_poisson_distribution` now return `ROCRAND_STATUS_OUT_OF_RANGE` for NaN and infinite `lambda` instead of crashing or returning success. `rocrand_create_poisson_distribution` also returns `ROCRAND_STATUS_OUT_OF_RANGE` for `lambda` greater than 1e9 instead of crashing or returning an empty distribution.
+* `rocrand_create_discrete_distribution` now returns `ROCRAND_STATUS_OUT_OF_RANGE` for a null `probabilities` pointer instead of crashing, and for negative, NaN, or infinite probabilities or a sum that is zero or not finite instead of producing an invalid distribution.
 * Fixed a memory fault or hang when a device Sobol generator is used on a second GPU.
 * Fixed a compilation error when calling `operator()(result_type* output, size_t size)` on the C++ wrapper engines in `rocrand.hpp`. An unused `template<class Generator>` parameter that could not be deduced from the arguments has been removed.
 

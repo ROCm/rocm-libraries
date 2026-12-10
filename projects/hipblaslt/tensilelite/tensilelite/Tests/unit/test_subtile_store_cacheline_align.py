@@ -342,7 +342,7 @@ def test_interior_body_is_emitted_once_when_every_wave_starts_a_line(miwt0, alig
 # ---------------------------------------------------------------- MT320x256 serial store
 
 def test_cacheline_align_puts_the_mt320x256_serial_store_on_permlane16_with_a_wider_fence(monkeypatch):
-    monkeypatch.setattr(gwb, "isMxf4SubtilePath", lambda kernel: True)
+    monkeypatch.setattr(gwb, "plsinStoreScope", lambda kernel: True)
     k = {"ISA": (9, 5, 0), "MatrixInstM": 16, "MacroTile0": 320, "MacroTile1": 256}
     on = dict(k, StoreCachelineAlign=True)
     other = dict(on, MacroTile0=256, MacroTile1=320)
