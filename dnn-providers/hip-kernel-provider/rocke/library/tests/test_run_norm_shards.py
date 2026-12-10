@@ -15,7 +15,6 @@ either (``norm_kernel_cache``'s lowering call, ``subprocess.run``).
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import pytest
@@ -334,11 +333,12 @@ def test_dynamic_cover_covers_the_union_per_dtype_and_mode():
 
 
 def test_dynamic_cover_uses_the_dispatcher_admission():
-    # The real admission: N=1, C=3 admits only cpb=1/ng=1 candidates, while
-    # N=8, C=64 admits every channels_per_block / n_groups lever too.
+    # The real admission: C=3 admits fewer channels_per_block levers than
+    # C=64. Both shapes have the same N*H*W and H*W, so the register-cached
+    # candidates (admitted by capacity) are the same for both.
     small = ParsedCase(
         family="bnorm",
-        dims=(("c", 3), ("h", 7), ("n", 1), ("w", 7)),
+        dims=(("c", 3), ("h", 7), ("n", 8), ("w", 7)),
         dtype="fp16",
         mode="training",
     )
@@ -350,17 +350,9 @@ def test_dynamic_cover_uses_the_dispatcher_admission():
     )
     small_names = norm_compile_all._admitted_dynamic(small, "gfx950")
     big_names = norm_compile_all._admitted_dynamic(big, "gfx950")
-
-    # The register-cached candidates (``_k<chunks>``) admit by capacity, so
-    # each of the two shapes admits its own depth; the streaming ones admit
-    # by the levers only.
-    def streaming(names):
-        return frozenset(n for n in names if not re.search(r"_k\d+(_|$)", n))
-
-    assert streaming(small_names) < streaming(big_names)
+    assert small_names < big_names
     plan = norm_compile_all.dynamic_cover([small, big], arch="gfx950")
-    assert plan[0][1] == big
-    assert {n for _key, _case, names in plan for n in names} == small_names | big_names
+    assert [case for _key, case, _names in plan] == [big]
 
 
 def test_compile_dynamic_one_passes_real_representative_shape(monkeypatch, tmp_path):
