@@ -244,8 +244,8 @@ TEST(TestCpuFpReferenceValidationStrided, StridedTensorEqual)
 
     // Fill with same values
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
-        auto value = static_cast<float>((indices[0] * 1000) + (indices[1] * 100) + (indices[2] * 10)
-                                        + indices[3]);
+        const auto value = static_cast<float>((indices[0] * 1000) + (indices[1] * 100)
+                                              + (indices[2] * 10) + indices[3]);
         tensor1.setHostValue(value, indices);
         tensor2.setHostValue(value, indices);
     });
@@ -264,8 +264,8 @@ TEST(TestCpuFpReferenceValidation, StridedTensorNotEqual)
 
     // Fill tensor1
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
-        auto value = static_cast<float>((indices[0] * 1000) + (indices[1] * 100) + (indices[2] * 10)
-                                        + indices[3]);
+        const auto value = static_cast<float>((indices[0] * 1000) + (indices[1] * 100)
+                                              + (indices[2] * 10) + indices[3]);
         tensor1.setHostValue(value, indices);
         tensor2.setHostValue(value, indices);
     });
@@ -304,7 +304,7 @@ TEST(TestCpuFpReferenceValidation, StridedTensorDifferentStrides)
 
     // Set same logical values despite different memory layouts
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
-        auto value = static_cast<float>(indices[0] + indices[1] + indices[2] + indices[3]);
+        const auto value = static_cast<float>(indices[0] + indices[1] + indices[2] + indices[3]);
         tensor1.setHostValue(value, indices);
         tensor2.setHostValue(value, indices);
     });
@@ -540,6 +540,50 @@ TEST(TestCpuIntReferenceValidationUint8, TensorNotComparable)
     EXPECT_FALSE(refValidation.allClose(tensor1, tensor2));
 }
 
+namespace
+{
+template <typename T>
+bool intPairAllClose(T reference, T implementation)
+{
+    const CpuIntReferenceValidation<T> refValidation;
+    Tensor<T> referenceTensor({1});
+    Tensor<T> implementationTensor({1});
+    referenceTensor.setHostValue(reference, 0);
+    implementationTensor.setHostValue(implementation, 0);
+    return refValidation.allClose(referenceTensor, implementationTensor);
+}
+} // namespace
+
+TEST(TestCpuIntReferenceValidationInt32, ExtremeInt32PairsAreNotEqual)
+{
+    constexpr int32_t MIN = std::numeric_limits<int32_t>::min();
+
+    EXPECT_FALSE(intPairAllClose<int32_t>(0, MIN));
+    EXPECT_FALSE(intPairAllClose<int32_t>(MIN, 0));
+    EXPECT_FALSE(intPairAllClose<int32_t>(1, MIN));
+    EXPECT_TRUE(intPairAllClose<int32_t>(MIN, MIN));
+    EXPECT_TRUE(intPairAllClose<int32_t>(0, 0));
+}
+
+TEST(TestCpuIntReferenceValidationInt8, Int8PairsDifferingBy128OrMoreAreNotEqual)
+{
+    EXPECT_FALSE(intPairAllClose<int8_t>(126, -128));
+    EXPECT_FALSE(intPairAllClose<int8_t>(-128, 126));
+    EXPECT_FALSE(intPairAllClose<int8_t>(0, -128));
+    EXPECT_FALSE(intPairAllClose<int8_t>(-2, 126));
+    EXPECT_TRUE(intPairAllClose<int8_t>(-128, -128));
+    EXPECT_TRUE(intPairAllClose<int8_t>(0, 0));
+}
+
+TEST(TestCpuIntReferenceValidationUint8, Uint8DifferentValuesAreNotEqual)
+{
+    EXPECT_FALSE(intPairAllClose<uint8_t>(0, 1));
+    EXPECT_FALSE(intPairAllClose<uint8_t>(1, 0));
+    EXPECT_FALSE(intPairAllClose<uint8_t>(0, 254));
+    EXPECT_TRUE(intPairAllClose<uint8_t>(254, 254));
+    EXPECT_TRUE(intPairAllClose<uint8_t>(0, 0));
+}
+
 // Edge case: different element counts
 TEST(TestCpuIntReferenceValidation, TensorDifferentElementCounts)
 {
@@ -564,8 +608,8 @@ TEST(TestCpuIntReferenceValidationStrided, StridedTensorEqual)
 
     // Fill with same values
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
-        auto value = safeTestTypeCast<int32_t>((indices[0] * 1000) + (indices[1] * 100)
-                                               + (indices[2] * 10) + indices[3]);
+        const auto value = safeTestTypeCast<int32_t>((indices[0] * 1000) + (indices[1] * 100)
+                                                     + (indices[2] * 10) + indices[3]);
         tensor1.setHostValue(value, indices);
         tensor2.setHostValue(value, indices);
     });
@@ -584,8 +628,8 @@ TEST(TestCpuIntReferenceValidation, StridedTensorNotEqual)
 
     // Fill tensor1
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
-        auto value = safeTestTypeCast<int32_t>((indices[0] * 1000) + (indices[1] * 100)
-                                               + (indices[2] * 10) + indices[3]);
+        const auto value = safeTestTypeCast<int32_t>((indices[0] * 1000) + (indices[1] * 100)
+                                                     + (indices[2] * 10) + indices[3]);
         tensor1.setHostValue(value, indices);
         tensor2.setHostValue(value, indices);
     });
@@ -624,7 +668,8 @@ TEST(TestCpuIntReferenceValidation, StridedTensorDifferentStrides)
 
     // Set same logical values despite different memory layouts
     iterateAlongDimensions(dims, [&](const std::vector<int64_t>& indices) {
-        auto value = safeTestTypeCast<int32_t>(indices[0] + indices[1] + indices[2] + indices[3]);
+        const auto value
+            = safeTestTypeCast<int32_t>(indices[0] + indices[1] + indices[2] + indices[3]);
         tensor1.setHostValue(value, indices);
         tensor2.setHostValue(value, indices);
     });
@@ -1051,6 +1096,12 @@ TYPED_TEST(CpuIntReferenceValidationSentinel, PassesForNonSentinelValues)
     tensor2.fillTensorWithValue(1);
 
     EXPECT_TRUE(refValidation.allClose(tensor1, tensor2));
+}
+
+TYPED_TEST(CpuIntReferenceValidationSentinel, AnEqualSentinelStillFailsAfterTheExactComparison)
+{
+    EXPECT_FALSE(intPairAllClose<TypeParam>(std::numeric_limits<TypeParam>::max(),
+                                            std::numeric_limits<TypeParam>::max()));
 }
 
 /* ================================================= */

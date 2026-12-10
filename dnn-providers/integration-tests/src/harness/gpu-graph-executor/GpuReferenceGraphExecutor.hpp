@@ -8,6 +8,8 @@
 #include <memory>
 #include <unordered_map>
 
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
+
 #include "harness/IReferenceGraphExecutor.hpp"
 #include "harness/ReferenceCapabilityError.hpp"
 
@@ -18,11 +20,19 @@ namespace hipdnn_integration_tests::gpu_graph_executor
 // registry and the flatbuffer machinery sit behind a pimpl so they are compiled
 // once (GpuReferenceGraphExecutor.cpp) instead of in every translation unit that
 // needs a GPU reference.
+//
+// `policy` decides the precision a node whose compute type is a floating-point type narrower than
+// FLOAT runs in (hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp): FLOAT by default, or the
+// node's own with GRAPH. It is applied when a graph enters isApplicable() and execute().
 class GpuReferenceGraphExecutor : public IReferenceGraphExecutor
 {
 public:
-    GpuReferenceGraphExecutor();
+    explicit GpuReferenceGraphExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy policy
+        = hipdnn_test_sdk::utilities::ReferenceComputePolicy::AT_LEAST_FLOAT);
     ~GpuReferenceGraphExecutor() override;
+
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy() const;
 
     GpuReferenceGraphExecutor(const GpuReferenceGraphExecutor&) = delete;
     GpuReferenceGraphExecutor& operator=(const GpuReferenceGraphExecutor&) = delete;

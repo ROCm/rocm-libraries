@@ -71,7 +71,7 @@ public:
         std::atomic<bool> result(true);
         std::atomic<size_t> comparedCount(0);
 
-        auto validateFunc = [&](const std::vector<int64_t>& indices) {
+        const auto validateFunc = [&](const std::vector<int64_t>& indices) {
             using hipdnn_data_sdk::types::isnan;
             using hipdnn_data_sdk::types::isinf;
             using hipdnn_data_sdk::types::signbit;
@@ -136,7 +136,7 @@ public:
         };
 
         // Create and execute parallel functor
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
 
@@ -180,7 +180,7 @@ public:
 
         std::atomic<bool> result(true);
 
-        auto validateFunc = [&](const std::vector<int64_t>& indices) {
+        const auto validateFunc = [&](const std::vector<int64_t>& indices) {
             if(raggedLayout.has_value() && raggedLayout->isOutOfBlock(indices))
             {
                 return result.load(std::memory_order_relaxed);
@@ -204,11 +204,23 @@ public:
                 }
             }
 
-            T absDiff = static_cast<T>(hipdnn_data_sdk::types::abs(implValue - refValue));
-
             // Integer values must be equal
-            if(absDiff > 0)
+            if(refValue != implValue)
             {
+                const unsigned long long absDiff = [&]() -> unsigned long long {
+                    if constexpr(std::is_same_v<T, bool>)
+                    {
+                        return 1;
+                    }
+                    else
+                    {
+                        using U = std::make_unsigned_t<T>;
+                        const U high = static_cast<U>(refValue < implValue ? implValue : refValue);
+                        const U low = static_cast<U>(refValue < implValue ? refValue : implValue);
+                        return static_cast<U>(high - low);
+                    }
+                }();
+
                 // Log error and mark as failed
                 HIPDNN_SDK_LOG_ERROR("Validation failed for integer values at indices "
                                      << StreamVec(indices) << ": reference value = " << refValue
@@ -220,7 +232,7 @@ public:
         };
 
         // Create and execute parallel functor
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(validateFunc, reference.dims());
         parallelFunc(std::thread::hardware_concurrency());
 

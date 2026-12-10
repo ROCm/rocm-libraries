@@ -2,7 +2,7 @@
   "version": "1.0",
   "id": "f7ea7021-d005-538d-8db5-22a9ea6d9cd3",
   "name": "hipkernel:flydsl_sdpa_bwd_merged",
-  "sdk_version": "1.4.0",
+  "sdk_version": "1.7.0",
   "graph_match": {
     "native": "hipkernel.flydsl_sdpa_bwd_merged.graph_match"
   },
@@ -35,5 +35,6 @@
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "numerical_notes": []
 }

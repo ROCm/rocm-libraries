@@ -33,6 +33,8 @@ ignore = [
     "*/docs/*",
     "*.md",
     "*.rst",
+    # hipBLASLt's opt-in Python bindings, which Component CI tests against an installed ROCm.
+    "projects/hipblaslt/python/*",
 ]
 
 # TensileLite's tests build and test only tensilelite/. When every file that runs the
