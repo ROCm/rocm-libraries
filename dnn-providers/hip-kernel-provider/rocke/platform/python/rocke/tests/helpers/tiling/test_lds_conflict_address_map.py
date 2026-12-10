@@ -158,3 +158,41 @@ def test_pictures_refuse_a_descriptor_that_is_not_rank_2() -> None:
             origin=(0, 0, 0),
             lds_swizzle=False,
         )
+
+
+# --- F12 step 5: NumBuilder follows the i32 IR semantics ---------------------------------------
+
+
+def test_num_builder_rounds_toward_zero_like_sdiv_and_srem():
+    from rocke.tiling.lds_conflict import NumBuilder
+
+    nb = NumBuilder(0)
+    assert nb.div(-7, 2) == -3 and nb.mod(-7, 2) == -1
+    assert nb.div(7, -2) == -3 and nb.mod(7, -2) == 1
+    assert nb.div(7, 2) == 3 and nb.mod(7, 2) == 1
+
+
+def test_num_builder_wraps_to_i32():
+    from rocke.tiling.lds_conflict import NumBuilder
+
+    nb = NumBuilder(0)
+    assert nb.add(2**31 - 1, 1) == -(2**31)
+    assert nb.mul(1 << 16, 1 << 16) == 0
+    assert nb.shl(1, 31) == -(2**31)
+    assert nb.const_i32(0xFFFFFFFF) == -1
+
+
+def test_num_builder_matches_the_constant_folder():
+    """The folder of `core.passes` is the reference for the IR semantics of `div` and `mod`."""
+    from rocke.core.ir import I32
+    from rocke.core.passes import _signed_quotient
+    from rocke.tiling.lds_conflict import NumBuilder
+
+    nb = NumBuilder(0)
+    for a in (-9, -7, -1, 0, 1, 7, 9, 2**31 - 1, -(2**31)):
+        for d in (-4, -3, -1, 1, 2, 3, 5):
+            q = _signed_quotient(a, d, I32)
+            if q is None:
+                continue
+            assert nb.div(a, d) == q
+            assert nb.mod(a, d) == a - d * q

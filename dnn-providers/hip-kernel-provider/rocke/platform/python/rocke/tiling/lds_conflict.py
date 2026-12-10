@@ -460,36 +460,50 @@ def gate(sim, measured, *, tol=1e-6, rtol=2e-2, label="", absolute=False):
 # ==================================================================================================
 # Bit-exact (lane, register) -> LDS address map (drives the REAL emit)
 # ==================================================================================================
+def _i32(v: int) -> int:
+    """``v`` wrapped to a signed 32-bit integer, as the i32 IR op computes it."""
+    v &= 0xFFFFFFFF
+    return v - (1 << 32) if v >> 31 else v
+
+
 class NumBuilder:
     """Numeric evaluator implementing exactly the IRBuilder ops emit_tensor_coordinates uses, over
-    plain python ints for ONE concrete thread id. No SSA -- values ARE ints."""
+    plain python ints for ONE concrete thread id. No SSA -- values ARE ints.
+
+    The ops follow the i32 IR semantics (F12 step 5): every result wraps to a signed 32-bit
+    integer, and ``div`` and ``mod`` lower to ``sdiv`` and ``srem``, which round the quotient
+    toward zero (``-7 / 2`` is -3 and ``-7 % 2`` is -1), unlike Python's floored ``//`` and ``%``.
+    A zero divisor is undefined in LLVM; here it raises ``ZeroDivisionError``."""
 
     def __init__(self, thread: int):
         self._thread = thread
 
     def const_i32(self, v):
-        return int(v)
+        return _i32(int(v))
 
     def thread_id_x(self):
         return self._thread
 
     def div(self, a, b):
-        return int(a) // int(b)
+        a, b = int(a), int(b)
+        q = abs(a) // abs(b)
+        return _i32(-q if (a < 0) != (b < 0) else q)
 
     def mod(self, a, b):
-        return int(a) % int(b)
+        a, b = int(a), int(b)
+        return _i32(a - b * self.div(a, b))
 
     def mul(self, a, b):
-        return int(a) * int(b)
+        return _i32(int(a) * int(b))
 
     def add(self, a, b):
-        return int(a) + int(b)
+        return _i32(int(a) + int(b))
 
     def xor(self, a, b):
-        return int(a) ^ int(b)
+        return _i32(int(a) ^ int(b))
 
     def shl(self, a, b):
-        return int(a) << int(b)
+        return _i32(int(a) << (int(b) & 31))
 
 
 def access_width(tile_desc, tensor, lds_swizzle):
