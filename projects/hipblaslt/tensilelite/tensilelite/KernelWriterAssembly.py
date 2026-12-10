@@ -2024,7 +2024,7 @@ class KernelWriterAssembly(KernelWriter):
     numAddrVgpr = GL2PrefetchLoad.numAddrVgpr(kernel)
     for label, tP, stateObj in [("A", tPA, self.states.a),
                                 ("B", tPB, self.states.b)]:
-      for i in range(tP["gl2nl"]):
+      for i in range(tP["gl2nl"] + tP.get("gl2Dummy", 0)):
         module.add(RegSet("v", f"vgprGL2PrefetchAddr{label}_{i}",
             stateObj.startVgprGL2PrefetchAddr + i * numAddrVgpr))
     for mxKey, tP, label, stateObj in [("MXBlockA", tPA, "MXSA", self.states.mxsa),
@@ -28246,6 +28246,19 @@ class KernelWriterAssembly(KernelWriter):
     tpList = mxIssueTpList(kernel, tPA, tPB, includeMetadata=True)
     for tp in tpList:
       comp.init(self, kernel, tp)
+    cdSet = os.environ.get("TENSILE_GL2_FIXEDG_SET")  # EXPERIMENT: per-kernel fixed G over an allowed ClusterDim set
+    if cdSet and kernel.get("PrefetchGL2FixedG", False):
+      real = list(kernel["ClusterDim"])
+      best = sum(tp["gl2nl"] for tp in tpList)
+      for c in cdSet.split(","):
+        kernel._state["ClusterDim"] = [int(x) for x in c.split("x")]
+        for tp in tpList:
+          comp.init(self, kernel, tp)
+        best = max(best, sum(tp["gl2nl"] for tp in tpList))
+      kernel._state["ClusterDim"] = real
+      for tp in tpList:
+        comp.init(self, kernel, tp)
+      tpList[0]["gl2FixedTarget"] = best
     comp.padNumInst(kernel, tpList)
 
   def allocGL2PrefetchAddrVgprs(self, kernel, tPA, tPB, vgprIdx: int) -> int:
@@ -28262,7 +28275,7 @@ class KernelWriterAssembly(KernelWriter):
       tpList.append((self.states.m, tPA["tpsMetadata"] if tPA["is_sparse"] else tPB["tpsMetadata"]))
     for stateObj, tP in tpList:
       stateObj.startVgprGL2PrefetchAddr = vgprIdx
-      vgprIdx += tP["gl2nl"] * numAddrVgpr
+      vgprIdx += (tP["gl2nl"] + tP.get("gl2Dummy", 0)) * numAddrVgpr
     return vgprIdx
   
   def gl2PrefetchTpList(self, kernel, tPA, tPB):

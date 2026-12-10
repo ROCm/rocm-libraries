@@ -6,12 +6,13 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VAddCCOU32, VAddNCU64, VLShiftRightB32, VMulLOU32, VMulHIU32, GlobalPrefetchB8, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
-    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
-from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
+    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SCmpGeU32
+from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister, EXEC
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
 from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
+import os
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
 from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
 from ..Common.GL2PrefetchFixedG import fixedG
@@ -104,11 +105,17 @@ class GL2PrefetchLoad(GL2Prefetch):
         """
         if not kernel.get("PrefetchGL2FixedG", False):
             return
-        target: int = fixedG(kernel["ProblemType"])
+        target: int = tpList[0].get("gl2FixedTarget") or fixedG(kernel["ProblemType"])
         total: int = sum(tp["gl2nl"] for tp in tpList)
         assert target > 0, "PrefetchGL2FixedG has no fixed G for these datatypes"
         assert total <= target, \
             f"PrefetchGL2FixedG: kernel needs {total} prefetch instructions, more than the fixed G {target}"
+        if os.environ.get("TENSILE_GL2_RTSKIP_EXP") in ("1", "2", "3", "4"):
+            # EXPERIMENT (not for merge): keep real instruction counts, reserve target-total extra
+            # address vgprs on tpList[0] and emit always-skipped guarded prefetch+increment slots.
+            tpList[0]["gl2Dummy"] = target - total
+            tpList[0]["gl2DummyEmit"] = 0 if os.environ.get("TENSILE_GL2_RTSKIP_EXP") == "2" else target - total
+            return
         while total < target:
             tp = max(tpList, key=lambda t: ceil(t["gl2nc"] / t["gl2nl"]))
             tp["gl2nl"] += 1
@@ -717,6 +724,40 @@ class GL2PrefetchLoad(GL2Prefetch):
             saddr = sgpr("off", isOff=True)
         for vaddr in vaddrs:
             mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+        if os.environ.get("TENSILE_GL2_RTSKIP_EXP") == "4" and tp.get("gl2DummyEmit", 0) > 0:
+            # EXPERIMENT: dummy slots run with a restricted exec mask, no branch and no increments.
+            execVal = int(os.environ.get("TENSILE_GL2_DUMMY_EXEC", "0"))
+            with writer.allocTmpSgpr(1, tag="gl2DummyExec") as t:
+                mod.add(SMovB32(sgpr(t.idx), EXEC(), comment="exp: save exec"))
+                mod.add(SMovB32(EXEC(), execVal, comment="exp: dummy slots run with exec=%d" % execVal))
+                for j in range(tp["gl2DummyEmit"]):
+                    d = tp["gl2nl"] + j
+                    vaddr = vgpr(f"GL2PrefetchAddr{tc}_{d}") if self.useSAddr(kernel) else vgpr(f"GL2PrefetchAddr{tc}_{d}", 2)
+                    mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), sgpr(t.idx), comment="exp: restore exec"))
+            return mod
+        single = os.environ.get("TENSILE_GL2_RTSKIP_EXP") == "3" and tp.get("gl2DummyEmit", 0) > 0
+        if single:
+            skip = Label(writer.labels.getNameInc(f"GL2DummySkip{tc}"), "")
+            mod.add(self._dummyGuard(tc, kernel, skip))
+        for j in range(tp.get("gl2DummyEmit", 0)):
+            if not single:
+                skip = Label(writer.labels.getNameInc(f"GL2DummySkip{tc}"), "")
+                mod.add(self._dummyGuard(tc, kernel, skip))
+            d = tp["gl2nl"] + j
+            vaddr = vgpr(f"GL2PrefetchAddr{tc}_{d}") if self.useSAddr(kernel) else vgpr(f"GL2PrefetchAddr{tc}_{d}", 2)
+            mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+            if not single:
+                mod.add(skip)
+        if single:
+            mod.add(skip)
+        return mod
+
+    def _dummyGuard(self, tc, kernel, skip):
+        """EXPERIMENT: always-true runtime guard (inc >= 0 unsigned) that branches over a dummy slot."""
+        mod = Module()
+        mod.add(SCmpGeU32(sgpr(f"GL2PrefetchInc{tc}"), 0, comment="exp: runtime-skip guard (always true)"))
+        mod.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="exp: skip dummy prefetch slot"))
         return mod
 
     def addOffset(self, kernel: Mapping, tp: Mapping, offsetSgpr: str | int, is64: bool) -> Module:
@@ -741,7 +782,30 @@ class GL2PrefetchLoad(GL2Prefetch):
         return mod
 
     def incrementAddr(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping) -> Module:
-        return self.addOffset(kernel, tp, f"GL2PrefetchInc{tp['tensorChar']}", self.numIncSgpr(kernel) == 2)
+        mod = self.addOffset(kernel, tp, f"GL2PrefetchInc{tp['tensorChar']}", self.numIncSgpr(kernel) == 2)
+        tc = tp["tensorChar"]
+        if not self.useSAddr(kernel) and os.environ.get("TENSILE_GL2_RTSKIP_EXP") != "4":
+            is64 = self.numIncSgpr(kernel) == 2
+            single = os.environ.get("TENSILE_GL2_RTSKIP_EXP") == "3" and tp.get("gl2DummyEmit", 0) > 0
+            if single:
+                skip = Label(writer.labels.getNameInc(f"GL2DummyIncSkip{tc}"), "")
+                mod.add(self._dummyGuard(tc, kernel, skip))
+            for j in range(tp.get("gl2DummyEmit", 0)):
+                if not single:
+                    skip = Label(writer.labels.getNameInc(f"GL2DummyIncSkip{tc}"), "")
+                    mod.add(self._dummyGuard(tc, kernel, skip))
+                addr = f"GL2PrefetchAddr{tc}_{tp['gl2nl'] + j}"
+                inc = f"GL2PrefetchInc{tc}"
+                if is64:
+                    mod.add(VAddNCU64(vgpr(addr, 2), vgpr(addr, 2), sgpr(inc, 2)))
+                else:
+                    mod.add(VAddCOU32(vgpr(addr), VCC(), vgpr(addr), sgpr(inc)))
+                    mod.add(VAddCCOU32(vgpr(f"{addr}+1"), VCC(), vgpr(f"{addr}+1"), 0, VCC()))
+                if not single:
+                    mod.add(skip)
+            if single:
+                mod.add(skip)
+        return mod
     
     def skipPGR(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping) -> Module:
         """Skip PGR loads.
