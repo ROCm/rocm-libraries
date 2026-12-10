@@ -1,0 +1,237 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
+
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
+
+/**
+ * @file TestConvNchwTranspose.cpp
+ * @brief The host side of the conv AOT engines' NCHW support (ConvNchwTranspose.hpp): the
+ *        transposes each operand needs, their place in the workspace, the run-time choice
+ *        of vector width, and which kernels are transposes. Host-only.
+ */
+namespace
+{
+
+namespace nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
+using hipdnn_plugin_sdk::ingestor::KernelDefinition;
+using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
+using nchw::Layout;
+using nchw::Shape;
+using nchw::Transpose;
+
+const std::vector<int64_t> ALL_WIDTHS{1, 2, 4, 8};
+
+TEST(TestConvNchwTranspose, AnInputIsTransposedToNhwcAndAnOutputBackToNchw)
+{
+    // [N, C, H*W] -> [N, H*W, C] for an input; the reverse for an output.
+    EXPECT_EQ((nchw::Operand{Layout::NCHW, true, 2, 3, 35, 420}.transpose()),
+              (Transpose{2, 3, 35}));
+    EXPECT_EQ((nchw::Operand{Layout::NCHW, false, 2, 3, 35, 420}.transpose()),
+              (Transpose{2, 35, 3}));
+}
+
+TEST(TestConvNchwTranspose, CopiesFollowTheConvolutionsWorkspaceEachAlignedTo256)
+{
+    const auto staging = nchw::stage(480,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 8, 9, 288},
+                                      nchw::Operand{Layout::NHWC, true, 8, 8, 9, 1152},
+                                      nchw::Operand{Layout::NCHW, false, 2, 8, 16, 512}});
+    ASSERT_EQ(staging.operands.size(), 2U);
+    EXPECT_EQ(staging.operands[0].operand, 0U);
+    EXPECT_TRUE(staging.operands[0].input);
+    EXPECT_EQ(staging.operands[0].offset, 512);
+    EXPECT_EQ(staging.operands[0].transpose, (Transpose{2, 8, 9}));
+    EXPECT_EQ(staging.operands[1].operand, 2U);
+    EXPECT_FALSE(staging.operands[1].input);
+    // 512 + 288 = 800, rounded up to 1024.
+    EXPECT_EQ(staging.operands[1].offset, 1024);
+    EXPECT_EQ(staging.operands[1].transpose, (Transpose{2, 16, 8}));
+    EXPECT_EQ(staging.workspaceBytes, 1024 + 512);
+    EXPECT_EQ(staging.find(1), nullptr);
+    ASSERT_NE(staging.find(2), nullptr);
+    EXPECT_EQ(staging.find(2)->offset, 1024);
+
+    // All NHWC: nothing staged, the convolution's own workspace only.
+    const auto none = nchw::stage(480,
+                                  {nchw::Operand{Layout::NHWC, true, 2, 8, 9, 288},
+                                   nchw::Operand{Layout::NHWC, true, 8, 8, 9, 1152},
+                                   nchw::Operand{Layout::NHWC, false, 2, 8, 16, 512}});
+    EXPECT_TRUE(none.operands.empty());
+    EXPECT_EQ(none.workspaceBytes, 480);
+}
+
+std::vector<nchw::Variant> allVariants()
+{
+    std::vector<nchw::Variant> variants;
+    for(const auto shape : {Shape::TILE, Shape::NARROW_COLS, Shape::NARROW_ROWS})
+    {
+        for(const int64_t width : ALL_WIDTHS)
+        {
+            variants.push_back({shape, width});
+        }
+    }
+    return variants;
+}
+
+std::vector<nchw::Variant> tiles(const std::vector<int64_t>& widths)
+{
+    std::vector<nchw::Variant> variants;
+    for(const auto width : widths)
+    {
+        variants.push_back({Shape::TILE, width});
+    }
+    return variants;
+}
+
+TEST(TestConvNchwTranspose, TheWidestTileDividingRowsAndColsServesLargeExtents)
+{
+    const auto all = allVariants();
+    EXPECT_EQ(nchw::selectVariant({2, 64, 196}, all), (nchw::Variant{Shape::TILE, 4}));
+    EXPECT_EQ(nchw::selectVariant({2, 3136, 64}, all), (nchw::Variant{Shape::TILE, 8}));
+    EXPECT_EQ(nchw::selectVariant({2, 210, 640}, all), (nchw::Variant{Shape::TILE, 2}));
+    // A scalar tile over two long extents: no narrow shape admits either.
+    EXPECT_EQ(nchw::selectVariant({2, 1225, 1225}, all), (nchw::Variant{Shape::TILE, 1}));
+    // Only what the engine ships is chosen.
+    EXPECT_EQ(nchw::selectVariant({2, 3136, 640}, tiles({1, 2})), (nchw::Variant{Shape::TILE, 2}));
+    EXPECT_EQ(nchw::selectVariant({2, 63, 3136}, tiles({4, 8})), std::nullopt);
+    EXPECT_EQ(nchw::selectVariant({2, 64, 3136}, {}), std::nullopt);
+}
+
+TEST(TestConvNchwTranspose, ANarrowShapeReplacesATileTheSmallExtentHoldsBack)
+{
+    const auto all = allVariants();
+    // A 3x3 filter KCYX -> KYXC: 9 columns force a tile to width 1, the narrow shape
+    // vectorizes along C.
+    EXPECT_EQ(nchw::selectVariant({640, 1280, 9}, all), (nchw::Variant{Shape::NARROW_COLS, 8}));
+    // Three image channels: a tile would run 3 of its 64 rows.
+    EXPECT_EQ(nchw::selectVariant({128, 3, 65536}, all), (nchw::Variant{Shape::NARROW_ROWS, 8}));
+    EXPECT_EQ(nchw::selectVariant({128, 65536, 3}, all), (nchw::Variant{Shape::NARROW_COLS, 8}));
+    // A scalar tile and a small extent of at most 48: narrow, at the long extent's width.
+    EXPECT_EQ(nchw::selectVariant({128, 21609, 32}, all), (nchw::Variant{Shape::NARROW_COLS, 1}));
+    // ... but not past 48, nor when the tile is not scalar and no wider.
+    EXPECT_EQ(nchw::selectVariant({16, 21609, 64}, all), (nchw::Variant{Shape::TILE, 1}));
+    EXPECT_EQ(nchw::selectVariant({128, 16, 16384}, all), (nchw::Variant{Shape::TILE, 8}));
+    // Both extents small: along the smaller one.
+    EXPECT_EQ(nchw::selectVariant({24, 9, 3}, all), (nchw::Variant{Shape::NARROW_COLS, 1}));
+    EXPECT_EQ(nchw::selectVariant({24, 3, 9}, all), (nchw::Variant{Shape::NARROW_ROWS, 1}));
+    // Without narrow kernels, the tile.
+    EXPECT_EQ(nchw::selectVariant({640, 1280, 9}, tiles(ALL_WIDTHS)),
+              (nchw::Variant{Shape::TILE, 1}));
+}
+
+TEST(TestConvNchwTranspose, AVariantServesTheExtentsItsShapeAdmitsAndItsWidthDivides)
+{
+    constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+    EXPECT_TRUE(nchw::variantServes({Shape::TILE, 1}, {1, 1, 1}));
+    EXPECT_TRUE(nchw::variantServes({Shape::TILE, 1}, {I32_MAX, 1, 1}));
+    EXPECT_FALSE(nchw::variantServes({Shape::TILE, 1}, {I32_MAX + 1, 1, 1}));
+    EXPECT_FALSE(nchw::variantServes({Shape::TILE, 1}, {1, I32_MAX + 1, 1}));
+    EXPECT_FALSE(nchw::variantServes({Shape::TILE, 1}, {1, 1, 0}));
+    EXPECT_FALSE(nchw::variantServes({Shape::TILE, 0}, {1, 1, 1}));
+    EXPECT_FALSE(nchw::variantServes({Shape::TILE, 8}, {1, 64, 9}));
+    // A narrow shape vectorizes along its long extent only, up to NARROW_MAX small lines.
+    EXPECT_TRUE(nchw::variantServes({Shape::NARROW_COLS, 8}, {1, 64, 9}));
+    EXPECT_TRUE(nchw::variantServes({Shape::NARROW_COLS, 8}, {1, 64, 128}));
+    EXPECT_FALSE(nchw::variantServes({Shape::NARROW_COLS, 1}, {1, 64, 129}));
+    EXPECT_FALSE(nchw::variantServes({Shape::NARROW_COLS, 8}, {1, 60, 9}));
+    EXPECT_TRUE(nchw::variantServes({Shape::NARROW_ROWS, 8}, {1, 9, 64}));
+    EXPECT_FALSE(nchw::variantServes({Shape::NARROW_ROWS, 1}, {1, 129, 64}));
+    // The grid: tiles of rows times tiles of cols, or spans of the long extent.
+    EXPECT_EQ(nchw::gridBlocks(Shape::TILE, {1, 65, 130}), 2 * 3);
+    // narrowSpan(9) = 8192 / 9 rounded down to 64: 896 rows a block.
+    EXPECT_EQ(nchw::gridBlocks(Shape::NARROW_COLS, {1, 1280, 9}), 2);
+    EXPECT_EQ(nchw::gridBlocks(Shape::NARROW_ROWS, {1, 3, 65536}), 65536 / 2688 + 1);
+}
+
+KernelDefinition
+    transposeKernel(int64_t width, int64_t waveSize = 64, const std::string& pipeline = "tile")
+{
+    KernelDefinition kernel;
+    kernel.source.kind = KernelSourceKind::KPACK;
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.metadata["pipeline"] = pipeline;
+    kernel.metadata["vector_size_a"] = width;
+    kernel.metadata["wave_size"] = waveSize;
+    return kernel;
+}
+
+TEST(TestConvNchwTranspose, ATransposeKernelIsKnownByItsVariantShapeWidthAndWaveSize)
+{
+    for(const int64_t width : ALL_WIDTHS)
+    {
+        EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(width), 64),
+                  (nchw::Variant{Shape::TILE, width}));
+    }
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(4, 64, "narrow_cols"), 64),
+              (nchw::Variant{Shape::NARROW_COLS, 4}));
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(2, 64, "narrow_rows"), 64),
+              (nchw::Variant{Shape::NARROW_ROWS, 2}));
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(8, 64, "direct"), 64), std::nullopt);
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(16), 64), std::nullopt);
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(3), 64), std::nullopt);
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(8, 32), 64), std::nullopt);
+    EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(8, 32), 32),
+              (nchw::Variant{Shape::TILE, 8}));
+    auto other = transposeKernel(8);
+    other.metadata["direct_variant"] = std::string("table_upload");
+    EXPECT_EQ(nchw::transposeVariantOf(other, 64), std::nullopt);
+    auto source = transposeKernel(8);
+    source.source.kind = KernelSourceKind::EMBEDDED_SOURCE;
+    EXPECT_EQ(nchw::transposeVariantOf(source, 64), std::nullopt);
+}
+
+TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
+{
+    const std::string archive = "test_conv_nchw_transpose.kpack";
+    const auto staging = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      nchw::Operand{Layout::NCHW, true, 64, 64, 9, 73728},
+                                      nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
+    EXPECT_EQ(nchw::stagingVariants("test:Engine", archive, staging), std::nullopt);
+    uint8_t id = 0;
+    for(const auto& [width, pipeline] :
+        std::vector<std::pair<int64_t, std::string>>{{1, "tile"}, {4, "tile"}, {8, "narrow_cols"}})
+    {
+        auto kernel = transposeKernel(width, 64, pipeline);
+        kernel.source.library = archive;
+        kernel.kernelId[0] = ++id;
+        ASSERT_TRUE(nchw::fileTranspose("test:Engine", 64, kernel));
+    }
+    // The other engine and another archive see none.
+    EXPECT_EQ(nchw::stagingVariants("test:Other", archive, staging), std::nullopt);
+    EXPECT_EQ(nchw::stagingVariants("test:Engine", "other.kpack", staging), std::nullopt);
+    EXPECT_EQ(
+        nchw::stagingVariants("test:Engine", archive, staging),
+        (std::vector<nchw::Variant>{{Shape::TILE, 4}, {Shape::NARROW_COLS, 8}, {Shape::TILE, 4}}));
+    // Nothing staged needs no transpose.
+    EXPECT_EQ(nchw::stagingVariants("test:Other", archive, nchw::Staging{}),
+              std::vector<nchw::Variant>{});
+}
+
+// A multi-launch (split-C) kernel ships its code in `sources`: its transposes are looked
+// up in its first launch's archive, the one a single-launch kernel names in `source`.
+TEST(TestConvNchwTranspose, AMultiLaunchKernelsArchiveIsItsLaunchesArchive)
+{
+    KernelDefinition single;
+    single.source.library = "conv.kpack";
+    KernelDefinition multi;
+    multi.sources["conv"].library = "conv.kpack";
+    multi.sources["reduce"].library = "conv.kpack";
+    EXPECT_FALSE(nchw::archiveOf(single).empty());
+    EXPECT_EQ(nchw::archiveOf(multi), nchw::archiveOf(single));
+    EXPECT_TRUE(nchw::archiveOf(KernelDefinition{}).empty());
+}
+
+} // namespace
+
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR
