@@ -56,7 +56,7 @@ TEST_F(TestPointwisePlan, ScalarOperandsUseBakedValuesAndReadRuntimePointersOnEa
         params.in0Tensor = scalar;
         params.in1Tensor = input;
         params.out0Tensor = output;
-        PointwisePlan<float, float, bool, float, float> plan(std::move(params));
+        PointwisePlan plan(std::move(params));
         Tensor<float> inputTensor(input.dims, input.strides);
         Tensor<float> outputTensor(output.dims, output.strides);
         inputTensor.fillWithValue(0.5f);
