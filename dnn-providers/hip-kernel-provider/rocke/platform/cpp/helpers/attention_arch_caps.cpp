@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "rocke/ir_internal.h" /* rocke_i_int_tuple_repr */
+
 const char* const rocke_attn_caps_arches[ROCKE_ATTN_CAPS_ARCHES_N]
     = {"gfx942", "gfx950", "gfx1151", "gfx1201", "gfx1250"};
 
@@ -60,16 +62,6 @@ static bool fail(char* err, size_t err_cap, const char* fmt, ...)
         va_end(ap);
     }
     return false;
-}
-
-/* Python repr of a tuple of ints: "()", "(1,)", "(1, 3, 4)". */
-static void int_tuple_repr(const int* v, int n, char* out, size_t cap)
-{
-    size_t used = 0;
-    used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, "(");
-    for(int i = 0; i < n; ++i)
-        used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, i ? ", %d" : "%d", v[i]);
-    snprintf(out + used, used < cap ? cap - used : 0, n == 1 ? ",)" : ")");
 }
 
 static int arch_index(const char* arch)
@@ -190,7 +182,7 @@ bool rocke_attn_check_lds_dma_width(const char* arch, int dwords, char* err, siz
         if(caps.lds_dma_dwords[i] == dwords)
             return true;
     char legal[64];
-    int_tuple_repr(caps.lds_dma_dwords, caps.n_lds_dma_dwords, legal, sizeof(legal));
+    rocke_i_int_tuple_repr(caps.lds_dma_dwords, caps.n_lds_dma_dwords, legal, sizeof(legal));
     return fail(err,
                 err_cap,
                 "LDS-DMA width of %d dword(s) is not legal on %s; legal widths: %s",

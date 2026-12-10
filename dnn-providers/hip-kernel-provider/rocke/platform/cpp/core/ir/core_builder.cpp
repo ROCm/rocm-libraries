@@ -68,6 +68,16 @@ bool rocke_i_live(const rocke_ir_builder_t* b)
     ckc::raise_status((st == ROCKE_OK) ? ROCKE_ERR_VALUE : st, msg);
 }
 
+void rocke_i_int_tuple_repr(const int* values, int count, char* out, size_t cap)
+{
+    size_t used = 0;
+    used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, "(");
+    for(int i = 0; i < count; ++i)
+        used += (size_t)snprintf(
+            out + used, used < cap ? cap - used : 0, i ? ", %d" : "%d", values[i]);
+    snprintf(out + used, used < cap ? cap - used : 0, count == 1 ? ",)" : ")");
+}
+
 void* rocke_i_set_err_msg(rocke_ir_builder_t* b, rocke_status_t code, const char* msg)
 {
     if(b == NULL)
