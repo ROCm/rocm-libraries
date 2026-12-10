@@ -2037,6 +2037,52 @@ def cases():
         ),
     )
 
+    # RDNA3 (gfx11): register-transpose loads with the register-prefetch K
+    # loop (the gfx11 LDS-only barrier), and two-stage split-K on the scalar
+    # f32 global atomic (no packed 16-bit atomic there).
+    add(
+        "conv_wgrad",
+        "conv_wgrad/gfx11-generic/n1h8c16k32r3_regt_rtp3_ras",
+        "gfx11-generic",
+        build_conv_wgrad(
+            "irhash_wgrad_gfx11_regt_rtp3_ras",
+            "gfx11-generic",
+            wgrad1,
+            wave_size=32,
+            wtm=16,
+            wtn=16,
+            wtk=16,
+            tile_m=32,
+            tile_n=32,
+            tile_k=32,
+            dtype_d="fp16",
+            reg_transpose=True,
+            regt_prefetch=3,
+            regt_addr_step=True,
+        ),
+    )
+    add(
+        "conv_wgrad",
+        "conv_wgrad/gfx11-generic/n1h8c16k32r3_regt_spk2_2stage",
+        "gfx11-generic",
+        build_conv_wgrad(
+            "irhash_wgrad_gfx11_regt_spk2_2stage",
+            "gfx11-generic",
+            wgrad1,
+            wave_size=32,
+            wtm=16,
+            wtn=16,
+            wtk=16,
+            tile_m=32,
+            tile_n=32,
+            tile_k=32,
+            split_k=2,
+            two_stage=True,
+            dtype_d="bf16",
+            reg_transpose=True,
+        ),
+    )
+
     # Dgrad: backward-data implicit-GEMM.  Problem args match the forward conv
     # set; atoms chosen to be valid on each arch.  Stride=2 exercises the tiled
     # (multi-sub-GEMM) path; stride=1 exercises the direct-store epilogue.
