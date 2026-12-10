@@ -369,10 +369,27 @@ TOML_SECTION_KEYS = {
     "test_skips": {"filters", "reason", "archs", "platforms"},
     "tolerance_overrides": {"filters", "atol", "rtol"},
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
-    "conv_fwd_tolerance.float": {"summation_order"},
 }
-_TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z_]+)*)\]\]?$")
+# [conv_<direction>_tolerance.<type>] and its optional per-arch table
+# [conv_<direction>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
+_CONV_TOLERANCE_SECTION = re.compile(
+    r"conv_(?:fwd|dgrad|wrw)_tolerance\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
+)
+_CONV_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
+_TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
 _TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
+
+
+def _section_keys(section):
+    """The keys TestSettings.hpp accepts in `section`, or None for an unknown section."""
+    if section in TOML_SECTION_KEYS:
+        return TOML_SECTION_KEYS[section]
+    conv = _CONV_TOLERANCE_SECTION.fullmatch(section)
+    if conv is None:
+        return None
+    return _CONV_TOLERANCE_KEYS | (
+        {"summation_order"} if conv.group(1) == "float" else set()
+    )
 
 
 def _toml_entries(path):
@@ -417,8 +434,9 @@ def _sdpa_fwd_plan_names():
 
 def _check_known_keys(path):
     for section, keys, _ in _toml_entries(path):
-        assert section in TOML_SECTION_KEYS, (path.name, section)
-        unknown = set(keys) - TOML_SECTION_KEYS[section]
+        allowed = _section_keys(section)
+        assert allowed is not None, (path.name, section)
+        unknown = set(keys) - allowed
         assert not unknown, (path.name, section, sorted(unknown))
 
 
@@ -441,7 +459,15 @@ def test_engine_toml_entries_have_known_keys():
 
     Blind spots: only section and key names are checked, not values, so a
     typo in an `archs` or `platforms` value, a wrong value type and a missing
-    key all pass. Only the files that ENGINE_TOMLS finds are checked."""
+    key all pass. Only the files that ENGINE_TOMLS finds are checked. The
+    check is a line-based reading of the headers, not the loader's rule, and
+    differs from TestSettings.hpp in two ways: it accepts two headers the
+    loader rejects, a `[[conv_..._tolerance.<type>]]` array of tables and an
+    arch table named like a coefficient (`[conv_wrw_tolerance.half.lambda]`);
+    and it rejects an arch name the loader accepts, one with a hyphen or a
+    quoted one, because its arch segment is `[A-Za-z0-9_]+`. The loader's
+    rule that `lambda_per_quartic_root_k` and `lambda_max` need a `lambda`,
+    and that `lambda_max` is not below it, is not checked."""
     assert ENGINE_TOML in ENGINE_TOMLS
     for path in ENGINE_TOMLS:
         _check_known_keys(path)
@@ -489,7 +515,17 @@ _SYNTHETIC_CONV_TOLERANCE = """\
     ("section", "key", "rejected"),
     [
         ("conv_fwd_tolerance.float", "summation_ordr", "'summation_ordr'"),
-        ("conv_fwd_tolerance.half", "summation_order", "'conv_fwd_tolerance.half'"),
+        ("conv_fwd_tolerance.half", "summation_order", "'summation_order'"),
+        ("conv_dgrad_tolerance.half.gfx90a", "summation_order", "'summation_order'"),
+        (
+            "conv_wrw_tolerance.bfloat16",
+            "lambda_per_quartic_root",
+            "'lambda_per_quartic_root'",
+        ),
+        ("conv_wrw_tolerance.half", "lambda_maxx", "'lambda_maxx'"),
+        ("conv_dgrad_tolerance.half.gfx90a", "lambda_cap", "'lambda_cap'"),
+        ("conv_bwd_tolerance.float", "lambda", "'conv_bwd_tolerance.float'"),
+        ("conv_fwd_tolerance.double", "lambda", "'conv_fwd_tolerance.double'"),
         ("conv_fwd_tolerance", "summation_order", "'conv_fwd_tolerance'"),
     ],
 )
@@ -506,6 +542,21 @@ def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
     path.write_text(_SYNTHETIC_CONV_TOLERANCE.format(section=section, key=key))
     with pytest.raises(AssertionError, match=re.escape(rejected)):
         _check_known_keys(path)
+
+
+def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
+    path = tmp_path / "engine.toml"
+    path.write_text(
+        "[conv_wrw_tolerance.half]\n"
+        "lambda = 13.0\n"
+        "lambda_per_quartic_root_k = 2.5\n"
+        "lambda_max = 54.0\n"
+        "\n"
+        "[conv_wrw_tolerance.half.gfx90a]\n"
+        "lambda = 37.0\n"
+        "lambda_max = 62.0\n"
+    )
+    _check_known_keys(path)
 
 
 @pytest.mark.parametrize(
