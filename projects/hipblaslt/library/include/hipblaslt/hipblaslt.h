@@ -715,9 +715,9 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  *
  *  \details
  *  This function initializes the hipBLASLt library and creates a handle to an
- * opaque structure holding the hipBLASLt library context. It allocates light
- * hardware resources on the host and device and must be called prior to making
- * any other hipBLASLt library calls. The hipBLASLt library context is tied to
+ * opaque structure holding the hipBLASLt library context. It allocates device
+ * memory and host resources, and must be called prior to making any other
+ * hipBLASLt library calls. The hipBLASLt library context is tied to
  * the current ROCm device. To use the library on multiple devices, one
  * hipBLASLt handle should be created for each device.
  *
