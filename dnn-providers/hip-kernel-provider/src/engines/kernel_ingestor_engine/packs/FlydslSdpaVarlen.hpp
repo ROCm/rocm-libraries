@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <string_view>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
@@ -70,6 +72,83 @@ struct SdpaVarlen
         return raggedOffsetQ != NO_SEQ_LEN;
     }
 };
+
+/// Bound-token names for SdpaVarlen under a family prefix (e.g. `"flydsl_sdpa_cdna."`).
+struct SdpaVarlenTokens
+{
+    std::string seqLenQ;
+    std::string seqLenKv;
+    std::string raggedOffsetQ;
+    std::string raggedOffsetKv;
+    std::string raggedOffsetV;
+    std::string raggedOffsetO;
+    std::string raggedOffsetStats;
+    std::string mulQ;
+    std::string mulK;
+    std::string mulV;
+    std::string mulO;
+    std::string mulStats;
+    std::string queryCumulative;
+    std::string keyCumulative;
+
+    explicit SdpaVarlenTokens(std::string_view prefix)
+        : seqLenQ(std::string(prefix) + "seq_len_q.uid")
+        , seqLenKv(std::string(prefix) + "seq_len_kv.uid")
+        , raggedOffsetQ(std::string(prefix) + "ragged_offset_q.uid")
+        , raggedOffsetKv(std::string(prefix) + "ragged_offset_kv.uid")
+        , raggedOffsetV(std::string(prefix) + "ragged_offset_v.uid")
+        , raggedOffsetO(std::string(prefix) + "ragged_offset_o.uid")
+        , raggedOffsetStats(std::string(prefix) + "ragged_offset_stats.uid")
+        , mulQ(std::string(prefix) + "ragged_mul_q")
+        , mulK(std::string(prefix) + "ragged_mul_k")
+        , mulV(std::string(prefix) + "ragged_mul_v")
+        , mulO(std::string(prefix) + "ragged_mul_o")
+        , mulStats(std::string(prefix) + "ragged_mul_stats")
+        , queryCumulative(std::string(prefix) + "query_cumulative")
+        , keyCumulative(std::string(prefix) + "key_cumulative")
+    {
+    }
+};
+
+inline void
+    bindVarlenTokens(BoundTokens& bound, const SdpaVarlenTokens& tokens, const SdpaVarlen& varlen)
+{
+    bound[tokens.seqLenQ] = varlen.seqLenQ;
+    bound[tokens.seqLenKv] = varlen.seqLenKv;
+    bound[tokens.raggedOffsetQ] = varlen.raggedOffsetQ;
+    bound[tokens.raggedOffsetKv] = varlen.raggedOffsetK;
+    bound[tokens.raggedOffsetV] = varlen.raggedOffsetV;
+    bound[tokens.raggedOffsetO] = varlen.raggedOffsetO;
+    bound[tokens.raggedOffsetStats] = varlen.raggedOffsetStats;
+    bound[tokens.mulQ] = varlen.mulQ;
+    bound[tokens.mulK] = varlen.mulK;
+    bound[tokens.mulV] = varlen.mulV;
+    bound[tokens.mulO] = varlen.mulO;
+    bound[tokens.mulStats] = varlen.mulStats;
+    bound[tokens.queryCumulative] = varlen.queryCumulative ? 1 : 0;
+    bound[tokens.keyCumulative] = varlen.keyCumulative ? 1 : 0;
+}
+
+template <typename ReadInt>
+inline SdpaVarlen readVarlenBinding(const SdpaVarlenTokens& tokens, ReadInt&& read)
+{
+    SdpaVarlen varlen;
+    varlen.seqLenQ = read(tokens.seqLenQ);
+    varlen.seqLenKv = read(tokens.seqLenKv);
+    varlen.raggedOffsetQ = read(tokens.raggedOffsetQ);
+    varlen.raggedOffsetK = read(tokens.raggedOffsetKv);
+    varlen.raggedOffsetV = read(tokens.raggedOffsetV);
+    varlen.raggedOffsetO = read(tokens.raggedOffsetO);
+    varlen.raggedOffsetStats = read(tokens.raggedOffsetStats);
+    varlen.mulQ = read(tokens.mulQ);
+    varlen.mulK = read(tokens.mulK);
+    varlen.mulV = read(tokens.mulV);
+    varlen.mulO = read(tokens.mulO);
+    varlen.mulStats = read(tokens.mulStats);
+    varlen.queryCumulative = read(tokens.queryCumulative) != 0;
+    varlen.keyCumulative = read(tokens.keyCumulative) != 0;
+    return varlen;
+}
 
 /**
  * @brief Whether a packed graph's query lengths are its packed sequences' own: `seq_len_kv`
@@ -361,19 +440,9 @@ inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_
            && sequenceStride >= headDim;
 }
 
-/**
- * @brief Packed (THD) sequences, or nullopt for a packing the kernels do not read.
- *
- * Served: compact token-major or head-major packed sequences -- Q, K, V, and O each packed
- * through its own offset table (isPackedThrough, each table isServableRaggedOffsetTensor for
- * @p batch, multiplier >= 1), optional LSE packed through its own table (isPackedStatsThrough,
- * multiplier >= 1), and no per-batch lengths or `padding_mask` with it (cuDNN's ragged operands
- * with lengths is handled by servablePackedVarlenWithLengths). Which engines run it is each
- * kernel matcher's to say. Declined, each a wrong answer rather than an error if it were ignored:
- * an operand left dense beside ragged ones, invalid multipliers (< 1), and overlapping token or
- * head strides.
- */
-inline std::optional<SdpaVarlen> servablePackedVarlen(
+/// Validates packed Q, K, V, O, and optional Stats operands and populates their ragged offset
+/// tables and multipliers in SdpaVarlen; returns nullopt if any operand is not packed or valid.
+inline std::optional<SdpaVarlen> servablePackedOperands(
     const MatchContext& context, const data_objects::SdpaAttributes& attributes, int64_t batch)
 {
     const auto* q = findTensor(context, attributes.q_tensor_uid());
@@ -414,13 +483,6 @@ inline std::optional<SdpaVarlen> servablePackedVarlen(
         }
         mulStats = stats->ragged_offset_multiplier();
     }
-    if(attributes.padding_mask() || attributes.seq_len_q_tensor_uid().has_value()
-       || attributes.seq_len_kv_tensor_uid().has_value()
-       || attributes.cu_seq_len_q_tensor_uid().has_value()
-       || attributes.cu_seq_len_kv_tensor_uid().has_value())
-    {
-        return std::nullopt;
-    }
     SdpaVarlen varlen;
     varlen.raggedOffsetQ = offsetQ;
     varlen.raggedOffsetK = offsetK;
@@ -433,6 +495,24 @@ inline std::optional<SdpaVarlen> servablePackedVarlen(
     varlen.mulO = o->ragged_offset_multiplier();
     varlen.mulStats = mulStats;
     return varlen;
+}
+
+/**
+ * @brief Packed (THD) sequences without per-batch or cumulative lengths, or nullopt for a
+ *        packing the kernels do not read (packed operands with lengths use
+ *        servablePackedVarlenWithLengths).
+ */
+inline std::optional<SdpaVarlen> servablePackedVarlen(
+    const MatchContext& context, const data_objects::SdpaAttributes& attributes, int64_t batch)
+{
+    if(attributes.padding_mask() || attributes.seq_len_q_tensor_uid().has_value()
+       || attributes.seq_len_kv_tensor_uid().has_value()
+       || attributes.cu_seq_len_q_tensor_uid().has_value()
+       || attributes.cu_seq_len_kv_tensor_uid().has_value())
+    {
+        return std::nullopt;
+    }
+    return servablePackedOperands(context, attributes, batch);
 }
 
 /**
@@ -484,59 +564,15 @@ inline std::optional<SdpaVarlen> servablePackedVarlenWithLengths(
             return std::nullopt;
         }
     }
-    const auto* q = findTensor(context, attributes.q_tensor_uid());
-    const auto* k = findTensor(context, attributes.k_tensor_uid());
-    const auto* v = findTensor(context, attributes.v_tensor_uid());
-    const auto* o = findTensor(context, attributes.o_tensor_uid());
-    if(q == nullptr || k == nullptr || v == nullptr || o == nullptr)
+    auto varlen = servablePackedOperands(context, attributes, batch);
+    if(!varlen.has_value())
     {
         return std::nullopt;
     }
-    const int64_t offsetQ = q->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
-    const int64_t offsetK = k->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
-    const int64_t offsetV = v->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
-    const int64_t offsetO = o->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
-    if(!isPackedThrough(*q, offsetQ) || !isPackedThrough(*k, offsetK)
-       || !isPackedThrough(*v, offsetV) || !isPackedThrough(*o, offsetO)
-       || !isServableRaggedOffsetTensor(context, offsetQ, batch)
-       || !isServableRaggedOffsetTensor(context, offsetK, batch)
-       || !isServableRaggedOffsetTensor(context, offsetV, batch)
-       || !isServableRaggedOffsetTensor(context, offsetO, batch))
-    {
-        return std::nullopt;
-    }
-    int64_t offsetStats = NO_SEQ_LEN;
-    int64_t mulStats = 1;
-    if(attributes.stats_tensor_uid().has_value())
-    {
-        const auto* stats = findTensor(context, *attributes.stats_tensor_uid());
-        if(stats == nullptr)
-        {
-            return std::nullopt;
-        }
-        offsetStats = stats->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
-        if(!isPackedStatsThrough(*stats, offsetStats)
-           || !isServableRaggedOffsetTensor(context, offsetStats, batch))
-        {
-            return std::nullopt;
-        }
-        mulStats = stats->ragged_offset_multiplier();
-    }
-    SdpaVarlen varlen;
-    varlen.seqLenQ = hasQ ? qUid : offsetQ;
-    varlen.seqLenKv = kvUid;
-    varlen.queryCumulative = hasCuSeqLenQ;
-    varlen.keyCumulative = hasCuSeqLenKv;
-    varlen.raggedOffsetQ = offsetQ;
-    varlen.raggedOffsetK = offsetK;
-    varlen.raggedOffsetV = offsetV;
-    varlen.raggedOffsetO = offsetO;
-    varlen.raggedOffsetStats = offsetStats;
-    varlen.mulQ = q->ragged_offset_multiplier();
-    varlen.mulK = k->ragged_offset_multiplier();
-    varlen.mulV = v->ragged_offset_multiplier();
-    varlen.mulO = o->ragged_offset_multiplier();
-    varlen.mulStats = mulStats;
+    varlen->seqLenQ = hasQ ? qUid : varlen->raggedOffsetQ;
+    varlen->seqLenKv = kvUid;
+    varlen->queryCumulative = hasCuSeqLenQ;
+    varlen->keyCumulative = hasCuSeqLenKv;
     return varlen;
 }
 

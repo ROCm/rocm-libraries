@@ -175,28 +175,16 @@ inline constexpr int32_t SINK_QUERY_DTYPE = 1;
 inline constexpr int32_t SINK_FLOAT = 2;
 /// 1 for an object built to add an attention sink's logit to its softmax (modification 19).
 inline constexpr std::string_view HAS_SINK_FIELD = "has_sink";
-/// The uids of the per-batch query and key lengths under padding, or NO_SEQ_LEN for a dense
-/// graph (vendored-kernel modification 32).
-inline constexpr std::string_view SEQ_LEN_Q_TOKEN = "flydsl_sdpa_cdna.seq_len_q.uid";
-inline constexpr std::string_view SEQ_LEN_KV_TOKEN = "flydsl_sdpa_cdna.seq_len_kv.uid";
 /// 1 when the mask's diagonal is bottom-right aligned, which under padding moves with each
 /// batch's own lengths (modification 32); 0 for top-left or no mask.
 inline constexpr std::string_view DIAG_BOTTOM_RIGHT_TOKEN = "flydsl_sdpa_cdna.diag_bottom_right";
-/// The uids of the ragged-offset tables packed (THD) Q/O and K/V go through, or NO_SEQ_LEN
-/// for unpacked operands (FlydslSdpaVarlen.hpp servablePackedVarlen; modification 34).
-inline constexpr std::string_view RAGGED_OFFSET_Q_TOKEN = "flydsl_sdpa_cdna.ragged_offset_q.uid";
-inline constexpr std::string_view RAGGED_OFFSET_KV_TOKEN = "flydsl_sdpa_cdna.ragged_offset_kv.uid";
-inline constexpr std::string_view RAGGED_OFFSET_V_TOKEN = "flydsl_sdpa_cdna.ragged_offset_v.uid";
-inline constexpr std::string_view RAGGED_OFFSET_O_TOKEN = "flydsl_sdpa_cdna.ragged_offset_o.uid";
-inline constexpr std::string_view RAGGED_OFFSET_STATS_TOKEN
-    = "flydsl_sdpa_cdna.ragged_offset_stats.uid";
-inline constexpr std::string_view RAGGED_MUL_Q_TOKEN = "flydsl_sdpa_cdna.ragged_mul_q";
-inline constexpr std::string_view RAGGED_MUL_K_TOKEN = "flydsl_sdpa_cdna.ragged_mul_k";
-inline constexpr std::string_view RAGGED_MUL_V_TOKEN = "flydsl_sdpa_cdna.ragged_mul_v";
-inline constexpr std::string_view RAGGED_MUL_O_TOKEN = "flydsl_sdpa_cdna.ragged_mul_o";
-inline constexpr std::string_view RAGGED_MUL_STATS_TOKEN = "flydsl_sdpa_cdna.ragged_mul_stats";
-inline constexpr std::string_view QUERY_CUMULATIVE_TOKEN = "flydsl_sdpa_cdna.query_cumulative";
-inline constexpr std::string_view KEY_CUMULATIVE_TOKEN = "flydsl_sdpa_cdna.key_cumulative";
+/// Bound-token names for SdpaVarlen (padding lengths, ragged offset tables, multipliers, and
+/// cumulative flags; FlydslSdpaVarlen.hpp).
+inline const SdpaVarlenTokens& cdnaVarlenTokens()
+{
+    static const SdpaVarlenTokens s_tokens{"flydsl_sdpa_cdna."};
+    return s_tokens;
+}
 
 /// The generic kernel's `varlen_flags` bits (modification 32): per-batch lengths are passed,
 /// and a padded query row is stored as O = 0, LSE = -inf (hipDNN's reference contract);
@@ -1246,21 +1234,8 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
     bound[std::string(SINK_FLOAT_TOKEN)] = sinkFloat ? 1 : 0;
     bound[std::string(SCALE_SOURCE_TOKEN)] = static_cast<int64_t>(scaleSource);
     bound[std::string(SCALE_TOKEN)] = scaleToken;
-    bound[std::string(SEQ_LEN_Q_TOKEN)] = varlen->seqLenQ;
-    bound[std::string(SEQ_LEN_KV_TOKEN)] = varlen->seqLenKv;
     bound[std::string(DIAG_BOTTOM_RIGHT_TOKEN)] = mask->bottomRight ? 1 : 0;
-    bound[std::string(RAGGED_OFFSET_Q_TOKEN)] = varlen->raggedOffsetQ;
-    bound[std::string(RAGGED_OFFSET_KV_TOKEN)] = varlen->raggedOffsetK;
-    bound[std::string(RAGGED_OFFSET_V_TOKEN)] = varlen->raggedOffsetV;
-    bound[std::string(RAGGED_OFFSET_O_TOKEN)] = varlen->raggedOffsetO;
-    bound[std::string(RAGGED_OFFSET_STATS_TOKEN)] = varlen->raggedOffsetStats;
-    bound[std::string(RAGGED_MUL_Q_TOKEN)] = varlen->mulQ;
-    bound[std::string(RAGGED_MUL_K_TOKEN)] = varlen->mulK;
-    bound[std::string(RAGGED_MUL_V_TOKEN)] = varlen->mulV;
-    bound[std::string(RAGGED_MUL_O_TOKEN)] = varlen->mulO;
-    bound[std::string(RAGGED_MUL_STATS_TOKEN)] = varlen->mulStats;
-    bound[std::string(QUERY_CUMULATIVE_TOKEN)] = varlen->queryCumulative ? 1 : 0;
-    bound[std::string(KEY_CUMULATIVE_TOKEN)] = varlen->keyCumulative ? 1 : 0;
+    bindVarlenTokens(bound, cdnaVarlenTokens(), *varlen);
     int32_t probabilityBits = 0;
     static_assert(sizeof(probabilityBits) == sizeof(dropout->probability),
                   "float must be 32-bit to round-trip");
@@ -1273,7 +1248,7 @@ inline std::optional<BoundTokens> flydslSdpaCdnaGraphMatches(const MatchContext&
 }
 
 /// The bindings a match established, re-read for dispatch.
-struct FlydslSdpaCdnaBinding
+struct FlydslSdpaCdnaBinding : SdpaVarlen
 {
     int64_t q = 0;
     int64_t k = 0;
@@ -1292,30 +1267,11 @@ struct FlydslSdpaCdnaBinding
     bool sinkFloat = false;
     ScaleSource scaleSource = ScaleSource::VALUE;
     int64_t scale = 0;
-    int64_t seqLenQ = NO_SEQ_LEN;
-    int64_t seqLenKv = NO_SEQ_LEN;
     int64_t bottomRight = 0;
-    int64_t raggedOffsetQ = NO_SEQ_LEN;
-    int64_t raggedOffsetK = NO_SEQ_LEN;
-    int64_t raggedOffsetV = NO_SEQ_LEN;
-    int64_t raggedOffsetO = NO_SEQ_LEN;
-    int64_t raggedOffsetStats = NO_SEQ_LEN;
-    int64_t mulQ = 1;
-    int64_t mulK = 1;
-    int64_t mulV = 1;
-    int64_t mulO = 1;
-    int64_t mulStats = 1;
-    bool queryCumulative = false;
-    bool keyCumulative = false;
     float dropoutProbability = 0.0F;
     int64_t dropoutSeed = NO_DROPOUT_TENSOR;
     int64_t dropoutOffset = NO_DROPOUT_TENSOR;
     int64_t rngDump = NO_RNG_DUMP;
-
-    bool padded() const
-    {
-        return seqLenQ != NO_SEQ_LEN;
-    }
 
     /// The kernel's sink_on argument: the sink's dtype, or SINK_OFF for a graph without one.
     int32_t sinkOn() const
@@ -1325,12 +1281,6 @@ struct FlydslSdpaCdnaBinding
             return SINK_OFF;
         }
         return sinkFloat ? SINK_FLOAT : SINK_QUERY_DTYPE;
-    }
-
-    /// Whether the graph packs its sequences (THD, through ragged-offset tables).
-    bool packed() const
-    {
-        return raggedOffsetQ != NO_SEQ_LEN;
     }
 
     /// Whether any probability is dropped: a probability of 0 runs the plain objects.
@@ -1370,21 +1320,8 @@ inline FlydslSdpaCdnaBinding flydslSdpaCdnaBinding(const BoundTokens& bound)
     binding.sinkFloat = read(SINK_FLOAT_TOKEN) != 0;
     binding.scaleSource = static_cast<ScaleSource>(read(SCALE_SOURCE_TOKEN));
     binding.scale = read(SCALE_TOKEN);
-    binding.seqLenQ = read(SEQ_LEN_Q_TOKEN);
-    binding.seqLenKv = read(SEQ_LEN_KV_TOKEN);
     binding.bottomRight = read(DIAG_BOTTOM_RIGHT_TOKEN);
-    binding.raggedOffsetQ = read(RAGGED_OFFSET_Q_TOKEN);
-    binding.raggedOffsetK = read(RAGGED_OFFSET_KV_TOKEN);
-    binding.raggedOffsetV = read(RAGGED_OFFSET_V_TOKEN);
-    binding.raggedOffsetO = read(RAGGED_OFFSET_O_TOKEN);
-    binding.raggedOffsetStats = read(RAGGED_OFFSET_STATS_TOKEN);
-    binding.mulQ = read(RAGGED_MUL_Q_TOKEN);
-    binding.mulK = read(RAGGED_MUL_K_TOKEN);
-    binding.mulV = read(RAGGED_MUL_V_TOKEN);
-    binding.mulO = read(RAGGED_MUL_O_TOKEN);
-    binding.mulStats = read(RAGGED_MUL_STATS_TOKEN);
-    binding.queryCumulative = read(QUERY_CUMULATIVE_TOKEN) != 0;
-    binding.keyCumulative = read(KEY_CUMULATIVE_TOKEN) != 0;
+    static_cast<SdpaVarlen&>(binding) = readVarlenBinding(cdnaVarlenTokens(), read);
     const auto probabilityBits = static_cast<int32_t>(read(DROPOUT_P_TOKEN));
     std::memcpy(&binding.dropoutProbability, &probabilityBits, sizeof(probabilityBits));
     binding.dropoutSeed = read(DROPOUT_SEED_TOKEN);
@@ -1773,7 +1710,8 @@ inline bool familyKernelMatches(const MatchContext& context,
     // keep the plain causal compare, so under padding they serve a bottom-right diagonal
     // only, held inside the keys above and so inside every batch's own; a top-left one
     // passes the keys of any batch with more queries than keys.
-    const auto seqLenQ = tryGetBoundInt(bound, SEQ_LEN_Q_TOKEN);
+    const auto& varlenTokens = cdnaVarlenTokens();
+    const auto seqLenQ = tryGetBoundInt(bound, varlenTokens.seqLenQ);
     const auto bottomRight = tryGetBoundInt(bound, DIAG_BOTTOM_RIGHT_TOKEN);
     if(!seqLenQ.has_value() || !bottomRight.has_value())
     {
@@ -1787,14 +1725,14 @@ inline bool familyKernelMatches(const MatchContext& context,
     // Packed (THD) sequences run on the generic prefill objects, which read the row-offset
     // tables (vendored-kernel modification 34); the dual-wave, split and packed-GQA (decode)
     // objects index every operand by batch.
-    const auto raggedOffsetQ = tryGetBoundInt(bound, RAGGED_OFFSET_Q_TOKEN);
+    const auto raggedOffsetQ = tryGetBoundInt(bound, varlenTokens.raggedOffsetQ);
     if(!raggedOffsetQ.has_value()
        || (*raggedOffsetQ != NO_SEQ_LEN && (tile->dualwave || tile->splitKv || tile->packGqa)))
     {
         return false;
     }
-    const auto queryCumulative = tryGetBoundInt(bound, QUERY_CUMULATIVE_TOKEN);
-    const auto keyCumulative = tryGetBoundInt(bound, KEY_CUMULATIVE_TOKEN);
+    const auto queryCumulative = tryGetBoundInt(bound, varlenTokens.queryCumulative);
+    const auto keyCumulative = tryGetBoundInt(bound, varlenTokens.keyCumulative);
     if(!queryCumulative.has_value() || !keyCumulative.has_value()
        || ((*queryCumulative != 0 || *keyCumulative != 0)
            && (tile->dualwave || tile->splitKv || tile->packGqa)))

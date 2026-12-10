@@ -16,6 +16,7 @@
 #endif
 #include <hipdnn_plugin_sdk/PluginApiDataTypes.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
@@ -106,24 +107,7 @@ inline std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> findRaggedLengths(
                                  + std::to_string(lengthUidIt->second.uid)
                                  + " must be INT32 with at least 2 entries");
     }
-    const int64_t batch = cuTensor->dims()[0] - 1;
-    auto lengths = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
-        std::vector<int64_t>{batch, 1, 1, 1});
-    std::vector<int64_t> idx(cuTensor->dims().size(), 0);
-    for(int64_t b = 0; b < batch; ++b)
-    {
-        idx[0] = b;
-        const auto cuCurr = static_cast<int64_t>(cuTensor->getHostValue(idx));
-        idx[0] = b + 1;
-        const auto cuNext = static_cast<int64_t>(cuTensor->getHostValue(idx));
-        int64_t len = std::max<int64_t>(0, cuNext - cuCurr);
-        if(maxSeq.has_value())
-        {
-            len = std::min(len, *maxSeq);
-        }
-        lengths->setHostValue(static_cast<int32_t>(len), {b, 0, 0, 0});
-    }
-    return lengths;
+    return materializeCumulativeSeqLenTensor(*cuTensor, cuTensor->dims()[0] - 1, maxSeq);
 }
 
 struct GraphAndTensorMap

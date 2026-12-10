@@ -7,6 +7,7 @@
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 
 #include <array>
@@ -589,9 +590,7 @@ public:
                                          const char* name) {
                 if(isCumulative)
                 {
-                    if(len->dims().size() != 4 || len->dims()[0] != batch + 1 || len->dims()[1] != 1
-                       || len->dims()[2] != 1 || len->dims()[3] != 1 || len->strides().size() != 4
-                       || len->strides()[0] != 1)
+                    if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*len, batch))
                     {
                         throw std::invalid_argument(std::string("GpuFpReferenceSdpa: ") + name
                                                     + " must be [B + 1, 1, 1, 1] with stride 1");
@@ -1114,9 +1113,7 @@ private:
         {
             if(seqLenIsCumulative)
             {
-                if(seqLen->dims().size() != 4 || seqLen->dims()[0] != batch + 1
-                   || seqLen->dims()[1] != 1 || seqLen->dims()[2] != 1 || seqLen->dims()[3] != 1
-                   || seqLen->strides().size() != 4 || seqLen->strides()[0] != 1)
+                if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*seqLen, batch))
                 {
                     throw std::invalid_argument(std::string("GpuFpReferenceSdpa: cu_seq_len for ")
                                                 + name + " must be [B + 1, 1, 1, 1] with stride 1");

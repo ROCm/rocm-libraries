@@ -644,8 +644,9 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         }
         return allocated;
     };
-    const auto addCompactRebase
-        = [&](int64_t uid, const data_objects::TensorAttributes& tensor) -> bool {
+    const auto addTable = [&](HeadPadTableKind kind,
+                              int64_t uid,
+                              const data_objects::TensorAttributes& tensor) -> bool {
         const int64_t batch = tensor.dims()->Get(BATCH_AXIS);
         const int64_t sequence = tensor.dims()->Get(SEQ_AXIS);
         const auto tokens = checkedProduct({batch, sequence});
@@ -654,9 +655,17 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
             return false;
         }
         const int64_t original = *tensor.ragged_offset_tensor_uid();
+        const bool convert = (kind == HeadPadTableKind::TABLE_CONVERT);
+        const int64_t mul = convert ? tensor.ragged_offset_multiplier() : 1;
+        const int64_t origSs = convert ? tensor.strides()->Get(SEQ_AXIS) : 0;
         auto found = std::find_if(tables.begin(), tables.end(), [&](const HeadPadTable& table) {
-            return table.kind == HeadPadTableKind::COMPACT_REBASE && table.batch == batch
-                   && table.sequence == sequence;
+            if(table.kind != kind || table.batch != batch || table.sequence != sequence)
+            {
+                return false;
+            }
+            return !convert
+                   || (table.original == original && table.mul == mul
+                       && table.origSequenceStride == origSs);
         });
         if(found == tables.end())
         {
@@ -665,45 +674,7 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
             {
                 return false;
             }
-            tables.push_back(HeadPadTable{
-                HeadPadTableKind::COMPACT_REBASE, *tableUid, original, 1, 0, batch, sequence});
-            found = std::prev(tables.end());
-        }
-        rebased.insert(uid);
-        compactTable[uid] = found->uid;
-        return true;
-    };
-    const auto addTableConvert
-        = [&](int64_t uid, const data_objects::TensorAttributes& tensor) -> bool {
-        const int64_t batch = tensor.dims()->Get(BATCH_AXIS);
-        const int64_t sequence = tensor.dims()->Get(SEQ_AXIS);
-        const auto tokens = checkedProduct({batch, sequence});
-        if(!tokens.has_value() || *tokens > INT32_LIMIT)
-        {
-            return false;
-        }
-        const int64_t original = *tensor.ragged_offset_tensor_uid();
-        const int64_t mul = tensor.ragged_offset_multiplier();
-        const int64_t origSs = tensor.strides()->Get(SEQ_AXIS);
-        auto found = std::find_if(tables.begin(), tables.end(), [&](const HeadPadTable& table) {
-            return table.kind == HeadPadTableKind::TABLE_CONVERT && table.original == original
-                   && table.mul == mul && table.origSequenceStride == origSs && table.batch == batch
-                   && table.sequence == sequence;
-        });
-        if(found == tables.end())
-        {
-            const auto tableUid = allocateTableUid();
-            if(!tableUid.has_value())
-            {
-                return false;
-            }
-            tables.push_back(HeadPadTable{HeadPadTableKind::TABLE_CONVERT,
-                                          *tableUid,
-                                          original,
-                                          mul,
-                                          origSs,
-                                          batch,
-                                          sequence});
+            tables.push_back(HeadPadTable{kind, *tableUid, original, mul, origSs, batch, sequence});
             found = std::prev(tables.end());
         }
         rebased.insert(uid);
@@ -723,7 +694,7 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         }
         if(*headPadOperandLengths(*lengths, *attributes, uid) != NO_SEQ_LEN)
         {
-            if(!addCompactRebase(uid, tensor))
+            if(!addTable(HeadPadTableKind::COMPACT_REBASE, uid, tensor))
             {
                 return nullptr;
             }
@@ -739,7 +710,7 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
                 = *oTensor.ragged_offset_tensor_uid() != *tensor.ragged_offset_tensor_uid();
             if(qNeedsTc || oNeedsTc || oDistinctTable)
             {
-                if(!addTableConvert(qUid, tensor))
+                if(!addTable(HeadPadTableKind::TABLE_CONVERT, qUid, tensor))
                 {
                     return nullptr;
                 }
@@ -749,7 +720,7 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
         }
         else if(tensor.ragged_offset_multiplier() != tensor.strides()->Get(SEQ_AXIS))
         {
-            if(!addTableConvert(uid, tensor))
+            if(!addTable(HeadPadTableKind::TABLE_CONVERT, uid, tensor))
             {
                 return nullptr;
             }
@@ -761,7 +732,7 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
            && *headPadOperandLengths(*lengths, *attributes, oUid) != NO_SEQ_LEN
            && rebased.count(oUid) == 0)
         {
-            if(!addCompactRebase(oUid, oTensor))
+            if(!addTable(HeadPadTableKind::COMPACT_REBASE, oUid, oTensor))
             {
                 return nullptr;
             }

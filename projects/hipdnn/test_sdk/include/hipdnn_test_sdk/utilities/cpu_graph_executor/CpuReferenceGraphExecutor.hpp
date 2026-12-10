@@ -7,6 +7,7 @@
 #include <cstring>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceNotApplicableError.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanBuilderRegistry.hpp>
@@ -114,20 +115,12 @@ private:
         const auto& primaries = dense.primaries;
         const auto cuToSeqLens
             = [&](const std::optional<int64_t>& cuUid, int64_t maxSeq) -> std::vector<int32_t> {
-            std::vector<int32_t> lens;
             if(!cuUid.has_value())
             {
-                return lens;
+                return {};
             }
             const auto* cu = static_cast<const int32_t*>(variantPack.at(*cuUid));
-            lens.resize(static_cast<size_t>(dense.batch));
-            for(int64_t b = 0; b < dense.batch; ++b)
-            {
-                const auto idx = static_cast<size_t>(b);
-                const auto diff = static_cast<int64_t>(cu[idx + 1]) - static_cast<int64_t>(cu[idx]);
-                lens[idx] = static_cast<int32_t>(std::clamp(diff, int64_t{0}, maxSeq));
-            }
-            return lens;
+            return cumulativeToSeqLens<int32_t>(cu, dense.batch, maxSeq);
         };
         const auto cuSeqLenQ = cuToSeqLens(dense.cuSeqLenQUid, dense.maxSeqQ);
         const auto cuSeqLenKv = cuToSeqLens(dense.cuSeqLenKvUid, dense.maxSeqKv);

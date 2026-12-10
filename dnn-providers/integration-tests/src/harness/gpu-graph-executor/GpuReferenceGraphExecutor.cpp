@@ -17,6 +17,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
@@ -272,14 +273,8 @@ struct GpuReferenceGraphExecutor::Impl
                           variantPack.at(*cuUid),
                           cu.size() * sizeof(int32_t),
                           hipMemcpyDeviceToHost);
-                raw.resize(static_cast<size_t>(dense.batch));
-                for(int64_t b = 0; b < dense.batch; ++b)
-                {
-                    const auto idx = static_cast<size_t>(b);
-                    const auto diff
-                        = static_cast<int64_t>(cu[idx + 1]) - static_cast<int64_t>(cu[idx]);
-                    raw[idx] = static_cast<int32_t>(std::clamp(diff, int64_t{0}, maxSeq));
-                }
+                raw = hipdnn_test_sdk::utilities::cumulativeToSeqLens<int32_t>(
+                    cu.data(), dense.batch, maxSeq);
             }
             else if(!added.has_value())
             {

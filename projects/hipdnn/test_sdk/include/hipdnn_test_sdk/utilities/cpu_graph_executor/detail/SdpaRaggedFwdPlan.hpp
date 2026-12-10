@@ -20,6 +20,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpaRagged.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -170,17 +171,7 @@ private:
         {
             const auto cuTensor
                 = createShallowTensor<int32_t>(*cuSeqLen, variantPack.at(cuSeqLen->uid));
-            auto lengths = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
-                std::vector<int64_t>{batch, 1, 1, 1});
-            for(int64_t b = 0; b < batch; ++b)
-            {
-                const auto cuCurr = static_cast<int64_t>(cuTensor->getHostValue({b, 0, 0, 0}));
-                const auto cuNext = static_cast<int64_t>(cuTensor->getHostValue({b + 1, 0, 0, 0}));
-                lengths->setHostValue(
-                    static_cast<int32_t>(std::clamp(cuNext - cuCurr, int64_t{0}, maxSeq)),
-                    {b, 0, 0, 0});
-            }
-            return lengths;
+            return utilities::materializeCumulativeSeqLenTensor(*cuTensor, batch, maxSeq);
         }
         if(!seqLen.has_value())
         {

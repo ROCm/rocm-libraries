@@ -19,6 +19,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_backward_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/ApplicabilityUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 
 /// Result of extracting diagonal band mask parameters from SDPA node attributes.
 struct DiagonalBandParams
@@ -207,14 +208,7 @@ bool isSupportedSdpaPadding(const SdpaAttributesType& nodeAttributes, const Tens
         {
             return false;
         }
-        const auto* tensor = it->second;
-        if(tensor->data_type() != hipdnn_flatbuffers_sdk::data_objects::DataType::INT32
-           || tensor->virtual_() || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor)
-           || tensor->ragged_offset_tensor_uid().has_value() || tensor->dims() == nullptr
-           || tensor->dims()->size() != 4 || tensor->dims()->Get(0) != batch + 1
-           || tensor->dims()->Get(1) != 1 || tensor->dims()->Get(2) != 1
-           || tensor->dims()->Get(3) != 1 || tensor->strides() == nullptr
-           || tensor->strides()->size() != 4 || tensor->strides()->Get(0) != 1)
+        if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(it->second, batch))
         {
             return false;
         }

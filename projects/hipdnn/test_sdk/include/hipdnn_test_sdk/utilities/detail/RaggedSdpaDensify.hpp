@@ -20,6 +20,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/node_operands_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedTokenBoundaries.hpp>
 
@@ -285,12 +286,8 @@ std::optional<DenseSdpaFromRagged> densify(hipdnn_flatbuffers_sdk::data_objects:
                     continue;
                 }
                 const auto it = tensors.find(cuUid.value());
-                if(it == tensors.end() || it->second->data_type != DataType::INT32
-                   || it->second->virtual_
-                   || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(*it->second)
-                   || it->second->ragged_offset_tensor_uid.has_value()
-                   || it->second->dims != std::vector<int64_t>{qDims[0] + 1, 1, 1, 1}
-                   || it->second->strides.size() != 4 || it->second->strides[0] != 1)
+                if(it == tensors.end()
+                   || !utilities::isCumulativeSeqLenTensor(*it->second, qDims[0]))
                 {
                     return std::nullopt;
                 }

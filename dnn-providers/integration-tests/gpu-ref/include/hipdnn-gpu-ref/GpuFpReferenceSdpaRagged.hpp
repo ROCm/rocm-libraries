@@ -7,6 +7,7 @@
 #include <hipdnn_data_sdk/types/Fp8E4M3.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedTokenBoundaries.hpp>
 
 #include <algorithm>
@@ -114,9 +115,7 @@ public:
             }
             if(isCumulative)
             {
-                if(seqLen->dims().size() != 4 || seqLen->dims()[0] != batch + 1
-                   || seqLen->dims()[1] != 1 || seqLen->dims()[2] != 1 || seqLen->dims()[3] != 1
-                   || seqLen->strides().size() != 4 || seqLen->strides()[0] != 1)
+                if(!hipdnn_test_sdk::utilities::isCumulativeSeqLenTensor(*seqLen, batch))
                 {
                     throw std::invalid_argument(who + ": " + name
                                                 + " must have shape [B+1, 1, 1, 1] and stride 1");
@@ -125,13 +124,8 @@ public:
                                                   batch + 1,
                                                   seqLen->strides()[0],
                                                   who + ": " + name);
-                std::vector<int64_t> lens(static_cast<size_t>(batch));
-                for(int64_t b = 0; b < batch; ++b)
-                {
-                    const auto idx = static_cast<size_t>(b);
-                    lens[idx] = std::clamp(cu[idx + 1] - cu[idx], int64_t{0}, maxSeqLen);
-                }
-                return lens;
+                return hipdnn_test_sdk::utilities::cumulativeToSeqLens<int64_t>(
+                    cu.data(), batch, maxSeqLen);
             }
             if(!hipdnn_data_sdk::utilities::detail::isBatchAxisVector(seqLen->dims(), batch))
             {

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <limits>
 #include <optional>
@@ -1439,20 +1440,12 @@ private:
         }
         if(isCumulative)
         {
-            if(seqLen->dims().size() != 4 || seqLen->dims()[0] != batch + 1
-               || seqLen->dims()[1] != 1 || seqLen->dims()[2] != 1 || seqLen->dims()[3] != 1
-               || seqLen->strides().size() != 4 || seqLen->strides()[0] != 1)
+            if(!isCumulativeSeqLenTensor(*seqLen, batch))
             {
                 throw std::invalid_argument(std::string("CpuFpReferenceSdpa: ") + name
                                             + " must be [B + 1, 1, 1, 1] with stride 1");
             }
-            for(int64_t b = 0; b < batch; ++b)
-            {
-                const auto cuCurr = static_cast<int64_t>(seqLen->getHostValue({b, 0, 0, 0}));
-                const auto cuNext = static_cast<int64_t>(seqLen->getHostValue({b + 1, 0, 0, 0}));
-                lens[static_cast<size_t>(b)] = std::clamp(cuNext - cuCurr, int64_t{0}, maxLen);
-            }
-            return lens;
+            return cumulativeTensorToSeqLens<int64_t>(*seqLen, batch, maxLen);
         }
         if(static_cast<int64_t>(seqLen->elementCount()) != batch || seqLen->dims().empty()
            || seqLen->dims()[0] != batch)

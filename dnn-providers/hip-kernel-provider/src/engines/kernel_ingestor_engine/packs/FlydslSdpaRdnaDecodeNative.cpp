@@ -359,13 +359,14 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
     }
     // Packed (THD) sequences: the main kernel and its merge index every operand by batch
     // (the prefill objects serve them, RDNA kernel modification 29).
-    const auto raggedOffsetQ = tryGetBoundInt(bound, RAGGED_OFFSET_Q_TOKEN);
+    const auto& varlenTokens = rdnaVarlenTokens();
+    const auto raggedOffsetQ = tryGetBoundInt(bound, varlenTokens.raggedOffsetQ);
     if(!raggedOffsetQ.has_value() || *raggedOffsetQ != NO_SEQ_LEN)
     {
         return false;
     }
-    const auto queryCumulative = tryGetBoundInt(bound, QUERY_CUMULATIVE_TOKEN);
-    const auto keyCumulative = tryGetBoundInt(bound, KEY_CUMULATIVE_TOKEN);
+    const auto queryCumulative = tryGetBoundInt(bound, varlenTokens.queryCumulative);
+    const auto keyCumulative = tryGetBoundInt(bound, varlenTokens.keyCumulative);
     if(!queryCumulative.has_value() || !keyCumulative.has_value() || *queryCumulative != 0
        || *keyCumulative != 0)
     {
