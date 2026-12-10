@@ -118,11 +118,12 @@ void gfr_wavelet(rocke_implicit_gemm_conv_spec_t* s, const char**)
     s->group_fast_raster = true;
     s->pipeline = "wavelet";
 }
-/* The RDNA4-only knobs on the other targets: gfx11 WMMA, gfx1250 WMMA
- * (16x16x32 atom) and a CDNA MFMA target. */
-void ukd_gfx1151(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
+/* The RDNA-only knobs on the other targets: gfx1250 WMMA (16x16x32 atom)
+ * and a CDNA MFMA target. */
+void ukd_gfx1250(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
 {
-    *arch = "gfx1151";
+    *arch = "gfx1250";
+    s->warp_tile_k = 32;
     s->uniform_k_decode = true;
 }
 void lxs_gfx1250(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
@@ -141,9 +142,12 @@ void gfr_gfx950(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
     s->warp_tile_k = 32;
     s->group_fast_raster = true;
 }
-void rtp_gfx1100(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
+void rtp_gfx942(rocke_implicit_gemm_conv_spec_t* s, const char** arch)
 {
-    *arch = "gfx1100";
+    *arch = "gfx942";
+    s->wave_size = 64;
+    s->tile_k = 64;
+    s->warp_tile_k = 32;
     s->regt_prefetch = 1;
 }
 void gfr_split_k(rocke_implicit_gemm_conv_spec_t* s, const char**)
@@ -255,9 +259,12 @@ int main()
         {85, "split-K forward folds through the cluster: dtype_d must be fp16 or bf16 (got fp32)"},
         /* 91, 95, 100, 105: the RDNA4 forward knobs' rejected parity configs */
         {91, "uniform_k_decode does not support the pointwise fast path"},
-        {95, "regt_prefetch (fwd) is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
+        {95,
+         "regt_prefetch (fwd) is enabled only on the gfx11 and gfx12 RDNA targets (got "
+         "gfx12_cdna)"},
         {100, "lds_swizzle sets the LDS layout itself (no lds_layout / lds_k_pad)"},
-        {105, "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
+        {105,
+         "group_fast_raster is enabled only on the gfx11 and gfx12 RDNA targets (got gfx12_cdna)"},
     };
     for(const Case& c : cases)
         run(c);
@@ -278,16 +285,16 @@ int main()
          "group_fast_raster does not support split-K (z carries the slice)"},
         {"gfr_gfx950",
          gfr_gfx950,
-         "group_fast_raster is enabled only on the gfx12 RDNA targets (got gfx950)"},
-        {"rtp_gfx1100",
-         rtp_gfx1100,
-         "regt_prefetch (fwd) is enabled only on the gfx12 RDNA targets (got gfx11_rdna)"},
-        {"ukd_gfx1151",
-         ukd_gfx1151,
-         "uniform_k_decode is enabled only on the gfx12 RDNA targets (got gfx11_rdna)"},
+         "group_fast_raster is enabled only on the gfx11 and gfx12 RDNA targets (got gfx950)"},
+        {"rtp_gfx942",
+         rtp_gfx942,
+         "regt_prefetch (fwd) is enabled only on the gfx11 and gfx12 RDNA targets (got gfx9_mfma)"},
+        {"ukd_gfx1250",
+         ukd_gfx1250,
+         "uniform_k_decode is enabled only on the gfx11 and gfx12 RDNA targets (got gfx12_cdna)"},
         {"lxs_gfx1250",
          lxs_gfx1250,
-         "lds_swizzle is enabled only on the gfx12 RDNA targets (got gfx12_cdna)"},
+         "lds_swizzle is enabled only on the gfx11 and gfx12 RDNA targets (got gfx12_cdna)"},
     };
     for(const Refused& r : refused)
         run_refused(r);

@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Cross-engine checks for the RDNA4 forward implicit-GEMM knobs
+"""Cross-engine checks for the RDNA (gfx12 and gfx11) forward implicit-GEMM knobs
 (``uniform_k_decode``, ``regt_prefetch``, ``lds_swizzle``,
 ``group_fast_raster``).
 
@@ -17,6 +17,7 @@ The byte-level parity of the same knobs is gated by the
 
 import dataclasses
 import importlib.util
+import itertools
 import re
 import unittest
 
@@ -24,6 +25,9 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_implicit_gemm import ImplicitGemmConvSpec, is_valid_spec
 
 _ARCH = "gfx1201"
+# Every target family the knobs are built for: gfx12 RDNA, then the gfx11 generic
+# target and gfx1100 (the gfx11 family member a card reports).
+_ARCHES = (_ARCH, "gfx11-generic", "gfx1100")
 
 # (label, spec overrides, kernel-name tags)
 _KNOBS = (
@@ -88,10 +92,11 @@ _REFUSED = (
     ),
     ("rtp2", dict(regt_prefetch=2), _ARCH, "regt_prefetch (fwd) must be 0 or 1"),
     (
-        "rtp_gfx1100",
-        dict(regt_prefetch=1),
-        "gfx1100",
-        "regt_prefetch (fwd) is enabled only on the gfx12 RDNA targets",
+        # gfx1250 is WMMA too (16x16x32 atom) but not an RDNA target.
+        "rtp_gfx1250",
+        dict(regt_prefetch=1, warp_tile_k=32),
+        "gfx1250",
+        "regt_prefetch (fwd) is enabled only on the gfx11 and gfx12 RDNA targets",
     ),
     (
         "rtp_wavelet",
@@ -130,8 +135,8 @@ _REFUSED = (
         "group_fast_raster does not support split-K",
     ),
     (
-        # Another target: the arch gate (the knob is gfx12 RDNA only) refuses it
-        # before any knob-specific check.
+        # Another target: the arch gate (the knob is gfx11 / gfx12 RDNA only)
+        # refuses it before any knob-specific check.
         "gfr_gfx950",
         dict(
             group_fast_raster=True,
@@ -141,7 +146,7 @@ _REFUSED = (
             warp_tile_k=32,
         ),
         "gfx950",
-        "group_fast_raster is enabled only on the gfx12 RDNA targets",
+        "group_fast_raster is enabled only on the gfx11 and gfx12 RDNA targets",
     ),
 )
 
@@ -232,14 +237,16 @@ class TestRdnaKnobRefusals(unittest.TestCase):
 
     def test_the_admitted_twins_are_valid(self):
         """The refused specs differ from valid ones only in the knob's trigger."""
-        for label, kw in (
-            ("ukd", dict(uniform_k_decode=True)),
-            ("lxs_tk64", dict(lds_swizzle=True, tile_k=64)),
-            ("gfr", dict(group_fast_raster=True, groups=2)),
-        ):
-            with self.subTest(case=label):
-                ok, reason = is_valid_spec(_spec(**kw), _ARCH)
-                self.assertTrue(ok, reason)
+        for arch in _ARCHES:
+            for label, kw in (
+                ("ukd", dict(uniform_k_decode=True)),
+                ("rtp1", dict(regt_prefetch=1)),
+                ("lxs_tk64", dict(lds_swizzle=True, tile_k=64)),
+                ("gfr", dict(group_fast_raster=True, groups=2)),
+            ):
+                with self.subTest(arch=arch, case=label):
+                    ok, reason = is_valid_spec(_spec(**kw), arch)
+                    self.assertTrue(ok, reason)
 
 
 @unittest.skipIf(
@@ -253,13 +260,13 @@ class TestRdnaKnobCrossEngine(unittest.TestCase):
         from kernels.conv.engine_bridge import lower_conv_implicit_gemm
         from rocke.core import backend as bk
 
-        for label, kw, tags in _KNOBS:
+        for arch, (label, kw, tags) in itertools.product(_ARCHES, _KNOBS):
             spec = _spec(**kw)
-            with self.subTest(knob=label):
-                ok, why = is_valid_spec(spec, _ARCH)
+            with self.subTest(arch=arch, knob=label):
+                ok, why = is_valid_spec(spec, arch)
                 self.assertTrue(ok, why)
-                py = lower_conv_implicit_gemm(spec, arch=_ARCH, backend="python")
-                cpp = lower_conv_implicit_gemm(spec, arch=_ARCH, backend="cpp")
+                py = lower_conv_implicit_gemm(spec, arch=arch, backend="python")
+                cpp = lower_conv_implicit_gemm(spec, arch=arch, backend="cpp")
                 self.assertEqual(
                     (py.backend, cpp.backend), (bk.BACKEND_PYTHON, bk.BACKEND_CPP)
                 )

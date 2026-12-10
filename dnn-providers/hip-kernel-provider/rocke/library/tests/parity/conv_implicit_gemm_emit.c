@@ -937,6 +937,76 @@ static int make_cfg_rdna4(int idx, rocke_implicit_gemm_conv_spec_t* spec, const 
     }
 }
 
+/* The same knobs on the gfx11 RDNA targets, configs 106..: mirrors the
+ * gfx11 rows of _RDNA4_CFGS in conv_implicit_gemm_emit.py (same base and
+ * problems as make_cfg_rdna4, other target). */
+static int make_cfg_rdna3(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    rdna4_base(spec, arch);
+    switch(idx)
+    {
+    case 106: /* uniform_k_decode */
+        *arch = "gfx11-generic";
+        spec->uniform_k_decode = true;
+        return 0;
+    case 107:
+        *arch = "gfx1100";
+        rdna4_grouped(spec);
+        spec->uniform_k_decode = true;
+        rdna4_bf16(spec);
+        return 0;
+    case 108: /* regt_prefetch */
+        *arch = "gfx11-generic";
+        spec->regt_prefetch = 1;
+        return 0;
+    case 109:
+        *arch = "gfx1151";
+        spec->regt_prefetch = 1;
+        spec->uniform_k_decode = true;
+        rdna4_bf16(spec);
+        return 0;
+    case 110: /* lds_swizzle */
+        *arch = "gfx11-generic";
+        spec->lds_swizzle = true;
+        return 0;
+    case 111:
+        *arch = "gfx1100";
+        spec->tile_m = 128;
+        spec->lds_swizzle = true;
+        spec->regt_prefetch = 1;
+        spec->uniform_k_decode = true;
+        return 0;
+    case 112: /* group_fast_raster */
+        *arch = "gfx11-generic";
+        rdna4_grouped(spec);
+        spec->group_fast_raster = true;
+        return 0;
+    case 113:
+        *arch = "gfx1151";
+        rdna4_grouped(spec);
+        spec->group_fast_raster = true;
+        spec->uniform_k_decode = true;
+        spec->lds_swizzle = true;
+        spec->regt_prefetch = 1;
+        rdna4_bf16(spec);
+        return 0;
+    case 114: /* tile_k 128 */
+        *arch = "gfx11-generic";
+        spec->tile_k = 128;
+        spec->lds_swizzle = true;
+        spec->regt_prefetch = 1;
+        spec->uniform_k_decode = true;
+        return 0;
+    case 115: /* grouped regt_prefetch */
+        *arch = "gfx1100";
+        rdna4_grouped(spec);
+        spec->regt_prefetch = 1;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -967,6 +1037,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 82 && idx <= 85)
     {
         if(make_cfg_tf32_split_k(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 106)
+    {
+        if(make_cfg_rdna3(idx, spec, arch) != 0)
             return -1;
     }
     else if(idx >= 86)
