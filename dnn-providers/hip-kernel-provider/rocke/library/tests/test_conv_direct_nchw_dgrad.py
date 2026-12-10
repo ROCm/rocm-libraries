@@ -74,7 +74,7 @@ def dgrad_reference(dY, W, p: DirectConvProblem):
             W.float(),
             dY.float(),
             stride=p.stride,
-            padding=p.PAD,
+            padding=(p.PAD, p.PAD_W),
         )
 
 
@@ -102,7 +102,7 @@ def run_dgrad_nchw_spec(arch: str, spec: DirectNchwDgradSpec, artifact=None):
     W = torch.empty(p.total_k, p.total_c, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
     dX = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td)
     ref = dgrad_reference(dY, W, p)
-    W_dev = repack_weights_cyxk(W)
+    W_dev = repack_weights_cyxk(W, spec.weight_k_align)
 
     rt = Runtime()
     bufs = [rt.alloc(t.nbytes) for t in (dY, W_dev, dX)]
@@ -275,6 +275,79 @@ class TestDgradNchwCTailHost(unittest.TestCase):
             self.assertNotIn(ir(aligned), irs)
 
 
+_CM = dict(atom="32x32x8", ck=8, lds_pad=8, c_mask=True)
+_C16 = dict(atom="16x16x32", tile_c=16, waves_m=1, waves_n=4, lds_pad=8)
+
+
+class TestDgradNchwCMaskHost(unittest.TestCase):
+    """``c_mask``: the binaries for K % 8 != 0 (small-K heads), and only those;
+    a small C (the output) needs no flag."""
+
+    def test_validation_routes_by_channels(self):
+        for K in (1, 3, 4, 12):
+            p = _problem(1, 16, 16, 64, K)
+            ok, why = is_valid_direct_nchw_dgrad_spec(_spec(p, **_CM), "gfx950")
+            self.assertTrue(ok, (K, why))
+            self.assertFalse(is_valid_direct_nchw_dgrad_spec(_spec(p), "gfx950")[0])
+        for K in (8, 24, 64):
+            ok, why = is_valid_direct_nchw_dgrad_spec(
+                _spec(_problem(1, 16, 16, 64, K), **_CM), "gfx950"
+            )
+            self.assertFalse(ok, K)
+            self.assertIn("c_mask", why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_problem(1, 16, 16, 64, 3), **dict(_CM, c_tail=True)), "gfx950"
+        )
+        self.assertFalse(ok)
+        # Small C: plain 16-channel tiles, the 7x7 stride-2 stem included.
+        for p in (
+            _problem(1, 16, 16, 3, 64),
+            _problem(1, 32, 32, 3, 64, F=7, P=3, stride=2),
+        ):
+            ok, why = is_valid_direct_nchw_dgrad_spec(_spec(p, **_C16), "gfx950")
+            self.assertTrue(ok, why)
+        # The 1 x 7 head (K 1, its own column padding).
+        head = replace(_problem(1, 1, 256, 32, 1), KH=1, KW=7, PAD=0, pad_w=3)
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(head, tile_i=1, tile_j=128, tile_c=32, waves_m=1, waves_n=1, **_CM),
+            "gfx950",
+        )
+        self.assertTrue(ok, why)
+
+    def test_name_ir_and_weight_padding(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_dgrad(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, g in ((1, 4), (1, 8), (2, 1)):
+            specs = [
+                _spec(_problem(2, 16, 32, 64, k, stride=stride), stage_group=g, **_CM)
+                for k in (1, 3, 12)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_cm"))
+            self.assertEqual(specs[0].weight_k_align, 8)
+            irs = {ir(s) for s in specs}
+            self.assertEqual(len(irs), 1, (stride, g))
+            aligned = _spec(
+                _problem(2, 16, 32, 64, 64, stride=stride),
+                stage_group=g,
+                **dict(_CM, c_mask=False),
+            )
+            self.assertNotIn(ir(aligned), irs)
+            self.assertEqual(aligned.weight_k_align, 1)
+
+    @unittest.skipUnless(_HAS_TORCH, "torch not importable")
+    def test_repack_pads_channels_with_zeros(self):
+        W = torch.arange(3 * 2 * 3 * 3, dtype=torch.float32).reshape(3, 2, 3, 3)
+        out = repack_weights_cyxk(W, 8)
+        self.assertEqual(tuple(out.shape), (2, 3, 3, 8))
+        self.assertTrue(torch.equal(out[..., :3], repack_weights_cyxk(W)))
+        self.assertEqual(float(out[..., 3:].abs().sum()), 0.0)
+
+
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestDgradNchwProtoGpu(unittest.TestCase):
     """On silicon: dX against torch's native-NCHW ``conv2d_input``."""
@@ -342,6 +415,40 @@ class TestDgradNchwProtoGpu(unittest.TestCase):
         for p, kw in cases:
             with self.subTest(C=p.cpg, K=p.kpg, stride=p.stride, W=p.W, **kw):
                 self._check(p, c_tail=True, **kw)
+
+    def test_c_mask(self):
+        # K % 8 != 0 (the small-K heads): K 1..5 and 12 (two chunks), every
+        # staging group, stride 2, a Wo tail, the 1 x 7 head, bf16.
+        cases = []
+        for K in (1, 3, 4, 5, 12):
+            cases.append((_problem(2, 12, 32, 64, K), {}))
+            cases.append((_problem(1, 13, 32, 40, K, stride=2), {}))
+        for g in (1, 2, 4, 8):
+            cases.append((_problem(1, 12, 32, 64, 3), dict(stage_group=g)))
+        cases.append((_problem(1, 12, 30, 64, 3), dict(w_tail=True)))
+        head = replace(_problem(2, 1, 256, 32, 1), KH=1, KW=7, PAD=0, pad_w=3)
+        cases.append(
+            (head, dict(tile_i=1, tile_j=128, tile_c=32, waves_m=1, waves_n=1))
+        )
+        cases.append((_problem(1, 14, 32, 64, 4, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(C=p.cpg, K=p.kpg, stride=p.stride, W=p.W, **kw):
+                self._check(p, **dict(_CM, **kw))
+
+    def test_small_c(self):
+        # Small C (the output channels, no flag): the 3x3 and 7x7 stride-2
+        # stems with 16-channel tiles, the stride-2 c_tail stem (K 16 / 24),
+        # a Wo tail.
+        cases = [
+            (_problem(2, 24, 48, 3, 64, F=7, P=3, stride=2), {}),
+            (_problem(1, 22, 52, 3, 64, F=7, P=3, stride=2), dict(w_tail=True)),
+            (_problem(2, 16, 32, 4, 64), {}),
+            (_problem(1, 16, 32, 3, 16, stride=2), dict(c_tail=True)),
+            (_problem(1, 16, 32, 3, 24, stride=2, dtype="bf16"), dict(c_tail=True)),
+        ]
+        for p, kw in cases:
+            with self.subTest(C=p.cpg, K=p.kpg, F=p.KH, stride=p.stride, **kw):
+                self._check(p, **dict(_C16, **kw))
 
     def test_knobs(self):
         """Every staging group, both atom sizes, wider tiles."""

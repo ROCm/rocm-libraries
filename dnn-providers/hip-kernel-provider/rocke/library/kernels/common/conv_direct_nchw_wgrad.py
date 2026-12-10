@@ -85,11 +85,17 @@ past column ``W`` (a run crossing the row end holds the next row's columns).
 rows where either fails instead (and only those, ``C`` and ``K`` multiples of
 8, "lds" epilogue): the tile grid is rounded up, the ``dY`` channels at or
 past ``K`` and the ``X`` staging groups at or past ``C`` read zero, and the
-epilogue skips the ``dW`` entries of those channels.
+epilogue skips the ``dW`` entries of those channels. The ``c_mask`` binaries
+serve the rows with ``C`` or ``K`` not a multiple of 8 (and only those, the
+small-channel stems and heads): the same rounded-up grid and masks, but the
+``X`` loads masked per channel, and (``C * KH * KW`` odd) the "direct"
+epilogue picking each packed atomic's pairing per ``k`` and skipping the
+``k >= K`` / ``c >= C`` lanes.
 """
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from typing import List, Tuple
 
@@ -185,6 +191,9 @@ class DirectNchwWgradSpec:
     # Rows with K % tile_m or C % tile_c (and only those): edge tiles load
     # zeros past K / C and write no dW there.
     c_tail: bool = False
+    # Rows with C % 8 or K % 8 (and only those): as c_tail, every X channel
+    # load masked on its own; C may be odd ("direct" epilogue: per-k pairing).
+    c_mask: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -307,7 +316,7 @@ class DirectNchwWgradSpec:
     def grid(self, split: int) -> Tuple[int, int, int]:
         """The 3-D (c x y-group, k, split) tile grid; see :meth:`launch_grid`."""
         p = self.problem
-        if self.c_tail:
+        if self.c_tail or self.c_mask:
             return (
                 ceil_div(p.total_c, self.tile_c) * self.y_groups,
                 ceil_div(p.total_k, self.tile_m),
@@ -347,6 +356,7 @@ class DirectNchwWgradSpec:
             "" if self.atomic else "st",
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
+            "cm" if self.c_mask else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -390,10 +400,27 @@ class DirectNchwWgradSpec:
             # Keeps every tap offset a build-time constant past a per-wave base.
             raise ValueError("taps per wave must be a multiple or a divisor of KW")
         k_rem, c_rem = p.total_k % self.tile_m, p.total_c % self.tile_c
-        if self.tile_m % (self.waves_m * _ATOM) or (k_rem and not self.c_tail):
+        ct = self.c_tail or self.c_mask
+        if self.tile_m % (self.waves_m * _ATOM) or (k_rem and not ct):
             raise ValueError("tile_m must divide K and be a multiple of waves_m*16")
-        if self.tile_c % (self.waves_c * _ATOM) or (c_rem and not self.c_tail):
+        if self.tile_c % (self.waves_c * _ATOM) or (c_rem and not ct):
             raise ValueError("tile_c must divide C and be a multiple of waves_c*16")
+        if self.c_mask:
+            n_t = p.KH * p.KW
+            if self.c_tail:
+                raise ValueError("c_mask and c_tail are exclusive")
+            if not (p.total_c % _RUN or p.total_k % _RUN):
+                raise ValueError(
+                    f"c_mask binaries serve C or K % {_RUN} != 0 only "
+                    f"(K {p.total_k}, C {p.total_c})"
+                )
+            if not self.atomic:
+                raise ValueError("c_mask needs the atomic epilogue")
+            if self.epilogue == "lds" and (p.total_c * n_t) % 2:
+                raise ValueError("c_mask: the lds epilogue needs C * KH * KW even")
+            if (p.total_k * p.total_c * n_t) % 2:
+                # The last packed atomic would reach past dW.
+                raise ValueError("c_mask: K * C * KH * KW must be even")
         if self.c_tail:
             if not (k_rem or c_rem):
                 raise ValueError(
@@ -410,7 +437,7 @@ class DirectNchwWgradSpec:
             raise ValueError("stage_group must be 4 or 8 and divide tile_c")
         if self.lds_pad < 0 or self.lds_pad % g:
             raise ValueError("lds_pad must be a non-negative multiple of stage_group")
-        if p.total_c % 2:
+        if p.total_c % 2 and not self.c_mask:
             raise ValueError("C must be even (packed 16-bit dW atomics)")
         if self.acc_vgprs > 256:
             raise ValueError(
@@ -642,7 +669,9 @@ def build_direct_conv_nchw_wgrad(
     HALO_L, HALO_R = spec.halo_l, spec.halo_r
     KSTEPS = spec.k_steps
     WT = spec.w_tail
-    CT = spec.c_tail
+    # c_mask runs the c_tail grid and masks, plus per-channel X masks.
+    CM = spec.c_mask
+    CT = spec.c_tail or CM
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -749,6 +778,8 @@ def build_direct_conv_nchw_wgrad(
     # (loop invariant; C % G == 0, so a group is all in or all out).
     dy_kok: List[Value] = []
     x_cok: List[Value] = []
+    # c_mask: first channel of each X unit (channel g of it: < C each).
+    x_c0: List[Value] = []
     for u, in_tile in passes(TM * TH * NVY):
         v = b.mod(u, ci(NVY))
         r2 = b.div(u, ci(NVY))
@@ -801,13 +832,17 @@ def build_direct_conv_nchw_wgrad(
             else:
                 dsts.append(b.add(dst0, b.mul(step, ci(e))))
         if CT:
-            x_cok.append(b.cmp_lt(b.add(c_base, b.mul(cg, ci(G))), C))
+            c_first = b.add(c_base, b.mul(cg, ci(G)))
+            x_cok.append(b.cmp_lt(c_first, C))
+            if CM:
+                x_c0.append(c_first)
         x_body.append((src, wr, v, list(range(_RUN)), dsts, _RUN, in_tile))
 
     # X halo units (cg, wr) per side: G aligned hv-wide loads, the h columns
     # next to the body are written.
     x_halo = []
     x_halo_cok: List[Value] = []
+    x_halo_c0: List[Value] = []
     for side, h in (("l", HALO_L), ("r", HALO_R)):
         if not h:
             continue
@@ -834,10 +869,14 @@ def build_direct_conv_nchw_wgrad(
                     d = b.select(in_tile, d, x_dump)
                 dsts.append(d)
             if CT:
-                x_halo_cok.append(b.cmp_lt(b.add(c_base, b.mul(cg, ci(G))), C))
+                c_first = b.add(c_base, b.mul(cg, ci(G)))
+                x_halo_cok.append(b.cmp_lt(c_first, C))
+                if CM:
+                    x_halo_c0.append(c_first)
             x_halo.append((src, wr, (side, wofs), elems, dsts, hv, in_tile))
 
     x_cok += x_halo_cok
+    x_c0 += x_halo_c0
     # Per-channel soffsets of the G staging loads of one unit.
     x_soff = [b.mul(HW, ci(g * EB)) if g else c0 for g in range(G)]
 
@@ -898,7 +937,11 @@ def build_direct_conv_nchw_wgrad(
                 ok = b.cmp_lt(t_hi, c0)
             off = b.select(ok, b.mul(e, ci(EB)), oob)
             for g in range(G):
-                xs.append(b.buffer_load_vN(x_rsrc, off, x_soff[g], io, width))
+                o = off
+                if CM and g:
+                    # Channel g of the unit (channel 0: x_cok).
+                    o = b.select(b.cmp_lt(b.add(x_c0[ui], ci(g)), C), off, oob)
+                xs.append(b.buffer_load_vN(x_rsrc, o, x_soff[g], io, width))
         return dys, xs
 
     def commit(dys, xs, yo=None, xo=None, t=None) -> None:
@@ -1151,6 +1194,24 @@ def build_direct_conv_nchw_wgrad(
         else:
             b.global_atomic_add_pk_f16(dW, idx, pk)
 
+    def _direct_pairs(_v, odd: Value, flat0: Value) -> None:
+        """The packed atomics of one lane's (k, c) tap run ("direct" epilogue):
+        dword-aligned pairs, the pairing picked by the parity ``odd``."""
+        for q in range(n_pairs):
+            s0, s1 = p0[q], p1[q]
+            lo = b.select(
+                odd,
+                zero16 if pad1[q] else _v(s1),
+                zero16 if pad0[q] else _v(s0),
+            )
+            hi = b.select(
+                odd,
+                zero16 if pad1[q] else _v(s1 + 1),
+                zero16 if pad0[q] else _v(s0 + 1),
+            )
+            idx = b.select(odd, b.add(flat0, ci(s1)), b.add(flat0, ci(s0)))
+            _atomic(idx, b.vec_pack([lo, hi], io))
+
     with b.scf_if(has_work):
         m_wave = b.add(m_base, b.mul(wave_m, ci(MT_W * _ATOM)))
         if spec.epilogue == "lds":
@@ -1232,7 +1293,8 @@ def build_direct_conv_nchw_wgrad(
                     b.add(ci(ct * _ATOM), lane_lo),
                 )
                 ctap = b.add(b.mul(c, ci(T)), t0)
-                odd = b.cmp_ne(b.mod(ctap, ci(2)), c0)
+                if not CM:
+                    odd = b.cmp_ne(b.mod(ctap, ci(2)), c0)
                 for mt in range(MT_W):
                     for i in range(4):
                         k = b.add(
@@ -1247,22 +1309,14 @@ def build_direct_conv_nchw_wgrad(
                         def _v(t: int) -> Value:
                             return vals[t] if 0 <= t < TPW else zero16
 
-                        for q in range(n_pairs):
-                            s0, s1 = p0[q], p1[q]
-                            lo = b.select(
-                                odd,
-                                zero16 if pad1[q] else _v(s1),
-                                zero16 if pad0[q] else _v(s0),
-                            )
-                            hi = b.select(
-                                odd,
-                                zero16 if pad1[q] else _v(s1 + 1),
-                                zero16 if pad0[q] else _v(s0 + 1),
-                            )
-                            idx = b.select(
-                                odd, b.add(flat0, ci(s1)), b.add(flat0, ci(s0))
-                            )
-                            _atomic(idx, b.vec_pack([lo, hi], io))
+                        live_kc = contextlib.nullcontext()
+                        if CM:
+                            # C * T may be odd: the pairing follows the parity
+                            # of the whole flat index; lanes past K / C skip.
+                            odd = b.cmp_ne(b.mod(flat0, ci(2)), c0)
+                            live_kc = b.scf_if(b.land(b.cmp_lt(k, K), b.cmp_lt(c, C)))
+                        with live_kc:
+                            _direct_pairs(_v, odd, flat0)
     return b.kernel
 
 

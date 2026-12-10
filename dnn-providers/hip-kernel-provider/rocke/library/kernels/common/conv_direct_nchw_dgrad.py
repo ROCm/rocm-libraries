@@ -72,6 +72,11 @@ at or past column ``Wo`` (the next row's first columns). Likewise ``K % ck ==
 0``: the ``c_tail`` binaries serve ``K % ck != 0`` instead (and only those,
 ``K % 8 == 0``): ``ceil(K / ck)`` chunks, the dY staging groups and W
 fragments at or past channel ``K`` take the out-of-bounds offset (read zero).
+The ``c_mask`` binaries serve ``K % 8 != 0`` (and only those, the small-K
+heads): the same chunking, masked per dY channel load, and the weights
+repacked with ``K`` zero-padded to a multiple of 8 (:func:`repack_weights_cyxk`
+with ``k_align`` = :attr:`DirectNchwDgradSpec.weight_k_align`). A small ``C``
+(the output channels) needs nothing: the ``C`` tile is rounded up and masked.
 """
 
 from __future__ import annotations
@@ -123,9 +128,17 @@ def phase_taps(n_taps: int, pad: int, stride: int) -> List[List[Tuple[int, int]]
     return out
 
 
-def repack_weights_cyxk(W_kcyx):
-    """Plan-time repack of torch KCYX weights into this kernel's ``[C][KH][KW][K]``."""
-    return W_kcyx.permute(1, 2, 3, 0).contiguous()
+def repack_weights_cyxk(W_kcyx, k_align: int = 1):
+    """Plan-time repack of torch KCYX weights into this kernel's ``[C][KH][KW][K]``,
+    ``K`` zero-padded to a multiple of ``k_align`` (the spec's
+    :attr:`DirectNchwDgradSpec.weight_k_align`)."""
+    W = W_kcyx.permute(1, 2, 3, 0)
+    pad = -W.shape[3] % k_align
+    if not pad:
+        return W.contiguous()
+    out = W.new_zeros(*W.shape[:3], W.shape[3] + pad)
+    out[..., : W.shape[3]] = W
+    return out
 
 
 @dataclass(frozen=True)
@@ -162,6 +175,10 @@ class DirectNchwDgradSpec:
     # Rows with K % ck != 0 (and only those): ceil(K / ck) chunks, the loads
     # of dY / W channels at or past K read zero (last chunk zero-filled).
     c_tail: bool = False
+    # Rows with K % 8 != 0 (and only those; the small-K heads): as c_tail,
+    # but every dY channel load is masked on its own and W is repacked with K
+    # zero-padded to a multiple of 8 (weight_k_align).
+    c_mask: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -261,6 +278,12 @@ class DirectNchwDgradSpec:
         return self.ck + self.lds_pad
 
     @property
+    def weight_k_align(self) -> int:
+        """``K`` multiple the repacked weights are zero-padded to
+        (:func:`repack_weights_cyxk`)."""
+        return _ALIGN if self.c_mask else 1
+
+    @property
     def lds_x_elems(self) -> int:
         return self.lds_h * self.lds_w * self.c_stride
 
@@ -318,6 +341,7 @@ class DirectNchwDgradSpec:
             f"lp{self.lds_pad}",
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
+            "cm" if self.c_mask else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -348,7 +372,14 @@ class DirectNchwDgradSpec:
             raise ValueError("stage_group must be 1/2/4/8 and divide ck")
         if self.lds_pad < 0 or self.lds_pad % _ALIGN:
             raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
-        if self.c_tail:
+        if self.c_mask:
+            if self.c_tail:
+                raise ValueError("c_mask and c_tail are exclusive")
+            if not p.kpg % _ALIGN:
+                raise ValueError(
+                    f"c_mask binaries serve K % {_ALIGN} != 0 only (K {p.kpg})"
+                )
+        elif self.c_tail:
             if not p.kpg % self.ck:
                 raise ValueError(
                     f"c_tail binaries serve K % ck != 0 only (K {p.kpg}, ck {self.ck})"
@@ -452,7 +483,9 @@ def build_direct_conv_nchw_dgrad(
     TAPS_H, TAPS_W = spec.taps_h, spec.taps_w
     N_TAPS = KH * KW
     WT = spec.w_tail
-    CT = spec.c_tail
+    # c_mask runs the c_tail chunking with per-channel dY masks.
+    CM = spec.c_mask
+    CT = spec.c_tail or CM
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -476,6 +509,14 @@ def build_direct_conv_nchw_dgrad(
     dy_n_stride = b.mul(K, dy_k_stride)
     dx_c_stride = b.mul(p_Hi, p_Wi)
     dx_n_stride = b.mul(C, dx_c_stride)
+    # Channel stride of the repacked weights: K, padded to weight_k_align.
+    if CM:
+        K_W = b.mul(
+            b.div(b.add(K, b.const_i32(_ALIGN - 1)), b.const_i32(_ALIGN)),
+            b.const_i32(_ALIGN),
+        )
+    else:
+        K_W = K
 
     x_stage = spec.lds_x_elems + _ALIGN
     w_stage = spec.lds_w_elems + FRAG
@@ -649,7 +690,7 @@ def build_direct_conv_nchw_dgrad(
             in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
             valid = b.land(valid, in_tile)
             lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
-        elems = b.add(b.mul(b.add(b.mul(c_out, b.const_i32(N_TAPS)), tap), K), k_in)
+        elems = b.add(b.mul(b.add(b.mul(c_out, b.const_i32(N_TAPS)), tap), K_W), k_in)
         w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
 
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), dy_k_stride), c_eb)
@@ -659,20 +700,37 @@ def build_direct_conv_nchw_dgrad(
         """Loads of chunk ``ch`` at byte offsets (cx, cw)."""
         x_offs = [u[0] for u in x_units]
         w_offs = [m[0] for m in w_meta]
+        x_keep = None
         if CT:
             # Channels left from this chunk's first one; groups / fragments
             # at or past it read zero (out-of-bounds offset).
             k_left = b.sub(K, b.mul(ch, b.const_i32(CK)))
-            g_left = b.div(k_left, b.const_i32(G)) if G > 1 else k_left
-            x_offs = [
-                b.select(b.cmp_lt(kg, g_left), o, oob) for o, kg in zip(x_offs, x_kg)
-            ]
+            if CM:
+                # Per channel load: channel kg*G + e of the chunk.
+                x_keep = []
+                for kg in x_kg:
+                    kk = b.mul(kg, b.const_i32(G)) if G > 1 else kg
+                    x_keep.append(
+                        [
+                            b.cmp_lt(b.add(kk, b.const_i32(e)) if e else kk, k_left)
+                            for e in range(G)
+                        ]
+                    )
+            else:
+                g_left = b.div(k_left, b.const_i32(G)) if G > 1 else k_left
+                x_offs = [
+                    b.select(b.cmp_lt(kg, g_left), o, oob)
+                    for o, kg in zip(x_offs, x_kg)
+                ]
             w_offs = [
                 b.select(b.cmp_lt(ki, k_left), o, oob) for o, ki in zip(w_offs, w_kin)
             ]
         xs = []
-        for off, (_o, _elems, _dsts, width) in zip(x_offs, x_units):
+        for ui, (u_off, (_o, _elems, _dsts, width)) in enumerate(zip(x_offs, x_units)):
             for e in range(G):
+                off = u_off
+                if x_keep is not None:
+                    off = b.select(x_keep[ui][e], u_off, oob)
                 a = (
                     b.add(off, b.add(cx, b.mul(dy_k_stride, b.const_i32(e * EB))))
                     if e

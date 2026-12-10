@@ -1674,7 +1674,10 @@ bf16 storage only, dilation 1, stride 1 or 2, `W` a multiple of 8 (whole
 aligned runs along `w`) -- or, with `w_tail`, *not* a multiple of 8 (the
 commit zeroes the staged columns past `W`; no `persist`) --, `C` a multiple
 of `ck` -- or, with `c_tail`, *not* (and a multiple of 8: `ceil(C / ck)`
-chunks, the staged channels past `C` read zero; no `persist` / `split_c`) --,
+chunks, the staged channels past `C` read zero; no `persist` / `split_c`;
+with `c_mask` *not a multiple of 8* -- the small-C stems --, each channel load
+masked on its own and the weights repacked with `C` zero-padded to a multiple
+of 8, `DirectNchwFwdSpec.weight_c_align`) --,
 `col_split` only at stride 2, and the usual tile / atom / LDS-capacity checks. The AOT grid is
 `DIRECT_CAPABILITIES["direct_nchw_fwd"]` (3x3 and 5x5, stride 1 and 2,
 "same" padding, `cpg = kpg = 0`; plus the `_NCHW_EXTRA_FILTER_CAPS` rows: 1x1 /
@@ -1682,11 +1685,13 @@ chunks, the staged channels past `C` read zero; no `persist` / `split_c`) --,
 column padding of their own, which `PER_AXIS_PAD_VARIANTS` lets through; only
 the "same" 3x3 rows also get the searched geometries) times a small lever grid over `lds_pad`,
 `waves_per_eu`, `pin_prefetch` and (at stride 2) `col_split`, plus a few
-`w_tail` builds per row (`_NCHW_TAIL_KNOBS`) and `c_tail` builds on the rows
-with corpus channel tails (`_NCHW_CTAIL_KNOBS`)
+`w_tail` builds per row (`_NCHW_TAIL_KNOBS`), `c_tail` builds on the rows
+with corpus channel tails (`_NCHW_CTAIL_KNOBS`) and `c_mask` builds on the
+small-C stem rows (`_NCHW_SMALL_KNOBS`; the 7x7 stride-2 stem row,
+`_NCHW_SMALL_CH_CAPS`, carries only those)
 (`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`); the activation
 layout a variant reads is `kernels.conv.direct_variants.variant_layout`. The
-C++ twin covers every knob but `w_tail` / `c_tail` (not mirrored yet); the byte-identity gate is
+C++ twin covers every knob but `w_tail` / `c_tail` / `c_mask` (not mirrored yet); the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_fwd_emit.{c,py}`, the GPU numeric test
 `library/tests/test_conv_direct_nchw_fwd.py`.
 
@@ -1729,15 +1734,18 @@ against the target): `groups == 1`, fp16 / bf16 storage only, dilation 1,
 stride 1 or 2, `Wo` a multiple of 8 (whole aligned `dY` runs; with `w_tail`
 not a multiple of 8, the staged columns past `Wo` zeroed), `K` a multiple of
 `ck` (with `c_tail` not, and a multiple of 8: the staged channels past `K`
-read zero), and the usual tile / atom / LDS-capacity checks. The AOT grid is
+read zero; with `c_mask` not a multiple of 8 -- the small-K heads --, each
+channel load masked and the weights repacked with `K` zero-padded to a
+multiple of 8, `weight_k_align`; a small `C` needs nothing), and the usual tile / atom / LDS-capacity checks. The AOT grid is
 `DIRECT_CAPABILITIES["direct_nchw_dgrad"]` (3x3 and 5x5, stride 1 and 2,
 "same" padding, `cpg = kpg = 0`, plus the forward's `_NCHW_EXTRA_FILTER_CAPS`
 rows) times a small lever grid over `lds_pad` and
-every `stage_group` value, plus a few `w_tail` / `c_tail` builds per row
-(`kernels/conv/direct_aot_jobs.py`, variant
+every `stage_group` value, plus a few `w_tail` / `c_tail` / small-channel
+builds per row (`_NCHW_SMALL_KNOBS`; the 7x7 stride-2 stem row takes only
+those) (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_dgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
-knob but `w_tail` / `c_tail` (not mirrored yet); the byte-identity gate is
+knob but `w_tail` / `c_tail` / `c_mask` (not mirrored yet); the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_dgrad_emit.{c,py}`, the GPU numeric
 test `library/tests/test_conv_direct_nchw_dgrad.py`.
 
@@ -1789,7 +1797,11 @@ bf16 storage only, dilation 1, stride 1 or 2, `W` and `Wo` multiples of 8
 (with `w_tail`: either is not, the staged columns past the row end zeroed),
 `tile_m | K` and `tile_c | C` (with `c_tail`: either is not, `C` and `K`
 multiples of 8 and the `"lds"` epilogue; the tile grid rounds up, the staged
-channels past `K` / `C` read zero and their `dW` entries are skipped),
+channels past `K` / `C` read zero and their `dW` entries are skipped; with
+`c_mask` `C` or `K` is not a multiple of 8 -- the small-channel stems and
+heads --, each `X` channel load masked, `C` may be odd with the `"direct"`
+epilogue, which then picks each packed atomic's pairing per `k`, and
+`K * C * KH * KW` must be even),
 `tile_w` a power of two >= 8, `tile_h * tile_w` a multiple of 32, the `"lds"`
 epilogue needs `y_groups == 1`, `kmap == "2row"` needs `tile_w % 16 == 0` and
 an even `tile_h`, `lds_buffers == 2` needs `prefetch`, `atomic=False` needs
@@ -1799,10 +1811,11 @@ checks. The AOT grid is `DIRECT_CAPABILITIES["direct_nchw_wgrad"]` (3x3 and
 at stride 2, and the "valid" 3x3 at stride 1 and 2 with `w_tail` builds
 only) times a small lever grid over `lds_pad`, `stage_group` and
 one-at-a-time variations of the rest of the knob space, plus a few `w_tail` /
-`c_tail` builds per row (`kernels/conv/direct_aot_jobs.py`, variant
+`c_tail` / `c_mask` builds per row (the 7x7 stride-2 stem row takes only
+`c_mask` ones) (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_wgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
-knob but `w_tail` / `c_tail` (not mirrored yet); the byte-identity gate is
+knob but `w_tail` / `c_tail` / `c_mask` (not mirrored yet); the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_wgrad_emit.{c,py}`, the GPU numeric
 test `library/tests/test_conv_direct_nchw_wgrad.py`.
 

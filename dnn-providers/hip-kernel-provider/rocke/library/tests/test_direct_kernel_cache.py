@@ -2474,11 +2474,19 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
         (3, 3, 0, 0, 1),
         (3, 3, 0, 0, 2),
     } <= fwd_rows
+    from kernels.conv import direct_aot_jobs as daj
+
     for variant, _, c in _nchw_rows():
         if variant == "direct_nchw_wgrad" or c.kpg:
             continue
+        if c in daj._NCHW_SMALL_CH_CAPS[variant]:
+            continue  # small-channel binaries only (see the P2c tests)
         grid = _knob_grid(variant, _ARCH, "fp16", c)
-        n = sum(1 for k in grid if not (k.get("w_tail") or k.get("c_tail")))
+        n = sum(
+            1
+            for k in grid
+            if not (k.get("w_tail") or k.get("c_tail") or k.get("c_mask"))
+        )
         same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
         if variant == "direct_nchw_dgrad":
             assert n == 8, (c, n)
@@ -2645,11 +2653,12 @@ def test_native_nchw_w_tail_grid_probe_and_count():
                 rebuilt = daj.direct_job_for_identity(job.identity)
                 assert rebuilt.spec_kwargs == job.spec_kwargs
         counts[variant] = counts.get(variant, 0) + len(tails)
-    # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 2.)
+    # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 2; + the
+    # small-channel ones: fwd 2, dgrad 1, wgrad 2.)
     assert counts == {
-        "direct_nchw_fwd": 25,
-        "direct_nchw_dgrad": 18,
-        "direct_nchw_wgrad": 14,
+        "direct_nchw_fwd": 27,
+        "direct_nchw_dgrad": 19,
+        "direct_nchw_wgrad": 16,
     }
 
 
@@ -2723,9 +2732,10 @@ def test_native_nchw_c_tail_grid_probe_and_count():
         if tails:
             rows.add((variant, c.KH, c.KW, c.PAD, c.PAD_W, c.stride))
         counts[variant] = counts.get(variant, 0) + len(tails)
+    # (dgrad 3x3 stride 2: the small-C stems' 16-channel c_tail tiles, P2c.)
     assert counts == {
         "direct_nchw_fwd": 12,
-        "direct_nchw_dgrad": 2,
+        "direct_nchw_dgrad": 4,
         "direct_nchw_wgrad": 7,
     }
     assert rows == {
@@ -2735,6 +2745,7 @@ def test_native_nchw_c_tail_grid_probe_and_count():
         ("direct_nchw_fwd", 5, 5, 2, 2, 1),
         ("direct_nchw_fwd", 1, 7, 0, 3, 1),
         ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 2),
         ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
         ("direct_nchw_wgrad", 3, 3, 1, 1, 2),
         ("direct_nchw_wgrad", 3, 3, 0, 0, 1),
@@ -2792,3 +2803,110 @@ def test_native_nchw_c_tail_selection(variant, knobs):
         assert (
             direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)[0] is None
         )
+
+
+def _small_channels(variant, problem) -> bool:
+    """C / K not multiples of 8: what the native-NCHW c_mask binaries serve
+    (fwd C, dgrad K, wgrad either)."""
+    c_bad, k_bad = problem.cpg % 8 != 0, problem.kpg % 8 != 0
+    return {
+        "direct_nchw_fwd": c_bad,
+        "direct_nchw_dgrad": k_bad,
+        "direct_nchw_wgrad": c_bad or k_bad,
+    }[variant]
+
+
+def test_native_nchw_small_channel_grid_probe_and_count():
+    """The small-channel (P2c) knobs: a few per caps row the corpus stems and
+    heads need, c_mask ones on a probe whose channel counts are not multiples
+    of 8; the 7x7 stride-2 stem rows carry nothing else."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv.direct_variants import make_direct_spec
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts, masked, rows = {}, {}, set()
+    for variant, direction, c in _nchw_rows():
+        if c.cpg or c.kpg:
+            continue  # the smallk rows (K baked)
+        key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        small = list(daj._NCHW_SMALL_KNOBS[variant].get(key, ()))
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        assert len(small) <= 4, (variant, c)
+        assert all(k in grid for k in small)
+        if c in daj._NCHW_SMALL_CH_CAPS[variant]:
+            assert grid == small, (variant, c)
+        cm = [k for k in grid if k.get("c_mask")]
+        assert all(k in small for k in cm)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.spec_kwargs in small]
+        assert len(built) == len(small), (variant, c)
+        for job in built:
+            probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
+            if job.spec_kwargs.get("c_mask"):
+                assert _small_channels(variant, probe), (variant, c)
+                assert probe.cpg == probe.kpg == 252
+            spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
+            assert not getattr(spec, "persist", 0)
+            rebuilt = daj.direct_job_for_identity(job.identity)
+            assert rebuilt.spec_kwargs == job.spec_kwargs
+        if small:
+            rows.add((variant,) + key)
+        counts[variant] = counts.get(variant, 0) + len(small)
+        masked[variant] = masked.get(variant, 0) + len(cm)
+    assert counts == {
+        "direct_nchw_fwd": 10,
+        "direct_nchw_dgrad": 10,
+        "direct_nchw_wgrad": 11,
+    }
+    assert masked == {
+        "direct_nchw_fwd": 10,
+        "direct_nchw_dgrad": 4,
+        "direct_nchw_wgrad": 11,
+    }
+    assert rows == {
+        ("direct_nchw_fwd", 7, 7, 3, 3, 2),
+        ("direct_nchw_fwd", 3, 3, 1, 1, 2),
+        ("direct_nchw_fwd", 3, 3, 1, 1, 1),
+        ("direct_nchw_fwd", 3, 3, 0, 0, 2),
+        ("direct_nchw_dgrad", 7, 7, 3, 3, 2),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_dgrad", 1, 7, 0, 3, 1),
+        ("direct_nchw_wgrad", 7, 7, 3, 3, 2),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_wgrad", 3, 3, 0, 0, 2),
+    }
+
+
+@pytest.mark.parametrize(
+    "variant,knobs",
+    [
+        (
+            "direct_nchw_fwd",
+            {"atom": "32x32x8", "ck": 8, "stage_group": 4, "lds_pad": 0},
+        ),
+        ("direct_nchw_dgrad", {"atom": "32x32x8", "ck": 8, "lds_pad": 8}),
+        ("direct_nchw_wgrad", {"tile_c": 16, "waves_c": 1, "epilogue": "direct"}),
+    ],
+)
+def test_native_nchw_small_channel_selection(variant, knobs):
+    """Channel counts that are multiples of 8 never get a c_mask binary; the
+    small ones (C or K < 8 and other non-multiples of 8) get only those."""
+    cm_knobs = dict(knobs, c_mask=True)
+    for C, K in ((64, 64), (24, 24), (16, 512), (3, 64), (4, 320), (128, 3)):
+        problem = _problem(N=2, H=32, W=32, groups=1, cpg=C, kpg=K)
+        small = _small_channels(variant, problem)
+        masked, why = direct_spec_for_problem(variant, problem, cm_knobs, _ARCH, 64)
+        assert (masked is None) == (not small), (C, K, why)
+        if small:
+            assert masked.c_mask
+            for kw in (knobs, dict(knobs, c_tail=True)):
+                assert (
+                    direct_spec_for_problem(variant, problem, kw, _ARCH, 64)[0] is None
+                )
+    # The forward's c_mask binary takes zero-padded weights; the others do not.
+    problem = _problem(N=1, H=32, W=32, groups=1, cpg=3, kpg=64)
+    if variant == "direct_nchw_fwd":
+        spec, _ = direct_spec_for_problem(variant, problem, cm_knobs, _ARCH, 64)
+        assert spec.weight_c_align == 8

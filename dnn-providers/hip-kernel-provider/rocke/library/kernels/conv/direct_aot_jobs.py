@@ -1624,9 +1624,90 @@ _NCHW_CTAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
 }
 
 
+# Small channel counts of the native-NCHW families (C or K < 8: the stems and
+# heads): per caps row, whole knob dicts. ``c_mask`` binaries serve C % 8 != 0
+# (fwd), K % 8 != 0 (dgrad), C or K % 8 != 0 (wgrad) and only those: per
+# channel masked loads with the narrow 32x32x8 MFMA (ck 8) where the small
+# count is the reduction (fwd C, dgrad K), a 16-wide channel tile where it is
+# an output (wgrad C / K; "direct" epilogue for an odd C * KH * KW). The dgrad
+# needs nothing for a small C (its output, the C tile is masked): its 7x7
+# stem row gets plain 16-channel tiles, its stride-2 3x3 stem rows (K 16 / 24)
+# ``c_tail`` ones. _NCHW_SMALL_CH_CAPS rows (the 7x7 stride-2 stem) carry
+# only these knobs. The forward's lds_pad 0 keeps its X reads conflict free at
+# ck 8 (x_read_conflict_ways), at a smaller LDS footprint.
+_FWD_CM = dict(atom="32x32x8", ck=8, stage_group=4, lds_pad=0, c_mask=True)
+_FWD_CM_K32 = dict(_FWD_CM, tile_k=32, waves_m=1, waves_n=4)
+_DG_CM = dict(atom="32x32x8", ck=8, lds_pad=8, c_mask=True)
+_DG_C16 = dict(atom="16x16x32", tile_c=16, waves_m=1, waves_n=4, lds_pad=8)
+_WG_CM_K = dict(tile_m=16, waves_m=1, c_mask=True)
+_WG_CM_C = dict(tile_c=16, waves_c=1, epilogue="direct", c_mask=True)
+_WG_CM_C3 = dict(_WG_CM_C, tile_m=32, waves_m=1, waves_t=3, tile_h=8, tile_w=16)
+_NCHW_SMALL_CH_CAPS: Dict[str, Tuple["DirectCaps", ...]] = {
+    v: (DirectCaps(KH=7, PAD=3, stride=2, cpg=0, kpg=0),)
+    for v in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD)
+}
+_NCHW_SMALL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
+    DIRECT_NCHW_FWD: {
+        (7, 7, 3, 3, 2): (
+            dict(_FWD_CM, col_split=True),
+            dict(_FWD_CM_K32, col_split=True),
+            _FWD_CM,
+        ),
+        (3, 3, 1, 1, 2): (
+            dict(_FWD_CM, col_split=True),
+            dict(_FWD_CM_K32, col_split=True),
+            _FWD_CM,
+        ),
+        (3, 3, 1, 1, 1): (_FWD_CM, dict(_FWD_CM, pin_prefetch=True, waves_per_eu=2)),
+        (3, 3, 0, 0, 2): (
+            dict(_FWD_CM, col_split=True, w_tail=True),
+            dict(_FWD_CM, w_tail=True),
+        ),
+    },
+    DIRECT_NCHW_DGRAD: {
+        (7, 7, 3, 3, 2): (
+            dict(_DG_C16, stage_group=8),
+            dict(_DG_C16, waves_n=2, stage_group=8),
+            dict(_DG_C16, tile_c=32, waves_m=2, waves_n=2, stage_group=8),
+            # Wo % 8 != 0 (the 520-wide stem: Wo 260).
+            dict(_DG_C16, stage_group=8, w_tail=True),
+        ),
+        (3, 3, 1, 1, 1): (
+            dict(_DG_CM, stage_group=4),
+            dict(_DG_CM, lds_pad=0, stage_group=8),
+        ),
+        (3, 3, 1, 1, 2): (
+            dict(_DG_C16, stage_group=8, c_tail=True),
+            dict(_DG_C16, stage_group=4, c_tail=True),
+        ),
+        (1, 7, 0, 3, 1): (
+            dict(_DG_CM, tile_i=1, tile_j=128, tile_c=32, waves_m=1, waves_n=1),
+            dict(_DG_CM, tile_i=2, tile_j=64, tile_c=32, waves_m=1, waves_n=2),
+        ),
+    },
+    DIRECT_NCHW_WGRAD: {
+        (7, 7, 3, 3, 2): (
+            dict(_WG_CM_C, tile_m=32, waves_m=1, waves_t=7),
+            dict(_WG_CM_C, waves_m=1, waves_t=7),
+            dict(_WG_CM_C, y_groups=7),
+            dict(_WG_CM_C, tile_m=32, waves_m=1, waves_t=7, w_tail=True),
+        ),
+        (3, 3, 1, 1, 1): (
+            _WG_CM_K,
+            dict(_WG_CM_K, tile_c=32, waves_c=1, waves_t=3, tile_h=8, tile_w=16),
+            _WG_CM_C,
+            _WG_CM_C3,
+        ),
+        (3, 3, 1, 1, 2): (_WG_CM_C, _WG_CM_C3),
+        (3, 3, 0, 0, 2): (dict(_WG_CM_C3, w_tail=True),),
+    },
+}
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
-    """The ``w_tail`` then the ``c_tail`` knobs of a native-NCHW caps row (see
-    _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS)."""
+    """The ``w_tail``, the ``c_tail`` then the small-channel knobs of a
+    native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
+    _NCHW_SMALL_KNOBS)."""
     if caps is None or caps.cpg or caps.kpg:
         return
     key = (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride)
@@ -1646,6 +1727,7 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
         rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
     for knobs in rows:
         yield dict(knobs, c_tail=True)
+    yield from _NCHW_SMALL_KNOBS[variant].get(key, ())
 
 
 # variant -> (direction, capability list). Forward rows only list "same"
@@ -1701,7 +1783,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         )
         + _NCHW_EXTRA_FILTER_CAPS
         # Small-K NCHW (smallk): K baked, 3x3 stride 1.
-        + tuple(DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=kk) for kk in (3, 4)),
+        + tuple(DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=kk) for kk in (3, 4))
+        # The 7x7 stride-2 stem: small-channel binaries only.
+        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_FWD],
     ),
     # Native-NCHW dgrad (groups == 1, C/K runtime): dY NKHW straight in, dX
     # NCHW straight out, no host transpose. Dilation 1, stride 1 or 2
@@ -1713,7 +1797,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
             for k, s in itertools.product((3, 5), _STRIDES)
         )
-        + _NCHW_EXTRA_FILTER_CAPS,
+        + _NCHW_EXTRA_FILTER_CAPS
+        # The 7x7 stride-2 stem: small-channel binaries only.
+        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_DGRAD],
     ),
     # Native-NCHW wgrad (groups == 1, C/K runtime): X NCHW + dY NKHW straight
     # in, dW KCYX straight out, no host transpose. Dilation 1, stride 1 or 2,
@@ -1728,7 +1814,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # Strided pointwise and 2x2 "valid" filters; no per-axis padding here.
         + tuple(DirectCaps(KH=k, PAD=0, stride=2, cpg=0, kpg=0) for k in (1, 2))
         # The "valid" 3x3: W / Wo tail binaries only.
-        + _NCHW_WGRAD_TAIL_ONLY_CAPS,
+        + _NCHW_WGRAD_TAIL_ONLY_CAPS
+        # The 7x7 stride-2 stem: small-channel binaries only.
+        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_WGRAD],
     ),
     # Depthwise forward: square odd filters 3..11, stride 1 and 2, plus the
     # large stride-1 filters.
@@ -2955,6 +3043,9 @@ def _knob_grid(
         if caps is not None and caps.kpg:
             yield from nchw_fwd_knobs(caps.stride, caps.kpg)
             return
+        if caps in _NCHW_SMALL_CH_CAPS[variant]:
+            yield from _nchw_tail_knobs(variant, caps)
+            return
         # The searched 3x3 geometries (split_c, whole_halo and col_split
         # variants included), then the lever grid at the spec defaults.
         # (Only the square "same"-padded 3x3: the grid is tuned there and
@@ -2987,6 +3078,9 @@ def _knob_grid(
         # W % 8 != 0 binaries (w_tail) of this row.
         yield from _nchw_tail_knobs(variant, caps)
     elif variant == DIRECT_NCHW_DGRAD:
+        if caps in _NCHW_SMALL_CH_CAPS[variant]:
+            yield from _nchw_tail_knobs(variant, caps)
+            return
         # A small lever grid (as the native-NCHW forward's row, minus the
         # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,
         # col_split or lds_wpad): the LDS pad crossed with every stage_group
@@ -3004,7 +3098,7 @@ def _knob_grid(
         # NHWC ``direct_wgrad`` / ``direct_wgrad_tiled`` rows in this module do
         # for their own, larger knob spaces. Invalid combinations (e.g. kmap
         # "2row" with an odd tile_h) are dropped by the validator downstream.
-        if caps in _NCHW_WGRAD_TAIL_ONLY_CAPS:
+        if caps in _NCHW_WGRAD_TAIL_ONLY_CAPS + _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)
             return
         for lds_pad, stage_group in itertools.product((0, 8), (4, 8)):
@@ -3590,6 +3684,10 @@ def probe_problem(
             # A native-NCHW c_tail binary serves channel counts off every
             # chunk / tile (multiples of 8): 248.
             channels = 248
+        if knobs and knobs.get("c_mask"):
+            # A native-NCHW c_mask binary serves channel counts off every
+            # multiple of 8 (even, so every wgrad epilogue takes it): 252.
+            channels = 252
         return DirectConvProblem(
             N=1,
             H=64,
