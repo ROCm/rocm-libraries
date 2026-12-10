@@ -812,7 +812,7 @@ def _offset_uid(t):
     return t.get("ragged_offset_tensor_uid")
 
 
-def make_thd(g, rng=None, offsets_dtype="int32") -> str:
+def make_thd(g, offsets_dtype="int32") -> str:
     """Make every operand ragged: packed token-major tensors with element
     multipliers per side (hipDNN's H * D) and the stats ragged on Q's table."""
     s = shape_of(g)
@@ -836,7 +836,7 @@ def m_ragged(g, rng):
     ragged = [r for r in DATA if _offset_uid(tensor_of(g, r)) is not None]
     if not ragged:
         if rng.random() < 0.7:
-            return make_thd(g, rng, rng.choice(("int32", "int32", "int64")))
+            return make_thd(g, rng.choice(("int32", "int32", "int64")))
         role = _pick_role(rng)
         b = shape_of(g)["b"]
         oq = add_tensor(g, "offsets", "int32", [b + 1, 1, 1, 1], [1, 1, 1, 1])
