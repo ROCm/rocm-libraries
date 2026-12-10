@@ -1197,7 +1197,7 @@ def test_automatic_store_remap_vector_width(gp_gfx1250, gfx1250_iim, assembler, 
   assert sol["StoreRemapVectorWidth"] > 0 and "tensor_store_from_lds " in asm
 
 
-_REMAP = ("storeRemap lw", "storeRemap lr", "shift storeRemap coord1")
+_REMAP = ("storeRemap lw", "storeRemap lr", "shift storeRemap coord1", "direct stores if not line aligned")
 
 
 @pytest.mark.parametrize("srvw, waveTile", [(4, 4)])
