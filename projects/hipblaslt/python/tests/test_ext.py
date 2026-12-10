@@ -223,7 +223,7 @@ def test_matmul_holds_a_solution_to_the_workspace_this_problem_needs(handle):
         else None
     )
     with pytest.raises(
-        ValueError, match=f"needs a workspace of {r.algo.checked_workspace}"
+        ValueError, match=rf"needs a workspace of {r.algo.checked_workspace} bytes"
     ):
         p.run(handle, r, workspace=short)
 
@@ -245,7 +245,9 @@ def test_a_check_made_for_another_problem_doesnt_carry_over(handle):
                 if small_need
                 else None
             )
-            with pytest.raises(ValueError, match=f"needs a workspace of {big_need}"):
+            with pytest.raises(
+                ValueError, match=rf"needs a workspace of {big_need} bytes"
+            ):
                 big.run(handle, r, workspace=ws)
             return
     pytest.fail("no solution needs more workspace for the bigger problem")
@@ -423,8 +425,8 @@ def test_a_recommendation_is_checked_against_the_problem_it_runs(handle):
     grew = shrank = False
     offered = [
         r
-        for shape in ((64, 64, 1024), (128, 128, 4096))
-        for r in Problem(np.float16, *shape, seed=1).heuristic(handle, _OFFERED)
+        for shape in ((64, 64, 1024), (128, 128, 4096), (32, 32, 2048), (64, 128, 8192))
+        for r in Problem(np.float16, *shape, seed=1).heuristic(handle, 256)
     ]
     for r in offered:
         tiny_need = c.ext.matmul_is_algo_supported(
@@ -440,7 +442,9 @@ def test_a_recommendation_is_checked_against_the_problem_it_runs(handle):
         if big_need is not None and big_need > r.workspace_size and not grew:
             n = r.workspace_size
             ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
-            with pytest.raises(ValueError, match=f"needs a workspace of {big_need}"):
+            with pytest.raises(
+                ValueError, match=rf"needs a workspace of {big_need} bytes"
+            ):
                 big.run(handle, r, workspace=ws)
             grew = True
     assert grew, "no recommendation needs more workspace for the bigger problem"
