@@ -572,7 +572,7 @@ gfx1250 runner, but the CI configuration overlay this repository uses leaves it 
 skipped, and the emulation categories (`ffm-quick`, `emu-fast`, `emu-full`) are not selected by any
 TheRock job.
 
-The exception is `rocjitsu-quick`, which runs the gfx1250 `Tests/common` configs on a CPU runner under
+The exception is `rocjitsu-standard`, which runs the gfx1250 `Tests/common` configs on a CPU runner under
 rocjitsu, AMD's open-source GPU emulator, so a pull request gets gfx1250 coverage without gfx1250
 hardware. TheRock's `tensilelite-rocjitsu` job (ROCm/TheRock#10154) runs it through
 `tensilelite/Tests/emulation/run_rocjitsu.py`. That launcher sizes the emulator for the runner: it
