@@ -6,6 +6,7 @@
 // the enum's prefix, and it's recorded in the registry tests/test_enums.py compares with the
 // headers. Values left out on purpose are in ALLOWED_MISSING in src/hipblaslt/_coverage.py.
 #include "init.hpp"
+#include "status.hpp"
 
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
@@ -117,18 +118,8 @@ void init_enums(nb::module_& m)
     }
     {
         Enum<hipblasStatus_t> e(m, "Status", "hipblasStatus_t", {"HIPBLAS_STATUS_"});
-        ENUM_VALUE(e, HIPBLAS_STATUS_SUCCESS);
-        ENUM_VALUE(e, HIPBLAS_STATUS_NOT_INITIALIZED);
-        ENUM_VALUE(e, HIPBLAS_STATUS_ALLOC_FAILED);
-        ENUM_VALUE(e, HIPBLAS_STATUS_INVALID_VALUE);
-        ENUM_VALUE(e, HIPBLAS_STATUS_MAPPING_ERROR);
-        ENUM_VALUE(e, HIPBLAS_STATUS_EXECUTION_FAILED);
-        ENUM_VALUE(e, HIPBLAS_STATUS_INTERNAL_ERROR);
-        ENUM_VALUE(e, HIPBLAS_STATUS_NOT_SUPPORTED);
-        ENUM_VALUE(e, HIPBLAS_STATUS_ARCH_MISMATCH);
-        ENUM_VALUE(e, HIPBLAS_STATUS_HANDLE_IS_NULLPTR);
-        ENUM_VALUE(e, HIPBLAS_STATUS_INVALID_ENUM);
-        ENUM_VALUE(e, HIPBLAS_STATUS_UNKNOWN);
+        for(const hipblaslt_py::StatusName& s : hipblaslt_py::status_names)
+            e.value(s.value, s.name);
     }
     {
         Enum<hipblasLtEpilogue_t> e(m, "Epilogue", "hipblasLtEpilogue_t", {"HIPBLASLT_EPILOGUE_"});

@@ -795,7 +795,7 @@ The opt-in Python bindings (`projects/hipblaslt/python/`) bind every value of ev
 The PR that bumps the pin does the upkeep. Its coverage tests fail for each value the new nightly adds, and the message says how to fix it:
 
 - add an `ENUM_VALUE(e, <C value>);` line to `projects/hipblaslt/python/csrc/enums.cpp`;
-- map a new status in `projects/hipblaslt/python/csrc/status.hpp`;
+- for a new `hipblasStatus_t`, add it to the table in `projects/hipblaslt/python/csrc/status.hpp` instead, which binds it too;
 - or, for a sentinel or a value the header marks "Not supported yet", add it to `ALLOWED_MISSING` in `projects/hipblaslt/python/src/hipblaslt/_coverage.py` with a one-line reason.
 
 ### Flaky Test Policy
@@ -2003,7 +2003,7 @@ collected under the umbrella epic AIHPBLAS-5028.
 | No CI lane runs TSAN yet, and there is no UBSAN at all | Low | High if hit | None. Thread-safety bugs would be found downstream | AIHPBLAS-5035 |
 | Multi-GPU tests cover two features, fused GEMM plus all-to-all and `PartitionedGemm`, on two gfx950 HIP devices; none runs on a gfx1250 in DPX mode | Low | High if hit | Math CI's `precheckin` runs the `*multi_gpu*` cases on pull requests | AIHPBLAS-4625 |
 | Three parallel enum-to-string tables can drift | Low | Medium | None automated | AIHPBLAS-3558 |
-| The Python bindings lanes compile and test against an installed hipBLASLt (a pinned TheRock nightly), so changes to its declarations, values or behavior reach these tests only after the pinned version is bumped | Medium | Medium | The bindings' status and enum coverage tests read the pinned headers, so the pin-bump PR fails until every new value is bound | AIHPBLAS-5268 |
+| The Python bindings lanes compile and test against an installed hipBLASLt (a pinned TheRock nightly), so changes to its declarations, values or behavior reach these tests only after the pinned version is bumped | Medium | Medium | The bindings' enum coverage tests, statuses included, read the pinned headers, so the pin-bump PR fails until every new value is bound | AIHPBLAS-5268 |
 | TheRock's CI path filter keeps only the new path of a renamed file, so moving a library source into `projects/hipblaslt/python/` could let the bindings' entry in `.github/skip-ci-config.toml` skip TheRock CI for that pull request | Low | High if hit | Any other library change in the same pull request still runs TheRock CI, and the gfx1250 gate reads both paths of a rename | AIHPBLAS-5276 |
 
 ## Owners and Review Cadence
