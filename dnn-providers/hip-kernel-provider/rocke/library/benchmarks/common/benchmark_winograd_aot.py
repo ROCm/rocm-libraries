@@ -1117,7 +1117,10 @@ def main(argv=None) -> int:
         "--direction",
         default=None,
         choices=["fwd", "dgrad", "wgrad"],
-        help="direction (default: fwd, or each command's -F); Winograd runs fwd only",
+        help=(
+            "direction (default: fwd, or each command's -F); Winograd runs fwd "
+            "only, and stride-1 dgrad through the weight flip on RDNA4"
+        ),
     )
     case_results.add_results_arg(ap, merged=False)
     case_results.add_skip_measured_arg(ap)
