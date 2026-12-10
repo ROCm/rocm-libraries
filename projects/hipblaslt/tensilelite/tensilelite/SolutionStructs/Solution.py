@@ -1734,7 +1734,16 @@ class Solution(collections.abc.Mapping):
       # BufferLoad pipeline, so the format term is deferred to depthUIteration,
       # which re-confirms MXScaleFormat == "HostPreSwizzle" before applying the
       # dual-period data/scale split.
-      dualPeriodMXFP8 = (
+      # The dual-period path prefetches by partition, in a cycle 2-coloured by
+      # partition-index parity, so the loop's tiles have to split into more than
+      # one partition.  A dimension splits when it has at least 3 tiles per
+      # wave: an even count from 4 (the forced split rounds the half up to the
+      # scale local-read granularity of 2 tiles).  A tile with no such dimension
+      # ([2, 2]) is not a dual-period kernel and needs a DepthU of 256; it is
+      # rejected with that reason at the DepthU check below.
+      def _dualPeriodDimCanPartition(t):
+        return t >= 3
+      dualPeriodCandidate = (
           isgfx950
           and state["PrefetchGlobalRead"] == 2
           and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"])
@@ -1743,6 +1752,10 @@ class Solution(collections.abc.Mapping):
           and not state["ProblemType"]["TLUA"]
           and not state["ProblemType"]["TLUB"]
           and state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16)
+      dualPeriodMXFP8 = (
+          dualPeriodCandidate
+          and (_dualPeriodDimCanPartition(state["MIWaveTile"][0])
+               or _dualPeriodDimCanPartition(state["MIWaveTile"][1])))
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
 
       # DepthU must be a multiple of numSubIterK * MIK * LSU, where numSubIterK is
@@ -1754,7 +1767,14 @@ class Solution(collections.abc.Mapping):
       if state["DepthU"] == -1:
         state["DepthU"] = duUnit
       if state["DepthU"] % duUnit != 0:
-        reject(state, printRejectionReason, f"UseSubtileImpl=1 support only DepthU multiple of {numSubIterK} * MatrixInstK * LocalSplitU")
+        if dualPeriodCandidate and not dualPeriodMXFP8 \
+            and state["DepthU"] % (state["MatrixInstK"] * state["LocalSplitU"]) == 0:
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 mxfp8 at DepthU=%d needs a dimension of at least 3 MFMA tiles per wave to partition "
+                 "(dual-period path), got MIWaveTile=[%d, %d]; use a DepthU multiple of %d"
+                 % (state["DepthU"], state["MIWaveTile"][0], state["MIWaveTile"][1], duUnit))
+        else:
+          reject(state, printRejectionReason, f"UseSubtileImpl=1 support only DepthU multiple of {numSubIterK} * MatrixInstK * LocalSplitU")
 
       # The scale GR thread split (_graTileAssignmentScaleSwizzledCommon) divides
       # Serial by numThreadsPerGroup with a shift and a mask, so that count has to
