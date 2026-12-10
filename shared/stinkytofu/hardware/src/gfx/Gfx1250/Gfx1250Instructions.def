@@ -385,6 +385,7 @@ DEF_BATCH(.format = SOP1,
     SAbsI32Inst, "s_abs_i32", .flags = {ImplicitWriteSCC}, .logical = "SAbsI32",
     SCvtF32U32Inst, "s_cvt_f32_u32", .logical = "SCvtF32U32",
     SCvtU32F32Inst, "s_cvt_u32_f32", .logical = "SCvtU32F32",
+    SNotB32Inst, "s_not_b32", .flags = {ImplicitWriteSCC},
     SFf1I32B32Inst, "s_ff1_i32_b32", .flags = {HasSideEffect}, .logical = "SFf1B32",
     SSendmsgRtnB32Inst, "s_sendmsg_rtn_b32", .flags = {HasSideEffect}, .logical = "SSendMsgRtnB32",
     SAndSaveexecB64Inst, "s_and_saveexec_b64", .flags = {Branch, ImplicitReadEXEC, ImplicitWriteEXEC, ImplicitWriteSCC}, .logical = "SAndSaveExecB64",
@@ -477,6 +478,15 @@ DEF_T(GlobalLoadTrB128Inst, "global_load_tr_b128", .format = VGLOBAL, .flags = {
     .cost = {12, 116},
     .operand_fields = { {D0, vdst, vgpr, 128}, {S0, vaddr, vgpr, 32}, {S1, saddr, sreg, 64} })
 
+// Global load/store, SADDR form only: S0 = 32-bit per-lane offset (vaddr), plus the 64-bit
+// scalar base (saddr); the store's vsrc supplies the data.
+DEF_T(GlobalLoadB32Inst, "global_load_b32", .format = VGLOBAL, .flags = {GLOBALLoad},
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, vaddr, vgpr, 32}, {S1, saddr, sreg, 64} })
+DEF_T(GlobalLoadB128Inst, "global_load_b128", .format = VGLOBAL, .flags = {GLOBALLoad},
+    .operand_fields = { {D0, vdst, vgpr, 128}, {S0, vaddr, vgpr, 32}, {S1, saddr, sreg, 64} })
+DEF_T(GlobalStoreB128Inst, "global_store_b128", .format = VGLOBAL, .flags = {GLOBALStore},
+    .operand_fields = { {S0, vaddr, vgpr, 32}, {S1, vsrc, vgpr, 128}, {S2, saddr, sreg, 64} })
+
 // global_store_async_from_lds_*: gfx1250 async store copying data from LDS to
 // global memory, completion via s_wait_asynccnt. Operand layout and flag are
 // shared via the VGLOBAL_ASYNC_FROM_LDS format.
@@ -558,6 +568,8 @@ DEF_BATCH(.format = SOP2,
     SOrB32Inst, "s_or_b32", .flags = {ImplicitWriteSCC}, .logical = "SOrB32",
     SOrB64Inst, "s_or_b64", .flags = {ImplicitWriteSCC}, .logical = "SOrB64",
         .operand_fields = { {D0, .size=64}, {S0, .size=64}, {S1, .size=64} },
+    // Packs the low halves: sdst = {ssrc1[15:0], ssrc0[15:0]}.
+    SPackLlB32B16Inst, "s_pack_ll_b32_b16",
     SSubI32Inst, "s_sub_i32", .flags = {ImplicitWriteSCC}, .logical = "SSubI32",
     SSubCoI32Inst, "s_sub_co_i32", .flags = {ImplicitWriteSCC},
     SSubU32Inst, "s_sub_u32", .flags = {ImplicitWriteSCC}, .logical = "SSubU32",
@@ -583,6 +595,8 @@ DEF_BATCH(.format = SMRD_LOAD,
     SLoadB32Inst, "s_load_b32", .logical = "SLoadB32",
     SLoadB64Inst, "s_load_b64", .logical = "SLoadB64",
         .operand_fields = { {D0, .size=64} },
+    SLoadB96Inst, "s_load_b96",
+        .operand_fields = { {D0, .size=96} },
     SLoadB128Inst, "s_load_b128", .logical = "SLoadB128",
         .operand_fields = { {D0, .size=128} },
     SLoadB256Inst, "s_load_b256", .logical = "SLoadB256",
@@ -847,6 +861,8 @@ DEF_BATCH(.format = VOP3,
         .operand_fields = { {S0, .size=24}, {S1, .size=24} },
     VMadU32U24Inst, "v_mad_u32_u24", .logical = "VMadU32U24",
         .operand_fields = { {S0, .size=24}, {S1, .size=24} },
+    // dst = src0 * src1 + src2, low 32 bits.
+    VMadU32Inst, "v_mad_u32",
 )
 
 // Vector ALU — VOP3-only shifts (2 sources: dst, shiftAmount, value).
@@ -858,6 +874,8 @@ DEF_BATCH(.format = VOP3_2SRC,
     VLshrrevB64Inst, "v_lshrrev_b64", .logical = "VLShiftRightB64",
         .operand_fields = { {D0, .size=64}, {S1, .size=64} },
     VSubNcI32Inst, "v_sub_nc_i32",
+    // dst = src1 + popcount(src0 & lanes below this one, lanes 0-31).
+    VMbcntLoU32B32Inst, "v_mbcnt_lo_u32_b32",
 )
 
 // Vector ALU — VOP1 (dual VOP1/VOP3 encoding)
@@ -1556,7 +1574,7 @@ DEF_T(VSRcpF32Inst, "v_s_rcp_f32", .format = VOP3, .logical = "VSRcpF32",
 //   s_cmp_o_f16, s_cmp_o_f32, s_cmp_u_f16, s_cmp_u_f32,
 //   s_nand_b32, s_nand_b64, s_nand_saveexec_b32, s_nand_saveexec_b64,
 //   s_nor_b32, s_nor_b64, s_nor_saveexec_b32, s_nor_saveexec_b64,
-//   s_not_b32, s_not_b64,
+//   s_not_b32 (DEFINED), s_not_b64,
 //   s_or_not0_saveexec_b32 (= s_orn1_saveexec_b32),
 //   s_or_not0_saveexec_b64 (= s_orn1_saveexec_b64),
 //   s_or_not1_b32 (= s_orn2_b32), s_or_not1_b64 (= s_orn2_b64),

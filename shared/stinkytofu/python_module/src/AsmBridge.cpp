@@ -121,37 +121,36 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         // T00 FMHA typed forms. Packed v_pk_fma_f32/v_pk_mul_f32 remain audited custom words.
         // buffer_atomic_add_f32 is accepted only in its ::noret form (see selectForm).
         "buffer_atomic_add_f32", "buffer_load_b128", "buffer_load_b32", "buffer_store_b128",
-        "buffer_store_b32", "buffer_store_b64",
-        "ds_load_b128", "ds_load_tr16_b128", "ds_store_b128", "ds_store_b32",
-        "flat_load_b32", "flat_store_b32", "global_prefetch_b8", "s_add_co_ci_u32",
-        "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32",
+        "buffer_store_b32", "buffer_store_b64", "ds_load_b128", "ds_load_tr16_b128",
+        "ds_store_b128", "ds_store_b32", "flat_load_b32", "flat_store_b32", "global_load_b128",
+        "global_load_b32", "global_prefetch_b8", "global_store_b128", "s_abs_i32",
+        "s_add_co_ci_u32", "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32",
         "s_addk_co_i32", "s_and_b32", "s_and_b64", "s_ashr_i32", "s_barrier_signal",
-        "s_barrier_wait", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32",
-        "s_bitset1_b32", "s_cselect_b32", "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32",
-        "s_cmp_ge_u32", "s_cmp_le_i32", "s_cmp_lg_u32", "s_cmp_lt_i32", "s_cmp_lt_u32",
-        "s_code_end", "s_endpgm", "s_getpc_b64",
-        "s_lshl2_add_u32", "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_load_b32", "s_load_b64",
-        "s_max_i32", "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_f32", "s_mul_hi_u32",
-        "s_mul_i32", "s_mul_u64", "s_nop", "s_or_b32", "s_or_b64", "s_prefetch_inst", "s_setreg_IMM32_b32",
+        "s_barrier_wait", "s_bfe_u32", "s_bitcmp1_b32", "s_bitset0_b32", "s_bitset1_b32",
+        "s_clause", "s_cmp_eq_i32", "s_cmp_eq_u32", "s_cmp_ge_i32", "s_cmp_ge_u32", "s_cmp_le_i32",
+        "s_cmp_lg_u32", "s_cmp_lt_i32", "s_cmp_lt_u32", "s_code_end", "s_cselect_b32",
+        "s_cvt_f32_u32", "s_cvt_u32_f32", "s_endpgm", "s_getpc_b64", "s_load_b128", "s_load_b256",
+        "s_load_b32", "s_load_b64", "s_load_b96", "s_lshl2_add_u32", "s_lshl4_add_u32",
+        "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_max_i32", "s_min_i32", "s_min_u32",
+        "s_mov_b32", "s_mul_f32", "s_mul_hi_u32", "s_mul_i32", "s_mul_u64", "s_nop", "s_not_b32",
+        "s_or_b32", "s_or_b64", "s_pack_ll_b32_b16", "s_prefetch_inst", "s_setreg_IMM32_b32",
         "s_sub_co_i32", "s_sub_i32", "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt",
-        "s_wait_idle", "s_wait_kmcnt", "s_wait_loadcnt", "s_wait_storecnt",
-        "s_wait_tensorcnt", "s_waitcnt", "s_xor_b32",
-        "tensor_load_to_lds", "tensor_store_from_lds", "v_add_co_ci_u32", "v_add_co_u32",
-        "v_add_f32", "v_add_nc_i32", "v_add_nc_u32", "v_add_nc_u64", "v_and_b32", "v_ashrrev_i32",
-        "v_cmp_eq_f32", "v_cmp_eq_u64", "v_cmp_ge_i64", "v_cmp_gt_i32", "v_cmp_gt_i64", "v_cmp_le_i32",
-        "v_cmp_le_i64", "v_cmp_le_u32", "v_cmp_lt_f32", "v_cmp_lt_i32", "v_cmp_lt_i64",
-        "v_cmp_lt_u32", "v_cmp_ne_u32", "v_cmp_ne_u64", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
-        "v_cvt_pk_bf16_f32",
-        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32", "v_lshlrev_b32",
-        "v_lshrrev_b32", "v_mad_co_u64_u32", "v_max3_num_f32", "v_max_i32", "v_max_num_f32",
-        "v_min_i32", "v_mov_b32",
-        "v_mov_b64",
-        "v_mul_f32", "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32",
-        "v_mul_u32_u24", "v_nop", "v_permlane16_swap_b32", "v_permlanex16_b32",
-        "v_or_b32", "v_perm_b32", "v_pk_add_f32", "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32",
-        "v_readlane_b32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32",
-        "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8",
-        "v_writelane_b32", "v_xor3_b32",
+        "s_wait_idle", "s_wait_kmcnt", "s_wait_loadcnt", "s_wait_storecnt", "s_wait_tensorcnt",
+        "s_waitcnt", "s_xor_b32", "tensor_load_to_lds", "tensor_store_from_lds", "v_add_co_ci_u32",
+        "v_add_co_u32", "v_add_f32", "v_add_nc_i32", "v_add_nc_u32", "v_add_nc_u64", "v_and_b32",
+        "v_ashrrev_i32", "v_bfe_u32", "v_cmp_eq_f32", "v_cmp_eq_u64", "v_cmp_ge_i64",
+        "v_cmp_gt_i32", "v_cmp_gt_i64", "v_cmp_le_i32", "v_cmp_le_i64", "v_cmp_le_u32",
+        "v_cmp_lt_f32", "v_cmp_lt_i32", "v_cmp_lt_i64", "v_cmp_lt_u32", "v_cmp_ne_u32",
+        "v_cmp_ne_u64", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32",
+        "v_cvt_pk_bf16_f32", "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32",
+        "v_fma_f32", "v_log_f32", "v_lshl_or_b32", "v_lshlrev_b32", "v_lshrrev_b32",
+        "v_mad_co_u64_u32", "v_mad_u32", "v_mad_u32_u24", "v_max3_num_f32", "v_max_i32",
+        "v_max_num_f32", "v_mbcnt_lo_u32_b32", "v_min_i32", "v_mov_b32", "v_mov_b64", "v_mul_f32",
+        "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32", "v_mul_u32_u24", "v_nop", "v_or_b32",
+        "v_perm_b32", "v_permlane16_swap_b32", "v_permlanex16_b32", "v_pk_add_f32", "v_pk_mul_f32",
+        "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32", "v_readlane_b32", "v_s_rcp_f32",
+        "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32", "v_swap_b32", "v_tanh_f32",
+        "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32", "v_xor3_b32",
         "v_xor_b32",
         // Structural records selected by the target lowering.
         "s_branch", "s_cbranch_execnz", "s_cbranch_execz", "s_cbranch_scc0",
@@ -182,8 +181,14 @@ std::vector<StinkyRegister> parseOperands(const nb::dict& record, const char* ke
     return result;
 }
 
+// gfx1250 SMEM instructions encode a signed 24-bit immediate offset (IOFFSET).
+constexpr int64_t kMinSmemOffset = -(int64_t{1} << 23);
+constexpr int64_t kMaxSmemOffset = (int64_t{1} << 23) - 1;
 // gfx1250 buffer instructions encode an unsigned 23-bit immediate offset.
 constexpr int64_t kMaxMubufOffset = (int64_t{1} << 23) - 1;
+// gfx1250 global instructions encode a signed 24-bit immediate offset; the bridge accepts its
+// nonnegative half.
+constexpr int64_t kMaxGlobalOffset = (int64_t{1} << 23) - 1;
 
 bool isMubufInstruction(const StinkyInstruction& inst) {
     return inst.is(IF_MUBUFLoad) || inst.is(IF_MUBUFStore) || inst.is(IF_MUBUFAtomic);
@@ -204,7 +209,7 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
     if (!PyDict_Check(value.ptr())) fail(itemIndex, "field 'modifiers' must be a dict");
     nb::dict modifiers = nb::borrow<nb::dict>(value);
     rejectUnknownKeys(modifiers,
-                      {"ds", "global", "mubuf", "smem", "vop3p", "mfma", "swaitcnt",
+                      {"ds", "global", "mubuf", "smem", "vop3", "vop3p", "mfma", "swaitcnt",
                        "swaittensorcnt", "waitalu"},
                       itemIndex);
     if (requiresMubuf && !find(modifiers, "mubuf").is_valid()) fail(itemIndex, missingMubuf);
@@ -232,6 +237,19 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
         inst.addModifier(DSModifiers(static_cast<int>(na), static_cast<int>(offset),
                                      static_cast<int>(offset0), static_cast<int>(offset1),
                                      false));
+    }
+
+    if (nb::handle value = find(modifiers, "vop3"); value.is_valid()) {
+        // Output modifiers live in the VOP3 encoding; only the audited promoted v_exp_f32 takes
+        // them, and only clamp (omod is not printed by the emitter).
+        if (std::string_view(inst.getHwInstDesc()->mnemonic) != "v_exp_f32_e64")
+            fail(itemIndex, "modifier 'vop3' is only valid on the VOP3 form of v_exp_f32");
+        if (!PyDict_Check(value.ptr())) fail(itemIndex, "modifier 'vop3' must be a dict");
+        nb::dict data = nb::borrow<nb::dict>(value);
+        rejectUnknownKeys(data, {"clamp"}, itemIndex);
+        VOP3Modifiers modifier;
+        modifier.clamp = optionalBool(data, "clamp", false, itemIndex);
+        inst.addModifier(modifier);
     }
 
     if (nb::handle value = find(modifiers, "vop3p"); value.is_valid()) {
@@ -269,12 +287,21 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
 
     if (nb::handle value = find(modifiers, "smem"); value.is_valid()) {
         const std::string_view mnemonic(inst.getHwInstDesc()->mnemonic);
-        if (mnemonic != "s_load_b32" && mnemonic != "s_load_b64")
-            fail(itemIndex, "modifier 'smem' is only valid on s_load_b32/s_load_b64");
+        if (mnemonic != "s_load_b32" && mnemonic != "s_load_b64" && mnemonic != "s_load_b96" &&
+            mnemonic != "s_load_b128" && mnemonic != "s_load_b256")
+            fail(itemIndex, "modifier 'smem' is only valid on s_load_b32/b64/b96/b128/b256");
         if (!PyDict_Check(value.ptr())) fail(itemIndex, "modifier 'smem' must be a dict");
         nb::dict data = nb::borrow<nb::dict>(value);
-        rejectUnknownKeys(data, {"glc", "nv", "offset"}, itemIndex);
+        // The wider loads were added for gfx12 code, whose cache policy has no glc; their
+        // immediate offset is the signed 24-bit IOFFSET field.
+        const bool gfx12Load = mnemonic != "s_load_b32" && mnemonic != "s_load_b64";
+        if (gfx12Load)
+            rejectUnknownKeys(data, {"nv", "offset"}, itemIndex);
+        else
+            rejectUnknownKeys(data, {"glc", "nv", "offset"}, itemIndex);
         int64_t offset = optionalInteger(data, "offset", 0, itemIndex);
+        if (gfx12Load && (offset < kMinSmemOffset || offset > kMaxSmemOffset))
+            fail(itemIndex, "SMEM modifier 'offset' must be in [-8388608, 8388607]");
         if (offset < std::numeric_limits<int>::min() || offset > std::numeric_limits<int>::max())
             fail(itemIndex, "SMEM modifier 'offset' is outside the int range");
         inst.addModifier(SMEMModifiers(optionalBool(data, "glc", false, itemIndex),
@@ -308,14 +335,26 @@ void addModifiers(StinkyInstruction& inst, const nb::dict& record, size_t itemIn
     }
 
     if (nb::handle value = find(modifiers, "global"); value.is_valid()) {
-        if (std::string_view(inst.getHwInstDesc()->mnemonic) != "global_prefetch_b8")
-            fail(itemIndex, "modifier 'global' is only valid on global_prefetch_b8");
+        const std::string_view mnemonic(inst.getHwInstDesc()->mnemonic);
+        const bool loadOrStore = mnemonic == "global_load_b32" || mnemonic == "global_load_b128" ||
+                                 mnemonic == "global_store_b128";
+        if (mnemonic != "global_prefetch_b8" && !loadOrStore)
+            fail(itemIndex,
+                 "modifier 'global' is only valid on global_prefetch_b8 and the typed global "
+                 "loads and stores");
         if (!PyDict_Check(value.ptr())) fail(itemIndex, "modifier 'global' must be a dict");
         nb::dict data = nb::borrow<nb::dict>(value);
-        rejectUnknownKeys(data, {"offset", "scope", "temporal_hint"}, itemIndex);
+        // The loads and stores take only the immediate offset.
+        if (loadOrStore)
+            rejectUnknownKeys(data, {"offset"}, itemIndex);
+        else
+            rejectUnknownKeys(data, {"offset", "scope", "temporal_hint"}, itemIndex);
         int64_t offset = optionalInteger(data, "offset", 0, itemIndex);
         if (offset < 0 || offset > std::numeric_limits<int>::max())
             fail(itemIndex, "GLOBAL modifier 'offset' must be a nonnegative int");
+        // The instruction field is a signed 24-bit byte offset.
+        if (loadOrStore && offset > kMaxGlobalOffset)
+            fail(itemIndex, "GLOBAL load/store modifier 'offset' must be in [0, 8388607]");
         std::string scope = find(data, "scope").is_valid()
                                 ? requireString(data, "scope", itemIndex)
                                 : "SCOPE_NONE";
@@ -394,7 +433,7 @@ bool hasLabelField(const HwInstDesc& desc) {
                        });
 }
 
-enum class SelectedForm { Primary, Promoted, NoReturn };
+enum class SelectedForm { Primary, Promoted, NoReturn, FourGroups };
 
 // MUBUF atomics are defined with vdata as a read-write destination, which the emitter
 // prints as a returning atomic (th:TH_ATOMIC_RETURN). The ::noret form selects the
@@ -413,6 +452,10 @@ SelectedForm selectForm(const nb::dict& record, const HwInstDesc& desc,
                             "::noret'");
     }
     if (form == primary) return SelectedForm::Primary;
+    // tensor_load_to_lds with all four descriptor groups (a tensor of more than two dimensions);
+    // the primary form takes the two-group shape.
+    if (mnemonic == "tensor_load_to_lds" && form == primary + "::four_groups")
+        return SelectedForm::FourGroups;
     if (form == primary + "::vop3") {
         if (desc.promotedFormat == MicrocodeFormat::NONE || desc.promotedFields.empty())
             fail(itemIndex, "form '" + form + "' requests a promoted encoding that instruction '" +
@@ -720,6 +763,10 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         if (operand.reg.num != expectedCount && !wave32M64)
             fail(itemIndex, location + " has register width " + std::to_string(operand.reg.num) +
                                 ", expected " + std::to_string(expectedCount));
+        // An SGPR tuple of three or more registers starts at a multiple of four.
+        if (operand.reg.type == RegType::S && field.fieldSizeBits >= 96 && operand.reg.idx % 4 != 0)
+            fail(itemIndex, location + " SGPR range must start at a multiple of 4, got s" +
+                                std::to_string(operand.reg.idx));
     }
 }
 
@@ -883,6 +930,13 @@ std::string emitAsm(const std::string& archName, uint32_t waveSize, const nb::li
             } else if (targetValue.is_valid()) {
                 fail(itemIndex,
                      "field 'target' is only valid for an instruction with a label operand");
+            }
+            if (mnemonic == "tensor_load_to_lds") {
+                const size_t groups = selectedForm == SelectedForm::FourGroups ? 4 : 2;
+                if (srcs.size() != groups)
+                    fail(itemIndex, "form '" + requireString(record, "form", itemIndex) +
+                                        "' takes " + std::to_string(groups) +
+                                        " descriptor groups, got " + std::to_string(srcs.size()));
             }
             validateOperandCounts(*desc, dests.size(), srcs.size(), promoted, itemIndex);
             validateOperands(*desc, dests, srcs, *archInfo, arch, promoted, itemIndex);

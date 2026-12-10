@@ -833,14 +833,27 @@ bool parseModifiers(IRLexer& lexer, ParsedInstruction& inst, const HwInstDesc* h
         if (fields.contains("lds")) modFields["lds"] = "true";
 
     } else if (modKey == "mod.global") {
-        if (fields.contains("offset")) modFields["offset"] = fields["offset"];
-        if (fields.contains("th")) modFields["th"] = fields["th"];
-        if (fields.contains("scope")) modFields["scope"] = fields["scope"];
+        // GLOBALModifiers models offset / th / scope only; any other token (nv,
+        // scale_offset, ...) keeps the line as TEXTBLOCK rather than dropping it on
+        // emission.
+        for (const auto& [key, value] : fields) {
+            if (key == "offset" || key == "th" || key == "scope")
+                modFields[key] = value;
+            else
+                sawUnrepresentable = true;
+        }
 
     } else if (modKey == "mod.smem") {
-        if (fields.contains("offset")) modFields["offset"] = fields["offset"];
-        if (fields.contains("glc")) modFields["glc"] = "true";
-        if (fields.contains("nv")) modFields["nv"] = "true";
+        // SMEMModifiers models offset / glc / nv only; any other token (scope, th,
+        // scale_offset, ...) keeps the line as TEXTBLOCK.
+        for (const auto& [key, value] : fields) {
+            if (key == "offset")
+                modFields["offset"] = value;
+            else if (key == "glc" || key == "nv")
+                modFields[key] = "true";
+            else
+                sawUnrepresentable = true;
+        }
 
     } else if (modKey == "mod.tensor") {
         // TENSORModifiers models th / scope / nv only; any other token keeps the

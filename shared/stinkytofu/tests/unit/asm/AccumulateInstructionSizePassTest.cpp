@@ -167,6 +167,21 @@ TEST_F(InstructionSizeCostingTest, VMaxF32_NegSrc0_ForcesVop3_8Bytes) {
     EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
 }
 
+// clamp has no VOP1 encoding, so it forces the VOP3 form like abs/neg.
+TEST_F(InstructionSizeCostingTest, VExpF32_Clamp_ForcesVop3_8Bytes) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_exp_f32, arch);
+    ASSERT_NE(d, nullptr);
+    StinkyInstruction* inst = b.create(d);
+    inst->addDestReg(StinkyRegister("v", 0, 1));
+    inst->addSrcReg(StinkyRegister("v", 0, 1));
+    VOP3Modifiers clamp;
+    clamp.clamp = true;
+    inst->addModifier(clamp);
+    EXPECT_EQ(getEffectiveBaseSizeInBytes(*inst), 8);
+    EXPECT_EQ(totalInstructionEncodingBytes(*inst), 8);
+}
+
 // Per-operand register modifier (StinkyRegister::reg.isAbs) is what the
 // rocisa->stinky conversion emits for `vgpr(..., isAbs=True)`; this is the
 // shape of the amax epilogue's `v_max_f32 vD, vD, abs(vSrc)`.

@@ -838,6 +838,11 @@ static void emitTrailingModifiers(std::ostream& os, const StinkyInstruction& ins
             EMIT_TRAILING_MODIFIER(DPP, DPP);
             EMIT_TRAILING_MODIFIER(MFMA_DATA, MFMA);
             EMIT_TRAILING_MODIFIER(MATRIX_FMT, MatrixFmt);
+            case Modifier::Type::VOP3:
+                // Source negate/absolute print with their operands. Of the output modifiers
+                // only clamp is printed; omod is not.
+                if (static_cast<const VOP3Modifiers*>(mod.get())->clamp) os << " clamp";
+                break;
             default:
                 break;
         }

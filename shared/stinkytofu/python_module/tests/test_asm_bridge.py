@@ -1123,6 +1123,336 @@ def test_emit_asm_fmha_bwd_mubuf_and_valu_forms_assemble():
         assert stinkytofu.tryAssemble(expected, arch), expected
 
 
+def _instruction(mnemonic, dst=(), src=(), modifiers=None, form=None):
+    item = {
+        "kind": "instruction",
+        "mnemonic": mnemonic,
+        "dst": list(dst),
+        "src": list(src),
+    }
+    if form is not None:
+        item["form"] = form
+    if modifiers is not None:
+        item["modifiers"] = modifiers
+    return item
+
+
+# Forms of the gfx1250 deterministic-dQ kernel (dq_split_hd64_tpl), with that kernel's operands.
+# Each expected line assembles with llvm-mc -mcpu=gfx1250 to the same words as the kernel's
+# own spelling (hex immediates, _e32 suffix).
+_DQ_SPLIT_FORMS = [
+    (
+        _instruction(
+            "global_load_b128",
+            [vgpr(96, 4)],
+            [vgpr(100), sgpr(50, 2)],
+            {"global": {"offset": 32}},
+        ),
+        "global_load_b128 v[96:99], v100, s[50:51] offset:32",
+    ),
+    (
+        _instruction("global_load_b32", [vgpr(8)], [vgpr(104), sgpr(66, 2)]),
+        "global_load_b32 v8, v104, s[66:67]",
+    ),
+    (
+        _instruction(
+            "global_store_b128",
+            [],
+            [vgpr(99), vgpr(60, 4), sgpr(64, 2)],
+            {"global": {"offset": 8388607}},
+        ),
+        "global_store_b128 v99, v[60:63], s[64:65] offset:8388607",
+    ),
+    (
+        _instruction(
+            "s_load_b96",
+            [sgpr(20, 3)],
+            [sgpr(0, 2), Register(0x44)],
+            {"smem": {"nv": True}},
+        ),
+        "s_load_b96 s[20:22], s[0:1], 68 nv",
+    ),
+    (
+        _instruction(
+            "s_load_b128",
+            [sgpr(16, 4)],
+            [sgpr(0, 2), Register(0x20)],
+            {"smem": {"nv": True}},
+        ),
+        "s_load_b128 s[16:19], s[0:1], 32 nv",
+    ),
+    (
+        _instruction(
+            "s_load_b256",
+            [sgpr(4, 8)],
+            [sgpr(0, 2), Register(0)],
+            {"smem": {"nv": True}},
+        ),
+        "s_load_b256 s[4:11], s[0:1], 0 nv",
+    ),
+    (_instruction("s_not_b32", [sgpr(3)], [sgpr(3)]), "s_not_b32 s3, s3"),
+    (
+        _instruction("s_pack_ll_b32_b16", [sgpr(26)], [sgpr(58), Register(0)]),
+        "s_pack_ll_b32_b16 s26, s58, 0",
+    ),
+    (_instruction("s_abs_i32", [sgpr(7)], [sgpr(12)]), "s_abs_i32 s7, s12"),
+    (
+        _instruction("s_add_nc_u64", [sgpr(66, 2)], [sgpr(16, 2), sgpr(26, 2)]),
+        "s_add_nc_u64 s[66:67], s[16:17], s[26:27]",
+    ),
+    (_instruction("s_clause", [], [Register(1)]), "s_clause 1"),
+    (_instruction("s_cvt_f32_u32", [sgpr(4)], [sgpr(24)]), "s_cvt_f32_u32 s4, s24"),
+    (_instruction("s_cvt_u32_f32", [sgpr(4)], [sgpr(4)]), "s_cvt_u32_f32 s4, s4"),
+    (
+        _instruction("s_lshl4_add_u32", [sgpr(9)], [sgpr(98), sgpr(2)]),
+        "s_lshl4_add_u32 s9, s98, s2",
+    ),
+    (
+        _instruction("s_mul_f32", [sgpr(54)], [sgpr(20), Register(0x3FB8AA3B)]),
+        "s_mul_f32 s54, s20, 1069066811",
+    ),
+    (
+        _instruction("s_mul_u64", [sgpr(4, 2)], [sgpr(62, 2), sgpr(2, 2)]),
+        "s_mul_u64 s[4:5], s[62:63], s[2:3]",
+    ),
+    (
+        _instruction("v_mad_u32", [vgpr(9)], [Register(0x2800), sgpr(12), vgpr(2)]),
+        "v_mad_u32 v9, 10240, s12, v2",
+    ),
+    (
+        _instruction("v_mbcnt_lo_u32_b32", [vgpr(124)], [Register(-1), Register(0)]),
+        "v_mbcnt_lo_u32_b32 v124, -1, 0",
+    ),
+    (
+        _instruction("v_bfe_u32", [vgpr(4)], [vgpr(0), Register(3), Register(1)]),
+        "v_bfe_u32 v4, v0, 3, 1",
+    ),
+    (
+        _instruction("v_lshl_or_b32", [vgpr(27)], [vgpr(228), Register(16), vgpr(27)]),
+        "v_lshl_or_b32 v27, v228, 16, v27",
+    ),
+    (
+        _instruction("v_mad_u32_u24", [vgpr(116)], [Register(0x90), vgpr(2), vgpr(3)]),
+        "v_mad_u32_u24 v116, 144, v2, v3",
+    ),
+    (_instruction("v_or_b32", [vgpr(99)], [vgpr(7), vgpr(4)]), "v_or_b32 v99, v7, v4"),
+    (
+        _instruction(
+            "v_or_b32", [vgpr(99)], [vgpr(7), sgpr(5)], form="gfx1250::v_or_b32::vop3"
+        ),
+        "v_or_b32_e64 v99, v7, s5",
+    ),
+    (_instruction("v_s_rcp_f32", [sgpr(4)], [sgpr(4)]), "v_s_rcp_f32 s4, s4"),
+    (
+        _instruction(
+            "v_exp_f32",
+            [vgpr(0)],
+            [vgpr(1)],
+            {"vop3": {"clamp": True}},
+            form="gfx1250::v_exp_f32::vop3",
+        ),
+        "v_exp_f32_e64 v0, v1 clamp",
+    ),
+    (
+        _instruction(
+            "v_exp_f32",
+            [vgpr(0)],
+            [vgpr(1)],
+            {"vop3": {"clamp": False}},
+            form="gfx1250::v_exp_f32::vop3",
+        ),
+        "v_exp_f32_e64 v0, v1",
+    ),
+    (
+        _instruction(
+            "tensor_load_to_lds",
+            [],
+            [sgpr(40, 4), sgpr(24, 8), sgpr(32, 4), sgpr(36, 4)],
+            form="gfx1250::tensor_load_to_lds::four_groups",
+        ),
+        "tensor_load_to_lds s[40:43], s[24:31], s[32:35], s[36:39]",
+    ),
+]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_dq_split_forms(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(target, 32, [item for item, _ in _DQ_SPLIT_FORMS])
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [expected for _, expected in _DQ_SPLIT_FORMS]
+
+
+def test_emit_asm_accepts_gfx12_smem_offsets_and_aligned_tuples():
+    lines = _emit(
+        [
+            _instruction(
+                "s_load_b96",
+                [sgpr(20, 3)],
+                [sgpr(0, 2), Register(0)],
+                {"smem": {"nv": True, "offset": (1 << 23) - 1}},
+            ),
+            _instruction(
+                "s_load_b128",
+                [sgpr(16, 4)],
+                [sgpr(0, 2), Register(0)],
+                {"smem": {"offset": -(1 << 23)}},
+            ),
+        ]
+    )
+    assert "s_load_b96 s[20:22], s[0:1], 0" in lines
+    assert "s_load_b128 s[16:19], s[0:1], 0" in lines
+
+
+def test_emit_asm_dq_split_forms_assemble():
+    import stinkytofu
+
+    arch = [12, 5, 0]
+    if not (
+        stinkytofu.hasComgrSupport()
+        and stinkytofu.tryAssemble("v_mov_b32 v0, v1", arch)
+    ):
+        pytest.skip("no comgr assembler with gfx1250 support")
+    for _, expected in _DQ_SPLIT_FORMS:
+        assert stinkytofu.tryAssemble(expected, arch), expected
+
+
+_FOUR_GROUPS = [sgpr(40, 4), sgpr(24, 8), sgpr(32, 4), sgpr(36, 4)]
+
+
+@pytest.mark.parametrize(
+    "item, message",
+    [
+        (
+            _instruction("tensor_load_to_lds", [], _FOUR_GROUPS),
+            "takes 2 descriptor groups, got 4",
+        ),
+        (
+            _instruction(
+                "tensor_load_to_lds",
+                [],
+                _FOUR_GROUPS[:2],
+                form="gfx1250::tensor_load_to_lds::four_groups",
+            ),
+            "takes 4 descriptor groups, got 2",
+        ),
+        (
+            _instruction(
+                "tensor_store_from_lds",
+                [],
+                _FOUR_GROUPS,
+                form="gfx1250::tensor_store_from_lds::four_groups",
+            ),
+            "does not select instruction",
+        ),
+        (
+            _instruction(
+                "tensor_load_to_lds",
+                [],
+                [sgpr(40, 4), sgpr(24, 8), sgpr(32, 2), sgpr(36, 4)],
+                form="gfx1250::tensor_load_to_lds::four_groups",
+            ),
+            "register width 2, expected 4",
+        ),
+        (
+            _instruction("v_exp_f32", [vgpr(0)], [vgpr(1)], {"vop3": {"clamp": True}}),
+            "only valid on the VOP3 form of v_exp_f32",
+        ),
+        (
+            _instruction(
+                "v_log_f32",
+                [vgpr(0)],
+                [vgpr(1)],
+                {"vop3": {"clamp": True}},
+                form="gfx1250::v_log_f32::vop3",
+            ),
+            "only valid on the VOP3 form of v_exp_f32",
+        ),
+        (
+            _instruction(
+                "v_exp_f32",
+                [vgpr(0)],
+                [vgpr(1)],
+                {"vop3": {"omod": 1}},
+                form="gfx1250::v_exp_f32::vop3",
+            ),
+            "unknown field 'omod'",
+        ),
+        (
+            _instruction(
+                "global_load_b32",
+                [vgpr(8)],
+                [vgpr(104), sgpr(66, 2)],
+                {"global": {"offset": 8388608}},
+            ),
+            r"\[0, 8388607\]",
+        ),
+        (
+            _instruction(
+                "global_store_b128",
+                [],
+                [vgpr(99), vgpr(60, 4), sgpr(64, 2)],
+                {"global": {"scope": "SCOPE_DEV"}},
+            ),
+            "unknown field 'scope'",
+        ),
+        (
+            _instruction("global_load_b128", [vgpr(96, 2)], [vgpr(100), sgpr(50, 2)]),
+            "register width 2, expected 4",
+        ),
+        (
+            _instruction("global_load_b32", [vgpr(8)], [vgpr(104), vgpr(66, 2)]),
+            "field requires a scalar register",
+        ),
+        (
+            _instruction("s_load_b96", [sgpr(20, 4)], [sgpr(0, 2), Register(0)]),
+            "register width 4, expected 3",
+        ),
+        (
+            _instruction("v_s_rcp_f32", [vgpr(4)], [sgpr(4)]),
+            "field requires a scalar register",
+        ),
+        (
+            # gfx12 SMEM has no glc; the cache policy is th / scope / nv.
+            _instruction(
+                "s_load_b96", [sgpr(20, 3)], [sgpr(0, 2), Register(0)], {"smem": {"glc": True}}
+            ),
+            "unknown field 'glc'",
+        ),
+        (
+            _instruction(
+                "s_load_b128",
+                [sgpr(16, 4)],
+                [sgpr(0, 2), Register(0)],
+                {"smem": {"offset": 1 << 23}},
+            ),
+            r"item\[0\]: SMEM modifier 'offset' must be in \[-8388608, 8388607\]",
+        ),
+        (
+            _instruction(
+                "s_load_b256",
+                [sgpr(4, 8)],
+                [sgpr(0, 2), Register(0)],
+                {"smem": {"offset": -(1 << 23) - 1}},
+            ),
+            r"SMEM modifier 'offset' must be in \[-8388608, 8388607\]",
+        ),
+        (
+            # LLVM's three-register SGPR tuples start at a multiple of four.
+            _instruction("s_load_b96", [sgpr(21, 3)], [sgpr(0, 2), Register(0)]),
+            "SGPR range must start at a multiple of 4, got s21",
+        ),
+        (
+            _instruction("s_load_b128", [sgpr(18, 4)], [sgpr(0, 2), Register(0)]),
+            "SGPR range must start at a multiple of 4, got s18",
+        ),
+    ],
+)
+def test_emit_asm_rejects_invalid_dq_split_shapes(item, message):
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
+
+
 @pytest.mark.parametrize(
     "mnemonic, vdata",
     [
