@@ -262,35 +262,35 @@ Grouped GEMM
 
 ``hipblasLtExt`` supports grouped GEMM through the ``GroupedGemm`` class.
 ``GroupedGemm`` and ``Gemm``, the class for normal GEMM, derive from the same
-``GemmInstance`` base class, so they share most of their interface. They don't
-share data type support.
+``GemmInstance`` base class, but they don't support the same data types.
 
 Grouped GEMM can use only kernels built for grouped GEMM. Those kernels cover a
 smaller set of data type combinations and transposes than ``hipblasLtMatmul``
-does, and the set depends on the GPU architecture. This applies to
-``GroupedGemm`` and to ``hipblasLtMatmul`` with grouped layouts
+with ordinary, non-grouped layouts, and the set depends on the GPU architecture.
+This applies to ``GroupedGemm`` and to ``hipblasLtMatmul`` with grouped layouts
 (``HIPBLASLT_BATCH_MODE_GROUPED``).
 
 To find out whether a problem is supported, set it up and call the grouped
-heuristic, ``algoGetHeuristic``. If the call succeeds but returns no algorithms,
-no grouped kernel on that architecture can run the problem as you set it up,
-including its data types, transposes, compute type, scaling, epilogue, and
-workspace limit. A data type combination that has no grouped kernels on an
-architecture always gives this result.
+heuristic: ``GroupedGemm::algoGetHeuristic``, or
+``hipblasLtMatmulAlgoGetHeuristic`` with grouped layouts. If the call succeeds
+but returns no algorithms, no grouped kernel on that architecture can run the
+problem as you set it up, including its data types, transposes, compute type,
+scaling, epilogue, and workspace limit. Once the API accepts a problem, a data
+type combination that has no grouped kernels on that architecture always gives
+this result.
 
-Two settings decide whether the heuristic finds some grouped kernels:
+Two settings are easy to miss:
 
 * Grouped kernels for one ``HIP_R_16F`` input and one FP8 input compute in FP16.
   With the compute type ``HIPBLAS_COMPUTE_32F_FAST_16F``, hipBLASLt chooses FP16
   math for such inputs and finds these kernels. With ``HIPBLAS_COMPUTE_32F``, it
   chooses FP8 math, and the heuristic doesn't return them.
-* On gfx950, grouped kernels for MX block-scaled FP8 and FP4 inputs read
-  pre-swizzled scales. Set the A and B scale modes to
-  ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``, through
+* On gfx950, grouped kernels for MX block-scaled FP8 and FP4 inputs use
+  pre-swizzled scales. The heuristic returns them when the A and B scale modes
+  are ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``, set through
   ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE``
   or through ``GemmEpilogue::setScalingAType`` and ``setScalingBType``. With
-  ``HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0``, the heuristic doesn't return
-  these kernels.
+  ``HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0``, it doesn't return them.
 
 The compute types are described in :ref:`hipblaslt-data-type-support`, and the
 scale modes under ``hipblasLtMatmulMatrixScale_t`` in :ref:`datatypes`.
