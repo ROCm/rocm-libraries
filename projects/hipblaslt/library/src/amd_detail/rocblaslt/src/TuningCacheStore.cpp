@@ -4,6 +4,7 @@
 #include "TuningCacheStore.hpp"
 #include "hipblaslt_type_strings.hpp"
 #include "rocblaslt_secure_env.hpp"
+#include "solution_uid_text.hpp"
 #include "tensile_type_map.hpp"
 
 #include <algorithm>
@@ -401,6 +402,16 @@ namespace TensileLite
            || *solutionIndexValue > std::numeric_limits<int32_t>::max())
             return std::nullopt;
 
+        // Absent or empty is a row with no UID, as is 0u0, which no solution has.
+        uint64_t solutionUid = 0;
+        if(!str(row, "solution_uid").empty())
+        {
+            const auto parsed = rocblaslt::parseSolutionUid(str(row, "solution_uid"));
+            if(!parsed)
+                return std::nullopt;
+            solutionUid = *parsed;
+        }
+
         ProblemOverride po;
 
         po.transA     = str(row, "transA", "N") != "N";
@@ -495,6 +506,7 @@ namespace TensileLite
 
         TunedEntry entry;
         entry.solutionIndex = static_cast<int32_t>(*solutionIndexValue);
+        entry.solutionUid   = solutionUid;
 
         if(has(row, "kernel_name") && !str(row, "kernel_name").empty())
             entry.kernelName = str(row, "kernel_name");
@@ -614,6 +626,8 @@ namespace TensileLite
         column("CUs", key.cuCount);
 
         column("solution_index", entry.solutionIndex);
+        column("solution_uid",
+               entry.solutionUid ? rocblaslt::formatSolutionUid(entry.solutionUid) : std::string{});
         column("kernel_name", entry.kernelName.value_or(std::string{}));
         column("solution_name", entry.solutionName.value_or(std::string{}));
         column("required_workspace", entry.requiredWorkspaceBytes);

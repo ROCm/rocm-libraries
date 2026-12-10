@@ -198,6 +198,26 @@ only with `--algo_method uid`, and `--solution_index` only with
 With `HIPBLASLT_TUNING_FILE` set, `--algo_method all`, `index` and `uid` use the
 heuristic, as before.
 
+The bench command that hipBLASLt logs (`HIPBLASLT_LOG_MASK` bit 5) names the
+solution with `--algo_method uid --solution_uid <UID>`. A solution the library
+cannot look up by UID, such as a JIT kernel, a kernel registered with
+`hipblasLtLocalKernelRegister`, or any solution of a library without a UID map,
+is logged with `--algo_method index --solution_index <n>` instead, because
+`--solution_uid 0` would try every solution. The profile and extended profile
+lines keep `solution_index` and add `solution_uid`, `0u0` when there is none.
+`samples/06_hipblaslt_gemm_get_algo_by_uid_ext` saves the UID of a heuristic
+result and finds the solution again by that UID.
+
+Tuning files have an optional `solution_uid` column, which `hipblaslt-bench`
+and the online tuner write next to `solution_index`. On replay, a row's UID is
+looked up first, so the row keeps its solution after a rebuild moves the index,
+and its recorded kernel name is not compared with whatever the old index names
+now. A row without a UID, or with a UID the running library does not know, is
+resolved by index and kept only while the index still names the recorded kernel,
+as before. An empty cell is a row without a UID, and a cell that is not a UID
+makes the row invalid. A reader that does not know the column ignores it, so
+the column takes no new schema version.
+
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
 whatever UID the source solution had. Geko's `merge_solutions`, which a tune

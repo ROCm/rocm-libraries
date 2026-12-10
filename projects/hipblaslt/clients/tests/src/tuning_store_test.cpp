@@ -401,6 +401,120 @@ namespace
         }
     }
 
+    // Replay looks the UID up before the index, so it has to survive the
+    // writer, in its canonical text.
+    TEST_F(TuningStore, WrittenRowKeepsItsSolutionUid)
+    {
+        TunedEntry written  = tunedEntry(7, "kernel");
+        written.solutionUid = 366086900597401295;
+        const auto row      = tunedRow(halfKey(), written);
+
+        const auto cells = cellsOf(row);
+        EXPECT_EQ(cells.values[columnIndex(cells, "solution_uid")], "0uR2gHB9cbnT");
+
+        OverrideMap map;
+        ASSERT_EQ(loadInto(map, fileOf({row})).accepted, 1u);
+        const auto found = map.find(halfKey());
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_EQ(found[0].solutionUid, written.solutionUid);
+        EXPECT_TRUE(found[0].sameIdentity(written));
+    }
+
+    // An entry with no UID writes an empty cell, never 0u0, and reads back
+    // with none.
+    TEST_F(TuningStore, EntryWithoutAUidWritesAnEmptyCell)
+    {
+        const auto row   = tunedRow(halfKey(), tunedEntry(7, "kernel"));
+        const auto cells = cellsOf(row);
+        EXPECT_EQ(cells.values[columnIndex(cells, "solution_uid")], "");
+
+        OverrideMap map;
+        ASSERT_EQ(loadInto(map, fileOf({row})).accepted, 1u);
+        const auto found = map.find(halfKey());
+        ASSERT_EQ(found.size(), 1u);
+        EXPECT_EQ(found[0].solutionUid, 0u);
+    }
+
+    // Rows written before the column existed, current or legacy, read as rows
+    // with no UID, and replay resolves them by index as before.
+    TEST_F(TuningStore, RowWithoutTheUidColumnHasNoUid)
+    {
+        TunedEntry written  = tunedEntry(7, "kernel");
+        written.solutionUid = 200;
+
+        OverrideMap map;
+        ASSERT_EQ(loadInto(map,
+                           fileOf({withoutColumn(tunedRow(halfKey(), written), "solution_uid"),
+                                   legacyRow(halfKey(), 9, std::string("legacy_kernel"))}))
+                      .accepted,
+                  2u);
+
+        const auto current = map.find(halfKey());
+        ASSERT_EQ(current.size(), 1u);
+        EXPECT_EQ(current[0].solutionUid, 0u);
+
+        const auto legacy = map.findLegacy(halfKey());
+        ASSERT_EQ(legacy.size(), 1u);
+        EXPECT_EQ(legacy[0].solutionUid, 0u);
+    }
+
+    // hipblaslt-bench writes the UID beside kernel_name in its legacy rows.
+    TEST_F(TuningStore, LegacyRowReadsItsSolutionUid)
+    {
+        auto cells = cellsOf(legacyRow(halfKey(), 9, std::string("legacy_kernel")));
+        cells.names.push_back("solution_uid");
+        cells.values.push_back("0u3E");
+
+        OverrideMap map;
+        ASSERT_EQ(loadInto(map, fileOf({rowOf(cells)})).accepted, 1u);
+        const auto legacy = map.findLegacy(halfKey());
+        ASSERT_EQ(legacy.size(), 1u);
+        EXPECT_EQ(legacy[0].solutionIndex, 9);
+        EXPECT_EQ(legacy[0].solutionUid, 200u);
+    }
+
+    // 0u0 and 0 are the "no UID" spellings. Any other cell that is not a UID
+    // is damage, and the row is refused rather than replayed on its index.
+    TEST_F(TuningStore, UidCellThatIsNotAUidIsRejected)
+    {
+        const auto row = tunedRow(halfKey(), tunedEntry(7, "kernel"));
+
+        for(const char* zero : {"0u0", "0"})
+        {
+            SCOPED_TRACE(zero);
+            OverrideMap map;
+            ASSERT_EQ(loadInto(map, fileOf({withCell(row, "solution_uid", zero)})).accepted, 1u);
+            const auto found = map.find(halfKey());
+            ASSERT_EQ(found.size(), 1u);
+            EXPECT_EQ(found[0].solutionUid, 0u);
+        }
+
+        for(const char* bad : {"3E", "0u3-", "0u03E", "0uLygHa16AHYG", "200"})
+        {
+            SCOPED_TRACE(bad);
+            OverrideMap map;
+            EXPECT_EQ(loadInto(map, fileOf({withCell(row, "solution_uid", bad)})).accepted, 0u);
+            EXPECT_EQ(map.size(), 0u);
+        }
+    }
+
+    // Two rows that differ only in their UID are separate entries: after a
+    // rebuild one of them can resolve and the other not.
+    TEST_F(TuningStore, RowsDifferingOnlyInTheirUidAreSeparateEntries)
+    {
+        TunedEntry first   = tunedEntry(7, "kernel");
+        first.solutionUid  = 200;
+        TunedEntry second  = first;
+        second.solutionUid = 300;
+        EXPECT_FALSE(first.sameIdentity(second));
+
+        OverrideMap map;
+        ASSERT_EQ(loadInto(map, fileOf({tunedRow(halfKey(), first), tunedRow(halfKey(), second)}))
+                      .accepted,
+                  2u);
+        EXPECT_EQ(map.find(halfKey()).size(), 2u);
+    }
+
     // The FNUZ FP8 types have their own spelling. Written as the plain FP8
     // spelling they would read back as the OCP types, and the row would never
     // match the problem it was tuned for.

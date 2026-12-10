@@ -45,6 +45,7 @@
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
 #include "solution_lookup_miss_for_test.hpp"
+#include "solution_uid_text.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocblaslt_secure_env.hpp"
 #include "tensile_host.hpp"
@@ -1273,9 +1274,28 @@ namespace
         return hipblaslt_int4_encoding_to_string(static_cast<hipblasLtInt4Encoding_t>(encoding));
     }
 
+    /**
+     * The UID a logged hipblaslt-bench command may select the solution at
+     * `index` by, or 0 when the command has to name the index.
+     */
+    uint64_t loggedSolutionUid(
+        TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm> const& library,
+        TensileLite::Hardware const&                                                   hardware,
+        int                                                                            index)
+    {
+        // A JIT or local index would make the shipped library load a shard.
+        if(!rocblaslt::isShippedSolutionIndex(index))
+            return 0;
+        auto solution = library.resolveSolutionByIndex(hardware, index);
+        if(!solution)
+            return 0;
+        return rocblaslt::replayableSolutionUid(index, solution->solutionUid, library.uidMapping());
+    }
+
     inline void logBenchFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                             const TensileLite::ContractionInputs&      inputs,
                                             const int&     solutionIndex,
+                                            uint64_t       solutionUid,
                                             bool           flush,
                                             const int32_t& rotatingBufferSize,
                                             const int32_t& coldIterations,
@@ -1285,6 +1305,8 @@ namespace
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
                                || problem.a().dataType() == rocisa::DataType::ComplexDouble);
         const char* int4Encoding = benchInt4Encoding(problem);
+        const auto selector = rocblaslt::benchSolutionSelector(solutionIndex, solutionUid);
+
         auto s = log_str(
             __func__,
             "--api_method",
@@ -1386,9 +1408,9 @@ namespace
                                                     problem.a().dataType(),
                                                     problem.b().dataType()),
             "--algo_method",
-            "index",
-            "--solution_index",
-            solutionIndex,
+            selector.algoMethod,
+            selector.option,
+            selector.value,
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.getParams().activationEnum()),
             flush ? "--flush" : "",
@@ -1416,6 +1438,7 @@ namespace
     inline void logProfileFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                               const TensileLite::ContractionInputs&      inputs,
                                               const int&     solutionIndex,
+                                              uint64_t       solutionUid,
                                               bool           flush,
                                               const int32_t& rotatingBufferSize,
                                               const int32_t& coldIterations,
@@ -1424,6 +1447,7 @@ namespace
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
                                || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+        const auto selector = rocblaslt::benchSolutionSelector(solutionIndex, solutionUid);
 
         log_profile("matmul",
                     "M",
@@ -1512,9 +1536,11 @@ namespace
                                                               problem.a().dataType(),
                                                               problem.b().dataType()),
                     "algo_method",
-                    2,
+                    selector.profileAlgoMethod,
                     "solution_index",
                     solutionIndex,
+                    "solution_uid",
+                    selector.uidText,
                     "activation_type",
                     tensileActivationtType_to_bench_string(problem.getParams().activationEnum()),
                     "flush",
@@ -1533,6 +1559,7 @@ namespace
         logExtendedProfileFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                               const TensileLite::ContractionInputs&      inputs,
                                               const int&         solutionIndex,
+                                              uint64_t           solutionUid,
                                               const std::string& kernelName,
                                               const std::string& solutionName,
                                               bool               flush,
@@ -1644,6 +1671,8 @@ namespace
                     hotIterations,
                     "solution_index",
                     solutionIndex,
+                    "solution_uid",
+                    rocblaslt::formatSolutionUid(solutionUid),
                     "solution_Name",
                     solutionName,
                     "kernel_name",
@@ -1654,6 +1683,7 @@ namespace
         logBenchFromTensileDataGemm(const TensileLite::ContractionProblemGroupedGemm& problem,
                                     const TensileLite::ContractionGroupedInputs&      inputs,
                                     const int&                                        solutionIndex,
+                                    uint64_t                                          solutionUid,
                                     bool                                              flush,
                                     const int32_t& rotatingBufferSize,
                                     const int32_t& coldIterations,
@@ -1696,6 +1726,8 @@ namespace
                            .strides()[2];
         }
         const char* int4Encoding = benchInt4Encoding(problem.gemms[0]);
+        const auto selector = rocblaslt::benchSolutionSelector(solutionIndex, solutionUid);
+
         auto s = log_str(
             __func__,
             "--api_method",
@@ -1760,9 +1792,9 @@ namespace
                                                     problem.gemms[0].a().dataType(),
                                                     problem.gemms[0].b().dataType()),
             "--algo_method",
-            "index",
-            "--solution_index",
-            solutionIndex,
+            selector.algoMethod,
+            selector.option,
+            selector.value,
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.gemms[0].getParams().activationEnum()),
             flush ? "--flush" : "",
@@ -1791,12 +1823,14 @@ namespace
         logProfileFromTensileDataGemm(const TensileLite::ContractionProblemGroupedGemm& problem,
                                       const TensileLite::ContractionGroupedInputs&      inputs,
                                       const int&     solutionIndex,
+                                      uint64_t       solutionUid,
                                       bool           flush,
                                       const int32_t& rotatingBufferSize,
                                       const int32_t& coldIterations,
                                       const int32_t& hotIterations,
                                       bool           isCpp)
     {
+        const auto        selector  = rocblaslt::benchSolutionSelector(solutionIndex, solutionUid);
         size_t            gemmCount = problem.gemms.size();
         std::stringstream grouped_gemm_profile_string;
         for(int i = 0; i < gemmCount; ++i)
@@ -1917,9 +1951,11 @@ namespace
                                                       problem.gemms[0].a().dataType(),
                                                       problem.gemms[0].b().dataType()),
             "algo_method",
-            2,
+            selector.profileAlgoMethod,
             "solution_index",
             solutionIndex,
+            "solution_uid",
+            selector.uidText,
             "activation_type",
             tensileActivationtType_to_bench_string(problem.gemms[0].getParams().activationEnum()),
             "flush",
@@ -1937,6 +1973,7 @@ namespace
         const TensileLite::ContractionProblemGroupedGemm& problem,
         const TensileLite::ContractionGroupedInputs&      inputs,
         const int&                                        solutionIndex,
+        uint64_t                                          solutionUid,
         const std::string&                                kernelName,
         const std::string&                                solutionName,
         bool                                              flush,
@@ -2078,6 +2115,8 @@ namespace
             hotIterations,
             "solution_index",
             solutionIndex,
+            "solution_uid",
+            rocblaslt::formatSolutionUid(solutionUid),
             "solution_Name",
             solutionName,
             "kernel_name",
@@ -6066,6 +6105,7 @@ namespace
 
         const auto& winner               = candidates[found.best];
         winnerOut.solutionIndex          = winner->index;
+        winnerOut.solutionUid = rocblaslt::recordedSolutionUid(winner->index, winner->solutionUid);
         winnerOut.requiredWorkspaceBytes = requiredBytes[found.best];
         winnerOut.winnerTimeUs           = recordedUs(measuredUs[found.best]);
         winnerOut.baselineIndex          = baselineIndex;
@@ -7121,6 +7161,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             logBenchFromTensileDataGemm(data->problem,
                                         data->inputs,
                                         data->algoIndex,
+                                        loggedSolutionUid(*library, *hardware, data->algoIndex),
                                         flush,
                                         rotatingBufferSize,
                                         coldIterations,
@@ -7133,6 +7174,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             logProfileFromTensileDataGemm(data->problem,
                                           data->inputs,
                                           data->algoIndex,
+                                          loggedSolutionUid(*library, *hardware, data->algoIndex),
                                           flush,
                                           rotatingBufferSize,
                                           coldIterations,
@@ -7148,9 +7190,11 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             std::string kernel_name   = getKernelNameFromAlgoIndex(handle, loggedAlgo);
             std::string Solution_name = getSolutionNameFromAlgoIndex(handle, loggedAlgo);
 
+            const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
             logExtendedProfileFromTensileDataGemm(data->problem,
                                                   data->inputs,
                                                   data->algoIndex,
+                                                  loggedUid,
                                                   kernel_name,
                                                   Solution_name,
                                                   flush,
@@ -7891,9 +7935,11 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
                || rocblaslt::Debug::Instance().printLogAsMarker()
                || rocblaslt::Debug::Instance().benchPrintCommand())
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logBenchFromTensileDataGemm(data->problem,
                                             data->inputs,
                                             data->algoIndex,
+                                            loggedUid,
                                             flush,
                                             rotatingBufferSize,
                                             coldIterations,
@@ -7902,9 +7948,11 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
             }
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_profile)
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logProfileFromTensileDataGemm(data->problem,
                                               data->inputs,
                                               data->algoIndex,
+                                              loggedUid,
                                               flush,
                                               rotatingBufferSize,
                                               coldIterations,
@@ -7940,9 +7988,11 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
                || rocblaslt::Debug::Instance().printLogAsMarker()
                || rocblaslt::Debug::Instance().benchPrintCommand())
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logBenchFromTensileDataGemm(data->problem,
                                             data->inputs,
                                             data->algoIndex,
+                                            loggedUid,
                                             flush,
                                             rotatingBufferSize,
                                             coldIterations,
@@ -7951,9 +8001,11 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
             }
             if((get_logger_layer_mode() & rocblaslt_layer_mode_log_profile))
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logProfileFromTensileDataGemm(data->problem,
                                               data->inputs,
                                               data->algoIndex,
+                                              loggedUid,
                                               flush,
                                               rotatingBufferSize,
                                               coldIterations,
@@ -7963,9 +8015,11 @@ rocblaslt_status runKernelFromInvocation(rocblaslt_handle       handle,
             auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logExtendedProfileFromTensileDataGemm(data->problem,
                                                       data->inputs,
                                                       data->algoIndex,
+                                                      loggedUid,
                                                       solution->kernelName,
                                                       solution->solutionName,
                                                       flush,
@@ -8103,9 +8157,11 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                || rocblaslt::Debug::Instance().printLogAsMarker()
                || rocblaslt::Debug::Instance().benchPrintCommand())
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logBenchFromTensileDataGemm(data->problem,
                                             data->inputs,
                                             data->algoIndex,
+                                            loggedUid,
                                             flush,
                                             rotatingBufferSize,
                                             coldIterations,
@@ -8114,9 +8170,11 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
             }
             if((get_logger_layer_mode() & rocblaslt_layer_mode_log_profile))
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logProfileFromTensileDataGemm(data->problem,
                                               data->inputs,
                                               data->algoIndex,
+                                              loggedUid,
                                               flush,
                                               rotatingBufferSize,
                                               coldIterations,
@@ -8126,9 +8184,11 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
             auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
             {
+                const uint64_t loggedUid = loggedSolutionUid(*library, *hardware, data->algoIndex);
                 logExtendedProfileFromTensileDataGemm(data->problem,
                                                       data->inputs,
                                                       data->algoIndex,
+                                                      loggedUid,
                                                       solution->kernelName,
                                                       solution->solutionName,
                                                       flush,
@@ -8377,6 +8437,7 @@ inline void recordOnlineTuningWinner(const RocblasltContractionProblem&      pro
     {
         TensileLite::TunedEntry entry;
         entry.solutionIndex          = winner.index;
+        entry.solutionUid = rocblaslt::recordedSolutionUid(winner.index, winner.solutionUid);
         entry.kernelName             = winner.kernelName;
         entry.schemaVersion          = TensileLite::kCurrentTuningSchemaVersion;
         entry.buildStamp             = TensileLite::currentBuildStamp();

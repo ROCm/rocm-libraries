@@ -16,6 +16,7 @@
 // Without it, only the first mode set in the binary would ever take effect.
 
 #include "client_process.hpp"
+#include "solution_uid.hpp"
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -1324,6 +1325,28 @@ namespace
         return ok && counters().hits > before;
     }
 
+    /** The UID of the solution at `index`, as a tuning row writes it, or empty. */
+    std::string uidTextOf(int index)
+    {
+        std::string       text;
+        hipblasLtHandle_t handle = nullptr;
+        if(hipblasLtCreate(&handle) != HIPBLAS_STATUS_SUCCESS)
+            return text;
+
+        std::vector<int>                              indexes{index};
+        std::vector<hipblasLtMatmulHeuristicResult_t> results;
+        if(hipblaslt_ext::getAlgosFromIndex(handle, indexes, results) == HIPBLAS_STATUS_SUCCESS
+           && !results.empty())
+        {
+            const uint64_t uid = hipblaslt_ext::getUidFromAlgo(handle, results[0].algo);
+            if(uid != 0)
+                text = hipblaslt_client::format_solution_uid(uid);
+        }
+
+        hipblasLtDestroy(handle);
+        return text;
+    }
+
     /** One named column's value from each value row, in file order. */
     std::vector<std::string> columnValues(const std::string& path, const std::string& column)
     {
@@ -1592,6 +1615,44 @@ namespace
 
         const auto c = counters();
         EXPECT_GE(c.hits, 1u) << "tuned entry did not replay";
+        EXPECT_EQ(c.invalidated, 0u);
+    }
+
+    // A tuned row records its winner's UID, and a later process replays the
+    // winner by it even when the row's index names another solution, as after
+    // a rebuild that renumbers the library.
+    TEST_F(TuningTune_pre_checkin, TunedRowRecordsTheWinnersUidAndReplaysByIt)
+    {
+        enterMode("tune", m_path);
+        ASSERT_TRUE(runGemm(1024, 512, 1024));
+
+        const auto indexes = columnValues(m_path, "solution_index");
+        const auto uids    = columnValues(m_path, "solution_uid");
+        ASSERT_EQ(indexes.size(), 1u) << "tune mode recorded nothing";
+        ASSERT_EQ(uids.size(), 1u) << "the row has no solution_uid column";
+        const int winner = std::stoi(indexes[0]);
+        EXPECT_EQ(uids[0], uidTextOf(winner));
+        if(uids[0].empty())
+            GTEST_SKIP() << "the winner has no UID in this library";
+
+        int moved = -1;
+        for(const auto& identity : candidateIdentities(1024, 512, 1024, 8))
+            if(identity.first != winner)
+            {
+                moved = identity.first;
+                break;
+            }
+        if(moved < 0)
+            GTEST_SKIP() << "the heuristic offers one solution for this problem";
+        ASSERT_TRUE(rewriteColumn(m_path, "solution_index", std::to_string(moved)));
+
+        enterMode("cache", m_path);
+        int launched = -1;
+        ASSERT_TRUE(runGemmWith(1024, 512, 1024, AlgoFrom::Null, -1, &launched, true));
+        EXPECT_EQ(launched, winner) << "replay did not follow the row's UID";
+
+        const auto c = counters();
+        EXPECT_GE(c.hits, 1u);
         EXPECT_EQ(c.invalidated, 0u);
     }
 
@@ -3368,6 +3429,8 @@ namespace
         // Later calls launch the recorded winner, each one a replay hit.
         const int      winner = std::stoi(columnValues(m_path, "solution_index").at(0));
         const uint64_t hits   = counters().hits;
+        EXPECT_EQ(columnValues(m_path, "solution_uid"), std::vector<std::string>{uidTextOf(winner)})
+            << "the online row does not record its winner's UID";
         for(int call = 0; call < 5; call++)
         {
             int launched = -1;
