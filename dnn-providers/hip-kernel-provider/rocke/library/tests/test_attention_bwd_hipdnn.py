@@ -337,17 +337,43 @@ _LOWERING_MUTATIONS = {
 }
 
 
+# The refusal each mutation must draw, so a mutation that some other check happens to
+# catch first (a removed guard) fails the test instead of passing on any error.
 _LOWERING_MESSAGES = {
-    "tensors_not_a_list": "graph tensors is not a list",
-    "bool_uid": "has no integer uid",
+    "absent_key": r"^required do_tensor_uid is not set$",
+    "batch_mismatch": r"^k dims \(3, 4, 40, 64\), want \(2, 4, 40, 64\)$",
+    "bool_uid": r"has no integer uid$",
+    "dq_dims": r"^dq dims \(2, 4, 36, 64\), want \(2, 4, 72, 64\)$",
+    "inputs_not_a_map": r"^node inputs is not a map$",
+    "k_head_dim": r"^k dims \(2, 4, 40, 32\), want \(2, 4, 40, 64\)$",
+    "kv_seq_mismatch": r"^v dims \(2, 4, 41, 64\), want \(2, 4, 40, 64\)$",
+    "missing_dv": r"^required dv_tensor_uid is not set$",
+    "missing_q": r"^required q_tensor_uid is not set$",
+    "missing_scale_tensor": r"^scale_tensor_uid uid 77 names no tensor$",
+    "missing_stats": r"^required stats_tensor_uid is not set$",
+    "negative_dim": r"^v \(uid 6\) dims \(2, 4, -40, 64\) negative$",
+    "non_bool_flag": r"^alibi_mask must be a JSON boolean, got 1$",
+    "o_head_dim": r"^o dims \(2, 4, 72, 32\), want \(2, 4, 72, 64\)$",
+    "pass_by_value_dk": r"^dk \(uid 3\) is virtual or pass-by-value$",
+    "rank_3_dims": r"^q \(uid 2\) dims \(2, 4, 72\) / strides .* not rank 4$",
+    "rank_3_strides": r"^dq \(uid 4\) dims \(2, 4, 72, 64\) / strides .* not rank 4$",
+    "stats_alignment": r"^stats alignment below 4 bytes$",
+    "stats_dims": r"^stats dims \(2, 4, 71, 1\), want \[2, 4, 72, 1\]$",
+    "tensors_not_a_list": r"^graph tensors is not a list$",
+    "unknown_uid": r"^k_tensor_uid uid 99 names no tensor$",
+    "virtual_o": r"^o \(uid 1\) is virtual or pass-by-value$",
 }
+
+
+def test_every_lowering_mutation_pins_its_message():
+    assert set(_LOWERING_MESSAGES) == set(_LOWERING_MUTATIONS)
 
 
 @pytest.mark.parametrize("name", sorted(_LOWERING_MUTATIONS))
 def test_lowering_rules(name):
     g = _dense_graph()
     _LOWERING_MUTATIONS[name](g)
-    with pytest.raises(HipdnnLoweringError, match=_LOWERING_MESSAGES.get(name)):
+    with pytest.raises(HipdnnLoweringError, match=_LOWERING_MESSAGES[name]):
         _lower(g)
 
 
