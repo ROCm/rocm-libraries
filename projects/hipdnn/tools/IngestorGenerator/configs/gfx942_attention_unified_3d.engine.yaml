@@ -14,11 +14,12 @@
 # derived from the segment spec inside build_unified_attention_3d_tiled_module, so the
 # one segment spec below fully identifies both kernels.
 #
-# Scope (v1): dense (strided) KV, seqlen_q == 1, head size 64/128/256, GQA ratio
-# 1/2/4/8/16, no sliding window, no stats (LSE) output. Admission is parity with
-# rocKE's `attention_strided_decode` candidate (dispatch/attention/strided_decode.py)
-# inside that scope; the candidate also admits head size 192, every GQA ratio from 1
-# to 16 and a sliding window, which v1 refuses.
+# Scope: dense (strided) KV, seqlen_q == 1, head size 64/128/256, no sliding window,
+# no stats (LSE) output. GQA ratio 1/2/3/4/5/6/7/8/16 at head size 64 and 128, and
+# 1/2/4/8/16 at 256. Admission is parity with rocKE's `attention_strided_decode`
+# candidate (dispatch/attention/strided_decode.py) inside that scope; the candidate
+# also admits head size 192, GQA ratios 9-15, ratios 3/5/6/7 at head size 256 and a
+# sliding window, which this catalog refuses.
 #
 # Runtime head counts: the segment kernel reads num_query_heads, num_kv_heads and
 # sliding_window as kernel arguments, and the reduce kernel reads num_query_heads
@@ -157,88 +158,111 @@ enumerate:
   # num_cus changes only which num_segments the split rule emits, never admission.
   fixed: {arch: gfx942, kv_layout: strided, seqlen_q: 1, mask_type: BOTTOM_RIGHT_CAUSAL, num_cus: 304, sliding_window: 0}
   # Crossed in order, first group outermost (the catalog order). Every cell is
-  # admitted by the candidate: D 64/128/256 x fp16/bf16
-  # x kv_block_size 16/32/64 x head pairs of the GQA ratios v1 ships (1/2/4/8/16).
+  # admitted by the candidate: fp16/bf16 x kv_block_size 16/32/64 x head pairs of
+  # the shipped GQA ratios (1/2/3/4/5/6/7/8/16 at D 64 and 128, 1/2/4/8/16 at D 256).
   #
   # List order is the default-arm mechanism: a merged cell's default is its first
   # combo's pick, and the first combo takes the first value of every selector
   # group. So each selector group lists first a representative mid-size decode,
   # kv_block_size 16, batch 32, seqlen_k 8192, and each head size's pairs start
-  # with the 8-KV-head pair of every ratio; the rest follow. Several pairs per
-  # ratio stay listed: the split rule's pick depends on the KV head count, so each
-  # adds its segment counts to the ratio's cell.
+  # with the [D, D, 8, 8] pair, then per ratio r the pairs (r*Hkv, Hkv) for Hkv
+  # 8/1/2/4. Several pairs per ratio stay listed: the split rule's pick depends on
+  # the KV head count, so each adds its segment counts to the ratio's cell.
   cells:
     - fields: [hdim_q, hdim_v, nhead_q, nhead_k]
       values:
         - [64, 64, 8, 8]
-        - [64, 64, 16, 8]
-        - [64, 64, 32, 8]
-        - [64, 64, 64, 8]
-        - [64, 64, 128, 8]
         - [64, 64, 1, 1]
-        - [64, 64, 2, 1]
-        - [64, 64, 4, 1]
-        - [64, 64, 8, 1]
-        - [64, 64, 16, 1]
         - [64, 64, 2, 2]
-        - [64, 64, 4, 2]
-        - [64, 64, 8, 2]
-        - [64, 64, 16, 2]
-        - [64, 64, 32, 2]
         - [64, 64, 4, 4]
+        - [64, 64, 16, 8]
+        - [64, 64, 2, 1]
+        - [64, 64, 4, 2]
         - [64, 64, 8, 4]
+        - [64, 64, 24, 8]
+        - [64, 64, 3, 1]
+        - [64, 64, 6, 2]
+        - [64, 64, 12, 4]
+        - [64, 64, 32, 8]
+        - [64, 64, 4, 1]
+        - [64, 64, 8, 2]
         - [64, 64, 16, 4]
+        - [64, 64, 40, 8]
+        - [64, 64, 5, 1]
+        - [64, 64, 10, 2]
+        - [64, 64, 20, 4]
+        - [64, 64, 48, 8]
+        - [64, 64, 6, 1]
+        - [64, 64, 12, 2]
+        - [64, 64, 24, 4]
+        - [64, 64, 56, 8]
+        - [64, 64, 7, 1]
+        - [64, 64, 14, 2]
+        - [64, 64, 28, 4]
+        - [64, 64, 64, 8]
+        - [64, 64, 8, 1]
+        - [64, 64, 16, 2]
         - [64, 64, 32, 4]
+        - [64, 64, 128, 8]
+        - [64, 64, 16, 1]
+        - [64, 64, 32, 2]
         - [64, 64, 64, 4]
-        - [64, 64, 16, 16]
-        - [64, 64, 32, 32]
-        - [64, 64, 64, 64]
         - [128, 128, 8, 8]
-        - [128, 128, 16, 8]
-        - [128, 128, 32, 8]
-        - [128, 128, 64, 8]
-        - [128, 128, 128, 8]
         - [128, 128, 1, 1]
-        - [128, 128, 2, 1]
-        - [128, 128, 4, 1]
-        - [128, 128, 8, 1]
-        - [128, 128, 16, 1]
         - [128, 128, 2, 2]
-        - [128, 128, 4, 2]
-        - [128, 128, 8, 2]
-        - [128, 128, 16, 2]
-        - [128, 128, 32, 2]
         - [128, 128, 4, 4]
+        - [128, 128, 16, 8]
+        - [128, 128, 2, 1]
+        - [128, 128, 4, 2]
         - [128, 128, 8, 4]
+        - [128, 128, 24, 8]
+        - [128, 128, 3, 1]
+        - [128, 128, 6, 2]
+        - [128, 128, 12, 4]
+        - [128, 128, 32, 8]
+        - [128, 128, 4, 1]
+        - [128, 128, 8, 2]
         - [128, 128, 16, 4]
+        - [128, 128, 40, 8]
+        - [128, 128, 5, 1]
+        - [128, 128, 10, 2]
+        - [128, 128, 20, 4]
+        - [128, 128, 48, 8]
+        - [128, 128, 6, 1]
+        - [128, 128, 12, 2]
+        - [128, 128, 24, 4]
+        - [128, 128, 56, 8]
+        - [128, 128, 7, 1]
+        - [128, 128, 14, 2]
+        - [128, 128, 28, 4]
+        - [128, 128, 64, 8]
+        - [128, 128, 8, 1]
+        - [128, 128, 16, 2]
         - [128, 128, 32, 4]
+        - [128, 128, 128, 8]
+        - [128, 128, 16, 1]
+        - [128, 128, 32, 2]
         - [128, 128, 64, 4]
-        - [128, 128, 16, 16]
-        - [128, 128, 32, 32]
-        - [128, 128, 64, 64]
         - [256, 256, 8, 8]
-        - [256, 256, 16, 8]
-        - [256, 256, 32, 8]
-        - [256, 256, 64, 8]
-        - [256, 256, 128, 8]
         - [256, 256, 1, 1]
-        - [256, 256, 2, 1]
-        - [256, 256, 4, 1]
-        - [256, 256, 8, 1]
-        - [256, 256, 16, 1]
         - [256, 256, 2, 2]
-        - [256, 256, 4, 2]
-        - [256, 256, 8, 2]
-        - [256, 256, 16, 2]
-        - [256, 256, 32, 2]
         - [256, 256, 4, 4]
+        - [256, 256, 16, 8]
+        - [256, 256, 2, 1]
+        - [256, 256, 4, 2]
         - [256, 256, 8, 4]
+        - [256, 256, 32, 8]
+        - [256, 256, 4, 1]
+        - [256, 256, 8, 2]
         - [256, 256, 16, 4]
+        - [256, 256, 64, 8]
+        - [256, 256, 8, 1]
+        - [256, 256, 16, 2]
         - [256, 256, 32, 4]
+        - [256, 256, 128, 8]
+        - [256, 256, 16, 1]
+        - [256, 256, 32, 2]
         - [256, 256, 64, 4]
-        - [256, 256, 16, 16]
-        - [256, 256, 32, 32]
-        - [256, 256, 64, 64]
     - fields: [dtype]
       values: [bf16, fp16]
     - fields: [kv_block_size]
@@ -275,7 +299,7 @@ enumerate:
   # enumerator enforces it only under `space: slice`. Under `space: full` it only
   # records the enumerated count; the aot_budget_per_arch WARN below is the live
   # check.
-  max_kernels: 560
+  max_kernels: 848
 
 # How the variant space is reduced; copied verbatim into the generated config.
 # Feature fields define a cell; performance knobs are the tuning arms, in priority order.
@@ -364,11 +388,12 @@ launch_surface:
     cpp_mirror: dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dNative.cpp:gfx942AttentionUnified3dGraphMatches
     kmd_fields: [dtype, head_size, num_queries_per_kv, sliding_window, block_size, tile_size_override, num_segments]
     guard: >
-      graph_match restates make_candidate().admits() within the v1 scope (Sq 1;
+      graph_match restates make_candidate().admits() within the catalog scope (Sq 1;
       fp16/bf16; not top-left causal) plus the strided binding's tensor
       contract (contiguous [B,Hq,1,D] Q/O; KvTensorLayout's K/V rules), and
-      refuses in v1 head sizes other than 64/128/256 and GQA ratios outside
-      1/2/4/8/16 (both admitted by rocKE), every window, stats/LSE, attn-mask,
+      refuses head sizes other than 64/128/256, GQA ratios outside
+      1/2/3/4/5/6/7/8/16 at head size 64/128 and outside 1/2/4/8/16 at 256
+      (all admitted by rocKE; gfx942Unified3dServesShape), every window, stats/LSE, attn-mask,
       dropout, sinks, page tables, seq_len tensors, FP8 scales, ALiBi and
       padding masks. kernelMatches() compares dtype and head_size exactly,
       requires num_queries_per_kv to equal the graph's Hq / Hkv (one kernel
@@ -399,5 +424,5 @@ launch_surface:
       prepare() compares both lists with both launches' recorded lists (names
       included) before loading either. A table generated from rocKE at build
       time pins every value and the order for BHSD, BSHD, padded-row,
-      padded-capacity and mixed K/V layouts at GQA ratios 1/2/4/8/16.
+      padded-capacity and mixed K/V layouts at the shipped GQA ratios.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestGfx942AttentionUnified3dArguments.cpp

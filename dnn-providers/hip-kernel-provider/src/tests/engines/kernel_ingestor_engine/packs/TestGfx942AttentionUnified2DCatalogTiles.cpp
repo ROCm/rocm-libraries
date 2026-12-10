@@ -35,9 +35,9 @@
  * loader and holds the catalog to all four.
  *
  * TestGfx942AttentionUnified2DDecodeHandoff checks the decode boundary between the two gfx942
- * unified engines: Unified2D declines every decode graph whose GQA group Unified3d ships and
- * leaves it to Unified3d, so every such cell the 2D catalog ships must have a Unified3d kernel
- * with the same head_size, ratio and dtype.
+ * unified engines: Unified2D declines every decode graph whose (head size, GQA group) cell
+ * Unified3d ships and leaves it to Unified3d, so every such cell the 2D catalog ships must have
+ * a Unified3d kernel with the same head_size, ratio and dtype.
  *
  * Hand-written, not generated: it belongs to the census binary beside the generated
  * TestGfx942AttentionUnified2DPacks, and is registered with its own
@@ -243,10 +243,11 @@ std::optional<HeadCell> headCell(const ingestor::KernelDescriptor& kernel)
 }
 
 /// The decode boundary between the two gfx942 unified engines: Unified2D declines every decode
-/// graph whose GQA group the Unified3d catalog ships (gfx942Unified3dServesGqaRatio: 1, 2, 4, 8
-/// and 16) and leaves it to Unified3d, so every such cell the 2D catalog ships must have a
-/// Unified3d kernel with the same head_size, ratio and dtype. A reduction that dropped the 3D
-/// cell would otherwise leave those decode graphs with no unified engine at all.
+/// graph whose (head size, GQA group) cell the Unified3d catalog ships
+/// (gfx942Unified3dServesHeadSizeRatio: at the 2D head sizes 64 and 128, ratios 1 to 8 and 16)
+/// and leaves it to Unified3d, so every such cell the 2D catalog ships must have a Unified3d kernel
+/// with the same head_size, ratio and dtype. A reduction that dropped the 3D cell would
+/// otherwise leave those decode graphs with no unified engine at all.
 TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3dHasAUnified3dKernel)
 {
     std::set<HeadCell> unified3dCells;
@@ -271,7 +272,7 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
             ASSERT_TRUE(cell.has_value())
                 << "Unified2D kernel '" << kernel.name << "' does not carry its cell";
             // The same rule Unified2D's graph match applies before declining decode.
-            if(!gfx942Unified3dServesGqaRatio(std::get<1>(*cell)))
+            if(!gfx942Unified3dServesHeadSizeRatio(std::get<0>(*cell), std::get<1>(*cell)))
             {
                 continue;
             }

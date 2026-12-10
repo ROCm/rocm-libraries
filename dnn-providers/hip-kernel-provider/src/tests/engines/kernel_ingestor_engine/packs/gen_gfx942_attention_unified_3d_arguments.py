@@ -77,8 +77,8 @@ def padded_capacity(b, h, s, d, cap):
     return (b, h, s, d), (h * cap * d, cap * d, d, 1)
 
 
-# (label, batch, Hq, Hkv, scale, K layout, V layout). Scales are exact in f32. Hkv is the
-# layouts' H; Hq spans every supported GQA ratio (1, 2, 4, 8, 16), since the kernel reads
+# (label, batch, Hq, Hkv, scale, K layout, V layout). Scales are exact in f32. Hkv is
+# the layouts' H; Hq spans every shipped GQA ratio (1-8 and 16), since the kernel reads
 # both head counts at runtime.
 CASES = (
     ("bhsd_b1_h1_s1_d64", 1, 1, 1, 0.125, bhsd(1, 1, 1, 64), bhsd(1, 1, 1, 64)),
@@ -92,6 +92,15 @@ CASES = (
         bhsd(4, 8, 4096, 128),
     ),
     ("bhsd_b2_h8_s17_d256", 2, 16, 8, 0.0625, bhsd(2, 8, 17, 256), bhsd(2, 8, 17, 256)),
+    (
+        "bhsd_b2_h8_s300_d128",
+        2,
+        24,
+        8,
+        0.25,
+        bhsd(2, 8, 300, 128),
+        bhsd(2, 8, 300, 128),
+    ),
     (
         "bshd_b4_h8_s4096_d128",
         4,
@@ -119,10 +128,11 @@ CASES = (
         bshd(1, 8, 8192, 256),
         bshd(1, 8, 8192, 256),
     ),
+    ("bshd_b3_h2_s65_d64", 3, 14, 2, 0.125, bshd(3, 2, 65, 64), bshd(3, 2, 65, 64)),
     (
         "padrow_bhsd_b2_h8_s100_d128",
         2,
-        32,
+        40,
         8,
         0.5,
         bhsd(2, 8, 100, 128, row=136),
@@ -149,7 +159,7 @@ CASES = (
     (
         "mixed_kbhsd_vbshd_b4_h8_s2048_d128",
         4,
-        32,
+        48,
         8,
         0.08838834764831845,
         bhsd(4, 8, 2048, 128),

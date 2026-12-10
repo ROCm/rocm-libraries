@@ -64,7 +64,7 @@
  * into O. Both live in one packaged module (descriptor `sources` {segment, reduce}).
  *
  * rocKE's admission for this pair is `dispatch/attention/strided_decode.py::make_candidate()`
- * (paths relative to `rocke/library`). graph_match restates it exactly, minus the v1
+ * (paths relative to `rocke/library`). graph_match restates it exactly, minus the
  * refusals listed on gfx942AttentionUnified3dGraphMatches;
  * TestGfx942AttentionUnified3dAdmission.cpp checks the restatement against a table
  * generated from that Python.
@@ -394,11 +394,13 @@ bool maskAccepted(const data_objects::SdpaAttributes& attributes)
  *  - the binding's tensor contract: Q/O contiguous `[B, Hq, D]`, K/V positive
  *    non-overlapping strided views with unit D stride (stridedKvRefusal).
  *
- * Refused in v1 although rocKE admits or could serve them: head sizes other than 64, 128
- * and 256 (rocKE also admits 192), GQA ratios outside {1, 2, 4, 8, 16} (rocKE admits every
- * ratio from 1 to 16), any sliding window or band, the stats/LSE outputs, an attention-mask
- * tensor, dropout, sinks, page tables, seq_len tensors (ragged), FP8 scales, ALiBi, padding
- * masks, block masks and a device scale tensor. The catalog holds no kernel for any of them.
+ * Refused although rocKE admits or could serve them: head sizes other than 64, 128 and 256
+ * (rocKE also admits 192), GQA ratios other than 1 to 8 and 16 at head sizes 64 and 128,
+ * or other than 1, 2, 4, 8 and 16 at 256 (rocKE admits every ratio from 1 to 16; see
+ * gfx942Unified3dServesShape), any sliding window or band, the stats/LSE outputs, an
+ * attention-mask tensor, dropout, sinks, page tables, seq_len tensors (ragged), FP8 scales,
+ * ALiBi, padding masks, block masks and a device scale tensor. The catalog holds no kernel
+ * for any of them.
  *
  * Batch and Skv are not limited here: the kernel takes both at run time (grid and
  * seq_lens). kernelMatches declines each candidate whose num_segments would take an
@@ -491,7 +493,7 @@ std::optional<BoundTokens> gfx942AttentionUnified3dGraphMatches(const MatchConte
         return std::nullopt;
     }
 
-    // --- 4. seqlen_q 1 (rocKE capability); head size and GQA ratio (the v1 catalog).
+    // --- 4. seqlen_q 1 (rocKE capability); head size and GQA ratio (the catalog's cells).
     if(problem.seqLenQ != 1)
     {
         HIPDNN_PLUGIN_LOG_INFO(Declined{"seqlen_q"}
@@ -500,19 +502,22 @@ std::optional<BoundTokens> gfx942AttentionUnified3dGraphMatches(const MatchConte
                                   "token per sequence");
         return std::nullopt;
     }
-    if(problem.headSize != 64 && problem.headSize != 128 && problem.headSize != 256)
+    if(!gfx942Unified3dServesHeadSize(problem.headSize))
     {
         HIPDNN_PLUGIN_LOG_INFO(Declined{"head_size"}
                                << "head size " << problem.headSize
                                << " is not served; this engine ships head sizes 64, 128 and 256");
         return std::nullopt;
     }
-    if(!gfx942Unified3dServesGqaGroup(problem.numQueryHeads, problem.numKvHeads))
+    if(!gfx942Unified3dServesShape(problem.headSize, problem.numQueryHeads, problem.numKvHeads))
     {
         HIPDNN_PLUGIN_LOG_INFO(Declined{"gqa"}
                                << "query heads " << problem.numQueryHeads
                                << " over key/value heads " << problem.numKvHeads
-                               << " is not a GQA ratio this engine ships (1, 2, 4, 8 or 16)");
+                               << " is not a GQA ratio this engine ships at head size "
+                               << problem.headSize
+                               << " (1 to 8 or 16 at head sizes 64 and 128; 1, 2, 4, 8 or 16 "
+                                  "at 256)");
         return std::nullopt;
     }
 
@@ -754,12 +759,12 @@ struct Unified3dTraits
  * @brief The candidate's traits, or nullopt when its record is not one this engine can
  *        launch.
  *
- * Every KMD field must be present. num_queries_per_kv is a supported GQA ratio
- * (gfx942Unified3dServesGqaRatio); block_size is one of the candidate's `kv_block_size` values
- * {16, 32, 64}; num_segments is positive (the grid's z extent and the workspace's segment
- * axis); tile_size_override is the tile rocKE resolves from (head_size, block_size) on
- * gfx942 (gfx942ResolvedTileSize), so a record whose recorded tile disagrees -- a binary
- * built for another tile than its fields say -- is declined.
+ * Every KMD field must be present. (head_size, num_queries_per_kv) is a shipped cell
+ * (gfx942Unified3dServesHeadSizeRatio); block_size is one of the candidate's
+ * `kv_block_size` values {16, 32, 64}; num_segments is positive (the grid's z extent and
+ * the workspace's segment axis); tile_size_override is the tile rocKE resolves from
+ * (head_size, block_size) on gfx942 (gfx942ResolvedTileSize), so a record whose recorded
+ * tile disagrees -- a binary built for another tile than its fields say -- is declined.
  */
 std::optional<Unified3dTraits> candidateTraits(const KernelDefinition& kernel)
 {
@@ -776,7 +781,7 @@ std::optional<Unified3dTraits> candidateTraits(const KernelDefinition& kernel)
     {
         return std::nullopt;
     }
-    if(*headSize <= 0 || !gfx942Unified3dServesGqaRatio(*numQueriesPerKv) || *numSegments <= 0
+    if(!gfx942Unified3dServesHeadSizeRatio(*headSize, *numQueriesPerKv) || *numSegments <= 0
        || (*blockSize != 16 && *blockSize != 32 && *blockSize != 64)
        || *tileSize != gfx942ResolvedTileSize(*headSize, *blockSize))
     {

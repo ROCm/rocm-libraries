@@ -157,8 +157,8 @@ TEST(TestGfx942AttentionUnified2DMatchers, AcceptsAQueryAsLongAsOrShorterThanThe
     EXPECT_TRUE(graphMatches(shorter));
 }
 
-/// Decode (seqlen_q 1) is the split-KV Unified3d engine's at every GQA ratio its catalog
-/// ships (1, 2, 4, 8, 16), and named so in the decline.
+/// Decode (seqlen_q 1) is the split-KV Unified3d engine's at every (head size, GQA ratio)
+/// cell its catalog ships, and named so in the decline.
 TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRatiosItShips)
 {
     GraphSpec decode;

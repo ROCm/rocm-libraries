@@ -27,17 +27,21 @@
  * For each row this builds the hipDNN graph and asserts:
  *
  *     graph match accepts  <=>  (rocKE admits at SOME kv_block_size) AND not windowed
- *                               AND the v1 catalog ships the shape
+ *                               AND the catalog ships the (head size, GQA ratio) pair
  *
- * THE DELIBERATE EXCEPTIONS are v1 scope, refused at graph match whatever rocKE says:
+ * The catalog ships GQA ratios 1-8 and 16 at head sizes 64 and 128, and ratios 1, 2, 4, 8
+ * and 16 at head size 256. THE DELIBERATE EXCEPTIONS are shapes rocKE admits that the
+ * catalog does not ship, refused at graph match whatever rocKE says:
  *
  *  - the window: rocKE admits a bottom-right sliding window; no shipped variant carries a
  *    sliding_window, and the scorer's split rule holds only without one;
- *  - head sizes other than 64, 128 and 256: rocKE also admits 192;
- *  - GQA ratios outside {1, 2, 4, 8, 16}: rocKE admits every ratio from 1 to 16.
+ *  - head size 192, at any GQA ratio;
+ *  - GQA ratios 9 to 15, at any head size;
+ *  - GQA ratios 3, 5, 6 and 7 at head size 256.
  *
- * Those rows are asserted refused, and the test also asserts rocKE does admit some of each,
- * so every exception stays visible rather than vacuous.
+ * Those rows are asserted refused. The test also asserts rocKE does admit some of each, so
+ * every exception stays visible rather than vacuous, and fails on any row rocKE admits
+ * outside both the shipped set and these exceptions.
  *
  * Then, for every row the graph match accepts, kernel match against a synthetic record
  * of the graph's cell at each block size accepts exactly when that block size's row was
@@ -120,38 +124,66 @@ std::string describe(const AdmissionRow& row)
 
 TEST(TestGfx942AttentionUnified3dAdmission, TableCoversThePlannedGrid)
 {
-    // 3 batches x 7 head pairs x 2 Sq x 5 Skv x 5 D x 2 dtypes x 4 masks.
-    EXPECT_EQ(std::size(ADMISSION_TABLE), 3U * 7U * 2U * 5U * 5U * 2U * 4U);
+    // 3 batches x 11 head pairs x 2 Sq x 5 Skv x 5 D x 2 dtypes x 4 masks.
+    EXPECT_EQ(std::size(ADMISSION_TABLE), 3U * 11U * 2U * 5U * 5U * 2U * 4U);
 }
 
-/// The head sizes and GQA ratios the v1 catalog ships.
-bool shippedByV1(const AdmissionRow& row)
+int64_t gqaRatio(const AdmissionRow& row)
 {
-    const bool headSize = row.headSize == 64 || row.headSize == 128 || row.headSize == 256;
-    const int64_t ratio = row.hq % row.hkv == 0 ? row.hq / row.hkv : 0;
-    const bool gqa = ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
-    return headSize && gqa;
+    return row.hq % row.hkv == 0 ? row.hq / row.hkv : 0;
 }
 
-TEST(TestGfx942AttentionUnified3dAdmission, GraphMatchAgreesWithRocKeExceptForV1Scope)
+/// The (head size, GQA ratio) pairs the catalog ships.
+bool shippedByCatalog(const AdmissionRow& row)
+{
+    const int64_t ratio = gqaRatio(row);
+    const bool dividesTile = ratio == 1 || ratio == 2 || ratio == 4 || ratio == 8 || ratio == 16;
+    if(row.headSize == 64 || row.headSize == 128)
+    {
+        return dividesTile || (ratio >= 3 && ratio <= 7);
+    }
+    return row.headSize == 256 && dividesTile;
+}
+
+TEST(TestGfx942AttentionUnified3dAdmission, GraphMatchAgreesWithRocKeExceptForCatalogScope)
 {
     std::size_t accepted = 0;
     std::size_t windowedAdmittedByRocKe = 0;
-    std::size_t unshippedAdmittedByRocKe = 0;
+    std::size_t headSize192AdmittedByRocKe = 0;
+    std::size_t ratio9To15AdmittedByRocKe = 0;
+    std::size_t headSize256OddRatioAdmittedByRocKe = 0;
     for(const auto& row : ADMISSION_TABLE)
     {
         const bool rocKeAdmits = row.admitted16 || row.admitted32 || row.admitted64;
         const bool windowed = row.mask == AdmissionMask::WINDOW_128;
-        const bool shipped = shippedByV1(row);
+        const bool shipped = shippedByCatalog(row);
         if(windowed && rocKeAdmits)
         {
             ++windowedAdmittedByRocKe;
         }
         if(!windowed && !shipped && rocKeAdmits)
         {
-            ++unshippedAdmittedByRocKe;
+            const int64_t ratio = gqaRatio(row);
+            if(row.headSize == 192)
+            {
+                ++headSize192AdmittedByRocKe;
+            }
+            else if(ratio >= 9 && ratio <= 15)
+            {
+                ++ratio9To15AdmittedByRocKe;
+            }
+            else if(row.headSize == 256 && ratio >= 3 && ratio <= 7)
+            {
+                ++headSize256OddRatioAdmittedByRocKe;
+            }
+            else
+            {
+                ADD_FAILURE() << describe(row)
+                              << ": rocKE admits a shape outside the catalog and every "
+                                 "documented exception; ship it or document it";
+            }
         }
-        // v1 exceptions: every window and every unshipped shape is refused.
+        // Every window and every unshipped shape is refused.
         const bool expected = rocKeAdmits && !windowed && shipped;
         const bool actual = graphMatches(graphFor(row));
         EXPECT_EQ(actual, expected) << describe(row) << " (rocKE admits: " << rocKeAdmits << ")";
@@ -161,9 +193,15 @@ TEST(TestGfx942AttentionUnified3dAdmission, GraphMatchAgreesWithRocKeExceptForV1
     EXPECT_GT(windowedAdmittedByRocKe, 0U)
         << "rocKE no longer admits any windowed row: the documented window exception is "
            "vacuous and this test should be revisited";
-    EXPECT_GT(unshippedAdmittedByRocKe, 0U)
-        << "rocKE no longer admits any head size or GQA ratio outside the v1 catalog: the "
-           "documented scope exception is vacuous and this test should be revisited";
+    EXPECT_GT(headSize192AdmittedByRocKe, 0U)
+        << "rocKE no longer admits head size 192: the documented D192 exception is vacuous "
+           "and this test should be revisited";
+    EXPECT_GT(ratio9To15AdmittedByRocKe, 0U)
+        << "rocKE no longer admits any GQA ratio from 9 to 15: the documented ratio exception "
+           "is vacuous and this test should be revisited";
+    EXPECT_GT(headSize256OddRatioAdmittedByRocKe, 0U)
+        << "rocKE no longer admits GQA ratio 3, 5, 6 or 7 at head size 256: the documented "
+           "D256 ratio exception is vacuous and this test should be revisited";
 }
 
 TEST(TestGfx942AttentionUnified3dAdmission, KernelMatchAgreesPerBlockSize)

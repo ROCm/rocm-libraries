@@ -30,7 +30,9 @@ from kernels.common.attention_unified import _num_segments
 
 BATCHES = (1, 4, 16, 64, 256)
 KV_HEADS = (1, 8)
-GQA = (1, 2, 4, 8, 16)
+# The engine ships every ratio here at D64 and D128, only the ratios dividing 16 at
+# D256; the grid holds only shipped (head size, ratio) pairs.
+GQA = (1, 2, 3, 4, 5, 6, 7, 8, 16)
 SEQLEN_K = (1, 64, 256, 512, 2048, 8192, 32768, 131072)
 HEAD_SIZES = (64, 128, 256)
 BLOCK_SIZES = (16, 32, 64)
@@ -79,6 +81,10 @@ FULL_EDGE_ROWS = (
 )
 
 
+def shipped(d, gqa):
+    return d != 256 or 16 % gqa == 0
+
+
 def segments(batch, hkv, gqa, skv, d, block, cus):
     req = AttentionRequest(
         batch=batch,
@@ -104,6 +110,7 @@ def main():
         for cus, b, kh, g, skv, d, blk in itertools.product(
             GRID_CUS, BATCHES, KV_HEADS, GQA, SEQLEN_K, HEAD_SIZES, BLOCK_SIZES
         )
+        if shipped(d, g)
     ]
     rows += [
         (b, kh, kh * g, d, blk, skv, PARTIAL_CUS)

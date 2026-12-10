@@ -362,20 +362,50 @@ TEST(TestGfx942AttentionUnified2DGeometry, NoImageExistsWhereNoLayoutDoes)
 // Decode handoff
 // =============================================================================
 
-/// The split-KV gfx942 engine ships GQA ratios 1, 2, 4, 8 and 16; decode at those is its, and
-/// any other group (or a non-dividing pair, which has none) stays with this engine's matcher.
-/// Both engines read gfx942Unified3dServesGqaGroup, so this pins the one shared rule.
+/// The split-KV gfx942 engine ships GQA ratios 1 to 8 and 16 at head sizes 64 and 128 and
+/// 1, 2, 4, 8 and 16 at 256; decode at those cells is its, and any other cell (or a
+/// non-dividing pair, which has no ratio) stays with this engine's matcher. Both engines read
+/// gfx942Unified3dServesShape, so this pins the one shared rule.
 TEST(TestGfx942AttentionUnified2DGeometry, TheSplitKvEngineServesDecodeAtTheRatiosItShips)
 {
+    for(const int64_t headSize : {64, 128})
+    {
+        for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{{8, 8},
+                                                                             {16, 8},
+                                                                             {24, 8},
+                                                                             {32, 8},
+                                                                             {40, 8},
+                                                                             {12, 2},
+                                                                             {28, 4},
+                                                                             {64, 8},
+                                                                             {128, 8},
+                                                                             {24, 6},
+                                                                             {16, 1}})
+        {
+            EXPECT_TRUE(gfx942Unified3dServesShape(headSize, hq, hkv))
+                << "D" << headSize << " Hq " << hq << " Hkv " << hkv;
+        }
+        for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
+                {72, 8}, {120, 8}, {12, 1}, {32, 1}, {9, 2}, {8, 0}})
+        {
+            EXPECT_FALSE(gfx942Unified3dServesShape(headSize, hq, hkv))
+                << "D" << headSize << " Hq " << hq << " Hkv " << hkv;
+        }
+    }
     for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{
             {8, 8}, {16, 8}, {32, 8}, {64, 8}, {128, 8}, {24, 6}, {16, 1}})
     {
-        EXPECT_TRUE(gfx942Unified3dServesGqaGroup(hq, hkv)) << "Hq " << hq << " Hkv " << hkv;
+        EXPECT_TRUE(gfx942Unified3dServesShape(256, hq, hkv)) << "D256 Hq " << hq << " Hkv " << hkv;
     }
     for(const auto& [hq, hkv] :
-        std::vector<std::pair<int64_t, int64_t>>{{24, 8}, {40, 8}, {12, 1}, {9, 2}, {8, 0}})
+        std::vector<std::pair<int64_t, int64_t>>{{24, 8}, {40, 8}, {12, 2}, {28, 4}, {9, 2}})
     {
-        EXPECT_FALSE(gfx942Unified3dServesGqaGroup(hq, hkv)) << "Hq " << hq << " Hkv " << hkv;
+        EXPECT_FALSE(gfx942Unified3dServesShape(256, hq, hkv))
+            << "D256 Hq " << hq << " Hkv " << hkv;
+    }
+    for(const int64_t headSize : {32, 96, 192, 512})
+    {
+        EXPECT_FALSE(gfx942Unified3dServesShape(headSize, 32, 8)) << "D" << headSize;
     }
 }
 

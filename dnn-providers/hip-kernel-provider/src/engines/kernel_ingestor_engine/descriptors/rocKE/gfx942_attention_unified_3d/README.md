@@ -10,13 +10,14 @@ partials into the workspace and `reduce` combines them. Both launches share one 
 ## Coverage
 
 - Architecture: gfx942 only.
-- Variants: 560 in 30 cells (all `kind = rocke`, two launches each, compiled at pack
+- Variants: 848 in 46 cells (all `kind = rocke`, two launches each, compiled at pack
   time). A cell is (dtype, head_size, GQA ratio): the kernels read the query and KV head
   counts as kernel arguments and bake only their ratio, so one kernel serves every head
-  pair of its ratio. 560 is within the selection's 1000-kernel AOT budget.
+  pair of its ratio. 848 is within the selection's 1000-kernel AOT budget.
 - dtype: bf16, fp16.
-- head_size: 64, 128, 256.
-- GQA ratio (`num_queries_per_kv`): 1, 2, 4, 8, 16; any head counts with that ratio.
+- head_size: 64, 128, 256. rocKE also admits 192; no kernel is built for it.
+- GQA ratio (`num_queries_per_kv`): 1 to 8 and 16 at head sizes 64 and 128; 1, 2, 4, 8, 16
+  at 256; any head counts with that ratio. rocKE admits every ratio from 1 to 16.
 - block_size: 16, 32, 64. tile_size_override follows from (head_size, block_size): 16, 32, 64.
 - num_segments: 2 to 128 (16 values), varying per cell.
 - K/V cache policy: `stream` in every variant, pinned by the manifest's
@@ -32,7 +33,7 @@ partials into the workspace and `reduce` combines them. Both launches share one 
 
 | File | In | Notes |
 |---|---|---|
-| `artifacts/gfx942_attention_unified3d.kdp.json` | DVC | 1.4 MB, the 560 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
+| `artifacts/gfx942_attention_unified3d.kdp.json` | DVC | 2.1 MB, the 848 variants. Pointer: `artifacts.dvc` (one artifact for the folder) |
 | `gfx942_attention_unified3d.kmd.json` | git | variant fields |
 | `gfx942_attention_unified3d.udd.json` | git | dispatch symbol |
 | `gfx942_attention_unified3d.ued.json` | git | engine, knobs `block_size`, `num_segments` |

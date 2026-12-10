@@ -37,6 +37,15 @@ TEST(TestGfx942AttentionUnified3dGeometry, GridsMatchGet3dPipeline)
     const auto one = gfx942AttentionUnified3dGeometry(1, 32, 8, 64);
     EXPECT_EQ(one.segment, (UnifiedAttentionLaunchGeometry{1, 8, 64, 64}));
     EXPECT_EQ(one.reduce, (UnifiedAttentionLaunchGeometry{1, 32, 1, 64}));
+
+    // A ratio that does not divide the 16-row q tile (3, 5, 6, 7) masks rows inside the
+    // kernel; the grids still take the graph's Hkv and Hq, not padded row counts.
+    const auto r3 = gfx942AttentionUnified3dGeometry(2, 24, 8, 16);
+    EXPECT_EQ(r3.segment, (UnifiedAttentionLaunchGeometry{2, 8, 16, 64}));
+    EXPECT_EQ(r3.reduce, (UnifiedAttentionLaunchGeometry{2, 24, 1, 64}));
+    const auto r7 = gfx942AttentionUnified3dGeometry(1, 28, 4, 32);
+    EXPECT_EQ(r7.segment, (UnifiedAttentionLaunchGeometry{1, 4, 32, 64}));
+    EXPECT_EQ(r7.reduce, (UnifiedAttentionLaunchGeometry{1, 28, 1, 64}));
 }
 
 TEST(TestGfx942AttentionUnified3dGeometry, GridRefusesNonPositiveInputs)
@@ -63,6 +72,24 @@ TEST(TestGfx942AttentionUnified3dGeometry, WorkspaceWorkedExample)
     EXPECT_EQ(w.sequsedK, 1064960);
     EXPECT_EQ(w.cuSeqlensQ, 1065216);
     EXPECT_EQ(w.totalBytes, 1065472);
+}
+
+// A non-dividing GQA ratio (Hq 24 over Hkv 8, ratio 3) sizes the scratch by Hq, as
+// _attention_3d_workspace_specs does, not by padded q-tile rows. B=1, nseg=16, D=128:
+//   segm_output 1*24*16*128*4 = 196,608 at 0
+//   segm_max    1*24*16*4     =   1,536 at 196,608
+//   segm_expsum                   1,536 at 198,144
+//   seqused_k   1*4                       at 199,680
+//   cu_seqlens_q 2*4                      at 199,936, end 199,944 -> 200,192
+TEST(TestGfx942AttentionUnified3dGeometry, WorkspaceAtANonDividingGqaRatioUsesQueryHeads)
+{
+    const auto w = gfx942AttentionUnified3dWorkspace(1, 24, 16, 128);
+    EXPECT_EQ(w.segmOutput, 0);
+    EXPECT_EQ(w.segmMax, 196608);
+    EXPECT_EQ(w.segmExpsum, 198144);
+    EXPECT_EQ(w.sequsedK, 199680);
+    EXPECT_EQ(w.cuSeqlensQ, 199936);
+    EXPECT_EQ(w.totalBytes, 200192);
 }
 
 // Unaligned scratch: B=3, Hq=1, nseg=3, D=64 -> 9 rows.
