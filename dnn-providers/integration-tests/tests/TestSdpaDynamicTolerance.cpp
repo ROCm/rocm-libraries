@@ -7,8 +7,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
-#include <map>
 #include <optional>
+#include <tuple>
+#include <variant>
 #include <vector>
 
 #include <hipdnn_data_sdk/types.hpp>

@@ -474,11 +474,12 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
     }
     case SdpaBwdOutputKind::DK:
     {
-        const double colRows
-            = (params.seqKv == 1)
-                  ? sq
-                  : (params.hasWindowOrCausal ? std::min(sq, CAUSAL_DK_COL_CAP)
-                                              : std::max(1.0, sq / std::max(1.0, nEffRow)));
+        double colRows = sq;
+        if(params.seqKv > 1)
+        {
+            colRows = params.hasWindowOrCausal ? std::min(sq, CAUSAL_DK_COL_CAP)
+                                               : std::max(1.0, sq / std::max(1.0, nEffRow));
+        }
         const double sig = std::sqrt(colRows * g) * dsSig * params.rmsQ * absScale;
         const double cancelAtol = std::sqrt(sq * g) * dsCancel * params.rmsQ * absScale;
         const double sk = std::sqrt(sq * g) * u32;

@@ -143,7 +143,7 @@ std::optional<double>
     }
     if(attrs.attn_scale_value().has_value())
     {
-        const double v = static_cast<double>(*attrs.attn_scale_value());
+        const auto v = static_cast<double>(*attrs.attn_scale_value());
         if(!std::isfinite(v))
         {
             return std::nullopt;
@@ -179,7 +179,7 @@ bool validateRaggedTensorBounds(
         return false;
     }
     const auto* offsetDims = offsetIt->second->dims();
-    if(offsetDims == nullptr || offsetDims->size() < 1 || offsetDims->Get(0) != batch + 1)
+    if(offsetDims == nullptr || offsetDims->empty() || offsetDims->Get(0) != batch + 1)
     {
         return false;
     }
@@ -193,7 +193,7 @@ std::optional<double> extractDropoutRmsScale(const Attrs& attrs)
     {
         return 1.0;
     }
-    const double p = static_cast<double>(*attrs.dropout_probability());
+    const auto p = static_cast<double>(*attrs.dropout_probability());
     if(!std::isfinite(p) || p < 0.0 || p >= 1.0)
     {
         return std::nullopt;
