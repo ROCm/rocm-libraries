@@ -422,5 +422,10 @@ TEST(rocfft_UnitTest, hipGraph_execution_256)
 // internally.
 TEST(rocfft_UnitTest, hipGraph_execution_1048576)
 {
+#ifdef _WIN32
+    GTEST_SKIP() << "test case disabled on Windows due to launch problems with HIP graphs that "
+                    "include async malloc/free";
+#else
     hipGraphTest_execute(1048576, true);
+#endif
 }
