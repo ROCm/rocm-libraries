@@ -25,6 +25,7 @@ from builders.common.convolution_backward_filter import (
     Gfx950ConvWgradAotSpec,
     Gfx950ConvWgradProblem,
     _direct_plan,
+    gfx950_conv_wgrad_aot_plan,
     supports_gfx950_conv_wgrad_aot,
 )
 
@@ -77,21 +78,22 @@ def test_dw16_tiled_instance_is_served_unzeroed():
     assert plan.buffer_bytes(BUFFER_DW) == _PROBLEM.tensor_bytes(dw_bytes=2)[2]
 
 
-# dW is 9.4e8 elements: 1.89e9 bytes at its native 2-byte width, which the direct
-# kernels' 2^31-byte operand addressing admits, and 3.77e9 at fp32, which it does not.
+# dW is 9.4e8 elements: 1.89e9 bytes at its native width, 3.77e9 at fp32.
 _WIDE_DW_PROBLEM = Gfx950ConvWgradProblem(
     N=1, Hi=8, Wi=8, C=6144, K=6144, Y=5, X=5, dtype="bf16"
 )
 
 
-def test_dw16_tiled_instance_is_bounded_at_native_width():
-    """The byte-count limit observes the width the plan sizes dW at: a dW that
-    fits in 2 bytes per element and not in 4 is served."""
+def test_the_problem_gate_bounds_dw_at_fp32_width_before_any_plan():
+    """The graph contract (``_problem_error``, as the C++ ``deriveGeometry``)
+    bounds dW at the widest element a packaged family could bake, so the
+    native-width sizing of ``_direct_plan`` is defence in depth below it, never
+    the gate a problem meets first: this problem is refused for the dw16
+    instance too."""
     spec = dataclasses.replace(_tiled_spec(dw16=1), filter_h=5, filter_w=5)
-    plan, why = _direct_plan(spec, _WIDE_DW_PROBLEM)
-    assert why == "ok"
-    assert plan.buffer_bytes(BUFFER_DW) == _WIDE_DW_PROBLEM.tensor_bytes(dw_bytes=2)[2]
-    assert plan.buffer_bytes(BUFFER_DW) <= 2**31 - 1
+    plan, why = gfx950_conv_wgrad_aot_plan(spec, _WIDE_DW_PROBLEM)
+    assert plan is None
+    assert "dW byte count" in why
 
 
 @pytest.mark.parametrize(("dw16", "one_split"), [(0, 0), (0, 1), (1, 0)])
