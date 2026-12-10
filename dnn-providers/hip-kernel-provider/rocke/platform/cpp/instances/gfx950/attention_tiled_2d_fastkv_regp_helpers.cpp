@@ -322,9 +322,11 @@ rocke_kernel_def_t* rocke_build_unified_attention_2d_fastkv_register_p(
          * runs, so check them ahead of the builder's own refusals. */
         {
             char why[ROCKE_ERR_MSG_CAP];
-            if(!rocke_gfx950_attention_tiled_2d_validate_post_init_rules(spec, why, sizeof(why)))
+            const rocke_status_t st
+                = rocke_gfx950_attention_tiled_2d_validate_spec(spec, why, sizeof(why));
+            if(st != ROCKE_OK)
             {
-                rocke__fastkv_regp_set_err(b, ROCKE_ERR_VALUE, why);
+                rocke__fastkv_regp_set_err(b, st, why);
                 return NULL;
             }
         }

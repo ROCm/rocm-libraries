@@ -5,8 +5,9 @@
  * builders refuse, with the Python reason text, instead of crashing:
  *
  *   - a zero or non-dividing head pair, on the gfx942/gfx950 2D and 3D lowers
- *     and the gfx950 fastKV register-P lower (the kernel names carry the GQA
- *     ratio, and the shared 2D scaffold divides by num_kv_heads);
+ *     (the kernel names carry the GQA ratio, and the shared 2D scaffold divides
+ *     by num_kv_heads) and the gfx950 fastKV register-P lower, whose spec
+ *     refuses every head pair but 64/8 first, as Python's spec does;
  *   - fastKV register-P on gfx942, on its lower and its support predicate (the
  *     body is gfx950-only);
  *   - the gfx950 2D spec pairing use_staggered_iter_wait with
@@ -22,7 +23,8 @@
  *     load call spans pages (the cfvst loader's refusal, inside the KV loop).
  *
  * The expected texts are the Python ones: kernels.common._fmha_common
- * check_head_counts and the fastKV module's _NOT_GFX950. The pytest twin,
+ * check_head_counts, the gfx950 spec's fast paged-KV rule and the fastKV
+ * module's _NOT_GFX950. The pytest twin,
  * test_attention_tiled_cpp_entry_guards.py, compares the two engines directly
  * where the rocke_engine binding is built.
  */
@@ -42,6 +44,8 @@ static const char* const NOT_DIVIDING
     = "num_query_heads (32) must be divisible by num_kv_heads (6) for GQA / MQA";
 static const char* const NOT_GFX950
     = "fastKV register-P is a gfx950 kernel; gfx942 is not supported";
+static const char* const FAST_PAGED_KV_SHAPE
+    = "use_fast_paged_kv_desc is restricted to bf16 h64kv8 HD=64 BS=32 T=64 num_warps=4";
 static const char* const STAGGERED_EARLY_V
     = "use_staggered_iter_wait does not support use_early_v_schedule";
 static const char* const GFX942_3D_I64
@@ -186,7 +190,7 @@ static int check_head_counts(void)
             &sf, "gfx950", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
         snprintf(
             what, sizeof(what), "gfx950 fastKV regp %d/%d", p->num_query_heads, p->num_kv_heads);
-        failures += expect_refused(what, st, ll, err, p->reason);
+        failures += expect_refused(what, st, ll, err, FAST_PAGED_KV_SHAPE);
     }
     return failures;
 }

@@ -11,10 +11,12 @@ the same reason, instead of crashing.
   refuse it as Python does rather than emit gfx950 MFMA for gfx942.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
   geometry, the transposed-softmax VALU opts, grouped-KV2 softmax, the
-  early-V schedule, and the gfx950 K single-buffer and tile_size rules: every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV
-  register-P; lower, serialize and verify) on every arch its builder admits
-  refuses them with the Python text rather than build the spec, for every rule
-  whose fields the entry's binding passes. The gfx942 entry refuses grouped-KV2
+  early-V schedule, and the rest of the gfx950 spec's rules (warp geometry,
+  K single-buffer, V double-buffer, the ring, the fp8 knobs, tile_size):
+  every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV register-P; lower,
+  serialize and verify) on every arch its builder admits refuses them with
+  the Python text rather than build the spec, for every rule whose fields
+  the entry's binding passes. The gfx942 entry refuses grouped-KV2
   and the fp8 K/V cache outright, as the gfx942 spec does.
 * A spec flag the Python spec refuses unless it is a bool: every entry that
   reads one (the tiled 2D/3D entries, the scalar unified entry and the C++
@@ -238,6 +240,104 @@ _GFX950_SINGLE_K_RULES = [
             "tile_size must be a positive multiple of block_size "
             "(got tile_size=96, block_size=64)"
         ),
+    ),
+]
+
+# More gfx950 spec rules, each on a spec no earlier rule refuses.
+_NUM_WARPS_REASON = (
+    "num_warps must be 1, 2, 4, or 8 (got 3). Other counts would need new MFMA "
+    "distribution logic. num_warps=8 (BLOCK_M=128, THREADS=512) matches the BLOCK_M "
+    "the production Triton 2D kernel uses for high-q prefill shapes; both are well "
+    "within gfx950's 1024-thread CTA cap."
+)
+_GFX950_SPEC_RULES = [
+    _Refusal(
+        rule="KQ LDS pad width",
+        change={"kq_lds_pad_halves": -8},
+        py_reason=(
+            "KQ LDS pad width failed - kq_lds_pad_halves=-8, expected >= 0 "
+            "(0 lays out no pad)"
+        ),
+    ),
+    _Refusal(
+        rule="warp count",
+        change={"num_warps": 3},
+        py_reason=_NUM_WARPS_REASON,
+        # The text is longer than the builder's error buffer, which keeps its
+        # start and marks the cut.
+        cpp_reason="num_warps must be 1, 2, 4, or 8 (got 3). Other counts",
+    ),
+    _Refusal(
+        rule="rows per warp",
+        change={"block_m_per_warp": 24},
+        py_reason="block_m_per_warp must be 16 or 32 (got 24).",
+    ),
+    _Refusal(
+        rule="32 rows per warp on 8 warps",
+        change={"block_m_per_warp": 32, "num_warps": 8},
+        py_reason=(
+            "block_m_per_warp=32 requires num_warps in {1,2,4} (got 8); the 8-warp "
+            "variant would exceed the 1024-thread CTA cap with 32 rows per warp."
+        ),
+    ),
+    _Refusal(
+        rule="fast paged-KV descriptor shape",
+        change={"use_fast_paged_kv_desc": True},
+        py_reason=(
+            "use_fast_paged_kv_desc is restricted to bf16 h64kv8 HD=64 BS=32 T=64 "
+            "num_warps=4"
+        ),
+    ),
+    _Refusal(
+        rule="AGPR alloc-zero path",
+        change={"use_agpr_alloc_zero": True},
+        py_reason="use_agpr_alloc_zero currently targets the R4_s1mask_hlpv path",
+    ),
+    _Refusal(
+        rule="fp8 K/V storage type",
+        change={"kv_storage_dtype": "fp8e5m2"},
+        py_reason="kv_storage_dtype must be None or 'fp8e4m3' (got 'fp8e5m2')",
+    ),
+    _Refusal(
+        rule="fp8 PV without fp8 K/V",
+        change={"use_fp8_mfma_pv": True},
+        py_reason="use_fp8_mfma_pv requires kv_storage_dtype='fp8e4m3'",
+    ),
+]
+# The fastKV register-P spec's K single-buffer, V double-buffer, staggered-wait
+# and ring rules (its accepted spec runs grouped-KV2 at block_m 128, tile 64).
+_FASTKV_SPEC_RULES = [
+    _Refusal(
+        rule="single-K with grouped-KV2",
+        change={"use_k_single_buffer": True},
+        py_reason=(
+            "use_k_single_buffer does not support grouped_kv2 (needs 2 K tiles "
+            "resident for the dual-tile QK)"
+        ),
+    ),
+    _Refusal(
+        rule="single-K with Q larger than the K slot",
+        change={"use_k_single_buffer": True, "use_grouped_kv2_softmax": False},
+        py_reason=(
+            "use_k_single_buffer requires block_m <= tile_size (Q must fit in the "
+            "single K slot; got block_m=128, tile_size=64). Set use_q_direct_reg to "
+            "lift this (Q is then gathered to VGPRs, never to the K slot)."
+        ),
+    ),
+    _Refusal(
+        rule="V double-buffer with grouped-KV2",
+        change={"use_v_double_buffer": True},
+        py_reason="use_v_double_buffer does not support grouped_kv2",
+    ),
+    _Refusal(
+        rule="staggered wait without V double-buffer",
+        change={"use_grouped_kv2_softmax": False, "use_staggered_iter_wait": True},
+        py_reason="use_staggered_iter_wait requires use_v_double_buffer",
+    ),
+    _Refusal(
+        rule="depth-3 ring with grouped-KV2",
+        change={"kv_ring_depth": 3},
+        py_reason="kv_ring_depth=3 does not support grouped_kv2",
     ),
 ]
 
@@ -508,6 +608,14 @@ _ENTRIES = [
         [*_VALU_RULES, _VALU_GKV2],
     ),
     _Entry(
+        "gfx950 tiled 2D, spec rules",
+        Gfx950Spec2D,
+        _PROBLEM_64_8,
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        _GFX950_SPEC_RULES,
+    ),
+    _Entry(
         "gfx950 tiled 2D, single-K",
         Gfx950Spec2D,
         _GFX950_SINGLE_K,
@@ -525,7 +633,8 @@ _ENTRIES = [
             refusal
             for refusal in _GFX950_32X32_RULES + _GFX950_SUB_KNOB_RULES + _GKV2_RULES
             if refusal.fastkv_binding_carries
-        ],
+        ]
+        + _FASTKV_SPEC_RULES,
     ),
     # The gfx942 spec refuses grouped-KV2 before its VALU rules, so no gfx942
     # grouped-KV2 VALU row.

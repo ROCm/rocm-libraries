@@ -192,7 +192,7 @@ _warp_xor_reduce_sum_32lane = warp_xor_reduce_sum_32lane
 
 
 # The additive-bias refusals of the spec, one per knob (the C++ validator,
-# rocke_gfx950_attention_tiled_2d_validate_post_init_rules, has the same texts).
+# rocke_gfx950_attention_tiled_2d_validate_spec, has the same texts).
 _BIAS_REFUSAL = "gfx950 tiled 2D additive bias failed"
 _BIAS_SCORE_PATHS = (
     "the bias is added on the 16x16 and plain transposed 32x32 score paths only"

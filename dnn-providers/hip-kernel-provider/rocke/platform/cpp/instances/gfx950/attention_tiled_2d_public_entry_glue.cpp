@@ -303,8 +303,67 @@ bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
 #define ROCKE_G950_BIAS_SCORE_PATHS \
     "the bias is added on the 16x16 and plain transposed 32x32 score paths only"
 
-bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
-    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
+/* ---- The gfx950 spec __post_init__ rules, one function per group, each in
+ * Python's order (kernels/gfx950/attention_tiled_2d.py). Each returns true when
+ * the spec passes, otherwise false with the Python ValueError text in `reason`
+ * (rocke_spec_set_reason rules). rocke_gfx950_attention_tiled_2d_validate_spec
+ * runs them in turn. */
+
+/* lse_layout, the KQ LDS pad width, the band, and the warp geometry. The C
+ * struct's lse_head_major bool cannot hold a layout outside
+ * UNIFIED_LSE_LAYOUTS, so only the emit_lse pairing is checked. */
+static bool g950_layout_band_and_warp_rules(const rocke_attention_tiled_2d_spec_t* spec,
+                                            char* reason,
+                                            size_t reason_cap)
+{
+    if(spec->lse_head_major && !spec->emit_lse)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "lse_layout='head_major' requires emit_lse");
+    if(spec->kq_lds_pad_halves < 0)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "KQ LDS pad width failed - kq_lds_pad_halves=%d, expected >= 0 "
+                        "(0 lays out no pad)",
+                        spec->kq_lds_pad_halves);
+    if(spec->right_bound < -1)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "right_bound must be >= -1 (-1 = unbounded), got %d",
+                        spec->right_bound);
+    if(spec->right_bound != 0 && (spec->use_alibi || spec->use_qq_bias))
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
+                        "(their offsets are defined on the causal diagonal)");
+    if(spec->num_warps != 1 && spec->num_warps != 2 && spec->num_warps != 4 && spec->num_warps != 8)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "num_warps must be 1, 2, 4, or 8 (got %d). Other counts would need "
+                        "new MFMA distribution logic. num_warps=8 (BLOCK_M=128, THREADS=512) "
+                        "matches the BLOCK_M the production Triton 2D kernel uses for high-q "
+                        "prefill shapes; both are well within gfx950's 1024-thread CTA cap.",
+                        spec->num_warps);
+    if(spec->block_m_per_warp != 16 && spec->block_m_per_warp != 32)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "block_m_per_warp must be 16 or 32 (got %d).",
+                        spec->block_m_per_warp);
+    if(spec->block_m_per_warp == 32 && spec->num_warps == 8)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "block_m_per_warp=32 requires num_warps in {1,2,4} (got %d); the "
+                        "8-warp variant would exceed the 1024-thread CTA cap with 32 rows "
+                        "per warp.",
+                        spec->num_warps);
+    return true;
+}
+
+/* The 32x32x16 atom geometry, use_transposed_qk_32x32 requiring that atom, the
+ * shared transposed sub-knob, skip-legacy-qreg and transposed-softmax VALU rules
+ * (helper_rocke.instances.common.attention_tiled_2d_rules.h), the additive-bias
+ * score paths, and the grouped-KV2 / early-V rules. */
+static bool g950_atom_softmax_and_bias_rules(const rocke_attention_tiled_2d_spec_t* spec,
+                                             char* reason,
+                                             size_t reason_cap)
 {
     if(spec->use_mfma_32x32)
     {
@@ -374,8 +433,114 @@ bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
     return true;
 }
 
-bool rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(
-    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
+/* V double-buffer, the staggered iter-start wait, Q re-read, direct-to-register
+ * Q and the causal mask phase split. */
+static bool g950_v_buffer_and_q_rules(const rocke_attention_tiled_2d_spec_t* spec,
+                                      char* reason,
+                                      size_t reason_cap)
+{
+    if(spec->use_v_double_buffer)
+    {
+        if(spec->use_grouped_kv2_softmax)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "use_v_double_buffer does not support grouped_kv2");
+        if(spec->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "use_v_double_buffer v1 does not support FP8 KV");
+    }
+    if(spec->use_staggered_iter_wait)
+    {
+        if(!spec->use_v_double_buffer)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "use_staggered_iter_wait requires use_v_double_buffer");
+        if(spec->use_grouped_kv2_softmax)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "use_staggered_iter_wait does not support grouped_kv2");
+        if(spec->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "use_staggered_iter_wait v1 does not support FP8 KV");
+        if(spec->use_early_v_schedule)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_staggered_iter_wait does not support use_early_v_schedule");
+    }
+    if(spec->use_q_reread)
+    {
+        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32))
+            ROCKE_SPEC_FAIL(reason, reason_cap, "use_q_reread requires the transposed-32x32 path");
+        if(spec->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "use_q_reread v1 does not support FP8 KV");
+    }
+    if(spec->use_q_direct_reg)
+    {
+        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32))
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_q_direct_reg requires the transposed-32x32 path "
+                            "(use_mfma_32x32 + use_transposed_qk_32x32)");
+        if(spec->use_q_reread)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_q_direct_reg is mutually exclusive with use_q_reread "
+                            "(direct-reg never stages Q in LDS; re-read needs a Q_lds)");
+        if(spec->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "use_q_direct_reg v1 does not support FP8 KV");
+        if(spec->use_fp8_mfma_qk)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_q_direct_reg v1 does not support native-fp8 QK "
+                            "(Q stays in the working dtype)");
+    }
+    if(spec->use_mask_phase_split)
+    {
+        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32
+             && spec->use_transposed_mask_limit))
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_mask_phase_split requires the transposed-32x32 "
+                            "mask_limit combo path");
+        if(spec->sliding_window > 0)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_mask_phase_split requires no sliding window "
+                            "(the peel assumes a monotone causal bound)");
+    }
+    return true;
+}
+
+/* The depth-3 K ring. A depth other than 2 or 3 is the caller's: Python raises
+ * NotImplementedError for it, not ValueError. */
+static bool g950_ring_depth_3_rules(const rocke_attention_tiled_2d_spec_t* spec,
+                                    char* reason,
+                                    size_t reason_cap)
+{
+    if(spec->kv_ring_depth != 3)
+        return true;
+    if(spec->kv_storage_dtype != NULL)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "kv_ring_depth=3 does not support FP8 KV");
+    if(spec->use_grouped_kv2_softmax)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "kv_ring_depth=3 does not support grouped_kv2");
+    if(spec->use_v_double_buffer)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "kv_ring_depth=3 requires V single-buffer (keeps LDS <= 32 KB "
+                        "for 2 WG/CU); V prefetch is the depth-2 use_v_double_buffer path");
+    if(spec->use_early_v_schedule)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "kv_ring_depth=3 does not support early_v_schedule");
+    if(spec->use_staggered_iter_wait)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "kv_ring_depth=3 has its own staggered wait; "
+                        "do not combine with use_staggered_iter_wait");
+    if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32))
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "kv_ring_depth=3 requires the transposed-32x32 combo path");
+    return true;
+}
+
+/* K single-buffer: V double-buffer, ring depth, grouped-KV2, fp8 K/V, early-V,
+ * staggered wait, block_m > tile_size without use_q_direct_reg, the KQ LDS pad. */
+static bool g950_k_single_buffer_rules(const rocke_attention_tiled_2d_spec_t* spec,
+                                       char* reason,
+                                       size_t reason_cap)
 {
     /* K single-buffer is wired only on the standard V-single-buffer schedule: it
      * collapses K_lds to one slot and re-issues K[i+1] after the PV-wait barrier. */
@@ -422,9 +587,66 @@ bool rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(
     return true;
 }
 
-bool rocke_gfx950_attention_tiled_2d_validate_tile_size(const rocke_attention_tiled_2d_spec_t* spec,
-                                                        char* reason,
-                                                        size_t reason_cap)
+/* The fast paged-KV descriptor, AGPR alloc-zero, the fp8 K/V storage and fp8
+ * MFMA knobs, and register-P. */
+static bool g950_storage_and_register_pv_rules(const rocke_attention_tiled_2d_spec_t* spec,
+                                               char* reason,
+                                               size_t reason_cap)
+{
+    if(spec->use_fast_paged_kv_desc
+       && !(rocke_g950_streq(spec->dtype, "bf16") && spec->kv_storage_dtype == NULL
+            && spec->head_size == 64 && spec->block_size == 32
+            && rocke_attention_tiled_2d_spec_tile_size_eff(spec) == 64
+            && spec->num_query_heads == 64 && spec->num_kv_heads == 8 && spec->num_warps == 4))
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_fast_paged_kv_desc is restricted to bf16 h64kv8 HD=64 BS=32 T=64 "
+                        "num_warps=4");
+    if(spec->use_agpr_alloc_zero
+       && !(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32
+            && spec->use_transposed_scalar_state && spec->use_transposed_mask_once
+            && spec->use_transposed_half_local_pv))
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "use_agpr_alloc_zero currently targets the R4_s1mask_hlpv path");
+    if(spec->kv_storage_dtype != NULL && !rocke_g950_streq(spec->kv_storage_dtype, "fp8e4m3"))
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "kv_storage_dtype must be None or 'fp8e4m3' (got '%s')",
+                        spec->kv_storage_dtype);
+    if(spec->use_fp8_mfma_qk && !rocke_g950_streq(spec->kv_storage_dtype, "fp8e4m3"))
+        ROCKE_SPEC_FAIL(reason, reason_cap, "use_fp8_mfma_qk requires kv_storage_dtype='fp8e4m3'");
+    if(spec->use_fp8_mfma_pv && !rocke_g950_streq(spec->kv_storage_dtype, "fp8e4m3"))
+        ROCKE_SPEC_FAIL(reason, reason_cap, "use_fp8_mfma_pv requires kv_storage_dtype='fp8e4m3'");
+    if(spec->use_register_pv)
+    {
+        if(spec->use_mfma_32x32)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_register_pv currently targets the existing 16x16x32 path; "
+                            "the 32x32 path has a separate register-P migration");
+        if(!rocke_g950_streq(spec->dtype, "bf16"))
+            ROCKE_SPEC_FAIL(reason, reason_cap, "use_register_pv v1 is restricted to dtype='bf16'");
+        if(spec->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "use_register_pv v1 does not support fp8 K/V cache");
+        if(spec->use_sinks || spec->sliding_window > 0 || spec->has_softcap)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_register_pv v1 requires no sinks, no sliding window, and no "
+                            "softcap");
+        if(spec->use_alibi || spec->use_qq_bias || spec->use_additive_bias)
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "use_register_pv v1 does not support ALiBi, QQ bias, or additive "
+                            "bias");
+    }
+    return true;
+}
+
+/* tile_size, the last rule. */
+static bool g950_tile_size_rule(const rocke_attention_tiled_2d_spec_t* spec,
+                                char* reason,
+                                size_t reason_cap)
 {
     if(spec->has_tile_size && (spec->tile_size <= 0 || spec->tile_size % spec->block_size != 0))
         ROCKE_SPEC_FAIL(reason,
@@ -434,6 +656,27 @@ bool rocke_gfx950_attention_tiled_2d_validate_tile_size(const rocke_attention_ti
                         spec->tile_size,
                         spec->block_size);
     return true;
+}
+
+rocke_status_t rocke_gfx950_attention_tiled_2d_validate_spec(
+    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
+{
+    if(!g950_layout_band_and_warp_rules(spec, reason, reason_cap)
+       || !g950_atom_softmax_and_bias_rules(spec, reason, reason_cap)
+       || !g950_v_buffer_and_q_rules(spec, reason, reason_cap))
+        return ROCKE_ERR_VALUE;
+    if(spec->kv_ring_depth != 2 && spec->kv_ring_depth != 3)
+    {
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "kv_ring_depth must be 2 or 3 (got %d)", spec->kv_ring_depth);
+        return ROCKE_ERR_NOTIMPL;
+    }
+    if(!g950_ring_depth_3_rules(spec, reason, reason_cap)
+       || !g950_k_single_buffer_rules(spec, reason, reason_cap)
+       || !g950_storage_and_register_pv_rules(spec, reason, reason_cap)
+       || !g950_tile_size_rule(spec, reason, reason_cap))
+        return ROCKE_ERR_VALUE;
+    return ROCKE_OK;
 }
 
 /* ===================================================================== *
@@ -465,29 +708,14 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     if(!rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(b, spec))
         return false;
 
-    /* Band checks run first: Python raises them in the spec __post_init__. */
-    if(spec->right_bound < -1)
-    {
-        char msg[96];
-        snprintf(msg,
-                 sizeof(msg),
-                 "right_bound must be >= -1 (-1 = unbounded), got %d",
-                 spec->right_bound);
-        rocke_g950_fail(b, ROCKE_ERR_VALUE, msg);
-    }
-    if(spec->right_bound != 0 && (spec->use_alibi || spec->use_qq_bias))
-        rocke_g950_fail(b,
-                        ROCKE_ERR_VALUE,
-                        "right_bound != 0 is incompatible with use_alibi / use_qq_bias "
-                        "(their offsets are defined on the causal diagonal)");
-
-    /* ---- the gfx950 spec's 32x32, transposed-softmax VALU, additive-bias,
-     * grouped-KV2 and early-V rules (Python __post_init__, which runs before the
-     * build gates). */
+    /* The spec's __post_init__ rules, which Python runs when the spec is
+     * constructed, before any build gate. */
     {
         char reason[ROCKE_ERR_MSG_CAP];
-        if(!rocke_gfx950_attention_tiled_2d_validate_post_init_rules(spec, reason, sizeof(reason)))
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, reason);
+        const rocke_status_t st
+            = rocke_gfx950_attention_tiled_2d_validate_spec(spec, reason, sizeof(reason));
+        if(st != ROCKE_OK)
+            rocke_g950_fail(b, st, reason);
     }
 
     /* ---- require_tiled_attention_arch(arch) (Py748) ---- */
@@ -502,155 +730,6 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
     const rocke_type_t* dtype = rocke_attention_tiled_2d_spec_dtype_ir(spec);
     ctx->dtype = dtype;
 
-    /* ---- use_register_pv constraints (Python __post_init__ lines 470-485).
-     * Python enforces these at dataclass construction; mirror them here so an
-     * invalid register_pv spec is cleanly rejected (build fails) instead of
-     * crashing during emission. */
-    if(spec->use_register_pv)
-    {
-        if(spec->use_mfma_32x32)
-        {
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_register_pv currently targets the existing 16x16x32 path; "
-                            "the 32x32 path has a separate register-P migration");
-        }
-        if(!rocke_g950_streq(spec->dtype, "bf16"))
-        {
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_register_pv v1 is restricted to dtype='bf16'");
-        }
-        if(spec->kv_storage_dtype != NULL)
-        {
-            rocke_g950_fail(
-                b, ROCKE_ERR_VALUE, "use_register_pv v1 does not support fp8 K/V cache");
-        }
-        if(spec->use_sinks || spec->sliding_window > 0 || spec->has_softcap)
-        {
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_register_pv v1 requires no sinks, no sliding window, "
-                            "and no softcap");
-        }
-        if(spec->use_alibi || spec->use_qq_bias || spec->use_additive_bias)
-        {
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_register_pv v1 does not support ALiBi, QQ bias, or additive bias");
-        }
-    }
-
-    /* ---- use_fast_paged_kv_desc: bf16-only descriptor (Python __post_init__
-     * line 725). The selector guards this already, but mirror the restriction
-     * here so a hand-constructed spec trips loudly rather than producing
-     * mis-addressed KV loads. */
-    if(spec->use_fast_paged_kv_desc && !rocke_g950_streq(spec->dtype, "bf16"))
-    {
-        rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_fast_paged_kv_desc is restricted to dtype='bf16'");
-    }
-    /* lse_layout (Python __post_init__): a layout without emit_lse would be a
-     * second name for the LSE-off kernel. */
-    if(spec->lse_head_major && !spec->emit_lse)
-    {
-        rocke_g950_fail(b, ROCKE_ERR_VALUE, "lse_layout='head_major' requires emit_lse");
-    }
-
-    /* ---- V double-buffer / staggered iter-start wait (Python __post_init__). */
-    if(spec->use_v_double_buffer)
-    {
-        if(spec->use_grouped_kv2_softmax)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_v_double_buffer does not support grouped_kv2");
-        if(spec->kv_storage_dtype != NULL)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_v_double_buffer v1 does not support FP8 KV");
-    }
-    if(spec->use_staggered_iter_wait)
-    {
-        if(!spec->use_v_double_buffer)
-            rocke_g950_fail(
-                b, ROCKE_ERR_VALUE, "use_staggered_iter_wait requires use_v_double_buffer");
-        if(spec->use_grouped_kv2_softmax)
-            rocke_g950_fail(
-                b, ROCKE_ERR_VALUE, "use_staggered_iter_wait does not support grouped_kv2");
-        if(spec->kv_storage_dtype != NULL)
-            rocke_g950_fail(
-                b, ROCKE_ERR_VALUE, "use_staggered_iter_wait v1 does not support FP8 KV");
-        if(spec->use_early_v_schedule)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_staggered_iter_wait does not support use_early_v_schedule");
-    }
-
-    if(spec->use_q_reread)
-    {
-        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32))
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_q_reread requires the transposed-32x32 path");
-        if(spec->kv_storage_dtype != NULL)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_q_reread v1 does not support FP8 KV");
-    }
-    /* ---- direct-to-register Q gather / mask phase split (Python __post_init__). */
-    if(spec->use_q_direct_reg)
-    {
-        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32))
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_q_direct_reg requires the transposed-32x32 path "
-                            "(use_mfma_32x32 + use_transposed_qk_32x32)");
-        if(spec->use_q_reread)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_q_direct_reg is mutually exclusive with use_q_reread "
-                            "(direct-reg never stages Q in LDS; re-read needs a Q_lds)");
-        if(spec->kv_storage_dtype != NULL)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_q_direct_reg v1 does not support FP8 KV");
-        if(spec->use_fp8_mfma_qk)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_q_direct_reg v1 does not support native-fp8 QK "
-                            "(Q stays in the working dtype)");
-    }
-    if(spec->use_mask_phase_split)
-    {
-        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32
-             && spec->use_transposed_mask_limit))
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_mask_phase_split requires the transposed-32x32 "
-                            "mask_limit combo path");
-        if(spec->sliding_window > 0)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "use_mask_phase_split requires no sliding window "
-                            "(the peel assumes a monotone causal bound)");
-    }
-    if(spec->kv_ring_depth != 2 && spec->kv_ring_depth != 3)
-    {
-        char msg[96];
-        snprintf(
-            msg, sizeof(msg), "kv_ring_depth must be 2 or 3 (got %d)", (int)spec->kv_ring_depth);
-        rocke_g950_fail(b, ROCKE_ERR_NOTIMPL, msg);
-    }
-    if(spec->kv_ring_depth == 3)
-    {
-        if(spec->kv_storage_dtype != NULL)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "kv_ring_depth=3 does not support FP8 KV");
-        if(spec->use_grouped_kv2_softmax)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, "kv_ring_depth=3 does not support grouped_kv2");
-        if(spec->use_v_double_buffer)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "kv_ring_depth=3 requires V single-buffer (keeps LDS <= 32 KB "
-                            "for 2 WG/CU); V prefetch is the depth-2 use_v_double_buffer path");
-        if(spec->use_early_v_schedule)
-            rocke_g950_fail(
-                b, ROCKE_ERR_VALUE, "kv_ring_depth=3 does not support early_v_schedule");
-        if(spec->use_staggered_iter_wait)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_VALUE,
-                            "kv_ring_depth=3 has its own staggered wait; "
-                            "do not combine with use_staggered_iter_wait");
-        if(!(spec->use_mfma_32x32 && spec->use_transposed_qk_32x32))
-            rocke_g950_fail(
-                b, ROCKE_ERR_VALUE, "kv_ring_depth=3 requires the transposed-32x32 combo path");
-    }
     if(spec->use_softmax_mfma_interleave && spec->use_sched_barrier)
     {
         /* Mirror the Python __post_init__ ValueError: the two levers steer the
@@ -662,21 +741,6 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
                         "use_softmax_mfma_interleave and use_sched_barrier are mutually "
                         "exclusive (they steer the post-RA scheduler in opposite directions)");
     }
-    /* K single-buffer (Python __post_init__, after the ring rules). */
-    {
-        char reason[ROCKE_ERR_MSG_CAP];
-        if(!rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(spec, reason, sizeof(reason)))
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, reason);
-    }
-    if(spec->use_fp8_mfma_qk && !rocke_g950_streq(spec->kv_storage_dtype, "fp8e4m3"))
-        rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_fp8_mfma_qk requires kv_storage_dtype='fp8e4m3'");
-    /* tile_size (the last __post_init__ rule). */
-    {
-        char reason[ROCKE_ERR_MSG_CAP];
-        if(!rocke_gfx950_attention_tiled_2d_validate_tile_size(spec, reason, sizeof(reason)))
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, reason);
-    }
-
     /* gfx950 does NOT pre-resolve a catalog atom or ArchTarget in the prologue
      * (the kv_body calls mfma_32x32x16_for_dtype / mfma_16x16x32_for_dtype
      * directly). Leave ctx->target / ctx->qk_atom NULL, matching Python. */

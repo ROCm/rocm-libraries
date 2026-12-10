@@ -1543,16 +1543,19 @@ static int attn_lds_bytes_regpv(const rocke_attention_tiled_2d_spec_t* s)
                                                  /*v_pad=*/0);
 }
 
-/* The gfx950 spec class's __post_init__ checks that read use_k_single_buffer or
- * tile_size, the only ones a lever candidate can newly fail: the spec reaching the
- * resolver already passed __post_init__. Returns "" when the candidate is valid. */
+/* Python builds a gfx950 lever candidate with dataclasses.replace(), which re-runs
+ * the spec's __post_init__; a ValueError makes the lever n/a and any other error
+ * propagates. Returns the ValueError text, or "" when the candidate is valid. */
 static std::string attn_gfx950_lever_rejection(const rocke_attention_tiled_2d_spec_t* s)
 {
     char reason[ROCKE_ERR_MSG_CAP];
-    if(!rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(s, reason, sizeof(reason))
-       || !rocke_gfx950_attention_tiled_2d_validate_tile_size(s, reason, sizeof(reason)))
-        return reason;
-    return "";
+    const rocke_status_t st
+        = rocke_gfx950_attention_tiled_2d_validate_spec(s, reason, sizeof(reason));
+    if(st == ROCKE_OK)
+        return "";
+    if(st != ROCKE_ERR_VALUE)
+        ckc::raise_status(st, reason);
+    return reason;
 }
 
 /* Python's lever helpers build each candidate with dataclasses.replace(), which
