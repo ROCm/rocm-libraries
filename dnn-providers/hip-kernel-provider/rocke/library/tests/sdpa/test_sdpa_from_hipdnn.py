@@ -10,8 +10,10 @@ a node with ``inputs`` / ``outputs`` / ``attributes`` and a ``tensors`` list.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
+from rocke.tests.bool_flags import bool_flag_refusal
 
 from dispatch.sdpa import SdpaRequest, from_hipdnn, from_hipdnn_graph
 from tests.sdpa import hipdnn_assets
@@ -31,6 +33,8 @@ _INPUT_UIDS = (
     "page_table_v_tensor_uid",
     "block_mask_tensor_uid",
     "sink_token_tensor_uid",
+    "cu_seq_len_q_tensor_uid",
+    "cu_seq_len_kv_tensor_uid",
     "descale_q_tensor_uid",
     "descale_k_tensor_uid",
     "descale_v_tensor_uid",
@@ -230,7 +234,10 @@ def test_both_deprecated_causal_flags_are_rejected():
 @pytest.mark.parametrize("value", ["false", 0, 1])
 def test_non_boolean_flags_are_rejected(attribute, value):
     """``bool("false")`` is true, so coercing would flip the flag."""
-    with pytest.raises(ValueError, match=f"{attribute} must be a JSON boolean"):
+    message = bool_flag_refusal(
+        attribute, value, what="hipDNN SDPA node", allow_none=True
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         _request(attributes={attribute: value})
 
 
@@ -323,7 +330,13 @@ def test_runtime_by_value_scale_tensor_is_not_baked():
 def test_non_boolean_pass_by_value_is_rejected():
     """A truthy ``"false"`` would keep a compile-time constant scale unfolded."""
     scale = _tensor(10, (1,), "float", is_runtime_pass_by_value="false", value=0.5)
-    with pytest.raises(ValueError, match="is_runtime_pass_by_value must be a JSON"):
+    message = bool_flag_refusal(
+        "is_runtime_pass_by_value",
+        "false",
+        what="hipDNN tensor uid 10",
+        allow_none=True,
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         _request(inputs={"scale_tensor_uid": 10}, tensors=[scale])
 
 
@@ -633,6 +646,21 @@ def test_frontend_operand_rules_match_sdpa_fwd_node(inputs, attributes, tensors,
     if "page_table_k_tensor_uid" in inputs:
         graph["tensors"][1] = _tensor(1, (9, H, S // 2, D))
     with pytest.raises(ValueError, match=match):
+        from_hipdnn_graph(graph, "gfx950")
+
+
+@pytest.mark.parametrize("key", ["cu_seq_len_q_tensor_uid", "cu_seq_len_kv_tensor_uid"])
+@pytest.mark.parametrize("uid", [0, 10])
+def test_cumulative_sequence_lengths_are_declined_not_dropped(key, uid):
+    """hipDNN's writer emits both cu_seq_len keys on every node: null is a plain
+    request, a set uid must fail because SdpaRequest cannot honor it. Uid 0 is a
+    valid uid, so the check is on null, not on truthiness."""
+    assert _request().q.dims == (B, H, S, D)
+    graph = _graph(
+        inputs={key: uid},
+        tensors=[_tensor(10, (B, 1, 1, 1), "int32")],
+    )
+    with pytest.raises(NotImplementedError, match=re.escape(key)):
         from_hipdnn_graph(graph, "gfx950")
 
 

@@ -19,8 +19,34 @@
 
 namespace
 {
-    // Fills `elements` floats on the device with NaN, runs the initializer over them and returns
-    // the buffer, so cells it did not write stay NaN.
+    // Fills `elements` values of T on the device with all-ones bytes (NaN for the floating
+    // types), runs the initializer over them and returns the buffer, so cells it did not write
+    // keep that pattern.
+    template <typename T>
+    std::vector<T> fillAs(ABC_dims                 abc,
+                          hipblaslt_initialization init,
+                          hipDataType              type,
+                          size_t                   M,
+                          size_t                   N,
+                          size_t                   lda,
+                          size_t                   stride,
+                          size_t                   batch_count,
+                          size_t                   elements,
+                          size_t                   batch_index = 0)
+    {
+        T* d = nullptr;
+        EXPECT_EQ(hipMalloc(&d, elements * sizeof(T)), hipSuccess);
+        if(d == nullptr) // the failure is recorded; don't hand the fill a null pointer
+            return std::vector<T>(elements);
+        EXPECT_EQ(hipMemset(d, 0xFF, elements * sizeof(T)), hipSuccess);
+        hipblaslt_init_device(
+            abc, init, false, d, M, N, lda, type, stride, batch_count, -1, batch_index);
+        std::vector<T> h(elements);
+        EXPECT_EQ(hipMemcpy(h.data(), d, h.size() * sizeof(T), hipMemcpyDeviceToHost), hipSuccess);
+        (void)hipFree(d);
+        return h;
+    }
+
     std::vector<float> fill(ABC_dims                 abc,
                             hipblaslt_initialization init,
                             size_t                   M,
@@ -31,16 +57,8 @@ namespace
                             size_t                   elements,
                             size_t                   batch_index = 0)
     {
-        float* d = nullptr;
-        EXPECT_EQ(hipMalloc(&d, elements * sizeof(float)), hipSuccess);
-        EXPECT_EQ(hipMemset(d, 0xFF, elements * sizeof(float)), hipSuccess); // NaN
-        hipblaslt_init_device(
-            abc, init, false, d, M, N, lda, HIP_R_32F, stride, batch_count, -1, batch_index);
-        std::vector<float> h(elements);
-        EXPECT_EQ(hipMemcpy(h.data(), d, h.size() * sizeof(float), hipMemcpyDeviceToHost),
-                  hipSuccess);
-        (void)hipFree(d);
-        return h;
+        return fillAs<float>(
+            abc, init, HIP_R_32F, M, N, lda, stride, batch_count, elements, batch_index);
     }
 
     // maf2_1 draws U[-1, 1] from seeded streams: the same matrix repeats exactly, while A, B, C,
@@ -90,5 +108,49 @@ namespace
         const auto h = fill(ABC_dims::A, hipblaslt_initialization::maf2_1, 2, 3, 4, 2, 2, 12);
         for(size_t k = 0; k < h.size(); k++)
             EXPECT_FALSE(std::isnan(h[k])) << "offset " << k;
+    }
+
+    // An interleaved layout gets a single lda * N buffer from testing_matmul, though its batches
+    // reach past it: M = lda = N = 8, stride = 4, batch_count = 2 spans 68 elements. The fill
+    // stops at 64, so the cells after the buffer stay NaN.
+    TEST(Maf2_1InitDevice_pre_checkin, interleaved_batches_stay_in_the_buffer)
+    {
+        const size_t M = 8, N = 8, lda = 8, stride = 4, batches = 2, allocated = lda * N;
+        const size_t total = M + lda * (N - 1) + (batches - 1) * stride;
+        const auto   h     = fill(
+            ABC_dims::A, hipblaslt_initialization::maf2_1, M, N, lda, stride, batches, total);
+        for(size_t k = 0; k < total; k++)
+            EXPECT_EQ(std::isnan(h[k]), k >= allocated) << "offset " << k;
+    }
+
+    // maf2_1 rounds each double draw once to BF16. The FP64 fill of the same shape draws the same
+    // values, so every BF16 cell must equal its FP64 cell rounded to nearest even, computed here
+    // without going through float. About one draw in 2^17 lands where rounding to float first
+    // changes the result; 4M draws hit a few dozen, and must hit one or the check proves nothing.
+    TEST(Maf2_1InitDevice_pre_checkin, rounds_once_to_bf16)
+    {
+        const size_t M = 2048, N = 2048, total = M * N;
+        const auto   d = fillAs<double>(
+            ABC_dims::A, hipblaslt_initialization::maf2_1, HIP_R_64F, M, N, M, 0, 1, total);
+        const auto h = fillAs<hip_bfloat16>(
+            ABC_dims::A, hipblaslt_initialization::maf2_1, HIP_R_16BF, M, N, M, 0, 1, total);
+        // Nearest even with 8 significant bits; dividing by a power of two is exact.
+        auto bf16 = [](double v) {
+            if(v == 0)
+                return v;
+            const double ulp = std::ldexp(1.0, std::ilogb(v) - 7);
+            return std::nearbyint(v / ulp) * ulp;
+        };
+        size_t wrong = 0, viaFloatDiffers = 0;
+        for(size_t k = 0; k < total; k++)
+        {
+            const double once = bf16(d[k]);
+            if(static_cast<double>(static_cast<float>(h[k])) != once)
+                wrong++;
+            if(bf16(static_cast<float>(d[k])) != once)
+                viaFloatDiffers++;
+        }
+        EXPECT_EQ(wrong, 0u);
+        EXPECT_GT(viaFloatDiffers, 0u);
     }
 } // namespace

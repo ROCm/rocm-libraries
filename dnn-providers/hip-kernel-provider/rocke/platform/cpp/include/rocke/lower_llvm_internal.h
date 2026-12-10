@@ -173,7 +173,11 @@ typedef struct rocke_ll_tr16_spec
     const char* ret_ty;
 } rocke_ll_tr16_spec_t;
 
-typedef struct rocke_isa_backend
+/* The lowerer's view of a target's ISA backend (Python ISABackend): the facts
+ * and emission hooks lower_llvm calls while it walks a kernel. The public
+ * rocke_isa_backend_t (rocke/isa_backend.h) is the installed value type that
+ * describes a resolved backend to callers; it carries no lowerer hooks. */
+typedef struct rocke_ll_isa_backend
 {
     const char* gfx; /* "gfx950", "gfx942", ...                     */
     const char* datalayout; /* ROCKE_LL_DATALAYOUT                           */
@@ -214,14 +218,14 @@ typedef struct rocke_isa_backend
      * gfx950. Elsewhere LLVM may still select the intrinsic and write an
      * encoding the GPU does not have, so the lowerer refuses the ops. */
     bool has_fp8_scale_conversion;
-} rocke_isa_backend_t;
+} rocke_ll_isa_backend_t;
 
 /* Resolve a gfx string to its backend (Python backend_for). Returns the
  * target's shared, read-only table row, whose datalayout and triple are unset
  * (a lowering fills them in its own copy, rocke_lower.backend_resolved); safe
  * to call from any thread. Returns NULL and sets *st to ROCKE_ERR_VALUE for a
  * NULL arch (there is no default) and to ROCKE_ERR_KEY for an unknown one. */
-const rocke_isa_backend_t* rocke_ll_backend_for(const char* arch, rocke_status_t* st);
+const rocke_ll_isa_backend_t* rocke_ll_backend_for(const char* arch, rocke_status_t* st);
 
 /* The two CDNA waitcnt encoders (Python _encode_waitcnt_gfx9_10 /
  * _encode_waitcnt_gfx11). gfx11 is registered for completeness; the CDNA
@@ -393,8 +397,8 @@ struct rocke_lower
 {
     rocke_arena_t arena; /* owns blocks, lines, fresh names    */
     const rocke_kernel_def_t* kernel;
-    const rocke_isa_backend_t* backend; /* &backend_resolved once running  */
-    rocke_isa_backend_t backend_resolved; /* the target's row + datalayout/triple */
+    const rocke_ll_isa_backend_t* backend; /* &backend_resolved once running  */
+    rocke_ll_isa_backend_t backend_resolved; /* the target's row + datalayout/triple */
     rocke_llvm_flavor_t flavor; /* resolved (never AUTO once running) */
     /* The arch-domain lane's mode, read once per lowering at entry. */
     rocke_arch_domain_mode_t arch_domain_mode;
@@ -644,7 +648,7 @@ bool rocke_ll_is_constant(const rocke_value_t* v);
  * + returns 0 if not a constant. */
 int64_t rocke_ll_eval_constant(rocke_lower_t* L, const rocke_value_t* v);
 
-/* fp64 / fp32 / fp16 LLVM hex constant spellings (Python _fp64_hex / _fp32_hex /
+/* fp64 / fp32 / fp16 LLVM hex constant spellings (Python _fp64_hex / llvm_f32_literal /
  * _fp16_hex). Arena-owned. */
 const char* rocke_ll_fp64_hex(rocke_lower_t* L, double x);
 const char* rocke_ll_fp32_hex(rocke_lower_t* L, double x);
@@ -675,6 +679,17 @@ const char* rocke_ll_smem_global_name(rocke_lower_t* L,
  * and before rocke_ll_lower_region. Populates L->smem_offsets,
  * L->smem_pool_size, and L->smem_pool_name. */
 void rocke_ll_compute_smem_layout(rocke_lower_t* L);
+
+/* The `align N` (bytes) that `op` claims on its LDS access through a pool
+ * segment, or 0 when the op makes no such claim (Python _lds_access_align,
+ * which returns None there). The one home of every typed smem load / store
+ * alignment: the emitters print it, and the pool layout aligns each segment
+ * to the largest value its accesses claim. Never more than
+ * ROCKE_SMEM_POOL_ALIGN: a wider vector access claims the pool alignment.
+ * A store whose `align` attribute is not an integer or not a positive power
+ * of two is refused by rocke_i_align_attr (ckc::TypeError / ckc::ValueError,
+ * reported as ROCKE_ERR_TYPE / ROCKE_ERR_VALUE). */
+int rocke_ll_lds_access_align(const rocke_op_t* op);
 
 /* Emit a byte-level GEP to the start of the smem segment for `gname` inside
  * the unified pool. Returns the pool name directly when offset == 0;
@@ -773,6 +788,8 @@ void rocke_ll_emit_wave_ballot(rocke_lower_t* L,
  * dispatcher (_op_scf_for) picks between them; both live in the flow bucket but
  * are declared here because the unrolled path mutates Value names which the
  * shared operand renderer must see -- keep them visible for the flow handlers.
+ * Both read the loop's iter_args metadata unchecked: call them only on a loop
+ * the loop rule (rocke_i_scf_for_error) accepts, as _op_scf_for does.
  */
 void rocke_ll_lower_normal_for(rocke_lower_t* L, const rocke_op_t* op);
 void rocke_ll_lower_unrolled_for(rocke_lower_t* L, const rocke_op_t* op);

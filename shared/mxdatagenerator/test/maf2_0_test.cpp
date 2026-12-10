@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -126,6 +127,20 @@ namespace
         EXPECT_EQ(high.back(), 254);
     }
 
+    // An extreme center must saturate, not overflow the exponent arithmetic.
+    TEST(Maf2_0Mode, ExtremeCenterSaturates)
+    {
+        const int big = std::numeric_limits<int>::max(), small = std::numeric_limits<int>::min();
+        for(const auto byte : maf2_0ScaleBytes<ocp_e4m3_mxfp8>(10, big))
+            EXPECT_EQ(byte, 0xFE);
+        for(const auto byte : maf2_0ScaleBytes<ocp_e4m3_mxfp8>(10, small))
+            EXPECT_EQ(byte, 0x00);
+        for(const auto byte : maf2_0ScaleBytes<ocp_e2m1_mxfp4_e4m3>(10, big))
+            EXPECT_EQ(byte, 0x7E);
+        for(const auto byte : maf2_0ScaleBytes<ocp_e2m1_mxfp4_e4m3>(10, small))
+            EXPECT_EQ(byte, 0x00);
+    }
+
     TEST(Maf2_0Mode, E4M3ScaleTableSaturatesAndUnderflowsLikeRne)
     {
         // 2^e for e = k - 11. E4M3: min subnormal 2^-9 (0x01), max 448 (0x7E).
@@ -157,6 +172,66 @@ namespace
     TEST(Maf2_0Mode, NegativeNThrows)
     {
         EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({32}, {1}, maf2_0Options(32, -1)),
+                     std::invalid_argument);
+    }
+
+    // n only matters for the binomial scales; the normal-scale and unit-scale modes ignore it,
+    // even a value that would overflow 2 * n + 1.
+    TEST(Maf2_0Mode, InactiveNIsIgnored)
+    {
+        for(const bool unitScale : {false, true})
+        {
+            DataGeneratorOptions opts;
+            Maf2_0               mode;
+            mode.n                   = std::numeric_limits<int>::max();
+            mode.normalScale         = !unitScale;
+            mode.unitScaleNormalData = unitScale;
+            opts.initMode            = DataInitMode(mode);
+            opts.blockScaling        = 32;
+            EXPECT_NO_THROW(DataGenerator<ocp_e2m1_mxfp4>().generate({64}, {1}, opts))
+                << "unitScale " << unitScale;
+        }
+    }
+
+    // scaleMean / scaleStdDev only matter for normal scales; binomial and unit-scale modes ignore
+    // them, even values std::normal_distribution would not accept.
+    TEST(Maf2_0Mode, InactiveNormalParametersAreIgnored)
+    {
+        for(const bool unitScale : {false, true})
+        {
+            DataGeneratorOptions opts;
+            Maf2_0               mode;
+            mode.scaleStdDev         = -1.0;
+            mode.unitScaleNormalData = unitScale;
+            opts.initMode            = DataInitMode(mode);
+            opts.blockScaling        = 32;
+            DataGenerator<ocp_e2m1_mxfp4> dgen;
+            EXPECT_NO_THROW(dgen.generate({64}, {1}, opts)) << "unitScale " << unitScale;
+        }
+    }
+
+    // With both flags set, unit scale wins (as in toString), so the unused normal-scale
+    // parameters are not validated either: unit scales and N(0, 1) data are generated.
+    TEST(Maf2_0Mode, UnitScaleOverridesInvalidNormalParameters)
+    {
+        DataGeneratorOptions opts;
+        Maf2_0               mode;
+        mode.normalScale         = true;
+        mode.unitScaleNormalData = true;
+        mode.scaleStdDev         = -1.0;
+        opts.initMode            = DataInitMode(mode);
+        opts.blockScaling        = 32;
+        DataGenerator<ocp_e2m1_mxfp4> dgen;
+        ASSERT_NO_THROW(dgen.generate({64}, {1}, opts));
+        for(const auto byte : dgen.getScaleBytes())
+            EXPECT_EQ(byte, scaleOneByte<ocp_e2m1_mxfp4>());
+    }
+
+    // Leading dimension 7 is not a multiple of rows 6, so the 35-element buffer is not a whole
+    // number of scale-block runs; the tail would stay unwritten, so the layout is rejected.
+    TEST(Maf2_0Mode, PartialRowLayoutThrows)
+    {
+        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 5}, {1, 7}, maf2_0Options(2)),
                      std::invalid_argument);
     }
 
@@ -408,6 +483,32 @@ namespace
         EXPECT_EQ(byte(0.0), 0x00);
         EXPECT_EQ(byte(1e-39), 0x00);
         EXPECT_EQ(byte(1e300), 0xFE);
+        EXPECT_EQ(byte(std::ldexp(1.0, 127)), 0xFE);
+        EXPECT_EQ(byte(std::ldexp(1.75, 126)), 0xFE);
+        EXPECT_EQ(byte(std::numeric_limits<double>::infinity()), 0xFE);
+        EXPECT_EQ(byte(-std::numeric_limits<double>::infinity()), 0xFE);
+    }
+
+    // A non-finite normal-scale parameter is rejected rather than drawn from.
+    TEST(Maf2_0Mode, NonFiniteNormalParametersThrow)
+    {
+        const double inf = std::numeric_limits<double>::infinity();
+        for(auto [mean, stdDev] : {std::pair{0.34375, inf},
+                                   std::pair{inf, 0.08},
+                                   std::pair{std::nan(""), 0.08},
+                                   std::pair{0.34375, std::nan("")}})
+        {
+            DataGeneratorOptions opts;
+            Maf2_0               mode;
+            mode.normalScale  = true;
+            mode.scaleMean    = mean;
+            mode.scaleStdDev  = stdDev;
+            opts.initMode     = DataInitMode(mode);
+            opts.blockScaling = 32;
+            EXPECT_THROW(DataGenerator<ocp_e2m1_mxfp4>().generate({64}, {1}, opts),
+                         std::invalid_argument)
+                << "mean " << mean << " stdDev " << stdDev;
+        }
     }
 
     TEST(Maf2_0Mode, NormalScaleE4M3AndE5M3RoundToNearestEven)

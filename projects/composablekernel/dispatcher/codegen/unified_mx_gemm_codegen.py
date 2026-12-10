@@ -23,7 +23,11 @@ Each header is compiled per-kernel via force-include:
 
 mx_gemm is microscaling GEMM (fp4/fp8 A*B, per-32-K e8m0 block scales), gfx950
 and gfx1250. Both targets provide async, eight-wave async, and weight-preshuffle
-pipelines with CShuffle; gfx1250 also provides TDM V1 and V2 with the TDM epilogue.
+pipelines with CShuffle; gfx1250 also provides TDM V1 and V2 with the TDM epilogue,
+and comp_tdm_scheduled (K-major scales, the TDM epilogue).
+Only the pipelines with an extension (tile_engine's mx_gemm/mx_pipeline_extensions.py) take
+tuning keys, at the top level of the config; the extension also owns their rules, name suffix
+and C++ instance.
 Both use intrawave scheduling. The default warp tile is 16x16x128;
 gfx1250 TDM V1/V2 also expose 32x32x128 and FP4 32x16x128. Native pipeline
 compilation determines instruction support; codegen does not distinguish A0/B0.
@@ -59,7 +63,17 @@ from codegen_common import normalize_gfx_arch  # noqa: E402
 from gemm_validation_utils import (  # noqa: E402
     GEMM_MX_PIPELINES_BY_ARCH,
     is_tile_config_valid,
+    load_mx_pipeline_extensions,
+    mx_default_epilogue,
+    mx_pipeline_extension,
+    mx_pipeline_reject_reason,
     validate_gemm_mx_warp_tile_combination,
+)
+
+_EXTENSIONS = load_mx_pipeline_extensions().EXTENSIONS
+#: The tuning keys of every extension (rejected on the pipelines without one).
+TUNING_KEYS = tuple(
+    dict.fromkeys(k for ext in _EXTENSIONS.values() for k in ext.tuning_keys)
 )
 
 
@@ -89,6 +103,23 @@ ARCH_TRAITS = {
     "gfx1250": ("comp_tdm", "tdm"),
 }
 VALID_SCHEDULER = "intrawave"
+
+
+def _tuning_from_cfg(cfg: dict) -> Optional[dict]:
+    """The tuning of a config's pipeline extension (normalized), or None for a pipeline
+    without one."""
+    extension = mx_pipeline_extension(cfg.get("pipeline"))
+    if extension is None:
+        given = sorted(k for k in TUNING_KEYS if k in cfg)
+        if given:
+            raise ValueError(
+                f"tuning keys {given} are only for {', '.join(sorted(_EXTENSIONS))}"
+            )
+        return None
+    return extension.normalize_tuning(
+        {k: cfg[k] for k in extension.tuning_keys if k in cfg}
+    )
+
 
 _REQUIRED_TILE_KEYS = (
     "tile_m",
@@ -124,7 +155,7 @@ def _validate(cfg: dict) -> None:
             f"pipeline must be one of {GEMM_MX_PIPELINES_BY_ARCH[arch]} on {arch}, got {pipeline!r}"
         )
 
-    valid_epilogue = "tdm" if pipeline in ("comp_tdm", "comp_tdm_v2") else "cshuffle"
+    valid_epilogue = mx_default_epilogue(pipeline)
     epilogue = cfg.get("epilogue", valid_epilogue)
     if epilogue != valid_epilogue:
         raise ValueError(
@@ -160,6 +191,25 @@ def _validate(cfg: dict) -> None:
             raise ValueError(
                 "gfx1250 MX GEMM does not support persistent execution or K padding"
             )
+    tuning = _tuning_from_cfg(cfg)
+    extension = mx_pipeline_extension(pipeline)
+    if extension is not None:
+        reason = extension.trait_reject_reason(
+            epilogue,
+            bool(cfg.get("persistent")),
+            (cfg.get("pad_m"), cfg.get("pad_n"), cfg.get("pad_k")),
+        ) or mx_pipeline_reject_reason(
+            extension,
+            {key: tc[key] for key in _REQUIRED_TILE_KEYS},
+            datatype,
+            datatype,
+            "fp16",
+            arch,
+            tuning,
+        )
+        if reason:
+            raise ValueError(reason)
+        return
     if not is_tile_config_valid(
         *(tc[key] for key in _REQUIRED_TILE_KEYS),
         datatype,
@@ -172,8 +222,13 @@ def _validate(cfg: dict) -> None:
     ):
         # Preserve the shared validator's architecture/dtype-specific diagnostic.
         _, warp_error = validate_gemm_mx_warp_tile_combination(
-            tc["warp_tile_m"], tc["warp_tile_n"], tc["warp_tile_k"],
-            datatype, datatype, "fp16", arch,
+            tc["warp_tile_m"],
+            tc["warp_tile_n"],
+            tc["warp_tile_k"],
+            datatype,
+            datatype,
+            "fp16",
+            arch,
         )
         raise ValueError(
             warp_error or f"unsupported MX tile configuration for {arch}/{pipeline}"
@@ -189,7 +244,7 @@ def _trait_combo_from_cfg(cfg: dict) -> Tuple:
     """7-tuple: (pipeline, epilogue, scheduler, pad_m, pad_n, pad_k, persistent)."""
     valid_pipeline, _ = ARCH_TRAITS[normalize_gfx_arch(cfg["gpu_target"])]
     pipeline = cfg.get("pipeline", valid_pipeline)
-    valid_epilogue = "tdm" if pipeline in ("comp_tdm", "comp_tdm_v2") else "cshuffle"
+    valid_epilogue = mx_default_epilogue(pipeline)
     return (
         cfg.get("pipeline", valid_pipeline),
         cfg.get("epilogue", valid_epilogue),
@@ -275,7 +330,9 @@ def _generate(cfg: dict) -> Tuple[str, str]:
     tile_config = _tile_config_from_cfg(cfg)
     trait_combo = _trait_combo_from_cfg(cfg)
     with _make_builder(cfg) as builder:
-        name, code = builder._generate_kernel_instance(tile_config, trait_combo)
+        name, code = builder._generate_kernel_instance(
+            tile_config, trait_combo, tuning=_tuning_from_cfg(cfg)
+        )
     return name, _fix_includes(code)
 
 
@@ -284,8 +341,12 @@ def kernel_name(cfg: dict) -> str:
     _validate(cfg)
     tile_config = _tile_config_from_cfg(cfg)
     trait_combo = _trait_combo_from_cfg(cfg)
+    tuning = _tuning_from_cfg(cfg)
     with _make_builder(cfg) as builder:
-        return builder._format_kernel_name(trait_combo, tile_config)
+        name = builder._format_kernel_name(trait_combo, tile_config)
+        if tuning is not None:
+            name += builder.pipeline_name_suffix(trait_combo[0], tile_config, tuning)
+        return name
 
 
 def generate_kernel(output_dir: Path, cfg: dict) -> Optional[Path]:

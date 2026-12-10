@@ -24,7 +24,6 @@
  *
  *******************************************************************************/
 #include "utility.hpp"
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 #include <sys/types.h>
 #include <time.h>
 
@@ -203,6 +202,10 @@ const char* rocblaslt_compute_type_to_string(rocblaslt_compute_type type)
         return "COMPUTE_32F_8F8BF";
     case rocblaslt_compute_f32_fast_bf8f8:
         return "COMPUTE_32F_8BF8F";
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+        return "COMPUTE_64F_EMULATED_FIXEDPOINT";
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+        return "COMPUTE_32F_EMULATED_FIXEDPOINT";
     default:
         return "Invalid";
     }
@@ -301,10 +304,12 @@ const char* rocblaslt_matmul_desc_attributes_to_string(rocblaslt_matmul_desc_att
         return "MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT";
     case ROCBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT:
         return "MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT";
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     case ROCBLASLT_MATMUL_DESC_FUSED_EPILOGUE:
         return "MATMUL_DESC_FUSED_EPILOGUE";
-#endif
+    case ROCBLASLT_MATMUL_DESC_FUSED_PROLOGUE:
+        return "MATMUL_DESC_FUSED_PROLOGUE";
+    case ROCBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR:
+        return "MATMUL_DESC_EMULATION_DESC";
     case ROCBLASLT_MATMUL_DESC_MAX:
         return "MATMUL_DESC_MAX";
     case ROCBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE:
@@ -381,6 +386,10 @@ const char* rocblaslt_scaling_format_to_string(RocblasltContractionProblem::Scal
         return "Block_64_F16_ZP";
     case RocblasltContractionProblem::ScalingFormat::Block_128_F16_ZP:
         return "Block_128_F16_ZP";
+    case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT:
+        return "Block_32_UE8M0_128_4_EXT";
+    case RocblasltContractionProblem::ScalingFormat::Block_128_UE8M0:
+        return "Block_128_UE8M0";
     default:
         return "Invalid";
     }
@@ -453,6 +462,10 @@ const char* rocblaslt_epilogue_to_string(rocblaslt_epilogue epilogue)
         return "EPILOGUE_SWISH_EXT";
     case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
         return "EPILOGUE_SWISH_BIAS_EXT";
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_EXT:
+        return "EPILOGUE_SWISH_AUX_EXT";
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
+        return "EPILOGUE_SWISH_AUX_BIAS_EXT";
     case ROCBLASLT_EPILOGUE_CLAMP_EXT:
         return "EPILOGUE_CLAMP_EXT";
     case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:

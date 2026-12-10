@@ -103,10 +103,13 @@ auto get_elimit<FmhaFwdMxFp4>(std::string /*init_method*/)
     return ck_tile::make_tuple(rtol, atol);
 }
 
-int num_splits_heuristic(int batch_nhead_mblocks, int num_SMs, int max_splits)
+int num_splits_heuristic(int batch_nhead_mblocks,
+                         int num_SMs,
+                         int max_splits,
+                         float fill_threshold = 0.8f)
 {
     // If we have enough to almost fill the SMs, then just use 1 split
-    if(batch_nhead_mblocks >= 0.8f * num_SMs)
+    if(batch_nhead_mblocks >= fill_threshold * num_SMs)
     {
         return 1;
     }
@@ -136,10 +139,15 @@ int num_splits_heuristic(int batch_nhead_mblocks, int num_SMs, int max_splits)
     return 1;
 }
 
-int override_num_splits_if_necessary(
-    int batch, int nhead, int max_seqlen_q, int hdim_v, float p_drop, int num_splits)
+int override_num_splits_if_necessary(int batch,
+                                     int nhead,
+                                     int max_seqlen_q,
+                                     int max_seqlen_k,
+                                     int hdim_q,
+                                     int hdim_v,
+                                     float p_drop,
+                                     int num_splits)
 {
-    (void)hdim_v;
     int device;
     auto status = hipGetDevice(&device);
     if(status != hipSuccess)
@@ -163,8 +171,35 @@ int override_num_splits_if_necessary(
     {
         // props.multiProcessorCount for >=gfx10 is the number of WGPs (each has 2 CUs)
         const int num_blocks_per_SM = props.warpSize == 32 ? 4 : 2;
-        return num_splits_heuristic(
-            batch * nhead * num_m_blocks, props.multiProcessorCount * num_blocks_per_SM, 128);
+
+        // The split cap and fill threshold below are tuned for gfx125 only; the
+        // cap also assumes its bn0 64 split-kv tile (gfx9/gfx12 also emit bn0 128).
+        const bool is_gfx125 = std::string{props.gcnArchName}.compare(0, 6, "gfx125") == 0;
+
+        int max_splits       = 128;
+        float fill_threshold = 0.8f;
+        if(is_gfx125)
+        {
+            // Every gfx125 split-kv instance needs hdim % 8 == 0, so other head
+            // dims must not be split or no instance would match.
+            if(hdim_q % 8 != 0 || hdim_v % 8 != 0)
+                return 1;
+
+            // Cap the split count so every split keeps enough KV tiles to
+            // amortise its prologue and the combine pass.
+            constexpr int kN0               = 64;
+            constexpr int kMinTilesPerSplit = 8;
+            const int num_kv_tiles          = ck_tile::integer_divide_ceil(max_seqlen_k, kN0);
+            max_splits = std::max(1, std::min(128, num_kv_tiles / kMinTilesPerSplit));
+            // num_blocks_per_SM is 4 per WGP, i.e. 2 per CU, so this stops
+            // splitting at 1 workgroup per CU instead of 1.6.
+            fill_threshold = 0.5f;
+        }
+
+        return num_splits_heuristic(batch * nhead * num_m_blocks,
+                                    props.multiProcessorCount * num_blocks_per_SM,
+                                    max_splits,
+                                    fill_threshold);
     }
 
     return num_splits;
@@ -253,7 +288,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         int pack_gqa,
                         const ck_tile::stream_config& stream_config,
                         std::optional<std::string> json   = std::nullopt,
-                        std::string* selected_kernel_name = nullptr)
+                        std::string* selected_kernel_name = nullptr,
+                        bool store_max_logits             = false)
 {
     using TypeConfig = FmhaFwdTypeConfig<DataTypeConfig>;
 
@@ -402,16 +438,6 @@ fwd_result fmha_fwd_run(mode_enum mode,
         page_block_size = 0;
     }
 #endif
-    // batch_prefill supports flexible page sizes (not just multiples of 128)
-    const bool need_128_aligned_page =
-        (CK_TILE_FMHA_FWD_APPENDKV_API || CK_TILE_FMHA_FWD_SPLITKV_API ||
-         CK_TILE_FMHA_FWD_PAGEDKV_API);
-    if(need_128_aligned_page && 0 < page_block_size && !(page_block_size % 128 == 0))
-    {
-        std::cerr << "only paged-kvcache block size divisible by 128 are currently supported"
-                  << std::endl;
-        return fwd_result::invalid_args;
-    }
 
 #if !(CK_TILE_FMHA_FWD_APPENDKV_API || CK_TILE_FMHA_FWD_SPLITKV_API || CK_TILE_FMHA_FWD_PAGEDKV_API)
     if(use_cache_batch_idx)
@@ -458,6 +484,14 @@ fwd_result fmha_fwd_run(mode_enum mode,
     {
         std::cerr << "Padding (physical or effective lengths) is not supported with "
                      "appendkv/splitkv/pagedkv pipelines"
+                  << std::endl;
+        return fwd_result::invalid_args;
+    }
+    if(store_max_logits &&
+       (!lse || using_appendkv || using_pagedkv || using_splitkv || num_splits < 1))
+    {
+        std::cerr << "max logits are only stored by fmha_fwd() (no appendkv/pagedkv/splitkv, "
+                     "num_splits >= 1), together with the lse (-lse=1)"
                   << std::endl;
         return fwd_result::invalid_args;
     }
@@ -676,19 +710,72 @@ fwd_result fmha_fwd_run(mode_enum mode,
         int nhead_merged        = nhead;
         int max_seqlen_q_merged = max_seqlen_q;
         // When max_seqlen_q == 1 and multiple head groups are merged (kMergeNumHeadGroupsSeqLenQ)
-        // then more splits are required
-        if(bias.type == bias_enum::no_bias && mask.type == mask_enum::no_mask &&
-           max_seqlen_q == 1 && nhead_k < nhead)
+        // then more splits are required. With a mask or a sink, only the gfx125 fp16/bf16 (TDM)
+        // instances merge, and not with both.
+        const bool tdm =
+            ck_tile::is_gfx125_supported() && (data_type == "fp16" || data_type == "bf16");
+        const bool has_sink = mask.sink > 0 || init_sink_value != 0;
+        const bool merges_heads =
+            mask.type == mask_enum::no_mask ? (!has_sink || tdm) : (tdm && !has_sink);
+        if(bias.type == bias_enum::no_bias && merges_heads && max_seqlen_q == 1 && nhead_k < nhead)
         {
             nhead_merged        = nhead_k;
             max_seqlen_q_merged = max_seqlen_q * (nhead / nhead_k);
         }
-        num_splits = override_num_splits_if_necessary(
-            batch, nhead_merged, max_seqlen_q_merged, hdim_v, p_drop, num_splits);
+        // the TDM pipelines split only the tiles inside the mask range, and decide on whole
+        // tiles of 64 keys whether the sink reaches the window
+        const int seqlen_k_in_mask = [&]() {
+            if(mask.type == mask_enum::no_mask || !tdm)
+                return max_seqlen_k;
+            const ck_tile::SimplifiedGenericAttentionMask<true> range_mask{
+                ck_tile::make_generic_attention_mask_coordinates_from_lr_window(
+                    mask.left,
+                    mask.right,
+                    mask.sink,
+                    max_seqlen_q,
+                    max_seqlen_k,
+                    mask.type == mask_enum::mask_top_left)};
+            const int start =
+                range_mask.GetSinkTileRangeAlongX(0, ck_tile::number<1>{}, ck_tile::number<64>{})
+                    .at(ck_tile::number<1>{});
+            const int end = range_mask
+                                .GetSinkTileRangeAlongX(
+                                    max_seqlen_q - 1, ck_tile::number<1>{}, ck_tile::number<64>{})
+                                .at(ck_tile::number<2>{});
+            return std::max(end - start, 0);
+        }();
+        num_splits = override_num_splits_if_necessary(batch,
+                                                      nhead_merged,
+                                                      max_seqlen_q_merged,
+                                                      seqlen_k_in_mask,
+                                                      hdim_q,
+                                                      hdim_v,
+                                                      p_drop,
+                                                      num_splits);
     }
     if(128 < num_splits)
     {
         std::cerr << "num_splits greater than 128 is not supported" << std::endl;
+        return fwd_result::invalid_args;
+    }
+
+    // Runs after num_splits is resolved: the heuristic turns 0 into a real
+    // count, and whether split-KV is reachable decides the page size accepted here.
+    // batch_prefill takes any page size; the other paged pipelines need a page
+    // that holds a whole K/V tile. gfx1100 is the exception -- it has a bn0=32
+    // split-KV tile and the pipeline merges a tile straddling one page, so it
+    // serves the 16-row pages vLLM allocates.
+    const bool need_aligned_page = (CK_TILE_FMHA_FWD_APPENDKV_API || CK_TILE_FMHA_FWD_SPLITKV_API ||
+                                    CK_TILE_FMHA_FWD_PAGEDKV_API);
+    const bool requires_splitkv_page_support =
+        CK_TILE_FMHA_FWD_SPLITKV_API && 0 < page_block_size && page_block_size % 128 != 0 &&
+        !(0 < seqlen_knew) && !(0 < rotary_dim) &&
+        ck_tile::get_device_name().compare(0, 7, "gfx1100") == 0;
+    const ck_tile::index_t page_alignment = requires_splitkv_page_support ? 16 : 128;
+    if(need_aligned_page && 0 < page_block_size && !(page_block_size % page_alignment == 0))
+    {
+        std::cerr << "only paged-kvcache block size divisible by " << page_alignment
+                  << " are currently supported" << std::endl;
         return fwd_result::invalid_args;
     }
 #if CK_TILE_FMHA_FWD_SPLITKV_API || CK_TILE_FMHA_FWD_PAGEDKV_API
@@ -867,6 +954,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
     ck_tile::HostTensor<LSEDataType> lse_host(
         lse ? std::array<ck_tile::index_t, 3>{shape_batch, pack_gqa_nhead, pack_gqa_seqlen_q}
             : std::array<ck_tile::index_t, 3>{1, 1, 1} /* dummy shape for simplifying code */);
+    // per-row max logits, same layout as lse; NaN until written, so rows left unwritten fail
+    ck_tile::HostTensor<LSEDataType> max_logits_host(
+        store_max_logits
+            ? std::array<ck_tile::index_t, 3>{shape_batch, pack_gqa_nhead, pack_gqa_seqlen_q}
+            : std::array<ck_tile::index_t, 3>{1, 1, 1});
+    max_logits_host.ForEach(
+        [](auto& self, auto idx) { self(idx) = std::numeric_limits<LSEDataType>::quiet_NaN(); });
 
     ck_tile::HostTensor<ODataType> o_host(
         get_lengths(o_perm, shape_batch, pack_gqa_nhead, pack_gqa_seqlen_q, hdim_v));
@@ -1095,6 +1189,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
     ck_tile::DeviceMem lse_acc_buf(lse_acc_host.get_element_space_size_in_bytes());
     ck_tile::DeviceMem o_acc_buf(o_acc_host.get_element_space_size_in_bytes());
     ck_tile::DeviceMem lse_buf(lse_host.get_element_space_size_in_bytes());
+    ck_tile::DeviceMem max_logits_buf(max_logits_host.get_element_space_size_in_bytes());
     ck_tile::DeviceMem o_buf(o_host.get_element_space_size_in_bytes());
     ck_tile::DeviceMem seqstart_q_buf(seqstart_q_host.size() * sizeof(int32_t));
     ck_tile::DeviceMem seqstart_k_buf(seqstart_k_host.size() * sizeof(int32_t));
@@ -1160,6 +1255,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
     alibi_slope_buf.ToDevice(alibi_slope_host.data());
     block_table_buf.ToDevice(block_table_host.data());
     cache_batch_idx_buf.ToDevice(cache_batch_idx_host.data());
+    max_logits_buf.ToDevice(max_logits_host.data());
 
     // clang-format off
     auto layout_str = [&](bool permute){
@@ -1407,6 +1503,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
             args.num_head_q_total     = pack_gqa_nhead_;
             args.head_start           = 0;
             args.selected_kernel_name = selected_kernel_name;
+            args.max_logits_ptr = store_max_logits ? max_logits_buf.GetDeviceBuffer() : nullptr;
         }
 
         args.stride_q       = stride_q;
@@ -1482,7 +1579,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // Fix group-mode tile selection: use the longest sequence length instead of
                 // the total Q length, which incorrectly selected large tiles for short sequences.
                 if(mode == mode_enum::group &&
-                   (ck_tile::is_gfx11_supported() || ck_tile::is_gfx120_supported()))
+                   (ck_tile::is_gfx11_supported() || ck_tile::is_gfx117_supported() ||
+                    ck_tile::is_gfx120_supported()))
                     args.max_seqlen_q = max_seqlen_q;
 
                 if(qscale.type == quant_scale_enum::pertensor)
@@ -1646,6 +1744,12 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     (use_cache_batch_idx ? cache_batch_idx_buf.GetDeviceBuffer() : nullptr);
 
                 args.num_splits = num_splits;
+                // the kernel reads each group's seqlen_q, so the grid and the head merging
+                // choice need the longest one rather than the total
+                if(mode == mode_enum::group)
+                {
+                    args.max_seqlen_q = max_seqlen_q;
+                }
 
                 args.stride_o_acc         = stride_o_acc;
                 args.nhead_stride_lse_acc = nhead_stride_lse_acc;
@@ -1787,7 +1891,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
         }
 #endif // CK_TILE_FMHA_FWD_BATCH_PREFILL_API
 #if CK_TILE_FMHA_FWD_PAGEDKV_API
-        if(1 == num_splits && use_kvcache)
+        if(1 == num_splits && use_kvcache && !requires_splitkv_page_support)
         {
             fmha_fwd_pagedkv_traits fmha_pagedkv_traits;
             init_traits(fmha_pagedkv_traits);
@@ -1845,6 +1949,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 fmha_fwd_head_grouping::get_head_group_size(nhead,
                                                             nhead_k,
                                                             batch,
+                                                            max_seqlen_q,
                                                             max_seqlen_k,
                                                             hdim_q,
                                                             hdim_v,
@@ -1993,6 +2098,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
 #endif
         o_buf.FromDevice(o_host.data());
         lse_buf.FromDevice(lse_host.data());
+        max_logits_buf.FromDevice(max_logits_host.data());
         randval_buf.FromDevice(randval_host.data());
 
         constexpr bool supports_qscale = std::is_same_v<DataTypeConfig, FmhaFwdFp8> ||
@@ -2527,6 +2633,57 @@ fwd_result fmha_fwd_run(mode_enum mode,
                               << "\tseqlen_k: " << real_seqlen_k << std::endl
                               << "\tseqstart_q: " << seqstart_q_host << std::endl
                               << "\tseqstart_k: " << seqstart_k_host << std::endl;
+                }
+            }
+            if(store_max_logits)
+            {
+                // reference: row max of the scaled, masked scores (masked = -inf, no sink)
+                ck_tile::HostTensor<SMPLComputeDataType> max_logits_host_ref(
+                    {nhead, real_seqlen_q});
+                max_logits_host_ref.ForEach([&](auto& self, auto idx) {
+                    auto max_logits_ref_row = -ck_tile::numeric<SMPLComputeDataType>::infinity();
+                    for(ck_tile::index_t i_k = 0; i_k < real_seqlen_k; ++i_k)
+                    {
+                        max_logits_ref_row =
+                            ck_tile::max(max_logits_ref_row,
+                                         ck_tile::type_convert<SMPLComputeDataType>(
+                                             masked_s_host_ref(idx[0], idx[1], i_k)));
+                    }
+                    self(idx) = max_logits_ref_row;
+                });
+
+                ck_tile::HostTensor<SMPLComputeDataType> max_logits_host_result(
+                    {nhead, real_seqlen_q});
+                if(pack_gqa_nhead != nhead)
+                {
+                    max_logits_host_result.ForEach([&](auto& self, auto idx) {
+                        ck_tile::index_t packed_head = idx[0] / nhead_ratio;
+                        ck_tile::index_t packed_seq =
+                            (idx[0] % nhead_ratio) * real_seqlen_q + idx[1] + query_offset;
+                        self(idx) = max_logits_host(b_idx, packed_head, packed_seq);
+                    });
+                }
+                else
+                {
+                    max_logits_host_result.ForEach([&](auto& self, auto idx) {
+                        self(idx) = max_logits_host(b_idx, idx[0], idx[1] + query_offset);
+                    });
+                }
+
+                // fp32 in and out, like the LSE
+                bool cur_pass = ck_tile::check_err(max_logits_host_result,
+                                                   max_logits_host_ref,
+                                                   "MAX LOGITS Error: Incorrect results!",
+                                                   1e-4,
+                                                   1e-4,
+                                                   /* allow_infinity_ref = */ true);
+
+                pass &= cur_pass;
+                if(!cur_pass)
+                {
+                    std::cerr << "Max logits mismatch found at batch: " << wb << std::endl
+                              << "\tseqlen_q: " << real_seqlen_q << std::endl
+                              << "\tseqlen_k: " << real_seqlen_k << std::endl;
                 }
             }
             if(p_drop > 0)

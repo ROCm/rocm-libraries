@@ -6,7 +6,8 @@
 #
 # The C mirror of everything here is cpp/include/rocke/abi.h, which also
 # documents the second, separate contract (the BINARY ABI of the shared library,
-# `ROCKE_ABI_VERSION`) and why the two are not one number.
+# `ROCKE_ABI_VERSION`; its Python side is rocke.core.native_engine.BINARY_ABI)
+# and why the two are not one number.
 #
 # The shape of the check
 # ----------------------
@@ -74,14 +75,7 @@ from rocke.core.param_facts import FACT_WORDS
 #: cpp/include/rocke/abi.h; a test pins the two together against the built
 #: engine, because a Python generator that believed it was newer than the C
 #: engine would stamp artifacts that engine then refuses.
-RECIPE_ABI = 4
-
-#: Binary ABI the ctypes bindings in online.py are written against. MUST equal
-#: ROCKE_ABI_VERSION in cpp/include/rocke/abi.h. Unlike the wire level, this one
-#: is checked at library load: ctypes argtypes are a hand-written mirror of the C
-#: signatures, and calling a mismatched library with them is memory-unsafe rather
-#: than merely wrong.
-BINARY_ABI = 16
+RECIPE_ABI = 5
 
 
 class AbiError(RuntimeError):
@@ -108,6 +102,8 @@ INSTR_OPS: Dict[str, int] = {
     # is self-policing; registering it above the old level just turns that into
     # "needs a newer engine". It is deliberately NOT spelled as scf_if + "else":
     # every older VM ignores unknown keys on scf_if and would drop the else arm.
+    # Its "results" (an if/else that yields values) need level 5; see
+    # recipe_min_reader.
     "scf_if_else": 3,
     "ret": 1,
 }
@@ -133,9 +129,14 @@ INTEXPR_NODES: Dict[str, int] = {
 }
 
 # Kernel-attr value tags above level 1. A level-1 engine silently drops a
-# list-tagged kernel attr, so a cluster_dims kernel would launch unclustered.
+# list-tagged kernel attr, so a cluster_dims kernel would launch unclustered;
+# an engine below level 5 drops bool, float and string kernel attrs, so a
+# kernel with lds_alias_scopes loses its LDS alias scopes.
 KERNEL_ATTR_TAGS: Dict[str, int] = {
     "l": 2,
+    "b": 5,
+    "f": 5,
+    "s": 5,
 }
 
 # Kernel attrs above level 1, by name. A reader passes kernel attrs to its
@@ -152,6 +153,11 @@ KERNEL_ATTR_NAMES: dict[str, int] = {
 # attr it does not know without an error, so it would replay the kernel and
 # plan a launch that checks none of the facts.
 PARAM_FACTS_LEVEL = 4
+
+# The level at which an scf_if_else may carry results. Older engines reject
+# one by name rather than misread it; the stamp turns that into "needs a newer
+# engine".
+IF_ELSE_RESULTS_LEVEL = 5
 
 # Nested instruction lists, by the key that holds them.
 _BODY_KEYS = ("body", "then", "else")
@@ -204,6 +210,8 @@ def recipe_min_reader(recipe: Dict[str, Any], *, strict: bool = True) -> int:
                 f"it. Register it (and bump RECIPE_ABI if an older engine would "
                 f"MISREAD rather than reject it)."
             )
+        if op == "scf_if_else" and instr.get("results"):
+            level = max(level, IF_ELSE_RESULTS_LEVEL)
         attrs = instr.get("attrs")
         if op == "param" and isinstance(attrs, dict):
             if any(word in attrs for word in FACT_WORDS):
