@@ -23,7 +23,6 @@ import argparse
 import itertools
 import json
 import sys
-import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -1454,12 +1453,6 @@ def expand_sweep(
 
     # Intersect with arch support
     arch_dtypes = set(ARCH_DTYPES.get(arch, ARCH_DTYPES.get("gfx950", [])))
-    if allowed_dtypes and allowed_dtypes - arch_dtypes:
-        warnings.warn(
-            f"FMHA sweep skips data types not supported on {arch}: "
-            f"{sorted(allowed_dtypes - arch_dtypes)}",
-            stacklevel=2,
-        )
     dtypes = (
         sorted(allowed_dtypes & arch_dtypes) if allowed_dtypes else sorted(arch_dtypes)
     )

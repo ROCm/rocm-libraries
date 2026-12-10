@@ -807,10 +807,6 @@ def validate_config(
         result.add_error(f"Unsupported FMHA family: {family}")
 
     # Dtype validation
-    if dtype == "bf8":
-        result.add_error("bf8 was removed from FMHA; use fp8 or fp8bf16")
-        return result
-
     supported_dtypes = set(arch_info["supported_dtypes"])
     if dtype not in supported_dtypes:
         result.add_error(f"dtype {dtype} is not supported on {arch}")
