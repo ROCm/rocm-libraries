@@ -37,6 +37,16 @@ inline std::string getTestCustomFilepathForPlugin(const char* pluginName)
     return pluginFile.string();
 }
 
+// Plugins in test_plugins/cache_callbacks, kept out of custom/ so loading all of custom/ never
+// runs them.
+inline std::string getTestCacheCallbacksFilepathForPlugin(const char* pluginName)
+{
+    namespace fs = std::filesystem;
+    return (fs::path(".") / "test_plugins" / "cache_callbacks"
+            / hipdnn_data_sdk::utilities::getLibraryName(pluginName))
+        .string();
+}
+
 inline std::string testDefaultGoodPluginPath()
 {
     namespace fs = std::filesystem;
@@ -179,6 +189,25 @@ inline const std::string& testPassByValueRecorderPluginPath()
 {
     static const std::string s_path
         = getTestCustomFilepathForPlugin(TEST_PASS_BY_VALUE_RECORDER_PLUGIN_NAME);
+    return s_path;
+}
+#endif
+
+// Cache-callback fakes: the same plugin name built twice (TestCacheCallbacksPlugin.cpp).
+#ifdef TEST_CACHE_CALLBACKS_PLUGIN_NAME
+inline const std::string& testCacheCallbacksPluginPath()
+{
+    static const std::string s_path
+        = getTestCacheCallbacksFilepathForPlugin(TEST_CACHE_CALLBACKS_PLUGIN_NAME);
+    return s_path;
+}
+#endif
+
+#ifdef TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_NAME
+inline const std::string& testCacheCallbacksDuplicatePluginPath()
+{
+    static const std::string s_path
+        = getTestCacheCallbacksFilepathForPlugin(TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_NAME);
     return s_path;
 }
 #endif

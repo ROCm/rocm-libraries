@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -15,6 +16,7 @@
 #include "EnginePlugin.hpp"
 #include "HipdnnException.hpp"
 #include "PluginCore.hpp"
+#include "cache/PluginCacheBridge.hpp"
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_plugin_sdk/engine_api_version.h>
 
@@ -251,12 +253,73 @@ protected:
                 plugin.cachedName(),
                 remedy);
         }
+
+        attachCache(plugin);
     }
 
     void actionAfterClearing() override
     {
         _engineOwner.clear();
         _engineNames.clear();
+
+        // A plugin can outlive the list (descriptors hold it by shared_ptr) and keeps its table;
+        // from now on that table only misses and drops.
+        for(const auto& entry : _cacheContexts)
+        {
+            entry.second->markDead();
+        }
+        _cacheContexts.clear();
+    }
+
+    /// The cache context for @p plugin over the process-wide cache (never freed). Tests override
+    /// it to inject their own cache and then keep the context alive while the plugin is loaded.
+    virtual std::shared_ptr<cache::PluginCacheContext>
+        createCacheContext(const EnginePlugin& plugin) const;
+
+    /// Hands @p plugin its cache callbacks if it exports hipdnnPluginSetCacheCallbacks (RFC 0026
+    /// §11.3). A second plugin whose sanitized name is already registered gets none, so two
+    /// plugins never share a namespace. Never throws: the cache is optional.
+    void attachCache(const EnginePlugin& plugin)
+    {
+        if(!plugin.hasCacheCallbacks())
+        {
+            return;
+        }
+        try
+        {
+            auto name = cache::sanitizePluginCacheName(plugin.cachedName());
+            if(_cacheContexts.find(name) != _cacheContexts.end())
+            {
+                HIPDNN_BACKEND_LOG_WARN("Plugin '{}' files its cache entries under plugins/{}, "
+                                        "which an already-loaded plugin uses; it runs without "
+                                        "the cache.",
+                                        plugin.cachedName(),
+                                        name);
+                return;
+            }
+
+            auto context = createCacheContext(plugin);
+            if(context == nullptr)
+            {
+                return;
+            }
+            _cacheContexts.emplace(std::move(name), context);
+            const auto status = plugin.setCacheCallbacks(*context);
+            if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
+            {
+                HIPDNN_BACKEND_LOG_WARN("Plugin '{}' refused the cache callbacks (status {}); "
+                                        "it runs without the cache.",
+                                        plugin.cachedName(),
+                                        toString(status));
+            }
+        }
+        catch(const std::exception& e)
+        {
+            HIPDNN_BACKEND_LOG_ERROR("Plugin '{}': setting up its cache callbacks failed: {}. It "
+                                     "runs without the cache.",
+                                     plugin.cachedName(),
+                                     e.what());
+        }
     }
 
     // The plugin pointers stay valid because PluginManagerBase holds the plugins
@@ -265,6 +328,10 @@ protected:
 
     // Only engines in _engineOwner, and only those their plugin named.
     std::unordered_map<int64_t, std::string> _engineNames;
+
+    // The live cache context of each plugin given callbacks, by sanitized plugin name. Contexts
+    // from PluginCacheContext::create() are never freed, so a table outlives this registry.
+    std::unordered_map<std::string, std::shared_ptr<cache::PluginCacheContext>> _cacheContexts;
 };
 
 } // namespace hipdnn_backend::plugin

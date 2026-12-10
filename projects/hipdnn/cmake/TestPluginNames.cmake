@@ -53,6 +53,11 @@ set(HIPDNN_TEST_PASS_BY_VALUE_PLUGIN_TARGET "test_pass_by_value_plugin")
 # resolves from device_buffers at execute, for delivery verification.
 set(HIPDNN_TEST_PASS_BY_VALUE_RECORDER_PLUGIN_TARGET "test_pass_by_value_recorder_plugin")
 
+# Cache-callback fakes: the same source built twice under one plugin name, so the second to load
+# must get no cache callbacks.
+set(HIPDNN_TEST_CACHE_CALLBACKS_PLUGIN_TARGET "test_cache_callbacks_plugin")
+set(HIPDNN_TEST_CACHE_CALLBACKS_DUPLICATE_PLUGIN_TARGET "test_cache_callbacks_duplicate_plugin")
+
 # Heuristic plugin test names
 set(TEST_GOOD_HEURISTIC_PLUGIN_NAME "test_good_heuristic_plugin")
 set(TEST_INCOMPLETE_HEURISTIC_API_PLUGIN_NAME "test_incomplete_heuristic_api_plugin")

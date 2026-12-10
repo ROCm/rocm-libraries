@@ -23,6 +23,7 @@ add_executable(
     cache/TestCodeIdentity.cpp
     cache/TestCacheStoreContract.cpp
     cache/TestFileCacheStore.cpp
+    cache/TestPluginCacheBridge.cpp
     cache/TestUnifiedCache.cpp
     descriptors/TestBackendDescriptor.cpp
     descriptors/TestBlockScaleDequantizeOperationDescriptor.cpp

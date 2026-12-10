@@ -31,6 +31,7 @@ add_library(
     $<$<BOOL:${WIN32}>:cache/FileOps.windows.cpp>
     $<$<BOOL:${UNIX}>:cache/FileOps.linux.cpp>
     cache/MemoryCacheStore.cpp
+    cache/PluginCacheBridge.cpp
     cache/UnifiedCache.cpp
     descriptors/BatchnormBackwardOperationDescriptor.cpp
     descriptors/BatchnormInferenceOperationDescriptor.cpp
@@ -83,6 +84,7 @@ add_library(
     heuristics/prediction/PredictionPolicy.cpp
     heuristics/prediction/PredictionBuiltIn.cpp
     plugin/EnginePlugin.cpp
+    plugin/EnginePluginManager.cpp
     plugin/EnginePluginResourceManager.cpp
     plugin/HeuristicPlugin.cpp
     plugin/HeuristicPluginResourceManager.cpp

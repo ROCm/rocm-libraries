@@ -4,6 +4,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,8 +13,14 @@
 
 #include <hip/hip_runtime.h>
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
+#include <hipdnn_plugin_sdk/PluginCacheApi.h>
 
 #include "PluginCore.hpp"
+
+namespace hipdnn_backend::cache
+{
+class PluginCacheContext;
+} // namespace hipdnn_backend::cache
 
 namespace hipdnn_backend::plugin
 {
@@ -50,6 +58,24 @@ public:
      * 1.0.0 baseline.
      */
     virtual bool hasEngineName() const;
+
+    /**
+     * @brief Reports whether this plugin exports the optional cache-callback symbol
+     *        (`hipdnnPluginSetCacheCallbacks`, engine plugin API 1.8.0).
+     */
+    virtual bool hasCacheCallbacks() const;
+
+    /**
+     * @brief Hands @p context's callback table to the plugin.
+     *
+     * The table points into @p context, which must outlive the plugin's use of it;
+     * PluginCacheContext::create() contexts are never freed. Returns the plugin's status, or
+     * `HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE` when the symbol is absent. Never throws.
+     */
+    virtual hipdnnPluginStatus_t setCacheCallbacks(const cache::PluginCacheContext& context) const;
+
+    /// The path the plugin library was loaded from; empty for mock construction.
+    const std::filesystem::path& libraryPath() const;
 
     /**
      * @brief Queries the plugin for the canonical name of an engine.
@@ -253,6 +279,10 @@ private:
 
     // Optional engine-name symbol, engine plugin API 1.4.0 and newer.
     hipdnnPluginStatus_t (*_funcGetEngineName)(int64_t, const char**)
+        = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
+
+    // Optional cache-callback symbol, engine plugin API 1.8.0 and newer.
+    hipdnnPluginStatus_t (*_funcSetCacheCallbacks)(const hipdnnPluginCacheCallbacks_t*)
         = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
 
     friend class PluginManagerBase<EnginePlugin>;

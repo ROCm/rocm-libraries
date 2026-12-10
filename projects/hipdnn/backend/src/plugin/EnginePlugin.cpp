@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "EnginePlugin.hpp"
+#include "cache/PluginCacheBridge.hpp"
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 
 namespace hipdnn_backend
@@ -26,6 +27,27 @@ EnginePlugin::EnginePlugin()
 #ifndef NDEBUG
     _initialized = true;
 #endif
+}
+
+bool EnginePlugin::hasCacheCallbacks() const
+{
+    assert(_initialized);
+    return _funcSetCacheCallbacks != nullptr;
+}
+
+hipdnnPluginStatus_t EnginePlugin::setCacheCallbacks(const cache::PluginCacheContext& context) const
+{
+    assert(_initialized);
+    if(_funcSetCacheCallbacks == nullptr)
+    {
+        return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+    }
+    return _funcSetCacheCallbacks(&context.callbacks());
+}
+
+const std::filesystem::path& EnginePlugin::libraryPath() const
+{
+    return _lib.libraryPath();
 }
 
 std::optional<hipdnn_data_sdk::utilities::Version> EnginePlugin::parsedApiVersion() const
@@ -128,6 +150,12 @@ void EnginePlugin::resolveSymbols()
     {
         HIPDNN_BACKEND_LOG_INFO("Plugin does not supply engine names "
                                 "(hipdnnEnginePluginGetEngineName not exported)");
+    }
+
+    if(!tryAssignSymbol(_funcSetCacheCallbacks, "hipdnnPluginSetCacheCallbacks"))
+    {
+        HIPDNN_BACKEND_LOG_INFO("Plugin does not use the backend cache "
+                                "(hipdnnPluginSetCacheCallbacks not exported)");
     }
     tryAssignSymbol(_funcEnumerateCandidates, "hipdnnEnginePluginEnumerateCandidates");
     tryAssignSymbol(_funcGetPrediction, "hipdnnEnginePluginGetPrediction");
