@@ -203,13 +203,13 @@ bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
     }
     if(op == NULL)
     {
-        rocke_i_set_err(b, ROCKE_ERR_VALUE, "check_stats_vec_layout needs an MMA op, got NULL");
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "check_stats_vec_layout failed - op=NULL, expected an MMA op");
         return false;
     }
-    /* py: op.dst_layout() -- the catalog's refusal when the map is unverified */
+    /* py: op.dst_layout() -- throws the catalog's refusal when the map is
+     * unverified, so a non-NULL op always gets a map */
     const rocke_layout_map_t* m = rocke_mma_op_dst_layout(op, b);
-    if(m == NULL)
-        return false;
     const int n = m->frag_len;
     const int lanes = m->wave_size;
     /* the C fragment as host ints: [lane][slot] -> (row, col) */

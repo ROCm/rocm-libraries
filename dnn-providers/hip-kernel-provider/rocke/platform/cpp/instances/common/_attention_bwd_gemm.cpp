@@ -250,8 +250,9 @@ bool rocke_attn_bwd_block_gemm_init(rocke_attn_bwd_block_gemm_t* g,
         else
             rocke_i_set_err(b,
                             ROCKE_ERR_VALUE,
-                            "caps answer has no atom for 16x16x%d %s on %s, but select_bwd_atom "
-                            "has one; fill the caps with rocke_attn_bwd_gemm_caps_fill",
+                            "block_gemm_init failed - caps.op=NULL for 16x16x%d %s on %s, "
+                            "expected select_bwd_atom's atom (fill the caps with "
+                            "rocke_attn_bwd_gemm_caps_fill)",
                             atom_k,
                             dtype,
                             arch);
@@ -741,9 +742,9 @@ bool rocke_attn_bwd_mma_agpr_asm_steps(rocke_ir_builder_t* b,
         else
             rocke_i_set_err(b,
                             ROCKE_ERR_VALUE,
-                            "caps answer has no asm MFMA for atom K %d and %s on %s, but "
-                            "mfma_asm_mnemonic has one; fill the caps with "
-                            "rocke_attn_bwd_gemm_caps_fill",
+                            "mma_agpr_asm failed - caps.asm_mnemonic=NULL for atom K %d and %s "
+                            "on %s, expected mfma_asm_mnemonic's answer (fill the caps with "
+                            "rocke_attn_bwd_gemm_caps_fill)",
                             g->atom_k,
                             g->dtype,
                             g->arch);

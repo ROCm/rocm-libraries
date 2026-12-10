@@ -403,7 +403,8 @@ void geometry_check(B* b, Geom* g)
     }
     /* one query column per lane in every C fragment (per-column stats) */
     const rocke_mma_op_t* op = g->g0t.op;
-    /* py: self.g0t.op.dst_layout() -- the catalog's refusal when unverified */
+    /* py: self.g0t.op.dst_layout() -- throws the catalog's refusal when the
+     * map is unverified, so the (initialized, non-NULL) op always gets a map */
     const rocke_layout_map_t* m = rocke_mma_op_dst_layout(op, b);
     int lanes = m->wave_size, n = m->frag_len;
     std::vector<int> ev((size_t)lanes * (size_t)n * 2 + 2);

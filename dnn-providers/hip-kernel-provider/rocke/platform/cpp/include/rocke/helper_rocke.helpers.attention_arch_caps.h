@@ -80,7 +80,8 @@ bool rocke_attn_arch_caps(const char* arch, rocke_attn_arch_caps_t* out, char* e
  * (ROCKE_ATTN_ATOMS_MAX room) and counted in *count. dtype is a catalog dtype
  * name ("fp16", "bf16", ...). The ops are borrowed from the static arch
  * catalog. False (and the Python message) for an arch with no capability row
- * or no such atom. */
+ * or no such atom, and false with an engine-only message if the arch has more
+ * atoms than ROCKE_ATTN_ATOMS_MAX (raise the capacity). */
 bool rocke_attn_atoms(const char* arch,
                       const char* dtype,
                       const rocke_mma_op_t* out[ROCKE_ATTN_ATOMS_MAX],

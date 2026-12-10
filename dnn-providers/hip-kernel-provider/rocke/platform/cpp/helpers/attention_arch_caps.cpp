@@ -162,7 +162,13 @@ bool rocke_attn_atoms(const char* arch,
         if(op->wave_size != caps.wave_size || op->srcs[0].frag_len <= 0)
             continue;
         if(*count == ROCKE_ATTN_ATOMS_MAX)
-            return fail(err, err_cap, "more than %d 16x16 atoms on %s", ROCKE_ATTN_ATOMS_MAX, arch);
+            return fail(err,
+                        err_cap,
+                        "attn_atoms failed - %s has more than %d 16x16 %s atoms, expected at "
+                        "most ROCKE_ATTN_ATOMS_MAX",
+                        arch,
+                        ROCKE_ATTN_ATOMS_MAX,
+                        dtype);
         /* sorted(..., key=lambda op: op.k): stable insertion */
         int at = *count;
         while(at > 0 && out[at - 1]->k > op->k)
