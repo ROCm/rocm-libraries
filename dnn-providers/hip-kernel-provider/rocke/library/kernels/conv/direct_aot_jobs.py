@@ -47,6 +47,9 @@ from kernels.conv.direct_variants import (
     DIRECT_NCHW_DW_FWD,
     DIRECT_NCHW_DW_DGRAD,
     DIRECT_NCHW_DW_WGRAD,
+    DIRECT_NCHW_PATCH_FWD,
+    DIRECT_NCHW_PATCH_DGRAD,
+    DIRECT_NCHW_PATCH_WGRAD,
     variant_layout,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     direct_spec_takes_target_wave,
@@ -2012,6 +2015,72 @@ def _nchw_dw_knobs(
         yield knobs
 
 
+# Native-NCHW patch family (conv_direct_nchw_patch): the filters that tile the
+# input in whole stride steps -- the 4x4 s4 and 16x16 s16 stems (C3) and the
+# 1 x 16 stride-8 audio layers (column padding 4; the front end folds their
+# (1, 8) stride into 8). Two GEMM tilings per row: 128 x 128 (2 x 2 waves of
+# 2 x 2 MFMA tiles) and 64 x 64 (2 x 2 waves of one tile) for the small grids
+# (the N = 1 rows). ``ku`` = reduction steps of 8 per loop iteration: the C3
+# 4x4 forward reduction (48) in three iterations, 4 for the other fwd / dgrad
+# rows (K is a multiple of 32 on every corpus row); the wgrad walks output
+# columns: 1 step on the stems (Wo 14 .. 64), 2 on the audio rows. The wgrad
+# bakes C (its fold bakes C * KH * KW).
+_NCHW_PATCH_VARIANTS = (
+    DIRECT_NCHW_PATCH_FWD,
+    DIRECT_NCHW_PATCH_DGRAD,
+    DIRECT_NCHW_PATCH_WGRAD,
+)
+_PATCH_TILES = (
+    dict(tm=2, tn=2, waves_m=2, waves_n=2),
+    dict(tm=1, tn=1, waves_m=2, waves_n=2),
+)
+# (KH, KW, stride, PAD_W, wgrad C, fwd ku, wgrad ku)
+_PATCH_ROWS = (
+    (4, 4, 4, 0, (3,), 2, 1),
+    (16, 16, 16, 0, (3,), 4, 1),
+    (1, 16, 8, 4, (128, 256), 4, 2),
+)
+_PATCH_WGRAD_TARGET_BLOCKS = 1024
+
+
+def _nchw_patch_caps(variant: str) -> Tuple["DirectCaps", ...]:
+    out = []
+    for kh, kw, s, pw, cs, _fku, _wku in _PATCH_ROWS:
+        for c in cs if variant == DIRECT_NCHW_PATCH_WGRAD else (0,):
+            out.append(
+                DirectCaps(
+                    KH=kh,
+                    PAD=0,
+                    stride=s,
+                    cpg=c,
+                    kpg=0,
+                    kw=0 if kw == kh else kw,
+                    pad_w=pw if pw else -1,
+                )
+            )
+    return tuple(out)
+
+
+def _nchw_patch_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
+    """The GEMM tilings of a direct_nchw_patch_{fwd,dgrad,wgrad} caps row."""
+    row = next(
+        (
+            r
+            for r in _PATCH_ROWS
+            if caps is not None and r[:3] == (caps.KH, caps.KW, caps.stride)
+        ),
+        _PATCH_ROWS[0],
+    )
+    ku = {DIRECT_NCHW_PATCH_FWD: row[5], DIRECT_NCHW_PATCH_DGRAD: 4}.get(
+        variant, row[6]
+    )
+    for tiles in _PATCH_TILES:
+        knobs = dict(tiles, ku=ku)
+        if variant == DIRECT_NCHW_PATCH_WGRAD:
+            knobs["target_blocks"] = _PATCH_WGRAD_TARGET_BLOCKS
+        yield knobs
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
     """The ``w_tail``, the ``c_tail``, the small-channel then the grouped
     knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
@@ -2150,6 +2219,12 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         "wgrad",
         tuple(row for row, _ in _NCHW_DW_BWD_CAPS[DIRECT_NCHW_DW_WGRAD]),
     ),
+    # Native-NCHW patch family (DirectNchwPatch{Fwd,Dgrad,Wgrad}Spec): the
+    # 4x4 s4 / 16x16 s16 stems and the 1 x 16 s8 p(0, 4) audio rows; N, K,
+    # the extents (and C, but in the wgrad) runtime.
+    DIRECT_NCHW_PATCH_FWD: ("fwd", _nchw_patch_caps(DIRECT_NCHW_PATCH_FWD)),
+    DIRECT_NCHW_PATCH_DGRAD: ("dgrad", _nchw_patch_caps(DIRECT_NCHW_PATCH_DGRAD)),
+    DIRECT_NCHW_PATCH_WGRAD: ("wgrad", _nchw_patch_caps(DIRECT_NCHW_PATCH_WGRAD)),
     # Depthwise forward: square odd filters 3..11, stride 1 and 2, plus the
     # large stride-1 filters.
     # The weight-preloading kernel holds KH*KW taps per lane, so 31x31 does
@@ -3414,6 +3489,8 @@ def _knob_grid(
         yield from _nchw_tail_knobs(variant, caps)
     elif variant in (DIRECT_NCHW_DW_FWD, DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_DW_WGRAD):
         yield from _nchw_dw_knobs(caps, variant)
+    elif variant in _NCHW_PATCH_VARIANTS:
+        yield from _nchw_patch_knobs(variant, caps)
     elif variant == DIRECT_NCHW_DGRAD:
         if caps in _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)
@@ -3895,6 +3972,23 @@ def probe_problem(
     """
     from kernels.common.conv_direct_grouped import DirectConvProblem
 
+    if variant in _NCHW_PATCH_VARIANTS:
+        # One image row for the 1-D filters (the dgrad's row phases need it),
+        # 4 x 8 strides otherwise; C the baked one (wgrad) or 64, K 64.
+        return DirectConvProblem(
+            N=1,
+            H=1 if caps.KH < caps.stride else 4 * caps.stride,
+            W=8 * caps.stride,
+            groups=1,
+            cpg=caps.cpg or 64,
+            kpg=64,
+            KH=caps.KH,
+            KW=caps.KW,
+            PAD=caps.PAD,
+            pad_w=caps.pad_w,
+            stride=caps.stride,
+            dtype=dtype,
+        )
     if variant in (_FWD_SMALLC, _FWD_SMALLK, _FWD_SMALLC_MFMA, _FWD_SMALLK_MFMA) or (
         variant == DIRECT_NCHW_FWD and caps.kpg
     ):

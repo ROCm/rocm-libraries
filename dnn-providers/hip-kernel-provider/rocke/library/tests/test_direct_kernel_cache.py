@@ -86,10 +86,12 @@ def _problem(**kw) -> DirectConvProblem:
 # and takes any padding, stride and dilation.
 # The native-NCHW forward bounds its tiles by the runtime output extents (any
 # padding with a halo of at most 8 columns), and so does the native-NCHW
-# depthwise forward (any padding: its window loads are masked per element).
+# depthwise forward (any padding: its window loads are masked per element) and
+# the native-NCHW patch forward (an implicit GEMM, masked patch loads).
 _PADDING_GENERIC_FWD = {
     "direct_nchw_fwd",
     "direct_nchw_dw_fwd",
+    "direct_nchw_patch_fwd",
     "direct_depthwise_col",
     "direct_fwd_flex_mfma",
     "direct_fwd_smallc_mfma",

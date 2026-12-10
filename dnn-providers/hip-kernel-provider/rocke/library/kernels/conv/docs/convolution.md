@@ -1811,6 +1811,36 @@ kernels. AOT grid `_NCHW_DW_BWD_CAPS` (`direct_aot_jobs.py`). Host test
 `library/tests/test_conv_direct_nchw_dw_bwd.py` (numpy model of one
 workgroup; GPU cases against torch).
 
+## Direct Patch Convolutions, Native NCHW (gfx950)
+
+`library/kernels/common/conv_direct_nchw_patch.py`, specs
+`DirectNchwPatchFwdSpec` / `DirectNchwPatchDgradSpec` /
+`DirectNchwPatchWgradSpec` (variants `direct_nchw_patch_fwd` / `_dgrad` /
+`_wgrad`). Python only, AOT-buildable, not dispatch-wired. Serves the filters
+that tile the input in whole stride steps, `KH = mH * S` and `KW = mW * S`
+with `m` 1 or 2: the 4x4 s4 / 16x16 s16 stems (C3) and the 1 x 16 stride-8
+audio layers (column padding 4; their stride (1, 8) is folded into 8 by the
+front end, exact as `Ho == 1`). The other native-NCHW families take stride 1
+or 2 around a halo; these kernels have no halo logic.
+
+Each direction is one implicit GEMM with the MFMA operands read straight from
+global memory (`mfma_f32_32x32x8`, four 16-bit elements per lane per operand,
+fp32 accumulation): the forward over (output positions) x K x (C, r, kw) with
+W as torch stores it (KCYX); the dgrad output-stationary over the stride
+phases -- rows `(c, qh, qw)`, columns the phase-grid positions, reduction
+over K and the `m` shifts, so every dX element is written once by a plain
+store, also where two taps overlap (`m = 2`); W in the dense dgrad's CYXK
+repack. The wgrad reduces over the output positions of a partition of the
+(image, output row) rows and stores fp32 partial slots
+`ws[part][(c, r, kw)][k]` that `direct_wgrad_fold` sums into the fp32 dW (C
+baked). Every vector access is a whole aligned 4-element run (stride, `KW`,
+column padding and `W` multiples of 4), so the per-dword range check of a
+buffer load never drops a valid element. AOT grid `_PATCH_ROWS` /
+`_PATCH_TILES` (`direct_aot_jobs.py`). Host test
+`library/tests/test_conv_direct_nchw_patch.py` (numpy SIMT model of every
+builder, MFMA lane layout and loops included, against reference
+convolutions; GPU cases against torch).
+
 ## Direct Wgrad, Native NCHW (gfx950)
 
 `library/kernels/common/conv_direct_nchw_wgrad.py`, spec `DirectNchwWgradSpec`,
