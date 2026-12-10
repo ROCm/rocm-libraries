@@ -325,6 +325,12 @@ class ForwardingFailureModesTest(unittest.TestCase):
     def test_exit_destroys_no_hipdnn_handle_a_live_miopen_handle_holds(self):
         if self.reentrant_backend is None:
             self.skipTest(f"set {REENTRANT_BACKEND_ENV}")
+        # On some Windows gfx120X hosts the probe never finishes exiting: the forwarded
+        # call has returned and stdout is flushed, then process teardown waits forever.
+        # Skip there until the waiting teardown is found:
+        # https://github.com/ROCm/rocm-libraries/issues/17604
+        if os.name == "nt":
+            self.skipTest("hangs at process exit on some Windows hosts (#17604)")
         # run_probe fails a run that crashes at exit, as it fails any nonzero exit.
         run = self.run_probe(
             ["exit_after_forward"],
