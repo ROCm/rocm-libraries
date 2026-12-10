@@ -386,14 +386,13 @@ def test_a_tf32_recommendation_runs_even_where_the_check_refuses_it(handle):
     results = p.heuristic(handle)
     assert results, "no TF32 recommendation"
     out = p.run(handle, results[0])
-    # TF32 rounds the inputs to 10 mantissa bits, so the bound uses its precision.
+    # TF32 rounds each input to 10 mantissa bits, which can put each product off by 2^-9 of
+    # itself; the sum then accumulates in float32.
     ref = p.reference()
     err = np.abs(out.astype(np.float64) - ref)
-    bound = (
-        p.k
-        * 2.0**-10
-        * (np.abs(p.a.astype(np.float64)) @ np.abs(p.b.astype(np.float64)))
-    )
+    mag = np.abs(p.a.astype(np.float64)) @ np.abs(p.b.astype(np.float64))
+    eps32 = float(np.finfo(np.float32).eps)
+    bound = (2.0**-9 + p.k * 2.0**-24) * mag + eps32 * np.abs(ref)
     assert float(np.max(err - bound)) <= 0, float(np.max(err))
 
 
@@ -406,6 +405,46 @@ def test_a_listed_solution_for_row_order_operands_is_refused_clearly(handle):
     p.la.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
     with pytest.raises(ValueError, match="can't check a listed solution"):
         p.run(handle, r, workspace=None)
+    # Called directly, the check raises rather than return None, which means "doesn't fit".
+    with pytest.raises(hipblaslt.HipblasLtError, match="NOT_SUPPORTED"):
+        c.ext.matmul_is_algo_supported(
+            handle, p.desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )
+
+
+@pytest.mark.gpu
+def test_a_recommendation_is_checked_against_the_problem_it_runs(handle):
+    # The heuristic's workspace_size is for the problem it was asked about. Run on a bigger
+    # problem, a recommendation needs that problem's workspace; on one it doesn't fit, it's
+    # refused rather than run on the heuristic's say-so. Split-K solutions for a small problem
+    # need more workspace for a longer k.
+    big = Problem(np.float16, 256, 256, 8192, seed=1)
+    tiny = Problem(np.float16, 2, 2, 2, seed=1)
+    grew = shrank = False
+    offered = [
+        r
+        for shape in ((64, 64, 1024), (128, 128, 4096))
+        for r in Problem(np.float16, *shape, seed=1).heuristic(handle, _OFFERED)
+    ]
+    for r in offered:
+        tiny_need = c.ext.matmul_is_algo_supported(
+            handle, tiny.desc, 1.0, tiny.la, tiny.lb, 0.0, tiny.lc, tiny.ld, r.algo
+        )
+        if tiny_need is None and not shrank:
+            with pytest.raises(ValueError, match="doesn't support this problem"):
+                tiny.run(handle, r, workspace=None)
+            shrank = True
+        big_need = c.ext.matmul_is_algo_supported(
+            handle, big.desc, 1.0, big.la, big.lb, 0.0, big.lc, big.ld, r.algo
+        )
+        if big_need is not None and big_need > r.workspace_size and not grew:
+            n = r.workspace_size
+            ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
+            with pytest.raises(ValueError, match=f"needs a workspace of {big_need}"):
+                big.run(handle, r, workspace=ws)
+            grew = True
+    assert grew, "no recommendation needs more workspace for the bigger problem"
+    assert shrank, "every recommendation fits a 2-cube"
 
 
 @pytest.mark.gpu
