@@ -171,7 +171,8 @@ Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue
 | Module option | Default | CLI | Meaning |
 |---|---|---|---|
 | `EvenSpreadFillers` | true | – | Each WMMA is owed `ceil(fillers / WMMAs)` SALU/VALU fillers; a window closes once its quota is met. |
-| `PrefetchLeadWmmas` | 25 (KernelWriter sets 4 without HalfPLR; 25 sub-byte A, else 40) | `--prefetch-lead-wmmas=N` | A global prefetch is held until N WMMAs before its tensor_load. Below 8 = single-stage grouping; 0 = off. |
+| `PrefetchLeadWmmas` | 25 (KernelWriter sets 4 without HalfPLR; 25 sub-byte A, else 30) | `--prefetch-lead-wmmas=N` | A global prefetch is held until N WMMAs before its tensor_load. Below 8 = single-stage grouping; 0 = off. |
+| `PrefetchLeadCycles` | 0 (KernelWriter sets it with HalfPLR and GL2 prefetch) | `--prefetch-lead-cycles=N` | > 0: replaces `PrefetchLeadWmmas` in blocks with WMMAs. The lead is `ceil(N / c) - 2` windows, at least 8, with `c` the latency of the block's first WMMA (after its operand-format override). 0 = use `PrefetchLeadWmmas`. In TensileLite, a `StinkyTofuModuleOptions` override that sets `PrefetchLeadWmmas` without `PrefetchLeadCycles` also sets this to 0, so the explicit lead takes effect. |
 | `PrefetchLeadMinStageWmmas` | 64 | `--prefetch-lead-min-stage-wmmas=N` | Blocks whose stages are shorter than N WMMAs run with no prefetch lead of 8 or more. A single-stage lead (below 8) is kept at any stage length. |
 | `WaitAluHoldStrictCount` | 2 (only with `EnableESM2`) | `--wait-alu-hold-strict-count=N` | A filler that would get an `s_wait_alu` of count ≤ N is held until the two windows before the next `s_barrier_wait`. < 0 = off. |
 

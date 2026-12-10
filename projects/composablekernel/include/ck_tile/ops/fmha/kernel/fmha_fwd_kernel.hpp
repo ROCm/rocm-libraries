@@ -218,16 +218,11 @@ inline constexpr bool epilogue_uses_smem_v = epilogue_uses_smem<Epilogue>::value
 
 } // namespace detail
 
-// kSplitKV_: the split-KV main kernel of qr_tdm_pingpong. The grid's head dimension runs
-// nhead * num_splits workgroups (split fastest); split i takes its share of the key tiles and
-// writes its own normalized O and LSE at split i of o_ptr / lse_ptr (fp32 accumulators), which
-// the split-KV combine kernel merges.
-template <typename FmhaPipeline_, typename EpiloguePipeline_, bool kSplitKV_ = false>
+template <typename FmhaPipeline_, typename EpiloguePipeline_>
 struct FmhaFwdKernel
 {
     using FmhaPipeline                           = ck_tile::remove_cvref_t<FmhaPipeline_>;
     using EpiloguePipeline                       = ck_tile::remove_cvref_t<EpiloguePipeline_>;
-    static constexpr bool kSplitKV               = kSplitKV_;
     static constexpr ck_tile::index_t kBlockSize = FmhaPipeline::kBlockSize;
 
     template <typename T>
@@ -290,11 +285,6 @@ struct FmhaFwdKernel
     // rows itself (MergedHeads); qr_tdm_pingpong takes the merged rows' q descales, MX scales
     // and sink logits by their heads (BlockFmhaQuantScales), the kernel's Q/O views carrying
     // the rest.
-    // Split-KV runs qr_tdm_pingpong, with the LSE every split must store (sink tokens: split 0
-    // takes the sink tiles, the splits share the window's); merged heads keep their rows'
-    // strides on each split.
-    static_assert(!kSplitKV || (kPipelineName == "qr_tdm_pingpong" && kStoreLSE),
-                  "split-KV is implemented for qr_tdm_pingpong with LSE");
     static_assert(!kMergeNumHeadGroupsSeqLenQ || kPipelineName == "qr_tdm_fp8_sched" ||
                       kPipelineName == "qr_tdm_pingpong",
                   "merged query heads are implemented for qr_tdm_fp8_sched and qr_tdm_pingpong");
@@ -579,14 +569,6 @@ struct FmhaFwdKernel
         ck_tile::index_t min_seqlen_q = 0;
     };
 
-    // Split-KV: the split count and the split strides of the O and LSE accumulators.
-    struct FmhaFwdSplitKVKargs
-    {
-        ck_tile::index_t num_splits       = 1;
-        ck_tile::index_t split_stride_o   = 0;
-        ck_tile::index_t split_stride_lse = 0;
-    };
-
     // qr_tdm_pingpong in group mode: the caller's hint that the batches' query and key lengths
     // are about equal (see HasUniformSequenceLengths), and the batches (a persistent
     // pipeline's items are num_batch x num_head_q).
@@ -620,8 +602,7 @@ struct FmhaFwdKernel
                                          FmhaFwdEmptyKargs<3>>>>>,
           std::conditional_t<kHasDropout, FmhaFwdBatchModeDropoutKargs, FmhaFwdEmptyKargs<4>>,
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
-          std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
-          std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<7>>
+          std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -659,9 +640,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kSkipMinSeqlenQ, FmhaFwdSkipMinSeqlenQKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<7>>,
-          std::conditional_t<kSplitKV, FmhaFwdSplitKVKargs, FmhaFwdEmptyKargs<8>>,
           std::
-              conditional_t<kHasPingPongGroupKargs, FmhaFwdPingPongGroupKargs, FmhaFwdEmptyKargs<9>>
+              conditional_t<kHasPingPongGroupKargs, FmhaFwdPingPongGroupKargs, FmhaFwdEmptyKargs<8>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -780,7 +760,6 @@ struct FmhaFwdKernel
                     {},               // placeholder for dropout
                     {},               // placeholder for logits_soft_cap
                     {},               // placeholder for max_logits
-                    {},               // placeholder for split-kv
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
@@ -1255,7 +1234,6 @@ struct FmhaFwdKernel
                     {},               // placeholder for logits_soft_cap
                     {},               // placeholder for min_seqlen_q
                     {},               // placeholder for max_logits
-                    {},               // placeholder for split-kv
                     {},               // placeholder for qr_tdm_pingpong's group hints
                     reinterpret_cast<const int32_t*>(seqstart_q_ptr),
                     reinterpret_cast<const int32_t*>(seqstart_k_ptr),
@@ -1693,17 +1671,6 @@ struct FmhaFwdKernel
 
     // GQA's query heads of a KV head in clusters along grid x (0: none)
     static constexpr index_t kHeadCluster = detail::head_cluster_v<FmhaPipeline>;
-    // a cluster's workgroups share their K/V transfers: the same keys, so no split-KV
-    static_assert(!kSplitKV || kHeadCluster <= 1, "head clusters do not split the keys");
-
-    // Split-KV's split count (1 otherwise)
-    CK_TILE_DEVICE static index_t NumSplits([[maybe_unused]] const Kargs& kargs)
-    {
-        if constexpr(kSplitKV)
-            return kargs.num_splits;
-        else
-            return 1;
-    }
 
     // qr_tdm_pingpong's dropout: its fp8 P takes the keep mask unscaled, the 1/(1 - p_drop)
     // on O (kDropoutScaleOnO): scaled, the kept p could pass e4m3's largest value
@@ -1793,11 +1760,6 @@ struct FmhaFwdKernel
                     CK_TILE_ERROR("FMHA fwd qr_tdm_pingpong: ", reason);
                 return false;
             };
-            if constexpr(kSplitKV)
-            {
-                if(kargs.num_splits < 1)
-                    return reject("split-KV needs at least one split.");
-            }
             if constexpr(kMergeNumHeadGroupsSeqLenQ)
             {
                 // Merged heads must form one row stride: a single query, or seqlen_q-row heads
@@ -2044,10 +2006,22 @@ struct FmhaFwdKernel
         if constexpr(kIsGroupMode)
             has_padded_seqlen_k = kargs.seqlen_k_ptr != nullptr;
 
+#if CK_TILE_XCD_REMAP_NUM_XCDS == 0 && (defined(__gfx11__) || defined(__gfx117__))
+#if defined(__gfx115__) || defined(__gfx117__)
+        constexpr bool kReadGridDim = !kHasMask;
+#else
+        constexpr bool kReadGridDim = FmhaPipeline::kK1 == 32 && !kHasMask &&
+                                      (FmhaPipeline::kM0 <= 64 || (!kPadHeadDimQ && !kPadHeadDimV));
+#endif
+        // Preserve lazy gridDim access outside the selected kernels.
+        std::conditional_t<kReadGridDim, const dim3, decltype(gridDim)&> grid_dim = gridDim;
+#else
+        const auto& grid_dim = gridDim;
+#endif
         const FmhaFwdWorkgroupGrid grid{
-            static_cast<index_t>(gridDim.x),
-            static_cast<index_t>(has_padded_seqlen_k ? gridDim.z : gridDim.y),
-            static_cast<index_t>(has_padded_seqlen_k ? gridDim.y : gridDim.z),
+            static_cast<index_t>(grid_dim.x),
+            static_cast<index_t>(has_padded_seqlen_k ? grid_dim.z : grid_dim.y),
+            static_cast<index_t>(has_padded_seqlen_k ? grid_dim.y : grid_dim.z),
             ck_tile::integer_divide_ceil(kargs.hdim_v, FmhaPipeline::kN1),
             has_padded_seqlen_k};
         const FmhaFwdWorkgroup block{
@@ -3289,13 +3263,9 @@ struct FmhaFwdKernel
             constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched" ||
                                              kPipelineName == "qr_tdm_sched";
             // divide problem
-            const auto [i_tile_m, i_tile_n, i_nhead_split, i_batch] = GetTileIndex(kargs);
-            // Split-KV: the head index runs nhead * num_splits, split fastest.
-            const index_t num_splits = NumSplits(kargs);
-            const index_t i_split    = kSplitKV ? i_nhead_split % num_splits : 0;
-            const index_t i_nhead    = kSplitKV ? i_nhead_split / num_splits : i_nhead_split;
-            const index_t i_m0       = i_tile_m * FmhaPipeline::kM0;
-            const index_t i_n1       = i_tile_n * FmhaPipeline::kN1;
+            const auto [i_tile_m, i_tile_n, i_nhead, i_batch] = GetTileIndex(kargs);
+            const index_t i_m0                                = i_tile_m * FmhaPipeline::kM0;
+            const index_t i_n1                                = i_tile_n * FmhaPipeline::kN1;
 
             long_index_t batch_offset_q    = 0;
             long_index_t batch_offset_k    = 0; // unused for paged-kvcache
@@ -3448,16 +3418,9 @@ struct FmhaFwdKernel
                 (static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_v + batch_offset_v) /
                     numeric_traits<VDataType>::PackedSize;
 
-            long_index_t split_offset_o   = 0;
-            long_index_t split_offset_lse = 0;
-            if constexpr(kSplitKV)
-            {
-                split_offset_o   = static_cast<long_index_t>(i_split) * kargs.split_stride_o;
-                split_offset_lse = static_cast<long_index_t>(i_split) * kargs.split_stride_lse;
-            }
             ODataType* o_ptr = reinterpret_cast<ODataType*>(kargs.o_ptr) +
                                static_cast<long_index_t>(i_nhead_q) * kargs.nhead_stride_o +
-                               batch_offset_o + split_offset_o;
+                               batch_offset_o;
 
             // Q/K/V DRAM and DRAM window
             const auto q_dram = [&] {
@@ -3974,7 +3937,7 @@ struct FmhaFwdKernel
                     LSEDataType* lse_ptr =
                         reinterpret_cast<LSEDataType*>(kargs.lse_ptr) +
                         static_cast<long_index_t>(i_nhead_) * kargs.nhead_stride_lse +
-                        batch_offset_lse + split_offset_lse;
+                        batch_offset_lse;
 
                     const auto lse_dram = [&] {
                         const auto lse_dram_naive = [&] {
@@ -4149,9 +4112,8 @@ struct FmhaFwdKernel
                     return GetSoftmaxScale(kargs, descale_offset_q, descale_offset_k, i_m0);
             }();
             // Merged rows read their sinks per head in the pipeline; a finite value marks one.
-            // Split-KV: the sink logit joins the softmax of split 0 only.
             const float sink_value =
-                kargs.sink_ptr != nullptr && i_split == 0
+                kargs.sink_ptr != nullptr
                     ? (kMergeNumHeadGroupsSeqLenQ
                            ? 0.0f
                            : (*(static_cast<const float*>(kargs.sink_ptr) + i_nhead)) / scale_s)
@@ -4224,9 +4186,7 @@ struct FmhaFwdKernel
                                           MakeRandValDramWindow<1, true, true>(
                                               kargs, i_nhead_, batch_offset_randval, i_m0),
                                           MakePingPongDropout(kargs, i_batch_, i_nhead_),
-                                          quant,
-                                          num_splits,
-                                          i_split);
+                                          quant);
                 }
                 else if constexpr(kMergeNumHeadGroupsSeqLenQ)
                 {

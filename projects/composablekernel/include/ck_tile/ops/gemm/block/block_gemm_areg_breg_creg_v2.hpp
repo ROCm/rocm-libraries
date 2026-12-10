@@ -78,14 +78,17 @@ struct BlockGemmARegBRegCRegV2
         static constexpr index_t MIterPerWarp = MPerBlock / (MWarp * WarpGemm::kM);
         static constexpr index_t NIterPerWarp = NPerBlock / (NWarp * WarpGemm::kN);
         static constexpr index_t KIterPerWarp = KPerBlock / (KWarp * WarpGemm::kK);
-        // the block's warps past MWarp * NWarp * KWarp repeat the gemm (replicas, outermost).
-        // A device translation unit's host pass takes the host's warp size, which need not
-        // give the block as many warps (wave32 targets): it has no replicas, and only the
-        // device pass checks the count.
+        // With warps on K or N-major warps (the general layouts), the block's warps past
+        // MWarp * NWarp * KWarp repeat the gemm (replicas, outermost). A device translation
+        // unit's host pass takes the host's warp size, which need not give the block as many
+        // warps (wave32 targets): it has no replicas, and only the device pass checks the count.
+        static constexpr bool kGeneralWarps = KWarp > 1 || kNWarpMajor;
         static constexpr index_t RWarp =
-            max(index_t{1}, kBlockSize / get_warp_size() / (MWarp * NWarp * KWarp));
+            kGeneralWarps ? max(index_t{1}, kBlockSize / get_warp_size() / (MWarp * NWarp * KWarp))
+                          : index_t{1};
 #if defined(__HIP_DEVICE_COMPILE__)
-        static_assert(RWarp * MWarp * NWarp * KWarp * get_warp_size() == kBlockSize,
+        static_assert(!kGeneralWarps ||
+                          RWarp * MWarp * NWarp * KWarp * get_warp_size() == kBlockSize,
                       "the block's warps are whole replicas of the gemm's");
 #endif
 
@@ -118,9 +121,9 @@ struct BlockGemmARegBRegCRegV2
     static constexpr index_t KWarp    = Traits::KWarp;
     static constexpr bool kNWarpMajor = Traits::kNWarpMajor;
     static constexpr index_t RWarp    = Traits::RWarp;
-    // warps on K, replicas or N-major warps take the general layouts below; the others keep
-    // the plain ones (other pipelines build those encodings themselves)
-    static constexpr bool kGeneralWarps = KWarp > 1 || RWarp > 1 || kNWarpMajor;
+    // warps on K or N-major warps (the policy's options) take the general layouts below; the
+    // others keep the plain ones (other pipelines build those encodings themselves)
+    static constexpr bool kGeneralWarps = Traits::kGeneralWarps;
     static constexpr bool kKMN          = Traits::BlockGemmLoopOrder == GemmLoopOrder::KMN;
 
     // The general layouts: a warp's id is (replica, m, n, k), outermost first. A repeats over
@@ -172,7 +175,7 @@ struct BlockGemmARegBRegCRegV2
     }
     static constexpr bool UseDefaultScheduler = (Problem::NumWaveGroups != 1);
     static_assert(!UseDefaultScheduler || !kGeneralWarps,
-                  "the default scheduler's layouts take no warps on K, replicas or N-major warps");
+                  "the default scheduler's layouts take no warps on K or N-major warps");
 
     CK_TILE_DEVICE static constexpr auto MakeABlockDistributionEncode()
     {

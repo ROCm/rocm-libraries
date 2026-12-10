@@ -5307,67 +5307,6 @@ class SplitKVQrTdmTiles(unittest.TestCase):
             [32, 64, 128, 256],
         )
 
-    def test_split_kv_fp8_mx_selects_mx_data_type(self):
-        # As fmha_fwd: FP8 inputs with MX scales select the MX split-KV instances, before the
-        # dispatch reads the data type
-        from codegen.ops.fmha_fwd_splitkv import write_blobs
-
-        with tempfile.TemporaryDirectory() as out:
-            write_blobs(
-                ["gfx1250"], Path(out), "@*mxfp8*_batch*", 0, [128], "simplified"
-            )
-            api = (Path(out) / "fmha_fwd_splitkv_api.cpp").read_text()
-        body = api[api.index("float fmha_fwd_splitkv(fmha_fwd_splitkv_traits t") :]
-        rewrite = body.index('t.data_type = "mx" + t.data_type;')
-        self.assertIn(
-            'if (t.qscale_type == quant_scale_enum::mx && (t.data_type == "fp8" || '
-            't.data_type == "fp8bf16"))',
-            body[:rewrite],
-        )
-        self.assertLess(rewrite, body.index("t.data_type.compare"))
-
-    def test_pingpong_only_buckets_fall_back_on_the_next_qr_tdm_bucket(self):
-        # the split-KV buckets 96/160/192 hold qr_tdm_pingpong's instances, then dispatch the
-        # next qr_tdm bucket up's padded instances (no copies compiled for them)
-        from codegen.ops.fmha_fwd_splitkv import write_blobs
-
-        with tempfile.TemporaryDirectory() as out:
-            write_blobs(["gfx1250"], Path(out), "@*bf16_batch*", 0, [-1], "simplified")
-            api = (Path(out) / "fmha_fwd_splitkv_api.cpp").read_text()
-            files = {p.name for p in Path(out).glob("fmha_fwd_splitkv_d*.cpp")}
-        # each dtype's head-dim buckets: "if(t.hdim_q <= h && t.hdim_v <= h) {"
-        cases = re.split(r"if\(t\.hdim_q <= ", api)
-        bucket = {}
-        for case in cases[1:]:
-            h = int(re.match(r"\d+", case).group(0))
-            bucket[h] = bucket.get(h, "") + case
-        for h, up in ((96, 128), (160, 256), (192, 256)):
-            with self.subTest(bucket=h):
-                traits = re.findall(
-                    r"fmha_fwd_splitkv_traits_<(\d+), FmhaFwdBf16, [^;]*?BlockFmhaPipelineEnum::(\w+),",
-                    bucket[h],
-                )
-                tags = [tag for _, tag in traits]
-                self.assertIn("QRKSVS_TDM_PINGPONG", tags)
-                self.assertIn("QRKSVS_TDM", tags)
-                # pingpong's own instances first, then the aliases of bucket `up`
-                last_pp = max(
-                    i for i, t in enumerate(tags) if t == "QRKSVS_TDM_PINGPONG"
-                )
-                first_tdm = min(i for i, t in enumerate(tags) if t == "QRKSVS_TDM")
-                self.assertLess(last_pp, first_tdm)
-                self.assertEqual({int(d) for d, t in traits if t == "QRKSVS_TDM"}, {up})
-                # d192's pingpong tile is 192/128: d192/192 takes d256's padded pingpong
-                # instances, ahead of qr_tdm's
-                pp_dims = {int(d) for d, t in traits if t == "QRKSVS_TDM_PINGPONG"}
-                self.assertEqual(pp_dims, {h, up} if h == 192 else {h})
-                self.assertFalse(
-                    any(
-                        f.startswith(f"fmha_fwd_splitkv_d{h}_") and "qr_tdm_v" in f
-                        for f in files
-                    )
-                )
-
     def test_qr_tdm_owns_logits_soft_cap(self):
         # The soft cap entries that dispatch on an exact head dim must be
         # qr_tdm's. The head-dim check at the end keeps the set non-empty, so
@@ -5407,8 +5346,7 @@ class SplitKVDecodeDispatch(unittest.TestCase):
 
     def test_only_tdm_pipelines_merge_heads_with_a_sink(self):
         # A merged row reads the sink logit of its own q head only in the TDM
-        # pipelines; the others read one per kv head. qr_tdm_pingpong's split-KV (the
-        # forward kernel) merges in batch mode without a bias, in its own kernel body.
+        # pipelines; the others read one per kv head.
         for target in ("gfx1250", "gfx942"):
             sink = [
                 k
@@ -5417,58 +5355,51 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             ]
             self.assertTrue(sink, target)
             for kernel in sink:
-                if kernel.F_pipeline.tag == "qr_tdm_pingpong":
-                    self.assertIn(
-                        "constexpr bool kCanMergeHeads_",
-                        kernel.template,
-                        kernel.filename,
-                    )
-                    continue
                 self.assertEqual(
                     "(!true || true)" in kernel.template,
-                    kernel.F_pipeline.tag == "qr_tdm",
+                    kernel.F_pipeline.tag in ("qr_tdm", "qr_tdm_pingpong"),
                     kernel.filename,
                 )
 
     def test_pingpong_takes_up_to_16_rows_ahead_of_qr_tdm(self):
-        # qr_tdm_pingpong's split-KV (the forward kernel): its 16-row decode tile and its
-        # 64-row one; the plain call on whole head dims in batch mode, the features (soft cap,
-        # bias / ALiBi, group mode) on padded ones, those with sinks as a runtime value and the
-        # masking kernel for any mask; never paged KV
         kernels = self._kernels("gfx1250", 0)
-        pingpong = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_pingpong"]
+        own_tile_tags = ("qr_tdm_pingpong", "qr_tdm_decode_pagedkv")
+        pingpong = [k for k in kernels if k.F_pipeline.tag in own_tile_tags]
         self.assertTrue(pingpong)
-        for kernel in pingpong:
-            p = kernel.F_pipeline
-            self.assertIn(kernel.F_tile.F_bm0, (16, 64), kernel.filename)
-            self.assertEqual(p.F_pagedkv, "f", kernel.filename)
-            padded = (p.F_dpad, p.F_dvpad) == ("t", "t")
-            if p.F_logits == "t" or p.F_bias != "no" or kernel.F_mode == "group":
-                self.assertTrue(padded, kernel.filename)
-            if padded:
-                # the masking kernel takes no mask too; sinks alone keep a no-mask one
-                if p.F_mask == "s_no":
-                    self.assertEqual(
-                        (p.F_logits, p.F_bias, p.F_sink),
-                        ("f", "no", "t"),
-                        kernel.filename,
-                    )
-                else:
-                    self.assertEqual(p.F_mask, "s_mask", kernel.filename)
-            else:
-                self.assertEqual(p.F_sink, "f", kernel.filename)
-        for mode in ("batch", "group"):
-            for bm0 in (16, 64):
-                self.assertTrue(
-                    [k for k in pingpong if (k.F_mode, k.F_tile.F_bm0) == (mode, bm0)]
-                )
-        self.assertTrue(
-            [
-                k
-                for k in pingpong
-                if (k.F_pipeline.F_logits, k.F_pipeline.F_bias) == ("t", "bias")
-            ]
+        # the vectorized layout is the decode pipeline's, and its only one
+        self.assertEqual(
+            sorted(k.name for k in kernels if k.F_pipeline.vectorized),
+            sorted(
+                k.name for k in kernels if k.F_pipeline.tag == "qr_tdm_decode_pagedkv"
+            ),
         )
+        self.assertEqual(
+            sum(k.F_pipeline.tag == "qr_tdm_decode_pagedkv" for k in kernels), 4
+        )
+        for kernel in pingpong:
+            self.assertEqual(kernel.F_tile.F_pipeline_tag, kernel.F_pipeline.tag)
+            self.assertEqual(
+                (kernel.F_hdim, kernel.F_mode, kernel.F_tile.F_bm0), (128, "batch", 16)
+            )
+            self.assertEqual(
+                (
+                    kernel.F_pipeline.F_sink,
+                    kernel.F_pipeline.F_bias,
+                    kernel.F_pipeline.F_logits,
+                ),
+                ("f", "no", "f"),
+                kernel.filename,
+            )
+            if kernel.F_dtype == "fp8bf16":
+                # fp8bf16 has no other d128 split-KV tile: larger head groups take
+                # several 16-row tiles, and the paged instances are the decode
+                # pipeline's.
+                self.assertNotIn(
+                    "<= 16", str(kernel.F_tile.F_constraint), kernel.filename
+                )
+            else:
+                self.assertEqual(kernel.F_pipeline.F_pagedkv, "f", kernel.filename)
+                self.assertIn("<= 16", str(kernel.F_tile.F_constraint), kernel.filename)
         # Dispatch takes the first hit in emission order: rows 17 and up fall
         # through to the b64 qr_tdm entries behind the 16-row ones.
         for dtype in ("fp16", "bf16"):
@@ -5480,6 +5411,18 @@ class SplitKVDecodeDispatch(unittest.TestCase):
             last_pingpong = max(i for i, tag, _ in d128 if tag == "qr_tdm_pingpong")
             first_b64 = min(i for i, tag, bm0 in d128 if tag == "qr_tdm" and bm0 == 64)
             self.assertLess(last_pingpong, first_b64, dtype)
+        self.assertFalse(
+            [k for k in kernels if k.F_hdim != 128 and k.F_tile.F_bm0 == 16]
+        )
+        for receipt in (2, 100, 200, 600):
+            self.assertFalse(
+                [
+                    k
+                    for k in self._kernels("gfx1250", receipt)
+                    if k.F_pipeline.tag in own_tile_tags
+                ],
+                receipt,
+            )
 
 
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
@@ -5941,55 +5884,6 @@ class TestGfx125CustomTune(unittest.TestCase):
                     {(k.F_tile.F_bm0, k.F_tile.F_bn0) for k in kernels},
                     {(64, 64)} if tags else set(),
                 )
-
-
-class TestGfx125SplitKVHeadDims(unittest.TestCase):
-    def test_padded_pingpong_instances_take_whole_rows_off_16_bits(self):
-        # As the forward instances: a padded qr_tdm_pingpong split-KV instance takes any
-        # head dim of its bucket at fp16/bf16, whole 8-element rows at fp8 and MX.
-        kernels = get_fwd_splitkv_blobs(
-            targets=["gfx1250"],
-            kernel_filter="",
-            receipt=0,
-            mask_impl="simplified",
-            optdim_list=[-1],
-        )
-        seen = set()
-        for kernel in kernels:
-            if kernel.F_pipeline.tag != "qr_tdm_pingpong":
-                continue
-            if kernel.F_pipeline.F_dpad != "t" or kernel.F_pipeline.F_dvpad != "t":
-                continue
-            trait = get_fwd_splitkv_api_trait(kernel, kernel.F_tile.F_bn1)
-            wide = kernel.F_dtype in ("fp16", "bf16")
-            seen.add(wide)
-            self.assertEqual("a.hdim_q % 8 == 0" in trait.dcheck, not wide, kernel.name)
-            self.assertEqual(
-                "a.hdim_v % 8 == 0" in trait.dvcheck, not wide, kernel.name
-            )
-        self.assertEqual(seen, {True, False})
-
-    def test_pingpong_split_tiles_are_the_decode_and_plain_64_row_tiles(self):
-        # The forward dispatch's idle-grid tile (64 rows, 128-key trips, picked by the
-        # grid) is not a split-KV tile: split-KV drops the tiles' constraints.
-        kernels = get_fwd_splitkv_blobs(
-            targets=["gfx1250"],
-            kernel_filter="",
-            receipt=0,
-            mask_impl="simplified",
-            optdim_list=[-1],
-        )
-        tiles = {
-            (kernel.F_hdim, kernel.F_tile.F_bm0, kernel.F_tile.F_bn0)
-            for kernel in kernels
-            if kernel.F_pipeline.tag == "qr_tdm_pingpong"
-            and kernel.F_dtype == "bf16"
-            and kernel.F_tile.F_bm0 == 64
-        }
-        self.assertIn((128, 64, 64), tiles)
-        self.assertIn((192, 64, 64), tiles)
-        self.assertNotIn((128, 64, 128), tiles)
-        self.assertNotIn((192, 64, 128), tiles)
 
 
 if __name__ == "__main__":
