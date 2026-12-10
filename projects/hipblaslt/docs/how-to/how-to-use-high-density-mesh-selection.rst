@@ -33,11 +33,14 @@ algorithm is requested, HDM supplies at most one kernel, after any Equality or
 Range kernels, and the next library fills the rest of the list.
 
 To disable HDM selection, set the ``TENSILE_USE_MESHBASED`` environment variable
-to ``0``. hipBLASLt then selects kernels as if no HDM library existed:
+to ``0``. New kernel searches then behave as if no HDM library existed:
 
 .. code-block:: bash
 
    export TENSILE_USE_MESHBASED=0
+
+This does not invalidate saved tuning results. A kernel that tuning already
+recorded, including an HDM kernel, is still replayed by its solution index.
 
 Restricting where HDM is active
 ===============================
