@@ -872,8 +872,9 @@ foreach(_hiptensor_family "ffm-quick|emulation/quick" "ffm-full|emulation/full")
 endforeach()
 
 # bench: performance runs. Uses the "bench" config category and performance
-# run-count flags (more hot runs for stable timings, matching the reference
-# scripts under scripts/performance/). Named "<binary> bench".
+# run-count flags (more hot runs for stable timings). Named "<binary> bench".
+# scripts/performance/hiptensor_bench.py runs these entries with its own timing,
+# flushing and clock options.
 #
 # These are emitted into their own install fragment (INSTALL_BENCH_TEST_FILE ->
 # bin/hiptensor/bench/CTestTestfile.cmake), NOT the main one, so a bare `ctest`
@@ -995,7 +996,7 @@ foreach(_hiptensor_cfg_dir
     endforeach()
 endforeach()
 
-rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
+rocm_install(DIRECTORY ${PROJECT_SOURCE_DIR}/scripts/performance/
     DESTINATION "${CMAKE_INSTALL_BINDIR}/${PROJECT_NAME}/bench/scripts"
     COMPONENT tests
     FILE_PERMISSIONS
@@ -1006,4 +1007,7 @@ rocm_install(DIRECTORY ${CMAKE_SOURCE_DIR}/scripts/performance/
         OWNER_READ OWNER_EXECUTE OWNER_WRITE
         GROUP_READ GROUP_EXECUTE GROUP_WRITE
         WORLD_READ WORLD_EXECUTE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN ".pytest_cache" EXCLUDE
+    PATTERN "tests" EXCLUDE
 )
