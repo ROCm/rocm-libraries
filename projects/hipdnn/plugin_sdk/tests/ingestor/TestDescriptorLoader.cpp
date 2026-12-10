@@ -7610,10 +7610,44 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
 }
 
-/// Runs in the death-test child. Lowers the descriptor limit to the handles open now plus
-/// 30, walks @p root, and exits 0 only if every level's file was found: 1 when some were
-/// found but not all of them, 2 when the walk stopped short of WALK_DEPTH files.
-[[noreturn]] void walkWithTightHandleLimit(const std::filesystem::path& root)
+/// Lowers the soft RLIMIT_NOFILE to @p softLimit, keeping the hard limit so the soft limit can
+/// be raised again, and restores the original limit on scope exit.
+class ScopedSoftDescriptorLimit
+{
+    rlimit _original{};
+    bool _lowered = false;
+
+public:
+    explicit ScopedSoftDescriptorLimit(rlim_t softLimit)
+    {
+        if(getrlimit(RLIMIT_NOFILE, &_original) != 0)
+        {
+            return;
+        }
+        const rlimit limit{softLimit, _original.rlim_max};
+        _lowered = setrlimit(RLIMIT_NOFILE, &limit) == 0;
+    }
+    ~ScopedSoftDescriptorLimit()
+    {
+        if(_lowered)
+        {
+            setrlimit(RLIMIT_NOFILE, &_original);
+        }
+    }
+    ScopedSoftDescriptorLimit(const ScopedSoftDescriptorLimit&) = delete;
+    ScopedSoftDescriptorLimit& operator=(const ScopedSoftDescriptorLimit&) = delete;
+
+    bool lowered() const
+    {
+        return _lowered;
+    }
+};
+
+/// Lowers the soft descriptor limit to the handles open now plus 30 and walks @p root; the
+/// limit is restored when the walk returns or throws. Returns 0 only if every level's file was
+/// found: 1 when some were found but not all of them, 2 when the walk stopped short of
+/// WALK_DEPTH files, 3 when the limit could not be read or set.
+int walkWithTightHandleLimit(const std::filesystem::path& root)
 {
     // Counting /proc/self/fd opens a handle of its own, which is gone by the time the limit
     // is set, hence the subtraction.
@@ -7628,10 +7662,10 @@ void buildNestedLevels(const std::filesystem::path& root)
         }
         --openHandles;
     }
-    const rlimit limit{openHandles + 30, openHandles + 30};
-    if(setrlimit(RLIMIT_NOFILE, &limit) != 0)
+    const ScopedSoftDescriptorLimit limit(openHandles + 30);
+    if(!limit.lowered())
     {
-        std::exit(3);
+        return 3;
     }
 
     std::vector<std::pair<std::filesystem::path, const detail::FileType*>> files;
@@ -7649,9 +7683,23 @@ void buildNestedLevels(const std::filesystem::path& root)
     }
     if(names == expected && files.size() == expected.size())
     {
-        std::exit(0);
+        return 0;
     }
-    std::exit(files.size() < expected.size() ? 2 : 1);
+    return files.size() < expected.size() ? 2 : 1;
+}
+
+/// Death-test child body. The threadsafe style re-runs the test body from its first line in
+/// the child, so the child builds, walks and removes its own tree inside the statement.
+/// _Exit skips the exit handlers and the leak check at exit, which the verdict does not need.
+[[noreturn]] void walkOwnTreeAndExit()
+{
+    int verdict = 3;
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
+        buildNestedLevels(dir.path());
+        verdict = walkWithTightHandleLimit(dir.path());
+    }
+    std::_Exit(verdict);
 }
 
 /// Makes a directory readable again on scope exit so ScopedDirectory can delete it.
@@ -7678,22 +7726,22 @@ public:
 // The suite name ends in Death rather than DeathTest because hipDNN's test-name validator
 // reserves "Test" for the leading keyword.
 // A walk that keeps one directory handle open per level runs out of descriptors a few
-// dozen levels down. The limit is the handles open at the start of the child plus 30, and
-// the tree is 100 levels deep: that walk is cut short, while one that holds a single
+// dozen levels down. The child lowers its soft limit to the handles it has open plus 30,
+// and the tree is 100 levels deep: that walk is cut short, while one that holds a single
 // handle at a time needs base + 1. Descriptors inherited above base + 30 raise the
-// effective limit, so the depth leaves room for dozens of them.
+// effective limit, so the depth leaves room for dozens of them. The child is exec'd rather
+// than forked: a forked child of a process that has started the HIP runtime hangs, or
+// reports that runtime's allocations as leaks at exit.
 TEST(TestDescriptorLoaderDeath, WalkIsNotBoundedByOpenDirectoryHandles)
 {
-    GTEST_FLAG_SET(death_test_style, "fast");
-    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("deep_walk"));
-    buildNestedLevels(dir.path());
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
 
     // EXPECT_EXIT expands to a switch over AssumeRole() carrying no default label. The
     // diagnostic is attributed to this expansion site rather than to the GoogleTest
     // header, so -isystem does not suppress it and -Werror makes it fatal.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wswitch-default"
-    EXPECT_EXIT(walkWithTightHandleLimit(dir.path()), ::testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(walkOwnTreeAndExit(), ::testing::ExitedWithCode(0), "");
 #pragma clang diagnostic pop
 }
 

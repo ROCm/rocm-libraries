@@ -9,6 +9,7 @@ Documentation for rocSPARSE is available at
 * The `rocsparse_error* p_error` arguments are now documented as reserved for future use. No routine writes an error descriptor so far, but the previous documentation said that one was created when the returned status was not `rocsparse_status_success`, and that is now corrected.
 
 ### Resolved issues
+* Fixed `rocsparse_set_identity_permutation` not validating its arguments. It returned `rocsparse_status_success` for an empty call (`n = 0`) with a null handle, and it dereferenced a null handle, wrote through a null `p`, or launched a kernel with a negative size for a nonempty or negative `n`. It now returns `rocsparse_status_invalid_handle`, `rocsparse_status_invalid_size`, `rocsparse_status_invalid_pointer`, or `rocsparse_status_invalid_value` (for an invalid `indextype`) as documented, matching `rocsparse_create_identity_permutation`.
 * Fixed `rocsparse_spmm` for BSR matrices with `trans_B` set to `rocsparse_operation_conjugate_transpose` and a block dimension of 2 or more. The kernels computed `A * B^T` instead of `A * B^H` because they did not conjugate `B`. Block dimension 1 was not affected.
 * Fixed `rocsparse_Xgebsr2gebsc` writing through a null `bsc_col_ptr` when the matrix has block rows and block columns but no stored blocks (`mb > 0`, `nb > 0`, `nnzb == 0`). The quick return for this case launched a kernel that filled `bsc_col_ptr` with `idx_base` without checking the pointer. It now skips the fill for a null `bsc_col_ptr` and returns `rocsparse_status_success`, as it already did for `mb == 0` or `nb == 0` and as cuSPARSE does. The documentation now states that the array arguments and `temp_buffer` may be null when `mb`, `nb`, or `nnzb` is zero.
 * Fixed `rocsparse_spildlt0` returning an incorrect factor without an error for a CSR matrix with 32-bit row offsets and 64-bit column indices when a row has more than 512 non-zeros. The kernel for long rows read the 64-bit column indices as 32-bit.
@@ -28,6 +29,7 @@ Documentation for rocSPARSE is available at
   * A block dimension so large that `n + block_dim - 1` overflows 64-bit arithmetic now returns `rocsparse_status_invalid_size`.
   * The analysis no longer leaks its workspace when a reduction step fails, and uses the handle buffer when it is large enough.
   * The analysis of a dense matrix with no rows returned `rocsparse_status_internal_error`. It now sets `ell_cols` to 0 and returns `rocsparse_status_success`.
+* Fixed `rocsparse_Xdoti`, `rocsparse_Xdotci`, and `rocsparse_spvv`, which hung or read out of bounds with 32-bit indices when `nnz` was close to `2^31`: above 2,147,352,576 for `rocsparse_Xdoti` and above 2,147,418,112 for `rocsparse_Xdotci`. `rocsparse_spvv` uses the same kernels. The grid-stride index is now computed in 64-bit arithmetic.
 
 ## (Unreleased) rocSPARSE 5.3.0
 
