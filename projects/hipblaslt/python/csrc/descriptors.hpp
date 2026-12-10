@@ -33,6 +33,8 @@ namespace hipblaslt_py
         }
         // Raises HipblasLtError on a closed handle, so a call can't reach hipBLASLt with it.
         hipblasLtHandle_t raw() const;
+        // Handles created and not yet destroyed, for the leak test.
+        static int live();
 
     private:
         hipblasLtHandle_t h_ = nullptr;
