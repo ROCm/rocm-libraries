@@ -146,6 +146,8 @@ SECRET_VALUES = "secret_values"
 NOT_CARRIED = {
     "features.review_automation.skills_folder": "the host reads the folder: the first start and each apply put its "
     "files in the settings volume beside the layer, and the session's render lays them over the package's",
+    "host.network.subnet": "docker reads it on the host: docker/compose.override.yaml gives the container's network "
+    "that range",
 }
 
 

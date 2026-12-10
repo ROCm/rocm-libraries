@@ -5,8 +5,8 @@
 key. Production runs the package's earlier layout in its container: its settings are the work volume's config.json,
 its Claude settings and key the secret claude_env.
 
-  python3 tools/translate_production.py --container NAME (--out FILE | --report-only)
-  python3 tools/translate_production.py --container NAME --round-trip [--agreed FILE] [--out FILE]
+  python3 tools/translate_production.py --container NAME --subnet RANGE (--out FILE | --report-only)
+  python3 tools/translate_production.py --container NAME --subnet RANGE --round-trip [--agreed FILE] [--out FILE]
 
 Run it on production's host, from this package's folder. It runs a one-off container of NAME's own image, never
 pulled, with no network and no log, its root read-only, as the monitor's user with no capability: NAME's work and
@@ -40,8 +40,10 @@ runs the command again; a container it could not remove is named in the fix, `do
 production with one CPU's time and ONE_OFF_MEMORY at most (ONE_OFF_CPUS); one killed (exit KILLED), as it is at that
 memory limit, is an ERROR that names the limit.
 
-- `translate(config, claude_env) -> Translation(deploy_file, report)`: the translation, pure. CONFIG is config.json's
-  data, CLAUDE_ENV its shape (claude_env_shape.Shape); it reads nothing else but this package's own files (the schema
+- `translate(config, claude_env, subnet="") -> Translation(deploy_file, report)`: the translation, pure. CONFIG is
+  config.json's data, CLAUDE_ENV its shape (claude_env_shape.Shape), SUBNET the range of the container's network
+  (--subnet), which config.json has none of: without it, the file's own check stops the translation at
+  host.network.subnet, its fix to give --subnet. It reads nothing else but this package's own files (the schema
   and config.defaults.json), and writes nothing. DEPLOY_FILE is the file's text as `rkmon migrate` writes one
   (settings_file.dump): every value production has, defaults included, each at the key whose `x-internal` names it,
   and the keys in SPECIAL by the rules of this module's functions; a feature that is off and keeps its defaults is
@@ -145,6 +147,11 @@ CLAUDE_CODE = "integrations.claude_code"
 CLAUDE_ENV = secrets_registry.CLAUDE_ENV
 # The tick interval: production keeps it under each key its x-internal names (`tick_interval`).
 TICK = "monitor.tick_interval_minutes"
+# The range of the container's network: config.json has none, so the command line gives it (SUBNET_OPTION), and a
+# stop's fix of it names that option on this tool's command line (COMMAND_LINE).
+SUBNET = "host.network.subnet"
+SUBNET_OPTION = "--subnet"
+COMMAND_LINE = "this tool's command line"
 # The team dashboard's page, as config.json names it: no deploy key has it, as the page is derived from the site folder.
 PAGE = "publish.html.dest"
 # The passes that always run, in the Claude session: (deploy key, its role to config.claude_model), the function that
@@ -181,6 +188,7 @@ SPECIAL = (
     "host.resources.ramdisk_gib",
     "host.users.monitor_uid",
     "host.users.monitor_gid",
+    SUBNET,
     *(f"{key}.{part}" for key, _m in CLAUDE_PASSES for part in ("model", "effort")),
     *(f"{key}.{part}" for key in OPTIONAL_PASSES for part in ("model", "effort")),
     f"{RA}.remote_gpu_tests.node.environment",
@@ -468,10 +476,13 @@ class Untranslatable(ValueError):
         super().__init__("; ".join(s.found for s in self.stops))
 
 
-def translate(config: dict, claude_env: claude_env_shape.Shape) -> Translation:
-    """Production's config.json data and claude_env's shape as a deploy settings file, and the report (the module's
-    docstring). Untranslatable when a setting cannot be carried."""
-    return _Translator(config, claude_env).run()
+def translate(
+    config: dict, claude_env: claude_env_shape.Shape, subnet: str = ""
+) -> Translation:
+    """Production's config.json data and claude_env's shape as a deploy settings file, with SUBNET the range of the
+    container's network, and the report (the module's docstring). Untranslatable when a setting cannot be carried.
+    """
+    return _Translator(config, claude_env, subnet).run()
 
 
 # --- words ------------------------------------------------------------------------------------------------------------
@@ -684,10 +695,11 @@ class _Translator:
     """One translation: production's configuration (renames.moves gives each older key its current name), the deploy
     values made from it, what the rules read, the stops and the report's lines."""
 
-    def __init__(self, raw, shape: claude_env_shape.Shape):
+    def __init__(self, raw, shape: claude_env_shape.Shape, subnet: str = ""):
         if not isinstance(raw, dict):
             raise ValueError(NOT_SETTINGS)
         self.raw = copy.deepcopy(raw)
+        self.subnet = subnet
         self.cfg, self.moved = renames.moves(self.raw)
         self.shape = shape
         self.schema = file_types.DEPLOY.load()
@@ -1110,7 +1122,8 @@ class _Translator:
     def host(self) -> None:
         """ramdisk_gib: the size (ramdisk.size_gb) while the switch (ramdisk.enabled) is true, else 0, the two keys of
         its x-internal; a user or group id by layout 1's rule (from_layout1.user_id): a blank one is null, and text of
-        digits a whole number."""
+        digits a whole number; the range of the container's network, --subnet's (SUBNET), as config.json has none.
+        """
         switch, size_key = self.internal("host.resources.ramdisk_gib")
         enabled, size = self.take(switch), self.take(size_key)
         gib = _whole(deployment.resources(self.cfg)["ramdisk_gb"])
@@ -1128,6 +1141,14 @@ class _Translator:
             if v is not MISSING:
                 # a value that is no id as it is, for the file's own check to judge
                 self.put(path, from_layout1.user_id(v))
+        self.came_from(SUBNET, SUBNET_OPTION, file=COMMAND_LINE)
+        if self.subnet:
+            self.put(SUBNET, self.subnet)
+            self.say(
+                READ,
+                f"{SUBNET_OPTION}: {SUBNET} {_shown(self.subnet)}, as {CONFIG_FILE} has no range for the container's "
+                "network",
+            )
 
     def resources(self) -> None:
         """The container's memory and its CPUs, which `carried` gives production's values, or the package's defaults
@@ -2767,12 +2788,13 @@ AGREED = "agreed differences"
 USAGE_ROW = "Usage"
 
 
-def _answer(config: dict, claude_env: claude_env_shape.Shape) -> dict:
-    """The translation as the one-off container prints it: {deploy_file, report, stops}, the file "" and the stops
-    named while a setting cannot be carried, each {found, fix}, the fix in its JSON form (checks.fix_to_json).
+def _answer(config: dict, claude_env: claude_env_shape.Shape, subnet: str = "") -> dict:
+    """The translation as the one-off container prints it, with SUBNET (translate's): {deploy_file, report, stops}, the
+    file "" and the stops named while a setting cannot be carried, each {found, fix}, the fix in its JSON form
+    (checks.fix_to_json).
     """
     try:
-        done = translate(config, claude_env)
+        done = translate(config, claude_env, subnet)
     except Untranslatable as exc:
         stops = [
             {"found": s.found, "fix": checks.fix_to_json(s.fix)} for s in exc.stops
@@ -2781,17 +2803,19 @@ def _answer(config: dict, claude_env: claude_env_shape.Shape) -> dict:
     return {"deploy_file": done.deploy_file, "report": done.report, "stops": []}
 
 
-def _round_trip(config: dict, claude_env: claude_env_shape.Shape, step=None) -> dict:
+def _round_trip(
+    config: dict, claude_env: claude_env_shape.Shape, step=None, subnet: str = ""
+) -> dict:
     """The round trip as the one-off container prints it: `_answer`'s object with its file "", as the round trip
     writes none, and, when no setting stops the translation, DIFFERENCES (round_trip.to_json) and USAGE, the usage
     they price: {root, records, days}, ROOT the folder of the monitor's transcripts as today's code finds it
     (spend.projects_root), DAYS the week priced (round_trip.week_of), RECORDS the number of runs and turns recorded on
     those days. The scan's cache goes in a temporary folder: in the one-off container, its /tmp, as all else is
-    read-only. STEP, when given, is called with the name of each step (TRIP_STEPS) as it begins.
+    read-only. STEP, when given, is called with the name of each step (TRIP_STEPS) as it begins. SUBNET: translate's.
     """
     if step is not None:
         step("translate")
-    done = _answer(config, claude_env)
+    done = _answer(config, claude_env, subnet)
     if done["stops"]:
         return done
     values = settings_file.loads(done["deploy_file"], file_types.DEPLOY).values
@@ -2831,8 +2855,9 @@ def _number(text: str) -> float:
     return value
 
 
-def _inside(trip: bool = False) -> int:
-    """In the one-off container: translate config.json and claude_env's shape, and print `_answer` as one JSON object;
+def _inside(trip: bool = False, subnet: str = "") -> int:
+    """In the one-off container: translate config.json and claude_env's shape, with SUBNET (--subnet's), and print
+    `_answer` as one JSON object;
     with TRIP, run the round trip, each step announced on stderr as it begins (`_announce`), and print
     `_round_trip`'s. What cannot be read is one line on stderr, the last, never a value (exit 1); a number JSON has
     not (NaN, Infinity, or one too large) is not read.
@@ -2863,7 +2888,9 @@ def _inside(trip: bool = False) -> int:
         return 1
     try:
         out = json.dumps(
-            _round_trip(raw, shape, _announce) if trip else _answer(raw, shape)
+            _round_trip(raw, shape, _announce, subnet)
+            if trip
+            else _answer(raw, shape, subnet)
         )
     except Exception as exc:
         # a fault of this code: where it is, never what production's values are
@@ -3321,10 +3348,16 @@ def main(argv=None) -> int:
         help="with --round-trip: the differences the owner agreed, as rows in the list's form "
         "(tools/round_trip.py); yours only",
     )
+    ap.add_argument(
+        SUBNET_OPTION,
+        metavar="RANGE",
+        default="",
+        help=f"{SUBNET} in the file: the range of the container's network, which {CONFIG_FILE} has none of",
+    )
     ap.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.inside:
-        return _inside(a.round_trip)
+        return _inside(a.round_trip, a.subnet)
     if not a.container or not (a.out or a.report_only or a.round_trip):
         ap.error("give --container NAME, and --out FILE, --report-only or --round-trip")
     if a.out and a.report_only:
@@ -3397,7 +3430,11 @@ def _with_container(a, typed: tuple) -> int:
         user = monitor_user(info.get("ids"))
     except ValueError as exc:
         return outcome.finish("ERROR", f"the container {a.container}'s {exc}")
-    inside = ("--inside", "--round-trip") if a.round_trip else ("--inside",)
+    inside = (
+        "--inside",
+        *(("--round-trip",) if a.round_trip else ()),
+        *((SUBNET_OPTION, a.subnet) if a.subnet else ()),
+    )
     seconds = ROUND_TRIP_SECONDS if a.round_trip else RUN_SECONDS
     again = _again(typed)
     with tempfile.TemporaryDirectory(prefix="translate_production-") as private:

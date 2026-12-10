@@ -152,7 +152,7 @@ repository:
   # this branch. Example: "main". Default: "develop".
   base_branch: "develop"
 
-# Host: how much of this host the container may use, and which user it runs as.
+# Host: how much of this host the container may use, its network's addresses, and which user it runs as.
 host:
   # Resources: the container's share of this host. QUICK_DEPLOY_GUIDE.md, "Machine sizing", helps you choose.
   resources:
@@ -163,6 +163,13 @@ host:
     # A RAM disk that makes reviews and builds faster, in GiB. It is part of memory_gib. Allow about 1.5 GiB for each
     # review and 2 GiB for each build that run at the same time. 0: no RAM disk. Default: 0.
     ramdisk_gib: 0
+  # Network: the container's network on this host.
+  network:
+    # The addresses the container's network takes on this host: a private IPv4 range in CIDR form, inside 10.0.0.0/8,
+    # 172.16.0.0/12 or 192.168.0.0/16, with a prefix length from 16 to 28. Left to itself, Docker picks a range that
+    # can overlap your company's internal addresses, so ask your network team for a free one. Example:
+    # "192.168.240.0/24". Required.
+    subnet: "<subnet>"
   # Users: the user and group the monitor runs as inside the container.
   users:
     # The user id, 1000 or more, other than 65534, the system's "nobody" user, and none of the package's own users'
@@ -519,7 +526,7 @@ repository:
   # this branch. Example: "main". Default: "develop".
   base_branch: "develop"
 
-# Host: how much of this host the container may use, and which user it runs as.
+# Host: how much of this host the container may use, its network's addresses, and which user it runs as.
 host:
   # Resources: the container's share of this host. QUICK_DEPLOY_GUIDE.md, "Machine sizing", helps you choose.
   resources:
@@ -530,6 +537,13 @@ host:
     # A RAM disk that makes reviews and builds faster, in GiB. It is part of memory_gib. Allow about 1.5 GiB for each
     # review and 2 GiB for each build that run at the same time. 0: no RAM disk. Default: 0.
     ramdisk_gib: 0
+  # Network: the container's network on this host.
+  network:
+    # The addresses the container's network takes on this host: a private IPv4 range in CIDR form, inside 10.0.0.0/8,
+    # 172.16.0.0/12 or 192.168.0.0/16, with a prefix length from 16 to 28. Left to itself, Docker picks a range that
+    # can overlap your company's internal addresses, so ask your network team for a free one. Example:
+    # "192.168.240.0/24". Required.
+    subnet: "<subnet>"
   # Users: the user and group the monitor runs as inside the container.
   users:
     # The user id, 1000 or more, other than 65534, the system's "nobody" user, and none of the package's own users'
@@ -836,7 +850,7 @@ repository:
   # this branch. Example: "main". Default: "develop".
   base_branch: "develop"
 
-# Host: how much of this host the container may use, and which user it runs as.
+# Host: how much of this host the container may use, its network's addresses, and which user it runs as.
 host:
   # Resources: the container's share of this host. QUICK_DEPLOY_GUIDE.md, "Machine sizing", helps you choose.
   resources:
@@ -847,6 +861,13 @@ host:
     # A RAM disk that makes reviews and builds faster, in GiB. It is part of memory_gib. Allow about 1.5 GiB for each
     # review and 2 GiB for each build that run at the same time. 0: no RAM disk. Default: 0.
     ramdisk_gib: 0
+  # Network: the container's network on this host.
+  network:
+    # The addresses the container's network takes on this host: a private IPv4 range in CIDR form, inside 10.0.0.0/8,
+    # 172.16.0.0/12 or 192.168.0.0/16, with a prefix length from 16 to 28. Left to itself, Docker picks a range that
+    # can overlap your company's internal addresses, so ask your network team for a free one. Example:
+    # "192.168.240.0/24". Required.
+    subnet: "<subnet>"
   # Users: the user and group the monitor runs as inside the container.
   users:
     # The user id, 1000 or more, other than 65534, the system's "nobody" user, and none of the package's own users'
@@ -1083,7 +1104,7 @@ repository:
   # this branch. Example: "main". Default: "develop".
   base_branch: "develop"
 
-# Host: how much of this host the container may use, and which user it runs as.
+# Host: how much of this host the container may use, its network's addresses, and which user it runs as.
 host:
   # Resources: the container's share of this host. QUICK_DEPLOY_GUIDE.md, "Machine sizing", helps you choose.
   resources:
@@ -1094,6 +1115,13 @@ host:
     # A RAM disk that makes reviews and builds faster, in GiB. It is part of memory_gib. Allow about 1.5 GiB for each
     # review and 2 GiB for each build that run at the same time. 0: no RAM disk. Default: 0.
     ramdisk_gib: 0
+  # Network: the container's network on this host.
+  network:
+    # The addresses the container's network takes on this host: a private IPv4 range in CIDR form, inside 10.0.0.0/8,
+    # 172.16.0.0/12 or 192.168.0.0/16, with a prefix length from 16 to 28. Left to itself, Docker picks a range that
+    # can overlap your company's internal addresses, so ask your network team for a free one. Example:
+    # "192.168.240.0/24". Required.
+    subnet: "<subnet>"
   # Users: the user and group the monitor runs as inside the container.
   users:
     # The user id, 1000 or more, other than 65534, the system's "nobody" user, and none of the package's own users'

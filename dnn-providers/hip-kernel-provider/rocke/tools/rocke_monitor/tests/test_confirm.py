@@ -77,7 +77,10 @@ BASE = {
         "folder": "widgets/rocke",
         "scope_labels": ["widgets"],
     },
-    "host": {"users": {"monitor_uid": 4242, "monitor_gid": 4343}},
+    "host": {
+        "network": {"subnet": "192.168.240.0/24"},
+        "users": {"monitor_uid": 4242, "monitor_gid": 4343},
+    },
     "features": {
         "review_automation": {
             "enabled": True,

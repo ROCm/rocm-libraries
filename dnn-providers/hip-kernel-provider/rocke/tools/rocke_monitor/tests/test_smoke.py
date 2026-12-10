@@ -83,6 +83,7 @@ from rkmon_lib import (  # noqa: E402
     file_types,
     gh,
     identity,
+    net_range,
     one_time_move,
     registry,
     settings_file,
@@ -298,7 +299,10 @@ class TestTheImageStagesDeployment(unittest.TestCase):
         monitor = container_layout.MONITOR
         self.assertEqual(
             values["host"],
-            {"users": {"monitor_uid": monitor.uid, "monitor_gid": monitor.gid}},
+            {
+                "network": {"subnet": stages.SUBNET},
+                "users": {"monitor_uid": monitor.uid, "monitor_gid": monitor.gid},
+            },
         )
         moved = stages.deploy_values(19001)
         url = moved["model_bindings"]["worker"].pop("base_url")
@@ -2228,6 +2232,181 @@ class TestTheDeployPathsReaders(unittest.TestCase):
         self.assertEqual(got, {"unread": "Expecting value: line 1 column 1 (char 0)"})
         self.assertEqual(len(reads), 3)
         ready.assert_not_called()
+
+
+class TestTheDeployPathsNetwork(unittest.TestCase):
+    """The deploy-path stage's network (stage_deploy_path.py DeployPath.make_network): made with a range of its own,
+    192.168.N.0/24, never one a route of this host's overlaps (deployment.host_routes), the next one tried only while
+    the engine refuses one because another network overlaps it; RuntimeError on any other refusal, and after SUBNETS
+    tries."""
+
+    OVERLAP = (
+        "Error response from daemon: Pool overlaps with other one on this address space"
+    )
+
+    def path(self, refusals: int, routes=(), refusal: str = OVERLAP):
+        t = stage_deploy_path.DeployPath(
+            "docker",
+            "rocke-monitor:l2test-unit",
+            str(ROOT),
+            "l2test-unit",
+            [],
+            mock.Mock(),
+        )
+        self.addCleanup(t.top.rmdir)
+        calls = []
+
+        def docker(*args, **_how):
+            calls.append(args)
+            if len(calls) <= refusals:
+                return 1, refusal
+            return 0, "0123456789ab"
+
+        found = [net_range.Route(net_range.parse(r), "eth0") for r in routes]
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(t, "docker", side_effect=docker))
+        stack.enter_context(
+            mock.patch("rkmon_lib.deployment.host_routes", return_value=found)
+        )
+        return t, calls, stack
+
+    def test_the_first_range_the_engine_takes(self):
+        t, calls, patched = self.path(refusals=2)
+        with patched:
+            t.make_network("com.docker.compose.project")
+        tried = [c[c.index("--subnet") + 1] for c in calls]
+        self.assertEqual(len(tried), 3)
+        self.assertEqual(len(set(tried)), 3)
+        for subnet in tried:
+            self.assertRegex(subnet, r"^192\.168\.\d{1,3}\.0/24$")
+        self.assertEqual(t.subnet, tried[-1])
+        self.assertEqual(calls[-1][-1], t.network)
+        self.assertIn(f"com.docker.compose.project={t.scope}", calls[-1])
+        self.assertIn("--internal", calls[-1])
+
+    def test_no_range_free(self):
+        t, calls, patched = self.path(refusals=stage_deploy_path.SUBNETS)
+        with patched, self.assertRaisesRegex(RuntimeError, "no free range"):
+            t.make_network("com.docker.compose.project")
+        self.assertEqual(len(calls), stage_deploy_path.SUBNETS)
+        self.assertEqual(t.subnet, "")
+
+    def test_no_range_this_host_routes(self):
+        # 192.168.0.0/17, /18 and /19 leave 192.168.224.0/24 to 192.168.255.0/24, SUBNETS of them
+        routes = ("192.168.0.0/17", "192.168.128.0/18", "192.168.192.0/19")
+        t, calls, patched = self.path(stage_deploy_path.SUBNETS, routes)
+        with patched, self.assertRaisesRegex(RuntimeError, "no free range"):
+            t.make_network("com.docker.compose.project")
+        tried = {int(c[c.index("--subnet") + 1].split(".")[2]) for c in calls}
+        self.assertEqual(tried, set(range(224, 256)))
+
+    def test_no_range_when_this_host_routes_them_all(self):
+        t, calls, patched = self.path(0, ("192.168.0.0/16",))
+        with patched, self.assertRaisesRegex(RuntimeError, "this host routes"):
+            t.make_network("com.docker.compose.project")
+        self.assertEqual(calls, [])
+
+    def test_another_refusal_is_not_tried_again(self):
+        t, calls, patched = self.path(1, refusal="permission denied")
+        with patched, self.assertRaisesRegex(
+            RuntimeError, "exited 1: permission denied"
+        ):
+            t.make_network("com.docker.compose.project")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(t.subnet, "")
+
+
+class TestTheDeployPathsDockerCallsBeforeConfirm(unittest.TestCase):
+    """The deploy-path stage's rule on the docker commands before confirm (stage_deploy_path.before_confirm_findings),
+    on the guard's log: a listing filtered exactly on the deployment's own name, the engine's own questions, and
+    check's read of every network's ranges (network ls, network inspect) pass; any other command that names an object,
+    or lists without that filter, is a finding; after confirm, nothing is."""
+
+    OWN = "l2test-unit-deploy-path"
+    MARKS = [
+        (0.5, "./rkmon check --settings x"),
+        (10.0, "./rkmon confirm --settings x --yes"),
+    ]
+
+    def row(self, t, verdict, *argv, names=()):
+        command = " ".join(argv[:2] if argv[0] == "network" else argv[:1])
+        return {
+            "t": t,
+            "argv": list(argv),
+            "verdict": verdict,
+            "names": [list(n) for n in names],
+            "command": command,
+        }
+
+    def found(self, *rows) -> list:
+        return stage_deploy_path.before_confirm_findings(
+            list(rows), self.MARKS, self.OWN
+        )
+
+    def test_check_s_reads_pass(self):
+        label = f"label=com.docker.compose.project={self.OWN}"
+        self.assertEqual(
+            self.found(
+                self.row(
+                    1,
+                    "narrowed",
+                    "ps",
+                    "-a",
+                    "--filter",
+                    label,
+                    names=[("project", self.OWN)],
+                ),
+                self.row(2, "narrowed", "network", "ls", "--quiet", "--no-trunc"),
+                self.row(
+                    3,
+                    "pass",
+                    "network",
+                    "inspect",
+                    "0123456789ab",
+                    names=[("network", "0123456789ab")],
+                ),
+                self.row(4, "pass", "version"),
+            ),
+            [],
+        )
+
+    def test_other_commands_are_findings(self):
+        found = self.found(
+            self.row(1, "narrowed", "ps", "-a"),
+            self.row(
+                2,
+                "pass",
+                "inspect",
+                "other-rkmon-1",
+                names=[("container", "other-rkmon-1")],
+            ),
+            self.row(
+                3,
+                "pass",
+                "network",
+                "rm",
+                "0123456789ab",
+                names=[("network", "0123456789ab")],
+            ),
+            self.row(
+                4,
+                "pass",
+                "network",
+                "create",
+                "x_default",
+                names=[("network", "x_default")],
+            ),
+        )
+        self.assertEqual(len(found), 4, found)
+        self.assertIn("docker network rm 0123456789ab", found[2])
+
+    def test_after_confirm_nothing_is(self):
+        self.assertEqual(
+            self.found(
+                self.row(11, "pass", "network", "rm", "x", names=[("network", "x")])
+            ),
+            [],
+        )
 
 
 class TestTheDeployPathsCommandsInItsContainer(unittest.TestCase):

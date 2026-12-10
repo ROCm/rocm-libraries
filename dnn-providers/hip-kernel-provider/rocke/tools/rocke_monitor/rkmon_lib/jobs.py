@@ -18,8 +18,8 @@ too.
 
 A job gets gh.job_env: no GitHub login but the read one, no token and no atlassian CLI settings; one that asks no
 model (every kind but MODEL_KINDS) no model or Claude credential either. In the container the PR-code commands of a job
-that runs a PR's code (PR_CODE_KINDS) run in PR runners' slots (rkmon_lib/prcode.py), which `kill` frees: every process
-in them stopped through the launcher.
+that runs a PR's code (`pr_code`: PR_CODE_KINDS and the PR-code kinds plug-ins add) run in PR runners' slots
+(rkmon_lib/prcode.py), which `kill` frees: every process in them stopped through the launcher.
 
 A job keeps running in its own session after the rk command that started it ends. Status comes from the pid and the
 rc file. A job whose process is gone without an rc was killed ("lost"), for example by memory pressure or the
@@ -38,10 +38,11 @@ import signal
 import subprocess
 import time
 
-from . import gh, idle
+from . import extensions, gh, idle
 from .store import minutes_since, now
 
-# The jobs that build or run a PR's code, whose PR-code commands `kill` stops through the launcher.
+# The core's jobs that build or run a PR's code, whose PR-code commands `kill` stops through the launcher; a plug-in adds
+# its own (pr_code).
 PR_CODE_KINDS = ("checks", "gate", "batch", "sanity", "bisect", "drift")
 # The jobs that ask a model (the reviewer model's worker, the first pass, the drafts and the shadow ones, the offload's
 # passes, the code quality pass, a role's run): only they get the model credentials (gh.job_env `model`), which a host's
@@ -55,6 +56,13 @@ META_KEYS = {
     "timeout_min",
 }  # a job's meta has these keys (start): how `referenced` finds one
 JOB_ENV = "RKMON_JOB"  # every job process carries its job's folder, so a stray is known as ours after its leader
+
+
+def pr_code(kind: str) -> bool:
+    """Whether jobs of KIND build or run a PR's code: one of PR_CODE_KINDS, or a kind a plug-in registers as one
+    (rkmon_lib/extensions.py, `job_kinds`)."""
+    added = extensions.entries("job_kinds").get(kind)
+    return kind in PR_CODE_KINDS or bool(added and added.pr_code)
 
 
 def _dir(store, job_id: str) -> pathlib.Path:
@@ -254,7 +262,7 @@ def kill(store, job: dict, grace_s: float = KILL_GRACE_S) -> None:
         if not pids:
             break
         hard += terminate(pids, grace_s)
-    if job.get("kind", "checks") in PR_CODE_KINDS:
+    if pr_code(job.get("kind", "checks")):
         # In the container its PR code ran in PR runners' slots, whose processes this user cannot signal: the slots its
         # processes took are freed (every process stopped by the launcher; a slot kept for its review stays kept).
         from . import prcode

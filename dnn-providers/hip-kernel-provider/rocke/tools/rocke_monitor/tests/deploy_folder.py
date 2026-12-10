@@ -11,11 +11,12 @@
   (docker/.env, the compose override, the host's records, a certificate), and the copy the test's to change.
 - `write_settings(path, port, ...)`: a deploy settings file at PATH, yours only, as settings_file.dump writes it: the
   container NAME, the admin dashboard on PORT, `features` over FEATURES (a feature that is off as its switch alone),
-  `integrations` over the GitHub CLI's login name, `bindings` its model_bindings, then the text `more` (a part the
-  writer does not write).
+  `integrations` over the GitHub CLI's login name, `bindings` its model_bindings, the container's network on SUBNET,
+  then the text `more` (a part the writer does not write).
 - `HOST_SIZE`: the environment that gives docker/rkmon a host of HOST_MEMORY_GIB GiB of memory and HOST_CPUS
   CPUs (deployment.host_size), room for the container's share write_settings gives it by default, so no test
-  depends on the machine it runs on.
+  depends on the machine it runs on. `HOST_ROUTES`: the environment that gives docker/rkmon a host with no route
+  (deployment.host_routes reads an empty table), so no range of this machine's routes overlaps SUBNET.
 - `confirm(package_dir, path, home) -> records.Confirmed`: the settings file PATH confirmed in the package folder's
   records, as `rkmon confirm` records it for a user whose home folder is HOME.
 - `plan(package_dir, path) -> deploy_plan.DeployPlan`: what the confirmed settings file PATH makes, as the first
@@ -90,6 +91,8 @@ from rkmon_lib.confirm import CODE_PROBE  # noqa: E402
 
 # The container name of the deploy settings the tests write: its compose project too.
 NAME = "rkmon-test"
+# The address range of the container's network in the deploy settings the tests write: an example private range
+SUBNET = "192.168.240.0/24"
 # The volumes docker/compose.yaml declares, its last top-level key, by their keys there, in its order; their names in
 # NAME's compose project
 (_DECLARED,) = re.findall(
@@ -101,6 +104,7 @@ VOLUMES = tuple(f"{NAME}_{key}" for key in VOLUME_KEYS)
 # The host the tests give docker/rkmon (HOST_SIZE): its memory in GiB and its CPUs
 HOST_MEMORY_GIB, HOST_CPUS = 64, 16
 HOST_SIZE = {"RKMON_HOST_SIZE": f"{HOST_MEMORY_GIB},{HOST_CPUS}"}
+HOST_ROUTES = {"RKMON_HOST_ROUTES": os.devnull}
 # The features of the deploy settings file the tests write, as a deployment starts: review automation and the
 # merge queue in prototype, the admin dashboard on, the rest off.
 FEATURES = {
@@ -187,6 +191,7 @@ def write_settings(
     more="",
     integrations=None,
     cpus=2,
+    subnet=SUBNET,
 ) -> None:
     """The deploy settings file at PATH: see the module's docstring."""
     image_part = {"tag": image_tag}
@@ -209,6 +214,7 @@ def write_settings(
                 "memory_gib": memory_gib,
                 "ramdisk_gib": ramdisk_gib,
             },
+            "network": {"subnet": subnet},
             "users": {"monitor_uid": 4242, "monitor_gid": 4343},
         },
         "features": folded(merged(merged(FEATURES, admin), features or {})),

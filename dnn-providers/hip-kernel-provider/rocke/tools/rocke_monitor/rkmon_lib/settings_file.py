@@ -52,7 +52,8 @@ A file type is one header kind and its schema; a document is one file's values.
   naming the document's file. The steps' `Moved` notes are the document's MOVES; every note comes back as plain
   text.
 - `validate(doc) -> list[Check]`: the schema (types, values, forms, bounds, unknown keys with the closest known key,
-  and missing keys: a required one, of a section the file has, or one Required when its feature is on, while that
+  and missing keys: a required one, of a section the file has (a required section that itself requires keys, by
+  those keys, each a row of its own), or one Required when its feature is on, while that
   feature is on, unless it has a default or a blank; none in a section nothing reads), then the placeholders (`<...>`
   left in a value: FAIL, with where the value comes from; left in a map entry's name: FAIL, rename it; what holds one
   has that row alone: no row for a value's type, value, form or bounds, whatever its key's type, nor for a name the
@@ -213,6 +214,10 @@ a name of this one that starts with "_", the tests aside: what one needs gets a 
   which reads it again (Fixes; OLDER: a file migrate reads); FILE stays as it is when PATH is None.
 - `source_of(node) -> Described`: where the value of the key whose schema is NODE comes from, as an edit's value says
   it (Fixes): its `x-source`, else what the key takes.
+- `required_keys(root) -> [(key, node)]`: the keys every file of the schema ROOT sets, each dotted with its schema:
+  each key a section lists in `required` that is no section itself, from the top through the required sections
+  alone ($refs followed), the header's keys (HEADER_KEYS) aside, as a document's values hold none; in the schema's
+  order.
 - `shown_value(value) -> str`: VALUE as messages show it: as JSON writes it (text in double quotes), a value as
   written (answers.Plain) as it is, and a list or a mapping by what it is ("a list", "a mapping").
 
@@ -1612,6 +1617,28 @@ def source_of(node) -> Described:
     return Described(str(node.get("x-source") or "").strip() or _what(node))
 
 
+def required_keys(root: dict) -> list:
+    """The keys every file of the schema ROOT sets, with their schemas: see the module's docstring."""
+    out = []
+
+    def walk(node, path: str, depth: int) -> None:
+        node = _deref(root, node)
+        if not isinstance(node, Mapping) or depth > 32:
+            return
+        properties = node.get("properties") or {}
+        for k in node.get("required") or ():
+            child = _deref(root, properties.get(k))
+            if not isinstance(child, Mapping) or (not path and k in HEADER_KEYS):
+                continue
+            if _is_section(child):
+                walk(child, _join(path, k), depth + 1)
+            else:
+                out.append((_join(path, k), child))
+
+    walk(root, "", 0)
+    return out
+
+
 @functools.lru_cache(maxsize=None)
 def schema_pattern(text: str) -> re.Pattern:
     """A schema's pattern TEXT as JSON Schema reads it: see the module's docstring."""
@@ -1901,8 +1928,12 @@ class _Checker:
         ]
         for k in required:
             if k not in value:
-                key = _join(path, k)
-                self.fail(key, "missing", self.edit(key, source_of(props.get(k))))
+                key, child = _join(path, k), _deref(self.root, props.get(k))
+                if _is_section(child) and child.get("required"):
+                    # named by the keys it requires, each with where its value comes from
+                    self.mapping(child, {}, key)
+                else:
+                    self.fail(key, "missing", self.edit(key, source_of(child)))
         for k, child in props.items():
             if k in value or k in required or (not path and k in HEADER_KEYS):
                 continue

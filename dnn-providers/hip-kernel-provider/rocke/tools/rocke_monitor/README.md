@@ -1085,7 +1085,9 @@ ever in one: set them on the new machine (`rkmon login`, `rkmon secret`).
 - Moving an earlier monitor's state in, from a copy of its /work: `rkmon adopt --from DIR` (QUICK_DEPLOY_GUIDE.md);
   the deployment starts in standby.
 - From a monitor that runs in a container and keeps its settings in `config.json`: three runs of
-  `python3 tools/translate_production.py --container NAME`, each `PASSED` line naming the next run.
+  `python3 tools/translate_production.py --container NAME --subnet RANGE`, each `PASSED` line naming the next run.
+  RANGE is `host.network.subnet`, the private address range of the container's network, which `config.json` has none
+  of: ask your network team for a free one.
   1. `--report-only` prints what each of its settings becomes in a deploy settings file of layout 2
      (`schema_version: 2`, `schema/deploy_settings.schema.json`), and writes nothing. The report says what each rule
      did, where each key that is not carried goes, which logins and secrets the file's features need, and what the
@@ -2313,6 +2315,16 @@ stopped from Claude Code: `/rocke-monitor off` ends its loop and runs `rk pause`
 `rk --home DIR COMMAND` (or RKMON_HOME=DIR) runs with the home DIR. Otherwise the home is the toolkit's own folder when
 it has a config.json, else the folder the pointer file ~/.config/rkmon/home names. The toolkit's folder itself is never
 written.
+
+Test runs (the monitor's own runs of the repository's tests, off unless the settings turn them on; rkmon_lib/testruns/):
+  tests plan --context review|nightly|weekly [--pr N]   the context's plan as its plan hook gives it, and the
+                       runner each run would take, or why none can: for review, PR N merged with the base branch as
+                       the clone has them (nothing is fetched); for nightly and weekly, the base branch's tip
+  tests pins           each environment component's pins: the active one, the candidate, the runs that cite it
+  tests set-pin ENV COMPONENT VALUE   record VALUE as the candidate pin of COMPONENT in environment ENV
+  tests approve-pin ENV | tests decline-pin ENV   make ENV's candidate pins active, or drop them
+  tests repro RUN-ID TEST   rerun TEST of run RUN-ID on the runner it ran on, with the same commits and pins and the
+                       jobs it needs, in the foreground until it ends; then its failure stack and reproduce blocks
 ```
 
 <!-- END GENERATED: rk-commands -->
@@ -2408,11 +2420,13 @@ Every key of the deploy settings file but the model bindings, in the file's orde
 | `repository.scope_labels` | The labels that put a pull request in scope: the monitor works on every open pull request that has at least one of them. To see the repository's labels, run: gh label list -R \<org>/\<repo>. Example: \["my-project"]. Required. |
 | `repository.shared_label_folders` | Labels that several teams share, each with a folder. A pull request with one of these labels is in scope only if it also changes files in that label's folder. Write each one as "label": "folder", the folder from the repository's root. Example: {"needs-ci": "projects/my-project"}: a "needs-ci" pull request is in scope only if it changes files in projects/my-project. Default: none. |
 | `repository.base_branch` | The branch the repository's pull requests merge into. Where the guides and the monitor say "develop", they mean this branch. Example: "main". Default: "develop". |
-| **`host`** | Host: how much of this host the container may use, and which user it runs as. |
+| **`host`** | Host: how much of this host the container may use, its network's addresses, and which user it runs as. |
 | **`host.resources`** | Resources: the container's share of this host. QUICK_DEPLOY_GUIDE.md, "Machine sizing", helps you choose. |
 | `host.resources.cpus` | The number of CPUs the container may use. Default: 4. |
 | `host.resources.memory_gib` | The container's memory limit, in GiB. At least ramdisk_gib + 8. Default: 8. |
 | `host.resources.ramdisk_gib` | A RAM disk that makes reviews and builds faster, in GiB. It is part of memory_gib. Allow about 1.5 GiB for each review and 2 GiB for each build that run at the same time. 0: no RAM disk. Default: 0. |
+| **`host.network`** | Network: the container's network on this host. |
+| `host.network.subnet` | The addresses the container's network takes on this host: a private IPv4 range in CIDR form, inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, with a prefix length from 16 to 28. Left to itself, Docker picks a range that can overlap your company's internal addresses, so ask your network team for a free one. Example: "192.168.240.0/24". Required. |
 | **`host.users`** | Users: the user and group the monitor runs as inside the container. |
 | `host.users.monitor_uid` | The user id, 1000 or more, other than 65534, the system's "nobody" user, and none of the package's own users' (the GitHub writer's and the PR runners'). Default: null, which means your own user id on this host. |
 | `host.users.monitor_gid` | The group id, 1 or more: any group's, a system group's included, but none of the PR runners' groups'. Default: null, which means your own group id on this host. |
@@ -2751,6 +2765,20 @@ What the container publishes on the host, and the volumes it mounts (what is in 
 Docker names each volume after the compose project, `container.name`. The volumes stay when the container goes, unless
 `rkmon remove --delete-data` removes them.
 
+The container runs on the compose project's own network, `<container.name>_default`, in the address range
+`host.network.subnet` names, so Docker never picks one that can overlap your company's internal addresses: rkmon makes
+that network itself, with that range, before the deployment's first container (a login's one-off container in step 5
+included), and docker/compose.override.yaml names the range too. A command that would make a container while the
+network is not there and no range is known refuses, and says why. `rkmon check` and `rkmon confirm` refuse a range that
+another Docker network on this host overlaps, naming that network, and warn of one that a route of this host overlaps.
+When the network exists with another range, or docker compose made it (which would make it again with a range Docker
+picks once the override names none), `rkmon start`, `rkmon apply` and `rkmon rollback` say so in one line, remove the
+container (its volumes stay), remove that network, the one this deployment's compose label names, make it again with
+the range, and make the container again. A start whose container is joined to an earlier network of that name, one
+that is gone, makes the container again too. A rollback to settings whose override names no range keeps the network on
+the range your confirmed settings name. `rkmon doctor` names the network's range, and fails one that is not
+`host.network.subnet`'s, or a container joined to a network that is gone.
+
 Never edit `docker/.env` or `docker/compose.override.yaml`: the first `rkmon start`, and after it `rkmon apply` and
 `rkmon rollback`, write both from the deploy settings you confirmed, and `rkmon apply` puts back a hand edit.
 
@@ -2774,7 +2802,7 @@ Each variable of docker/.env, and the deploy settings it is made from:
 | `RKMON_UID` | `host.users.monitor_uid` (at its default: your own user id on this host) |
 | `RKMON_GID` | `host.users.monitor_gid` (at its default: your own group id on this host) |
 
-docker/compose.override.yaml is made from `host.resources.ramdisk_gib`, `features.dashboards.team.enabled`, `features.dashboards.team.mode` and `features.dashboards.team.delivery`. While the container serves the team dashboard, with `host.resources.ramdisk_gib` at 2.5, it adds this to docker/compose.yaml:
+docker/compose.override.yaml is made from `host.resources.ramdisk_gib`, `features.dashboards.team.enabled`, `features.dashboards.team.mode`, `features.dashboards.team.delivery` and `host.network.subnet`. While the container serves the team dashboard, with `host.resources.ramdisk_gib` at 2.5 and `host.network.subnet` at 192.168.240.0/24, it adds this to docker/compose.yaml:
 
 ```yaml
 services:
@@ -2785,6 +2813,11 @@ services:
         host_ip: "${RKMON_TEAM_HOST}"
     tmpfs:
       - /ramdisk:size=3g,mode=1777,exec
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "192.168.240.0/24"
 ```
 
 <!-- END GENERATED: env-and-ports -->
@@ -2929,6 +2962,7 @@ The terms the docs, the settings files and `rkmon` use, then the placeholders th
 | `<sha>`, `<sha10>` | A commit's hash; `<sha10>`, its first 10 digits |
 | `<sha256>` | A file's SHA-256, its 64 hexadecimal digits |
 | `<site>` | Your Atlassian site's name, the first part of its address |
+| `<subnet>` | A private address range in CIDR form, such as `192.168.240.0/24`: the container's network's (`host.network.subnet`) |
 | `<tag>` | An image's tag (`image.tag`), or an Ollama model's tag |
 | `<target>` | What `rk lane-of` is asked about: a test file, a test's node id or a CTest entry |
 | `<tier>` | A CI test tier, as the repository's CI configuration names it |

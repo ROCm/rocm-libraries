@@ -1890,6 +1890,41 @@ class TestWhatComesNext(Case):
             (done.word, done.next), ("UPDATED", f"next: {CONFIRM_WORDS} rkmon confirm")
         )
 
+    def test_a_key_the_new_package_requires_that_your_file_does_not_set(self):
+        """The new package requires a key of every deploy settings file that ~/rkmon-deploy.yaml does not set: a
+        settings row, a WARN, says the confirm the next line names refuses the file until it does, and its fix sets
+        it, from where the new schema says its value comes; the dry run's too. A key the file sets gets no row.
+        """
+        path = self.new / SCHEMA.relative_to(paths.PACKAGE)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        network = data["properties"]["host"]["properties"]["network"]
+        network["required"] = [*network["required"], "mtu"]
+        network["properties"]["mtu"] = {
+            "type": "integer",
+            "x-source": "the largest packet size your network team gives you",
+        }
+        write(path, json.dumps(data))
+        expected = (
+            package_update.SETTINGS_ROW,
+            Status.WARN,
+            "the package from ~/new requires host.network.mtu, which ~/rkmon-deploy.yaml does not set: rkmon confirm "
+            "refuses it until it does",
+            "set host.network.mtu in ~/rkmon-deploy.yaml to the largest packet size your network team gives you",
+        )
+        dry = package_update.update(self.folder, self.new, dry_run=True)
+        done = package_update.update(self.folder, self.new)
+        for name, outcome in (("the dry run", dry), ("the update", done)):
+            with self.subTest(name):
+                rows = [
+                    r for r in outcome.rows if r.name == package_update.SETTINGS_ROW
+                ]
+                self.assertEqual(
+                    [(r.name, r.status, r.found, str(r.fix)) for r in rows], [expected]
+                )
+        self.assertEqual(
+            (done.word, done.next), ("UPDATED", f"next: {CONFIRM_WORDS} rkmon confirm")
+        )
+
     def test_a_new_image_under_the_earlier_package_s_image_name(self):
         """Settings that name the earlier package's image (from_layout1.IMAGE_NAME), which no image of this package
         has: the image row names image.name and image.tag, each with the value to set, the dry run's too.

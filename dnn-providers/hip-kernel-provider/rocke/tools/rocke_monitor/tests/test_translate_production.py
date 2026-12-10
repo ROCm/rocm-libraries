@@ -68,6 +68,8 @@ TOOL = ROOT / "tools" / "translate_production.py"
 DATA = HERE / "data"
 RA, MQ, TEAM, TICKETS = tp.RA, tp.MQ, tp.TEAM, tp.TICKETS
 DELETE = object()  # a change that removes its key
+# The range of the container's network the tests give the translation (--subnet): an example private range
+SUBNET = "192.168.240.0/24"
 # config.json's nested feature map, which has no older switches: each feature on, the merge queue live.
 NESTED = {
     "review_automation": {"enabled": True, "mode": "live"},
@@ -257,7 +259,9 @@ class _Translation(unittest.TestCase):
     def ok(self, changes=None, shape=None) -> tuple:
         """(the file's values, the report's sections) for the fixture with CHANGES, and SHAPE as claude_env's."""
         cfg, fixture_shape = production_fixture()
-        done = tp.translate(changed(cfg, changes or {}), shape or fixture_shape)
+        done = tp.translate(
+            changed(cfg, changes or {}), shape or fixture_shape, subnet=SUBNET
+        )
         return read_back(done.deploy_file), sections(done.report)
 
     def stopped(self, changes=None, shape=None) -> list:
@@ -265,7 +269,9 @@ class _Translation(unittest.TestCase):
         shows it): the report names each one under Stops, its fix under it."""
         cfg, fixture_shape = production_fixture()
         with self.assertRaises(tp.Untranslatable) as cm:
-            tp.translate(changed(cfg, changes or {}), shape or fixture_shape)
+            tp.translate(
+                changed(cfg, changes or {}), shape or fixture_shape, subnet=SUBNET
+            )
         pairs = [(s.found, str(s.fix)) for s in cm.exception.stops]
         self.assertEqual(
             sections(cm.exception.report)[tp.STOPS],
@@ -295,7 +301,7 @@ class TestTheFixture(_Translation):
     def setUpClass(cls):
         cls.cfg, cls.shape = production_fixture()
         cls.before = copy.deepcopy(cls.cfg)
-        cls.done = tp.translate(cls.cfg, cls.shape)
+        cls.done = tp.translate(cls.cfg, cls.shape, subnet=SUBNET)
         cls.values = read_back(cls.done.deploy_file)
         cls.s = sections(cls.done.report)
 
@@ -429,6 +435,7 @@ class TestTheFixture(_Translation):
             [
                 "config.json: 319 keys; claude_env's shape: 8 variables and 1 custom header (names and settings only)",
                 "teams.needs_you_every_min is now teams.message_cooldown_min: moved",
+                f'--subnet: host.network.subnet "{SUBNET}", as config.json has no range for the container\'s network',
             ],
         )
         older = '(`deployment.phase "queue"`, `deployment.profile ""`, `merge_authority "none"`'
@@ -720,7 +727,9 @@ class TestTheSchema(unittest.TestCase):
         ]
         self.assertTrue(new)
         cfg, shape = production_fixture()
-        defaulted = sections(tp.translate(cfg, shape).report)[tp.DEFAULTED]
+        defaulted = sections(tp.translate(cfg, shape, subnet=SUBNET).report)[
+            tp.DEFAULTED
+        ]
         self.assertEqual([p for p in new if f"{p} (a new key)" not in defaulted], [])
 
 
@@ -778,7 +787,7 @@ class TestTheRulesKeys(unittest.TestCase):
                 mock.patch.object(tp.renames, "moves", moves),
             ):
                 try:
-                    report = tp.translate(cfg, shape).report
+                    report = tp.translate(cfg, shape, subnet=SUBNET).report
                 except tp.Untranslatable as exc:
                     report = exc.report
                 got = sections(report)
@@ -816,7 +825,7 @@ class TestTheTables(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.t = tp._Translator(*production_fixture())
+        cls.t = tp._Translator(*production_fixture(), SUBNET)
         cls.t.run()
 
     def test_each_entry_of_the_key_tables_is_a_key_no_rule_reads(self):
@@ -1037,7 +1046,9 @@ class TestSwitches(_Translation):
             with self.subTest(changes=changes):
                 cfg, shape = production_fixture()
                 try:
-                    report = tp.translate(changed(cfg, changes), shape).report
+                    report = tp.translate(
+                        changed(cfg, changes), shape, subnet=SUBNET
+                    ).report
                 except tp.Untranslatable as exc:
                     report = exc.report
                 for title, items in sections(report).items():
@@ -2535,7 +2546,7 @@ class TestNoSecretIsShown(unittest.TestCase):
         """Neither the report nor the file shows PLANTED, nor any stop, what it found or its fix (which the report
         shows under it, and the command's closing line again)."""
         try:
-            done = tp.translate(cfg, shape)
+            done = tp.translate(cfg, shape, subnet=SUBNET)
             shown = [*done.report, done.deploy_file]
         except tp.Untranslatable as exc:
             shown = [*exc.report, *(f"{s.found}\n{s.fix}" for s in exc.stops)]
@@ -2568,11 +2579,35 @@ class TestTheCheck(_Translation):
     value the writer cannot write stops it with the check of the values; the writer refusing what that check passes is
     a fault of the translation."""
 
+    def test_no_range_for_the_containers_network_stops_with_the_option_as_its_fix(self):
+        """config.json has no range for the container's network: without --subnet the file's own check stops the
+        translation at host.network.subnet, and its fix gives the range on the command line.
+        """
+        cfg, shape = production_fixture()
+        with self.assertRaises(tp.Untranslatable) as cm:
+            tp.translate(cfg, shape)
+        (node,) = [
+            n
+            for k, n, _ in settings_file.schema_keys(file_types.DEPLOY.load())
+            if k == tp.SUBNET
+        ]
+        self.assertEqual(
+            [(s.found, str(s.fix)) for s in cm.exception.stops],
+            [
+                (
+                    "host.network.subnet: still the template's <subnet>",
+                    f"set --subnet in this tool's command line to {settings_file.source_of(node)}",
+                )
+            ],
+        )
+
     def test_half_a_character_stops_as_the_files_reader_refuses_it(self):
         cfg, shape = production_fixture()
         with self.assertRaises(tp.Untranslatable) as cm:
             tp.translate(
-                changed(cfg, {"operator.github_login": "op-login" + HALF}), shape
+                changed(cfg, {"operator.github_login": "op-login" + HALF}),
+                shape,
+                subnet=SUBNET,
             )
         self.assertEqual(
             [(s.found, str(s.fix)) for s in cm.exception.stops],
@@ -2609,7 +2644,7 @@ class TestTheCheck(_Translation):
             tp.settings_file, "dump", side_effect=ValueError("refused")
         ):
             with self.assertRaises(ValueError) as cm:
-                tp.translate(cfg, shape)
+                tp.translate(cfg, shape, subnet=SUBNET)
         self.assertNotIsInstance(cm.exception, tp.Untranslatable)
 
     def test_the_team_dashboard_served_in_prototype_has_its_row_beside_the_others(self):
@@ -2633,7 +2668,7 @@ class TestTheCheck(_Translation):
                     **nested(dashboards={**NESTED["dashboards"], "team": team}),
                     **served,
                 }
-                done = tp.translate(changed(cfg, changes), shape)
+                done = tp.translate(changed(cfg, changes), shape, subnet=SUBNET)
                 self.assertValues(
                     read_back(done.deploy_file),
                     {
@@ -2658,7 +2693,7 @@ class TestHalfACharacterIsNeverShown(unittest.TestCase):
 
     def assertWhole(self, cfg: dict, shape: Shape) -> None:
         try:
-            done = tp.translate(cfg, shape)
+            done = tp.translate(cfg, shape, subnet=SUBNET)
             shown = [*done.report, done.deploy_file]
             settings_file.loads(done.deploy_file, file_types.DEPLOY)
         except tp.Untranslatable as exc:
@@ -2702,7 +2737,7 @@ class TestAnyKeyMissing(unittest.TestCase):
             del node[path[-1]]
             with self.subTest(path=path):
                 try:
-                    shown = tp.translate(out, shape).report
+                    shown = tp.translate(out, shape, subnet=SUBNET).report
                 except tp.Untranslatable as exc:
                     shown = [*exc.report, *(f"{s.found}\n{s.fix}" for s in exc.stops)]
                 self.assertNotRegex("\n".join(shown), r"object at 0x[0-9a-f]+")
@@ -3501,7 +3536,7 @@ class TestInside(unittest.TestCase):
 
     def inside(self) -> tuple:
         p = subprocess.run(
-            [sys.executable, "-I", "-B", str(TOOL), "--inside"],
+            [sys.executable, "-I", "-B", str(TOOL), "--inside", "--subnet", SUBNET],
             cwd=self.home,
             env={
                 "PATH": os.environ.get("PATH", ""),
@@ -3540,7 +3575,7 @@ class TestInside(unittest.TestCase):
         with mock.patch.object(
             repository_defaults, "FOLDER", home_repository.PACKAGE_FOLDER
         ):
-            want = tp._answer(self.cfg, production_fixture()[1])
+            want = tp._answer(self.cfg, production_fixture()[1], subnet=SUBNET)
         self.assertEqual(json.loads(out), want)
         self.assertNotIn(KEY, out)
         self.assertEqual(self.snapshot(), before)
@@ -3605,7 +3640,7 @@ class TestInside(unittest.TestCase):
     def test_a_fault_prints_where_it_is_never_its_message(self):
         """A fault of the translation's code prints its kind and its place: its message may hold a value."""
 
-        def fault(config, claude_env):
+        def fault(config, claude_env, subnet):
             raise RuntimeError(f"a value: {KEY}")
 
         err = io.StringIO()
@@ -3648,7 +3683,7 @@ class FakeDockerCase(unittest.TestCase):
             "FAKE_DOCKER_ANSWERS": str(self.answers),
         }
         self.cfg, self.shape = production_fixture()
-        self.translation = tp._answer(self.cfg, self.shape)
+        self.translation = tp._answer(self.cfg, self.shape, subnet=SUBNET)
         self.mounts = [
             {
                 "Type": "volume",
@@ -3893,7 +3928,9 @@ class TestContainer(FakeDockerCase):
                 "2 settings",
             ),
         ):
-            translation = tp._answer(changed(self.cfg, changes), self.shape)
+            translation = tp._answer(
+                changed(self.cfg, changes), self.shape, subnet=SUBNET
+            )
             self.answer(translation)
             fixes = [checks.fix_from_json(s["fix"]) for s in translation["stops"]]
             path = self.d / "deploy.yaml"
@@ -3939,7 +3976,9 @@ class TestContainer(FakeDockerCase):
     def test_a_stop_with_no_fix_the_tool_reads(self):
         """A one-off container's stop whose fix is missing or unreadable is an error: no report, no file."""
         translation = tp._answer(
-            changed(self.cfg, {"features.stability-issues": False}), self.shape
+            changed(self.cfg, {"features.stability-issues": False}),
+            self.shape,
+            subnet=SUBNET,
         )
         for fix in (DELETE, None, "words alone", {"kind": "edit"}):
             stops = [

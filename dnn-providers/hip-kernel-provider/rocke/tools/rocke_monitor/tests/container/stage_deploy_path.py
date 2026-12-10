@@ -15,7 +15,8 @@ finish, then stops the monitor and its container, its next line gives `rkmon sta
 container of the deployment. Then it checks what the deployment did: it read GitHub with the read
 login's token, cloned the repository, reached the Claude gateway with the key sent as the settings say, and wrote
 nothing; before confirm, docker was asked about no object but in listings filtered exactly on the deployment's own
-name; and at the end, that the deployment's own `rkmon remove --delete-data --yes` leaves nothing of it on this host.
+name, and in check's read-only read of the networks' ranges; and at the end, that the deployment's own
+`rkmon remove --delete-data --yes` leaves nothing of it on this host.
 
 Where the guide's person uses a terminal, the stage does without one:
 - step 1's four `<...>` values are filled in by code, with the other values the guide has the person change: the
@@ -44,9 +45,12 @@ The fresh machine:
   the addresses they name.
 
 Its objects are named after its scope, <names>-deploy-path: the compose project (container.name), its container,
-volumes and network, the stand-ins' container, and the image <name>:<scope>. Each is removed at the end: the
-stand-ins' container, then the deployment by its own remove, then whatever is left of the scope, the image, and the
-temporary folder that holds the package's copy, the settings file and the secrets' files.
+volumes and network, the stand-ins' container, and the image <name>:<scope>. The stage makes the deployment's network
+itself, before the stand-ins join it, with a private range that no other network on the engine overlaps and this host
+does not route, which the settings file names (host.network.subnet): the engine picks no range, and stages that run at
+the same time on one engine each get a range of their own. Each is removed at the end: the stand-ins' container, then
+the deployment by its own remove, then whatever is left of the scope, the image, and the temporary folder that holds
+the package's copy, the settings file and the secrets' files.
 """
 
 import json
@@ -71,6 +75,8 @@ REPOSITORY = "acme/widgets"
 LABEL = "rocke"
 GATEWAY = "llm-gateway.example.com"
 KEY_HEADER = "X-Gateway-Key"  # the gateway's own header, which carries the key beside the bearer token
+# the ranges the stage tries for its deployment's network (host.network.subnet), at most: 192.168.N.0/24
+SUBNETS = 32
 FAKES_USER = "65534:65534"  # the stand-ins' user, who owns only their state
 FAKES_DIR = "/tmp/fakes"  # in the stand-ins' container: their code and their config
 FAKES_STATE = "/fakes-state"  # and what they make and log, on a tmpfs of their own: the image's /tmp is root's
@@ -475,12 +481,18 @@ def requests_findings(
     return bad, good
 
 
+# The docker commands check may run before confirm on any network of the host's, as they only read: it needs every
+# network's name, ID and ranges to find one whose range overlaps host.network.subnet, which Docker would refuse
+# (rkmon_lib/deployment.py network_rows). No command before confirm may make, change or remove a network.
+NETWORK_READS = ("network ls", "network inspect")
+
+
 def before_confirm_findings(log: list, marks: list, own: str) -> list:
     """Each docker call made before confirm (the guard's lines of LOG from before confirm's start in MARKS) that acts
     on, or reads, a named object other than through a listing filtered on OWN, the settings file's container.name,
     exactly: by its compose project's label, or by that one name (identity.exact_name), as docker reads a name filter
     as a pattern that may match a part of another deployment's names. That listing is check 15's minimal read, where a
-    listing with no filter would read the whole host.
+    listing with no filter would read the whole host. NETWORK_READS pass too, with or without names.
     """
     from rkmon_lib import identity  # noqa: E402
 
@@ -491,7 +503,9 @@ def before_confirm_findings(log: list, marks: list, own: str) -> list:
         if start is not None and r["t"] >= start:
             continue
         names = r.get("names") or []
-        if r["verdict"] == "narrowed":
+        if r.get("command") in NETWORK_READS:
+            ok = r["verdict"] in ("narrowed", "pass")
+        elif r["verdict"] == "narrowed":
             ok = bool(names) and all(n in exact for n in names)
         else:
             ok = r["verdict"] == "pass" and not names  # the engine's own questions
@@ -542,6 +556,7 @@ class DeployPath:
         # pattern, in which each character of the scope stands for itself
         self.begins = f"name=^{self.scope}"
         self.network = f"{self.scope}_default"
+        self.subnet = ""  # its range (make_network)
         self.fakes = f"{self.scope}-fakes"
         self.derived = (
             f"{image.rpartition(':')[0].rpartition('/')[2] or image}:{self.scope}"
@@ -608,6 +623,47 @@ class DeployPath:
             },
         }
 
+    def make_network(self, project_label: str) -> None:
+        """The deployment's network, internal, labelled as docker compose labels its own (PROJECT_LABEL, the compose
+        project's label), with a free range (self.subnet): 192.168.N.0/24, N in a random order, but each range a route
+        of this host's overlaps (rkmon_lib/deployment.py host_routes, the routes check reads), each tried until the
+        engine makes the network with one. The next range is tried only while the engine refuses one because another
+        network overlaps it, SUBNETS tries at most. RuntimeError on any other refusal, or when no range is left.
+        """
+        from rkmon_lib import deployment, net_range  # noqa: E402
+
+        routed = [r.destination for r in deployment.host_routes() or []]
+        free = [
+            n
+            for n in range(2, 256)
+            if not any(net_range.parse(f"192.168.{n}.0/24").overlaps(d) for d in routed)
+        ]
+        out = "every range is one this host routes"
+        for n in secrets.SystemRandom().sample(free, min(SUBNETS, len(free))):
+            subnet = f"192.168.{n}.0/24"
+            rc, out = self.docker(
+                "network",
+                "create",
+                "--internal",
+                "--subnet",
+                subnet,
+                "--label",
+                f"{project_label}={self.scope}",
+                "--label",
+                "com.docker.compose.network=default",
+                self.network,
+            )
+            if rc == 0:
+                self.subnet = subnet
+                return
+            if "overlaps" not in out:
+                raise RuntimeError(
+                    f"{self.engine} network create {self.network} exited {rc}: {out[-1500:]}"
+                )
+        raise RuntimeError(
+            f"{self.engine} network create {self.network}: no free range in {SUBNETS} tries: {out[-1500:]}"
+        )
+
     def prepare(self) -> None:
         """The package's copy, the deployment's network, the stand-ins, the image that trusts them, and the guard."""
         sys.path.insert(0, self.pkg)
@@ -615,16 +671,7 @@ class DeployPath:
 
         self.home.mkdir(mode=0o700)
         package_files.copy(self.pkg, self.copy)
-        self.must(
-            "network",
-            "create",
-            "--internal",
-            "--label",
-            f"{identity.PROJECT}={self.scope}",
-            "--label",
-            "com.docker.compose.network=default",
-            self.network,
-        )
+        self.make_network(identity.PROJECT)
         code = self.top / "fakes"
         code.mkdir()
         tests = pathlib.Path(self.pkg) / "tests"
@@ -792,8 +839,8 @@ class DeployPath:
 
     def fill_in(self) -> None:
         """The values a person writes in the template, through the package's one writer of settings files: the stage's
-        names, the stand-ins' repository and login, a free port, and the gateway with its key sent in its own header and
-        as a bearer token."""
+        names, the stand-ins' repository and login, a free port, the network's range, and the gateway with its key sent
+        in its own header and as a bearer token."""
         from rkmon_lib import file_types, settings_file  # noqa: E402
 
         doc = settings_file.read(str(self.file), file_types.DEPLOY)
@@ -804,6 +851,7 @@ class DeployPath:
         v["repository"]["folder"] = self.rocke_path()
         v["repository"]["scope_labels"] = [LABEL]
         v["features"]["dashboards"]["admin"]["port"] = free_port()
+        v["host"]["network"]["subnet"] = self.subnet
         v["integrations"]["github_cli"]["username"] = LOGIN
         v["integrations"]["claude_code"].update(
             base_url=f"https://{GATEWAY}",
@@ -1181,7 +1229,8 @@ class DeployPath:
     def docker_calls(self) -> None:
         """The docker commands the deployment ran, from the guard's log (tests/fakes/docker_guard): each one its own,
         every listing narrowed to its objects; before confirm, none that touched an object but through a
-        listing filtered exactly on its own name (before_confirm_findings)."""
+        listing filtered exactly on its own name, and check's read of the networks' ranges (before_confirm_findings).
+        """
         lines = (
             (self.top / "guard.log").read_text(encoding="utf-8").splitlines()
             if (self.top / "guard.log").exists()
@@ -1204,7 +1253,7 @@ class DeployPath:
         self.result(
             not early,
             "before confirm, no docker command touched an object but through listings filtered exactly on "
-            "the deployment's own name",
+            "the deployment's own name, and check's read of the networks' ranges",
         )
 
     # --- the end -----------------------------------------------------------------------------------------------------

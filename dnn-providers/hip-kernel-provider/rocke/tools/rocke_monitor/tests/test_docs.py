@@ -841,9 +841,9 @@ class TestQuickGuide(unittest.TestCase):
             ["QUICK_BUILD_GUIDE.md", "QUICK_USER_GUIDE.md", "README.md"],
         )
 
-    def test_the_deploy_guide_has_its_sections_in_order_and_its_ten_rows(self):
+    def test_the_deploy_guide_has_its_sections_in_order_and_its_eleven_rows(self):
         """The deploy guide's sections, in order, a step's named as the step table names it, and the four
-        parts of "Before you start"; its ten rows of what to have ready, each with where it is checked.
+        parts of "Before you start"; its eleven rows of what to have ready, each with where it is checked.
         """
         from rkmon_lib import steps
 
@@ -885,6 +885,7 @@ class TestQuickGuide(unittest.TestCase):
                 ("8", "step 5"),
                 ("9", "steps 2 and 5"),
                 ("10", "step 2"),
+                ("11", "step 2"),
             ],
         )
         for row, have in zip(
@@ -904,6 +905,7 @@ class TestQuickGuide(unittest.TestCase):
                 "a web host you can SSH to, a user there, the folder it serves, that user's SSH key, and the "
                 "fingerprints of the web host's own keys",
                 "The share of this host to give: CPUs, memory, a RAM disk",
+                "A free private address range for the container's network (`host.network.subnet`",
             ),
         ):
             with self.subTest(row=row[0]):

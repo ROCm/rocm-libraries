@@ -76,6 +76,7 @@ BASE = {
         "folder": "projects/mine",
         "scope_labels": ["mine"],
     },
+    "host": {"network": {"subnet": "192.168.240.0/24"}},
     "features": {
         "review_automation": {"enabled": False},
         "merge_queue": {"enabled": False},

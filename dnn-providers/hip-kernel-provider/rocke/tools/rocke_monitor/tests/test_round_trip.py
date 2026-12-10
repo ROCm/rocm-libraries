@@ -47,6 +47,7 @@ from test_translate_production import (  # noqa: E402  (the fixture's loaders; i
     DATA,
     DELETE,
     KEY,
+    SUBNET,
     FakeDockerCase,
     changed,
     claude_env,
@@ -102,7 +103,9 @@ def translated(cfg=None, shape=None) -> dict:
     back as rkmon reads the file."""
     fixture_cfg, fixture_shape = production_fixture()
     done = tp.translate(
-        fixture_cfg if cfg is None else cfg, fixture_shape if shape is None else shape
+        fixture_cfg if cfg is None else cfg,
+        fixture_shape if shape is None else shape,
+        subnet=SUBNET,
     )
     return read_back(done.deploy_file)
 
@@ -1519,7 +1522,7 @@ class TestTheList(unittest.TestCase):
         ):
             with self.subTest(stop=stop):
                 cfg = changed(self.cfg, changes)
-                done = tp.translate(cfg, self.shape)
+                done = tp.translate(cfg, self.shape, subnet=SUBNET)
                 found = rt.compare(cfg, self.shape, read_back(done.deploy_file))
                 difference = rt.Difference(stop, rt.FEATURE, True, False)
                 self.assertEqual(
@@ -1555,7 +1558,9 @@ class TestTheList(unittest.TestCase):
         for name, dest in (("blank", ""), ("missing", DELETE)):
             with self.subTest(page=name):
                 stopped = tp._round_trip(
-                    changed(self.cfg, {"publish.html.dest": dest}), self.shape
+                    changed(self.cfg, {"publish.html.dest": dest}),
+                    self.shape,
+                    subnet=SUBNET,
                 )
                 self.assertEqual(
                     [s["found"].startswith(f"{tp.PAGE} ") for s in stopped["stops"]],
@@ -1962,7 +1967,7 @@ class TestTheInside(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as out,
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
-            rc = tp.main(["--inside", "--round-trip"])
+            rc = tp.main(["--inside", "--round-trip", "--subnet", SUBNET])
         self.assertEqual(rc, 0)
         self.assertEqual(
             err.getvalue().splitlines(), [f"{tp.STEP}{name}" for name in tp.TRIP_STEPS]
@@ -1999,7 +2004,7 @@ class TestTheInside(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as out,
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
-            rc = tp.main(["--inside", "--round-trip"])
+            rc = tp.main(["--inside", "--round-trip", "--subnet", SUBNET])
         self.assertEqual((rc, out.getvalue()), (1, ""))
         *begun, last = err.getvalue().splitlines()
         self.assertEqual(begun, [f"{tp.STEP}{name}" for name in tp.TRIP_STEPS])
@@ -2022,7 +2027,7 @@ class TestTheCommand(FakeDockerCase):
             claude = pathlib.Path(d) / "claude"
             week_written(claude / "projects")
             with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude)}):
-                cls.trip = tp._round_trip(cfg, shape)
+                cls.trip = tp._round_trip(cfg, shape, subnet=SUBNET)
         cls.found = rt.from_json(cls.trip["differences"])
         cls.write = f"next: python3 tools/translate_production.py --container {cls.NAME} --out FILE"
         cls.again = (
@@ -2101,7 +2106,7 @@ class TestTheCommand(FakeDockerCase):
             claude = pathlib.Path(d) / "claude"
             (claude / "projects").mkdir(parents=True)
             with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude)}):
-                unrecorded = tp._round_trip(cfg, shape)
+                unrecorded = tp._round_trip(cfg, shape, subnet=SUBNET)
         root = str(claude / "projects")
         self.assertEqual(unrecorded["usage"], {"root": root, "records": 0, "days": []})
         found = rt.from_json(unrecorded["differences"])
@@ -2321,7 +2326,7 @@ class TestTheCommand(FakeDockerCase):
         and the terminal gets the outcome alone."""
         cfg, shape = production_fixture()
         stopped = tp._round_trip(
-            changed(cfg, {"features.stability-issues": False}), shape
+            changed(cfg, {"features.stability-issues": False}), shape, subnet=SUBNET
         )
         self.assertEqual(len(stopped["stops"]), 1)
         self.assertNotIn("differences", stopped)

@@ -599,8 +599,8 @@ class TestWrite(unittest.TestCase):
                         f"next: step 2, check: rkmon check --settings {where}",
                     ),
                 )
-        # The review-only file has 4 values to fill in.
-        sample = "(profile review-only; yours only, permissions 600): fill in the 4 values marked <...> next: "
+        # The review-only file has 5 values to fill in.
+        sample = "(profile review-only; yours only, permissions 600): fill in the 5 values marked <...> next: "
         self.assertEqual(sum(sample in " ".join(out.split()) for out in printed), 1)
 
     def test_the_next_steps_command_alone_once_deploy_step_8_has_passed(self):
@@ -613,7 +613,7 @@ class TestWrite(unittest.TestCase):
             (
                 0,
                 finished(
-                    f"WROTE {where} (profile review-only; yours only, permissions 600): fill in the 4 values marked "
+                    f"WROTE {where} (profile review-only; yours only, permissions 600): fill in the 5 values marked "
                     "<...>",
                     f"next: rkmon check --settings {where}",
                 ),

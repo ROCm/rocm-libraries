@@ -13,3 +13,6 @@ allowed:
     why: the translation of layout 1's configuration (production's config.json), whose report names its keys on purpose
   - files: 'schema/layout1/deploy_settings\.schema\.json'
     why: layout 1's deploy settings schema, whose descriptions name layout 1's keys
+  - files: 'rkmon_lib/testruns/.*\.py'
+    keep: 'features\.test_runs\.[\w.<>]*'
+    why: the test runs feature's keys, which its code reads straight from the configuration and no settings file has

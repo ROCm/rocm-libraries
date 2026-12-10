@@ -791,6 +791,7 @@ from rkmon_lib import (
     upkeep,
 )  # noqa: E402
 from rkmon_lib.store import stopped  # noqa: E402
+from rkmon_lib import extensions  # noqa: E402
 from rkmon_lib.store import drain_stale, draining  # noqa: E402
 from rkmon_lib.store import (
     ROOT,
@@ -800,6 +801,9 @@ from rkmon_lib.store import (
     now,
     settle_left,
 )  # noqa: E402
+
+# rk --help ends with the help of the commands the plug-ins add (rkmon_lib/extensions.py).
+__doc__ += extensions.help_text()
 
 # The checks that compare a PR's head with its merge base, by command: their tools (rkmon_lib/review.py runs each).
 HEAD_CHECKS = {
@@ -3892,6 +3896,8 @@ def main(argv=None) -> int:
         choices=tuple(gpu.GRADES),
         help="the failure's grade, as you graded it",
     )
+    for name, command in extensions.entries("commands").items():
+        command.add_arguments(sub.add_parser(name))
     p = sub.add_parser("selftest")
     p.add_argument(
         "--jobs",
@@ -5602,6 +5608,8 @@ def _run_command(args, cfg: dict, store) -> int:
             return 0
         if args.cmd.startswith("gpu-"):
             return cmd_gpu(args, cfg, store)
+        if args.cmd in extensions.entries("commands"):
+            return extensions.entries("commands")[args.cmd].run(args, cfg, store)
         if args.cmd == "jobs":
             d = store.dir / "jobs"
             metas = sorted(

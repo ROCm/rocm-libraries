@@ -16,8 +16,10 @@ it again from the layer that runs, and compares it with what is on this host.
     there is no such file). It adds to the compose service SERVICE the team dashboard's port while the container
     serves it (`served`): the address and the host port docker/.env gives (RKMON_TEAM_HOST, RKMON_TEAM_PORT; the
     address is features.team_host's: in prototype this host's own, whatever serve.address says), to the port the
-    dashboard listens on inside (container_layout.TEAM_PORT); and while host.resources.ramdisk_gib is above 0, the RAM
-    disk: a tmpfs at container_layout.RAMDISK of that many GiB, rounded up to a whole one.
+    dashboard listens on inside (container_layout.TEAM_PORT); while host.resources.ramdisk_gib is above 0, the RAM
+    disk: a tmpfs at container_layout.RAMDISK of that many GiB, rounded up to a whole one; and while
+    host.network.subnet is set (net_range.KEY), the range of the compose project's default network, which the
+    container runs on (its IPAM subnet), written from its first address (net_range.start).
   - `layer`: the delivered layer, a mapping: its `kind` and `schema_version` (container_layout's LAYER_KIND and
     LAYER_SCHEMA_VERSION); the deploy schema's version; PACKAGE; CODE (`code_sha256`); the confirm's time (HOST's);
     the fingerprint; the `settings` (`settings(doc)`); `set_in_file` (`set_in_file(doc)`), the keys of the settings
@@ -80,7 +82,14 @@ import pathlib
 import stat
 from typing import NamedTuple
 
-from . import container_layout, deploy_tree, features, file_types, settings_file
+from . import (
+    container_layout,
+    deploy_tree,
+    features,
+    file_types,
+    net_range,
+    settings_file,
+)
 from .coherence import TEAM
 from .from_layout1 import UPDATES
 
@@ -104,7 +113,7 @@ ENV_KEYS = {
     "RKMON_UID": ("host.users.monitor_uid",),
     "RKMON_GID": ("host.users.monitor_gid",),
 }
-OVERRIDE_KEYS = (RAMDISK_GIB, *TEAM_SWITCH)
+OVERRIDE_KEYS = (RAMDISK_GIB, *TEAM_SWITCH, net_range.KEY)
 
 # The comment lines both files' headers end with.
 _EDIT_HERE = (
@@ -119,9 +128,9 @@ ENV_HEADER = (
 )
 OVERRIDE_HEADER = (
     "# docker/compose.override.yaml: what docker compose adds to compose.yaml for this deployment, made from your",
-    "# confirmed deploy settings: the team dashboard's port while the container serves it, and the RAM disk, a tmpfs",
-    "# that counts against the container's memory limit. rkmon writes it with docker/.env (the previous file kept as",
-    "# compose.override.yaml.prev).",
+    "# confirmed deploy settings: the team dashboard's port while the container serves it, the RAM disk, a tmpfs that",
+    "# counts against the container's memory limit, and the address range of the container's network. rkmon writes",
+    "# it with docker/.env (the previous file kept as compose.override.yaml.prev).",
     *_EDIT_HERE,
 )
 
@@ -300,9 +309,19 @@ def _override_text(values: dict) -> str:
             "    tmpfs:",
             f"      - {container_layout.RAMDISK}:size={size_gib}g,mode=1777,exec",
         ]
-    if not lines:
+    blocks = ["services:", f"  {SERVICE}:", *lines] if lines else []
+    subnet = net_range.start(_get(values, net_range.KEY))
+    if subnet:
+        blocks += [
+            "networks:",
+            "  default:",
+            "    ipam:",
+            "      config:",
+            f'        - subnet: "{subnet}"',
+        ]
+    if not blocks:
         return ""
-    return "\n".join([*OVERRIDE_HEADER, "services:", f"  {SERVICE}:", *lines]) + "\n"
+    return "\n".join([*OVERRIDE_HEADER, *blocks]) + "\n"
 
 
 def _layer(

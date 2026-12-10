@@ -35,6 +35,7 @@ from rkmon_lib import (  # noqa: E402
     file_types,
     identity,
     image,
+    net_range,
     program,
     ramdisk,
     registry,
@@ -881,6 +882,15 @@ class TestPreflight(unittest.TestCase):
             names[names.index("disk") + 1 : names.index("ports")], ["memory"]
         )
 
+    def test_the_range_of_the_container_s_network_stands_after_the_ports(self):
+        """Step 2's network rows are the range of the container's network against this host's Docker networks and
+        routes, which the caller gives (NETWORK: network_rows): right after the ports' row.
+        """
+        network = d.network_rows(SUBNET, [], [], "rocke-monitor")
+        names = [c.name for c in d.preflight(cfg(), self.facts(), [], network=network)]
+        self.assertEqual(names[names.index("ports") + 1], "network")
+        self.assertEqual(names.count("network"), 1)
+
     def test_the_build_machine_s_disk(self):
         """Build step 2's disk row: less free than a build with ROCm takes (BUILD_DISK_NEED_GIB) is a FAIL, less than
         BUILD_DISK_WARN_GIB a WARN, and the row says what a build takes. Its fix shows what takes the room, and frees
@@ -1371,6 +1381,25 @@ class TestPreflight(unittest.TestCase):
                         d.host_size({"RKMON_HOST_SIZE": value}, str(meminfo)), size
                     )
 
+    def test_the_host_s_routes_are_the_environment_s_file_while_it_names_one(self):
+        """This host's routes, which the range of the container's network is judged against: the kernel's table
+        (ROUTE_TABLE); RKMON_HOST_ROUTES names a file read in its place, so the tests judge their files the same on
+        every machine; None when the table cannot be read."""
+        self.assertEqual(d.ROUTE_TABLE, "/proc/net/route")
+        with tempfile.TemporaryDirectory() as t:
+            table = pathlib.Path(t) / "route"
+            table.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+                "eth0\t0064A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+            )
+            self.assertEqual(
+                d.host_routes({"RKMON_HOST_ROUTES": str(table)}),
+                [net_range.Route(net_range.parse("192.168.100.0/24"), "eth0")],
+            )
+            self.assertIsNone(
+                d.host_routes({"RKMON_HOST_ROUTES": str(table) + ".missing"})
+            )
+
     def test_a_new_failure_after_a_swap(self):
         self.assertEqual(d.new_failures(["a"], ["a", "b"]), ["b"])
         # An older image's report cut a name at its first colon: it still covers the full names.
@@ -1483,7 +1512,7 @@ class TestRequiredSettings(unittest.TestCase):
     def test_the_template_leaves_only_what_has_no_default_to_fill_in(self):
         """The deploy settings template (settings_file.template) reads as a deploy settings file whose only refusals
         are the values it leaves to you, each a <...> placeholder: the repository, its folder and its scope's labels,
-        and the GitHub username.
+        the GitHub username, and the range of the container's network.
         """
         with tempfile.TemporaryDirectory() as t:
             f = pathlib.Path(t) / "deploy.yaml"
@@ -1494,6 +1523,7 @@ class TestRequiredSettings(unittest.TestCase):
         self.assertEqual(
             sorted((r.name, r.status, r.found) for r in rows),
             [
+                ("host.network.subnet", "FAIL", "still the template's <subnet>"),
                 (
                     "integrations.github_cli.username",
                     "FAIL",
@@ -1502,6 +1532,99 @@ class TestRequiredSettings(unittest.TestCase):
                 ("repository.folder", "FAIL", "still the template's <folder>"),
                 ("repository.name", "FAIL", "still the template's <org>/<repo>"),
                 ("repository.scope_labels", "FAIL", "still the template's <label>"),
+            ],
+        )
+
+
+SUBNET = "192.168.240.0/24"
+
+
+def docker_net(name, project, subnet, device="br-0123456789ab"):
+    return net_range.Network(name, project, (net_range.parse(subnet),), device)
+
+
+def route(destination, device):
+    return net_range.Route(net_range.parse(destination), device)
+
+
+class TestNetworkRows(unittest.TestCase):
+    """The range of the container's network (host.network.subnet) against this host's Docker networks and routes."""
+
+    def rows(self, networks, routes, subnet=SUBNET):
+        return [
+            (r.name, r.status, r.found)
+            for r in d.network_rows(subnet, networks, routes, "l2test", "~/d.yaml")
+        ]
+
+    def test_free(self):
+        self.assertEqual(
+            self.rows([docker_net("bridge", "", "198.51.100.0/24", "docker0")], []),
+            [
+                (
+                    "network",
+                    "PASS",
+                    "192.168.240.0/24: no other Docker network or route on this host overlaps it",
+                )
+            ],
+        )
+
+    def test_its_own_project_s_network_is_no_overlap(self):
+        self.assertEqual(
+            self.rows([docker_net("l2test_default", "l2test", "192.168.240.0/24")], [])[
+                0
+            ][1],
+            "PASS",
+        )
+
+    def test_another_docker_network_is_a_fail_that_names_it(self):
+        rows = d.network_rows(
+            SUBNET,
+            [docker_net("l2test-other_default", "l2test-other", "192.168.240.128/25")],
+            [],
+            "l2test",
+            "~/d.yaml",
+        )
+        [row] = rows
+        self.assertEqual(row.status, "FAIL")
+        self.assertEqual(
+            row.found,
+            "192.168.240.0/24 overlaps the Docker network l2test-other_default (192.168.240.128/25), which is not "
+            "this deployment's: Docker would refuse to make the container's network",
+        )
+        self.assertIn("host.network.subnet", checks.render(rows))
+        self.assertIn("~/d.yaml", checks.render(rows))
+
+    def test_a_host_route_is_a_warn_but_docker_s_own(self):
+        own = docker_net("l2test_default", "l2test", "192.168.240.0/24")
+        rows = d.network_rows(
+            SUBNET,
+            [own],
+            [route("192.168.240.0/24", own.device), route("192.168.0.0/16", "eth0")],
+            "l2test",
+            "~/d.yaml",
+        )
+        [row] = rows
+        self.assertEqual(row.status, "WARN")
+        self.assertEqual(
+            row.found,
+            "192.168.240.0/24 overlaps this host's route to 192.168.0.0/16 on eth0: the container could not reach "
+            "the addresses there",
+        )
+
+    def test_unknown(self):
+        """No row while docker gives no answer, or the value is no range (the file's own rows refuse it); the PASS
+        says when the routes cannot be read."""
+        self.assertEqual(self.rows(None, []), [])
+        self.assertEqual(self.rows([], [], subnet="<subnet>"), [])
+        self.assertEqual(
+            self.rows([], None),
+            [
+                (
+                    "network",
+                    "PASS",
+                    "192.168.240.0/24: no other Docker network on this host overlaps it (this host's routes cannot "
+                    "be read)",
+                )
             ],
         )
 

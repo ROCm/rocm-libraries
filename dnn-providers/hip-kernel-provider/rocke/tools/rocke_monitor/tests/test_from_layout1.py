@@ -3158,10 +3158,18 @@ class TestFiles(unittest.TestCase):
         new, notes, written, back = self.migrated(FULL_DEPLOY)
         self.assertEqual(new.values, FULL_DEPLOY_VALUES)
         self.assertEqual(notes, FULL_DEPLOY_NOTES)
-        # Check's rows on the file written: every key fits the schema, then the sample's own two warnings, the models
-        # the passes use with no price, and a model binding on the loopback.
+        # The earlier layout has no range for the container's network: the file keeps the template's placeholder,
+        # which check refuses until it is set.
+        self.assertEqual(at(back.values, "host.network.subnet"), "<subnet>")
+        # Check's rows on the file written, that range set: every key fits the schema, then the sample's own two
+        # warnings, the models the passes use with no price, and a model binding on the loopback.
+        filled = copy.deepcopy(back.values)
+        filled["host"]["network"]["subnet"] = "192.168.240.0/24"
         self.assertEqual(
-            [(r.name, r.status) for r in settings_file.validate(back)],
+            [
+                (r.name, r.status)
+                for r in settings_file.validate(Document(DEPLOY, back.version, filled))
+            ],
             [
                 ("settings", Status.PASS),
                 ("spend", Status.WARN),

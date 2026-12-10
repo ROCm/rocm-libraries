@@ -42,13 +42,15 @@ class TestOtherDeployments(DeployPathCase):
         """Before the first confirm this folder has no compose project, whatever another deployment on this host
         is called (here rkmon, from another folder): each command, its first example and a few more, names no compose
         project, volume or container to docker (NAMES_NONE); check and confirm ask only whose the settings file's own
-        container.name is, of its containers, volumes and network. None of them confirms anything.
+        container.name is, of its containers, volumes and network, and list this host's networks by id, each one's
+        range against the container's network's (host.network.subnet). None of them confirms anything.
         """
         own = re.escape(deploy_folder.NAME)
         file_own = re.compile(
             rf"^(?:ps --all --filter label=com\.docker\.compose\.project={own} "
             rf"|volume ls --filter label=com\.docker\.compose\.project={own} "
-            rf"|network inspect .* {own}_default$)"
+            rf"|network inspect .* {own}_default$"
+            r"|network ls --quiet --no-trunc$|network inspect (?:[0-9a-f]+ ?)+$)"
         )
         for name in ("rocke-monitor.tar.gz", "webhook.txt", "package.tgz"):
             (self.home / name).write_text("x\n", encoding="utf-8")

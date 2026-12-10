@@ -2430,15 +2430,10 @@ class TestValidate(Files):
                 {"service.tag": GONE},
                 [("service.tag", "missing", f"set service.tag in {w} to text")],
             ),
+            # A required section left out is named by the keys it requires, each with where its value comes from.
             (
                 {"service": GONE},
-                [
-                    (
-                        "service",
-                        "missing",
-                        f"set service in {w} to its keys, as the template writes them",
-                    )
-                ],
+                [("service.tag", "missing", f"set service.tag in {w} to text")],
             ),
             # Required when its feature is on, and it is: one row for the section of the file it is missing from,
             # which the section command prints in full. The printed text writes the reviews on, so no
@@ -3883,6 +3878,38 @@ class TestWhatOtherModulesRead(Files):
             str(cm.exception),
             "schema_at finds no schema for host.cores in the sample settings schema",
         )
+
+
+class TestRequiredKeys(unittest.TestCase):
+    def test_the_keys_every_file_sets(self):
+        """The keys a section lists in `required`, through the required sections alone, its $refs followed, the
+        header's aside: a key of a section no section requires is not one."""
+        root = {
+            "$defs": {"leaf": {"type": "string", "x-source": "where it comes from"}},
+            "type": "object",
+            "required": ["kind", "schema_version", "a", "b"],
+            "properties": {
+                "kind": {"const": "x"},
+                "schema_version": {"const": 1},
+                "a": {
+                    "type": "object",
+                    "required": ["one"],
+                    "properties": {
+                        "one": {"$ref": "#/$defs/leaf"},
+                        "two": {"type": "string"},
+                    },
+                },
+                "b": {"type": "integer"},
+                "c": {
+                    "type": "object",
+                    "required": ["three"],
+                    "properties": {"three": {"type": "string"}},
+                },
+            },
+        }
+        found = settings_file.required_keys(root)
+        self.assertEqual([k for k, _ in found], ["a.one", "b"])
+        self.assertEqual(found[0][1]["x-source"], "where it comes from")
 
 
 if __name__ == "__main__":

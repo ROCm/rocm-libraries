@@ -80,6 +80,7 @@ FILLED = {
     "repository.folder": "projects/example",
     "repository.scope_labels": ["example-label"],
     "integrations.github_cli.username": "example-user",
+    "host.network.subnet": "192.168.240.0/24",
     "updates.repository": "example-org/example-package",
     "updates.branch": "main",
     "atlassian_cli.package_url": "https://example.com/atlassian-cli.tar.gz",
@@ -119,6 +120,7 @@ KEYS = {
         "host.resources.cpus",
         "host.resources.memory_gib",
         "host.resources.ramdisk_gib",
+        "host.network.subnet",
         "host.users.monitor_uid",
         "host.users.monitor_gid",
         "monitor.tick_interval_minutes",
@@ -281,6 +283,7 @@ PRIVATE = {
         "repository.folder",
         "repository.scope_labels",
         "repository.shared_label_folders",
+        "host.network.subnet",
         f"{RA}.automated_reviewer_name",
         f"{RA}.skills_folder",
         f"{RGT}.cluster.login_host",
@@ -384,6 +387,7 @@ SECRET_SHAPED = re.compile(
 # feeds the name line 1 gives.
 NEW = {
     "deploy": {
+        "host.network.subnet",
         f"{RA}.skills_folder",
     },
     "build": {"claude_agent_sdk.package_url", "claude_agent_sdk.package_sha256"},
@@ -1298,10 +1302,10 @@ class TestTheSchemas(unittest.TestCase):
                 self.assertEqual([r for r in rows if r.status != Status.PASS], [])
 
     def test_the_key_counts(self):
-        """117 deploy keys, the header's two included and each named map counted once, 115 of them in the every-key
+        """118 deploy keys, the header's two included and each named map counted once, 116 of them in the every-key
         text, which comments out the serve block that delivery "publish" does not choose; 21 build keys.
         """
-        self.assertEqual(len(KEYS["deploy"]), 117)
+        self.assertEqual(len(KEYS["deploy"]), 118)
         self.assertEqual(len(KEYS["build"]), 21)
         deploy = file_types.DEPLOY
         with tempfile.TemporaryDirectory() as d:
@@ -1312,7 +1316,7 @@ class TestTheSchemas(unittest.TestCase):
             values = settings_file.read(path, deploy).values
         values = {"kind": deploy.kind, "schema_version": deploy.version, **values}
         shown = [k for k in KEYS["deploy"] if found(values, k)]
-        self.assertEqual(len(shown), 115)
+        self.assertEqual(len(shown), 116)
         self.assertEqual(
             [k for k in KEYS["deploy"] if k not in shown],
             [f"{TEAM}.serve.address", f"{TEAM}.serve.port"],

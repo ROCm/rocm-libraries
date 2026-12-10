@@ -9,7 +9,8 @@ plain function the tests call.
 Each path's steps are rkmon_lib/steps.py's (QUICK_BUILD_GUIDE.md, QUICK_DEPLOY_GUIDE.md); their guards are here.
 The build path's: build_checks, plan_checks, ca_checks and the TLS checks. The deploy path's: preflight
 (step 2's check of the host and the deploy settings file), the file's own rows (read) and the settings' checks
-(settings_checks), the rows rkmon confirm adds to the file's own (confirm_rows), and the image's (no_image_row,
+(settings_checks), the rows rkmon confirm adds to the file's own (confirm_rows), the range of the container's network
+against this host's Docker networks and routes (network_rows, host_routes), and the image's (no_image_row,
 image_tls_checks: step 4; whether an image suits this package is confirm.image_rows').
 
 The deploy settings file (`kind: deploy_settings`: schema/deploy_settings.schema.json, read through
@@ -41,6 +42,7 @@ from . import (
     host_guard,
     identity,
     image,
+    net_range,
     paths,
     program,
     registry,
@@ -1099,6 +1101,79 @@ def host_size(environ=os.environ, meminfo: str = "/proc/meminfo") -> tuple:
     return host_memory_gb(meminfo), os.cpu_count() or 0
 
 
+# This host's routes, which the range of the container's network is judged against (network_rows): the kernel's
+# table, ROUTE_TABLE. RKMON_HOST_ROUTES in the environment names a file read in its place, in its form: the tests,
+# which judge their files the same on every machine.
+ROUTE_TABLE = "/proc/net/route"
+
+
+def host_routes(environ=os.environ) -> list | None:
+    """This host's routes (net_range.routes) from RKMON_HOST_ROUTES's file, else ROUTE_TABLE; None when the table
+    cannot be read, as on a host that has none there."""
+    try:
+        text = pathlib.Path(environ.get("RKMON_HOST_ROUTES") or ROUTE_TABLE).read_text(
+            encoding="utf-8"
+        )
+    except (OSError, UnicodeDecodeError):
+        return None
+    return net_range.routes(text)
+
+
+def network_rows(
+    subnet, networks, routes, project_name: str, file: str = deploy_tree.FILE
+) -> list:
+    """The rows of the range of the container's network, SUBNET (host.network.subnet's value), against this host's
+    Docker networks NETWORKS (net_range.networks; None while docker gives no answer) and its routes ROUTES
+    (host_routes; None while they cannot be read), for the compose project PROJECT_NAME; each fix edits FILE, the
+    deploy settings file. A FAIL for each Docker network of another project's a range of which overlaps SUBNET, naming
+    it: Docker would refuse to make the container's network. A WARN for each route that overlaps it, but Docker's own:
+    the container could not reach the addresses there. Else one PASS. None while SUBNET is no range, which the file's
+    own rows refuse, or NETWORKS is None."""
+    net = net_range.parse(subnet)
+    if net is None or networks is None:
+        return []
+    edit = Edit(
+        net_range.KEY,
+        file,
+        Described(
+            "a free private range that no other network on this host overlaps, which your network team gives you"
+        ),
+    )
+    out = [
+        checks.Check(
+            "network",
+            Status.FAIL,
+            f"{net} overlaps the Docker network {n.name} ({net_range.shown(n.subnets)}), which is not this "
+            "deployment's: Docker would refuse to make the container's network",
+            edit,
+        )
+        for n in net_range.overlapping(net, networks, project_name)
+    ]
+    out += [
+        checks.Check(
+            "network",
+            Status.WARN,
+            f"{net} overlaps this host's route to {r.destination} on {r.device}: the container could not reach "
+            "the addresses there",
+            Steps(
+                ("keep it only if your network team gave you this range; else", edit)
+            ),
+        )
+        for r in net_range.routed(net, routes or [], networks)
+    ]
+    if out:
+        return out
+    unread = " (this host's routes cannot be read)" if routes is None else ""
+    what = "network" if routes is None else "network or route"
+    return [
+        checks.Check(
+            "network",
+            Status.PASS,
+            f"{net}: no other Docker {what} on this host overlaps it{unread}",
+        )
+    ]
+
+
 def port_free(host: str, port: int) -> bool:
     """Nothing listens on host:port here (a bind succeeds)."""
     fam = socket.AF_INET6 if ":" in host else socket.AF_INET
@@ -1310,11 +1385,13 @@ def preflight(
     file_checks: list,
     file: str = deploy_tree.FILE,
     share: list = (),
+    network: list = (),
 ) -> list:
     """The deploy path's step 2, in order: docker and compose, the deploy settings file and its settings, disk, memory
     and CPUs (SHARE: the file's rows on the container's share of this host, coherence.resources with FACTS' memory and
-    CPUs), the ports, the container name; the fixes edit FILE, the deploy settings file. (This network's TLS is the
-    image's to trust: step 4 checks it inside the image.)"""
+    CPUs), the ports, the range of the container's network (NETWORK: network_rows'), the container name; the fixes
+    edit FILE, the deploy settings file. (This network's TLS is the image's to trust: step 4 checks it inside the
+    image.)"""
     out = []
     if facts.docker:
         out.append(checks.Check("docker", Status.PASS, f"server {facts.docker}"))
@@ -1435,6 +1512,7 @@ def preflight(
                 "the dashboards' ports are free (or this deployment's)",
             )
         )
+    out += network
     name = project(cfg)
     taken = name_row(name, facts.name_owner, facts.name_unknown, file)
     if taken is not None:

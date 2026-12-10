@@ -76,6 +76,9 @@ DEPLOY_FILE = HERE / "deploy.yaml"
 COMPOSE_FILE = TESTS.parent / "docker" / "compose.yaml"
 ENTRY = pathlib.Path(container_layout.IMAGE_CODE) / "docker" / "entrypoint.sh"
 FIRST_PORT = 18701
+# The range of the stage deployment's network (host.network.subnet): an example private range, as its container
+# runs in the image, on no network of a host's
+SUBNET = "192.168.240.0/24"
 FAKES = 4  # the fake servers, at the first port and up: GitHub, the release, the model, JIRA (fake_servers.start)
 PLANTED = {
     "first_review_pass_api_key": "sk-fake-" + "smoke-worker-key-424242",
@@ -163,7 +166,8 @@ def deploy_values(port: int = FIRST_PORT, over: dict | None = None) -> dict:
     deploy.yaml's keys, each value typed as the settings reader types it (settings_file.loads), with the fake servers'
     ports moved to PORT and up; the image this package builds (image.tag, the package's version); and the monitor's
     ids in the image as the container users' (host.users), as an operator who runs rkmon as root sets them, root's
-    being no id they take. Then OVER's values, each one whole at its dotted key (a model binding, a feature's section).
+    being no id they take, and SUBNET its network's range (host.network.subnet). Then OVER's values, each one whole at
+    its dotted key (a model binding, a feature's section).
     """
     text = re.sub(
         r"127\.0\.0\.1:(\d+)",
@@ -175,7 +179,10 @@ def deploy_values(port: int = FIRST_PORT, over: dict | None = None) -> dict:
     values = settings_file.loads(header + text, kind).values
     values["image"] = {"tag": image.package_version()}
     monitor = container_layout.MONITOR
-    values["host"] = {"users": {"monitor_uid": monitor.uid, "monitor_gid": monitor.gid}}
+    values["host"] = {
+        "network": {"subnet": SUBNET},
+        "users": {"monitor_uid": monitor.uid, "monitor_gid": monitor.gid},
+    }
     for key, value in (over or {}).items():
         *path, last = key.split(".")
         node = values

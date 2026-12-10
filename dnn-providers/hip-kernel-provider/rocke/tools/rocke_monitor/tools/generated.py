@@ -80,12 +80,14 @@ from rkmon_lib import (  # noqa: E402
     deploy_plan,
     deploy_tree,
     deployment,
+    extensions,
     derived,
     features,
     file_types,
     gh,
     identity,
     image,
+    net_range,
     outcome,
     outward,
     paths,
@@ -793,15 +795,18 @@ def _logins(root: pathlib.Path, place: str) -> str:
     return "\n\n".join(parts)
 
 
-# The override's example: the RAM disk's size in GiB, a whole number and a part, so that it shows the size rounded up.
+# The override's example: the RAM disk's size in GiB, a whole number and a part, so that it shows the size rounded up;
+# and an example range of the container's network.
 EXAMPLE_RAMDISK_GIB = 2.5
+EXAMPLE_SUBNET = "192.168.240.0/24"
 
 
 def _served_example() -> deploy_plan.DeployPlan:
-    """What deploy_plan makes of the first profile's template with host.resources.ramdisk_gib at EXAMPLE_RAMDISK_GIB
-    and the team dashboard served: by the first values of its switch keys (deploy_plan.TEAM_SWITCH; a boolean's
-    true first, a choice's in the schema's order) that serve it (deploy_plan.served). A switch key that is neither a
-    boolean nor a choice, or no values that serve it, is a ValueError."""
+    """What deploy_plan makes of the first profile's template with host.resources.ramdisk_gib at EXAMPLE_RAMDISK_GIB,
+    host.network.subnet at EXAMPLE_SUBNET and the team dashboard served: by the first values of its switch keys
+    (deploy_plan.TEAM_SWITCH; a boolean's true first, a choice's in the schema's order) that serve it
+    (deploy_plan.served). A switch key that is neither a boolean nor a choice, or no values that serve it, is a
+    ValueError."""
     deploy = file_types.DEPLOY
     nodes, choices = _nodes(deploy), []
     for key in deploy_plan.TEAM_SWITCH:
@@ -821,6 +826,7 @@ def _served_example() -> deploy_plan.DeployPlan:
         for key, value in [
             *zip(deploy_plan.TEAM_SWITCH, chosen),
             (deploy_plan.RAMDISK_GIB, EXAMPLE_RAMDISK_GIB),
+            (net_range.KEY, EXAMPLE_SUBNET),
         ]:
             deploy_tree.put(values, key, value)
         doc = dataclasses.replace(base, values=values)
@@ -862,13 +868,14 @@ def _env_and_ports(root: pathlib.Path, place: str) -> str:
         rows.append((code(name), "; ".join(made)))
     shown = [x for x in example.override.split("\n") if x and not x.startswith("#")]
     ramdisk = code(deploy_plan.RAMDISK_GIB, in_table=False)
+    subnet = code(net_range.KEY, in_table=False)
     return "\n\n".join(
         [
             "Each variable of docker/.env, and the deploy settings it is made from:",
             table(("Variable", "Made from"), rows),
             f"docker/compose.override.yaml is made from {_listed(deploy_plan.OVERRIDE_KEYS)}. While the container "
-            f"serves the team dashboard, with {ramdisk} at {EXAMPLE_RAMDISK_GIB:g}, it adds this to "
-            "docker/compose.yaml:",
+            f"serves the team dashboard, with {ramdisk} at {EXAMPLE_RAMDISK_GIB:g} and {subnet} at "
+            f"{EXAMPLE_SUBNET}, it adds this to docker/compose.yaml:",
             fenced("\n".join(shown), "yaml"),
         ]
     )
@@ -970,12 +977,13 @@ def _rkmon_commands(root: pathlib.Path, place: str) -> str:
 
 
 def _rk_commands(root: pathlib.Path, place: str) -> str:
-    """`rk --help`'s description, rkmon.py's docstring, as it prints it."""
+    """`rk --help`'s description, as it prints it: rkmon.py's docstring, then the help of the commands the plug-ins add
+    (rkmon_lib/extensions.py)."""
     tree = ast.parse((ROOT / "rkmon.py").read_text(encoding="utf-8"))
     text = ast.get_docstring(tree, clean=False)
     if not text:
         raise ValueError("rkmon.py has no docstring")
-    return fenced(text)
+    return fenced(text + extensions.help_text())
 
 
 # The table of the commands that send (rkmon_lib/outward.py) in words: where each sends, and its gate; a gate at the

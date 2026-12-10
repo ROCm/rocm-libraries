@@ -23,11 +23,10 @@ machine until you set a feature's `mode` to "live" ("Go live"). Spend a day or t
    sending, and Today's log what the monitor did.
 2. Reviews (profiles `full` and `review-only`). The first ticks queue every open pull request in scope
    (`repository.scope_labels`), however old, that is not a draft and has no review yet from this deployment: develop
-   fixes and the pull requests you float to the top (`./rkmon rk prioritize N`) come first,
-   then the others by number, lowest first. This deployment's reviews are those from your GitHub account
-   (`integrations.github_cli.username`) whose first line gives its automated reviewer name
-   (`features.review_automation.automated_reviewer_name`). Up to `features.review_automation.parallel_reviews` run at
-   once, each once its pull request's newest push is 30 minutes old
+   fixes and the pull requests you float to the top (`./rkmon rk prioritize N`) come first, then the others by number,
+   lowest first. This deployment's reviews are those from your GitHub account (`integrations.github_cli.username`) whose
+   first line gives its automated reviewer name (`features.review_automation.automated_reviewer_name`). Up to
+   `features.review_automation.parallel_reviews` run at once, each once its pull request's newest push is 30 minutes old
    (`features.review_automation.schedule.push_cooldown_minutes`). Each verified review is kept as `PR_UNPOSTED_<N>.md`
    in the outputs folder ([README.md, "The outputs folder"](README.md#the-outputs-folder)), `/work` in the container,
    where `./rkmon shell` opens a shell. Going live posts none of them later, and their authors never see them: the
@@ -174,7 +173,8 @@ package's folder or archive, shows what changes, and its `next:` line names the 
 
 Close each `./rkmon shell` and `./rkmon rk` you have open here or in `<folder>.prev` first: the update refuses while a
 command runs in either folder, naming each one and since when. While it runs, the other commands refuse with
-`REFUSED: a package update runs; nothing changed`: run them again once it has ended.
+`REFUSED: a package update runs; nothing changed`: run them again once it has ended. Set each key the new package
+requires that FILE does not set, such as `host.network.subnet`, before `./rkmon confirm`, which refuses FILE until then.
 
 | The new version | Its commands |
 |---|---|

@@ -70,10 +70,10 @@ FIRST_TICK = steps.banner(steps.DEPLOY_STEPS[7], dry_run=True)
 # docker's read-only questions about a deployment (rkmon_lib/state_facts.py's, through docker/rkmon): whose the
 # container name is, the image, whether the container runs or exists, its volumes, and, in it or a one-off container,
 # the logins, whether rk stop stopped the monitor, whether its work volume is set up, the delivered layer and what the
-# monitor loaded
+# monitor loaded; and, before a one-off container, whether the compose project's network is there (Wrapper.own_network)
 READ_ONLY = re.compile(
     r"^(ps --all --filter |image inspect |inspect --format |compose ps |compose config (--no-interpolate )?--format "
-    r"json$|volume ls "
+    r"json$|volume ls |network inspect --format \{\{\.Name\}\} \S+_default$"
     r"|compose (run --rm -T|exec -T --user rkmon) .*(rk (logins --json|stopped|applied --json|provision --check)$"
     r"|--entrypoint cat )"
     # the one-off container that reads the volumes that keep the logins before the first start: no network, and
@@ -140,6 +140,8 @@ class TestWrapper(unittest.TestCase):
             "HOME": str(self.base / "home"),
             "LANG": "C.UTF-8",
             "FAKE_DOCKER_LOG": str(self.log),
+            # this host's routes, as the tests set them, whatever the machine
+            **deploy_folder.HOST_ROUTES,
         }
         self.w = str(WRAPPER)
         self.docker_dir = DOCKER_DIR  # the folder docker runs in: the package's docker/, or the deployment's (deploy)

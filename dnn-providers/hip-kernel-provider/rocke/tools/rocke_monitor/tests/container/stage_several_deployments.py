@@ -356,7 +356,8 @@ class Deployment(stage_deploy_path.DeployPath):
     def docker_calls(self) -> None:
         """The deploy path's checks of the deployment's docker commands, on the stage's scope: none refused; before
         confirm, none that acted on or read an object but through listings filtered exactly on its own name, its
-        container name (stage_deploy_path.before_confirm_findings)."""
+        container name, and check's read of the networks' ranges (stage_deploy_path.before_confirm_findings).
+        """
         calls = self.calls()
         refused, counts = stage_deploy_path.guard_findings(calls)
         early = stage_deploy_path.before_confirm_findings(calls, self.marks, self.name)
@@ -369,7 +370,7 @@ class Deployment(stage_deploy_path.DeployPath):
         self.result(
             not refused and not early,
             "its docker commands: none refused, and before confirm none acted on or read an object but through "
-            "listings filtered exactly on its own name",
+            "listings filtered exactly on its own name, and check's read of the networks' ranges",
         )
 
     def one_reads_none(self, ids: dict) -> bool:

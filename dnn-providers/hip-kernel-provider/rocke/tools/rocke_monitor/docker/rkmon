@@ -43,6 +43,9 @@ import traceback
 from tty import setraw
 
 SERVICE = "rkmon"
+# the docker compose commands that make a container, and with it the compose project's network when it is not there
+# (Wrapper.own_network)
+CREATES = ("run", "up", "create")
 SAFE = re.compile(r"[A-Za-z0-9_@%+=:,./-]+")
 # whose a container name is when docker's answer cannot tell (Wrapper.owner_of); never taken for NONE
 UNKNOWN = "UNKNOWN"
@@ -95,11 +98,12 @@ START_SAID_SECONDS = 120
 # The variables of your shell that rkmon drops as it starts (drop_shell_variables): docker compose reads COMPOSE_* for
 # its own settings and RKMON_* for compose.yaml's values, each over docker/.env's, so your shell's would change what
 # compose runs. rkmon sets its own in their place (compose_env). docker's connection variables (DOCKER_HOST,
-# DOCKER_CONTEXT, DOCKER_CONFIG) stay, and so does SHELL_KEPT, the tests' two, which compose never reads:
-# RKMON_TLS_SITE moves the build path's TLS probe off the public site (deployment.tls_site), and RKMON_HOST_SIZE
-# sets this host's memory and CPUs, which the container's share is judged against (deployment.host_size).
+# DOCKER_CONTEXT, DOCKER_CONFIG) stay, and so does SHELL_KEPT, the tests' three, which compose never reads:
+# RKMON_TLS_SITE moves the build path's TLS probe off the public site (deployment.tls_site), RKMON_HOST_SIZE sets
+# this host's memory and CPUs, which the container's share is judged against (deployment.host_size), and
+# RKMON_HOST_ROUTES its routes, which the range of the container's network is judged against (deployment.host_routes).
 SHELL_DROPPED = ("RKMON_", "COMPOSE_")
-SHELL_KEPT = ("RKMON_TLS_SITE", "RKMON_HOST_SIZE")
+SHELL_KEPT = ("RKMON_TLS_SITE", "RKMON_HOST_SIZE", "RKMON_HOST_ROUTES")
 # When the monitor starts using a login that `rkmon login NAME` sets, as its outcome line says it: gh and
 # the atlassian CLI read a login's folder at each call; the Claude session reads its key as it starts.
 LOGIN_IN_USE = {
@@ -585,6 +589,8 @@ class Wrapper:
             []
         )  # the last settings file read's FAIL and WARN rows, with check 7's PASS row (settings_cfg)
         self.answers = None  # the last state read's DockerAnswers (state_facts)
+        # the compose project's network is there, of the range it must have (own_network, renew_network)
+        self.network_ready = False
 
     @property
     def program(self) -> str:
@@ -643,11 +649,15 @@ class Wrapper:
         """A read-only docker question, not printed, with no input (none of yours reaches docker): (its exit code, its
         output); (127, why) when docker cannot start, and (confirm.TIMED_OUT, `timed out after TIMEOUT seconds`) when it
         gives no answer in TIMEOUT seconds. A docker compose question about this folder's compose project, which is each
-        one but `docker compose version`, is asked only of this folder's own container (only_ours). `variables`: NAME ->
-        text, set in its environment over this process's.
+        one but `docker compose version`, is asked only of this folder's own container (only_ours); one that makes a
+        one-off container, after the compose project's network is there (own_network, quiet: (1, why) when it is not).
+        `variables`: NAME -> text, set in its environment over this process's.
         """
         if args[:1] == ("compose",) and args[1:2] != ("version",):
             self.only_ours()
+            refused = self.own_network(args[1:], quiet=True)
+            if refused is not None:
+                return 1, refused[0]
         try:
             p = subprocess.run(
                 [self.engine, *args],
@@ -682,9 +692,12 @@ class Wrapper:
         else through a pipe, its errors going on to yours as they come (streamed); `variables`: NAME -> text, set in its
         environment over this process's
         (deliver's); `whole`: run to its end whatever Ctrl-C does, a Ctrl-C meanwhile taken once it has ended
-        (run_whole). Only of this folder's own container (only_ours).
+        (run_whole). Only of this folder's own container (only_ours); a command that makes a container, after the
+        compose project's network is there (own_network: exit code 1, after its FAIL row, when it is not).
         """
         self.only_ours()
+        if self.own_network(args) is not None:
+            return (1, "") if capture or kept else 1
         self.show(self.engine, "compose", *args)
         if self.dry == 1:
             return (0, "") if capture or kept else 0
@@ -2471,7 +2484,8 @@ class Wrapper:
         """The deploy path's check rows of FILE, a deploy settings file's full path ("": none named), asked read-only:
         the file and its settings, the team's skills folder they name and the time zone once the file's own rows pass
         (skills_rows, time_zone_rows), the package folder, this host (deployment.preflight), with the container's
-        share of it once the file's own rows pass (resources_rows), and the logins while this folder's container
+        share of it and the range of its network once the file's own rows pass (resources_rows, network_rows), and the
+        logins while this folder's container
         exists (deployed) and its image is here; once the file's own rows pass and docker answers, check 6's read
         (ticket_rows) and the team dashboard's web host (web_host_rows), each through the writer. RETRY names another
         file in a fix.
@@ -2507,8 +2521,9 @@ class Wrapper:
         known = cfg is not None and not ck.failed(self.problems)
         f = self.facts(cfg, variables=self.settings_variables(file) if known else None)
         share = self.resources_rows(file, f.host_gb, f.host_cpus) if known else []
+        network = self.network_rows(cfg, file) if known and f.docker else []
         checks = d.preflight(
-            cfg, f, checks, file or self.lib("deploy_tree").FILE, share
+            cfg, f, checks, file or self.lib("deploy_tree").FILE, share, network
         )
         # The logins (step 5 sets them), as this folder's container reads them, while it exists and its image is here:
         # before the first start, a one-off container would make the deployment's network and volumes.
@@ -2611,6 +2626,38 @@ class Wrapper:
         except ValueError as exc:
             return None, str(exc)
 
+    def docker_networks(self):
+        """Docker's networks on this host, each with its ranges, its compose project and its bridge device
+        (net_range.networks); None when docker gives no answer, or a network went between its listing and its
+        inspection. Read-only, and not printed."""
+        rc, out = self.ask_docker("network", "ls", "--quiet", "--no-trunc", timeout=30)
+        if rc != 0:
+            return None
+        if not out.split():
+            return []
+        rc, out = self.ask_docker("network", "inspect", *out.split(), timeout=30)
+        if rc != 0:
+            return None
+        try:
+            return self.lib("net_range").networks(out)
+        except ValueError:
+            return None
+
+    def network_rows(self, cfg, file: str) -> list:
+        """The rows of the range of the container's network the deploy settings file FILE names (host.network.subnet),
+        CFG being the configuration it makes, against this host's Docker networks (docker_networks) and routes
+        (deployment.network_rows). FILE reads as deploy settings, and its own rows pass. Read-only.
+        """
+        d, nr = self.lib("deployment"), self.lib("net_range")
+        doc = self.lib("settings_file").read(file, self.lib("file_types").DEPLOY)
+        return d.network_rows(
+            self.lib("deploy_tree").get(doc.values, nr.KEY),
+            self.docker_networks(),
+            d.host_routes(),
+            d.project(cfg),
+            file,
+        )
+
     def deployment_network(self, project: str) -> str:
         """The docker network the container of the compose project PROJECT runs on, PROJECT_default, which docker
         compose makes at the project's first one-off container or start (rkmon remove removes it), while docker has it
@@ -2619,7 +2666,7 @@ class Wrapper:
         ident = self.lib("identity")
         if self.whose(project) not in (ident.OURS, ident.NONE):
             return ""
-        name = f"{project}_default"
+        name = self.lib("net_range").default_network(project)
         rc, out = self.ask_docker(
             "network",
             "inspect",
@@ -2874,8 +2921,9 @@ class Wrapper:
         """(the configuration the settings make, the check rows) of FILE, a deploy settings file's full path, as the
         confirm reads it before its summary: the file as a private file (settings_file_checks; RETRY names another file
         in a fix), as deploy settings (settings_cfg), then confirm's rows of the settings (deployment.confirm_rows:
-        their own checks, the container's share of this host and the team's skills folder they name), check 6's
-        read once no row failed (ticket_rows), and whose container.name is on this host (deployment.name_row). The
+        their own checks, the container's share of this host and the team's skills folder they name), once no row
+        failed the range of the container's network against this host (network_rows), then check 6's read
+        (ticket_rows), and whose container.name is on this host (deployment.name_row). The
         configuration is None when a row refused the file.
         """
         d, ck = self.lib("deployment"), self.lib("checks")
@@ -2886,6 +2934,8 @@ class Wrapper:
             checks += self.problems
         if cfg is not None:
             checks += d.confirm_rows(cfg, file, self.pkg)
+            if not ck.failed(checks):
+                checks += self.network_rows(cfg, file)
             if not ck.failed(checks):  # check 6's read, through the writer
                 checks += self.ticket_rows(cfg, file)
             name = d.project(cfg)
@@ -3493,10 +3543,15 @@ class Wrapper:
         return None
 
     def restart(self):
-        """apply's step 6, and rollback's: the container made again (docker compose up -d --force-recreate: a
-        change of the code or of the settings volume alone is none that compose sees), then up (wait_running). None
-        once it runs; else (what failed, its fix: the container's log says why), after its FAIL row (failed).
+        """apply's step 6, and rollback's: the container's network made again first when it is not as it must be
+        (renew_network), then the container made again (docker compose up -d
+        --force-recreate: a change of the code or of the settings volume alone is none that compose sees), then up
+        (wait_running). None once it runs; else (what failed, its fix: the container's log says why, or the network's
+        own fix), after its FAIL row (failed).
         """
+        failure = self.renew_network()[1]
+        if failure is not None:
+            return failure
         say("  restart: docker compose up -d --force-recreate")
         rc = self.compose("up", "-d", "--force-recreate")
         if rc == 0 and self.wait_running():
@@ -3506,6 +3561,225 @@ class Wrapper:
         else:
             what = "the container was not running after docker compose up"
         return self.failed("restart", what, self.logs_fix())
+
+    def renew_network(self) -> tuple:
+        """The compose project's network made again, by rkmon, with the range it must have (wanted_range), when it
+        exists with another, as Docker gave it before that range was set, or with docker compose's CONFIG_HASH label
+        (net_range), which would make compose remove it and make it again with a range Docker picks once the compose
+        files name none, as after a rollback to settings from before the range: one line says so, the container is
+        removed (docker compose rm --force --stop: its volumes stay), so that no container is left joined to the
+        network that goes, which no later start could start; that network is removed (docker network rm), the one this
+        project's label names (deployment_network), and made again (make_network). Its callers make the container
+        again: restart, and the start (cmd_start). (True, None) when it did; (False, None) when nothing
+        needed doing: no range known, no network yet (own_network makes it), or it is of that range, made by rkmon;
+        (False, (what failed, its fix)) after its FAIL row (failed). Under --dry-run, the commands are shown only.
+        """
+        nr = self.lib("net_range")
+        project = self.project()
+        wanted = self.wanted_range()
+        name = self.deployment_network(project) if wanted is not None else ""
+        found = self.network_found(name) if name else None
+        if found is None or (wanted in found.subnets and not found.hashed):
+            return False, None
+        if wanted in found.subnets:
+            say(
+                f"  network: docker compose made {name}, and makes it again whenever the compose files change, with "
+                f"a range Docker picks while they name none: the container is removed, and the network is made again "
+                f"with {wanted} ({nr.KEY})"
+            )
+        else:
+            say(
+                f"  network: {name} has {nr.shown(found.subnets)}, not {wanted} ({nr.KEY}): the container is "
+                "removed, and the network is made again with that range"
+            )
+        ck = self.lib("checks")
+        rc = self.compose("rm", "--force", "--stop", SERVICE)
+        if rc:
+            what = f"docker compose rm exited {rc}"
+            return False, self.failed("network", what, self.logs_fix())
+        argv = [self.engine, "network", "rm", name]
+        self.show(*argv)
+        rc = self.run(argv) if self.dry != 1 else 0
+        if rc:
+            what = f"docker network rm {name} exited {rc}: another container may use it"
+            fix = ck.Steps(
+                (
+                    ck.Command((self.engine, "network", "inspect", name)),
+                    "names the containers on it; stop those that are not this deployment's",
+                )
+            )
+            return False, self.failed("network", what, fix)
+        # gone: the next command that makes a container asks again (own_network), whatever makes it here does
+        self.network_ready = False
+        rc, why = self.make_network(project, wanted)
+        if rc:
+            what = f"docker network create {name} exited {rc}: {why}"
+            return False, self.failed("network", what, self.network_check_fix())
+        self.network_ready = True
+        return True, None
+
+    def network_left(self) -> bool:
+        """Whether this deployment's container is joined to an earlier network of the compose project's name, one
+        that is gone: the network ID it names for that network (docker inspect) is not the one docker has under the
+        name now, or docker has none. docker compose up then fails until the container is made again
+        (--force-recreate). False while there is no container, it is on no network of that name, or docker gives no
+        answer that reads. Read-only, and not printed."""
+        rc, cid = self.ask_docker("compose", "ps", "-a", "-q", SERVICE)
+        if rc != 0 or not cid.strip():
+            return False
+        rc, out = self.ask_docker(
+            "inspect", "--format", "{{json .NetworkSettings.Networks}}", cid.split()[0]
+        )
+        try:
+            joined = json.loads(out) if rc == 0 else None
+        except ValueError:
+            return False
+        name = self.lib("net_range").default_network(self.project())
+        on = joined.get(name) if isinstance(joined, dict) else None
+        if not isinstance(on, dict) or not on.get("NetworkID"):
+            return False
+        rc, now = self.ask_docker(
+            "network", "inspect", "--format", "{{.Id}}", name, timeout=30
+        )
+        if rc != 0 and not self.lib("net_range").absent(now):
+            return False
+        return on["NetworkID"] != (now.strip() if rc == 0 else "")
+
+    def network_found(self, name: str):
+        """The Docker network NAME as docker inspects it (net_range.Network); None when docker gives no answer that
+        reads. Read-only, and not printed."""
+        rc, out = self.ask_docker("network", "inspect", name, timeout=30)
+        if rc != 0:
+            return None
+        try:
+            found = self.lib("net_range").networks(out)
+        except ValueError:
+            return None
+        return found[0] if found else None
+
+    def wanted_range(self):
+        """The range the container's network must have (host.network.subnet): the one the delivered compose override
+        names (net_range.wanted, from docker compose config); else the one your confirmed settings name
+        (confirmed_document), before the first start delivers the override and after a rollback puts back one that
+        names none; None while neither does. Read-only, and not printed."""
+        nr = self.lib("net_range")
+        wanted = nr.wanted(self.compose_config())
+        if wanted is None:
+            doc = self.confirmed_document()
+            if doc is not None:
+                wanted = nr.parse(self.lib("deploy_tree").get(doc.values, nr.KEY))
+        return wanted
+
+    def no_range(self) -> str:
+        """Why no range is known for the container's network (wanted_range is None), as a FAIL row says it: your
+        confirmed settings file changed after the confirm, or cannot be read (confirmed_document), or neither the
+        delivered settings nor your confirmed settings name one."""
+        if self.confirmed() is not None and self.confirmed_document() is None:
+            return (
+                "the delivered settings name no range, and your confirmed settings file changed after the confirm, or "
+                "cannot be read"
+            )
+        return "neither the delivered settings nor your confirmed settings name a range"
+
+    def own_network(self, args, quiet: bool = False):
+        """Before a docker compose command ARGS that makes a container (CREATES), the compose project's network,
+        made by rkmon with the range it must have (wanted_range, make_network) while docker says it is not there
+        (net_range.absent), so that docker compose never makes it with a range Docker picks: a one-off container
+        before the first start (the logins) runs on it too. Asked once a run (network_ready). None when the command
+        may go on: the network is there or made (under --dry-run, its command shown only); else (what, its fix):
+        docker gives no answer that says whether it is there, no range is known, or the network is not made. Said as
+        a FAIL row with its fix, unless QUIET: for a question asked quietly (ask_docker), whose one-off container runs
+        under --dry-run too, so that under --dry-run a network that is not there refuses it: --dry-run makes none.
+        """
+        project = self.project()
+        if not args or args[0] not in CREATES or self.network_ready or not project:
+            return None
+        nr, ck = self.lib("net_range"), self.lib("checks")
+        name = nr.default_network(project)
+        rc, out = self.ask_docker(
+            "network", "inspect", "--format", "{{.Name}}", name, timeout=30
+        )
+        if rc == 0:
+            self.network_ready = True
+            return None
+        wanted = self.wanted_range() if nr.absent(out) else None
+        if not nr.absent(out):
+            said = out.strip().splitlines()
+            what = f"docker network inspect {name} exited {rc}: {said[-1][:200] if said else 'it said nothing'}"
+            fix = ck.Steps(
+                (ck.Command((self.engine, "network", "inspect", name)), "says why")
+            )
+        elif wanted is None:
+            what = (
+                f"{name}, the container's network, is not there, and {self.no_range()} ({nr.KEY}): Docker would "
+                "pick one"
+            )
+            fix = ck.Steps(
+                (self.range_edit(), ", then", ck.Command((self.program, "confirm")))
+            )
+        elif quiet and self.dry == 1:
+            what = f"{name}, the container's network, is not there, and --dry-run makes none"
+            fix = ck.Steps(
+                (
+                    ck.Command((self.engine, *nr.make(project, wanted))),
+                    "makes it with that range, as the command does without --dry-run",
+                )
+            )
+        else:
+            rc, why = self.make_network(project, wanted)
+            if rc == 0:
+                self.network_ready = True
+                return None
+            what = f"docker network create {name} exited {rc}: {why}"
+            fix = self.network_check_fix()
+        if not quiet:
+            say(ck.render([ck.Check("network", ck.Status.FAIL, what, fix)]))
+        return what, fix
+
+    def make_network(self, project: str, subnet) -> tuple:
+        """The compose project PROJECT's network made with the range SUBNET (net_range.make), the command shown first;
+        under --dry-run shown only. (its exit code, the last line it said when it failed).
+        """
+        argv = [self.engine, *self.lib("net_range").make(project, subnet)]
+        self.show(*argv)
+        if self.dry == 1:
+            return 0, ""
+        try:
+            p = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 127, str(exc)
+        lines = (p.stderr or p.stdout or "").strip().splitlines()
+        return p.returncode, (lines[-1][:200] if p.returncode and lines else "")
+
+    def network_check_fix(self):
+        """The fix of a network Docker does not make: rkmon check names what on this host overlaps its range."""
+        ck, nr = self.lib("checks"), self.lib("net_range")
+        return ck.Steps(
+            (
+                ck.Command((self.program, "check")),
+                f"names what on this host overlaps the range ({nr.KEY})",
+            )
+        )
+
+    def range_edit(self):
+        """The edit that sets the range of the container's network in the deploy settings file you confirmed."""
+        ck, nr = self.lib("checks"), self.lib("net_range")
+        c = self.confirmed()
+        file = c.settings_file if c is not None else self.lib("deploy_tree").FILE
+        return ck.Edit(
+            nr.KEY,
+            file,
+            ck.Described(
+                "a free private range in CIDR form, which your network team gives you"
+            ),
+        )
 
     def provision_now(self) -> None:
         """`rk provision` in the running container (rkmon_lib/provision.py) before each load of the settings apply or
@@ -6222,7 +6496,10 @@ class Wrapper:
         the one the rollback or the put-back put back), this package's code goes in
         (start_code), since an image passes the guards by its image recipe, so its own code may be an older package's;
         a private file in the package folder that is not its own, which the release would carry, refuses the start
-        first, before anything is written, under --dry-run too (strays). Then rk provision runs its steps
+        first, before anything is written, under --dry-run too (strays). The container's network is made again when
+        its range is not the one it must have (renew_network; the container is then made again too), and the
+        container is made again when it is joined to an earlier network of its name, which is gone (network_left).
+        Then rk provision runs its steps
         (rkmon_lib/provision.py): at the first start they set the work volume up from your confirmed settings; at a
         later one they put back what has gone missing, change nothing in place, and probe the local review loop's
         server again if provision._probes_again says so; rk init seeds the monitor's state the first time, the
@@ -6289,6 +6566,15 @@ class Wrapper:
                 rc, went_in = self.start_code(values)
                 if rc:
                     return rc
+            doing = "making the container's network again"
+            renewed, failure = self.renew_network()
+            if failure is not None:
+                return oc.finish(
+                    "ERROR",
+                    f"the container's network is not made again ({failure[0]}), so the monitor did not start",
+                    fix=failure[1],
+                    next=self.again_line(),
+                )
             # rk in a one-off container: after an image load, the running one may still be the old image's. Each run
             # with what it does, for an interrupt, and what its failure leaves undone: rk's commands are not for you,
             # so that line names what failed, never the command; the lines above it say why.
@@ -6319,6 +6605,13 @@ class Wrapper:
                 )
                 up += ("--force-recreate",)
                 starts = True
+            elif renewed:
+                up += ("--force-recreate",)
+            elif self.network_left():
+                say(
+                    "the container is joined to an earlier network of its name, which is gone: it is made again"
+                )
+                up += ("--force-recreate",)
             runs.append((up, "starting the container", "docker compose up exited {rc}"))
             for args, doing, undone in runs:
                 rc = self.compose(*args)
@@ -6775,8 +7068,9 @@ class Wrapper:
     def cmd_doctor(self, ns) -> int:
         """`doctor [--fresh] [--fails]`, the deploy path's step 7: its banner, then, in its states (state_guard), where
         this deployment is on the path (where, without its notes and next line) and the state's row, which says them
-        (states.row: PASS while the monitor runs your confirmed settings); then rk doctor's report from the
-        container, with those options, and one outcome over the rows, the state's first (deployment.doctor_rows):
+        (states.row: PASS while the monitor runs your confirmed settings), with the row of the container's network
+        (network_doctor_rows); then rk doctor's report from the container, with those options, and one outcome over
+        the rows, the state's and the network's first (deployment.doctor_rows):
         PASSED with their count, then the state's next line (state_next_line: step 8's while no tick has run since the
         start); FAILED, exit 3 when a prerequisite is missing (rk doctor's 3) or the state is an earlier step's
         (states.EARLIER_STEPS), else 4, then the command again; ERROR when rk doctor ends any other way. A whole
@@ -6789,12 +7083,14 @@ class Wrapper:
         say(st.banner(st.DEPLOY_STEPS[6], self.dry == 1))
         self.state_guard()
         state = row = None
+        network = []
         if self.dry != 1:
             here = self.where()
             state = sts.current(here.facts)
             row = sts.row(state, here.facts)
+            network = self.network_doctor_rows()
             say(self.lib("progress").render(here.report, next=False, notes=False))
-            say(ck.render([row]))
+            say(ck.render([row, *network]))
             say("")
         flags = ["--fresh"] if ns.fresh else []
         flags += ["--fails"] if ns.fails else []
@@ -6811,7 +7107,7 @@ class Wrapper:
                 f"rk doctor in the container exited {rc} (the lines above say why)",
                 next=self.again_line(),
             )
-        rows = [row, *self.lib("deployment").doctor_rows(out)]
+        rows = [row, *network, *self.lib("deployment").doctor_rows(out)]
         word, text = oc.tally(rows)
         failing = [r.name for r in rows if r.status == ck.Status.FAIL]
         names_only = ns.fails or (rc != 0 and word != "FAILED")  # one name per line
@@ -6828,6 +7124,64 @@ class Wrapper:
             row.status == ck.Status.FAIL and state.n in sts.EARLIER_STEPS
         )
         return oc.finish("FAILED", text, next=self.again_line(), earlier_step=earlier)
+
+    def network_doctor_rows(self) -> list:
+        """The doctor's row of the container's network, the compose project's (deployment_network): a PASS that names
+        the range Docker gave it, while that is the one it must have (host.network.subnet; wanted_range); else a FAIL,
+        whose fix is a stop and a start, which makes the network again with that range (renew_network), or, while
+        neither the delivered nor your confirmed settings name a range, setting it in your deploy settings file, then
+        confirm and apply; a FAIL too while the container is joined to an earlier network of that name, which is gone
+        (network_left), whose fix is a start, which makes the container again. None while the project has no network
+        yet, or docker gives no answer that reads. Read-only.
+        """
+        ck, nr = self.lib("checks"), self.lib("net_range")
+        name = self.deployment_network(self.project())
+        if not name:
+            return []
+        found = self.network_found(name)
+        if found is None:
+            return []
+        ranges = found.subnets
+        has = nr.shown(ranges)
+        wanted = self.wanted_range()
+        if wanted is None:
+            fix = ck.Steps(
+                (
+                    self.range_edit(),
+                    ", then",
+                    ck.Command((self.program, "confirm")),
+                    "and",
+                    ck.Command((self.program, "apply")),
+                )
+            )
+            what = (
+                f"{name} has {has}, a range Docker picked: {self.no_range()} ({nr.KEY})"
+            )
+            return [ck.Check("network", ck.Status.FAIL, what, fix)]
+        if wanted not in ranges:
+            fix = ck.Steps(
+                (
+                    ck.Command((self.program, "stop")),
+                    ", then",
+                    ck.Command((self.program, "start")),
+                    "makes it again with that range",
+                )
+            )
+            what = f"{name} has {has}, not {wanted}, the range it must have ({nr.KEY})"
+            return [ck.Check("network", ck.Status.FAIL, what, fix)]
+        if self.network_left():
+            fix = ck.Steps(
+                (
+                    ck.Command((self.program, "start")),
+                    "makes the container again, on the network there now",
+                )
+            )
+            what = (
+                f"the container is joined to an earlier {name}, which is gone: docker compose up fails until it is "
+                "made again"
+            )
+            return [ck.Check("network", ck.Status.FAIL, what, fix)]
+        return [ck.Check("network", ck.Status.PASS, f"{name} has {has} ({nr.KEY})")]
 
     def container_started(self):
         rc, cid = self.ask_docker("compose", "ps", "-q", SERVICE)

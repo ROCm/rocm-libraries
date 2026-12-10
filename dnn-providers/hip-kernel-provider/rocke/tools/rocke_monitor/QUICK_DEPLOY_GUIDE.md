@@ -103,6 +103,7 @@ repository, read "Several deployments", below, first.
 | 8 | With alerts: a Teams Workflows webhook for the channel (the monitor sends Adaptive Cards) | the channel's owner | step 5 |
 | 9 | With the team dashboard published to a web host: a web host you can SSH to, a user there, the folder it serves, that user's SSH key, and the fingerprints of the web host's own keys; for the priority box, Python 3.6 or newer on the web host, and user services that keep running after logout, for the request service `./rkmon web-host install` puts there. Nothing the package puts on the web host may clash with what runs there already, unless its owners agree to share it ([README.md, "What the package puts on each host"](README.md#what-the-package-puts-on-each-host)) | the web host's admin, who knows what runs there already; what the package runs there: [README.md, "The team dashboard"](README.md#the-team-dashboard) | steps 2 and 5 |
 | 10 | The share of this host to give: CPUs, memory, a RAM disk | "Machine sizing", above | step 2 |
+| 11 | A free private address range for the container's network (`host.network.subnet`, such as `192.168.240.0/24`): left to itself, Docker picks one that can overlap your company's internal addresses | your network team | step 2 |
 
 The admin dashboard's access token is made at step 5 (`./rkmon secret admin_access_token --generate`).
 
@@ -179,7 +180,7 @@ Step 1 writes each key the profile needs, with its comment and its default;
      source: schema/deploy_settings.schema.json, x-profiles and x-required-when
      refresh: python3 -B tools/make_package.py --refresh-generated -->
 
-In each profile's template, these keys have a `<...>` value for you to fill in: `repository.name`, `repository.folder`, `repository.scope_labels` and `integrations.github_cli.username`.
+In each profile's template, these keys have a `<...>` value for you to fill in: `repository.name`, `repository.folder`, `repository.scope_labels`, `host.network.subnet` and `integrations.github_cli.username`.
 
 These keys are blank in the templates, and each needs a value when the condition beside it is true:
 
@@ -209,7 +210,7 @@ takes. A feature the profile turns off shows only its `enabled: false` line (ale
 type): `./rkmon template section KEY` prints its section in full, every key with its comment, for when you turn it on
 ([QUICK_USER_GUIDE.md, "Turn on a feature"](QUICK_USER_GUIDE.md#turn-on-a-feature)).
 
-Success: `WROTE ~/rkmon-deploy.yaml (profile full; yours only, permissions 600): fill in the 4 values marked <...>`,
+Success: `WROTE ~/rkmon-deploy.yaml (profile full; yours only, permissions 600): fill in the 5 values marked <...>`,
 then `next: step 2, check: ./rkmon check --settings ~/rkmon-deploy.yaml`.
 
 It refuses, and writes nothing, when FILE exists or lies inside the package, a git work tree or a cloud-synced
@@ -225,14 +226,16 @@ folder: a FAIL row with its fix, then `REFUSED: nothing written` (exit 4).
 It checks this host, this package folder and FILE, and changes nothing: Docker and its compose plugin; the host's
 Python, disk, memory and CPUs ("Machine sizing"); FILE, as one of your private files; each key against the deploy
 schema, with no `<...>` left; how the features' settings fit together; your team's skills folder, when FILE names
-one; the dashboards' ports; the container's name; and another monitor on this host. Each WARN and FAIL row has its
-fix.
+one; the dashboards' ports; the range of the container's network, against Docker's other networks and this host's
+routes; the container's name; and another monitor on this host. Each WARN and FAIL row has its fix.
 
 Success: `PASSED: 12 checks (1 warning)`, with your counts, then
 `next: step 3, confirm: ./rkmon confirm --settings ~/rkmon-deploy.yaml`. A failure ends with
 `FAILED: 1 of 12 checks failed; nothing changed (fix each FAIL above)`, then the same command again: exit 3 when
 Docker or its compose plugin is missing, else 4. A container name or a port that another deployment on this host
-uses is a FAIL: give yours a name and a port of their own ("Several deployments").
+uses is a FAIL: give yours a name and a port of their own ("Several deployments"). A `host.network.subnet` that
+another Docker network on this host overlaps is a FAIL that names it, and one that a route of this host overlaps a
+WARN: ask your network team for another range.
 
 ## Step 3: confirm
 
@@ -405,6 +408,8 @@ start and sets nothing up: `./rkmon start` stops it, then runs the first start. 
 there is one, is checked again at each start until it passes both its checks, a test chat and a tool call, at the
 address and with the model and key the settings give. While the monitor runs, a start does nothing
 (`NOTHING TO DO: the container is running`): to start it again, `./rkmon stop --drain`, then `./rkmon start`.
+When the container's network is not as `host.network.subnet` says, the start makes it again first, and says so in one
+line ([README.md, "Ports, volumes and docker/.env"](README.md#ports-volumes-and-dockerenv)).
 
 Above its outcome, a start that starts the container shows what the container says as it starts, under
 `what the container says as it starts:`: the entry point's lines and rk start's, with the one-time move's report after a
@@ -432,7 +437,8 @@ Ctrl-C ends it the same way, with `INTERRUPTED` (exit 130) and where the start w
 It shows where this deployment is on the path, and its state, as a row; then the doctor's checks, from inside the
 container: what the monitor reaches (GitHub with each login, Claude or your gateway with each model the passes name,
 and each service a feature that is on uses) and its own files and processes, each with its fix. `--fresh` checks
-each service again, not from the few-minute cache.
+each service again, not from the few-minute cache. Its `network` row, beside the state's, names the range of the
+container's network; it fails while that is not `host.network.subnet`'s, its fix `./rkmon stop`, then `./rkmon start`.
 
 Success: `PASSED: 31 checks`, with your count, then `next: step 8, first tick: ./rkmon first-tick`. Once a tick has run
 since the start, `done: the monitor runs your confirmed settings` comes in its place: step 8 has passed, and

@@ -40,6 +40,7 @@ NETWORK = f"{SCOPE}_default"
 CONTAINER = f"{SCOPE}-rkmon-1"
 VOLUME = f"{SCOPE}_rkmon-work"
 OUR_ID = "a" * 64  # the ID of the scope's container
+OUR_NETWORK_ID = "d" * 64  # the ID of the scope's network
 OUR_IMAGE_ID = "sha256:" + "b" * 64
 # Another deployment on the same host, under the names an older monitor's compose project gives its objects.
 OTHER = {
@@ -54,6 +55,7 @@ OTHER = {
     ),
     "images": ("rocke-pr-monitor:latest", "rocke-pr-monitor:2026.10.1"),
     "id": "c" * 64,
+    "network_id": "e" * 64,
 }
 
 
@@ -71,6 +73,7 @@ class Base(unittest.TestCase):
         )
         # No engine to ask: the scope's containers and images by ID.
         guard._ids = [OUR_ID]
+        guard._network_ids = [OUR_NETWORK_ID]
         guard._image_ids = [OUR_IMAGE_ID]
         return guard
 
@@ -96,6 +99,16 @@ class TestVerdicts(Base):
             ("inspect", "--type", "volume", VOLUME),
             ("volume", "inspect", VOLUME),
             ("network", "inspect", NETWORK),
+            ("network", "inspect", OUR_NETWORK_ID),  # the scope's network by its ID
+            (
+                "network",
+                "create",
+                "--subnet",
+                "192.168.240.0/24",
+                "--label",
+                f"com.docker.compose.project={SCOPE}",
+                NETWORK,
+            ),
             ("image", "inspect", IMAGE),
             ("rm", "-f", CONTAINER),
             ("run", "--rm", "--network", "none", IMAGE, "true"),
@@ -219,6 +232,17 @@ class TestAnotherDeployment(Base):
             ("top", name),
             ("network", "connect", NETWORK, name),
             ("ps", "-a", "--filter", f"name=^{name}$"),
+        ):
+            with self.subTest(args=args):
+                self.refused(*args)
+
+    def test_its_network(self):
+        for args in (
+            ("network", "inspect", "rkmon_default"),
+            ("network", "inspect", OTHER["network_id"]),  # by its ID
+            ("network", "inspect", NETWORK, OTHER["network_id"][:12]),
+            ("network", "create", "--subnet", "192.168.240.0/24", "rkmon_default"),
+            ("network", "rm", "rkmon_default"),
         ):
             with self.subTest(args=args):
                 self.refused(*args)

@@ -37,7 +37,10 @@ not: then FOLDER.prev stays the way back.
      the image row, a WARN, when the files the image keeps its own copies of (code_volume.IMAGE_BOUND) differ between
      FOLDER and STAGE (the first code_volume.MOST of them, then how many more): the new package needs a new image,
      which image.tag must name, and image.name too while FOLDER's last confirm names the earlier package's image
-     (image.earlier_name); its fix releases.new_image_fix, each of those keys with the value to set. Then whether
+     (image.earlier_name); its fix releases.new_image_fix, each of those keys with the value to set. Then a
+     settings row, a WARN, for each key the new package requires of every deploy settings file that the file
+     FOLDER's last confirm recorded does not set (settings_file.required_keys), which rkmon confirm would refuse:
+     its fix sets the key, as the schema says where its value comes from. Then whether
      the update keeps FOLDER.prev (step 9). A dry run stops next,
      PASSED, with the rows of step 8 as they would be (carry's checks run, nothing is set, and only STAGE, which goes,
      gets the other local files, so that the next line reads the code the update would put in FOLDER), the image row
@@ -136,8 +139,8 @@ not: then FOLDER.prev stays the way back.
   NEW lacks, which the new package dropped or which is yours. The update cannot tell those two apart, so it gives each
   a PASS row that says where it is.
 - `Done(word, text, rows=(), next="")`: an update that ended well: its outcome word, what happened, the rows of the
-  files carried and left, and the image row, and its next line (`next_line`: an update's, a way back's or a dry
-  run's); "" for the caller's own.
+  files carried and left, the image row and the settings rows, and its next line (`next_line`: an update's, a way
+  back's or a dry run's); "" for the caller's own.
 - `Stopped`: outcome.Stopped, for an update refused (REFUSED) or failed (ERROR), with the FAIL rows that say why;
   nothing changed, unless its text says what did.
 - `FetchFailed`: a fetch that gave no package; its message says why.
@@ -157,6 +160,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import filecmp
+import json
 import os
 import pathlib
 import shutil
@@ -164,6 +168,7 @@ import subprocess
 
 from . import (
     code_volume,
+    deploy_tree,
     deployment,
     derived,
     file_types,
@@ -181,7 +186,7 @@ from . import (
     states,
     steps,
 )
-from .checks import Check, Command, Status, Steps
+from .checks import Check, Command, Edit, Status, Steps
 from .from_layout1 import UPDATES
 from .outcome import Stopped
 
@@ -201,6 +206,8 @@ LOCAL_FOLDER = "docker/"
 OWN_ENDINGS = (".sh", ".py")
 OWN_NAMES = ("Dockerfile", "rkmon")
 IMAGE_ROW = "image"  # the name of the row that says the new package needs a new image
+# the name of the rows of the keys the new package requires that your settings file does not set
+SETTINGS_ROW = "settings"
 # whose the container name is, as next_line's facts read it: none of identity's words, since it asks docker nothing
 NOT_ASKED = "NOT ASKED"
 _shown = settings_file.shown  # a path as a message shows it
@@ -703,6 +710,35 @@ def _image_rows(folder, stage, words: str) -> list:
     return [Check(IMAGE_ROW, Status.WARN, found, releases.new_image_fix(name=name))]
 
 
+def _settings_rows(folder, stage, words: str) -> list:
+    """A WARN row for each key the package from WORDS, copied to STAGE, requires of every deploy settings file
+    (settings_file.required_keys of its schema) that the settings file FOLDER's last confirm recorded does not set:
+    rkmon confirm refuses that file until it does, so the row's fix sets it first. None when FOLDER has no confirm,
+    or the file or that schema cannot be read (the confirm after says why)."""
+    schema = stage / "schema" / pathlib.Path(file_types.DEPLOY.schema).name
+    try:
+        confirmed = records.read(folder).confirmed
+        if confirmed is None:
+            return []
+        where = confirmed.settings_file
+        doc = settings_file.read(where, file_types.DEPLOY)
+        root = json.loads(schema.read_text(encoding="utf-8"))
+        required = settings_file.required_keys(root)
+    except (OSError, ValueError):
+        return []
+    return [
+        Check(
+            SETTINGS_ROW,
+            Status.WARN,
+            f"the package from {words} requires {key}, which {where} does not set: "
+            f"{steps.command_line('confirm')} refuses it until it does",
+            Edit(key, where, settings_file.source_of(node)),
+        )
+        for key, node in required
+        if deploy_tree.get(doc.values, key) is deploy_tree.MISSING
+    ]
+
+
 def _what_next(folder, package, carried=False, by=None) -> tuple:
     """(the next line of FOLDER's state, the command it names) once FOLDER has the package in the folder PACKAGE,
     with FOLDER's records, as the update's carry leaves them with CARRIED, named by the rkmon BY (program.run_by;
@@ -962,7 +998,9 @@ def update(
             if os.path.isdir(folder / records.FOLDER):
                 (stage / records.FOLDER).mkdir(mode=0o700, parents=True, exist_ok=True)
             hold(stage)
-        image_row = _image_rows(folder, stage, words)
+        image_row = _image_rows(folder, stage, words) + _settings_rows(
+            folder, stage, words
+        )
         unconfirmed = _unconfirmed(folder, prev)
         keeps, told = (True, True) if unconfirmed else _keeps(folder, prev, applied)
         said = (unconfirmed, keeps, "" if told else _package_named(prev))

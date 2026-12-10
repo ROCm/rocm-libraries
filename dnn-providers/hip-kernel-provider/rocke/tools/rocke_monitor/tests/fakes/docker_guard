@@ -24,8 +24,9 @@ Passed on:
   filters on that key passes as it is when each of its own values is the stage's (a name filter anchored on a name in
   the scope, `^NAME` or `^NAME$`; an image the config names), and is refused otherwise;
 - a command on containers, volumes, networks or images (exec, inspect, cp, logs, stop, rm, the `volume`, `network`
-  and `image` ones, ...) whose every object is the stage's: a container by a name in the scope or by the ID of one of
-  them, a volume or network in the scope, an image the config names;
+  and `image` ones, ...) whose every object is the stage's: a container or a network by a name in the scope or by
+  the ID of one of them, a volume in the scope, an image the config names; a network made with a range of its own
+  (`network create --subnet`), as rkmon makes the deployment's;
 - `run` and `create` of an image the config names, on a network in the scope or none, with only the scope's volumes,
   and a --pull, if any, of never; one that names no network is placed on the stage's network, which reaches nothing
   outside this host, in place of the engine's default one, which does;
@@ -190,6 +191,7 @@ class Guard:
         self.network = config["network"]
         self.log_path = config.get("log") or ""
         self._ids = None
+        self._network_ids = None
         self._image_ids = None
         # [kind, word] of each object the command names, as the log shows them
         self.names = []
@@ -237,6 +239,25 @@ class Guard:
             self._ids = p.stdout.split() if p.returncode == 0 else []
         return self._ids
 
+    def network_ids(self) -> list:
+        """The full IDs of the scope's networks, asked once (a listing narrowed to the scope)."""
+        if self._network_ids is None:
+            p = subprocess.run(
+                [
+                    self.engine,
+                    "network",
+                    "ls",
+                    "-q",
+                    "--no-trunc",
+                    "--filter",
+                    f"name={anchored(self.scope)}",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self._network_ids = p.stdout.split() if p.returncode == 0 else []
+        return self._network_ids
+
     def image_ids(self) -> list:
         if self._image_ids is None:
             self._image_ids = []
@@ -273,6 +294,15 @@ class Guard:
         ):
             return
         raise Refused(f"an image the stage does not name: {word}")
+
+    def network_word(self, word: str) -> None:
+        """WORD, a network, is the stage's: by a name in the scope, or by the ID of one of them."""
+        self.note("network", word)
+        if re.fullmatch(r"[0-9a-f]{12,64}", word) and any(
+            i.startswith(word) for i in self.network_ids()
+        ):
+            return
+        self.named("network", word, note=False)
 
     def named(self, what: str, word: str, note: bool = True) -> None:
         """WORD, a WHAT (a volume, a network, a container's name), is in the scope."""
@@ -424,12 +454,15 @@ class Guard:
                 _, words = options(
                     rest[1:],
                     INSPECT_VALUES
-                    | {"--label", "--driver", "-d", "-o", "--opt", "--internal"},
+                    | {"--label", "--driver", "-d", "-o", "--opt", "--subnet"},
                     INSPECT_FLAGS | {"-f", "--force", "--internal"},
                     stop=False,
                 )
                 for w in words:
-                    self.named(cmd, w)
+                    if cmd == "network":
+                        self.network_word(w)
+                    else:
+                        self.named(cmd, w)
                 return args, "pass"
             if cmd == "network" and sub in ("connect", "disconnect"):
                 _, words = options(

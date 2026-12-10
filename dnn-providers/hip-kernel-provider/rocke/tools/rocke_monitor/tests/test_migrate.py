@@ -57,6 +57,8 @@ from rkmon_lib.settings_file import Document  # noqa: E402
 DEPLOY, BUILD = file_types.DEPLOY, file_types.BUILD
 RA, MQ = layout1.RA, layout1.MQ
 GIVEN = "~/rkmon-deploy.yaml"  # the file, as you typed it
+# The range of the container's network: the earlier layout has none, so a file migrate writes keeps its <...>
+SUBNET = "host.network.subnet"
 BANNER = "== migrate: rewrite a settings file in this package's layout"
 # The fix and the next line for a file migrate cannot read, as it has no header.
 NEW_FILE = [
@@ -347,14 +349,19 @@ class TestMigrate(Migrate):
         self.assertEqual((rc, lines[-2:]), (0, MIGRATED))
         back = settings_file.read(self.path, DEPLOY)
         self.assertEqual((back.version, back.profile), (2, "full"))
-        # Every key fits the schema, none is missing and no <...> is left; the checks across keys are the next test's.
+        # Every key fits the schema and none is missing; the one <...> left is the range of the container's network,
+        # which the earlier layout has none of, so check names it. The checks across keys are the next test's.
         rows = settings_file.validate(back)
         self.assertEqual(
-            (rows[0].name, rows[0].status), ("settings", checks.Status.PASS)
+            [(r.name, r.status) for r in rows],
+            [(SUBNET, checks.Status.FAIL), ("coherence", checks.Status.SKIP)],
         )
+        self.assertEqual(rows[0].found, "still the template's <subnet>")
 
     def test_a_team_dashboard_on_is_written_with_its_deliverys_block_alone(self):
-        """The block that delivery does not take is written commented out, so check 7 takes the file."""
+        """The block that delivery does not take is written commented out, so check 7 takes the file: its one refusal
+        is the range of the container's network, which the earlier layout has none of.
+        """
         for delivery in ("serve", "publish"):
             with self.subTest(delivery=delivery):
                 for p in (self.path, self.kept):
@@ -371,7 +378,7 @@ class TestMigrate(Migrate):
                         for r in settings_file.validate(back)
                         if r.status == checks.Status.FAIL
                     ],
-                    [],
+                    [SUBNET],
                 )
 
     def test_it_uses_no_network(self):

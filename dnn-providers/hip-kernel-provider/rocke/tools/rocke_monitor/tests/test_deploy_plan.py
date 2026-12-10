@@ -25,6 +25,7 @@ from rkmon_lib import (  # noqa: E402
     deploy_plan,
     deploy_tree,
     file_types,
+    net_range,
     runtime_config,
     settings_file,
     webserve,
@@ -64,9 +65,9 @@ RKMON_GID=1235
 
 OVERRIDE = """\
 # docker/compose.override.yaml: what docker compose adds to compose.yaml for this deployment, made from your
-# confirmed deploy settings: the team dashboard's port while the container serves it, and the RAM disk, a tmpfs
-# that counts against the container's memory limit. rkmon writes it with docker/.env (the previous file kept as
-# compose.override.yaml.prev).
+# confirmed deploy settings: the team dashboard's port while the container serves it, the RAM disk, a tmpfs that
+# counts against the container's memory limit, and the address range of the container's network. rkmon writes
+# it with docker/.env (the previous file kept as compose.override.yaml.prev).
 # Change your deploy settings file instead, then run rkmon confirm and rkmon apply: an edit here shows as
 # "changed outside your file" in rkmon status, and rkmon apply puts it back.
 services:
@@ -376,6 +377,45 @@ class TestRamDisk(unittest.TestCase):
     def test_with_the_team_port(self):
         self.assertEqual(
             plan({**SERVED, deploy_plan.RAMDISK_GIB: 2.5}).override, OVERRIDE
+        )
+
+
+NETWORK = """\
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: "192.168.240.0/24"
+"""
+
+
+class TestNetwork(unittest.TestCase):
+    """host.network.subnet sets the range of the compose project's default network."""
+
+    def test_alone(self):
+        p = plan({net_range.KEY: "192.168.240.0/24"})
+        self.assertEqual(
+            p.override, "\n".join(deploy_plan.OVERRIDE_HEADER) + "\n" + NETWORK
+        )
+        self.assertNotIn("services:", p.override)
+
+    def test_written_from_its_first_address(self):
+        p = plan({net_range.KEY: "192.168.240.77/24"})
+        self.assertTrue(p.override.endswith(NETWORK))
+
+    def test_after_the_service(self):
+        p = plan(
+            {**SERVED, deploy_plan.RAMDISK_GIB: 2.5, net_range.KEY: "192.168.240.0/24"}
+        )
+        self.assertEqual(p.override, OVERRIDE + NETWORK)
+
+    def test_the_template_s_placeholder_sets_none(self):
+        self.assertEqual(plan({net_range.KEY: "<subnet>"}).override, "")
+
+    def test_its_change_changes_the_fingerprint(self):
+        self.assertNotEqual(
+            plan({net_range.KEY: "192.168.240.0/24"}).fingerprint,
+            plan({net_range.KEY: "192.168.241.0/24"}).fingerprint,
         )
 
 

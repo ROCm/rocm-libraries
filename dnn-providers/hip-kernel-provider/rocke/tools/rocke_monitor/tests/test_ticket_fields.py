@@ -1986,8 +1986,9 @@ class TestBeforeTheFirstConfirm(unittest.TestCase):
             "LANG": "C.UTF-8",
             "FAKE_DOCKER_LOG": str(self.log),
             "FAKE_DOCKER_ANSWERS": str(answers),
-            # this host's memory and CPUs, as the tests set them, whatever the machine
+            # this host's memory, CPUs and routes, as the tests set them, whatever the machine
             **deploy_folder.HOST_SIZE,
+            **deploy_folder.HOST_ROUTES,
         }
 
     def rkmon(self, *args: str) -> tuple:

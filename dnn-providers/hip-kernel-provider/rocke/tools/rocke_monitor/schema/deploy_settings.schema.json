@@ -44,6 +44,7 @@
     "schema_version",
     "image",
     "repository",
+    "host",
     "features",
     "integrations"
   ],
@@ -239,10 +240,13 @@
     },
     "host": {
       "title": "Host",
-      "description": "how much of this host the container may use, and which user it runs as.",
+      "description": "how much of this host the container may use, its network's addresses, and which user it runs as.",
       "type": "object",
       "x-class": "public",
       "additionalProperties": false,
+      "required": [
+        "network"
+      ],
       "properties": {
         "resources": {
           "title": "Resources",
@@ -283,6 +287,28 @@
                 "ramdisk.enabled",
                 "ramdisk.size_gb"
               ]
+            }
+          }
+        },
+        "network": {
+          "title": "Network",
+          "description": "the container's network on this host.",
+          "type": "object",
+          "x-class": "public",
+          "additionalProperties": false,
+          "required": [
+            "subnet"
+          ],
+          "properties": {
+            "subnet": {
+              "description": "The addresses the container's network takes on this host: a private IPv4 range in CIDR form, inside 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, with a prefix length from 16 to 28. Left to itself, Docker picks a range that can overlap your company's internal addresses, so ask your network team for a free one. Example: \"192.168.240.0/24\". Required.",
+              "type": "string",
+              "pattern": "^(?:10\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)|172\\.(?:1[6-9]|2\\d|3[01])|192\\.168)(?:\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){2}/(?:1[6-9]|2[0-8])$",
+              "x-template": "<subnet>",
+              "x-source": "a free private address range in CIDR form, such as \"192.168.240.0/24\", that your network team gives you: left to itself, Docker picks a range that can overlap your company's internal addresses",
+              "x-class": "private",
+              "x-used-by": [],
+              "x-applies": "new_container"
             }
           }
         },

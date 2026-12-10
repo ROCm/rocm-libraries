@@ -1,5 +1,5 @@
 {
-  "about": "Three deploy settings files in layout 1 (samples; the header's two keys left out), with the values a sample sets on its file once rkmon migrate has written it in layout 2, which migrate cannot write (set_after_migrate: layout 1 had no mode for alerts, the team dashboard or ticket creation, which sent whenever they were on); and the configuration (config.json) the layout 1 carry made: its defaults, and each sample's keys laid over them (layout_1_config). tests/test_deploy_tree.py migrates each file as rkmon migrate does (rkmon_lib/migrate.py, whose step from layout 1 is rkmon_lib/from_layout1.py), sets set_after_migrate on the file it writes, and checks that rkmon_lib/deploy_tree.py makes the same configuration from it, but for the differences tests/data/deploy_tree_differences.json lists.",
+  "about": "Three deploy settings files in layout 1 (samples; the header's two keys left out), with the values a sample sets on its file once rkmon migrate has written it in layout 2, which migrate cannot write (set_after_migrate: layout 1 had no range for the container's network, which docker chose, and no mode for alerts, the team dashboard or ticket creation, which sent whenever they were on); and the configuration (config.json) the layout 1 carry made: its defaults, and each sample's keys laid over them (layout_1_config). tests/test_deploy_tree.py migrates each file as rkmon migrate does (rkmon_lib/migrate.py, whose step from layout 1 is rkmon_lib/from_layout1.py), sets set_after_migrate on the file it writes, and checks that rkmon_lib/deploy_tree.py makes the same configuration from it, but for the differences tests/data/deploy_tree_differences.json lists.",
   "samples": {
     "full": {
       "layout_1": {
@@ -236,6 +236,13 @@
             "resubmits": 2
           }
         }
+      },
+      "set_after_migrate": {
+        "host": {
+          "network": {
+            "subnet": "192.168.240.0/24"
+          }
+        }
       }
     },
     "minimal": {
@@ -282,6 +289,13 @@
         "integrations": {
           "github_cli": {
             "account": "sample-bot"
+          }
+        }
+      },
+      "set_after_migrate": {
+        "host": {
+          "network": {
+            "subnet": "192.168.240.0/24"
           }
         }
       }
@@ -356,6 +370,11 @@
           },
           "ticket_creation": {
             "mode": "prototype"
+          }
+        },
+        "host": {
+          "network": {
+            "subnet": "192.168.240.0/24"
           }
         }
       }

@@ -1096,11 +1096,14 @@ class TestRenderers(unittest.TestCase):
         self.assertNotEqual(G.EXAMPLE_RAMDISK_GIB % 1, 0)
         size = math.ceil(G.EXAMPLE_RAMDISK_GIB)
         self.assertIn(f"- {container_layout.RAMDISK}:size={size}g,", text)
+        # the example's range of the container's network, which the plan writes as the default network's
+        self.assertIn(f'- subnet: "{G.EXAMPLE_SUBNET}"\n', text)
         self.assertIn(
             "docker/compose.override.yaml is made from `host.resources.ramdisk_gib`, "
-            "`features.dashboards.team.enabled`, `features.dashboards.team.mode` and "
-            "`features.dashboards.team.delivery`. While the container serves the team dashboard, with "
-            f"`host.resources.ramdisk_gib` at {G.EXAMPLE_RAMDISK_GIB:g}, it adds this to docker/compose.yaml:",
+            "`features.dashboards.team.enabled`, `features.dashboards.team.mode`, "
+            "`features.dashboards.team.delivery` and `host.network.subnet`. While the container serves the team "
+            f"dashboard, with `host.resources.ramdisk_gib` at {G.EXAMPLE_RAMDISK_GIB:g} and `host.network.subnet` "
+            f"at {G.EXAMPLE_SUBNET}, it adds this to docker/compose.yaml:",
             text,
         )
 
@@ -1231,9 +1234,15 @@ class TestRenderers(unittest.TestCase):
         text = body("rk-commands")
         self.assertTrue(text.startswith("```text\n") and text.endswith("\n```"))
         inner = text[len("```text\n") : -len("\n```")]
-        doc = ast.get_docstring(
-            ast.parse((ROOT / "rkmon.py").read_text(encoding="utf-8")), clean=False
+        from rkmon_lib import extensions
+
+        doc = (
+            ast.get_docstring(
+                ast.parse((ROOT / "rkmon.py").read_text(encoding="utf-8")), clean=False
+            )
+            + extensions.help_text()
         )
+        self.assertIn("\nTest runs (", extensions.help_text())
         self.assertEqual(
             inner, "\n".join(line.rstrip() for line in doc.strip("\n").split("\n"))
         )

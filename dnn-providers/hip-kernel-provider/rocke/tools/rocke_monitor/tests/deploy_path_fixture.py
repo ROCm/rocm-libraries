@@ -154,8 +154,9 @@ class DeployPathCase(unittest.TestCase):
             "FAKE_DOCKER_STDIN": str(self.stdin),
             # the build path's check asks a public site: a closed port instead
             "RKMON_TLS_SITE": f"127.0.0.1:{sandbox.closed_port(self)}",
-            # this host's memory and CPUs, as the tests set them, whatever the machine
+            # this host's memory, CPUs and routes, as the tests set them, whatever the machine
             **deploy_folder.HOST_SIZE,
+            **deploy_folder.HOST_ROUTES,
         }
 
     def write_settings(
