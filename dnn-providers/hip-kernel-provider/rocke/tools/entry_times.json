@@ -147,6 +147,9 @@
       ],
       "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
         "rocke_library_conv_fwd_aot_packaging_pytest"
+      ],
+      "Linux gfx94X TheRock Multi-Arch CI run 44186630420 at d6c21262061, 2026-11-17: all four standard hipkernelprovider shards, the entry without workers and with 352 of its 423 tests": [
+        "rocke_oracle_free_structured_logit_cpu_pytest"
       ]
     },
     "seconds": {
@@ -240,6 +243,7 @@
       "rocke_optimization_barrier": 0.31,
       "rocke_optimization_barrier_hip_pair": 4.91,
       "rocke_oracle_free_pytest": 8.41,
+      "rocke_oracle_free_structured_logit_cpu_pytest": 411.32,
       "rocke_param_facts": 0.0,
       "rocke_platform_gpu_pytest": 34.16,
       "rocke_portable_ir_dom_decoders": 0.0,
@@ -848,6 +852,7 @@
       "rocke_library_mla_pytest": 279,
       "rocke_library_sdpa_pytest": 5597,
       "rocke_oracle_free_pytest": 4,
+      "rocke_oracle_free_structured_logit_cpu_pytest": 352,
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
       "rocke_pytest_instances_dispatch": 869,
@@ -993,6 +998,9 @@
       "Windows x64 installed host tests without pybind (Clang 22.1.8, Python 3.14), unsharded, 2026-11-28": [
         "rocke_gfx950_attention_dense_builder_host",
         "rocke_library_gfx950_dense_builder_pytest"
+      ],
+      "Windows gfx110X TheRock Multi-Arch CI run 44186630420 at d6c21262061, 2026-11-17: all four standard hipkernelprovider shards, the entry without workers and with 352 of its 423 tests": [
+        "rocke_oracle_free_structured_logit_cpu_pytest"
       ]
     },
     "seconds": {
@@ -1075,6 +1083,7 @@
       "rocke_optimization_barrier": 0.33,
       "rocke_optimization_barrier_hip_pair": 6.08,
       "rocke_oracle_free_pytest": 4.73,
+      "rocke_oracle_free_structured_logit_cpu_pytest": 346.4,
       "rocke_param_facts": 0.09,
       "rocke_platform_gpu_pytest": 30.39,
       "rocke_portable_ir_dom_decoders": 0.08,
@@ -1119,6 +1128,9 @@
     },
     "tests_measured": [
       "rocke_contracts_pytest"
-    ]
+    ],
+    "test_counts": {
+      "rocke_oracle_free_structured_logit_cpu_pytest": 352
+    }
   }
 }

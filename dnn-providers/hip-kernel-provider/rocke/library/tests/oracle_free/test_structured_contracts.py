@@ -43,6 +43,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from rocke.numeric.bf16 import f32_to_bf16
+from rocke.tests.fp_policy import FAST_MATH_FLAGS, FP_MODE_ATTRIBUTES
 
 from ._analytical import UniformMutation, encode_bits, legal_interval, target_bits
 from ._dense_subject import (
@@ -62,8 +63,6 @@ from ._permutation_path import (
     _F32_LOG2E,
     _F32_ONE,
     _F32_ZERO,
-    _FP_FLAGS,
-    _FP_MODE_ATTRIBUTES,
     _FP_TYPE,
     _INSTRUCTION,
     _MAXNUM,
@@ -297,13 +296,13 @@ def classify_dense_path(ir: str, dtype: str) -> PathModel:
             match = re.search(rf"= {op} ((?:\w+ )*)", stripped)
             if not match:
                 continue
-            flags = set(match.group(1).split()) & set(_FP_FLAGS)
+            flags = set(match.group(1).split()) & set(FAST_MATH_FLAGS)
             if flags:
                 violations.append(f"fast-math flags {sorted(flags)}: {stripped}")
         if "!fpmath" in stripped:
             violations.append(f"!fpmath metadata: {stripped}")
         if stripped.startswith("attributes #"):
-            for attribute in _FP_MODE_ATTRIBUTES:
+            for attribute in FP_MODE_ATTRIBUTES:
                 if f'"{attribute}' in stripped:
                     violations.append(f"FP mode attribute {attribute}: {stripped}")
 
@@ -682,16 +681,11 @@ def classify_dense_path(ir: str, dtype: str) -> PathModel:
 def _lowered_quick_case(case: DenseShape) -> str:
     """Lower one quick case's dispatch-resolved spec to LLVM IR text on the CPU."""
     from kernels.gfx942.attention_dense import build_attention_dense
-    from rocke.core.lower_llvm import (
-        _lower_kernel_to_llvm_python,
-        _resolve_llvm_flavor,
-    )
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     spec = resolve_dense_subject("gfx942", case).tuning_spec.kernel_spec
     kernel = build_attention_dense(spec, arch="gfx942")
-    return _lower_kernel_to_llvm_python(
-        kernel, arch="gfx942", llvm_flavor=_resolve_llvm_flavor()
-    )
+    return lower_kernel_to_llvm(kernel, arch="gfx942")
 
 
 # Per tile body: 64 keys over two lane halves give one 32-term lane chain, one
@@ -1366,7 +1360,7 @@ def test_ir_schedule_contract_rejects_a_wrong_bound_or_window() -> None:
     that stops one tile early, and a window one key too narrow."""
     causal, window = QUICK_SHAPES
     ir = _lowered_quick_case(causal)
-    (limit,) = re.findall(r"= add nsw i32 %mul\d+, 2\n\s*%lt\d+ = icmp slt", ir)
+    (limit,) = re.findall(r"= add nsw i32 %mul_\d+, 2\n\s*%lt_\d+ = icmp slt", ir)
     early = ir.replace(limit, limit.replace(", 2\n", ", 1\n"), 1)
     assert any("visits tiles" in item for item in schedule_violations(early, causal))
 
@@ -2263,18 +2257,20 @@ def _require_own_compiler() -> None:
 
     Only these make a code object unavailable. Past them a compile error is
     the kernel's, and it fails the contract instead of skipping it."""
-    from rocke.core.lower_llvm import _flavor_for_llvm, _resolve_llvm_flavor
+    from rocke.core.llvm_profile import measured_flavor_for_llvm
     from rocke.runtime.comgr import loaded_compiler_info
 
     info = loaded_compiler_info()
     if info is None or info.llvm_version is None:
         found = "COMGR could not be loaded" if info is None else info.describe()
         _toolchain_unavailable(f"comgr toolchain unavailable: {found}")
-    try:
-        own = _flavor_for_llvm(info.llvm_version[0])
-    except ValueError as error:
-        _toolchain_unavailable(f"comgr toolchain unavailable: {error}")
-    lowered = _resolve_llvm_flavor()
+    own = measured_flavor_for_llvm(info.llvm_version[0])
+    if own is None:
+        _toolchain_unavailable(
+            "comgr toolchain unavailable: no emission flavor is measured for "
+            f"the loaded compiler: {info.describe()}"
+        )
+    lowered = os.environ.get("ROCKE_LLVM_FLAVOR") or own
     if lowered != own:
         _toolchain_unavailable(
             f"the kernel IR is lowered for {lowered} but the loaded compiler "
@@ -4517,12 +4513,13 @@ def test_records_cover_every_coordinate_and_serialize() -> None:
     )
     separation = mutation_separation(case, StructuredMutation.OMIT_SQRT_D)
     code_object = {"compiler": "test", "hsaco_sha256": "0" * 64}
+    artifact = next(iter(STRUCTURED_EPILOGUE_ARTIFACTS))  # any recorded artifact
     records = structured_records(
         case,
         "attention_gfx942_dense",
         {"none": control, "omit_sqrt_d": mutated},
         deterministic=True,
-        diagnostics=structured_diagnostics(case, observation, artifact="rocm-7.13.0"),
+        diagnostics=structured_diagnostics(case, observation, artifact=artifact),
         separations={"omit_sqrt_d": separation},
         code_object=code_object,
     )
@@ -4550,7 +4547,7 @@ def test_records_cover_every_coordinate_and_serialize() -> None:
     assert diagnostics["assumptions"] == list(STRUCTURED_ASSUMPTIONS)
     assert diagnostics["deterministic"] is True
     assert diagnostics["code_object"] == code_object
-    assert diagnostics["epilogue_artifact"] == "rocm-7.13.0"
+    assert diagnostics["epilogue_artifact"] == artifact
     assert diagnostics["mfma_rn"] <= diagnostics["mfma_additions"]
     assert 0 < diagnostics["ir_exact"] <= diagnostics["path_compared"]
     assert 0 < diagnostics["artifact_exact"] <= diagnostics["path_compared"]
@@ -4702,7 +4699,13 @@ def test_violated_assumptions_fail_and_are_never_absorbed(case: StructuredCase) 
 
 _AUDIT_CASE = _LABEL_CASE  # FP16 identity: holds the captured counterexample
 _AUDIT_ROWS = (0, 64, 207)
-_AUDIT_ARTIFACT = "rocm-7.13.0"
+# The recorded artifact whose lane rule the captured counterexample shows:
+# single rounding at the output dimensions d mod 4 in {0, 1}.
+_AUDIT_ARTIFACT = next(
+    name
+    for name, artifact in STRUCTURED_EPILOGUE_ARTIFACTS.items()
+    if artifact.single_lanes == frozenset({0, 1})
+)
 
 
 def _write_capture(

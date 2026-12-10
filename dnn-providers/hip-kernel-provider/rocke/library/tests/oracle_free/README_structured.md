@@ -357,10 +357,11 @@ ROCKE_ORACLE_FREE_CALIBRATION_OUT=<dir> HIP_VISIBLE_DEVICES=0 \
   python -m pytest tests/oracle_free/test_structured_analytical_gfx942.py -vv -rs
 ```
 
-From the installed `bin/hip_kernel_provider` directory, the launches and the
-CPU contracts are separate standard-tier entries:
+From the installed `bin/hip_kernel_provider` directory, the launches run in the
+standard-tier entry of the oracle-free launches and the CPU contracts in an
+entry of their own:
 
 ```bash
-ctest -R '^rocke_oracle_free_structured_logit_pytest$' --output-on-failure --no-tests=error
+ctest -R '^rocke_oracle_free_pytest$' --output-on-failure --no-tests=error
 ctest -R '^rocke_oracle_free_structured_logit_cpu_pytest$' --output-on-failure --no-tests=error
 ```

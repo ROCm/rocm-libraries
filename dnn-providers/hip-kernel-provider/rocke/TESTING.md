@@ -289,7 +289,7 @@ the strategy's biggest holes live (see
   contracts run in `rocke_library_attention_cpu_pytest`.
 
 - The [structured-logit check](library/tests/oracle_free/README_structured.md)
-  (`rocke_oracle_free_structured_logit_pytest`, standard tier) launches the
+  (also in `rocke_oracle_free_pytest`) launches the
   shipped gfx942 dense kernel with structured Q and K, so the QK contraction,
   the scale, the softmax, the mask, the online rescale and the per-head Q and K
   reads reach the output. Its prediction and analyzer are its own; the exact
