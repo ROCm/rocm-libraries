@@ -86,6 +86,69 @@ class TestFwdWmmaSpec(unittest.TestCase):
         self.assertIsNone(fwd_wmma_reason(spec, "gfx1250"))
         self.assertIn("wave32", fwd_wmma_reason(spec, "gfx950"))
 
+    def test_register_staged_without_tdm(self):
+        """gfx12 RDNA (no TDM, 16x16x16 WMMA, 64 KB LDS) takes the
+        register-staged path: 16-channel chunks, one or two LDS slots, the
+        plain chunk ring. gfx11 keeps refusing the family."""
+        rdna = dict(waves_k=1, waves_p=8, tiles_k=4, tiles_p=4, ck=16, stages=1)
+        for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+            spec = DirectFwdWmmaSpec(problem=_problem(), **dict(rdna, tiles_p=2))
+            self.assertIsNone(fwd_wmma_reason(spec, arch), arch)
+        self.assertIsNone(
+            fwd_wmma_reason(DirectFwdWmmaSpec(problem=_problem(), **rdna), "gfx1201")
+        )
+        for arch in ("gfx11-generic", "gfx1100"):
+            why = fwd_wmma_reason(DirectFwdWmmaSpec(problem=_problem(), **rdna), arch)
+            self.assertEqual(why, f"no TDM on {arch}")
+        for knobs, needle in (
+            (dict(rdna, stages=3), "stages"),
+            (dict(rdna, ck=24), "ck 24"),
+            (dict(rdna, split_barrier=True), "need TDM"),
+            (dict(rdna, pingpong=True), "need TDM"),
+            (dict(rdna, row_ring=True), "need TDM"),
+            (dict(rdna, tap_reuse=True), "need TDM"),
+            (dict(rdna, waves_p=4, tiles_k=8, tiles_p=4), "VGPRs"),
+            (dict(rdna, ck=64, stages=2), "LDS"),
+        ):
+            why = fwd_wmma_reason(
+                DirectFwdWmmaSpec(problem=_problem(), **knobs), "gfx1201"
+            )
+            self.assertIsNotNone(why, knobs)
+            self.assertIn(needle, why)
+        self.assertIn(
+            "ck 16",
+            fwd_wmma_reason(DirectFwdWmmaSpec(problem=_problem(), **rdna), "gfx1250"),
+        )
+
+    def test_rdna_lds_and_pitch(self):
+        """A 16-channel chunk needs no row skew; the register-staged LDS has
+        no wrap slack, and the epilogue stages the Y tile in passes when it
+        does not fit RDNA's 64 KB."""
+        spec = DirectFwdWmmaSpec(
+            problem=_problem(),
+            waves_k=1,
+            waves_p=8,
+            tiles_k=6,
+            tiles_p=3,
+            ck=16,
+            stages=1,
+        )
+        self.assertEqual(spec.x_pitch, 16)
+        self.assertLessEqual(spec.lds_bytes(tdm=False), 65536)
+        # 384 pixels x 96 channels do not fit: two passes of 3 tiles.
+        self.assertEqual(spec.rdna_epi_tiles, 3)
+        small = DirectFwdWmmaSpec(
+            problem=_problem(),
+            waves_k=1,
+            waves_p=4,
+            tiles_k=2,
+            tiles_p=2,
+            ck=16,
+        )
+        self.assertEqual(small.rdna_epi_tiles, small.tiles_k)
+        tdm = DirectFwdWmmaSpec(problem=_problem())
+        self.assertEqual(tdm.x_pitch, tdm.ck + 8)
+
     def test_rejects(self):
         for problem, knobs, needle in (
             (_problem(), dict(ck=48), "ck 48"),

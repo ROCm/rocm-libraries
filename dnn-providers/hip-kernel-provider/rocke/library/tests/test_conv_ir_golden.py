@@ -3778,6 +3778,112 @@ def cases():
             build_fwd_gstream_case(_prob, **_over),
         )
 
+    # --- the register-staged gfx12 RDNA path of the wave32 WMMA forward
+    # families (gfx1201): no TDM, register-staged operand chunks and the
+    # 16x16x16 WMMA, so every flavor lowers them. The C++ twins are gated by
+    # the same parity emitters as the gfx1250 cases.
+    def build_fwd_rdna_case(family, prob_kw, **spec_kw):
+        def _build():
+            from kernels.common import conv_direct_fwd_gstream_wmma as gs
+            from kernels.common import conv_direct_fwd_tapouter_wmma as to
+            from kernels.common import conv_direct_fwd_wmma as fw
+            from kernels.common import conv_fwd_small_wmma as sm
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            shape = dict(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=64,
+                kpg=96,
+                KH=3,
+                KW=3,
+                PAD=1,
+                stride=1,
+                dtype="bf16",
+            )
+            shape.update(prob_kw)
+            spec_cls, build = {
+                "conv_direct_fwd_wmma": (
+                    fw.DirectFwdWmmaSpec,
+                    fw.build_direct_fwd_wmma,
+                ),
+                "conv_direct_fwd_tapouter_wmma": (
+                    to.DirectFwdTapOuterSpec,
+                    to.build_direct_fwd_tapouter_wmma,
+                ),
+                "conv_direct_fwd_gstream_wmma": (
+                    gs.FwdGstreamWmmaSpec,
+                    gs.build_fwd_gstream_wmma,
+                ),
+                "conv_direct_fwd_smallc_wmma": (
+                    sm.FwdSmallcWmmaSpec,
+                    sm.build_fwd_smallc_wmma,
+                ),
+                "conv_direct_fwd_smallk_wmma": (
+                    sm.FwdSmallkWmmaSpec,
+                    sm.build_fwd_smallk_wmma,
+                ),
+            }[family]
+            return build(
+                spec_cls(problem=DirectConvProblem(**shape), **spec_kw),
+                arch="gfx1201",
+            )
+
+        return _build
+
+    for _fam, _case_id, _prob, _over in (
+        (
+            "conv_direct_fwd_wmma",
+            "bf16_w1x8_t4x4_st1",
+            {},
+            dict(waves_k=1, waves_p=8, tiles_k=4, tiles_p=4, ck=16, stages=1),
+        ),
+        (
+            "conv_direct_fwd_wmma",
+            "fp16_tn4_tw8_st2",
+            dict(dtype="fp16"),
+            dict(
+                waves_k=1,
+                waves_p=8,
+                tiles_k=2,
+                tiles_p=2,
+                tile_w=8,
+                tile_n=4,
+                ck=16,
+                stages=2,
+            ),
+        ),
+        (
+            "conv_direct_fwd_wmma",
+            "fp16_1x11_dil5_pw25",
+            dict(H=1, W=300, KH=1, KW=11, PAD=0, pad_w=25, dil_w=5, dtype="fp16"),
+            dict(waves_k=1, waves_p=4, tiles_k=2, tiles_p=4, tile_w=256, ck=16),
+        ),
+        (
+            "conv_direct_fwd_wmma",
+            "bf16_pack8",
+            dict(groups=8, cpg=4, kpg=4),
+            dict(
+                waves_k=1,
+                waves_p=8,
+                tiles_k=2,
+                tiles_p=2,
+                tile_n=2,
+                ck=32,
+                stages=1,
+                pack_groups=8,
+            ),
+        ),
+    ):
+        add(
+            _fam,
+            f"{_fam}/gfx1201/{_case_id}",
+            "gfx1201",
+            build_fwd_rdna_case(_fam, _prob, **_over),
+        )
+
     # --- conv_direct_dw_fwd_wmma: Toeplitz WMMA depthwise forward (gfx1250) ---
     # Buffer loads + LDS staging + wave32 16x16x32 WMMA. The C++ twin is gated
     # by library/tests/parity/conv_direct_dw_fwd_wmma_emit.*.
