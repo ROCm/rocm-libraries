@@ -98,6 +98,11 @@ function(add_gtest_fwd test_group)
                 if(NOT sources MATCHES "_${type}_[^;]*_bias_")
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
                 endif()
+                # the instance list holds FP8's per-head and block descales at d128 only
+                if(type MATCHES "^(fp8|fp8bf16)$"
+                   AND NOT sources MATCHES "fmha_fwd_d64_${type}_[^;]*_(perhead|blockscale)_")
+                    target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_FP8_HEAD_BLOCK_SCALES_D128_ONLY)
+                endif()
             endif()
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_QSCALE_SWEEP)
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_GPTOSS_SINK)

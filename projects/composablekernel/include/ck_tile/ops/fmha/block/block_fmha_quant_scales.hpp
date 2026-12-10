@@ -29,12 +29,11 @@ namespace ck_tile {
 // buffers in turn:
 // the block copies trip i + 2's with async global->LDS loads in trip i, once trip i - 1 has
 // read the buffer and trip i its own (IssueTrip), and the barrier of trip i + 2 makes them
-// visible (WaitTrip before it). Two trips cover the copies' global latency; one did not
-// (ATT, d128 128-row MX: its wait took 3% of the cycles). The copies go out once the trip
-// has read its own scales (ReadTrip, PinTrip): read at the gemms instead, each read's dscnt wait
-// also retired the K/V fragment reads ahead of it, and the reads could not move above copies
-// into the same LDS (ATT, d128 128-row: s_wait_dscnt 19% of the cycles). A global load per
-// trip, the other way to get them, stalled the gemm on its latency.
+// visible (WaitTrip before it). Two trips cover the copies' global latency; one does not.
+// The copies go out once the trip has read its own scales (ReadTrip, PinTrip): read at the
+// gemms instead, each read's dscnt wait would also retire the K/V fragment reads ahead of it,
+// and the reads could not move above copies into the same LDS. A global load per trip, the
+// other way to get them, would stall the gemm on its latency.
 template <typename Problem, typename QkGemm, typename PvGemm>
 struct BlockFmhaQuantScales
 {

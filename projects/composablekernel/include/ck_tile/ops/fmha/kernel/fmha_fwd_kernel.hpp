@@ -1716,6 +1716,15 @@ struct FmhaFwdKernel
                     CK_TILE_ERROR("FMHA fwd persistent: no sink logit.");
                 return false;
             }
+            // its items are num_batch x num_head_q: MakeKargs leaves num_batch to the caller
+            // (fmha_fwd_create_kargs_and_grids sets it), and without it no workgroup would
+            // have an item to run
+            if(kargs.num_batch <= 0)
+            {
+                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                    CK_TILE_ERROR("FMHA fwd persistent: num_batch is not set.");
+                return false;
+            }
         }
         if constexpr(kPipelineName == "qr_tdm_sched")
         {
@@ -1942,13 +1951,10 @@ struct FmhaFwdKernel
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
             // run_persistent_): a workgroup's start (its arguments, the batch starts, the first
             // transfers) and end (its last O copy) are waits nothing covers, so the fewer the
-            // better. gfx1250 (256 CUs), 1152 batches x 2 heads x 128 queries, d64, as many keys
-            // a batch: one round against two 2 keys -11%, 53 -5%, 106 -2%, 193 -2%, 386 -1%.
-            // Jagged batches past 128 keys a batch (keys_per_batch_, the average) balance
-            // better over kRounds of them, which the dispatcher hands out as slots free up
-            // (lengths uniform in 1 .. 2x the average, three rounds against one: 193 keys -2%,
-            // 386 -6%, 772 -11%; up to 106 keys one round is 2..9% ahead); uniform_lengths_
-            // (the caller's hint) keeps one.
+            // better: one round of workgroups. Jagged batches past 128 keys a batch
+            // (keys_per_batch_, the average) balance better over kRounds of them, which the
+            // dispatcher hands out as slots free up; uniform_lengths_ (the caller's hint)
+            // keeps one.
             ignore = seqlen_q_;
             ignore = hdim_v_;
             ignore = has_padded_seqlen_k;
@@ -1983,11 +1989,9 @@ struct FmhaFwdKernel
     // unbalanced; qr_tdm_pingpong takes the partitioning when the caller vouches for
     // about equal lengths (uniform_seqlens). There the round-robin would spread
     // the m-tiles of a (batch, head) over the XCDs, and each XCD's L2 would fetch
-    // their K/V again (gfx1250, 2 heads x 1152 batches of 128 queries over ~772
-    // keys, d64 on 64-row tiles: -19% with the partitioning). The caller decides,
-    // not the kernel: checking the lengths here (seqstart against the longest)
-    // cost every workgroup two scalar loads ahead of its tile index, +2% on such
-    // 15-60 us kernels.
+    // their K/V again. The caller decides, not the kernel: checking the lengths
+    // here (seqstart against the longest) would cost every workgroup two scalar
+    // loads ahead of its tile index, which shows on short kernels.
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kIsGroupMode && kHasPingPongGroupKargs)
@@ -2066,10 +2070,8 @@ struct FmhaFwdKernel
 #if defined(__gfx1250__)
             // qr_tdm_pingpong at 16 bits: qr_tdm_sched's XCD grouping (whole (batch, head)
             // rows within an XCD, MapFmhaFwdXcdCausalWorkgroup) under its admission, at any
-            // head dim (gfx1250 bf16, 2048 rows, 256..512 (batch, head) rows, causal and
-            // window 1024: d64 -1..-9%, d128 -2..-17%, d192 -7..-19%; shorter rows and
-            // windows of 128 keys 0..-2%). FP8 (not MX) takes it from 4 Q tiles on (fp8bf16,
-            // causal and window 512: 512..2048 rows 0..-5%; 256 rows were 1..5% slower).
+            // head dim. FP8 (not MX) takes it from 4 Q tiles on: with fewer, its 128-row
+            // tiles leave an XCD too few workgroups to balance.
             if constexpr(kPipelineName == "qr_tdm_pingpong" &&
                          QScaleEnum != BlockAttentionQuantScaleEnum::MX)
             {
@@ -2243,7 +2245,7 @@ struct FmhaFwdKernel
     CK_TILE_DEVICE void run_persistent_(const Kargs& kargs) const
     {
         // K and V without the near-cache allocation (see kKVCoherence): an item reads its K and
-        // V once, nothing reuses them (gfx1250, 99..386 keys a batch -3..6%)
+        // V once, nothing reuses them
 #if defined(__gfx125__)
         constexpr auto kPersistentKVCoherence = amd_buffer_coherence_enum::NT_HT;
 #else
@@ -2259,9 +2261,9 @@ struct FmhaFwdKernel
             // w / num_head-th (GridSize: a workgroup a slot or kRounds, the runs equal). The
             // workgroups of a run's heads start together and walk its batches in step, so the
             // K and V rows they read (a key's heads side by side) come from HBM once, where a
-            // workgroup taking a batch's heads one after another read each row twice (d64, two
-            // heads: 25% longer trips at 930 keys). The hardware hands the workgroups out as
-            // others finish, which balances jagged batches.
+            // workgroup taking a batch's heads one after another would read each row twice.
+            // The hardware hands the workgroups out as others finish, which balances jagged
+            // batches.
             const index_t num_head = kargs.num_head_q;
             const index_t num_runs = static_cast<index_t>(gridDim.x) / num_head;
             const index_t run      = static_cast<index_t>(blockIdx.x) / num_head;
@@ -2284,7 +2286,7 @@ struct FmhaFwdKernel
             index_t lane_q = 0, lane_k = 0;
             // An item's views read the arguments again from the kernel's argument segment (its
             // one argument), the pointer opaque to the compiler: kargs held in SGPRs across the
-            // items' main loops took 55 of them to spill there.
+            // items' main loops would spill most of them there.
             const auto item_views = [&](index_t j) {
                 using ConstantKargs = const __attribute__((address_space(4))) Kargs;
                 ConstantKargs* kp =
@@ -4507,8 +4509,7 @@ struct FmhaFwdKernel
                 };
                 // qr_tdm_pingpong's sequence-padded instances: a query tile whole within its
                 // sequence stores O unchecked, as the unpadded instances do (only a
-                // sequence's last tile can be partial; the checks of every access cost
-                // gfx1250 bf16 d128 group mode 3..6%).
+                // sequence's last tile can be partial).
                 if constexpr(kPipelineName == "qr_tdm_pingpong" && kPadSeqLenQ && !kPadHeadDimV &&
                              !(kUseAsyncLdsOStore && PrefillCase))
                 {

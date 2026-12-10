@@ -1173,9 +1173,37 @@ void ExpectFp8Sched(const std::string& kernel_name, bool is_v_rowmajor)
         EXPECT_TRUE(IsFp8TdmKernel(kernel_name)) << kernel_name;
 }
 
-// A missing instance skips, as CHECK_RESULT: this build has FP8's per-head and block descales
-// at d128 only (FMHA_FWD_DEFAULT_FILTER); the codegen tests check the generated inventory.
-#define CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor) CHECK_RESULT(result)
+// Unlike CHECK_RESULT, a missing instance fails wherever a TDM kernel is expected.
+#define CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor)                           \
+    do                                                                          \
+    {                                                                           \
+        if(result == fwd_result::no_instance && ExpectsFp8Sched(is_v_rowmajor)) \
+            FAIL() << "No TDM instance for current parameters";                 \
+        CHECK_RESULT(result);                                                   \
+    } while(0)
+
+// Whether this build's instance list has the FP8 scale kind at the head dim: a build may hold
+// the per-head and block descales at d128 only (the test's CMake reads the generated sources).
+inline bool BuildHasFp8Scale(std::string_view qscale, int hdim)
+{
+#ifdef CK_TILE_TEST_FMHA_FP8_HEAD_BLOCK_SCALES_D128_ONLY
+    if((qscale == "ph" || qscale == "bs") && hdim != 128)
+        return false;
+#endif
+    ck_tile::ignore = qscale;
+    ck_tile::ignore = hdim;
+    return true;
+}
+
+// CHECK_FP8_SCHED_RESULT for a test that runs other head dims than d128: a scale kind this
+// build has no instance of at the head dim skips.
+#define CHECK_FP8_SCHED_RESULT_AT(result, is_v_rowmajor, qscale, hdim)                  \
+    do                                                                                  \
+    {                                                                                   \
+        if(result == fwd_result::no_instance && !BuildHasFp8Scale(qscale, hdim))        \
+            GTEST_SKIP() << "This build has no instance of this scale at the head dim"; \
+        CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor);                                  \
+    } while(0)
 
 // Skip unsupported MX features and FP8 bias omitted by this build.
 #define SKIP_IF_FP8_UNSUPPORTED(is_v_rowmajor, bias_str)                         \
@@ -1571,7 +1599,7 @@ TEST_P(QuantScaleGroupPad, DataTypeConfig)
         stream_config,
         std::nullopt,
         &kernel_name);
-    CHECK_FP8_SCHED_RESULT(result, true);
+    CHECK_FP8_SCHED_RESULT_AT(result, true, qscale, hdim);
     ExpectFp8Sched(kernel_name, true);
 }
 
@@ -1715,7 +1743,7 @@ void RunQuantScaleHdim(int hdim, const QuantScaleHdimParam& param, int hdim_v = 
         stream_config,
         std::nullopt,
         &kernel_name);
-    CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor);
+    CHECK_FP8_SCHED_RESULT_AT(result, is_v_rowmajor, qscale, hdim);
     ExpectFp8Sched(kernel_name, is_v_rowmajor);
 }
 
@@ -1892,7 +1920,7 @@ void RunMergedDecode(
         stream_config,
         std::nullopt,
         &kernel_name);
-    CHECK_FP8_SCHED_RESULT(result, is_v_rowmajor);
+    CHECK_FP8_SCHED_RESULT_AT(result, is_v_rowmajor, qscale, hdim);
     // (which calls merge their heads is the dispatch's choice: the codegen tests check it)
     EXPECT_NE(DecodeKernelOf(kernel_name), "other") << kernel_name;
 }
@@ -2210,7 +2238,7 @@ TEST_P(QuantScaleBatchEarlyExit, DataTypeConfig)
         stream_config,
         std::nullopt,
         &kernel_name);
-    CHECK_FP8_SCHED_RESULT(result, true);
+    CHECK_FP8_SCHED_RESULT_AT(result, true, qscale, hdim);
     EXPECT_EQ(DecodeKernelOf(kernel_name), "sched") << kernel_name;
 }
 
@@ -2420,9 +2448,8 @@ TEST_P(QuantScaleBlockScaleKv, DataTypeConfig)
     const auto wide           = RunDirect(c);
     c.bss_kv                  = 32;
     const auto narrow         = RunDirect(c);
-    // (this build has block descales at d128 only)
-    if(wide.rc < 0 && c.hdim_q != 128)
-        GTEST_SKIP() << "no block-scale instance at this head dim in this build";
+    if(wide.rc < 0 && !BuildHasFp8Scale("bs", c.hdim_q))
+        GTEST_SKIP() << "This build has no block-scale instance at this head dim";
     ASSERT_GE(wide.rc, 0) << wide.kernel;
     ASSERT_GE(narrow.rc, 0) << narrow.kernel;
     ExpectFp8Sched(wide.kernel, true);
@@ -2431,8 +2458,11 @@ TEST_P(QuantScaleBlockScaleKv, DataTypeConfig)
     EXPECT_TRUE(SameBits(wide.o, narrow.o));
 }
 
-// qr_tdm_fp8_sched rejects scale blocks that split its M tile or a 32-key group; zero ones fail.
-class QuantScaleBlockScaleReject : public TestWithParam<std::tuple<bool, std::tuple<int, int>>>
+// Block scales: K/V blocks that split a 32-key group and zero-sized blocks have no instance.
+// A Q block that splits qr_tdm_fp8_sched's M tile runs qr_tdm_pingpong, which takes any.
+// (block_scale_size_q, block_scale_size_kv, whether a kernel takes it)
+class QuantScaleBlockScaleReject
+    : public TestWithParam<std::tuple<bool, std::tuple<int, int, bool>>>
 {
 };
 
@@ -2440,22 +2470,25 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QuantScaleBlockScaleReject);
 INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
                          QuantScaleBlockScaleReject,
                          Combine(EnableTestIf(kIsFp8Config),
-                                 Values(std::tuple{128, 0},
-                                        std::tuple{128, 16},
-                                        std::tuple{128, 48},
-                                        std::tuple{64, 128},
-                                        std::tuple{0, 128})));
+                                 Values(std::tuple{128, 0, false},
+                                        std::tuple{128, 16, false},
+                                        std::tuple{128, 48, false},
+                                        std::tuple{64, 128, true},
+                                        std::tuple{0, 128, false})));
 
 TEST_P(QuantScaleBlockScaleReject, DataTypeConfig)
 {
     if(!ck_tile::is_gfx125_supported())
         GTEST_SKIP() << "qr_tdm_fp8_sched is gfx125x only";
     DirectCase c;
-    std::tie(c.bss_q, c.bss_kv) = std::get<1>(GetParam());
-    const auto r                = RunDirect(c);
-    // qr_tdm_pingpong takes any Q scale block (the M64 ones qr_tdm_fp8_sched leaves too).
-    if(c.bss_q > 0 && c.bss_kv > 0 && r.rc >= 0)
-        EXPECT_NE(DecodeKernelOf(r.kernel), "other") << r.kernel;
+    bool accepted                         = false;
+    std::tie(c.bss_q, c.bss_kv, accepted) = std::get<1>(GetParam());
+    const auto r                          = RunDirect(c);
+    if(accepted)
+    {
+        ASSERT_GE(r.rc, 0) << r.kernel;
+        EXPECT_NE(r.kernel.find("_qr_tdm_pingpong_"), std::string::npos) << r.kernel;
+    }
     else
         EXPECT_LT(r.rc, 0) << r.kernel;
 }

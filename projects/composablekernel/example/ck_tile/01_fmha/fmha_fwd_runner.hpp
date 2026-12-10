@@ -1421,8 +1421,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                       << shape_seqlen_q << " % " << block_scale_size_q_
                       << "). ignoring the 'pack_gqa' option" << std::endl;
         }
-        // split-KV restores the parallelism the folded heads give up: a requested split here,
-        // one left to the heuristic once it is chosen (below)
+        // (a split of the keys, num_splits above 1, gives the folded heads their parallelism
+        // back: the fold stays then)
         else if(num_splits == 1 && pack_gqa_costs_parallelism_)
         {
             std::cerr << "pack_gqa would leave this short query too few blocks on a small grid "
@@ -2316,8 +2316,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
             {
                 // Fix group-mode tile selection: use the longest sequence length instead of
                 // the total Q length, which incorrectly selected large tiles for short sequences.
-                // (gfx125 too: the total sized its grid by the packed rows, batch times too many
-                // workgroups, most empty)
+                // (gfx125 too: the total would size the grid by the packed rows, batch times
+                // too many workgroups, most of them empty)
                 if(mode == mode_enum::group &&
                    (ck_tile::is_gfx11_supported() || ck_tile::is_gfx117_supported() ||
                     ck_tile::is_gfx120_supported() || ck_tile::is_gfx125_supported()))
@@ -4162,8 +4162,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                                                         : std::min(real_seqlen_q, real_seqlen_k));
                     // The one policy constant. e4m3 flushes a row's smallest p, which sharpens
                     // the softmax and lifts O by a gain the rounding noise does not cover on long
-                    // dense rows: gfx1250 fp8 per-tensor d128, 8192 x 8192, -init=3, 8 seeds,
-                    // needed up to 2.07 (qr_tdm_fp8_sched) and 2.09 (qr_tdm_pingpong).
+                    // dense rows; the constant leaves those rows room.
                     constexpr double alpha_k = 2.5;
                     // 1/12 is the variance of a half-ULP round-to-nearest.
                     // Dropout keeps 1 - p of a row's keys, whose P rounding averages over that

@@ -64,11 +64,10 @@ inline constexpr bool is_qr_tdm_pingpong_wide_k_tile_v =
     64 * 1024;
 
 // V gets a second LDS buffer (V_{i+1} is issued a whole trip ahead of its PV gemm) where
-// measured on gfx1250 to pay off: the 128-row tiles, whose occupancy is VGPR bound so the
-// extra LDS is free, the d64 masked 64-row tile, whose earlier V outweighs one fewer
-// resident block, and the d512 64-row tile, whose 32-key trips are too short to cover a V
-// transfer issued in the same trip (+1%). The d128/d256 64-row tiles and the 16-row
-// short-query tiles keep one V buffer.
+// it pays off: the 128-row tiles, whose occupancy is VGPR bound so the extra LDS is free,
+// the d64 masked 64-row tile, whose earlier V outweighs one fewer resident block, and the
+// d512 64-row tile, whose 32-key trips are too short to cover a V transfer issued in the
+// same trip. The d128/d256 64-row tiles and the 16-row short-query tiles keep one V buffer.
 template <typename Problem>
 inline constexpr bool is_qr_tdm_pingpong_double_v_v =
     Problem::BlockFmhaShape::kM0 >= 128 ||

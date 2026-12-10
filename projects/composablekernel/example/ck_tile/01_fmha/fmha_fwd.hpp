@@ -949,7 +949,7 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 // Whether folding the query heads of a KV head into one tile costs more parallelism than
 // the shared K/V loads save: a short query (up to 16 rows per head) folded past
 // qr_tdm_pingpong's 16-row tile runs nhead_ratio times fewer blocks, which loses on a grid
-// the unfolded heads fill less than twice over (d128, 32 heads, 8:1 GQA: up to -45%).
+// the unfolded heads fill less than twice over.
 inline bool fmha_fwd_pack_gqa_costs_parallelism(ck_tile::index_t batch,
                                                 ck_tile::index_t nhead_q,
                                                 ck_tile::index_t nhead_ratio,
