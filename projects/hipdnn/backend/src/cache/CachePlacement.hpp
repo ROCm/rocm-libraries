@@ -15,7 +15,10 @@
 ///
 /// Placement judges the configured cache root with hipDNN's own filesystem allowlist and moves
 /// L1 to a per-user node-local directory when the root is on shared storage. It protects against
-/// accidents, not other users: owners and permissions of existing directories are not checked.
+/// accidents, not other users, with one exception: the relocated directory sits in a temp
+/// directory every local user can write, so on Linux it must be owned by the effective user and
+/// writable by no one else (checkRelocatedDirectory()). Owners and permissions of other existing
+/// directories, including a HIPDNN_CACHE_DIR root, are not checked.
 /// Nothing here logs: results carry warnings and a summary line for the core to log once.
 namespace hipdnn_backend::cache
 {
@@ -47,6 +50,7 @@ enum class DirectoryState
     DIRECTORY, ///< A usable directory.
     MISSING, ///< Does not exist.
     NOT_A_DIRECTORY, ///< Not a directory, or a symlink or junction where they are not allowed.
+    NOT_PRIVATE, ///< Owned by another user, or writable by group or others (relocated root only).
     FAILED, ///< Could not be inspected.
 };
 
@@ -56,8 +60,23 @@ DirectoryState checkDirectory(const std::filesystem::path& path, bool allowSymli
 
 /// Creates @p path: missing parents with default permissions, and the leaf, if this call creates
 /// it, with owner-only permissions on POSIX so another user's processes do not mix into it.
-/// An existing leaf is left as it is. Returns the leaf's state. Only called on first write (C3).
+/// An existing leaf is left as it is and its owner is not checked; the relocated root uses
+/// createRelocatedDirectory() instead. Returns the leaf's state. Only called on first write (C3).
 DirectoryState createCacheDirectory(const std::filesystem::path& path, bool allowSymlink = false);
+
+/// Inspects the relocated L1 directory @p path (§9.2, §9.3). Its last component may never be a
+/// symlink. Linux: the directory is opened with O_NOFOLLOW and judged with fstat on that handle;
+/// it is DIRECTORY only if owned by the effective user and not writable by group or others,
+/// else NOT_PRIVATE, so another local user cannot pre-create it in a shared /tmp and plant
+/// entries. Windows: the same as checkDirectory(path, false), since %TEMP% is per user.
+DirectoryState checkRelocatedDirectory(const std::filesystem::path& path);
+
+/// Creates the relocated L1 directory @p path like createCacheDirectory() (a new leaf is mode
+/// 0700 on POSIX; an existing leaf is never modified), then judges it with
+/// checkRelocatedDirectory(). Only DIRECTORY means the root may be used; anything else, notably
+/// NOT_PRIVATE for a directory another user created first, means L1 is not used. Only called on
+/// first write (C3).
+DirectoryState createRelocatedDirectory(const std::filesystem::path& path);
 
 /// Everything resolvePlacement() reads from the process environment.
 struct PlacementInputs
@@ -107,6 +126,9 @@ bool isTruthy(const std::string& value);
 /// Name of the relocated L1 directory under the temp directory: hipdnn-<euid> on Linux, so
 /// users sharing /tmp get separate directories; hipdnn on Windows, where TEMP is per user.
 std::filesystem::path relocatedDirectoryName();
+
+/// The leaf a directory operation acts on: "a/b/" names "a/b".
+std::filesystem::path leafOf(const std::filesystem::path& path);
 
 } // namespace detail
 

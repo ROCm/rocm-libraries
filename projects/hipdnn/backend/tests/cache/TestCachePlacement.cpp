@@ -90,6 +90,16 @@ mode_t modeOf(const std::filesystem::path& path)
     }
     return info.st_mode & static_cast<mode_t>(07777);
 }
+
+void setMode(const std::filesystem::path& path, mode_t mode)
+{
+    ASSERT_EQ(::chmod(path.c_str(), mode), 0);
+}
+
+bool isRoot()
+{
+    return ::geteuid() == 0;
+}
 #endif
 
 } // namespace
@@ -430,7 +440,110 @@ TEST_F(TestCachePlacement, SymlinkedRelocationDirectoryDisablesPersistence)
     EXPECT_FALSE(placement.l1Root.has_value());
     EXPECT_FALSE(placement.relocated);
     EXPECT_TRUE(containsText(placement.warnings, candidate.u8string()));
+    // Creating it on first write refuses the symlink too, and leaves its target alone.
+    EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::NOT_A_DIRECTORY);
 }
+
+TEST_F(TestCachePlacement, CheckRelocatedDirectoryStates)
+{
+    const auto missing = _dir / "missing";
+    EXPECT_EQ(checkRelocatedDirectory(missing), DirectoryState::MISSING);
+    const auto file = _dir / "file";
+    std::ofstream(file) << "x";
+    EXPECT_EQ(checkRelocatedDirectory(file), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(createRelocatedDirectory(file), DirectoryState::NOT_A_DIRECTORY);
+
+    const auto created = _dir / "parent" / "relocated";
+    EXPECT_EQ(createRelocatedDirectory(created), DirectoryState::DIRECTORY);
+    EXPECT_TRUE(std::filesystem::is_directory(created));
+    EXPECT_EQ(checkRelocatedDirectory(created), DirectoryState::DIRECTORY);
+    // Idempotent on a directory it created.
+    EXPECT_EQ(createRelocatedDirectory(created), DirectoryState::DIRECTORY);
+}
+
+#if defined(__linux__)
+
+TEST_F(TestCachePlacement, MissingRelocationDirectoryIsCreatedOwnerOnly)
+{
+    const auto root = makeDir("shared");
+    const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
+    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    ASSERT_TRUE(placement.l1Root.has_value());
+    ASSERT_EQ(*placement.l1Root, candidate);
+    EXPECT_FALSE(std::filesystem::exists(candidate));
+
+    EXPECT_EQ(createRelocatedDirectory(*placement.l1Root), DirectoryState::DIRECTORY);
+    EXPECT_EQ(modeOf(candidate), static_cast<mode_t>(0700));
+    EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::DIRECTORY);
+}
+
+TEST_F(TestCachePlacement, PrivateRelocationDirectoryIsUsed)
+{
+    const auto root = makeDir("shared");
+    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    std::filesystem::create_directories(candidate);
+    // Owned by us and writable by no one else; read and search by others are harmless.
+    for(const auto mode : {static_cast<mode_t>(0700), static_cast<mode_t>(0755)})
+    {
+        setMode(candidate, mode);
+        const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
+        ASSERT_TRUE(placement.l1Root.has_value()) << std::oct << mode;
+        EXPECT_EQ(*placement.l1Root, candidate);
+        EXPECT_TRUE(placement.relocated);
+        EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::DIRECTORY);
+        EXPECT_EQ(modeOf(candidate), mode);
+    }
+}
+
+TEST_F(TestCachePlacement, GroupOrOtherWritableRelocationDirectoryDisablesPersistence)
+{
+    const auto root = makeDir("shared");
+    const auto candidate = _dir / "tmp" / detail::relocatedDirectoryName();
+    std::filesystem::create_directories(candidate);
+    for(const auto mode :
+        {static_cast<mode_t>(0770), static_cast<mode_t>(0707), static_cast<mode_t>(01777)})
+    {
+        setMode(candidate, mode);
+        const auto placement = resolvePlacement(inputsFor(root), sharedOnly(root));
+        EXPECT_FALSE(placement.l1Root.has_value()) << std::oct << mode;
+        EXPECT_FALSE(placement.relocated);
+        EXPECT_TRUE(containsText(placement.warnings, candidate.u8string()));
+        EXPECT_TRUE(containsText(placement.warnings, "writable by group or others"));
+
+        // The first write refuses it as well and does not repair it: entries may already be
+        // planted.
+        EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::NOT_PRIVATE);
+        EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::NOT_PRIVATE);
+        EXPECT_EQ(modeOf(candidate), mode);
+    }
+}
+
+TEST_F(TestCachePlacement, ForeignRelocationDirectoryIsNotPrivate)
+{
+    if(isRoot())
+    {
+        GTEST_SKIP() << "every directory checked as root may be owned by root";
+    }
+    // A directory owned by another user cannot be made without root; "/" is owned by root (or,
+    // under a user namespace, the overflow uid), never by an unprivileged test user.
+    EXPECT_EQ(checkRelocatedDirectory("/"), DirectoryState::NOT_PRIVATE);
+    EXPECT_EQ(createRelocatedDirectory("/"), DirectoryState::NOT_PRIVATE);
+}
+
+TEST_F(TestCachePlacement, GroupWritableExplicitRootIsUsed)
+{
+    // Only the relocated root is checked for owner and mode; a HIPDNN_CACHE_DIR root is not.
+    const auto root = makeDir("root");
+    setMode(root, 0777);
+    const auto placement = resolvePlacement(inputsFor(root), alwaysLocal);
+    ASSERT_TRUE(placement.l1Root.has_value());
+    EXPECT_EQ(*placement.l1Root, root);
+    EXPECT_EQ(createCacheDirectory(root, true), DirectoryState::DIRECTORY);
+    EXPECT_EQ(modeOf(root), static_cast<mode_t>(0777));
+}
+
+#endif
 
 #if defined(_WIN32)
 

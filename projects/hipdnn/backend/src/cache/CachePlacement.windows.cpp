@@ -84,6 +84,21 @@ FilesystemKind classifyFilesystem(const std::filesystem::path& path)
     }
 }
 
+// No owner or ACL check on Windows: the relocated root is %TEMP%\hipdnn, and %TEMP% defaults
+// to %LOCALAPPDATA%\Temp in the user's profile, whose ACL lets only the user, SYSTEM and
+// Administrators create entries. Another unprivileged user cannot pre-create the directory
+// there, unlike in the shared /tmp on Linux. A TEMP pointed at a shared directory is the
+// administrator's choice. Junctions and symlinks are still refused (§9.2, §9.3).
+DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
+{
+    return checkDirectory(path, false);
+}
+
+DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
+{
+    return createCacheDirectory(path, false);
+}
+
 PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredRoot,
                                                bool explicitRoot)
 {

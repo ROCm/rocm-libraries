@@ -2,17 +2,30 @@
 // SPDX-License-Identifier:  MIT
 
 #include "CachePlacement.hpp"
+#include "FileOps.hpp"
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
 #include <cerrno>
+#include <fcntl.h>
 #include <string>
+#include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/types.h>
+#include <system_error>
 #include <unistd.h>
 #include <utility>
 
 namespace hipdnn_backend::cache
 {
+
+namespace
+{
+
+constexpr auto GROUP_OR_OTHER_WRITE = static_cast<mode_t>(S_IWGRP | S_IWOTH);
+constexpr auto OWNER_ONLY = static_cast<mode_t>(S_IRWXU);
+
+} // namespace
 
 FilesystemKind classifyFilesystemMagic(uint64_t magic)
 {
@@ -52,6 +65,67 @@ FilesystemKind classifyFilesystem(const std::filesystem::path& path)
     }
     // Filesystem magics are 32-bit; f_type is a signed word that sign-extends on 32-bit ABIs.
     return classifyFilesystemMagic(static_cast<uint32_t>(info.f_type));
+}
+
+DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
+{
+    // One handle is opened and judged, so the check cannot be steered to another directory
+    // between lookup and stat. O_NOFOLLOW refuses a symlink; O_PATH needs no read permission,
+    // so another user's private directory is NOT_PRIVATE rather than FAILED. Once the directory
+    // is known to be ours, others cannot rename or remove it in a sticky /tmp (§9.3).
+    int fd = -1;
+    do
+    {
+        fd = ::open(detail::leafOf(path).c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    } while(fd < 0 && errno == EINTR);
+    if(fd < 0)
+    {
+        switch(errno)
+        {
+        case ENOENT:
+            return DirectoryState::MISSING;
+        case ELOOP:
+        case ENOTDIR:
+            return DirectoryState::NOT_A_DIRECTORY;
+        default:
+            return DirectoryState::FAILED;
+        }
+    }
+    const file_ops::FileHandle handle(fd);
+
+    struct stat info
+    {
+    };
+    if(::fstat(handle.get(), &info) != 0)
+    {
+        return DirectoryState::FAILED;
+    }
+    if(!S_ISDIR(info.st_mode))
+    {
+        return DirectoryState::NOT_A_DIRECTORY;
+    }
+    if(info.st_uid != ::geteuid() || (info.st_mode & GROUP_OR_OTHER_WRITE) != 0)
+    {
+        return DirectoryState::NOT_PRIVATE;
+    }
+    return DirectoryState::DIRECTORY;
+}
+
+DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
+{
+    const auto leaf = detail::leafOf(path);
+    const auto parent = leaf.parent_path();
+    if(!parent.empty())
+    {
+        // A failure here shows up as the leaf's state below.
+        std::error_code ignored;
+        std::filesystem::create_directories(parent, ignored);
+    }
+    // Created owner-only in one step, so the directory is never open to others. An existing
+    // directory is not changed: EEXIST and every other failure are judged by the check below,
+    // which rejects a directory another user created first.
+    ::mkdir(leaf.c_str(), OWNER_ONLY);
+    return checkRelocatedDirectory(leaf);
 }
 
 PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredRoot,

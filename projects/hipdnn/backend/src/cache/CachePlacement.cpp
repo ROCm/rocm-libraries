@@ -44,8 +44,9 @@ std::optional<RelocatedRoot> selectRelocatedRoot(const PlacementInputs& inputs,
     }
 
     auto candidate = pathFromSetting(inputs.tmpDir) / detail::relocatedDirectoryName();
-    // The relocated directory is never a symlink, so it cannot point somewhere unexpected.
-    switch(checkDirectory(candidate, false))
+    // The relocated directory is never a symlink, so it cannot point somewhere unexpected, and
+    // on Linux it must be private: anyone can create it first in a shared /tmp (§9.3).
+    switch(checkRelocatedDirectory(candidate))
     {
     case DirectoryState::DIRECTORY:
     case DirectoryState::MISSING:
@@ -53,6 +54,11 @@ std::optional<RelocatedRoot> selectRelocatedRoot(const PlacementInputs& inputs,
     case DirectoryState::NOT_A_DIRECTORY:
         warnings.push_back("node-local cache directory " + quoted(candidate)
                            + " is a symlink or not a directory; persistent cache disabled");
+        return std::nullopt;
+    case DirectoryState::NOT_PRIVATE:
+        warnings.push_back("node-local cache directory " + quoted(candidate)
+                           + " belongs to another user or is writable by group or others; "
+                             "persistent cache disabled");
         return std::nullopt;
     case DirectoryState::FAILED:
     default:
@@ -69,12 +75,6 @@ std::optional<RelocatedRoot> selectRelocatedRoot(const PlacementInputs& inputs,
         return std::nullopt;
     }
     return RelocatedRoot{std::move(candidate), kind};
-}
-
-/// The leaf a directory operation acts on: "a/b/" names "a/b".
-std::filesystem::path leafOf(const std::filesystem::path& path)
-{
-    return path.has_filename() ? path : path.parent_path();
 }
 
 std::string joinNotes(const std::vector<std::string>& notes)
@@ -114,6 +114,8 @@ const char* toString(DirectoryState state)
         return "missing";
     case DirectoryState::NOT_A_DIRECTORY:
         return "not a directory";
+    case DirectoryState::NOT_PRIVATE:
+        return "not private";
     case DirectoryState::FAILED:
         return "failed";
     default:
@@ -123,7 +125,7 @@ const char* toString(DirectoryState state)
 
 DirectoryState checkDirectory(const std::filesystem::path& path, bool allowSymlink)
 {
-    const auto leaf = leafOf(path);
+    const auto leaf = detail::leafOf(path);
     std::error_code error;
     const auto status = allowSymlink ? std::filesystem::status(leaf, error)
                                      : std::filesystem::symlink_status(leaf, error);
@@ -143,7 +145,7 @@ DirectoryState checkDirectory(const std::filesystem::path& path, bool allowSymli
 
 DirectoryState createCacheDirectory(const std::filesystem::path& path, bool allowSymlink)
 {
-    const auto leaf = leafOf(path);
+    const auto leaf = detail::leafOf(path);
     const auto parent = leaf.parent_path();
     std::error_code ignored;
     if(!parent.empty())
@@ -167,6 +169,11 @@ DirectoryState createCacheDirectory(const std::filesystem::path& path, bool allo
 
 namespace detail
 {
+
+std::filesystem::path leafOf(const std::filesystem::path& path)
+{
+    return path.has_filename() ? path : path.parent_path();
+}
 
 std::filesystem::path nearestExistingAncestor(const std::filesystem::path& path)
 {
