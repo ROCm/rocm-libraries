@@ -15,9 +15,16 @@ partials into the workspace and `reduce` combines them. Both launches share one 
   counts as kernel arguments and bake only their ratio, so one kernel serves every head
   pair of its ratio. 848 is within the selection's 1000-kernel AOT budget.
 - dtype: bf16, fp16.
-- head_size: 64, 128, 256. rocKE also admits 192; no kernel is built for it.
+- head_size: 64, 128, 256. rocKE also admits 192; no kernel is built for it: no public
+  decode model found uses 192 for Q, K and V alike (DeepSeek-V3 MLA is 192 for Q/K and 128
+  for V, a shape this engine refuses).
 - GQA ratio (`num_queries_per_kv`): 1 to 8 and 16 at head sizes 64 and 128; 1, 2, 4, 8, 16
-  at 256; any head counts with that ratio. rocKE admits every ratio from 1 to 16.
+  at 256; any head counts with that ratio. rocKE admits every ratio from 1 to 16, but every
+  ratio at every head size it admits is 2240 kernels, over the budget. Ratios 3, 5, 6 and 7
+  are those of public decode models (Hq/Hkv/D from their `config.json`): Llama-3.2-3B
+  24/8/128, Qwen2.5-14B 40/8/128, Qwen2.5-1.5B 12/2/128, Qwen2.5-7B 28/4/128 and
+  Qwen2.5-0.5B 14/2/64. Ratios 9-15 and 3, 5, 6, 7 at head size 256 are left out for the
+  budget, not because no model uses them (Mistral-Large-Instruct-2407 is 96/8/128).
 - block_size: 16, 32, 64. tile_size_override follows from (head_size, block_size): 16, 32, 64.
 - num_segments: 2 to 128 (16 values), varying per cell.
 - K/V cache policy: `stream` in every variant, pinned by the manifest's

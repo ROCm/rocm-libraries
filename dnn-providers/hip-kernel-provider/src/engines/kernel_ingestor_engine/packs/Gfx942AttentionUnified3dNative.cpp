@@ -835,6 +835,7 @@ bool kernelMatches(const MatchContext& context,
     const auto dataTypeName = supportedDataTypeName(problem->dataType);
     if(!dataTypeName.has_value() || traits->dtype != *dataTypeName
        || traits->headSize != problem->headSize || problem->numKvHeads <= 0
+       || problem->numQueryHeads % problem->numKvHeads != 0
        || traits->numQueriesPerKv != problem->numQueryHeads / problem->numKvHeads
        || traits->slidingWindow != 0)
     {
@@ -1165,6 +1166,17 @@ public:
                       "at batch "
                     + std::to_string(problem.batch) + " with " + std::to_string(traits->numSegments)
                     + " segments (i32 offsets)");
+        }
+        // A non-dividing pair would floor to a shipped ratio and leave query heads unwritten.
+        if(problem.numKvHeads <= 0 || problem.numQueryHeads % problem.numKvHeads != 0
+           || traits->numQueriesPerKv != problem.numQueryHeads / problem.numKvHeads)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "gfx942 unified 3d: kernel '" + toString(kernel.kernelId) + "' bakes GQA ratio "
+                    + std::to_string(traits->numQueriesPerKv) + ", which "
+                    + std::to_string(problem.numQueryHeads) + " query heads over "
+                    + std::to_string(problem.numKvHeads) + " key/value heads do not form");
         }
 
         // Both launches' recorded argument lists are compared before either is loaded:

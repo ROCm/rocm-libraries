@@ -19,7 +19,9 @@
 # 1/2/4/8/16 at 256. Admission is parity with rocKE's `attention_strided_decode`
 # candidate (dispatch/attention/strided_decode.py) inside that scope; the candidate
 # also admits head size 192, GQA ratios 9-15, ratios 3/5/6/7 at head size 256 and a
-# sliding window, which this catalog refuses.
+# sliding window, which this catalog refuses. All of rocKE's ratios and head sizes would be
+# 2240 kernels against the AOT budget below; the descriptor README names the public models
+# behind the shipped ratios.
 #
 # Runtime head counts: the segment kernel reads num_query_heads, num_kv_heads and
 # sliding_window as kernel arguments, and the reduce kernel reads num_query_heads

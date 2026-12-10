@@ -511,19 +511,30 @@ TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchDeclinesMalformedRecords)
         EXPECT_FALSE(kernelMatchesGraph(base(), kernel))
             << "num_queries_per_kv " << ratio << " is not a supported GQA ratio";
     }
+    // A record outside the shipped cells, checked against a graph of its own head size and
+    // ratio so only the cell rule can decline it (graph_match would refuse such a graph, so
+    // the tokens are bound through base(), whose operands carry the same UIDs).
+    const auto baseGraph = fixture(base());
+    const auto baseBound = matchesGraph(PACK, baseGraph.context());
+    ASSERT_TRUE(baseBound.has_value());
+    const auto recordMatchesItsOwnShape = [&](int64_t headSize, int64_t ratio) {
+        auto spec = base();
+        spec.headSize = headSize;
+        spec.numQueryHeads = ratio * spec.numKvHeads;
+        const auto graph = fixture(spec);
+        KernelSpec record;
+        record.headSize = headSize;
+        record.numQueriesPerKv = ratio;
+        return matchesKernel(PACK, graph.context(), makeKernel(record), *baseBound);
+    };
+    EXPECT_TRUE(recordMatchesItsOwnShape(128, 3)) << "D128 ratio 3 is a shipped cell";
     for(const int64_t ratio : {3, 5, 6, 7})
     {
-        auto spec = base();
-        spec.headSize = 256;
-        kernel = KernelSpec{};
-        kernel.headSize = 256;
-        kernel.numQueriesPerKv = ratio;
-        EXPECT_FALSE(kernelMatchesGraph(spec, kernel))
+        EXPECT_FALSE(recordMatchesItsOwnShape(256, ratio))
             << "D256 num_queries_per_kv " << ratio << " is not a shipped cell";
     }
-    kernel = KernelSpec{};
-    kernel.headSize = 192;
-    EXPECT_FALSE(kernelMatchesGraph(base(), kernel)) << "head_size 192 is not a shipped cell";
+    EXPECT_FALSE(recordMatchesItsOwnShape(192, 4)) << "head_size 192 is not a shipped cell";
+    EXPECT_FALSE(recordMatchesItsOwnShape(128, 12)) << "ratio 12 is not a shipped cell";
 
     const auto graph = fixture(base());
     const auto bound = matchesGraph(PACK, graph.context());
