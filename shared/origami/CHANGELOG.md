@@ -14,6 +14,7 @@
   `latency` NaN. An entry the model did not score has both NaN, and rank_configs lists it after
   the scored ones. Check both fields before reading either. Do not pass an NN score to
   `compute_perf_gflops`.
+- **`origami::problem_t` gains `bool uniform_summation_order`.** On x86-64 the struct grows from 96 to 104 bytes. `rank_configs` takes `const problem_t&`, so a caller built against 1.x passes a pointer to the old object and 2.0 reads the new field past the end of it. That field selects the Stream-K grid: a probe built with the 1.x headers changed its grid from 192 to 32 when only the bytes after the struct changed. The field defaults to `false`, so existing source still compiles, but every caller must be rebuilt before it runs against 2.0. The field ships with Origami Learned Corrections.
 
 ### Additions
 
