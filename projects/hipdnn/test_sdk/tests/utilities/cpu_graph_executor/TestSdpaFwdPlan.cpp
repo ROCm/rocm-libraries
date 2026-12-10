@@ -212,7 +212,8 @@ flatbuffers::FlatBufferBuilder
                         std::optional<DataType> maskDataType = std::nullopt,
                         const std::optional<RawSeqLenSpec>& seqLens = std::nullopt,
                         const std::optional<RawSinkSpec>& sink = std::nullopt,
-                        const std::vector<RawExtraTensor>& extras = {})
+                        const std::vector<RawExtraTensor>& extras = {},
+                        DataType ioDataType = DataType::FLOAT)
 {
     constexpr int64_t SEQ_LEN_Q_UID = 6;
     constexpr int64_t SEQ_LEN_KV_UID = 7;
@@ -238,13 +239,13 @@ flatbuffers::FlatBufferBuilder
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
     tensors.push_back(
-        CreateTensorAttributesDirect(builder, Q_UID, "Q", DataType::FLOAT, &strides, &dims));
+        CreateTensorAttributesDirect(builder, Q_UID, "Q", ioDataType, &strides, &dims));
     tensors.push_back(
-        CreateTensorAttributesDirect(builder, K_UID, "K", DataType::FLOAT, &strides, &dims));
+        CreateTensorAttributesDirect(builder, K_UID, "K", ioDataType, &strides, &dims));
     tensors.push_back(
-        CreateTensorAttributesDirect(builder, V_UID, "V", DataType::FLOAT, &strides, &dims));
+        CreateTensorAttributesDirect(builder, V_UID, "V", ioDataType, &strides, &dims));
     tensors.push_back(
-        CreateTensorAttributesDirect(builder, O_UID, "O", DataType::FLOAT, &strides, &dims));
+        CreateTensorAttributesDirect(builder, O_UID, "O", ioDataType, &strides, &dims));
     if(maskDataType.has_value())
     {
         tensors.push_back(CreateTensorAttributesDirect(
@@ -346,7 +347,7 @@ TEST(TestSdpaFwdPlan, ExecutePlan)
                                                             directTensorBundle.vTensor,
                                                             directTensorBundle.oTensor);
 
-    SdpaFwdPlan<float, float, float, float> patient(std::move(params));
+    SdpaFwdPlan patient(std::move(params));
     patient.execute(variantPack);
 
     const float tolerance = 1e-5f;
@@ -386,8 +387,7 @@ TEST(TestSdpaFwdPlan, ExecutePlanWithRuntimeScaleFromPack)
     const auto* nodeAttributes = graphWrapper.getNode(0).attributes_as_SdpaAttributes();
     ASSERT_TRUE(nodeAttributes->scale_tensor_uid().has_value());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        builder;
+    const SdpaFwdPlanBuilder builder;
     const auto builtPlan = builder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
     builtPlan->execute(variantPack);
 
@@ -448,7 +448,7 @@ TEST(TestSdpaFwdPlan, ExecutePlanWithCausalMask)
         directTensorBundle.oTensor,
         SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
 
-    SdpaFwdPlan<float, float, float, float> patient(std::move(params));
+    SdpaFwdPlan patient(std::move(params));
     patient.execute(variantPack);
 
     const float tolerance = 1e-5f;
@@ -497,8 +497,7 @@ TEST(TestSdpaFwdPlanBuilder, ExecutePlanWithAsymmetricWindow)
 
     // Build the plan through SdpaFwdPlanBuilder so the dispatcher's left/right bound
     // extraction is exercised (this is where the original bug lived).
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     const auto plan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
     const auto* nodeAttributes = graphWrapper.getNode(0).attributes_as_SdpaAttributes();
@@ -543,12 +542,10 @@ TEST(TestSdpaFwdPlanBuilder, PlanConstruction)
 
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        patient;
+    const SdpaFwdPlanBuilder patient;
     const auto builtPlan = patient.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
-    const bool result
-        = dynamic_cast<SdpaFwdPlan<float, float, float, float>*>(builtPlan.get()) != nullptr;
+    const bool result = dynamic_cast<SdpaFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -567,23 +564,25 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicable)
 
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    // Correct data types: applicable
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(
-        floatPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+    // Dense FLOAT Q/K/V/O: applicable
+    const SdpaFwdPlanBuilder planBuilder;
+    EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
-    // Mismatched data types: not applicable
-    const SdpaFwdPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF>
-        halfPlanBuilder;
-    EXPECT_FALSE(
-        halfPlanBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+    // Data types the shared rule declines (INT8 Q/K/V/O): not applicable
+    namespace graphs = hipdnn_test_sdk::utilities::sdpa_graph_test;
+    graphs::SdpaGraphSpec int8Spec;
+    int8Spec.fp8Type = DataType::INT8;
+    int8Spec.oType = DataType::INT8;
+    int8Spec.descales = 0;
+    const auto int8Graph = graphs::makeSdpaGraph(int8Spec);
+    const GraphWrapper int8Wrapper(int8Graph.GetBufferPointer(), int8Graph.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(int8Wrapper.getNode(0), int8Wrapper.getTensorMap()));
 
     // Missing tensor in map: not applicable
     auto tensorMapCopy = graphWrapper.getTensorMap();
     const auto* nodeAttributes = graphWrapper.getNode(0).attributes_as_SdpaAttributes();
     tensorMapCopy.erase(nodeAttributes->k_tensor_uid());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrapper.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), tensorMapCopy));
 }
 
 TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsAlibiMask)
@@ -610,8 +609,7 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsAlibiMask)
 
     const GraphWrapper graphWrapper(serializedGraph.data(), serializedGraph.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()))
         << "SdpaFwdPlanBuilder must reject nodes with alibi_mask=true";
 }
@@ -1248,6 +1246,80 @@ TEST(TestSdpaFwdPlanSink, ApplicabilityFollowsCudnnShape)
     EXPECT_FALSE(applicable(DataType::FLOAT, {2}));
 }
 
+// The sink is FLOAT (cuDNN) or the Q dtype: both are applicable with Q = HALF and give the same O,
+// the reference's with the sink; another dtype is declined.
+TEST(TestSdpaFwdPlanSink, BothDtypes)
+{
+    using hipdnn_data_sdk::types::half;
+
+    const auto graphFor = [](DataType sinkType, DataType ioType) {
+        SdpaAttributesT attrs;
+        attrs.sink_token_tensor_uid = 10;
+        return makeRawSdpaFwdGraph(
+            attrs, std::nullopt, std::nullopt, RawSinkSpec{sinkType, {1, 2, 1, 1}}, {}, ioType);
+    };
+    CpuReferenceGraphExecutor executor;
+    const auto applicable = [&](DataType sinkType, DataType ioType) {
+        const auto graphBuilder = graphFor(sinkType, ioType);
+        return executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    };
+    EXPECT_TRUE(applicable(DataType::FLOAT, DataType::HALF));
+    EXPECT_TRUE(applicable(DataType::HALF, DataType::HALF));
+    EXPECT_FALSE(applicable(DataType::BFLOAT16, DataType::HALF));
+    EXPECT_FALSE(applicable(DataType::HALF, DataType::FLOAT));
+
+    const std::vector<int64_t> dims = {1, 2, 4, 8};
+    Tensor<half> q(dims);
+    Tensor<half> k(dims);
+    Tensor<half> v(dims);
+    for(auto* tensor : {&q, &k, &v})
+    {
+        Tensor<float> source(dims);
+        source.fillWithRandomValues(-1.0F, 1.0F, 91 + static_cast<unsigned int>(tensor == &k));
+        for(size_t i = 0; i < tensor->elementCount(); ++i)
+        {
+            tensor->memory().hostData()[i] = safeConvert<half>(source.memory().hostData()[i]);
+        }
+    }
+    Tensor<float> sinkFloat({1, 2, 1, 1});
+    Tensor<half> sinkHalf({1, 2, 1, 1});
+    sinkFloat.setHostValue(0.5F, 0, 0, 0, 0);
+    sinkFloat.setHostValue(-0.25F, 0, 1, 0, 0);
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        sinkHalf.setHostValue(safeConvert<half>(sinkFloat.getHostValue(0, h, 0, 0)), 0, h, 0, 0);
+    }
+
+    Tensor<half> oFloatSink(dims);
+    Tensor<half> oHalfSink(dims);
+    const auto run = [&](DataType sinkType, void* sink, Tensor<half>& o) {
+        const auto graphBuilder = graphFor(sinkType, DataType::HALF);
+        executor.execute(graphBuilder.GetBufferPointer(),
+                         graphBuilder.GetSize(),
+                         {{1, q.memory().hostData()},
+                          {2, k.memory().hostData()},
+                          {3, v.memory().hostData()},
+                          {4, o.memory().hostData()},
+                          {10, sink}});
+    };
+    run(DataType::FLOAT, sinkFloat.memory().hostData(), oFloatSink);
+    run(DataType::HALF, sinkHalf.memory().hostData(), oHalfSink);
+
+    Tensor<half> oRef(dims);
+    Tensor<half> oNoSink(dims);
+    CpuFpReferenceSdpa::forward(q, k, v, oRef, SdpaFwdOptions<float>{}.setSink(&sinkFloat));
+    CpuFpReferenceSdpa::forward(q, k, v, oNoSink);
+    bool sinkMatters = false;
+    for(size_t i = 0; i < oRef.elementCount(); ++i)
+    {
+        const auto expected = static_cast<float>(oRef.memory().hostData()[i]);
+        EXPECT_EQ(static_cast<float>(oFloatSink.memory().hostData()[i]), expected) << i;
+        EXPECT_EQ(static_cast<float>(oHalfSink.memory().hostData()[i]), expected) << i;
+        sinkMatters |= expected != static_cast<float>(oNoSink.memory().hostData()[i]);
+    }
+    EXPECT_TRUE(sinkMatters);
+}
+
 // A sink uid with no tensor behind it is not applicable.
 TEST(TestSdpaFwdPlanSink, DanglingSinkUidIsNotApplicable)
 {
@@ -1255,8 +1327,7 @@ TEST(TestSdpaFwdPlanSink, DanglingSinkUidIsNotApplicable)
     attrs.sink_token_tensor_uid = 60;
     const auto graphBuilder = makeRawSdpaFwdGraph(attrs);
     const GraphWrapper graphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 }
 
@@ -1280,8 +1351,7 @@ TEST(TestSdpaFwdPlanSink, FrontendGraphExecutesLikeTheDirectReference)
     ASSERT_TRUE(nodeAttributes->sink_token_tensor_uid().has_value());
     EXPECT_EQ(nodeAttributes->sink_token_tensor_uid().value(), 6);
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     ASSERT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
     const auto builtPlan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
 
@@ -1703,8 +1773,7 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsCuSeqLen)
 {
     // The reference does not implement cu_seq_len_*. padding_mask stays false so only the
     // cu_seq_len reject can decline the graph and keep it from running as full-length attention.
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
 
     // Control: the same graph without cu_seq_len is accepted, so the reject below declines it.
     {
@@ -1763,12 +1832,11 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableAndExecutesWithStatsOutput)
     ASSERT_TRUE(nodeAttributes->stats_tensor_uid().has_value());
     const int64_t statsUid = nodeAttributes->stats_tensor_uid().value();
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 
     const auto builtPlan = planBuilder.buildNodePlan(graphWrapper, graphWrapper.getNode(0));
-    auto* concretePlan = dynamic_cast<SdpaFwdPlan<float, float, float, float>*>(builtPlan.get());
+    auto* concretePlan = dynamic_cast<SdpaFwdPlan*>(builtPlan.get());
     ASSERT_NE(concretePlan, nullptr);
 
     // The stats uid must be reported as an output so the harness binds and validates it.
@@ -1835,8 +1903,7 @@ TEST(TestSdpaFwdPlanBuilder, DeprecatedCausalMaskMatchesExplicitTopLeftBounds)
     ASSERT_TRUE(expErr.is_good()) << expErr.get_message();
     const GraphWrapper expWrapper(expBin.data(), expBin.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
 
     // Execute deprecated-path plan
     {
@@ -1912,8 +1979,7 @@ TEST(TestSdpaFwdPlanBuilder, DeprecatedCausalMaskBottomRightMatchesExplicitBotto
     ASSERT_TRUE(expErr.is_good()) << expErr.get_message();
     const GraphWrapper expWrapper(expBin.data(), expBin.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
 
     // Execute deprecated-path plan
     {
@@ -1985,8 +2051,7 @@ void executeSdpaFwdPlan(SdpaFwdTensorBundle<float>& bundle, const MaskSpelling& 
     ASSERT_TRUE(err.is_good()) << err.get_message();
     const GraphWrapper wrapper(bin.data(), bin.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     planBuilder.buildNodePlan(wrapper, wrapper.getNode(0))->execute(variantPack);
 }
 
@@ -2068,8 +2133,7 @@ TEST(TestSdpaFwdPlanBuilder, BothDeprecatedCausalMasksThrow)
     bothFlags.Finish(CreateGraph(bothFlags, graphT.get()));
     const GraphWrapper wrapper(bothFlags.GetBufferPointer(), bothFlags.GetSize());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     EXPECT_THROW(planBuilder.buildNodePlan(wrapper, wrapper.getNode(0)), std::invalid_argument);
 }
 
@@ -2079,11 +2143,7 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableFp8RequiresDescale)
     // must reject fp8-without-descale and accept fp8-with-descale.
     const std::vector<int64_t> dims = {1, 2, 4, 8};
 
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::BFLOAT16>
-        fp8Builder;
+    const SdpaFwdPlanBuilder fp8Builder;
 
     {
         const auto graph = buildDescaleSdpaFwdGraph(dims,
@@ -2127,8 +2187,7 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsDescaleForNonFp8)
     auto [bin, err] = graph->to_binary();
     ASSERT_TRUE(err.is_good()) << err.get_message();
     const GraphWrapper wrapper(bin.data(), bin.size());
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatBuilder;
+    const SdpaFwdPlanBuilder floatBuilder;
     EXPECT_FALSE(floatBuilder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()))
         << "Non-FP8 inputs carrying descales must be rejected";
 }
@@ -2148,11 +2207,7 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsNonFloatDescale)
     auto [bin, err] = graph->to_binary();
     ASSERT_TRUE(err.is_good()) << err.get_message();
     const GraphWrapper wrapper(bin.data(), bin.size());
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::BFLOAT16>
-        fp8Builder;
+    const SdpaFwdPlanBuilder fp8Builder;
     EXPECT_FALSE(fp8Builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()));
 }
 
@@ -2171,11 +2226,7 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsFp8WithSoftmaxDescale)
     auto [bin, err] = graph->to_binary();
     ASSERT_TRUE(err.is_good()) << err.get_message();
     const GraphWrapper wrapper(bin.data(), bin.size());
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::BFLOAT16>
-        fp8Builder;
+    const SdpaFwdPlanBuilder fp8Builder;
     EXPECT_FALSE(fp8Builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()))
         << "fp8 graphs carrying descale_s (softmax quant) must be rejected";
 }
@@ -2186,71 +2237,52 @@ TEST(TestSdpaFwdPlanBuilder, IsApplicableRejectsFp8WithSoftmaxDescale)
 TEST(TestSdpaFwdPlanBuilder, Fp8ScalingApplicabilityGatesEveryField)
 {
     namespace graphs = hipdnn_test_sdk::utilities::sdpa_graph_test;
-    const auto applicable = [](const auto& builder, const graphs::SdpaGraphSpec& spec) {
+    const SdpaFwdPlanBuilder builder;
+    const auto applicable = [&builder](const graphs::SdpaGraphSpec& spec) {
         const auto graphBuilder = graphs::makeSdpaGraph(spec);
         const GraphWrapper wrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
         return builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap());
     };
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::BFLOAT16>
-        ocp;
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3>
-        ocpToFp8;
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3_FNUZ,
-                             DataType::FP8_E4M3_FNUZ,
-                             DataType::FP8_E4M3_FNUZ,
-                             DataType::FP8_E4M3_FNUZ>
-        fnuzToFp8;
-    const SdpaFwdPlanBuilder<DataType::BFLOAT16,
-                             DataType::BFLOAT16,
-                             DataType::BFLOAT16,
-                             DataType::BFLOAT16>
-        bf16;
 
     graphs::SdpaGraphSpec spec;
-    EXPECT_TRUE(applicable(ocp, spec));
+    EXPECT_TRUE(applicable(spec));
     spec.withFullScaling();
-    EXPECT_TRUE(applicable(ocp, spec));
+    EXPECT_TRUE(applicable(spec));
     spec.oType = DataType::FP8_E4M3;
-    EXPECT_TRUE(applicable(ocpToFp8, spec)) << "fp8 output";
+    EXPECT_TRUE(applicable(spec)) << "fp8 output";
     spec.fp8Type = DataType::FP8_E4M3_FNUZ;
     spec.oType = DataType::FP8_E4M3_FNUZ;
-    EXPECT_TRUE(applicable(fnuzToFp8, spec)) << "FNUZ output";
+    EXPECT_TRUE(applicable(spec)) << "FNUZ output";
 
     spec = {};
     spec.withFullScaling().scaleS = false;
-    EXPECT_FALSE(applicable(ocp, spec)) << "descale_s without scale_s";
+    EXPECT_FALSE(applicable(spec)) << "descale_s without scale_s";
     spec = {};
     spec.withFullScaling().descaleS = false;
-    EXPECT_FALSE(applicable(ocp, spec)) << "scale_s without descale_s";
+    EXPECT_FALSE(applicable(spec)) << "scale_s without descale_s";
     for(auto graphs::SdpaGraphSpec::*const field : {&graphs::SdpaGraphSpec::scaleO,
                                                     &graphs::SdpaGraphSpec::amaxS,
                                                     &graphs::SdpaGraphSpec::amaxO})
     {
         spec = {};
         spec.*field = true;
-        EXPECT_TRUE(applicable(ocp, spec)) << "each of scale_o / amax_s / amax_o alone";
+        EXPECT_TRUE(applicable(spec)) << "each of scale_o / amax_s / amax_o alone";
     }
     spec = {};
     spec.withFullScaling().scalingType = DataType::HALF;
-    EXPECT_FALSE(applicable(ocp, spec)) << "scales are read as float";
+    EXPECT_FALSE(applicable(spec)) << "scales are read as float";
     spec = {};
     spec.withFullScaling().scalingDims = {1, 2, 1, 1};
-    EXPECT_FALSE(applicable(ocp, spec)) << "scales are single elements";
+    EXPECT_FALSE(applicable(spec)) << "scales are single elements";
     spec = {};
     spec.withFullScaling().dropout = true;
-    EXPECT_FALSE(applicable(ocp, spec)) << "dropout does not combine with fp8 scaling";
+    EXPECT_FALSE(applicable(spec)) << "dropout does not combine with fp8 scaling";
     spec = {};
     spec.fp8Type = DataType::BFLOAT16;
     spec.descales = 0;
-    EXPECT_TRUE(applicable(bf16, spec));
+    EXPECT_TRUE(applicable(spec));
     spec.scaleO = true;
-    EXPECT_FALSE(applicable(bf16, spec)) << "scale_o on bf16 inputs";
+    EXPECT_FALSE(applicable(spec)) << "scale_o on bf16 inputs";
 }
 
 // cuDNN's block mask (SEM-025): UINT8 with cuDNN's tile shape [B, H_q, ceil(Sq / 128),
@@ -2259,15 +2291,11 @@ TEST(TestSdpaFwdPlanBuilder, Fp8ScalingApplicabilityGatesEveryField)
 TEST(TestSdpaFwdPlanBuilder, BlockMaskApplicabilityGatesEveryField)
 {
     namespace graphs = hipdnn_test_sdk::utilities::sdpa_graph_test;
-    const SdpaFwdPlanBuilder<DataType::BFLOAT16,
-                             DataType::BFLOAT16,
-                             DataType::BFLOAT16,
-                             DataType::BFLOAT16>
-        bf16;
-    const auto applicable = [&bf16](const graphs::SdpaGraphSpec& spec) {
+    const SdpaFwdPlanBuilder builder;
+    const auto applicable = [&builder](const graphs::SdpaGraphSpec& spec) {
         const auto graphBuilder = graphs::makeSdpaGraph(spec);
         const GraphWrapper wrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-        return bf16.isApplicable(wrapper.getNode(0), wrapper.getTensorMap());
+        return builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap());
     };
     graphs::SdpaGraphSpec spec;
     spec.fp8Type = DataType::BFLOAT16;
@@ -2344,11 +2372,7 @@ TEST(TestSdpaFwdPlan, ExecuteFp8WithDescale)
     ASSERT_TRUE(err.is_good()) << err.get_message();
     const GraphWrapper wrapper(bin.data(), bin.size());
 
-    const SdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::FP8_E4M3,
-                             DataType::BFLOAT16>
-        planBuilder;
+    const SdpaFwdPlanBuilder planBuilder;
     ASSERT_TRUE(planBuilder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()));
     const auto plan = planBuilder.buildNodePlan(wrapper, wrapper.getNode(0));
 
@@ -2413,7 +2437,7 @@ std::vector<uint8_t> serializeSdpaFwdGraph(SdpaFwdTensorBundle<float, MaskT>& bu
     return serializedGraph;
 }
 
-// Runs the bundle's graph through the CPU reference executor (key -> registry -> plan).
+// Runs the bundle's graph through the CPU reference executor (registry -> plan).
 template <class MaskT>
 void executeSdpaFwd(SdpaFwdTensorBundle<float, MaskT>& bundle)
 {
@@ -2493,7 +2517,7 @@ TEST(TestSdpaFwdPlanMask, UnsupportedMaskDtypeHasNoPlan)
     }
     catch(const CpuReferenceNotApplicableError& e)
     {
-        EXPECT_NE(std::string(e.what()).find("mask=INT32"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("not applicable"), std::string::npos) << e.what();
     }
 }
 
@@ -2516,12 +2540,12 @@ TEST(TestSdpaFwdPlanMask, DanglingMaskUidIsNotApplicable)
     CpuReferenceGraphExecutor executor;
     EXPECT_FALSE(executor.isApplicable(graphBuilder.GetBufferPointer(), graphBuilder.GetSize()));
     EXPECT_THROW(executor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), {}),
-                 std::out_of_range);
+                 CpuReferenceNotApplicableError);
 }
 
-// A builder claims only graphs whose mask dtype is exactly its own, so the no-mask builder never
-// reads a mask buffer as its placeholder float type.
-TEST(TestSdpaFwdPlanMask, BuilderAcceptsOnlyMatchingMaskDtype)
+// The builder takes the mask dtype from the graph: FLOAT and HALF masks and no mask are all
+// applicable, while an INT32 mask is declined by the shared rule.
+TEST(TestSdpaFwdPlanMask, BuilderAcceptsEverySupportedMaskDtype)
 {
     using hipdnn_data_sdk::types::half;
 
@@ -2539,26 +2563,17 @@ TEST(TestSdpaFwdPlanMask, BuilderAcceptsOnlyMatchingMaskDtype)
     auto noMaskGraph = serializeSdpaFwdGraph(noMaskBundle);
     const GraphWrapper noMaskWrapper(noMaskGraph.data(), noMaskGraph.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::FLOAT,
-                             DataType::HALF>
-        halfMaskBuilder;
-    EXPECT_TRUE(
-        halfMaskBuilder.isApplicable(halfMaskWrapper.getNode(0), halfMaskWrapper.getTensorMap()));
-    EXPECT_FALSE(
-        halfMaskBuilder.isApplicable(floatMaskWrapper.getNode(0), floatMaskWrapper.getTensorMap()));
-    EXPECT_FALSE(
-        halfMaskBuilder.isApplicable(noMaskWrapper.getNode(0), noMaskWrapper.getTensorMap()));
+    SdpaFwdTensorBundle<float, int32_t> int32MaskBundle(MASK_QDIMS, MASK_KDIMS, MASK_VDIMS);
+    int32MaskBundle.maskTensor.emplace(std::vector<int64_t>{1, 2, 4, 6});
+    auto int32MaskGraph = serializeSdpaFwdGraph(int32MaskBundle);
+    const GraphWrapper int32MaskWrapper(int32MaskGraph.data(), int32MaskGraph.size());
 
-    const SdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        noMaskBuilder;
-    EXPECT_TRUE(noMaskBuilder.isApplicable(noMaskWrapper.getNode(0), noMaskWrapper.getTensorMap()));
+    const SdpaFwdPlanBuilder builder;
+    EXPECT_TRUE(builder.isApplicable(halfMaskWrapper.getNode(0), halfMaskWrapper.getTensorMap()));
+    EXPECT_TRUE(builder.isApplicable(floatMaskWrapper.getNode(0), floatMaskWrapper.getTensorMap()));
+    EXPECT_TRUE(builder.isApplicable(noMaskWrapper.getNode(0), noMaskWrapper.getTensorMap()));
     EXPECT_FALSE(
-        noMaskBuilder.isApplicable(halfMaskWrapper.getNode(0), halfMaskWrapper.getTensorMap()));
-    EXPECT_FALSE(
-        noMaskBuilder.isApplicable(floatMaskWrapper.getNode(0), floatMaskWrapper.getTensorMap()));
+        builder.isApplicable(int32MaskWrapper.getNode(0), int32MaskWrapper.getTensorMap()));
 }
 
 // The runtime scale may be an ordinary FLOAT tensor (its host buffer is in the variant pack), as

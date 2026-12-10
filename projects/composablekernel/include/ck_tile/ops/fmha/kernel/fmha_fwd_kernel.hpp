@@ -282,12 +282,14 @@ struct FmhaFwdKernel
     static constexpr index_t kAsyncOStoreBytes          = 16;
     static constexpr index_t kAsyncOStoreVec            = kAsyncOStoreBytes / sizeof(ODataType);
     static constexpr uint64_t kAsyncOTileSpanLimitBytes = uint64_t{1} << 32;
-    // Match qr_tdm plus the validated sched D64/D128 variants. Sched D192 keeps
-    // the existing head-major remap. GetTileIndex additionally requires batch
-    // BHSD, square causal attention, one V tile, and no dropout for this order.
+    // Opt-in batch-local causal order (Path::BatchCausal): matched by pipelines
+    // declaring kUsesBatchLocalCausalOrder = true (validated sched D64/D128) and
+    // plain qr_tdm via detail::is_named_qr_tdm; other pipelines (such as sched
+    // D192 or subclasses of qr_tdm) do not take BatchCausal. GetTileIndex
+    // additionally requires batch BHSD, square causal attention, one V tile, and
+    // no dropout for this order.
     static constexpr bool kUseBatchLocalCausalOrder =
-        detail::uses_qr_tdm_lds_arena_v<FmhaPipeline> || kIsTdmSchedD128 ||
-        (kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 64);
+        detail::uses_batch_local_causal_order_v<FmhaPipeline, detail::is_named_qr_tdm>;
 
     // This family was measured without LSE output. Keep LSE-writing variants
     // on their existing mapping until their performance is validated separately.
@@ -1765,10 +1767,22 @@ struct FmhaFwdKernel
         if constexpr(kIsGroupMode)
             has_padded_seqlen_k = kargs.seqlen_k_ptr != nullptr;
 
+#if CK_TILE_XCD_REMAP_NUM_XCDS == 0 && (defined(__gfx11__) || defined(__gfx117__))
+#if defined(__gfx115__) || defined(__gfx117__)
+        constexpr bool kReadGridDim = !kHasMask;
+#else
+        constexpr bool kReadGridDim = FmhaPipeline::kK1 == 32 && !kHasMask &&
+                                      (FmhaPipeline::kM0 <= 64 || (!kPadHeadDimQ && !kPadHeadDimV));
+#endif
+        // Preserve lazy gridDim access outside the selected kernels.
+        std::conditional_t<kReadGridDim, const dim3, decltype(gridDim)&> grid_dim = gridDim;
+#else
+        const auto& grid_dim = gridDim;
+#endif
         const FmhaFwdWorkgroupGrid grid{
-            static_cast<index_t>(gridDim.x),
-            static_cast<index_t>(has_padded_seqlen_k ? gridDim.z : gridDim.y),
-            static_cast<index_t>(has_padded_seqlen_k ? gridDim.y : gridDim.z),
+            static_cast<index_t>(grid_dim.x),
+            static_cast<index_t>(has_padded_seqlen_k ? grid_dim.z : grid_dim.y),
+            static_cast<index_t>(has_padded_seqlen_k ? grid_dim.y : grid_dim.z),
             ck_tile::integer_divide_ceil(kargs.hdim_v, FmhaPipeline::kN1),
             has_padded_seqlen_k};
         const FmhaFwdWorkgroup block{
@@ -1799,28 +1813,16 @@ struct FmhaFwdKernel
         // The head-stride guard avoids the single-head BSHD false positive.
         features.is_bhsd = kargs.stride_q == kargs.hdim_q && kargs.nhead_stride_q > kargs.hdim_q;
         features.uniform_lengths = HasUniformSequenceLengths(kargs);
+        // Square lengths with no right window. Top-left/bottom-right finite left windows keep
+        // Q-tile work nondecreasing; MASK_GENERIC finite windows keep their order (unmeasured).
         if constexpr(kHasMask)
             features.square_causal = kargs.seqlen_q == kargs.seqlen_k &&
-                                     kargs.window_size_left < 0 && kargs.window_size_right == 0;
+                                     kargs.window_size_right == 0 &&
+                                     (kargs.window_size_left < 0 ||
+                                      kargs.mask_type != GenericAttentionMaskEnum::MASK_GENERIC);
 
-        if constexpr(kEnableHeadMajor && kHasMask && !kIsGroupMode && !kHasDropout &&
-                     detail::uses_global_causal_order_v<FmhaPipeline>)
-        {
-            // Square causal: visit the longest tiles across all batches and heads first.
-            if(features.is_bhsd && features.square_causal && grid.num_v_tiles == 1)
-            {
-                const index_t num_bh    = grid.num_heads * grid.num_batches;
-                const index_t linear_id = FmhaFwdLinearWorkgroupId(grid, block);
-                const index_t rank      = linear_id / num_bh;
-                const index_t bh        = linear_id - rank * num_bh;
-                const index_t i_batch   = bh / grid.num_heads;
-                // The divisions are lowered to VALU; keep the indices in SGPRs.
-                return ck_tile::make_tuple(amd_wave_read_first_lane(grid.num_qv_tiles - 1 - rank),
-                                           index_t{0},
-                                           amd_wave_read_first_lane(bh - i_batch * grid.num_heads),
-                                           amd_wave_read_first_lane(i_batch));
-            }
-        }
+        constexpr bool kEnableGlobalCausal = kHasMask && !kIsGroupMode && !kHasDropout &&
+                                             detail::uses_global_causal_order_v<FmhaPipeline>;
 
 #if defined(CK_TILE_FMHA_PAIRED_XCC_ORDER) && CK_TILE_FMHA_PAIRED_XCC_ORDER && defined(__gfx1250__)
         constexpr bool kEnablePaired = kHasMask && !kIsGroupMode && kIsTdmSchedD128 &&
@@ -1838,12 +1840,28 @@ struct FmhaFwdKernel
 #else
         constexpr bool kEnableXcdCausal = false;
 #endif
-        const auto tile = MapFmhaFwdWorkgroup<kHasMask,
-                                              kEnableHeadMajor,
-                                              kEnableBatchCausal,
-                                              kEnablePaired,
-                                              kEnableXcdCausal>(
-            features, grid, block, CK_TILE_XCD_REMAP_NUM_XCDS, kargs.nhead_ratio_qk);
+        index_t seqlen_k           = 0;
+        index_t kv_bytes_per_token = 0;
+        if constexpr(kEnableGlobalCausal && !kMergeNumHeadGroupsSeqLenQ)
+        {
+            seqlen_k           = kargs.seqlen_k;
+            kv_bytes_per_token = kargs.hdim_q * static_cast<index_t>(sizeof(KDataType)) +
+                                 kargs.hdim_v * static_cast<index_t>(sizeof(VDataType));
+        }
+        const auto tile =
+            MapFmhaFwdWorkgroup<kHasMask,
+                                kEnableHeadMajor,
+                                kEnableBatchCausal,
+                                kEnablePaired,
+                                kEnableXcdCausal,
+                                kEnableGlobalCausal,
+                                kMergeNumHeadGroupsSeqLenQ>(features,
+                                                            grid,
+                                                            block,
+                                                            CK_TILE_XCD_REMAP_NUM_XCDS,
+                                                            kargs.nhead_ratio_qk,
+                                                            seqlen_k,
+                                                            kv_bytes_per_token);
         return ck_tile::make_tuple(tile.q_tile, tile.v_tile, tile.head, tile.batch);
     }
 
@@ -2780,8 +2798,10 @@ struct FmhaFwdKernel
             // cache
             constexpr bool PrefillCase =
                 FmhaPipeline::kM0 > 64 && FmhaPipeline::BlockFmhaShape::kQKHeaddim < 256;
-            // qr_tdm_fp8_sched takes the fixed LDS arena path, one-wavefront decode tiles included.
-            constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched";
+            // The scheduled pipelines take the fixed LDS arena path for every tile:
+            // qr_tdm_fp8_sched one-wavefront decode tiles and qr_tdm_sched M64 tiles included.
+            constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched" ||
+                                             kPipelineName == "qr_tdm_sched";
             // divide problem
             const auto [i_tile_m, i_tile_n, i_nhead, i_batch] = GetTileIndex(kargs);
             const index_t i_m0                                = i_tile_m * FmhaPipeline::kM0;
