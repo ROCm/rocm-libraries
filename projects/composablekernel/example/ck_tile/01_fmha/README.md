@@ -72,9 +72,11 @@ Its generated configurations use FP16 or BF16 Q/K/V with D64/V64, D128/V128,
 or D192/V128, and row-major V. They use no bias, dropout, logits
 soft cap, quantization, or sink tokens; LSE output is optional. Other configurations retain
 the existing pipeline candidates.
-Generated `qr_tdm_sched` requires a null runtime `sink_ptr`; a finite virtual-sink
-logit uses the existing `qr_tdm` fallback. This runtime pointer is independent
-of the compile-time sink-token flag.
+Dense (mask-free) keys have `qr_tdm_sched` sink instances (a virtual sink, no sink
+tokens), and their nsink slots call those instances, so they accept a null or a finite
+runtime `sink_ptr`. Masked keys have no sink instance; their nsink slots require a null
+runtime `sink_ptr`, and a finite virtual-sink logit uses the existing `qr_tdm` fallback.
+The runtime pointer is independent of the compile-time sink flag.
 
 The generated API tries matching scheduled traits first, ordered by ascending
 query tile height (`bm0`). In group mode, D64/V64 and D128/V128 first try a
@@ -172,10 +174,10 @@ during the prologue before the synchronization that permits K reuse.
 With `SimplifiedGenericAttentionMask`, causal and window masks classify partial Q
 edge tiles by their valid rows and, without sink tokens, form each row's key
 bounds once; generic masks keep the conservative edge test, and generic and sink
-masks keep the per-element predicate. Without sink tokens or bias, the K loop counts down from the
-prefetched V window, except D192 N128, which keeps the index loop to limit
-register pressure. D192 N64 and dense D192 N128 prepare selected LDS read bases
-early; masked D192 N128 keeps ordinary reads.
+masks keep the per-element predicate. Without a bias or a masked sink, the K loop
+counts down from the prefetched V window, except D192 N128, which keeps the index
+loop to limit register pressure. D192 N64 and dense D192 N128 prepare selected LDS
+read bases early; masked D192 N128 keeps ordinary reads.
 
 The default tile schedule is `FmhaTdmSchedSequentialTileSchedule`. D64 N64 uses
 `FmhaTdmSchedReadFirstPlacement`, which issues each row's reads and fences before
@@ -189,8 +191,8 @@ interleaved reads and rescales after softmax; it does not select the BF16
 explicit placement or streaming rescale. `DeferTensorReady` moves the V prefetch
 tensor wait from the score phase to after split softmax Part01 and before Part2.
 It applies to D128 batch/group kernels, including masked kernels, and to BF16
-D192/N64 dense batch/group kernels. LSE does not change this choice; sink-token
-and bias problems are excluded. D64, FP16 D192/N64, and both D192/N128 dtypes
+D192/N64 dense batch/group kernels. LSE does not change this choice; problems with a
+masked sink or a bias are excluded. D64, FP16 D192/N64, and both D192/N128 dtypes
 retain the score-phase wait. D128 rescales output before Part2; BF16 D192/N128
 streams rescale through the first PV stage; the remaining geometries rescale
 after Part2. Compile-time checks enforce matching geometry, stage counts, WMMA
@@ -202,7 +204,7 @@ callbacks directly. TDM loads and hardware synchronization remain explicit
 pipeline phase boundaries. The pipeline and policy reject attention bias;
 other pipelines provide its existing dispatch fallback. Sink operations remain
 for the shared kernel entry. A runtime sink logit is independent of the
-compile-time sink-token flag.
+compile-time sink flag.
 
 `test/ck_tile/fmha` contains the scheduled pipeline's layout, schedule,
 representation, sink, generated dispatch, and independent reference tests.

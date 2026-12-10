@@ -391,7 +391,7 @@ class FmhaFwdApiTrait:
     constraint: CppConstraint = field(default_factory=lambda: CppConstraint())
     packgqa: str = "f"
     # An nsink slot whose instance is the sink twin: it keeps its own `t.has_sink == false` check. The twin
-    # handles a null and a finite virtual sink, and a mask-free kernel never reads sink_size.
+    # handles a null and a finite virtual sink.
     sink_alias: bool = False
     max_logits: str = "f"  # also store the max logits
 
@@ -2060,7 +2060,7 @@ GFX125_D192_N128_CONSTRAINT = CppConstraint(
 # prefill (16 or 8 query heads per KV head, 32-64 sequences of 128-256 rows, prefix
 # 0-71K keys, BF16) it takes 0.77-0.92x pingpong's time with clang 24 and clang 23, so
 # sched_seqlen_q below does not yield group mode to pingpong; group-mode calls that
-# qr_tdm_sched rejects (bias, sink, unaligned O or padded head dims) still fall through
+# qr_tdm_sched rejects (bias, masked sink, unaligned O or padded head dims) still fall through
 # to pingpong here.
 GFX125_QR_TDM_PINGPONG_RANGE = (
     "a.max_seqlen_q < 640"
@@ -2685,12 +2685,8 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                         pipelines.append(FmhaFwdPipeline("qr_tdm_pingpong", "row", "t", "t", "t", "t", logits, bias, lse, "f", qscale, mask, "f", "f", sink, F_constraint=mask_constraint))  # fmt: skip
 
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_TILES:
-                # Sink instances exist for the dense (no-mask) key only: the masked sched sink path spills
-                # its in-loop scores (to be revisited), so masked sink stays on qr_tdm. The dense nsink
-                # slots call the sink twin (shares_sink_twin), which reads a finite sink_ptr, so they take
-                # any call. Masked nsink slots keep their blobs, which reject a sink_ptr
-                # (IsSupportedArgument), so they keep the a.sink_ptr == nullptr guard and a finite
-                # virtual-sink logit falls back to qr_tdm.
+                # Dense keys get a sink instance that their nsink slot calls; masked keys get none and keep
+                # the `a.sink_ptr == nullptr` guard.
                 sched_seqlen_q = "a.max_seqlen_q >= 128"
                 if (hdim, hdim_v) == (128, 128):
                     sched_seqlen_q += (
@@ -3412,10 +3408,10 @@ def get_fwd_blobs(
         for kernel, twin in entries
         if padding_replacements.get(kernel.filename) not in generated_names
     ]
-    # A sink twin pruned by its padded replacement leaves the nsink slot a blob of its own.
-    sink_blobs = {kernel.filename for kernel, twin in entries if twin is None}
+    # A pruned sink twin leaves its nsink slot a blob of its own.
+    emitted_blobs = {kernel.filename for kernel, twin in entries if twin is None}
     entries = [
-        (kernel, twin if twin in sink_blobs else None) for kernel, twin in entries
+        (kernel, twin if twin in emitted_blobs else None) for kernel, twin in entries
     ]
     gen = [kernel for kernel, twin in entries if twin is None]
     for kernel, twin in entries:

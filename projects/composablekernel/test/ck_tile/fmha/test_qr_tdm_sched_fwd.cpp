@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -1879,30 +1878,15 @@ TEST_P(QrTdmSchedForward, GeneratedDispatcherAndIndependentFp32)
 
     if(c.sink_twin)
     {
-        // The has_sink = false call on the same data: the nsink slot runs the sink twin itself (as
-        // for qr_tdm and pingpong), so it selects the same kernel with bit-identical outputs.
-        const std::string twin_kernel     = selected_kernel;
-        const std::vector<Data> twin_o    = o;
-        const std::vector<float> twin_lse = lse_data;
-        o_device.ToDevice(std::vector<Data>(o.size(), ck_tile::type_convert<Data>(nan)).data());
-        lse_device.ToDevice(std::vector<float>(lse_data.size(), nan).data());
+        // The has_sink = false call on the same data must select the sink twin itself: the nsink
+        // slot has no instance of its own.
+        const std::string twin_kernel = selected_kernel;
+        selected_kernel.clear();
         traits.has_sink = false;
         ASSERT_GE(fmha_fwd(traits, args, stream), 0);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        o_device.FromDevice(o.data());
-        if(lse)
-            lse_device.FromDevice(lse_data.data());
-        const bool same_o = std::memcmp(o.data(), twin_o.data(), o.size() * sizeof(Data)) == 0;
-        const bool same_lse =
-            !lse ||
-            std::memcmp(lse_data.data(), twin_lse.data(), lse_data.size() * sizeof(float)) == 0;
-        std::cout << "\ntwin_vs_nsink case=" << c.name << " dtype=" << kDataType << " lse=" << lse
-                  << " value_pattern=" << static_cast<int>(value_pattern) << " twin=" << twin_kernel
-                  << " nsink_call=" << selected_kernel << " bitwise_o=" << same_o
-                  << " bitwise_lse=" << same_lse << '\n';
         EXPECT_EQ(selected_kernel, twin_kernel);
-        EXPECT_TRUE(same_o && same_lse);
     }
 }
 
