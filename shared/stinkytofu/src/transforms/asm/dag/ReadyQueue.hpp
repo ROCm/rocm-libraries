@@ -235,6 +235,13 @@ class ReadyQueue {
         return passCtx_.getPassFeatureConfig().dagFeatures.clusterBarrier;
     }
 
+    // Mirrors ModuleOptions::PlanGirFenceWarReads (wired in Gfx1250Backend as
+    // PassFeatureConfig::dagFeatures::planGirFenceWarReads). When false, a GIR fence is planned
+    // from its memtokens alone, as a legacy barrier is.
+    bool planGirFenceWarReads() const {
+        return passCtx_.getPassFeatureConfig().dagFeatures.planGirFenceWarReads;
+    }
+
     virtual ~ReadyQueue() = default;
 
     // Pick one node from the ready queue based on some strategy.

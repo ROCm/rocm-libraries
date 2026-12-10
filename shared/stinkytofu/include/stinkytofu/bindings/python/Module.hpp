@@ -78,6 +78,11 @@
  * @note GirFrameMode: what the region passes do with the module's GIR frame
  * contract (GirFrameMode below): 0 Off, 1 Observe, 2 Own. Tensile sets 2 for
  * UseLoopModel kernels and 0 otherwise; `StinkyTofuGirFrameMode` forces 0 or 1.
+ * @note PlanGirFenceWarReads: plan each GIR fence from the reads of the WAR
+ * hazards it owns, as well as from its memtokens (the scheduler's
+ * girFenceWarReads). Off by default, so a kernel keeps the token-only plan.
+ * Tensile sets it only for a legacy kernel GIR owns (GirFrameMode.ownsLegacyLds);
+ * the UseLoopModel kernels plan without it.
  * @note GirFrameDumpPath: when set and GirFrameMode is not Off, append the
  * backend half of the GIR frame differential to this file (Tensile
  * `StinkyTofuGirFrameDumpDir`; see GirFrameDumpPass.hpp).
@@ -117,6 +122,7 @@
     X(EnableLoopCarriedTokenDeps, bool)           \
     X(GirFrameMode, int)                          \
     X(EnableGirFrameWaitCntInsertion, bool)       \
+    X(PlanGirFenceWarReads, bool)                 \
     X(GirFrameDumpPath, std::string)              \
     X(EnableESM2, bool)                           \
     X(EnableESM2TrackValuVsrc, bool)              \

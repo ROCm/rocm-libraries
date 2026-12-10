@@ -413,6 +413,12 @@ it. The queue counts a load as waited for when the token or the coverage says
 so. Without it the pacer saw no closing barrier for those loads and spread them
 to the end of the region, so each group of WMMAs waited for its own operands.
 
+This is opt-in. `ModuleOptions::PlanGirFenceWarReads` (`dagFeatures.planGirFenceWarReads`)
+turns it on, and it is off by default. TensileLite sets it only for a legacy kernel GIR
+owns (`GirFrameMode.ownsLegacyLds`). A UseLoopModel kernel keeps the token-only plan, so its
+schedule is the one it had before the coverage-based plan. Without the option,
+`girFenceWarReads` is not built, so the queue sees no WAR reads.
+
 ---
 
 ## GirFencePlacementPass

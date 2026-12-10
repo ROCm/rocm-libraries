@@ -170,6 +170,10 @@ struct PassFeatureConfig {
         /// scheduling. Keep the DAG unconstrained, but let candidate selection avoid orders that
         /// the final InsertWaitAluPass would have to repair.
         bool girFramePipeline = false;
+        /// Mirrors ModuleOptions::PlanGirFenceWarReads. Plan each GIR fence from the reads of the
+        /// WAR hazards it owns (dag::girFenceWarReads), not only from the memtokens they carry.
+        /// Off by default: a kernel GIR does not own keeps the token-only plan.
+        bool planGirFenceWarReads = false;
         /// Mirrors ModuleOptions::LockDsReadOrder. Defaults on: ds_loads that
         /// share a PSEUDO memory token are chained into dsReadPriority order.
         /// Loads on different tokens are not ordered against each other, except

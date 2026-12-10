@@ -8608,6 +8608,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                # Own, derived after scheduling from the frame contract GIR exports.
                                "GirFrameMode": girFrameMode,
                                "EnableGirFrameWaitCntInsertion": girFrameMode == GirFrameMode.OWN,
+                               # Only a legacy kernel GIR owns plans its fences from the reads of
+                               # their WAR hazards; a UseLoopModel kernel keeps the token-only plan.
+                               "PlanGirFenceWarReads": GirFrameMode.ownsLegacyLds(kernel),
                                "RegisterAllocation": self.stinkyTofuRegisterAllocationMode(kernel),
                                # The rest of StinkyTofuRegisterAllocation, in its shortest
                                # spelling; the mode above is the one that holds.

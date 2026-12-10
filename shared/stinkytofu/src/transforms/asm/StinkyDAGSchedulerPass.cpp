@@ -818,14 +818,15 @@ static void scheduleRegionWithMovableSideEffects(
     // (these orderings are heuristic, not derived from real data dependencies, so
     // contradictory requests across barrier groups are possible).
     std::vector<HardSchedulingConstraint> requestedConstraints;
+    const bool planWarReads = !girFrames.empty() && readyQueue.planGirFenceWarReads();
     const dag::GirFenceWarReads girWarReads =
-        girFrames.empty() ? dag::GirFenceWarReads{}
-                          : dag::girFenceWarReads(girHazards, girFenceCoverage);
+        planWarReads ? dag::girFenceWarReads(girHazards, girFenceCoverage)
+                     : dag::GirFenceWarReads{};
     const dag::RegionDependencies regionDeps{
         .dag = regionDag,
         .requestedConstraints = requestedConstraints,
         .storageRing = girFrames.empty() ? nullptr : &girFrames.storageRing,
-        .girFenceWarReads = girFrames.empty() ? nullptr : &girWarReads};
+        .girFenceWarReads = planWarReads ? &girWarReads : nullptr};
     readyQueue.onInitRegion(regionStart, regionEnd, blockBegin, regionDeps);
     // Provenance only (not consulted by scheduling): which merged dagGraph edges are
     // policy-injected rather than real register dependencies, so debug output can still

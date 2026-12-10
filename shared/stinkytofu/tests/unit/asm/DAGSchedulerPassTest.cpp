@@ -192,12 +192,13 @@ class DAGSchedulerPassTest : public ::testing::Test {
 
     // Queue model on: the depth is the WMMA's own hardware metadata, and it only applies
     // when the cover is positive.
-    void runPassWithWmmaQueue(int coverCycles) {
+    void runPassWithWmmaQueue(int coverCycles, bool planGirFenceWarReads = true) {
         PassContext ctx;
         ctx.setGemmTileConfig(config);
         PassFeatureConfig pfc;
         pfc.loopConfig.unrollGemm = true;
         pfc.dagFeatures.wmmaQueueCoverCycles = coverCycles;
+        pfc.dagFeatures.planGirFenceWarReads = planGirFenceWarReads;
         ctx.setPassFeatureConfig(pfc);
         pass->run(*func, ctx, am);
     }
@@ -990,9 +991,10 @@ TEST_F(DAGSchedulerPassTest, BeforeOnlyBarrierWithoutLaterTokenPairDoesNotUseHea
 
 // A GIR WAR fence need not share a token with the reads it waits for; here it shares none, so the
 // A -> ds_load -> B chain shows only in the fence coverage. Without a contract the same IR has no
-// chain, and the head pair keeps its estimator placement.
+// chain, and the head pair keeps its estimator placement. The coverage is read only when
+// planGirFenceWarReads is set: a kernel GIR does not own keeps the token-only plan.
 TEST_F(DAGSchedulerPassTest, LoopCarriedChainFollowsAGirWarFenceThatSharesNoToken) {
-    auto schedule = [&](bool contract) {
+    auto schedule = [&](bool contract, bool planGirFenceWarReads = true) {
         SetUp();
         config.NumWaves = 2;  // a WAR across waves is what a fence orders
         func->setGemmTileConfig(config);
@@ -1020,17 +1022,21 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedChainFollowsAGirWarFenceThatSharesNoToke
             4, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, true}}});
         createWmmaScaleF8(/*destStart=*/700, /*src0Start=*/3400);
         if (contract) func->setStringMetaData(kGirFrameContractKey, "gir-frame-contract\n");
-        runPassWithWmmaQueue(/*coverCycles=*/32);
+        runPassWithWmmaQueue(/*coverCycles=*/32, planGirFenceWarReads);
         return std::pair{wmmaCountBefore(*bb, out.headSignal), scheduleOrder(*bb)};
     };
 
     const auto [tokensOnly, tokensOnlyOrder] = schedule(/*contract=*/false);
     const auto [girHead, girOrder] = schedule(/*contract=*/true);
+    const auto [unplannedHead, unplannedOrder] =
+        schedule(/*contract=*/true, /*planGirFenceWarReads=*/false);
     const int kDepth = hardwareWmmaQueueDepth();
     ASSERT_GT(kDepth, 1);
     EXPECT_NE(tokensOnly, kDepth) << "without the coverage the tokens show no chain\n"
                                   << tokensOnlyOrder;
     EXPECT_EQ(girHead, kDepth) << girOrder;
+    // The option off: the coverage is not read, so the schedule is the token-only one.
+    EXPECT_EQ(unplannedHead, tokensOnly) << unplannedOrder;
 }
 
 // Non-overlapping after/before groups still keep the after token's next
