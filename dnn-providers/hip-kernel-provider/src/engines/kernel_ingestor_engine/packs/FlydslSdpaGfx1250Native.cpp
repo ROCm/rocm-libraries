@@ -1096,7 +1096,7 @@ bool shouldPreferWideTransportGfx1250(const MatchContext& context,
     auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
     p.numVHeads = v.dims()->Get(HEAD_AXIS);
     p.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
-    if(!matchesWideTransport(binding, p))
+    if((p.headDim == 192 && p.headDimV == 128) || !matchesWideTransport(binding, p))
     {
         return false;
     }

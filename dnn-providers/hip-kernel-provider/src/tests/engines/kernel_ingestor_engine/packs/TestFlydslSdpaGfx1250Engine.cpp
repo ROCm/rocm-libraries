@@ -640,7 +640,7 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
     spec.batch = 2;
     spec.heads = 32;
     spec.kvHeads = 8;
-    spec.seqLenQ = spec.seqLenKv = 2048;
+    spec.seqLenQ = spec.seqLenKv = 16384;
     spec.headDim = 128;
     spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
     spec.stats = SdpaStats::LSE;
@@ -678,14 +678,14 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
     EXPECT_TRUE(prefers(bhsd));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, bhsd, candidate));
     auto packed = spec;
-    setPacked(packed, {2048, 512}, {2048, 512});
+    setPacked(packed, {16384, 512}, {16384, 512});
     EXPECT_TRUE(prefers(packed));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, packed, candidate));
 
-    // gqa in {1,4,8} keeps Sq < 2048 on the carry_zero=0 / M128 N64 incumbent;
+    // gqa in {1,4,8} keeps Sq < 16384 on the carry_zero=0 / M128 N64 incumbent;
     // unaligned TDM strides still decline.
     auto shorter = spec;
-    shorter.seqLenQ = 2047;
+    shorter.seqLenQ = 16383;
     EXPECT_FALSE(prefers(shorter));
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, shorter, candidate));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, shorter, fastCandidate(shorter)));
@@ -726,7 +726,7 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
             EXPECT_FALSE(prefers(spec));
             EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
             auto longGqa8 = spec;
-            longGqa8.seqLenQ = longGqa8.seqLenKv = 2048;
+            longGqa8.seqLenQ = longGqa8.seqLenKv = 16384;
             EXPECT_TRUE(prefers(longGqa8));
             EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, longGqa8, candidate));
         }

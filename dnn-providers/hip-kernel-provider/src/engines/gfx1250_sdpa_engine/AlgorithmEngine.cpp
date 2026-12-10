@@ -199,7 +199,7 @@ bool shouldPreferGfx1250Decode(const hipdnn_plugin_sdk::ingestor::MatchContext& 
     }
     const auto seqLenQ = q->dims()->Get(SEQ_AXIS);
     const auto seqLenKv = k->dims()->Get(SEQ_AXIS);
-    return seqLenQ == 1 || seqLenKv >= 256;
+    return seqLenQ == 1 || (seqLenKv >= 256 && seqLenKv < 1024);
 }
 
 bool isLongD256Bf16Causal(const hipdnn_plugin_sdk::ingestor::MatchContext& context)
@@ -259,7 +259,7 @@ ForwardPreference
     // Short-Q graphs (Sq <= 128, with or without stats, BSHD or BHSD, dense or packed):
     // prefer the smaller general tiles over M128/M256 prefill when decode/split_kv did
     // not claim them.
-    if(p.seqLenQ <= 128)
+    if(p.seqLenQ < 64 || (p.seqLenQ <= 128 && p.batch * p.numHeads < 256))
     {
         if(p.headDim == 64 && p.headDimV == 64 && unmasked && p.dataType == fb::DataType::BFLOAT16
            && p.seqLenQ == 1 && group == 1 && p.batch * p.numKvHeads >= 256 && p.seqLenKv == 2048
