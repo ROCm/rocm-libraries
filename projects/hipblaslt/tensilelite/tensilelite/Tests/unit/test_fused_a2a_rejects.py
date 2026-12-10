@@ -290,6 +290,8 @@ _A2A_GEMM_GUARDS = [
      "AssertSummationElementMultiple 1 or DepthU (32), got 16", "gfx942"),
     ({"AssertSummationElementMultiple": 64},
      "AssertSummationElementMultiple 1 or DepthU (32), got 64", "gfx942"),
+    ({"DirectToLds": 1, "DepthU": 96},
+     "NumThreads (256) to be a multiple of DepthU / GlobalReadVectorWidthB (12)", "gfx950"),
 ]
 
 
