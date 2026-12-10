@@ -487,6 +487,14 @@ def test_lse_buffer_check_still_refuses_an_input_that_overlaps_the_lse():
         _check_lse_buffer(lse, q, expected, inputs)
 
 
+def test_lse_buffer_check_skips_an_empty_input_inside_the_lse():
+    """An empty input names no byte, so one whose address lies inside the LSE
+    bytes shares nothing with it."""
+    lse, q, expected, inputs = _lse_buffer_call()
+    inputs["k"] = _At(HostArray((0, 1, 8), "fp16"), lse.info().data_ptr + 8)
+    _check_lse_buffer(lse, q, expected, inputs)
+
+
 # ---------------------------------------------------------------------------
 # Public runner (run_unified_attention_torch) with the launch mocked out: what
 # reaches the reduce launch, and which requests are refused before any launch.

@@ -47,6 +47,7 @@ import numpy as np
 
 from ..core.dtypes import dtype_info
 from ..numeric.storage import element_type_of, host_dtype
+from .byte_spans import byte_spans_overlap
 from .hip_module import Runtime, current_device
 from .host_buffers import as_u8_buffer
 from .launcher import DeviceMem
@@ -115,12 +116,12 @@ class ArrayInfo:
         return self.data_ptr, self.data_ptr + reach * self.element_size
 
     def overlaps(self, other: ArrayInfo) -> bool:
-        """Whether the two arrays' :meth:`byte_span` ranges share a byte. The
-        spans include holes, so two interleaved views that share no element
-        still overlap; an empty array overlaps nothing. Addresses of different
+        """Whether the two arrays' :meth:`byte_span` ranges share a byte
+        (:func:`~rocke.runtime.byte_spans.byte_spans_overlap`). The spans
+        include holes, so two interleaved views that share no element still
+        overlap; an empty array overlaps nothing. Addresses of different
         devices are not told apart: compare arrays of one device."""
-        (start, end), (other_start, other_end) = self.byte_span(), other.byte_span()
-        return start < other_end and other_start < end
+        return byte_spans_overlap(self.byte_span(), other.byte_span())
 
     def view(
         self, shape: Sequence[int], strides: Sequence[int], offset: int = 0
