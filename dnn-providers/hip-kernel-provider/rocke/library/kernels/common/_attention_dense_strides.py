@@ -75,6 +75,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
+from kernels.common._launch_aliasing import refuse_span_overlap
 from kernels.common._sdpa_fwd_strides import contiguous_strides
 from kernels.common.attention_dense_spec import INT32_LIMIT
 
@@ -661,35 +662,22 @@ def _byte_span(
 
 
 def _refuse_output_overlap(spans: Mapping[str, tuple[int, int] | None]) -> None:
-    """Raise ``ValueError`` when O's byte span meets the span of Q, K or V.
+    """Raise ``ValueError`` when O's byte span meets the span of Q, K or V
+    (:func:`kernels.common._launch_aliasing.refuse_span_overlap`).
 
     The kernels declare O ``noalias`` and write it while other workgroups still
     read the inputs, so an O that shares storage with one (say, a view into a
-    fused QKV buffer) gives wrong results with no error. It is a span test: an O
-    interleaved with an input without sharing an element is refused too. A
-    tensor whose span is None (``_byte_span``) is not checked.
+    fused QKV buffer) gives wrong results with no error. A tensor whose span is
+    None (``_byte_span``: address 0, unknown, or an empty view) is not checked.
 
-    The other arrays O is held apart from (the bias and the sinks), and the LSE
-    output against everything, go through
-    ``_launch_aliasing.refuse_output_aliasing`` with the same span formula, from
-    ``validate_dense_launch``. This check stays apart because its inputs differ:
-    that one reads ``array_info`` of described arrays. This one takes the address
-    forms the launcher packs for Q, K, V and O (an int, ``data_ptr()`` or
-    ``ptr()``), counts each tensor at the spec's element size and skips address
-    0 (synthetic host launches). The C++ launch check
+    The spans come from the address forms the launcher packs for Q, K, V and O
+    (an int, ``data_ptr()`` or ``ptr()``), each counted at the spec's element
+    size. O against the bias and the sinks, and the LSE output against every
+    array, are ``refuse_output_aliasing``'s, from ``validate_dense_launch``, on
+    arrays ``array_info`` describes. The C++ launch check
     (``denseOutputOverlapsInput``) holds O against Q, K, V and the bias, the
     only other array the dense engines serve."""
-    o = spans.get("o")
-    if o is None:
-        return
-    for t in ("q", "k", "v"):
-        span = spans.get(t)
-        if span is not None and span[0] < o[1] and o[0] < span[1]:
-            raise ValueError(
-                f"dense attention: o overlaps {t}: o bytes [{o[0]:#x}, {o[1]:#x}) "
-                f"meet {t} bytes [{span[0]:#x}, {span[1]:#x}); the kernel writes O "
-                f"while it still reads {t}, so O needs storage of its own"
-            )
+    refuse_span_overlap("o", spans.get("o"), {t: spans.get(t) for t in ("q", "k", "v")})
 
 
 def _launch_operand(spec: DenseProblem, tensor: str, view: Any) -> DenseOperand:

@@ -241,6 +241,9 @@ def zero_keyless_row(b, packed, row_has_key, dtype, width=4):
 def _lse_info(lse):
     """The ``ArrayInfo`` of a caller's LSE buffer: a torch tensor or a
     ``rocke.runtime.device_array.DeviceArray``, anything else is refused."""
+    # device_array imports numpy, which a kernels module may not import at module
+    # scope: the provider build imports kernels with the standard library only
+    # (tests/test_build_time_imports.py). The same holds for the import below.
     from rocke.runtime.device_array import array_info
 
     try:

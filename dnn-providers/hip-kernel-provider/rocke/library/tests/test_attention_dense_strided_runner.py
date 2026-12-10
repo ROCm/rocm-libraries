@@ -702,7 +702,7 @@ def test_a_bias_launch_refuses_an_output_that_shares_the_bias_memory(arm, monkey
     views = _packed_views(spec)
     inside = _bias(spec.seqlen_kv).with_ptr(views["o"].data_ptr() + 0x1000)
     _forbid_build(monkeypatch, module)
-    with pytest.raises(ValueError, match=r"out overlaps additive_bias: out bytes"):
+    with pytest.raises(ValueError, match=r"out overlaps additive_bias - out bytes"):
         _run_with(module, spec, views, bias=inside)
     launches, _ = _record_launches(monkeypatch, module, spec)
     after = _bias(spec.seqlen_kv).with_ptr(_o_end(spec, views))
@@ -721,7 +721,7 @@ def test_a_sinks_launch_refuses_an_output_that_shares_the_sinks_memory(
     views = _packed_views(spec)
     sinks = _sinks(spec)
     _forbid_build(monkeypatch, module)
-    with pytest.raises(ValueError, match=r"out overlaps sinks: out bytes"):
+    with pytest.raises(ValueError, match=r"out overlaps sinks - out bytes"):
         _run_with(
             module, spec, views, sinks=sinks.with_ptr(views["o"].data_ptr() + 0x40)
         )
