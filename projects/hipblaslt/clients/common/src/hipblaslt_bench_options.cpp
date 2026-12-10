@@ -163,4 +163,16 @@ namespace hipblaslt_bench_options
         if(failed != 0)
             throw std::runtime_error("--icache_rotate: cannot set HIPBLASLT_ICACHE_ROTATE_COPIES");
     }
+
+    float& preheat_ms()
+    {
+        static float v = 0.0f;
+        return v;
+    }
+
+    int32_t& candidate_passes()
+    {
+        static int32_t v = 1;
+        return v;
+    }
 }

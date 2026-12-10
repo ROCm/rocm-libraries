@@ -78,6 +78,7 @@ if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
     message(FATAL_ERROR "HIPBLASLT_ENABLE_JIT requires the host library")
 endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
+option(HIPBLASLT_ENABLE_TILEWRIGHT "Build TensileLite with the tilewright kernel recommender and ship its models (used when TENSILE_USE_TILEWRIGHT=1)." ON)
 
 option(HIPBLASLT_ENABLE_LOCAL_KERNELS "Build experimental runtime local kernel registration." OFF)
 if(HIPBLASLT_ENABLE_LOCAL_KERNELS AND NOT HIPBLASLT_ENABLE_HOST)
@@ -443,6 +444,21 @@ if(HIPBLASLT_ENABLE_MXDATAGENERATOR)
     endif()
 endif()
 
+if(HIPBLASLT_ENABLE_TILEWRIGHT AND TENSILELITE_ENABLE_HOST AND NOT TARGET roc::tilewright)
+    cmake_path(SET _hipblaslt_tilewright_dir NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/tilewright")
+    if(EXISTS "${_hipblaslt_tilewright_dir}/CMakeLists.txt")
+        block(SCOPE_FOR VARIABLES)
+            set(TILEWRIGHT_ENABLE_INSTALL OFF)
+            set(TILEWRIGHT_BUILD_TESTING OFF)
+            set(TILEWRIGHT_ENABLE_PYTHON OFF)
+            set(BUILD_TESTING OFF)
+            add_subdirectory("${_hipblaslt_tilewright_dir}" "${CMAKE_CURRENT_BINARY_DIR}/tilewright" EXCLUDE_FROM_ALL)
+        endblock()
+    else()
+        message(STATUS "hipBLASLt: ${_hipblaslt_tilewright_dir} not found; building TensileLite without tilewright")
+    endif()
+endif()
+
 add_library(hipblaslt-headers INTERFACE)
 add_library(hipblaslt::headers ALIAS hipblaslt-headers)
 target_include_directories(hipblaslt-headers
@@ -734,6 +750,89 @@ if(HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_ENABLE_ROCROLLER)
         # lib/, separate from executables (no extension) in bin/.
         set(HIPBLASLT_TENSILE_LIBRARY_DIR "\${CPACK_PACKAGING_INSTALL_PREFIX}${CMAKE_INSTALL_LIBDIR}/hipblaslt" CACHE PATH "path to tensile library")
     endif()
+    # The tilewright models of a library subtree ship in
+    # shared/tilewright/weights/<arch>/<subtree>/, where <arch> is the
+    # logic the subtree is built from: the subtree itself, as in
+    # gfx950/gfx950/. TensileLite looks a model, and its blocklist and
+    # guards, up in the directory the library logic was loaded from, so each
+    # library subtree gets its own copy. The libraries of an architecture's
+    # other logic directories (gfx950_id75a3, gfx1250_96cu, ...) build into the
+    # architecture's library subtree; their models are rows of the
+    # subtree's own tilewright_index, keyed by the problem type of the library
+    # without its CU-count and chip-ID parts.
+    # Runs at the end of this directory: the device-library directory, which
+    # defines tensilelite-device-libraries and HIPBLASLT_TENSILE_LIBPATH, may be
+    # added after this point.
+    function(hipblaslt_add_tilewright_models)
+        cmake_path(SET _tw_weights_root NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/tilewright/weights")
+        set(_tw_subtrees)
+        foreach(_arch IN LISTS GPU_TARGETS)
+            string(REGEX REPLACE ":.*$" "" _tw_sub "${_arch}")
+            list(APPEND _tw_subtrees "${_tw_sub}")
+        endforeach()
+        list(REMOVE_DUPLICATES _tw_subtrees)
+
+        # A model deployed for a subtree that had no index re-runs CMake.
+        file(GLOB _tw_indexes CONFIGURE_DEPENDS "${_tw_weights_root}/*/*/tilewright_index")
+        # The library subtrees whose weights directory ships models.
+        set(_tw_installed)
+        foreach(_tw_index IN LISTS _tw_indexes)
+            cmake_path(GET _tw_index PARENT_PATH _tw_src)
+            cmake_path(GET _tw_src FILENAME _sub)
+            cmake_path(GET _tw_src PARENT_PATH _tw_dir)
+            cmake_path(GET _tw_dir FILENAME _tw_arch)
+            if(NOT _sub STREQUAL _tw_arch)
+                message(WARNING "${_tw_src} is the weights directory of no library subtree; "
+                                "its models are not installed")
+                continue()
+            endif()
+            if(NOT _sub IN_LIST _tw_subtrees)
+                continue()
+            endif()
+            list(APPEND _tw_installed "${_sub}")
+            set(_tw_sources_${_sub} "${_tw_src}")
+        endforeach()
+        list(REMOVE_DUPLICATES _tw_installed)
+        if(NOT TARGET tensilelite-device-libraries)
+            if(_tw_installed)
+                message(FATAL_ERROR "tilewright models ship for ${_tw_installed}, but no "
+                                    "tensilelite-device-libraries target builds the libraries they go with")
+            endif()
+            return()
+        endif()
+        set(_tw_commands)
+        foreach(_sub IN LISTS _tw_installed)
+            set(_tw_dst "${HIPBLASLT_TENSILE_LIBPATH}/library/${_sub}")
+            set(_tw_dirs "-DWEIGHTS_DIR=${_tw_sources_${_sub}}" "-DLIBRARY_DIR=${_tw_dst}")
+            list(APPEND _tw_commands
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${_tw_dst}"
+                COMMAND ${CMAKE_COMMAND} ${_tw_dirs}
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tilewright_install_models.cmake"
+                COMMAND ${CMAKE_COMMAND} ${_tw_dirs}
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tilewright_check_models.cmake")
+            if(HIPBLASLT_BUILD_TESTING OR BUILD_TESTING)
+                add_test(
+                    NAME hipblaslt.tilewright-models.${_sub}
+                    COMMAND ${CMAKE_COMMAND} ${_tw_dirs}
+                            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/tilewright_check_models.cmake"
+                )
+            endif()
+        endforeach()
+        add_custom_target(hipblaslt-tilewright-models ALL ${_tw_commands}
+            COMMENT "Copying tilewright models into ${HIPBLASLT_TENSILE_LIBPATH}/library"
+            VERBATIM)
+        add_dependencies(hipblaslt-tilewright-models tensilelite-device-libraries)
+    endfunction()
+
+    get_property(_tw_linked GLOBAL PROPERTY TENSILELITE_HAS_TILEWRIGHT)
+    if(_tw_linked AND HIPBLASLT_ENABLE_DEVICE)
+        # enable_testing() holds only in the scope it runs in, so not in the function.
+        if(HIPBLASLT_BUILD_TESTING OR BUILD_TESTING)
+            enable_testing()
+        endif()
+        cmake_language(DEFER CALL hipblaslt_add_tilewright_models)
+    endif()
+
     rocm_install(
         DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Tensile/library"
         DESTINATION ${HIPBLASLT_TENSILE_LIBRARY_DIR}
