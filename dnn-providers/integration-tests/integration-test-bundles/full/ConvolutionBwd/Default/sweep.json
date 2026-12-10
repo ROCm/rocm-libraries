@@ -25638,7 +25638,7 @@
       }
     },
     {
-      "id": "l22_2d_i224x224_n2c3k128_f3x3_fp32_cf",
+      "id": "l22_2d_i224x224_n4c3k128_f16x16_fp32_cf",
       "values": {
         "io_data_type": "float",
         "intermediate_data_type": "float",
@@ -25651,23 +25651,23 @@
             1
           ],
           "post_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "pre_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "stride": [
-            1,
-            1
+            16,
+            16
           ]
         },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              2,
+              4,
               3,
               224,
               224
@@ -25683,15 +25683,15 @@
           {
             "uid": 1,
             "dims": [
-              2,
+              4,
               128,
-              224,
-              224
+              14,
+              14
             ],
             "strides": [
-              6422528,
-              50176,
-              224,
+              25088,
+              196,
+              14,
               1
             ],
             "data_type": "float"
@@ -25701,13 +25701,13 @@
             "dims": [
               128,
               3,
-              3,
-              3
+              16,
+              16
             ],
             "strides": [
-              27,
-              9,
-              3,
+              768,
+              256,
+              16,
               1
             ],
             "data_type": "float"
@@ -25725,25 +25725,25 @@
         ],
         "purpose": "claim",
         "size_class": "L",
-        "seed": 1348217757,
+        "seed": 689015249,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1471665296
+            "seed": 338757826
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 63244184
+            "seed": 1612272305
           }
         }
       }
     },
     {
-      "id": "l22_2d_i224x224_n2c3k128_f3x3_fp32_cl",
+      "id": "l22_2d_i224x224_n4c3k128_f16x16_fp32_cl",
       "values": {
         "io_data_type": "float",
         "intermediate_data_type": "float",
@@ -25756,23 +25756,23 @@
             1
           ],
           "post_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "pre_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "stride": [
-            1,
-            1
+            16,
+            16
           ]
         },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              2,
+              4,
               3,
               224,
               224
@@ -25788,15 +25788,15 @@
           {
             "uid": 1,
             "dims": [
-              2,
+              4,
               128,
-              224,
-              224
+              14,
+              14
             ],
             "strides": [
-              6422528,
+              25088,
               1,
-              28672,
+              1792,
               128
             ],
             "data_type": "float"
@@ -25806,13 +25806,13 @@
             "dims": [
               128,
               3,
-              3,
-              3
+              16,
+              16
             ],
             "strides": [
-              27,
+              768,
               1,
-              9,
+              48,
               3
             ],
             "data_type": "float"
@@ -25830,25 +25830,25 @@
         ],
         "purpose": "claim",
         "size_class": "L",
-        "seed": 1622119377,
+        "seed": 717193728,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1202931882
+            "seed": 222695618
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 188410787
+            "seed": 690341083
           }
         }
       }
     },
     {
-      "id": "l22_2d_i224x224_n2c3k128_f3x3_fp16_cf",
+      "id": "l22_2d_i224x224_n4c3k128_f16x16_fp16_cf",
       "values": {
         "io_data_type": "half",
         "intermediate_data_type": "half",
@@ -25861,23 +25861,23 @@
             1
           ],
           "post_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "pre_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "stride": [
-            1,
-            1
+            16,
+            16
           ]
         },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              2,
+              4,
               3,
               224,
               224
@@ -25893,15 +25893,15 @@
           {
             "uid": 1,
             "dims": [
-              2,
+              4,
               128,
-              224,
-              224
+              14,
+              14
             ],
             "strides": [
-              6422528,
-              50176,
-              224,
+              25088,
+              196,
+              14,
               1
             ],
             "data_type": "half"
@@ -25911,13 +25911,13 @@
             "dims": [
               128,
               3,
-              3,
-              3
+              16,
+              16
             ],
             "strides": [
-              27,
-              9,
-              3,
+              768,
+              256,
+              16,
               1
             ],
             "data_type": "half"
@@ -25935,25 +25935,25 @@
         ],
         "purpose": "claim",
         "size_class": "L",
-        "seed": 2058800653,
+        "seed": 2054432326,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 607281860
+            "seed": 1965161171
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 39726884
+            "seed": 1559605724
           }
         }
       }
     },
     {
-      "id": "l22_2d_i224x224_n2c3k128_f3x3_fp16_cl",
+      "id": "l22_2d_i224x224_n4c3k128_f16x16_fp16_cl",
       "values": {
         "io_data_type": "half",
         "intermediate_data_type": "half",
@@ -25966,23 +25966,23 @@
             1
           ],
           "post_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "pre_padding": [
-            1,
-            1
+            0,
+            0
           ],
           "stride": [
-            1,
-            1
+            16,
+            16
           ]
         },
         "tensors": [
           {
             "uid": 0,
             "dims": [
-              2,
+              4,
               3,
               224,
               224
@@ -25998,15 +25998,15 @@
           {
             "uid": 1,
             "dims": [
-              2,
+              4,
               128,
-              224,
-              224
+              14,
+              14
             ],
             "strides": [
-              6422528,
+              25088,
               1,
-              28672,
+              1792,
               128
             ],
             "data_type": "half"
@@ -26016,13 +26016,13 @@
             "dims": [
               128,
               3,
-              3,
-              3
+              16,
+              16
             ],
             "strides": [
-              27,
+              768,
               1,
-              9,
+              48,
               3
             ],
             "data_type": "half"
@@ -26040,19 +26040,19 @@
         ],
         "purpose": "claim",
         "size_class": "L",
-        "seed": 1637088474,
+        "seed": 2128282149,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1302786928
+            "seed": 2136536672
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1247581822
+            "seed": 102047959
           }
         }
       }
@@ -70223,8 +70223,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F11"
+          "F11",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70320,8 +70320,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F20"
+          "F20",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70417,8 +70417,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F15"
+          "F15",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70514,8 +70514,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F16fast"
+          "F16fast",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70611,8 +70611,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F21zero"
+          "F21zero",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70707,8 +70707,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F11"
+          "F11",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70804,8 +70804,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F20"
+          "F20",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70901,8 +70901,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F15"
+          "F15",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -70998,8 +70998,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F16chan"
+          "F16chan",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71095,8 +71095,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71190,8 +71190,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F11"
+          "F11",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71287,8 +71287,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F16plane"
+          "F16plane",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71384,8 +71384,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F11"
+          "F11",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71481,8 +71481,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F20"
+          "F20",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71578,8 +71578,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F15"
+          "F15",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71675,8 +71675,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F16fast"
+          "F16fast",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71772,8 +71772,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F21tiny"
+          "F21tiny",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71869,8 +71869,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F11"
+          "F11",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -71966,8 +71966,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F20"
+          "F20",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72063,8 +72063,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F15"
+          "F15",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72160,8 +72160,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F16chan"
+          "F16chan",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72257,8 +72257,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F21zero"
+          "F21zero",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72353,8 +72353,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F11"
+          "F11",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72450,8 +72450,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F20"
+          "F20",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72547,8 +72547,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F15"
+          "F15",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72644,8 +72644,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F16plane"
+          "F16plane",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72741,8 +72741,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F21const"
+          "F21const",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72836,8 +72836,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F11"
+          "F11",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -72933,8 +72933,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F20"
+          "F20",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73030,8 +73030,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F15"
+          "F15",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73127,8 +73127,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F16fast"
+          "F16fast",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73224,8 +73224,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F21large"
+          "F21large",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73321,8 +73321,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F11"
+          "F11",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73418,8 +73418,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F20"
+          "F20",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73515,8 +73515,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F15"
+          "F15",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73612,8 +73612,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F16chan"
+          "F16chan",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73709,8 +73709,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F21tiny"
+          "F21tiny",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73806,8 +73806,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F20"
+          "F20",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -73903,8 +73903,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F15"
+          "F15",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74000,8 +74000,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F16plane"
+          "F16plane",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74097,8 +74097,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F21zero"
+          "F21zero",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74193,8 +74193,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F20"
+          "F20",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74290,8 +74290,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F15"
+          "F15",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74387,8 +74387,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F16fast"
+          "F16fast",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74484,8 +74484,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F21const"
+          "F21const",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74579,8 +74579,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F11"
+          "F11",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74676,8 +74676,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F20"
+          "F20",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74773,8 +74773,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F15"
+          "F15",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74870,8 +74870,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F16chan"
+          "F16chan",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -74967,8 +74967,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F21large"
+          "F21large",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75064,8 +75064,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F11"
+          "F11",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75161,8 +75161,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F20"
+          "F20",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75258,8 +75258,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F15"
+          "F15",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75355,8 +75355,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F16plane"
+          "F16plane",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75452,8 +75452,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F21tiny"
+          "F21tiny",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75549,8 +75549,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F11"
+          "F11",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75646,8 +75646,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F20"
+          "F20",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75743,8 +75743,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F15"
+          "F15",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75840,8 +75840,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F16fast"
+          "F16fast",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -75937,8 +75937,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F21zero"
+          "F21zero",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76033,8 +76033,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F11"
+          "F11",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76130,8 +76130,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F20"
+          "F20",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76227,8 +76227,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F15"
+          "F15",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76324,8 +76324,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F16chan"
+          "F16chan",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76421,8 +76421,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F21const"
+          "F21const",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76516,8 +76516,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F11"
+          "F11",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76613,8 +76613,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F20"
+          "F20",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76710,8 +76710,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F15"
+          "F15",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76807,8 +76807,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F16plane"
+          "F16plane",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -76904,8 +76904,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F21large"
+          "F21large",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77001,8 +77001,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F20"
+          "F20",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77098,8 +77098,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F15"
+          "F15",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77195,8 +77195,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F16fast"
+          "F16fast",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77292,8 +77292,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F21tiny"
+          "F21tiny",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77389,8 +77389,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F11"
+          "F11",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77486,8 +77486,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F20"
+          "F20",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77583,8 +77583,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F15"
+          "F15",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77680,8 +77680,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F16chan"
+          "F16chan",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77777,8 +77777,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F21zero"
+          "F21zero",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77873,8 +77873,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F11"
+          "F11",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -77970,8 +77970,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F20"
+          "F20",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78067,8 +78067,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F15"
+          "F15",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78164,8 +78164,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F16plane"
+          "F16plane",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78261,8 +78261,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F21const"
+          "F21const",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78356,8 +78356,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F11"
+          "F11",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78453,8 +78453,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F20"
+          "F20",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78550,8 +78550,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F15"
+          "F15",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78647,8 +78647,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F16fast"
+          "F16fast",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78744,8 +78744,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F21large"
+          "F21large",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78841,8 +78841,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F11"
+          "F11",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -78938,8 +78938,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F20"
+          "F20",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79035,8 +79035,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F15"
+          "F15",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79132,8 +79132,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F16chan"
+          "F16chan",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79229,8 +79229,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F21tiny"
+          "F21tiny",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79326,8 +79326,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F11"
+          "F11",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79423,8 +79423,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F20"
+          "F20",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79520,8 +79520,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F15"
+          "F15",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79617,8 +79617,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F16plane"
+          "F16plane",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79714,8 +79714,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F21zero"
+          "F21zero",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79810,8 +79810,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F11"
+          "F11",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -79907,8 +79907,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F20"
+          "F20",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80004,8 +80004,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F15"
+          "F15",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80101,8 +80101,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F16fast"
+          "F16fast",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80198,8 +80198,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F21const"
+          "F21const",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80293,8 +80293,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F11"
+          "F11",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80390,8 +80390,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F20"
+          "F20",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80487,8 +80487,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F15"
+          "F15",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80584,8 +80584,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F16chan"
+          "F16chan",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80681,8 +80681,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F21large"
+          "F21large",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80778,8 +80778,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F11"
+          "F11",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80875,8 +80875,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F20"
+          "F20",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -80972,8 +80972,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F15"
+          "F15",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81069,8 +81069,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F16plane"
+          "F16plane",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81166,8 +81166,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F21tiny"
+          "F21tiny",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81273,8 +81273,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F11"
+          "F11",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81380,8 +81380,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F20"
+          "F20",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81487,8 +81487,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F15"
+          "F15",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81594,8 +81594,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F16fast"
+          "F16fast",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81701,8 +81701,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F21zero"
+          "F21zero",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81807,8 +81807,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F11"
+          "F11",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -81914,8 +81914,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F20"
+          "F20",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82021,8 +82021,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F15"
+          "F15",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82128,8 +82128,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F16chan"
+          "F16chan",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82235,8 +82235,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82340,8 +82340,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F11"
+          "F11",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82447,8 +82447,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F16plane"
+          "F16plane",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82554,8 +82554,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F11"
+          "F11",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82661,8 +82661,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F20"
+          "F20",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82768,8 +82768,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F15"
+          "F15",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82875,8 +82875,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F16fast"
+          "F16fast",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -82982,8 +82982,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F21tiny"
+          "F21tiny",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83089,8 +83089,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F11"
+          "F11",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83196,8 +83196,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F20"
+          "F20",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83303,8 +83303,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F15"
+          "F15",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83410,8 +83410,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F16chan"
+          "F16chan",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83517,8 +83517,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S5",
-          "F21zero"
+          "F21zero",
+          "S5"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83623,8 +83623,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F11"
+          "F11",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83730,8 +83730,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F20"
+          "F20",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83837,8 +83837,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F15"
+          "F15",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -83944,8 +83944,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F16plane"
+          "F16plane",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84051,8 +84051,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F21const"
+          "F21const",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84156,8 +84156,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F11"
+          "F11",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84263,8 +84263,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F20"
+          "F20",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84370,8 +84370,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F15"
+          "F15",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84477,8 +84477,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F16fast"
+          "F16fast",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84584,8 +84584,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F21large"
+          "F21large",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84691,8 +84691,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F11"
+          "F11",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84798,8 +84798,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F20"
+          "F20",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -84905,8 +84905,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F15"
+          "F15",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85012,8 +85012,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F16chan"
+          "F16chan",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85119,8 +85119,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F21tiny"
+          "F21tiny",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85226,8 +85226,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F11"
+          "F11",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85333,8 +85333,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F20"
+          "F20",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85440,8 +85440,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F15"
+          "F15",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85547,8 +85547,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F16plane"
+          "F16plane",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85654,8 +85654,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F21zero"
+          "F21zero",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85760,8 +85760,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F20"
+          "F20",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85867,8 +85867,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F15"
+          "F15",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -85974,8 +85974,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F16fast"
+          "F16fast",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86081,8 +86081,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F21const"
+          "F21const",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86186,8 +86186,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F20"
+          "F20",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86293,8 +86293,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F15"
+          "F15",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86400,8 +86400,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F16chan"
+          "F16chan",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86507,8 +86507,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F21large"
+          "F21large",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86614,8 +86614,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F11"
+          "F11",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86721,8 +86721,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F20"
+          "F20",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86828,8 +86828,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F15"
+          "F15",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -86935,8 +86935,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F16plane"
+          "F16plane",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87042,8 +87042,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F21tiny"
+          "F21tiny",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87149,8 +87149,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F11"
+          "F11",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87256,8 +87256,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F20"
+          "F20",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87363,8 +87363,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F15"
+          "F15",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87470,8 +87470,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F16fast"
+          "F16fast",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87577,8 +87577,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F21zero"
+          "F21zero",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87683,8 +87683,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F11"
+          "F11",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87790,8 +87790,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F20"
+          "F20",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -87897,8 +87897,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F15"
+          "F15",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88004,8 +88004,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F16chan"
+          "F16chan",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88111,8 +88111,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F21const"
+          "F21const",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88216,8 +88216,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F11"
+          "F11",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88323,8 +88323,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F20"
+          "F20",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88430,8 +88430,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F15"
+          "F15",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88537,8 +88537,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F16plane"
+          "F16plane",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88644,8 +88644,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F21large"
+          "F21large",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88751,8 +88751,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F11"
+          "F11",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88858,8 +88858,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F20"
+          "F20",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -88965,8 +88965,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F15"
+          "F15",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89072,8 +89072,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F16fast"
+          "F16fast",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89179,8 +89179,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F21tiny"
+          "F21tiny",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89286,8 +89286,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F11"
+          "F11",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89393,8 +89393,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F20"
+          "F20",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89500,8 +89500,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F15"
+          "F15",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89607,8 +89607,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F16chan"
+          "F16chan",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89714,8 +89714,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F21zero"
+          "F21zero",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89820,8 +89820,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F20"
+          "F20",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -89927,8 +89927,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F15"
+          "F15",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90034,8 +90034,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F16plane"
+          "F16plane",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90141,8 +90141,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F21const"
+          "F21const",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90246,8 +90246,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F11"
+          "F11",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90353,8 +90353,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F20"
+          "F20",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90460,8 +90460,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F15"
+          "F15",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90567,8 +90567,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F16fast"
+          "F16fast",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90674,8 +90674,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S20",
-          "F21large"
+          "F21large",
+          "S20"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90781,8 +90781,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S21",
-          "F11"
+          "F11",
+          "S21"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90888,8 +90888,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S21",
-          "F20"
+          "F20",
+          "S21"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -90995,8 +90995,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S21",
-          "F15"
+          "F15",
+          "S21"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91102,8 +91102,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S21",
-          "F16chan"
+          "F16chan",
+          "S21"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91209,8 +91209,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S21",
-          "F21tiny"
+          "F21tiny",
+          "S21"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91316,8 +91316,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S22",
-          "F11"
+          "F11",
+          "S22"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91423,8 +91423,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S22",
-          "F20"
+          "F20",
+          "S22"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91530,8 +91530,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S22",
-          "F15"
+          "F15",
+          "S22"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91637,8 +91637,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S22",
-          "F16plane"
+          "F16plane",
+          "S22"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91744,8 +91744,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S22",
-          "F21zero"
+          "F21zero",
+          "S22"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91850,8 +91850,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F11"
+          "F11",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -91957,8 +91957,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F20"
+          "F20",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92064,8 +92064,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F15"
+          "F15",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92171,8 +92171,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F16fast"
+          "F16fast",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92278,8 +92278,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F21const"
+          "F21const",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92383,8 +92383,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F11"
+          "F11",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92490,8 +92490,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F20"
+          "F20",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92597,8 +92597,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F15"
+          "F15",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92704,8 +92704,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F16chan"
+          "F16chan",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92811,8 +92811,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F21large"
+          "F21large",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -92918,8 +92918,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F11"
+          "F11",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93025,8 +93025,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F20"
+          "F20",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93132,8 +93132,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F15"
+          "F15",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93239,8 +93239,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F16plane"
+          "F16plane",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93346,8 +93346,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F21tiny"
+          "F21tiny",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93453,8 +93453,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F11"
+          "F11",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93560,8 +93560,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F20"
+          "F20",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93667,8 +93667,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F15"
+          "F15",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93774,8 +93774,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F16fast"
+          "F16fast",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93881,8 +93881,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F21zero"
+          "F21zero",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -93987,8 +93987,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F11"
+          "F11",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94094,8 +94094,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F20"
+          "F20",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94201,8 +94201,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F15"
+          "F15",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94308,8 +94308,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F16chan"
+          "F16chan",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94415,8 +94415,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S27",
-          "F21const"
+          "F21const",
+          "S27"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94520,8 +94520,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F11"
+          "F11",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94627,8 +94627,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F20"
+          "F20",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94734,8 +94734,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F15"
+          "F15",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94841,8 +94841,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F16plane"
+          "F16plane",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -94948,8 +94948,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F21large"
+          "F21large",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95055,8 +95055,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F11"
+          "F11",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95162,8 +95162,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F20"
+          "F20",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95269,8 +95269,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F15"
+          "F15",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95376,8 +95376,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F16fast"
+          "F16fast",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95483,8 +95483,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F21tiny"
+          "F21tiny",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95590,8 +95590,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S30",
-          "F11"
+          "F11",
+          "S30"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95697,8 +95697,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S30",
-          "F20"
+          "F20",
+          "S30"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95804,8 +95804,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S30",
-          "F15"
+          "F15",
+          "S30"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -95911,8 +95911,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S30",
-          "F16chan"
+          "F16chan",
+          "S30"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96018,8 +96018,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S30",
-          "F21zero"
+          "F21zero",
+          "S30"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96124,8 +96124,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F11"
+          "F11",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96231,8 +96231,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F20"
+          "F20",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96338,8 +96338,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F15"
+          "F15",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96445,8 +96445,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F16plane"
+          "F16plane",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96552,8 +96552,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F21const"
+          "F21const",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96657,8 +96657,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F11"
+          "F11",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96764,8 +96764,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F20"
+          "F20",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96871,8 +96871,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F15"
+          "F15",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -96978,8 +96978,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F16fast"
+          "F16fast",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97085,8 +97085,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F21large"
+          "F21large",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97192,8 +97192,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16c",
-          "F11"
+          "F11",
+          "S16c"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97299,8 +97299,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16c",
-          "F20"
+          "F20",
+          "S16c"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97406,8 +97406,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16c",
-          "F15"
+          "F15",
+          "S16c"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97513,8 +97513,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16c",
-          "F16chan"
+          "F16chan",
+          "S16c"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97620,8 +97620,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16c",
-          "F21tiny"
+          "F21tiny",
+          "S16c"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97737,8 +97737,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F11"
+          "F11",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97854,8 +97854,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F20"
+          "F20",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -97971,8 +97971,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F15"
+          "F15",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98088,8 +98088,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F16fast"
+          "F16fast",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98205,8 +98205,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S1",
-          "F21zero"
+          "F21zero",
+          "S1"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98321,8 +98321,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F11"
+          "F11",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98438,8 +98438,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F20"
+          "F20",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98555,8 +98555,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F15"
+          "F15",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98672,8 +98672,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F16chan"
+          "F16chan",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98789,8 +98789,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -98904,8 +98904,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F11"
+          "F11",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99021,8 +99021,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F15"
+          "F15",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99138,8 +99138,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S3",
-          "F16plane"
+          "F16plane",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99255,8 +99255,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F11"
+          "F11",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99372,8 +99372,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F20"
+          "F20",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99489,8 +99489,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F15"
+          "F15",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99606,8 +99606,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F16fast"
+          "F16fast",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99723,8 +99723,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S4",
-          "F21tiny"
+          "F21tiny",
+          "S4"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99840,8 +99840,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F11"
+          "F11",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -99957,8 +99957,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F20"
+          "F20",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100074,8 +100074,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F15"
+          "F15",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100191,8 +100191,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F16chan"
+          "F16chan",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100308,8 +100308,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S6",
-          "F21zero"
+          "F21zero",
+          "S6"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100424,8 +100424,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F11"
+          "F11",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100541,8 +100541,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F20"
+          "F20",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100658,8 +100658,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F15"
+          "F15",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100775,8 +100775,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F16plane"
+          "F16plane",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -100892,8 +100892,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S7",
-          "F21const"
+          "F21const",
+          "S7"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101007,8 +101007,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F11"
+          "F11",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101124,8 +101124,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F20"
+          "F20",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101241,8 +101241,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F15"
+          "F15",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101358,8 +101358,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F16fast"
+          "F16fast",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101475,8 +101475,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S8",
-          "F21large"
+          "F21large",
+          "S8"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101592,8 +101592,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F11"
+          "F11",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101709,8 +101709,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F20"
+          "F20",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101826,8 +101826,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F15"
+          "F15",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -101943,8 +101943,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F16chan"
+          "F16chan",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102060,8 +102060,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S9",
-          "F21tiny"
+          "F21tiny",
+          "S9"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102177,8 +102177,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F20"
+          "F20",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102294,8 +102294,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F15"
+          "F15",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102411,8 +102411,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F16plane"
+          "F16plane",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102528,8 +102528,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S10",
-          "F21zero"
+          "F21zero",
+          "S10"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102644,8 +102644,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F20"
+          "F20",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102761,8 +102761,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F15"
+          "F15",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102878,8 +102878,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F16fast"
+          "F16fast",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -102995,8 +102995,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S11",
-          "F21const"
+          "F21const",
+          "S11"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103110,8 +103110,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F11"
+          "F11",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103227,8 +103227,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F20"
+          "F20",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103344,8 +103344,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F15"
+          "F15",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103461,8 +103461,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F16chan"
+          "F16chan",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103578,8 +103578,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S12",
-          "F21large"
+          "F21large",
+          "S12"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103695,8 +103695,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F11"
+          "F11",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103812,8 +103812,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F20"
+          "F20",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -103929,8 +103929,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F15"
+          "F15",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104046,8 +104046,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F16plane"
+          "F16plane",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104163,8 +104163,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S13",
-          "F21tiny"
+          "F21tiny",
+          "S13"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104280,8 +104280,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F11"
+          "F11",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104397,8 +104397,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F20"
+          "F20",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104514,8 +104514,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F15"
+          "F15",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104631,8 +104631,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F16fast"
+          "F16fast",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104748,8 +104748,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S14",
-          "F21zero"
+          "F21zero",
+          "S14"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104864,8 +104864,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F11"
+          "F11",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -104981,8 +104981,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F20"
+          "F20",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105098,8 +105098,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F15"
+          "F15",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105215,8 +105215,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F16chan"
+          "F16chan",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105332,8 +105332,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S15",
-          "F21const"
+          "F21const",
+          "S15"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105447,8 +105447,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F11"
+          "F11",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105564,8 +105564,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F20"
+          "F20",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105681,8 +105681,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F15"
+          "F15",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105798,8 +105798,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F16plane"
+          "F16plane",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -105915,8 +105915,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S17",
-          "F21large"
+          "F21large",
+          "S17"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106032,8 +106032,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F11"
+          "F11",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106149,8 +106149,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F20"
+          "F20",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106266,8 +106266,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F15"
+          "F15",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106383,8 +106383,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F16fast"
+          "F16fast",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106500,8 +106500,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S18",
-          "F21tiny"
+          "F21tiny",
+          "S18"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106617,8 +106617,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F20"
+          "F20",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106734,8 +106734,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F15"
+          "F15",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106851,8 +106851,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F16chan"
+          "F16chan",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -106968,8 +106968,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S19",
-          "F21zero"
+          "F21zero",
+          "S19"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107084,8 +107084,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F11"
+          "F11",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107201,8 +107201,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F20"
+          "F20",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107318,8 +107318,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F15"
+          "F15",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107435,8 +107435,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F16plane"
+          "F16plane",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107552,8 +107552,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S23",
-          "F21const"
+          "F21const",
+          "S23"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107667,8 +107667,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F11"
+          "F11",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107784,8 +107784,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F20"
+          "F20",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -107901,8 +107901,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F15"
+          "F15",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108018,8 +108018,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F16fast"
+          "F16fast",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108135,8 +108135,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S24",
-          "F21large"
+          "F21large",
+          "S24"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108252,8 +108252,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F11"
+          "F11",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108369,8 +108369,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F20"
+          "F20",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108486,8 +108486,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F15"
+          "F15",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108603,8 +108603,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F16chan"
+          "F16chan",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108720,8 +108720,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S25",
-          "F21tiny"
+          "F21tiny",
+          "S25"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108837,8 +108837,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F11"
+          "F11",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -108954,8 +108954,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F20"
+          "F20",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109071,8 +109071,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F15"
+          "F15",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109188,8 +109188,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F16plane"
+          "F16plane",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109305,8 +109305,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S26",
-          "F21zero"
+          "F21zero",
+          "S26"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109421,8 +109421,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F11"
+          "F11",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109538,8 +109538,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F20"
+          "F20",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109655,8 +109655,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F15"
+          "F15",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109772,8 +109772,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F16fast"
+          "F16fast",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -109889,8 +109889,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S28",
-          "F21const"
+          "F21const",
+          "S28"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110004,8 +110004,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F11"
+          "F11",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110121,8 +110121,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F20"
+          "F20",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110238,8 +110238,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F15"
+          "F15",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110355,8 +110355,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F16chan"
+          "F16chan",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110472,8 +110472,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S29",
-          "F21large"
+          "F21large",
+          "S29"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110589,8 +110589,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S31",
-          "F11"
+          "F11",
+          "S31"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110706,8 +110706,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S31",
-          "F20"
+          "F20",
+          "S31"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110823,8 +110823,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S31",
-          "F15"
+          "F15",
+          "S31"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -110940,8 +110940,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S31",
-          "F16plane"
+          "F16plane",
+          "S31"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111057,8 +111057,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S31",
-          "F21tiny"
+          "F21tiny",
+          "S31"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111174,8 +111174,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F11"
+          "F11",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111291,8 +111291,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F20"
+          "F20",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111408,8 +111408,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F15"
+          "F15",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111525,8 +111525,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F16fast"
+          "F16fast",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111642,8 +111642,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16a",
-          "F21zero"
+          "F21zero",
+          "S16a"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111758,8 +111758,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F11"
+          "F11",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111875,8 +111875,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F20"
+          "F20",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -111992,8 +111992,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F15"
+          "F15",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112109,8 +112109,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F16chan"
+          "F16chan",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112226,8 +112226,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S16b",
-          "F21const"
+          "F21const",
+          "S16b"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112321,8 +112321,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112417,8 +112417,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112512,8 +112512,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112609,8 +112609,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112706,8 +112706,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112802,8 +112802,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112899,8 +112899,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -112996,8 +112996,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113092,8 +113092,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113187,8 +113187,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113284,8 +113284,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113381,8 +113381,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113477,8 +113477,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113572,8 +113572,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113669,8 +113669,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113766,8 +113766,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113862,8 +113862,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -113957,8 +113957,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114054,8 +114054,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114151,8 +114151,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114247,8 +114247,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114342,8 +114342,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114439,8 +114439,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114546,8 +114546,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114652,8 +114652,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114757,8 +114757,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114864,8 +114864,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -114971,8 +114971,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115077,8 +115077,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115184,8 +115184,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115291,8 +115291,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115397,8 +115397,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115502,8 +115502,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115609,8 +115609,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115716,8 +115716,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115822,8 +115822,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -115927,8 +115927,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116034,8 +116034,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116141,8 +116141,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116247,8 +116247,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116352,8 +116352,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116459,8 +116459,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116566,8 +116566,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116672,8 +116672,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116777,8 +116777,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -116884,8 +116884,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117001,8 +117001,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117117,8 +117117,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117232,8 +117232,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117349,8 +117349,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117466,8 +117466,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117582,8 +117582,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117699,8 +117699,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117816,8 +117816,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -117932,8 +117932,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118047,8 +118047,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118164,8 +118164,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118281,8 +118281,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118397,8 +118397,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118512,8 +118512,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118629,8 +118629,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118746,8 +118746,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118862,8 +118862,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -118977,8 +118977,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -119094,8 +119094,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -119211,8 +119211,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21zero"
+          "F21zero",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -119327,8 +119327,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21const"
+          "F21const",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -119442,8 +119442,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21large"
+          "F21large",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -119559,8 +119559,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd",
         "plan_items": [
-          "S2",
-          "F21tiny"
+          "F21tiny",
+          "S2"
         ],
         "purpose": "probe",
         "size_class": "S",

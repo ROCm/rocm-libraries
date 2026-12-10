@@ -467,6 +467,8 @@ def purpose(c):
 #   S65-S72  image size and tiling (dy and dx extents)
 #   S73-S76  rank-specific classes (1D audio, 4D)
 #   S77-S80  output heads and latent convs: few reduction channels
+#   S81-S83  one dy channel (K/G = 1): transposed padding 0, stride phases, groups
+#   S84      large dilation (12)
 # --------------------------------------------------------------------------
 
 # Bases. N 2: no default dimension of 1 (RFC 0022 section 7). C 16, K 32: the
@@ -528,7 +530,11 @@ S_CLASSES = {
     "S19": (R123, dict(f=2, s=2, pre=0), None),  # patchify 2: one tap per dx
     "S20": (R12, dict(f=4, s=2, pre=1), None),  # f%s=0, two taps per dim
     "S21": (R2, dict(f=4, s=4, pre=0), None),  # patchify 4
-    "S22": (R2, dict(c=3, f=16, s=16, pre=0, ins=(32, 32)), dict(c=3, ins=(224, 224))),
+    "S22": (
+        R2,
+        dict(c=3, f=16, s=16, pre=0, ins=(32, 32)),
+        dict(c=3, f=16, s=16, pre=0, ins=(224, 224)),
+    ),
     "S23": (
         R123,
         dict(f=1, s=2, pre=0),
@@ -701,10 +707,12 @@ def _resolve(sid, r, small):
     if r not in ranks:
         return None
     base = (_S_BASE if small else _L_BASE)[r]
-    if small or l_kw is not None:
-        over = dict(s_kw if small else l_kw)
+    if small:
+        over = dict(s_kw)
     else:
         over = {k: v for k, v in s_kw.items() if k != "ins" or isinstance(v, str)}
+        if l_kw is not None:
+            over.update(l_kw)
     kw = dict(base, f=3, s=1, d=1, pre=1)
     kw.update(over)
     ins = kw["ins"]

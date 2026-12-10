@@ -77,8 +77,6 @@
           "l20_2d_i56x56_n4c64k128_f4x4_fp32_cl",
           "l21_2d_i56x56_n4c64k128_f4x4_fp16_cf",
           "l21_2d_i56x56_n4c64k128_f4x4_fp16_cl",
-          "l22_2d_i224x224_n2c3k128_f3x3_bf16_cf",
-          "l22_2d_i224x224_n2c3k128_f3x3_bf16_cl",
           "l23_1d_i1024_n4c64k128_f1_bf16_cf",
           "l23_1d_i1024_n4c64k128_f1_bf16_cl",
           "l23_2d_i56x56_n4c64k128_f1x1_fp32_cf",

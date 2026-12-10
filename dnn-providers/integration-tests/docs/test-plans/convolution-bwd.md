@@ -104,8 +104,10 @@ data types at runtime from the shared rule in `ConvolutionRules.hpp`
 policy, floating-point compute types narrower than `FLOAT` are raised to
 `FLOAT`; `GRAPH` policy runs the node's own compute type). `int8`/`int32` and
 `double` storage remain unimplemented. Both address every tensor through its own
-strides, take pre and post padding separately, and accept only
-`CROSS_CORRELATION`. A case the engine accepts and no oracle can judge
+strides and take pre and post padding separately; the GPU reference checks
+`conv_mode == CROSS_CORRELATION` (`GpuConvolutionBwdPlan.hpp`), while the CPU
+reference (`ConvolutionBwdPlan.hpp`) omits the `conv_mode` check and silently
+computes cross-correlation. A case the engine accepts and no oracle can judge
 **fails** ("no oracle can verify this bundle"), so oracle gaps show up as
 failures, not skips. In the tables, "GPU, CPU ref" means either reference can
 judge the feature, and the GPU reference is the one that runs. The fused-graph rows
@@ -123,7 +125,7 @@ generator never writes an illegal graph.
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F1 | Spatial rank | 1D, 2D, 3D; 4D (6-dim tensors) as a probe | GPU, CPU ref | Q (1D–3D), PR (4D) |
+| F1 | Spatial rank | 1D, 2D, 3D; 4D (6-dim tensors) as a probe | GPU, CPU ref (1D–3D); CPU ref (4D) | Q (1D–3D), PR (4D) |
 | F2 | Batch N | 1, 2, 3, 8, 32, 64, 128, 256 | GPU, CPU ref | Q |
 | F3 | Output channels C/G (what dgrad writes) | 1, 3, 4, odd below 16 (5, 7, 13), 8–32, 40–256, > 256, not a multiple of 8 | GPU, CPU ref | Q |
 | F4 | Reduction channels K/G (what dgrad sums) | 1, 2, 3, 4, 7, odd (17, 21), 8–32, 40–256, > 256 (320, 2048) | GPU, CPU ref | Q |
@@ -135,7 +137,7 @@ generator never writes an illegal graph.
 | F10 | Transposed padding | full (pad 0 on a filter > 1); positive (the usual "same" padding); negative (padding larger than the dilated filter) | GPU, CPU ref | Q |
 | F11 | Asymmetric padding | pre 0 / post 1 and pre 1 / post 0 with a stride-2 even filter | GPU, CPU ref take pre and post separately; no reference test covers asymmetric dgrad (I6) | PR (probe) |
 | F12 | Output extent | dy spatial 1 (filter equal to dx); dy larger than dx (even filter, pad 1); dx width at most 8 and 4; dx 16×48 with a 5×5 filter; odd wide dx (32×109); 1×1 dx; extreme aspect 1×256. **Inferred dx dims are illegal** (frontend rejects them): a frontend unit test, not a sweep case. | GPU, CPU ref | PR |
-| F13 | `conv_mode` | `CROSS_CORRELATION`, `CONVOLUTION` | **none**: both references reject `CONVOLUTION` for dgrad (I6) | PR (probe) |
+| F13 | `conv_mode` | `CROSS_CORRELATION`, `CONVOLUTION` | **none** for `CONVOLUTION`: GPU reference rejects `CONVOLUTION` (`GpuConvolutionBwdPlan.hpp`), while CPU reference (`ConvolutionBwdPlan.hpp`) omits the `conv_mode` check and silently computes cross-correlation (I6) | PR (probe) |
 | F37 | dx elements no tap reaches | stride phases with no taps (`f < s`, gcd(s, d) > 1); a floor remainder: dx's last rows lie past the last window. The engine must write 0 there; the harness prefills outputs with a NaN sentinel, so an unwritten element fails. | GPU, CPU ref | PR |
 
 ### 2.2 Memory layout and tensor kind
@@ -188,12 +190,12 @@ epilogue: the bias gradient is a reduction (dbias), not a pointwise op on dx.
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F26 | Backward activation | `relu_bwd`: plain, upper clip (ReLU6), leaky slope. Also `sigmoid_bwd`, `tanh_bwd`, `elu_bwd` (α 1), `gelu_bwd`, `gelu_approx_tanh_bwd`, `swish_bwd` (β 1), `softplus_bwd` (β 1) | CPU ref: relu, sigmoid, tanh; **none** for the others (I6) | Q |
-| F28 | Residual-gradient add | a second full-size tensor added to dx | CPU ref | Q |
-| F29 | Chains | the four topologies | CPU ref (ReLU family) | Q |
+| F26 | Backward activation | `relu_bwd`: plain, upper clip (ReLU6), leaky slope. Also `sigmoid_bwd`, `tanh_bwd`, `elu_bwd` (α 1), `gelu_bwd`, `gelu_approx_tanh_bwd`, `swish_bwd` (β 1), `softplus_bwd` (β 1) | CPU ref implements all eight backward activations (`ReferencePointwiseBase.hpp`); GPU ref (`GpuPointwisePlan.hpp`) and dynamic-tolerance slope modeling (`ConvDynamicTolerance.hpp`) omit `elu_bwd`, `gelu_bwd`, `gelu_approx_tanh_bwd`, `swish_bwd`, and `softplus_bwd` (I6) | PR |
+| F28 | Residual-gradient add | a second full-size tensor added to dx | CPU ref | PR |
+| F29 | Chains | the four topologies | CPU ref (ReLU family) | PR |
 | F30 | Materialised intermediate | dgrad's dx (or the prologue's dy) as a second output instead of virtual | CPU ref | PR |
 | F31 | Fused intermediate type | virtual intermediate in fp32 vs in the io type | CPU ref | PR |
-| F36 | Prologue fusion | a pointwise node feeding dgrad's dy (`pre_dact`) | CPU ref | Q |
+| F36 | Prologue fusion | a pointwise node feeding dgrad's dy (`pre_dact`) | CPU ref | PR |
 
 ### 2.6 Execution
 
@@ -470,7 +472,7 @@ hazards its reduction.
 
 | Rule | Meaning |
 |---|---|
-| Core cover | PR and every level above hold every rank × layout × data type cell (18) for plain dgrad and for each fused topology. Quick is a smoke set of 8 cases (4 plain, 4 fused) that catches gross breakage in a minute; it does not cover the cells. |
+| Core cover | PR and every level above hold every rank × layout × data type cell (18) for plain dgrad and for each fused topology. Quick is a smoke set of 4 plain cases that catches gross breakage in a minute (the four fused smoke cases sit in PR until an engine executes dgrad fusions); it does not cover the cells. |
 | One feature at a time | Each S and L class changes one dgrad property from the defaults, so a failure points at it. |
 | Size grows with level | PR proves a class works small; nightly at medium size; full adds production sizes and stress. |
 | All-pairs | By the end of nightly every S class meets every layout × data type pair of its rank, and every feature probe meets every core value. |
@@ -493,7 +495,7 @@ hazards its reduction.
 | Model (M) | — | M1, M8, M11 | M1–M12 × every pair of its rank | — |
 | Corpus (R) | — | 45 graphs | 86 graphs | 76 graphs |
 | Stress | — | — | — | X1, X2, X4 × every pair; X3 fp16 and bf16 |
-| Fusion core (4 topologies × 18) | S3 on 2D, ReLU: `dact` (fp16 channels-last), `pre_dact` (fp32), `add` (bf16), `add_drelu` (fp32 channels-last) | the earlier quick cells (1 per cell, ReLU family rotated on `dact`, `pre_dact`, plus a sigmoid `dact`) and: `dact`, `pre_dact`: 2× core, all 10 activations over the cells; `add`, `add_drelu`: 1× core | from PR (T9) | from PR (T9) |
+| Fusion core (4 topologies × 18) | — | S3 on 2D, ReLU: `dact` (fp16 channels-last), `pre_dact` (fp32), `add` (bf16), `add_drelu` (fp32 channels-last), plus the earlier quick cells (1 per cell, ReLU family rotated on `dact`, `pre_dact`, plus a sigmoid `dact`) and: `dact`, `pre_dact`: 2× core, all 10 activations over the cells; `add`, `add_drelu`: 1× core | from PR (T9) | from PR (T9) |
 | Fusion features F30, F31 | — | each once per prologue / epilogue | × rank | — |
 
 The level rules generate more fused cases than the table shows (nightly: `dact`
@@ -506,12 +508,12 @@ Cases generated (own level / cumulative):
 
 | Level | Plain dgrad | Fused | Own | Cumulative | Claim | Probe |
 |---|---|---|---|---|---|---|
-| quick | 4 | 4 | **8** | 8 | 5 | 3 |
-| PR | 274 | 203 | **477** | 485 | 263 | 214 |
+| quick | 4 | 0 | **4** | 4 | 4 | 0 |
+| PR | 274 | 207 | **481** | 485 | 264 | 217 |
 | nightly | 1,601 | 12 | **1,613** | 2,098 | 1,246 | 367 |
 | full | 1,206 | 0 | **1,206** | 3,304 | 718 | 488 |
 
-By size class: quick S 8. PR S 412, H 17, M 3, R 45. Nightly S 970, L 326,
+By size class: quick S 4. PR S 416, H 17, M 3, R 45. Nightly S 970, L 326,
 M 66, H 153, A 12, R 86. Full S 462, L 648, R 76, X 20. 684 distinct dgrad
 geometries. The trims of §4.3 remove 3,410 of the 6,714 generated cases.
 `generate_conv_bwd_bundles.py --report` prints the counts again.
@@ -558,13 +560,23 @@ covers the same risk instead, and what brings them back.
 The cases that remain keep their ids, seeds and claims, and undoing a trim
 restores exactly what it removed. No trim removes the last probe of a feature
 from any level, and every core cell of every topology stays in PR.
-F11, F15, F16, F20 and the F30, F31 fused variants are never trimmed: F11 exists
-only in full, and the others hold the evidence for the defects of §4.5.
+F11, F15, F16, F20 and the F30, F31 fused variants are never trimmed: `v_asym`
+(the F11 cross cases over S1–S31) exists only in full while S10 and S11 cover F11
+from PR, and the others hold the evidence for the defects of §4.5.
 
 | Id | Product not run | Cases | Why it adds little | Covered instead by | Add it back when |
 |---|---|---|---|---|---|
 | T9 | Plain repeats of the four fused topologies in nightly and full | 3,170 (nightly 1,218, full 1,952) | No engine executed a fused dgrad graph on gfx90a or gfx942 (§4.5); each case repeats the same decline. | Each topology's 18 core cells in PR, all 10 activations over the PR cells, and the F30, F31 variants in nightly. | An engine executes a dgrad fusion: remove its topology from `UNEXECUTED_TOPOLOGIES`. |
 | T11 | F13, F19 and F35 paired with every S class in full | 240 | No engine executed them, and no reference can judge F13 or F19 int8/double (§6; F19 fp8 now has GPU and CPU references). | Each × core in nightly (F13 18, F19 108, F35 9). | An engine executes the feature: remove it from `UNEXECUTED_FEATURES`; for F13 and F19 int8/double the reference fixes of §6 must land too. |
+
+
+**Deviations from RFC 0022.**
+
+| Id | RFC rule | This plan | Why | Tracked |
+|---|---|---|---|---|
+| DEV-1 | §8.1: quick holds the 18-cell core matrix | `quick` holds 4 plain smoke cases; the 18-cell core matrix and fused smoke cases start in PR (`standard`) | Keeps quick execution minimal while keeping every core cell and fusion smoke in PR | — |
+| DEV-2 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests; no `ConvolutionBwd` sweep holds an `expected_rejection` case | The bundle flag landed after the plan's sweeps; the engine-visible rules need choosing and confirming first | ALMIOPEN-3232 |
+| DEV-3 | §12.3: precision uplift is the default for low-precision golden data | fp16 and bf16 golden data use matched precision (fp32 accumulation, rounded to the io type) (§5) | Matches the engines' accumulation contract and keeps the calibrated tolerance tighter than the op default of 0.1 | ALMIOPEN-3230 |
 
 ### 4.4 Cost
 
@@ -573,7 +585,7 @@ only in full, and the others hold the evidence for the defects of §4.5.
 | FLOP per case | quick ≤ 14 M, PR ≤ 1.9 G (the three M cases), nightly ≤ 7.3 G, full 116 G (X2) |
 | Oracle | GPU reference, with the CPU reference as the fallback (§2). All 2,598 executed cases of the measurement run below were judged by the GPU reference. All 6,714 cases ran serially in 19 min (gfx942) and 22 min (gfx90a). |
 | Compile and solver search | paid once per unique shape on a cold cache |
-| Device memory | X1 ≈ 0.4 GB, X3 ≈ 13 GB (fp16), so `minimum_vram_mb` is set on those cases |
+| Device memory | X1 ≈ 0.4 GB, X3 ≈ 13 GB (fp16). The generator sets `minimum_vram_mb` on every case whose tensors exceed 1 GiB, so on the X3 cases. |
 
 ### 4.5 Measured run
 
@@ -617,8 +629,8 @@ Those temporary per-A `[[tolerance_overrides]]` classes have since been removed 
 `[conv_dgrad_tolerance.*]` allowances (§6), so dgrad bundles now grade under the
 dynamic tolerance.
 
-Quick alone (8 cases) runs in under 30 s on either architecture: its four plain
-cases execute and pass, and its four fused cases are declined.
+Quick alone (4 cases) runs in under 30 s on either architecture: all four plain
+cases execute and pass.
 
 Every skip is a graph the MIOpen plugin declines ("does not support this graph"):
 the mixed-type (F20), mixed-layout (F15), non-packed channels-last (part of F16),
@@ -642,20 +654,20 @@ PyTorch for the fused cases, and record `forward_source`.
 | Id | Graph | Case | Criterion | Level |
 |---|---|---|---|---|
 | G1 | dgrad | 2D NCHW fp32, S3 | G-A baseline | quick |
-| G2 | dgrad | 1D NLC fp16, S17 (stride 2) | G-A baseline | PR |
-| G3 | dgrad | 3D NCDHW bf16, S3 | G-A baseline | PR |
-| G4 | dgrad | 2D NHWC fp16, S1 (1×1) | G-A baseline | PR |
-| G5 | dgrad | 3D NDHWC fp32, S17 | G-A baseline | PR |
-| G6 | dgrad | 1D NCL bf16, S49 (grouped) | G-A baseline | PR |
-| G7 | dgrad → relu_bwd(·, x) | 2D NHWC fp16, S3 | G-A baseline; G-C clip semantics of `relu_bwd` | quick |
-| G8 | relu_bwd(dy, y) → dgrad | 2D NCHW bf16, S3 | G-A baseline (prologue) | PR |
-| G9 | dgrad → add(dx_residual) | 2D NCHW fp32, S3 | G-A baseline | PR |
+| G2 | dgrad | 1D NLC fp16, S17 (stride 2) | G-A baseline | nightly |
+| G3 | dgrad | 3D NCDHW bf16, S3 | G-A baseline | nightly |
+| G4 | dgrad | 2D NHWC fp16, S1 (1×1) | G-A baseline | nightly |
+| G5 | dgrad | 3D NDHWC fp32, S17 | G-A baseline | nightly |
+| G6 | dgrad | 1D NCL bf16, S49 (grouped) | G-A baseline | nightly |
+| G7 | dgrad → relu_bwd(·, x) | 2D NHWC fp16, S3 | G-A baseline; G-C clip semantics of `relu_bwd` | PR |
+| G8 | relu_bwd(dy, y) → dgrad | 2D NCHW fp32, S3 | G-A baseline (prologue) | PR |
+| G9 | dgrad → add(dx_residual) | 2D NCHW bf16, S3 | G-A baseline | PR |
 | G10 | dgrad → add → relu_bwd | 2D NHWC bf16, S3 | G-A baseline | PR |
 | G11 | dgrad, `CONVOLUTION` mode | 2D NCHW fp32, S3 | G-B oracle gap (F13) | PR |
 | G12 | dgrad | 2D NCHW fp32, S10 (pre 0, post 1) | G-C asymmetric padding convention | PR |
-| G13 | dgrad | 2D NCHW fp32, S26 (stride 2, dilation 2) | G-C: dx elements no tap reaches are 0 (F37) | PR |
+| G13 | dgrad | 2D NCHW fp32, S26 (stride 2, dilation 2) | G-C: dx elements no tap reaches are 0 (F37) | nightly |
 | G14 | dgrad → gelu_bwd(·, x) | 2D NCHW fp32, S3 | G-B oracle gap (F26) | PR |
-| G15 | dgrad | 2D NCHW fp32, S13 (filter equal to dx, A 8,192) | G-D: long accumulation | PR |
+| G15 | dgrad | 2D NCHW fp32, S13 (filter equal to dx, A 8,192) | G-D: long accumulation | nightly |
 
 Fifteen cases, each also a live sweep case. **The generator
 (`generate_conv_bwd_golden.py`) does not exist yet (I7); no dgrad case has
@@ -673,7 +685,7 @@ beside the sweep.
 | Item | Rule |
 |---|---|
 | Verification | `auto`: golden → GPU reference → CPU reference. For dgrad the GPU reference judges every executed case (§4.5); the CPU reference is the fallback where the GPU one declines, and golden data takes precedence once it exists. |
-| Tolerance | Fp32, fp16, and bf16 outputs take the convolution dynamic tolerance (see [tolerances.md](../tolerances.md)), which sizes the band from the reduction length `A = K/G × T` (§1) and the data. An output outside the model (both operands filled with one constant such as `F21const`, a backward pointwise mode with no known slope, or the other exits listed in [tolerances.md](../tolerances.md)) takes `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceBwd` (fp32 8.5e-6, fp16 and bf16 2e-2; maximum across graph nodes used as atol and rtol; no `double` value). Engine allowances live in the engine TOML (`[conv_dgrad_tolerance.<type>]` and per-arch overrides such as MIOpen's `[conv_dgrad_tolerance.*]` tables in `MIOPEN_ENGINE.toml`); no per-A `[[tolerance_overrides]]` classes are carried. Overrides go in the engine TOML. |
+| Tolerance | Fp32, fp16, and bf16 outputs take the convolution dynamic tolerance (see [tolerances.md](../tolerances.md)), which sizes the band from the reduction length `A = K/G × T` (§1) and the data. An output outside the model (both operands filled with one constant such as `F21const`, a backward pointwise mode with no known slope, or the other exits listed in [tolerances.md](../tolerances.md)) takes `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceBwd` (fp32 8.5e-6, fp16 and bf16 2e-2; maximum across graph nodes used as atol and rtol; no `double` value). Engine allowances live in the engine TOML (`[conv_dgrad_tolerance.<type>]` and per-arch overrides such as MIOpen's `[conv_dgrad_tolerance.*]` tables in `MIOPEN_ENGINE.toml`), plus one narrow `[[tolerance_overrides]]` entry for `F21large` fp16 probes on gfx90a rather than widening `[conv_dgrad_tolerance.half.gfx90a]`; no per-A `[[tolerance_overrides]]` classes are carried. Overrides go in the engine TOML. |
 | Support claims | Enforced. Only `claim` cases are recorded (§4.2). |
 
 These features need reference or harness work before their cases can be judged
@@ -682,9 +694,9 @@ lands.
 
 | Feature | Gap | Needed | RFC 0022 |
 |---|---|---|---|
-| F13 `CONVOLUTION` | Both references reject it. An accepting engine fails "no oracle". | Flip the filter in the references; until then golden G11. | I6 |
+| F13 `CONVOLUTION` | GPU reference rejects `CONVOLUTION` (`GpuConvolutionBwdPlan.hpp`), while CPU reference (`ConvolutionBwdPlan.hpp`) omits the `conv_mode` check and silently computes cross-correlation. An accepting engine fails "no oracle" on GPU or passes against the wrong math on CPU. | Flip the filter in the references and check `conv_mode` in CPU ref; until then golden G11. | I6 |
 | F19 `int8`/`int32`, `double` | `ConvolutionRules.hpp` covers fp32, fp16, bf16, fp8 (OCP and FNUZ), and F20 mixed precision / fp16 compute in both references; only `int8`/`int32` and `double` storage remain unimplemented. | Implement `int8`/`int32` and `double` storage in the references, or generate golden data. | I6, I7 |
-| F26 elu, gelu, gelu-tanh, swish, softplus backward | The CPU and GPU pointwise references implement only relu, sigmoid and tanh backward. | Implement them; until then golden G14. | I6 |
+| F26 elu, gelu, gelu-tanh, swish, softplus backward | CPU reference implements all eight backward activations (`ReferencePointwiseBase.hpp`); only GPU reference (`GpuPointwisePlan.hpp`) and dynamic-tolerance slope modeling (`ConvDynamicTolerance.hpp`) omit these five. | Implement them in GPU ref and dynamic tolerance; until then golden G14. | I6 |
 | F11 | No reference test covers asymmetric dgrad. | Add one; golden G12. | I6 |
 | F21 subnormal, zero-excluded, sparse; F22 | Fill recipes are `free` and `fixed` only. | Value-domain control; a matching-infinities validator. | I4 |
 | F17; F24, F32–F34 | Allocator pointers are 256-byte aligned; bundles run one execution. | Exact placement; repeat-and-compare. | I3, I5 |

@@ -111,8 +111,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd+dact",
         "plan_items": [
-          "S3",
-          "F30"
+          "F30",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -250,8 +250,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd+dact",
         "plan_items": [
-          "S3",
-          "F31"
+          "F31",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -403,8 +403,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd+dact",
         "plan_items": [
-          "S3",
-          "F30"
+          "F30",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -556,8 +556,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd+dact",
         "plan_items": [
-          "S3",
-          "F31"
+          "F31",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -723,8 +723,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd+dact",
         "plan_items": [
-          "S3",
-          "F30"
+          "F30",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",
@@ -890,8 +890,8 @@
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": "ConvolutionBwd+dact",
         "plan_items": [
-          "S3",
-          "F31"
+          "F31",
+          "S3"
         ],
         "purpose": "probe",
         "size_class": "S",

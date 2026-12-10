@@ -319,7 +319,7 @@ own value.
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
 | forward | `summation_order` 9 | `lambda` 12 | the SDK's |
-| backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46 + 15 `K^(1/4)`, at most 120) | `lambda` 6 |
+| backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
 | backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) | `lambda` 2 + 2 `K^(1/4)`, at most 24 |
 
 The float tables of backward data and backward weights keep `c` = 4, and the
@@ -1554,10 +1554,11 @@ Float and non-gfx90a backward data do not need extra `lambda`: the `|ref|` term
 of the band carries the mean, as the derivation says (`c` needed 0.75 to 1.0).
 On gfx90a, however, `MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL` truncates fp16
 operands to bfloat16 and introduces a coherent ~0.56-0.67% downward bias on
-`F21large` positive inputs (`~0.75 * sqrt(K) * sigma0`), which
-`[conv_dgrad_tolerance.half.gfx90a]`'s `K`-scaled `lambda`
-(`46 + 15 K^(1/4)`, capped at `120`) covers for the dgrad bundle set
-(`K <= 512`). The split-K error of backward-weights half and bfloat16 may grow
+`F21large` positive inputs (`13` fp16 dgrad probe cases, `K <= 864`, 6 of which
+exceed flat `lambda = 46`), which a narrow `[[tolerance_overrides]]` entry in
+`MIOPEN_ENGINE.toml` (`*_ConvolutionBwd_Default.*_f21large_*_fp16_*`) covers
+rather than widening `[conv_dgrad_tolerance.half.gfx90a]` for all zero-mean
+fp16 dgrad cases. The split-K error of backward-weights half and bfloat16 may grow
 with the partial sums, which with a nonzero mean on both operands grow with
 `|ref|`; no calibration output has such inputs, so the tolerance does not model
 it. A calibration with them would show whether an engine needs more.
