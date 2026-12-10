@@ -3644,7 +3644,9 @@ TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_CloseDsConsumerUsesBaselineOrder
 
 // A close consumer rejects the loop-header fill. The barrier reset reuses that loop policy even
 // though its own DS is unrelated, so both segments retain baseline ordering. Explicit register
-// edges keep the two WMMA groups on their barrier sides.
+// edges keep the two WMMA groups on their barrier sides. Both ds_loads share the stage [0, 29):
+// by the end of the batch the wait lands in (WMMA 16) the line is ceil(2 * 16 / 29) = 2, so the
+// second ds_load goes after one WMMA rather than behind a fill.
 TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_BarrierResetReusesLoopHeadDecision) {
     bb->addSuccessor(bb);
     StinkyInstruction* firstDs =
@@ -3699,7 +3701,7 @@ TEST_F(DAGSchedulerPassTest, WmmaFillAfterReset_BarrierResetReusesLoopHeadDecisi
         if (inst == secondDs) {
             sawSecondDs = true;
             EXPECT_TRUE(afterWait);
-            EXPECT_EQ(secondResetWmmas, 4);
+            EXPECT_EQ(secondResetWmmas, 1);
             break;
         }
         if (!isMatrixInstruction(*inst)) continue;
