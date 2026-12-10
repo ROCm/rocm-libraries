@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_frontend/Types.hpp>
@@ -8,6 +9,13 @@
 #include <hipdnn_frontend/attributes/GraphAttributes.hpp>
 #include <hipdnn_frontend/node/CustomOpNode.hpp>
 #include <hipdnn_frontend/node/PointwiseNode.hpp>
+
+#include "fake_backend/MockHipdnnBackend.hpp"
+
+#include <array>
+#include <optional>
+#include <unordered_map>
+#include <vector>
 
 using namespace hipdnn_frontend;
 using namespace hipdnn_frontend::graph;
@@ -27,7 +35,114 @@ std::shared_ptr<TensorAttributes> makeTensor(const std::string& name,
         .set_data_type(dtype);
     return tensor;
 }
+
+// Lowers a custom op that declares 4096 FLOPs against a mock backend that gives a chosen
+// answer to the declared FLOPs attribute, and records what it received.
+class TestCustomOpNodeCreateOperation : public ::testing::Test
+{
+protected:
+    std::shared_ptr<Mock_hipdnn_backend> _mockBackend;
+    std::array<char, 4> _fakeDescriptors{};
+    size_t _nextDescriptor = 0;
+
+    void SetUp() override
+    {
+        using ::testing::_;
+        using ::testing::Return;
+        _mockBackend = std::make_shared<Mock_hipdnn_backend>();
+        hipdnn_frontend::detail::IHipdnnBackend::setInstance(_mockBackend);
+        EXPECT_CALL(*_mockBackend, backendCreateDescriptor(_, _))
+            .WillRepeatedly(
+                [this](hipdnnBackendDescriptorType_t, hipdnnBackendDescriptor_t* descriptor) {
+                    *descriptor = reinterpret_cast<hipdnnBackendDescriptor_t>(
+                        std::addressof(_fakeDescriptors.at(_nextDescriptor++)));
+                    return HIPDNN_STATUS_SUCCESS;
+                });
+        EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
+            .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
+        EXPECT_CALL(*_mockBackend, backendFinalize(_))
+            .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
+        EXPECT_CALL(*_mockBackend, backendDestroyDescriptor(_))
+            .WillRepeatedly(Return(HIPDNN_STATUS_SUCCESS));
+    }
+
+    void TearDown() override
+    {
+        hipdnn_frontend::detail::IHipdnnBackend::resetInstance();
+        _mockBackend.reset();
+    }
+
+    struct Lowered
+    {
+        Error error;
+        size_t operations = 0;
+        std::optional<int64_t> received;
+    };
+
+    // Lowers the op; the backend answers `answer` when the declared FLOPs attribute is set.
+    Lowered lower(hipdnnStatus_t answer)
+    {
+        using ::testing::_;
+        Lowered result;
+        EXPECT_CALL(
+            *_mockBackend,
+            backendSetAttribute(
+                _, HIPDNN_ATTR_OPERATION_CUSTOM_OP_DECLARED_FLOPS_EXT, HIPDNN_TYPE_INT64, 1, _))
+            .WillRepeatedly([&result, answer](hipdnnBackendDescriptor_t,
+                                              hipdnnBackendAttributeName_t,
+                                              hipdnnBackendAttributeType_t,
+                                              int64_t,
+                                              const void* arrayOfElements) {
+                result.received = *static_cast<const int64_t*>(arrayOfElements);
+                return answer;
+            });
+
+        const GraphAttributes graphAttrs;
+        CustomOpAttributes attr;
+        attr.set_name("test_op")
+            .set_custom_op_id("example.my_add")
+            .set_outputs({makeTensor("output", 2, {2, 3}, DataType::FLOAT)})
+            .set_declared_flops(4096)
+            .set_compute_data_type(DataType::FLOAT);
+        const CustomOpNode node(std::move(attr), graphAttrs);
+
+        std::unordered_map<int64_t, hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor>
+            tensorDescs;
+        std::vector<hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor> operations;
+        result.error = node.create_operation(tensorDescs, operations);
+        result.operations = operations.size();
+        return result;
+    }
+};
 } // namespace
+
+TEST_F(TestCustomOpNodeCreateOperation, SendsDeclaredFlopsToTheBackend)
+{
+    const auto lowered = lower(HIPDNN_STATUS_SUCCESS);
+    EXPECT_TRUE(lowered.error.is_good()) << lowered.error.err_msg;
+    EXPECT_EQ(lowered.operations, 1u);
+    EXPECT_EQ(lowered.received, 4096);
+}
+
+// A backend built before the attribute answers NOT_SUPPORTED, whatever version it reports, so
+// the frontend logs, leaves the value out and the op still lowers.
+TEST_F(TestCustomOpNodeCreateOperation, BackendWithoutTheAttributeStillLowersTheOp)
+{
+    EXPECT_CALL(*_mockBackend, versionString()).WillRepeatedly(::testing::Return("0.5.0"));
+    const auto lowered = lower(HIPDNN_STATUS_NOT_SUPPORTED);
+    EXPECT_TRUE(lowered.error.is_good()) << lowered.error.err_msg;
+    EXPECT_EQ(lowered.operations, 1u);
+}
+
+// Only NOT_SUPPORTED is tolerated: any other failure still fails the lowering.
+TEST_F(TestCustomOpNodeCreateOperation, OtherBackendFailuresStillFail)
+{
+    EXPECT_CALL(*_mockBackend, getLastErrorString(::testing::_, ::testing::_))
+        .Times(::testing::AnyNumber());
+    const auto lowered = lower(HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(lowered.error.code, ErrorCode::HIPDNN_BACKEND_ERROR);
+    EXPECT_EQ(lowered.operations, 0u);
+}
 
 TEST(TestCustomOpNode, GetNodeName)
 {
@@ -190,6 +305,32 @@ TEST(TestCustomOpNode, PreValidateFailsWithNullInput)
 
     const auto err = node.pre_validate_node();
     EXPECT_EQ(err.code, ErrorCode::INVALID_VALUE);
+}
+
+TEST(TestCustomOpNode, PreValidateFailsWithNonPositiveDeclaredFlops)
+{
+    GraphAttributes graphAttrs;
+    graphAttrs.set_compute_data_type(DataType::FLOAT);
+
+    for(const int64_t declared : {int64_t{0}, int64_t{-1}})
+    {
+        SCOPED_TRACE(declared);
+        CustomOpAttributes attr;
+        attr.set_name("test_op")
+            .set_custom_op_id("example.my_add")
+            .set_outputs({makeTensor("output", 2, {2, 3}, DataType::FLOAT)})
+            .set_declared_flops(declared);
+        const CustomOpNode node(std::move(attr), graphAttrs);
+        EXPECT_EQ(node.pre_validate_node().code, ErrorCode::INVALID_VALUE);
+    }
+
+    CustomOpAttributes positive;
+    positive.set_name("test_op")
+        .set_custom_op_id("example.my_add")
+        .set_outputs({makeTensor("output", 2, {2, 3}, DataType::FLOAT)})
+        .set_declared_flops(1);
+    const CustomOpNode node(std::move(positive), graphAttrs);
+    EXPECT_EQ(node.pre_validate_node().code, ErrorCode::OK);
 }
 
 TEST(TestCustomOpNode, PreValidateFailsWithNullOutput)

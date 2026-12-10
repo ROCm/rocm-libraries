@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_grouped.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -454,6 +455,7 @@ static int make_f32_cfg(int idx,
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

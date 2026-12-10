@@ -274,6 +274,36 @@ st.func @adjacent_vgpr_msb_vmem() {
   v10 = "st.buffer_load_b32"(v1)
 }
 
+# A zero-byte .set between the setter and its VMEM user keeps them adjacent.
+# CHECK-LABEL: @adjacent_vgpr_msb_set_vmem
+# CHECK: buffer_load_b32
+# CHECK-NEXT: s_set_vgpr_msb"(1)
+# CHECK-NOT: s_wait_xcnt
+# CHECK: buffer_load_b32
+# CHECK-NOT: s_wait_xcnt
+st.func @adjacent_vgpr_msb_set_vmem() {
+^entry:
+  v9 = "st.buffer_load_b32"(v0)
+  "st.s_set_vgpr_msb"(1)
+  "st.asm_directive"(".set", "symA")
+  v10 = "st.buffer_load_b32"(v1)
+}
+
+# An .align may emit padding between the setter and the VMEM user, so they are not adjacent
+# and the setter needs the drain.
+# CHECK-LABEL: @vgpr_msb_align_vmem
+# CHECK: buffer_load_b32
+# CHECK-NEXT: s_wait_xcnt"(0)
+# CHECK-NEXT: s_set_vgpr_msb"(1)
+# CHECK-NOT: s_wait_xcnt
+st.func @vgpr_msb_align_vmem() {
+^entry:
+  v9 = "st.buffer_load_b32"(v0)
+  "st.s_set_vgpr_msb"(1)
+  "st.asm_directive"(".align", "16")
+  v10 = "st.buffer_load_b32"(v1)
+}
+
 # A scalar prefetch is SMEM-family, but it does not consume VGPR-MSB state.
 # It therefore cannot make an adjacent s_set_vgpr_msb safe while a replay
 # group is open. The drain belongs before the MSB setter, and also protects

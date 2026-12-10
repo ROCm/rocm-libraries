@@ -69,6 +69,33 @@ This table provides a high-level overview of the differences between cuDNN and h
 
 See the :ref:`dimension-layouts` section of the Operation Support doccument for operation-specifc hipDNN tensor layout details.
 
+Ragged (variable-length) tensors
+================================
+
+A ragged tensor takes its batch starts from a ragged-offset tensor, as in cuDNN:
+``TensorAttributes::set_ragged_offset`` binds the offsets. Batch ``b`` starts at
+``offset[b] * ragged_offset_multiplier`` elements. The default multiplier of 1 reads the
+offsets in elements, as cuDNN does, so cuDNN offset tables port unchanged. A larger
+multiplier, such as ``H*D``, lets a table of token offsets be bound directly.
+
+The caller must provide aligned sequence starts (documented in ``cudnn-frontend`` develop,
+``docs/operations/Attention.md``, after v1.33.0): every batch start must keep the tensor's
+declared alignment (16 bytes by default, see ``TensorAttributes::set_alignment``). The offset
+values are device data, so neither graph build nor execute validates them. A violation is
+undefined: wrong results without an error, or a fault.
+
+The FlyDSL and ASM SDPA forward engines additionally require the multiplier to equal the
+tensor's sequence stride: their kernels read the offsets as token counts (a ``cu_seqlens`` table)
+and scale them by the sequence stride themselves. The offsets give the sequence lengths only
+where no length tensor is bound: the FlyDSL engines read sequence b as ``seq_len[b]`` tokens from
+``offset[b]`` when both length tensors are bound (with ``seq_len_kv`` alone, the query lengths come
+from Q's table), and the ASM forward engine reads logical lengths from
+``cu_seq_len_q``/``cu_seq_len_kv`` when provided and uses the ragged offsets as batch start
+addresses. They decline element-unit (multiplier 1) ragged Q, K, V and O, and no hipDNN SDPA
+forward engine serves them today. The FlyDSL SDPA backward engines accept element-unit offsets
+(multiplier 1) as well as multipliers greater than 1 as a hipDNN extension under the precondition above
+(`SDPA ragged offsets in element units <https://github.com/ROCm/rocm-libraries/blob/develop/projects/hipdnn/docs/KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units>`__).
+
 Compile cuDNN frontend source with the compatibility layer
 ==========================================================
 
