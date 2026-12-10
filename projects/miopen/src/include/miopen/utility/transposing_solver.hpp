@@ -11,6 +11,9 @@
 #include <miopen/subbuffers.hpp>
 #include <miopen/tensor_layout.hpp>
 
+#include <memory>
+#include <mutex>
+
 namespace miopen {
 namespace solver {
 
@@ -160,13 +163,41 @@ struct UniversalTransposeSolver : TransposePseudoSolver
     ConvSolution GetSolution(const ExecutionContext& ctx,
                              const TransposeProblem& problem) const override
     {
+        return MakeSolution(ctx.GetStream(), problem.input);
+    }
+
+    static Invoker MakeLazyInvoker()
+    {
+        struct State
+        {
+            std::once_flag once;
+            Invoker invoker;
+        };
+
+        // Copies of this invoker must share the same preparation state.
+        return [state = std::make_shared<State>()](const Handle& handle,
+                                                   const AnyInvokeParams& any_params) {
+            std::call_once(state->once, [&] {
+                const auto& params = any_params.CastTo<TransposeInvokeParams>();
+                const auto sln     = MakeSolution(handle, params.in_desc);
+                // MakeSolution always installs the universal transpose factory.
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                state->invoker =
+                    handle.PrepareInvoker(*sln.invoker_factory, sln.construction_params);
+            });
+            state->invoker(handle, any_params);
+        };
+    }
+
+private:
+    static ConvSolution MakeSolution(const Handle& handle, const TensorDescriptor& input)
+    {
         auto sln = ConvSolution{};
 
         auto create_kernel = [&](const std::string& index_type) {
-            const auto tensor_space = problem.input.GetElementSize();
-            const auto cus          = ctx.GetStream().GetMaxComputeUnits();
-            auto build_params =
-                GetDataTypeKBP(problem.input.GetType(), ctx.GetStream().GetDeviceName());
+            const auto tensor_space = input.GetElementSize();
+            const auto cus          = handle.GetMaxComputeUnits();
+            auto build_params       = GetDataTypeKBP(input.GetType(), handle.GetDeviceName());
 
             constexpr std::size_t max_block_size = 256;
             const auto local_size                = max_block_size;
@@ -774,7 +805,7 @@ public:
     ProblemTensorTransposeGroup& operator=(ProblemTensorTransposeGroup&)  = delete;
     ProblemTensorTransposeGroup& operator=(ProblemTensorTransposeGroup&&) = delete;
 
-    ~ProblemTensorTransposeGroup()
+    void RunOutputs() const
     {
         MIOPEN_LOG_I2("Executing the output transpose");
         for(const auto& transpose : outputs)
@@ -1048,8 +1079,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
             };
 
             const auto transpose_problem = TransposeProblem{src_descriptor, layout.c_str(), to};
-            InvokerFactory transpose_invoker_factory =
-                add_transpose(UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
+            InvokerFactory transpose_invoker_factory;
 
             const auto labels = tensor_layout_get_default(src_descriptor.GetNumDims());
             if(!labels.empty() &&
@@ -1062,15 +1092,14 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                 {
                     const auto packed_factory =
                         add_transpose((*solver)->GetSolution(ctx, packed_problem));
-                    // Cached convolution invokers can be reused with different strides. Select
-                    // the packed-only kernel using both descriptors in the actual copy direction.
-                    auto out_strides = packed_problem.GetOutputDescriptor().GetStrides();
+                    // Select using the actual descriptors: a cached packed invoker can be
+                    // reused with padded tensors. Do not prepare the fallback on the packed path.
                     transpose_invoker_factory =
-                        [universal_factory = std::move(transpose_invoker_factory),
-                         packed_factory,
+                        [packed_factory,
                          in_strides  = packed_src.GetStrides(),
-                         out_strides = std::move(out_strides)](const std::vector<Kernel>& kernels) {
-                            return [universal = universal_factory(kernels),
+                         out_strides = packed_problem.GetOutputDescriptor().GetStrides()](
+                            const std::vector<Kernel>& kernels) {
+                            return [universal = UniversalTransposeSolver::MakeLazyInvoker(),
                                     packed    = packed_factory(kernels),
                                     in_strides,
                                     out_strides](const Handle& handle,
@@ -1085,6 +1114,9 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                         };
                 }
             }
+            if(!transpose_invoker_factory)
+                transpose_invoker_factory =
+                    add_transpose(UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
 
             (transpose.is_input ? in_transpose_ifs : out_transpose_ifs)
                 .emplace_back(transpose, std::move(transpose_invoker_factory));
@@ -1148,6 +1180,9 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                     const auto time = handle.GetKernelTime();
                     invoker(handle, Derived::ConvertForInnerSolver(transposed_params));
                     handle.AccumKernelTime(time);
+                    // Lazy output preparation can throw; run it outside the destructor and
+                    // only after a successful inner invocation.
+                    transposeGroup.RunOutputs();
                 };
             };
 

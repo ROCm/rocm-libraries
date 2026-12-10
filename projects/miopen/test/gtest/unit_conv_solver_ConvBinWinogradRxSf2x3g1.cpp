@@ -32,6 +32,9 @@
 #include "verify.hpp"
 #include "workspace.hpp"
 
+#include <future>
+#include <utility>
+
 namespace {
 
 auto GetConvTestCasesHalfFwd()
@@ -386,6 +389,8 @@ enum class ActivationPadding
     Output,
 };
 
+} // namespace
+
 using GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32 = testing::TestWithParam<ActivationPadding>;
 
 TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
@@ -430,27 +435,37 @@ TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
     const auto invoker =
         handle.PrepareInvoker(*solution.invoker_factory, solution.construction_params);
 
-    Workspace workspace;
-    workspace.resize(solver.GetWorkspaceSize(ctx, problem));
+    constexpr float sentinel    = -8192.0f;
+    constexpr std::size_t guard = 8;
+    const auto workspace_size   = solver.GetWorkspaceSize(ctx, problem);
+    const Workspace workspace{workspace_size};
     const auto weights_dev = handle.Write(weights.data);
 
-    const auto run = [&](ActivationPadding padding) {
-        SCOPED_TRACE(static_cast<int>(padding));
-        const auto runtime_problem  = make_problem(padding);
-        auto input                  = tensor<float>{runtime_problem.GetIn()};
-        auto reference              = tensor<float>{runtime_problem.GetOut()};
-        constexpr float sentinel    = -8192.0f;
-        constexpr std::size_t guard = 8;
+    struct Invocation
+    {
+        tensor<float> input;
+        tensor<float> reference;
+        miopen::Allocator::ManageDataPtr input_dev;
+        miopen::Allocator::ManageDataPtr output_dev;
+    };
+
+    const auto prepare_run = [&](const miopen::Handle& run_handle,
+                                 ActivationPadding padding,
+                                 std::size_t input_phase = 0) {
+        const auto runtime_problem = make_problem(padding);
+        auto input                 = tensor<float>{runtime_problem.GetIn()};
+        auto reference             = tensor<float>{runtime_problem.GetOut()};
         input.data.assign(input.data.size() + guard, sentinel);
         reference.data.assign(reference.data.size() + guard, sentinel);
 
         miopen::ford(2, 64, 6, 8)([&](auto n, auto c, auto h, auto w) {
             input(n, c, h, w) =
-                (static_cast<int>((13 * n + 11 * c + 7 * h + 3 * w) % 23) - 11) * 0.125f;
+                (static_cast<int>((13 * n + 11 * c + 7 * h + 3 * w + input_phase) % 23) - 11) *
+                0.125f;
         });
 
-        const auto input_dev  = handle.Write(input.data);
-        const auto output_dev = handle.Write(reference.data);
+        auto input_dev  = run_handle.Write(input.data);
+        auto output_dev = run_handle.Write(reference.data);
         cpu_convolution_forward(conv.GetSpatialDimension(),
                                 input,
                                 weights,
@@ -460,19 +475,30 @@ TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
                                 conv.GetConvDilations(),
                                 conv.GetGroupCount());
 
-        const miopen::ConvFwdTensors tensors{input.desc,
-                                             input_dev.get(),
-                                             weights.desc,
-                                             weights_dev.get(),
-                                             reference.desc,
-                                             output_dev.get()};
-        const miopen::conv::DataInvokeParams params{
-            tensors, workspace.ptr(), workspace.size(), conv.attribute.gfx90aFp16alt.GetFwd()};
-        invoker(handle, params);
-        handle.Finish();
+        return Invocation{
+            std::move(input), std::move(reference), std::move(input_dev), std::move(output_dev)};
+    };
 
-        EXPECT_EQ(handle.Read<float>(input_dev, input.data.size()), input.data);
-        const auto result = handle.Read<float>(output_dev, reference.data.size());
+    const auto make_params = [&](const Invocation& run,
+                                 const miopen::Allocator::ManageDataPtr& run_weights,
+                                 const Workspace& run_workspace) {
+        const miopen::ConvFwdTensors tensors{run.input.desc,
+                                             run.input_dev.get(),
+                                             weights.desc,
+                                             run_weights.get(),
+                                             run.reference.desc,
+                                             run.output_dev.get()};
+        return miopen::conv::DataInvokeParams{tensors,
+                                              run_workspace.ptr(),
+                                              run_workspace.size(),
+                                              conv.attribute.gfx90aFp16alt.GetFwd()};
+    };
+
+    const auto verify = [&](const miopen::Handle& run_handle, const Invocation& run) {
+        const auto& input     = run.input;
+        const auto& reference = run.reference;
+        EXPECT_EQ(run_handle.Read<float>(run.input_dev, input.data.size()), input.data);
+        const auto result = run_handle.Read<float>(run.output_dev, reference.data.size());
         std::vector<float> expected_values, actual_values;
         for(std::size_t i = 0; i < reference.data.size(); ++i)
         {
@@ -490,6 +516,71 @@ TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
         EXPECT_LT(miopen::rms_range(expected_values, actual_values),
                   80 * std::numeric_limits<float>::epsilon());
     };
+
+    const auto run = [&](ActivationPadding padding) {
+        SCOPED_TRACE(static_cast<int>(padding));
+        const auto invocation = prepare_run(handle, padding);
+        invoker(handle, make_params(invocation, weights_dev, workspace));
+        verify(handle, invocation);
+    };
+
+    if(GetParam() != ActivationPadding::None)
+    {
+        const int device = handle.GetDeviceId();
+        ASSERT_EQ(hipSetDevice(device), hipSuccess);
+
+        struct OwnedStream
+        {
+            hipStream_t stream = nullptr;
+            ~OwnedStream()
+            {
+                if(stream != nullptr)
+                    (void)hipStreamDestroy(stream);
+            }
+        } worker_stream, local_stream;
+        ASSERT_EQ(hipStreamCreateWithFlags(&worker_stream.stream, hipStreamNonBlocking),
+                  hipSuccess);
+        ASSERT_EQ(hipStreamCreateWithFlags(&local_stream.stream, hipStreamNonBlocking), hipSuccess);
+        const miopen::Handle worker_handle{worker_stream.stream};
+        const miopen::Handle local_handle{local_stream.stream};
+        const Workspace worker_workspace{workspace_size};
+        const Workspace local_workspace{workspace_size};
+        const auto worker_weights = worker_handle.Write(weights.data);
+        const auto local_weights  = local_handle.Write(weights.data);
+        const auto worker_run     = prepare_run(worker_handle, GetParam());
+        const auto local_run      = prepare_run(local_handle, GetParam(), 7);
+        worker_handle.Finish();
+        local_handle.Finish();
+        const auto worker_params = make_params(worker_run, worker_weights, worker_workspace);
+        const auto local_params  = make_params(local_run, local_weights, local_workspace);
+
+        // Both calls use the same cold fallback; the Input and Output cases exercise different
+        // fallback slots. The test thread is the second participant, so a worker launch failure
+        // cannot strand another worker at the rendezvous.
+        std::promise<void> ready, start;
+        auto ready_signal = ready.get_future();
+        auto start_signal = start.get_future();
+        auto worker       = std::async(std::launch::async, [&] {
+            const auto status = hipSetDevice(device);
+            ready.set_value();
+            start_signal.wait();
+            if(status == hipSuccess)
+                invoker(worker_handle, worker_params);
+            return status;
+        });
+        ready_signal.wait();
+        start.set_value();
+        invoker(local_handle, local_params);
+        ASSERT_EQ(worker.get(), hipSuccess);
+        {
+            SCOPED_TRACE("concurrent worker result");
+            verify(worker_handle, worker_run);
+        }
+        {
+            SCOPED_TRACE("concurrent test-thread result");
+            verify(local_handle, local_run);
+        }
+    }
 
     run(GetParam());
     // Exercise invoker reuse in both directions without depending on the cache-key representation.
@@ -509,5 +600,3 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          testing::Values(ActivationPadding::None,
                                          ActivationPadding::Input,
                                          ActivationPadding::Output));
-
-} // namespace

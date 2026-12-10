@@ -1,1 +1,1 @@
-* [Convolution] Fixed incorrect transposed Winograd results for NHWC tensors with padded strides.
+* [Convolution, Pooling] Fixed incorrect results for transposed Winograd convolution and backward pooling with padded channels-last strides.
