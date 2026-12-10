@@ -1725,7 +1725,7 @@ def test_a_schedule_that_cannot_serve_the_scheme_is_not_a_register_limit():
 def _order_items():
     """Instruction builders for a section with two scale registers (v3, v5), selector v9."""
     from rocisa.code import Label
-    from rocisa.container import DSModifiers, VOP3PModifiers, vgpr
+    from rocisa.container import DSModifiers, VOP3PModifiers, sgpr, vgpr
     from rocisa.enum import InstType
     from rocisa.instruction import DSLoadB32, MXMFMAInstruction, SWaitCnt, VPermB32
     return {
@@ -1737,6 +1737,9 @@ def _order_items():
         "fix3": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(9), comment=""),
         "fix5": lambda: VPermB32(dst=vgpr(5), src0=vgpr(5), src1=vgpr(5), src2=vgpr(9), comment=""),
         "other_perm": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(10), comment=""),
+        # v_perm_b32 of other code: a literal selector, and an sgpr selector with the index of the selector vgpr
+        "literal_perm": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(5), src2="0x00000000", comment=""),
+        "sgpr_perm": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(5), src2=sgpr(9), comment=""),
         "plainfix3": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(3), src2=vgpr(10), comment=""),
         "plainfix5": lambda: VPermB32(dst=vgpr(5), src0=vgpr(5), src1=vgpr(5), src2=vgpr(10), comment=""),
         "bad_fix": lambda: VPermB32(dst=vgpr(3), src0=vgpr(5), src1=vgpr(5), src2=vgpr(9), comment=""),
@@ -1767,6 +1770,8 @@ def _order_check(names):
     "wait fix3 mfma3 read3 fix5 mfma5 read5",              # a register is read again behind its last consumer
     "read3 read5 wait fix3 fix5 mfma3 label mfma5",
     "read3 read5 wait other_perm mfma3 mfma5",             # a v_perm_b32 with another selector is not a fix-up
+    "read3 read5 wait literal_perm mfma3 mfma5",           # ... nor one without a selector register
+    "read3 read5 sgpr_perm wait fix3 fix5 mfma3 mfma5",    # ... nor one whose selector is an sgpr of the same index
     "read3 read5 wait mfma3 mfma5",                        # no fix-up in this section (a copy that reuses the fixed dwords)
 ])
 def test_scale_fix_order_check_accepts(order):
@@ -1848,6 +1853,9 @@ def _fix_wait(names):
     ("read3 read5 wait fix3 fix5 mfma5 mfma3", ["s_nop 1"]),               # the later fix-up is consumed first
     ("read3 read5 wait fix3 mfma5 mfma3", ["s_nop 0"]),                    # an MFMA of another register counts as an instruction
     ("read3 read5 wait other_perm mfma3", []),                             # a v_perm_b32 with another selector is not tracked
+    ("read3 read5 wait literal_perm mfma3", []),                           # ... nor one without a selector register
+    ("read3 read5 wait sgpr_perm mfma3", []),                              # ... nor one whose selector is an sgpr
+    ("read3 read5 wait fix5 literal_perm sgpr_perm mfma5", []),            # they count as instructions
     ("read3 read5 wait mfma3 mfma5", []),                                  # a section without a fix-up is returned as it is
 ])
 def test_scale_fix_keeps_two_instructions_ahead_of_its_mfma(order, nops):
