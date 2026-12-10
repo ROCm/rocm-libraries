@@ -60,8 +60,8 @@ inline uint32_t mxSeedIndex(bool isMatrixA, int64_t batch, int64_t batchStride)
     return static_cast<uint32_t>((isMatrixA ? 0 : 1) + 3 * (batchStride == 0 ? 0 : batch));
 }
 
-// seedIndex (mxSeedIndex) salts the maf2_0 seed and, for maf1_0,
-// picks sin (A) or cos (B) and the batch's index offset batch * row * col; every other
+// seedIndex (mxSeedIndex) salts the maf2_0 and maf2_1 seeds and, for
+// maf1_0, picks sin (A) or cos (B) and the batch's index offset batch * row * col; every other
 // initMethod uses one fixed seed for all matrices and batches.
 // integer_exact supports fp8 and fp6 data.
 // Scale blocks always run along K, and a partial trailing K block gets its own scale, so the

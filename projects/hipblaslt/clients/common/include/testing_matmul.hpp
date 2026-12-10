@@ -1282,7 +1282,8 @@ inline std::string mx_initialization_unsupported_reason(hipblaslt_initialization
                                       Init::uniform_low_precision,
                                       Init::maf1_0,
                                       Init::maf2_0,
-                                      Init::maf2_0_unit_scale};
+                                      Init::maf2_0_unit_scale,
+                                      Init::maf2_1};
     if(std::find(modes.begin(), modes.end(), init) != modes.end()
        || (init == Init::integer_exact && integer_exact_mx_element_type(elementType)))
         return {};

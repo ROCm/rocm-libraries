@@ -33,6 +33,7 @@ set(HIPBLASLT_HOST_UNIT_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_maf2_0_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_k_along_columns_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_padded_ld_gtest.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/mxdatagen_maf2_1_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_index_case_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/yaml_conversion_gtest.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_log_gtest.cpp

@@ -130,7 +130,7 @@ void hipblaslt_init_device(ABC_dims                 ABC_dims,
                            size_t                   stride,
                            size_t                   batch_count,
                            int                      norm_dist_one_special_type = -1,
-                           // pointer-array batch index; only used by maf2_0 and maf1_0
+                           // pointer-array batch index; only used by maf1_0, maf2_0 and maf2_1
                            size_t batch_index = 0);
 
 /* ============================================================================================ */

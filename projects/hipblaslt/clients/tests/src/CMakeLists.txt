@@ -65,6 +65,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/relaunch_compare_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/host_memory_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/maf_init_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/maf2_1_init_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/uniform_check_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/w4a16_layout_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fp_emulation_gtest.cpp
