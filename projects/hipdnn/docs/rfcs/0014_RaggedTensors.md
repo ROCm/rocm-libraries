@@ -56,8 +56,10 @@ This RFC adds end-to-end ragged-tensor support:
    `alignment`, and `ragged_offset_multiplier` fields (wire-compatible
    per RFC 0005). `alignment` is a needed addition in its own right (and
    is cuDNN-compatible); it is bundled into the same schema change so
-   plugins update once to support both it and ragged tensors, though no
-   logic in this RFC consumes it. `ragged_offset_multiplier`, by
+   plugins update once to support both it and ragged tensors, though the
+   SDK types and this RFC's plan layer do not consume it; engines
+   check the declared `alignment` attribute and rely on the caller-side
+   start-alignment precondition described in [§4.2](#42-frontend-tensorattributes-additions). `ragged_offset_multiplier`, by
    contrast, is consumed by SDK logic and version-gated (see
    [§4.3](#43-flatbuffer-schema-additions)).
 3. **Backend** propagates the new fields through existing
@@ -319,10 +321,16 @@ bool has_ragged_offset_multiplier() const;              // != default
 *pointer* to the tensor's physical buffer (default `16`). It
 is introduced here only because doing so alongside the
 ragged-tensor schema changes lets plugins add support for both
-at once (see [§4.3](#43-flatbuffer-schema-additions)). Nothing in
-this RFC consumes `alignment`; it is carried through the frontend,
-flatbuffer, and backend but is otherwise unused by the
-ragged-tensor SDK types.
+at once (see [§4.3](#43-flatbuffer-schema-additions)). The
+ragged-tensor SDK types do not consume `alignment`; it is carried
+through the frontend, flatbuffer, and backend. For a ragged tensor it
+also applies to every batch start: batch `b` starts at
+`ragged_offset[b] * ragged_offset_multiplier` elements, and the caller
+must provide aligned sequence starts, so that start keeps the declared
+alignment. The offset values are device data, so an engine cannot
+validate them; a violation is undefined (wrong results without an
+error, or a fault), matching `cudnn-frontend` develop
+(`docs/operations/Attention.md`, after v1.33.0).
 
 **Frontend validation** (in `validate()`):
 
@@ -361,8 +369,10 @@ needed addition in its own right (kept consistent with cuDNN, see
 [§4.2](#42-frontend-tensorattributes-additions)); it is appended
 in the same change so that plugins make a single update to support
 both alignment and ragged tensors, rather than going through two
-separate rounds of schema evolution and version bumps. No code in
-this RFC reads it.
+separate rounds of schema evolution and version bumps. The SDK types
+and this RFC's plan layer do not read it; engines check the declared
+`alignment` attribute and rely on the caller-side start-alignment
+precondition ([§4.2](#42-frontend-tensorattributes-additions)).
 
 `ragged_offset_multiplier` differs from `alignment` on both counts: the
 SDK addressing path reads it ([§4.5](#45-data-sdk-shared-elements) item
@@ -385,7 +395,7 @@ requires the backend to detect ragged tensors in the graph
 `ragged_offset_multiplier` carries its own floor
 `K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION = "1.4.0"`, which **dominates**
 the ragged-tensor floor. `K_MAX_SUPPORTED_API_VERSION` was `"1.4.0"` when this feature
-landed; it is now `"1.6.0"`, the SDPA `cu_seq_len` floor (RFC 0008 §4.5).
+landed; it is now `"1.7.0"`, the SDPA backward extensions floor (RFC 0008 §4.5).
 It is surfaced by `GraphDescriptor::hasRaggedOffsetMultiplier()` (true
 when any tensor carries a non-default multiplier), which feeds
 `computeMinimumEnginePluginApiVersion` alongside the ragged flag.
@@ -404,8 +414,9 @@ Backend tensor descriptor mirrors the frontend additions: optional
 (`HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER` = 1311, INT64, default 1),
 exposed through existing get/set-attribute paths under new enum values
 in the hipDNN extension range. As on the frontend, `alignment` is
-carried through but unused here (see
-[§4.2](#42-frontend-tensorattributes-additions)); unlike `alignment`,
+carried through without being consumed by the backend or plan layer,
+while engines check the declared `alignment` attribute and rely on
+the caller-side start-alignment precondition ([§4.2](#42-frontend-tensorattributes-additions)); unlike `alignment`,
 `ragged_offset_multiplier` feeds the version gate
 ([§4.3](#43-flatbuffer-schema-additions)). No new `hipdnnBackend*` entry points,
 and the variant pack representation is unchanged: at execute time
@@ -660,8 +671,8 @@ These apply to both `RaggedTensor<T>` and
    padded layouts it can be smaller or larger
    ([§4.5.1](#451-worked-examples)).
    `alignment` does **not** enter either calculation: it
-   constrains the buffer *pointer*, not the buffer *size* (see
-   [§4.2](#42-frontend-tensorattributes-additions)).
+   constrains the buffer *pointer* and the batch starts, not the buffer
+   *size* (see [§4.2](#42-frontend-tensorattributes-additions)).
 7. **`isPacked()` returns `false`** for both new types. Note this
    *diverges* from the literal `Tensor<T>` convention
    `_packed = (elementCount == elementSpace)`: for a packed ragged
@@ -884,7 +895,7 @@ auto qRaggedOffset =
 qRaggedOffset->fillFromHost(myOffsetsHost);   // user-supplied values
 
 // 2. Allocate the ragged primary. The buffer is sized to exactly
-//    elementSpace elements; alignment plays no part (§4.2).
+//    elementSpace elements; alignment does not size the buffer (§4.2).
 //    The aux is passed as shared_ptr<ITensor>; the ragged tensor
 //    type-erases its element type at construction (§4.5 item 1).
 //    Form (a): let the ctor infer the size by reading
@@ -1125,7 +1136,7 @@ auto seqLenQ = _params.seqLenQTensor.has_value()
     : nullptr;
 
 // The view's buffer is exactly elementSpace elements;
-// alignment plays no part in sizing (§4.2). physicalElementCount
+// alignment does not size the buffer (§4.2). physicalElementCount
 // is inferred from the layout here (see §4.6 for passing it
 // explicitly). The primary's ragged_offset_multiplier, cached in
 // _params from the flatbuffer tensor field, scales the stored
@@ -1361,7 +1372,7 @@ a ragged `.bin` file holds exactly that many:
 physicalElementCount = elementSpace
 ```
 
-`alignment` does not enter this calculation (see
+`alignment` does not size the buffer (see
 [§4.5](#45-data-sdk-shared-elements) item 6); `elementCount()`
 on the resulting `RaggedTensor` is the number of live elements.
 
@@ -1515,8 +1526,12 @@ validator would only skip over this one value.
    `>= 0`. Applicability sees only graph attributes, not offset
    values; layouts that depend on the values are rejected when the
    tensor is built (bundle load), or with `std::invalid_argument` at
-   execute for callers passing raw pointers. The cuDNN frontend does
-   not validate ragged geometry; the divergence is recorded in
+   execute for callers passing raw pointers. Engines see the offset
+   values only as device data: the caller must provide aligned
+   sequence starts (each `offset[b] * multiplier` keeps the tensor's
+   declared alignment), engines cannot validate it, and a violation
+   is undefined (wrong results without an error, or a fault). The
+   cuDNN frontend does not validate ragged geometry; the divergence is recorded in
    `SdpaSemanticsRegister.md` SEM-026.
 9. **Paged K/V and ragged Max/Sum_exp.** The native ragged forward
    gate declines ragged Q over paged K/V and declines `Max` and

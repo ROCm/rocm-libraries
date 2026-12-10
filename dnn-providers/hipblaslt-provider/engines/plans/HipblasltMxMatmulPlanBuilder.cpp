@@ -337,7 +337,8 @@ bool isRowOrColumnMajor(const TensorWrapper& tensor)
            && (strides.back() == 1 || strides[strides.size() - 2] == 1);
 }
 
-// hipBLASLt's own restrictions for the VEC32_UE8M0 scale mode.
+// hipBLASLt's own restrictions for the MX block-scale modes the plan requests
+// (VEC32_UE8M0 for natural scales, BLK32_UE8M0_32_8_EXT for the gfx950 Tensile format).
 void checkHipblasltConstraints(
     const BlockScaleDequantizeAttributes& deqAttrA,
     const BlockScaleDequantizeAttributes& deqAttrB,
@@ -346,7 +347,7 @@ void checkHipblasltConstraints(
     const TensorWrapper& tC,
     const std::unordered_map<int64_t, const TensorAttributes*>& tensorMap)
 {
-    // Output C must be FP32, FP16, or BF16 (VEC32_UE8M0 Dtype restriction)
+    // Output C must be FP32, FP16, or BF16 (the MX output types hipBLASLt supports)
     static constexpr std::array<DT, 3> VALID_OUT_TYPES = {DT::FLOAT, DT::HALF, DT::BFLOAT16};
     if(std::find(VALID_OUT_TYPES.begin(), VALID_OUT_TYPES.end(), tC.dataType())
        == VALID_OUT_TYPES.end())
@@ -355,8 +356,8 @@ void checkHipblasltConstraints(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM, "MX matmul: output C must be FP32, FP16, or BF16");
     }
 
-    // Batch must be 1: hipBLASLt requires B==1 for VEC32_UE8M0, and there is no
-    // batch-stride attribute for the A/B scale pointers to advance per batch.
+    // Batch must be 1: hipBLASLt has no batch-stride attribute for the A/B scale
+    // pointers to advance per batch, in either scale mode.
     const auto& dimsA = tXA.dims();
     const auto& dimsB = tXB.dims();
     const auto& dimsC = tC.dims();
@@ -377,9 +378,10 @@ void checkHipblasltConstraints(
     checkNoBatch(dimsC, "C");
 
     // Layout: each MX operand must be a row- or column-major matrix and each scale a
-    // packed one. Scale order may differ from its operand's order; the plan then
-    // transposes it on device. The plan hands C to hipBLASLt as a row-major [M, N]
-    // matrix.
+    // packed one. Scale order may differ from its operand's order: with natural scales
+    // the plan then transposes that scale on the device; with a swizzled format the
+    // relayout kernel rewrites every scale. The plan hands C to hipBLASLt as a
+    // row-major [M, N] matrix.
     const auto tScaleA
         = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.scale_tensor_uid());
     const auto tScaleB
@@ -464,21 +466,37 @@ void checkHipblasltConstraints(
     }
 }
 
-/// The scale format for this device (see selectMxScaleFormat), checked against
-/// the operand layouts.
-MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
-                                 const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph)
+/// The layout rule of checkMxLayoutForScaleFormat() for the graph's MX inputs xA and xB.
+void checkMxLayoutForScaleFormat(const TensorWrapper& tXA,
+                                 const TensorWrapper& tXB,
+                                 MxScaleFormat scaleFormat)
 {
-    const auto scaleFormat = selectMxScaleFormat(handle);
-    checkMxLayoutForScaleFormat(graph, scaleFormat);
+    if(scaleFormat != MxScaleFormat::NATURAL && !mxOperandsKContiguous(tXA, tXB))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            std::string("MX matmul: scale format ") + toString(scaleFormat)
+                + " (hipBLASLt Tensile) needs K-contiguous A (row-major) and B (column-major); "
+                  "hipBLASLt has no MX kernel for other layouts (#13715)");
+    }
+}
+
+/// The scale format for this device and the MX inputs xA and xB (see
+/// mxScaleFormatFor), checked against their layouts.
+MxScaleFormat resolveScaleFormat(const HipdnnEnginePluginHandle& handle,
+                                 const TensorWrapper& tXA,
+                                 const TensorWrapper& tXB)
+{
+    const auto scaleFormat = selectMxScaleFormat(handle, tXA, tXB);
+    checkMxLayoutForScaleFormat(tXA, tXB, scaleFormat);
     return scaleFormat;
 }
 
 /// Run every applicability check in order. Plugin-specific limitations, compute
-/// types, and shape consistency are validated first; hipBLASLt's own
-/// VEC32_UE8M0 constraints are checked last. The current GPU's ability to run
-/// the MX GEMM is the authoritative gate and is enforced later when the plan
-/// constructor calls hipblasLtMatmulAlgoGetHeuristic.
+/// types, and shape consistency are validated first; hipBLASLt's own MX
+/// constraints are checked last. The current GPU's ability to run
+/// the MX GEMM is the authoritative gate and is enforced later when
+/// resolveMxPlanScaleFormat() calls hipblasLtMatmulAlgoGetHeuristic.
 void checkConstraints(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
                       const BlockScaleDequantizeAttributes& deqAttrA,
                       const BlockScaleDequantizeAttributes& deqAttrB,
@@ -498,6 +516,19 @@ void checkConstraints(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph
     checkHipblasltConstraints(deqAttrA, deqAttrB, tXA, tXB, tC, tensorMap);
 }
 
+MxResolvedPlanConfig
+    resolveMxPlanForAttrs(const HipdnnEnginePluginHandle& handle,
+                          const BlockScaleDequantizeAttributes& deqAttrA,
+                          const BlockScaleDequantizeAttributes& deqAttrB,
+                          const MatmulAttributes& matmulAttr,
+                          const std::unordered_map<int64_t, const TensorAttributes*>& tensorMap)
+{
+    const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
+    const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
+    return resolveMxPlanScaleFormat(
+        handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, resolveScaleFormat(handle, tXA, tXB));
+}
+
 /// Builds the plan for the resolved scale format. Constructing it runs
 /// hipblasLtMatmulAlgoGetHeuristic, the authoritative check that this GPU and
 /// hipBLASLt build have an MX GEMM kernel for the problem.
@@ -506,9 +537,11 @@ std::unique_ptr<MxMatmulPlan>
                const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph)
 {
     auto [deqAttrA, deqAttrB, matmulAttr] = getNodeAttrs(opGraph);
-    const auto scaleFormat = resolveScaleFormat(handle, opGraph);
-    return createMxMatmulPlan(
-        handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap(), scaleFormat);
+    const auto& tensorMap = opGraph.getTensorMap();
+    const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
+    const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
+    const auto scaleFormat = resolveScaleFormat(handle, tXA, tXB);
+    return createMxMatmulPlan(handle, deqAttrA, deqAttrB, matmulAttr, tensorMap, scaleFormat);
 }
 
 } // namespace
@@ -530,15 +563,7 @@ void checkMxLayoutForScaleFormat(const hipdnn_flatbuffers_sdk::flatbuffer_utilit
     const auto& tensorMap = graph.getTensorMap();
     const auto tXA = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrA.x_tensor_uid());
     const auto tXB = hipblaslt_utils::findTensorAttributes(tensorMap, deqAttrB.x_tensor_uid());
-    if(packedMxOrder(tXA, 1) != MxOrder::K_CONTIGUOUS
-       || packedMxOrder(tXB, 2) != MxOrder::K_CONTIGUOUS)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            std::string("MX matmul: scale format ") + toString(scaleFormat)
-                + " (hipBLASLt Tensile) needs K-contiguous A (row-major) and B (column-major); "
-                  "hipBLASLt has no MX kernel for other layouts (#13715)");
-    }
+    checkMxLayoutForScaleFormat(tXA, tXB, scaleFormat);
 }
 
 bool HipblasltMxMatmulPlanBuilder::isApplicable(
@@ -554,16 +579,20 @@ bool HipblasltMxMatmulPlanBuilder::isApplicable(
         // Graph-property checks above need no device; the arch query comes after them.
         REJECT_IF_WORKAROUND_ISSUE_9962(handle);
 
-        // The scale format depends on the device, so it is resolved (and the plan,
-        // which queries hipBLASLt, built) only after the graph-only checks above.
-        // No algorithm -> makeMxPlan throws -> the graph is reported unsupported
-        // here rather than failing later in buildPlan()/execute().
-        static_cast<void>(makeMxPlan(handle, opGraph));
+        // The scale format depends on the device and the MX input types and layouts,
+        // so it is resolved (and the kernel, which queries hipBLASLt, checked) only
+        // after the graph-only checks above.
+        // No usable kernel -> resolveMxPlanScaleFormat throws -> the graph is reported
+        // unsupported here rather than failing later in buildPlan()/execute(). No plan
+        // is built here, so nothing is compiled: a relayout compile failure must reach
+        // buildPlan() as an error, not "not applicable".
+        static_cast<void>(
+            resolveMxPlanForAttrs(handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap()));
         return true;
     }
     catch(const std::exception& e)
     {
-        HIPDNN_PLUGIN_LOG_INFO(e.what());
+        hipblaslt_utils::logApplicabilityFailure("MX matmul plan builder", opGraph, e);
         return false;
     }
 }
@@ -572,7 +601,9 @@ size_t HipblasltMxMatmulPlanBuilder::getWorkspaceSize(
     const HipdnnEnginePluginHandle& handle,
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph) const
 {
-    return makeMxPlan(handle, opGraph)->getWorkspaceSize(handle);
+    auto [deqAttrA, deqAttrB, matmulAttr] = getNodeAttrs(opGraph);
+    return mxMatmulWorkspaceSize(
+        resolveMxPlanForAttrs(handle, deqAttrA, deqAttrB, matmulAttr, opGraph.getTensorMap()));
 }
 
 void HipblasltMxMatmulPlanBuilder::buildPlan(

@@ -394,6 +394,7 @@ Otherwise, you test the old tree.
 | `--verification-mode`, `--vm` | `HIPDNN_TEST_VERIFICATION_MODE` | `auto` | How bundle output is checked; see [Verification modes](#verification-modes). |
 | `--validator` | `HIPDNN_TEST_VALIDATOR` | `auto` | Where the comparison runs: `auto` (follow the reference), `cpu`, `gpu`. |
 | `--reference-executor` | `HIPDNN_TEST_REFERENCE_EXECUTOR` | `cpu` | Reference for C++ graph tests only. |
+| `--reference-compute` | `HIPDNN_TEST_REFERENCE_COMPUTE` | `float` | Precision both reference executors (CPU and GPU) compute in for a node whose compute type is a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): `float` computes it in float, `graph` keeps the node's own compute type. Float, double, integer, boolean and unset compute types are never changed. Applies to bundle and C++ graph tests; `hipdnn_golden_data_tests` reads the env var. See [Compute precision](OperationSupport-GpuReferenceImpl.md#compute-precision). |
 | `--golden-data-dir`, `--gd` | `HIPDNN_TEST_GOLDEN_DATA_DIR` | `<exe>/../lib/integration-test-bundles/` | Bundle root. The path in the flag must exist. The binary does not check the path in the env var up front. |
 | `--no-bundles` | `HIPDNN_TEST_ALLOW_BUNDLES` | bundles on | Register only the C++ tests compiled into the binary. If the env var is set, it takes priority over the flag in either direction. |
 | `--enforce-support-claims[=true\|false]` | | on | Fail a test whose claim the engine breaks. See [Support-claim summary](#support-claim-summary). |
@@ -553,7 +554,8 @@ tests and `hipdnn_golden_data_tests`) writes its quick tier as an exclusion: `*`
 names with the marker `Device`, for example `TestGpuMatmulPlanPureDeviceFp32`), which
 compile GPU kernels. Therefore any other test without a tier prefix goes into quick. If
 the quick tier starts to time out, look for a large shape that has no prefix, or for a
-device test whose suite lacks the marker.
+device test whose suite lacks the marker. Standard takes the device tests except those
+instantiated with a `Comprehensive` prefix, which run in the comprehensive tier.
 
 `test_categories_gpu_ref.yaml` (for `hipdnn_gpu_ref_tests`) does the opposite: quick is
 an opt-in list (`Quick/*` plus a short list of named tests, one fp32 case per kernel
@@ -630,12 +632,13 @@ host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.
 
 **SDPA Philox dropout.** No reference can reproduce an engine's random stream, so a
-forward graph with `dropout_probability` is verified through its `rng_dump` output
+forward or backward graph with `dropout_probability` is verified through its `rng_dump` output
 ([SEM-015](../../../projects/hipdnn/docs/SdpaSemanticsRegister.md)). An engine that
 claims Philox dropout must write its keep mask (FLOAT, 1 = keep, 0 = drop) to
 `rng_dump`. The harness checks that every value is 0 or 1 and that the keep rate is
 within a 6-sigma binomial bound of `1 − p`. It then copies the mask into the reference
-run, which applies it as an explicit dropout mask, and compares every output except
+run, which applies it as an explicit dropout mask (scale `1 / (1 − p)`; the backward also
+scale_inv `1 − p`), and compares every output except
 `rng_dump`. Without `rng_dump` the references decline the graph. Golden data cannot
 verify Philox dropout.
 
