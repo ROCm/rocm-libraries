@@ -12591,7 +12591,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """
     if not self.states.overflowedResources:
       return
-    # A PostLoopStoreInNll kernel that overflows its registers must exit, not be dropped.
+    # A PostLoopStoreInNll kernel that overflows its registers must exit (library builds) or
+    # raise (tuning), never be dropped silently.
     # The pools only grow, so an overflow they already show would have reached the same exit
     # in judgeRegisterBudget had generation run to the end.
     self.exitOnPostLoopStoreInNllRegisterOverflow(self.vgprPool.size(), self.sgprPool.size())

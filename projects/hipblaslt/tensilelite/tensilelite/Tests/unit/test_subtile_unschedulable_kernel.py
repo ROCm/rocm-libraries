@@ -9,6 +9,7 @@ whole build or tuning run; it now raises UnschedulableKernelError, a
 RuntimeError that getSourceFileString turns into a per-kernel error code.
 """
 
+import copy
 import shutil
 from types import SimpleNamespace
 
@@ -59,7 +60,20 @@ def test_unschedulable_is_tolerated_by_get_source_file_string(monkeypatch):
     assert (errcode, code) == (-2, "")
 
 
-def test_unschedulable_candidate_codegen_reports_error():
+@pytest.fixture
+def restoreGlobals():
+    """Restore the process-global parameters assignGlobalParameters mutates."""
+    from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
+    from tensilelite.Common.ValidParameters import validParameters
+
+    saved = [(d, copy.deepcopy(dict(d))) for d in (globalParameters, validParameters, defaultSolution)]
+    yield
+    for d, snapshot in saved:
+        d.clear()
+        d.update(snapshot)
+
+
+def test_unschedulable_candidate_codegen_reports_error(restoreGlobals):
     """End to end: the real MIWaveTile 2x18 DepthU 256 PGR1 MXFP8 kernel is dropped."""
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.Common.Capabilities import makeIsaInfoMap

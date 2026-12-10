@@ -188,7 +188,7 @@ def test_write_benchmark_files_results_policy(
     )
     monkeypatch.setattr(bp, "copyStaticFiles", lambda *args: None)
     monkeypatch.setattr(bp, "HelperKernelObjectsMemo", lambda *args: lambda solution: [])
-    monkeypatch.setattr(bp, "KernelWriterAssembly", lambda *args: None)
+    monkeypatch.setattr(bp, "KernelWriterAssembly", lambda *args, **kwargs: None)
     monkeypatch.setattr(bp, "cmdLineArchsFor", lambda *args: ["gfx950"])
     monkeypatch.setattr(bp, "prepareSolutionsAndKernels", lambda *args, **kwargs: types.SimpleNamespace(poolSize=1, finish=lambda: None))
     def noObjects(build):

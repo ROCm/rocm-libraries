@@ -12,6 +12,7 @@ computation the scheduler uses.
 """
 
 import copy
+import shutil
 
 import pytest
 
@@ -68,6 +69,8 @@ def gfx950_iim():
     from tensilelite.Toolchain.Validators import validateToolchain
 
     cxx = validateToolchain("amdclang++")
+    if not cxx or not shutil.which(cxx):
+        pytest.skip("gfx950 assembly toolchain (amdclang++) unavailable")
     isa = gfxToIsa("gfx950")
     iim = makeIsaInfoMap([isa], cxx)
     if not iim[isa].asmCaps["SupportedISA"]:
@@ -81,6 +84,8 @@ def assembler():
     from tensilelite.Toolchain.Validators import validateToolchain, ToolchainDefaults
 
     cxx = validateToolchain("amdclang++")
+    if not cxx or not shutil.which(cxx):
+        pytest.skip("gfx950 assembly toolchain (amdclang++) unavailable")
     bundler = validateToolchain(ToolchainDefaults.OFFLOAD_BUNDLER)
     return makeAssemblyToolchain(cxx, bundler, "default").assembler
 
