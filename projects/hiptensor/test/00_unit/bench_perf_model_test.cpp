@@ -192,9 +192,9 @@ TEST(BenchColumns, HeaderAndSkippedRowHaveTheSameWidth)
     hiptensor::test::printBenchColumns(row, hiptensor::test::BenchReport{});
 
     auto commas = [](std::string const& s) { return std::count(s.begin(), s.end(), ','); };
-    EXPECT_EQ(commas(header.str()), 10);
-    EXPECT_EQ(commas(skipped.str()), 10);
-    EXPECT_EQ(commas(row.str()), 10);
+    EXPECT_EQ(commas(header.str()), 11);
+    EXPECT_EQ(commas(skipped.str()), 11);
+    EXPECT_EQ(commas(row.str()), 11);
 }
 
 TEST(BenchPermutationClass, Classes)
@@ -216,4 +216,111 @@ TEST(BenchReductionClass, Classes)
     EXPECT_EQ(reductionClass({0, 1, 2}, {0, 2}), "fastest-kept");
     EXPECT_EQ(reductionClass({0, 1, 2}, {1, 2}), "fastest-reduced");
     EXPECT_EQ(reductionClass({0, 1, 2}, {0, 1}, true), "fastest-reduced");
+}
+
+TEST(BenchFlush, CopyCount)
+{
+    using hiptensor::test::flushCopyCount;
+
+    // 1000 and 2000 bytes take 1024 and 2048 bytes each with the 256 byte alignment
+    std::vector<size_t> const bytes = {1000, 2000};
+
+    // Off: no batch count, no memory size
+    EXPECT_EQ(flushCopyCount(bytes, 1, 0, 0), 1u);
+
+    // A batch count is used as is, and wins over a memory size
+    EXPECT_EQ(flushCopyCount(bytes, 4, 0, 0), 4u);
+    EXPECT_EQ(flushCopyCount(bytes, 4, 1u << 20, 0), 4u);
+
+    // A memory size is divided by the aligned bytes of a call, rounded up
+    EXPECT_EQ(flushCopyCount(bytes, 1, 3072 * 3, 0), 3u);
+    EXPECT_EQ(flushCopyCount(bytes, 1, 3072 * 3 + 1, 0), 4u);
+
+    // Capped to 1 + the copies that fit in nine tenths of the free memory
+    EXPECT_EQ(flushCopyCount(bytes, 100, 0, 3072 * 20), 1u + 3072 * 18 / 3072);
+    EXPECT_EQ(flushCopyCount(bytes, 5, 0, 3072 * 20), 5u);
+
+    // No operands, no copies
+    EXPECT_EQ(flushCopyCount({}, 4, 0, 0), 1u);
+}
+
+TEST(BenchFlush, Options)
+{
+    using hiptensor::test::flushBatchCount;
+    using hiptensor::test::flushMemorySize;
+    using hiptensor::test::setFlush;
+
+    setFlush(0, 0);
+    EXPECT_EQ(flushBatchCount(), 1u); // at least one copy
+    setFlush(3, 1024);
+    EXPECT_EQ(flushBatchCount(), 3u);
+    EXPECT_EQ(flushMemorySize(), 1024u);
+    setFlush(1, 0);
+}
+
+TEST(BenchFlush, Align)
+{
+    using hiptensor::test::flushAlign;
+    EXPECT_EQ(flushAlign(0), 0u);
+    EXPECT_EQ(flushAlign(1), 256u);
+    EXPECT_EQ(flushAlign(256), 256u);
+    EXPECT_EQ(flushAlign(257), 512u);
+}
+
+TEST(BenchFlush, RotatingBuffersHoldTheOperands)
+{
+    int devices = 0;
+    if(hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
+    {
+        GTEST_SKIP() << "no GPU";
+    }
+
+    // Two operands of sizes that are not multiples of the 256 byte alignment
+    std::vector<std::vector<uint8_t>> host
+        = {std::vector<uint8_t>(1000), std::vector<uint8_t>(300)};
+    std::vector<std::pair<void*, size_t>> operands;
+    for(size_t i = 0; i < host.size(); ++i)
+    {
+        for(size_t j = 0; j < host[i].size(); ++j)
+        {
+            host[i][j] = static_cast<uint8_t>(i * 7 + j * 13);
+        }
+        void* device = nullptr;
+        ASSERT_EQ(hipMalloc(&device, host[i].size()), hipSuccess);
+        ASSERT_EQ(hipMemcpy(device, host[i].data(), host[i].size(), hipMemcpyHostToDevice),
+                  hipSuccess);
+        operands.push_back({device, host[i].size()});
+    }
+
+    {
+        // 5 copies exercise the doubling copy loop (1, then 2, then 1 copy)
+        hiptensor::test::RotatingBuffers rotating(operands, 5);
+        ASSERT_EQ(rotating.copies(), 5u);
+        for(size_t call = 0; call < 10; ++call)
+        {
+            for(size_t i = 0; i < operands.size(); ++i)
+            {
+                void* copy = rotating.get(i, call);
+                EXPECT_EQ(reinterpret_cast<uintptr_t>(copy) % 256, 0u);
+                EXPECT_EQ(copy == operands[i].first, call % 5 == 0);
+
+                std::vector<uint8_t> back(host[i].size());
+                ASSERT_EQ(hipMemcpy(back.data(), copy, back.size(), hipMemcpyDeviceToHost),
+                          hipSuccess);
+                EXPECT_EQ(back, host[i]) << "operand " << i << ", call " << call;
+            }
+        }
+    }
+
+    {
+        // One copy is the operands themselves
+        hiptensor::test::RotatingBuffers rotating(operands, 1);
+        EXPECT_EQ(rotating.copies(), 1u);
+        EXPECT_EQ(rotating.get(1, 3), operands[1].first);
+    }
+
+    for(auto& operand : operands)
+    {
+        EXPECT_EQ(hipFree(operand.first), hipSuccess);
+    }
 }
