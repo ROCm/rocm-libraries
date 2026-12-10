@@ -314,6 +314,41 @@ class TestState:
         sentinel = object()
         assert state(sentinel) is sentinel
 
+    def test_exact_primitives_and_none(self):
+        assert state(None) is None
+        assert state(True) is True
+        assert state(False) is False
+        assert state(42) == 42
+        assert state(3.5) == 3.5
+        assert state("abc") == "abc"
+
+    def test_subclasses_with_state_hook_are_not_bypassed(self):
+        class CustomInt(int):
+            def state(self):
+                return f"int:{int(self)}"
+
+        class CustomDict(dict):
+            def state(self):
+                return {"custom": len(self)}
+
+        class CustomList(list):
+            def state(self):
+                return ["custom", len(self)]
+
+        assert state(CustomInt(7)) == "int:7"
+        assert state(CustomDict(a=1, b=2)) == {"custom": 2}
+        assert state(CustomList([1, 2, 3])) == ["custom", 3]
+
+    def test_list_child_type_error_returns_original_list_while_dict_propagates(self):
+        class BadChild:
+            def state(self):
+                raise TypeError("bad child")
+
+        items = [BadChild()]
+        assert state(items) is items
+        with pytest.raises(TypeError, match="bad child"):
+            state({"k": BadChild()})
+
 
 class TestStateKeyOrdering:
     def test_ordering_and_equality(self):

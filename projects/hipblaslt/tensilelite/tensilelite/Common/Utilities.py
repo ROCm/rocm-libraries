@@ -542,7 +542,21 @@ except ImportError:
     tqdm = iterate_progress
 
 
+_STATE_PRIMITIVE_TYPES = frozenset((str, int, float, bool, type(None)))
+
+
 def state(obj):
+    t = type(obj)
+    if t in _STATE_PRIMITIVE_TYPES:
+        return obj
+    if t is dict:
+        return {k: state(v) for k, v in obj.items()}
+    if t is list:
+        try:
+            return [state(i) for i in obj]
+        except TypeError:
+            return obj
+
     if hasattr(obj, "state"):
         return obj.state()
 
