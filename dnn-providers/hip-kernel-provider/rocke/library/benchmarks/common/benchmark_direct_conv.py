@@ -326,10 +326,12 @@ def parse_miopen_cmd_direct(cmd: str):
     # computes with per-axis padding: the shapes of PER_AXIS_PAD_VARIANTS
     # (kernels.conv.direct_variants), which the cache selection checks per
     # variant. Every other problem keeps one padding for both axes. The
-    # native-NCHW forward and dgrad (also strided) join that list; the
-    # wgrad stays on one padding.
+    # native-NCHW forward and dgrad (also strided) join that list, and the
+    # native-NCHW depthwise forward (any stride); the wgrad stays on one
+    # padding.
     pad_w_ok = (
         (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
+        or (miopen_args.forw == 1 and cpg == 1 and kpg == 1 and not dilated)
         or (
             miopen_args.forw == 1 and groups == 1 and (sH == 1 or one_d) and not dilated
         )

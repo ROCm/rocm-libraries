@@ -44,6 +44,7 @@ from kernels.conv.direct_variants import (
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
     DIRECT_NCHW_WGRAD,
+    DIRECT_NCHW_DW_FWD,
     variant_layout,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     direct_spec_takes_target_wave,
@@ -1756,6 +1757,45 @@ _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
 }
 
 
+# Depthwise forward of the native-NCHW layout (direct_nchw_dw_fwd: one
+# channel per group, every (n, c) plane contiguous, VALU). Its binaries serve
+# any extent, batch, channel count and alignment, so a caps row carries only a
+# few workgroup geometries -- (tile_h, tile_w, rows, vec, planes) -- for the
+# plane sizes of the corpus: one big tile for the 48..128-wide planes, then
+# 4 / 8 / 32 planes of a 16x32 / 16x16 / 8x8 tile for the 24..32, 14..16 and
+# 7..8 ones. The rarer rows ("valid" 7x7 on 7x7 planes, 11x11, the 1-D 1x31
+# with its column padding) take the one or two geometries their shapes fit.
+_DW_GEOMS = {
+    "big": (32, 64, 2, 4, 1),
+    "mid": (16, 32, 2, 4, 4),
+    "small": (16, 16, 2, 4, 8),
+    "tiny": (8, 8, 2, 4, 32),
+    "dot": (1, 4, 1, 4, 64),
+    "row256": (1, 256, 1, 4, 4),
+    "row128": (1, 128, 1, 4, 8),
+}
+_DW_MAIN = ("big", "mid", "small", "tiny")
+_NCHW_DW_CAPS: Tuple[Tuple["DirectCaps", Tuple[str, ...]], ...] = tuple(
+    (DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=1, kpg=1), _DW_MAIN)
+    for k, s in ((3, 1), (3, 2), (5, 1), (5, 2), (7, 1))
+) + (
+    (DirectCaps(KH=7, PAD=0, stride=1, cpg=1, kpg=1), ("tiny", "dot")),
+    (DirectCaps(KH=11, PAD=5, stride=1, cpg=1, kpg=1), ("big", "mid")),
+    (
+        DirectCaps(KH=1, PAD=0, stride=1, cpg=1, kpg=1, kw=31, pad_w=15),
+        ("row256", "row128"),
+    ),
+)
+
+
+def _nchw_dw_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
+    """The workgroup geometries of a direct_nchw_dw_fwd caps row."""
+    names = next((g for row, g in _NCHW_DW_CAPS if row == caps), _DW_MAIN)
+    for name in names:
+        th, tw, rows, vec, planes = _DW_GEOMS[name]
+        yield dict(tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes)
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
     """The ``w_tail``, the ``c_tail``, the small-channel then the grouped
     knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
@@ -1871,6 +1911,10 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # The 7x7 stride-2 stem: small-channel binaries only.
         + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_WGRAD],
     ),
+    # Native-NCHW depthwise forward (groups == C, one channel per group,
+    # C/N/extents runtime): a VALU stencil per (n, c) plane, any padding
+    # (per-axis too), stride 1 or 2 (DirectNchwDwFwdSpec.validate).
+    DIRECT_NCHW_DW_FWD: ("fwd", tuple(row for row, _ in _NCHW_DW_CAPS)),
     # Depthwise forward: square odd filters 3..11, stride 1 and 2, plus the
     # large stride-1 filters.
     # The weight-preloading kernel holds KH*KW taps per lane, so 31x31 does
@@ -3130,6 +3174,8 @@ def _knob_grid(
         yield dict(lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
         # W % 8 != 0 binaries (w_tail) of this row.
         yield from _nchw_tail_knobs(variant, caps)
+    elif variant == DIRECT_NCHW_DW_FWD:
+        yield from _nchw_dw_knobs(caps)
     elif variant == DIRECT_NCHW_DGRAD:
         if caps in _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)

@@ -1759,6 +1759,30 @@ knob but `w_tail` / `c_tail` / `c_mask` / `grouped` (not mirrored yet); the byte
 `library/tests/parity/conv_direct_nchw_dgrad_emit.{c,py}`, the GPU numeric
 test `library/tests/test_conv_direct_nchw_dgrad.py`.
 
+## Direct Depthwise Forward, Native NCHW (gfx950)
+
+`library/kernels/common/conv_direct_nchw_dw_fwd.py`, spec
+`DirectNchwDwFwdSpec`, builder `build_direct_conv_nchw_dw_fwd`. AOT-buildable,
+**Python only** (no C++ twin, no parity emitter yet) and **not wired into
+runtime dispatch**; reach it through the AOT sweep (variant
+`direct_nchw_dw_fwd`). Depthwise only (`groups == C`, one input and one output
+channel per group), fp16 / bf16, stride 1 or 2, no dilation, any padding (the
+column padding may differ from the row padding).
+
+Each `(n, c)` plane of X and Y is contiguous in NCHW, so the kernel is a VALU
+stencil (fp32 accumulate): a workgroup owns `planes` planes and one
+`tile_h x tile_w` output tile of each, stages each plane's input window and
+taps in LDS as fp32 (16-bit loads masked per element by the out-of-bounds
+offset, so any extent and alignment is exact), and each thread computes
+`rows x vec` outputs from 16-byte LDS reads, stored one masked element at a
+time. Kernargs are the direct-conv forward block (W is torch's `[C][1][KH][KW]`
+as is); batch, channels and extents are runtime, so one binary serves every
+shape of its caps row. The AOT grid is `_NCHW_DW_CAPS` (3x3 / 5x5 stride 1
+and 2, 7x7 stride 1 "same" and "valid", 11x11, the 1-D 1x31) times a few
+workgroup geometries (`_DW_GEOMS`). Host test
+`library/tests/test_conv_direct_nchw_dw_fwd.py` (executes the builder on a
+numpy model of one workgroup; its GPU case compares with torch).
+
 ## Direct Wgrad, Native NCHW (gfx950)
 
 `library/kernels/common/conv_direct_nchw_wgrad.py`, spec `DirectNchwWgradSpec`,

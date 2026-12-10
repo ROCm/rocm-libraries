@@ -85,9 +85,11 @@ def _problem(**kw) -> DirectConvProblem:
 # The flattened-pixel MFMA forward (gfx950) indexes its im2col by output pixel
 # and takes any padding, stride and dilation.
 # The native-NCHW forward bounds its tiles by the runtime output extents (any
-# padding with a halo of at most 8 columns).
+# padding with a halo of at most 8 columns), and so does the native-NCHW
+# depthwise forward (any padding: its window loads are masked per element).
 _PADDING_GENERIC_FWD = {
     "direct_nchw_fwd",
+    "direct_nchw_dw_fwd",
     "direct_depthwise_col",
     "direct_fwd_flex_mfma",
     "direct_fwd_smallc_mfma",
@@ -1293,13 +1295,15 @@ def test_nongrouped_only_serves_one_group(cache):
 def test_depthwise_forward_offers_col_alongside_preload(cache):
     same = _problem(groups=64, cpg=1, kpg=1, KH=5, KW=5, PAD=2, stride=2)
     plans, _ = dks.direct_plans(cache, same, "fwd", _ARCH)
-    # groups == wave_size still leaves the spatial kernel one column per wave.
+    # groups == wave_size still leaves the spatial kernel one column per wave;
+    # the native-NCHW depthwise forward serves it too.
     assert _variants(plans) == {
         "direct_depthwise",
         "direct_depthwise_spatial",
         "direct_depthwise_col",
         "direct_depthwise_tiled",
         "direct_depthwise_win",
+        "direct_nchw_dw_fwd",
     }
     other = _problem(groups=64, cpg=1, kpg=1, KH=5, KW=5, PAD=0, stride=2)
     plans, _ = dks.direct_plans(cache, other, "fwd", _ARCH)

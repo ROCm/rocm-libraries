@@ -1,0 +1,542 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Native-NCHW depthwise forward direct convolution (gfx950, VALU, stride 1/2).
+
+Depthwise (``groups == C``, one input and one output channel per group) in
+NCHW: every ``(n, c)`` plane of ``X`` and ``Y`` is contiguous, so the
+convolution is a 2-D stencil per plane with that channel's ``KH x KW`` taps.
+There is no channel reduction for an MFMA to do; the kernel is scalar FMA
+(fp32 accumulate) and, at the corpus shapes, memory bound.
+
+AOT-buildable like the other native-NCHW families (variant
+``"direct_nchw_dw_fwd"`` in ``kernels/conv/direct_variants.py`` /
+``kernels/conv/direct_aot_jobs.py``), not dispatch-wired, Python only (no C++
+mirror yet).
+
+* **Work split**: a workgroup owns ``planes`` consecutive ``(n, c)`` planes
+  (plane index ``n * C + c``) and one ``tile_h x tile_w`` output tile of
+  each; the 1-D grid walks the tiles of a plane group fastest, so the
+  workgroups that share a halo run together. A thread computes ``rows x
+  vec`` outputs (``vec`` consecutive columns of ``rows`` consecutive rows).
+* **Staging**: the input window of every plane, ``(tile_h-1)*S + KH`` rows of
+  ``(tile_w-1)*S + KW`` columns from input row ``oy0*S - PAD`` and column
+  ``ox0*S - PAD_W``, is loaded element by element (16-bit buffer loads,
+  coalesced along ``w``), widened to fp32 and written to LDS (``[plane][row]
+  [col]``, row stride :attr:`DirectNchwDwFwdSpec.row_stride`). Every element
+  outside the image -- the padding, the right / bottom edge, a plane past
+  ``N * C`` -- takes the out-of-bounds offset and reads zero, so the window
+  is exact for any extent, padding and alignment (no ``W % 8`` rule, no tail
+  binaries). The window's columns are cut into at most two segments
+  (:func:`_col_segments`: a power-of-two body and the halo remainder), each
+  with its own lane mapping, so the halo columns do not cost a whole load
+  pass per row.
+* **Taps**: the plane's channel taps are staged in LDS too (fp32, ``KH*KW``
+  padded to a multiple of 4 per plane) and read into registers once.
+* **Compute**: per window row the thread reads its ``(vec-1)*S + KW``
+  columns as 16-byte LDS reads and runs every tap of the filter row that
+  lands on each of its output rows. The row stride is chosen to keep those
+  reads bank-conflict free (:func:`read_conflict_ways`).
+* **Epilogue**: one masked 16-bit store per output (any ``Wo``).
+
+Kernargs: the direct-conv forward ABI (:func:`emit_direct_params`), ``A`` = X
+(NCHW), ``B`` = W (``[C][1][KH][KW]``, torch's KCYX as is), ``D`` = Y (NCHW);
+launch values from ``ConvArgs.from_problem(problem, direction="fwd")``. Batch,
+channels and extents are runtime (``p_N``, ``p_total_c``, ``p_Hi`` / ``p_Wi``,
+``p_Ho`` / ``p_Wo``); the filter, stride and paddings are baked.
+
+The depthwise dgrad of stride 1 is this kernel on dY with the filter rotated
+by 180 degrees and the paddings ``KH-1-PAD`` / ``KW-1-PAD_W`` (a weight-read
+flag); stride-2 dgrad needs the scatter (phase) form and wgrad a per-channel
+reduction over ``N*Ho*Wo`` -- neither is built here.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import List, Tuple
+
+from rocke.core.ir import F32, IRBuilder, KernelDef, Value
+from rocke.helpers.spec import ceil_div
+
+from kernels.common.conv_direct_grouped import (
+    DirectConvProblem,
+    _io_type,
+    _scalar_load,
+    _scalar_store,
+    emit_direct_params,
+)
+
+_DTYPES = ("fp16", "bf16")
+_OOB_BASE = 0x7F000000
+_V = 4  # fp32 elements of one 16-byte LDS read
+_MAX_TAPS = 128  # taps held in registers per thread
+_MAX_ACC = 64  # accumulators per thread
+
+
+def _pow2_ceil(x: int) -> int:
+    v = 1
+    while v < x:
+        v *= 2
+    return v
+
+
+def _col_segments(width: int, wave: int) -> Tuple[Tuple[int, int, int], ...]:
+    """The window's columns as ``(start, width, lanes per row)`` segments.
+
+    The body is the widest multiple of the wave (or, below a wave, the widest
+    power of two) that fits; the remainder (the halo) gets a power-of-two lane
+    count of its own, so its few columns of many rows share one load.
+    """
+    if width >= wave:
+        body = width - width % wave
+    else:
+        body = 1
+        while body * 2 <= width:
+            body *= 2
+    segs = [(0, body, min(wave, body))]
+    rest = width - body
+    if rest:
+        segs.append((body, rest, _pow2_ceil(rest)))
+    return tuple(segs)
+
+
+@dataclass(frozen=True)
+class DirectNchwDwFwdSpec:
+    """One native-NCHW depthwise forward configuration.
+
+    ``tile_h x tile_w`` outputs of ``planes`` planes per workgroup; ``rows x
+    vec`` outputs per thread.
+    """
+
+    problem: DirectConvProblem
+    name: str = "conv_direct_nchw_dw_fwd"
+
+    tile_h: int = 16
+    tile_w: int = 32
+    rows: int = 2
+    vec: int = 4
+    planes: int = 4
+    wave_size: int = 64
+    waves_per_eu: int = 0
+
+    # ---- derived ----------------------------------------------------------
+
+    @property
+    def S(self) -> int:
+        return self.problem.stride
+
+    @property
+    def threads_per_row(self) -> int:
+        return self.tile_w // self.vec
+
+    @property
+    def threads_per_plane(self) -> int:
+        return (self.tile_h // self.rows) * self.threads_per_row
+
+    @property
+    def threads_per_block(self) -> int:
+        return self.planes * self.threads_per_plane
+
+    @property
+    def n_waves(self) -> int:
+        return self.threads_per_block // self.wave_size
+
+    @property
+    def win_h(self) -> int:
+        return (self.tile_h - 1) * self.S + self.problem.KH
+
+    @property
+    def win_w(self) -> int:
+        return (self.tile_w - 1) * self.S + self.problem.KW
+
+    @property
+    def seg(self) -> int:
+        """Window columns one thread reads per row."""
+        return (self.vec - 1) * self.S + self.problem.KW
+
+    @property
+    def seg_reads(self) -> int:
+        return ceil_div(self.seg, _V)
+
+    @property
+    def row_tasks(self) -> int:
+        return self.planes * self.win_h
+
+    @property
+    def taps(self) -> int:
+        return self.problem.KH * self.problem.KW
+
+    @property
+    def w_stride(self) -> int:
+        return ceil_div(self.taps, _V) * _V
+
+    @property
+    def row_stride(self) -> int:
+        """LDS fp32 elements per window row: wide enough for the last
+        thread's 16-byte reads, then the conflict-free choice (mod 64)."""
+        return _row_stride(self)
+
+    @property
+    def lds_x_elems(self) -> int:
+        # + one 16-byte dump slot for the staging lanes past a row.
+        return self.row_tasks * self.row_stride + _V
+
+    @property
+    def lds_w_elems(self) -> int:
+        return self.planes * self.w_stride + _V
+
+    @property
+    def lds_bytes(self) -> int:
+        return 4 * (self.lds_x_elems + self.lds_w_elems)
+
+    @property
+    def acc_vgprs(self) -> int:
+        return self.rows * self.vec
+
+    # Host-side contract shared with the native-NCHW forward (harness / plan).
+    @property
+    def weight_c_align(self) -> int:
+        return 1
+
+    @property
+    def split_c(self) -> int:
+        return 1
+
+    @property
+    def workspace_bytes(self) -> int:
+        return 0
+
+    def grid(self) -> Tuple[int, int, int]:
+        p = self.problem
+        n = (
+            ceil_div(p.Wo, self.tile_w)
+            * ceil_div(p.Ho, self.tile_h)
+            * ceil_div(p.N * p.total_c, self.planes)
+        )
+        return (n, 1, 1)
+
+    def launch_geometry(self):
+        return self.grid(), (self.threads_per_block, 1, 1)
+
+    def kernel_name(self) -> str:
+        from rocke.helpers.spec import kernel_name_join
+
+        p = self.problem
+        return kernel_name_join(
+            self.name,
+            f"f{p.KH}x{p.KW}s{p.stride}p{p.PAD}"
+            + (f"q{p.PAD_W}" if p.PAD_W != p.PAD else ""),
+            f"t{self.tile_h}x{self.tile_w}",
+            f"r{self.rows}v{self.vec}",
+            f"pl{self.planes}",
+            f"wpe{self.waves_per_eu}" if self.waves_per_eu else "",
+            "bf16" if p.dtype == "bf16" else "",
+        )
+
+    def validate(self) -> None:
+        p = self.problem
+        if p.dtype not in _DTYPES:
+            raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
+        if p.cpg != 1 or p.kpg != 1:
+            raise ValueError(
+                f"depthwise (1 input and 1 output channel per group) only "
+                f"(cpg {p.cpg}, kpg {p.kpg})"
+            )
+        if p.is_dilated:
+            raise ValueError("dilation is not supported")
+        if p.stride not in (1, 2):
+            raise ValueError(f"stride {p.stride} not supported (1 or 2)")
+        if p.PAD < 0 or p.PAD_W < 0:
+            raise ValueError("negative padding")
+        if p.Ho < 1 or p.Wo < 1:
+            raise ValueError("empty output")
+        if self.vec not in (4, 8):
+            raise ValueError("vec must be 4 or 8 (whole 16-byte LDS reads)")
+        if self.rows not in (1, 2, 4):
+            raise ValueError("rows must be 1, 2 or 4")
+        if self.tile_h < 1 or self.tile_h % self.rows:
+            raise ValueError("tile_h must be a positive multiple of rows")
+        if self.tile_w < 1 or self.tile_w % self.vec:
+            raise ValueError("tile_w must be a positive multiple of vec")
+        if self.planes < 1:
+            raise ValueError("planes must be >= 1")
+        if self.threads_per_block % self.wave_size:
+            raise ValueError("threads per block must be whole waves")
+        if self.threads_per_block > 1024:
+            raise ValueError("too many threads")
+        if self.waves_per_eu < 0:
+            raise ValueError("waves_per_eu must be >= 0")
+        if self.taps > _MAX_TAPS:
+            raise ValueError(f"{self.taps} taps exceed {_MAX_TAPS} registers")
+        if self.acc_vgprs > _MAX_ACC:
+            raise ValueError(f"{self.acc_vgprs} accumulators exceed {_MAX_ACC}")
+        eb = 2
+        big = max(
+            eb * p.N * p.total_c * p.H * p.W,
+            eb * p.N * p.total_c * p.Ho * p.Wo,
+            eb * p.total_c * self.taps,
+        )
+        if big > _OOB_BASE:
+            raise ValueError("tensors must fit below the masked-access offset")
+
+
+def is_valid_direct_nchw_dw_fwd_spec(spec: DirectNchwDwFwdSpec, arch: str = "gfx950"):
+    from rocke.core.arch import ArchTarget
+
+    try:
+        target = ArchTarget.from_gfx(arch)
+        spec.validate()
+        if spec.wave_size != target.wave_size:
+            return False, "wave size mismatch"
+        if spec.threads_per_block > target.max_threads_per_block:
+            return False, "too many threads for arch"
+        if not target.fits_lds(spec.lds_bytes):
+            return (
+                False,
+                f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B",
+            )
+    except (ValueError, KeyError) as e:
+        return False, str(e)
+    return True, "ok"
+
+
+# ---------------------------------------------------------------------------
+# LDS bank-conflict model of the window reads (gfx950 ds_read_b128)
+# ---------------------------------------------------------------------------
+
+
+def _read_ways(spec: DirectNchwDwFwdSpec, rs: int) -> int:
+    """Worst bank-conflict degree of the first 16-byte window read at row
+    stride ``rs``: 16-lane phases, distinct addresses that agree modulo 256
+    bytes conflict (as conv_direct_nchw_fwd.x_read_conflict_ways)."""
+    tpp, tpr = spec.threads_per_plane, spec.threads_per_row
+    worst = 1
+    for w in range(spec.n_waves):
+        groups = {}
+        for lane in range(spec.wave_size):
+            tid = w * spec.wave_size + lane
+            pl, rem = divmod(tid, tpp)
+            ty, tx = divmod(rem, tpr)
+            e = (
+                pl * spec.win_h + ty * spec.rows * spec.S
+            ) * rs + tx * spec.vec * spec.S
+            addr = 4 * e
+            groups.setdefault((lane // 16, addr % 256), set()).add(addr)
+        worst = max(worst, max(len(v) for v in groups.values()))
+    return worst
+
+
+@lru_cache(maxsize=None)
+def _row_stride_cached(key) -> int:
+    spec = key
+    base = ceil_div((spec.tile_w - spec.vec) * spec.S, _V) * _V + _V * spec.seg_reads
+    best = None
+    for rs in range(base, base + 64, _V):
+        k = (_read_ways(spec, rs), rs)
+        if best is None or k < best:
+            best = k
+    return best[1]
+
+
+def _row_stride(spec: DirectNchwDwFwdSpec) -> int:
+    return _row_stride_cached(spec)
+
+
+def read_conflict_ways(spec: DirectNchwDwFwdSpec) -> int:
+    """Modelled bank-conflict degree of the window reads at the chosen
+    :attr:`DirectNchwDwFwdSpec.row_stride`."""
+    return _read_ways(spec, spec.row_stride)
+
+
+# ---------------------------------------------------------------------------
+# Builder
+# ---------------------------------------------------------------------------
+
+
+def build_direct_conv_nchw_dw_fwd(
+    spec: DirectNchwDwFwdSpec, arch: str = "gfx950"
+) -> KernelDef:
+    """Build the IR of one native-NCHW depthwise forward kernel (see the
+    module docstring)."""
+    ok, why = is_valid_direct_nchw_dw_fwd_spec(spec, arch)
+    if not ok:
+        raise ValueError(f"invalid DirectNchwDwFwdSpec for {arch}: {why}")
+
+    p = spec.problem
+    dtype = p.dtype
+    KH, KW, S = p.KH, p.KW, spec.S
+    PAD, PAD_W = p.PAD, p.PAD_W
+    TH, TW, RY, RX, P = spec.tile_h, spec.tile_w, spec.rows, spec.vec, spec.planes
+    WAVE = spec.wave_size
+    T = spec.threads_per_block
+    NW = spec.n_waves
+    WH, WW, RS = spec.win_h, spec.win_w, spec.row_stride
+    RT = spec.row_tasks
+    KK, WS = spec.taps, spec.w_stride
+    TPR, TPP = spec.threads_per_row, spec.threads_per_plane
+    SEGV = spec.seg_reads
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = T
+    if spec.waves_per_eu:
+        b.kernel.attrs["waves_per_eu"] = (spec.waves_per_eu, 8)
+    params = emit_direct_params(b, io_type=_io_type(dtype))
+    p_H, p_W = params["p_Hi"], params["p_Wi"]
+    p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
+    C = params["p_total_c"]
+
+    def k(v: int) -> Value:
+        return b.const_i32(v)
+
+    c0 = k(0)
+    eb = k(2)
+    oob = k(_OOB_BASE)
+    x_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
+    w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
+    y_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])
+    NC = b.mul(params["p_N"], C)
+
+    X_lds = b.smem_alloc(F32, [1, spec.lds_x_elems], name_hint="lds_x")
+    W_lds = b.smem_alloc(F32, [1, spec.lds_w_elems], name_hint="lds_w")
+    x_dump = k(spec.lds_x_elems - _V)
+    w_dump = k(spec.lds_w_elems - _V)
+
+    tid = b.thread_id_x()
+    lane = b.mod(tid, k(WAVE))
+    wave = b.div(tid, k(WAVE))
+
+    # Workgroup -> (plane group, tile row, tile column), tile column fastest.
+    bid = b.block_id_x()
+    n_tw = b.div(b.add(p_Wo, k(TW - 1)), k(TW))
+    n_th = b.div(b.add(p_Ho, k(TH - 1)), k(TH))
+    tw_i = b.mod(bid, n_tw)
+    rest = b.div(bid, n_tw)
+    th_i = b.mod(rest, n_th)
+    pg = b.div(rest, n_th)
+    oy0 = b.mul(th_i, k(TH))
+    ox0 = b.mul(tw_i, k(TW))
+    iy0 = b.sub(b.mul(oy0, k(S)), k(PAD))
+    ix0 = b.sub(b.mul(ox0, k(S)), k(PAD_W))
+    g0 = b.mul(pg, k(P))
+
+    def store_lds(lds: Value, idx: Value, v: Value) -> None:
+        b.smem_store_vN(lds, [c0, idx], v, 1)
+
+    # ---- taps -> LDS: [plane][w_stride] fp32, the pad taps read zero ---------
+    for i in range(ceil_div(P * WS, T)):
+        e = b.add(tid, k(i * T))
+        pw = b.div(e, k(WS))
+        tap = b.mod(e, k(WS))
+        g = b.add(g0, pw)
+        ok = b.land(b.cmp_lt(tap, k(KK)), b.cmp_lt(g, NC))
+        if (i + 1) * T > P * WS:
+            ok = b.land(ok, b.cmp_lt(e, k(P * WS)))
+        off = b.mul(b.add(b.mul(b.mod(g, C), k(KK)), tap), eb)
+        v = b.cast_to_f32(_scalar_load(b, dtype, w_rsrc, b.select(ok, off, oob), c0))
+        idx = e
+        if (i + 1) * T > P * WS:
+            idx = b.select(b.cmp_lt(e, k(P * WS)), e, w_dump)
+        store_lds(W_lds, idx, v)
+
+    # ---- input window -> LDS: [plane][row][col] fp32 --------------------------
+    for c_start, width, lpr in _col_segments(WW, WAVE):
+        rpp = WAVE // lpr
+        lr = b.div(lane, k(lpr))
+        lc = b.mod(lane, k(lpr))
+        cols = []
+        for q in range(ceil_div(width, lpr)):
+            c = b.add(lc, k(c_start + q * lpr))
+            ix = b.add(ix0, c)
+            cok = b.land(b.cmp_ge(ix, c0), b.cmp_lt(ix, p_W))
+            if (q + 1) * lpr > width:
+                cok = b.land(cok, b.cmp_lt(c, k(c_start + width)))
+            cols.append((c, ix, cok, c_start + (q + 1) * lpr > RS))
+        n_pass = ceil_div(RT, NW * rpp)
+        for i in range(n_pass):
+            j = b.add(b.mul(b.add(wave, k(i * NW)), k(rpp)), lr)
+            pj = b.div(j, k(WH))
+            r = b.mod(j, k(WH))
+            g = b.add(g0, pj)
+            iy = b.add(iy0, r)
+            rok = b.land(b.cmp_lt(g, NC), b.land(b.cmp_ge(iy, c0), b.cmp_lt(iy, p_H)))
+            partial = (i + 1) * NW * rpp > RT
+            if partial:
+                rok = b.land(rok, b.cmp_lt(j, k(RT)))
+            row_off = b.mul(b.add(b.mul(g, p_H), iy), p_W)
+            lds_row = b.mul(j, k(RS))
+            for c, ix, cok, past_row in cols:
+                ok = b.land(rok, cok)
+                off = b.select(ok, b.mul(b.add(row_off, ix), eb), oob)
+                v = b.cast_to_f32(_scalar_load(b, dtype, x_rsrc, off, c0))
+                idx = b.add(lds_row, c)
+                keep = None
+                if past_row:
+                    keep = b.cmp_lt(c, k(RS))
+                if partial:
+                    jt = b.cmp_lt(j, k(RT))
+                    keep = jt if keep is None else b.land(keep, jt)
+                if keep is not None:
+                    idx = b.select(keep, idx, x_dump)
+                store_lds(X_lds, idx, v)
+
+    b.sync()
+
+    # ---- compute -------------------------------------------------------------
+    pc = b.div(tid, k(TPP))
+    rem = b.mod(tid, k(TPP))
+    ty = b.div(rem, k(TPR))
+    tx = b.mod(rem, k(TPR))
+
+    def read4(lds: Value, idx: Value) -> List[Value]:
+        v = b.smem_load_vN(lds, c0, idx, dtype=F32, n=_V)
+        return [b.vec_extract(v, t) for t in range(_V)]
+
+    w_base = b.mul(pc, k(WS))
+    w: List[Value] = []
+    for t in range(WS // _V):
+        w += read4(W_lds, b.add(w_base, k(t * _V)))
+    w = w[:KK]
+
+    x_base = b.add(
+        b.mul(b.add(b.mul(pc, k(WH)), b.mul(ty, k(RY * S))), k(RS)),
+        b.mul(tx, k(RX * S)),
+    )
+    zero = b.const_f32(0.0)
+    acc = [[zero] * RX for _ in range(RY)]
+    for lrow in range((RY - 1) * S + KH):
+        rb = b.add(x_base, k(lrow * RS))
+        seg: List[Value] = []
+        for t in range(SEGV):
+            seg += read4(X_lds, b.add(rb, k(t * _V)))
+        for i in range(RY):
+            kh = lrow - i * S
+            if not 0 <= kh < KH:
+                continue
+            for jx in range(RX):
+                a = acc[i][jx]
+                for kw in range(KW):
+                    a = b.fma(w[kh * KW + kw], seg[jx * S + kw], a)
+                acc[i][jx] = a
+
+    # ---- epilogue: one masked store per output -------------------------------
+    g = b.add(g0, pc)
+    gok = b.cmp_lt(g, NC)
+    y_plane = b.mul(g, b.mul(p_Ho, p_Wo))
+    oy_t = b.add(oy0, b.mul(ty, k(RY)))
+    ox_t = b.add(ox0, b.mul(tx, k(RX)))
+    oxs = []
+    for jx in range(RX):
+        ox = b.add(ox_t, k(jx))
+        oxs.append((ox, b.cmp_lt(ox, p_Wo)))
+    for i in range(RY):
+        oy = b.add(oy_t, k(i))
+        rok = b.land(gok, b.cmp_lt(oy, p_Ho))
+        y_row = b.add(y_plane, b.mul(oy, p_Wo))
+        for jx in range(RX):
+            ox, cok = oxs[jx]
+            off = b.select(b.land(rok, cok), b.mul(b.add(y_row, ox), eb), oob)
+            _scalar_store(b, dtype, y_rsrc, off, c0, acc[i][jx])
+
+    return b.kernel

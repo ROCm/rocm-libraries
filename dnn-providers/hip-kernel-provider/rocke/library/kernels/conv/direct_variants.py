@@ -41,6 +41,7 @@ __all__ = [
     "DIRECT_NCHW_FWD",
     "DIRECT_NCHW_DGRAD",
     "DIRECT_NCHW_WGRAD",
+    "DIRECT_NCHW_DW_FWD",
     "DIRECT_GROUPED_HALO",
     "DIRECT_HALO_VARIANTS",
     "DIRECT_MFMA_DGRAD",
@@ -153,6 +154,10 @@ DIRECT_NCHW_DGRAD = "direct_nchw_dgrad"
 # transpose); stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet
 # dispatch-wired.
 DIRECT_NCHW_WGRAD = "direct_nchw_wgrad"
+# gfx950 native-NCHW depthwise forward (groups == C, one channel per group;
+# X NCHW -> Y NCHW): VALU stencil per (n, c) plane, stride 1 or 2, any
+# padding (per axis too), fp16/bf16. AOT-buildable, not yet dispatch-wired.
+DIRECT_NCHW_DW_FWD = "direct_nchw_dw_fwd"
 # Grouped forward through the non-grouped kernel's LDS-halo pipeline (runtime
 # groups/channels, small cpg merged into one MFMA problem).
 DIRECT_GROUPED_HALO = "direct_grouped_halo"
@@ -172,8 +177,9 @@ DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
 # The variants that offset columns by a column padding of their own
 # (problem.PAD_W != problem.PAD) and the only ones with a non-square filter:
 # the rotated-filter depthwise dgrad and the direct (1 x R, rectangular,
-# poly_view) and small-K WMMA forwards, and the native-NCHW forward and dgrad
-# (their specs read PAD_W / KW; the NCHW wgrad does not). Every other variant
+# poly_view) and small-K WMMA forwards, and the native-NCHW forward, dgrad
+# and depthwise forward (their specs read PAD_W / KW; the NCHW wgrad does
+# not). Every other variant
 # takes one padding for both axes. The cache selection
 # (direct_spec_for_problem) and the AOT identity lookup
 # (direct_aot_jobs.direct_job_for_identity) both read it.
@@ -185,6 +191,7 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_FWD_WMMA,
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DW_FWD,
 )
 # variant -> (transpose helper, reorganize helper)
 DIRECT_MFMA_HELPERS = {
@@ -390,6 +397,12 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
 
         return DirectNchwWgradSpec(
             problem=problem, name="conv_direct_nchw_wgrad", **knobs
+        )
+    if variant == DIRECT_NCHW_DW_FWD:
+        from kernels.common.conv_direct_nchw_dw_fwd import DirectNchwDwFwdSpec
+
+        return DirectNchwDwFwdSpec(
+            problem=problem, name="conv_direct_nchw_dw_fwd", **knobs
         )
     if variant == "direct_nongrouped":
         return dn.DirectNongroupedConvSpec(
@@ -955,6 +968,12 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             )
 
             return is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
+        if variant == DIRECT_NCHW_DW_FWD:
+            from kernels.common.conv_direct_nchw_dw_fwd import (
+                is_valid_direct_nchw_dw_fwd_spec,
+            )
+
+            return is_valid_direct_nchw_dw_fwd_spec(spec, arch=arch)
     except ValueError as e:
         return False, str(e)
     raise ValueError(f"unknown direct conv variant {variant!r}")
@@ -981,6 +1000,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_direct_nchw_fwd as dnf
     from kernels.common import conv_direct_nchw_dgrad as dnd
     from kernels.common import conv_direct_nchw_wgrad as dnw
+    from kernels.common import conv_direct_nchw_dw_fwd as dndw
     from kernels.common import conv_direct_dw_wgrad as dw
     from kernels.common import conv_direct_dw_wgrad_mfma as dwmf
     from kernels.common import conv_direct_fwd_wmma as fw
@@ -1012,6 +1032,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_NCHW_FWD: dnf.build_direct_conv_nchw_fwd,
         DIRECT_NCHW_DGRAD: dnd.build_direct_conv_nchw_dgrad,
         DIRECT_NCHW_WGRAD: dnw.build_direct_conv_nchw_wgrad,
+        DIRECT_NCHW_DW_FWD: dndw.build_direct_conv_nchw_dw_fwd,
         "direct_wgrad_tiled": wt.build_direct_wgrad_tiled,
         "direct_wgrad_dw": dw.build_dw_wgrad_lds,
         "direct_wgrad_dw_cols": dw.build_dw_wgrad_cols,
