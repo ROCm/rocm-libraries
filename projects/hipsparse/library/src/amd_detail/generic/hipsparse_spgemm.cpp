@@ -31,6 +31,7 @@
 #include "../utility.h"
 #include "hipsparse-bfloat16.h"
 #include "hipsparse-float16.h"
+#include "hipsparse_spgemm_axpby_scalars.hpp"
 
 struct hipsparseSpGEMMDescr
 {
@@ -94,23 +95,6 @@ namespace hipsparse
 
         size = 0;
         return HIPSPARSE_STATUS_INVALID_VALUE;
-    }
-
-    static float convert_to_float(const void* value, hipDataType dataType)
-    {
-        if(dataType == HIP_R_16F)
-        {
-            hipsparseFloat16 f16;
-            f16.data = *static_cast<const uint16_t*>(value);
-            return hipsparseFloat16::float16_to_float(f16);
-        }
-        else if(dataType == HIP_R_16BF)
-        {
-            hipsparseBfloat16 bf16;
-            bf16.data = *static_cast<const uint16_t*>(value);
-            return hipsparseBfloat16::bfloat16_to_float(bf16);
-        }
-        return 0.0f;
     }
 
     static hipsparseStatus_t getDataTypeSize(hipDataType dataType, size_t& size)
@@ -615,85 +599,12 @@ hipsparseStatus_t hipsparseSpGEMM_copy(hipsparseHandle_t          handle,
 
     void* device_one = (static_cast<char*>(spgemmDescr->externalBuffer2) + byteOffset2);
 
-    // Get pointer mode
-    hipsparsePointerMode_t pointer_mode;
-    RETURN_IF_HIPSPARSE_ERROR(hipsparseGetPointerMode(handle, &pointer_mode));
-
     hipStream_t stream;
     RETURN_IF_HIPSPARSE_ERROR(hipsparseGetStream(handle, &stream));
 
-    float            host_sone = 1.0f;
-    double           host_done = 1.0f;
-    hipComplex       host_cone = make_hipComplex(1.0f, 0.0f);
-    hipDoubleComplex host_zone = make_hipDoubleComplex(1.0, 0.0);
-
-    // For Axpby with float16/bfloat16 data, rocsparse expects float32 scalars.
-    // So for HIP_R_16F and HIP_R_16BF, we use host_sone (float) as the "one" scalar.
-    // We also need to convert beta from float16/bfloat16 to float.
-    float       host_beta_f32  = 0.0f;
-    const void* beta_for_axpby = beta;
-
-    if(computeType == HIP_R_16F || computeType == HIP_R_16BF)
-    {
-        host_beta_f32  = hipsparse::convert_to_float(beta, computeType);
-        beta_for_axpby = &host_beta_f32;
-    }
-
-    void* one = nullptr;
-    if(pointer_mode == HIPSPARSE_POINTER_MODE_HOST)
-    {
-        if(computeType == HIP_R_32F)
-            one = &host_sone;
-        if(computeType == HIP_R_64F)
-            one = &host_done;
-        if(computeType == HIP_C_32F)
-            one = &host_cone;
-        if(computeType == HIP_C_64F)
-            one = &host_zone;
-        // For float16 and bfloat16, use float32 scalar (rocsparse_axpby requirement)
-        if(computeType == HIP_R_16F || computeType == HIP_R_16BF)
-            one = &host_sone;
-    }
-    else
-    {
-        if(computeType == HIP_R_32F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_sone, sizeof(float), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        if(computeType == HIP_R_64F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_done, sizeof(double), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        if(computeType == HIP_C_32F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_cone, sizeof(hipComplex), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        if(computeType == HIP_C_64F)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_zone, sizeof(hipDoubleComplex), hipMemcpyHostToDevice, stream));
-            one = device_one;
-        }
-        // For float16 and bfloat16, use float32 scalar (rocsparse_axpby requirement)
-        if(computeType == HIP_R_16F || computeType == HIP_R_16BF)
-        {
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_one, &host_sone, sizeof(float), hipMemcpyHostToDevice, stream));
-            one = device_one;
-            // Also copy beta to device as float
-            // Note: For device mode, we need to copy host_beta_f32 to device
-            void* device_beta = static_cast<char*>(device_one) + sizeof(float);
-            RETURN_IF_HIP_ERROR(hipMemcpyAsync(
-                device_beta, &host_beta_f32, sizeof(float), hipMemcpyHostToDevice, stream));
-            beta_for_axpby = device_beta;
-        }
-    }
+    hipsparse::spgemm_axpby_scalars_t scalars;
+    RETURN_IF_HIPSPARSE_ERROR(
+        hipsparse::prepareSpGEMMAxpbyScalars(handle, computeType, beta, device_one, scalars));
 
     if(csrColIndTypeC == HIPSPARSE_INDEX_32I)
     {
@@ -746,7 +657,7 @@ hipsparseStatus_t hipsparseSpGEMM_copy(hipsparseHandle_t          handle,
     // Axpby computes: Y = alpha * X + beta * Y
     // What we want to compute: csrValuesC = 1.0 * csrValuesCFromBuffer2 + beta * csrValuesC
     // Note: For float16/bfloat16, we use float32 scalars (rocsparse_axpby requirement)
-    RETURN_IF_HIPSPARSE_ERROR(hipsparseAxpby(handle, one, vecX, beta_for_axpby, vecY));
+    RETURN_IF_HIPSPARSE_ERROR(hipsparseAxpby(handle, scalars.one, vecX, scalars.beta, vecY));
 
     RETURN_IF_HIPSPARSE_ERROR(hipsparseDestroySpVec(vecX));
     RETURN_IF_HIPSPARSE_ERROR(hipsparseDestroyDnVec(vecY));
