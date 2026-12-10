@@ -85,10 +85,17 @@ segment is sanitized (any character other than `[A-Za-z0-9_]` becomes `_`):
 The tier directory is therefore always the suite prefix (`quick_*`, `standard_*`,
 …), which the tier YAML files match on. If two bundles sanitize to the same full
 name, registration aborts with `Bundle name collision` and names both paths.
-Keep every bundle under a tier directory. If a graph is directly in the data
-root, discovery aborts: the binary exits 1 with `Bundle content must live in a
-sub-folder of the data root, not at the root itself`. A graph under any other
-top-level folder registers under the name of that folder and matches no tier.
+A run does not parse the `sweep.json` of a folder that its `--gtest_filter` cannot
+select. Thus a malformed `sweep.json` in that folder can stay undetected in that
+run. A name collision among tests that the filter cannot select can also stay
+undetected, when at least one side is in such a folder. A run that can select the
+folder aborts, and so does an unfiltered run. A run with
+`--write-support-claims` and `hipdnn_golden_data_tests` parse every folder, so
+they also abort.
+Keep every bundle under a tier directory. A graph directly in the data root
+registers under the name of the data root folder, and a sweep at the data root
+registers under suite `_`. A graph under any other top-level folder registers
+under the name of that folder. None of these suites match a tier filter.
 
 Discovery requires no other folder schema. The
 `{tier}/{Op}/{Layout}/{DataType}/{Name}` convention below is a convention that
@@ -814,7 +821,7 @@ one of its two engines shown), in the exact on-disk form:
 ```json
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": {
+    "hipkernel:BatchnormInference": {
       "gfx1151": [
         "windows"
       ],
@@ -835,7 +842,7 @@ Sweep (`quick/Layernorm/Variant2/support.json`, case list shortened):
 ```json
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:LayernormFwd": [
       {
         "cases": [
           "2_2_3_2_2_bfp16_ncdhw_normalized_dim_count1",
@@ -870,7 +877,7 @@ Rules:
 
 - `version` must be `1`.
 - **Engine** is the engine name the run passes as `--test-engine`
-  (`MIOPEN_ENGINE`, `HIPBLASLT_ENGINE`, `HIP_MLOPS_ENGINE`, `ASM_SDPA_ENGINE`, …).
+  (`MIOPEN_ENGINE`, `HIPBLASLT_ENGINE`, `ASM_SDPA_ENGINE`, `hipkernel:LayernormFwd`, …).
 - **Arch** is the *base* token of the device — the part of `gcnArchName` before
   the first `:`. It matches exactly. `gfx942` covers `gfx942:sramecc+:xnack-`. It
   does not cover `gfx940`. There are no family wildcards.
@@ -885,8 +892,8 @@ Rules:
   this rule. The run treats a missing sidecar as "no claims", and
   `verify_support_claims.py` checks the sidecars that exist, not the missing
   ones. Older bundles break the rule: most SDPA single-graph bundles and a few
-  sweeps (`BlockScaleDequantizeMatmul/Default`, `Reduction/Default`,
-  `Pointwise/Binary` and `Pointwise/Activation`, in every tier that has them) have none.
+  sweeps (`BlockScaleDequantizeMatmul/Default`, `Pointwise/Binary` and
+  `Pointwise/Activation`, in every tier that has them) have none.
 - Sidecars are **machine-written** by `--write-support-claims`. The form is
   stricter than valid JSON: sorted keys, 2-space indent, one array element per
   line, trailing newline, LF line endings, sorted platforms and case ids, and
@@ -930,16 +937,16 @@ harness tests *that engine*. You do not recompile or change the bundles.
 |---|---|
 | miopen-provider | `config/MIOPEN_ENGINE.toml` |
 | hipblaslt-provider | `config/HIPBLASLT_ENGINE.toml` |
-| hip-kernel-provider | `config/HIP_MLOPS_ENGINE.toml`, `config/ASM_SDPA_ENGINE.toml`, `config/hipkernel_Gfx950Attention.toml`, `config/hipkernel_Gfx942AttentionUnified3d.toml`, `config/hipkernel_Gfx942AttentionDense.toml`, `config/hipkernel_flydsl_sdpa_bwd.toml` |
+| hip-kernel-provider | `config/ASM_SDPA_ENGINE.toml`, `config/hipkernel_Gfx950Attention.toml`, `config/hipkernel_Gfx942AttentionUnified3d.toml`, `config/hipkernel_Gfx942AttentionDense.toml`, `config/hipkernel_flydsl_sdpa.toml`, `config/hipkernel_flydsl_sdpa_bwd.toml`, and, for the HIP MLOps engines, `config/hipkernel_ResampleFwd.toml`, `config/hipkernel_ResampleBwd.toml`, `config/hipkernel_LayernormFwd.toml`, `config/hipkernel_LayernormBwd.toml`, `config/hipkernel_RmsNormFwd.toml`, `config/hipkernel_RmsNormBwd.toml`, `config/hipkernel_BatchnormInference.toml`, `config/hipkernel_BatchnormTraining.toml`, `config/hipkernel_BatchnormBackward.toml` |
 
 ```toml
 [meta]
 version = 1
 
 [[tolerance_overrides]]
-filters = ["*_ConvolutionWrw_Default.8_16_16_16_16_bfp16_ndhwc_dil1x1x1_postpad0x0x0_prepad0x0x0"]
-atol = 1.19
-rtol = 0.2
+filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
+atol = 0.002
+rtol = 0.012
 
 [[validator_overrides]]
 filters       = ["*LayernormBackward*"]
@@ -955,6 +962,15 @@ reason    = "no applicable kernel for this shape on this arch"
 
 [conv_fwd_tolerance.float]
 summation_order = 9.0   # optional; replaces the base coefficient of float conv-fwd outputs
+
+[conv_wrw_tolerance.half]
+lambda = 40.0                     # optional; replaces the SDK's lambda for half conv-wrw outputs
+lambda_per_quartic_root_k = 1.5   # optional, needs lambda; adds 1.5 * K^(1/4) to it
+lambda_max = 60.0                 # optional, needs lambda, not below it; ceiling on lambda + 1.5 * K^(1/4)
+
+# optional; the same keys for the devices whose gcnArchName contains gfx90a
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 60.0                     # replaces the half table above on those devices, whole
 ```
 
 | Table | Rules |
@@ -963,7 +979,7 @@ summation_order = 9.0   # optional; replaces the base coefficient of float conv-
 | `[[tolerance_overrides]]` | `filters`, `atol` and `rtol` are all required. **Later entries win** when several match. |
 | `[[validator_overrides]]` | Applies when a `filters` glob matches the test **and** a `tensors` glob matches the output tensor's label (its name, or `uid=N` when unnamed). `validator` is `allclose`, `allclose_matching_infinities` or `rms`. `rms_threshold` is required and positive for `rms`, and forbidden for the other two. **Later entries win.** Allclose is the default everywhere. Only this table changes it. Use it for outputs where per-element comparison is the wrong question, not to get more tolerance. See the validators below. |
 | `[[test_skips]]` | `filters` and `reason` are required. **The first matching entry wins** — this is the opposite order from the two tables above. `archs` is a substring match against the raw `gcnArchName` (so `gfx11` covers `gfx1100` and `gfx1151`). `platforms` is `linux` / `windows`. The skip message is `[arch <current gcnArchName>] <reason>`. |
-| `[conv_fwd_tolerance.float]` | One key, `summation_order`: a finite positive number that replaces the base coefficient (4) of the summation-order terms of the dynamic tolerance of a float convolution-forward output. No other output type and no other key load. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#float-outputs). |
+| `[conv_fwd_tolerance.<type>]`, `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]` | The coefficients of the dynamic tolerance of a convolution output of that direction (forward, backward data, backward weights), one sub-table per output type: `float`, `half`, `bfloat16`. The SDK's own values are for kernels that sum the K products in float and round once; an engine whose kernels need more sets its own here. Every key is optional and an unset one keeps the SDK's value for that direction and type. `summation_order` (float sub-table only): a finite positive number that replaces the base coefficient (4) of the summation-order terms. `lambda`: a finite number, not negative, that **replaces** the SDK's allowance for intermediates and partial results, in units of the machine epsilon of the output type times sigma, the typical output magnitude for zero-mean inputs (the unit of the SDK's allowance). `lambda_per_quartic_root_k`: a finite number, not negative, that is added to `lambda` per K^(1/4) for kernels that split a longer reduction into more parts; only with `lambda`. `lambda_max`: a finite number, not negative and not below `lambda`, that is a ceiling on `lambda` + `lambda_per_quartic_root_k` * K^(1/4), since the need of a split-K kernel follows its split count, which is bounded, while K^(1/4) is not; only with `lambda`. A table named by an architecture under an output type's table (`[conv_wrw_tolerance.half.gfx90a]`) holds the same keys for the devices whose raw `gcnArchName` contains that name, the match of `archs` in `[[test_skips]]`. It **replaces** the output type's coefficients whole on those devices: a key it leaves unset is the SDK's value, not the output type table's. A device that no arch table matches takes the output type's table. Two arch tables of one output type whose names are one inside the other (`gfx9` and `gfx90a`) are a load error naming both, since every device that matches the longer name matches the shorter. Names that are not one inside the other (`gfx90a` and `sramecc+`) load, and a device that both match is an error naming both, raised when the tolerance is looked up, since the device is not known at load. Another output type, another key, a value of the wrong type, `summation_order` outside `float`, `lambda_per_quartic_root_k` or `lambda_max` without `lambda`, a `lambda_max` below `lambda`, an arch table with an empty name and a table nested under an arch table are load errors. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#sdk-defaults-and-an-engines-allowance). |
 
 `filters` are globs that match the full GTest name. This is the same string that
 `--gtest_filter` matches, but the syntax is not `--gtest_filter` syntax: `:` does
@@ -999,10 +1015,10 @@ Neither validator is defined for integer outputs. If a glob selects an integer
 output, that tensor fails with a message that names the glob. Narrow the glob to
 float outputs.
 
-The TOML applies to bundle and C++ graph tests alike, except `[conv_fwd_tolerance.float]`,
-which only bundle tests read: the C++ graph harness does not grade with the dynamic
-tolerance. A top-level key other than the five tables above is a load error, so a
-misspelt section name does not go unnoticed. The TOML never applies to
+The TOML applies to bundle and C++ graph tests alike, except `[conv_fwd_tolerance]`,
+`[conv_dgrad_tolerance]` and `[conv_wrw_tolerance]`, which only bundle tests read: the C++ graph
+harness does not grade with the dynamic tolerance. A top-level key other than the tables above
+is a load error, so a misspelt section name does not go unnoticed. The TOML never applies to
 `hipdnn_golden_data_tests`. The config of an engine describes how far that engine
 is allowed to drift. It cannot skip or loosen a check on our own golden data. The
 full schema is in `src/harness/TestSettings.hpp`.
@@ -1021,9 +1037,9 @@ Do not confuse them:
 | File | Governs |
 |---|---|
 | `dnn-providers/integration-tests/test_categories.yaml` | This project's own binaries `hipdnn_integration_tests_unit_tests` and `hipdnn_golden_data_tests` |
-| `dnn-providers/integration-tests/test_categories_gpu_ref.yaml` | `hipdnn_gpu_ref_tests`. Quick is an fp32 smoke run; reduced-precision and mixed-type cases are in standard |
+| `dnn-providers/integration-tests/test_categories_gpu_ref.yaml` | `hipdnn_gpu_ref_tests`. Quick is an opt-in list of one fp32 case per kernel family (`Quick/*` plus named tests); standard is the catch-all |
 | `dnn-providers/integration-tests/test_categories_external.yaml` | Pre-registered non-GTest CTest tests (the Python verifiers, test-name validation) |
-| `dnn-providers/<provider>/test_categories_integration.yaml` (hip-kernel-provider: `HIP_MLOPS_ENGINE_test_categories_integration.yaml`, `ASM_SDPA_ENGINE_test_categories_integration.yaml`, `hipkernel_Gfx950Attention_test_categories_integration.yaml`, `hipkernel_Gfx942AttentionUnified3d_test_categories_integration.yaml`, `hipkernel_Gfx942AttentionDense_test_categories_integration.yaml`, `hipkernel_Gfx942AttentionUnified2D_test_categories_integration.yaml`, `hipkernel_flydsl_sdpa_test_categories_integration.yaml`, `hipkernel_flydsl_rmsnorm_test_categories_integration.yaml`, `hipkernel_flydsl_rmsnorm_bwd_test_categories_integration.yaml`, `hipkernel_flydsl_sdpa_bwd_split_test_categories_integration.yaml`, `hipkernel_flydsl_sdpa_bwd_merged_test_categories_integration.yaml`) | `hipdnn_integration_tests` **run against that provider's engine** — the lane's bundle suites |
+| `dnn-providers/<provider>/test_categories_integration.yaml` (hip-kernel-provider: `ASM_SDPA_ENGINE_test_categories_integration.yaml`, `hipkernel_Gfx950Attention_test_categories_integration.yaml`, `hipkernel_Gfx942AttentionUnified3d_test_categories_integration.yaml`, `hipkernel_Gfx942AttentionDense_test_categories_integration.yaml`, `hipkernel_Gfx942AttentionUnified2D_test_categories_integration.yaml`, `hipkernel_flydsl_sdpa_test_categories_integration.yaml`, `hipkernel_flydsl_rmsnorm_test_categories_integration.yaml`, `hipkernel_flydsl_rmsnorm_bwd_test_categories_integration.yaml`, `hipkernel_flydsl_sdpa_bwd_split_test_categories_integration.yaml`, `hipkernel_flydsl_sdpa_bwd_merged_test_categories_integration.yaml`, and one `hipkernel_<engine>_test_categories_integration.yaml` for each HIP MLOps engine above: `ResampleFwd`, `ResampleBwd`, `LayernormFwd`, `LayernormBwd`, `RmsNormFwd`, `RmsNormBwd`, `BatchnormInference`, `BatchnormTraining`, `BatchnormBackward`) | `hipdnn_integration_tests` **run against that provider's engine** — the lane's bundle suites |
 
 A provider's own `test_categories.yaml` governs its native `*_plugin_tests`
 binaries, not the shared suite.
@@ -1072,13 +1088,13 @@ execution_settings:
 | Format | Parsed / checked by | When it fails |
 |---|---|---|
 | Graph `.json` | `IntegrationTestBundle.hpp` | Case dropped from registration with an `ERROR` log line; the run stays green with one test fewer |
-| `graph.template.json` + `sweep.json` | `BundleDiscovery.hpp`, `IntegrationTestBundle.hpp` | A malformed `sweep.json` or a bad/duplicate id aborts registration; a bad case (missing placeholder value, missing metadata, bad `golden.path`) is dropped like a bad graph. A sweep `version` other than 1 or 2 registers a **failing** test for each case of the sweep. A case that breaks an [`absent_tensors`](#optional-tensors--absent_tensors) rule registers a **failing** test; an expansion error in such a case is dropped like any other |
+| `graph.template.json` + `sweep.json` | `BundleDiscovery.hpp`, `IntegrationTestBundle.hpp` | A malformed `sweep.json` or a bad/duplicate id aborts registration in a run that parses that sweep; a filtered run that cannot select the folder only counts its cases ([details](#discovery-and-test-names)). A bad case (missing placeholder value, missing metadata, bad `golden.path`) is dropped like a bad graph. A sweep `version` other than 1 or 2 registers a **failing** test for each case of the sweep. A case that breaks an [`absent_tensors`](#optional-tensors--absent_tensors) rule registers a **failing** test; an expansion error in such a case is dropped like any other |
 | `.meta.json` / `cases[].metadata` | `BundleMetadata.hpp`; `reference-data-scripts/verify_golden_bundles.py` | Required for new bundles and every sweep case, with `generator` and `reference_source`. **Malformed** metadata (invalid JSON, a wrong field type, an unsupported `format_version`, a non-integer `inputs` key, an unknown or malformed [fill spec](#input-fill-specs), an [`aliases`](#tensors-that-share-memory--aliases), [`start_offsets`](#tensors-that-start-past-an-aligned-address--start_offsets) or [`live_rows`](#outputs-with-rows-past-a-live-length--live_rows) entry that the metadata or the graph rejects, a version-2 feature in version-1 metadata) throws `BundleMetadataError`: that bundle registers as a **failing** test whose message names the file or case and what is wrong. This holds for every bundle type, graph-only bundles included. A non-boolean `no_cpu_reference` or `no_gpu_reference` is a wrong field type. Setting both without declared golden data throws it too ([rule R4](#disabling-a-reference-oracle--no_cpu_reference-and-no_gpu_reference)); the verifier reports R4 as an error. A non-boolean `expected_rejection` is a wrong field type too, and golden data next to an expected-rejection bundle throws it ([details](#expected-rejection-bundles)). **Absent** metadata behaves as follows. At run time a sweep case without a `metadata` block is dropped; a single-graph bundle without `.meta.json` loads with empty metadata, unless it has golden `.bin` files, in which case it fails. Some SDPA single-graph bundles have no `.meta.json`, and many older sweeps lack `generator` or `reference_source`, so the verifier fails on the whole tree; run it on the directories you touched ([details](adding-tests.md#check-the-data-itself)) |
 | `expected_rejection` bundle or case | `BundleMetadata.hpp` at load; the harness at run time; `reference-data-scripts/verify_golden_bundles.py`; `scripts/verify_support_claims.py` | `enforcement_level` and the oracle fields do not apply (it overrides them). Golden data next to it is a load error (`BundleMetadataError`) and a verifier error. A support claim that names it fails the C++ test and is a verifier error. A bundle that does not load is a red `FailedLoad` test, not a dropped case. [Details](#expected-rejection-bundles) |
 | `.support.json` / `support.json` | `SupportClaims.cpp` at run time; `scripts/verify_support_claims.py` by hand | Required for new bundles (not for an expected-rejection bundle), but not enforced: a missing sidecar means "no claims" at run time and is not reported by the verifier. A sidecar that does not parse, and a broken claim, fail that bundle's test |
 | Golden `.bin` / `.dvc` | `IntegrationTestBundle.hpp`; `reference-data-scripts/verify_golden_bundles.py` | Falls back to a reference in `auto` mode, except one that the bundle metadata disables; fails in `golden` mode. A blob that is unreadable or has the wrong size fails the test that needs it, when that test runs |
 | Engine `.toml` | `TestSettings.hpp` | Binary exits 1 at startup |
-| `test_categories*.yaml` | `shared/ctest/parse_test_categories.py` | CMake **warning** at configure; that target's tier suites are not generated, so `ctest -L <tier>` runs fewer tests, with no other notice. Check the configure log or `ctest -N -L <tier>` |
+| `test_categories*.yaml` | `shared/ctest/parse_test_categories.py` | CMake **error** at configure when the parser rejects the YAML or its arguments (an invalid pattern, label or category, a YAML syntax error, an empty file or a top level that is not a mapping). An unreadable file or a Python failure stays a CMake **warning**: that target's tier suites are not generated, so `ctest -L <tier>` runs fewer tests, with no other notice. Check the configure log or `ctest -N -L <tier>` |
 
 The load problems that register a *failing* test are these: a tensor marked
 `is_runtime_pass_by_value` that still carries a baked `value`, malformed

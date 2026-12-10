@@ -37,20 +37,25 @@
 #include <stdint.h>
 
 /// \cond DO_NOT_DOCUMENT
+// Kernels are noinline so that the host launch stub of each kernel instantiation is emitted once
+// instead of being inlined into every launch site.
 #define ROCSPARSE_KERNEL_W(MAX_THREADS_PER_BLOCK, MIN_WARPS_PER_EXECUTION_UNIT) \
+    __attribute__((noinline))                                                   \
     __launch_bounds__(MAX_THREADS_PER_BLOCK, MIN_WARPS_PER_EXECUTION_UNIT) static __global__
 #define ROCSPARSE_KERNEL(MAX_THREADS_PER_BLOCK) \
-    __launch_bounds__(MAX_THREADS_PER_BLOCK) static __global__
+    __attribute__((noinline)) __launch_bounds__(MAX_THREADS_PER_BLOCK) static __global__
 #define ROCSPARSE_DEVICE_ILF static __device__ __forceinline__
 
 // The standard attribute is allowed on enumerators from C++17 and C23. Older C and C++ use the GNU
-// form, which gcc and clang accept there.
+// form, which gcc and clang accept there. MSVC accepts the standard attribute in C++14.
 #if(defined(__cplusplus) && __cplusplus >= 201703L)   \
     || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L) \
     || (!defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #define ROCSPARSE_DEPRECATED_MSG(MSG) [[deprecated(MSG)]]
 #elif defined(__GNUC__) || defined(__clang__)
 #define ROCSPARSE_DEPRECATED_MSG(MSG) __attribute__((__deprecated__(MSG)))
+#elif defined(_MSC_VER) && defined(__cplusplus)
+#define ROCSPARSE_DEPRECATED_MSG(MSG) [[deprecated(MSG)]]
 #else
 #define ROCSPARSE_DEPRECATED_MSG(MSG)
 #endif
@@ -89,7 +94,8 @@ typedef struct _rocsparse_handle* rocsparse_handle;
  *  \details
  *  The rocSPARSE error descriptor is a structure holding the information related to an error
  *  that occurred during the execution of a rocSPARSE routine.
- *  It should be destroyed using rocsparse_destroy_error().
+ *  It should be destroyed using rocsparse_destroy_error(). No rocSPARSE routine returns an
+ *  error descriptor yet, and the \p p_error arguments are reserved for future use.
  */
 typedef struct _rocsparse_error* rocsparse_error;
 
@@ -306,7 +312,6 @@ typedef struct _rocsparse_spilu0_descr* rocsparse_spilu0_descr;
  */
 typedef struct _rocsparse_spildlt0_descr* rocsparse_spildlt0_descr;
 
-#if defined(ROCSPARSE_WITH_SPSORT)
 /*! \ingroup types_module
  * \brief \p rocsparse_spsort_descr is a structure holding the rocSPARSE spsort
  * descriptor data. It must be initialized using
@@ -314,7 +319,6 @@ typedef struct _rocsparse_spildlt0_descr* rocsparse_spildlt0_descr;
  * end using rocsparse_spsort_descr_destroy().
  */
 typedef struct _rocsparse_spsort_descr* rocsparse_spsort_descr;
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -1181,12 +1185,9 @@ typedef enum rocsparse_sptrsm_input_
  */
 typedef enum rocsparse_sptrsm_output_
 {
-    rocsparse_sptrsm_output_zero_pivot_position /**< Get zero pivot \p int64_t based position for output from the SpTRSM descriptor and synchronously return zero_pivot. */
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-    ,
+    rocsparse_sptrsm_output_zero_pivot_position, /**< Get zero pivot \p int64_t based position for output from the SpTRSM descriptor and synchronously return zero_pivot. */
     rocsparse_sptrsm_output_singularity, /**< Get the type of \ref rocsparse_singularity detected during SpTRSM calculation for output from the SpTRSM descriptor. */
     rocsparse_sptrsm_output_singularity_position /**< Get the singularity \p int64_t based position for output from the SpTRSM descriptor. */
-#endif
 } rocsparse_sptrsm_output;
 
 /*! \ingroup types_module
@@ -1416,7 +1417,6 @@ typedef enum rocsparse_spgeam_alg_
     rocsparse_spgeam_alg_default = 0 /**< Default SpGEAM algorithm for the given format. */
 } rocsparse_spgeam_alg;
 
-#if defined(ROCSPARSE_WITH_SPSORT)
 /*! \ingroup types_module
  *  \brief List of SpSort algorithms.
  *
@@ -1454,7 +1454,6 @@ typedef enum rocsparse_spsort_stage_
     rocsparse_spsort_stage_analysis, /**< Analysis of the data. */
     rocsparse_spsort_stage_compute /**< Performs the actual SpSort computation. */
 } rocsparse_spsort_stage;
-#endif
 
 /*! \ingroup types_module
  *  \brief List of gpsv algorithms.

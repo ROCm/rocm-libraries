@@ -47,11 +47,11 @@ endif()
 # already shipped at 4.x, so aligning it down to the umbrella version would
 # be a backwards version move and would break downstream
 # find_package(hipcub 4.x) consumers.
-set(VERSION_STRING "5.1.0")
+set(VERSION_STRING "5.2.0")
 # Set the CCCL-compatible version.
 set(HIPCUB_CCCL_VERSION_MAJOR 3)
-set(HIPCUB_CCCL_VERSION_MINOR 0)
-set(HIPCUB_CCCL_VERSION_PATCH 3)
+set(HIPCUB_CCCL_VERSION_MINOR 1)
+set(HIPCUB_CCCL_VERSION_PATCH 4)
 # Set the minimum required rocPRIM version
 set(MIN_ROCPRIM_PACKAGE_VERSION "5.0.0" CACHE STRING "Minimum version of rocPRIM to search for when ROCPRIM_FETCH_METHOD is set to PACKAGE.")
 # Set download branch for dependency rocPRIM
@@ -101,6 +101,8 @@ option(BUILD_EXAMPLE "Build Examples" OFF)
 option(BUILD_ADDRESS_SANITIZER "Build with address sanitizer enabled" OFF)
 option(BUILD_OFFLOAD_COMPRESS "Build hipCUB with offload compression" ON)
 option(BUILD_COMPUTE_SANITIZER "Build tests with cuda's compute sanitizer enabled" OFF)
+# No-op when nested under the hipccl3 root, which declares the same option.
+option(HIPCCL_USE_LEGACY_API "Enable legacy APIs from before CCCL 3.0 parity, restored for backward compatibility" ON)
 cmake_dependent_option(USE_SYSTEM_LIB "Use installed hipCUB when building tests" OFF BUILD_TEST OFF)
 option(HIPCUB_ENABLE_COVERAGE "Build hipCUB with code coverage enabled" OFF)
 if(DEFINED BUILD_CODE_COVERAGE)
@@ -146,13 +148,22 @@ set(ROCPRIM_FETCH_METHOD "PACKAGE" CACHE STRING "How to obtain the rocPRIM depen
 
 # This function checks to see if the fetch method variable it's passed is defined, and contains a valid value.
 # If it does not contain a valid value, it issues a fatal failure with an error message.
-function(check_fetch_method method)
-  if (DEFINED ${method} AND NOT ${${method}} IN_LIST FETCH_METHOD_OPTIONS)
-    message(FATAL_ERROR "Unrecognized ${method}: \"${${method}}\". Valid options are: ${FETCH_METHOD_OPTIONS}.")
+function(check_fetch_method method fetch_method_options)
+  if (DEFINED ${method} AND NOT ${${method}} IN_LIST ${fetch_method_options})
+    message(FATAL_ERROR "Unrecognized ${method}: \"${${method}}\". Valid options are: ${fetch_method_options}.")
   endif()
 endfunction()
 
-check_fetch_method(ROCPRIM_FETCH_METHOD)
+check_fetch_method(ROCPRIM_FETCH_METHOD FETCH_METHOD_OPTIONS)
+
+# TODO: update code below to use the above fetch options when that is possible
+# Set up options for obtaining dependency libhipcxx
+# PACKAGE: Search for an install package that contains the dependency.
+set(LIBHIPCXX_FETCH_METHOD_OPTIONS "PACKAGE")
+
+set(LIBHIPCXX_FETCH_METHOD "PACKAGE" CACHE STRING "How to obtain the libhipcxx dependency")
+
+check_fetch_method(LIBHIPCXX_FETCH_METHOD LIBHIPCXX_FETCH_METHOD_OPTIONS)
 
 # Add hipCUB's CMake modules
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -194,7 +205,7 @@ elseif(NOT (CMAKE_CXX_COMPILER MATCHES ".*nvcc$" OR "${CMAKE_CXX_COMPILER_ID}" S
       )
     else()
       rocm_check_target_ids(DEFAULT_AMDGPU_TARGETS
-        TARGETS "gfx906:xnack-;gfx908:xnack-;gfx90a:xnack-;gfx90a:xnack+;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171;gfx1200;gfx1201;gfx1250"
+        TARGETS "gfx906:xnack-;gfx908:xnack-;gfx90a:xnack-;gfx90a:xnack+;gfx942;gfx950;gfx1030;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1152;gfx1153;gfx1170;gfx1171;gfx1200;gfx1201;gfx1250;gfx1251"
       )
     endif()
     set(GPU_TARGETS "${DEFAULT_AMDGPU_TARGETS}" CACHE STRING "GPU architectures to compile for" FORCE)

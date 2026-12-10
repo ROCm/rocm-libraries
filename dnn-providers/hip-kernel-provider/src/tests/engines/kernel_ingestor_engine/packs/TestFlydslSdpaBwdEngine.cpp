@@ -36,6 +36,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestFlydslSdpaBwdEngine.cpp
@@ -610,25 +611,6 @@ size_t workspaceBytesOf(const SdpaBwdSpec& spec, const RowSpec& row)
     return dispatchHandler(MERGED).workspaceBytes(fixture.context(), *bound, makeRow(row));
 }
 
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
-}
-
 // ---------------------------------------------------------------------------
 // graph_match
 // ---------------------------------------------------------------------------
@@ -653,6 +635,32 @@ TEST(TestFlydslSdpaBwdMergedGraph, DeclinesAForwardGraphWithoutAnalysingIt)
     const auto spec
         = baseSpec().withEdit([](SdpaBwdGraph& g) { g.nodeKind = SdpaBwdNodeKind::FORWARD; });
     EXPECT_FALSE(graphMatch(spec).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, SK0ServesASinkWithoutDsinkAndDeclinesADsink)
+{
+    // The merged kernels read the caller's sink-inclusive LSE: a sink alone changes nothing.
+    EXPECT_TRUE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                    addSink(g, DataType::HALF);
+                })).has_value());
+    EXPECT_FALSE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                     addSink(g, DataType::HALF);
+                     addDsink(g, DataType::HALF);
+                 })).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, RN1DeclinesAGraphWithAnRngDump)
+{
+    EXPECT_FALSE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                     g.attributes.rngDumpUid = sdpa_bwd_uid::RNG_DUMP;
+                 })).has_value());
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, DE1ServesADeterministicGraph)
+{
+    EXPECT_TRUE(graphMatch(baseSpec().withEdit([](SdpaBwdGraph& g) {
+                    g.attributes.isDeterministicAlgorithm = true;
+                })).has_value());
 }
 
 TEST(TestFlydslSdpaBwdMergedGraph, EN1DeclinesAHeadSizeNoMergedObjectCovers)
@@ -1009,11 +1017,12 @@ TEST(TestFlydslSdpaBwdMergedKernel, EN3DeclinesAPackedObjectWhoseHeadStrideSpans
 TEST(TestFlydslSdpaBwdMergedKernel, EN3ServesAPackedObjectOnlyWhenTheStatsRowsFit32Bits)
 {
     // Q, dO and O share one head (stride 0), so their spans fit; two rows per head keep the
-    // pack_split bound at 2^30. A token-major layout puts the group's 268435455 interleaved
-    // heads between rows: the matcher declines it, as the kernels address padded rows past the
-    // two real ones at that token stride. A head-major layout has token stride 1 and is served,
-    // by the packed object as well.
-    constexpr int64_t HEADS = 268435455;
+    // pack_split bound far inside. A token-major layout puts the group's 2^23 interleaved
+    // heads between rows: the matcher declines it, as the kernels address 256 padded rows
+    // (256 x 2^23 x 4 bytes = 2^33) past the two real ones at that token stride. A head-major
+    // layout has token stride 1 and is served, by the packed object as well. One block per
+    // head: 2^23 + 1 blocks of 256 threads stay under 2^32 work-items.
+    constexpr int64_t HEADS = int64_t{1} << 23;
     constexpr int64_t SEQ = 2;
     RowSpec packed = plainRow();
     packed.gqaPack = 1;
@@ -1042,13 +1051,14 @@ TEST(TestFlydslSdpaBwdMergedKernel, EN3ServesAPackedObjectOnlyWhenTheStatsRowsFi
 TEST(TestFlydslSdpaBwdMergedKernel,
      EN3DeclinesAPackedObjectWhenThePaddedStatsGroupSpansMoreThan32Bits)
 {
-    // The same graph as above with the stats heads padded to four floats apart: one head's rows
+    // The same graph as above with the stats heads padded to 128 floats apart: one head's rows
     // still fit a 32-bit descriptor, so the matcher serves the graph, but the group's heads
-    // reach (268435454 * 4 + 2) * 4 bytes, past it. Only the packed object, whose descriptor
-    // covers the group, declines; the unpacked row rebases per head and is served.
-    constexpr int64_t HEADS = 268435455;
+    // reach ((2^23 - 1) * 128 + 2) * 4 bytes (about 2^32), past it. Only the packed object,
+    // whose descriptor covers the group, declines; the unpacked row rebases per head and is
+    // served. The launch is 2^23 + 1 blocks of 256 threads, under 2^32 work-items.
+    constexpr int64_t HEADS = int64_t{1} << 23;
     constexpr int64_t SEQ = 2;
-    constexpr int64_t PAD = 4;
+    constexpr int64_t PAD = 128;
     RowSpec packed = plainRow();
     packed.gqaPack = 1;
     const auto stats = [&](int64_t headStride) {
@@ -1159,20 +1169,14 @@ TEST(TestFlydslSdpaBwdMergedKernel, BI8ServesARowBroadcastBiasAndLaunchesItWithA
 }
 
 TEST(TestFlydslSdpaBwdMergedKernel,
-     UnclampedBiasObjectDeclinesARowBroadcastBiasWithAPartialQueryTile)
+     RowBroadcastBiasWithAPartialQueryTileIsServedByMergedBiasDropoutObject)
 {
-    // The pinned bf16 d64 dropout bias object keeps its bytes from before the dK/dV exponent clamp,
-    // so a row-broadcast bias would let its padded query rows read the real bias beside an LSE of
-    // 0. Each accepting control differs from the declined graph in one field.
-    RowSpec unclamped = biasRow();
-    unclamped.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk";
-    unclamped.dtype = "bf16";
-    unclamped.dropout = 1;
-    // The shipped geometry: the query tile is block_q (64), not block_m (128).
-    unclamped.blockM = 128;
-    unclamped.blockQ = 64;
-    RowSpec clamped = unclamped;
-    clamped.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk_clamped";
+    RowSpec row = biasRow();
+    row.name = "sdpa_bwd_merged_bf16_d64_causal0_bias1_dropout1_pad0_fltail_dfbk";
+    row.dtype = "bf16";
+    row.dropout = 1;
+    row.blockM = 128;
+    row.blockQ = 64;
 
     const auto graph = [](int64_t seqQ, const std::vector<int64_t>& biasDims) {
         Shape shape;
@@ -1184,17 +1188,36 @@ TEST(TestFlydslSdpaBwdMergedKernel,
         return withDropout(withBias(specOf(shape, DataType::BFLOAT16), false, biasDims));
     };
     const std::vector<int64_t> broadcast{2, 8, 1, 16};
-    EXPECT_FALSE(serves(graph(100, broadcast), unclamped));
-    EXPECT_FALSE(serves(graph(1, broadcast), unclamped));
-    // Half a query tile: a multiple of 32, not of block_q.
-    EXPECT_FALSE(serves(graph(96, broadcast), unclamped));
-    // A whole number of query tiles has no padded row, though 64 is not a multiple of block_m.
-    EXPECT_TRUE(serves(graph(64, broadcast), unclamped));
-    EXPECT_TRUE(serves(graph(128, broadcast), unclamped));
-    // A bias with a row for every query row reads zero in the padded rows.
-    EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), unclamped));
-    // Another object of the same shape carries the clamp.
-    EXPECT_TRUE(serves(graph(100, broadcast), clamped));
+    EXPECT_TRUE(serves(graph(100, broadcast), row));
+    EXPECT_TRUE(serves(graph(1, broadcast), row));
+    EXPECT_TRUE(serves(graph(96, broadcast), row));
+    EXPECT_TRUE(serves(graph(64, broadcast), row));
+    EXPECT_TRUE(serves(graph(128, broadcast), row));
+    EXPECT_TRUE(serves(graph(100, {2, 8, 100, 16}), row));
+}
+
+TEST(TestFlydslSdpaBwdMergedGraph, BindsBiasRowBroadcastToken)
+{
+    constexpr std::string_view TOKEN = "flydsl_sdpa_bwd_merged.bias_row_broadcast";
+    const auto plain = graphMatch(baseSpec());
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_EQ(plain->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{0}});
+
+    Shape shape;
+    shape.batch = 2;
+    shape.heads = 8;
+    shape.kvHeads = 8;
+    shape.seqQ = 100;
+    shape.seqKv = 16;
+    const auto denseBias
+        = graphMatch(withBias(specOf(shape, DataType::BFLOAT16), false, {2, 8, 100, 16}));
+    ASSERT_TRUE(denseBias.has_value());
+    EXPECT_EQ(denseBias->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{0}});
+
+    const auto rowBroadcast
+        = graphMatch(withBias(specOf(shape, DataType::BFLOAT16), false, {2, 8, 1, 16}));
+    ASSERT_TRUE(rowBroadcast.has_value());
+    EXPECT_EQ(rowBroadcast->at(std::string(TOKEN)), BoundTokens::mapped_type{int64_t{1}});
 }
 
 TEST(TestFlydslSdpaBwdMergedGraph, BI8AppliesToABiasGraphNotAPlainOne)
@@ -1241,17 +1264,42 @@ TEST(TestFlydslSdpaBwdMergedKernel, DeclinesARecordMissingAField)
 
 TEST(TestFlydslSdpaBwdMergedKernel, DeclinesALaunchGridPastInt32)
 {
-    // One block per tile of one row: B * (Hk * Sk + Hq * Sq) blocks.
+    // One block per tile of one row: B * (Hk * Sk + Hq * Sq) = B * 256 blocks at the default
+    // shape. A one-thread block keeps the work-item bound out of reach: 2^23 batches make 2^31
+    // blocks, past int32 workgroups and under 2^32 work-items.
     RowSpec tiny = plainRow();
     tiny.blockKv = 1;
     tiny.blockM = 1;
+    tiny.blockThreads = 1;
     Shape fits;
     fits.batch = int64_t{1} << 20;
     Shape overflows;
-    overflows.batch = int64_t{1} << 26;
+    overflows.batch = int64_t{1} << 23;
     EXPECT_TRUE(serves(specOf(fits), tiny));
     EXPECT_FALSE(serves(specOf(overflows), tiny));
     expectBadParam([&] { static_cast<void>(dumpOf(specOf(overflows), tiny)); });
+}
+
+TEST(TestFlydslSdpaBwdMergedKernel, DeclinesALaunchPastThirtyTwoBitWorkItems)
+{
+    // One head and one-row sequences with one-row tiles: two blocks per batch. At 1024
+    // threads x holds 2^22 - 1 blocks before it passes 2^32 work-items.
+    RowSpec tiny = plainRow();
+    tiny.blockKv = 1;
+    tiny.blockM = 1;
+    tiny.blockThreads = 1024;
+    const auto batches = [](int64_t batch) {
+        Shape shape;
+        shape.batch = batch;
+        shape.heads = 1;
+        shape.kvHeads = 1;
+        shape.seqQ = 1;
+        shape.seqKv = 1;
+        return specOf(shape);
+    };
+    EXPECT_TRUE(serves(batches((int64_t{1} << 21) - 1), tiny));
+    EXPECT_FALSE(serves(batches(int64_t{1} << 21), tiny));
+    expectBadParam([&] { static_cast<void>(dumpOf(batches(int64_t{1} << 21), tiny)); });
 }
 
 TEST(TestFlydslSdpaBwdMergedKernel, DeclinesADbiasReducePastTheGridRowLimit)
@@ -1929,7 +1977,7 @@ TEST(TestFlydslSdpaBwdMergedReduce, RefusesABroadcastDbiasOnAnObjectWithoutARedu
 {
     auto unnamed = biasRow();
     unnamed.reduceSymbol = "";
-    auto absent = biasRow();
+    const auto absent = biasRow();
     const auto spec = withBias(baseSpec(), true, {1, 8, 16, 16});
     expectBadParam([&] { static_cast<void>(dumpOf(spec, unnamed, WORKSPACE)); });
 
@@ -1978,9 +2026,8 @@ KernelDefinition sourcesRow(const RowSpec& row,
                             = recordedSignature(reduceSlots()))
 {
     auto kernel = makeRow(row);
-    const auto tree = std::filesystem::temp_directory_path().string();
-    kernel.originDirectory = tree;
-    kernel.treeRoot = tree;
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     KernelSource merged;
     merged.kind = KernelSourceKind::KPACK;
     merged.library = "there-is-no-archive-here.kpack";
@@ -2291,10 +2338,10 @@ std::vector<RepeatCell> repeatLaunchCells(DataType dtype, int64_t headDim)
     return cells;
 }
 
-/// Launches the cells REPEAT_LAUNCHES times on @p engine on NaN-poisoned outputs: each launch is
-/// bit-for-bit the first, and the first is within the engine tolerance of the reference. All
-/// cells, or with @p smoke the dense multi-tile one, the dropout one and the bias with dBias one:
-/// the dense, the Philox and the dBias-reduce paths.
+/// Launches the cells REPEAT_LAUNCHES times on @p engine on poisoned outputs (the poison byte
+/// alternates per launch): each launch is bit-for-bit the first, and the first is within the
+/// engine tolerance of the reference. All cells, or with @p smoke the dense multi-tile one, the
+/// dropout one and the bias with dBias one: the dense, the Philox and the dBias-reduce paths.
 void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headDim, bool smoke)
 {
     constexpr std::array<std::string_view, 3> SMOKE_CELLS{
@@ -2353,6 +2400,7 @@ TEST_F(TestGpuFlydslSdpaBwdSplitRepeatLaunchBfp16, HeadDim64IsBitwiseStable)
 }
 
 #define FLYDSL_SDPA_BWD_REPEAT_LAUNCH_SWEEP(SUITE, BASE, ENGINE, DTYPE)                        \
+    /* NOLINTNEXTLINE(bugprone-macro-parentheses) class and base names, not expressions */     \
     class SUITE : public BASE, public ::testing::WithParamInterface<int>                       \
     {                                                                                          \
     };                                                                                         \

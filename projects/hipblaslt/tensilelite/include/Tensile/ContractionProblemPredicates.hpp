@@ -2027,6 +2027,90 @@ namespace TensileLite
                 }
             };
 
+            // Every tensor the kernel addresses must fit one buffer descriptor.
+            //
+            // BufferLoad/StoreOffsetLimitCheck bound a tile's extent, because a
+            // generated kernel re-bases its descriptor per workgroup. A kernel that
+            // programs num_records once over the whole tensor has no such bound: at
+            // 4 GiB the 32-bit field wraps, after which loads read back 0 and stores
+            // are dropped, so the launch succeeds and the answer is wrong. The
+            // rocRoller-on path rejects these problems in
+            // RocRollerGemmKernel::exceedsBufferAddressingLimit; this is the
+            // counterpart for checked-in rocRoller kernels, which the off path
+            // reaches through the solution library instead.
+            //
+            // The extent is max(stride[i] * size[i]) over dimensions of size > 1,
+            // not the tight totalAllocatedElements: the kernel programs
+            // num_records from the stride product, so leading-dimension padding
+            // counts in full. That, and counting the scale tensors, makes this
+            // stricter than the rocRoller-on check, which counts packed extents
+            // only. A size-1 dimension (the batch of a single-batch call) never
+            // advances the address, so its stride does not count.
+            struct BufferAddressingLimitCheck
+                : public Predicate_CRTP<BufferAddressingLimitCheck, ContractionProblemGemm>
+            {
+                enum
+                {
+                    HasIndex = false,
+                    HasValue = false
+                };
+
+                BufferAddressingLimitCheck() = default;
+
+                static std::string Type()
+                {
+                    return "BufferAddressingLimitCheck";
+                }
+
+                static constexpr uint64_t MaxBufferBytes = uint64_t(1) << 32; // 4 GiB
+
+                // The scale tensors are empty when the problem is not block-scaled,
+                // which makes their extent 0 and the test vacuous.
+                static uint64_t largestTensorBytes(ContractionProblemGemm const& problem)
+                {
+                    static constexpr ContractionProblemGemm::TENSOR addressed[]
+                        = {ContractionProblemGemm::TENSOR::A,
+                           ContractionProblemGemm::TENSOR::B,
+                           ContractionProblemGemm::TENSOR::C,
+                           ContractionProblemGemm::TENSOR::D,
+                           ContractionProblemGemm::TENSOR::MXSA,
+                           ContractionProblemGemm::TENSOR::MXSB};
+
+                    uint64_t largest = 0;
+                    for(auto which : addressed)
+                    {
+                        auto const& t = problem.tensor(which);
+                        for(size_t i = 0; i < t.sizes().size(); i++)
+                        {
+                            if(t.sizes()[i] <= 1)
+                                continue;
+                            largest = std::max<uint64_t>(
+                                largest,
+                                multiplyElementSize(t.strides()[i] * t.sizes()[i],
+                                                    t.elementBytes()));
+                        }
+                    }
+                    return largest;
+                }
+
+                virtual bool operator()(ContractionProblemGemm const& problem) const override
+                {
+                    return largestTensorBytes(problem) < MaxBufferBytes;
+                }
+
+                virtual bool debugEval(ContractionProblemGemm const& problem,
+                                       std::ostream&                 stream) const override
+                {
+                    return debugEvalCmp(problem,
+                                        stream,
+                                        "largest_tensor_bytes",
+                                        largestTensorBytes(problem),
+                                        "<",
+                                        "max",
+                                        MaxBufferBytes);
+                }
+            };
+
             struct WorkgroupNumberCheck
                 : public Predicate_CRTP<WorkgroupNumberCheck, ContractionProblemGemm>
             {
@@ -3407,7 +3491,7 @@ namespace TensileLite
                 }
             };
 
-            // value is the solution's MacroTile0.
+            // value is {MacroTile0, COPY_SUBWIN pitch bits, rect_x bits}.
             struct GemmA2AShape : public Predicate_CRTP<GemmA2AShape, ContractionProblemGemm>
             {
                 enum
@@ -3415,10 +3499,10 @@ namespace TensileLite
                     HasIndex = false,
                     HasValue = true
                 };
-                int64_t value;
+                std::array<int64_t, 3> value;
 
                 GemmA2AShape() = default;
-                GemmA2AShape(int64_t value)
+                GemmA2AShape(std::array<int64_t, 3> value)
                     : value(value)
                 {
                 }
@@ -3434,7 +3518,8 @@ namespace TensileLite
                         return true;
                     const int64_t world = problem.world();
                     const int64_t am    = problem.fusedA2AExtent();
-                    if(value <= 0 || world == 0 || am <= 0)
+                    const int64_t mt0   = value[0];
+                    if(mt0 <= 0 || world == 0 || am <= 0)
                         return false;
                     for(size_t i = 0; i < problem.batchIndices().size(); i++)
                         if(problem.batchSize(i) != 1)
@@ -3445,9 +3530,9 @@ namespace TensileLite
                         return false;
                     const size_t  mStride = d.strides()[problem.freeIndices()[0].d];
                     const size_t  ldd     = d.strides()[problem.freeIndices()[1].d];
-                    return am % (value * world) == 0 && m % value == 0 && am <= m
-                           && ((am / world) >> 3) < (1 << 14) && mStride == 1 && ldd % 8 == 0
-                           && (ldd >> 3) < (1 << 19);
+                    return am % (mt0 * world) == 0 && m % mt0 == 0 && am <= m
+                           && ((am / world) >> 3) < (int64_t(1) << value[2]) && mStride == 1
+                           && ldd % 8 == 0 && (ldd >> 3) < (size_t(1) << value[1]);
                 }
 
                 bool operator()(ContractionProblemGemm const& problem) const override
@@ -3465,15 +3550,16 @@ namespace TensileLite
                         const auto& d = problem.d();
                         details << "world=" << problem.world() << " am=" << problem.fusedA2AExtent()
                                 << " dBytes=" << d.elementBytes() << " m=" << problem.freeSizeA(0)
-                                << " MT0=" << value
+                                << " MT0=" << value[0]
                                 << " mStride=" << d.strides()[problem.freeIndices()[0].d]
                                 << " ldd=" << d.strides()[problem.freeIndices()[1].d];
                         for(size_t i = 0; i < problem.batchIndices().size(); i++)
                             details << " batch=" << problem.batchSize(i);
                         details
                             << " (need dBytes == 2, am % (MT0*world) == 0, m % MT0 == 0, am <= m,"
-                               " (am/world)>>3 < 2^14, mStride == 1, ldd % 8 == 0,"
-                               " ldd>>3 < 2^19, batch == 1)";
+                               " (am/world)>>3 < 2^"
+                            << value[2] << ", mStride == 1, ldd % 8 == 0, ldd>>3 < 2^" << value[1]
+                            << ", batch == 1)";
                     }
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
                     return rv;
@@ -3514,8 +3600,7 @@ namespace TensileLite
                     auto const&   b        = problem.b();
                     const int64_t rowBytes = (k / world) * (int64_t)b.elementBytes();
                     return problem.fusedA2AExtent() == k && k % (world * value) == 0
-                           && rowBytes / 16 <= (1 << 14)
-                           && ((int64_t)problem.freeSizeB(0) * rowBytes) % 128 == 0
+                           && rowBytes / 16 <= (1 << 14) && rowBytes % 128 == 0
                            && b.strides()[problem.boundIndices()[0].b] == 1
                            && (int64_t)b.strides()[problem.freeIndicesB()[0].i] == k;
                 }
@@ -3540,7 +3625,7 @@ namespace TensileLite
                             << " gsuc=" << problem.getParams().gsuc()
                             << " batchMode=" << problem.batchMode()
                             << " (need world >= 1, extent == K, K % (world*DU*S) == 0,"
-                               " (K/world)*bpeB/16 <= 2^14, N*(K/world)*bpeB % 128 == 0,"
+                               " (K/world)*bpeB/16 <= 2^14, (K/world)*bpeB % 128 == 0,"
                                " strideBK == 1, strideBN == K, batch == 1, gsuc == 0,"
                                " batchMode == 0 (strided))";
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
