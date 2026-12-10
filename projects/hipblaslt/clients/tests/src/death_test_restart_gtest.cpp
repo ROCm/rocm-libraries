@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -47,7 +48,7 @@ namespace
         std::string filter       = "--gtest_filter=DeathTestRestart.DISABLED_DeathTestChildStarts";
         char*       argv[]       = {bareName.data(), alsoDisabled.data(), filter.data(), nullptr};
 
-        // The GTEST_ variables include CI's sharding, which could leave the
+        // The GTEST_ variables include CI's sharding, which could assign the
         // child's one test to another shard.
         std::vector<char*> envp;
         for(char** entry = environ; *entry != nullptr; ++entry)
@@ -55,19 +56,28 @@ namespace
                 envp.push_back(*entry);
         envp.push_back(nullptr);
 
-        const auto log = std::filesystem::temp_directory_path()
-                         / ("hipblaslt-death-test-restart-" + std::to_string(getpid()) + ".log");
-        posix_spawn_file_actions_t actions;
-        ASSERT_EQ(posix_spawn_file_actions_init(&actions), 0);
-        ASSERT_EQ(posix_spawn_file_actions_addopen(
-                      &actions, STDOUT_FILENO, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644),
-                  0);
-        ASSERT_EQ(posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO), 0);
+        std::string log
+            = (std::filesystem::temp_directory_path() / "hipblaslt-death-test-restart-XXXXXX")
+                  .string();
+        const int logFd = mkostemp(log.data(), O_CLOEXEC);
+        ASSERT_GE(logFd, 0) << std::strerror(errno);
 
         // posix_spawn, not fork, because forking after HIP initialization is unsafe.
-        pid_t     pid     = 0;
-        const int spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, envp.data());
-        posix_spawn_file_actions_destroy(&actions);
+        posix_spawn_file_actions_t actions;
+        pid_t                      pid     = 0;
+        int                        spawned = posix_spawn_file_actions_init(&actions);
+        if(spawned == 0)
+        {
+            spawned = posix_spawn_file_actions_adddup2(&actions, logFd, STDOUT_FILENO);
+            if(spawned == 0)
+                spawned = posix_spawn_file_actions_adddup2(&actions, logFd, STDERR_FILENO);
+            if(spawned == 0)
+                spawned = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, envp.data());
+            posix_spawn_file_actions_destroy(&actions);
+        }
+        close(logFd);
+        if(spawned != 0)
+            std::filesystem::remove(log, ec);
         ASSERT_EQ(spawned, 0) << std::strerror(spawned);
 
         int        status   = 0;
