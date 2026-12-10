@@ -1389,7 +1389,7 @@ twin covers every knob; the byte-identity gate is
 `library/tests/parity/conv_direct_dgrad_pp_mfma_emit.{c,py}`, the GPU numeric
 test `library/tests/test_direct_dgrad_pp_mfma.py`.
 
-## Direct Forward on WMMA (gfx1250)
+## Direct Forward on WMMA (gfx1250, gfx12 RDNA)
 
 `library/kernels/common/conv_direct_fwd_wmma.py`, spec `DirectFwdWmmaSpec`,
 builder `build_direct_fwd_wmma` (C++ twin `instance_conv_direct_fwd_wmma.h`).
@@ -1572,6 +1572,66 @@ extents and the group count; baked: filter, stride, padding and the channels
 per group. The AOT grid is `FWD_GSTREAM_KNOBS` over cpg 8 / 16 / 32 / 64 and
 `FWD_GSTREAM_PADG_KNOBS` over cpg 56, stride 1 and 2 (variant
 `direct_fwd_gstream_wmma`), filtered per problem by tile efficiency.
+
+### Register-staged path on gfx12 RDNA
+
+The four families above (`direct_fwd_wmma`, `direct_fwd_smallc_wmma` /
+`direct_fwd_smallk_wmma`, `direct_fwd_tapouter_wmma` and
+`direct_fwd_gstream_wmma`) also build for the gfx12 RDNA targets (gfx1200,
+gfx1201, gfx12-generic), which have no TDM, the 16x16x16 fp16 / bf16 WMMA
+instead of 16x16x32, 64 KB of LDS and 256 VGPRs per lane.
+`kernels.common.conv_wmma_rdna` holds the atom and one layout row per target
+family (`RDNA_STAGED_FAMILIES`: on `gfx12_rdna` a lane holds 8 halves, the
+two lane halves split K, and the accumulator rows are gfx1250's);
+`wmma_fwd_gate(..., register_staged=True)` admits a no-TDM target only when
+its family has a row, so gfx11 keeps its "no TDM" refusal. The C++ twin of
+the module is `instance_conv_wmma_rdna_internal.h`.
+
+On these targets every operand tile moves through registers instead of TDM:
+each lane holds a fixed share of the halo cells (or window, or tap window)
+and weight rows, 16-byte buffer loads with offsets and edge masks computed
+once; a masked lane reads at a byte offset past every tensor, and the buffer
+returns zeros, which zero-fills the padding, the image and batch edges and
+the channel tail. Chunk (step, band) `i + 1` is loaded before chunk `i` is
+multiplied and stored after it, to the other LDS slot (`stages = 2`) or, past
+a barrier, over the only one (`stages = 1`). The Y tile is staged in LDS and
+every lane stores 16-byte runs of it, clipped through the buffer bounds.
+
+- `direct_fwd_wmma`: 16-channel chunks (`ck` a multiple of 16; a 16-channel
+  row needs no LDS skew), each K step one 16x16x16 WMMA, the plain chunk ring
+  over a dense halo; packed small groups stage their weights once. The
+  epilogue stages `rdna_epi_tiles` channel tiles of every wave per pass when
+  the whole Y tile does not fit the LDS. `split_barrier`, `wave_epilogue`,
+  `pingpong`, the ring variants, `tap_reuse`, `phase_split` and the strided /
+  polyphase views need TDM.
+- `direct_fwd_tapouter_wmma`: gfx1250's steps and skipped taps, each step's
+  window and weight rows staged through registers; no `tdm_split`.
+- `direct_fwd_gstream_wmma`: the band halo staged through registers; each
+  32-wide k-step runs as two 16x16x16 WMMAs over the fragments' 8-element
+  halves; no `phase_split`.
+- `direct_fwd_smallc_wmma`: gfx1250's reduction layout as two 16x16x16 WMMAs
+  per step, the window staged element by element; each lane stores its own
+  output channels (no `tdm_store`). C a multiple of 8 up to 32 takes a
+  tap-major reduction (`tap_major`: the reduction is `(r, s, c)` in weight
+  order, a lane's 8 slots are one tap's 8 contiguous channels: one 16-byte
+  weight load, window load and LDS read). `k_fast` walks the output-channel
+  blocks of a tile group next to each other in the grid (grid x and y
+  swapped), so the blocks in flight write whole NHWC pixel rows; it is the
+  RDNA raster and is refused with TDM.
+- `direct_fwd_smallk_wmma`: the window cells and the R*S*K weight rows of a
+  channel chunk staged through registers, 16-channel k-steps; gfx1250's
+  overlap-add epilogue.
+
+The AOT grid of these targets is the `*_RDNA_*` tables of
+`kernels/conv/direct_aot_jobs.py` (`FWD_WMMA_RDNA_KNOBS`,
+`FWD_WMMA_RDNA_1D_KNOBS` for 1 x R stride-1 filters on 1-D signals,
+`FWD_WMMA_RDNA_PACKED_KNOBS`, `FWD_TAPOUTER_RDNA_KNOBS`,
+`FWD_GSTREAM_RDNA_KNOBS`, `FWD_SMALLC_RDNA_KNOBS`,
+`FWD_SMALLC_RDNA_VEC_KNOBS` over `FWD_SMALLC_RDNA_STEMS`,
+`FWD_SMALLK_RDNA_KNOBS` / `FWD_SMALLK_RDNA_KNOBS_BY_LAYER`), selected by
+`_fwd_register_staged(arch)`; the rows kept are those whose kernels won a
+gfx1201 forward benchmark row or were among its finalists. The other
+rectangular filters (7x1 / 1x7 / 3x1 / 1x3) get no register-staged rows.
 
 ### Depthwise (`DwFwdWmmaSpec`)
 
