@@ -46,6 +46,7 @@
 #include "../../shared/rocfft_accuracy_test.h"
 #include "../../shared/sys_mem.h"
 #include "../../shared/test_params.h"
+#include "../../shared/test_seed.h"
 #include "../../shared/work_queue.h"
 #include "bitwise_repro/bitwise_repro_db.h"
 #include "bitwise_repro/bitwise_repro_test.h"
@@ -54,9 +55,8 @@
 // Control output verbosity:
 int verbose;
 
-// User-defined random seed
-size_t             random_seed;
-std::random_device default_seed_dev;
+// Random seed, from select_test_seed()
+size_t random_seed;
 // Overall probability of running conventional tests
 double test_prob;
 // Probability of running tests from the emulation/simulation suite
@@ -512,8 +512,11 @@ int main(int argc, char* argv[])
                 n_random_tests = 10;
         });
 
-    app.add_option("--seed", random_seed, "Random seed; if unset, use an actual random seed")
-        ->default_val(default_seed_dev());
+    std::optional<size_t> user_seed;
+    app.add_option("--seed",
+                   user_seed,
+                   "Random seed; if unset, use an actual random seed, or one common to all "
+                   "shards of the run with gtest sharding");
     app.callback([&]() {
         if(mp_lib == fft_params::fft_mp_lib_mpi)
         {
@@ -672,6 +675,10 @@ int main(int argc, char* argv[])
         return app.exit(e);
     }
 
+    // must precede InitGoogleTest(), which generates the tests from the seed
+    const auto seed = select_test_seed(user_seed);
+    random_seed     = seed.value;
+
     // InitGoogleTest() evaluates the bitwise_repro_test generators, which read repro_db.
     if(!repro_db_path.empty() && !*opt_help)
         repro_db = std::make_unique<fft_hash_db>(repro_db_path);
@@ -715,7 +722,7 @@ int main(int argc, char* argv[])
 
     std::cout << "half epsilon: " << half_epsilon << "\tsingle epsilon: " << single_epsilon
               << "\tdouble epsilon: " << double_epsilon << std::endl;
-    std::cout << "Random seed: " << random_seed << std::endl;
+    std::cout << "Random seed: " << random_seed << " (from " << seed.origin << ")" << std::endl;
 
     // If precompiling, tell rocFFT to use the specified cache file
     // to write kernels to
