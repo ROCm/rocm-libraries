@@ -691,7 +691,7 @@ std::array<int64_t, 3> packedBiasStrides(const DenseStrideProblem& problem)
 
 } // namespace
 
-TEST(TestAttentionDenseStrides, ReportsAnOutputThatSharesTheBiasesBytes)
+TEST(TestAttentionDenseStrides, ReportsAnOutputThatSharesTheBiasBytes)
 {
     // The kernels write O while other workgroups still read the bias, so an output over the
     // bias's elements is reported, by DENSE_BIAS_BUFFER, after the inputs are asked.
