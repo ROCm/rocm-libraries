@@ -582,6 +582,7 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     "tests/library/tests/test_conv_wgrad_correctness.py"
     "tests/library/tests/test_conv_wgrad_streamk_gpu.py"
     "tests/library/tests/test_conv_dgrad_correctness.py"
+    "tests/library/tests/test_conv_dgrad_rdna_numerics.py"
     "tests/library/tests/test_direct_conv_correctness.py"
     "tests/library/tests/test_conv_dgrad_depthwise_windowed.py"
     "tests/library/tests/test_direct_depthwise_dgrad_v2.py"
