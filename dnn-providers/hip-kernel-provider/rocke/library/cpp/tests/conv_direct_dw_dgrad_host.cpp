@@ -93,13 +93,14 @@ static_assert(sizeof(rocke_direct_fwd_wmma_spec_t) == 152 && ROCKE_ABI_VERSION >
 
 /* Layout canary for the public native-NCHW fwd spec: a caller allocates
  * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
- * ROCKE_ABI_VERSION too (21 added the smallk/swizzle/skew/persist knobs). Editing
+ * ROCKE_ABI_VERSION too (21 added the smallk/swizzle/skew/persist knobs, 22
+ * the w_tail / c_tail / c_mask / grouped / row_bands knobs). Editing
  * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
  * platform/cpp/include/rocke/abi.h and BINARY_ABI in
  * platform/python/rocke/portable_ir/src/abi.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 21,
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 184 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
