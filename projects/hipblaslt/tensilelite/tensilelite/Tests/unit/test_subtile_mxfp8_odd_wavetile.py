@@ -51,6 +51,16 @@ _ODD_SUPPORTED = [_SKINNY_M, _SKINNY_N, _ODD_M3, _ODD_M5_1W, _ODD_M5_2W, _ODD_N5
 
 
 # ---------------------------------------------------------------------------
+# Gate: odd MIWaveTile mxfp8 validates and takes the dual-period path.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mi", _ODD_SUPPORTED)
+def test_odd_miwavetile_mxfp8_validates(gp_gfx950, gfx950_iim, assembler, mi):
+    sol = _solve(gfx950_iim, assembler, mi, depth_u=128)
+    assert sol.get("Valid") is True, f"odd MIWaveTile mxfp8 rejected: mi={mi}"
+    assert sol.get("_DualPeriodMXFP8") is True, f"expected dual-period: mi={mi}"
+
+
+# ---------------------------------------------------------------------------
 # A small even non-partitionable tile falls off dual-period to the DU256
 # non-dual-period solution (and must not take dual-period at DU128).
 # ---------------------------------------------------------------------------
@@ -122,7 +132,9 @@ _SHARED_GR_REASON = "mxfp8 odd MIWaveTile on tensor A: loadRatioGR="
 
 
 @pytest.mark.parametrize("mi,depth_u,over", [
+    (_SHARED_GR, 128, {}),                                       # 5 strips per wave against a two-strip load
     (_SHARED_GR, 256, dict(PrefetchGlobalRead=1)),
+    ([16, 16, 128, 1, 1, 1, 4, 2, 4], 128, {}),                  # one tile per wave: the second wave is the second strip
     ([16, 16, 128, 1, 1, 3, 2, 2, 8], 256, dict(PrefetchGlobalRead=1)),   # 3 strips against a four-strip load
 ])
 def test_shared_gr_rule_rejects_an_odd_strip_count(gp_gfx950, gfx950_iim, assembler, capsys, mi, depth_u, over):

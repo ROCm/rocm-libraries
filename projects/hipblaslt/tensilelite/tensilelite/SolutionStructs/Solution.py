@@ -3547,9 +3547,8 @@ class Solution(collections.abc.Mapping):
         # mxfp8 (8-bit-float A and B) also accepts an odd MIWaveTile.  A wave or
         # workgroup can then start in the second half of a group; the kernel
         # reads the aligned group dwords and resolves that runtime start parity
-        # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on the
-        # single-period path (DepthU=256); the dual-period path (DepthU=128)
-        # rejects an odd tile in depthUIteration.  What
+        # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on both the
+        # dual-period (DepthU=128) and single-period (DepthU=256) paths.  What
         # the schemes do not serve (any other architecture or scale format than
         # the gfx950 host-pre-swizzled one included) is rejected below, once
         # the parameters they look at are derived (oddScaleSchemeRefusal).
@@ -5229,18 +5228,6 @@ class Solution(collections.abc.Mapping):
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
       if dualPeriodMXFP8:
-        # The dual-period main loop is scheduled half-disjoint, and that
-        # schedule does not place the scale fix-ups of an odd MIWaveTile
-        # dimension (the kernel would fail its scale order check): an odd tile
-        # is a single-period kernel.
-        if any(tiles % 2 for tiles in state["MIWaveTile"]):
-          reject(state, printRejectionReason,
-                 "UseSubtileImpl=1 mxfp8 odd MIWaveTile=[%d, %d] is not supported on the dual-period path "
-                 "(DepthU=%d): its half-disjoint schedule does not place the scale fix-ups of an odd "
-                 "dimension; use a DepthU multiple of 256"
-                 % (state["MIWaveTile"][0], state["MIWaveTile"][1], state["DepthU"]))
-          state["_DualPeriodMXFP8"] = False
-          return
         # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
         # granularity (2 MFMA tiles) with the scheduler's own rule, so count
         # the partitions with that rule.  Partition-directed prefetch needs
@@ -5249,9 +5236,12 @@ class Solution(collections.abc.Mapping):
         SCALE_LR_TILES = 2
         numPartitions = 1
         for axis, tiles in zip("MN", state["MIWaveTile"]):
+          # An odd dimension reads its scales by group dwords ("perm" / "modtile"), one tile per
+          # local read, and Kernel.mainLoop splits it at that granularity (9 -> [5, 4]).
+          gran = 1 if tiles % 2 else SCALE_LR_TILES
           numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
-              SchedulerConfig._even_split_size(tiles, SCALE_LR_TILES),
-              tiles, axis, SCALE_LR_TILES))
+              SchedulerConfig._even_split_size(tiles, gran),
+              tiles, axis, gran))
         if numPartitions < 2:
           reject(state, printRejectionReason,
                  "dual-period MXFP8 requires at least two normalized partitions")
