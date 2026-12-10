@@ -24,6 +24,7 @@
 #include "tests/engines/asm_sdpa_engine/AsmSdpaTestSupport.hpp"
 #include "tests/engines/asm_sdpa_engine/DeprecatedCausalMaskCases.hpp"
 #include "tests/engines/asm_sdpa_engine/SdpaAttnScaleCases.hpp"
+#include "tests/engines/asm_sdpa_engine/SdpaBwdGraphMutators.hpp"
 #include "tests/engines/asm_sdpa_engine/SdpaPinnedKernels.hpp"
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -3852,6 +3853,195 @@ TEST_F(TestSdpaBwdPlanBuilder, BuildPlanDeclinesA16GraphsTheA16KernelsDoNotServe
             EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM) << e.what();
         }
         EXPECT_FALSE(context.hasValidPlan());
+    }
+}
+
+// =============================================================================
+// Backward fields the engine does not serve
+// =============================================================================
+
+// Each case adds exactly one field to a graph the engine accepts and expects the decline, so
+// deleting that field's decline fails that case and no other. The unmodified graph is asserted
+// accepted first: the device check declines every graph on a device that is neither gfx942 nor
+// gfx950, which would make a bare EXPECT_FALSE pass without testing the field.
+class TestSdpaBwdUnservedFields : public TestSdpaBwdPlanBuilder
+{
+protected:
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
+        if(!bwd_dispatch::isSupportedArch(deviceString()))
+        {
+            GTEST_SKIP();
+        }
+
+        _base = createSdpaBwdGraph();
+        ASSERT_TRUE(isApplicable(_base));
+    }
+
+    bool isApplicable(const flatbuffers::FlatBufferBuilder& builder)
+    {
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        return _planBuilder.isApplicable(_handle, graphWrapper);
+    }
+
+    flatbuffers::FlatBufferBuilder _base;
+};
+
+// dQ/dK/dV depend on the sink only through the forward Stats, which the kernels read from the
+// caller's buffer, so a sink without a dSink is served. The decline is the dSink output below.
+TEST_F(TestSdpaBwdUnservedFields, IsApplicableAcceptsSinkTokenWithoutDsink)
+{
+    EXPECT_TRUE(isApplicable(addBwdSinkToken(_base)));
+}
+
+TEST_F(TestSdpaBwdUnservedFields, IsApplicableDeclinesSinkTokenWithDsinkToken)
+{
+    const auto dims = std::vector<int64_t>{4, 8, 256, 128};
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    const auto withBoth = hipdnn_test_sdk::utilities::createValidSdpaBwdGraph(
+        dims,
+        strides,
+        dims,
+        strides,
+        dims,
+        strides,
+        dims,
+        strides,
+        hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16,
+        /*withScale=*/false,
+        /*alibiMask=*/false,
+        /*paddingMask=*/false,
+        /*causalMask=*/false,
+        /*overrideShapeEnabled=*/false,
+        /*withSinkToken=*/true,
+        /*withDsinkToken=*/true);
+    EXPECT_FALSE(isApplicable(withBoth));
+}
+
+TEST_F(TestSdpaBwdUnservedFields, IsApplicableDeclinesDsinkToken)
+{
+    EXPECT_FALSE(isApplicable(addBwdDsinkToken(_base)));
+}
+
+TEST_F(TestSdpaBwdUnservedFields, IsApplicableDeclinesRngDump)
+{
+    EXPECT_FALSE(isApplicable(addBwdRngDump(_base)));
+}
+
+TEST_F(TestSdpaBwdUnservedFields, IsApplicableDeclinesDeterministicAlgorithm)
+{
+    EXPECT_FALSE(isApplicable(withBwdDeterministicAlgorithm(_base)));
+}
+
+// max_total_seq_len_q/kv give the physical token span of a packed (ragged) buffer. The engine
+// declines ragged graphs, so on a graph it accepts they must not change the decision.
+TEST_F(TestSdpaBwdUnservedFields, IsApplicableIgnoresMaxTotalSeqLen)
+{
+    EXPECT_TRUE(isApplicable(withBwdMaxTotalSeqLen(_base, 1024, 2048)));
+}
+
+// Graph builders number tensors from 1, so this UID names no tensor.
+constexpr int64_t K_SINK_UID_NOT_IN_GRAPH = 1000000;
+
+// A sink the engine serves is still validated as the operand the frontend contract describes:
+// a device tensor [1, H_q, 1, 1] of FLOAT or Q's data type. Each case breaks exactly one
+// property of the accepted sink-only graph, so deleting that property's decline fails that case
+// and no other. dQ, dK and dV have head dim >= 64 on every graph the engine accepts, so a sink
+// that passes the dims check cannot share their UID.
+class TestSdpaBwdSinkToken : public TestSdpaBwdUnservedFields
+{
+protected:
+    // The accepted graph plus a sink, with @p mutate applied to the sink tensor.
+    flatbuffers::FlatBufferBuilder withSink(
+        const std::function<void(hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT&)>& mutate)
+        const
+    {
+        return mutateGraph(addBwdSinkToken(_base),
+                           [&](GraphT& graph) { mutate(findTensor(graph, "sink_token")); });
+    }
+
+    void SetUp() override
+    {
+        TestSdpaBwdUnservedFields::SetUp();
+        if(IsSkipped() || HasFatalFailure())
+        {
+            return;
+        }
+        // Without this, a regression that declines every sink-only graph would pass every
+        // decline case below.
+        ASSERT_TRUE(isApplicable(addBwdSinkToken(_base)));
+    }
+};
+
+TEST_F(TestSdpaBwdSinkToken, IsApplicableAcceptsSinkOfTheInputDataType)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+    // The accepted graph is BFLOAT16.
+    EXPECT_TRUE(isApplicable(
+        withSink([](TensorAttributesT& sink) { sink.data_type = DataType::BFLOAT16; })));
+}
+
+TEST_F(TestSdpaBwdSinkToken, IsApplicableDeclinesSinkWithoutATensorInTheGraph)
+{
+    const auto missing = mutateGraph(addBwdSinkToken(_base), [](GraphT& graph) {
+        graph.nodes.front()->attributes.AsSdpaBackwardAttributes()->sink_token_tensor_uid
+            = K_SINK_UID_NOT_IN_GRAPH;
+    });
+    EXPECT_FALSE(isApplicable(missing));
+}
+
+TEST_F(TestSdpaBwdSinkToken, IsApplicableDeclinesVirtualSink)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+    EXPECT_FALSE(isApplicable(withSink([](TensorAttributesT& sink) { sink.virtual_ = true; })));
+}
+
+TEST_F(TestSdpaBwdSinkToken, IsApplicableDeclinesPassByValueSink)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+    EXPECT_FALSE(isApplicable(
+        withSink([](TensorAttributesT& sink) { sink.is_runtime_pass_by_value = true; })));
+}
+
+TEST_F(TestSdpaBwdSinkToken, IsApplicableDeclinesSinkWithDimsOtherThanOneHeadsOneOne)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+    // The accepted graph has H_q = 8.
+    const std::vector<std::pair<std::string, std::vector<int64_t>>> cases
+        = {{"wrong head count", {1, 4, 1, 1}},
+           {"batch above 1", {2, 8, 1, 1}},
+           {"sequence axis above 1", {1, 8, 2, 1}},
+           {"head-dim axis above 1", {1, 8, 1, 2}},
+           {"rank 3", {1, 8, 1}}};
+    for(const auto& testCase : cases)
+    {
+        const auto& dims = testCase.second;
+        SCOPED_TRACE(testCase.first);
+        EXPECT_FALSE(isApplicable(withSink([&](TensorAttributesT& sink) {
+            sink.dims = dims;
+            sink.strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+        })));
+    }
+}
+
+TEST_F(TestSdpaBwdSinkToken, IsApplicableDeclinesSinkOfADataTypeOtherThanFloatOrTheInputs)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+    // The accepted graph is BFLOAT16, so HALF is a 16-bit type that is not the input's.
+    for(const auto dataType : {DataType::HALF, DataType::INT32, DataType::DOUBLE})
+    {
+        SCOPED_TRACE(hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(dataType));
+        EXPECT_FALSE(
+            isApplicable(withSink([&](TensorAttributesT& sink) { sink.data_type = dataType; })));
     }
 }
 
