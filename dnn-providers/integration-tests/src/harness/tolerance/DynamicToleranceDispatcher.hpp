@@ -17,10 +17,13 @@
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesConv.hpp>
 
 #include "harness/TestSettings.hpp"
+#include "harness/tolerance/BatchnormDynamicTolerance.hpp"
 #include "harness/tolerance/ConvDynamicTolerance.hpp"
 #include "harness/tolerance/DynamicToleranceCommon.hpp"
+#include "harness/tolerance/LayernormDynamicTolerance.hpp"
 #include "harness/tolerance/MatmulDynamicTolerance.hpp"
 #include "harness/tolerance/PointwiseDynamicTolerance.hpp"
+#include "harness/tolerance/RMSNormDynamicTolerance.hpp"
 #include "harness/tolerance/ReductionDynamicTolerance.hpp"
 #include "harness/tolerance/ResampleDynamicTolerance.hpp"
 #include "harness/tolerance/SdpaDynamicTolerance.hpp"
@@ -117,6 +120,50 @@ public:
                                                       : OpToleranceKind::RESAMPLE_BWD;
                     return resampleOutputTolerance(scale, outputType, coeffsFor(kind));
                 }
+                else if constexpr(std::is_same_v<Scale, BatchnormErrorScale>)
+                {
+                    const auto kind = std::visit(
+                        [](const auto& bnScale) {
+                            using BScale = std::decay_t<decltype(bnScale)>;
+                            if constexpr(std::is_same_v<BScale,
+                                                        hipdnn_test_sdk::utilities::batchnorm::
+                                                            BatchnormInferenceToleranceParams>)
+                            {
+                                return OpToleranceKind::BATCHNORM_INF;
+                            }
+                            else if constexpr(std::is_same_v<BScale,
+                                                             hipdnn_test_sdk::utilities::batchnorm::
+                                                                 BatchnormTrainingToleranceParams>)
+                            {
+                                return OpToleranceKind::BATCHNORM_TRAIN;
+                            }
+                            else
+                            {
+                                return OpToleranceKind::BATCHNORM_BWD;
+                            }
+                        },
+                        scale);
+                    return batchnormOutputTolerance(scale, outputType, coeffsFor(kind));
+                }
+                else if constexpr(std::is_same_v<Scale, LayernormErrorScale>)
+                {
+                    const auto kind
+                        = std::holds_alternative<
+                              hipdnn_test_sdk::utilities::layernorm::LayernormFwdToleranceParams>(
+                              scale)
+                              ? OpToleranceKind::LAYERNORM_FWD
+                              : OpToleranceKind::LAYERNORM_BWD;
+                    return layernormOutputTolerance(scale, outputType, coeffsFor(kind));
+                }
+                else if constexpr(std::is_same_v<Scale, RMSNormErrorScale>)
+                {
+                    const auto kind
+                        = std::holds_alternative<
+                              hipdnn_test_sdk::utilities::rmsnorm::RMSNormFwdToleranceParams>(scale)
+                              ? OpToleranceKind::RMSNORM_FWD
+                              : OpToleranceKind::RMSNORM_BWD;
+                    return rmsnormOutputTolerance(scale, outputType, coeffsFor(kind));
+                }
                 else if constexpr(std::is_same_v<Scale, SdpaErrorScale>)
                 {
                     const auto kind
@@ -145,6 +192,9 @@ private:
                                           MatmulErrorScale,
                                           ReductionErrorScale,
                                           ResampleErrorScale,
+                                          BatchnormErrorScale,
+                                          LayernormErrorScale,
+                                          RMSNormErrorScale,
                                           PointwiseErrorScale,
                                           SdpaErrorScale>;
 
@@ -163,6 +213,18 @@ private:
             return std::move(*scale);
         }
         if(auto scale = resampleErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = batchnormErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = layernormErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = rmsnormErrorScale(_wrapper, _momentsFor, outputUid))
         {
             return std::move(*scale);
         }
