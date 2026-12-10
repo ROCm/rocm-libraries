@@ -12,7 +12,9 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <signal.h>
@@ -31,7 +33,19 @@ namespace
     constexpr char kSmokeMatmulFilter[] = "*matmul_test.matmul/smoke_*";
 
     // Each run took under 40 s on an idle gfx90a; the rest is headroom for a loaded runner.
-    constexpr int kTimeoutSec = 1200;
+    constexpr int kBaseTimeoutSec = 1200;
+
+    // A slow runner (an emulator) stretches every installed test's CTest timeout
+    // by ROCM_TEST_TIMEOUT_MULTIPLIER, a 1 to 4 digit positive integer, and this
+    // deadline must stretch with it.
+    int timeoutSec()
+    {
+        const char* mult = std::getenv("ROCM_TEST_TIMEOUT_MULTIPLIER");
+        if(mult == nullptr || mult[0] < '1' || mult[0] > '9' || std::strlen(mult) > 4
+           || std::strspn(mult, "0123456789") != std::strlen(mult))
+            return kBaseTimeoutSec;
+        return kBaseTimeoutSec * std::atoi(mult);
+    }
 
     // Sharding and report variables: the child runs every smoke matmul case and
     // must not write its report over the parent's.
@@ -98,15 +112,24 @@ namespace
             return -1;
         }
 
-        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kTimeoutSec);
+        int const  timeout  = timeoutSec();
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout);
         int        status   = 0;
-        while(waitpid(pid, &status, WNOHANG) == 0)
+        for(;;)
         {
+            pid_t const seen = waitpid(pid, &status, WNOHANG);
+            if(seen == pid)
+                break;
+            if(seen < 0 && errno != EINTR)
+            {
+                why = std::string("waitpid failed: ") + std::strerror(errno);
+                return -1;
+            }
             if(std::chrono::steady_clock::now() > deadline)
             {
                 kill(pid, SIGKILL);
                 waitpid(pid, &status, 0);
-                why = "still running after " + std::to_string(kTimeoutSec) + " s";
+                why = "still running after " + std::to_string(timeout) + " s";
                 return -1;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -136,9 +159,15 @@ namespace
         if(coverageBuild())
             GTEST_SKIP() << "run_coverage_tests.sh runs this pass in a coverage build";
 
-        // 2 scans every output and logs only a NaN.
+        // 2 scans every output and logs only a NaN. The scan controls could
+        // narrow the scan to nothing, so the child must not inherit them.
         std::string why;
-        int         code = runSmokeMatmul({"HIPBLASLT_CHECK_NUMERICS=2"}, {}, why);
+        int         code = runSmokeMatmul({"HIPBLASLT_CHECK_NUMERICS=2"},
+                                          {"HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY",
+                                           "HIPBLASLT_CHECK_NUMERICS_SCAN_FROM",
+                                           "HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL",
+                                           "HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST"},
+                                  why);
         EXPECT_EQ(code, 0) << "HIPBLASLT_CHECK_NUMERICS=2 " << kSmokeMatmulFilter << " failed"
                            << (why.empty() ? "" : ": " + why);
     }
@@ -152,6 +181,8 @@ namespace
         std::filesystem::path const dir = std::filesystem::temp_directory_path(ec)
                                           / ("hipblaslt-debug-env-" + std::to_string(getpid()));
         ASSERT_FALSE(ec) << ec.message();
+        // A log left by an earlier process with this pid would satisfy the check below.
+        std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
         ASSERT_FALSE(ec) << ec.message();
         std::filesystem::path const log = dir / "hipblaslt-log.txt";

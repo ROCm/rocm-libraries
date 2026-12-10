@@ -900,7 +900,8 @@ though, so the merge gate for the two debug modes is elsewhere: the `DebugEnvMat
 cases in `hipblaslt-test` re-run the smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2` and with
 `HIPBLASLT_LOG_MASK=255`, each in a child process, and fail when that run fails. Their `pre_checkin`
 token puts them in TheRock's standard tier, which reports through the required `Multi-Arch CI
-Summary`. They skip in a coverage build, where passes 3 and 4 do the same work. Pass 2 is advisory,
+Summary`, and Math CI's unfiltered `precheckin` runs them too, on gfx90a and gfx12. They skip in a
+coverage build, where passes 3 and 4 do the same work. Pass 2 is advisory,
 because every test it selects also runs in the unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
 script excludes tests known to crash under coverage, each with a ticket (see
 [Known Bugs and Expected Failures](#known-bugs-and-expected-failures)). Set
