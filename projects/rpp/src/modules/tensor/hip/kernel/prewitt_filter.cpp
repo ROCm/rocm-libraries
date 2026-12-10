@@ -28,9 +28,9 @@ SOFTWARE.
 
 // Must be launched with LOCAL_THREADS_X x LOCAL_THREADS_Y blocks: the tile is sized from them
 template <typename T>
-__global__ void prewitt_filter_tiled_tensor(T* srcPtr, uint4 srcStridesNCHW, T* dstPtr,
-                                            uint4 dstStridesNCHW, int channels, int prewittType,
-                                            RpptROIPtr roiTensorPtrSrc) {
+__global__ void prewitt_filter_tiled_tensor(T* srcPtr, uint4 srcStridesNCHW, uint2 srcDimsWH,
+                                            T* dstPtr, uint4 dstStridesNCHW, int channels,
+                                            int prewittType, RpptROIPtr roiTensorPtrSrc) {
     constexpr int padLength = 1;
     constexpr int tileWidth = LOCAL_THREADS_X + 2 * padLength;
     constexpr int tileHeight = LOCAL_THREADS_Y + 2 * padLength;
@@ -40,10 +40,11 @@ __global__ void prewitt_filter_tiled_tensor(T* srcPtr, uint4 srcStridesNCHW, T* 
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    int roiBeginX = roiTensorPtrSrc[id_z].xywhROI.xy.x;
-    int roiBeginY = roiTensorPtrSrc[id_z].xywhROI.xy.y;
-    int roiWidth = roiTensorPtrSrc[id_z].xywhROI.roiWidth;
-    int roiHeight = roiTensorPtrSrc[id_z].xywhROI.roiHeight;
+    RpptRoiXywh roi = roiTensorPtrSrc[id_z].xywhROI;
+    int roiBeginX = max(0, roi.xy.x);
+    int roiBeginY = max(0, roi.xy.y);
+    int roiWidth = min((int)srcDimsWH.x - roiBeginX, roi.roiWidth);
+    int roiHeight = min((int)srcDimsWH.y - roiBeginY, roi.roiHeight);
 
     int blockBeginX = hipBlockIdx_x * hipBlockDim_x;
     int blockBeginY = hipBlockIdx_y * hipBlockDim_y;
@@ -117,7 +118,7 @@ RppStatus hip_exec_prewitt_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* d
                        handle.GetStream(), srcPtr,
                        make_uint4(srcDescPtr->strides.nStride, srcDescPtr->strides.cStride,
                                   srcDescPtr->strides.hStride, srcDescPtr->strides.wStride),
-                       dstPtr,
+                       make_uint2(srcDescPtr->w, srcDescPtr->h), dstPtr,
                        make_uint4(dstDescPtr->strides.nStride, dstDescPtr->strides.cStride,
                                   dstDescPtr->strides.hStride, dstDescPtr->strides.wStride),
                        (int)dstDescPtr->c, (int)prewittType, roiTensorPtrSrc);
