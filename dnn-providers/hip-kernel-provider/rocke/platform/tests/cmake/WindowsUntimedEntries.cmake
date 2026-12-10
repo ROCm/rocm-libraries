@@ -1,15 +1,22 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 #
-# The installed entries no Windows CI job has timed. The entry-time check
+# The installed entries with no Windows time. The entry-time check
 # (rocke/tools/check_entry_times.py check) fails a CI tier that runs an entry
-# with no time recorded for its operating system, and a Windows time can only
-# come from a Windows CI job's log. So Windows does not register these entries
-# until a Windows job has run them and their times are recorded
-# (check_entry_times.py record --column windows); then remove them here. Every
-# other operating system registers them. Included from platform/CMakeLists.txt
-# and InstalledPytestEntry.cmake, before any installed entry is registered.
+# with no time recorded for its operating system, so a Windows configure leaves
+# these entries out unless ROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES is ON. To give
+# one its first Windows time, configure a Windows host with that option on, run
+# the entry (ctest -V -R '^<entry>$' in the install), record the log
+# (check_entry_times.py record --column windows, with a --source that says it is
+# a local run), and remove the entry here; a Windows CI job then registers it,
+# and its log re-records the time. Every other operating system registers them.
+# Included from platform/CMakeLists.txt and InstalledPytestEntry.cmake, before
+# any installed entry is registered.
 include_guard(GLOBAL)
+
+option(ROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES
+       "Register on Windows the installed entries with no Windows time, to time them on a Windows host"
+       OFF)
 
 set(ROCKE_WINDOWS_UNTIMED_ENTRIES
     rocke_attention_arch_caps
@@ -29,12 +36,14 @@ set(ROCKE_WINDOWS_UNTIMED_ENTRIES
 
 # Set <out_var> to TRUE when this configure registers the installed entry
 # <name>, else to FALSE and say why: Windows leaves out the entries of
-# ROCKE_WINDOWS_UNTIMED_ENTRIES.
+# ROCKE_WINDOWS_UNTIMED_ENTRIES unless ROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES is ON.
 function(rocke_registers_installed_entry out_var name)
-  if(WIN32 AND name IN_LIST ROCKE_WINDOWS_UNTIMED_ENTRIES)
+  if(WIN32 AND name IN_LIST ROCKE_WINDOWS_UNTIMED_ENTRIES
+     AND NOT ROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES)
     message(STATUS
-            "rocKE: ${name} not registered on Windows (no Windows CI time "
-            "recorded; tests/cmake/WindowsUntimedEntries.cmake)")
+            "rocKE: ${name} not registered on Windows (no Windows time recorded; "
+            "-DROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES=ON registers it to time it; "
+            "tests/cmake/WindowsUntimedEntries.cmake)")
     set(${out_var} FALSE PARENT_SCOPE)
   else()
     set(${out_var} TRUE PARENT_SCOPE)

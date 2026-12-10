@@ -1496,10 +1496,12 @@ gives the `check`, `record`, `prune` and `lower-ceiling` commands.
 A new entry gets its first time before it lands: run the installed entry with
 `ctest -V -R '^<entry>$'` in `<install>/bin/hip_kernel_provider` and record that
 log, with a `--source` that says it is a local run; then re-record it from a
-CI log once one exists. An entry with no Windows time yet, because neither a
-Windows host nor a Windows CI job has run it, is left out of the Windows
-registration: `platform/tests/cmake/WindowsUntimedEntries.cmake` lists those
-entries, and each is removed there once a Windows CI log gives its time.
+CI log once one exists. An entry with no Windows time yet is left out of the
+Windows registration: `platform/tests/cmake/WindowsUntimedEntries.cmake` lists
+those entries. A Windows host configured with
+`-DROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES=ON` registers them, so it can run one
+and record its first Windows time as above; the entry is then removed from the
+list, and a Windows CI log re-records its time.
 
 The check needs a provider install on the operating system it judges, because
 the tier labels and the tests it collects exist only there; run
