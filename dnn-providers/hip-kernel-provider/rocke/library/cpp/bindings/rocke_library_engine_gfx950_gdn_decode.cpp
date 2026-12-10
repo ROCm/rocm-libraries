@@ -119,27 +119,30 @@ int read_strict_int(const std::string& arch, const char* key, py::handle v)
 
 // Strict real number check matching _field_type_error (non-bool numbers.Real).
 // Accepts float, int, numpy.float64, fractions.Fraction, etc.; rejects bool, str, complex, None.
-double read_strict_real(const std::string& arch, const char* key, py::handle v)
+void check_strict_real(const std::string& arch, const char* key, py::handle v)
 {
     if(PyBool_Check(v.ptr()))
     {
         throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
                               + py_repr_str(v));
     }
+    if(PyFloat_CheckExact(v.ptr()) || PyLong_CheckExact(v.ptr()))
+        return;
+    py::object real_abc = py::module_::import("numbers").attr("Real");
+    const int is_inst = PyObject_IsInstance(v.ptr(), real_abc.ptr());
+    if(is_inst < 0)
+        throw py::error_already_set();
+    if(is_inst == 0)
+    {
+        throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
+                              + py_repr_str(v));
+    }
+}
+
+double read_real_double(py::handle v)
+{
     if(PyFloat_CheckExact(v.ptr()))
         return PyFloat_AS_DOUBLE(v.ptr());
-    if(!PyLong_CheckExact(v.ptr()))
-    {
-        py::object real_abc = py::module_::import("numbers").attr("Real");
-        const int is_inst = PyObject_IsInstance(v.ptr(), real_abc.ptr());
-        if(is_inst < 0)
-            throw py::error_already_set();
-        if(is_inst == 0)
-        {
-            throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
-                                  + py_repr_str(v));
-        }
-    }
     const double val = PyFloat_AsDouble(v.ptr());
     if(val == -1.0 && PyErr_Occurred())
         throw py::error_already_set();
@@ -260,7 +263,7 @@ struct GdnDecodeSpecHolder
             spec.waves_per_eu = read_strict_int(arch, "waves_per_eu", v_waves_per_eu);
 
         if(v_lower_bound)
-            spec.lower_bound = read_strict_real(arch, "lower_bound", v_lower_bound);
+            check_strict_real(arch, "lower_bound", v_lower_bound);
 
         if(v_dtype)
             strings[0] = read_str("dtype", v_dtype, spec.dtype);
@@ -268,6 +271,8 @@ struct GdnDecodeSpecHolder
             strings[1] = read_str("state_dtype", v_state_dtype, spec.state_dtype);
         if(v_gate_kind)
             strings[2] = read_str("gate_kind", v_gate_kind, spec.gate_kind);
+        if(v_lower_bound && std::strcmp(spec.gate_kind, "kda") == 0 && spec.fuse_gate != 0)
+            spec.lower_bound = read_real_double(v_lower_bound);
         if(v_state_load_hint)
         {
             if(!PyUnicode_Check(v_state_load_hint.ptr()))
