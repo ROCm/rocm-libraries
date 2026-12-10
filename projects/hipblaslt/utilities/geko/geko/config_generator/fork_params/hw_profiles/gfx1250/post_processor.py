@@ -262,9 +262,7 @@ class _GFX1250TDMFuseNarrowing:
 
     TDMFuse, LDSSegmentInterleave and TemporalHintA/B stay flat fork
     parameters, so the GA can change any of them without redrawing the MI.
-    The combinations that cannot build are rejected by TensileLite, those
-    that would build another kernel's code under a new name by the Ductile
-    backend's validity check, and Ductile redraws both:
+    TensileLite rejects the combinations below, and Ductile redraws them:
 
       * TDMFuse 1-3 on one wave, and 2 or 3 with MX scales on both tensors on
         wave counts other than 2 and 4 (see :func:`_tdm_fuse_builds`);

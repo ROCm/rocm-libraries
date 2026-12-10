@@ -28,6 +28,40 @@
 #include <hipblaslt/hipblaslt.h>
 #include <hip/hip_runtime.h>
 
+#include <cstdlib>
+
+#include "client_process.hpp"
+#include "hipblaslt_arguments.hpp"
+#include "singletons.hpp"
+#include "utility.hpp"
+
+TEST(ClientHandle, smoke_RestoresSolutionSelectionMethod)
+{
+    const char* name            = "TENSILE_SOLUTION_SELECTION_METHOD";
+    const char* initialValues[] = {
+        nullptr,
+        "0",
+#ifndef _WIN32
+        "",
+#endif
+    };
+    Arguments arg{};
+    arg.init();
+    arg.pad                               = g_DVEC_PAD;
+    arg.tensile_solution_selection_method = 2;
+
+    for(const char* initial : initialValues)
+    {
+        SCOPED_TRACE(initial ? initial : "unset");
+        const hipblaslt_clients::ScopedEnv env(name, initial);
+        {
+            hipblaslt_local_handle handle(arg);
+            EXPECT_STREQ(std::getenv(name), "2");
+        }
+        EXPECT_STREQ(std::getenv(name), initial);
+    }
+}
+
 // Test Suite 1: Matrix Layout Tests
 // Targets: utility.hpp layout helper functions via public API
 class MatrixLayoutTest : public ::testing::Test

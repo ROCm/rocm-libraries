@@ -3,6 +3,17 @@
 
 Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/projects/MIOpen/en/latest/)
 
+## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
+
+### Resolved Issues
+* [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
+  runtime when the host C++ standard library could not be parsed by the device compiler.
+  Runtime-compiled kernels no longer include the host STL headers.
+* [Conv] The NHWC Winograd solvers (`TransposedConv*Wino*`) now report the same `IsDynamic()` as
+  the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
+  mode when a problem was missing from the find-db (for example deterministic convolutions), which
+  selected a 2-3 times slower GEMM or implicit-GEMM solver.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
@@ -53,6 +64,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   the 2 GiB bound are restored where the tuned config passes the new check. This restores
   ResNet-50/101 FP32 batch-1024 backward-weights speed. FP16/BF16 keep the 2 GiB bound, and so
   does the weight tensor in every case.
+* [Conv] On gfx942, `ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC` now accepts FP32 NCHW or NHWC
+  activations up to 4 GiB (previously 2 GiB), as on gfx950. The FP32 gfx942 (MI300X) find-db rows
+  removed by the 2 GiB bound are restored where the tuned config passes the batch-padding check.
+  This restores ResNet-50 FP32 batch-1024 backward-weights speed on MI300X. FP16/BF16 keep the
+  2 GiB bound, and so does the weight tensor in every case.
 * [Conv] Fixed convolution solution queries trusting the workspace size stored in the find-db.
   `miopenConvolution*GetSolution`, Hybrid and Fast Find, and TrustVerify now use the size the
   solver requires: Find checks the buffer against the workspace of the configuration that runs
@@ -64,8 +80,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   configuration (the CK grouped backward-weights solvers, `ConvHipConv`) this can be smaller than
   what `miopenConvolution*GetSolutionWorkspaceSize` returns, which covers every configuration.
 * [Conv] Fixed wrong workspace sizes in the system find-dbs for gfx908, gfx90a (104 CU), gfx942,
-  gfx950, gfx1100, gfx1151 and gfx1201, mostly for `GemmWrwUniversal`, the CK grouped solvers and
-  `TransposedConvBinWinoRxS`. DBSync now checks the workspace stored in each find-db record.
+  gfx950, gfx1100, gfx1102, gfx1151 and gfx1201, mostly for `GemmWrwUniversal`, the CK grouped
+  solvers and `TransposedConvBinWinoRxS`. DBSync now checks the workspace stored in each
+  find-db record.
 * [FP8] Fixed wrong FP8 and BF8 results on gfx942 from a library built for several targets that
   include gfx950 or gfx12 ([#14375](https://github.com/ROCm/rocm-libraries/issues/14375)). The
   FP8 exponent bias was picked once at build time from `GPU_TARGETS`. MIOpen now picks it at run
@@ -95,6 +112,10 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace `miopenFindSolutions` allocates when no workspace is preallocated, so it can now
   return GEMM solutions for dilated problems. When free memory cannot be read, no dilated GEMM
   workspace is reported.
+* [BatchNorm] Fixed spatial `miopenBatchNormBackwardActivation` with an activation other than
+  PASTHRU, RELU, CLIPPEDRELU or CLAMP, which ran the per-activation kernel, wrote `dscale` and
+  `dbias` past their per-channel buffers, ignored the activation and returned success. It now
+  returns `miopenStatusNotImplemented`.
 * [Conv] Fixed the default kernel pick on gfx950 for FP16 and BF16 3D forward convolutions with
   input depth of at least 3 and input width of at least 256 (for example Wan VAE layers). A
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for
@@ -150,6 +171,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   [`src/hipconv/CHANGELOG.md`](src/hipconv/CHANGELOG.md) for the full list.
 
 ### Changed
+* [DB] Refreshed the system find-db and perf-db for gfx942, gfx950, gfx1100, gfx1151 and gfx1201
+  from current exhaustive tuning results (gfx950 also takes the `ConvHipConv` v0.5 results). New
+  results are merged per solver over the shipped entries, which are kept where they were recorded
+  faster, where the shipped choice measured faster on hardware, or where DBSync rejects the new
+  perf config. Each database passes DBSync on its architecture with a CI build of MIOpen and CK.
+  Winograd solvers that were recorded under the direct algorithm now carry the Winograd algorithm.
 * [Conv] The gfx942/gfx950 two-tower config-selection heuristic now ranks a shipped precomputed
   config-embedding table instead of running the per-candidate fdeep config tower at run time, then
   checks CK applicability lazily top-down; on a miss (no table, or nothing applicable) selection
