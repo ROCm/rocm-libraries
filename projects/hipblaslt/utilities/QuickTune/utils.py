@@ -5,6 +5,31 @@ import os
 import re
 import csv
 
+def find_solution_block(outputs):
+    """Locate the performance row and solution identity in hipblaslt-bench output.
+
+    The bench prints a CSV value row, then ``--Solution index:``, an optional
+    ``--Solution UID:`` (omitted when the library has no UID), and the name lines.
+
+    Args:
+        outputs (list[str]): Output lines of one hipblaslt-bench run.
+
+    Returns:
+        tuple[str, str]: The CSV value row and the solution identity. The identity is
+            the ``0u`` base62 SolutionUID when printed, otherwise the solution index.
+
+    Raises:
+        IndexError: If the output has no ``--Solution index:`` line, or no row before it.
+    """
+    for i in range(len(outputs) - 1, 0, -1):
+        if not outputs[i].strip().startswith("--Solution index:"):
+            continue
+        identity = outputs[i].split(':')[-1].strip()
+        if i + 1 < len(outputs) and outputs[i + 1].strip().startswith("--Solution UID:"):
+            identity = outputs[i + 1].split(':')[-1].strip()
+        return outputs[i - 1], identity
+    raise IndexError("no '--Solution index:' line in hipblaslt-bench output")
+
 def parse_hipblaslt_output(output, line, tuning_info, mode):
     outputs = output.split('\n')
     print(output)
@@ -16,11 +41,11 @@ def parse_hipblaslt_output(output, line, tuning_info, mode):
         solution_idx = "NO_SOLUTION"
     else:
         try:
+            row, solution_idx = find_solution_block(outputs)
             if mode == 'baseline':
-                latency = float(outputs[-5].split(',')[-1])
+                latency = float(row.split(',')[-1])
             else:
-                latency = float(outputs[-5].split(',')[-2])
-            solution_idx = outputs[-4].split(':')[-1]
+                latency = float(row.split(',')[-2])
         except (ValueError, IndexError) as e:
             print(f"ERROR: Failed to parse output for {mode} mode: {e}")
             latency = -1
@@ -95,7 +120,7 @@ def convert_command(input_cmd, args, tuning_info, mode):
     cold_iters, iters = dynamic_iters(input_cmd, cold_iters, iters, tuning_info)
 
     output_cmd = re.sub(f'--algo_method\s+\S+', '', output_cmd)
-    output_cmd = re.sub(f'--solution_index\s+\S+', '', output_cmd)
+    output_cmd = re.sub(r'--solution_(?:index|uid)\s+\S+', '', output_cmd)
     output_cmd = re.sub(f'--requested_solution\s+\S+', '', output_cmd)
     output_cmd = re.sub(f'--cold_iters\s+\S+', '', output_cmd)
     output_cmd = re.sub(f'--iters\s+\S+', '', output_cmd)

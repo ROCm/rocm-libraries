@@ -375,7 +375,7 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
         "scaleB": 1,
         "kernel": "k",
         "solution": "s",
-        "solutionIdx": 7,
+        "solutionIdx": "0u7",
         "hipblaslt-Gflops": 1.0,
         "hipblaslt-GB/s": 2.0,
         "us": 10.0,

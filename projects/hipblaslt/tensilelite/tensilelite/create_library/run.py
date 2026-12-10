@@ -1412,14 +1412,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         itertools.repeat(args["LazyLibraryLoading"]),
     )
 
-    def libraryIter(lib: MasterSolutionLibrary):
-        if len(lib.solutions):
-            for i, s in enumerate(lib.solutions.items()):
-                yield (i, *s)
-        else:
-            for _, lazyLib in lib.lazyLibraries.items():
-                yield from libraryIter(lazyLib)
-
     def mergeTypeMismatchSnapshot(
         aggregate: dict,
         snapshot: dict,
@@ -1499,14 +1491,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             for _, sol in lib.solutions.items():
                 sol.index = solnReIndex
                 solnReIndex += 1
-
-    if args["GenSolTable"]:
-        matchTable = {}
-        # Match yaml file solutions to solution index
-        for _, masterLibrary in masterLibraries.items():
-            for _, _, s in libraryIter(masterLibrary):
-                matchTable[s.index] = [s.srcName, s.libraryLogicIndex]
-        LibraryIO.write("MatchTable", matchTable)
 
     fallbackAdded = "fallback" in masterLibraries.keys()
     if fallbackAdded:
@@ -1751,6 +1735,39 @@ def buildSolutionUidMappings(
     return uidMappingPerArch
 
 
+def buildMatchTable(masterLibraries: Dict[str, MasterSolutionLibrary]) -> Dict[str, list]:
+    """Map each SolutionUID to the logic file and local index that define it.
+
+    The table covers the same solutions as :func:`buildSolutionUidMappings` and must
+    run after it, so a UID drawn for this build is the one the library carries.
+    A UID that names different logic locations in different architectures keeps the
+    first location and prints a warning, because the table has one entry per UID.
+
+    Args:
+        masterLibraries: Assembled master library of each architecture.
+
+    Returns:
+        Mapping from canonical ``0u`` base62 SolutionUID text to
+        ``[logic file path, SolutionIndex in that file]``.
+
+    Raises:
+        None.
+    """
+    matchTable: Dict[str, list] = {}
+    for archName, masterLibrary in masterLibraries.items():
+        for library in (masterLibrary, *masterLibrary.lazyLibraries.values()):
+            for solution in library.solutions.values():
+                uid = encode_solution_uid(solution.solutionUid)
+                location = [solution.srcName, solution.libraryLogicIndex]
+                known = matchTable.setdefault(uid, location)
+                if known != location:
+                    printWarning(
+                        f"MatchTable: SolutionUID {uid} names {known} and {location} "
+                        f"({archName}); keeping the first"
+                    )
+    return matchTable
+
+
 def main(argv: Optional[List[str]] = None) -> Optional[int]:
     """Run TensileCreateLibrary.
 
@@ -1896,6 +1913,8 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
         logicFiles, arguments, asmToolchain.assembler, isaInfoMap
     )
     uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
+    if arguments["GenSolTable"]:
+        LibraryIO.write("MatchTable", buildMatchTable(masterLibraries))
     stop_glds = timer()
     print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
     # Codegen gets fresh workers rather than ones still holding the heap they

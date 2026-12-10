@@ -696,9 +696,9 @@ def test_unique_staged_name_disambiguates_collisions():
 
 def _logic_states():
     return [
-        {"SolutionIndex": 0, "StreamK": 0, "DepthU": 32, "MacroTile0": 128, "PrefetchGlobalRead": 0},
-        {"SolutionIndex": 1, "StreamK": 5, "DepthU": 64, "MacroTile0": 128, "PrefetchGlobalRead": 0},
-        {"SolutionIndex": 2, "StreamK": 5, "DepthU": 32, "MacroTile0": 256, "PrefetchGlobalRead": 0},
+        {"SolutionIndex": 0, "SolutionUID": "0u7", "StreamK": 0, "DepthU": 32, "MacroTile0": 128, "PrefetchGlobalRead": 0},
+        {"SolutionIndex": 1, "SolutionUID": "0u8", "StreamK": 5, "DepthU": 64, "MacroTile0": 128, "PrefetchGlobalRead": 0},
+        {"SolutionIndex": 2, "SolutionUID": "0u9", "StreamK": 5, "DepthU": 32, "MacroTile0": 256, "PrefetchGlobalRead": 0},
     ]
 
 
@@ -925,8 +925,45 @@ def test_patch_logic_applies_override_and_writes_manifest(tmp_path, monkeypatch)
     import csv
 
     with open(out_root / "patch_manifest.csv") as fh:
-        rows = {r[1]: r[2] for r in csv.reader(fh) if r[0] != "logic_file"}
-    assert rows == {"1": "applied", "2": "applied"}
+        header, *body = list(csv.reader(fh))
+    assert header[:4] == ["logic_file", "solution_uid", "status", "reason"]
+    assert {r[1]: r[2] for r in body} == {"0u8": "applied", "0u9": "applied"}
+
+
+def test_patch_logic_manifest_leaves_the_uid_empty_for_a_logic_file_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A solution with no SolutionUID gets an empty manifest cell, not its index.
+
+    Args:
+        tmp_path: Per-test temporary directory.
+        monkeypatch: Fixture that stubs out the library build.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the manifest UID column is not empty.
+    """
+    import csv
+
+    import tensilelite.ExperimentalLibrary as E
+
+    states = _logic_states()
+    for state in states:
+        del state["SolutionUID"]
+    f = tmp_path / "logic.yaml"
+    _write_logic_yaml(f, states, library_type="Equality")
+
+    monkeypatch.setattr(E, "cmd_build_lib", lambda ns: 0)
+    monkeypatch.setattr(E, "_resolve_lib_dir", lambda lib, arch, must_exist: lib)
+
+    ns = _patch_ns(tmp_path, [str(f)], where=["StreamK=5"], set=["PrefetchGlobalRead=1"])
+    assert E.cmd_patch_logic(ns) == 0
+
+    with open(Path(ns.out) / "patch_manifest.csv") as fh:
+        body = list(csv.reader(fh))[1:]
+    assert [(r[1], r[2]) for r in body] == [("", "applied"), ("", "applied")]
 
 
 def test_patch_logic_skip_unbuildable_keeps_failed_solution_as_baseline(
@@ -964,8 +1001,8 @@ def test_patch_logic_skip_unbuildable_keeps_failed_solution_as_baseline(
 
     with open(out_root / "patch_manifest.csv") as fh:
         rows = {r[1]: (r[2], r[3]) for r in csv.reader(fh) if r[0] != "logic_file"}
-    assert rows["1"] == ("skipped", "reject")
-    assert rows["2"] == ("applied", "")
+    assert rows["0u8"] == ("skipped", "reject")
+    assert rows["0u9"] == ("applied", "")
 
 def test_create_library_subprocess_uses_package_command():
     command = _tensile_create_library_cmd("python", "/logic", "/output", "gfx942")
