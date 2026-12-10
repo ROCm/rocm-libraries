@@ -31,7 +31,18 @@ def _transpose_scope(
     unmasked,
     length_mask,
     plain_bf16_transpose,
+    exact_bias_transpose=False,
 ):
+    if exact_bias_transpose:
+        if (
+            dtype in ("bf16", "f16")
+            and cls == "bias"
+            and tile in (64, 128)
+            and tile == hdim_qk == hdim_vo
+            and not (dropout or padded)
+        ):
+            return
+        raise ValueError("exact bias transpose requires exact D64/D128 bias without dropout")
     if plain_bf16_transpose:
         if (
             dtype == "bf16"
@@ -86,6 +97,7 @@ def bwd_dkdv_knobs(
     tdm_transport=False,
     length_mask=False,
     plain_bf16_transpose=False,
+    exact_bias_transpose=False,
     **pins,
 ):
     dtype, tile, cls = meta.dtype, meta.tile, meta.cls
@@ -160,6 +172,7 @@ def bwd_dkdv_knobs(
             unmasked=score_relay and cls == "plain",
             length_mask=length_mask,
             plain_bf16_transpose=plain_bf16_transpose,
+            exact_bias_transpose=exact_bias_transpose,
         )
         short_bf16 = (
             dtype == "bf16"
@@ -216,6 +229,7 @@ def bwd_dq_knobs(
     mixed_width=False,
     length_mask=False,
     plain_bf16_transpose=False,
+    exact_bias_transpose=False,
     **pins,
 ):
     dtype, tile, cls = meta.dtype, meta.tile, meta.cls
@@ -260,8 +274,13 @@ def bwd_dq_knobs(
             unmasked=single_shard and cls == "plain",
             length_mask=length_mask,
             plain_bf16_transpose=plain_bf16_transpose,
+            exact_bias_transpose=exact_bias_transpose,
         )
-    block_m = 128 if (length_mask or plain_bf16_transpose) and tile == 64 else 64
+    block_m = (
+        128
+        if (length_mask or plain_bf16_transpose or exact_bias_transpose) and tile == 64
+        else 64
+    )
     if (
         length_mask
         and dtype == "bf16"

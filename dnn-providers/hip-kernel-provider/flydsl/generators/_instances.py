@@ -8074,6 +8074,7 @@ def _sdpa_bwd_tables(arch: str) -> dict | None:
 GFX1250_BWD_FP16_TRANSPOSE_POLICY = 20
 GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY = 61
 GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY = 62
+GFX1250_BWD_EXACT_BIAS_POLICY = 63
 GFX1250_BWD_D64_DQ_TDM_POLICY = 21
 GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY = 22
 GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY = 23
@@ -8907,6 +8908,55 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                     ),
                 )
             )
+    if kind in ("dkdv", "dq"):
+        for dtype in DTYPES:
+            for width in (64, 128):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == dtype
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["has_bias"] == 1
+                    and row.knobs["bias_f32"] == -1
+                    and not row.knobs["has_dropout"]
+                )
+                if kind == "dkdv":
+                    instances.append(
+                        replace(
+                            base,
+                            priority=max(row.priority for row in instances) + 1,
+                            knobs=base.knobs
+                            | dict(
+                                block_q=32,
+                                block_kv=64,
+                                padded=0,
+                                floor="tail",
+                                gfx1250_long_causal_bshd=GFX1250_BWD_EXACT_BIAS_POLICY,
+                            ),
+                        )
+                    )
+                else:
+                    base_prio = max(row.priority for row in instances) + 1
+                    for store_db in (1, 0):
+                        instances.append(
+                            replace(
+                                base,
+                                priority=base_prio + (store_db == 0),
+                                knobs=base.knobs
+                                | dict(
+                                    block_m=128 if width == 64 else 64,
+                                    block_n=32,
+                                    padded=0,
+                                    floor="tail",
+                                    store_db=store_db,
+                                    reduce_symbol=(
+                                        base.knobs["reduce_symbol"] if store_db == 1 else ""
+                                    ),
+                                    gfx1250_long_causal_bshd=GFX1250_BWD_EXACT_BIAS_POLICY,
+                                ),
+                            )
+                        )
     if kind == "dkdv":
         base = next(
             row for row in instances if row.knobs.get("gfx1250_long_causal_bshd") == 19

@@ -34,6 +34,7 @@ from ._instances import (
     GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
     GFX1250_BWD_BF16_D64_TDM_POLICY,
     GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+    GFX1250_BWD_EXACT_BIAS_POLICY,
     GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
     GFX1250_BWD_D128_DQ_TDM_POLICY,
     GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
@@ -594,6 +595,7 @@ def _launcher(
         transpose_load=transpose_load,
         length_mask=policy in LENGTH_MASK_POLICIES,
         plain_bf16_transpose=policy == GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+        exact_bias_transpose=policy == GFX1250_BWD_EXACT_BIAS_POLICY,
     )
     if kind == "dkdv":
         mod = fmha_bwd_dkdv_gfx1250
@@ -836,6 +838,7 @@ def uses_pinned_codegen(kind: str, knobs: dict) -> bool:
         return knobs.get("causal") == 1
     if policy in (
         GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+        GFX1250_BWD_EXACT_BIAS_POLICY,
         GFX1250_BWD_D256_PINNED_PRODUCER_POLICY,
         GFX1250_BWD_D128_HEAD_PACKED_POLICY,
         GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
@@ -983,6 +986,7 @@ def _compile(
                 GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
                 GFX1250_BWD_D32_PAIRED_TDM_POLICY,
                 GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+                GFX1250_BWD_EXACT_BIAS_POLICY,
             )
             or policy in LENGTH_MASK_POLICIES,
             split_kv=split_kv,
