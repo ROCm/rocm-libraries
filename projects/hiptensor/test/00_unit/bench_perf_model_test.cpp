@@ -191,10 +191,11 @@ TEST(BenchColumns, HeaderAndSkippedRowHaveTheSameWidth)
     hiptensor::test::printBenchColumnsSkipped(skipped);
     hiptensor::test::printBenchColumns(row, hiptensor::test::BenchReport{});
 
+    // 11 columns, plus the clock columns when HIPTENSOR_BENCH_FREQ(_ALL) is set
     auto commas = [](std::string const& s) { return std::count(s.begin(), s.end(), ','); };
-    EXPECT_EQ(commas(header.str()), 11);
-    EXPECT_EQ(commas(skipped.str()), 11);
-    EXPECT_EQ(commas(row.str()), 11);
+    EXPECT_GE(commas(header.str()), 11);
+    EXPECT_EQ(commas(skipped.str()), commas(header.str()));
+    EXPECT_EQ(commas(row.str()), commas(header.str()));
 }
 
 TEST(BenchPermutationClass, Classes)

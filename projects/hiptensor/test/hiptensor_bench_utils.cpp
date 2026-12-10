@@ -270,34 +270,129 @@ namespace hiptensor
             return mData + (copy - 1) * mStride + mOffsets[operand];
         }
 
+        ClockReport readClocks()
+        {
+            ClockReport clocks;
+            auto&       monitor = getFrequencyMonitor();
+            if(monitor.enabled())
+            {
+                clocks.averageEngine       = monitor.getAllAverageSYSCLK();
+                clocks.medianEngine        = monitor.getAllMedianSYSCLK();
+                clocks.lowestAverageEngine = monitor.getLowestAverageSYSCLK();
+                clocks.lowestMedianEngine  = monitor.getLowestMedianSYSCLK();
+                clocks.averageMemory       = monitor.getAverageMEMCLK();
+                clocks.medianMemory        = monitor.getMedianMEMCLK();
+            }
+            return clocks;
+        }
+
+        namespace
+        {
+            // Clock columns, named as in rocblas-bench, hipblas-bench and hipblaslt-bench: the
+            // slowest XCD (HIPTENSOR_BENCH_FREQ) or every XCD (HIPTENSOR_BENCH_FREQ_ALL), then
+            // the memory clock. None when the monitor is off.
+            std::vector<std::string> clockColumnNames()
+            {
+                std::vector<std::string> names;
+                auto&                    monitor = getFrequencyMonitor();
+                if(!monitor.enabled())
+                {
+                    return names;
+                }
+                if(monitor.detailedReport())
+                {
+                    int xcds = monitor.xcdCount();
+                    for(int i = 0; i < xcds; ++i)
+                    {
+                        names.push_back("avg-freq_" + std::to_string(i));
+                    }
+                    for(int i = 0; i < xcds; ++i)
+                    {
+                        names.push_back("median-freq_" + std::to_string(i));
+                    }
+                }
+                else
+                {
+                    names.push_back("lowest-avg-freq");
+                    names.push_back("lowest-median-freq");
+                }
+                names.push_back("avg-MCLK");
+                names.push_back("median-MCLK");
+                return names;
+            }
+
+            // The values of clockColumnNames(), one per column
+            std::vector<double> clockColumnValues(ClockReport const& clocks)
+            {
+                std::vector<double> values;
+                auto&               monitor = getFrequencyMonitor();
+                if(!monitor.enabled())
+                {
+                    return values;
+                }
+                if(monitor.detailedReport())
+                {
+                    size_t xcds = static_cast<size_t>(monitor.xcdCount());
+                    for(size_t i = 0; i < xcds; ++i)
+                    {
+                        values.push_back(i < clocks.averageEngine.size() ? clocks.averageEngine[i]
+                                                                         : 0.0);
+                    }
+                    for(size_t i = 0; i < xcds; ++i)
+                    {
+                        values.push_back(i < clocks.medianEngine.size() ? clocks.medianEngine[i]
+                                                                        : 0.0);
+                    }
+                }
+                else
+                {
+                    values.push_back(clocks.lowestAverageEngine);
+                    values.push_back(clocks.lowestMedianEngine);
+                }
+                values.push_back(clocks.averageMemory);
+                values.push_back(clocks.medianMemory);
+                return values;
+            }
+        }
+
         std::ostream& printBenchHeader(std::ostream& stream)
         {
-            return stream << ", Backend"
-                          << ", KernelName"
-                          << ", PlanMs"
-                          << ", MedianMs"
-                          << ", MinMs"
-                          << ", MaxMs"
-                          << ", StdevMs"
-                          << ", Iterations"
-                          << ", FootprintBytes"
-                          << ", ProblemClass"
-                          << ", OperandCopies";
+            stream << ", Backend"
+                   << ", KernelName"
+                   << ", PlanMs"
+                   << ", MedianMs"
+                   << ", MinMs"
+                   << ", MaxMs"
+                   << ", StdevMs"
+                   << ", Iterations"
+                   << ", FootprintBytes"
+                   << ", ProblemClass"
+                   << ", OperandCopies";
+            for(auto const& name : clockColumnNames())
+            {
+                stream << ", " << name;
+            }
+            return stream;
         }
 
         std::ostream& printBenchColumns(std::ostream& stream, BenchReport const& report)
         {
-            return stream << ", " << report.kernel.backend << ", " << report.kernel.kernelName
-                          << ", " << report.planMs << ", " << report.timing.medianMs << ", "
-                          << report.timing.minMs << ", " << report.timing.maxMs << ", "
-                          << report.timing.stdevMs << ", " << report.timing.iterations << ", "
-                          << report.footprintBytes << ", " << report.problemClass << ", "
-                          << report.operandCopies;
+            stream << ", " << report.kernel.backend << ", " << report.kernel.kernelName << ", "
+                   << report.planMs << ", " << report.timing.medianMs << ", " << report.timing.minMs
+                   << ", " << report.timing.maxMs << ", " << report.timing.stdevMs << ", "
+                   << report.timing.iterations << ", " << report.footprintBytes << ", "
+                   << report.problemClass << ", " << report.operandCopies;
+            for(auto value : clockColumnValues(report.timing.clocks))
+            {
+                stream << ", " << value;
+            }
+            return stream;
         }
 
         std::ostream& printBenchColumnsSkipped(std::ostream& stream)
         {
-            for(int i = 0; i < 11; ++i)
+            size_t columns = 11 + clockColumnNames().size();
+            for(size_t i = 0; i < columns; ++i)
             {
                 stream << ", n/a";
             }
