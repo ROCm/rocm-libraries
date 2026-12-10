@@ -3884,6 +3884,20 @@ def cases():
                 waves_k=1, waves_p=8, tiles_k=4, tiles_p=2, tile_w=32, ck=32, stages=2
             ),
         ),
+        (
+            "conv_direct_fwd_gstream_wmma",
+            "bf16_c64_g4",
+            dict(H=28, W=28, groups=4, cpg=64, kpg=64),
+            dict(waves_k=4, waves_p=2, tiles_k=1, tiles_p=2, tile_w=16, walk=4),
+        ),
+        (
+            "conv_direct_fwd_gstream_wmma",
+            "fp16_c16_s2_st1",
+            dict(H=28, W=28, groups=8, cpg=16, kpg=16, stride=2, dtype="fp16"),
+            dict(
+                waves_k=2, waves_p=4, tiles_k=2, tiles_p=1, tile_w=16, walk=4, stages=1
+            ),
+        ),
     ):
         add(
             _fam,

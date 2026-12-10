@@ -123,6 +123,49 @@ static int make_cfg(int idx, rocke_fwd_gstream_wmma_spec_t* s, const char** arch
     case 13:
         s->problem = make_problem(16, 8, 1, "bf16", 28, 28, 16, 0);
         return 0;
+    /* The register-staged path (gfx1201). */
+    case 14:
+        s->problem = make_problem(8, 8, 1, "bf16", 28, 28, 8, -1);
+        knobs(s, 2, 2, 1, 2, 8, 4, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 15:
+        s->problem = make_problem(16, 8, 2, "fp16", 28, 28, 16, -1);
+        knobs(s, 2, 4, 2, 1, 16, 4, 1);
+        *arch = "gfx1201";
+        return 0;
+    case 16:
+        s->problem = make_problem(32, 8, 1, "bf16", 28, 28, 32, -1);
+        knobs(s, 2, 4, 1, 1, 16, 8, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 17:
+        s->problem = make_problem(64, 4, 1, "bf16", 28, 28, 64, -1);
+        knobs(s, 4, 2, 1, 2, 16, 4, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 18:
+        s->problem = make_problem(56, 4, 1, "fp16", 28, 28, 56, -1);
+        knobs(s, 8, 1, 1, 2, 16, 4, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 19:
+        s->problem = make_problem(16, 8, 1, "bf16", 28, 28, 16, -1);
+        knobs(s, 2, 2, 2, 1, 16, 8, 2);
+        s->pf_depth = 2;
+        *arch = "gfx1201";
+        return 0;
+    case 20:
+        s->problem = make_problem(16, 8, 2, "bf16", 28, 28, 16, -1);
+        knobs(s, 2, 2, 2, 2, 16, 4, 2);
+        s->phase_split = true;
+        *arch = "gfx1201";
+        return 0;
+    case 21:
+        s->problem = make_problem(16, 8, 1, "bf16", 28, 28, 16, -1);
+        knobs(s, 2, 2, 1, 2, 16, 4, 3);
+        *arch = "gfx1201";
+        return 0;
     default:
         return -1;
     }
