@@ -222,6 +222,8 @@ def test_int64_attribute_keeps_its_high_bits():
         (c.MatmulDescAttr.TRANSA, 1.5, TypeError),
         (c.MatmulDescAttr.TRANSA, "T", TypeError),
         (c.MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, "1.0", TypeError),
+        (c.MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, 1e39, ValueError),
+        (c.MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, 10**400, ValueError),
         (c.MatmulDescAttr.BIAS_POINTER, -1, ValueError),
         (c.MatmulDescAttr.EPILOGUE_AUX_LD, 2**63, ValueError),
     ],
@@ -229,6 +231,8 @@ def test_int64_attribute_keeps_its_high_bits():
         "float-for-int",
         "str-for-enum",
         "str-for-float",
+        "float32-overflow",
+        "int-too-large-for-float",
         "negative-pointer",
         "int64-overflow",
     ],
@@ -236,6 +240,15 @@ def test_int64_attribute_keeps_its_high_bits():
 def test_wrong_python_values_are_refused(attr, value, error):
     with pytest.raises(error):
         _new("MatmulDescAttr").set_attribute(attr, value)
+
+
+@pytest.mark.parametrize(
+    "value", [float("inf"), float("-inf"), float("nan"), 3.4028235e38]
+)
+def test_float32_attributes_take_infinities_and_the_largest_float(value):
+    # Only a finite value that would round to an infinity is refused. 3.4028235e38 is the
+    # largest float32 as printed, which rounds down to it.
+    _new("MatmulDescAttr").set_attribute(c.MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, value)
 
 
 def test_descriptors_work_without_a_gpu():
