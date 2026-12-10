@@ -493,6 +493,21 @@ def test_custom_kernel_uniform_summation_order_is_recorded(declared):
     assert f"customKernel.uniformSummationOrder={_json(declared)}" in record_lines(record)
 
 
+def test_record_from_original_state_solution_index_conversion():
+    from tensilelite import Contractions
+
+    derived = derived_state("gfx950-plain")
+    derived.pop("SolutionIndex", None)
+    assert Contractions.Solution.RecordFromOriginalState(dict(derived)).libraryLogicIndex == -1
+
+    d_str = dict(derived, SolutionIndex=" 17 ")
+    assert Contractions.Solution.RecordFromOriginalState(d_str).libraryLogicIndex == 17
+
+    for bad in (None, True, False, 3.5):
+        with pytest.raises(ValueError):
+            Contractions.Solution.RecordFromOriginalState(dict(derived, SolutionIndex=bad))
+
+
 def write_fixture(name):
     """The golden files of one case. Each C++ comparison reads them back."""
     derived = derived_state(name)

@@ -1371,8 +1371,15 @@ class Solution:
             raise ValueError(f"{srcName}: bad SolutionUID: {error}") from error
         rv.solutionUidStored = "SolutionUID" in d
 
-        info = cls.ReadOriginalInfo(d)
-        rv.libraryLogicIndex = int(info.get("SolutionIndex", -1))
+        if cls.ReadOriginalInfo.__func__ is Solution.ReadOriginalInfo.__func__:
+            if "SolutionIndex" in d:
+                solIdx = d["SolutionIndex"]
+                rv.libraryLogicIndex = solIdx if type(solIdx) is int else int(str(solIdx))
+            else:
+                rv.libraryLogicIndex = -1
+        else:
+            info = cls.ReadOriginalInfo(d)
+            rv.libraryLogicIndex = int(info.get("SolutionIndex", -1))
 
         rv.sizeMapping = SizeMapping.FromOriginalState(d)
         if 'CustomKernel' in d:
