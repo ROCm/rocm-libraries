@@ -1995,3 +1995,195 @@ def test_tile_start_of_a_part_group_macrotile_is_multiply_then_shift(gp_gfx950, 
         other = (wg, mt // 32, None) if mt % 32 else (wg, mt, 5)
         assert other not in starts
         assert {(m, s) for w, m, s in starts if w == wg} == {(mt, None), scale[1:]}
+
+
+# ---------------------------------------------------------------------------
+# LocalSplitU with an odd dimension
+# ---------------------------------------------------------------------------
+#
+# LocalSplitU stacks its group index above the wave index: wave id = w + W * g
+# for wave w (of the W of the M x N grid) of group g.  The groups do not share
+# a tile, each covers the whole tile over its own K slice, so whatever a
+# "modtile" kernel derives from a wave's index (the strip its mod tile is read
+# from, where the mod tile is stored, the wave's valid columns) is derived from
+# w, not from the wave id.
+_LSU2 = dict(depth_u=512, WorkGroup=[16, 16, 2])
+_LSU_MODTILE_N = [
+    [16, 16, 128, 1, 1, 2, 3, 1, 2],   # MT32x96, waves 1x2
+    [16, 16, 128, 1, 1, 1, 3, 1, 2],   # MT16x96, waves 1x2
+    [16, 16, 128, 1, 1, 1, 3, 2, 2],   # MT32x96, waves 2x2
+]
+_LSU_SOURCES = {}
+# scalar instructions that leave SCC alone (the ones a guard may have between a subtraction and the select on its borrow)
+_KEEPS_SCC = re.compile(r"^(?:s_mul_i32|s_mul_hi_u32|s_mov_b32|s_cselect_b32|s_nop|v_\w+) ")
+
+
+def _lsu_modtile(gfx950_iim, assembler, mi, **over):
+    """Source of a LocalSplitU 2 kernel with "modtile" on N (emitted once per shape)."""
+    key = (tuple(mi), repr(sorted(over.items())))
+    if key not in _LSU_SOURCES:
+        _LSU_SOURCES[key] = _emit(gfx950_iim, assembler, mi, **dict(_LSU2, **over))
+    src = _LSU_SOURCES[key]
+    if not any(src is s for s, _ in _KERNELS):
+        _KERNELS.insert(0, (src, list(mi)))    # (_scale_path looks a source up among the kernels emitted last)
+    assert _uses_mod_tile(src, "MXSB")
+    return src
+
+
+def _instructions(text):
+    """The instruction lines of `text`: no comments, labels, directives or empty lines."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    lines = (l.split("//")[0].strip() for l in text.splitlines())
+    return [l for l in lines if l and not l.endswith(":") and not l.startswith(".")]
+
+
+@pytest.mark.parametrize("mi", _LSU_MODTILE_N)
+def test_lsu_modtile_global_read_takes_the_partition_within_the_group(gp_gfx950, gfx950_iim, assembler, mi):
+    """The strip offset of B's mod tile, W*(n-1) - p*(n-2) tiles: p is the wave's LDS partition within its LocalSplitU group."""
+    src = _lsu_modtile(gfx950_iim, assembler, mi)
+    wavesPerGroup = mi[7] * mi[8]
+    base, perWave = SSE.modTileDistance(2, 3)
+    strips = re.findall(r"^v_readfirstlane_b32 (s\d+), v\[vgprSerial\][^\n]*\ns_lshr_b32 \1, \1, (\d+)\b[^\n]*\n(?:s_and_b32 \1, \1, (\d+)\b[^\n]*\n)?"
+                        r"s_mul_i32 \1, \1, 0x%x\b[^\n]*\ns_sub_u32 \1, 0x%x, \1\b[^\n]*\ns_mul_i32 s\d+, \1, s\[sgprStrideB1J\]"
+                        % (perWave * 16, (base + 2) * 16), src, re.M)
+    assert len(strips) == 1, "one mod-tile strip offset, B's"
+    _, shift, mask = strips[0]
+    assert mask, "the wave index of the strip offset keeps the LocalSplitU group bits"
+    wavesPerPartition = 1 << (int(shift) - 6)
+    assert (int(mask) + 1) * wavesPerPartition == wavesPerGroup
+    # the same partition for the same wave of every group, as the per-lane base has it (waveIdInLsuGroup)
+    for group in range(2):
+        for wave in range(wavesPerGroup):
+            waveId = wave + wavesPerGroup * group
+            assert (waveId >> (int(shift) - 6)) & int(mask) == wave // wavesPerPartition
+    assert re.search(r"^v_and_b32 v\d+, 0x%x, v\d+\s+// LSU: B row partition wave id within its group" % (wavesPerGroup - 1), src, re.M)
+
+
+def test_lsu_modtile_on_m_global_read_takes_the_partition_within_the_group(gp_gfx950, gfx950_iim, assembler):
+    """The same along M (3 tiles on 2 waves in M): the partition of A's mod-tile strip offset is taken within the LocalSplitU group."""
+    mi = [16, 16, 128, 1, 1, 3, 2, 2, 1]
+    src = _emit(gfx950_iim, assembler, mi, **_LSU2)
+    assert _uses_mod_tile(src, "MXSA") and not _uses_mod_tile(src, "MXSB")
+    base, perWave = SSE.modTileDistance(2, 3)
+    strips = re.findall(r"^v_readfirstlane_b32 (s\d+), v\[vgprSerial\][^\n]*\ns_lshr_b32 \1, \1, (\d+)\b[^\n]*\n(?:s_and_b32 \1, \1, (\d+)\b[^\n]*\n)?"
+                        r"s_mul_i32 \1, \1, 0x%x\b[^\n]*\ns_sub_u32 \1, 0x%x, \1\b[^\n]*\ns_mul_i32 s\d+, \1, s\[sgprStrideA0I\]"
+                        % (perWave * 16, (base + 2) * 16), src, re.M)
+    assert len(strips) == 1, "one mod-tile strip offset, A's"
+    _, shift, mask = strips[0]
+    wavesPerGroup = mi[7] * mi[8]
+    wavesPerPartition = 1 << (int(shift) - 6)
+    assert mask and (int(mask) + 1) * wavesPerPartition == wavesPerGroup
+    assert re.search(r"^v_and_b32 v\d+, 0x%x, v\d+\s+// LSU: A row partition wave id within its group" % (wavesPerGroup - 1), src, re.M)
+
+
+@pytest.mark.parametrize("mi", _LSU_MODTILE_N)
+def test_lsu_modtile_store_distance_takes_the_n_index_within_the_group(gp_gfx950, gfx950_iim, assembler, mi):
+    """The distance onto a wave's mod tile along N, (W-1)*(n-1) - w*(n-2) tiles: w is the wave's N index, without the group bits."""
+    base, perWave = SSE.modTileDistance(2, 3)
+    pat = re.compile(r"^v_readfirstlane_b32 (s\d+), v\[vgprSerial\][^\n]*\ns_lshr_b32 \1, \1, (\d+)\b[^\n]*\n(?:s_and_b32 \1, \1, (\d+)\b[^\n]*\n)?"
+                     r"s_mul_i32 \1, \1, %d\b[^\n]*\ns_sub_u32 \1, %d, \1\b" % (perWave * 16, base * 16), re.M)
+    for over in ({}, {"ProblemType": _problem_type("s")}, {"StreamK": 3}):
+        src = _lsu_modtile(gfx950_iim, assembler, mi, **over)
+        entries = [m.groups() for arm in _store_arms(src) for m in pat.finditer(arm)]
+        assert len(entries) >= 2, "edge and non-edge arms"
+        assert len(entries) == len(pat.findall(src[src.index("Start of post-loop code"):]))
+        for _, shift, mask in entries:
+            assert int(shift) == 6 + mi[7].bit_length() - 1, "the N index is the wave id over the M waves"
+            assert mask is not None and int(mask) == mi[8] - 1, "the N index of the distance keeps the LocalSplitU group bits"
+        # without LocalSplitU there are no group bits, and no mask
+        plain = _emit(gfx950_iim, assembler, mi, **dict(over, depth_u=512, WorkGroup=[16, 16, 1]))
+        assert [m.group(3) for m in pat.finditer(plain)].count(None) == len(pat.findall(plain)) >= 2
+
+
+@pytest.mark.parametrize("mi", _LSU_MODTILE_N)
+def test_lsu_modtile_guard_selects_on_the_borrow_of_its_subtraction(gp_gfx950, gfx950_iim, assembler, mi):
+    """emitModTileGuard's SCC contract: nothing that writes SCC between "valid = size - workgroup * macrotile" and the select on its borrow."""
+    guards = 0
+    for over in ({}, {"ProblemType": _problem_type("s")}):
+        src = _lsu_modtile(gfx950_iim, assembler, mi, **over)
+        for arm in _store_arms(src):
+            lines = _instructions(arm)
+            for guard, size in (("M", "SizeI"), ("N", "SizeJ")):
+                reg = "s[sgprSubtile%sGuard]" % guard
+                subs = [i for i, l in enumerate(lines) if l.startswith("s_sub_u32 %s, s[sgpr%s], " % (reg, size))]
+                assert len(subs) <= 1
+                if not subs:
+                    continue
+                select = next(i for i in range(subs[0] + 1, len(lines)) if lines[i].startswith("s_cselect_b32 %s, 0, %s" % (reg, reg)))
+                between = lines[subs[0] + 1:select]
+                assert all(_KEEPS_SCC.match(l) for l in between), "%s guard: %s between the subtraction and its select" % (guard, between)
+                if guard == "N":
+                    guards += 1
+                    assert _guard_counts_slots(arm, "MXSB", 3)
+                    # the LocalSplitU group split of the N index is there, ahead of the subtraction
+                    head = "\n".join(lines[:subs[0]])
+                    assert re.search(r"^s_lshr_b32 s\d+, (s\d+), %d\ns_and_b32 \1, \1, %d$" % (mi[8].bit_length() - 1, mi[8] - 1), head, re.M)
+    assert guards >= 2
+
+
+def test_lsu_contiguous_guard_keeps_its_order(gp_gfx950, gfx950_iim, assembler):
+    """Without "modtile" on N the group split stays behind the subtraction, where the contiguous guard has it (its own subtraction sets SCC)."""
+    src = _emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 2, 1, 2], **_LSU2)
+    arms = [_instructions(arm) for arm in _store_arms(src)]
+    guarded = [lines for lines in arms if any(l.startswith("s_sub_u32 s[sgprSubtileNGuard], s[sgprSizeJ], ") for l in lines)]
+    assert guarded
+    for lines in guarded:
+        i = next(i for i, l in enumerate(lines) if l.startswith("s_sub_u32 s[sgprSubtileNGuard], s[sgprSizeJ], "))
+        assert lines[i + 1].startswith("s_lshr_b32 ") and lines[i + 2].startswith("s_and_b32 ")
+        tail = lines[i + 3:]
+        j = next(k for k, l in enumerate(tail) if l.startswith("s_cselect_b32 s[sgprSubtileNGuard], 0, "))
+        assert tail[j - 1].startswith("s_sub_u32 s[sgprSubtileNGuard], s[sgprSubtileNGuard], ")
+
+
+@pytest.mark.parametrize("mi,over,valid,schemes", [
+    # "modtile" on N: 3 tiles on 2 waves at DepthU 512 is what fits in LDS
+    ([16, 16, 128, 1, 1, 2, 3, 1, 2], dict(_LSU2), True, (None, "modtile")),
+    ([16, 16, 128, 1, 1, 1, 3, 1, 2], dict(_LSU2), True, ("perm", "modtile")),
+    ([16, 16, 128, 1, 1, 1, 3, 2, 2], dict(_LSU2), True, ("perm", "modtile")),
+    ([16, 16, 128, 1, 1, 2, 3, 1, 2], dict(_LSU2, PrefetchGlobalRead=1), True, (None, "modtile")),
+    ([16, 16, 128, 1, 1, 1, 3, 2, 2], dict(_LSU2, PrefetchGlobalRead=1, PrefetchLocalRead=1), True, ("perm", "modtile")),
+    ([16, 16, 128, 1, 1, 2, 3, 1, 2], dict(_LSU2, StreamK=3), True, (None, "modtile")),
+    ([16, 16, 128, 1, 1, 2, 5, 1, 2], dict(_LSU2), False, None),                      # LDS
+    ([16, 16, 128, 1, 1, 2, 3, 1, 2], dict(depth_u=1024, WorkGroup=[16, 16, 4]), False, None),   # LDS
+    ([16, 16, 128, 1, 1, 4, 5, 2, 2], dict(depth_u=128, WorkGroup=[16, 16, 2]), False, None),    # dual-period
+    # "perm" on N
+    ([16, 16, 128, 1, 1, 2, 3, 1, 1], dict(_LSU2), True, (None, "perm")),
+    ([16, 16, 128, 1, 1, 1, 5, 2, 1], dict(_LSU2), True, ("perm", "perm")),
+    ([16, 16, 128, 1, 1, 2, 7, 1, 1], dict(_LSU2), True, (None, "perm")),
+    ([16, 16, 128, 1, 1, 4, 5, 1, 1], dict(_LSU2, PrefetchGlobalRead=1), True, (None, "perm")),
+    ([16, 16, 128, 1, 1, 1, 3, 1, 1], dict(depth_u=1024, WorkGroup=[16, 16, 4], PrefetchGlobalRead=1), True, ("perm", "perm")),
+    # an odd count of 3 or more on M: a macrotile that does not divide the thread count (that rule is for
+    # the LocalSplitU store of kernels without a matrix instruction)
+    ([16, 16, 128, 1, 1, 3, 2, 2, 1], dict(_LSU2), True, ("modtile", None)),
+    ([16, 16, 128, 1, 1, 3, 1, 2, 2], dict(_LSU2), True, ("modtile", "perm")),
+    ([16, 16, 128, 1, 1, 3, 2, 1, 1], dict(_LSU2), True, ("perm", None)),
+    ([16, 16, 128, 1, 1, 5, 2, 1, 2], dict(_LSU2), True, ("perm", None)),
+    ([16, 16, 128, 1, 1, 3, 3, 1, 2], dict(_LSU2, PrefetchGlobalRead=1), True, ("perm", "modtile")),
+    ([16, 16, 128, 1, 1, 3, 1, 1, 1], dict(depth_u=1024, WorkGroup=[16, 16, 4]), True, ("perm", "perm")),
+    ([16, 16, 128, 1, 1, 5, 2, 2, 1], dict(_LSU2), False, None),                      # LDS
+])
+def test_lsu_with_an_odd_dimension_validates(gp_gfx950, gfx950_iim, assembler, mi, over, valid, schemes):
+    """Which LocalSplitU solutions with an odd dimension validate: "modtile" (3 tiles on 2 waves, on N or on M) or "perm"."""
+    depth_u = over.pop("depth_u")
+    sol = _solve(gfx950_iim, assembler, mi, depth_u=depth_u, **over)
+    assert bool(sol["Valid"]) == valid
+    if valid:
+        assert SSE.oddScaleSchemes(sol) == schemes
+        assert sol["LocalSplitU"] == over["WorkGroup"][2] and not sol["_DualPeriodMXFP8"]
+
+
+def test_modtile_rule_refuses_a_split_lsu_store_on_n():
+    """LocalSplitU groups that store slices of a wave's columns (an odd group count dividing the tiles) are refused "modtile" on N."""
+    def kernel(waveTile, waveGroup, lsu):
+        k = _mx_kernel(waveTile, waveGroup, dual=False)
+        k.update(LocalSplitU=lsu, MatrixInstN=16, MatrixInstBN=1)
+        return k
+    refusal = SSE.oddScaleSchemeRefusal(kernel((2, 3), (1, 2), 3), 1)
+    assert refusal == ("dimension 1 has 3 tiles on 2 waves, but LocalSplitU=3 splits the store into slices of 16 columns per group, "
+                       "which the ownership's column guard and store do not offset by")
+    with pytest.raises(SSE.OddScaleSchemeError, match="slices of 16 columns per group"):
+        SSE.oddScaleSchemes(kernel((2, 3), (1, 2), 3))
+    # groups that all store the whole tile, "modtile" on M, and "perm" on N have no such slice to place
+    for k, dim in ((kernel((2, 3), (1, 2), 2), 1), (kernel((2, 3), (1, 2), 4), 1), (kernel((2, 9), (1, 2), 2), 1),
+                   (kernel((3, 3), (2, 1), 3), 0), (kernel((2, 3), (1, 1), 3), 1)):
+        assert SSE.oddScaleSchemeRefusal(k, dim) is None
