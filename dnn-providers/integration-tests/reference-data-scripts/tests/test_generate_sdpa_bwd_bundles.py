@@ -3,15 +3,16 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the SDPA backward bundle generator and its plan module.
 
-They check that the checked-in SdpaBackward sweeps and the generated block
-of ASM_SDPA_ENGINE.toml are what the generator writes, that the generator is
-deterministic, that every written case is legal and traceable to the plan,
-that the cases up to nightly cover every required pair of axis values, and
-that every case id resolves to exactly one tolerance row. The same generated
-block and its row resolution are checked in the FlyDSL backward engine TOML.
-They also check the engine TOML files of every provider: each entry has only
-the keys the harness reads, and each filter that names SdpaFwdPlan matches a
-checked-in case."""
+They check that the checked-in SdpaBackward sweeps and the generated block of
+hipkernel_flydsl_sdpa_bwd.toml are what the generator writes, that
+ASM_SDPA_ENGINE.toml uses dynamic tolerance tables instead of generated
+[[tolerance_overrides]] rows, that the generator is deterministic, that every
+written case is legal and traceable to the plan, that the cases up to nightly
+cover every required pair of axis values, and that every generated case id
+resolves to exactly one tolerance row in the generated TOML block (and in
+hipkernel_flydsl_sdpa_bwd.toml). They also check the engine TOML files of every
+provider: each entry has only the keys the harness reads, and each filter that
+names SdpaFwdPlan matches a checked-in case."""
 
 from __future__ import annotations
 
@@ -128,12 +129,25 @@ def test_checked_in_sweeps_are_generated(files):
     ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
-@pytest.mark.parametrize("toml", [ENGINE_TOML, FLYDSL_TOML], ids=lambda p: p.name)
+@pytest.mark.parametrize("toml", [FLYDSL_TOML], ids=lambda p: p.name)
 def test_engine_toml_block_is_generated(toml):
     text = toml.read_text(encoding="utf-8")
     assert text.count(G.TOML_BEGIN) == 1
     i, j = text.index(G.TOML_BEGIN), text.index(G.TOML_END)
     assert text[i : j + len(G.TOML_END) + 1] == G.toml_block()
+
+
+def test_asm_sdpa_toml_uses_dynamic_tolerance_tables():
+    text = ENGINE_TOML.read_text(encoding="utf-8")
+    assert G.TOML_BEGIN not in text
+    assert G.TOML_END not in text
+    assert _toml_rows(text) == []
+    sections = {section for section, _, _ in _toml_entries(ENGINE_TOML)}
+    assert {
+        "sdpa_fwd_tolerance.bfloat16",
+        "sdpa_bwd_tolerance.half",
+        "sdpa_bwd_tolerance.bfloat16",
+    } <= sections
 
 
 def test_calibration_has_no_stale_entries():
@@ -275,7 +289,7 @@ def _toml_rows(text):
 
 
 def test_every_case_id_matches_exactly_one_toml_row(cases):
-    rows = _toml_rows(ENGINE_TOML.read_text(encoding="utf-8"))
+    rows = _toml_rows(G.toml_block())
     assert rows
     for c in cases:
         name = G.gtest_name(c)

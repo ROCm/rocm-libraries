@@ -23,6 +23,7 @@
 #include "harness/tolerance/PointwiseDynamicTolerance.hpp"
 #include "harness/tolerance/ReductionDynamicTolerance.hpp"
 #include "harness/tolerance/ResampleDynamicTolerance.hpp"
+#include "harness/tolerance/SdpaDynamicTolerance.hpp"
 
 namespace hipdnn_integration_tests::tolerance
 {
@@ -116,6 +117,15 @@ public:
                                                       : OpToleranceKind::RESAMPLE_BWD;
                     return resampleOutputTolerance(scale, outputType, coeffsFor(kind));
                 }
+                else if constexpr(std::is_same_v<Scale, SdpaErrorScale>)
+                {
+                    const auto kind
+                        = std::holds_alternative<
+                              hipdnn_test_sdk::utilities::sdpa::SdpaFwdToleranceParams>(scale)
+                              ? OpToleranceKind::SDPA_FWD
+                              : OpToleranceKind::SDPA_BWD;
+                    return sdpaOutputTolerance(scale, outputType, coeffsFor(kind));
+                }
                 else
                 {
                     return pointwiseOutputTolerance(
@@ -135,7 +145,8 @@ private:
                                           MatmulErrorScale,
                                           ReductionErrorScale,
                                           ResampleErrorScale,
-                                          PointwiseErrorScale>;
+                                          PointwiseErrorScale,
+                                          SdpaErrorScale>;
 
     CachedErrorScale computeScale(int64_t outputUid) const
     {
@@ -152,6 +163,10 @@ private:
             return std::move(*scale);
         }
         if(auto scale = resampleErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = sdpaErrorScale(_wrapper, _momentsFor, outputUid))
         {
             return std::move(*scale);
         }
