@@ -271,11 +271,13 @@ def test_ids_are_matched_case_insensitively(tmp_path):
 # collapse left, and the 72 gfx942 ones once the LSE twins and the four window sizes
 # are set aside. "bias" is what the additive-bias kernels add: one cell per head size x
 # dtype x mask, at one tile on gfx950 (128/64) and at three on gfx942 (256/64, 64/64,
-# 256/32).
+# 256/32) plus a fourth, rocKE's own bias geometry (128 x 32 at D128, 128 x 64 at D64),
+# in every cell but D64 fp16 causal, which keeps the three. Each shipped bias kernel has
+# an LSE twin the slice drops, so the 14 bias kernels the geometry added are 7 here.
 _BIAS_CELLS = 2 * 2 * 2
 _SHIPPED = {
     "gfx950": dict(plain=52, bias=_BIAS_CELLS * 1),
-    "gfx942": dict(plain=72, bias=_BIAS_CELLS * 3),
+    "gfx942": dict(plain=72, bias=_BIAS_CELLS * 3 + (_BIAS_CELLS - 1)),
 }
 # Distinct binaries of the full-space arm the F recipe builds (see ``_scratch_arm``).
 # Only a run of the registry yields them: the plain part is every bias-off production
@@ -285,10 +287,12 @@ _SHIPPED = {
 # manifest, and that manifest now declares ``hold_fields``, which holds every performance
 # knob but the tile, so there is no sweep left for the arm to widen. gfx942 is still
 # ``space: slice``, so forcing full there sweeps the knobs and the arm stays wider than
-# what it ships.
+# what it ships. On gfx942 the bias part also holds the 10 kernels of the manifest's
+# `also` section (5 cells x LSE on and off): the arm's cut drops the LSE twins of the
+# primary cells only.
 _ARM = {
     "gfx950": dict(plain=52, bias=_BIAS_CELLS * 1),
-    "gfx942": dict(plain=256, bias=44),
+    "gfx942": dict(plain=256, bias=44 + 10),
 }
 
 

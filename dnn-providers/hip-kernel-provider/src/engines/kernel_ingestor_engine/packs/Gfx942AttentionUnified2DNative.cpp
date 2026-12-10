@@ -60,7 +60,8 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_unified
 // KMD fields (16-field schema). Fields a shipped variant holds at one value across the whole
 // catalog (kv_storage_dtype, the sink/alibi/qq-bias/softcap switches) are absent: a variant
 // that moved one of them independently would have to add it here first, or the candidates
-// collide on the catalog key and the loader drops one. The five codegen flags that tell a
+// collide on the catalog key and the state manager throws (this engine has no slots), so the
+// loader drops the whole engine. The five codegen flags that tell a
 // geometry's default kernel from rocKE's production kernel of the same geometry
 // (use_k_sliced_ring, use_q_direct_global, use_conflict_free_v_store, use_transposed_mask_limit,
 // use_transposed_invariant_hoist) are KMD fields and engine knobs. The other flags a

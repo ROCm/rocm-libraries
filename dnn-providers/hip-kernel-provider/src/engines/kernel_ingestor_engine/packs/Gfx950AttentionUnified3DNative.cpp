@@ -92,7 +92,8 @@ constexpr const char* REDUCE_LAUNCH = "reduce";
 // KMD fields. Fields a shipped variant holds at one value across the whole catalog
 // (waves_per_eu, the tile, kv_storage_dtype, the sink/alibi/qq-bias/softcap switches) are
 // absent: a variant that moved one of them would have to add it here first, or the
-// candidates collide on the catalog key and the loader drops one.
+// candidates collide on the catalog key and the state manager throws (this engine has no
+// slots), so the loader drops the whole engine.
 constexpr std::string_view DTYPE_FIELD = "dtype";
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view NUM_QUERY_HEADS_FIELD = "num_query_heads";

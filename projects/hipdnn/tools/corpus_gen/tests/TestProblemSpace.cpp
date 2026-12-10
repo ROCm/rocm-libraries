@@ -11,12 +11,14 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_corpus_gen/PoolAssembly.hpp>
 #include <hipdnn_corpus_gen/ProblemSpace.hpp>
 
 #include <nlohmann/json.hpp>
 
 #include "OperationsDir.hpp"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -57,14 +59,22 @@ OperationMetadata twoDimsAndADtype()
 
 const ProblemOracle ACCEPT_EVERYTHING = [](const ProblemPoint&) { return true; };
 
-/// Each value of @p axis holds at least half its due share of @p sampled: the share it has of
-/// @p liveCombinations, the combinations that can hold a problem. A stride through the product
-/// ties some digits of the index together and starves a value its constraints tie to one value
-/// of another axis.
-void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
-                                       const std::vector<ProblemPoint>& sampled,
-                                       const std::string& axis,
-                                       const std::string& context)
+/// Each value of @p axis holds at least its due share of @p sampled less four standard
+/// deviations (never below 0). Its due share is the share it has of @p liveCombinations, the
+/// combinations that can hold a problem, times n = sampled.size(). A standard deviation is that
+/// of drawing n of N = liveCombinations.size() without replacement: sqrt(n * p * (1 - p) *
+/// (N - n) / (N - 1)), with p = K / N for a value of K live combinations.
+///
+/// A fixed fraction of the due share is a different number of deviations for each value. Half of
+/// it, the old floor, sat only 2.2 deviations below the mean of the ragged form (about 1% chance
+/// per seed), so a later change to a value set could fail it by luck. Four deviations fail about
+/// once in 30000 draws. They still catch a stride through the product that ties some digits of
+/// the index together and starves a value its constraints tie to one value of another axis (1
+/// held where 24 were due).
+void expectEveryValueNearItsDueShare(const std::vector<ProblemPoint>& liveCombinations,
+                                     const std::vector<ProblemPoint>& sampled,
+                                     const std::string& axis,
+                                     const std::string& context)
 {
     std::map<std::string, double> live;
     for(const auto& combination : liveCombinations)
@@ -76,12 +86,23 @@ void expectEveryValueAtHalfItsDueShare(const std::vector<ProblemPoint>& liveComb
     {
         held[std::get<std::string>(combination.at(axis))] += 1.0;
     }
+    const auto population = static_cast<double>(liveCombinations.size());
+    const auto drawn = static_cast<double>(sampled.size());
     for(const auto& [value, count] : live)
     {
-        const auto due = count / static_cast<double>(liveCombinations.size())
-                         * static_cast<double>(sampled.size());
-        EXPECT_GE(held[value], due / 2.0) << context << " " << axis << "=" << value << ": "
-                                          << held[value] << " of " << due << " due";
+        const auto share = count / population;
+        const auto due = share * drawn;
+        double spread = 0.0;
+        if(population > 1.0)
+        {
+            spread = std::sqrt(drawn * share * (1.0 - share) * std::max(0.0, population - drawn)
+                               / (population - 1.0));
+        }
+        const auto lowest = std::max(0.0, due - 4.0 * spread);
+        EXPECT_GE(held[value], lowest)
+            << context << " " << axis << "=" << value << ": " << held[value] << " of " << due
+            << " due (at least " << lowest << ", four standard deviations of " << spread
+            << " below)";
     }
 }
 
@@ -1288,9 +1309,10 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
         const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
         EXPECT_EQ(all.size(), total) << operation;
         // is_causal 2 x alignment 2 x dtype (the forward's 7, the backward's 3) x value_head_dim
-        // 2 x layout 5 x scale 3 x window 4, then the forward's 8 forms and generate_stats 2,
-        // the backward's 7 forms.
-        EXPECT_EQ(total, operation == "sdpa_fwd" ? size_t{53760} : size_t{10080}) << operation;
+        // 2 x layout (the forward's 6, the backward's 5) x scale 3 x window (the forward's 6, the
+        // backward's 4), then the forward's 8 forms, generate_stats 2, bias_dtype 2 and bias_shape
+        // 5, the backward's 7 forms.
+        EXPECT_EQ(total, operation == "sdpa_fwd" ? size_t{967680} : size_t{10080}) << operation;
 
         size_t sampledTotal = 0;
         const auto sampled = detail::categoricalCombinations(
@@ -1316,17 +1338,19 @@ TEST(TestProblemSpace, EveryShippedSdpaCombinationIsExploredAndNoDeclaredValueIs
                            + std::get<std::string>(combination.at("scale")) + "/"
                            + std::get<std::string>(combination.at("window")));
         }
-        EXPECT_EQ(triples.size(), 60U) << operation;
-        // Every form holds at least half its share of the combinations that can hold a problem.
-        // A stride through the product ties some digits together: sdpa_fwd's 23040 at a stride
-        // of 14239 held 1 scale_unset combination where 56 were due, scale_unset's one scale
-        // being a value of the digit the stride had tied to its own.
+        // layout (the forward's 6, with batch_slice; the backward's 5) x scale 3 x window (the
+        // forward's 6, with local_512 and local_2048; the backward's 4).
+        EXPECT_EQ(triples.size(), operation == "sdpa_fwd" ? 108U : 60U) << operation;
+        // Every form holds its share of the combinations that can hold a problem, less at most
+        // four standard deviations. A stride through the product ties some digits together:
+        // sdpa_fwd's 23040 at a stride of 14239 held 1 scale_unset combination where 56 were due,
+        // scale_unset's one scale being a value of the digit the stride had tied to its own.
         std::vector<ProblemPoint> live;
         std::copy_if(
             all.begin(), all.end(), std::back_inserter(live), [&](const ProblemPoint& combination) {
                 return !detail::excludedByCategoricals(metadata, combination);
             });
-        expectEveryValueAtHalfItsDueShare(live, sampled, "form", operation);
+        expectEveryValueNearItsDueShare(live, sampled, "form", operation);
         for(const auto& parameter : metadata.parameters)
         {
             for(const auto& value : parameter.enumerable())
@@ -1348,7 +1372,7 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
     // golden-ratio stride coprime to these 3136 (1941) ties d's digit to a's and held 1 d0
     // combination of the 24 due, as it held 1 scale_unset of the 56 due in sdpa_fwd's 23040.
     // The shipped declarations no longer have such a product, so this one pins the sampler:
-    // every value of d keeps half its due share at every seed.
+    // every value of d keeps its due share less at most four standard deviations, at every seed.
     const auto metadata = metadataFor(R"({
       "schema_version": "1.0",
       "operation": "toy_tied_form",
@@ -1379,7 +1403,7 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
         const auto sampled = detail::categoricalCombinations(
             metadata.parameters, ExplorationRequest{}.maxCombinations, seed, sampledTotal, live);
         ASSERT_EQ(sampled.size(), ExplorationRequest{}.maxCombinations) << "seed " << seed;
-        expectEveryValueAtHalfItsDueShare(
+        expectEveryValueNearItsDueShare(
             liveCombinations, sampled, "d", "seed " + std::to_string(seed));
     }
 }
@@ -1387,8 +1411,8 @@ TEST(TestProblemSpace, TheSampleKeepsAFormTiedToOneValueOfAnotherAxisAtItsShare)
 TEST(TestProblemSpace, TheScatteredOrderIsABijectionOfTheProductUnderEverySeed)
 {
     // Cycle-walked, the Feistel network visits each index of the product exactly once whatever
-    // its size (an odd product, one past a power of two, the forward's 53760) and seed.
-    for(const size_t total : {size_t{1}, size_t{2}, size_t{3}, size_t{1025}, size_t{53760}})
+    // its size (an odd product, one past a power of two, the forward's 967680) and seed.
+    for(const size_t total : {size_t{1}, size_t{2}, size_t{3}, size_t{1025}, size_t{967680}})
     {
         for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{0xfeedULL}})
         {
@@ -1410,8 +1434,8 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
     // Past the bound a seed reproduces its own sample and another seed samples other
     // combinations, so a corpus regenerated under a new seed reaches combinations the first did
     // not. Keyed by its round number alone, the walk gave every seed the same 1024 of the
-    // forward's 34300 combinations that can hold a problem. Each seed's sample keeps every
-    // form at half its due share or more, as the default seed's does.
+    // forward's 159404 combinations that can hold a problem. Each seed's sample keeps every
+    // form at its due share less at most four standard deviations, as the default seed's does.
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
         const auto metadata = test::shippedOperation(operation);
@@ -1436,7 +1460,7 @@ TEST(TestProblemSpace, TheSampledCombinationsAreTheSeedsOwn)
             {
                 described.insert(detail::describe(combination));
             }
-            expectEveryValueAtHalfItsDueShare(
+            expectEveryValueNearItsDueShare(
                 liveCombinations, sampled, "form", operation + " seed " + std::to_string(seed));
             return described;
         };
@@ -1483,7 +1507,7 @@ TEST(TestProblemSpace, AKeepOnACategoricalAxisNarrowsTheCombinationsBeforeTheBou
     // A clause on a numeric parameter leaves the categorical product alone; the oracle applies it.
     combinations = detail::categoricalCombinations(
         metadata.parameters, 0, 0, total, {}, {{"head_dim", "64"}});
-    EXPECT_EQ(total, 53760U);
+    EXPECT_EQ(total, 967680U);
 
     // A value the declaration does not hold admits nothing, and says so with a total of 0 rather
     // than sampling combinations that every point would then fail.
@@ -1499,7 +1523,7 @@ TEST(TestProblemSpace, AKeepOnACategoricalAxisNarrowsTheCombinationsBeforeTheBou
 
 TEST(TestProblemSpace, EveryCombinationAShippedSdpaKeepAdmitsProducesProblemsPastTheBound)
 {
-    // The product is 53760, past the bound of 1024, and a sample of it drawn before the keep held
+    // The product is 967680, past the bound of 1024, and a sample of it drawn before the keep held
     // 16 problems from one combination of the 6 that can hold one.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     ExplorationRequest request;
@@ -1607,8 +1631,9 @@ TEST(TestProblemSpace, AKeepEveryDeclaredConstraintEmptiesExploresNothingRatherT
         = exploreProblemSpace(metadata, request, test::admitsOnlyWhatKeepKeeps(request.keep));
 
     EXPECT_TRUE(corpus.problems().empty());
-    EXPECT_EQ(corpus.categoricalTotal, 1344U);
-    EXPECT_EQ(corpus.categoricalConstraintEmpty, 1344U);
+    // form and layout kept to one value each: 967680 / (8 forms x 6 layouts).
+    EXPECT_EQ(corpus.categoricalTotal, 20160U);
+    EXPECT_EQ(corpus.categoricalConstraintEmpty, 20160U);
     EXPECT_EQ(corpus.categoricalNotExplored, 0U) << "none was left out: none could hold a problem";
     ASSERT_FALSE(corpus.skippedCombinations.empty());
     EXPECT_NE(corpus.skippedCombinations.front().find("empty under the declared constraints"),
@@ -1630,7 +1655,7 @@ TEST(TestProblemSpace, TheCombinationsTheBoundLeavesOutAreCountedAgainstTheKeptP
     const auto corpus
         = exploreProblemSpace(metadata, request, test::admitsOnlyWhatKeepKeeps(request.keep));
 
-    EXPECT_EQ(corpus.categoricalTotal, 8U) << "the keep's product, not the declared 53760";
+    EXPECT_EQ(corpus.categoricalTotal, 8U) << "the keep's product, not the declared 967680";
     EXPECT_EQ(corpus.categoricalConstraintEmpty, 2U);
     EXPECT_EQ(corpus.categoricalNotExplored, 2U)
         << "the combinations the constraints empty were never candidates";
@@ -1880,10 +1905,17 @@ TEST(TestProblemSpace, TheShippedSdpaFacetInteractionsRefuseWhatIsDegenerateAndA
 
         // Everything else crosses with a window and with the layouts, the frontend validators
         // and references stating nothing against it and an engine's matcher declining what it
-        // does not serve (which the oracle filters): every form with every window.
+        // does not serve (which the oracle filters): every form with every window, the
+        // forward's local_512 and local_2048 included.
+        std::vector<std::string> windows{"local_128", "local_1024", "local_4096"};
+        if(operation == "sdpa_fwd")
+        {
+            windows.emplace_back("local_512");
+            windows.emplace_back("local_2048");
+        }
         for(const auto& form : formsOf(operation))
         {
-            for(const std::string window : {"local_128", "local_1024", "local_4096"})
+            for(const auto& window : windows)
             {
                 for(const bool causal : {true, false})
                 {
@@ -2078,21 +2110,71 @@ TEST(TestProblemSpace, AWeightedValueKeepsItsShareAtASmallPointsPerCombination)
     EXPECT_NEAR(shareOf(grown, "layout", "b") + shareOf(grown, "layout", "c"), 0.5, 0.03);
 }
 
+TEST(TestProblemSpace, TheCutOfTheShippedForwardStaysEvenOverTheFormsBesideTheBiasFacets)
+{
+    // Only the bias form reads bias_dtype and bias_shape, so equal shares of them are out of
+    // reach beside equal forms and the raking must give one unweighted parameter up. It has to
+    // be one of those two, never `form`. Which one goes is the one furthest from equal shares,
+    // and that follows from the order the parameters are raked in (the declaration's keys,
+    // sorted), so a rename that sorts a bias facet after `form` would end the even cut.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto live = [&metadata](const ProblemPoint& combination) {
+        return !detail::excludedByCategoricals(metadata, combination);
+    };
+    for(const uint64_t seed : {uint64_t{0}, uint64_t{1}, uint64_t{2}})
+    {
+        size_t total = 0;
+        const auto sampled = detail::categoricalCombinations(
+            metadata.parameters, ExplorationRequest{}.maxCombinations, seed, total, live);
+        std::vector<PoolEntry> pool;
+        for(const auto& combination : sampled)
+        {
+            PoolEntry entry;
+            entry.point = combination;
+            pool.push_back(std::move(entry));
+        }
+
+        const auto weighing = weighGroups(pool, metadata);
+
+        EXPECT_TRUE(weighing.weighed);
+        // The premise: equal shares are out of reach, so something is given up. An empty list
+        // would make the loop below pass without checking anything.
+        EXPECT_FALSE(weighing.uneven.empty()) << "seed " << seed;
+        for(const auto& name : weighing.uneven)
+        {
+            EXPECT_TRUE(name == "bias_dtype" || name == "bias_shape") << name << " seed " << seed;
+        }
+        std::map<std::string, double> form;
+        double all = 0.0;
+        for(const auto& entry : pool)
+        {
+            form[std::get<std::string>(entry.point.at("form"))] += entry.weight;
+            all += entry.weight;
+        }
+        ASSERT_EQ(form.size(), 8U) << "seed " << seed;
+        for(const auto& [name, held] : form)
+        {
+            EXPECT_NEAR(held / all, 1.0 / 8.0, 1e-3) << name << " seed " << seed;
+        }
+    }
+}
+
 TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
 {
     // (alignment bottom_right, non-causal, window none) is empty by the declaration's own
     // constraints, while its windowed twins are not, so sizes taken as a product of weights over
-    // every combination leave window none under its declared 50%. The forms empty more: a scale
-    // the form does not state (scale_unset, scale_tensor) other than inv_sqrt_d, and a ragged
-    // form over a layout that is not token-major (bshd, qkv_packed); and a fused QKV projection
-    // is square, so its diagonal is anchored top-left. The raking has to hold all
-    // five weighted facets (dtype, value_head_dim, layout, scale, window) at once over what is
-    // left. The form is not weighted.
+    // every combination leave window none under its declared three eighths. The forms empty
+    // more: a scale the form does not state (scale_unset, scale_tensor) other than inv_sqrt_d,
+    // and a ragged form over a layout that is not token-major (bshd, qkv_packed); and a fused
+    // QKV projection is square, so its diagonal is anchored top-left. Only the bias form reads
+    // the bias's dtype and shape, so every other form holds the defaults (same, plane). The
+    // raking has to hold all five weighted facets (dtype, value_head_dim, layout, scale, window)
+    // at once over what is left. The form, bias_dtype and bias_shape are not weighted.
     const auto metadata = test::shippedOperation("sdpa_fwd");
 
     size_t total = 0;
     const auto combinations = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
-    ASSERT_EQ(combinations.size(), 53760U);
+    ASSERT_EQ(combinations.size(), 967680U);
     const auto sizes = detail::combinationSizes(metadata, combinations);
 
     double all = 0.0;
@@ -2114,7 +2196,9 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
               || (scaleIgnored && text("scale") != "inv_sqrt_d")
               || (text("form") == "ragged" && text("layout") != "bshd"
                   && text("layout") != "qkv_packed")
-              || (text("layout") == "qkv_packed" && text("alignment") == "bottom_right");
+              || (text("layout") == "qkv_packed" && text("alignment") == "bottom_right")
+              || (text("form") != "bias"
+                  && (text("bias_dtype") != "same" || text("bias_shape") != "plane"));
         if(emptyByDeclaration)
         {
             EXPECT_EQ(sizes[i], 0.0) << detail::describe(c);
@@ -2132,18 +2216,26 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
         dtype[text("dtype")] += sizes[i];
         form[text("form")] += sizes[i];
     }
-    // Per form, 6720 combinations: 420 are the bottom_right, non-causal, no-window sixteenth of
-    // the product, and qkv_packed at bottom_right, a tenth, adds the 588 of its 672 not already
-    // among them. Five forms leave it at that; scale_unset and scale_tensor also lose the 4480
-    // whose scale is not inv_sqrt_d (672 of them already counted), and ragged the 4032 whose
-    // layout is not token-major (252 already in the 420):
-    // 5 * 1008 + 2 * (4480 + 1008 - 672) + (4032 + 1008 - 252) = 19460.
-    EXPECT_EQ(empty, 19460U);
-    EXPECT_NEAR(window["none"] / all, 0.5, 1e-6);
-    EXPECT_NEAR(window["local_128"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["bshd"] / all, 2.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["kv_bhsd"] / all, 1.0 / 6.0, 1e-6);
-    EXPECT_NEAR(layout["qkv_packed"] / all, 1.0 / 6.0, 1e-6);
+    // Per form and bias variant, 12096 combinations: 504 are the bottom_right, non-causal,
+    // no-window twenty-fourth of the product, and qkv_packed at bottom_right, a twelfth, adds
+    // the 924 of its 1008 not already among them. The forms that read no scale or layout rule
+    // leave it at that, 1428; scale_unset and scale_tensor also lose the 8064 whose scale is not
+    // inv_sqrt_d (952 of them already counted), and ragged the 8064 whose layout is not
+    // token-major (336 already in the 504): 1428, 8540 and 9156. The other 9 of each non-bias
+    // form's 10 bias variants are empty whole: 7 * 9 * 12096 = 762048. The pairs that can hold a
+    // problem are the 4 plain-like forms at the default variant and the bias form at its 10, so
+    // 762048 + 14 * 1428 + 2 * 8540 + 9156 = 808276.
+    EXPECT_EQ(empty, 808276U);
+    // window: none 3, each of the five windows 1, so none holds three eighths and each window
+    // an eighth.
+    EXPECT_NEAR(window["none"] / all, 3.0 / 8.0, 1e-6);
+    EXPECT_NEAR(window["local_128"] / all, 1.0 / 8.0, 1e-6);
+    EXPECT_NEAR(window["local_512"] / all, 1.0 / 8.0, 1e-6);
+    EXPECT_NEAR(window["local_2048"] / all, 1.0 / 8.0, 1e-6);
+    EXPECT_NEAR(layout["bshd"] / all, 2.0 / 7.0, 1e-6);
+    EXPECT_NEAR(layout["kv_bhsd"] / all, 1.0 / 7.0, 1e-6);
+    EXPECT_NEAR(layout["qkv_packed"] / all, 1.0 / 7.0, 1e-6);
+    EXPECT_NEAR(layout["batch_slice"] / all, 1.0 / 7.0, 1e-6);
     EXPECT_NEAR(scale["inv_sqrt_d"] / all, 0.5, 1e-6);
     EXPECT_NEAR(valueHeadDim["same"] / all, 0.75, 1e-6);
     // The weights of dtype, 8:8:8:1:1:2:1 over fp16, bf16, fp32 and the four fp8 encodings, hold
@@ -2158,12 +2250,16 @@ TEST(TestProblemSpace, SizesAreRakedOverTheCombinationsThatCanHoldAProblem)
     EXPECT_NEAR(dtype["fp8_e5m2_fnuz"] / all, 1.0 / 29.0, 1e-6);
     // The form carries no weight: a form's share is its share of the combinations that can hold
     // a problem, less for the three that the declaration's constraints leave fewer of than the
-    // other five (those hold 5712 of their 6720 combinations each; scale_unset and scale_tensor
-    // 1904, ragged 1932), and no form is left out.
+    // other five (those hold 10668 of their 12096 combinations per bias variant each;
+    // scale_unset and scale_tensor 3556, ragged 2940), and no form is left out. The bias form
+    // holds ten variants to the others' one, so before the pool assembly evens the forms out
+    // (PoolAssembly.hpp) it holds two thirds of these raw sizes and the smallest form a fiftieth.
     EXPECT_TRUE(metadata.find("form")->weights.empty());
+    EXPECT_TRUE(metadata.find("bias_dtype")->weights.empty());
+    EXPECT_TRUE(metadata.find("bias_shape")->weights.empty());
     for(const auto& [name, held] : form)
     {
-        EXPECT_GT(held / all, 0.04) << name;
+        EXPECT_GT(held / all, 0.01) << name;
     }
     EXPECT_GT(form["sink"], form["scale_unset"]);
     EXPECT_GT(form["sink"], form["ragged"]);
@@ -2351,9 +2447,10 @@ TEST_P(TestShippedFirstPass, TheShippedSdpaDeclarationsKeepTheDefaultFirstPassNe
 {
     // Weighted axes split a budget; they do not multiply it. The budget is pointsPerCombination
     // for each distinct live combination of the unweighted parameters (is_causal, alignment,
-    // dtype, form, and for the forward generate_stats), not for each of the thousands of
-    // weighted combinations: crossing three weighted axes (layout, scale, window) in would multiply
-    // it by their 36 value combinations in the forward.
+    // form, and for the backward dtype, for the forward generate_stats, bias_dtype and
+    // bias_shape), not for each of the thousands of weighted combinations: crossing three weighted
+    // axes (layout, scale, window) in would multiply it by their 108 value combinations in the
+    // forward.
     const auto metadata = test::shippedOperation(GetParam());
     const ExplorationRequest request;
     size_t total = 0;

@@ -329,7 +329,7 @@ TEST(TestRegimeFocus, ARegimeTheEngineDoesNotServeIsNotReachedRatherThanSaturate
 TEST(TestRegimeFocus, ARegimeInACorpusWhoseEveryCombinationIsEmptyIsSaturated)
 {
     // The ragged form is declared only with bshd, so every combination of these two keeps is
-    // empty: nothing is left to search, which is a proof. The two keeps leave 1344 combinations
+    // empty: nothing is left to search, which is a proof. The two keeps leave 20160 combinations
     // (seven dtypes since fp8), past the default bound of 1024, where the sample holds only
     // combinations that can hold a problem, here none: the proof is the count of empty ones.
     const auto metadata = shippedSdpa();
@@ -349,7 +349,7 @@ TEST(TestRegimeFocus, ARegimeInACorpusWhoseEveryCombinationIsEmptyIsSaturated)
 
 TEST(TestRegimeFocus, PastTheBoundTheFocusSearchesTheMainPassSampleForItsSeed)
 {
-    // The forward's 53760 combinations are past the bound, so the lanes are a sample; under
+    // The forward's 967680 combinations are past the bound, so the lanes are a sample; under
     // the request's seed it is the main pass's sample, and another seed samples others.
     const auto metadata = shippedSdpa();
     std::string error;
@@ -616,11 +616,13 @@ class TestShippedValueWeights : public ::testing::TestWithParam<std::string>
 TEST_P(TestShippedValueWeights,
        AFocusedSearchRealisesTheDeclaredValueWeightsAndProbesOnlyTheLanesItNeeds)
 {
-    // layout 2:1:1:1:1, scale 2:1:1, window 3:1:1:1 and value_head_dim 3:1 in both (and, in the
-    // forward only, dtype 8:8:8:1:1:2:1, which the shares below do not test); the form is
-    // unweighted. The regime quota and floor path splits its need over categorical lanes, so a
-    // lane-even split would make every value even (bshd 1/4 here, window none 1/4) however the
-    // main search is weighted.
+    // layout 2:1:1:1:1 (the forward's 2:1:1:1:1:1, with batch_slice), scale 2:1:1, window 3:1:1:1
+    // (the forward's 3:1:1:1:1:1, with local_512 and local_2048) and value_head_dim 3:1 in both
+    // (and, in the forward only, dtype 8:8:8:1:1:2:1, which the shares below do not test); the
+    // form, bias_dtype and bias_shape are unweighted. The regime quota and floor path splits its
+    // need over categorical lanes, so a lane-even split would make every value even (bshd 1/4
+    // here, 1/5 in the forward, window none 1/4 here, 1/6 in the forward) however the main
+    // search is weighted.
     const auto metadata = test::shippedOperation(GetParam());
     std::string error;
     const auto focus = compileRegimeFocus(metadata, "decode_long_mha", error);
@@ -667,9 +669,11 @@ TEST_P(TestShippedValueWeights,
               return static_cast<double>(held) / static_cast<double>(counted);
           };
     // A decode regime holds no qkv_packed graph (a fused QKV projection is self-attention, and a
-    // decode step has one query against a long cache), so the layouts left share 2:1:1:1.
-    EXPECT_NEAR(shareOf("layout", "bshd", false), 0.4, 0.05);
-    EXPECT_NEAR(shareOf("layout", "bhsd", false), 0.2, 0.05);
+    // decode step has one query against a long cache), so the layouts left share 2:1:1:1 in the
+    // backward and 2:1:1:1:1 in the forward, which also declares batch_slice.
+    const bool forward = GetParam() == "sdpa_fwd";
+    EXPECT_NEAR(shareOf("layout", "bshd", false), forward ? 1.0 / 3.0 : 0.4, 0.05);
+    EXPECT_NEAR(shareOf("layout", "bhsd", false), forward ? 1.0 / 6.0 : 0.2, 0.05);
     EXPECT_NEAR(shareOf("scale", "inv_sqrt_d", false), 0.5, 0.1);
     const auto stated = shareOf("scale", "inv_sqrt_d", true);
     EXPECT_NEAR(stated, statedInvSqrtD, 0.045);
@@ -677,17 +681,20 @@ TEST_P(TestShippedValueWeights,
         << "the stated scales are nearer an even split than the declared weight";
     // No form is starved. The three that fewer combinations can hold sit below an even share by
     // construction: scale_unset and scale_tensor take inv_sqrt_d only (half the scale weight),
-    // and ragged the token-major layouts only (bshd's 2 of 5 here, with no qkv_packed in a
-    // decode regime). Around that the sampled lanes vary by a fifth, so each form is held to a
-    // quarter of an even share; a stride that aliased a form away left it none.
+    // and ragged the token-major layouts only (bshd's 2 of 5 here, 2 of 6 in the forward, with no
+    // qkv_packed in a decode regime). The forward's bias form also holds ten variants (bias_dtype
+    // x bias_shape) to the others' one and the forms are not evened here, so it takes about two
+    // thirds of the rows and each of the smallest forms a few per cent. Around that the sampled
+    // lanes vary by a fifth, so the backward's forms are held to a quarter of an even share and
+    // the forward's to 1%; a stride that aliased a form away left it none.
+    const double formFloor
+        = forward ? 0.01 : 0.25 / static_cast<double>(formParameter->values.size());
     for(const auto& form : formParameter->values)
     {
-        EXPECT_GE(shareOf("form", form, false),
-                  0.25 / static_cast<double>(formParameter->values.size()))
-            << form;
+        EXPECT_GE(shareOf("form", form, false), formFloor) << form;
     }
-    EXPECT_NEAR(shareOf("window", "none", false), 0.5, 0.1);
-    EXPECT_NEAR(shareOf("window", "local_128", false), 1.0 / 6.0, 0.08);
+    EXPECT_NEAR(shareOf("window", "none", false), forward ? 3.0 / 8.0 : 0.5, 0.1);
+    EXPECT_NEAR(shareOf("window", "local_128", false), forward ? 1.0 / 8.0 : 1.0 / 6.0, 0.08);
     EXPECT_NEAR(shareOf("value_head_dim", "same", false), 0.75, 0.08);
 
     // A floor of 60 needs at most 60 lanes of the declared lanes; running each of them once would
@@ -715,7 +722,7 @@ INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
 
 TEST(TestRegimeFocus, AFocusedSearchUnderAKeepSpendsItsLanesOnTheCombinationsTheKeepAdmits)
 {
-    // The forward's 53760 combinations are past the bound of 1024, and a sample drawn before the
+    // The forward's 967680 combinations are past the bound of 1024, and a sample drawn before the
     // keep leaves a few of the 6 combinations the keep admits that can hold a problem, or none.
     const auto metadata = test::shippedOperation("sdpa_fwd");
     std::string error;

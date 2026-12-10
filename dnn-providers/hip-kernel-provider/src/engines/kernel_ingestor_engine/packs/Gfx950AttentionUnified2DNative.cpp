@@ -55,9 +55,9 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx950_attention_unified
 // KMD fields (14-field schema). Fields a shipped variant holds at one value across the whole
 // catalog (waves_per_eu, kv_storage_dtype, the sink/alibi/qq-bias/softcap switches) are absent:
 // a variant that moved one of them would have to add it here first, or the candidates collide
-// on the catalog key and the loader drops one. `num_seqs` is declared but not read: the kernel
-// takes the batch as a kernarg and derives its cu_q search trip count from it, so no batch is
-// baked.
+// on the catalog key and the state manager throws (this engine has no slots), so the loader
+// drops the whole engine. `num_seqs` is declared but not read: the kernel takes the batch as a
+// kernarg and derives its cu_q search trip count from it, so no batch is baked.
 constexpr std::string_view HEAD_SIZE_FIELD = "head_size";
 constexpr std::string_view NUM_QUERY_HEADS_FIELD = "num_query_heads";
 constexpr std::string_view NUM_KV_HEADS_FIELD = "num_kv_heads";

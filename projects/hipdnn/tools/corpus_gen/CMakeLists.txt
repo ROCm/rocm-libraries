@@ -91,10 +91,11 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 "default_operations|--without-engine,--operation,matmul,--count,4|0|4"
                 "empty|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,4,--keep,q.M=-7|2|0"
                 # With quotas and no --count, the corpus is the quotas alone. The first pass still
-                # runs before the quota is filled, and the forward's default one is about 3000
-                # problems (50 for each of about 60 live combinations of the unweighted
-                # parameters, the form among them), seconds to tens of seconds depending on the
-                # host: --per-combination 10 shortens it to about 600 problems.
+                # runs before the quota is filled, and the forward's default one is about 6800
+                # problems (50 for each of the 136 live combinations of the unweighted
+                # parameters, the form and the bias's dtype and shape among them), seconds to tens
+                # of seconds depending on the host: --per-combination 10 shortens it to about 1400
+                # problems.
                 "regime_quota|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--regime-quota,decode_short_mha=3|0|3"
                 # One form axis of eight labels: one graph under each, and nothing else. Each
                 # label is a value of the manifest's own `form` column and a reported quota. The
@@ -108,27 +109,41 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # short: one graph fills a regime's floor and the form's, so `requested` is the
                 # graphs plus the larger of the two shortfalls (CorpusGenRun.cmake), 24 + 7, not
                 # the floors' sum, 24 + 8. All 24 regimes are served, cross attention (more
-                # queries than keys) among them.
-                "regime_and_form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-floor,1,--form-floor,1,--keep,q.form=padded|0|24|padded"
+                # queries than keys) among them. The bias's dtype and shape are kept at their
+                # defaults (padded reads neither, so a constraint empties every other variant, but
+                # the product the search's bound samples is ten times as large without the keeps)
+                # and the window at none: a window needs no more queries than keys, so only the
+                # none combinations can hold cross attention. The keeps leave 2016 combinations,
+                # 1428 of them able to hold a problem, 840 of those a cross-attention problem
+                # (the alignment constraint's top_left arm admits causal cross attention as well as the
+                # non-causal kind); of the 1024 sampled about 600 can hold one, where about 80 do
+                # without the window keep.
+                "regime_and_form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-floor,1,--form-floor,1,--keep,q.form=padded,--keep,q.bias_dtype=same,--keep,q.bias_shape=plane,--keep,q.window=none|0|24|padded"
                 # A sweep with no share still delivers the regimes the quotas name.
                 "regime_quota_without_sweep|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,decode_short_mha=3,--sweep-share,0|0|3"
                 # A keep on enum facets narrows the categorical combinations before the search's
-                # bound: of sdpa_fwd's 53760, the 8 of is_causal x alignment x generate_stats, 2 of
+                # bound: of sdpa_fwd's 967680, the 8 of is_causal x alignment x generate_stats, 2 of
                 # them empty by the declaration and none left unexplored, as manifest.json reports
                 # them (total:constraint_empty:not_explored), and the declared weights of the
                 # weighted facets.
-                "keep_narrows_combinations|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--count,20,--keep,q.form=plain,--keep,q.layout=bshd,--keep,q.scale=inv_sqrt_d,--keep,q.window=none,--keep,q.dtype=fp16,--keep,q.value_head_dim=same|0|20||8:2:0|reports.categorical_weights.sdpa_fwd.layout.bshd=2.0,reports.categorical_weights.sdpa_fwd.scale.inv_sqrt_d=2.0,reports.categorical_weights.sdpa_fwd.window.none=3.0"
+                "keep_narrows_combinations|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--count,20,--keep,q.form=plain,--keep,q.layout=bshd,--keep,q.scale=inv_sqrt_d,--keep,q.window=none,--keep,q.dtype=fp16,--keep,q.value_head_dim=same,--keep,q.bias_dtype=same,--keep,q.bias_shape=plane|0|20||8:2:0|reports.categorical_weights.sdpa_fwd.layout.bshd=2.0,reports.categorical_weights.sdpa_fwd.scale.inv_sqrt_d=2.0,reports.categorical_weights.sdpa_fwd.window.none=3.0"
                 # Past the bound of 1024 the sample holds combinations that can hold a problem
-                # only: of the 53760, 19460 are empty by the declaration, and 33276 of the 34300
-                # that are not are left out.
-                "combinations_past_the_bound|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,20|0|20||53760:19460:33276"
+                # only: of the 967680, 808276 are empty by the declaration, and 158380 of the
+                # 159404 that are not are left out.
+                "combinations_past_the_bound|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,20|0|20||967680:808276:158380"
                 # The cut to --count holds every form at about an even share (an eighth), though
                 # fewer combinations can hold some forms than others. The weighted dtype splits
-                # the first pass's budget rather than multiplying it, so --per-combination 30
-                # gives the cut the first pass of about 1800 problems it had at 10 with three
-                # unweighted dtypes. At 10 the default seed's cut still held every form at 40 of
-                # 400 or more but scale_unset (42), 6 above the 9% floor (36); 30 keeps the floor
-                # from resting on one seed's margin.
+                # the first pass's budget rather than multiplying it; the unweighted bias_dtype
+                # and bias_shape multiply it: the budget is --per-combination for each distinct
+                # combination of the unweighted parameters, 136 now (the seven forms that
+                # read no bias facet and the bias form's ten variants, each crossed with
+                # is_causal x alignment x generate_stats) where it was 64. --per-combination 30
+                # gives the cut a first pass of about 4000 problems, three fifths of them the bias
+                # form's, and the cut evens the forms again (weighGroups leaves bias_dtype and
+                # bias_shape at the shares the constraints allow, not the form). The margin that
+                # follows is from before the bias facets: at 10 the default seed's cut held every
+                # form at 40 of 400 or more but scale_unset (42), 6 above the 9% floor (36); 30
+                # keeps the floor from resting on one seed's margin.
                 "count_cut_keeps_forms_even|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,30,--count,400|0|400|||||9:plain:scale_unset:scale_tensor:dropout:padded:ragged:bias:sink"
                 # Anchor scaling, the default, holds the declared mixture (80% archetypes and
                 # neighbourhood) at a count far above the first pass; --no-anchor-scaling leaves
@@ -184,10 +199,10 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # A regime floor on a declaration that spells no regime asks for nothing: the run
                 # is the one without the floor.
                 "regime_floor_without_labels|--without-engine,--operations,${_unlabelled_operations_dir},--operation,pointwise,--per-combination,2,--count,10,--regime-floor,1|0|10"
-                # The model shapes file carries no column for layout, scale, window or
-                # value_head_dim, so its one row takes the declared defaults, and the report
-                # counts them.
-                "model_shapes|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--model-shapes,${_model_shapes},--count,1,--model-share,1,--sweep-share,0|0|1|||reports.model_shapes.0.rows=1,reports.model_shapes.0.defaulted.layout=1,reports.model_shapes.0.defaulted.scale=1,reports.model_shapes.0.defaulted.window=1,reports.model_shapes.0.defaulted.value_head_dim=1"
+                # The model shapes file carries no column for layout, scale, window, value_head_dim,
+                # bias_dtype or bias_shape, so its one row takes the declared defaults, and the
+                # report counts them.
+                "model_shapes|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--model-shapes,${_model_shapes},--count,1,--model-share,1,--sweep-share,0|0|1|||reports.model_shapes.0.rows=1,reports.model_shapes.0.defaulted.layout=1,reports.model_shapes.0.defaulted.scale=1,reports.model_shapes.0.defaulted.window=1,reports.model_shapes.0.defaulted.value_head_dim=1,reports.model_shapes.0.defaulted.bias_dtype=1,reports.model_shapes.0.defaulted.bias_shape=1"
                 # The engine path, host-only: every problem is offered to the test plugin's
                 # engine, which serves matmul without a device.
                 "engine|--plugin-dir,${HIPDNN_TEST_PLUGIN_DIR}/default,--engine-name,TEST_GOOD_DEFAULT_ENGINE,--operations,${_operations_dir},--operation,matmul,--count,3|0|3")

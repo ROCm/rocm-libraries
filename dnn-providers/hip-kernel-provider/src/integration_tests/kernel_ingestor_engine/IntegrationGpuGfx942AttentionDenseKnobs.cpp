@@ -81,7 +81,8 @@ using namespace hip_kernel_provider::test_utilities;
  *
  * An additive-bias row binds an fp32 attn_mask next to Q, K and V: a full [B, Hq, Sq, Skv]
  * tensor, or one that broadcasts over the batch, the heads or the queries. The catalog ships a
- * bias kernel only on the qb_minor grid, with no window and the causal or no mask, and sweeps
+ * bias kernel with no window and the causal or no mask, on the qb_minor grid or, for rocKE's
+ * causal bias geometry over equal lengths, on the non-persistent bt_hkv_minor grid, and sweeps
  * only its tile, so a bias row is forced to its tile and grid alone and its expected kernel is
  * the one of its class carrying use_additive_bias = 1. A plain row's kernel carries 0, which a
  * catalog record that omits the field also means. A bias graph is never offered the
@@ -312,7 +313,7 @@ std::string camelName(std::string_view snake)
 
 /// The graph a class row runs: hq_minor_swz needs Hq a multiple of 8 and, on the
 /// persistent grid, an even query-block count; a window cell runs Sq = Skv = max(512, 2W);
-/// the other rows rotate MHA, GQA and MQA heads. A bias row (qb_minor, no window) runs B = 2
+/// the other rows rotate MHA, GQA and MQA heads. A bias row (no window) runs B = 2
 /// and rotates the four bias layouts, a step slower than the heads so the two vary
 /// independently.
 KnobCase classCase(const KnobClass& knobClass, std::size_t row)
@@ -514,7 +515,8 @@ std::vector<KnobCase> knobCases()
     // ([B, 1, Sq, Skv], PerBatch), both with an LSE twin, one broadcast over the batch
     // ([1, Hq, Sq, Skv], PerHead), and one row of keys shared by every query and head. A cold
     // row takes the engine's own ranking, which has no persistent bias kernel to prefer at
-    // D128.
+    // D128: the causal D128 row over equal lengths takes rocKE's bias geometry, the 128/32
+    // tile on the bt_hkv_minor grid (coldGrid).
     constexpr Tile BIAS_TILE{256, 64};
     cases.push_back({SAVE_LOAD_BIAS_CASE,
                      withBias(makeShape(BF16, 64, 4, 1, Mask::BOUNDS_TOP_LEFT, 0, 2, 512, 1024),
@@ -542,7 +544,7 @@ std::vector<KnobCase> knobCases()
                      withBias(makeShape(BF16, 128, 8, 8, Mask::BOUNDS_TOP_LEFT, 0, 2, 1024, 1024),
                               BiasLayout::FULL),
                      COLD,
-                     BIAS_TILE});
+                     Tile{128, 32}});
     cases.push_back(lseTwin(cases.back()));
 
     // A hand-written forced case pins the levers of the first shipped kernel of its class,
@@ -847,12 +849,21 @@ int deviceMultiProcessorCount()
 /// The grid a cold case selects: the persistent arm at the decode the registry pins for the
 /// mask where the engine's score prefers it -- D128, no window or one wider than
 /// NARROW_WINDOW keys, and NUM_PERSISTENT a multiple of this device's CU count -- and the
-/// qb_minor grid otherwise, always for a bias graph, whose catalog has no persistent kernel.
+/// qb_minor grid otherwise. A bias graph never gets the persistent arm, its catalog has no
+/// persistent kernel: it gets rocKE's bias geometry, the non-persistent bt_hkv_minor grid, under
+/// a causal mask over equal query and key lengths (not for fp16 at D64, which keeps the default
+/// qb_minor grid), and qb_minor without a mask or over unequal lengths.
 Grid coldGrid(const GraphShape& shape)
 {
+    if(shape.bias != BiasLayout::NONE)
+    {
+        const bool geometryGrid = shape.mask != Mask::NO_MASK && shape.window == 0
+                                  && shape.seqQ == shape.seqKv
+                                  && (shape.headSize != 64 || shape.dataType != DataType::HALF);
+        return geometryGrid ? Grid{false, "bt_hkv_minor"} : Grid{};
+    }
     const int cus = deviceMultiProcessorCount();
-    if(shape.bias != BiasLayout::NONE || shape.headSize != 128
-       || (shape.window != 0 && shape.window <= NARROW_WINDOW) || cus <= 0
+    if(shape.headSize != 128 || (shape.window != 0 && shape.window <= NARROW_WINDOW) || cus <= 0
        || NUM_PERSISTENT % cus != 0)
     {
         return Grid{};

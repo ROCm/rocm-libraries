@@ -631,6 +631,19 @@ inline std::string applySdpaCommonForm(const ArgumentResolution& resolved,
         {
             return error;
         }
+        // An optional `biasDtype` argument: fp32 writes the bias in FLOAT whatever type
+        // `biasDataType` gave (the dense attention engines read no other); same, or a declaration
+        // without the argument, keeps that type, so an existing declaration builds the graph it
+        // always did. Any other spelling is refused, as diagonalAlignment's is.
+        const auto biasDtype = enumName(resolved, "biasDtype");
+        if(biasDtype == "fp32")
+        {
+            bias->dataType = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+        }
+        else if(!biasDtype.empty() && biasDtype != "same")
+        {
+            return builder + ": biasDtype must be same or fp32";
+        }
         operands.bias = std::move(bias);
         return {};
     }

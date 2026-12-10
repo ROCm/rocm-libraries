@@ -24,11 +24,16 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   other graph only by the `emit_lse` 0 variants. The LSE cells are reduced on their own
   timings, so they need not mirror the non-LSE cells. Max, Sum_exp, the dropout RNG dump
   and any other stats layout or dtype are declined.
-- Additive bias (`use_additive_bias`, KMD field, name slot `_addb`): the bias variants are
+- Additive bias (`use_additive_bias`, KMD field, name slot `_addb`): the 62 bias variants are
   D64 and D128, bf16 and fp16, causal and unmasked, with and without LSE, and no window.
-  They sweep the tile only (`block_m`, `block_n`; every other knob is held at its default)
-  and are all on the `qb_minor` grid: no persistent, `bt_hkv_minor` or `hq_minor_swz`
-  variant carries a bias, and a bias graph with a window matches no kernel. A bias graph
+  48 of them sweep the tile only (`block_m`, `block_n`; every other knob is held at its
+  default) and are on the `qb_minor` grid. The other 14 are at rocKE's own bias geometry:
+  a 128-row query tile with 32 keys at D128 and 64 keys at D64, on `bt_hkv_minor` under a
+  causal mask and `qb_minor` with no mask. 10 of the 14 come from the `also` section of the
+  engine manifest, pinned to the `gfx942_dense` candidate; the 4 D64 no-mask kernels were
+  already in the primary section's enumeration. D64 fp16 causal keeps the floor tiles, as
+  rocKE does. No persistent or `hq_minor_swz` variant carries a bias, and a bias graph with
+  a window matches no kernel. A bias graph
   needs `Sq % block_m == 0` and `Skv % block_n == 0` for a bias tile the selection lists,
   and a forced `block_m`/`block_n` knob outside them matches no bias kernel. A bias graph
   with no matching bias kernel misses silently, like any other kernel-level miss.
@@ -54,7 +59,10 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   even query-block count under causal balancing); a persistent decode only where its
   fast-division dividends stay below 2^30. The cold score prefers
   the persistent grid at D128 without a narrow window when 304 is a multiple of the
-  device's CU count, and the `qb_minor` grid otherwise.
+  device's CU count, and the `qb_minor` grid otherwise. Its bias arm differs: for a bias
+  graph with equal query and key lengths and no window, it prefers the kernel at rocKE's
+  bias geometry (the 128-row tile, on `bt_hkv_minor` under a causal mask and `qb_minor`
+  with no mask), except for fp16 D64 causal, which keeps the default arms.
 - Body levers (KMD fields, no launch change): `lds_row_pad`, `pv_priority`,
   `lds_num_buffers`, `v_reg_prefetch`, `causal_diag_split`, `o_store_width`,
   `pv_loop_order`, `use_cfvst`, `use_exp2_fast` and `lds_k_group_pad`. `use_cfvst` and
@@ -116,7 +124,8 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 - Each grid is held fixed by its registry candidate: `gfx942_dense_qbminor`,
   `gfx942_dense_btminor_aot`, `gfx942_dense_hqswz_aot` and `gfx942_dense_persist_aot`.
   Only `gfx942_dense_qbminor` declares the `attn_bias` feature, which is what keeps the
-  bias variants on that grid.
+  primary section's bias variants on that grid. The `also` section pins `gfx942_dense`
+  instead, the candidate that picks rocKE's bias geometry, for the 10 bias variants it adds.
 - Not covered by this engine (follow-ups). A graph-level gap is declined with an INFO line
   naming the cause. A window size the catalog lacks, or a sequence length no shipped tile
   divides, passes the graph match and then matches no kernel; so does a bias graph that
@@ -162,7 +171,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 ## Models
 
 One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker
-`948543e3-03a7-4ff1-b8bc-50424275b002` (ranks this catalog's kernels and picks the one to run), is
+`d156d5f5-74a4-4675-a25b-adb0e712b6a4` (ranks this catalog's kernels and picks the one to run), is
 bound in the UED for gfx942; other architectures keep the native selector. It is tracked at
 `heuristics/a74a5afb-30c0-41c2-8006-501d2961f808/sort_kernel_catalog/gfx942/tflops/` (the UED id,
 role, arch and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin`
@@ -174,12 +183,15 @@ for the head size), a tensor uid, or a feature that depends on how many tensors 
 `graph.arithmetic_intensity`, its quotient: K and V may be one tensor). It reads each operand
 through `graph.nodes[0].{q,k,v,o}`, and reads an unset `generate_stats` as false. It reads no FLOPs
 feature: hipDNN publishes none for a sliding-window graph, and a ranker that cannot evaluate falls
-back to declared kernel order, so the L2 ranks every graph the engine serves. No training graph had
-a window or an additive bias (`hipdnn_corpus_gen`'s `sdpa_fwd` has no window or `attn_mask`
-parameter), so its window rankings, and the TFLOPS scores it reports for them, are extrapolated. So
-are its rankings of the 48 bias variants: no bias kernel was timed, and the L2 reads no
-`use_additive_bias` field, so it ranks them from their tile and knob fields as it ranks the plain
-variants. Retrain it when the catalog's kernels change;
+back to declared kernel order, so the L2 ranks every graph the engine serves. It does read three
+values of the graph match, each with a default for a graph that has none (the runtime refuses a
+model that reads a `$kernel.*` field that is not a UED knob, so the bias and the window cannot
+come from the kernel): whether an additive bias is present, the sliding window, and the bias's
+three strides. The training graphs cover a window of 128, 512, 1024 or 2048 keys (a window of
+another width is extrapolated) and an fp32 additive bias in each of the five bias shapes, in the
+default layout without a window: the engine declines a bias with any other layout or with a
+window. A bias graph is served by few kernels, so each was timed against only about 2 to 3
+candidates. Retrain the L2 when the catalog's kernels change;
 `tests/test_trained_rankers.py` in the IngestorGenerator fails when the shipped KDP no longer
 matches the fingerprint the configs record.
 
@@ -191,19 +203,32 @@ LLVM flavor only rebuilds the code objects, which moves its codegen revision ins
 still binds it and logs a warning.
 
 How the L2 was trained (the `hipdnn-uhd` skill; `hipdnn_corpus_gen`, `hipdnn_bench`, `uhd_gen`), on
-one gfx942 device with the catalog compiled by CI's COMGR (last trained on the 272-entry catalog:
-its 224 plain kernels and 48 bias variants; only the plain kernels have a graph to time):
+one 304-CU gfx942 device with the 286-entry catalog (224 plain kernels, 62 bias kernels, 14 of them
+at rocKE's bias geometry) compiled by the COMGR of TheRock CI run 47143497638 (AMD clang
+24.0.0git `d196b6e0be62`). Every timing row is new: none of the earlier ranker's rows were reused.
 
-- Shape sets: two `hipdnn_corpus_gen --operation sdpa_fwd` sets for this engine, 200 graphs
-  (`--seed 1`) and 1800 graphs (`--seed 2`, excluding the first), each with its evaluation slice
-  (a tenth of each regime) held out of training.
-- Every catalog kernel timed per graph (`uhd_gen generate --collect-only --role
-  sort_kernel_catalog`), then trained with `--metric tflops` and an explicit `--feature-signature`:
-  the automatic signature minus the features excluded above, with
-  `{"value_or_default": ["$graph.nodes[0].generate_stats", false]}`.
-- Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer, or
-  against the ranker it replaces), then
-  installed with `uhd_gen promote`, `model.bin` pushed with `dvc push -r ingestor`, and the id and
+- Shape sets: `hipdnn_corpus_gen --operation sdpa_fwd`, 5,500 graphs in 15 sets, each with its
+  evaluation slice (a tenth of each regime) held out of training: the 2,000 graphs of the earlier
+  two sets, re-timed (a compiler check: the new timings agree with the earlier ones within a few
+  percent at the median, and the small-tile kernels are faster); 1,000 plain graphs in the default
+  layout; five layouts (`bhsd`, `kv_bhsd`, `sbhd`, `qkv_packed`, `batch_slice`) of 200 graphs
+  each; five bias
+  shapes (`plane`, `full`, `per_batch`, `per_head`, `key_row`) of 200 graphs each; 400 windowed
+  graphs; and 100 graphs that are strided twins of default-layout graphs (the strided gate).
+  Seeds: 11, 21 to 25, 31 to 35, 41, 51 (the earlier sets used 1 and 2; because the corpus tool
+  gained parameters, a seed no longer reproduces a set made before this change).
+- Every catalog kernel the engine serves for a graph timed per graph (`uhd_gen generate
+  --collect-only --role sort_kernel_catalog`), then trained with `--metric tflops` and an explicit
+  55-entry `--feature-signature`: the automatic signature minus the features excluded above, with
+  `{"value_or_default": ["$graph.nodes[0].generate_stats", false]}` and the bias, window and bias
+  strides entries above (feature hash `sha256:b39966b5c6860307`).
+- Validated on the held-out graphs with Stage V (`validate_l2.py` against the native scorer and
+  the ranker it replaces, per slice: plain, each layout against its default-layout twins, each bias
+  shape, windows). Mean top-1 regret over the 389 held-out problems is lower than the earlier
+  ranker's on the same timings (the earlier ranker's regret on its own timings was lower than
+  this one's here); every slice passed, on the host and on the GPU. The native (no-ranker) pass
+  of the bias slices was run on the host only.
+- Installed with `uhd_gen promote`, `model.bin` pushed with `dvc push -r ingestor`, and the id and
   the catalog fingerprint (`tools/catalog_fingerprint.py <this
   bundle>/artifacts/gfx942_attention_dense.kdp.json`) recorded in both IngestorGenerator configs.
 
