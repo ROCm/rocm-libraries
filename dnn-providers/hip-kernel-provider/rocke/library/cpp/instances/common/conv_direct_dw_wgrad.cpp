@@ -41,12 +41,13 @@ const char* bf16_flag[1] = {"bf16"};
 const char* lds_flags[2] = {"bf16", "w32"};
 
 /* Python dw_wgrad_staged_target: a wave32 target of DW_WGRAD_STAGED_FAMILIES
- * (gfx12_rdna) fills the DwWgradLdsSpec rings through registers (no 16-byte
- * LDS DMA). */
+ * (gfx12_rdna, gfx11_rdna) fills the DwWgradLdsSpec rings through registers
+ * (no 16-byte LDS DMA). */
 bool dw_wgrad_staged_target(const rocke_archtarget_t* target)
 {
     return target->wave_size == 32 && target->target_family != NULL
-           && strcmp(target->target_family, "gfx12_rdna") == 0;
+           && (strcmp(target->target_family, "gfx12_rdna") == 0
+               || strcmp(target->target_family, "gfx11_rdna") == 0);
 }
 
 } // namespace

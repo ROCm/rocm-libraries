@@ -155,7 +155,7 @@ typedef struct rocke_dw_wgrad_lds_spec
     int rows_per_seg; /* default 32 */
     int target_blocks; /* default 1024 */
     /* 64: LDS DMA (buffer_load_lds); 32: the rings are filled through registers
-     * (16-byte buffer load + ds_store_b128) on DW_WGRAD_STAGED_FAMILIES (gfx12_rdna). */
+     * (16-byte buffer load + ds_store_b128) on DW_WGRAD_STAGED_FAMILIES (gfx12_rdna, gfx11_rdna). */
     int wave_size; /* default 64 */
     /* Filter window a block covers (0: the whole KH / KW): large filters split
      * into tap_rows x tap_cols windows, one per blockIdx.z. */

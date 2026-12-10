@@ -17,6 +17,7 @@
  *   4  K=2 5x5 fp16, 2 waves, unroll 16, gfx1201
  *   5  K=5 3x1 bf16 (K slot of 8, two stage reads per pixel), gfx1201
  *   6-16  must reject (see the Python emitter)
+ *  17-22  configs 0..5 on gfx11 RDNA
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,16 @@ static rocke_direct_conv_problem_t mk_p(void)
 /* Fill the spec for config index `idx`. Returns 0 on success, -1 if unknown. */
 static int make_cfg(int idx, rocke_direct_wgrad_smallk_spec_t* s, const char** arch)
 {
+    if(idx >= 17 && idx < 23)
+    {
+        /* 17..22: configs 0..5 on gfx11 RDNA. */
+        static const char* const gfx11[6]
+            = {"gfx1100", "gfx11-generic", "gfx1151", "gfx1100", "gfx11-generic", "gfx1151"};
+        if(make_cfg(idx - 17, s, arch) != 0)
+            return -1;
+        *arch = gfx11[idx - 17];
+        return 0;
+    }
     *s = rocke_direct_wgrad_smallk_spec_default();
     s->problem = mk_p();
     *arch = "gfx1201";
@@ -97,11 +108,11 @@ static int make_cfg(int idx, rocke_direct_wgrad_smallk_spec_t* s, const char** a
         s->problem.PAD = 0;
         s->waves = 2;
         return 0;
-    case 6: /* must reject: not gfx12 RDNA */
+    case 6: /* must reject: not RDNA */
         *arch = "gfx950";
         return 0;
     case 7:
-        *arch = "gfx11-generic";
+        *arch = "gfx942";
         return 0;
     case 8:
         *arch = "gfx1250";

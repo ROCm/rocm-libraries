@@ -12,7 +12,7 @@
  * of a block split its rows and meet in LDS; the block stores one partial slot
  * ws[part][k][r][s][c] (dW's KRSC order), folded into dW by the
  * DwWgradFoldSpec kernel (rocke/instance_conv_direct_dw_wgrad.h) with taps = 1
- * and channels = K * KH * KW * C. Offered on the gfx12 RDNA target family.
+ * and channels = K * KH * KW * C. Offered on the gfx12 and gfx11 RDNA target families.
  *
  *   Python (conv_direct_wgrad_smallk.py)     C (this header)
  *   -------------------------------------    ---------------------------------

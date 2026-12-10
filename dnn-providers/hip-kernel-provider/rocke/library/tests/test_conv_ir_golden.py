@@ -5022,6 +5022,20 @@ def cases():
                 f"irhash_direct_wgrad_1201_{_case_id}", "gfx1201", _kind, _prob, **_over
             ),
         )
+        if _case_id in ("dw_lds_w32_5x5_s2_win2_fp16", "smallk_k4_bf16"):
+            # The same kernels on gfx11 RDNA.
+            add(
+                "conv_direct_wgrad",
+                f"conv_direct_wgrad/gfx1100/{_case_id}",
+                "gfx1100",
+                build_direct_wgrad(
+                    f"irhash_direct_wgrad_1100_{_case_id}",
+                    "gfx1100",
+                    _kind,
+                    _prob,
+                    **_over,
+                ),
+            )
 
     # --- conv_direct_depthwise_tiled: output-stationary depthwise direct conv ---
     # Runtime filter-row loop, sliding input-row window, one weight row in

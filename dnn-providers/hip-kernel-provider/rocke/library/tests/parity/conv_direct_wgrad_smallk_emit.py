@@ -15,9 +15,10 @@
 #   3  K=8 3x3 bf16, one wave (no block reduction), gfx12-generic
 #   4  K=2 5x5 fp16, 2 waves, unroll 16, gfx1201
 #   5  K=5 3x1 bf16 (K slot of 8, two stage reads per pixel), gfx1201
-#   6-16  must reject: gfx950, gfx11-generic, gfx1250, stride 2, K=16,
+#   6-16  must reject: gfx950, gfx942, gfx1250, stride 2, K=16,
 #         fp16 accumulators, LDS, C not a multiple of cpl, grouped, dilated,
 #         a padding as wide as the filter
+#  17-22  configs 0..5 on gfx11 RDNA (gfx1100, gfx11-generic, gfx1151)
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_wgrad_smallk import (
     WgradSmallKSpec,
@@ -63,7 +64,7 @@ def _spec(idx: int):
         ),
         5: (s(problem=_p(kpg=5, KW=1, PAD=0), waves=2), "gfx1201"),
         6: (s(problem=_p()), "gfx950"),
-        7: (s(problem=_p()), "gfx11-generic"),
+        7: (s(problem=_p()), "gfx942"),
         8: (s(problem=_p()), "gfx1250"),
         9: (s(problem=_p(stride=2)), "gfx1201"),
         10: (s(problem=_p(kpg=16)), "gfx1201"),
@@ -74,6 +75,16 @@ def _spec(idx: int):
         15: (s(problem=_p(dil_h=2, dil_w=2)), "gfx1201"),
         16: (s(problem=_p(PAD=3)), "gfx1201"),
     }
+    gfx11 = (
+        "gfx1100",
+        "gfx11-generic",
+        "gfx1151",
+        "gfx1100",
+        "gfx11-generic",
+        "gfx1151",
+    )
+    for i, arch in enumerate(gfx11):
+        table[17 + i] = (table[i][0], arch)
     sel = table.get(idx)
     if sel is None:
         raise SystemExit(f"unknown config index {idx}")

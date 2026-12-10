@@ -3,6 +3,22 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_direct_wgrad/gfx1100/dw_lds_w32_5x5_s2_win2_fp16": {
+          "arch": "gfx1100",
+          "bytes": 165516,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_dw_lds_w32_5x5_s2_win2_fp16_f5x5p2s2_lc8_lw8_cpl1_pf1_rps16_tb1024_tr2tc5_w32",
+          "sha256": "6e57c0ceedf61bcea09314c7ceabe6031a99bf64c9869d62128c8452aa919e64",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx1100/smallk_k4_bf16": {
+          "arch": "gfx1100",
+          "bytes": 187600,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_smallk_k4_bf16_f3x3p1s1k4_cpl2_w4_u8_tb512_bf16",
+          "sha256": "2bd62de3a0a6f9f6afdc08a941eae4af8dc07f8aae4227071683a63ed8c1291d",
+          "status": "ok"
+        },
         "conv_direct_wgrad/gfx1201/dw_lds_w32_1x31_pw15": {
           "arch": "gfx1201",
           "bytes": 127230,
@@ -197,6 +213,22 @@
     },
     "llvm22": {
       "cases": {
+        "conv_direct_wgrad/gfx1100/dw_lds_w32_5x5_s2_win2_fp16": {
+          "arch": "gfx1100",
+          "bytes": 165612,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_dw_lds_w32_5x5_s2_win2_fp16_f5x5p2s2_lc8_lw8_cpl1_pf1_rps16_tb1024_tr2tc5_w32",
+          "sha256": "b905fa368c48efbccfba1aced901fc1e0a146601bd83600d7193a7970b003767",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx1100/smallk_k4_bf16": {
+          "arch": "gfx1100",
+          "bytes": 187696,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_smallk_k4_bf16_f3x3p1s1k4_cpl2_w4_u8_tb512_bf16",
+          "sha256": "44f70b34de7fdd113a2ffcd61a4526e19b38b1ee6b773d5b4f2f61683dbecdc2",
+          "status": "ok"
+        },
         "conv_direct_wgrad/gfx1201/dw_lds_w32_1x31_pw15": {
           "arch": "gfx1201",
           "bytes": 127326,
@@ -391,6 +423,22 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_wgrad/gfx1100/dw_lds_w32_5x5_s2_win2_fp16": {
+          "arch": "gfx1100",
+          "bytes": 165676,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_dw_lds_w32_5x5_s2_win2_fp16_f5x5p2s2_lc8_lw8_cpl1_pf1_rps16_tb1024_tr2tc5_w32",
+          "sha256": "1f7c568bad39a277c43b0c6c109acf62beb709fbc9a46f55f2b5c4eebcef88f1",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx1100/smallk_k4_bf16": {
+          "arch": "gfx1100",
+          "bytes": 187760,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_smallk_k4_bf16_f3x3p1s1k4_cpl2_w4_u8_tb512_bf16",
+          "sha256": "cc5115bb79a2917192f5706534544fbb285faec2f48cc8bbc58e2b8c256d95d3",
+          "status": "ok"
+        },
         "conv_direct_wgrad/gfx1201/dw_lds_w32_1x31_pw15": {
           "arch": "gfx1201",
           "bytes": 127390,
@@ -588,6 +636,22 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_wgrad/gfx1100/dw_lds_w32_5x5_s2_win2_fp16": {
+          "arch": "gfx1100",
+          "bytes": 165676,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_dw_lds_w32_5x5_s2_win2_fp16_f5x5p2s2_lc8_lw8_cpl1_pf1_rps16_tb1024_tr2tc5_w32",
+          "sha256": "1f7c568bad39a277c43b0c6c109acf62beb709fbc9a46f55f2b5c4eebcef88f1",
+          "status": "ok"
+        },
+        "conv_direct_wgrad/gfx1100/smallk_k4_bf16": {
+          "arch": "gfx1100",
+          "bytes": 187760,
+          "family": "conv_direct_wgrad",
+          "kernel_name": "irhash_direct_wgrad_1100_smallk_k4_bf16_f3x3p1s1k4_cpl2_w4_u8_tb512_bf16",
+          "sha256": "cc5115bb79a2917192f5706534544fbb285faec2f48cc8bbc58e2b8c256d95d3",
+          "status": "ok"
+        },
         "conv_direct_wgrad/gfx1201/dw_lds_w32_1x31_pw15": {
           "arch": "gfx1201",
           "bytes": 127390,

@@ -3091,6 +3091,16 @@ static int make_wgrad_pp_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
  * -1 if unknown. */
 static int make_dw_wgrad_staged_cfg(int idx, rocke_dw_wgrad_lds_spec_t* ls, const char** arch)
 {
+    if(idx >= 12 && idx < 18)
+    {
+        /* 12..17: the staged specs 0..5 on gfx11 RDNA. */
+        static const char* const gfx11[6]
+            = {"gfx1100", "gfx11-generic", "gfx1151", "gfx1100", "gfx11-generic", "gfx1151"};
+        if(make_dw_wgrad_staged_cfg(idx - 12, ls, arch) != 0)
+            return -1;
+        *arch = gfx11[idx - 12];
+        return 0;
+    }
     *ls = rocke_dw_wgrad_lds_spec_default();
     ls->problem = mk_dwp(64);
     ls->wave_size = 32;
@@ -3154,9 +3164,9 @@ static int make_dw_wgrad_staged_cfg(int idx, rocke_dw_wgrad_lds_spec_t* ls, cons
         ls->tap_cols = 8;
         return 0;
     case 6: /* must reject: the staged build on gfx950 */
-    case 7: /* must reject: the staged build on gfx11 */
+    case 7: /* must reject: the staged build on gfx942 */
         ls->lanes_w = 16;
-        *arch = idx == 6 ? "gfx950" : "gfx11-generic";
+        *arch = idx == 6 ? "gfx950" : "gfx942";
         return 0;
     case 8: /* must reject: a stride-2 ring over the 64 KiB LDS */
         ls->problem.stride = 2;
