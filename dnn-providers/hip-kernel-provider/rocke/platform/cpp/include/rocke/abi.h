@@ -140,8 +140,12 @@ extern "C" {
  * 21: rocke_implicit_gemm_conv_wgrad_spec_t gained the register-transpose
  *     fields (reg_transpose onward) at its end, which changes its size.
  * 22: rocke_dgrad_conv_spec_t gained reg_transpose and regt_addr_step at its
- *     end, which changes its size. */
-#define ROCKE_ABI_VERSION 22
+ *     end, which changes its size.
+ * 23: rocke_memory_caps_t gained has_global_f32_atomic_add and
+ *     rocke_dgrad_conv_spec_t gained regt_prefetch, each at its end in the
+ *     old tail padding: sizes unchanged, but an old caller leaves those
+ *     bytes unset. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
