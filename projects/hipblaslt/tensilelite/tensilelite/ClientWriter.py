@@ -82,6 +82,7 @@ class DataInitName(Enum):
   Maf1_0 = 28
   Maf2_0 = 29
   Maf2_0UnitScale = 30
+  Maf2_1 = 31
 
 class ClientLogLevel(Enum):
   Error = 0
@@ -740,7 +741,8 @@ def dataInitParams(problemType):
     if initScaleA == -1: initScaleA = maf1_0 if initA == maf1_0 else DataInitName.Two.value
     if initScaleB == -1: initScaleB = maf1_0 if initB == maf1_0 else DataInitName.Two.value
     # MAF data prescribes its own block scales: an unset MX scale follows a MAF operand, else One.
-    mafModes = (maf1_0, DataInitName.Maf2_0.value, DataInitName.Maf2_0UnitScale.value)
+    mafModes = (maf1_0, DataInitName.Maf2_0.value, DataInitName.Maf2_0UnitScale.value,
+                DataInitName.Maf2_1.value)
     if initMXScaleA == -1: initMXScaleA = initA if initA in mafModes else DataInitName.One.value
     if initMXScaleB == -1: initMXScaleB = initB if initB in mafModes else DataInitName.One.value
 

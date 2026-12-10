@@ -231,6 +231,8 @@ namespace TensileLite
                 return "Maf2_0";
             case InitMode::Maf2_0UnitScale:
                 return "Maf2_0UnitScale";
+            case InitMode::Maf2_1:
+                return "Maf2_1";
 
             case InitMode::Count:
                 break;
@@ -310,6 +312,8 @@ namespace TensileLite
                 mode = InitMode::Maf2_0;
             else if(strValue == ToString(InitMode::Maf2_0UnitScale))
                 mode = InitMode::Maf2_0UnitScale;
+            else if(strValue == ToString(InitMode::Maf2_1))
+                mode = InitMode::Maf2_1;
             else if(std::all_of(strValue.begin(), strValue.end(), isdigit))
             {
                 int value = atoi(strValue.c_str());
@@ -2081,7 +2085,8 @@ namespace TensileLite
         {
             TensorDescriptor const& tensor = problem.tensors()[i];
             bool const              perBatch
-                = (initMode == InitMode::Maf2_0 || initMode == InitMode::Maf2_0UnitScale)
+                = (initMode == InitMode::Maf2_0 || initMode == InitMode::Maf2_0UnitScale
+                   || initMode == InitMode::Maf2_1)
                   && problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY
                   && i <= ContractionProblemGemm::TENSOR::C && problem.batchIndices().size() == 1;
             if(!perBatch)
@@ -2089,9 +2094,10 @@ namespace TensileLite
                 initArray(dataType, initMode, array, tensor, i);
                 return;
             }
-            // hipBLASLt fills each pointer-array batch as its own matrix of M + ld * (N - 1)
-            // elements, seeded i + 3 * batch. A broadcast batch (stride 0) is one matrix and keeps
-            // batch 0's data; overlapping batches are filled in order, so the last one wins.
+            // hipBLASLt fills each pointer-array batch (maf2_0 and maf2_1) as its own matrix of
+            // M + ld * (N - 1) elements, seeded i + 3 * batch. A broadcast batch (stride 0) is one
+            // matrix and keeps batch 0's data; overlapping batches are filled in order, so the
+            // last one wins.
             auto const&  batch   = problem.batchIndices()[0];
             size_t const dim     = i == ContractionProblemGemm::TENSOR::A   ? batch.a
                                    : i == ContractionProblemGemm::TENSOR::B ? batch.b
@@ -2191,6 +2197,10 @@ namespace TensileLite
             // MAF2.0 X=1 rows (MX FP8, FP4): unit block scales, N(0,1) data.
             case InitMode::Maf2_0UnitScale:
                 return "maf2_0_unit_scale";
+            // MAF2.1 block-scaled data (mxDataGenerator Maf2_1): data U[-1, 1] rounded to the
+            // element; E8M0 scales 2^e with e uniform over [-127, 0], E4M3/E5M3 scales U[0, 1].
+            case InitMode::Maf2_1:
+                return "maf2_1";
             // Free / Count have no mxDataGenerator analogue; throw rather than
             // silently fall through to an unrelated distribution.
             case InitMode::Free:
@@ -2204,7 +2214,7 @@ namespace TensileLite
                   "NaN, Inf, BadInput, BadOutput, Identity, SerialIdx/Dim0/Dim1, "
                   "Trig{Sin,Cos,AbsSin,AbsCos}[Ind], Random, RandomNarrow, "
                   "RandomNegPosLimited, UniformLowPrecision, Maf1_0, Maf2_0, "
-                  "Maf2_0UnitScale) "
+                  "Maf2_0UnitScale, Maf2_1) "
                   "or add a mapping in initModeToMXMethod.");
         }
 
@@ -2344,8 +2354,8 @@ namespace TensileLite
                       bool                    isMatrixA,
                       MXScaleLayout           swizzleLayout,
                       bool*                   preswizzledFlag) {
-                  // Maf1_0 and Maf2_0 MX data come from mxDataGenerator; Maf2_0UnitScale is the
-                  // FP8 and FP4 plan.
+                  // Maf1_0, Maf2_0 and Maf2_1 MX data come from mxDataGenerator; Maf2_0UnitScale
+                  // is the FP8 and FP4 plan.
                   auto const dataInit = m_vdata[dataTensorEnum].init;
                   if(dataInit == InitMode::Maf1_0 && abFromInitArray)
                       throw std::runtime_error(
@@ -2354,8 +2364,11 @@ namespace TensileLite
                      && abFromInitArray)
                       throw std::runtime_error(
                           "Maf2_0 block-scaled (MX) data needs mx-data-generator=1");
+                  if(dataInit == InitMode::Maf2_1 && abFromInitArray)
+                      throw std::runtime_error(
+                          "Maf2_1 block-scaled (MX) data needs mx-data-generator=1");
                   // The MAF block scales come from mxDataGenerator too; initArray would fill
-                  // them with sin(idx) or N(0, 1), negative values included.
+                  // them with sin(idx), N(0, 1) or U[-1, 1], negative values included.
                   auto const scaleInit = m_vdata[scaleTensorEnum].init;
                   if(IsMaf(scaleInit) && abFromInitArray)
                       throw std::runtime_error(ToString(scaleInit)
