@@ -720,6 +720,19 @@ namespace
         EXPECT_EQ(faults::callCount("hipHostFree"), 1) << "the buffer `to` held should be freed";
     }
 
+    TEST_F(HandleFaults_PinnedHostBuffer, SelfMoveAssignmentKeepsDeviceAddress)
+    {
+        Buffer buffer = mapped();
+        ASSERT_NE(buffer.device(), nullptr);
+        void* const host   = buffer.get();
+        void* const device = buffer.device();
+        Buffer&     alias  = buffer;
+        buffer             = std::move(alias);
+        EXPECT_EQ(buffer.get(), host);
+        EXPECT_EQ(buffer.device(), device);
+        EXPECT_EQ(faults::callCount("hipHostFree"), 0);
+    }
+
     TEST_F(HandleFaults_PinnedHostBuffer, AbandonClearsDeviceAddress)
     {
         Buffer buffer = mapped();
