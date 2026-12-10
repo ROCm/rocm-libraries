@@ -49,6 +49,7 @@ extern "C" {
 #include "rocke/instance_conv_fwd_small_wmma.h"
 #include "rocke/instance_conv_fwd_split_k_reduce.h"
 #include "rocke/instance_conv_implicit_gemm.h"
+#include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/instance_conv_implicit_gemm_wgrad.h"
 #include "rocke/instance_conv_wgrad_workspace_reduce.h"
 #include "rocke/instance_deep_fused_conv_pool.h"
@@ -2063,6 +2064,151 @@ std::vector<std::string> conv_wgrad_verify(const py::dict& d, const std::string&
                              rocke_build_implicit_gemm_conv_wgrad_new(&b, &s, arch.c_str()));
 }
 
+/* ===================== conv_implicit_gemm_dgrad (dgrad) ===================== */
+
+/* The dict mirrors DgradConvSpec: the dataclass fields flattened (problem as a
+ * sub-dict, ConvDataSpec as dtype_a / dtype_b / dtype_d / dtype_acc /
+ * mma_dtype, acc_epilogue as a sub-dict); absent keys keep the Python
+ * defaults. The C spec has no lds_layout or cshuffle_no_alias: a dict that
+ * sets them is refused rather than built as a different kernel. */
+rocke_dgrad_conv_spec_t conv_dgrad_build_spec(const py::dict& d, std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_dgrad_conv_spec_t s = rocke_dgrad_conv_spec_default();
+    if(d.contains("problem") && py::isinstance<py::dict>(d["problem"]))
+        fill_conv_problem(&s.problem, d["problem"].cast<py::dict>());
+    if(d.contains("acc_epilogue") && py::isinstance<py::dict>(d["acc_epilogue"]))
+        fill_conv_acc_epilogue(&s.acc_epilogue, d["acc_epilogue"].cast<py::dict>());
+    if(d.contains("lds_layout") && !d["lds_layout"].is_none())
+        throw py::value_error("rocke_library_engine.conv_dgrad: an explicit lds_layout is not "
+                              "supported by the C++ dgrad spec");
+    if(dict_bool(d, "cshuffle_no_alias", false))
+        throw py::value_error("rocke_library_engine.conv_dgrad: cshuffle_no_alias is not "
+                              "supported by the C++ dgrad spec");
+
+    s.tile_m = dict_int(d, "tile_m", s.tile_m);
+    s.tile_n = dict_int(d, "tile_n", s.tile_n);
+    s.tile_k = dict_int(d, "tile_k", s.tile_k);
+    s.warp_m = dict_int(d, "warp_m", s.warp_m);
+    s.warp_n = dict_int(d, "warp_n", s.warp_n);
+    s.warp_tile_m = dict_int(d, "warp_tile_m", s.warp_tile_m);
+    s.warp_tile_n = dict_int(d, "warp_tile_n", s.warp_tile_n);
+    s.warp_tile_k = dict_int(d, "warp_tile_k", s.warp_tile_k);
+    s.wave_size = dict_int(d, "wave_size", s.wave_size);
+    s.async_dma = dict_bool(d, "async_dma", s.async_dma);
+    s.unroll_k = dict_bool(d, "unroll_k", s.unroll_k);
+    s.lds_k_outer = dict_bool(d, "lds_k_outer", s.lds_k_outer);
+    s.reg_transpose = dict_bool(d, "reg_transpose", s.reg_transpose);
+    s.regt_addr_step = dict_bool(d, "regt_addr_step", s.regt_addr_step);
+    s.chiplet_swizzle = dict_bool(d, "chiplet_swizzle", s.chiplet_swizzle);
+    s.chiplet_wgm = dict_int(d, "chiplet_wgm", s.chiplet_wgm);
+    s.chiplet_num_xcds = dict_int(d, "chiplet_num_xcds", s.chiplet_num_xcds);
+    s.chiplet_chunk_size = dict_int(d, "chiplet_chunk_size", s.chiplet_chunk_size);
+    s.split_k = dict_int(d, "split_k", s.split_k);
+    s.num_load_waves = dict_int(d, "num_load_waves", s.num_load_waves);
+    s.max_sub_gemms = dict_int(d, "max_sub_gemms", s.max_sub_gemms);
+    s.uniform_k_decode = dict_bool(d, "uniform_k_decode", s.uniform_k_decode);
+    s.patch = dict_bool(d, "patch", s.patch);
+    s.tap_outer_k = dict_bool(d, "tap_outer_k", s.tap_outer_k);
+    s.xcd_tile_order = dict_bool(d, "xcd_tile_order", s.xcd_tile_order);
+    s.dy_halo = dict_int(d, "dy_halo", s.dy_halo);
+    s.dy_halo_setprio = dict_int(d, "dy_halo_setprio", s.dy_halo_setprio);
+    s.dy_halo_kouter_pad = dict_int(d, "dy_halo_kouter_pad", s.dy_halo_kouter_pad);
+    s.halo_max_wo = dict_int(d, "halo_max_wo", s.halo_max_wo);
+    /* Optional ints: absent or None keeps Python's None (has_* = false). */
+    if(d.contains("lds_k_pad") && !d["lds_k_pad"].is_none())
+    {
+        s.has_lds_k_pad = true;
+        s.lds_k_pad = d["lds_k_pad"].cast<int>();
+    }
+    if(d.contains("waves_per_eu") && !d["waves_per_eu"].is_none())
+    {
+        s.has_waves_per_eu = true;
+        s.waves_per_eu = d["waves_per_eu"].cast<int>();
+    }
+    if(d.contains("vector_size_a") && !d["vector_size_a"].is_none())
+    {
+        s.has_vector_size_a = true;
+        s.vector_size_a = d["vector_size_a"].cast<int>();
+    }
+    if(d.contains("vector_size_b") && !d["vector_size_b"].is_none())
+    {
+        s.has_vector_size_b = true;
+        s.vector_size_b = d["vector_size_b"].cast<int>();
+    }
+    if(d.contains("vector_size_c") && !d["vector_size_c"].is_none())
+    {
+        s.has_vector_size_c = true;
+        s.vector_size_c = d["vector_size_c"].cast<int>();
+    }
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+        if(dict_str(d, "dtype_a", v))
+            s.dtype_a = keep(v);
+        if(dict_str(d, "dtype_b", v))
+            s.dtype_b = keep(v);
+        if(dict_str(d, "dtype_d", v))
+            s.dtype_d = keep(v);
+        if(dict_str(d, "dtype_acc", v))
+            s.dtype_acc = keep(v);
+        /* ConvDataSpec.mma_dtype: absent or None keeps the NULL default. */
+        if(dict_str(d, "mma_dtype", v))
+            s.mma_dtype = keep(v);
+        if(dict_str(d, "pipeline", v))
+            s.pipeline = keep(v);
+        if(dict_str(d, "epilogue", v))
+            s.epilogue = keep(v);
+    }
+    return s;
+}
+
+std::string conv_dgrad_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_dgrad_conv_spec_t s = conv_dgrad_build_spec(d, store);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = rocke_build_implicit_gemm_conv_dgrad_new(&b, &s, arch.c_str());
+    if(!k || !rocke_ir_builder_ok(&b))
+    {
+        std::string msg = std::string("rocke_library_engine.conv_dgrad_lower_llvm build failed: ")
+                          + rocke_ir_builder_error(&b);
+        rocke_ir_builder_free(&b);
+        throw std::runtime_error(msg);
+    }
+    auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
+        k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof err);
+    guard.reset();
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_dgrad_lower_llvm");
+}
+
+std::string conv_dgrad_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_dgrad_serialize_ir",
+                                rocke_dgrad_conv_spec_t,
+                                conv_dgrad_build_spec,
+                                rocke_build_implicit_gemm_conv_dgrad_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_dgrad_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_dgrad_verify",
+                             rocke_dgrad_conv_spec_t,
+                             conv_dgrad_build_spec,
+                             rocke_build_implicit_gemm_conv_dgrad_new(&b, &s, arch.c_str()));
+}
+
 /* =================== conv_wgrad_workspace_reduce (Stage 2) ================ */
 
 rocke_wgrad_reduce_spec_t conv_wgrad_reduce_build_spec(const py::dict& d,
@@ -2343,6 +2489,34 @@ void register_conv(py::module_& m)
          &deep_fused_conv_pool_lower_llvm,
          &deep_fused_conv_pool_serialize_ir,
          &deep_fused_conv_pool_verify);
+
+    /* ---- implicit-GEMM dgrad ---- */
+    reg3("conv_dgrad", conv_dgrad_lower_llvm, conv_dgrad_serialize_ir, conv_dgrad_verify);
+    m.def(
+        "conv_dgrad_is_valid_spec",
+        [](const py::dict& d, const std::string& arch) -> py::tuple {
+            const char* a = require_arch(arch);
+            std::deque<std::string> store;
+            rocke_dgrad_conv_spec_t s = conv_dgrad_build_spec(d, store);
+            char reason[1024] = {0};
+            const bool ok = rocke_dgrad_conv_is_valid_spec(&s, a, reason, sizeof(reason));
+            return py::make_tuple(ok, ok ? std::string("ok") : std::string(reason));
+        },
+        py::arg("spec"),
+        py::arg("arch"),
+        "C port of is_valid_dgrad_spec: (ok, reason), reason 'ok' when accepted.");
+    m.def(
+        "conv_dgrad_kernel_name",
+        [](const py::dict& d) -> std::string {
+            std::deque<std::string> store;
+            rocke_dgrad_conv_spec_t s = conv_dgrad_build_spec(d, store);
+            char name[512];
+            if(rocke_dgrad_conv_spec_kernel_name(&s, name, sizeof name) != ROCKE_OK)
+                throw py::value_error("rocke_library_engine.conv_dgrad_kernel_name: name too long");
+            return std::string(name);
+        },
+        py::arg("spec"),
+        "C port of DgradConvSpec.kernel_name().");
 
     /* ---- wgrad two-stage family ---- */
     reg3("conv_wgrad", conv_wgrad_lower_llvm, conv_wgrad_serialize_ir, conv_wgrad_verify);

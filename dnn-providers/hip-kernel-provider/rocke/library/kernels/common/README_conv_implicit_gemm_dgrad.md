@@ -70,6 +70,8 @@ rejects rather than ignores:
   before a sweep builds it).
 - The stride-1 knobs off their path: `tap_outer_k` and `dy_halo` outside the
   rules of their sections below.
+- `reg_transpose` / `regt_addr_step` outside the rules of their section below
+  (WMMA only, 16-bit B, synchronous loaders).
 
 A non-default `lds_k_pad` is tagged `kp<pad>` in the kernel name: it changes
 the `A` tile layout, so it must not share the default build's name.
@@ -323,33 +325,43 @@ table is still read, from its one entry after the one record (constant
 offsets). The condition is the stride alone, which an AOT binary carries as
 its stride capability: the AOT grid builds a stride-1 / dilation-1 binary of
 every wave64 MFMA configuration (with the tap-outer K loop below) next to the
-tilde binary, and the cache offers it to stride-1, dilation-1 problems only.
+tilde binary, and the cache offers it to stride-1, dilation-1 problems only
+(the RDNA4 grid adds a stride-1 binary built for a dilated problem, which
+serves every dilation; see [Tap-outer K loop](#tap-outer-k-loop-tap_outer_k)).
 The ABI is unchanged.
 
 ## Tap-outer K loop (`tap_outer_k`)
 
-`tap_outer_k=True` runs the reduction of a stride-1, dilation-1 problem as two
+`tap_outer_k=True` runs the reduction of a stride-1 problem as two
 nested loops: filter tap `(y, x)` outer, output-channel chunk inner. Tap
-`(y, x)` reads `dY` pixel `(hi + pH - y, wi + pW - x)`, so the tap decode is
+`(y, x)` reads `dY` pixel `(hi + pH - y*dH, wi + pW - x*dW)`, so the tap decode is
 uniform arithmetic on the kernargs once per tap, the pixel decode `(n, hi, wi)`
 and a tap's `dY` bounds are invariant across the chunk loop, and each chunk
 adds one uniform offset per operand; all of a tile's reads are issued before
 its LDS writes. A K tile must lie inside one tap, so `kpg % tile_k == 0` is
 required; unlike `uniform_k_decode` there is no fallback loop, so the validator
-rejects a problem that breaks it (and stride or dilation other than 1,
-`split_k > 1`, wave32 / the wavelet pipeline, and `uniform_k_decode=True`,
-whose loop it replaces), and the AOT cache offers the binary only to problems
-with `kpg % tile_k == 0`. Default `False`; the name gains `_tapk`. It is the
-only stride-1 binary the AOT grid builds (on every wave64 MFMA configuration
-outside the wavelet pipeline): a flat-loop stride-1 binary would serve the
-problems the tilde binary of its configuration already serves. The
-loop reduces in the same order as the flat loop, so `dX` matches it bit for
-bit.
+rejects a problem that breaks it (and a stride other than 1, `split_k > 1`, the
+wavelet pipeline, and `uniform_k_decode=True`, whose loop it replaces), and
+the AOT cache offers the binary only to problems with `kpg % tile_k == 0`. The
+loop runs on MFMA and on WMMA. Default `False`; the name gains `_tapk`. It is
+the only stride-1 binary the AOT grid builds (on every wave64 MFMA
+configuration outside the wavelet pipeline, and on the listed RDNA4 `mem`
+configurations, see [RDNA4 rows](#rdna4-aot-rows)): a flat-loop stride-1 binary
+would serve the problems the tilde binary of its configuration already serves.
+The loop reduces in the same order as the flat loop, so `dX` matches it bit
+for bit.
+
+**Dilation.** At stride 1 a dilated tap is still a pixel shift, so the loop
+serves dilated problems too. A binary built for a dilated problem scales the
+tap by `dH` / `dW`, read from the kernargs; its AOT identity records dilation
+0 (run time) and serves every dilation, dilation 1 included. A binary built for
+dilation 1 emits exactly the loop above (the AOT identity records dilation 1).
 
 ## dY halo reuse (`dy_halo`)
 
 A mode of the tap-outer loop for problems whose output is the input's size
-(`Ho == Hi`, `Wo == Wi`, stride 1, dilation 1). Filter tap `(y, x)` reads `dY`
+(`Ho == Hi`, `Wo == Wi`, stride 1, dilation 1). On WMMA the A fragment rows go
+through the same halo row map as on MFMA (one select per fragment row). Filter tap `(y, x)` reads `dY`
 pixel `m + (pH - y)*Wo + (pW - x)` for `dX` pixel `m` in the linear `(n, h, w)`
 order, so every tap of a tile of `tile_m` consecutive pixels reads one
 contiguous `dY` range: the tile plus `(Y-1)*Wo + (X-1)` halo pixels. With
@@ -371,9 +383,10 @@ loader fills are kernargs, and the binary serves every `Wo <= halo_max_wo`. A
 wider `halo_max_wo` costs LDS on a narrower image, which lowers the workgroups
 per CU where it crosses an LDS step. The validator (both engines, reasons
 verbatim) requires `tap_outer_k`, `Ho == Hi`, `Wo == Wi`, more than one tap,
-`0 < Wo <= halo_max_wo` and K-outer for the pad knob. Name tags `_halo<n>`,
-`_hprio<n>`, `_hkp<n>`, `_hwo<n>`. The AOT grid builds a capped sub-grid on
-gfx950 (see `CACHE_DGRAD_HALO_*` in `../conv/aot_jobs.py`).
+dilation 1, `0 < Wo <= halo_max_wo` and K-outer for the pad knob. Name tags
+`_halo<n>`, `_hprio<n>`, `_hkp<n>`, `_hwo<n>`. The AOT grid builds a capped
+sub-grid on gfx950 (see `CACHE_DGRAD_HALO_*` in `../conv/aot_jobs.py`) and the
+listed WMMA halo kernels on the RDNA4 targets (M-outer `B`, `dy_halo=2`).
 
 | Field | Default | Effect | Name tag |
 |-------|---------|--------|----------|
@@ -386,6 +399,57 @@ The halo tile is padded to whole loader passes (`dy_halo_lds_rows`); the LDS
 charge (`dgrad_lds_bytes`) and the allocation read the same shape. The
 validator also rejects a halo that outgrows the LDS (it grows by
 `(Y-1)*halo_max_wo` rows, so wide buckets and large filters can).
+
+## Register-transpose B load (`reg_transpose`, `regt_addr_step`)
+
+`reg_transpose=True` fills the M-outer `B` (`W`) tile with
+`RegTransposeTileLoader` (`rocke.helpers.loads`; C++ twin in
+`helpers/loads.cpp`): each thread reads micro-tiles of 8 K positions x `v`
+channels of `W` with `v`-wide global loads along `c`, regroups them in
+registers with byte permutes and writes `v` K-contiguous 16-byte rows into the
+same `(N, K)` tile the default path fills, instead of one 16-bit LDS store per
+element. The fragment reads are unchanged. It is the transpose-free `B` path
+of the targets without the LDS transpose read `lds_k_outer` uses (the RDNA
+WMMA targets) and replaces the sync `B` loader in every synchronous K loop
+(tilde, `uniform_k_decode`, tap-outer, dY halo). `v` is
+`dgrad_reg_transpose_vec_b`: an explicit `vector_size_b` is taken exactly (each
+width is its own binary), otherwise the widest width that divides `cpg` and
+splits the tile. WMMA only; rejected with a non-16-bit `B`, `lds_k_outer`,
+`async_dma`, the wavelet pipeline and a width the tile cannot be split into.
+Name tag `_regt`.
+
+`regt_addr_step=True` (`reg_transpose` only) passes a run descriptor to the
+tilde loop's `B` loader: a micro-tile's 8 K columns are consecutive output
+channels of one filter tap when `kpg` and the K slice start are multiples of 8,
+so the `k_sub -> (ydot, xdot, k_out)` decode runs once and `k_out` steps for the
+other 7 columns. A wave-uniform `scf_if_else` keeps the per-column decode
+otherwise, so every problem stays correct. The tap-outer and halo loops address
+`W` per tap already and do not take the descriptor. Name tag `_ras`.
+
+Both fields are mirrored in the C++ engine (spec fields, kernel-name flags,
+validator reasons, builder) and in the `rocke_library_engine` dgrad binding
+(`conv_dgrad_lower_llvm`, `conv_dgrad_is_valid_spec`,
+`conv_dgrad_kernel_name`).
+
+## RDNA4 AOT rows
+
+On gfx1200, gfx1201 and gfx12-generic (WMMA 16x16x16, wave32) the AOT grid
+(`../conv/aot_jobs.py`) adds, next to the tilde binaries these targets already
+build:
+
+- the WMMA stride-1 tap-outer binaries (`mem` pipeline, one A width each,
+  `_dgrad_wmma_tapk_vec_a`);
+- the dilated tap-outer capability (dilation 0, on `CACHE_DGRAD_WMMA_DIL_TILES`);
+- the dY halo kernels on the WMMA halo tiles (`CACHE_DGRAD_WMMA_HALO_TILES`,
+  widest rows up to 192);
+- `reg_transpose` (+ `regt_addr_step`) twins of the tilde configurations, of
+  the wide-N tap-outer tiles (`CACHE_DGRAD_WMMA_REGT_S1_TILES`) and of the
+  halo tiles (`CACHE_DGRAD_WMMA_REGT_HALO_TILES`).
+
+Of these rows only the kernels listed in `CACHE_DGRAD_RDNA4_KERNELS`
+(`../conv/rdna4_dgrad_kernels.py`) are built: the kernels that won, or were
+finalists for, a row of the RDNA4 dgrad benchmark corpus. Every other arch
+keeps its grid.
 
 ## XCD-contiguous tile order (`xcd_tile_order`)
 
@@ -413,7 +477,10 @@ kernel for an A/B comparison; the AOT grid does not sweep it.
 | `../../cpp/instances/common/conv_implicit_gemm_dgrad.cpp` | C++ port (byte-identical) |
 | `../../cpp/include/rocke/instance_conv_implicit_gemm_dgrad.h` | C99 header |
 | `../../tests/parity/conv_implicit_gemm_dgrad_emit.{c,py}` | C-vs-Python parity emitters |
-| `../conv/aot_jobs.py` | AOT grid: tilde and stride-1 (tap-outer) binaries, the `CACHE_DGRAD_HALO_*` sub-grid |
+| `../conv/aot_jobs.py` | AOT grid: tilde and stride-1 (tap-outer) binaries, the `CACHE_DGRAD_HALO_*` sub-grid, the RDNA4 rows |
+| `../conv/rdna4_dgrad_kernels.py` | `CACHE_DGRAD_RDNA4_KERNELS`: the RDNA4 rows the cache builds |
+| `../../tests/test_conv_dgrad_rdna_cross_engine.py` | both engines lower the RDNA4 knobs to identical `.ll` and refuse alike |
+| `../../tests/test_conv_dgrad_rdna_numerics.py` | gfx1200 / gfx1201 GPU numerics of the RDNA4 knobs (NumPy reference) |
 | `../conv/kernel_identity.py` | `KernelIdentity` and `identity_supports_problem`: which problems a cached binary serves (`tap_outer_k` needs `kpg % tile_k == 0`; a halo binary needs `Ho == Hi`, `Wo == Wi`, `Wo <= halo_max_wo`) |
 | `../../builders/gfx950/conv_dgrad/` | the dgrad case studies (`run_one_dgrad.py`, one config for traces, is in `../../benchmarks/gfx950/conv_dgrad/`) |
 | `../../tests/test_conv_dgrad_tf32.py` | TF32 host-side gate (validation, IR, ISA) |

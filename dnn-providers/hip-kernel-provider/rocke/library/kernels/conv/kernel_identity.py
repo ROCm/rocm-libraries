@@ -155,11 +155,12 @@ class KernelIdentity:
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode K loop. Left out of the hash while False, like prefetch_addr.
     uniform_k_decode: bool = False
-    # wgrad (WgradConvSpec.reg_transpose): the register-transpose operand
-    # load. Left out of the hash while False, like prefetch_addr.
+    # wgrad and dgrad (WgradConvSpec / DgradConvSpec.reg_transpose): the
+    # register-transpose operand load (dgrad: the B tile only). Left out of
+    # the hash while False, like prefetch_addr.
     reg_transpose: bool = False
-    # wgrad regt_addr_step: the stepped micro-tile address decode. Left out
-    # of the hash while False.
+    # wgrad and dgrad regt_addr_step: the stepped micro-tile address decode.
+    # Left out of the hash while False.
     regt_addr_step: bool = False
     # wgrad wmma_atomic_pair: the paired-lane WMMA split-K atomic epilogue.
     # Left out of the hash while False.
@@ -706,15 +707,18 @@ def identity_supports_problem(
                 "implicit-GEMM grouped path"
             )
         # The tap-outer K loop has no fallback: every K tile must lie inside
-        # one filter tap, and the tap must be the plain (y, x). The
-        # stride/dilation fields above already pin a stride-1 binary; this
-        # states the rule for the loop itself.
+        # one filter tap, and the tap must be a plain pixel shift (stride 1).
+        # The stride/dilation fields above already pin a stride-1 binary and
+        # its dilation (1, or 0 for a dilated build, which reads it at run
+        # time); this states the rule for the loop itself.
         if identity.tap_outer_k:
-            strided = any(
-                int(getattr(problem, a, 1)) != 1 for a in ("sH", "sW", "dH", "dW")
-            )
-            if strided:
-                return False, "tap_outer_k serves stride 1 / dilation 1 only"
+            strided = any(int(getattr(problem, a, 1)) != 1 for a in ("sH", "sW"))
+            dilated = any(int(getattr(problem, a, 1)) != 1 for a in ("dH", "dW"))
+            if strided or (dilated and identity.dilation_h == 1):
+                return False, (
+                    "tap_outer_k serves stride 1 (and dilation 1 unless the "
+                    "binary was built dilated)"
+                )
             if kpg % max(1, identity.tile_k):
                 return False, (
                     f"tap_outer_k needs kpg % tile_k == 0; kpg={kpg}, "

@@ -55,6 +55,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
     F16,
+    I1,
     I32,
     IRBuilder,
     KernelDef,
@@ -67,7 +68,7 @@ from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
 from rocke.helpers.geometry import WarpGrid
 from rocke.helpers.grid import chiplet_transform_chunked_runtime
 from rocke.helpers.layouts import LdsLayout
-from rocke.helpers.loads import CoalescedTileLoader
+from rocke.helpers.loads import CoalescedTileLoader, RegTransposeTileLoader
 from rocke.helpers.magic_division import (
     calculate_magic_numbers,
     do_magic_division_dynamic,
@@ -745,6 +746,27 @@ class DgradConvSpec:
     # Default False so every existing dgrad golden stays byte-identical.
     lds_k_outer: bool = False
 
+    # Register-transpose B load (B-only, like lds_k_outer): each thread reads
+    # an 8(K) x v(c) micro-tile of W with ``v``-wide loads along c, regroups it
+    # in registers and writes ``v`` K-contiguous 16-byte rows into the SAME
+    # M-outer (N, K) tile the default path fills, so the fragment reads are
+    # unchanged (rocke.helpers.loads.RegTransposeTileLoader). It is the
+    # transpose-free B path for targets without the LDS transpose read
+    # lds_k_outer needs (the RDNA WMMA targets). ``vector_size_b``, when
+    # given, is the exact width ``v`` (rejected if the B tile cannot be split
+    # 8 x ``v`` per thread); see dgrad_reg_transpose_vec_b.
+    #
+    # Default False: strictly additive, so every existing config emits
+    # byte-identical IR and keeps its kernel name.
+    reg_transpose: bool = False
+
+    # reg_transpose only: decode each B micro-tile's first k_sub (ydot, xdot,
+    # k_out) once and step k_out for the other 7 K columns when kpg is a
+    # multiple of 8 (a wave-uniform branch keeps the per-column decode
+    # otherwise). WgradConvSpec.regt_addr_step's counterpart. Tag "ras".
+    # Default False: byte-identical when off.
+    regt_addr_step: bool = False
+
     vector_size_a: Optional[int] = None
     vector_size_b: Optional[int] = None
     vector_size_c: Optional[int] = None
@@ -830,8 +852,9 @@ class DgradConvSpec:
     # unlike uniform_k_decode there is no fallback loop in the binary, so the
     # validator rejects a problem that breaks this, and the AOT cache offers
     # the binary only to problems that keep it. Also needs split_k == 1 and
-    # the wave64 MFMA loop, and replaces the loop uniform_k_decode would build
-    # (setting both is rejected). Default False; tags the name ``tapk``.
+    # a synchronous K loop (MFMA or WMMA, not the wavelet pipeline), and
+    # replaces the loop uniform_k_decode would build (setting both is
+    # rejected). Default False; tags the name ``tapk``.
     tap_outer_k: bool = False
 
     # XCD-contiguous tile order for grouped stride-1 kernels on the targets in
@@ -1103,6 +1126,9 @@ class DgradConvSpec:
                 # in LDS layout would collide on one symbol and an A/B sweep
                 # would silently measure one kernel twice.
                 "kouter": self.lds_k_outer,
+                # A different B load/store body; only tagged when set.
+                "regt": self.reg_transpose,
+                "ras": self.regt_addr_step,
                 f"spk{self.split_k}": self.split_k > 1,
                 "spkauto": self.split_k == -1,
                 # A different K-loop body; only tagged when set.
@@ -1234,6 +1260,9 @@ class DgradConvSpec:
         _ukd_why = _uniform_k_decode_conflict(self)
         if _ukd_why:
             raise ValueError(_ukd_why)
+        _regt_why = _reg_transpose_conflict(self)
+        if _regt_why:
+            raise ValueError(_regt_why)
         _patch_why = _patch_conflict(self)
         if _patch_why:
             raise ValueError(_patch_why)
@@ -1325,6 +1354,75 @@ def _uniform_k_decode_conflict(spec: "DgradConvSpec") -> str:
     return ""
 
 
+def dgrad_reg_transpose_vec_b(spec: "DgradConvSpec") -> Tuple[int, str]:
+    """``(vec_b, reason)``: the register-transpose B (W) free-axis width.
+
+    An explicit ``vector_size_b`` is taken exactly (each width is its own AOT
+    binary); ``None`` takes the widest width that divides cpg (W's stride-1
+    run) and splits the B tile. ``reason`` is ``""`` when it is usable.
+    """
+    cpg = spec.problem.cpg
+    if spec.vector_size_b is not None:
+        if cpg % spec.vector_size_b:
+            return 0, (
+                f"reg_transpose B width {spec.vector_size_b} does not divide the "
+                f"stride-1 channel run cpg={cpg}"
+            )
+        _, _, why = RegTransposeTileLoader.plan(
+            tile_rows=spec.tile_n,
+            tile_cols=spec.tile_k,
+            block_size=spec.block_size,
+            wave_size=spec.wave_size,
+            vec=spec.vector_size_b,
+        )
+        return (0, f"reg_transpose B: {why}") if why else (spec.vector_size_b, "")
+    cap = next(v for v in (8, 4, 2, 1) if cpg % v == 0)
+    v = RegTransposeTileLoader.choose_vec(
+        tile_rows=spec.tile_n,
+        tile_cols=spec.tile_k,
+        block_size=spec.block_size,
+        wave_size=spec.wave_size,
+        max_vec=cap,
+    )
+    if v is None:
+        return 0, (
+            f"reg_transpose B: no width <= {cap} splits the {spec.tile_n}x"
+            f"{spec.tile_k} tile over {spec.block_size} threads"
+        )
+    return v, ""
+
+
+def _reg_transpose_conflict(spec: "DgradConvSpec") -> str:
+    """Why ``spec.reg_transpose`` cannot be honoured, or ``""`` if it can.
+
+    Arch-free half of the gate (is_valid_dgrad_spec adds the arch family);
+    shared by ``validate`` and ``is_valid_dgrad_spec``.
+    """
+    if spec.regt_addr_step and not spec.reg_transpose:
+        return "regt_addr_step applies to the reg_transpose path only"
+    if not spec.reg_transpose:
+        return ""
+    if spec.data.dtype_b not in ("bf16", "fp16"):
+        return (
+            "reg_transpose requires a 16-bit B dtype (one 16-byte LDS store "
+            f"carries 8 elements); got dtype_b={spec.data.dtype_b!r}"
+        )
+    if spec.lds_k_outer:
+        return (
+            "reg_transpose fills the M-outer B tile; lds_k_outer stores it "
+            "K-outer and needs no transpose at all"
+        )
+    if spec.async_dma:
+        return "reg_transpose is not supported with async_dma on dgrad"
+    if spec.pipeline == "wavelet":
+        return (
+            "reg_transpose is not supported with pipeline='wavelet': the "
+            "wavelet load waves use their own B loader"
+        )
+    _, why = dgrad_reg_transpose_vec_b(spec)
+    return why
+
+
 def _patch_conflict(spec: "DgradConvSpec") -> str:
     """Why ``spec.patch`` cannot be honoured, or ``""`` if it can.
 
@@ -1363,10 +1461,10 @@ def _tap_outer_k_conflict(spec: DgradConvSpec) -> str:
     if not spec.tap_outer_k:
         return ""
     p = spec.problem
-    if p.sH != 1 or p.sW != 1 or p.dH != 1 or p.dW != 1:
+    if p.sH != 1 or p.sW != 1:
         return (
-            "tap_outer_k needs stride 1 and dilation 1 (the filter tap is the "
-            "plain (y, x) only there)"
+            "tap_outer_k needs stride 1 (the filter tap is a plain shift of the "
+            "pixel only there)"
         )
     if p.kpg % spec.tile_k != 0:
         return (
@@ -1375,9 +1473,9 @@ def _tap_outer_k_conflict(spec: DgradConvSpec) -> str:
         )
     if spec.split_k != 1:
         return "tap_outer_k needs split_k == 1 (a K slice could start mid-tap)"
-    if spec.wave_size != 64 or spec.pipeline == "wavelet":
+    if spec.pipeline == "wavelet":
         return (
-            "tap_outer_k is a wave64 MFMA K loop (the wavelet pipeline has its "
+            "tap_outer_k is a synchronous K loop (the wavelet pipeline has its "
             "own K loop)"
         )
     if spec.uniform_k_decode:
@@ -1424,12 +1522,17 @@ def _dy_halo_conflict(spec: DgradConvSpec) -> str:
     if not spec.tap_outer_k:
         return (
             "dy_halo needs the tap-outer K loop (tap_outer_k: stride 1, "
-            "dilation 1, kpg % tile_k == 0, no split-K, wave64)"
+            "kpg % tile_k == 0, no split-K)"
         )
     if p.Ho != p.Hi or p.Wo != p.Wi:
         return "dy_halo needs an output the size of the input (Ho == Hi and Wo == Wi)"
     if p.Y * p.X == 1:
         return "dy_halo needs a filter with more than one tap"
+    if p.dH != 1 or p.dW != 1:
+        return (
+            "dy_halo needs dilation 1 (the staged range is the tile shifted "
+            "by whole pixels)"
+        )
     if spec.halo_max_wo <= 0:
         return (
             "dy_halo needs halo_max_wo > 0 (the widest Wo served; the staged "
@@ -1806,6 +1909,15 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _ukd_why = _uniform_k_decode_conflict(spec)
     if _ukd_why:
         return False, _ukd_why
+    if spec.reg_transpose and family != "wmma":
+        # Written for (and measured on) the RDNA WMMA targets, which lack the
+        # LDS transpose read lds_k_outer relies on.
+        return False, (
+            f"reg_transpose is enabled only on WMMA (wave32) targets; got {arch}"
+        )
+    _regt_why = _reg_transpose_conflict(spec)
+    if _regt_why:
+        return False, _regt_why
     _tapk_why = _tap_outer_k_conflict(spec)
     if _tapk_why:
         return False, _tapk_why
@@ -2618,6 +2730,67 @@ def _build_tilde_dgrad(
         safe_offset = b_.select(valid, offset, b_.const_i32(0))
         return safe_offset, valid
 
+    # regt_addr_step: the B run descriptor (see the spec field). Pointwise
+    # addressing is flat and has no decode to save.
+    w_run_desc = None
+    if spec.regt_addr_step and not (p.is_pointwise and not grouped):
+        from rocke.helpers.loads import REGT_K_RUN
+
+        _c8 = b.const_i32(REGT_K_RUN)
+        _step_ok = b.land(
+            b.cmp_eq(b.mod(kpg_div.value, _c8), c0), b.cmp_eq(b.mod(k_lo, _c8), c0)
+        )
+
+        def _w_stepped(b_, row, ydot, xdot, k_out):
+            # The tail of w_descriptor from decoded (ydot, xdot, k_out).
+            c_val = b_.add(block_n_off_v, row)
+            k_out_abs = b_.add(k_out, k_out_group_base) if grouped else k_out
+            y = b_.add(b_.mul(ydot, rec_b_y_stride), rec_b_y_offset)
+            x = b_.add(b_.mul(xdot, rec_b_x_stride), rec_b_x_offset)
+            valid = b_.land(
+                b_.land(b_.cmp_lt(y, c_Y), b_.cmp_lt(x, c_X)),
+                b_.cmp_lt(k_out, kpg_div.value),
+            )
+            _cstride = c_dg_N if grouped else c_C
+            offset = b_.add(
+                b_.mul(
+                    b_.add(b_.mul(b_.add(b_.mul(k_out_abs, c_Y), y), c_X), x), _cstride
+                ),
+                c_val,
+            )
+            return b_.select(valid, offset, b_.const_i32(0)), valid
+
+        def w_run_desc(b_, row, col):
+            branch = b_.scf_if_else(
+                _step_ok, result_types=[I32] * REGT_K_RUN + [I1] * REGT_K_RUN
+            )
+            with branch as (then_ctx, else_ctx):
+                with then_ctx:
+                    k_sub = b_.add(k_off_capture[0], col)
+                    yx_rem, k_out = _magic_divmod(b_, k_sub, kpg_div)
+                    ydot, xdot = _magic_divmod(b_, yx_rem, xdot_div)
+                    pairs = [
+                        _w_stepped(
+                            b_,
+                            row,
+                            ydot,
+                            xdot,
+                            b_.add(k_out, b_.const_i32(j)) if j else k_out,
+                        )
+                        for j in range(REGT_K_RUN)
+                    ]
+                    b_.scf_yield(*[o for o, _ in pairs], *[v for _, v in pairs])
+                with else_ctx:
+                    pairs = [
+                        w_descriptor(
+                            b_, row, b_.add(col, b_.const_i32(j)) if j else col
+                        )
+                        for j in range(REGT_K_RUN)
+                    ]
+                    b_.scf_yield(*[o for o, _ in pairs], *[v for _, v in pairs])
+            res = list(branch.results)
+            return list(zip(res[:REGT_K_RUN], res[REGT_K_RUN:]))
+
     # Loaders (sync only for now — no async_dma in tilde kernel).
     a_sync_loader = CoalescedTileLoader(
         tile_rows=block_m,
@@ -2631,14 +2804,30 @@ def _build_tilde_dgrad(
     _b_tile_rows, _b_tile_cols = (
         (block_k, block_n) if spec.lds_k_outer else (block_n, block_k)
     )
-    b_sync_loader = CoalescedTileLoader(
-        tile_rows=_b_tile_rows,
-        tile_cols=_b_tile_cols,
-        block_size=threads,
-        load_vec=load_vec_b,
-        elem_dtype=ir_dtype_b,
-        vector_axis=axis_b,
-    )
+    if spec.reg_transpose:
+        # Register transpose (reg_transpose): the same M-outer B tile, written
+        # one 16-byte K run per c row instead of one 16-bit store per element.
+        # A drop-in for the sync loader's load / load_global / store_lds.
+        _rt_vb, _rt_why = dgrad_reg_transpose_vec_b(spec)
+        if _rt_why:
+            raise ValueError(_rt_why)
+        b_sync_loader = RegTransposeTileLoader(
+            tile_rows=block_n,
+            tile_cols=block_k,
+            block_size=threads,
+            wave_size=spec.wave_size,
+            vec=_rt_vb,
+            elem_dtype=ir_dtype_b,
+        )
+    else:
+        b_sync_loader = CoalescedTileLoader(
+            tile_rows=_b_tile_rows,
+            tile_cols=_b_tile_cols,
+            block_size=threads,
+            load_vec=load_vec_b,
+            elem_dtype=ir_dtype_b,
+            vector_axis=axis_b,
+        )
     if spec.pipeline == "wavelet":
         a_wavelet_loader, b_wavelet_loader = _build_wavelet_loaders(
             num_load_waves=spec.num_load_waves,
@@ -2724,6 +2913,16 @@ def _build_tilde_dgrad(
         # (free, k). w_descriptor itself is untouched, so the global addressing
         # and its OOB select stay byte-identical -- this is a swap, not a
         # redesign.
+        if w_run_desc is not None:
+            b_sync_loader.load(
+                b,
+                tid=tid,
+                smem_dst=B_dst,
+                descriptor=_b_desc_fn,
+                rsrc=w_rsrc,
+                run_descriptor=w_run_desc,
+            )
+            return
         b_sync_loader.load(
             b, tid=tid, smem_dst=B_dst, descriptor=_b_desc_fn, rsrc=w_rsrc
         )
@@ -2731,8 +2930,8 @@ def _build_tilde_dgrad(
     def emit_mfma_phase(
         A_src: Value, B_src: Value, iter_vars: Sequence[Value], a_row_map=None
     ) -> List[Value]:
-        """One K tile of MMAs. ``a_row_map`` (MFMA only, the dY halo loop)
-        rewrites each A fragment row before its LDS read."""
+        """One K tile of MMAs. ``a_row_map`` (the dY halo loop) rewrites each
+        A fragment row before its LDS read."""
         if op.family == "wmma":
             a_map = op.a_layout()
             b_map = op.b_layout()
@@ -2746,6 +2945,22 @@ def _build_tilde_dgrad(
                 a_rows = []
                 for mi in range(mfmas_m):
                     atom_row = b.add(warp_m_off, b.const_i32(mi * spec.warp_tile_m))
+                    if a_row_map is not None:
+                        # The lane's fragment row, mapped as a whole (the dY
+                        # halo shift and its zero-row select).
+                        a_rows.append(
+                            _emit_frag_smem_load(
+                                b,
+                                A_src,
+                                a_row_map(b.add(atom_row, a_row_in_atom)),
+                                a_k_in_atom,
+                                b.const_i32(0),
+                                k_tile_base,
+                                a_per_lane,
+                                smem_dtype=_smem_dtype,
+                            )
+                        )
+                        continue
                     a_rows.append(
                         _emit_frag_smem_load(
                             b,
@@ -3154,6 +3369,10 @@ def _build_tilde_dgrad(
         c_taps = b.mul(c_Y, c_X)
         c_yxc = b.mul(c_taps, c_cs)
         tap_cap: dict[str, Value] = {}
+        # Built for a dilated problem: the dilation is read at run time (the
+        # binary serves every dilation; the AOT identity records 0). A
+        # dilation-1 build emits exactly the former loop.
+        tap_dilated = p.dH != 1 or p.dW != 1
 
         def dy_tap(b_: IRBuilder, row: Value, col: Value):
             # NHWK: ((n*Ho + hi)*Wo + wi)*K + col, plus the tap's pixel shift
@@ -3197,6 +3416,11 @@ def _build_tilde_dgrad(
         with tap_for as (tap, tap_vars):
             ydot = b.div(tap, c_X)
             xdot = b.sub(tap, b.mul(ydot, c_X))
+            if tap_dilated:
+                # A dilated binary: tap (y, x) shifts the pixel by (pH -
+                # y*dH, pW - x*dW), the dilation a kernarg.
+                ydot = b.mul(ydot, params["p_dH"])
+                xdot = b.mul(xdot, params["p_dW"])
             tap_cap["dh"] = b.sub(params["p_pH"], ydot)
             tap_cap["dw"] = b.sub(params["p_pW"], xdot)
             tap_cap["dy_tap"] = b.mul(

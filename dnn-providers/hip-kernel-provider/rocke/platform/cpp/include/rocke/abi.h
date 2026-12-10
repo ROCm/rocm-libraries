@@ -138,8 +138,10 @@ extern "C" {
  *     changes its size and the offsets of its fields; rocke_mx_gemm_block_size
  *     returns long long (it returned int), which changes its signature.
  * 21: rocke_implicit_gemm_conv_wgrad_spec_t gained the register-transpose
- *     fields (reg_transpose onward) at its end, which changes its size. */
-#define ROCKE_ABI_VERSION 21
+ *     fields (reg_transpose onward) at its end, which changes its size.
+ * 22: rocke_dgrad_conv_spec_t gained reg_transpose and regt_addr_step at its
+ *     end, which changes its size. */
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

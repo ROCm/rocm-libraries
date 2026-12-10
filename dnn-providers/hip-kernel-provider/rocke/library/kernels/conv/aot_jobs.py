@@ -454,6 +454,71 @@ CACHE_DGRAD_HALO_MAX_WO: tuple[int, ...] = (8, 16, 32, 48, 64, 96, 128)
 CACHE_DGRAD_HALO_VEC_BC: tuple[int, ...] = (2, 4, 8)
 CACHE_DGRAD_HALO_VEC_A = 8
 CACHE_DGRAD_HALO_MODES: tuple[int, ...] = (2,)
+# ---- RDNA4 dgrad (WMMA, wave32) -------------------------------------------
+# The targets that build the WMMA stride-1 tap-outer binaries, the dilated
+# tap-outer capability and the dY halo sub-grid (mem pipeline only; the
+# wavelet pipeline has its own K loop). A WMMA tap-outer binary is built at
+# one A width, the widest the tile's loader admits (_dgrad_wmma_tapk_vec_a):
+# a problem it serves has kpg % tile_k == 0, so every dY width divides kpg
+# and a narrower A load only costs.
+CACHE_DGRAD_WMMA_S1_ARCHS: tuple[str, ...] = CACHE_RDNA4_ARCHS
+# The WMMA halo tiles, as (tile_m, tile_n, tile_k, warp_m, warp_n, warp
+# tile): 256x64 on 4x1 waves at tile_k 16 and 32, 256x32x16 and 128x32x32 on
+# 4x1 waves, the ones that led the measured halo rows. The B tile stays
+# M-outer (no LDS transpose read on RDNA), so there is no K-outer pad knob,
+# and no s_setprio knob either (it lost there). dy_halo = 2 only.
+CACHE_DGRAD_WMMA_HALO_TILES: tuple[tuple[int, ...], ...] = (
+    (256, 64, 16, 4, 1, 16),
+    (256, 64, 32, 4, 1, 16),
+    (256, 32, 16, 4, 1, 16),
+    (128, 32, 32, 4, 1, 16),
+)
+# The widest output rows the WMMA halo binaries serve: the wave64 buckets
+# plus 160 and 192, which the tile_k 16 halo tiles still stage in the 64 KB
+# LDS and where the halo still beat the plain tap-outer loop.
+CACHE_DGRAD_WMMA_HALO_MAX_WO: tuple[int, ...] = CACHE_DGRAD_HALO_MAX_WO + (160, 192)
+# The register-transpose B twins (DgradConvSpec.reg_transpose) of the WMMA
+# tap-outer binaries (stride 1, and the dilated capability on the tiles in
+# both lists) and of the halo: the wide-N tiles regt makes worth having (it
+# removes the per-element B transpose store that holds tile_n at 64).
+CACHE_DGRAD_WMMA_REGT_S1_TILES: tuple[tuple[int, ...], ...] = (
+    (256, 128, 64, 8, 1, 16),
+    (256, 128, 64, 4, 2, 16),
+    (128, 128, 64, 4, 2, 16),
+    (256, 128, 32, 4, 2, 16),
+    (128, 128, 32, 4, 2, 16),
+)
+CACHE_DGRAD_WMMA_REGT_HALO_TILES: tuple[tuple[int, ...], ...] = (
+    (256, 128, 32, 4, 2, 16),
+    (256, 128, 32, 8, 1, 16),
+    (128, 128, 32, 4, 2, 16),
+)
+# The dilated tap-outer binaries (stride 1, dilation a kernarg, recorded as
+# 0): the tap-outer loop with the tap shift (pH - y*dH, pW - x*dW), on these
+# tiles only -- the picks of the measured dilated dense 3x3 rows and their
+# neighbours -- mem pipeline.
+CACHE_DGRAD_WMMA_DIL_TILES: tuple[tuple[int, ...], ...] = (
+    # The regt tap-outer tiles (their dilated regt twins need the tile here).
+    (256, 128, 64, 8, 1, 16),
+    (256, 128, 64, 4, 2, 16),
+    (128, 128, 64, 4, 2, 16),
+    (128, 128, 32, 4, 2, 16),
+    (256, 64, 32, 4, 1, 16),
+    (256, 64, 32, 8, 1, 16),
+    (256, 64, 16, 4, 1, 16),
+    (256, 32, 32, 4, 1, 16),
+    (256, 32, 64, 4, 1, 16),
+    (256, 128, 32, 4, 2, 16),
+    (128, 64, 32, 4, 1, 16),
+    (128, 32, 64, 4, 1, 16),
+)
+# The RDNA4 dgrad rows above (WMMA tap-outer, dilated tap-outer, register-
+# transpose twins and the WMMA dY halo) span every tile and width; these
+# targets build only the ones in CACHE_DGRAD_RDNA4_KERNELS
+# (kernels/conv/rdna4_dgrad_kernels.py): the kernels that won, or were
+# finalists for, a row of the RDNA4 dgrad benchmark corpus. The tilde rows the
+# targets built before are not filtered.
+CACHE_DGRAD_RDNA4_KERNEL_ARCHS: tuple[str, ...] = CACHE_RDNA4_ARCHS
 # Sub-GEMM records an implicit-GEMM dgrad binary dispatches over (its tilde
 # decomposition has stride_h * stride_w of them at most): 32x32, so the
 # patch-embedding strides 14 and 16 of vision transformers fit. The CTA's
@@ -1145,7 +1210,9 @@ def _layout_caps() -> List[dict]:
 
 
 def _dgrad_caps() -> List[dict]:
-    """dgrad's capability variants: grouped x (tilde, stride 1 / dilation 1)."""
+    """dgrad's capability variants: grouped x (tilde, stride 1 / dilation 1),
+    plus the dilated stride-1 tap-outer capability (stride 1, dilation a
+    kernarg; built on the RDNA4 targets only, see _dgrad_tap_outer_variants)."""
     return [
         (
             {"grouped": g, "stride": 1, "dilation": 1}
@@ -1154,19 +1221,21 @@ def _dgrad_caps() -> List[dict]:
         )
         for s1 in CACHE_DGRAD_STRIDE1
         for g in _GROUPED
-    ]
+    ] + [{"grouped": g, "stride": 1, "dilation": 0, "dilated": True} for g in _GROUPED]
 
 
 def _dgrad_tap_outer_variants(
-    caps: dict, wave_size: int, pipeline: str
+    caps: dict, wave_size: int, pipeline: str, arch: str = ""
 ) -> tuple[bool, ...]:
     """``tap_outer_k`` values built for one dgrad configuration.
 
-    The tap-outer K loop (DgradConvSpec.tap_outer_k) is a stride-1,
-    dilation-1 loop of the wave64 MFMA kernel, so only the stride-1
-    capability gets it, and not under the wavelet pipeline (WMMA, its own K
-    loop). The probe's kpg is a multiple of every cached tile_k; the cache
-    checks kpg % tile_k on the problem.
+    The tap-outer K loop (DgradConvSpec.tap_outer_k) is a stride-1 loop of
+    the synchronous K loop, so only the stride-1 capability gets it, and not
+    under the wavelet pipeline (WMMA, its own K loop): on every wave64 MFMA
+    configuration, and on the mem pipeline of the RDNA4 targets
+    (CACHE_DGRAD_WMMA_S1_ARCHS), which also build the dilated capability
+    (stride 1, dilation a kernarg). The probe's kpg is a multiple of every
+    cached tile_k; the cache checks kpg % tile_k on the problem.
 
     The stride-1 capability is built with that loop only, so it yields
     nothing where the loop does not apply: a stride-1 binary with the flat K
@@ -1176,12 +1245,89 @@ def _dgrad_tap_outer_variants(
     the catalog for nothing. The fold itself stays: the tap-outer (and dY
     halo) binaries are built on it.
     """
+    rdna4 = wave_size == 32 and pipeline == "mem" and arch in CACHE_DGRAD_WMMA_S1_ARCHS
+    if caps.get("dilated"):
+        # The dilated tap-outer capability: RDNA4 mem only, on its own tiles
+        # (the caller checks CACHE_DGRAD_WMMA_DIL_TILES).
+        return (True,) if rdna4 else ()
     stride1 = caps.get("stride") == 1 and caps.get("dilation") == 1
     if not stride1:
         return (False,)
     if wave_size == 64 and pipeline != "wavelet":
         return (True,)
+    if rdna4:
+        return (True,)
     return ()
+
+
+def _dgrad_rdna4_key(cfg: dict, caps: dict) -> tuple:
+    """The CACHE_DGRAD_RDNA4_KERNELS entry of an RDNA4 dgrad job::
+
+        (tile_m, tile_n, tile_k, warp_m, warp_n, warp tile,
+         vector_size_a, vector_size_b, vector_size_c, epilogue,
+         loop, reg_transpose, halo filter, halo_max_wo)
+
+    ``loop`` is ``"tilde"``, ``"tapk"`` (stride 1, dilation 1), ``"tapk_dil"``
+    (the dilated capability) or ``"halo"``; the halo filter and widest Wo are
+    0 off the halo loop. The stepped decode (``regt_addr_step``) and the
+    layout capability follow the grid.
+    """
+    if caps.get("halo_filter"):
+        loop = "halo"
+    elif cfg.get("tap_outer_k"):
+        loop = "tapk_dil" if caps.get("dilated") else "tapk"
+    else:
+        loop = "tilde"
+    return (
+        cfg["tile_m"],
+        cfg["tile_n"],
+        cfg["tile_k"],
+        cfg["warp_m"],
+        cfg["warp_n"],
+        cfg["warp_tile_m"],
+        cfg["vector_size_a"],
+        cfg["vector_size_b"],
+        cfg["vector_size_c"],
+        cfg["epilogue"],
+        loop,
+        bool(cfg.get("reg_transpose")),
+        caps.get("halo_filter", 0),
+        caps.get("halo_max_wo", 0),
+    )
+
+
+def _dgrad_rdna4_listed(arch: str, cfg: dict, caps: dict) -> bool:
+    """Whether an RDNA4 dgrad row (WMMA tap-outer, dilated tap-outer,
+    register transpose or WMMA halo) is built: always off the
+    CACHE_DGRAD_RDNA4_KERNEL_ARCHS targets, else only when listed in
+    CACHE_DGRAD_RDNA4_KERNELS."""
+    if arch not in CACHE_DGRAD_RDNA4_KERNEL_ARCHS:
+        return True
+    from kernels.conv.rdna4_dgrad_kernels import CACHE_DGRAD_RDNA4_KERNELS
+
+    return _dgrad_rdna4_key(cfg, caps) in CACHE_DGRAD_RDNA4_KERNELS
+
+
+def _dgrad_wmma_tapk_vec_a(
+    tile_m: int, tile_k: int, block_size: int, dtype_a: str
+) -> int:
+    """The one A (dY) width a WMMA tap-outer binary is built at.
+
+    The widest of the cache's widths that one access carries and the tile's
+    loader splits evenly over the block (the validator's own two rules), 0
+    if none.
+    """
+    from kernels.common._conv_implicit_gemm_common import (
+        coalesced_load_reason,
+        vector_width_reason,
+    )
+
+    for vec in sorted(_VECS, reverse=True):
+        if vector_width_reason((("a", vec, dtype_a),)) is None and (
+            coalesced_load_reason("A", tile_m, tile_k, block_size, vec) is None
+        ):
+            return vec
+    return 0
 
 
 def _dgrad_halo_knobs(warp_n: int) -> tuple[tuple[int, int], ...]:
@@ -1197,38 +1343,64 @@ def _dgrad_halo_knobs(warp_n: int) -> tuple[tuple[int, int], ...]:
 
 def _dgrad_halo_jobs_for(
     arch: str, geometry: tuple, wave_size: int, db: str
-) -> list[tuple[int, int, int, int, int, int, int]]:
+) -> list[tuple[int, int, int, int, int, int, int, bool]]:
     """The dY halo variants of one dgrad geometry, as ``(dy_halo, vec_bc,
-    filter, halo_max_wo, setprio, kpad, vec_c)``; empty off the halo grid.
+    filter, halo_max_wo, setprio, kpad, vec_c, reg_transpose)``; empty off
+    the halo grid. The B tile is K-outer on wave64 (gfx950) and M-outer on
+    the RDNA4 WMMA targets, there loaded plainly on
+    CACHE_DGRAD_WMMA_HALO_TILES and through the register transpose on
+    CACHE_DGRAD_WMMA_REGT_HALO_TILES.
 
     Shared by :func:`_dgrad_jobs` and :func:`count_jobs`.
     """
     from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
 
     tile_m, tile_n, tile_k, warp_m, warp_n, wt, pipeline, epilogue, _ = geometry
-    if (tile_m, tile_n, tile_k, warp_m, warp_n, wt) not in CACHE_DGRAD_HALO_TILES:
+    if pipeline != "mem":
         return []
-    if pipeline != "mem" or wave_size != 64:
+    tile = (tile_m, tile_n, tile_k, warp_m, warp_n, wt)
+    if wave_size == 64:
+        if tile not in CACHE_DGRAD_HALO_TILES:
+            return []
+        knobs = _dgrad_halo_knobs(warp_n)
+        # (reg_transpose, B widths) per B loader the tile is built with.
+        loaders = ((False, CACHE_DGRAD_HALO_VEC_BC),)
+        max_wos = CACHE_DGRAD_HALO_MAX_WO
+    elif wave_size == 32 and arch in CACHE_DGRAD_WMMA_S1_ARCHS:
+        knobs = ((0, 0),)
+        loaders = tuple(
+            (regt, vecs)
+            for regt, vecs, tiles in (
+                (False, CACHE_DGRAD_HALO_VEC_BC, CACHE_DGRAD_WMMA_HALO_TILES),
+                (True, CACHE_REGT_VECS, CACHE_DGRAD_WMMA_REGT_HALO_TILES),
+            )
+            if tile in tiles
+        )
+        max_wos = CACHE_DGRAD_WMMA_HALO_MAX_WO
+    else:
         return []
     out = []
-    for vec_bc in CACHE_DGRAD_HALO_VEC_BC:
-        if not DgradConvSpec.default_lds_k_outer(
+    for regt, vec_bc in ((r, v) for r, vecs in loaders for v in vecs):
+        kouter = DgradConvSpec.default_lds_k_outer(
             arch=arch,
             dtype_b=db,
             warp_tile_n=wt,
             cpg=vec_bc,
             wave_size=wave_size,
             pipeline=pipeline,
-        ):
+        )
+        # wave64: K-outer only (the gfx950 halo grid); WMMA: the M-outer B
+        # tile (RDNA has no LDS transpose read).
+        if kouter != (wave_size == 64):
             continue
         vec_c = 1 if epilogue == "default" else vec_bc
         for mode, filt, max_wo, (prio, kpad) in itertools.product(
             CACHE_DGRAD_HALO_MODES,
             CACHE_DGRAD_HALO_FILTERS,
-            CACHE_DGRAD_HALO_MAX_WO,
-            _dgrad_halo_knobs(warp_n),
+            max_wos,
+            knobs,
         ):
-            out.append((mode, vec_bc, filt, max_wo, prio, kpad, vec_c))
+            out.append((mode, vec_bc, filt, max_wo, prio, kpad, vec_c, regt))
     return out
 
 
@@ -2176,6 +2348,30 @@ def _dgrad_jobs(
     geometries: Optional[Sequence[tuple]] = None,
     llvm_flavor: Optional[str] = None,
 ) -> Iterator[BuildJob]:
+    """The dgrad jobs (:func:`_dgrad_jobs_base`)."""
+    yield from _dgrad_jobs_base(
+        arch,
+        dtype,
+        wave_size,
+        mma_family,
+        target,
+        max_sub_gemms,
+        geometries=geometries,
+        llvm_flavor=llvm_flavor,
+    )
+
+
+def _dgrad_jobs_base(
+    arch,
+    dtype,
+    wave_size,
+    mma_family,
+    target,
+    max_sub_gemms,
+    *,
+    geometries: Optional[Sequence[tuple]] = None,
+    llvm_flavor: Optional[str] = None,
+) -> Iterator[BuildJob]:
     from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
 
     da, db, dd = dtype_triple(dtype)
@@ -2248,9 +2444,22 @@ def _dgrad_jobs(
             # uniform_k_decode loop and serves only problems whose kpg is a
             # multiple of tile_k (supports_problem).
             base_cfg = cfg
-            for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline):
+            tile = (tile_m, tile_n, tile_k, warp_m, warp_n, wt)
+            if caps.get("dilated") and tile not in CACHE_DGRAD_WMMA_DIL_TILES:
+                continue
+            # A WMMA tap-outer binary is built at its one A width.
+            tapk_vec_a = (
+                _dgrad_wmma_tapk_vec_a(tile_m, tile_k, warp_m * warp_n * wave_size, da)
+                if wave_size == 32
+                else vec_a
+            )
+            for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline, arch):
+                if tapk and vec_a != tapk_vec_a:
+                    continue
                 if tapk:
                     cfg = {**cfg, "uniform_k_decode": False, "tap_outer_k": True}
+                    if wave_size == 32 and not _dgrad_rdna4_listed(arch, cfg, caps):
+                        continue
                 yield BuildJob(
                     identity=KernelIdentity(
                         arch=arch,
@@ -2310,6 +2519,50 @@ def _dgrad_jobs(
                     spec_kwargs=skcfg,
                     caps=caps,
                 )
+            # Register-transpose B (RDNA4 WMMA), at the CACHE_REGT_VECS
+            # widths, next to the M-outer kernel of the same configuration:
+            # every tilde configuration, and the tap-outer twins (stride 1,
+            # and the dilated capability) on CACHE_DGRAD_WMMA_REGT_S1_TILES
+            # only, at the one A width of the plain WMMA tap-outer binary.
+            # Built with the stepped address decode (CACHE_REGT_ADDR_STEP).
+            if (
+                arch in CACHE_REGT_ARCHS
+                and wave_size == 32
+                and not lds_k_outer
+                and vec_bc in CACHE_REGT_VECS
+                and pipeline != "wavelet"
+            ):
+                tapk_ok = tile in CACHE_DGRAD_WMMA_REGT_S1_TILES and vec_a == tapk_vec_a
+                for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline, arch):
+                    if tapk and not tapk_ok:
+                        continue
+                    rcfg = {**cfg, "reg_transpose": True}
+                    if tapk:
+                        rcfg.update(uniform_k_decode=False, tap_outer_k=True)
+                    if CACHE_REGT_ADDR_STEP:
+                        rcfg["regt_addr_step"] = True
+                    if not _dgrad_rdna4_listed(arch, rcfg, caps):
+                        continue
+                    yield BuildJob(
+                        identity=KernelIdentity(
+                            arch=arch,
+                            direction="dgrad",
+                            algorithm="implicit_gemm",
+                            llvm_flavor=flavor,
+                            dtype_a=da,
+                            dtype_b=db,
+                            dtype_d=dd,
+                            grouped=grouped,
+                            stride_h=caps.get("stride", 0),
+                            stride_w=caps.get("stride", 0),
+                            dilation_h=caps.get("dilation", 0),
+                            dilation_w=caps.get("dilation", 0),
+                            **rcfg,
+                        ),
+                        direction="dgrad",
+                        spec_kwargs=rcfg,
+                        caps=caps,
+                    )
 
         # The dY halo mode of the tap-outer loop (stride 1 / dilation 1, the
         # filter and the widest Wo baked), on the halo tiles only.
@@ -2324,9 +2577,16 @@ def _dgrad_jobs(
             epilogue,
             atom,
         )
-        for mode, vec_bc, filt, max_wo, prio, kpad, vec_c in _dgrad_halo_jobs_for(
-            arch, geometry, wave_size, db
-        ):
+        for (
+            mode,
+            vec_bc,
+            filt,
+            max_wo,
+            prio,
+            kpad,
+            vec_c,
+            regt,
+        ) in _dgrad_halo_jobs_for(arch, geometry, wave_size, db):
             caps = {
                 "grouped": True,
                 "stride": 1,
@@ -2349,7 +2609,8 @@ def _dgrad_jobs(
                 "vector_size_a": CACHE_DGRAD_HALO_VEC_A,
                 "vector_size_b": vec_bc,
                 "vector_size_c": vec_c,
-                "lds_k_outer": True,
+                # K-outer B on wave64; M-outer on the RDNA4 WMMA targets.
+                "lds_k_outer": wave_size == 64,
                 "max_sub_gemms": max_sub_gemms,
                 "uniform_k_decode": False,
                 "tap_outer_k": True,
@@ -2358,6 +2619,11 @@ def _dgrad_jobs(
                 "dy_halo_kouter_pad": kpad,
                 "halo_max_wo": max_wo,
             }
+            if regt:
+                # Only set when on, so the plain halo jobs keep their cfg.
+                cfg["reg_transpose"] = True
+            if wave_size == 32 and not _dgrad_rdna4_listed(arch, cfg, caps):
+                continue
             yield BuildJob(
                 identity=KernelIdentity(
                     arch=arch,
@@ -2723,6 +2989,24 @@ def count_jobs(
                     )
                 )
             elif direction == "dgrad":
+                if target.gfx in CACHE_DGRAD_WMMA_S1_ARCHS:
+                    # The RDNA4 dgrad grid (WMMA tap-outer at one A width,
+                    # the dilated capability, regt and halo) is counted by walking its generator on this one
+                    # geometry, a few hundred identities.
+                    total += sum(
+                        1
+                        for _ in _dgrad_jobs(
+                            target.gfx,
+                            dtype,
+                            wave_size,
+                            mma_family,
+                            target,
+                            CACHE_DGRAD_MAX_SUB_GEMMS,
+                            geometries=[geo],
+                            llvm_flavor=llvm_flavor,
+                        )
+                    )
+                    continue
                 total += vecs * sum(
                     len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
                     for caps in _dgrad_caps()
@@ -2824,7 +3108,9 @@ def _probe_problem(direction: str, caps: Optional[dict] = None):
     # The tilde dgrad kernel is the strided one: any stride > 1 selects its
     # code path, and the binary then serves every stride at run time.
     stride = 2 if caps.get("tilde") else int(caps.get("stride", 1))
-    dilation = int(caps.get("dilation", 1))
+    # The dilated tap-outer capability records dilation 0 (runtime) and is
+    # built for a dilated probe.
+    dilation = 2 if caps.get("dilated") else int(caps.get("dilation", 1))
     # Keep the dilated filter inside the image so Ho/Wo stay positive.
     extent = 16 + 2 * (dilation - 1)
     channels = 64

@@ -320,7 +320,6 @@ class TestTapOuterK(unittest.TestCase):
         cases = (
             ({"problem": _problem(K=96)}, "kpg % tile_k"),
             ({"problem": _problem(sH=2, sW=2)}, "stride 1"),
-            ({"problem": _problem(dH=2, dW=2, pH=2, pW=2)}, "dilation 1"),
             ({"split_k": 2}, "split_k"),
             ({"uniform_k_decode": True}, "uniform_k_decode"),
         )
@@ -332,8 +331,10 @@ class TestTapOuterK(unittest.TestCase):
                 self.assertIn(needle, why)
                 with self.assertRaises(ValueError):
                     spec.validate()
-        # kpg = 96 is fine with tile_k = 32; grouped, 1x1 and 5x5 qualify.
+        # kpg = 96 is fine with tile_k = 32; grouped, 1x1, 5x5 and a dilated
+        # filter (the dilation then becomes a kernarg) qualify.
         for kw in (
+            {"problem": _problem(dH=2, dW=2, pH=2, pW=2)},
             {"problem": _problem(K=96), "tile_k": 32},
             {"problem": _problem(C=128, K=256, groups=2)},
             {"problem": _problem(Y=1, X=1, pH=0, pW=0)},
@@ -934,6 +935,209 @@ class TestAotSplitKCover(unittest.TestCase):
                     N=1, Hi=16, Wi=16, C=64, K=256, Y=3, X=3, sH=s, sW=s, pH=d, pW=d
                 )
                 assert cache.supports_problem(ident, p)[0], (s, d)
+
+
+def _wmma_spec(problem=None, **kw):
+    """A gfx1201 (wave32 WMMA 16x16x16) spec; the B tile is M-outer there."""
+    base = {
+        "problem": problem if problem is not None else _problem(),
+        "tile_m": 256,
+        "tile_n": 64,
+        "tile_k": 32,
+        "warp_m": 4,
+        "warp_n": 1,
+        "warp_tile_m": 16,
+        "warp_tile_n": 16,
+        "warp_tile_k": 16,
+        "wave_size": 32,
+        "lds_k_outer": False,
+    }
+    base.update(kw)
+    return _spec(**base)
+
+
+class TestWmmaStride1(unittest.TestCase):
+    """The tap-outer loop and the dY halo on the RDNA4 WMMA targets: the
+    validator, the halo row map in the WMMA phase and the AOT grid."""
+
+    _RDNA4 = ("gfx1201", "gfx1200", "gfx12-generic")
+
+    def test_tap_outer_and_halo_valid_on_mem(self):
+        for arch in self._RDNA4:
+            for kw in (
+                {"tap_outer_k": True},
+                {
+                    "tap_outer_k": True,
+                    "dy_halo": 2,
+                    "halo_max_wo": 16,
+                    "tile_k": 16,
+                },
+            ):
+                with self.subTest(arch=arch, **{k: str(v) for k, v in kw.items()}):
+                    spec = _wmma_spec(**kw)
+                    ok, why = is_valid_dgrad_spec(spec, arch)
+                    self.assertTrue(ok, why)
+                    build_implicit_gemm_conv_dgrad(spec, arch=arch)
+
+    def test_dilated_tap_outer(self):
+        from benchmarks.common.kernel_cache import KernelCache
+        from kernels.conv.kernel_identity import identity_supports_problem
+
+        dil = _problem(dH=3, dW=3, pH=3, pW=3)
+        ok, why = is_valid_dgrad_spec(
+            _wmma_spec(problem=dil, tap_outer_k=True), "gfx1201"
+        )
+        self.assertTrue(ok, why)
+        # The halo stays dilation 1.
+        ok, why = is_valid_dgrad_spec(
+            _wmma_spec(problem=dil, tap_outer_k=True, dy_halo=2, halo_max_wo=16),
+            "gfx1201",
+        )
+        self.assertFalse(ok)
+        self.assertIn("dilation 1", why)
+        # A dilated build multiplies the tap by the dilation kernarg; a
+        # dilation-1 build does not.
+        on = _all_ops(
+            build_implicit_gemm_conv_dgrad(
+                _wmma_spec(problem=dil, tap_outer_k=True), arch="gfx1201"
+            )
+        )
+        off = _all_ops(
+            build_implicit_gemm_conv_dgrad(_wmma_spec(tap_outer_k=True), arch="gfx1201")
+        )
+        self.assertGreater(on.count("arith.mul"), off.count("arith.mul"))
+        # The cache offers a dilated problem to the dilation-0 (runtime)
+        # tap-outer binary only, never to the dilation-1 one.
+        cache = KernelCache("/nonexistent-cache-dir-for-a-pure-predicate-test", _ARCH)
+        dil_c = _problem(C=128, K=128, dH=3, dW=3, pH=3, pW=3)
+        self.assertTrue(
+            cache.supports_problem(
+                _identity(tap_outer_k=True, dilation_h=0, dilation_w=0), dil_c
+            )[0]
+        )
+        self.assertFalse(cache.supports_problem(_identity(tap_outer_k=True), dil_c)[0])
+        self.assertFalse(
+            identity_supports_problem(
+                _identity(tap_outer_k=True, dilation_h=0, dilation_w=0),
+                _problem(C=128, K=128, sH=2, sW=2),
+            )[0]
+        )
+
+    def test_tap_outer_rejected_under_wavelet(self):
+        ok, why = is_valid_dgrad_spec(
+            _wmma_spec(tap_outer_k=True, pipeline="wavelet"), "gfx1201"
+        )
+        self.assertFalse(ok)
+        self.assertIn("synchronous K loop", why)
+
+    def test_halo_maps_the_wmma_fragment_row(self):
+        # The halo's zero-row select sits on the A fragment row of every tap;
+        # the plain tap-outer loop has none.
+        halo = _all_ops(
+            build_implicit_gemm_conv_dgrad(
+                _wmma_spec(tap_outer_k=True, dy_halo=1, halo_max_wo=16),
+                arch="gfx1201",
+            )
+        )
+        plain = _all_ops(
+            build_implicit_gemm_conv_dgrad(_wmma_spec(tap_outer_k=True), arch="gfx1201")
+        )
+        self.assertGreater(halo.count("arith.select"), plain.count("arith.select"))
+
+    def test_aot_grid(self):
+        from kernels.conv import aot_jobs as ks
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx1201")
+        geos = ks._geometry_list(target, "bf16", "dgrad")
+        geos = [
+            g
+            for g in geos
+            if g[:6] in ks.CACHE_DGRAD_WMMA_HALO_TILES
+            or g[:6] in ks.CACHE_DGRAD_WMMA_REGT_HALO_TILES
+            or g[:6] in ks.CACHE_DGRAD_WMMA_REGT_S1_TILES
+        ] + geos[::211]
+        jobs = list(
+            ks._dgrad_jobs("gfx1201", "bf16", 32, "wmma", target, 1024, geometries=geos)
+        )
+        tapk = [j for j in jobs if j.identity.tap_outer_k]
+        halo = [j for j in tapk if j.identity.dy_halo]
+        self.assertTrue(tapk and halo)
+        # regt twins of the tap-outer loop, the dilated capability and the halo.
+        regt = [j.identity for j in tapk if j.identity.reg_transpose]
+        self.assertTrue(any(i.dy_halo for i in regt))
+        self.assertTrue(any(i.dilation_h == 0 for i in regt))
+        self.assertTrue(any(i.dilation_h == 1 and not i.dy_halo for i in regt))
+        for j in tapk:
+            i = j.identity
+            self.assertEqual(i.pipeline, "mem")
+            # dilation 0: the dilated tap-outer binary (dilation a kernarg),
+            # on its own tiles and without the halo.
+            self.assertIn((i.stride_h, i.dilation_h), ((1, 1), (1, 0)))
+            if i.dilation_h == 0:
+                self.assertIn(
+                    (i.tile_m, i.tile_n, i.tile_k, i.warp_m, i.warp_n, i.warp_tile_m),
+                    ks.CACHE_DGRAD_WMMA_DIL_TILES,
+                )
+                self.assertFalse(i.dy_halo)
+                self.assertEqual(ks._probe_problem("dgrad", j.caps).dH, 2)
+            self.assertFalse(i.lds_k_outer)
+            if not i.dy_halo:
+                # One A width per configuration, the widest the tile admits.
+                self.assertEqual(
+                    i.vector_size_a,
+                    ks._dgrad_wmma_tapk_vec_a(
+                        i.tile_m, i.tile_k, i.warp_m * i.warp_n * 32, "bf16"
+                    ),
+                )
+            if i.reg_transpose and not i.dy_halo:
+                # The regt tap-outer twins: wide-N tiles only.
+                self.assertIn(
+                    (i.tile_m, i.tile_n, i.tile_k, i.warp_m, i.warp_n, i.warp_tile_m),
+                    ks.CACHE_DGRAD_WMMA_REGT_S1_TILES,
+                )
+        for j in halo:
+            i = j.identity
+            self.assertIn(
+                (i.tile_m, i.tile_n, i.tile_k, i.warp_m, i.warp_n, i.warp_tile_m),
+                (
+                    ks.CACHE_DGRAD_WMMA_REGT_HALO_TILES
+                    if i.reg_transpose
+                    else ks.CACHE_DGRAD_WMMA_HALO_TILES
+                ),
+            )
+            self.assertEqual(
+                (i.dy_halo, i.dy_halo_setprio, i.dy_halo_kouter_pad), (2, 0, 0)
+            )
+            self.assertIn(i.halo_max_wo, ks.CACHE_DGRAD_WMMA_HALO_MAX_WO)
+        valid = [j for j in tapk if ks._spec_is_valid(j, "gfx1201", "bf16")]
+        self.assertTrue(valid)
+        for j in valid[:: max(1, len(valid) // 8)]:
+            self.assertEqual(ks.job_for_identity(j.identity).identity, j.identity)
+
+    def test_no_wmma_tap_outer_off_rdna4(self):
+        # gfx1250 and gfx11-generic (wave32, not in CACHE_DGRAD_WMMA_S1_ARCHS)
+        # build no tap-outer or regt dgrad jobs.
+        from kernels.conv import aot_jobs as ks
+        from rocke.core.arch import ArchTarget
+
+        for arch in ("gfx1250", "gfx11-generic"):
+            t = ArchTarget.from_gfx(arch)
+            jobs = ks._dgrad_jobs(
+                arch,
+                "bf16",
+                32,
+                "wmma",
+                t,
+                1024,
+                geometries=ks._geometry_list(t, "bf16", "dgrad")[::37],
+            )
+            for j in jobs:
+                i = j.identity
+                self.assertFalse(
+                    i.tap_outer_k or i.reg_transpose,
+                    (arch, i.label()),
+                )
 
 
 if __name__ == "__main__":
