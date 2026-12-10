@@ -1637,6 +1637,12 @@ def mainLoop(writer, kernel):
   #   "modtile": the pairs need no fix-up; the mod tile is in the last piece.
   #   "perm": every piece but the last also reads the dword of the group
   #     behind it (LogicalScheduler._attach_scale_fix_ops).
+  # The candidates built above cut one dimension, the larger one
+  # (MFMASchedulerConfig.get_partition_candidates), and keep the other whole:
+  # at most one of the two iterations below finds cuts and rebuilds the list,
+  # with the whole other dimension.  The block-scheduling filter of the
+  # candidates (wider) is for the MXFP4 subtile path, which has no odd scale
+  # dimension (oddScaleSchemeRefusal), so no filtered list is rebuilt here.
   cutDim = None
   if forcedPartition is None and len(candidates) > 1:
     for t_, idx_, full_ in (('SA', 0, M), ('SB', 1, N)):

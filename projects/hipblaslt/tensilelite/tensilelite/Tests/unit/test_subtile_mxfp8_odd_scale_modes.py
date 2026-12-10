@@ -1226,6 +1226,27 @@ def test_odd_scale_region_ends_at_the_lds_allocation(gp_gfx950, gfx950_iim, asse
 # ---------------------------------------------------------------------------
 # The partition the main loop is scheduled with
 # ---------------------------------------------------------------------------
+def test_partition_candidates_cut_one_dimension_and_block_scheduling_has_no_odd_dimension(monkeypatch):
+    """What the rebuild of an odd dimension's cuts in mainLoop relies on."""
+    from tensilelite.Common import Utilities
+    from tensilelite.Components.Subtile.LogicalScheduler import SchedulerConfig
+    for M in range(1, 17):
+        for N in range(1, 17):
+            tiles = [types.SimpleNamespace(localMMATileGrid=[t, 1]) for t in (M, N)]
+            candidates = SchedulerConfig.get_partition_candidates(*tiles)
+            assert candidates[0] == (M, N)
+            # one dimension is cut, the other is whole in every candidate
+            assert all(c[0] == M for c in candidates) or all(c[1] == N for c in candidates)
+    # block scheduling (the filter "wider") is a tile of the MXFP4 subtile path, where the odd schemes are refused
+    kernel = _vector_kernel((5, 4), (2, 2))
+    kernel.update(PostLoopStoreInNll=True, MacroTile0=256, MacroTile1=256)
+    assert not Utilities.plsinBlockSchedTile(kernel)
+    monkeypatch.setattr(SSE, "isMxf4SubtilePath", lambda kernel: True)
+    monkeypatch.setattr(Utilities, "isMxf4SubtilePath", lambda kernel: True)
+    assert Utilities.plsinBlockSchedTile(kernel)
+    assert "do not apply to the MXFP4 subtile path" in SSE.oddScaleSchemeRefusal(kernel, 0)
+
+
 def _partition_of(monkeypatch, gfx950_iim, assembler, mi, **over):
     """(chosen partition, candidates passed over) of the kernel's main loop, from the writer's state.
 
