@@ -57,11 +57,19 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
 Dilation (``problem.dil_h`` / ``dil_w``, baked like the filter): tap ``(r, s)``
 reads window row ``i*S + r*dil_h`` and column ``wo*S + s*dil_w``, so a dilated
 filter is the undilated kernel over its dilated extent ``(KH-1)*dil_h + 1``
-rows / ``(KW-1)*dil_w + 1`` columns (window height and right halo grow; the
-halo limit of 8 columns per side is unchanged). Only build-time LDS offsets
-change: the staging, the masks and the kernargs are those of dilation 1, and a
-dilation-1 binary is emitted exactly as before. Stride 1 only (no corpus row
-has a strided dilated filter).
+rows / ``(KW-1)*dil_w + 1`` columns (window height and right halo grow). Only
+build-time LDS offsets change: the staging, the masks and the kernargs are
+those of dilation 1, and a dilation-1 binary is emitted exactly as before.
+Stride 1 only (no corpus row has a strided dilated filter). A halo wider than
+8 columns (up to ``_MAX_HALO``; the large dilations) takes ``whole_halo``:
+``ceil(halo / 8)`` whole aligned runs per side in the body's unit pass, each
+all-in or all-out of the row, their unused columns in the row slack. With
+``row_bands`` (dilated filters, ``dil_h > 1``) the window is the ``KH`` bands
+of ``tile_i`` rows the filter rows read -- band ``r`` = input rows
+``i0 - PAD + r*dil_h ..`` -- instead of the whole dilated span
+``tile_i - 1 + (KH-1)*dil_h + 1``: tap ``(r, s)`` of output row ``i`` reads
+window row ``r*tile_i + i``. At dilation 12..36 the span would be 25..73 rows
+for a tile of a few; the bands stage ``KH * tile_i`` rows.
 
 Runtime precondition (checked by :func:`is_valid_direct_nchw_fwd_spec` on the
 spec's problem, *not* by the binary): ``W % 8 == 0``. The ``w_tail`` binaries
@@ -98,6 +106,8 @@ from kernels.common.conv_direct_grouped import (
 _DTYPES = ("fp16", "bf16")
 _OOB_BASE = 0x7F000000
 _ALIGN = 8  # elements in 16 bytes of a 16-bit dtype
+# Widest halo (columns per side) the multi-run halo staging takes.
+_MAX_HALO = 64
 
 # Atom name -> (tile, K, frag).
 _ATOMS = {
@@ -195,6 +205,9 @@ class DirectNchwFwdSpec:
     # every group in the grid (group-major), C / K per group = p_total_c /
     # p_total_k over the p_groups kernarg, X / W / Y offset by the group.
     grouped: bool = False
+    # Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i
+    # rows the filter rows read instead of the whole dilated row span.
+    row_bands: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -266,6 +279,8 @@ class DirectNchwFwdSpec:
 
     @property
     def lds_h(self) -> int:
+        if self.row_bands:
+            return self.problem.KH * self.tile_i
         return (self.tile_i - 1) * self.S + self.kh_eff
 
     @property
@@ -286,8 +301,10 @@ class DirectNchwFwdSpec:
 
     @property
     def wh_lead(self) -> int:
-        """Slack positions before row 0 (garbage of the left halo run)."""
-        return _ALIGN - self.halo_l if self.whole_halo and self.halo_l else 0
+        """Slack positions before row 0 (garbage of the left halo runs)."""
+        if not (self.whole_halo and self.halo_l):
+            return 0
+        return _ALIGN * ceil_div(self.halo_l, _ALIGN) - self.halo_l
 
     @property
     def wh_slack(self) -> int:
@@ -295,7 +312,8 @@ class DirectNchwFwdSpec:
         right-run garbage of this row."""
         if not self.whole_halo:
             return 0
-        return max(self.wh_lead, _ALIGN - self.halo_r if self.halo_r else 0)
+        h = self.halo_r
+        return max(self.wh_lead, _ALIGN * ceil_div(h, _ALIGN) - h if h else 0)
 
     @staticmethod
     def _halo_vec(h: int) -> int:
@@ -419,11 +437,16 @@ class DirectNchwFwdSpec:
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
             "gr" if self.grouped else "",
+            "rb" if self.row_bands else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.row_bands and (self.smallk or self.S != 1 or p.KH < 2 or p.dil_h < 2):
+            raise ValueError(
+                "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1"
+            )
         if self.smallk:
             from kernels.common.conv_direct_nchw_fwd_smallk import smallk_reason
 
@@ -521,8 +544,10 @@ class DirectNchwFwdSpec:
                 raise ValueError("w_tail: persist not supported")
         elif p.W % _ALIGN:
             raise ValueError(f"W {p.W} must be a multiple of {_ALIGN} (whole X runs)")
-        if not (0 <= p.PAD_W <= _ALIGN) or self.halo_r > _ALIGN:
-            raise ValueError("halo wider than 8 columns")
+        if not (0 <= p.PAD_W <= _MAX_HALO) or self.halo_r > _MAX_HALO:
+            raise ValueError(f"halo wider than {_MAX_HALO} columns")
+        if max(p.PAD_W, self.halo_r) > _ALIGN and not self.whole_halo:
+            raise ValueError("a halo wider than 8 columns needs whole_halo")
         if p.PAD < 0:
             raise ValueError("negative padding")
         if self.threads_per_block > 1024:
@@ -670,6 +695,7 @@ def build_direct_conv_nchw_fwd(
     CM = spec.c_mask
     CT = spec.c_tail or CM
     GR = spec.grouped
+    RB = spec.row_bands
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -831,7 +857,14 @@ def build_direct_conv_nchw_fwd(
             rest = b.div(u, b.const_i32(n_inner)) if n_inner > 1 else u
             row = b.mod(rest, b.const_i32(LDS_H))
             cg = b.div(rest, b.const_i32(LDS_H))
-            h = b.add(row0, row)
+            if RB:
+                # Band row // TI (filter row) of the dilated filter, row % TI in it.
+                band = b.div(row, b.const_i32(TI)) if TI > 1 else row
+                h = b.add(row0, b.mul(band, b.const_i32(DH)))
+                if TI > 1:
+                    h = b.add(h, b.mod(row, b.const_i32(TI)))
+            else:
+                h = b.add(row0, row)
             ok_h = b.land(b.cmp_ge(h, c0), b.cmp_lt(h, p_Hi))
             cc0 = b.mul(cg, b.const_i32(G))
             src = b.add(b.add(x_img, b.mul(cc0, x_c_stride)), b.mul(h, p_Wi))
@@ -856,15 +889,16 @@ def build_direct_conv_nchw_fwd(
         # Body: window columns [HALO_L, HALO_L + BODY) == input [xcol0, xcol0+BODY).
         body = []
         if WH:
-            # Runs v' in [VLO, VHI]: input columns xcol0 + 8*(v'-1); v'=0 / NV+1
-            # are the halo runs, their unused columns fall into the row slack.
-            VLO = 0 if HALO_L else 1
-            n_runs = NV + (1 if HALO_L else 0) + (1 if HALO_R else 0)
+            # Runs v' in [0, NL + NV + NR): input columns xcol0 + 8*(v'-NL);
+            # the first NL / last NR are the halo runs (one each up to 8
+            # columns), their unused columns fall into the row slack.
+            NL, NR = ceil_div(HALO_L, _ALIGN), ceil_div(HALO_R, _ALIGN)
+            n_runs = NV + NL + NR
             for u, in_tile in _unit_passes(n_kg * LDS_H * n_runs):
                 v, row, cg, ok_h, src = _row_meta(u, n_runs)
                 w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
-                if VLO == 0:
-                    w0 = b.sub(w0, b.const_i32(_ALIGN))
+                if NL:
+                    w0 = b.sub(w0, b.const_i32(_ALIGN * NL))
                 if WT:
                     x_rem.append(b.sub(p_Wi, w0))
                 if CT:
@@ -875,7 +909,7 @@ def build_direct_conv_nchw_fwd(
                 off = b.select(valid, b.mul(b.add(src, w0), c_eb), oob)
                 dsts = []
                 for e in range(_ALIGN):
-                    x = HALO_L + _ALIGN * (VLO - 1) + e
+                    x = HALO_L - _ALIGN * NL + e
                     d = _pos(
                         row, b.add(b.mul(v, b.const_i32(_ALIGN)), b.const_i32(x)), cg
                     )
@@ -1160,7 +1194,7 @@ def build_direct_conv_nchw_fwd(
                         if (tap, mt) not in wf:
                             wf[(tap, mt)] = read_w(tap, mt, katom)
                     for row in range(ROWS_W):
-                        lrow = row * S + r * DH
+                        lrow = r * TI + row if RB else row * S + r * DH
                         for cb in range(NCB):
                             key = (lrow, cb)
                             if key not in xf:

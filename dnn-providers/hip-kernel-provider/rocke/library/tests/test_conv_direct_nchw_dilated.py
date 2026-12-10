@@ -3,8 +3,9 @@
 """Dilated filters of the native-NCHW forward / dgrad / wgrad families.
 
 Dilation is tap-offset scaling (tap ``(r, s)`` at ``(r*dil_h, s*dil_w)``),
-baked like the filter; stride 1 only; the dilated halo stays at most 8
-columns per side.
+baked like the filter; stride 1 only. The halos past 8 columns (dilation
+12 / 24 / 36, the 1 x 7 / 1 x 11 at dilation 3 / 5) have CPU models of their
+own in ``test_conv_direct_nchw_dilated_wide.py``.
 
 CPU checks: validation (accepted rows, refused strides and wide halos), the
 window geometry, a numpy model of each family's window / tap-offset math
@@ -90,11 +91,9 @@ def _dilated_caps(variant):
 
 # The corpus' dilated classes: (KH, KW, PAD, PAD_W, dil_h, dil_w).
 _SERVED = {
-    DIRECT_NCHW_FWD: {(3, 3, 2, 2, 2, 2), (3, 3, 4, 4, 4, 4)}
-    | {(1, 3, 0, 3, 1, 3), (1, 3, 0, 5, 1, 5)},
-    DIRECT_NCHW_DGRAD: {(3, 3, 2, 2, 2, 2), (3, 3, 4, 4, 4, 4)}
-    | {(1, 3, 0, 3, 1, 3), (1, 3, 0, 5, 1, 5)},
-    DIRECT_NCHW_WGRAD: {(3, 3, 2, 2, 2, 2), (3, 3, 4, 4, 4, 4)},
+    v: {(3, 3, d, d, d, d) for d in (2, 4, 12, 24, 36)}
+    | {(1, kw, 0, (kw - 1) * d // 2, 1, d) for kw in (3, 7, 11) for d in (3, 5)}
+    for v in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD)
 }
 
 
@@ -109,14 +108,28 @@ def test_corpus_rows_validate(variant):
         _p(N=16, C=256, K=256, H=128, W=128, P=2, d=(2, 2)),
         _p(N=16, C=512, K=512, H=128, W=128, P=4, d=(4, 4)),
     ]
-    if variant != DIRECT_NCHW_WGRAD:
-        rows += [
-            _p(N=16, C=256, K=256, H=1, W=1600, KH=1, P=0, PW=3, d=(1, 3)),
-            _p(N=32, C=32, K=32, H=1, W=102400, KH=1, P=0, PW=5, d=(1, 5)),
-        ]
+    rows += [
+        _p(N=16, C=256, K=256, H=1, W=1600, KH=1, P=0, PW=3, d=(1, 3)),
+        _p(N=32, C=32, K=32, H=1, W=102400, KH=1, P=0, PW=5, d=(1, 5)),
+    ]
     for p in rows:
-        ok, why = _VALID[variant](_SPEC[variant](problem=p), _ARCH)
+        spec = _wide_1d_spec(variant, p) if p.H == 1 else _SPEC[variant](problem=p)
+        ok, why = _VALID[variant](spec, _ARCH)
         assert ok, (p.short() if hasattr(p, "short") else p, why)
+
+
+def _wide_1d_spec(variant, p):
+    """A 1 x R spec of the dilated 1-D knob shapes (one-row tiles; the forward
+    stages a halo past 8 columns as whole runs)."""
+    if variant == DIRECT_NCHW_WGRAD:
+        return DirectNchwWgradSpec(
+            problem=p, tile_m=32, tile_c=32, waves_m=1, waves_c=1,
+            waves_t=p.KW, tile_h=1, tile_w=64,
+        )  # fmt: skip
+    wide = variant == DIRECT_NCHW_FWD and p.PAD_W > 8
+    return _SPEC[variant](
+        problem=p, tile_i=1, waves_n=1, **({"whole_halo": True} if wide else {})
+    )
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
@@ -128,19 +141,14 @@ def test_refusals(variant):
 
     # Strided dilation: no corpus row, refused.
     assert "stride 1 only" in why(_p(P=2, d=(2, 2), s=2))
-    # The big dilations (12 / 24 / 36): halo far past 8 columns.
-    for d in (12, 24, 36):
-        assert "halo wider than 8 columns" in why(_p(H=64, W=64, P=d, d=(d, d)))
-    if variant == DIRECT_NCHW_WGRAD:
-        # The dense wgrad takes one padding for both axes.
-        p = _p(H=1, W=256, KH=1, P=0, PW=3, d=(1, 3))
-        assert "per-axis padding" in why(p)
-    else:
-        # 1 x 7 / 1 x 11 at dilation 3 / 5: halos of 9..25 columns.
-        for kw, d in ((7, 3), (11, 3), (7, 5), (11, 5)):
-            pad = (kw - 1) * d // 2
-            p = _p(H=1, W=256, KH=1, KW=kw, P=0, PW=pad, d=(1, d))
-            assert "halo wider than 8 columns" in why(p)
+    # Halos past the multi-run limit (64 columns per side).
+    assert "halo wider than 64 columns" in why(_p(H=200, W=200, P=68, d=(36, 36)))
+    # 1 x 7 / 1 x 11 at dilation 3 / 5 (halos of 9..25 columns) and, for the
+    # wgrad, the 1 x 3 with its column padding of its own: accepted.
+    for kw, d in ((3, 3), (7, 3), (11, 3), (7, 5), (11, 5)):
+        pad = (kw - 1) * d // 2
+        p = _p(H=1, W=256, KH=1, KW=kw, P=0, PW=pad, d=(1, d))
+        assert _VALID[variant](_wide_1d_spec(variant, p), _ARCH)[0]
 
 
 def test_window_geometry():
@@ -341,9 +349,8 @@ def test_name_carries_dilation_only_when_dilated(variant):
     plain = spec(problem=_p(P=1, d=(1, 1))).kernel_name()
     assert "_d1x1" not in plain and "_d2" not in plain
     assert "_d2x2_" in spec(problem=_p(P=2, d=(2, 2))).kernel_name()
-    if variant != DIRECT_NCHW_WGRAD:
-        name = spec(problem=_p(H=1, KH=1, P=0, PW=5, d=(1, 5))).kernel_name()
-        assert "_d1x5_" in name
+    name = spec(problem=_p(H=1, KH=1, P=0, PW=5, d=(1, 5))).kernel_name()
+    assert "_d1x5_" in name
 
 
 @pytest.mark.parametrize("variant", _VARIANTS)
@@ -379,7 +386,8 @@ def test_aot_rows_and_knobs(variant):
             assert daj.direct_job_for_identity(ident).spec_kwargs == job.spec_kwargs
         n += len(mains)
     assert (
-        n == {DIRECT_NCHW_FWD: 16, DIRECT_NCHW_DGRAD: 16, DIRECT_NCHW_WGRAD: 8}[variant]
+        n
+        == {DIRECT_NCHW_FWD: 44, DIRECT_NCHW_DGRAD: 44, DIRECT_NCHW_WGRAD: 32}[variant]
     )
 
 
@@ -484,11 +492,9 @@ def test_front_end():
     with pytest.raises(ValueError):
         parse_miopen_cmd_direct(f"{base} -F 4 -g 2")
     one_d = "convfp16 -n 16 -c 256 -k 256 -H 1 -W 1600 -y 1 -x 3 -p 0 -q 3 -u 1 -v 1 -l 1 -j 3 -g 1 -m conv"
-    for forw in (1, 2):
+    for forw in (1, 2, 4):
         p, _, _ = parse_miopen_cmd_direct(f"{one_d} -F {forw}")
         assert (p.PAD, p.PAD_W, p.dil_w) == (0, 3, 3)
-    with pytest.raises(ValueError, match="one padding"):
-        parse_miopen_cmd_direct(f"{one_d} -F 4")
 
 
 # ---------------------------------------------------------------------------
@@ -516,6 +522,11 @@ _GPU_CASES = (
     dict(N=1, C=64, K=96, H=33, W=65, P=4, d=(4, 4)),  # W / Wo tail
     dict(N=2, C=64, K=64, H=1, W=256, KH=1, P=0, PW=3, d=(1, 3)),
     dict(N=1, C=32, K=32, H=1, W=200, KH=1, P=0, PW=5, d=(1, 5)),
+    # Halos past 8 columns: row bands / one filter row per workgroup, runs.
+    dict(N=2, C=128, K=128, H=40, W=48, P=12, d=(12, 12)),
+    dict(N=1, C=128, K=128, H=65, W=65, P=36, d=(36, 36)),  # W / Wo tail
+    dict(N=2, C=64, K=64, H=1, W=256, KH=1, KW=7, P=0, PW=9, d=(1, 3)),
+    dict(N=1, C=32, K=32, H=1, W=400, KH=1, KW=11, P=0, PW=25, d=(1, 5)),
 )
 
 
@@ -547,13 +558,11 @@ def test_gpu_dilated_knobs(variant, dtype):
         5e-2 if variant == DIRECT_NCHW_WGRAD else (5e-3 if dtype == "fp16" else 1.5e-2)
     )
     for case in _GPU_CASES:
-        if variant == DIRECT_NCHW_WGRAD and case.get("PW", -1) >= 0:
-            continue
         p = _p(dtype=dtype, **case)
         caps = next(
             c
             for c in _dilated_caps(variant)
-            if (c.KH, c.dil_h, c.dil_w) == (p.KH, p.dil_h, p.dil_w)
+            if (c.KH, c.KW, c.dil_h, c.dil_w) == (p.KH, p.KW, p.dil_h, p.dil_w)
         )
         torch.manual_seed(0)
         X = torch.empty(p.N, p.cpg, p.H, p.W).uniform_(-1, 1).to(td)

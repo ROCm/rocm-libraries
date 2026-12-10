@@ -2518,7 +2518,8 @@ def test_native_nchw_wgrad_rows_drop_dead_knobs():
     from kernels.conv import direct_aot_jobs as daj
 
     rows = daj.DIRECT_CAPABILITIES["direct_nchw_wgrad"][1]
-    small = [c for c in rows if c.KH in (1, 2)]
+    # (The dilated 1 x R rows: test_conv_direct_nchw_dilated.py.)
+    small = [c for c in rows if c.KH in (1, 2) and (c.dil_h, c.dil_w) == (1, 1)]
     assert {(c.KH, c.PAD, c.stride) for c in small} == {(1, 0, 2), (2, 0, 2)}
     for c in small:
         grid = list(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", c))
@@ -2574,10 +2575,22 @@ def test_native_nchw_per_axis_rows_round_trip_through_the_identity():
     assert seen == 12  # six filters, fwd and dgrad
 
 
-def test_native_nchw_wgrad_still_refuses_per_axis_padding():
-    problem = _problem(groups=1, cpg=64, kpg=64, KH=1, KW=3, PAD=0, pad_w=1, W=64)
-    spec, why = direct_spec_for_problem("direct_nchw_wgrad", problem, {}, _ARCH, 64)
-    assert spec is None and "one padding for both axes" in why
+def test_native_nchw_wgrad_per_axis_padding_rows_are_the_dilated_1d_ones():
+    """The dense NCHW wgrad reads PAD_W (PER_AXIS_PAD_VARIANTS), but its only
+    caps rows with a column padding of their own are the dilated 1 x R."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    rows = daj.DIRECT_CAPABILITIES["direct_nchw_wgrad"][1]
+    per_axis = [c for c in rows if c.PAD_W != c.PAD]
+    assert per_axis and all(c.KH == 1 and c.dil_w > 1 for c in per_axis)
+    c = per_axis[0]
+    problem = _problem(
+        groups=1, cpg=64, kpg=64, H=1, W=64, KH=1, KW=c.KW, PAD=0, pad_w=c.pad_w,
+        dil_w=c.dil_w,
+    )  # fmt: skip
+    knobs = next(iter(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", c)))
+    spec, why = direct_spec_for_problem("direct_nchw_wgrad", problem, knobs, _ARCH, 64)
+    assert spec is not None, why
 
 
 def test_benchmark_parser_takes_per_axis_padding_for_nchw_fwd_dgrad_only():

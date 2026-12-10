@@ -185,9 +185,10 @@ DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
 # The variants that offset columns by a column padding of their own
 # (problem.PAD_W != problem.PAD) and the only ones with a non-square filter:
 # the rotated-filter depthwise dgrad and the direct (1 x R, rectangular,
-# poly_view) and small-K WMMA forwards, and the native-NCHW forward, dgrad
-# and depthwise forward and wgrad (their specs read PAD_W / KW; the dense
-# NCHW wgrad does not; the depthwise dgrad does, but no caps row of it has a
+# poly_view) and small-K WMMA forwards, and the native-NCHW forward, dgrad,
+# wgrad and depthwise forward and wgrad (their specs read PAD_W / KW; the
+# dense NCHW wgrad's caps rows with a column padding of their own are the
+# dilated 1 x R ones; the depthwise dgrad reads it, but no caps row of it has a
 # column padding of its own). Every other variant
 # takes one padding for both axes. The cache selection
 # (direct_spec_for_problem) and the AOT identity lookup
@@ -200,6 +201,7 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_FWD_WMMA,
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_WGRAD,
     DIRECT_NCHW_DW_FWD,
     DIRECT_NCHW_DW_WGRAD,
 )
@@ -394,9 +396,7 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
     if variant == DIRECT_NCHW_FWD:
         from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
 
-        return DirectNchwFwdSpec(
-            problem=problem, name="conv_direct_nchw_fwd", **knobs
-        )
+        return DirectNchwFwdSpec(problem=problem, name="conv_direct_nchw_fwd", **knobs)
     if variant == DIRECT_NCHW_DGRAD:
         from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
 

@@ -1768,19 +1768,26 @@ _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
 # undilated one, so the 3x3 rows take two of the 3x3 winners plus their
 # ``w_tail`` forms (the 65-wide maps); the 1-D rows (H = 1) take one-row tiles
 # (tile_i 1), as the 8-row default would leave 7 of 8 MFMA rows idle. The
-# larger dilations (12 / 24 / 36, and the 1 x 7 / 1 x 11 at dilation 3 / 5)
-# have halos past 8 columns and are refused by the specs.
+# larger dilations have halos past 8 columns, staged as several aligned runs
+# per side: the ASPP-style "same" 3x3 at dilation 12 / 24 / 36 (2048 -> 256
+# channels on 65..128-wide maps; forward / dgrad stage only the 3 row bands the
+# filter rows read, ``row_bands``, the wgrad takes one filter row per workgroup,
+# ``y_groups`` 3) and the 1 x 7 / 1 x 11 at column dilation 3 / 5. The 1-D rows
+# of the wgrad (every 1 x R here) take its column padding of their own.
+_NCHW_DIL_1D = ((3, 3), (3, 5), (7, 3), (7, 5), (11, 3), (11, 5))
+
+
 def _nchw_dilated_caps(variant: str) -> Tuple["DirectCaps", ...]:
     rows = tuple(
         DirectCaps(KH=3, PAD=d, stride=1, cpg=0, kpg=0, dil_h=d, dil_w=d)
-        for d in (2, 4)
+        for d in (2, 4, 12, 24, 36)
     )
-    if variant != DIRECT_NCHW_WGRAD:
-        rows += tuple(
-            DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, dil_w=d, kw=3, pad_w=d)
-            for d in (3, 5)
+    return rows + tuple(
+        DirectCaps(
+            KH=1, PAD=0, stride=1, cpg=0, kpg=0, dil_w=d, kw=kw, pad_w=(kw - 1) * d // 2
         )
-    return rows
+        for kw, d in _NCHW_DIL_1D
+    )
 
 
 # Two searched 3x3 geometries with few rows per wave (a dilated tap column
@@ -1792,20 +1799,38 @@ _FWD_DIL3 = (
 )
 _FWD_DIL1D = dict(atom="16x16x32", tile_i=1, ck=32, waves_n=1, stage_group=8)
 _DG_DIL1D = dict(tile_i=1, tile_j=128, waves_n=1, lds_pad=8)
+_FWD_DIL1D_KNOBS = (
+    dict(_FWD_DIL1D, tile_j=128, tile_k=64, waves_m=4, lds_pad=16),
+    dict(_FWD_DIL1D, tile_j=64, tile_k=128, waves_m=4, lds_pad=16),
+    dict(_FWD_DIL1D, tile_j=128, tile_k=32, waves_m=2, lds_pad=16),
+    dict(_FWD_DIL1D, atom="32x32x16", tile_j=128, tile_k=64, waves_m=2),
+)
+# The large dilated 3x3 (12 / 24 / 36): two row-band geometries of 128 output
+# channels at ck 16 (the dilated column window is up to 72 columns wider than
+# the tile), lds_pad 8 (conflict-free model), each with its w_tail form; the
+# forward takes whole_halo (its halo runs past 8 columns). No spill at 36.
+_DIL_RB = dict(atom="32x32x16", ck=16, stage_group=8, lds_pad=8, row_bands=True)
+_DIL_RB_GEOMS = (
+    dict(tile_i=2, tile_j=128, waves_m=2, waves_n=2),
+    dict(tile_i=2, tile_j=64, waves_m=4, waves_n=1),
+)
+_WG_DIL_YG = dict(epilogue="direct", y_groups=3, tile_h=2)
 _NCHW_DILATED_KNOBS: Dict[str, Dict[str, tuple]] = {
     DIRECT_NCHW_FWD: {
         "3x3": _FWD_DIL3 + tuple(g[:-1] + (g[-1] + "+wt",) for g in _FWD_DIL3),
-        "1d": (
-            dict(_FWD_DIL1D, tile_j=128, tile_k=64, waves_m=4, lds_pad=16),
-            dict(_FWD_DIL1D, tile_j=64, tile_k=128, waves_m=4, lds_pad=16),
-            dict(_FWD_DIL1D, tile_j=128, tile_k=32, waves_m=2, lds_pad=16),
-            dict(_FWD_DIL1D, atom="32x32x16", tile_j=128, tile_k=64, waves_m=2),
+        "big": _with_w_tail(
+            *(dict(_DIL_RB, tile_k=128, whole_halo=True, **g) for g in _DIL_RB_GEOMS)
         ),
+        "1d": _FWD_DIL1D_KNOBS,
+        # 1 x 7 / 1 x 11 at dilation 3 / 5: the same tiles, halos past 8
+        # columns as whole runs (whole_halo).
+        "1dw": tuple(dict(k, whole_halo=True) for k in _FWD_DIL1D_KNOBS),
     },
     DIRECT_NCHW_DGRAD: {
         "3x3": _with_w_tail(
             dict(lds_pad=8, stage_group=4), dict(lds_pad=8, stage_group=8)
         ),
+        "big": _with_w_tail(*(dict(_DIL_RB, tile_c=128, **g) for g in _DIL_RB_GEOMS)),
         "1d": (
             dict(_DG_DIL1D, tile_c=64, waves_m=2, stage_group=4),
             dict(_DG_DIL1D, atom="16x16x32", tile_c=64, waves_m=4, stage_group=8),
@@ -1822,13 +1847,25 @@ _NCHW_DILATED_KNOBS: Dict[str, Dict[str, tuple]] = {
     },
     DIRECT_NCHW_WGRAD: {
         "3x3": _with_w_tail(dict(prefetch=False), _WG_TAPS3),
+        # One filter row per workgroup (no dilated row span), 2-row tiles.
+        "big": _with_w_tail(dict(_WG_DIL_YG, tile_w=64), dict(_WG_DIL_YG, tile_w=32)),
+        # 1 x R (H = 1): one-row tiles of 32 x 32 channels, 2 x 2 waves.
+        "1d": tuple(
+            dict(tile_m=32, tile_c=32, waves_m=2, waves_c=2, tile_h=1, tile_w=tw)
+            for tw in (64, 128)
+        ),
     },
 }
 
 
 def _nchw_dilated_knobs(variant: str, caps: "DirectCaps") -> Iterator[dict]:
     """The knobs of a dilated native-NCHW caps row (_NCHW_DILATED_KNOBS)."""
-    rows = _NCHW_DILATED_KNOBS[variant]["3x3" if caps.KH == 3 else "1d"]
+    if caps.KH == 1:
+        wide = variant == DIRECT_NCHW_FWD and caps.PAD_W > 8
+        kind = "1dw" if wide else "1d"
+    else:
+        kind = "big" if caps.PAD_W > 8 else "3x3"
+    rows = _NCHW_DILATED_KNOBS[variant][kind]
     for knobs in rows:
         if isinstance(knobs, dict):
             yield knobs

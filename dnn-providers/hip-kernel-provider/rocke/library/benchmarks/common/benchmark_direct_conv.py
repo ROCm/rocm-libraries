@@ -327,9 +327,10 @@ def parse_miopen_cmd_direct(cmd: str):
     # (kernels.conv.direct_variants), which the cache selection checks per
     # variant. Every other problem keeps one padding for both axes. The
     # native-NCHW forward and dgrad (also strided) join that list, and the
-    # native-NCHW depthwise forward and wgrad (any stride); the dense wgrad
-    # stays on one padding. The ungrouped stride-1 1 x R with column dilation
-    # (and no row padding) is taken forward and dgrad (the native-NCHW pair).
+    # native-NCHW depthwise forward and wgrad (any stride). The ungrouped
+    # stride-1 1 x R with column dilation (and no row padding) is taken
+    # forward, dgrad and wgrad (the native-NCHW families); the dense wgrad
+    # otherwise stays on one padding.
     pad_w_ok = (
         (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
         or (miopen_args.forw in (1, 4) and cpg == 1 and kpg == 1 and not dilated)
@@ -337,12 +338,13 @@ def parse_miopen_cmd_direct(cmd: str):
             miopen_args.forw == 1 and groups == 1 and (sH == 1 or one_d) and not dilated
         )
         or (
-            miopen_args.forw in (1, 2)
+            miopen_args.forw in (1, 2, 4)
             and groups == 1
             and sH == 1
             and miopen_args.Y == 1
             and miopen_args.pH == 0
             and miopen_args.dH == 1
+            and (miopen_args.forw != 4 or dilated)
         )
         or (miopen_args.forw in (1, 2) and groups == 1 and not dilated)
     )

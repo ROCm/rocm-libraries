@@ -23,7 +23,15 @@ tiles in the grid, one trailing ``groups`` kernarg), fp16 / bf16,
 ``gfx950``. A dilated filter (``problem.dil_h`` / ``dil_w``, baked like the
 filter; stride 1 only) puts tap ``(y, x)`` at window offset ``(y*dil_h,
 x*dil_w)``: the window spans the dilated filter extent and only build-time
-LDS offsets change (a dilation-1 binary is emitted exactly as before).
+LDS offsets change (a dilation-1 binary is emitted exactly as before). The
+column padding may differ from the row padding (``problem.PAD_W``, the 1 x R
+filters of 1-D signals): the halos are its columns. A halo wider than 8
+columns (up to ``_MAX_HALO``; the large dilations) is staged as
+``ceil(halo / 8)`` whole aligned runs per side in the body's unit pass, each
+all-in or all-out of the row; the window then starts ``col_lead`` columns
+before the left halo. The large dilated 3x3 rows take ``y_groups == KH``: a
+workgroup's window is then one filter row's ``tile_h`` rows, not the dilated
+span.
 
 Algorithm
 ---------
@@ -122,6 +130,8 @@ _RUN = 8  # 16-bit elements in one dwordx4
 _WAVE = 64
 _XCDS = 8  # gfx950 XCDs per device (block ids are dealt round-robin over them)
 _DY_PAD = 8  # dY row stride = tile_h*tile_w + 8: conflict-free ds_read_b128
+# Widest halo (columns per side) the multi-run halo staging takes.
+_MAX_HALO = 64
 
 # Test / profiling-only fault injection: a set of names among
 # ``"halo_unmasked"`` (halo loads skip the image-column check, so padding
@@ -237,12 +247,12 @@ class DirectNchwWgradSpec:
 
     @property
     def halo_l(self) -> int:
-        return self.problem.PAD
+        return self.problem.PAD_W
 
     @property
     def halo_r(self) -> int:
         p = self.problem
-        return max(0, (p.KW - 1) * p.dil_w + 1 - p.PAD - self.S)
+        return max(0, (p.KW - 1) * p.dil_w + 1 - p.PAD_W - self.S)
 
     @staticmethod
     def halo_vec(h: int) -> int:
@@ -262,7 +272,24 @@ class DirectNchwWgradSpec:
 
     @property
     def lds_w(self) -> int:
+        if self.wide_halo:
+            nl, nr = self.halo_runs
+            return self.S * self.tile_w + _RUN * (nl + nr)
         return self.halo_l + self.S * self.tile_w + self.halo_r
+
+    @property
+    def wide_halo(self) -> bool:
+        """A halo past 8 columns: whole 8-column halo runs (see the module doc)."""
+        return max(self.halo_l, self.halo_r) > _RUN
+
+    @property
+    def halo_runs(self) -> Tuple[int, int]:
+        return ceil_div(self.halo_l, _RUN), ceil_div(self.halo_r, _RUN)
+
+    @property
+    def col_lead(self) -> int:
+        """LDS columns before window column 0 (the far left run's slack)."""
+        return _RUN * self.halo_runs[0] - self.halo_l if self.wide_halo else 0
 
     @property
     def lds_w_stride(self) -> int:
@@ -411,8 +438,8 @@ class DirectNchwWgradSpec:
             raise ValueError(f"stride must be 1 or 2 (got {p.stride})")
         if p.is_dilated and (p.stride != 1 or min(p.dil_h, p.dil_w) < 1):
             raise ValueError("a dilated filter takes stride 1 only")
-        if p.PAD_W != p.PAD:
-            raise ValueError("per-axis padding is not supported")
+        if p.PAD_W < 0:
+            raise ValueError("negative column padding")
         if self.w_tail:
             if not (p.W % _RUN or p.Wo % _RUN):
                 raise ValueError(
@@ -421,8 +448,8 @@ class DirectNchwWgradSpec:
                 )
         elif p.W % _RUN or p.Wo % _RUN:
             raise ValueError(f"W {p.W} and Wo {p.Wo} must be multiples of {_RUN}")
-        if self.halo_l > _RUN or self.halo_r > _RUN:
-            raise ValueError("halo wider than 8 columns")
+        if self.halo_l > _MAX_HALO or self.halo_r > _MAX_HALO:
+            raise ValueError(f"halo wider than {_MAX_HALO} columns")
         tw = self.tile_w
         if tw < _RUN or tw & (tw - 1):
             raise ValueError(f"tile_w {tw} must be a power of two >= 8")
@@ -561,6 +588,7 @@ def x_read_conflict_ways(spec: DirectNchwWgradSpec, banks: int = 64) -> int:
                                 (r * S + y * p.dil_h) * LW
                                 + (c + rd * 4 + q) * S
                                 + x * p.dil_w
+                                + spec.col_lead
                             )
                             d = (pos * CS + c4 * 4) // 2
                             for w in range(2):
@@ -870,20 +898,34 @@ def build_direct_conv_nchw_wgrad(
     # 8 G-wide LDS vectors at [wr][HALO_L + 8v + e][cg*G].
     NVX = S * TW // _RUN
     NCG = TC // G
+    # Wide halos: runs v in [0, NL + NVX + NR) from column S*wo0 - 8*NL at LDS
+    # column 8*v (the halo runs are whole runs of the body pass); the unit's
+    # run index is then v - NL.
+    WIDE = spec.wide_halo
+    NL, NR = spec.halo_runs
+    NVW = NVX + NL + NR if WIDE else NVX
     x_body = []
-    for u, in_tile in passes(NCG * LDS_H * NVX):
-        v = b.mod(u, ci(NVX))
-        r2 = b.div(u, ci(NVX))
+    for u, in_tile in passes(NCG * LDS_H * NVW):
+        v = b.mod(u, ci(NVW))
+        r2 = b.div(u, ci(NVW))
         cg = b.mod(r2, ci(NCG))
         wr = b.div(r2, ci(NCG))
+        vv = b.sub(v, ci(NL)) if WIDE else v
         # Loop-invariant part of the element offset: channel, window row, run.
         src = b.add(
             b.add(b.mul(b.add(c_base, b.mul(cg, ci(G))), HW), b.mul(wr, W)),
-            b.mul(v, ci(_RUN)),
+            b.mul(vv, ci(_RUN)),
         )
         dst0 = b.add(
             b.mul(
-                b.add(b.mul(wr, ci(LDS_W)), b.add(b.mul(v, ci(_RUN)), ci(HALO_L))),
+                b.add(
+                    b.mul(wr, ci(LDS_W)),
+                    (
+                        b.mul(v, ci(_RUN))
+                        if WIDE
+                        else b.add(b.mul(v, ci(_RUN)), ci(HALO_L))
+                    ),
+                ),
                 ci(CS),
             ),
             b.mul(cg, ci(G)),
@@ -906,7 +948,7 @@ def build_direct_conv_nchw_wgrad(
             x_cok.append(b.cmp_lt(c_first, C))
             if CM:
                 x_c0.append(c_first)
-        x_body.append((src, wr, v, list(range(_RUN)), dsts, _RUN, in_tile))
+        x_body.append((src, wr, vv, list(range(_RUN)), dsts, _RUN, in_tile))
 
     # X halo units (cg, wr) per side: G aligned hv-wide loads, the h columns
     # next to the body are written.
@@ -914,7 +956,7 @@ def build_direct_conv_nchw_wgrad(
     x_halo_cok: List[Value] = []
     x_halo_c0: List[Value] = []
     for side, h in (("l", HALO_L), ("r", HALO_R)):
-        if not h:
+        if not h or WIDE:
             continue
         hv = spec.halo_vec(h)
         for u, in_tile in passes(NCG * LDS_H):
@@ -997,6 +1039,8 @@ def build_direct_conv_nchw_wgrad(
                 col = b.mul(kind, ci(_RUN))
                 w = b.add(w0, col)
                 ok = b.land(ok, b.cmp_lt(w, W))
+                if WIDE:  # the left halo runs
+                    ok = b.land(ok, b.cmp_ge(w, c0))
                 e = b.add(x_img, src)
             else:
                 side, wofs = kind
@@ -1089,6 +1133,8 @@ def build_direct_conv_nchw_wgrad(
     # The wave's first tap at its dilated window offset.
     y_wo = b.mul(y_w, ci(DH)) if DH > 1 else y_w
     x_wo = b.mul(x_w, ci(DW)) if DW > 1 else x_w
+    if spec.col_lead:
+        x_wo = b.add(x_wo, ci(spec.col_lead))
     b_base = b.add(
         b.add(
             b.mul(
