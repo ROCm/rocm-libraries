@@ -2672,20 +2672,10 @@ def kda_chunk_scan_spec_to_dict(spec: KdaChunkScanSpec) -> dict:
 
 def _lower_kernel_python(kernel: KernelDef, *, arch: str) -> str:
     """Lower ``kernel`` via the native Python lowerer regardless of ``ROCKE_BACKEND``."""
-    import os
-
-    from rocke.core.backend import BACKEND_ENV, BACKEND_PYTHON
+    from rocke.core.backend import BACKEND_PYTHON
     from rocke.core.lower_llvm import lower_kernel_to_llvm
 
-    prev = os.environ.get(BACKEND_ENV)
-    os.environ[BACKEND_ENV] = BACKEND_PYTHON
-    try:
-        return lower_kernel_to_llvm(kernel, arch=arch)
-    finally:
-        if prev is None:
-            os.environ.pop(BACKEND_ENV, None)
-        else:
-            os.environ[BACKEND_ENV] = prev
+    return lower_kernel_to_llvm(kernel, arch=arch, backend=BACKEND_PYTHON)
 
 
 def lower_kda_chunk_prep(

@@ -7833,6 +7833,7 @@ def lower_kernel_to_llvm(
     *,
     llvm_flavor: Optional[str] = None,
     arch: Optional[str] = None,
+    backend: Optional[str] = None,
 ) -> str:
     """Return the AMDGPU LLVM IR text for the given kernel.
 
@@ -7878,4 +7879,5 @@ def lower_kernel_to_llvm(
         llvm_flavor=llvm_flavor,
         arch=arch,
         python_lower=_lower_kernel_to_llvm_python,
+        backend=backend,
     )

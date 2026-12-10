@@ -70,7 +70,7 @@ def test_valid_configs_binding_and_backend_routing(index):
     # Pure Python parity reference.
     py_kernel = _BUILDERS[kind](spec, arch=arch)
     py_ir = serialize(py_kernel)
-    py_ll = lower_kernel_to_llvm(py_kernel, arch=arch)
+    py_ll = lower_kernel_to_llvm(py_kernel, arch=arch, backend="python")
     py_diags = [str(d) for d in verify(py_kernel)]
 
     # Direct rocke_library_engine calls (no fallback possible).
@@ -174,6 +174,48 @@ def test_explicit_python_backend_overrides_env(monkeypatch):
         assert res.ir_text
         assert res.llvm_text
         assert os.environ["ROCKE_BACKEND"] == "cpp"
+
+
+def test_explicit_python_backend_does_not_mutate_env_concurrently(monkeypatch):
+    """Concurrent backend='python' lowering must not mutate process-wide ROCKE_BACKEND."""
+    import threading
+    import rocke.core.backend as backend_mod
+
+    monkeypatch.setenv("ROCKE_BACKEND", "cpp")
+    orig_resolve = backend_mod.resolve_backend
+    barrier = threading.Barrier(2)
+    observed_env = []
+
+    def _spy_resolve(backend=None):
+        observed_env.append(os.environ.get("ROCKE_BACKEND"))
+        if backend == "python":
+            barrier.wait(timeout=5.0)
+        return orig_resolve(backend)
+
+    monkeypatch.setattr(backend_mod, "resolve_backend", _spy_resolve)
+
+    errors = []
+
+    def _worker():
+        try:
+            res = lower_kda_chunk_prep(
+                KdaChunkPrepSpec(), arch="gfx942", backend="python"
+            )
+            assert res.backend == "python"
+            assert res.llvm_text
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15.0)
+        assert not t.is_alive()
+
+    assert not errors, errors
+    assert os.environ["ROCKE_BACKEND"] == "cpp"
+    assert observed_env and all(v == "cpp" for v in observed_env)
 
 
 @pytest.mark.parametrize("bad_flag", ["false", 1, 0, None])
