@@ -2086,11 +2086,12 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                         rocke_make_tile_window(&og_x_tiles[og], &x_view, lengths2, origin, 2);
                     }
 
-                    rocke_value_t* tail_count_p_ng
-                        = tail_chunks_ng ? rocke_b_const_f32(b, 0.0) : NULL;
+                    rocke_value_t* tail_count_p_ng;
 
+                    /* Python's order: sum_p, sumsq_p, tail_count_p, shift. */
                     p1ng.sum_p = rocke_b_const_f32(b, 0.0);
                     p1ng.sumsq_p = rocke_b_const_f32(b, 0.0);
+                    tail_count_p_ng = tail_chunks_ng ? rocke_b_const_f32(b, 0.0) : NULL;
                     p1ng.shift = bn_channel_shift(b, spec->dtype, X, channel, NULL, HW);
 
                     for(og = 0; og < num_og; ++og)
