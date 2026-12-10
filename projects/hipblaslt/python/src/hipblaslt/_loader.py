@@ -1130,6 +1130,24 @@ def _windows_module_path(name: str) -> str:
     return buf.value if kernel32.GetModuleFileNameW(module, buf, len(buf)) else ""
 
 
+def explain_core_import_error(
+    error: ImportError, info: LoadInfo
+) -> HipblasLtLoadError | None:
+    """A clear error for _core failing to load because the loaded libhipblaslt lacks a function
+    it needs, which means that library is older than the one the bindings were built against.
+    None for any other import error."""
+    text = str(error)
+    missing = "undefined symbol" in text or "procedure could not be found" in text
+    if not missing:
+        return None
+    return HipblasLtLoadError(
+        f"hipblaslt._core needs a function that the loaded libhipblaslt ({info.path}, from "
+        f"{info.source}) doesn't have, so that library is older than the hipBLASLt these "
+        f"bindings were built against. Load that one, or rebuild the bindings against this "
+        f"ROCm. ({text})"
+    )
+
+
 def check_after_import(
     info: LoadInfo, core, build_hip_runtime: str = "", platform: str | None = None
 ) -> LoadInfo:

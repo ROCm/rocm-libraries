@@ -58,6 +58,33 @@ def test_a_uid_that_matches_two_solutions_raises_and_names_both(monkeypatch):
         hipblaslt.find_algo_by_uid(None, 7, None, None, None, None, None)
 
 
+def test_find_algo_by_uid_checks_its_uid_before_listing():
+    with pytest.raises(TypeError, match="not bool"):
+        hipblaslt.find_algo_by_uid(None, True, None, None, None, None, None)
+    with pytest.raises(TypeError, match="not float"):
+        hipblaslt.find_algo_by_uid(None, 3.0, None, None, None, None, None)
+    with pytest.raises(ValueError, match="isn't a 64-bit unsigned UID"):
+        hipblaslt.find_algo_by_uid(None, 2**64, None, None, None, None, None)
+
+
+def test_a_missing_function_in_an_older_library_is_explained():
+    info = hipblaslt._loader.LoadInfo("/r/lib/libhipblaslt.so.1", "rocm-sdk", True)
+    for text in (
+        "/x/_core.so: undefined symbol: _ZN13hipblaslt_ext14getUidFromAlgoEPvRK22_hipblasLtMatmulAlgo_t",
+        "DLL load failed while importing _core: The specified procedure could not be found.",
+    ):
+        err = hipblaslt._loader.explain_core_import_error(ImportError(text), info)
+        assert isinstance(err, hipblaslt.HipblasLtLoadError)
+        assert "older than the hipBLASLt these bindings were built against" in str(err)
+        assert "/r/lib/libhipblaslt.so.1" in str(err)
+    assert (
+        hipblaslt._loader.explain_core_import_error(
+            ImportError("No module named x"), info
+        )
+        is None
+    )
+
+
 def test_uid_zero_names_no_solution():
     with pytest.raises(ValueError, match="UID 0"):
         hipblaslt.find_algo_by_uid(None, 0, None, None, None, None, None)
@@ -142,13 +169,13 @@ def test_a_solution_that_cant_take_the_problem_is_rejected(handle):
             break
     assert rejected is not None, "every listed solution took the problem"
     assert rejected.algo.checked_workspace is None
-    with pytest.raises(ValueError, match="check it with ext.matmul_is_algo_supported"):
+    with pytest.raises(ValueError, match="doesn't support this problem"):
         p.run(handle, rejected, workspace=None)
 
 
 @pytest.mark.gpu
 def test_the_support_check_updates_the_result_in_place(handle):
-    # hipBLASLt updates the problem saved inside the algo. Fails if the binding checks a copy.
+    # Fails if HeuristicResult.algo hands back a copy, so the recorded answer lands elsewhere.
     p = Problem(np.float16, 256, 256, 256, seed=1)
     (r,) = _supported(handle, p, _listed(handle, p), 1)
     assert r.algo.checked_workspace is not None
@@ -176,22 +203,139 @@ def test_a_solution_the_heuristic_never_offers_runs_correctly(handle):
         p.check(_run(handle, p, r))
 
 
+def _needs_more_than_listed(handle, p):
+    """A listed solution whose workspace for p is more than its listing's workspace_size."""
+    for r in _supported(handle, p, _listed(handle, p), 400, seed=6):
+        if r.algo.checked_workspace > r.workspace_size:
+            return r
+    pytest.fail("no listed solution needs more workspace than its listing says")
+
+
 @pytest.mark.gpu
-def test_a_listed_solution_needs_its_checked_workspace(handle):
-    # Fails if matmul() bypasses the workspace check on this path: an unchecked listed solution
-    # is refused, and so is a workspace smaller than the check reported.
-    p = Problem(np.float16, 16, 16, 65536, seed=5)
-    listed = _listed(handle, p)
-    with pytest.raises(ValueError, match="check it with ext.matmul_is_algo_supported"):
-        p.run(handle, listed[0], workspace=None)
-    needing = [r for r in _supported(handle, p, listed, 64) if r.algo.checked_workspace]
-    assert needing, "no listed solution needing a workspace took a long-K fp16 problem"
-    r = needing[0]
-    small = c.DeviceArray.empty([r.algo.checked_workspace - 1], c.DataType.R_8I)
+def test_matmul_holds_a_solution_to_the_workspace_this_problem_needs(handle):
+    # Fails if matmul() trusts the listing's workspace_size, which isn't for this problem: run
+    # with that much, and the solution would write past the buffer.
+    p = Problem(np.float16, 256, 256, 256, seed=1)
+    r = _needs_more_than_listed(handle, p)
+    short = (
+        c.DeviceArray.empty([r.workspace_size], c.DataType.R_8I)
+        if r.workspace_size
+        else None
+    )
     with pytest.raises(
         ValueError, match=f"needs a workspace of {r.algo.checked_workspace}"
     ):
-        p.run(handle, r, workspace=small)
+        p.run(handle, r, workspace=short)
+
+
+@pytest.mark.gpu
+def test_a_check_made_for_another_problem_doesnt_carry_over(handle):
+    # matmul() checks against its own problem, so an answer recorded for a smaller problem can't
+    # let a bigger one run with too little workspace.
+    small = Problem(np.float16, 256, 256, 256, seed=1)
+    big = Problem(np.float16, 2048, 2048, 256, seed=1)
+    for r in _supported(handle, big, _listed(handle, big), 400, seed=7):
+        big_need = r.algo.checked_workspace
+        small_need = c.ext.matmul_is_algo_supported(
+            handle, small.desc, 1.0, small.la, small.lb, 0.0, small.lc, small.ld, r.algo
+        )
+        if small_need is not None and small_need < big_need:
+            ws = (
+                c.DeviceArray.empty([small_need], c.DataType.R_8I)
+                if small_need
+                else None
+            )
+            with pytest.raises(ValueError, match=f"needs a workspace of {big_need}"):
+                big.run(handle, r, workspace=ws)
+            return
+    pytest.fail("no solution needs more workspace for the bigger problem")
+
+
+@pytest.mark.gpu
+def test_a_rejection_clears_an_earlier_check(handle):
+    # Fails if checked_workspace keeps an answer from a problem the solution did fit.
+    fits = Problem(np.float16, 256, 256, 256, seed=1)
+    tiny = Problem(np.float16, 2, 2, 2, seed=1)
+    for r in _supported(handle, fits, _listed(handle, fits), 400, seed=8):
+        if c.ext.matmul_is_algo_supported(handle, tiny.desc, 1.0, tiny.la, tiny.lb, 0.0, tiny.lc, tiny.ld, r.algo) is None:  # fmt: skip
+            assert r.algo.checked_workspace is None
+            with pytest.raises(ValueError, match="doesn't support this problem"):
+                tiny.run(handle, r, workspace=None)
+            return
+    pytest.fail("every solution that fits a 256-cube also fits a 2-cube")
+
+
+@pytest.mark.gpu
+def test_heuristic_results_carry_their_catalog_index_and_uid(handle):
+    # Fails if a heuristic result's solution_index is its rank, or its UID isn't read.
+    p = Problem(np.float16, 256, 256, 256, seed=1)
+    offered = p.heuristic(handle, max_results=8)
+    assert [c.ext.get_index_from_algo(r.algo) for r in offered] == [
+        r.algo.solution_index for r in offered
+    ]
+    assert [c.ext.get_uid_from_algo(handle, r.algo) for r in offered] == [
+        r.algo.solution_uid for r in offered
+    ]
+    listed = {r.algo.solution_index for r in _listed(handle, p)}
+    assert {r.algo.solution_index for r in offered} <= listed
+
+
+@pytest.mark.gpu
+def test_a_solution_fetched_by_index_is_checked_before_it_runs(handle):
+    p = Problem(np.float16, 256, 256, 256, seed=1)
+    tiny = Problem(np.float16, 2, 2, 2, seed=1)
+    (r,) = _supported(handle, p, _listed(handle, p), 1, seed=9)
+    (fetched,) = c.ext.get_algos_from_index(handle, [r.algo.solution_index])
+    p.check(_run(handle, p, fetched))
+    for f in c.ext.get_algos_from_index(
+        handle, [x.algo.solution_index for x in _listed(handle, tiny)][:200]
+    ):
+        if c.ext.matmul_is_algo_supported(handle, tiny.desc, 1.0, tiny.la, tiny.lb, 0.0, tiny.lc, tiny.ld, f.algo) is None:  # fmt: skip
+            with pytest.raises(ValueError, match="doesn't support this problem"):
+                tiny.run(handle, f, workspace=None)
+            return
+    pytest.fail("every fetched solution fits a 2-cube")
+
+
+@pytest.mark.gpu
+def test_the_support_check_refuses_a_misread_scale_type(handle):
+    # hipBLASLt would read alpha and beta at COMPUTE_32F's width from a double.
+    p = Problem(np.float16, 64, 64, 64, seed=1)
+    (r,) = _supported(handle, p, _listed(handle, p), 1)
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, c.DataType.R_64F)
+    with pytest.raises(
+        ValueError, match="reads alpha and beta at the compute type's width"
+    ):
+        c.ext.matmul_is_algo_supported(
+            handle, desc, 1.0, p.la, p.lb, 0.0, p.lc, p.ld, r.algo
+        )
+
+
+@pytest.mark.gpu
+def test_find_algo_by_uid_refuses_a_solution_that_doesnt_fit(handle):
+    tiny = Problem(np.float16, 2, 2, 2, seed=1)
+    for r in _listed(handle, tiny):
+        if c.ext.matmul_is_algo_supported(handle, tiny.desc, 1.0, tiny.la, tiny.lb, 0.0, tiny.lc, tiny.ld, r.algo) is None:  # fmt: skip
+            with pytest.raises(LookupError, match="doesn't support this problem"):
+                hipblaslt.find_algo_by_uid(
+                    handle,
+                    r.algo.solution_uid,
+                    tiny.desc,
+                    tiny.la,
+                    tiny.lb,
+                    tiny.lc,
+                    tiny.ld,
+                )
+            return
+    pytest.fail("every listed solution fits a 2-cube")
+
+
+@pytest.mark.gpu
+def test_an_algos_repr_names_its_uid(handle):
+    p = Problem(np.float16, 256, 256, 256, seed=1)
+    r = _listed(handle, p)[0]
+    assert f"solution_uid={hipblaslt.format_uid(r.algo.solution_uid)}" in repr(r.algo)
+    assert f"solution_index={r.algo.solution_index}" in repr(r.algo)
 
 
 @pytest.mark.gpu

@@ -89,6 +89,11 @@ def find_algo_by_uid(
     """
     if isinstance(uid, str):
         uid = parse_uid(uid)
+    elif isinstance(uid, bool) or not isinstance(uid, int):
+        raise TypeError(
+            f"find_algo_by_uid: a UID is an int or 0u text, not {type(uid).__name__}"
+        )
+    name = format_uid(uid)  # refuses a value outside 64 bits, before anything is listed
     if uid == 0:
         raise ValueError(
             "find_algo_by_uid: UID 0 means a solution has no UID, so it can't name one"
@@ -98,7 +103,6 @@ def find_algo_by_uid(
         for r in all_algos_for(handle, desc, a, b, c, d, gemm_type)
         if r.algo.solution_uid == uid
     ]
-    name = format_uid(uid)
     if not matches:
         raise LookupError(
             f"find_algo_by_uid: no solution for this problem type has UID {name}"

@@ -14,7 +14,13 @@ library = _loader.load(
     _build_info.HIP_RUNTIME,
 )
 
-from . import _core  # noqa: E402 - libhipblaslt must be preloaded first
+try:
+    from . import _core  # noqa: E402 - libhipblaslt must be preloaded first
+except ImportError as e:
+    explained = _loader.explain_core_import_error(e, library)
+    if explained is None:
+        raise
+    raise explained from e
 
 library = _loader.check_after_import(library, _core, _build_info.HIP_RUNTIME)
 

@@ -310,13 +310,11 @@ namespace hipblaslt_py
 
     HeuristicResult to_result(Handle&                                 handle,
                               const hipblasLtMatmulHeuristicResult_t& raw,
-                              std::optional<int>                      heuristic_rank,
-                              bool                                    listed)
+                              std::optional<int>                      heuristic_rank)
     {
         HeuristicResult hr;
         hr.algo.algo           = raw.algo;
         hr.algo.heuristic_rank = heuristic_rank;
-        hr.algo.listed         = listed;
         hr.algo.solution_index = hipblaslt_ext::getIndexFromAlgo(hr.algo.algo);
         hr.algo.solution_uid   = hipblaslt_ext::getUidFromAlgo(handle.raw(), hr.algo.algo);
         hr.workspace_size      = raw.workspaceSize;
@@ -343,8 +341,7 @@ namespace hipblaslt_py
         {
             if(v != std::floor(v) || v < std::numeric_limits<int32_t>::min()
                || v > std::numeric_limits<int32_t>::max())
-                throw nb::value_error(
-                    (what + " must be an int32 for an int32 scale type").c_str());
+                throw nb::value_error((what + " must be an int32 for an int32 scale type").c_str());
             s.i32 = static_cast<int32_t>(v);
             // A Fraction, say, can be off an integer by less than a double can show.
             if(!PyLong_Check(value.ptr()) && !PyFloat_Check(value.ptr()))
@@ -422,7 +419,7 @@ namespace
                 ++dropped;
                 continue;
             }
-            out.push_back(to_result(handle, raw[i], static_cast<int>(out.size()), false));
+            out.push_back(to_result(handle, raw[i], static_cast<int>(out.size())));
             out.back().problem = problem;
         }
         if(dropped)
@@ -665,12 +662,23 @@ namespace
                             .c_str());
         }
 
-        if(result.algo.listed && !result.algo.checked_workspace)
-            throw nb::value_error(
-                "matmul: this solution was listed, not recommended for this problem; check it "
-                "with ext.matmul_is_algo_supported() first, which also says what workspace it "
-                "needs");
-        size_t need = result.algo.checked_workspace.value_or(result.workspace_size);
+        // Whatever produced the solution (the heuristic, a listing, a check made for another
+        // problem), check it against this problem, which also says what workspace it needs.
+        hipblasLtMatmulAlgo_t algo   = result.algo.algo;
+        size_t                need   = 0;
+        auto                  status = hipblaslt_ext::matmulIsAlgoSupported(handle.raw(),
+                                                           desc.raw(),
+                                                           alpha_s.ptr(),
+                                                           la.raw(),
+                                                           lb.raw(),
+                                                           beta_s.ptr(),
+                                                           lc.raw(),
+                                                           ld.raw(),
+                                                           algo,
+                                                           need);
+        if(status == HIPBLAS_STATUS_INVALID_VALUE)
+            throw nb::value_error("matmul: this solution doesn't support this problem");
+        HIPBLASLT_CHECK(status);
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < need)
             throw nb::value_error(("matmul: this solution needs a workspace of "
@@ -710,7 +718,7 @@ namespace
                                        lc.raw(),
                                        pd,
                                        ld.raw(),
-                                       &result.algo.algo,
+                                       &algo,
                                        ws,
                                        have,
                                        stream);
@@ -752,7 +760,9 @@ void init_matmul(nb::module_& m)
         .def_ro("algo", &HeuristicResult::algo)
         .def_ro("workspace_size",
                 &HeuristicResult::workspace_size,
-                "Bytes of workspace this solution needs.")
+                "Bytes of workspace the heuristic said this solution needs for its problem. A "
+                "listed solution's isn't for any particular problem; matmul() uses what hipBLASLt "
+                "reports for its own.")
         .def_ro("waves_count", &HeuristicResult::waves_count);
 
     m.def("heuristic",
@@ -786,6 +796,8 @@ void init_matmul(nb::module_& m)
           nb::arg("workspace").none() = nb::none(),
           nb::arg("stream")           = 0,
           "D = alpha * op(A) @ op(B) + beta * C, with the solution in `result`. alpha and beta "
-          "are Python numbers, passed in the descriptor's scale type. The workspace must be at "
-          "least result.workspace_size bytes. Synchronizes the stream before returning.");
+          "are Python numbers, passed in the descriptor's scale type. The solution is checked "
+          "against "
+          "this problem first, and the workspace must be at least what that check reports. "
+          "Synchronizes the stream before returning.");
 }
