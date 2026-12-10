@@ -161,3 +161,51 @@ def test_gpu_total_memory_is_fixed_while_an_allocation_is_held() -> None:
     during = hip_module.get_device_total_memory()
     del held
     assert during == before
+
+
+def _fake_occupancy(blocks: int, status: int = 0):
+    calls = []
+
+    def query(out, function, block_size, dynamic_smem_bytes):
+        calls.append((function, block_size, dynamic_smem_bytes))
+        out._obj.value = blocks
+        return status
+
+    return query, calls
+
+
+def test_module_occupancy_passes_the_query_through() -> None:
+    query, calls = _fake_occupancy(3)
+    fn = object()
+    with mock.patch.object(
+        hip_module, "_hipModuleOccupancyMaxActiveBlocksPerMultiprocessor", query
+    ):
+        assert hip_module.module_occupancy_max_active_blocks(fn, 256, 1024) == 3
+    assert calls == [(fn, 256, 1024)]
+
+
+def test_module_occupancy_raises_when_the_runtime_refuses() -> None:
+    query, _calls = _fake_occupancy(0, status=98)
+    with (
+        mock.patch.object(
+            hip_module, "_hipModuleOccupancyMaxActiveBlocksPerMultiprocessor", query
+        ),
+        mock.patch.object(hip_module, "_hipGetErrorString", return_value=b"invalid"),
+        pytest.raises(hip_module.HipError, match="hipModuleOccupancy"),
+    ):
+        hip_module.module_occupancy_max_active_blocks(object(), 256)
+
+
+def test_launcher_occupancy_queries_its_live_kernel() -> None:
+    from rocke.runtime.launcher import KernelLauncher
+
+    launcher = KernelLauncher.__new__(KernelLauncher)
+    fn = object()
+    with (
+        mock.patch.object(KernelLauncher, "_live_fn", return_value=fn),
+        mock.patch.object(
+            hip_module, "module_occupancy_max_active_blocks", return_value=2
+        ) as query,
+    ):
+        assert launcher.max_active_blocks_per_cu(512, 64) == 2
+    query.assert_called_once_with(fn, 512, 64)
