@@ -125,7 +125,7 @@ class ORIGAMI_EXPORT hardware_t {
    * @brief Architecture-specific constants for memory and compute characteristics.
    *
    * hardware_t turns the mem*_perf_ratio constants into bytes per compute-clock cycle:
-   *   mem1 (L2)   = C1 / compute_clock
+   *   mem1 (L2)   = C1 / compute_clock, or C1 / l2_clock_ghz where that is set
    *   mem2 (MALL) = C2 / (memory_clock * mem_clock_ratio)
    *   mem3 (DRAM) = C3 / memory_clock
    * get_hardware_for_device() is what hipBLASLt uses at runtime and takes both clocks from
@@ -149,6 +149,9 @@ class ORIGAMI_EXPORT hardware_t {
     double mem_clock_ratio;          ///< Compute clock / memory clock as reported by HIP
     size_t simds_per_cu;   ///< SIMD units per Compute Unit (CDNA: 4 SIMD16, RDNA3/4: 2 SIMD32)
     size_t l1_capacity;    ///< L1 data cache capacity per CU in bytes (shared across all SIMDs)
+    /// Compute clock (GHz) at which C1 holds.  L2 runs on the compute clock, so where this is set the
+    /// L2 moves C1 / l2_clock_ghz bytes per cycle at any modelled clock; 0 keeps C1 in TB/s.
+    double l2_clock_ghz;
     constexpr architecture_constants(double mem1_perf_ratio,
                                      double mem2_perf_ratio,
                                      double mem3_perf_ratio,
@@ -156,7 +159,8 @@ class ORIGAMI_EXPORT hardware_t {
                                      std::tuple<double, double, double> mem_bw_per_wg_coefficients,
                                      double mem_clock_ratio,
                                      size_t simds_per_cu,
-                                     size_t l1_capacity)
+                                     size_t l1_capacity,
+                                     double l2_clock_ghz = 0.0)
         : mem1_perf_ratio(mem1_perf_ratio)
         , mem2_perf_ratio(mem2_perf_ratio)
         , mem3_perf_ratio(mem3_perf_ratio)
@@ -164,7 +168,8 @@ class ORIGAMI_EXPORT hardware_t {
         , mem_bw_per_wg_coefficients(mem_bw_per_wg_coefficients)
         , mem_clock_ratio(mem_clock_ratio)
         , simds_per_cu(simds_per_cu)
-        , l1_capacity(l1_capacity) {}
+        , l1_capacity(l1_capacity)
+        , l2_clock_ghz(l2_clock_ghz) {}
   };
 
   /**
@@ -393,11 +398,15 @@ class ORIGAMI_EXPORT hardware_t {
         // kernels (fitted to their load-only time per main-loop iteration); stored as on gfx1250,
         // mem3 = DRAM TB/s * memory/engine clock and mem_clock_ratio = engine/memory clock, with
         // the 2.9 / 2.8 GHz clocks HIP reports, so both hardware paths model the same rate.
-        return {1.497, NO_MALL_AVAILABLE, 0.060 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024};
+        // L2: 1.497 TB/s at the 2.2 GHz the gfx1150 model terms were checked at, 680 bytes per
+        // cycle (a 1 MiB streaming read measures 581-598).
+        return {1.497, NO_MALL_AVAILABLE, 0.060 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024, 2.2};
       case architecture_t::gfx1151:
         // AMD Strix Halo iGPU: HIP reports 2900 / 1000 MHz.  DRAM streams 0.215 TB/s; the
-        // constant is scaled by memory / compute clock.
-        return {2.47, 1.21875121875121875122 * 0.93, 0.215 * 1.0 / 2.9, 2, std::make_tuple(0, 0.22, 0), 2.9 / 1.0, 2, 32 * 1024};
+        // constant is scaled by memory / compute clock.  L2: 2.47 TB/s at 2.1 GHz, where the
+        // memory-only kernels of test_gemm.cpp were measured, 1176 bytes per cycle (a 1 MiB
+        // streaming read measures 1242-1245).
+        return {2.47, 1.21875121875121875122 * 0.93, 0.215 * 1.0 / 2.9, 2, std::make_tuple(0, 0.22, 0), 2.9 / 1.0, 2, 32 * 1024, 2.1};
       case architecture_t::gfx1152:
         // AMD Radeon 840M iGPU
         return {0.849, NO_MALL_AVAILABLE, 0.096, 4, std::make_tuple(0, 0.13, 0), 1.5, 2, 32 * 1024};

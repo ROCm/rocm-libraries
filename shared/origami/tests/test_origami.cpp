@@ -2346,13 +2346,14 @@ TEST_CASE("gfx1151 mem_clock_ratio matches the clocks HIP reports", "[hardware]"
   REQUIRE(dev.mem1_perf_ratio == Catch::Approx(arch.mem1_perf_ratio));
   REQUIRE(dev.mem2_perf_ratio == Catch::Approx(arch.mem2_perf_ratio));
   REQUIRE(dev.mem3_perf_ratio == Catch::Approx(arch.mem3_perf_ratio));
-  // Device-path bandwidths in B/ns.
+  // L2 in bytes per cycle (2.47 TB/s at 2.1 GHz); MALL and DRAM in B/ns.
   const double clk = dev.compute_clock_ghz;
-  REQUIRE(dev.mem1_perf_ratio * clk == Catch::Approx(2470.0));
+  REQUIRE(dev.mem1_perf_ratio == Catch::Approx(2470.0 / 2.1));
   REQUIRE(dev.mem2_perf_ratio * clk == Catch::Approx(1.21875121875121875122 * 930.0));
   REQUIRE(dev.mem3_perf_ratio * clk == Catch::Approx(215.0));
-  // The arch path keeps those bandwidths at any compute clock.
+  // The arch path keeps MALL and DRAM bandwidths and L2 bytes per cycle at any compute clock.
   const auto slow = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, 2'100'000);
+  REQUIRE(slow.mem1_perf_ratio == Catch::Approx(dev.mem1_perf_ratio));
   REQUIRE(slow.mem2_perf_ratio * slow.compute_clock_ghz == Catch::Approx(dev.mem2_perf_ratio * clk));
   REQUIRE(slow.mem3_perf_ratio * slow.compute_clock_ghz == Catch::Approx(dev.mem3_perf_ratio * clk));
 
