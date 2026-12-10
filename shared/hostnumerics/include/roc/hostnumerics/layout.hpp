@@ -31,9 +31,11 @@ enum class LayoutError {
     CoordinateOutOfRange,
 };
 
-// Rank failures carry the supplied and expected ranks in value and limit, with
-// no dimension. Coordinate and extent failures carry the dimension, value and
-// limit. Arithmetic overflows carry only the dimension.
+// Fields that do not apply to an error are empty, so a caller reading them
+// directly must use the error to know which are present. Rank failures carry
+// the supplied and expected ranks in value and limit, with no dimension.
+// Coordinate and extent failures carry the dimension, value and limit.
+// Arithmetic overflows carry only the dimension.
 struct LayoutFailure {
     LayoutError error;
     std::optional<size_t> dimension;
