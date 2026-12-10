@@ -37,6 +37,8 @@
  *    - Must have: static uint32_t copyEngineIds(int64_t*, uint32_t, uint32_t&)
  *    - May have (optional): static hipdnnPluginStatus_t getEngineName(int64_t, const char**)
  *      See hipdnnEnginePluginGetEngineName.
+ *    - May have (optional): static hipdnnPluginStatus_t getEngineRevisions(int64_t,
+ *      const char**, const char**). See hipdnnEnginePluginGetEngineRevisions.
  *
  * ## Usage Example
  *
@@ -130,6 +132,26 @@ hipdnnPluginStatus_t invokeContainerGetEngineName(int64_t engineId, const char**
     {
         (void)engineId;
         (void)name;
+        return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+    }
+}
+
+/// Dispatches to the container's optional static getEngineRevisions member; a function
+/// template for the same reason as invokeContainerGetEngineName.
+template <typename ContainerType>
+hipdnnPluginStatus_t invokeContainerGetEngineRevisions(int64_t engineId,
+                                                       const char** selectorRevision,
+                                                       const char** codegenRevision)
+{
+    if constexpr(hipdnn_plugin_sdk::HasGetEngineRevisions<ContainerType>::value)
+    {
+        return ContainerType::getEngineRevisions(engineId, selectorRevision, codegenRevision);
+    }
+    else
+    {
+        (void)engineId;
+        (void)selectorRevision;
+        (void)codegenRevision;
         return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
     }
 }
@@ -324,6 +346,50 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetEngineName(int64_t engineId, const cha
             // earlier failure.
             hipdnn_plugin_sdk::PluginLastErrorManager::setLastError(
                 containerStatus, "getEngineName failed for engine ID " + std::to_string(engineId));
+        }
+    });
+
+    if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    return containerStatus;
+}
+
+hipdnnPluginStatus_t hipdnnEnginePluginGetEngineRevisions(int64_t engineId,
+                                                          const char** selectorRevision,
+                                                          const char** codegenRevision)
+{
+    LOG_API_ENTRY("engineId=" << engineId
+                              << ", selectorRevision=" << static_cast<void*>(selectorRevision)
+                              << ", codegenRevision=" << static_cast<void*>(codegenRevision));
+
+    hipdnnPluginStatus_t containerStatus = HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+
+    const auto status = hipdnn_plugin_sdk::tryCatch([&, apiName = __func__]() {
+        hipdnn_plugin_sdk::throwIfNull(selectorRevision);
+        hipdnn_plugin_sdk::throwIfNull(codegenRevision);
+
+        containerStatus = invokeContainerGetEngineRevisions<HIPDNN_PLUGIN_CONTAINER_TYPE>(
+            engineId, selectorRevision, codegenRevision);
+
+        if(containerStatus == HIPDNN_PLUGIN_STATUS_SUCCESS)
+        {
+            LOG_API_SUCCESS(apiName, "engineId=" << engineId);
+        }
+        else if(containerStatus == HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE)
+        {
+            // The ordinary answer for a container that reports no revisions for this engine.
+            HIPDNN_PLUGIN_LOG_INFO("API not applicable: [" << apiName << "] engineId=" << engineId);
+        }
+        else
+        {
+            // Same as hipdnnEnginePluginGetEngineName: a returned failure never reaches
+            // tryCatch's catch blocks, so record it here rather than leave a stale message.
+            hipdnn_plugin_sdk::PluginLastErrorManager::setLastError(
+                containerStatus,
+                "getEngineRevisions failed for engine ID " + std::to_string(engineId));
         }
     });
 

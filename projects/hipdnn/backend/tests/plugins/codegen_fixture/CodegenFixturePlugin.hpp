@@ -30,12 +30,28 @@
 ///
 /// Optional capabilities: candidate enumeration declines (NOT_APPLICABLE), engine-level
 /// prediction succeeds with UNAVAILABLE, configuration-level prediction declines.
+///
+/// Built twice. The default build also omits the optional static getEngineRevisions member,
+/// so the generated hipdnnEnginePluginGetEngineRevisions reports NOT_APPLICABLE. Built with
+/// CODEGEN_FIXTURE_REPORTS_REVISIONS, the container defines it: K_FIXTURE_SELECTOR_REVISION
+/// and K_FIXTURE_CODEGEN_REVISION for its engine, one malformed answer for each of the
+/// K_FIXTURE_*_REVISIONS_ID probes (IDs it does not declare), NOT_APPLICABLE otherwise.
 namespace codegen_fixture
 {
 
 /// The single engine ID this fixture exposes. Absent from the static registry,
 /// so it renders as "0x000000000000C0DE".
 inline constexpr int64_t K_FIXTURE_ENGINE_ID = 0xC0DE;
+
+/// The revisions the CODEGEN_FIXTURE_REPORTS_REVISIONS build reports for K_FIXTURE_ENGINE_ID.
+inline constexpr const char* K_FIXTURE_SELECTOR_REVISION = "codegen-fixture-selector-1";
+inline constexpr const char* K_FIXTURE_CODEGEN_REVISION = "codegen-fixture-codegen-1";
+
+/// Probe IDs the revisions build answers malformed: SUCCESS with a NULL selector revision,
+/// SUCCESS with an empty codegen revision, and HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR.
+inline constexpr int64_t K_FIXTURE_NULL_REVISIONS_ID = 0xC0DE01;
+inline constexpr int64_t K_FIXTURE_EMPTY_REVISIONS_ID = 0xC0DE02;
+inline constexpr int64_t K_FIXTURE_FAILING_REVISIONS_ID = 0xC0DE03;
 
 /// Execution settings.
 ///
@@ -153,6 +169,13 @@ public:
     CodegenFixtureContainer();
 
     static uint32_t copyEngineIds(int64_t* engineIds, uint32_t maxEngines, uint32_t& numEngines);
+
+#ifdef CODEGEN_FIXTURE_REPORTS_REVISIONS
+    /// See the namespace comment for what each engine ID answers.
+    static hipdnnPluginStatus_t getEngineRevisions(int64_t engineId,
+                                                   const char** selectorRevision,
+                                                   const char** codegenRevision);
+#endif
 
     CodegenFixtureEngineManager& getEngineManager();
 

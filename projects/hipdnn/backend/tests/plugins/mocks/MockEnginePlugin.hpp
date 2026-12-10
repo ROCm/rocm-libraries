@@ -25,6 +25,13 @@ public:
     // Left unstubbed, gmock returns false: the "plugin exports no engine names"
     // case, which resolves to the hexadecimal fallback.
     MOCK_METHOD(bool, hasEngineName, (), (const));
+    // Left unstubbed, gmock returns false and nullopt: the plugin reports no revisions, so its
+    // engines take the library fallback.
+    MOCK_METHOD(bool, hasEngineRevisions, (), (const, override));
+    MOCK_METHOD(std::optional<EngineRevisions>,
+                getEngineRevisions,
+                (int64_t engineId),
+                (const, override));
     MOCK_METHOD(std::optional<std::string>, getEngineName, (int64_t engineId), (const));
     MOCK_METHOD(void, destroyHandle, (hipdnnEnginePluginHandle_t handle), (const));
     MOCK_METHOD(void, setStream, (hipdnnEnginePluginHandle_t handle, hipStream_t stream), (const));

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "EnginePlugin.hpp"
+#include "EngineRevisions.hpp"
 #include "HipdnnException.hpp"
 #include "PluginCore.hpp"
 #include "cache/PluginCacheBridge.hpp"
@@ -64,6 +66,17 @@ public:
         return it == _engineNames.end() ? std::optional<std::string>{} : it->second;
     }
 
+    /// @brief The code revisions the unified cache keys @p engineId's results on (RFC 0026
+    /// §7.1, §7.4).
+    ///
+    /// What the engine's plugin reported through `hipdnnEnginePluginGetEngineRevisions` at
+    /// admission (`reported` set), else the plugin library's identity as both strings,
+    /// `"plugin:"` + libraryRevisionFallback() of its path, computed on first use and once per
+    /// plugin (`reported` clear). Both strings are empty when the engine is not live or that
+    /// identity cannot be computed; callers must then treat the engine's results as
+    /// uncacheable, since no key can tell a rebuilt engine from this one (RFC 0026 §7.1).
+    [[nodiscard]] EngineRevisions engineRevisions(int64_t engineId) const;
+
     /// @brief The live engine IDs a single plugin contributes, ascending.
     ///
     /// Ordering is imposed here because liveEngines() is an unordered map.
@@ -83,6 +96,12 @@ public:
     }
 
 protected:
+    /// The library identity of @p plugin, for engineRevisions() of engines it reports no
+    /// revisions for: libraryRevisionFallback() of its library through the process-wide
+    /// cache, or nothing if it cannot be computed. Never throws. Tests override it to observe
+    /// how often it runs.
+    virtual std::optional<std::string> libraryRevision(const EnginePlugin& plugin) const;
+
     void validateBeforeAdding(const EnginePlugin& plugin) override
     {
         // Reject plugins whose `apiVersion()` string fails to parse before
@@ -151,6 +170,9 @@ protected:
         namespace utilities = hipdnn_data_sdk::utilities;
 
         const auto engineIds = plugin.getAllEngineIds();
+
+        // Read for admitted engines only, and only when the symbol is exported.
+        const bool pluginReportsRevisions = plugin.hasEngineRevisions();
 
         // A plugin with no entry point cannot answer for any engine.
         const bool pluginNamesEngines = plugin.hasEngineName();
@@ -235,6 +257,14 @@ protected:
             {
                 _engineNames.emplace(id, std::move(*engineName));
             }
+
+            if(pluginReportsRevisions)
+            {
+                if(auto revisions = plugin.getEngineRevisions(id))
+                {
+                    _engineRevisions.emplace(id, std::move(*revisions));
+                }
+            }
         }
 
         // Still supported, but such a plugin's engines can only be addressed by ID.
@@ -261,6 +291,12 @@ protected:
     {
         _engineOwner.clear();
         _engineNames.clear();
+        _engineRevisions.clear();
+        {
+            // Keyed by plugin address, which a later load may reuse.
+            const std::lock_guard<std::mutex> lock(_libraryRevisionsMutex);
+            _libraryRevisions.clear();
+        }
 
         // A plugin can outlive the list (descriptors hold it by shared_ptr) and keeps its table;
         // from now on that table only misses and drops.
@@ -328,6 +364,14 @@ protected:
 
     // Only engines in _engineOwner, and only those their plugin named.
     std::unordered_map<int64_t, std::string> _engineNames;
+
+    // Only engines in _engineOwner, and only those their plugin reported revisions for.
+    std::unordered_map<int64_t, EngineRevisions> _engineRevisions;
+
+    // libraryRevision() of each plugin asked for one by engineRevisions(), memoized because
+    // hashing a library without a build ID reads all of it.
+    mutable std::mutex _libraryRevisionsMutex;
+    mutable std::unordered_map<const EnginePlugin*, std::optional<std::string>> _libraryRevisions;
 
     // The live cache context of each plugin given callbacks, by sanitized plugin name. Contexts
     // from PluginCacheContext::create() are never freed, so a table outlives this registry.

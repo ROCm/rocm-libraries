@@ -20,6 +20,8 @@ set(TEST_PLUGIN1_NAME "hipdnn_test_plugin1")
 set(TEST_PLUGIN2_NAME "hipdnn_test_plugin2")
 set(TEST_NO_API_VERSION_PLUGIN_NAME "hipdnn_test_no_api_version_plugin_name")
 set(TEST_ENGINE_PLUGIN1_NAME "hipdnn_test_engine_plugin1")
+# The same codegen fixture with a container that reports engine revisions.
+set(TEST_ENGINE_REVISIONS_FIXTURE_NAME "hipdnn_test_engine_revisions_fixture")
 
 set(TEST_GOOD_PLUGIN_NAME "test_good_plugin")
 set(TEST_EXECUTE_FAILS_PLUGIN_NAME "test_execute_fails_plugin")

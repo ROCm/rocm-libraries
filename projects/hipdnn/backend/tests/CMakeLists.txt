@@ -113,6 +113,7 @@ add_executable(
     main.cpp
     TestBackendExecuteDeviceCheck.cpp
     TestEnginePluginResourceManager.cpp
+    TestEngineRevisions.cpp
     TestPluginResourceManagerExitHook.cpp
     TestExecutionPlanSerializationApi.cpp
     TestGraphAndPlanSerializationApi.cpp
@@ -219,6 +220,7 @@ target_compile_definitions(
             TEST_PLUGIN2_NAME="${TEST_PLUGIN2_NAME}"
             TEST_NO_API_VERSION_PLUGIN_NAME="${TEST_NO_API_VERSION_PLUGIN_NAME}"
             TEST_ENGINE_PLUGIN1_NAME="${TEST_ENGINE_PLUGIN1_NAME}"
+            TEST_ENGINE_REVISIONS_FIXTURE_NAME="${TEST_ENGINE_REVISIONS_FIXTURE_NAME}"
             TEST_GOOD_HEURISTIC_PLUGIN_NAME="${TEST_GOOD_HEURISTIC_PLUGIN_NAME}"
             TEST_INCOMPLETE_HEURISTIC_API_PLUGIN_NAME="${TEST_INCOMPLETE_HEURISTIC_API_PLUGIN_NAME}"
             TEST_NO_OPTIONAL_HEURISTIC_PLUGIN_NAME="${TEST_NO_OPTIONAL_HEURISTIC_PLUGIN_NAME}"
@@ -307,38 +309,49 @@ install(TARGETS ${TEST_NO_API_VERSION_PLUGIN_NAME} LIBRARY DESTINATION ${HIPDNN_
 
 # A real, loadable engine plugin used by TestEnginePluginResourceManager.cpp, and
 # the only consumer of EnginePluginImpl.inl inside the main build; see
-# plugins/codegen_fixture/CodegenFixturePlugin.hpp for what it pins.
+# plugins/codegen_fixture/CodegenFixturePlugin.hpp for what it pins. Built twice:
+# the revisions variant's container also defines getEngineRevisions
+# (TestEngineRevisions.cpp).
 #
-# It gets its own codegen_fixture/ subdirectory because ${HIPDNN_TEST_PLUGIN_DIR}
-# holds a plugin that deliberately fails to load. Output directory, install
-# destination and rpath origin all take the suffix together, otherwise the
-# isolation holds in the build tree but not in the installed tree.
-set(CODEGEN_FIXTURE_OUTPUT_DIR "${HIPDNN_TEST_PLUGIN_DIR}/codegen_fixture")
-set(CODEGEN_FIXTURE_INSTALL_DIR "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/codegen_fixture")
+# Each gets its own subdirectory because ${HIPDNN_TEST_PLUGIN_DIR} holds a plugin
+# that deliberately fails to load, and a test loads each directory expecting one
+# plugin. Output directory, install destination and rpath origin all take the
+# suffix together, otherwise the isolation holds in the build tree but not in the
+# installed tree.
+set(${TEST_ENGINE_PLUGIN1_NAME}_FIXTURE_SUBDIR "codegen_fixture")
+set(${TEST_ENGINE_REVISIONS_FIXTURE_NAME}_FIXTURE_SUBDIR "codegen_fixture_revisions")
 
-add_library(${TEST_ENGINE_PLUGIN1_NAME} SHARED plugins/codegen_fixture/CodegenFixturePlugin.cpp
-                                               plugins/codegen_fixture/CodegenFixturePluginPublic.cpp
-)
-target_link_libraries(${TEST_ENGINE_PLUGIN1_NAME} PRIVATE hipdnn_data_sdk hipdnn_flatbuffers_sdk
-                                                          hipdnn_plugin_sdk hip::host
-)
-set_target_properties(${TEST_ENGINE_PLUGIN1_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
-target_compile_options(${TEST_ENGINE_PLUGIN1_NAME} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
-target_compile_definitions(${TEST_ENGINE_PLUGIN1_NAME} PRIVATE HIPDNN_COMPONENT_NAME="codegenFixture")
-clang_tidy_check(${TEST_ENGINE_PLUGIN1_NAME})
-add_dependencies(hipdnn_backend_tests ${TEST_ENGINE_PLUGIN1_NAME})
+foreach(_fixture ${TEST_ENGINE_PLUGIN1_NAME} ${TEST_ENGINE_REVISIONS_FIXTURE_NAME})
+    set(_fixture_output_dir "${HIPDNN_TEST_PLUGIN_DIR}/${${_fixture}_FIXTURE_SUBDIR}")
+    set(_fixture_install_dir "${HIPDNN_TEST_PLUGIN_INSTALL_DIR}/${${_fixture}_FIXTURE_SUBDIR}")
 
-set_target_properties(
-    ${TEST_ENGINE_PLUGIN1_NAME}
-    PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${CODEGEN_FIXTURE_OUTPUT_DIR}"
-        RUNTIME_OUTPUT_DIRECTORY "${CODEGEN_FIXTURE_OUTPUT_DIR}"
-        ARCHIVE_OUTPUT_DIRECTORY "${CODEGEN_FIXTURE_OUTPUT_DIR}"
-        THEROCK_INSTALL_RPATH_ORIGIN "${CODEGEN_FIXTURE_INSTALL_DIR}"
-)
+    add_library(${_fixture} SHARED plugins/codegen_fixture/CodegenFixturePlugin.cpp
+                                   plugins/codegen_fixture/CodegenFixturePluginPublic.cpp
+    )
+    target_link_libraries(${_fixture} PRIVATE hipdnn_data_sdk hipdnn_flatbuffers_sdk
+                                              hipdnn_plugin_sdk hip::host
+    )
+    set_target_properties(${_fixture} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+    target_compile_options(${_fixture} PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+    target_compile_definitions(${_fixture} PRIVATE HIPDNN_COMPONENT_NAME="codegenFixture")
+    clang_tidy_check(${_fixture})
+    add_dependencies(hipdnn_backend_tests ${_fixture})
 
-install(TARGETS ${TEST_ENGINE_PLUGIN1_NAME} LIBRARY DESTINATION ${CODEGEN_FIXTURE_INSTALL_DIR}
-        RUNTIME DESTINATION ${CODEGEN_FIXTURE_INSTALL_DIR}
+    set_target_properties(
+        ${_fixture}
+        PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${_fixture_output_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${_fixture_output_dir}"
+            ARCHIVE_OUTPUT_DIRECTORY "${_fixture_output_dir}"
+            THEROCK_INSTALL_RPATH_ORIGIN "${_fixture_install_dir}"
+    )
+
+    install(TARGETS ${_fixture} LIBRARY DESTINATION ${_fixture_install_dir}
+            RUNTIME DESTINATION ${_fixture_install_dir}
+    )
+endforeach()
+target_compile_definitions(
+    ${TEST_ENGINE_REVISIONS_FIXTURE_NAME} PRIVATE CODEGEN_FIXTURE_REPORTS_REVISIONS
 )
 
 # Add dependencies on test plugins built in tests/test_plugins/

@@ -20,7 +20,8 @@
 
 /// @file IntegrationPluginCacheCallbacks.cpp
 /// @brief RFC 0026 §11.3: the backend hands a plugin that exports hipdnnPluginSetCacheCallbacks
-/// a working cache table once per load, and never to a second plugin with the same name.
+/// a working cache table once per load, and never to a second plugin with the same name. It also
+/// reads each admitted engine's hipdnnEnginePluginGetEngineRevisions once at load (§7.1, §7.4).
 namespace
 {
 
@@ -31,6 +32,7 @@ struct Observed
 {
     uint32_t setCount = 0;
     int32_t roundTrip = -1;
+    uint32_t revisionQueries = 0;
 };
 
 Observed observe(const std::string& loadedPath)
@@ -41,7 +43,9 @@ Observed observe(const std::string& loadedPath)
         = library.requireSymbol<uint32_t (*)()>("hipdnnTestCacheCallbacksPluginGetSetCount");
     const auto getRoundTrip
         = library.requireSymbol<int32_t (*)()>("hipdnnTestCacheCallbacksPluginGetRoundTrip");
-    return {getSetCount(), getRoundTrip()};
+    const auto getRevisionQueries
+        = library.requireSymbol<uint32_t (*)()>("hipdnnTestCacheCallbacksPluginGetRevisionQueries");
+    return {getSetCount(), getRoundTrip(), getRevisionQueries()};
 }
 
 class IntegrationPluginCacheCallbacks : public ::testing::Test
@@ -101,6 +105,11 @@ TEST_F(IntegrationPluginCacheCallbacks, OnePluginPerNameGetsAWorkingTableOncePer
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "which an already-loaded plugin uses"))
         << "Expected a duplicate-name warning. Captured logs:\n"
         << recorder.getRecordedLogsAsString();
+
+    // Revisions are per engine, not per plugin name: both copies' engines are admitted, so
+    // each is asked once, at load, whether or not it got the table.
+    EXPECT_EQ(withTable.revisionQueries, 1U);
+    EXPECT_EQ(withoutTable.revisionQueries, 1U);
 }
 
 } // namespace

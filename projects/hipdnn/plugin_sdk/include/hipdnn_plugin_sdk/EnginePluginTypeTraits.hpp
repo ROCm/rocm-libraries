@@ -77,6 +77,25 @@ struct HasGetEngineName<
 };
 
 /**
+ * @brief Check for static getEngineRevisions method.
+ *
+ * Optional; see hipdnnEnginePluginGetEngineRevisions.
+ */
+template <typename T, typename = void>
+struct HasGetEngineRevisions : std::false_type
+{
+};
+
+template <typename T>
+struct HasGetEngineRevisions<
+    T,
+    std::void_t<decltype(T::getEngineRevisions(
+        std::declval<int64_t>(), std::declval<const char**>(), std::declval<const char**>()))>>
+    : std::true_type
+{
+};
+
+/**
  * @brief Validates that a container type meets all requirements.
  *
  * This function uses static_assert to provide clear error messages if
@@ -88,6 +107,7 @@ struct HasGetEngineName<
  *
  * Optional methods:
  * - static hipdnnPluginStatus_t getEngineName(int64_t, const char**)
+ * - static hipdnnPluginStatus_t getEngineRevisions(int64_t, const char**, const char**)
  */
 template <typename ContainerType>
 constexpr void validateContainerType()
