@@ -1027,6 +1027,14 @@ class GlobalWriteBatchWriter:
         self._emitLdsBarrierIfNeeded(targetModule, isSingleKernel)
         if not preamble:
           modDelta = self._modTileVectorDelta(targetModule, addrCalc, ldsAddrVgpr, dim)
+          if modDelta is not None:
+            # The delta is taken off again right behind this load.  The further
+            # loads of a batch whose vector width differs (modGwvw, below) are
+            # emitted later and would read the pair part's vector.  They exist
+            # for a vector along N only (its width is 1), which has no delta.
+            modTileRequire(self.parentWriter, self.ss.cfg.gwvw == gwvw or skipLoad,
+                           "the %s loads of a mod tile's rows are split over a batch (width %d of %d) and only the first is on the mod tile"
+                           % (ldName, gwvw, self.ss.cfg.gwvw))
           targetModule.add(self.parentWriter.addLdsLoad(self.kernel["ProblemType"]["ComputeDataType"], dataVec, ldsAddrVgpr, vecOffset, gwvw, comment=comment))
           if modDelta is not None:
             targetModule.add(VSubU32(dst=vgpr(ldsAddrVgpr), src0=vgpr(ldsAddrVgpr), src1=sgpr(modDelta[0]),
