@@ -28,13 +28,15 @@
  *
  * Caps inputs: Python asks _attention_bwd_caps for the atom (select_bwd_atom),
  * the wave size and legal wave counts (bwd_arch_caps, check_waves), the asm
- * MFMA mnemonic (mfma_asm_mnemonic), AGPR_ASM_TAIL_NOP,
- * ASM_MFMA_VALU_LEAD_WAIT_STATES and check_transpose_read. Until the caps
- * unit lands, BlockGemm takes those answers as an explicit
- * rocke_attn_bwd_gemm_caps_t, filled by the caller for (arch, dtype, atom_k).
- * block_gemm_init checks that caps->op is what select_bwd_atom could return
- * (a 16x16xatom_k, fp32-accumulating atom of the arch's catalog for the
- * dtype, of the caps wave size) and refuses any other atom.
+ * MFMA mnemonic (mfma_asm_mnemonic), AGPR_ASM_TAIL_NOP and
+ * ASM_MFMA_VALU_LEAD_WAIT_STATES. BlockGemm takes those answers as an
+ * explicit rocke_attn_bwd_gemm_caps_t, filled by rocke_attn_bwd_gemm_caps_fill
+ * for (arch, dtype, atom_k). block_gemm_init checks that caps->op is what
+ * select_bwd_atom could return (a 16x16xatom_k, fp32-accumulating atom of the
+ * arch's catalog for the dtype, of the caps wave size) and refuses any other
+ * atom. Where an answer is NULL (the Python lookup raises), the refusal asks
+ * the caps port again for the Python message. The transpose-read check goes
+ * through the frag port (load_frag_lds_tr16 asks check_transpose_read).
  *
  * Arrays: a Python list of lists is a rocke_attn_bwd_frags_t (v[r * cols + c]);
  * outputs are caller-allocated arrays of the documented size. Errors follow
@@ -72,7 +74,6 @@ typedef struct rocke_attn_bwd_gemm_caps
     const char* asm_mnemonic; /* mfma_asm_mnemonic; NULL: it raises      */
     int asm_tail_nop; /* AGPR_ASM_TAIL_NOP[atom_k]               */
     int asm_lead_wait; /* ASM_MFMA_VALU_LEAD_WAIT_STATES          */
-    bool has_tr_read_b64; /* check_transpose_read(arch, 64) passes   */
 } rocke_attn_bwd_gemm_caps_t;
 
 /* The caps answers of (arch, dtype, atom_k) from the caps port: op is

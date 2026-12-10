@@ -63,7 +63,6 @@ static void
     caps->n_legal_waves = mfma ? 4 : 3;
     caps->asm_tail_nop = 15; /* AGPR_ASM_TAIL_NOP (16 and 32) */
     caps->asm_lead_wait = 2; /* ASM_MFMA_VALU_LEAD_WAIT_STATES */
-    caps->has_tr_read_b64 = strcmp(arch, "gfx950") == 0;
     /* select_bwd_atom: dtype normalised (fp16 / f16 / bf16) */
     const char* dt = NULL;
     if(strcmp(dtype, "fp16") == 0 || strcmp(dtype, "f16") == 0)
@@ -1301,14 +1300,8 @@ static void probe_views(rocke_ir_builder_t* b, out_t* o, const cfg_t* c, rocke_v
             = strcmp(fr->storage, "k_outer") == 0 ? ROCKE_ATTN_BWD_K_OUTER : ROCKE_ATTN_BWD_K_INNER;
         rocke_value_t* x;
         if(tr16)
-            x = rocke_attn_bwd_load_frag_lds_tr16(b,
-                                                  &fc,
-                                                  &v,
-                                                  lane,
-                                                  c->dtype,
-                                                  caps.has_tr_read_b64,
-                                                  ivx(fr->mn0, c_rt),
-                                                  ivx(fr->k0, r_rt));
+            x = rocke_attn_bwd_load_frag_lds_tr16(
+                b, &fc, &v, lane, c->dtype, c->arch, ivx(fr->mn0, c_rt), ivx(fr->k0, r_rt));
         else
             x = rocke_attn_bwd_load_frag_lds(b,
                                              &fc,

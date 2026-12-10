@@ -101,7 +101,6 @@ rocke_status_t rocke_attn_bwd_gemm_caps_fill(const char* arch,
     out->wave_size = caps.wave_size;
     out->legal_waves = waves[slot];
     out->n_legal_waves = caps.n_legal_waves;
-    out->has_tr_read_b64 = caps.has_tr_read_b64;
     out->asm_lead_wait = ROCKE_ATTN_BWD_ASM_MFMA_VALU_LEAD_WAIT_STATES;
     out->asm_tail_nop = rocke_attn_bwd_agpr_asm_tail_nop(atom_k);
     /* the raising lookups answer NULL (their callers refuse it) */
@@ -243,12 +242,18 @@ bool rocke_attn_bwd_block_gemm_init(rocke_attn_bwd_block_gemm_t* g,
     const rocke_mma_op_t* op = caps->op;
     if(op == NULL)
     {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "no native 16x16x%d %s atom on %s",
-                        atom_k,
-                        dtype ? dtype : "None",
-                        arch);
+        /* select_bwd_atom raised: the caps port holds its message. */
+        rocke_attn_bwd_err_t err;
+        if(rocke_attn_bwd_select_atom(arch, dtype, atom_k, &err) == NULL)
+            rocke_i_set_err(b, err.code, "%s", err.msg);
+        else
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "caps answer has no atom for 16x16x%d %s on %s, but select_bwd_atom "
+                            "has one; fill the caps with rocke_attn_bwd_gemm_caps_fill",
+                            atom_k,
+                            dtype,
+                            arch);
         return false;
     }
     if(!caps_atom_ok(b, arch, dtype, atom_k, caps))
@@ -411,7 +416,7 @@ static rocke_value_t* load_one(rocke_ir_builder_t* b,
                                                  src->view,
                                                  lane,
                                                  g->dtype,
-                                                 g->caps.has_tr_read_b64,
+                                                 g->arch,
                                                  rocke_attn_bwd_iv_val(mn0),
                                                  rocke_attn_bwd_iv_int(k0));
     return rocke_attn_bwd_load_frag_lds(b,
@@ -728,12 +733,19 @@ bool rocke_attn_bwd_mma_agpr_asm_steps(rocke_ir_builder_t* b,
     const char* mnem = g->caps.asm_mnemonic;
     if(mnem == NULL)
     {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_VALUE,
-                        "no asm MFMA for atom K %d and %s on %s",
-                        g->atom_k,
-                        g->dtype,
-                        g->arch);
+        /* mfma_asm_mnemonic raised: the caps port holds its message. */
+        rocke_attn_bwd_err_t err;
+        if(rocke_attn_bwd_mfma_asm_mnemonic(g->arch, g->dtype, g->atom_k, &err) == NULL)
+            rocke_i_set_err(b, err.code, "%s", err.msg);
+        else
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "caps answer has no asm MFMA for atom K %d and %s on %s, but "
+                            "mfma_asm_mnemonic has one; fill the caps with "
+                            "rocke_attn_bwd_gemm_caps_fill",
+                            g->atom_k,
+                            g->dtype,
+                            g->arch);
         return false;
     }
     int nop = has_tail_nop ? tail_nop : g->caps.asm_tail_nop;
@@ -1304,14 +1316,30 @@ bool rocke_attn_bwd_check_relabel_grids(rocke_ir_builder_t* b,
         rocke_attn_bwd_block_gemm_wave_rows(consumer, w, &cl, &ch);
         if(pl != cl || ph != ch)
         {
-            rocke_i_set_err(
-                b, ROCKE_ERR_VALUE, "wave %d: producer columns differ from consumer rows", w);
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "wave %d: producer columns (%d, %d) differ from consumer rows (%d, %d) "
+                            "(grids (%d, %d) -> (%d, %d))",
+                            w,
+                            pl,
+                            ph,
+                            cl,
+                            ch,
+                            producer->grid_rows,
+                            producer->grid_cols,
+                            consumer->grid_rows,
+                            consumer->grid_cols);
             return false;
         }
         rocke_attn_bwd_block_gemm_wave_rows(producer, w, &pl, &ph);
         if(pl != 0 || ph != producer->m)
         {
-            rocke_i_set_err(b, ROCKE_ERR_VALUE, "wave %d does not own every producer row", w);
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "wave %d does not own every producer row (grid (%d, %d))",
+                            w,
+                            producer->grid_rows,
+                            producer->grid_cols);
             return false;
         }
     }

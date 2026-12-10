@@ -232,8 +232,7 @@ DqSpec dense_dq_validate(const DSpec& in, const std::string& arch)
      * rocke_attn_bwd_dense_dq_spec_init, or used without it. */
     DSpec spec = in;
     dense_dq_init(spec);
-    if(std::find(DENSE_BWD_ARCHS.begin(), DENSE_BWD_ARCHS.end(), arch) == DENSE_BWD_ARCHS.end())
-        throw ckc::ValueError("arch=" + py_repr(arch) + " not in " + py_tuple(DENSE_BWD_ARCHS));
+    check_dense_bwd_arch(arch.c_str());
     DqSpec dq;
     rocke_attn_bwd_err_t e;
     if(rocke_attn_bwd_validate_dq_spec(&spec.dq, arch.c_str(), &dq, &e) != ROCKE_OK)

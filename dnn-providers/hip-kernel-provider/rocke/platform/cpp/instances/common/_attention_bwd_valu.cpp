@@ -201,15 +201,15 @@ bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "stats_vec=%d not in (1, 2, 4)", width);
         return false;
     }
-    const rocke_layout_map_t* m = op ? op->dst.layout : NULL;
-    if(m == NULL || m->fn == NULL)
+    if(op == NULL)
     {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_NOTIMPL,
-                        "no verified C lane map for %s",
-                        op && op->op_id ? op->op_id : "(null)");
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "check_stats_vec_layout needs an MMA op, got NULL");
         return false;
     }
+    /* py: op.dst_layout() -- the catalog's refusal when the map is unverified */
+    const rocke_layout_map_t* m = rocke_mma_op_dst_layout(op, b);
+    if(m == NULL)
+        return false;
     const int n = m->frag_len;
     const int lanes = m->wave_size;
     /* the C fragment as host ints: [lane][slot] -> (row, col) */

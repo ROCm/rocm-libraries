@@ -33,10 +33,9 @@
  *   tr16_plan_address / _plan_coords    rocke_attn_bwd_tr16_plan_address / _plan_coords
  *   load_frag_lds_tr16                  rocke_attn_bwd_load_frag_lds_tr16
  *
- * Caps inputs: Python's load_frag_lds_tr16 asks _attention_bwd_caps
- * (check_transpose_read(arch, 64)); this port takes that answer as the
- * explicit `has_tr_read_b64` argument (the caller asks the caps port) and
- * does not ask the caps port itself.
+ * Caps inputs: load_frag_lds_tr16 asks the caps port
+ * (rocke_attn_bwd_check_transpose_read(arch, 64)), as Python's asks
+ * _attention_bwd_caps.check_transpose_read, so a refusal carries its message.
  *
  * emit_c_to_a rounds through _attention_bwd_valu.cast_dst_frag
  * (rocke_attn_bwd_cast_dst_frag), and slab_offset uses
@@ -358,14 +357,14 @@ bool rocke_attn_bwd_tr16_read_plan(rocke_ir_builder_t* b,
                                    const rocke_attn_bwd_frag_coords_t* coords,
                                    rocke_attn_bwd_tr16_read_plan_t* out);
 
-/* load_frag_lds_tr16. has_tr_read_b64 is check_transpose_read(arch, 64)'s
- * answer (true: legal). view NULL is the non-LdsView Python error. */
+/* load_frag_lds_tr16. arch is the gfx target check_transpose_read(arch, 64)
+ * is asked for. view NULL is the non-LdsView Python error. */
 rocke_value_t* rocke_attn_bwd_load_frag_lds_tr16(rocke_ir_builder_t* b,
                                                  const rocke_attn_bwd_frag_coords_t* coords,
                                                  const rocke_attn_bwd_lds_view_t* view,
                                                  rocke_value_t* lane,
                                                  const char* dtype,
-                                                 bool has_tr_read_b64,
+                                                 const char* arch,
                                                  rocke_attn_bwd_iv_t mn0,
                                                  rocke_attn_bwd_iv_t k0);
 
