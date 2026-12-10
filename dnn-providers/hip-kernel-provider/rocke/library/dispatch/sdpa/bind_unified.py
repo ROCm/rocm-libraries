@@ -215,7 +215,10 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
         return None
     bias = req.bias.tensor
     if bias.ragged_offset is not None:
-        return False, "bias: a ragged bias is not carried by the unified kernels"
+        return False, (
+            "bias: NOT_YET_IMPLEMENTED: a ragged bias is not carried by the unified "
+            "kernels (their bias address has no per-sequence offset)"
+        )
     if bias.dtype not in _BIAS_DTYPES:
         return False, (
             f"bias: the unified kernels take an f32 bias; {bias.dtype} cannot be "

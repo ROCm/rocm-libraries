@@ -169,7 +169,10 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
         if(s->kv_segments != 1)
             ROCKE_SPEC_FAIL(reason, cap, "use_additive_bias is not supported with kv_segments > 1");
         if(s->kv_storage_dtype != NULL)
-            ROCKE_SPEC_FAIL(reason, cap, "use_additive_bias is not supported with fp8 KV");
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV "
+                            "(no numeric test covers the pair)");
     }
     if(s->kv_storage_dtype != NULL)
     {

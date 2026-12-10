@@ -445,7 +445,10 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
             # is computed against a reference alone; no test computes the pair, so
             # it is refused until one does.
             if self.kv_storage_dtype is not None:
-                raise ValueError("use_additive_bias is not supported with fp8 KV")
+                raise ValueError(
+                    "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV "
+                    "(no numeric test covers the pair)"
+                )
         if self.kv_storage_dtype == "fp8e4m3":
             # First-cut fp8 KV lands on the default-grid, aligned contiguous builder.
             # The sync-dequant loader uses a plain in-bounds global load, so ragged /
