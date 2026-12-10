@@ -276,6 +276,14 @@ class TestScanSpec:
         assert not ok
         assert "workgroups per CU" in why
 
+    @pytest.mark.parametrize("min_occupancy", [0, -1])
+    def test_non_positive_min_occupancy_rejected(self, min_occupancy):
+        ok, why = is_valid_scan_spec(
+            KdaChunkScanSpec(min_occupancy=min_occupancy), arch=ARCH
+        )
+        assert not ok
+        assert "min_occupancy" in why and "positive" in why
+
     def test_head_v_must_match_wave_count(self):
         ok, why = is_valid_scan_spec(KdaChunkScanSpec(head_v=64), arch=ARCH)
         assert not ok

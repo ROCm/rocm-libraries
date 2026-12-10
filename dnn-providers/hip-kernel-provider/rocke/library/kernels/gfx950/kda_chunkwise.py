@@ -2802,6 +2802,8 @@ def is_valid_scan_spec(
             f"dec tile ({spec.head_k}) exceeds one guarded pass of "
             f"{4 * t.block_size} elements for block_size ({t.block_size})"
         )
+    if spec.min_occupancy <= 0:
+        return False, f"min_occupancy ({spec.min_occupancy}) must be positive"
 
     lds = spec.lds_bytes()
     budget = LDS_LIMIT // spec.min_occupancy

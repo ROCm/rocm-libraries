@@ -5,8 +5,8 @@
  * gfx942 chunkwise KDA kernel family (prep, fused, scan).
  *
  * Mirrors library/tests/parity/gfx942_kda_chunkwise_emit.py index-for-index:
- *   0..15  valid prep, fused, and scan configs
- *   16..49 invalid specs exercising every reachable refusal path
+ *   0..17  valid prep, fused, and scan configs
+ *   18..51 invalid specs exercising every reachable refusal path
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,53 +105,56 @@ static int make_case(long idx, kda_case_t* c)
         SCAN(15, s->head_k = 64; s->head_v = 128; s->tile.chunk = 32; s->tile.tile_atom_m = 32;
              s->tile.scan_atom_m = 32);
 
-        /* ---- 16..33: invalid prep specs ---- */
-        PREP(16, c->arch = "gfx950");
-        PREP(17, p->dtype = "fp16");
-        PREP(18, p->tile.tile_atom_m = 24);
-        PREP(19, p->tile.chunk = 64);
-        PREP(20, p->tile.chunk = 16; p->tile.tile_atom_m = 32);
-        PREP(21, p->head_k = 64; p->tile.chunk = 32; p->tile.tile_atom_m = 16;
-             p->tile.block_size = 128);
-        PREP(22, p->head_k = 24);
-        PREP(23, p->tile.chunk = 16; p->tile.pad_cb = -8);
-        PREP(24, p->tile.block_size = 128);
-        PREP(25, p->head_k = 64; p->tile.block_size = 384);
-        PREP(26, p->head_k = 32; p->tile.block_size = 256);
-        PREP(27, p->tile.solve_block = 4);
-        PREP(28, p->tile.solve_block = 12);
-        PREP(29, p->head_k = 16; p->tile.block_size = 32);
-        PREP(30, p->tile.pad_dk = 4);
-        PREP(31, p->tile.pad_c = 2);
-        PREP(32, p->tile.pad_cb = 4);
-        PREP(33, p->tile.chunk = 32; p->tile.tile_atom_m = 16; p->tile.scan_atom_m = 16);
+        /* ---- 16..17: additional valid block_size / min_occupancy configs ---- */
+        PREP(16, p->tile.block_size = 512);
+        SCAN(17, s->head_k = 64; s->head_v = 32; s->tile.block_size = 128; s->min_occupancy = 2);
 
-        /* ---- 34..41: invalid fused specs (plus scan partition check at 38) ---- */
-        FUSED(34, c->arch = "gfx950");
-        FUSED(35, f->overlay_lds = true);
-        FUSED(36, f->overlay_lds = true; f->prefetch_inputs = false);
-        FUSED(37, f->head_v = 128);
-        SCAN(38, s->head_k = 48; s->head_v = 128; s->tile.chunk = 32; s->tile.tile_atom_m = 16;
+        /* ---- 18..35: invalid prep specs ---- */
+        PREP(18, c->arch = "gfx950");
+        PREP(19, p->dtype = "fp16");
+        PREP(20, p->tile.tile_atom_m = 24);
+        PREP(21, p->tile.chunk = 64);
+        PREP(22, p->tile.chunk = 16; p->tile.tile_atom_m = 32);
+        PREP(23, p->head_k = 64; p->tile.chunk = 32; p->tile.tile_atom_m = 16;
+             p->tile.block_size = 128);
+        PREP(24, p->head_k = 24);
+        PREP(25, p->tile.chunk = 16; p->tile.pad_cb = -8);
+        PREP(26, p->tile.block_size = 128);
+        PREP(27, p->head_k = 64; p->tile.block_size = 384);
+        PREP(28, p->head_k = 32; p->tile.block_size = 256);
+        PREP(29, p->tile.solve_block = 4);
+        PREP(30, p->tile.solve_block = 12);
+        PREP(31, p->head_k = 16; p->tile.block_size = 32);
+        PREP(32, p->tile.pad_dk = 4);
+        PREP(33, p->tile.pad_c = 2);
+        PREP(34, p->tile.pad_cb = 4);
+        PREP(35, p->tile.chunk = 32; p->tile.tile_atom_m = 16; p->tile.scan_atom_m = 16);
+
+        /* ---- 36..43: invalid fused specs (plus scan partition check at 40) ---- */
+        FUSED(36, c->arch = "gfx950");
+        FUSED(37, f->overlay_lds = true);
+        FUSED(38, f->overlay_lds = true; f->prefetch_inputs = false);
+        FUSED(39, f->head_v = 128);
+        SCAN(40, s->head_k = 48; s->head_v = 128; s->tile.chunk = 32; s->tile.tile_atom_m = 16;
              s->tile.scan_atom_m = 32;
              s->tile.block_size = 256);
-        FUSED(39, f->head_v = 128; f->tile.chunk = 16; f->tile.tile_atom_m = 16;
+        FUSED(41, f->head_v = 128; f->tile.chunk = 16; f->tile.tile_atom_m = 16;
               f->tile.scan_atom_m = 32);
-        FUSED(40, f->head_k = 64; f->head_v = 64; f->tile.chunk = 32; f->tile.tile_atom_m = 16;
+        FUSED(42, f->head_k = 64; f->head_v = 64; f->tile.chunk = 32; f->tile.tile_atom_m = 16;
               f->tile.scan_atom_m = 16;
               f->prefetch_inputs = false;
               f->overlay_lds = false);
-        FUSED(41, f->tile.scan_atom_m = 24);
+        FUSED(43, f->tile.scan_atom_m = 24);
 
-        /* ---- 42..49: invalid scan specs ---- */
-        SCAN(42, c->arch = "gfx950");
-        SCAN(43, s->dtype = "f32");
-        SCAN(44, s->head_v = 128);
-        SCAN(45, s->tile.pad_dk = 4);
-        SCAN(46, s->tile.pad_cb = 4);
-        SCAN(47, s->min_occupancy = 2);
-        SCAN(48, s->min_occupancy = 0);
-        SCAN(49, s->min_occupancy = -1);
-
+        /* ---- 44..51: invalid scan specs ---- */
+        SCAN(44, c->arch = "gfx950");
+        SCAN(45, s->dtype = "f32");
+        SCAN(46, s->head_v = 128);
+        SCAN(47, s->tile.pad_dk = 4);
+        SCAN(48, s->tile.pad_cb = 4);
+        SCAN(49, s->min_occupancy = 2);
+        SCAN(50, s->min_occupancy = 0);
+        SCAN(51, s->min_occupancy = -1);
     default:
         return -1;
     }
@@ -167,7 +170,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..49> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..51> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";
