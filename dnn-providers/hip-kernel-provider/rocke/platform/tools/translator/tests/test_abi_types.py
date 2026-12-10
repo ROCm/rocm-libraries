@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 import pytest
-from trtest import FIXTURES, ROCKE, TR, Tr
+from trtest import ROCKE, TR, Tr, copy_fixture_library
 
 MODULE = "_attention_bwd_type_probe"
 HEADER = f"helper_rocke.instances.common.{MODULE}.h"
@@ -60,7 +60,7 @@ def probe(tmp_path_factory, clang_format):
     """The probe module's header, --analyze output and source."""
     root = tmp_path_factory.mktemp("abi_types")
     lib = root / "library"
-    shutil.copytree(FIXTURES / "library", lib)
+    copy_fixture_library(lib)
     (lib / "kernels" / "common" / f"{MODULE}.py").write_text(SOURCE)
     tr = Tr(lib)
     abi = root / "abi"

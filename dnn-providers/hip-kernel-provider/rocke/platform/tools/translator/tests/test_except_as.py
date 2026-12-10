@@ -12,7 +12,7 @@ import sys
 import textwrap
 
 import pytest
-from trtest import FIXTURES, ROCKE, TR, Tr
+from trtest import ROCKE, TR, Tr, copy_fixture_library
 
 MODULE = "_attention_bwd_exc_probe"
 
@@ -56,7 +56,7 @@ def probe(tmp_path_factory, clang_format):
     """The probe module translated against the fixture data: (analyze, cpp)."""
     root = tmp_path_factory.mktemp("exc")
     lib = root / "library"
-    shutil.copytree(FIXTURES / "library", lib)
+    copy_fixture_library(lib)
     (lib / "kernels" / "common" / f"{MODULE}.py").write_text(SOURCE)
     tr = Tr(lib)
     abi = root / "abi"
