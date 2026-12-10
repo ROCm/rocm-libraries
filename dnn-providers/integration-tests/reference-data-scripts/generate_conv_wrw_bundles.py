@@ -10,13 +10,15 @@ sweep under ``integration-test-bundles/<level>/``:
     ConvolutionWrw/Default                  wrw: dw = conv_wgrad(x, dy)
 
 The directory gets ``graph.template.json``, ``sweep.json`` and a
-``support.json`` (claims are harvested with ``--write-support-claims``, never
-written here; an existing sidecar keeps the claims of cases that still exist).
-The generator is deterministic. Every case carries a ``purpose`` (claim |
-probe) and the plan items it implements (``plan_items``). The level rules build
-the complete products; the trims declared in ``conv_wrw_plan.TRIMS`` are
-removed after case ids are assigned, so a trim never renames a surviving case.
-See ``docs/test-plans/convolution-wrw.md``.
+``support.json`` (claims are harvested with ``--write-support-claims``, and that
+harvest is outside the repository (ALMIOPEN-3231); existing sidecars of the
+same sweep in every level keep the claims of cases whose id still exists, so
+regenerating or moving a case between levels preserves its claims). The
+generator is deterministic. Every case carries a ``purpose`` (claim | probe |
+regression) and the sorted union of plan items it implements (``plan_items``).
+The level rules build the complete products; the trims declared in
+``conv_wrw_plan.TRIMS`` are removed after case ids are assigned, so a trim never
+renames a surviving case. See ``docs/test-plans/convolution-wrw.md``.
 
 Usage:
     generate_conv_wrw_bundles.py --bundle-dir <integration-test-bundles> [--report] [--dry-run]
@@ -32,6 +34,7 @@ import shutil
 import sys
 from collections import Counter
 from pathlib import Path
+from dataclasses import dataclass, field
 
 import conv_wrw_plan as P
 
@@ -204,7 +207,8 @@ def case_id(c):
     return "_".join(p for p in parts if p).lower()
 
 
-def sweep_case(c, cid):
+def sweep_case(item):
+    c, cid = item.case, item.id
     probe = P.probe_reasons(c)
     meta = {
         "format_version": 1,
@@ -212,7 +216,7 @@ def sweep_case(c, cid):
         "generator_version": "1",
         "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)",
         "operation": BUNDLE_OP,
-        "plan_items": list(c["ids"]),
+        "plan_items": item.plan_items(),
         "purpose": P.purpose(c),
         "size_class": c["size"],
         "seed": _seed(cid, "case"),
@@ -224,10 +228,16 @@ def sweep_case(c, cid):
     if c.get("src"):
         notes.append(c["src"])
     if c["size"] == "B":
-        notes.append(
-            "regression: the shape of the flaky split-K cases of "
-            "ROCm/rocm-libraries#8029 and #8030"
-        )
+        if "B1" in c["ids"]:
+            notes.append(
+                "regression: the 3D shape of the flaky split-K cases of "
+                "ROCm/rocm-libraries#8029 and #8030"
+            )
+        else:
+            notes.append(
+                "regression: 2D counterpart of the flaky 3D split-K shape of "
+                "ROCm/rocm-libraries#8029 and #8030"
+            )
     if notes:
         meta["notes"] = "; ".join(notes)
     total = sum(P.numel(d) * P.BYTES.get(t, 1) for d, _, t in tensor_specs(c).values())
@@ -378,9 +388,9 @@ class Builder:
 
 
 def core_cases(b):
-    """The wide set that quick used to hold: one class from each group on every
-    rank, and the probes. ``b`` is the quick-level builder, so the shapes are the
-    quick-level shapes. PR holds it."""
+    """The PR core set: one class from each group on every rank, and the probes.
+    ``b`` is the quick-level builder, so the shapes are the quick-level shapes.
+    Placed in PR (standard)."""
     cases = []
     add = cases.append
     P1 = P.PAIRS[0]  # (cf, fp32)
@@ -538,10 +548,23 @@ def rules(lv):
     return [c for c in cases if c is not None]
 
 
+@dataclass
+class Item:
+    """A case, its written id and the plan items of the duplicates merged into it."""
+
+    case: dict
+    id: str
+    merged: set = field(default_factory=set)
+
+    def plan_items(self):
+        return sorted(set(self.case["ids"]) | self.merged)
+
+
 def build():
     """All levels, cumulative-deduplicated: a graph appears in the lowest level
-    that holds it. Returns {level: [(case, id)]} and the dropped counts."""
-    seen = set()
+    that holds it, and the plan items of its duplicates merge into that case.
+    Returns {level: [Item]} and the dropped counts."""
+    seen = {}
     result = {}
     dropped = Counter()
     for lv, level in enumerate(P.LEVELS):
@@ -558,15 +581,18 @@ def build():
                 dropped[f"{level}: over ceiling"] += 1
                 continue
             key = P.canon(c)
-            if key in seen:
+            survivor = seen.get(key)
+            if survivor is not None:
+                survivor.merged.update(c["ids"])
+                dropped[f"{level}: duplicate graph (plan items merged)"] += 1
                 continue
-            seen.add(key)
-            out.append([c, case_id(c)])
-        counts = Counter(cid for _, cid in out)
+            item = Item(c, case_id(c))
+            seen[key] = item
+            out.append(item)
+        counts = Counter(item.id for item in out)
         for item in out:
-            c, cid = item
-            if counts[cid] > 1:
-                item[1] = f"{cid}_{P.short_hash(c)}"
+            if counts[item.id] > 1:
+                item.id = f"{item.id}_{P.short_hash(item.case)}"
         result[level] = out
     dropped.update(apply_trims(result))
     return result, dropped
@@ -579,7 +605,7 @@ def apply_trims(result):
     for level, items in result.items():
         keep = []
         for item in items:
-            t = P.trim(item[0], level)
+            t = P.trim(item.case, level)
             if t:
                 removed[f"{level}: trimmed {t}"] += 1
             else:
@@ -597,19 +623,18 @@ def dump(obj):
     return json.dumps(obj, indent=2, sort_keys=False) + "\n"
 
 
-def support_json(path, case_ids):
-    """The sidecar of a sweep. Claims are harvested, never written here: an
-    existing sidecar keeps the claims of cases that still exist."""
-    claims = (
-        {c for c in support_sidecar.load(path) if c.case in case_ids}
-        if path.exists()
-        else set()
-    )
-    return (
-        support_sidecar.render(path, claims)
-        if claims
-        else json.dumps({"claims": {}, "version": 1}, indent=2, sort_keys=True) + "\n"
-    )
+def support_json(bundle_dir, level, case_ids):
+    """The sidecar of a sweep. Claims are harvested, never written here: the
+    existing sidecars of the same sweep in every level keep the claims of cases
+    whose id still exists, so regenerating the bundles, or a case moving to
+    another level, does not erase a harvest. A sweep with no claims gets an
+    empty sidecar."""
+    claims = set()
+    for lv in P.LEVELS:
+        old = bundle_dir / lv / BUNDLE_OP / BUNDLE_NAME / "support.json"
+        claims |= {c for c in support_sidecar.load(old) if c.case in case_ids}
+    path = bundle_dir / level / BUNDLE_OP / BUNDLE_NAME / "support.json"
+    return support_sidecar.render(path, claims)
 
 
 def flat_keys(prefix, v, have):
@@ -629,8 +654,9 @@ def write_tree(result, bundle_dir, dry_run):
             continue
         rel = Path(level) / BUNDLE_OP / BUNDLE_NAME
         entries = []
-        for c, cid in items:
-            e = sweep_case(c, cid)
+        for item in items:
+            cid = item.id
+            e = sweep_case(item)
             have = set()
             for k, v in e["values"].items():
                 if k != "tensors":
@@ -643,7 +669,7 @@ def write_tree(result, bundle_dir, dry_run):
         files[rel / "graph.template.json"] = dump(tpl)
         files[rel / "sweep.json"] = dump({"version": 1, "cases": entries})
         files[rel / "support.json"] = support_json(
-            bundle_dir / rel / "support.json", {cid for _, cid in items}
+            bundle_dir, level, {item.id for item in items}
         )
     if dry_run:
         return files
@@ -667,27 +693,27 @@ def report(result, dropped):
         print(f"  {level:<14} {len(items):>6} {total:>8}")
     print("\nBy purpose and size class")
     for level, items in result.items():
-        pur = Counter(P.purpose(c) for c, _ in items)
-        sz = Counter(c["size"] for c, _ in items)
+        pur = Counter(P.purpose(item.case) for item in items)
+        sz = Counter(item.case["size"] for item in items)
         print(f"  {level:<14} {dict(pur)}  {dict(sorted(sz.items()))}")
     geo = {
         tuple(
-            c[k]
+            item.case[k]
             for k in ("rank", "n", "c", "k", "g", "ins", "f", "s", "d", "pre", "post")
         )
         for items in result.values()
-        for c, _ in items
+        for item in items
     }
     print(f"\nDistinct conv geometries: {len(geo)}")
     print("\nFLOP, bytes and reduction length A per case, max by level")
     for level, items in result.items():
         if items:
             print(
-                f"  {level:<14} max {max(P.flops(c) for c, _ in items) / 1e9:.3f} GFLOP, "
-                f"max {max(P.fp32_bytes(c) for c, _ in items) / (1 << 20):.1f} MiB, "
-                f"max A {max(P.accum_len(c) for c, _ in items):,}"
+                f"  {level:<14} max {max(P.flops(item.case) for item in items) / 1e9:.3f} GFLOP, "
+                f"max {max(P.fp32_bytes(item.case) for item in items) / (1 << 20):.1f} MiB, "
+                f"max A {max(P.accum_len(item.case) for item in items):,}"
             )
-    sigs = {P.signature(c) for items in result.values() for c, _ in items}
+    sigs = {P.signature(item.case) for items in result.values() for item in items}
     print(f"\nDistinct behaviour signatures: {len(sigs)}")
     if dropped:
         print("\nDropped:")

@@ -479,8 +479,10 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_conv_wrw_
 - Before it writes, it removes the `ConvolutionWrw` directories of all four levels and
   writes them again. Nothing else under the bundle directory changes.
 - It never creates a claim. A `support.json` keeps the claims of the case ids the
-  generator writes and drops every other claim; a sweep with no claims gets an
-  empty sidecar. Claims are harvested with `--write-support-claims`.
+  generator writes across every level's existing `ConvolutionWrw/Default/support.json`
+  (so moving a case between levels preserves its claims) and drops every other claim;
+  a sweep with no claims gets an empty sidecar. Claims are harvested with
+  `--write-support-claims`, and that harvest is outside the repository (ALMIOPEN-3231).
 - The fill recipes of `metadata.inputs` are keyed by tensor uid and follow the operand
   they are written for: dy is uid 1 and x is uid 2 in the wrw graph. The
   backward-data graph numbers its operands differently, so a recipe table is never
@@ -492,5 +494,8 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_conv_wrw_
 
 `tests/test_generate_conv_wrw_bundles.py` (CTest
 `hipdnn_conv_wrw_bundle_generator_python_tests`, pytest) fails when the checked-in
-sweeps differ from the generator output, when a case is illegal, when a fill recipe is
-keyed to the wrong operand, or when a value class could overflow its data type.
+sweeps differ from the generator output (or unexpected files sit under
+`ConvolutionWrw`), when a case is illegal or structural invariants fail, when a fill
+recipe is keyed to the wrong operand, when a value class could overflow its data type, or
+when any `ConvolutionWrw_Default` filter or `archs` entry in `MIOPEN_ENGINE.toml` is
+stale or invalid.

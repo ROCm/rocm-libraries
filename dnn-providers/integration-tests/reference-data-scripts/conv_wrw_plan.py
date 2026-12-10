@@ -11,8 +11,8 @@ This module is the machine-readable half of
 * the legality rules, which copy ``ConvolutionWgradNode::pre_validate_node``;
 * the wrw shape catalog (S, L, M, R, H, A, X) and the per-level ceilings;
 * the data types, value domains and the purpose rule;
-* the products that are generated and then trimmed (``TRIMS``), each with the
-  trigger that brings it back.
+* the products that are generated and then trimmed (``TRIMS``), based on the
+  unexecuted feature list (``UNEXECUTED_FEATURES``).
 
 The catalog is built around what wrw computes, not around the forward or
 data-gradient convolution. A dw element sums over the whole batch and every dy
@@ -24,8 +24,8 @@ these properties: how long the reduction is against how large the output is
 the stride against the filter (x elements no window reads), padding that reaches
 past the filter (dw taps that read only padding), and the channel counts. A
 case is a plain ``dict``; ``finalize`` resolves every default so that two
-spellings of one graph compare equal. There is no engine matrix; the engine
-evidence is ``TRIMS``.
+spellings of one graph compare equal. There is no engine matrix; the unexecuted
+feature evidence is ``UNEXECUTED_FEATURES`` (applied via ``TRIMS``).
 """
 
 from __future__ import annotations
@@ -40,12 +40,6 @@ from pathlib import Path
 # --------------------------------------------------------------------------
 
 LEVELS = ("quick", "standard", "comprehensive", "full")  # bundle directory names
-LEVEL_NAMES = {
-    "quick": "quick",
-    "standard": "PR",
-    "comprehensive": "nightly",
-    "full": "full",
-}
 
 RANKS = (1, 2, 3)  # core spatial ranks; 4 is a probe
 LAYOUTS = ("cf", "cl")  # channels-first, channels-last
@@ -261,10 +255,6 @@ def accum_len(c):
     return c["n"] * math.prod(outs(c))
 
 
-def dw_numel(c):
-    return numel(dw_dims(c))
-
-
 def fits(c, level):
     fl, by = CEILINGS[level]
     return (fl is None or flops(c) <= fl) and (by is None or fp32_bytes(c) <= by)
@@ -325,14 +315,19 @@ def pad_class(c):
 
 def empty_taps(c):
     """True when some filter tap reads only padding for every dy position: that
-    dw element is exactly 0 (the filter is larger than x, or padding reaches
-    past the image)."""
+    dw element is exactly 0 (the filter is larger than x, padding reaches past
+    the image, or every strided window skips past x)."""
+    out_dims = outs(c)
     for i in range(c["rank"]):
-        n_out = outs(c)[i]
+        n_out = out_dims[i]
+        ins_i = c["ins"][i]
+        pre_i = c["pre"][i]
+        s_i = c["s"][i]
+        d_i = c["d"][i]
         for r in range(c["f"][i]):
-            first = -c["pre"][i] + r * c["d"][i]
-            last = (n_out - 1) * c["s"][i] - c["pre"][i] + r * c["d"][i]
-            if last < 0 or first >= c["ins"][i]:
+            offset = -pre_i + r * d_i
+            o_first = max(0, (-offset + s_i - 1) // s_i)
+            if o_first >= n_out or offset + o_first * s_i >= ins_i:
                 return True
     return False
 
@@ -353,14 +348,6 @@ def a_class(c):
     (split-K, atomics) and use a different kernel for a short one."""
     a = accum_len(c)
     return "A<=1k" if a <= 1024 else ("A<=64k" if a <= 65536 else "A>64k")
-
-
-def channel_class(v):
-    if v in (1, 2, 3, 4):
-        return str(v)
-    if v % 8:
-        return "odd<16" if v < 16 else ("non8<=64" if v <= 64 else "non8>64")
-    return "8-32" if v <= 32 else ("40-256" if v <= 256 else ">256")
 
 
 def signature_channel(v):
@@ -721,12 +708,12 @@ LA_IDS = tuple(
     and s_kw.get("f") not in ("ins", "ins+2")
     and ranks != (4,)
 )
-# Quick and the PR core: one class from each group that every engine family meets.
+# PR core (used by core_cases in standard): one class from each group that every engine family meets.
 S_QUICK = ("S1", "S3", "S6", "S8", "S17", "S19", "S23", "S44", "S53")
 # Classes the feature probes rotate over: basics and stride. Channel, grouped,
 # depthwise, tiling and rank-specific classes (S32-S83) select the wrw kernel
 # itself, not a per-tensor feature, so a probe does not need them (plan section
-# 4.3, D3).
+# 4.3, P3).
 S_CROSSED = tuple(f"S{i}" for i in range(1, 32) if f"S{i}" in S_CLASSES) + (
     "S16a",
     "S16b",
@@ -1002,7 +989,7 @@ def corpus():
         return json.load(fh)
 
 
-R_SHAPES = {e["id"]: e for e in corpus()["cases"]} if CORPUS_FILE.exists() else {}
+R_SHAPES = {e["id"]: e for e in corpus()["cases"]}
 
 
 def shape_R(rid):
@@ -1024,13 +1011,14 @@ def r_source(rid):
 # --------------------------------------------------------------------------
 # Trimmed products (plan section 4.3). The level rules generate the complete
 # products; the generator then removes these cases, so the cases that remain
-# keep their ids, seeds and claims. The trim removes products no engine
-# executed on the measured architectures (plan section 4.5), and names the
-# trigger that brings its product back.
+# keep their ids, seeds and claims. The trim removes products whose features no
+# engine executed on the measured architectures (plan section 4.5);
+# ``UNEXECUTED_FEATURES`` is the evidence list and ``TRIMS`` records the
+# trimmed product.
 # --------------------------------------------------------------------------
 
-# Features no engine executed: remove one to bring back its pairing with every
-# S class in full.
+# Features no engine executed: remove one from this list to bring back its
+# pairing with every S class in full.
 UNEXECUTED_FEATURES = ("F13", "F19", "F35")
 
 TRIMS = {

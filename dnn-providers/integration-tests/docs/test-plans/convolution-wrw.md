@@ -2,10 +2,12 @@
 
 This plan lists every feature of convolution backward weights (wrw, weight
 gradient, `ConvolutionWrwAttributes`) that a complete test sweep must exercise,
-and how the sweep is spread across levels. It does not depend on any engine: the
-sweep describes the problem space, and each engine's support claims decide which
-cases it runs. Forward convolution and data gradient have their own plans
-([convolution-fwd.md](convolution-fwd.md), `convolution-bwd.md`).
+and how the sweep is spread across levels. The sweep describes the problem space
+and does not derive it from any engine; each engine's support claims decide which
+cases it runs. The places the plan rests on measured MIOpen runs are trim T11
+(§4.3) and §4.5–§4.6. Forward convolution has its own plan
+([convolution-fwd.md](convolution-fwd.md)), and data gradient has a forthcoming
+plan (`convolution-bwd.md`, open PR #16745).
 
 The plan follows [RFC 0022](../../../../projects/hipdnn/docs/rfcs/0022_PerOpTestPlans.md) (Per-Op Test Plans).
 See [the test-plans index](README.md) for the level definitions.
@@ -20,7 +22,7 @@ is against how large the output is (split-K and atomics), the filter shape
 no window reads), padding that reaches past the filter (dw taps that read only
 padding), and the channel counts. This plan's catalog is built from them (§2.1,
 §3) and from the corpus of wrw graphs real models run (§3.3). It does not reuse
-the data-gradient plan's shapes: a data-gradient case reduces over K and writes
+the forthcoming data-gradient plan's shapes (`convolution-bwd.md`, PR #16745): a data-gradient case reduces over K and writes
 C, so its small-batch layers are short reductions here.
 
 The bundles are **generated** from this plan. Nobody edits them by hand:
@@ -40,7 +42,10 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_conv_wrw_
 
 Every sweep case records the plan items it implements (`metadata.plan_items`),
 its `purpose` (§4.2) and its size class. A plan item names its cases with a
-filter on `plan_items`, and a case names its items.
+filter on `plan_items`, and a case names its items. When two candidates produce
+the same graph, the generator keeps the one from the lower level (or the
+earlier rule) and writes the sorted union of both candidates' plan items into
+its `plan_items`; its id and seed stay those of the kept candidate.
 
 The features come from the graph API:
 
@@ -88,7 +93,7 @@ Four quantities follow from the formula and drive both the kernels and the plan:
 - **Skipped x elements.** With stride s > filter f, or with a remainder
   `(in + pre + post − dilated f) % s ≠ 0`, some x elements lie in no window and
   never contribute. With a filter larger than x, or padding wider than the
-  dilated filter, a tap can read only padding for every dy position: that dw
+  dilated filter on an image smaller than the filter, a tap can read only padding for every dy position: that dw
   element is exactly 0 and the engine must write it.
 - **Padding reads.** At the border a tap sums fewer products than the
   interior; a case with no padding (`pad 0`) has none that read padding, so it
@@ -108,8 +113,10 @@ data, then the GPU reference, then the CPU reference). The GPU reference
 (`GpuConvolutionWrwPlan.hpp`) and the CPU reference
 (`CpuFpReferenceConvolution::wgrad`) both register x, dy, dw = fp32/fp32/fp32,
 fp16/fp16/fp16 and bf16/bf16/bf16 with fp32 compute, address every tensor
-through its own strides, take pre and post padding separately, and accept only
-`CROSS_CORRELATION`. A case the engine accepts and no oracle can judge
+through its own strides, take pre and post padding separately; only the GPU
+reference (`GpuConvolutionWrwPlan.hpp`) rejects `CONVOLUTION` (the CPU graph
+executor plan `cpu_graph_executor/detail/ConvolutionWrwPlan.hpp` ignores
+`conv_mode` and runs cross-correlation). A case the engine accepts and no oracle can judge
 **fails** ("no oracle can verify this bundle"), so oracle gaps show up as
 failures, not skips. In the tables, "GPU, CPU ref" means either reference can
 judge the feature, and the GPU reference is the one that runs.
@@ -135,9 +142,9 @@ generator never writes an illegal graph.
 | F8 | Stride against the filter | s = 1; f = s (windows tile x), f > s (windows overlap), f < s (x elements between windows are read by no tap); gcd(s, d) > 1; coprime s, d; per-dimension stride | GPU, CPU ref | Q |
 | F9 | Dilation | 1, 2, 3, 5, 12; per dimension | GPU, CPU ref | Q |
 | F10 | Padding reads | none (every product real); "same" (border taps sum fewer products); wider than the dilated filter (pad 4 and 8 on a 3-wide filter: border dy positions read only padding) | GPU, CPU ref | Q |
-| F11 | Asymmetric padding | pre 0 / post 1 and pre 1 / post 0 with a stride-2 even filter | GPU, CPU ref take pre and post separately; no reference test covers asymmetric wrw (I6) | PR (probe) |
+| F11 | Asymmetric padding | pre 0 / post 1 and pre 1 / post 0 with a stride-2 even filter | GPU, CPU ref take pre and post separately; GPU ref tests fp32/fp16/bf16 (`TestGpuConvWrwRefAsymPad*`, `ExecutePlanAsymmetricPadding`) and CPU ref tests fp32 (`ConvBwdWeightAsymmetricPadding`) | PR (probe) |
 | F12 | Output extent | dy spatial 1 (filter equal to x: A = N); dy larger than x (even filter, pad 1); x width at most 8 and 4; x 16×48 with a 5×5 filter; odd wide x (32×109); 1×1 x; extreme aspect 1×256. **Inferred dw dims are illegal** (frontend rejects them): a frontend unit test, not a sweep case. | GPU, CPU ref | PR |
-| F13 | `conv_mode` | `CROSS_CORRELATION`, `CONVOLUTION` | **none**: both references reject `CONVOLUTION` for wrw (I6) | PR (probe) |
+| F13 | `conv_mode` | `CROSS_CORRELATION`, `CONVOLUTION` | **none**: GPU ref declines `CONVOLUTION`; CPU graph ref ignores `conv_mode` and runs cross-correlation (I6) | PR (probe) |
 | F37 | dw taps no x reaches | a filter larger than x; padding wider than the dilated filter on an image smaller than the filter. The engine must write 0 there; the harness prefills outputs with a NaN sentinel, so an unwritten element fails. | GPU, CPU ref | PR |
 | F38 | Reduction length against output size | A from 1 to 2³¹ (§3.5): the dw output from one element (A 4.2 million) to 1.05 million (A 1); every class of §3.1 under a long reduction (§3.2) | GPU, CPU ref | Q (A 4,096), N (A to 4.2 million), F (A to 16.8 million; 2³¹ as a probe) |
 
@@ -168,7 +175,7 @@ Fill recipes are `free` (uniform in [lo, hi]) and `fixed`, per tensor in
 `metadata.inputs`, each with its own seed. **A recipe belongs to an operand and
 is keyed by that operand's uid** (dy 1, x 2): `conv_wrw_plan.value_recipes`
 states them by role and the generator maps the roles to the wrw graph's uids.
-The data-gradient graph numbers its operands differently (uid 2 is w there), so
+The forthcoming data-gradient graph (`convolution-bwd.md`, PR #16745) numbers its operands differently (uid 2 is w there), so
 a recipe table is never copied between the two. Every generated case sets its
 fills: dy and x are uniform in [−1, 1] by default, so sums cancel.
 
@@ -176,7 +183,7 @@ fills: dy and x are uniform in [−1, 1] by default, so sums cancel.
 |---|---|---|---|---|
 | F21 | Input distribution | uniform [−1, 1]; **zero** (dy 0, x uniform: dw must be exactly 0); **const** (dy = x = 1: dw counts the products that read x, so a wrong tap or a dropped part of a split reduction is an integer error; only where A stays inside the data type); **positive** (dy and x uniform in [0, a], a = min(1, √(0.4 · max / A)): the sum cannot cancel and grows with A, which exposes accumulation error and overflow of partial sums; only up to A 2²⁰, see §3.5); **large** (uniform in [0, a], a = √(½ · max / A): outputs sit near the data type's maximum); **tiny** (fp32 and bf16 ±1e-15, fp16 ±0.3: small, and far enough above the type's smallest normal number that almost no product falls below it; a kernel that flushes sub-normal products to zero differs from the reference by a few percent per element, which no tolerance can grade) | GPU, CPU ref | PR |
 | F22 | Special values | NaN and ±Inf in dy or x | needs I4 and a matching-infinities validator | — |
-| F23 | Accumulation length | A from 1 (outer product) to 16.8 million in a normal case (§3.5); with positive fills at every A of the ladder | GPU, CPU ref | N |
+| F23 | Accumulation length | A from 1 (outer product) to 16.8 million in a normal case (§3.5); with positive fills on the ladder up to A 2²⁰ (A1–A4, A6, A7, A10, A11; A5, A8, A9 are excluded — see §3.5) | GPU, CPU ref | N |
 | F24 | Determinism | bitwise-identical repeats when a deterministic plan is requested; wrw kernels that split the reduction with atomics are not deterministic otherwise | C++ test (I5) | — |
 
 ### 2.5 Fusions
@@ -185,7 +192,7 @@ No pointwise fusion is in this plan. The MIOpen plugin builds `ConvolutionWrw`
 as a single node (`MiopenConvPlanBuilder`, `ConvWrwPlan`), no other engine
 registers a wrw plan, and the references only judge the single node.
 A fused wrw sweep would be all `unclaimed` probes that no engine executes. The
-forward and data-gradient plans carry fused topologies for engines that fuse
+forward and forthcoming data-gradient (`convolution-bwd.md`, PR #16745) plans carry fused topologies for engines that fuse
 them; when an engine fuses wrw (for example a gradient scale or an accumulate
 `dw + dw_prev` after the wrw node, or an activation backward before it), add a
 topology to `conv_wrw_plan.py` and a bundle directory `ConvolutionWrwPointwise`
@@ -388,13 +395,15 @@ LA*n* puts the long reduction under the classes that select a kernel:
 | 3D | 4 | 8 | 8 | 32³ | 131,072 |
 
 An LA class keeps the filter, stride, dilation, padding, channel and group values
-of S*n* and takes this base's batch and image. A class that fixes the batch or
-the extent itself (S7, S13, S14, S18, S65–S72, S74, S75, S76) has no LA form.
+of S*n* and takes this base's batch and image. Twenty-six S classes are excluded from
+`LA_IDS` because they fix the batch or the extent themselves or are 4D (`S7, S8,
+S13, S14, S18, S22, S38, S51, S60–S62, S64–S72, S74–S76, S88–S90`).
 The generator halves N until the case fits the nightly ceiling and keeps the case
 only when A is still at least 65,537, because a long reduction is the point:
 `conv_wrw_plan.LA_MIN`. A stride-2 class reaches A 100,352 after one halving;
-a class with many channels (S34, S48) halves to a shorter reduction and drops.
-66 classes have an LA form in some rank; 97 cases at nightly.
+five classes in `LA_IDS` (`S21, S24, S31, S34, S48`) yield no case at any rank
+because halving drops A below `LA_MIN` (for example many channels in S34, S48).
+Of the 66 classes in `LA_IDS`, **61** classes yield an LA case (97 cases at nightly).
 
 ### 3.3 Model (M) and corpus (R)
 
@@ -422,7 +431,9 @@ training step (the reduction is over it):
 `workload=corpus`, `operation=convolution`, `direction=wgrad`): 2,444 unique wrw
 geometries recorded from live training runs of 31 models in 8 families
 (classification 906, detection 478, diffusion 393, audio 180, video 177,
-segmentation 159, 3-D medical 114, super-resolution 48). What they use:
+segmentation 159, 3-D medical 114, super-resolution 48; some corpus graphs belong
+to more than one model family, so the per-family counts sum to 2,455 across the
+2,444 unique wrw geometries). What they use:
 
 | Property | Corpus share |
 |---|---|
@@ -497,7 +508,7 @@ corners.
 | A10 | 2D, N 1, C = K 256, 4², 3×3 | 16 | 589,824 |
 | A11 | 2D, N 1, C = K 1024, 1², 1×1 | 1 | 1,048,576 (an outer product) |
 
-The positive fills (F21) run on the ladder up to A 2²⁰ (A1–A4, A6, A7; A5 and above
+The positive fills (F21) run on the ladder up to A 2²⁰ (A1–A4, A6, A7, A10, A11; A5, A8 and A9
 are left out): the GPU reference sums a dw element in one thread, sequentially in
 fp32, and for 4.2 million products in [0, 1] that sum stagnates, 1.9 × 10⁻³ below the
 exact sum (§6). The error is the oracle's, not the engine's.
@@ -537,14 +548,14 @@ exact sum (§6). The error is the oracle's, not the engine's.
 | Feature group | quick | PR | nightly | full |
 |---|---|---|---|---|
 | Shape size | ≤ 20 MFLOP | ≤ 200 MFLOP (+3 M) | ≤ 8 GFLOP | unbounded |
-| Plain core | S3 on 2D (fp32 channels-first, fp16 channels-last), S17 on 2D (bf16), S3 on 3D (fp32 channels-last), S1 (bf16 channels-last), S53 (fp16), S44 (fp32) on 2D | the quick set on every rank (S1, S3, S6, S8, S17, S19, S23, S44, S53, pair rotated) and every S class × rank once, pair rotated | every S class × every pair of its rank; L × 2 pairs; LA × 1 pair | L × every pair; LA × 2 more pairs |
+| Plain core | S3 on 2D (fp32 channels-first, fp16 channels-last), S17 on 2D (bf16), S3 on 3D (fp32 channels-last), S1 (bf16 channels-last), S53 (fp16), S44 (fp32) on 2D | the PR core set on every rank (`S_QUICK`: S1, S3, S6, S8, S17, S19, S23, S44, S53, pair rotated) and every S class × rank once, pair rotated | every S class × every pair of its rank; L × 2 pairs; LA × 1 pair | L × every pair; LA × 2 more pairs |
 | Rejection probes | — | `CONVOLUTION` per rank; asymmetric pad (S10); fp8 and double; 6 extra types; 5 mixed pairs | × core | asymmetric padding, mixed layouts, strides, mixed types and values × every S class of S1–S31; `CONVOLUTION`, extra types and override shape stay at nightly's × core (T11) |
 | F15, F16 | — | 1 case each | rank × dtype, 2 mixes and 3 stride kinds | paired with every S class of S1–S31 |
 | F19, F20 | — | each extra type and mixed pair once | × rank × layout | F20 paired with every S class of S1–S31; F19 — (T11) |
 | F21 values | uniform | + zero, const, positive, large, tiny | × rank × dtype; positive × the A ladder | × core; × every S class of S1–S31 |
 | F35 | — | 1 case | × rank × dtype | — (T11) |
 | H hazards | — | each H once (2D) | each H × every pair (2D); 1D, 3D × 2 pairs | — |
-| Reduction ladder (A) | A1 | A2, A10, A11 | A1–A7, A10, A11 × every pair; positive fills on A1–A4, A6, A7 | A8, A9 × every pair |
+| Reduction ladder (A) | A1 | A2, A10, A11 | A1–A7, A10, A11 × every pair; positive fills on A1–A4, A6, A7, A10, A11 | A8, A9 × every pair |
 | Regression (B) | — | B1, B2 × every pair | — | — |
 | Model (M) | — | M1, M4, M11 | M1–M12 × every pair of its rank | — |
 | Corpus (R) | — | 41 graphs | 72 graphs | 69 graphs |
@@ -583,9 +594,9 @@ A case is a **regression** when it is a B shape (§3.5); it is a **probe** when 
 | Hazard | every H shape; X3 (F18) |
 
 Everything else is a `claim`: ranks 1–3, both layouts, fp32, fp16 and bf16, and
-the S, L, LA, M, R, A and X1, X2, X4, X5 shapes. There are no `regression` cases
-yet; each escaped wrw bug's reproducer will land in the lowest level that can
-afford it.
+the S, L, LA, M, R, A and X1, X2, X4, X5 shapes. The 12 B1 and B2 cases (§3.5)
+are `regression` cases in PR; each further escaped wrw bug's reproducer lands in
+the lowest level that can afford it.
 
 ### 4.3 Products deliberately not run
 
@@ -597,11 +608,11 @@ covers the same risk instead, and what brings them back.
 
 | Id | Product not run | Why it adds little | Covered instead by | Add it back when |
 |---|---|---|---|---|
-| D2 | Every extra data type, mixed pair, `CONVOLUTION` mode, mixed layout and non-packed stride × every S class × every layout and dtype | A data type, mode or layout changes kernel selection per tensor, visible on any geometry. | Each × rank × layout or dtype in nightly; each mixed pair, layout mix and stride kind paired with every S class of S1–S31 once in full. | An engine claims the type or mode, or a layout bug needs a geometry feature. |
-| D3 | The kernel-selecting classes S32–S90 crossed with the feature probes | These classes select the wrw kernel itself; a per-tensor feature does not depend on which one runs. | Each class in plain wrw from PR up, over every pair in nightly, at L size and under a long reduction (LA) in nightly and full. | A defect needs a feature together with one of these classes. |
-| D4 | Hazard shapes × every layout and dtype in 1D and 3D | Hazards act on C, K, N, G and extent; layout and dtype multiply compile work, not hazard cover. | 2D × every pair; 1D and 3D × two pairs (nightly). | A hazard depends on rank. |
-| D5 | Three-way products | Pairwise cover catches most interaction faults; the corpus R set adds the real three-way combinations. | All-pairs (§4); R. | A three-way fault is found: add that triple. |
-| D6 | The reduction ladder × every S class | The ladder fixes the channels and filter and varies A, so a failure points at A. The classes under a long reduction are the LA forms. | A × every pair, positive fills over the ladder (nightly), LA (nightly, full). | A defect needs a long reduction with a class that has no LA form. |
+| P2 | Every extra data type, mixed pair, `CONVOLUTION` mode, mixed layout and non-packed stride × every S class × every layout and dtype | A data type, mode or layout changes kernel selection per tensor, visible on any geometry. | Each × rank × layout or dtype in nightly; each mixed pair, layout mix and stride kind paired with every S class of S1–S31 once in full. | An engine claims the type or mode, or a layout bug needs a geometry feature. |
+| P3 | The kernel-selecting classes S32–S90 crossed with the feature probes | These classes select the wrw kernel itself; a per-tensor feature does not depend on which one runs. | Each class in plain wrw from PR up, over every pair in nightly, at L size and under a long reduction (LA) in nightly and full. | A defect needs a feature together with one of these classes. |
+| P4 | Hazard shapes × every layout and dtype in 1D and 3D | Hazards act on C, K, N, G and extent; layout and dtype multiply compile work, not hazard cover. | 2D × every pair; 1D and 3D × two pairs (nightly). | A hazard depends on rank. |
+| P5 | Three-way products | Pairwise cover catches most interaction faults; the corpus R set adds the real three-way combinations. | All-pairs (§4); R. | A three-way fault is found: add that triple. |
+| P6 | The reduction ladder × every S class | The ladder fixes the channels and filter and varies A, so a failure points at A. The classes under a long reduction are the LA forms. | A × every pair, positive fills over the ladder (nightly), LA (nightly, full). | A defect needs a long reduction with a class that has no LA form. |
 
 **Measured trims (applied after case ids are assigned, `conv_wrw_plan.TRIMS`).**
 The cases that remain keep their ids, seeds and claims, and undoing a trim
@@ -610,24 +621,33 @@ from any level. F11, F15, F16 and F20 are never trimmed.
 
 | Id | Product not run | Cases | Why it adds little | Covered instead by | Add it back when |
 |---|---|---|---|---|---|
-| T11 | F13, F19 and F35 paired with every S class in full | 240 | No engine executed them, and no reference can judge F13 or F19 (§6). | Each × core in nightly (F13 18, F19 108, F35 9). | An engine executes the feature: remove it from `UNEXECUTED_FEATURES`; for F13 and F19 the reference fixes of §6 must land too. |
+| T11 | F13, F19 and F35 paired with every S class in full | 240 | No engine executed them, and no reference can judge F13 or F19 (§6). | Each × core in PR and nightly (F13 19 [3 PR + 16 nightly], F19 36 [6 PR + 30 nightly], F35 9 [1 PR + 8 nightly]). | An engine executes the feature: remove it from `UNEXECUTED_FEATURES`; for F13 and F19 the reference fixes of §6 must land too. |
 
+**Deviations from RFC 0022.**
+
+| Id | RFC rule | This plan | Why | Tracked |
+|---|---|---|---|---|
+| D1 | §6: each rejection an engine can see is an `expected_rejection` bundle | The invalid problems of §2.7 are frontend unit tests; no `ConvolutionWrw` sweep holds an `expected_rejection` case. The harness never calls the frontend's `validate()`, so an engine that accepts one of these graphs is not caught by a bundle. | The bundle flag landed after the plan's sweeps; the engine-visible rules need choosing and confirming first. | ALMIOPEN-3232 |
+| D2 | §12.3: precision uplift is the default for low-precision golden data | fp16 and bf16 golden data use matched precision (fp32 accumulation, rounded to the io type) (§5) | It matches the engines' accumulation contract and keeps the calibrated tolerance tighter than the op default of 0.1. | ALMIOPEN-3230 |
+| D3 | §10: `quick` covers all 18 core cells and a rejection probe | `quick` is an 8-case smoke set covering 7/18 core cells and 0 probes; PR holds the full 18-cell matrix and probes. | Keeps `quick` fast (~3.5 s on gfx942) while PR enforces full core coverage. | By design |
+| D4 | §4.2: the sweep does not depend on any engine | Trim T11 (§4.3) and §4.5–§4.6 rest on measured MIOpen runs. | Avoids running 240 unexecuted decline-only full cases while remaining reversible via `UNEXECUTED_FEATURES`. | By design |
 ### 4.4 Cost
 
 | Estimate | Value |
 |---|---|
-| FLOP per case | quick ≤ 19 M, PR ≤ 1.9 G (M1), nightly ≤ 7.4 G, full 116 G (X2) |
+| FLOP per case | quick ≤ 19 M, PR ≤ 1.9 G (M4, 1.888 GFLOP vs M1 1.850 GFLOP), nightly ≤ 7.4 G, full 116 G (X2) |
 | Reduction length A | quick ≤ 4,096, PR ≤ 100,352, nightly ≤ 4.2 million, full 16.8 million, and 2.1 billion (X3) |
 | Oracle | GPU reference; no case of the measurement runs below used the CPU reference. The GPU reference sums one dw element in one thread, so a long reduction into a small output is its slowest case: the two X3 cases take about 7 minutes each. |
 | Compile and solver search | paid once per unique shape on a cold cache |
 | Device memory | X3 ≈ 8.6 GB of inputs (`minimum_vram_mb` is set on those cases); X1 and X5 ≈ 0.4 GB |
-| Run time, serial, trimmed set | gfx90a (MI250): quick 37 s, PR 2.8 min, nightly 14 min, full 27 min (half of it X3); gfx942 (MI325X): quick 24 s, PR 1.9 min, nightly 10 min, full 18 min |
+| Run time, serial | Initial chunked untrimmed cold-cache run: gfx90a (MI250) ~44.4 min (quick 37 s, PR 2.8 min, nightly 14 min, full 27 min), gfx942 (MI325X) ~30.3 min (quick 24 s, PR 1.9 min, nightly 10 min, full 18 min); single-process gfx942 trimmed/skipped set: quick ~3.5 s, PR ~36 s, nightly ~2.4 min, full ~5 min (both X3 skipped) |
 
 ### 4.5 Measured run
 
 **Which cases execute.** T11 comes from a serial run (one test process at a time,
-chunks of 100 tests per process) of all 3,821 cases the level rules generate
-(trimmed products included), with the MIOpen plugin, the only engine that runs wrw
+chunks of 100 tests per process) of the complete pre-trim generated set (3,818
+cases at HEAD: 3,578 kept + 240 trimmed by T11; 3,821 before dropping the three
+A5 positive-fill cases), with the MIOpen plugin, the only engine that runs wrw
 today, with the engine TOML's wrw tolerance tables (§6):
 
 | Architecture | OK | Skipped | Failed | Wall time |
@@ -637,8 +657,10 @@ today, with the engine TOML's wrw tolerance tables (§6):
 
 - Every skip is a probe the plugin declines ("does not support this graph"). F11
   (asymmetric padding), F13, F15 (mixed layouts), F19, F20 and F35 never executed on
-  either architecture. F16 executes for the channels-first cases (53 of 109) and is
-  declined for every channels-last one. Among the plain cases the plugin declines the
+  either architecture. F16 has 109 cases (56 channels-first and 53 channels-last);
+  MIOpen executes the 53 non-asymmetric channels-first cases (the other 3
+  channels-first cases sit on asymmetric shapes S10 and S11) and declines every
+  channels-last one. Among the plain cases the plugin declines the
   asymmetric classes S10, S11, L10, L11, LA10 and LA11 and the 4D class S76.
   Everything else of §3 executed on both: every plain wrw class, B1 and B2, the whole
   ladder, the corpus, the L and LA forms, and X1 to X5.
@@ -650,28 +672,49 @@ today, with the engine TOML's wrw tolerance tables (§6):
   A 4.2 million, where the reference is wrong (§6); the ladder's positive fills now
   stop at A 2²⁰.
 - The other eight gfx90a failures are one defect class, ALMIOPEN-3564: bf16
-  channels-first 2D 3×3 outputs that are wrong on some runs (H3, H4, H5, M9), and
-  fp32 2D 3×3 outputs about 1,000 float roundings off in multipass Winograd and
-  assembly implicit-GEMM solvers (L36, L38, L79, R065). They vary with the input
-  seed: four runs with different seeds failed 9, 10, 10 and 10 cases in total, 15
-  different cases of this class among them.
+  channels-first 2D 3×3 outputs where M9 failed in MIOpen's multipass Winograd
+  solver (0.28–0.32 sigma off) and the other bf16 NCHW 3×3 cases (H3, H4, H5,
+  etc.) failed in assembly implicit-GEMM on some runs, plus fp32 2D 3×3 and 5×5
+  outputs about 1,000 float roundings off in multipass Winograd (L36, L38, L79,
+  R065, etc.) while assembly implicit-GEMM outputs on those shapes were at float
+  roundoff (≤ 3.2e-6 sigma). They vary with the input seed: four runs with
+  different seeds failed 9, 10, 10 and 10 cases in total, 15 different cases of
+  this class among them.
 - Every executed case was judged by the GPU reference (`[ VERIFIER ] gpu_ref`).
 
 **The current set.** The 3,578 cases of the bundles, serial, with the engine TOML. The
-`[[test_skips]]` entries are 37 gfx90a cases of ALMIOPEN-3564 (23 shapes: 15 seen
-failing and 8 more the ticket names, and the value variants of the S2 and S3 shape; 16
-are claim cases) and the X3 case of ALMIOPEN-3571 (fp16 channels-first, on both
-architectures):
+`[[test_skips]]` entries are **33** `gfx90a` cases of ALMIOPEN-3564 (24 bf16
+cases across 14 shapes including plain and the 5 F21 variants of S2 and S3 —
+excluding unrelated S3 probes `s3_f13`, `s3_f16fast`, `s3_f16plane`, and `s3_f35`
+— plus 9 fp32 shapes; 16 are claim cases) and **2** `X3` cases of ALMIOPEN-3571
+(`fp16_cf` on gfx90a and gfx942, and `bf16_cl` on gfx942 — both unclaimed probes
+returning 0 for >2³¹ elements).
+
+Three scoped `[[tolerance_overrides]]` entries (temporary until nonzero-mean wrw
+tolerance modeling lands in ALMIOPEN-3767; related split-K partial-sum rounding
+in ALMIOPEN-3380) cover the 8 nonzero-mean split-K probes: 6 comprehensive
+`fp16_cf` A-ladder `F21positive` probes (`a1`–`a4`, `a6`, `a7`) at `rtol = 0.05`,
+`a7_f21positive` `bf16_cf` at `rtol = 0.10`, and `s31_f21large` `bf16_cl` at
+`rtol = 0.03` (all `atol = 0.0`).
 
 | Architecture | OK | Skipped | Failed | Wall time |
 |---|---|---|---|---|
-| gfx90a (MI250) | 3,051 | 527 | 0 | 38 min |
-| gfx942 (MI325X) | 3,086 | 492 | 0 | 26 min |
+| gfx90a (MI250, prior run) | 3,051 | 527 | 0 | 38 min |
+| gfx942 (MI325X) | 3,085 | 493 | 0 | ~5 min full / ~9 min total |
+
+(The `gfx90a` row is from the prior run before narrowing the `s3_*` wildcard and
+adding the `X3` `bf16_cl` skip; the `gfx942` row counts 2,613 confirmed claims +
+472 passing probes/regressions = 3,085 OK, and 491 plugin-declined + 2
+ALMIOPEN-3571 skips = 493 Skipped.)
 
 Claims are harvested from two earlier runs of the same cases on other input seeds: a
 case is claimed for an architecture when it is a `claim` or `regression` case and
 passed on both seeds there. That gives 2,597 claims on gfx90a (linux) and 2,613 on
-gfx942 (linux). The 16 gfx90a claim cases the TOML skips are not claimed there.
+gfx942 (linux); that `--write-support-claims` harvest that filters out probes is
+outside the repository (ALMIOPEN-3231). The 16 gfx90a claim cases the TOML skips
+are not claimed there. Restoring dropped `ConvolutionWrw` claims on other
+architectures (`gfx950`, RDNA, Windows `gfx1151`, and `MIOPEN_ENGINE_DETERMINISTIC`)
+is tracked under ALMIOPEN-3233.
 
 ### 4.6 The deterministic engine
 
@@ -706,15 +749,15 @@ PyTorch on CPU (`torch.nn.grad.conv{1,2,3}d_weight`) and record `forward_source`
 | Id | Graph | Case | Criterion | Level |
 |---|---|---|---|---|
 | G1 | wrw | 2D NCHW fp32, S3 | G-A baseline | quick |
-| G2 | wrw | 1D NLC fp16, S17 (stride 2) | G-A baseline | PR |
-| G3 | wrw | 3D NCDHW bf16, S3 | G-A baseline | PR |
-| G4 | wrw | 2D NHWC fp16, S1 (1×1) | G-A baseline | PR |
-| G5 | wrw | 3D NDHWC fp32, S17 | G-A baseline | PR |
-| G6 | wrw | 1D NCL bf16, S49 (grouped) | G-A baseline | PR |
+| G2 | wrw | 1D NLC fp16, S17 (stride 2) | G-A baseline | nightly |
+| G3 | wrw | 3D NCDHW bf16, S3 | G-A baseline | nightly |
+| G4 | wrw | 2D NHWC fp16, S1 (1×1) | G-A baseline | nightly |
+| G5 | wrw | 3D NDHWC fp32, S17 | G-A baseline | nightly |
+| G6 | wrw | 1D NCL bf16, S49 (grouped) | G-A baseline | nightly |
 | G7 | wrw, `CONVOLUTION` mode | 2D NCHW fp32, S3 | G-B oracle gap (F13) | PR |
 | G8 | wrw | 2D NCHW fp32, S10 (pre 0, post 1) | G-C asymmetric padding convention | PR |
 | G9 | wrw | 2D NCHW fp32, S14 (filter larger than x) | G-C: dw taps no x reaches are 0 (F37) | PR |
-| G10 | wrw | 2D NCHW fp32, S13 (filter equal to x, A = N) | G-D: shortest reduction | PR |
+| G10 | wrw | 2D NCHW fp32, S13 (filter equal to x, A = N) | G-D: shortest reduction | nightly |
 | G11 | wrw | 2D NCHW fp32, A5 (A 4.2 million into one element) | G-D: long accumulation | nightly |
 
 Eleven cases, each also a live sweep case. **The generator
@@ -733,7 +776,7 @@ reference fix lands. Storage is `golden/<case-id>/tensors.dvc` beside the sweep.
 |---|---|
 | Verification | `auto`: golden → GPU reference → CPU reference. For wrw the GPU reference judges every executed case (§4.5); the CPU reference is the fallback where the GPU one declines, and golden data takes precedence once it exists. |
 | Tolerance | The convolution dynamic tolerance ([Tolerances](../tolerances.md), "Backward data and backward weights"): a statistical band whose reduction length is `K = N × dy volume` (this plan's A), with the test SDK's wrw allowance and the engine's own in `[conv_wrw_tolerance.<type>]` of its TOML. The per-op default (`TestTolerances.hpp` `conv::getToleranceWrw`, used as atol and rtol) does not apply to a long reduction: the absolute error between two correct implementations grows with A, so a static value passes the short reductions and fails the long ones. An engine's allowance is calibrated from observed error and never loosened to make a case pass. |
-| Support claims | Enforced. Only `claim` and `regression` cases are recorded (§4.2). |
+| Support claims | Enforced. Only `claim` and `regression` cases are recorded (§4.2); the `--write-support-claims` harvest that filters out probes is outside the repository (ALMIOPEN-3231), and re-harvesting dropped claims on other architectures is tracked under ALMIOPEN-3233. |
 
 These features need reference or harness work before their cases can be judged
 or run. The generator emits their cases now; they are unclaimed until the work
@@ -741,13 +784,13 @@ lands.
 
 | Feature | Gap | Needed | RFC 0022 |
 |---|---|---|---|
-| F13 `CONVOLUTION` | Both references reject it. An accepting engine fails "no oracle". | Flip the filter in the references; until then golden G7. | I6 |
+| F13 `CONVOLUTION` | GPU graph ref declines it (`GpuConvolutionWrwPlan.hpp`); CPU graph ref (`cpu_graph_executor/detail/ConvolutionWrwPlan.hpp`) does not check `conv_mode` and runs cross-correlation, so under `auto` it judges a `CONVOLUTION` result against cross-correlation. | Make the CPU plan builder decline it (or flip the filter in both references); until then golden G7. | I6 |
 | F19, F20 | The references register only the three uniform core triples. | Register the types, or golden data. | I6, I7 |
-| F11 | No reference test covers asymmetric wrw. | Add one; golden G8. | I6 |
+| F11 | GPU ref tests fp32/fp16/bf16 against CPU ref and CPU ref tests fp32, but no engine claims F11 and no independent golden data exists yet. | Golden G8 (and fp16/bf16 CPU ref tests). | I6 |
 | F21 positive and large fills at A above 2²⁰ | The GPU reference sums one dw element in one thread, sequentially in fp32; 4.2 million products in [0, 1] stagnate to 1.9 × 10⁻³ below the exact sum, outside any band an engine can meet. | A pairwise or compensated sum in the reference; until then the ladder's positive fills stop at A 2²⁰. | I6 |
 | F21 subnormal, zero-excluded, sparse; F22 | Fill recipes are `free` and `fixed` only. | Value-domain control; a matching-infinities validator. | I4 |
 | F17; F24, F32–F34 | Allocator pointers are 256-byte aligned; bundles run one execution. | Exact placement; repeat-and-compare. | I3, I5 |
-| `purpose` | The harness ignores the tag. | The harvester skips probes. | I2 |
+| `purpose` | The harness ignores the tag; the `--write-support-claims` harvest that skips probes is outside the repository (ALMIOPEN-3231). | The harvester skips probes. | I2 |
 
 Engine-specific tolerances and skips go in the engine TOML, keyed to the case
 ids. A case id is lowercase_snake_case, as the bundle verifier requires; the plan
@@ -768,6 +811,6 @@ declarations in `conv_wrw_plan.py`.
 | Axes | `RANKS`, `LAYOUTS`, `CORE_DTYPES`, `EXTRA_TYPES`, `MIXED_TYPES`, the case fields of `DEFAULTS` | every feature of §2 |
 | Legality | `legal()` | §1 and §2.7 |
 | Behaviour classes | `signature()`, `stride_class()`, `pad_class()`, `empty_taps()`, `remainder()`, `a_class()`, `filter_class()`, `group_class()` | the properties of §2.1 that select kernels |
-| Shape ranges | rank 1–4; N 1–256; C, K 1–2048; G dividing C and K; spatial 1–16000 (1D), 1–224 (2D), 1–64 (3D); filter 1–31; stride 1–16; dilation 1–12; padding 0 – dilated filter and beyond; x + dy + dw ≤ 1 GiB; A up to 2³¹ | `ACCUM_SHAPES`, `X_SHAPES` |
+| Shape ranges | `ACCUM_SHAPES`, `X_SHAPES` | rank 1–4; N 1–256; C, K 1–2048; G dividing C and K; spatial 1–16000 (1D), 1–224 (2D), 1–64 (3D); filter 1–31; stride 1–16; dilation 1–12; padding 0 – dilated filter and beyond; x + dy + dw ≤ 1 GiB; A up to 2³¹ |
 | Value domains | `value_recipes()`, `VALUE_CLASSES` | §2.4 |
-| Return path | minimised reproducers become `regression` cases; oracle bugs become G-B golden candidates |
+| Return path | `REGRESSION_SHAPES` (§3.5), §5 | minimised reproducers become `regression` cases; oracle bugs become G-B golden candidates |

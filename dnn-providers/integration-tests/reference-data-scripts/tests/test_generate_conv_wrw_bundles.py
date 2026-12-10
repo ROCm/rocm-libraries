@@ -13,7 +13,11 @@ recipe table copied from there would fill x with the recipe of a weight tensor.
 
 from __future__ import annotations
 
+import fnmatch
+import importlib.util
 import json
+import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -21,11 +25,14 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS.parent / "scripts"))
 
 import conv_wrw_plan as P  # noqa: E402
 import generate_conv_wrw_bundles as G  # noqa: E402
+import support_sidecar  # noqa: E402
 
 BUNDLES = SCRIPTS.parent / "integration-test-bundles"
+MIOPEN_TOML = SCRIPTS.parents[1] / "miopen-provider" / "config" / "MIOPEN_ENGINE.toml"
 
 
 @pytest.fixture(scope="module")
@@ -43,25 +50,37 @@ def test_checked_in_bundles_are_what_the_generator_writes(built, tmp_path):
         assert (
             on_disk == text
         ), f"{rel} differs from the generator output; regenerate it"
+    actual_files = {
+        p.relative_to(BUNDLES)
+        for p in BUNDLES.glob("*/ConvolutionWrw/**/*")
+        if p.is_file()
+    }
+    assert actual_files == set(files), (
+        f"unexpected or missing files under ConvolutionWrw: "
+        f"extra={sorted(actual_files - set(files))}, "
+        f"missing={sorted(set(files) - actual_files)}"
+    )
 
 
 def test_generator_is_deterministic():
     first, _ = G.build()
     second, _ = G.build()
-    ids = lambda r: {
-        lv: [cid for _, cid in items] for lv, items in r.items()
-    }  # noqa: E731
+    ids = lambda r: {  # noqa: E731
+        lv: [(item.id, item.plan_items()) for item in items] for lv, items in r.items()
+    }
     assert ids(first) == ids(second)
 
 
 def test_every_case_is_legal_and_ids_are_unique(built):
     seen = set()
     for level, items in built.items():
-        for c, cid in items:
-            assert P.legal(c) is None, f"{level}/{cid}"
+        for item in items:
+            cid = item.id
+            assert P.legal(item.case) is None, f"{level}/{cid}"
             assert cid == cid.lower() and " " not in cid
             assert (level, cid) not in seen
             seen.add((level, cid))
+            assert item.plan_items(), f"{level}/{cid} has empty plan_items"
     assert {lv: len(i) for lv, i in built.items()}["quick"] > 0
 
 
@@ -75,8 +94,8 @@ def test_recipes_follow_the_operand_not_the_position(built):
     x_uid = node["inputs"]["x_tensor_uid"]
     checked = set()
     for items in built.values():
-        for c, cid in items:
-            case = G.sweep_case(c, cid)
+        for item in items:
+            case = G.sweep_case(item)
             vals = next(
                 (i[3:] for i in case["metadata"]["plan_items"] if i.startswith("F21")),
                 "uniform",
@@ -98,7 +117,8 @@ def test_value_classes_do_not_overflow(built):
     """Non-cancelling classes must keep the largest possible dw element (every
     product at the recipe's maximum) inside the data type."""
     for items in built.values():
-        for c, cid in items:
+        for item in items:
+            c, cid = item.case, item.id
             rec = P.value_recipes(c)
             if rec is None or c["vals"] not in ("const", "positive", "large"):
                 continue
@@ -109,6 +129,217 @@ def test_value_classes_do_not_overflow(built):
 
 def test_quick_stays_a_smoke_set(built):
     assert len(built["quick"]) <= 10
-    for c, cid in built["quick"]:
-        assert P.purpose(c) == "claim", cid
-        assert P.fits(c, "quick"), cid
+    for item in built["quick"]:
+        assert P.purpose(item.case) == "claim", item.id
+        assert P.fits(item.case, "quick"), item.id
+
+
+def test_structural_size_classes_and_x3_64bit_indexing(built):
+    sizes = {item.case["size"] for items in built.values() for item in items}
+    assert {"LA", "R", "B"} <= sizes
+    x3_cases = [
+        item.case
+        for items in built.values()
+        for item in items
+        if "X3" in item.plan_items()
+    ]
+    assert any(
+        P.accum_len(c) > (1 << 31) and P.numel(P.x_dims(c)) > (1 << 31)
+        for c in x3_cases
+    ), "expected an X3 case with >2^31 accumulation length and >2^31 x elements"
+    all_plan_items = {
+        pid for items in built.values() for item in items for pid in item.plan_items()
+    }
+    assert "L89" in all_plan_items
+
+
+def _parse_wrw_toml_entries(text):
+    """Parse [[test_skips]] and [[tolerance_overrides]] blocks referencing ConvolutionWrw_Default."""
+    entries = []
+    blocks = re.split(r"(?m)^(?=\[\[)", text)
+    for raw_block in blocks:
+        header_m = re.match(r"^\[\[([A-Za-z_]+)\]\]", raw_block.strip())
+        if not header_m:
+            continue
+        section = header_m.group(1)
+        if section not in ("test_skips", "tolerance_overrides"):
+            continue
+
+        # Strip comments outside quotes? Comments in TOML arrays or lines start with #
+        # outside quoted strings; extract arrays per key cleanly.
+        def extract_str_array(key):
+            m = re.search(rf"(?m)^{key}\s*=\s*\[(.*?)\]", raw_block, re.S)
+            if not m:
+                return []
+            return re.findall(r'"([^"]*)"', m.group(1))
+
+        filters = extract_str_array("filters")
+        if not any("ConvolutionWrw_Default" in f for f in filters):
+            continue
+        entries.append(
+            {
+                "section": section,
+                "filters": filters,
+                "archs": extract_str_array("archs"),
+                "raw": raw_block,
+            }
+        )
+    return entries
+
+
+def _validate_wrw_toml_text(text, gtest_names):
+    entries = _parse_wrw_toml_entries(text)
+    assert entries, "expected at least one ConvolutionWrw_Default entry"
+    for entry in entries:
+        for arch in entry["archs"]:
+            assert re.fullmatch(
+                r"gfx[0-9a-f]{3,}", arch
+            ), f"invalid arch '{arch}' in {entry['section']}"
+        for flt in entry["filters"]:
+            if "ConvolutionWrw_Default" not in flt:
+                continue
+            matches = [n for n in gtest_names if fnmatch.fnmatchcase(n, flt)]
+            assert matches, f"dead {entry['section']} filter: {flt}"
+    return entries
+
+
+def test_miopen_toml_wrw_filters_and_archs_are_valid(built):
+    gtest_names = [
+        f"{level}_ConvolutionWrw_Default.{item.id}"
+        for level, items in built.items()
+        for item in items
+    ]
+    text = MIOPEN_TOML.read_text(encoding="utf-8")
+    entries = _validate_wrw_toml_text(text, gtest_names)
+    sections = {e["section"] for e in entries}
+    assert {"test_skips", "tolerance_overrides"} <= sections
+    # CORR-16 regression guard: ALMIOPEN-3564 bf16 skips must not over-match S3 probes.
+    bf16_skip = next(
+        e
+        for e in entries
+        if e["section"] == "test_skips"
+        and "ALMIOPEN-3564" in e["raw"]
+        and "bf16" in e["raw"]
+    )
+    bf16_matched = [
+        n
+        for n in gtest_names
+        if any(fnmatch.fnmatchcase(n, flt) for flt in bf16_skip["filters"])
+    ]
+    assert len(bf16_matched) == 24
+    for excluded in ("s3_f13", "s3_f16fast", "s3_f16plane", "s3_f35"):
+        assert not any(excluded in n for n in bf16_matched), excluded
+
+
+@pytest.mark.parametrize(
+    "bad_toml,msg",
+    [
+        (
+            '[[test_skips]]\narchs = ["gfx90z"]\nfilters = ["*_ConvolutionWrw_Default.s3_2d_*"]\nreason = "x"\n',
+            "invalid arch 'gfx90z'",
+        ),
+        (
+            '[[test_skips]]\narchs = ["gfx90"]\nfilters = ["*_ConvolutionWrw_Default.s3_2d_*"]\nreason = "x"\n',
+            "invalid arch 'gfx90'",
+        ),
+        (
+            '[[test_skips]]\nfilters = ["*_ConvolutionWrw_Default.nonexistent_case_xyz"]\nreason = "x"\n',
+            "dead test_skips filter",
+        ),
+        (
+            '[[tolerance_overrides]]\nfilters = ["*_ConvolutionWrw_Default.nonexistent_tol_xyz"]\natol = 0.0\nrtol = 0.05\n',
+            "dead tolerance_overrides filter",
+        ),
+    ],
+)
+def test_miopen_toml_validator_rejects_dead_globs_and_bad_archs(built, bad_toml, msg):
+    gtest_names = [
+        f"{level}_ConvolutionWrw_Default.{item.id}"
+        for level, items in built.items()
+        for item in items
+    ]
+    with pytest.raises(AssertionError, match=re.escape(msg)):
+        _validate_wrw_toml_text(bad_toml, gtest_names)
+
+
+def test_support_claims_preserved_across_level_moves(tmp_path):
+    """DUP-2: moving a claimed case to another level preserves its support claims."""
+    c = P.new(2, 2, 16, 32, 1, 16, f=3, pre=1, post=1, ids=("S3",))
+    cid = G.case_id(c)
+    old_support = tmp_path / "standard" / G.BUNDLE_OP / G.BUNDLE_NAME / "support.json"
+    old_support.parent.mkdir(parents=True, exist_ok=True)
+    claim = support_sidecar.Claim(
+        case=cid, engine="MIOPEN_ENGINE", arch="gfx942", platform="linux"
+    )
+    old_support.write_text(
+        support_sidecar.render(old_support, {claim}), encoding="utf-8", newline="\n"
+    )
+    moved = {
+        "quick": [G.Item(c, cid)],
+        "standard": [],
+        "comprehensive": [],
+        "full": [],
+    }
+    G.write_tree(moved, tmp_path, dry_run=False)
+    new_support = tmp_path / "quick" / G.BUNDLE_OP / G.BUNDLE_NAME / "support.json"
+    assert claim in support_sidecar.load(new_support)
+
+
+def test_duplicate_canonical_graphs_merge_plan_items(built):
+    """CORR-12: duplicate graphs merge plan_items while keeping survivor id and seed."""
+    l1_item = next(
+        item
+        for items in built.values()
+        for item in items
+        if item.id == "l1_3d_i32x32x32_n2c32k32_f1x1x1_fp32_cf"
+    )
+    assert l1_item.plan_items() == ["L1", "L89"]
+    entry = G.sweep_case(l1_item)
+    assert entry["id"] == "l1_3d_i32x32x32_n2c32k32_f1x1x1_fp32_cf"
+    assert entry["metadata"]["plan_items"] == ["L1", "L89"]
+    assert entry["metadata"]["seed"] == G._seed(entry["id"], "case")
+
+
+def test_empty_taps_detects_all_strided_window_positions():
+    """CORR-4: empty_taps must inspect all window positions, not just first and last."""
+    # Strided 1x1 window skips over x=[0,1,2]: o=0 reads -1 (pad), o=1 reads 4 (pad).
+    assert P.empty_taps(P.new(1, 1, 1, 1, 1, 3, f=1, s=5, d=1, pre=1, post=3)) is True
+    # Window lands on x[1] at o=1 (offset=-1, s=2 -> idx=-1, 1, 3), so non-empty.
+    assert P.empty_taps(P.new(1, 1, 1, 1, 1, 3, f=1, s=2, d=1, pre=1, post=3)) is False
+    # Brute-force agreement across small strided/dilated/padded geometries.
+    for ins in (1, 2, 3, 5):
+        for f in (1, 2, 3, 4):
+            for s in (1, 2, 3, 5):
+                for d in (1, 2):
+                    for pre in (0, 1, 3, 4):
+                        for post in (0, 1, 3, 4):
+                            c = P.new(
+                                1, 1, 1, 1, 1, ins, f=f, s=s, d=d, pre=pre, post=post
+                            )
+                            if P.legal(c) is not None:
+                                continue
+                            n_out = P.outs(c)[0]
+                            brute = any(
+                                all(
+                                    not (0 <= -pre + o * s + r * d < ins)
+                                    for o in range(n_out)
+                                )
+                                for r in range(f)
+                            )
+                            assert P.empty_taps(c) is brute, (ins, f, s, d, pre, post)
+
+
+def test_missing_corpus_fails_loudly(tmp_path, monkeypatch):
+    """CORR-5: missing conv_wrw_corpus.json must raise FileNotFoundError."""
+    missing = tmp_path / "does_not_exist.json"
+    monkeypatch.setattr(P, "CORPUS_FILE", missing)
+    with pytest.raises(FileNotFoundError):
+        P.corpus()
+    plan_copy = tmp_path / "conv_wrw_plan.py"
+    shutil.copy2(SCRIPTS / "conv_wrw_plan.py", plan_copy)
+    spec = importlib.util.spec_from_file_location(
+        "conv_wrw_plan_missing_corpus", plan_copy
+    )
+    mod = importlib.util.module_from_spec(spec)
+    with pytest.raises(FileNotFoundError):
+        spec.loader.exec_module(mod)
