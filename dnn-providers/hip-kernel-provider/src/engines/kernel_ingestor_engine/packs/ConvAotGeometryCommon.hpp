@@ -72,17 +72,22 @@ constexpr int64_t MAX_GRID_DIM = 65535;
 constexpr int64_t MAX_DISPATCH_ITEMS = (int64_t{1} << 32) - 1;
 constexpr int64_t MAX_BLOCK_THREADS = 1024;
 
-/// One architecture's packaged conv engine: its wave size and LDS per workgroup
-/// (ArchTarget.lds_capacity_bytes, arch_specs.json).
+/// One architecture's packaged conv engine: its wave size, LDS per workgroup
+/// (ArchTarget.lds_capacity_bytes, arch_specs.json), and whether it has the instructions
+/// the dgrad engines' fold_k32 (the 16x16x32 MFMA) and dgrad_weights_lds
+/// (ds_read_b64_tr_b16) emit (_instruction_error in convolution_backward_data.py).
 struct Target
 {
     std::string_view arch;
     int64_t waveSize;
     int64_t ldsCapacityBytes;
+    bool hasMfma16x16x32;
+    bool hasDsReadTr;
 };
 
-inline constexpr Target GFX950{"gfx950", 64, 163840};
-inline constexpr Target GFX1250{"gfx1250", 32, 327680};
+inline constexpr Target GFX950{"gfx950", 64, 163840, true, true};
+inline constexpr Target GFX942{"gfx942", 64, 65536, false, false};
+inline constexpr Target GFX1250{"gfx1250", 32, 327680, false, false};
 
 /// The forward implicit-GEMM ABI's leading pointer/size block, then IMPLICIT_GEMM_KERNARG_NAMES.
 inline constexpr std::array<std::string_view, 6> FWD_LEADING_KERNARG_NAMES{

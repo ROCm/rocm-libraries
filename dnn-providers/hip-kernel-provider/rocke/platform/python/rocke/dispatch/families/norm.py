@@ -91,6 +91,9 @@ NORM_DIM_VOCABULARY = ("rows", "cols")
 _NORM_ARCHES = arches_with_own_facts()
 
 
+_I32_MAX = 2**31 - 1
+
+
 def _norm_dtype(dtype: str) -> str:
     d = dtype.lower()
     if d == "fp16":
@@ -107,6 +110,11 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     for field in ("rows", "cols"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
+    elements = int(req.rows) * int(req.cols)
+    if elements > _I32_MAX:
+        # Every address the norm kernels compute is i32 (dynamic layernorm2d
+        # included): past this the element index wraps onto the wrong rows.
+        errors.append(f"rows*cols {elements} > 2**31-1; i32 addressing would wrap")
     if req.kind.lower() not in _KINDS:
         errors.append(f"unsupported norm kind {req.kind!r}; one of {_KINDS}")
     if _norm_dtype(req.dtype) not in ("f16", "bf16"):
@@ -118,10 +126,26 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     return errors
 
 
-def _make_spec(req: NormRequest, *, block_size: int, vec: int):
-    """Build the instance spec for one (kind, block_size, vec) candidate."""
+def _make_spec(req: NormRequest, *, block_size: int, vec: int, dynamic: bool = False):
+    """Build the instance spec for one (kind, block_size, vec[, dynamic])
+    candidate.
+
+    A dynamic (layernorm-only) spec reads the row width at run time, so its
+    ``n_per_block`` is a placeholder: ``block_size * vec``, the smallest legal
+    value (the dynamic kernel body never uses it as a ceiling on ``cols``;
+    see ``_build_layernorm2d_dynamic``).
+    """
     dtype = _norm_dtype(req.dtype)
     wave = ArchTarget.from_gfx(req.arch).wave_size
+    if dynamic:
+        return _ln.LayerNorm2DSpec(
+            n_per_block=block_size * vec,
+            block_size=block_size,
+            vec=vec,
+            dtype=dtype,
+            wave_size=wave,
+            dynamic=True,
+        )
     if req.kind.lower() == "rmsnorm":
         return _rms.RMSNorm2DSpec(
             n_per_block=int(req.cols),
@@ -146,9 +170,10 @@ def _is_valid(req: NormRequest, spec) -> Tuple[bool, str]:
 
 
 def _make_candidate(
-    *, kind: str, block_size: int, vec: int, priority: int
+    *, kind: str, block_size: int, vec: int, priority: int, dynamic: bool = False
 ) -> KernelCandidate:
-    spec_id = f"{kind}_b{block_size}_v{vec}"
+    dyn = "dyn_" if dynamic else ""
+    spec_id = f"{kind}_{dyn}b{block_size}_v{vec}"
     name = f"norm2d_{spec_id}"
 
     def support(req: OperatorRequest) -> Tuple[bool, str]:
@@ -161,7 +186,7 @@ def _make_candidate(
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
-        spec = _make_spec(req, block_size=block_size, vec=vec)
+        spec = _make_spec(req, block_size=block_size, vec=vec, dynamic=dynamic)
         return _is_valid(req, spec)
 
     def select(req: OperatorRequest):
@@ -169,7 +194,7 @@ def _make_candidate(
         if not ok:
             raise ValueError(f"{name} does not support request: {why}")
         assert isinstance(req, NormRequest)
-        return _make_spec(req, block_size=block_size, vec=vec)
+        return _make_spec(req, block_size=block_size, vec=vec, dynamic=dynamic)
 
     candidate = KernelCandidate(
         name=name,
@@ -186,6 +211,10 @@ def _make_candidate(
         block=lambda spec: (int(spec.block_size), 1, 1),
         sweep_space=lambda req: (select(req),) if candidate.admits(req)[0] else (),
         build=_build,
+        # A dynamic candidate is opt_in: never selected under
+        # algorithm='auto' unless a caller pins both its algorithm and its
+        # spec_id, but visible to combos()/sweep_space().
+        opt_in=dynamic,
     )
     return candidate
 
@@ -222,6 +251,15 @@ def _build_registry() -> CandidateRegistry:
                 cands.append(
                     _make_candidate(kind=kind, block_size=bs, vec=v, priority=prio)
                 )
+            # Dynamic (AOT-generic) layernorm2d: the row width is a runtime
+            # kernarg, so one binary admits any ``cols``; registered opt_in.
+            # rmsnorm2d has no dynamic variant (RMSNorm2DSpec has no
+            # ``dynamic`` field).
+            cands.append(
+                _make_candidate(
+                    kind="layernorm", block_size=bs, vec=v, priority=prio, dynamic=True
+                )
+            )
             prio += 1
     reg.extend(cands)
     return reg
@@ -274,6 +312,30 @@ def dispatch_norm_all(req: NormRequest) -> Tuple[DispatchResult, ...]:
     if _request_errors(req):
         return ()
     return NORM_REGISTRY.dispatch_all(req, kernel_id=_kernel_id)
+
+
+# ===================================================================== #
+# Dynamic (AOT-generic) candidates
+# ===================================================================== #
+#
+# Same pattern as dispatch/families/batchnorm.py: layernorm2d's
+# ``dynamic=True`` kernels (LayerNorm2DSpec.dynamic) make the row width a
+# runtime kernarg, so one compiled binary admits any ``cols``. They are
+# registered in NORM_REGISTRY itself, opt_in (see _build_registry): production
+# ``auto`` dispatch never picks one, sweeps and explicit pins see them.
+
+
+def dynamic_norm_candidates() -> Tuple[KernelCandidate, ...]:
+    """Every registered dynamic (AOT-generic) layernorm2d candidate,
+    unfiltered by any request."""
+    return tuple(c for c in NORM_REGISTRY.candidates() if "_dyn_" in c.spec_id)
+
+
+def dynamic_norm_candidates_for(req: NormRequest) -> Tuple[KernelCandidate, ...]:
+    """Dynamic candidates admitting ``req``."""
+    if _request_errors(req):
+        return ()
+    return tuple(c for c in dynamic_norm_candidates() if c.admits(req)[0])
 
 
 def dispatch_norm(req: NormRequest, *, ranker: Ranker | None = None) -> DispatchResult:
