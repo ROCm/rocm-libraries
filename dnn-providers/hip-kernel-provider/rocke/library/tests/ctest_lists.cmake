@@ -46,6 +46,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_reg_transpose_cross_engine.py"
     "tests/library/tests/test_conv_dgrad_spec_policy.py"
     "tests/library/tests/test_conv_dgrad_reg_transpose.py"
+    "tests/library/tests/test_conv_dgrad_rdna_cross_engine.py"
     "tests/library/tests/test_streamk_sweep_launch.py"
     "tests/library/tests/test_conv_build_signatures.py"
     "tests/library/tests/test_conv_aot_grid_limits.py"
