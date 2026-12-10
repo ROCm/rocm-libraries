@@ -166,11 +166,14 @@ namespace
     double number(nb::handle value, const std::string& what)
     {
         // numbers.Real covers NumPy's floating and integer scalars, but not its bool or complex
-        // ones.
-        static nb::object real  = nb::module_::import_("numbers").attr("Real");
-        PyObject*         o     = value.ptr();
+        // ones. ml_dtypes' scalars (bfloat16, the fp8 formats) are real but not registered.
+        static nb::handle real = nb::object(nb::module_::import_("numbers").attr("Real")).release();
+        PyObject*         o    = value.ptr();
         bool              index = PyIndex_Check(o);
-        if(PyBool_Check(o) || !(index || nb::isinstance(value, real)))
+        bool              ml    = nb::cast<std::string>(
+                      nb::handle(reinterpret_cast<PyObject*>(Py_TYPE(o))).attr("__module__"))
+                  == "ml_dtypes";
+        if(PyBool_Check(o) || !(index || ml || nb::isinstance(value, real)))
             throw nb::type_error((what + " must be a real number").c_str());
         double v;
         if(index)
@@ -289,7 +292,15 @@ namespace
         uint64_t extent      = 0;
         bool     extent_over = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &extent)
                            || __builtin_add_overflow(extent, inner, &extent);
-        if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent)
+        // Batches can also interleave: each takes its own rows of a shared leading dimension.
+        uint64_t span = 0;
+        bool     interleaved
+            = static_cast<uint64_t>(stride) >= inner
+              && !__builtin_mul_overflow(
+                  static_cast<uint64_t>(stride), static_cast<uint64_t>(batch - 1), &span)
+              && !__builtin_add_overflow(span, inner, &span) && span <= static_cast<uint64_t>(ld);
+        if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent
+           && !interleaved)
             throw nb::value_error((where + "has batches that overlap: a batch stride of "
                                    + std::to_string(stride) + " is smaller than one matrix")
                                       .c_str());
