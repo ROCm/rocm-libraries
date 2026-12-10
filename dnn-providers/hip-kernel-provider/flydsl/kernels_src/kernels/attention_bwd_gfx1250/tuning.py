@@ -198,6 +198,12 @@ def bwd_dkdv_knobs(
                 and knobs.num_waves == 4
                 and knobs.split_head_dim
             )
+            or (
+                exact_bias_transpose
+                and tile == 64
+                and geometry == (32, 32)
+                and knobs.num_waves == 4
+            )
         ):
             raise ValueError("unsupported transpose dK/dV tile")
     return _transpose_dkdv(knobs, tile)
@@ -278,7 +284,7 @@ def bwd_dq_knobs(
         )
     block_m = (
         128
-        if (length_mask or plain_bf16_transpose or exact_bias_transpose) and tile == 64
+        if (length_mask or plain_bf16_transpose) and tile == 64
         else 64
     )
     if (

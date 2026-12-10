@@ -31,7 +31,7 @@ MAIN_SYMBOL = "flash_attn_decode_rdna_kernel_0"
 MERGE_SYMBOL = "flash_attn_decode_merge_rdna_kernel_1"
 MAIN_THREADS = 128
 MERGE_THREADS = 64
-MAIN_LDS_BYTES = 33792
+MAIN_LDS_BYTES_BY_HEAD_DIM = {64: 17408, 128: 33792, 256: 33792}
 _KERNEL_PACKAGE = Path("kernels_src/kernels")
 _KERNEL_DIR = "attention_gfx1250_decode"
 
@@ -110,18 +110,28 @@ _MERGE_KERNARG_SEGMENT_SIZE = 128
 
 
 def instances() -> list[Instance]:
-    """Exact plain BF16 D=128 and D=256 rows, with stable TOC identities."""
+    """Exact gfx1250 decode cohort (BF16/F16, D=64/128/256, causal=0/1)."""
+    specs = [
+        ("bf16", 128, 0),
+        ("bf16", 256, 0),
+        ("f16", 128, 0),
+        ("f16", 256, 0),
+        ("bf16", 64, 0),
+        ("f16", 64, 0),
+        ("bf16", 128, 1),
+        ("bf16", 256, 1),
+    ]
     return [
         Instance(
             op=OP,
-            dtype="bf16",
+            dtype=dtype,
             priority=150,
             knobs={
                 "head_dim": dim,
-                "causal": 0,
+                "causal": causal,
                 "block_m": 16,
                 "block_n": 32,
-                "dv_split": dim // 128,
+                "dv_split": 1 if dim <= 128 else dim // 128,
                 "has_bias": 0,
                 "head_dim_max": dim,
                 "merge_symbol": MERGE_SYMBOL,
@@ -130,7 +140,7 @@ def instances() -> list[Instance]:
                 "has_sink": 0,
             },
         )
-        for dim in (128, 256)
+        for dtype, dim, causal in specs
     ]
 
 
@@ -154,7 +164,9 @@ def cohort_digest(root: Path = env.GENERATORS_DIR.parent) -> str:
     return digest.hexdigest()
 
 
-def abi_fields(blob: bytes, merge_symbol: str, where: str) -> dict:
+def abi_fields(
+    blob: bytes, merge_symbol: str, where: str, head_dim: int | None = None
+) -> dict:
     """Derive the metadata from both entries; also used by descriptor --check."""
     if set(kernel_names(blob, where)) != {MAIN_SYMBOL, merge_symbol}:
         raise GeneratorError(f"{where}: expected exactly the main and merge symbols")
@@ -166,8 +178,13 @@ def abi_fields(blob: bytes, merge_symbol: str, where: str) -> dict:
     launch = verify_launch(blob, MAIN_SYMBOL, MAIN_THREADS, where)
     verify_launch(blob, merge_symbol, MERGE_THREADS, where)
     lds = main["group_segment_fixed_size"]
-    if lds != MAIN_LDS_BYTES or merge["group_segment_fixed_size"] != 0:
-        raise GeneratorError(f"{where}: unexpected decode/merge LDS allocation")
+    allowed_lds = (
+        {MAIN_LDS_BYTES_BY_HEAD_DIM[head_dim]}
+        if head_dim is not None
+        else set(MAIN_LDS_BYTES_BY_HEAD_DIM.values())
+    )
+    if lds not in allowed_lds or merge["group_segment_fixed_size"] != 0:
+        raise GeneratorError(f"{where}: unexpected decode/merge LDS allocation ({lds})")
     return {
         **launch,
         "symbol": MAIN_SYMBOL,
@@ -190,7 +207,9 @@ def _build_decode(instance: Instance) -> tuple[bytes, dict]:
     from kernels.attention_gfx1250_decode import flash_attn_decode_gfx1250
 
     launch = flash_attn_decode_gfx1250.build_flash_attn_decode_gfx1250_module(
-        instance.knobs["head_dim"]
+        instance.knobs["head_dim"],
+        causal=bool(instance.knobs["causal"]),
+        dtype_str=instance.dtype,
     )
     if launch.dv_split != instance.knobs["dv_split"]:
         raise GeneratorError(
@@ -229,7 +248,12 @@ def _write_catalog(out_root: Path, provenance: dict, rows: list) -> Path:
         records.append(
             {
                 **instance.to_record(),
-                **abi_fields(blob, instance.knobs["merge_symbol"], filename),
+                **abi_fields(
+                    blob,
+                    instance.knobs["merge_symbol"],
+                    filename,
+                    head_dim=instance.knobs["head_dim"],
+                ),
                 "file": filename,
                 "bytes": len(blob),
                 "sha256": sha256(blob),

@@ -391,12 +391,17 @@ bool gfx1250DecodeMatches(const MatchContext& context,
                           const SdpaProblem& problem,
                           int64_t dvSplit)
 {
-    // Dense plain BF16 split-KV decode: 1 <= Sq <= 16, Skv >= 64, any GQA ratio
-    // fitting the row-tile grid, with or without LSE stats.
-    if(problem.dataType != data_objects::DataType::BFLOAT16 || problem.seqLenQ < 1
-       || problem.seqLenQ > DECODE_ROWS || (problem.headDim != 128 && problem.headDim != 256)
-       || problem.headDimV != problem.headDim || dvSplit != problem.headDim / 128
+    // Dense BF16/F16 split-KV decode: 1 <= Sq <= 16, Skv >= 64, D in {64, 128, 256},
+    // causal in {0, 1}, any GQA ratio fitting the row-tile grid, with or without LSE stats.
+    const int64_t expectedDvSplit = problem.headDim <= 128 ? 1 : problem.headDim / 128;
+    const auto kernelCausal = integerMetadata(kernel, CAUSAL_FIELD);
+    if((problem.dataType != data_objects::DataType::BFLOAT16
+        && problem.dataType != data_objects::DataType::HALF)
+       || problem.seqLenQ < 1 || problem.seqLenQ > DECODE_ROWS
+       || (problem.headDim != 64 && problem.headDim != 128 && problem.headDim != 256)
+       || problem.headDimV != problem.headDim || dvSplit != expectedDvSplit
        || problem.seqLenKv < 64
+       || !kernelCausal.has_value() || (*kernelCausal != 0 && *kernelCausal != 1)
        || integerMetadata(kernel, HEAD_DIM_FIELD) != problem.headDim
        || integerMetadata(kernel, HEAD_DIM_V_FIELD) != problem.headDim
        || integerMetadata(kernel, BLOCK_N_FIELD) != DECODE_TILE
@@ -408,8 +413,10 @@ bool gfx1250DecodeMatches(const MatchContext& context,
     }
     const auto binding = flydslSdpaRdnaBinding(bound);
     const auto* attributes = sdpaNode(context);
-    if(attributes == nullptr || binding.rightBound != UNBOUNDED
-       || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0
+    const bool hasMask = binding.rightBound != UNBOUNDED || binding.leftBound != UNBOUNDED;
+    const bool causalMatches
+        = *kernelCausal == 0 ? (!hasMask && binding.alignBottomRight == 0) : hasMask;
+    if(attributes == nullptr || !causalMatches
        || binding.bias != NO_BIAS || binding.zeroBias || binding.sink != NO_SINK
        || binding.seqLenQ != NO_SEQ_LEN || binding.seqLenKv != NO_SEQ_LEN
        || binding.raggedOffsetQ != NO_SEQ_LEN || binding.raggedOffsetKv != NO_SEQ_LEN

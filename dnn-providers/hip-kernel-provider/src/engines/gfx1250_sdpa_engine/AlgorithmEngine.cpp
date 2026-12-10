@@ -199,7 +199,9 @@ bool shouldPreferGfx1250Decode(const hipdnn_plugin_sdk::ingestor::MatchContext& 
     }
     const auto seqLenQ = q->dims()->Get(SEQ_AXIS);
     const auto seqLenKv = k->dims()->Get(SEQ_AXIS);
-    return seqLenQ == 1 || (seqLenKv >= 256 && seqLenKv < 1024);
+    const bool masked = attrs->causal_mask() || attrs->causal_mask_bottom_right()
+                        || attrs->left_bound().has_value() || attrs->right_bound().has_value();
+    return seqLenQ == 1 || masked || (seqLenKv >= 256 && seqLenKv < 1024);
 }
 
 bool isLongD256Bf16Causal(const hipdnn_plugin_sdk::ingestor::MatchContext& context)

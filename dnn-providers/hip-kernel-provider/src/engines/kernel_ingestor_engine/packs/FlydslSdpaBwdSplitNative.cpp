@@ -2743,18 +2743,20 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case 63:
             if((SLOT != Slot::DKDV && SLOT != Slot::DQ)
                || (facts->dtype != "bf16" && facts->dtype != "f16")
-               || facts->headDimQk != 128
+               || (facts->headDimQk != 64 && facts->headDimQk != 128)
                || facts->headDimQk != facts->headDimV || row->tile != facts->headDimQk
                || row->padded != 0 || facts->graphClass != CLASS_BIAS || facts->biasF32
                || facts->dropout || facts->numVHeads != facts->numKvHeads)
             {
                 return false;
             }
-            if(SLOT == Slot::DKDV ? (row->blockQ != 32 || row->blockKv != 64
+            if(SLOT == Slot::DKDV ? (row->blockQ != 32
+                                     || row->blockKv != (row->tile == 64 ? 32 : 64)
                                      || blockThreadsOf(SLOT, *row) != (row->tile == 64 ? 128 : 256))
-                                  : (row->blockM != (row->tile == 64 ? 128 : 64)
+                                  : (row->blockM != 64
                                      || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
-                                     || blockThreadsOf(SLOT, *row) != 256))
+                                     || blockThreadsOf(SLOT, *row)
+                                            != (row->tile == 64 ? 128 : 256)))
             {
                 return false;
             }

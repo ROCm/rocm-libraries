@@ -802,6 +802,94 @@ TEST(TestFlydslSdpaGfx1250Graph, DecodeGeneralizesAcrossMultiQueryShortOddKvLarg
     }
 }
 
+TEST(TestFlydslSdpaGfx1250Graph, DecodeSupportsFp16HeadDim64AndCausalVariants)
+{
+    const auto makeDecodeKernel
+        = [](std::string dtype, int64_t headDim, int64_t causal, int64_t dvSplit) {
+              KernelDefinition kernel;
+              kernel.arch = {"gfx1250"};
+              kernel.metadata
+                  = {{"dtype", std::move(dtype)},
+                     {"head_dim", headDim},
+                     {"head_dim_v", headDim},
+                     {"head_dim_max", headDim},
+                     {"causal", causal},
+                     {"block_m", int64_t{16}},
+                     {"block_n", int64_t{32}},
+                     {"dv_split", dvSplit},
+                     {"has_bias", int64_t{0}},
+                     {"bias_q", int64_t{0}},
+                     {"has_sink", int64_t{0}},
+                     {"merge_symbol", std::string("flash_attn_decode_merge_rdna_kernel_1")}};
+              return kernel;
+          };
+
+    // Plain BF16 D64 and F16 D64/D128/D256
+    for(const auto& [dtypeName, dataType, headDim] :
+        {std::tuple{"bf16", DataType::BFLOAT16, int64_t{64}},
+         std::tuple{"f16", DataType::HALF, int64_t{64}},
+         std::tuple{"f16", DataType::HALF, int64_t{128}},
+         std::tuple{"f16", DataType::HALF, int64_t{256}}})
+    {
+        const int64_t dvSplit = headDim <= 128 ? 1 : headDim / 128;
+        const auto kernel = makeDecodeKernel(dtypeName, headDim, 0, dvSplit);
+        SdpaGraphSpec spec;
+        spec.dataType = dataType;
+        spec.headDim = headDim;
+        spec.batch = 2;
+        spec.heads = 16;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 4;
+        spec.seqLenKv = 128;
+        spec.stats = SdpaStats::NONE;
+        spec.layout = SdpaLayout::BHSD;
+        EXPECT_TRUE(supports(FLYDSL_SDPA_RDNA_DECODE, spec, kernel));
+
+        auto wrongDtype = spec;
+        wrongDtype.dataType
+            = dataType == DataType::HALF ? DataType::BFLOAT16 : DataType::HALF;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_RDNA_DECODE, wrongDtype, kernel));
+
+        auto causalSpec = spec;
+        causalSpec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_RDNA_DECODE, causalSpec, kernel));
+    }
+
+    // D64 rejects invalid dv_split != 1
+    {
+        const auto badSplitKernel = makeDecodeKernel("bf16", 64, 0, 2);
+        SdpaGraphSpec spec;
+        spec.dataType = DataType::BFLOAT16;
+        spec.headDim = 64;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 128;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_RDNA_DECODE, spec, badSplitKernel));
+    }
+
+    // Causal=1 BF16 D128/D256 matches causal masks and declines plain graphs
+    for(const int64_t headDim : {128, 256})
+    {
+        const auto causalKernel = makeDecodeKernel("bf16", headDim, 1, headDim / 128);
+        SdpaGraphSpec spec;
+        spec.dataType = DataType::BFLOAT16;
+        spec.headDim = headDim;
+        spec.batch = 2;
+        spec.heads = 16;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 4;
+        spec.seqLenKv = 256;
+        spec.stats = SdpaStats::LSE;
+        spec.layout = SdpaLayout::BSHD;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_RDNA_DECODE, spec, causalKernel));
+
+        spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+        EXPECT_TRUE(supports(FLYDSL_SDPA_RDNA_DECODE, spec, causalKernel));
+
+        spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+        EXPECT_TRUE(supports(FLYDSL_SDPA_RDNA_DECODE, spec, causalKernel));
+    }
+}
+
 TEST(TestFlydslSdpaGfx1250Graph, CompactBottomRightBandsMatchButSchemaOnlyFeaturesDecline)
 {
     SdpaGraphSpec spec;

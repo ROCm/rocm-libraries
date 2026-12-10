@@ -8255,6 +8255,26 @@ def _gfx1250_bwd_base_instances(kind: str) -> list[Instance]:
                 instances.append(
                     Instance(f"sdpa_bwd_{kind}", dtype, priority + (store_db == 0), knobs)
                 )
+    for tile, prep_floor in ((320, "256"), (384, "320")):
+        priority = PRIORITY_SPECIALIZED + 1 + 2 * ((256 - tile) // 16)
+        instances.extend(
+            replace(
+                instance,
+                priority=priority,
+                knobs={
+                    **instance.knobs,
+                    "head_dim": tile,
+                    "head_dim_v": tile,
+                    "floor": prep_floor if kind == "prep" else "g1",
+                    **({"block_kv": 32} if kind == "dkdv" else {}),
+                },
+            )
+            for instance in tuple(instances)
+            if instance.dtype in DTYPES
+            and instance.knobs["head_dim"] == 256
+            and not instance.knobs["has_bias"]
+            and not instance.knobs["has_dropout"]
+        )
     return instances
 
 
@@ -8932,7 +8952,7 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                             knobs=base.knobs
                             | dict(
                                 block_q=32,
-                                block_kv=64,
+                                block_kv=32 if width == 64 else 64,
                                 padded=0,
                                 floor="tail",
                                 gfx1250_long_causal_bshd=GFX1250_BWD_EXACT_BIAS_POLICY,
@@ -8948,8 +8968,10 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                                 priority=base_prio + (store_db == 0),
                                 knobs=base.knobs
                                 | dict(
-                                    block_m=128 if width == 64 else 64,
+                                    block_m=64,
                                     block_n=32,
+                                    num_waves=4 if width == 64 else 8,
+                                    block_threads=128 if width == 64 else 256,
                                     padded=0,
                                     floor="tail",
                                     store_db=store_db,
@@ -9283,7 +9305,35 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                         ),
                     )
                 )
-    return instances
+    pruned_policies = frozenset(
+        {
+            1,
+            4,
+            15,
+            18,
+            19,
+            GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+            GFX1250_BWD_D128_NARROW_DKDV_POLICY,
+            GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
+            GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+            GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+            GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+            GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+            GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY,
+        }
+    )
+    return [
+        instance
+        for instance in instances
+        if not (
+            instance.knobs.get("gfx1250_long_causal_bshd") in pruned_policies
+            or (
+                instance.knobs.get("gfx1250_long_causal_bshd")
+                == GFX1250_BWD_D128_DQ_TDM_POLICY
+                and instance.knobs.get("causal") == 1
+            )
+        )
+    ]
 
 
 def _sdpa_bwd_instances(kind: str, arch: str) -> list[Instance]:

@@ -85,17 +85,17 @@ def build_flash_attn_decode_gfx1250_module(
     if get_rocm_arch().lower().split(":")[0] != "gfx1250":
         raise ValueError("this decode kernel requires the concrete gfx1250 target")
     if (
-        dtype_str != "bf16"
+        dtype_str not in ("bf16", "f16")
         or NW != 4
-        or causal
+        or causal not in (False, True)
         or has_bias
         or has_sink
         or generic_head_dim
-        or D not in (128, 256)
+        or D not in (64, 128, 256)
         or head_dim_v not in (None, D)
-        or dv_split not in (None, D // 128)
+        or dv_split not in (None, 1 if D <= 128 else D // 128)
     ):
-        raise ValueError("gfx1250 decode requires the plain exact BF16 D128/D256 schedule")
+        raise ValueError("gfx1250 decode requires the exact BF16/F16 D64/D128/D256 schedule")
     # K32: 16 operand elements per lane, eight accumulator elements.
     WMMA_V8 = False
     WMMA_AB = 16
