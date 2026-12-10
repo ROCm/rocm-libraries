@@ -28,7 +28,6 @@
 #include "harness/ReferenceCapabilityError.hpp"
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
 #include "harness/gpu-graph-executor/detail/GpuSdpaFwdPlan.hpp"
-#include "harness/gpu-graph-executor/detail/GpuSdpaFwdSignatureKey.hpp"
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_integration_tests::test_utils;
@@ -110,14 +109,11 @@ TEST(TestGpuSdpaFwdPlanBuilder, PlanConstruction)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        patient;
+    const GpuSdpaFwdPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuSdpaFwdPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuSdpaFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -127,14 +123,16 @@ TEST(TestGpuSdpaFwdPlanBuilder, IsApplicable)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // A half builder must not be applicable to a float graph.
-    const GpuSdpaFwdPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    // A graph whose Q/K/V/O types the shared rule does not cover is declined.
+    const auto int8GraphBuilder
+        = createSdpaFwdGraph(Q_UID, K_UID, V_UID, O_UID, DIMS, DIMS, DIMS, DIMS, DataType::INT8);
+    const auto int8GraphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        int8GraphBuilder.GetBufferPointer(), int8GraphBuilder.GetSize());
+    EXPECT_FALSE(
+        floatPlanBuilder.isApplicable(int8GraphWrap.getNode(0), int8GraphWrap.getTensorMap()));
 
     // A missing input tensor must make the plan inapplicable.
     auto tensorMapCopy = graphWrap.getTensorMap();
@@ -145,8 +143,7 @@ TEST(TestGpuSdpaFwdPlanBuilder, IsApplicable)
 // The dense plan rejects ragged tensors; ragged nodes go to GpuSdpaRaggedFwdPlan.
 TEST(TestGpuSdpaFwdPlanBuilder, IsNotApplicableForRaggedTensors)
 {
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
 
     const auto graphBuilder = makeGraph();
     const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
@@ -161,8 +158,7 @@ TEST(TestGpuSdpaFwdPlanBuilder, IsNotApplicableForRaggedTensors)
 
 TEST(TestGpuSdpaFwdPlanBuilder, IsNotApplicableForUnsupportedModes)
 {
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
 
     const auto isApplicableWith = [&](const SdpaAttributesT& attrs) {
         const auto graphBuilder = makeGraph(attrs);
@@ -242,14 +238,11 @@ TEST(TestGpuSdpaFwdPlanBuilder, IsApplicableWithStatsOutput)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
     const auto builtPlan = floatPlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
-    const bool result
-        = dynamic_cast<GpuSdpaFwdPlan<float, float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuSdpaFwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -275,8 +268,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecuteWritesLseThroughGraph)
     const auto graphBuilder = makeGraph(/*attrs=*/{}, /*statsUid=*/STATS_UID);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     const auto plan = floatPlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<float> q(DIMS);
@@ -338,8 +330,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, DeprecatedCausalMaskWithLeftBoundIsSliding
     const auto graphBuilder = makeGraph(attrs);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     const auto plan = floatPlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<float> q(DIMS);
@@ -401,11 +392,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecuteUsesFloatProbabilityNotProviderRoun
         Q_UID, K_UID, V_UID, O_UID, qDims, kvDims, kvDims, oDims, DataType::BFLOAT16);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::BFLOAT16,
-                                DataType::BFLOAT16,
-                                DataType::BFLOAT16,
-                                DataType::BFLOAT16>
-        bfloat16PlanBuilder;
+    const GpuSdpaFwdPlanBuilder bfloat16PlanBuilder;
     const auto plan = bfloat16PlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     Tensor<bfloat16> q(qDims);
@@ -482,8 +469,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecuteAppliesRuntimePassByValueScale)
                                                  scaleSpec);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     ASSERT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     const auto plan = floatPlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
@@ -522,8 +508,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecuteAppliesRuntimePassByValueScale)
 // device-resident scale must be FLOAT because it is read back as one float.
 TEST(TestGpuSdpaFwdPlanBuilder, IsApplicableOnlyForSingleElementScaleOperands)
 {
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     constexpr int64_t SCALE_UID = 15;
 
     const auto isApplicableWith = [&](const FloatOperandSpec& scale) {
@@ -598,16 +583,14 @@ TEST(TestGpuSdpaFwdPlanBuilder, ThrowsOnBothCausalFlags)
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        patient;
+    const GpuSdpaFwdPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)), std::invalid_argument);
 }
 
 TEST(TestGpuSdpaFwdPlanBuilder, ThrowsOnInvalidBounds)
 {
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        patient;
+    const GpuSdpaFwdPlanBuilder patient;
 
     {
         SdpaAttributesT attrs;
@@ -627,62 +610,34 @@ TEST(TestGpuSdpaFwdPlanBuilder, ThrowsOnInvalidBounds)
     }
 }
 
-// A mask builder takes exactly the graphs whose mask tensor has its dtype; the UNSET builder
-// takes exactly the graphs without a mask.
-TEST(TestGpuSdpaFwdPlanBuilder, MaskDataTypeSelectsApplicableBuilder)
+// The mask dtype is read at run time: a graph without a mask and graphs with a FLOAT, HALF or
+// BFLOAT16 mask are applicable; a mask of any other dtype (or an UNSET one) is declined.
+TEST(TestGpuSdpaFwdPlanBuilder, MaskDataTypeDecidesApplicability)
 {
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::UNSET>
-        noMaskBuilder;
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT>
-        floatMaskBuilder;
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::HALF>
-        halfMaskBuilder;
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::BFLOAT16>
-        bfloat16MaskBuilder;
+    const GpuSdpaFwdPlanBuilder builder;
 
-    const auto applicability = [&](flatbuffers::FlatBufferBuilder& graphBuilder) {
+    const auto isApplicable = [&builder](flatbuffers::FlatBufferBuilder& graphBuilder) {
         const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-        const auto& node = graphWrap.getNode(0);
-        const auto& tensorMap = graphWrap.getTensorMap();
-        return std::array<bool, 4>{noMaskBuilder.isApplicable(node, tensorMap),
-                                   floatMaskBuilder.isApplicable(node, tensorMap),
-                                   halfMaskBuilder.isApplicable(node, tensorMap),
-                                   bfloat16MaskBuilder.isApplicable(node, tensorMap)};
+        return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
     };
-    using Applicability = std::array<bool, 4>;
 
     auto noMask = makeGraph();
-    EXPECT_EQ(applicability(noMask), (Applicability{true, false, false, false}));
+    EXPECT_TRUE(isApplicable(noMask));
 
-    auto floatMask = makeGraphWithMask(DataType::FLOAT);
-    EXPECT_EQ(applicability(floatMask), (Applicability{false, true, false, false}));
+    for(const auto maskType : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        auto graph = makeGraphWithMask(maskType);
+        EXPECT_TRUE(isApplicable(graph));
+    }
 
-    auto halfMask = makeGraphWithMask(DataType::HALF);
-    EXPECT_EQ(applicability(halfMask), (Applicability{false, false, true, false}));
+    auto int32Mask = makeGraphWithMask(DataType::INT32);
+    EXPECT_FALSE(isApplicable(int32Mask));
 
-    auto bfloat16Mask = makeGraphWithMask(DataType::BFLOAT16);
-    EXPECT_EQ(applicability(bfloat16Mask), (Applicability{false, false, false, true}));
-
-    // A mask tensor with dtype UNSET matches no builder's dtype rule.
+    // A mask tensor with dtype UNSET is declined: UNSET is the "no mask" type, and the graph has
+    // a mask uid.
     auto unsetMask = makeGraphWithMask(DataType::UNSET);
-    EXPECT_EQ(applicability(unsetMask), (Applicability{false, false, false, false}));
+    EXPECT_FALSE(isApplicable(unsetMask));
 }
 
 // Registry and applicability through the executor, which is what the verification harness
@@ -705,7 +660,7 @@ TEST_F(TestGpuSdpaFwdMaskGraphExecutor, NoMaskAndSupportedMaskDataTypesAreApplic
     }
 }
 
-// INT32 maps to no registered key: the registry throws, and the graph is not applicable.
+// INT32 is not a mask type the rule accepts: the plan builder declines the graph.
 TEST_F(TestGpuSdpaFwdMaskGraphExecutor, UnsupportedMaskDataTypeHasNoPlan)
 {
     const auto graph = makeGraphWithMask(DataType::INT32);
@@ -715,19 +670,19 @@ TEST_F(TestGpuSdpaFwdMaskGraphExecutor, UnsupportedMaskDataTypeHasNoPlan)
     try
     {
         _executor.execute(graph.GetBufferPointer(), graph.GetSize(), emptyVariantPack);
-        FAIL() << "expected a registry error for an INT32 mask";
+        FAIL() << "expected a capability error for an INT32 mask";
     }
-    catch(const hipdnn_integration_tests::ReferenceCapabilityError&)
+    catch(const hipdnn_integration_tests::ReferenceCapabilityError& e)
     {
-        FAIL() << "an unregistered mask dtype must be the registry error, not a capability error";
+        EXPECT_NE(std::string(e.what()).find("not applicable"), std::string::npos) << e.what();
     }
-    catch(const std::runtime_error& e)
+    catch(const std::exception& e)
     {
-        EXPECT_NE(std::string(e.what()).find("mask=INT32"), std::string::npos) << e.what();
+        FAIL() << "an unsupported mask dtype must be a capability error, got: " << e.what();
     }
 }
 
-// An UNSET-dtype mask maps to the registered no-mask key, whose builder rejects it.
+// An UNSET-dtype mask is the no-mask type, which a graph with a mask uid does not satisfy.
 TEST_F(TestGpuSdpaFwdMaskGraphExecutor, UnsetMaskDataTypeIsCapabilityError)
 {
     const auto graph = makeGraphWithMask(DataType::UNSET);
@@ -776,24 +731,13 @@ void expectMaskedPlanMatchesReferences()
     const auto graph = makeGraphWithMask(MaskEnum);
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graph.GetBufferPointer(), graph.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                MaskEnum>
-        builder;
+    const GpuSdpaFwdPlanBuilder builder;
     const auto plan = builder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
     const auto floatGraph = makeGraphWithMask(DataType::FLOAT);
     const auto floatGraphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         floatGraph.GetBufferPointer(), floatGraph.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT,
-                                DataType::FLOAT>
-        floatBuilder;
-    const auto floatPlan = floatBuilder.buildNodePlan(floatGraphWrap, floatGraphWrap.getNode(0));
+    const auto floatPlan = builder.buildNodePlan(floatGraphWrap, floatGraphWrap.getNode(0));
 
     Tensor<float> q(DIMS);
     Tensor<float> k(DIMS);
@@ -871,106 +815,82 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecuteWithBfloat16Mask)
 TEST(TestGpuSdpaFwdPlanBuilder, Fp8ApplicabilityGatesEveryField)
 {
     using namespace hipdnn_test_sdk::utilities::sdpa_graph_test;
-    const auto applicable = [](const auto& builder, const SdpaGraphSpec& spec) {
+    const GpuSdpaFwdPlanBuilder builder;
+    const auto applicable = [&builder](const SdpaGraphSpec& spec) {
         const auto graphBuilder = makeSdpaGraph(spec);
         const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
         return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
     };
-    const GpuSdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                                DataType::FP8_E4M3,
-                                DataType::FP8_E4M3,
-                                DataType::BFLOAT16>
-        ocp;
-    const GpuSdpaFwdPlanBuilder<DataType::FP8_E4M3_FNUZ,
-                                DataType::FP8_E4M3_FNUZ,
-                                DataType::FP8_E4M3_FNUZ,
-                                DataType::BFLOAT16>
-        fnuz;
-    const GpuSdpaFwdPlanBuilder<DataType::FP8_E4M3,
-                                DataType::FP8_E4M3,
-                                DataType::FP8_E4M3,
-                                DataType::FP8_E4M3>
-        ocpToFp8;
-    const GpuSdpaFwdPlanBuilder<DataType::BFLOAT16,
-                                DataType::BFLOAT16,
-                                DataType::BFLOAT16,
-                                DataType::BFLOAT16>
-        bf16;
 
     // Descales.
-    EXPECT_TRUE(applicable(ocp, {}));
+    EXPECT_TRUE(applicable({}));
     SdpaGraphSpec spec;
     spec.fp8Type = DataType::FP8_E4M3_FNUZ;
-    EXPECT_TRUE(applicable(fnuz, spec));
-    EXPECT_FALSE(applicable(ocp, spec)) << "dtype keys the builder";
+    EXPECT_TRUE(applicable(spec)) << "every fp8 flavour is accepted by the rule";
     spec = {};
     spec.descales = 2;
-    EXPECT_FALSE(applicable(ocp, spec)) << "descale_v missing";
+    EXPECT_FALSE(applicable(spec)) << "descale_v missing";
     spec.descales = 0;
-    EXPECT_FALSE(applicable(ocp, spec)) << "no descales";
+    EXPECT_FALSE(applicable(spec)) << "no descales";
     spec = {};
     spec.pagedK = true;
-    EXPECT_TRUE(applicable(ocp, spec)) << "paged K with a scalar descale";
+    EXPECT_TRUE(applicable(spec)) << "paged K with a scalar descale";
     spec.descaleKDims = {1, 2, 1, 1};
-    EXPECT_FALSE(applicable(ocp, spec)) << "paged K with a per-head descale";
+    EXPECT_FALSE(applicable(spec)) << "paged K with a per-head descale";
     spec = {};
     spec.fp8Type = DataType::BFLOAT16;
-    EXPECT_FALSE(applicable(bf16, spec)) << "descales on bf16 inputs";
+    EXPECT_FALSE(applicable(spec)) << "descales on bf16 inputs";
     spec.descales = 0;
-    EXPECT_TRUE(applicable(bf16, spec)) << "the same graph without descales";
+    EXPECT_TRUE(applicable(spec)) << "the same graph without descales";
 
     // Softmax / output scaling and amax.
     spec = {};
     spec.withFullScaling();
-    EXPECT_TRUE(applicable(ocp, spec));
+    EXPECT_TRUE(applicable(spec));
     spec.oType = DataType::FP8_E4M3;
-    EXPECT_TRUE(applicable(ocpToFp8, spec)) << "fp8 output";
+    EXPECT_TRUE(applicable(spec)) << "fp8 output";
     spec = {};
     spec.withFullScaling().scaleS = false;
-    EXPECT_FALSE(applicable(ocp, spec)) << "descale_s without scale_s";
+    EXPECT_FALSE(applicable(spec)) << "descale_s without scale_s";
     spec = {};
     spec.withFullScaling().descaleS = false;
-    EXPECT_FALSE(applicable(ocp, spec)) << "scale_s without descale_s";
+    EXPECT_FALSE(applicable(spec)) << "scale_s without descale_s";
     for(auto SdpaGraphSpec::*const field :
         {&SdpaGraphSpec::scaleO, &SdpaGraphSpec::amaxS, &SdpaGraphSpec::amaxO})
     {
         spec = {};
         spec.*field = true;
-        EXPECT_TRUE(applicable(ocp, spec)) << "each of scale_o / amax_s / amax_o alone";
+        EXPECT_TRUE(applicable(spec)) << "each of scale_o / amax_s / amax_o alone";
     }
     spec = {};
     spec.withFullScaling().scalingType = DataType::HALF;
-    EXPECT_FALSE(applicable(ocp, spec)) << "scales are read as float";
+    EXPECT_FALSE(applicable(spec)) << "scales are read as float";
     spec = {};
     spec.withFullScaling().scalingDims = {1, 2, 1, 1};
-    EXPECT_FALSE(applicable(ocp, spec)) << "scales are single elements";
+    EXPECT_FALSE(applicable(spec)) << "scales are single elements";
     spec = {};
     spec.withFullScaling().dropout = true;
-    EXPECT_FALSE(applicable(ocp, spec)) << "dropout does not combine with fp8 scaling";
+    EXPECT_FALSE(applicable(spec)) << "dropout does not combine with fp8 scaling";
     spec.withFullScaling().dropout = false;
-    EXPECT_TRUE(applicable(ocp, spec));
+    EXPECT_TRUE(applicable(spec));
     spec = {};
     spec.fp8Type = DataType::BFLOAT16;
     spec.descales = 0;
     spec.scaleO = true;
-    EXPECT_FALSE(applicable(bf16, spec)) << "scale_o on bf16 inputs";
+    EXPECT_FALSE(applicable(spec)) << "scale_o on bf16 inputs";
 }
 
 // cuDNN's block mask (SEM-025), the same rules as the CPU plan test.
 TEST(TestGpuSdpaFwdPlanBuilder, BlockMaskApplicabilityGatesEveryField)
 {
     using namespace hipdnn_test_sdk::utilities::sdpa_graph_test;
-    const GpuSdpaFwdPlanBuilder<DataType::BFLOAT16,
-                                DataType::BFLOAT16,
-                                DataType::BFLOAT16,
-                                DataType::BFLOAT16>
-        bf16;
-    const auto applicable = [&bf16](const SdpaGraphSpec& spec) {
+    const GpuSdpaFwdPlanBuilder builder;
+    const auto applicable = [&builder](const SdpaGraphSpec& spec) {
         const auto graphBuilder = makeSdpaGraph(spec);
         const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-        return bf16.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
+        return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
     };
     SdpaGraphSpec spec;
     spec.fp8Type = DataType::BFLOAT16;
@@ -1070,8 +990,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuOnDumpedMask
                                             {RNG_DUMP_UID, DataType::FLOAT, DROPOUT_DIMS}});
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graph.GetBufferPointer(), graph.GetSize());
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     ASSERT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     const auto plan = floatPlanBuilder.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
@@ -1128,8 +1047,7 @@ TEST(TestGpuSdpaFwdPlanBuilderDevice, ExecutePhiloxDropoutMatchesCpuOnDumpedMask
 // Attention sink: FLOAT [1, H, 1, 1] (cuDNN), the same rule as the CPU plan. DIMS has H = 2.
 TEST(TestGpuSdpaFwdPlanBuilder, SinkApplicabilityFollowsCudnnShape)
 {
-    const GpuSdpaFwdPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuSdpaFwdPlanBuilder floatPlanBuilder;
     const auto applicable = [&floatPlanBuilder](DataType type, const std::vector<int64_t>& dims) {
         SdpaAttributesT attrs;
         attrs.sink_token_tensor_uid = SINK_UID;
