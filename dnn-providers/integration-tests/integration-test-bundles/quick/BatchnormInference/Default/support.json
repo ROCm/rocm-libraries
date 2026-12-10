@@ -20,10 +20,6 @@
             "linux",
             "windows"
           ],
-          "gfx1170": [
-            "linux",
-            "windows"
-          ],
           "gfx1200": [
             "linux"
           ],
@@ -58,10 +54,6 @@
             "windows"
           ],
           "gfx1151": [
-            "linux",
-            "windows"
-          ],
-          "gfx1170": [
             "linux",
             "windows"
           ],
@@ -103,10 +95,6 @@
           "gfx1151": [
             "linux"
           ],
-          "gfx1170": [
-            "linux",
-            "windows"
-          ],
           "gfx1200": [
             "linux",
             "windows"
@@ -144,10 +132,6 @@
             "windows"
           ],
           "gfx1151": [
-            "linux",
-            "windows"
-          ],
-          "gfx1170": [
             "linux",
             "windows"
           ],

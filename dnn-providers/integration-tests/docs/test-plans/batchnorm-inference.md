@@ -576,10 +576,12 @@ reached the remaining cases stopped first. A missing cell is unenforced, not uns
 | Linux gfx1200, gfx1201 | `hipkernel:BatchnormInference` | 12 / 112 / 335 / 200 and 12 / 181 / 585 / 217 | Shards hang or time out before the batchnorm suites |
 | Windows gfx1151 | both | MIOpen 11 / 160 / 527 / 0; hip kernel 6 / 96 / 323 / 0 | No full-level job reached the batchnorm suites; three of four hip kernel shards hit the 30-minute job limit |
 | Windows gfx1200, gfx1201 | both | split between the two | The shards run on either GPU, so each case is claimed on the one that ran it; a MIOpen shard failed on a runner that also exposes an integrated gfx1036 GPU |
-| Linux and Windows gfx1170 | both | quick only | The gfx117X lanes run the quick level only |
 
 Every other target holds every case its engine runs there. On 16 GB cards (gfx1030, gfx1201) X3
-and X5 skip through `minimum_vram_mb`, and X6 is unclaimed on gfx1201 (§6).
+and X5 skip through `minimum_vram_mb`, and X6 is unclaimed on gfx1201 (§6). gfx1170 is not
+claimed: its cases run and pass at the quick level, but `GPUS` in
+`scripts/support_features/feature_matrix.py` does not list the arch yet, and the support overview
+refuses a claim on an arch it does not know. Its claims follow once the arch is added there.
 
 ## 5. Golden reference
 
