@@ -88,9 +88,9 @@ TEST(TestGfx950ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
             }
             const auto digest = wgrad::planDigest(*plan);
             catalog::foldPlanDigest(folded, digest);
-            ++servedByVariant[entry.isHelper()           ? entry.text("direct_variant")
-                              : entry.instance->implicit ? std::string("implicit_gemm")
-                                                         : entry.text("direct_variant")];
+            const bool implicitGemm = !entry.isHelper() && entry.instance->implicit;
+            ++servedByVariant[implicitGemm ? std::string("implicit_gemm")
+                                           : entry.text("direct_variant")];
             if(entry.instance->implicit && entry.instance->implicit->twoStage)
             {
                 ++twoStagePlans;

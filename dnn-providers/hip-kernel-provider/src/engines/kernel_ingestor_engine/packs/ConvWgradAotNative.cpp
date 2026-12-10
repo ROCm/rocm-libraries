@@ -908,34 +908,25 @@ public:
             {
             case wgrad::Abi::FOLD:
                 // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels.
-                params = {static_cast<void*>(&pointers[0]),
+                params = {static_cast<void*>(pointers.data()),
                           static_cast<void*>(&pointers[2]),
-                          static_cast<void*>(&sizes[0]),
+                          static_cast<void*>(sizes.data()),
                           static_cast<void*>(&sizes[2])};
                 break;
             case wgrad::Abi::WGRAD_REDUCE:
                 // (ws_ptr*, dw_ptr*) then wg_M, wg_N, ws_bytes, dw_bytes, groups.
-                params = {static_cast<void*>(&pointers[0]), static_cast<void*>(&pointers[2])};
+                params = {static_cast<void*>(pointers.data()), static_cast<void*>(&pointers[2])};
                 break;
-            case wgrad::Abi::IMPLICIT_TWO_STAGE:
-                // (dY*, X*, dW*, dY_bytes, X_bytes, dW_bytes, ..., ws_ptr*) -- the 4th
+            default:
+                // IMPLICIT, DIRECT_WGRAD and IMPLICIT_TWO_STAGE: (dY*, X*, dW*, dY_bytes,
+                // X_bytes, dW_bytes, ...). For IMPLICIT_TWO_STAGE the 4th
                 // (WS) buffer slot is bound as ws_ptr immediately before ws_bytes, which
                 // already rides in step.values at the right position (ConvWgradAotGeometry.hpp's
                 // kernargs omit ws_ptr from values precisely because it binds here).
-                params = {static_cast<void*>(&pointers[0]),
+                params = {static_cast<void*>(pointers.data()),
                           static_cast<void*>(&pointers[1]),
                           static_cast<void*>(&pointers[2]),
-                          static_cast<void*>(&sizes[0]),
-                          static_cast<void*>(&sizes[1]),
-                          static_cast<void*>(&sizes[2])};
-                break;
-            case wgrad::Abi::IMPLICIT:
-            case wgrad::Abi::DIRECT_WGRAD:
-            default:
-                params = {static_cast<void*>(&pointers[0]),
-                          static_cast<void*>(&pointers[1]),
-                          static_cast<void*>(&pointers[2]),
-                          static_cast<void*>(&sizes[0]),
+                          static_cast<void*>(sizes.data()),
                           static_cast<void*>(&sizes[1]),
                           static_cast<void*>(&sizes[2])};
                 break;

@@ -418,10 +418,12 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
             taps = geometry ? taps * geometry->cpg : 0;
         }
     }
-    const auto reduceWsReplicas
-        = instance.implicit ? (instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
-                                                                  : DEFAULT_WS_REPLICAS)
-                            : 0;
+    int64_t reduceWsReplicas = 0;
+    if(instance.implicit)
+    {
+        reduceWsReplicas = instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
+                                                              : DEFAULT_WS_REPLICAS;
+    }
     return {taps, reduceWsReplicas};
 }
 
@@ -553,7 +555,7 @@ inline uint64_t planDigest(const Plan& plan)
     uint64_t hash = 0xCBF29CE484222325ULL;
     for(const auto value : serializePlan(plan))
     {
-        auto bits = static_cast<uint64_t>(value);
+        const auto bits = static_cast<uint64_t>(value);
         for(int byte = 0; byte < 8; ++byte)
         {
             hash ^= (bits >> (8 * byte)) & 0xFFU;
@@ -765,7 +767,7 @@ inline double predictSplitKCost(int64_t m,
     const auto nEff = std::min(tileN, n);
     const double byteIter = static_cast<double>(mEff + nEff) * static_cast<double>(tileK)
                             * static_cast<double>(operandBytes);
-    auto tau = [&](double blocksPerCuArg) {
+    const auto tau = [&](double blocksPerCuArg) {
         return 1.0
                + std::max(blocksPerCuArg * flopIter / FLOPS_PER_LATENCY,
                           blocksPerCuArg * byteIter / LOAD_BYTES_PER_LATENCY);
@@ -774,7 +776,7 @@ inline double predictSplitKCost(int64_t m,
     const auto rest = ctas % slots;
     double t = static_cast<double>(fullRounds) * static_cast<double>(iters)
                * tau(static_cast<double>(slots) / NUM_CUS);
-    if(rest)
+    if(rest != 0)
     {
         t += static_cast<double>(iters) * tau(static_cast<double>(ceilDiv(rest, NUM_CUS)));
     }
@@ -850,7 +852,7 @@ inline void appendSplitKDegreeCandidates(int64_t m,
                     || (ceilDiv(kIters, s) < ceilDiv(kIters, s - 1));
         if(!take)
         {
-            for(auto u : rounds)
+            for(const auto u : rounds)
             {
                 if(ceilDiv(tiles * (s + 1), u) > ceilDiv(tiles * s, u))
                 {
@@ -1113,9 +1115,9 @@ inline bool implicitAdmits(const Problem& p,
         extentB = g.cpg * gm;
         extentC = g.cpg;
     }
-    if((instance.vectorSizeA && extentA % instance.vectorSizeA != 0)
-       || (instance.vectorSizeB && extentB % instance.vectorSizeB != 0)
-       || (instance.vectorSizeC && extentC % instance.vectorSizeC != 0))
+    if(((instance.vectorSizeA != 0) && extentA % instance.vectorSizeA != 0)
+       || ((instance.vectorSizeB != 0) && extentB % instance.vectorSizeB != 0)
+       || ((instance.vectorSizeC != 0) && extentC % instance.vectorSizeC != 0))
     {
         return false;
     }
@@ -1971,25 +1973,45 @@ inline std::optional<KernelFamily> parseKernelFamily(int64_t value)
 inline std::optional<DirectVariant> parseDirectVariant(std::string_view name)
 {
     if(name == "none")
+    {
         return DirectVariant::NONE;
+    }
     if(name == "direct_wgrad")
+    {
         return DirectVariant::DIRECT_WGRAD;
+    }
     if(name == "direct_wgrad_tiled")
+    {
         return DirectVariant::DIRECT_WGRAD_TILED;
+    }
     if(name == "direct_wgrad_dw")
+    {
         return DirectVariant::DIRECT_WGRAD_DW;
+    }
     if(name == "direct_wgrad_dw_cols")
+    {
         return DirectVariant::DIRECT_WGRAD_DW_COLS;
+    }
     if(name == "direct_wgrad_dw_mfma")
+    {
         return DirectVariant::DIRECT_WGRAD_DW_MFMA;
+    }
     if(name == "direct_wgrad_gather")
+    {
         return DirectVariant::DIRECT_WGRAD_GATHER;
+    }
     if(name == "direct_wgrad_grouped_mfma")
+    {
         return DirectVariant::DIRECT_WGRAD_GROUPED_MFMA;
+    }
     if(name == "direct_wgrad_fold")
+    {
         return DirectVariant::HELPER_FOLD;
+    }
     if(name == "direct_wgrad_reduce")
+    {
         return DirectVariant::HELPER_REDUCE;
+    }
     return std::nullopt;
 }
 
