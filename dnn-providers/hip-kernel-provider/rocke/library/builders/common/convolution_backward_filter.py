@@ -77,7 +77,7 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
-from kernels.conv.direct_variants import DIRECT_WGRAD_REDUCE
+from kernels.conv.direct_variants import DIRECT_WGRAD_REDUCE, DIRECT_WGRAD_TILED
 from kernels.common.conv_wgrad_workspace_reduce import (
     WgradReduceSpec,
     wgrad_reduce_grid,
@@ -116,7 +116,7 @@ _KERNEL_FAMILIES = (
 #: there is no separate rocKE-internal spelling to translate.
 DIRECT_VARIANT_NONE = "none"
 DIRECT_VARIANT_WGRAD = "direct_wgrad"
-DIRECT_VARIANT_WGRAD_TILED = "direct_wgrad_tiled"
+DIRECT_VARIANT_WGRAD_TILED = DIRECT_WGRAD_TILED
 DIRECT_VARIANT_WGRAD_DW = "direct_wgrad_dw"
 DIRECT_VARIANT_WGRAD_DW_COLS = "direct_wgrad_dw_cols"
 DIRECT_VARIANT_WGRAD_DW_MFMA = "direct_wgrad_dw_mfma"
@@ -721,13 +721,15 @@ class Gfx950ConvWgradAotSpec:
     gpack: int = 0
     one_split: int = 0
     # direct_wgrad_tiled: whole-store native-dtype dW (DirectWgradTiledSpec.dw16),
-    # always paired with one_split -- see is_valid_wgrad_tiled_spec. Every
-    # dw16=0 instance's binary atomically adds a SCALAR FP32 into dW, so
-    # _direct_plan's tensor_bytes(dw_bytes=...) must read this field: binding
-    # such a kernel's D buffer at the real (2-byte) native dW size would
-    # understate the buffer the kernel's own resource descriptor claims,
-    # letting an in-bounds (by the kernel's own 4-byte-per-element view) write
-    # land outside the real allocation.
+    # always paired with one_split -- see is_valid_wgrad_tiled_spec. A dw16=0
+    # binary atomically adds a scalar fp32 into dW, 4 bytes per element, while
+    # the engine allocates dW at its native 2-byte width. The kernel writes dW
+    # through FLAT global_store / global_atomic_add, which carry no buffer
+    # resource and so no NumRecords range clamp (CDNA4 ISA, the FLAT/global
+    # chapter; the MUBUF range check does not apply), so no byte count bound
+    # at launch can contain such a write: the packaged contract refuses every
+    # direct_wgrad_tiled instance other than dw16=1, one_split=1
+    # (:func:`_direct_error`, :func:`_direct_plan`).
     dw16: int = 0
     # direct_wgrad_dw_cols
     channels: int = 0
@@ -1141,6 +1143,14 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
             return "the direct wgrad kernels compile one stride only"
         if spec.pad_h != spec.pad_w and not per_axis:
             return "the direct wgrad kernels compile one padding only"
+        if spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and not (
+            spec.dw16 == 1 and spec.one_split == 1
+        ):
+            return (
+                "direct_wgrad_tiled is packaged as dw16=1, one_split=1 only: any "
+                "other mode adds fp32 into dW, which the engine allocates at its "
+                "native 16-bit width"
+            )
         # cpg == 0 (and kpg == 0) is rocKE's "runtime channel count" (DirectCaps):
         # direct_wgrad and direct_wgrad_tiled always take both as kernargs;
         # direct_wgrad_gather bakes cpg but takes kpg at runtime; every other
@@ -1160,10 +1170,17 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
             if spec.cpg == 0 or spec.kpg == 0:
                 return f"{spec.direct_variant} bakes cpg and kpg; both must be positive"
     used = set(AOT_WGRAD_DIRECT_KNOBS[spec.direct_variant].values())
+    flags = {
+        field
+        for key, field in AOT_WGRAD_DIRECT_KNOBS[spec.direct_variant].items()
+        if key in _BOOL_DIRECT_KNOBS
+    }
     for name, default in _KNOB_DEFAULTS.items():
         value = getattr(spec, name)
         if type(value) is not int:
             return f"{name} must be an integer, got {value!r}"
+        if name in flags and value not in (0, 1):
+            return f"{name} is a flag; it must be 0 or 1, got {value!r}"
         if name not in used:
             if value != default:
                 return (
@@ -1691,6 +1708,12 @@ def _direct_geometry(rocke_spec) -> tuple[tuple[int, int, int], tuple[int, int, 
     return _direct.direct_launch_geometry(rocke_spec)
 
 
+def _stores_native_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
+    """Whether the direct kernel of ``spec`` stores dW itself at its native
+    width: direct_wgrad_tiled in its dw16 (whole-store) mode."""
+    return spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16 == 1
+
+
 def _direct_plan(
     spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
 ) -> tuple[Gfx950ConvWgradPlan | None, str]:
@@ -1717,16 +1740,18 @@ def _direct_plan(
     )
     if rocke_spec is None:
         return None, why
-    # direct_wgrad_tiled's dw16 kernel stores dW whole, natively (2 bytes);
-    # every other non-folded direct kernel atomically adds a scalar fp32 into
-    # it (4 bytes) -- the dW byte count told to the kernel (its own buffer
-    # resource descriptor) must match what it actually writes, or an access
-    # the kernel considers in-bounds lands outside the real allocation (see
-    # Gfx950ConvWgradAotSpec.dw16's docstring).
-    dw_bytes = (
-        2 if (spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16) else 4
-    )
-    tensors = problem.tensor_bytes(dw_bytes=dw_bytes)
+    # Only a dw16 direct_wgrad_tiled kernel writes dW itself among the
+    # unfolded direct kernels, whole and at its native 2-byte width. Every
+    # other unfolded one adds fp32 (4 bytes) per element into dW through FLAT
+    # global atomics, which carry no buffer resource and no range clamp, so
+    # it cannot run against the native-width dW the engine allocates and is
+    # refused (see Gfx950ConvWgradAotSpec.dw16).
+    if not spec.is_folded and not _stores_native_dw(spec):
+        return None, (
+            f"{spec.direct_variant} (dw16={spec.dw16}) adds fp32 into dW; the "
+            "packaged dW is allocated at its native 16-bit width"
+        )
+    tensors = problem.tensor_bytes(dw_bytes=2)
     if max(tensors) > _INT32_MAX:
         return None, "a tensor exceeds the direct kernels' 2^31-byte operand addressing"
     grid, block = _direct_geometry(rocke_spec)
@@ -1747,9 +1772,8 @@ def _direct_plan(
         # dw16 stores dW whole (a plain store, not an atomic add -- see
         # DirectWgradTiledSpec.dw16/one_split), so it needs no pre-zeroing,
         # exactly like the folded families' own fold step below.
-        zero_dw = not (spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16)
         return (
-            Gfx950ConvWgradPlan(launched=problem, steps=(step,), zero_dw=zero_dw),
+            Gfx950ConvWgradPlan(launched=problem, steps=(step,), zero_dw=False),
             "ok",
         )
 

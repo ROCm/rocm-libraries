@@ -1,31 +1,31 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""A 16-bit-dW direct_wgrad_tiled instance (``dw16``) must never be sized or
-zeroed as the fp32 scratch the other six direct families' kernels atomically
-add into.
+"""direct_wgrad_tiled ships only in its dw16 mode: the kernel stores dW whole at
+its native 16-bit width, which is how the engine allocates dW.
 
-``_direct_plan``'s own comment on the ``dw_bytes`` line
-(:mod:`builders.common.convolution_backward_filter`) explains the hazard: the
-dW byte count told to a kernel's own resource descriptor must match what it
-actually writes, or an access the kernel considers in-bounds (its own 4-byte
-view) lands outside the real (2-byte, native-dtype) allocation. This test
-locks in the two states ``direct_wgrad_tiled`` can ship in -- ``dw16=1``
-(whole, native-width store, no atomic add) and ``dw16=0`` (a scalar fp32
-atomic add) -- so a future change cannot silently widen the native-dtype dW
-buffer's binding to the fp32 scratch size, or vice versa.
+A dw16=0 kernel adds a scalar fp32 into dW through FLAT global atomics, 4
+bytes per element. FLAT accesses carry no buffer resource and so no
+NumRecords range clamp, so no byte count told at launch can keep such a write
+inside the native-width allocation: the packaged contract refuses the
+instance outright (``_direct_error`` and ``_direct_plan`` in
+:mod:`builders.common.convolution_backward_filter`), and the shipped catalog
+holds none.
 """
 
 import dataclasses
+import json
 
 import pytest
 
 from builders.common.convolution_backward_filter import (
     _DIRECT_PLACEHOLDERS,
+    BUFFER_DW,
     DIRECT_VARIANT_WGRAD_TILED,
     KERNEL_FAMILY_DIRECT,
     Gfx950ConvWgradAotSpec,
     Gfx950ConvWgradProblem,
     _direct_plan,
+    supports_gfx950_conv_wgrad_aot,
 )
 
 _PROBLEM = Gfx950ConvWgradProblem(N=2, Hi=8, Wi=8, C=16, K=16, Y=1, X=1, dtype="bf16")
@@ -70,10 +70,11 @@ def _tiled_spec(dw16: int, one_split: int = 1) -> Gfx950ConvWgradAotSpec:
     return Gfx950ConvWgradAotSpec(**fields)
 
 
-def test_dw16_tiled_instance_is_sized_at_native_width_and_never_zeroed():
+def test_dw16_tiled_instance_is_served_unzeroed():
     plan, why = _direct_plan(_tiled_spec(dw16=1), _PROBLEM)
     assert why == "ok"
     assert plan.zero_dw is False
+    assert plan.buffer_bytes(BUFFER_DW) == _PROBLEM.tensor_bytes(dw_bytes=2)[2]
 
 
 # dW is 9.4e8 elements: 1.89e9 bytes at its native 2-byte width, which the direct
@@ -83,37 +84,48 @@ _WIDE_DW_PROBLEM = Gfx950ConvWgradProblem(
 )
 
 
-def _wide_dw_spec(dw16: int, one_split: int):
-    return dataclasses.replace(
-        _tiled_spec(dw16=dw16, one_split=one_split), filter_h=5, filter_w=5
-    )
-
-
-def test_dw16_tiled_instance_is_sized_at_native_width():
-    """The dW byte count a plan is checked and told with is the width the kernel
-    stores: native for dw16, fp32 for the atomic-add kernel. Only the byte-count
-    limit observes it, so a problem whose dW fits in 2 bytes per element and not
-    in 4 tells the two apart."""
-    plan, why = _direct_plan(_wide_dw_spec(dw16=1, one_split=1), _WIDE_DW_PROBLEM)
+def test_dw16_tiled_instance_is_bounded_at_native_width():
+    """The byte-count limit observes the width the plan sizes dW at: a dW that
+    fits in 2 bytes per element and not in 4 is served."""
+    spec = dataclasses.replace(_tiled_spec(dw16=1), filter_h=5, filter_w=5)
+    plan, why = _direct_plan(spec, _WIDE_DW_PROBLEM)
     assert why == "ok"
-    assert plan is not None
-    plan, why = _direct_plan(_wide_dw_spec(dw16=0, one_split=0), _WIDE_DW_PROBLEM)
-    assert plan is None
-    assert "2^31" in why
+    assert plan.buffer_bytes(BUFFER_DW) == _WIDE_DW_PROBLEM.tensor_bytes(dw_bytes=2)[2]
+    assert plan.buffer_bytes(BUFFER_DW) <= 2**31 - 1
 
 
-def test_non_dw16_tiled_instance_is_sized_at_fp32_width_and_zeroed():
-    plan, why = _direct_plan(_tiled_spec(dw16=0, one_split=0), _PROBLEM)
-    assert why == "ok"
-    assert plan.zero_dw is True
+@pytest.mark.parametrize(("dw16", "one_split"), [(0, 0), (0, 1), (1, 0)])
+def test_any_other_tiled_mode_is_refused(dw16, one_split):
+    spec = _tiled_spec(dw16=dw16, one_split=one_split)
+    ok, why = supports_gfx950_conv_wgrad_aot(spec)
+    assert not ok
+    assert "dw16=1, one_split=1" in why
+    if not dw16:
+        plan, why = _direct_plan(spec, _PROBLEM)
+        assert plan is None
+        assert "adds fp32 into dW" in why
 
 
-@pytest.mark.parametrize("dw16", [0, 1])
-def test_dw_byte_count_differs_between_the_two_states(dw16):
-    """``tensor_bytes(dw_bytes=2)`` (native) and ``tensor_bytes(dw_bytes=4)``
-    (fp32 scratch) must disagree for any real problem, or a mismatch here
-    would silently under/over-allocate regardless of which ``dw16`` state a
-    future change wires a dw_bytes value from."""
-    native = _PROBLEM.tensor_bytes(dw_bytes=2)[2]
-    fp32 = _PROBLEM.tensor_bytes(dw_bytes=4)[2]
-    assert native * 2 == fp32
+@pytest.mark.parametrize("value", [2, -1])
+def test_a_flag_knob_outside_zero_one_is_refused(value):
+    """A flag knob is 0 or 1, never coerced: the C++ parser refuses anything
+    else too."""
+    for field in ("dw16", "pingpong"):
+        spec = dataclasses.replace(_tiled_spec(dw16=1), **{field: value})
+        ok, why = supports_gfx950_conv_wgrad_aot(spec)
+        assert not ok
+        assert field in why
+
+
+def test_the_shipped_catalog_has_no_tiled_instance_but_dw16():
+    from dispatch import grouped_convolution as gc
+
+    tiled = [
+        s.identity
+        for s in gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
+        if s.identity.algorithm == DIRECT_VARIANT_WGRAD_TILED
+    ]
+    assert tiled
+    for identity in tiled:
+        knobs = json.loads(identity.knobs)
+        assert knobs.get("dw16") is True and knobs.get("one_split") is True, identity
