@@ -24,10 +24,15 @@ namespace {
 
 namespace conv_layout = ck::tensor_layout::convolution;
 
-template <ck::index_t NDim>
+using ConvSpec = ck::tensor_operation::device::ConvolutionBackwardDataSpecialization;
+
+// Same template arguments as the bwd data ops' ConvToGemmBwdDataTransform. The set of written
+// pixels does not depend on the data types or on the tile sizes, only on the geometry, the
+// specialization and the index type (the long_index_t path builds different descriptors).
+template <ck::index_t NDim, ConvSpec Spec, typename IndexType>
 using Transform = ck::tensor_operation::TransformConvBwdDataToGemm_v1<
     NDim,
-    ck::tensor_operation::device::ConvolutionBackwardDataSpecialization::Default,
+    Spec,
     8,
     8,
     128,
@@ -42,7 +47,7 @@ using Transform = ck::tensor_operation::TransformConvBwdDataToGemm_v1<
     ck::half_t,
     ck::half_t,
     1,
-    ck::index_t>;
+    IndexType>;
 
 // Conv parameters of one spatial dimension (D, H or W).
 struct DimCfg
@@ -70,19 +75,23 @@ struct DimCfg
     }
 };
 
-// Pixels the real transform can write, indexed in row-major order over the spatial dims. For
-// every GEMM the op would launch (one per tile-index combination), take the transform's C
-// descriptor (GEMM (m, n) -> input pixel offset) and enumerate all (m, n=0) that map to a valid
-// in-image offset. Lower-dimensional cases are expressed with trivial (1-pixel) dims.
-template <ck::index_t NDim>
-std::vector<bool> GemmWrittenPixels(const std::array<DimCfg, NDim>& cfg)
+// Pixels the real transform can write, indexed by the element offset of the packed (N, spatial...,
+// C) input tensor E. For every GEMM the op would launch (one per tile-index combination), take the
+// transform's C descriptor (GEMM (m, n) -> E element offset) and enumerate all (m, n) that map to
+// a valid in-image offset. Lower-dimensional cases are expressed with trivial (1-pixel) dims.
+//
+// Only one group is modeled: the descriptor is per group, G only shows up as a batch pointer
+// offset (BatchStrideE) and as the grid's Y dimension.
+template <ck::index_t NDim, ConvSpec Spec = ConvSpec::Default, typename IndexType = ck::index_t>
+std::vector<bool>
+GemmWrittenPixels(const std::array<DimCfg, NDim>& cfg, int N = 1, int C = 1, int K = 1)
 {
-    using ArrLen = std::array<ck::index_t, NDim + 3>;
-    using ArrDim = std::array<ck::index_t, NDim>;
+    using ArrLen = std::array<IndexType, NDim + 3>;
+    using ArrDim = std::array<IndexType, NDim>;
 
-    // layout [G, N, K/C, spatial...]; G = N = K = C = 1. Spatial strides are row-major, so the
-    // input pixel offset is the row-major linear index.
-    ArrLen a_len{1, 1, 1}, a_str{}, b_len{1, 1, 1}, b_str{}, e_len{1, 1, 1}, e_str{};
+    // Layouts [G, N, K, out...] (A), [G, K, C, filter...] (B), [G, N, C, in...] (E), all packed
+    // with the channel dim last and spatial dims row-major.
+    ArrLen a_len{1, N, K}, a_str{}, b_len{1, K, C}, b_str{}, e_len{1, N, C}, e_str{};
     ArrDim strides{}, dilations{}, lpads{}, rpads{};
     int a_total = 1, b_total = 1, e_total = 1;
     for(int i = 0; i < NDim; ++i)
@@ -98,20 +107,24 @@ std::vector<bool> GemmWrittenPixels(const std::array<DimCfg, NDim>& cfg)
         lpads[i]     = cfg[i].left_pad;
         rpads[i]     = cfg[i].right_pad;
     }
-    a_str[0] = a_str[1] = a_total;
-    b_str[0] = b_str[1] = b_total;
-    e_str[0] = e_str[1] = e_total;
+    a_str[1] = a_total * K; // N stride
+    b_str[1] = b_total * C; // K stride
+    e_str[1] = e_total * C; // N stride
+    a_str[0] = N * a_str[1];
+    b_str[0] = K * b_str[1];
+    e_str[0] = N * e_str[1];
     a_str[2] = b_str[2] = e_str[2] = 1;
     int a_run = 1, b_run = 1, e_run = 1;
     for(int i = NDim - 1; i >= 0; --i)
     {
-        a_str[3 + i] = a_run;
-        b_str[3 + i] = b_run;
-        e_str[3 + i] = e_run;
+        a_str[3 + i] = a_run * K;
+        b_str[3 + i] = b_run * C;
+        e_str[3 + i] = e_run * C;
         a_run *= cfg[i].OutputLen();
         b_run *= cfg[i].filter_len;
         e_run *= cfg[i].input_len;
     }
+    const int e_elements = N * e_total * C;
 
     ArrDim num_tilde{};
     int num_gemms = 1;
@@ -121,7 +134,7 @@ std::vector<bool> GemmWrittenPixels(const std::array<DimCfg, NDim>& cfg)
         num_gemms *= num_tilde[i];
     }
 
-    std::vector<bool> written(e_total, false);
+    std::vector<bool> written(e_elements, false);
     for(int gemm = 0; gemm < num_gemms; ++gemm)
     {
         // decode the tile index of every dim (the op loops z, y, x tilde nested)
@@ -141,24 +154,28 @@ std::vector<bool> GemmWrittenPixels(const std::array<DimCfg, NDim>& cfg)
             continue;
         }
 
-        const Transform<NDim> transform{
+        const Transform<NDim, Spec, IndexType> transform{
             a_len, a_str, b_len, b_str, e_len, e_str, strides, dilations, lpads, rpads, tildes, 1};
 
         const auto c_desc = transform.MakeCDescriptor_M_N();
         const int gemm_m  = c_desc.GetLength(ck::Number<0>{});
         for(int m = 0; m < gemm_m; ++m)
         {
-            const auto coord = ck::make_tensor_coordinate(c_desc, ck::make_multi_index(m, 0));
-            if(!ck::coordinate_has_valid_offset(c_desc, coord))
+            // GEMM n is the channel dim C; rows/columns beyond it are padding
+            for(int n = 0; n < C; ++n)
             {
-                continue; // padding region, not written
-            }
-            const int offset = coord.GetOffset();
-            EXPECT_GE(offset, 0);
-            EXPECT_LT(offset, e_total);
-            if(offset >= 0 && offset < e_total)
-            {
-                written[offset] = true;
+                const auto coord = ck::make_tensor_coordinate(c_desc, ck::make_multi_index(m, n));
+                if(!ck::coordinate_has_valid_offset(c_desc, coord))
+                {
+                    continue; // padding region, not written
+                }
+                const int offset = coord.GetOffset();
+                EXPECT_GE(offset, 0);
+                EXPECT_LT(offset, e_elements);
+                if(offset >= 0 && offset < e_elements)
+                {
+                    written[offset] = true;
+                }
             }
         }
     }
@@ -196,18 +213,20 @@ std::vector<DimCfg> MakeCfgs(int max_input_len,
     return cfgs;
 }
 
+template <typename IndexType = ck::index_t>
 bool DimWritten(const DimCfg& c)
 {
-    return IsBwdDataDimFullyWritten(c.input_len, c.filter_len, c.stride, c.dilation, c.left_pad);
+    return IsBwdDataDimFullyWritten<IndexType>(
+        c.input_len, c.filter_len, c.stride, c.dilation, c.left_pad);
 }
 
 // Calls IsBwdDataImageFullyWritten with the arrays the op passes: lengths in [G, N, K/C,
 // spatial...] layout (G = N = K = C = 1 here) and per-dim strides, dilations and left pads.
-template <int NDim>
+template <int NDim, typename IndexType = ck::index_t>
 bool ImageWritten(const std::array<DimCfg, NDim>& cfg)
 {
-    std::array<int, NDim + 3> filter_lens{1, 1, 1}, input_lens{1, 1, 1};
-    std::array<int, NDim> strides{}, dilations{}, left_pads{};
+    std::array<IndexType, NDim + 3> filter_lens{1, 1, 1}, input_lens{1, 1, 1};
+    std::array<IndexType, NDim> strides{}, dilations{}, left_pads{};
     for(int i = 0; i < NDim; ++i)
     {
         filter_lens[3 + i] = cfg[i].filter_len;
@@ -216,8 +235,19 @@ bool ImageWritten(const std::array<DimCfg, NDim>& cfg)
         dilations[i]       = cfg[i].dilation;
         left_pads[i]       = cfg[i].left_pad;
     }
-    return IsBwdDataImageFullyWritten<NDim>(filter_lens, input_lens, strides, dilations, left_pads);
+    return IsBwdDataImageFullyWritten<NDim, IndexType>(
+        filter_lens, input_lens, strides, dilations, left_pads);
 }
+
+template <typename IndexType>
+class BwdDataImageWritten : public ::testing::Test
+{
+};
+
+// The ops instantiate the predicate and the transform with index_t, and with long_index_t for
+// tensors larger than 2 GB.
+using IndexTypes = ::testing::Types<ck::index_t, ck::long_index_t>;
+TYPED_TEST_SUITE(BwdDataImageWritten, IndexTypes);
 
 } // namespace
 
@@ -228,14 +258,15 @@ bool ImageWritten(const std::array<DimCfg, NDim>& cfg)
 // set is the whole dim, and false if at least one pixel is missing from it. H is a trivial 1-pixel
 // dim, so only W is under test. This is the main test: it is what pins the predicate to the
 // kernel's actual write pattern.
-TEST(BwdDataImageWritten, Dim1DExhaustive)
+TYPED_TEST(BwdDataImageWritten, Dim1DExhaustive)
 {
     const DimCfg trivial{1, 1, 1, 1, 0, 0};
     int num_cases = 0, num_gaps = 0;
     for(const auto& cfg : MakeCfgs(24, 6, 5, 3, 3, 3))
     {
-        const bool expected = AllWritten(GemmWrittenPixels<2>(std::array<DimCfg, 2>{trivial, cfg}));
-        const bool actual   = DimWritten(cfg);
+        const bool expected = AllWritten(GemmWrittenPixels<2, ConvSpec::Default, TypeParam>(
+            std::array<DimCfg, 2>{trivial, cfg}));
+        const bool actual   = DimWritten<TypeParam>(cfg);
         ASSERT_EQ(actual, expected) << cfg;
         ++num_cases;
         num_gaps += !expected;
@@ -250,7 +281,7 @@ TEST(BwdDataImageWritten, Dim1DExhaustive)
 // false if at least one pixel is not written. Because both dims vary at once, this verifies that
 // dims combine as "a gap in any dim means the image has a gap", including pairs where exactly one
 // dim has a gap on its own.
-TEST(BwdDataImageWritten, Dim2DPairs)
+TYPED_TEST(BwdDataImageWritten, Dim2DPairs)
 {
     const auto cfgs = MakeCfgs(6, 3, 3, 2, 2, 1);
 
@@ -260,13 +291,14 @@ TEST(BwdDataImageWritten, Dim2DPairs)
         for(const auto& W : cfgs)
         {
             const std::array<DimCfg, 2> cfg{H, W};
-            const bool expected = AllWritten(GemmWrittenPixels<2>(cfg));
-            const bool actual   = ImageWritten<2>(cfg);
+            const bool expected =
+                AllWritten(GemmWrittenPixels<2, ConvSpec::Default, TypeParam>(cfg));
+            const bool actual = ImageWritten<2, TypeParam>(cfg);
             ASSERT_EQ(actual, expected) << "H" << H << " W" << W;
             ++num_cases;
             num_gaps += !expected;
             // exactly one dim has a gap on its own
-            num_mixed += DimWritten(H) != DimWritten(W);
+            num_mixed += DimWritten<TypeParam>(H) != DimWritten<TypeParam>(W);
         }
     }
     EXPECT_GT(num_gaps, 0);
@@ -277,7 +309,7 @@ TEST(BwdDataImageWritten, Dim2DPairs)
 // Same as Dim2DPairs for 3D (D, H, W), which goes through the 3D transform (ZTilde > 1 etc.).
 // All triples of a deterministic subsample of the per-dim configs are tested, so the sweep stays
 // small while still containing triples with 0, 1, 2 and 3 dims having a gap on their own.
-TEST(BwdDataImageWritten, Dim3DTriples)
+TYPED_TEST(BwdDataImageWritten, Dim3DTriples)
 {
     const auto all = MakeCfgs(4, 3, 3, 2, 1, 1);
     std::vector<DimCfg> cfgs;
@@ -295,12 +327,14 @@ TEST(BwdDataImageWritten, Dim3DTriples)
             for(const auto& W : cfgs)
             {
                 const std::array<DimCfg, 3> cfg{D, H, W};
-                const bool expected = AllWritten(GemmWrittenPixels<3>(cfg));
-                const bool actual   = ImageWritten<3>(cfg);
+                const bool expected =
+                    AllWritten(GemmWrittenPixels<3, ConvSpec::Default, TypeParam>(cfg));
+                const bool actual = ImageWritten<3, TypeParam>(cfg);
                 ASSERT_EQ(actual, expected) << "D" << D << " H" << H << " W" << W;
                 ++num_cases;
                 num_gaps += !expected;
-                ++num_dims_with_gap[!DimWritten(D) + !DimWritten(H) + !DimWritten(W)];
+                ++num_dims_with_gap[!DimWritten<TypeParam>(D) + !DimWritten<TypeParam>(H) +
+                                    !DimWritten<TypeParam>(W)];
             }
         }
     }
@@ -309,5 +343,97 @@ TEST(BwdDataImageWritten, Dim3DTriples)
     for(int k = 0; k <= 3; ++k)
     {
         EXPECT_GT(num_dims_with_gap[k], 0) << "no triple with " << k << " gapped dims";
+    }
+}
+
+// Filter1x1Stride1Pad0 specialization. Ops only accept it for 1x1 filters with stride 1 and no
+// padding, where the output has the size of the input. It uses a different C descriptor (a plain
+// merge of N and the spatial dims), so it is checked against the predicate separately: every
+// pixel is written and the predicate must return true. Dilation is irrelevant for a 1x1 filter.
+TYPED_TEST(BwdDataImageWritten, Filter1x1Stride1Pad0)
+{
+    std::vector<DimCfg> cfgs;
+    for(int input_len = 1; input_len <= 5; ++input_len)
+    {
+        for(int dilation = 1; dilation <= 3; dilation += 2)
+        {
+            cfgs.push_back(DimCfg{input_len, 1, 1, dilation, 0, 0});
+        }
+    }
+
+    for(const auto& H : cfgs)
+    {
+        for(const auto& W : cfgs)
+        {
+            const std::array<DimCfg, 2> cfg2{H, W};
+            ASSERT_TRUE(
+                AllWritten(GemmWrittenPixels<2, ConvSpec::Filter1x1Stride1Pad0, TypeParam>(cfg2)))
+                << "H" << H << " W" << W;
+            ASSERT_TRUE((ImageWritten<2, TypeParam>(cfg2))) << "H" << H << " W" << W;
+
+            for(const auto& D : cfgs)
+            {
+                const std::array<DimCfg, 3> cfg3{D, H, W};
+                ASSERT_TRUE(AllWritten(
+                    GemmWrittenPixels<3, ConvSpec::Filter1x1Stride1Pad0, TypeParam>(cfg3)))
+                    << "D" << D << " H" << H << " W" << W;
+                ASSERT_TRUE((ImageWritten<3, TypeParam>(cfg3)))
+                    << "D" << D << " H" << H << " W" << W;
+            }
+        }
+    }
+}
+
+// The sweeps above use N = K = C = 1 (and one group). N is merged into the GEMM's M dimension
+// and C is the GEMM's N dimension, so both enter the C descriptor through their strides; this
+// checks that a larger batch and channel count do not change which pixels are written. K only
+// affects the A and B descriptors. G is not modeled: the descriptor is per group and the group
+// only enters as a batch pointer offset. The predicate does not depend on N, C or K, so the
+// expected answer is the same as for the single-channel case.
+TYPED_TEST(BwdDataImageWritten, MultipleBatchesAndChannels)
+{
+    const auto all = MakeCfgs(6, 3, 3, 2, 2, 1);
+    std::vector<DimCfg> cfgs;
+    for(std::size_t i = 0; i < all.size(); i += 7)
+    {
+        cfgs.push_back(all[i]);
+    }
+
+    int num_cases = 0, num_gaps = 0;
+    for(const auto& H : cfgs)
+    {
+        for(const auto& W : cfgs)
+        {
+            const std::array<DimCfg, 2> cfg{H, W};
+            const bool expected = AllWritten(
+                GemmWrittenPixels<2, ConvSpec::Default, TypeParam>(cfg, /*N*/ 2, /*C*/ 3, /*K*/ 2));
+            const bool actual = ImageWritten<2, TypeParam>(cfg);
+            ASSERT_EQ(actual, expected) << "H" << H << " W" << W;
+            ++num_cases;
+            num_gaps += !expected;
+        }
+    }
+    EXPECT_GT(num_gaps, 0);
+    EXPECT_GT(num_cases - num_gaps, 0);
+
+    // 3D, a small subsample
+    std::vector<DimCfg> cfgs3;
+    for(std::size_t i = 0; i < all.size(); i += 40)
+    {
+        cfgs3.push_back(all[i]);
+    }
+    for(const auto& D : cfgs3)
+    {
+        for(const auto& H : cfgs3)
+        {
+            for(const auto& W : cfgs3)
+            {
+                const std::array<DimCfg, 3> cfg{D, H, W};
+                const bool expected = AllWritten(GemmWrittenPixels<3, ConvSpec::Default, TypeParam>(
+                    cfg, /*N*/ 2, /*C*/ 3, /*K*/ 2));
+                const bool actual   = ImageWritten<3, TypeParam>(cfg);
+                ASSERT_EQ(actual, expected) << "D" << D << " H" << H << " W" << W;
+            }
+        }
     }
 }
