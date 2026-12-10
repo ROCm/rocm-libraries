@@ -9,7 +9,8 @@ knobs of the build-time library tree. The C++ engine reads no environment: it
 always makes the choice Python makes with every knob unset. A parity test
 therefore computes Python's reference with the knobs unset (``unset_knobs``)
 and runs C++ with one knob set (``knob_set``): a C++ selector that read a knob
-would diverge from that reference.
+would diverge from that reference. Both are context managers that restore the
+environment on exit.
 """
 
 from __future__ import annotations
@@ -18,8 +19,6 @@ import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from unittest import mock
-
-import pytest
 
 __all__ = [
     "KNOB_SETTINGS",
@@ -54,11 +53,13 @@ def knob_setting_id(setting: Mapping[str, str]) -> str:
     return ",".join(f"{name}={value}" for name, value in setting.items()) or "unset"
 
 
-def unset_knobs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remove every Python selector knob from the environment for one test."""
-    for name in list(os.environ):
-        if name.startswith(_KNOB_PREFIXES):
-            monkeypatch.delenv(name)
+@contextmanager
+def unset_knobs() -> Iterator[None]:
+    """Remove every Python selector knob from the environment for the block."""
+    with mock.patch.dict(os.environ):
+        for name in [name for name in os.environ if name.startswith(_KNOB_PREFIXES)]:
+            del os.environ[name]
+        yield
 
 
 @contextmanager

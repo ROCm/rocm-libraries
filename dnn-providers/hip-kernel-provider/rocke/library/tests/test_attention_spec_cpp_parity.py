@@ -36,10 +36,10 @@ def engine():
     return import_or_skip_until("rocke_engine", BUILD_VARIANT)
 
 
-@pytest.fixture
-def clean_env(monkeypatch):
-    unset_knobs(monkeypatch)
-    return monkeypatch
+@pytest.fixture(autouse=True)
+def _unset_python_selector_knobs():
+    with unset_knobs():
+        yield
 
 
 def _problems_2d():
@@ -114,7 +114,7 @@ def _check_spec(engine, arch, problems, keys=None, dim="2d", knobs=None):
 
 
 @pytest.mark.parametrize("knobs", KNOB_SETTINGS, ids=knob_setting_id)
-def test_gfx942_2d_spec_matches_python(engine, clean_env, knobs):
+def test_gfx942_2d_spec_matches_python(engine, knobs):
     _check_spec(engine, "gfx942", _problems_2d(), knobs=knobs)
 
 
@@ -127,7 +127,7 @@ def test_gfx942_2d_hook_serves_only_gfx942(engine):
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-def test_2d_hook_honours_waves_per_eu_pin(engine, clean_env, arch):
+def test_2d_hook_honours_waves_per_eu_pin(engine, arch):
     problems = [
         replace(p, waves_per_eu=wpe)
         for p in itertools.islice(_problems_2d(), 0, None, 37)
@@ -148,7 +148,7 @@ _GFX942_2D_COPIED_MESSAGES = (
 )
 
 
-def test_gfx942_2d_validator_messages_match_python(engine, clean_env):
+def test_gfx942_2d_validator_messages_match_python(engine):
     hits = dict.fromkeys(_GFX942_2D_COPIED_MESSAGES, 0)
     for p in _problems_2d():
         try:
@@ -181,7 +181,7 @@ def test_gfx942_2d_knob_list_order_matches_python(engine):
         engine.gfx942_attention_tiled_2d_lower_llvm({**spec, **knobs}, "gfx942")
 
 
-def test_gfx942_2d_lds_budget_messages_match_python(engine, clean_env):
+def test_gfx942_2d_lds_budget_messages_match_python(engine):
     # The single-K lever is rejected by spec validation on these shapes, so the
     # text carries the validator's message as well as the per-lever results.
     rejected = 0
@@ -314,7 +314,7 @@ def _problems_3d():
 @pytest.mark.parametrize(
     "knobs", ({}, {"HIPDNN_GFX942_3D_WKV": "0"}), ids=knob_setting_id
 )
-def test_3d_spec_matches_python(engine, clean_env, arch, knobs):
+def test_3d_spec_matches_python(engine, arch, knobs):
     _check_spec(engine, arch, _problems_3d(), dim="3d", knobs=knobs)
 
 

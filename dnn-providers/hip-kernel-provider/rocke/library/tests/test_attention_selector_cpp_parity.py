@@ -45,8 +45,9 @@ def engine():
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
-    unset_knobs(monkeypatch)
+def _unset_python_selector_knobs():
+    with unset_knobs():
+        yield
 
 
 def _problem(**kw) -> UnifiedAttentionProblem:
