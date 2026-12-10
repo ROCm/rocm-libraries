@@ -12,24 +12,21 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/string.h>
-#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstring>
 #include <initializer_list>
 #include <map>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace nb = nanobind;
 
 namespace
 {
-    // C enum name -> C value name -> (Python enum name, Python value name, integer value).
-    using Registry
-        = std::map<std::string,
-                   std::map<std::string, std::tuple<std::string, std::string, long long>>>;
+    // C enum name -> the C names of its bound values.
+    using Registry = std::map<std::string, std::vector<std::string>>;
 
     Registry& registry()
     {
@@ -48,7 +45,6 @@ namespace
              const char*                        c_enum,
              std::initializer_list<const char*> prefixes)
             : e_(m, py_enum, nb::is_arithmetic())
-            , py_enum_(py_enum)
             , c_enum_(c_enum)
             , prefixes_(prefixes)
         {
@@ -66,8 +62,7 @@ namespace
                 if(std::strncmp(c_name, prefix, n) == 0)
                 {
                     e_.value(c_name + n, value);
-                    registry()[c_enum_][c_name]
-                        = {py_enum_, c_name + n, static_cast<long long>(value)};
+                    registry()[c_enum_].push_back(c_name);
                     return;
                 }
             }
@@ -76,7 +71,6 @@ namespace
 
     private:
         nb::enum_<E>             e_;
-        const char*              py_enum_;
         const char*              c_enum_;
         std::vector<const char*> prefixes_;
     };
@@ -331,8 +325,5 @@ void init_enums(nb::module_& m)
         ENUM_VALUE(e, hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM);
     }
 
-    m.def(
-        "_enum_registry",
-        []() { return registry(); },
-        "{C enum: {C value: (Python enum, Python value, integer)}} for every bound value.");
+    m.def("_enum_registry", []() { return registry(); }, "{C enum: [C name of each bound value]}.");
 }
