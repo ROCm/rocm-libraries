@@ -528,8 +528,9 @@ TEST(DsSpreadPacer, TheQueueFillLeavesAStageThatIssuedOrHasNotOpened) {
     EXPECT_EQ(issueBatch(p, 24, late), 2);
 }
 
-// 16 loads opened by the barrier wait at WMMA 71 of an 80-WMMA region. No fill: 3 batches of at
-// most 6. A fill of 4 leaves 2 batches of 8; a fill of 5 or more leaves one batch, all 16 in a row.
+// 16 loads opened by the barrier wait at WMMA 71 of an 80-WMMA region. No fill: 9 WMMAs in
+// batches of 4, 4, 1, so the first takes ceil(16 * 4 / 9) = 8. A fill of 4 leaves 5 WMMAs
+// (4, 1): ceil(16 * 4 / 5) = 13; a fill of 5 or more leaves one batch, all 16 in a row.
 TEST(DsSpreadPacer, HeldByFillGivesTheRunAQueueFillLeaves) {
     Loads v;
     add(v, 16, 0, 71);
@@ -538,16 +539,16 @@ TEST(DsSpreadPacer, HeldByFillGivesTheRunAQueueFillLeaves) {
     const DsSpreadPacer::Held now = p.heldByFill(71, 0);
     EXPECT_EQ(now.loads, 16);
     EXPECT_EQ(now.end, 80);
-    EXPECT_EQ(now.run, 6);
-    EXPECT_EQ(p.heldByFill(71, 4).run, 8);
+    EXPECT_EQ(now.run, 8);
+    EXPECT_EQ(p.heldByFill(71, 4).run, 13);
     EXPECT_EQ(p.heldByFill(71, 5).run, 16);
     EXPECT_EQ(p.heldByFill(71, 9).run, 16);
     // A stage that opens after the fill's end is not held.
     EXPECT_EQ(p.heldByFill(60, 4).loads, 0);
 
-    // The query did not change the live pacer.
+    // The query did not change the live pacer, and the run it gave is what the first batch takes.
     auto pending = ids(v);
-    EXPECT_EQ(issueBatch(p, 71, pending), 6);
+    EXPECT_EQ(issueBatch(p, 71, pending), now.run);
 }
 
 TEST(DsSpreadPacer, AStageIsDueAtItsEndWithLoadsLeft) {
@@ -597,4 +598,29 @@ TEST(DsSpreadPacer, ThePlanSummaryNamesEveryStageAndFlagsACollapsedOne) {
 TEST(DsSpreadPacer, AnUnplannedPacerSummarisesNothing) {
     DsSpreadPacer p;
     EXPECT_EQ(p.planSummary(), "");
+}
+
+// A stage of 25 WMMAs in batches of 4 ends in a batch of 1 WMMA. The line follows the WMMAs each
+// batch covers, so that short batch takes a short share of the 43 loads, not a full one.
+namespace {
+std::vector<int> perBatchShares(int span, int loadCount, int batch) {
+    Loads v;
+    add(v, loadCount, 0, 0, span);
+    DsSpreadPacer p;
+    p.plan(v, span, batch, /*catchUp=*/0);
+    auto pending = ids(v);
+    std::vector<int> shares;
+    for (int w = 0; w < span; w += batch) shares.push_back(issueBatch(p, w, pending));
+    return shares;
+}
+}  // namespace
+
+TEST(DsSpreadPacer, TheShortLastBatchTakesAShortShare) {
+    // 4 / 25 of 43 loads by the end of the first batch, and so on; the last 1-WMMA batch takes 1.
+    EXPECT_EQ(perBatchShares(25, 43, 4), (std::vector<int>{7, 7, 7, 7, 7, 7, 1}));
+}
+
+TEST(DsSpreadPacer, AFullBatchSpanSharesTheLoadsEvenly) {
+    // 24 WMMAs are six full batches: ceil(43 * k / 6) by the end of batch k.
+    EXPECT_EQ(perBatchShares(24, 43, 4), (std::vector<int>{8, 7, 7, 7, 7, 7}));
 }

@@ -21,8 +21,10 @@ namespace stinkytofu {
 // `drain` WMMAs before the barrier it feeds (`end`; INT_MAX = the region end, which needs no
 // drain because the loop returns to its start). The barrier is the source of truth: its planned
 // window less the drain it was planned with is where its last load goes. The loads of
-// a stage are spread evenly over the stage's batches: by the end of batch k, ceil(loads * k /
-// batches) are placed (63 loads over 12 batches: 5 5 5 6 ...), so the last batch ends the stage. A
+// a stage are spread over the stage's batches in proportion to the WMMAs they cover: by the end of
+// batch k, ceil(loads * min(k * batch, span) / span) are placed (63 loads over 12 full batches:
+// 5 5 5 6 ...), so the last batch ends the stage. A stage whose span is not a multiple of the
+// batch width ends in a short batch, which takes a short share (1 WMMA of 25 takes 1 / 25). A
 // sparse stage gets a small quota, so its loads leave room for stalls; a dense one a quota above
 // what one batch holds at the LDS rate (the LDS credits then throttle it). A batch that began
 // behind the stage's even line (a dependency delayed its loads) may take `catchUp` more, so the
@@ -240,7 +242,8 @@ class DsSpreadPacer {
     // The stages a queue fill of `fill` WMMAs from `wmmaIssued` holds (open by the fill's end,
     // loads left): their loads, their earliest end, and the longest back-to-back run it leaves.
     // Each restarts at the fill's end as noteHeldUntil() does and spreads its loads over the
-    // batches left; with no WMMA left before its end they all go in a row.
+    // WMMAs left in proportion, as evenLine() does, so a full batch takes the largest share; with
+    // no WMMA left before its end they all go in a row.
     struct Held {
         int loads = 0;
         int end = INT_MAX;
@@ -254,11 +257,14 @@ class DsSpreadPacer {
             const int left = st.total - st.issued;
             if (left <= 0 || st.start > at) continue;
             restartLate(st, at);
-            const int batchesLeft = at >= wmmaTotal_ ? 0 : st.batches - batchOf(st, at);
+            const int spanLeft = at >= wmmaTotal_ ? 0 : st.end - std::max(at, st.start);
+            const int widest = std::min(batch_, spanLeft);
             h.loads += left;
             h.end = std::min(h.end, st.end);
-            h.run =
-                std::max(h.run, batchesLeft > 0 ? (left + batchesLeft - 1) / batchesLeft : left);
+            const long long run =
+                spanLeft > 0 ? (static_cast<long long>(left) * widest + spanLeft - 1) / spanLeft
+                             : left;
+            h.run = std::max(h.run, static_cast<int>(run));
         }
         return h;
     }
@@ -292,10 +298,16 @@ class DsSpreadPacer {
         int allow = 0;
     };
 
-    // Loads the even line has placed by the start of batch `idx`: ceil(total * idx / batches), so a
-    // stage of 63 loads over 12 batches takes 5 5 5 6 ... and ends with its last batch.
-    static int evenLine(const Stage& st, int idx) {
-        return std::min(st.total, (st.total * idx + st.batches - 1) / st.batches);
+    // Loads the even line has placed by the start of batch `idx`, counted by the WMMAs the batches
+    // before it cover: ceil(total * min(idx * batch, span) / span). With a span that is a multiple
+    // of the batch this is ceil(total * idx / batches), so a stage of 63 loads over 12 batches
+    // takes 5 5 5 6 ... and ends with its last batch; a short last batch of 1 WMMA in 25 takes
+    // 1 / 25 of the loads, not 1 / 7.
+    int evenLine(const Stage& st, int idx) const {
+        const long long span = std::max(1, st.end - st.start);
+        const long long covered = std::min<long long>(static_cast<long long>(idx) * batch_, span);
+        return static_cast<int>(
+            std::min<long long>(st.total, (st.total * covered + span - 1) / span));
     }
 
     // The loads batch `idx` (inside the stage) may take: its slice of the even line, plus the
