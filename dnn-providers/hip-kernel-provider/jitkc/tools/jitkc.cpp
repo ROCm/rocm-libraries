@@ -1139,6 +1139,191 @@ KnobSpace knobSpaceOf(const std::vector<std::pair<std::string, json>>& dims)
     return s;
 }
 
+// hipdnn.auxiliaries: the descriptors (paths relative to this one) of auxiliary kernels the engine
+// launches beside this one: pre-passes, transforms, reductions. Each ships as its own bundle (its
+// descriptor, kernel file and jitkc_modules/) in <out>/aux/<name>/, and every UKD names them all in the
+// KMD string field jitkc_auxiliaries: a JSON object {name: path relative to the UKD's directory}.
+struct HipdnnAuxiliary
+{
+    std::string name;
+    std::filesystem::path descriptor;
+    std::string kernelFile;
+};
+
+int parseHipdnnAuxiliaries(const json& hd,
+                           const std::string& descPath,
+                           const std::string& name,
+                           std::vector<HipdnnAuxiliary>& auxiliaries,
+                           json& auxPaths)
+{
+    namespace fs = std::filesystem;
+    const auto fail = [](const std::string& msg) {
+        return report(false, {{"stage", "hipdnn"}, {"diagnostic", msg}});
+    };
+    if(!hd.contains("auxiliaries"))
+    {
+        return 0;
+    }
+    const json& list = hd["auxiliaries"];
+    if(!list.is_array())
+    {
+        return fail("hipdnn.auxiliaries must be an array of descriptor paths");
+    }
+    for(const json& entry : list)
+    {
+        if(!entry.is_string() || entry.get<std::string>().empty())
+        {
+            return fail("hipdnn.auxiliaries: " + entry.dump() + " is not a descriptor path");
+        }
+        const fs::path path = fs::path(descPath).parent_path() / entry.get<std::string>();
+        std::error_code ec;
+        if(!fs::is_regular_file(path, ec))
+        {
+            return fail("hipdnn.auxiliaries: no descriptor " + entry.dump());
+        }
+        const json aux = json::parse(readText(path.string()), nullptr, false);
+        const std::string auxName
+            = aux.is_object() && aux.contains("name") && aux["name"].is_string()
+                  ? aux["name"].get<std::string>()
+                  : std::string();
+        if(auxName.empty() || auxName.find_first_of("/\\.") != std::string::npos)
+        {
+            return fail("hipdnn.auxiliaries: " + entry.dump()
+                        + " is not a jitkc descriptor with a plain name");
+        }
+        if(auxName == name)
+        {
+            return fail("hipdnn.auxiliaries: " + entry.dump() + " has this descriptor's name");
+        }
+        if(auxPaths.contains(auxName))
+        {
+            return fail("hipdnn.auxiliaries: two auxiliaries are named '" + auxName + "'");
+        }
+        const std::string auxKernel = aux.value("kernel", auxName + ".jitkc");
+        if(auxKernel.find("..") != std::string::npos || fs::path(auxKernel).is_absolute())
+        {
+            return fail("hipdnn.auxiliaries: " + entry.dump()
+                        + " names a kernel file outside its own directory");
+        }
+        auxPaths[auxName] = "aux/" + auxName + "/" + path.filename().string();
+        auxiliaries.push_back({.name = auxName, .descriptor = path, .kernelFile = auxKernel});
+    }
+    return 0;
+}
+
+// The auxiliary bundles (hipdnn.auxiliaries): each descriptor and kernel file byte-identical in
+// <out>/aux/<name>/, and every module it imports in <out>/aux/<name>/jitkc_modules/ with its digest list,
+// as the main bundle. They ship whatever the main bundle does: an auxiliary always compiles at plan
+// build. Files a previous run left under <out>/aux/ that this one did not write are removed.
+int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
+                           const std::filesystem::path& outDir,
+                           const std::vector<HipdnnAuxiliary>& auxiliaries,
+                           std::vector<std::string>& inputs,
+                           std::vector<std::string>& written)
+{
+    namespace fs = std::filesystem;
+    const fs::path auxRoot = outDir / "aux";
+    std::set<std::string> keep;
+    const auto putAux = [&](const fs::path& to, const std::string& text) {
+        fs::create_directories(to.parent_path());
+        writeIfChanged(to, text);
+        keep.insert(to.lexically_normal().string());
+        written.push_back(to.lexically_relative(outDir).generic_string());
+    };
+    for(const HipdnnAuxiliary& aux : auxiliaries)
+    {
+        const fs::path dir = auxRoot / aux.name;
+        const fs::path kernelPath = aux.descriptor.parent_path() / aux.kernelFile;
+        inputs.push_back(fs::absolute(aux.descriptor).string());
+        inputs.push_back(fs::absolute(kernelPath).string());
+        putAux(dir / aux.descriptor.filename(), readTextLf(aux.descriptor.string()));
+        putAux(dir / aux.kernelFile, readTextLf(kernelPath.string()));
+        jitkcKernel_t* auxKernel = nullptr;
+        jitkcDiag_t* d = nullptr;
+        if(const jitkcStatus_t st
+           = jitkcKernelLoadFile(ctx, aux.descriptor.string().c_str(), &auxKernel, &d);
+           st != JITKC_STATUS_SUCCESS)
+        {
+            return failDiag("hipdnn", st, d);
+        }
+        const std::unique_ptr<jitkcKernel_t, void (*)(jitkcKernel_t*)> owned(auxKernel,
+                                                                             jitkcKernelDestroy);
+        const char* mj = nullptr;
+        if(const jitkcStatus_t st = jitkcKernelModulesJson(ctx, auxKernel, &mj, &d);
+           st != JITKC_STATUS_SUCCESS)
+        {
+            return failDiag("hipdnn", st, d);
+        }
+        const json mods = json::parse(mj);
+        if(!mods["missing"].empty())
+        {
+            return report(false,
+                          {{"stage", "hipdnn"},
+                           {"diagnostic",
+                            "auxiliary " + aux.name
+                                + ": imported modules not found, output would not be "
+                                  "self-contained"},
+                           {"missing", mods["missing"]}});
+        }
+        json digests = json::object();
+        for(const json& m : mods["modules"])
+        {
+            const std::string bp = m["bundle_path"].get<std::string>();
+            const std::string mpath = m["path"].get<std::string>();
+            const bool embedded = mpath.starts_with("embedded:");
+            std::string text;
+            if(embedded)
+            {
+                const std::string* t = jitkc::embeddedStdFile(bp.substr(4));
+                text = (t != nullptr) ? *t : std::string();
+            }
+            else
+            {
+                inputs.push_back(fs::absolute(mpath).string());
+                text = readTextLf(mpath);
+            }
+            putAux(dir / "jitkc_modules" / bp, text);
+            digests[m["name"].get<std::string>()] = m["digest"];
+        }
+        if(!digests.empty())
+        {
+            putAux(dir / "jitkc_modules" / jitkc::BUNDLE_DIGESTS,
+                   json{{"modules", digests}, {"std_version", mods["std_version"]}}.dump(1) + "\n");
+        }
+    }
+    std::error_code ec;
+    if(auxiliaries.empty())
+    {
+        fs::remove_all(auxRoot, ec);
+    }
+    else if(fs::exists(auxRoot, ec))
+    {
+        std::vector<fs::path> stale;
+        for(const auto& e : fs::recursive_directory_iterator(auxRoot, ec))
+        {
+            if(e.is_regular_file(ec) && !keep.contains(e.path().lexically_normal().string()))
+            {
+                stale.push_back(e.path());
+            }
+        }
+        for(const auto& e : fs::directory_iterator(auxRoot, ec))
+        {
+            const bool declared = std::ranges::any_of(auxiliaries, [&e](const HipdnnAuxiliary& x) {
+                return x.name == e.path().filename().string();
+            });
+            if(!declared)
+            {
+                stale.push_back(e.path()); // an auxiliary this run no longer ships
+            }
+        }
+        for(const fs::path& p : stale)
+        {
+            fs::remove_all(p, ec);
+        }
+    }
+    return 0;
+}
+
 int runHipdnn(const Args& a,
               jitkcContext_t* ctx,
               jitkcKernel_t* k,
@@ -1292,64 +1477,11 @@ int runHipdnn(const Args& a,
             matcherOnly.push_back(f);
         }
     }
-    // hipdnn.auxiliaries: the descriptors (paths relative to this one) of auxiliary kernels the engine
-    // launches beside this one: pre-passes, transforms, reductions. Each ships as its own bundle (its
-    // descriptor, kernel file and jitkc_modules/) in <out>/aux/<name>/, and every UKD names them all in the
-    // KMD string field jitkc_auxiliaries: a JSON object {name: path relative to the UKD's directory}.
-    struct Auxiliary
-    {
-        std::string name;
-        fs::path descriptor;
-        std::string kernelFile;
-    };
-    std::vector<Auxiliary> auxiliaries;
+    std::vector<HipdnnAuxiliary> auxiliaries;
     json auxPaths = json::object();
-    if(hd.contains("auxiliaries"))
+    if(const int rc = parseHipdnnAuxiliaries(hd, a.desc, name, auxiliaries, auxPaths); rc != 0)
     {
-        const json& list = hd["auxiliaries"];
-        if(!list.is_array())
-        {
-            return fail("hipdnn.auxiliaries must be an array of descriptor paths");
-        }
-        for(const json& entry : list)
-        {
-            if(!entry.is_string() || entry.get<std::string>().empty())
-            {
-                return fail("hipdnn.auxiliaries: " + entry.dump() + " is not a descriptor path");
-            }
-            const fs::path path = fs::path(a.desc).parent_path() / entry.get<std::string>();
-            std::error_code ec;
-            if(!fs::is_regular_file(path, ec))
-            {
-                return fail("hipdnn.auxiliaries: no descriptor " + entry.dump());
-            }
-            const json aux = json::parse(readText(path.string()), nullptr, false);
-            const std::string auxName
-                = aux.is_object() && aux.contains("name") && aux["name"].is_string()
-                      ? aux["name"].get<std::string>()
-                      : std::string();
-            if(auxName.empty() || auxName.find_first_of("/\\.") != std::string::npos)
-            {
-                return fail("hipdnn.auxiliaries: " + entry.dump()
-                            + " is not a jitkc descriptor with a plain name");
-            }
-            if(auxName == name)
-            {
-                return fail("hipdnn.auxiliaries: " + entry.dump() + " has this descriptor's name");
-            }
-            if(auxPaths.contains(auxName))
-            {
-                return fail("hipdnn.auxiliaries: two auxiliaries are named '" + auxName + "'");
-            }
-            const std::string auxKernel = aux.value("kernel", auxName + ".jitkc");
-            if(auxKernel.find("..") != std::string::npos || fs::path(auxKernel).is_absolute())
-            {
-                return fail("hipdnn.auxiliaries: " + entry.dump()
-                            + " names a kernel file outside its own directory");
-            }
-            auxPaths[auxName] = "aux/" + auxName + "/" + path.filename().string();
-            auxiliaries.push_back({.name = auxName, .descriptor = path, .kernelFile = auxKernel});
-        }
+        return rc;
     }
     const std::string auxField = auxPaths.empty() ? std::string() : auxPaths.dump();
     if(!auxField.empty())
@@ -2182,111 +2314,10 @@ int runHipdnn(const Args& a,
             }
         }
     }
-    // The auxiliary bundles (hipdnn.auxiliaries): each descriptor and kernel file byte-identical in
-    // <out>/aux/<name>/, and every module it imports in <out>/aux/<name>/jitkc_modules/ with its digest list,
-    // as the main bundle above. They ship whatever the main bundle does: an auxiliary always compiles at plan
-    // build. Files a previous run left under <out>/aux/ that this one did not write are removed.
+    if(const int rc = writeHipdnnAuxiliaries(ctx, fs::path(a.out), auxiliaries, inputs, written);
+       rc != 0)
     {
-        const fs::path auxRoot = fs::path(a.out) / "aux";
-        std::set<std::string> keep;
-        const auto putAux = [&](const fs::path& to, const std::string& text) {
-            fs::create_directories(to.parent_path());
-            writeIfChanged(to, text);
-            keep.insert(to.lexically_normal().string());
-            written.push_back(to.lexically_relative(fs::path(a.out)).generic_string());
-        };
-        for(const Auxiliary& aux : auxiliaries)
-        {
-            const fs::path dir = auxRoot / aux.name;
-            const fs::path kernelPath = aux.descriptor.parent_path() / aux.kernelFile;
-            inputs.push_back(fs::absolute(aux.descriptor).string());
-            inputs.push_back(fs::absolute(kernelPath).string());
-            putAux(dir / aux.descriptor.filename(), readTextLf(aux.descriptor.string()));
-            putAux(dir / aux.kernelFile, readTextLf(kernelPath.string()));
-            jitkcKernel_t* auxKernel = nullptr;
-            jitkcDiag_t* d = nullptr;
-            if(const jitkcStatus_t st
-               = jitkcKernelLoadFile(ctx, aux.descriptor.string().c_str(), &auxKernel, &d);
-               st != JITKC_STATUS_SUCCESS)
-            {
-                return failDiag("hipdnn", st, d);
-            }
-            const std::unique_ptr<jitkcKernel_t, void (*)(jitkcKernel_t*)> owned(
-                auxKernel, jitkcKernelDestroy);
-            const char* mj = nullptr;
-            if(const jitkcStatus_t st = jitkcKernelModulesJson(ctx, auxKernel, &mj, &d);
-               st != JITKC_STATUS_SUCCESS)
-            {
-                return failDiag("hipdnn", st, d);
-            }
-            const json mods = json::parse(mj);
-            if(!mods["missing"].empty())
-            {
-                return report(false,
-                              {{"stage", "hipdnn"},
-                               {"diagnostic",
-                                "auxiliary " + aux.name
-                                    + ": imported modules not found, output would not be "
-                                      "self-contained"},
-                               {"missing", mods["missing"]}});
-            }
-            json digests = json::object();
-            for(const json& m : mods["modules"])
-            {
-                const std::string bp = m["bundle_path"].get<std::string>();
-                const std::string mpath = m["path"].get<std::string>();
-                const bool embedded = mpath.starts_with("embedded:");
-                std::string text;
-                if(embedded)
-                {
-                    const std::string* t = jitkc::embeddedStdFile(bp.substr(4));
-                    text = (t != nullptr) ? *t : std::string();
-                }
-                else
-                {
-                    inputs.push_back(fs::absolute(mpath).string());
-                    text = readTextLf(mpath);
-                }
-                putAux(dir / "jitkc_modules" / bp, text);
-                digests[m["name"].get<std::string>()] = m["digest"];
-            }
-            if(!digests.empty())
-            {
-                putAux(dir / "jitkc_modules" / jitkc::BUNDLE_DIGESTS,
-                       json{{"modules", digests}, {"std_version", mods["std_version"]}}.dump(1)
-                           + "\n");
-            }
-        }
-        std::error_code ec;
-        if(auxiliaries.empty())
-        {
-            fs::remove_all(auxRoot, ec);
-        }
-        else if(fs::exists(auxRoot, ec))
-        {
-            std::vector<fs::path> stale;
-            for(auto& e : fs::recursive_directory_iterator(auxRoot, ec))
-            {
-                if(e.is_regular_file(ec) && !keep.contains(e.path().lexically_normal().string()))
-                {
-                    stale.push_back(e.path());
-                }
-            }
-            for(auto& e : fs::directory_iterator(auxRoot, ec))
-            {
-                const bool declared = std::ranges::any_of(auxiliaries, [&e](const Auxiliary& x) {
-                    return x.name == e.path().filename().string();
-                });
-                if(!declared)
-                {
-                    stale.push_back(e.path()); // an auxiliary this run no longer ships
-                }
-            }
-            for(const fs::path& p : stale)
-            {
-                fs::remove_all(p, ec);
-            }
-        }
+        return rc;
     }
     // The descriptor and kernel file, copies with LF line endings (readTextLf: the same content key as the
     // source).

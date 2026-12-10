@@ -18,6 +18,7 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <utility>
 
 namespace jitkc::codegen::isa
 {
@@ -102,7 +103,7 @@ std::string readObject(const std::vector<uint8_t>& co,
                    .entsize = le(h + 56, 8)};
     }
     const Section* symtab = nullptr;
-    for(uint32_t want : {SHT_SYMTAB, SHT_DYNSYM})
+    for(const uint32_t want : {SHT_SYMTAB, SHT_DYNSYM})
     {
         for(const Section& s : secs)
         {
@@ -185,7 +186,7 @@ std::string normalize(std::string_view s)
         s = s.substr(0, c);
     }
     std::string out;
-    for(char ch : s)
+    for(const char ch : s)
     {
         const bool space = ch == ' ' || ch == '\t' || ch == '\r';
         if(space)
@@ -367,8 +368,8 @@ std::string canonicalInts(std::string_view inst)
         {
             ++j;
         }
-        std::string_view tok = inst.substr(i, j - i);
-        const bool neg = tok.starts_with("-");
+        const std::string_view tok = inst.substr(i, j - i);
+        const bool neg = tok.starts_with('-');
         std::string_view digits = neg ? tok.substr(1) : tok;
         int base = 10;
         if(digits.starts_with("0x") || digits.starts_with("0X"))
@@ -439,7 +440,7 @@ bool sameInstruction(const std::string& listing, const std::string& object)
     const auto split = [](const std::string& x) {
         std::vector<std::string> t;
         std::string cur;
-        for(char c : x)
+        for(const char c : x)
         {
             if(c == ' ' || c == ',')
             {
@@ -475,7 +476,7 @@ bool sameInstruction(const std::string& listing, const std::string& object)
         }
         if(a[i] != b[i]
            && (a[i].find('@') == std::string::npos
-               || !(b[i].starts_with("#") || b[i].starts_with("lit("))))
+               || !(b[i].starts_with('#') || b[i].starts_with("lit("))))
         {
             return false;
         }
@@ -508,7 +509,7 @@ std::vector<std::string> comparable(const Function& f)
         }
         const std::string_view op = operandOf(inst);
         size_t t = 0;
-        if(isBranch(inst) && op.starts_with("@") && !op.starts_with("@0x") && !op.starts_with("@?")
+        if(isBranch(inst) && op.starts_with('@') && !op.starts_with("@0x") && !op.starts_with("@?")
            && std::from_chars(op.data() + 1, op.data() + op.size(), t).ec == std::errc()
            && t < index.size())
         {
@@ -600,7 +601,7 @@ uint64_t occupancy(const std::string& cpu,
     };
     const uint64_t waveSize = num(".wavefront_size");
     const uint64_t maxWg = num(".max_flat_workgroup_size");
-    if(t == nullptr || waveSize != static_cast<uint64_t>(t->waveSize) || maxWg == 0)
+    if(t == nullptr || std::cmp_not_equal(waveSize, t->waveSize) || maxWg == 0)
     {
         return 0;
     }
@@ -623,7 +624,7 @@ uint64_t occupancy(const std::string& cpu,
     uint64_t sgprWaves = maxWaves;
     if(!gfx10Plus)
     {
-        const uint64_t s = (((rsrc1 >> 6) & 0xF) + 1) * 8;
+        const uint64_t s = static_cast<uint64_t>(((rsrc1 >> 6) & 0xF) + 1) * 8;
         sgprWaves = 1;
         for(uint64_t w = maxWaves; w >= 1; --w)
         {
@@ -686,7 +687,7 @@ std::string yamlScalar(const nlohmann::json& v)
 {
     if(v.is_string())
     {
-        const std::string& s = v.get_ref<const std::string&>();
+        const auto& s = v.get_ref<const std::string&>();
         const bool plain = !s.empty() && std::ranges::all_of(s, [](char c) {
             return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
                    || c == '_' || c == '.';
@@ -733,7 +734,7 @@ std::string render(const std::vector<Function>& fns,
         {
             const std::string_view op = operandOf(i);
             size_t t = 0;
-            if(isBranch(i) && op.starts_with("@") && !op.starts_with("@0x")
+            if(isBranch(i) && op.starts_with('@') && !op.starts_with("@0x")
                && std::from_chars(op.data() + 1, op.data() + op.size(), t).ec == std::errc())
             {
                 targets.insert(t);
@@ -751,7 +752,7 @@ std::string render(const std::vector<Function>& fns,
             std::string inst = f.insts[i];
             const std::string_view op = operandOf(inst);
             size_t t = 0;
-            if(isBranch(inst) && op.starts_with("@") && !op.starts_with("@0x")
+            if(isBranch(inst) && op.starts_with('@') && !op.starts_with("@0x")
                && std::from_chars(op.data() + 1, op.data() + op.size(), t).ec == std::errc()
                && t < f.insts.size())
             {
@@ -875,7 +876,7 @@ std::vector<Function> listingFunctions(const std::string& listing)
         branches.clear();
     };
     bool inMetadata = false; // the .amdgpu_metadata YAML has "key:" lines at column 0
-    for(std::string_view line : lines(listing))
+    for(const std::string_view line : lines(listing))
     {
         const std::string trimmed = normalize(line);
         if(trimmed.starts_with(".amdgpu_metadata") || trimmed.starts_with(".end_amdgpu_metadata"))
@@ -895,7 +896,7 @@ std::vector<Function> listingFunctions(const std::string& listing)
             {
                 finish();
             }
-            else if(!label.starts_with("."))
+            else if(!label.starts_with('.'))
             {
                 finish();
                 out.emplace_back();
@@ -936,7 +937,7 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
 {
     std::vector<std::pair<Function, std::vector<uint8_t>>> fns;
     std::map<std::string, std::vector<uint8_t>> kds;
-    if(auto e = readObject(codeObject, fns, kds); !e.empty())
+    if(const auto e = readObject(codeObject, fns, kds); !e.empty())
     {
         return "isa: " + e;
     }
@@ -968,7 +969,7 @@ std::string sideOutput(const std::vector<uint8_t>& codeObject,
         return {};
     }
     std::string targetLine;
-    for(std::string_view line : lines(text))
+    for(const std::string_view line : lines(text))
     {
         if(normalize(line).starts_with(".amdgcn_target"))
         {
