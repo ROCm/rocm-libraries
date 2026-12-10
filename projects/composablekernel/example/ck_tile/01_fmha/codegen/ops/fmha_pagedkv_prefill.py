@@ -91,7 +91,7 @@ using fmha_pipeline_problem_{F_idx} = ck_tile::BlockFmhaFwdPagedKVPipelineProble
     fmha_trait_{F_idx}>;
 
 using fmha_pipeline_{F_idx} = {F_pipeline}<
-    fmha_pipeline_problem_{F_idx}>;
+    fmha_pipeline_problem_{F_idx}{F_pipeline_extra_args}>;
 
 using fmha_epilogue_{F_idx} =
     ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<typename FmhaFwdTypeConfig<{F_dtype}>::OaccDataType,
@@ -254,7 +254,11 @@ class FmhaFwdApiTrait:
         if self.pipeline_tag == "qr_pagedkv_tdm_sched":
             # is_gappy only has a meaning in group mode.
             is_gappy = "a.is_gappy" if self.mode == "group" else "false"
-            return f" && fmha_fwd_pagedkv_tdm_sched_applicable(a.page_block_size, {is_gappy}, {self.bn0})"
+            # qr_pagedkv_tdm_sched has no sink support: a sink logit goes to qr_pagedkv.
+            return (
+                " && a.sink_ptr == nullptr"
+                f" && fmha_fwd_pagedkv_tdm_sched_applicable(a.page_block_size, {is_gappy}, {self.bn0})"
+            )
         return ""
 
 
@@ -512,6 +516,12 @@ class FmhaFwdKernel:
             F_mask=get_mask_map(self.mask_impl)[self.F_pipeline.F_mask],
             F_mode=MODE_MAP[self.F_mode],
             F_pipeline=FMHA_FWD_PAGEDKV_PIPELINE_MAP[self.F_pipeline.tag],
+            # qr_pagedkv_tdm_sched is built without sink support; the API checks sink_ptr.
+            F_pipeline_extra_args=(
+                f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem_{self.F_idx}>, false"
+                if self.F_pipeline.tag == "qr_pagedkv_tdm_sched"
+                else ""
+            ),
             # The tile's occupancy must be the one the scheduled policy is tuned for.
             F_occupancy_contract=(
                 f"    static_assert(fmha_pipeline_problem_{self.F_idx}::kBlockPerCu == k_::kBlockPerCu,\n"
@@ -689,17 +699,15 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
 
     @staticmethod
     def get_pipelines(dtype, hdim, mask_impl) -> List[FmhaFwdPipeline]:
-        # qr_pagedkv_tdm_sched: fp16/bf16, no bias / logits soft cap / lse / quant. Its
+        # qr_pagedkv_tdm_sched: fp16/bf16, no bias / logits soft cap / lse / quant / sink. Its
         # dispatch predicate overlaps qr_pagedkv's for the same traits, so it is listed
         # first: the generated API checks traits in list order.
         pipelines = []
         if dtype in ["fp16", "bf16"]:
-            for mask, sink in itertools.product(
-                get_mask_map(mask_impl).keys(), ["t", "f"]
-            ):
+            for mask in get_mask_map(mask_impl).keys():
                 # Only skpad "t": its dispatch check always passes, and in this pipeline
                 # kPadSeqLenK changes nothing but the edge-tile mask test.
-                pipelines.append(FmhaFwdPipeline("qr_pagedkv_tdm_sched", "row", "t", "t", "f", "f", "f", "no", "f", "t", "f", mask, "f", sink))  # fmt: skip
+                pipelines.append(FmhaFwdPipeline("qr_pagedkv_tdm_sched", "row", "t", "t", "f", "f", "f", "no", "f", "t", "f", mask, "f", "f"))  # fmt: skip
         return pipelines + KernelComponentFactoryBase.get_pipelines(
             dtype, hdim, mask_impl
         )
@@ -778,9 +786,9 @@ def get_fwd_blobs(
                         # in group mode, spad/skpad must be true, since we can't predict if seqlen of current batch need pad or not
                         continue
                 # See KernelComponentFactoryGfx125.get_pipelines.
-                assert (
-                    pipeline.tag != "qr_pagedkv_tdm_sched" or pipeline.F_skpad == "t"
-                ), "qr_pagedkv_tdm_sched is generated with skpad only"
+                assert pipeline.tag != "qr_pagedkv_tdm_sched" or (
+                    pipeline.F_skpad == "t" and pipeline.F_sink == "f"
+                ), "qr_pagedkv_tdm_sched is generated with skpad and without sink only"
                 if hdim == 192 and tile.F_bn1 == 128:
                     # NOTE: this is used to speedup deepseek prefill case, we don't gen training
                     if pipeline.F_bias != "no" or pipeline.F_lse == "t":

@@ -202,19 +202,15 @@ template <bool Group, bool Mask, bool Lse>
 using BaseModelFor =
     typename ck_tile::test::Model<kHeadDim, Group, Mask, Lse, Data, kHeadDim, kHeadDimV>::Problem;
 
-// ck_tile::test::Model has no Sink or key-padding parameter and always builds
-// its Traits with kHasSink=false and kPadSeqLenK=true. Reuse every other field off BaseModelFor via
-// inheritance and override only kHasSink, so the dense problem's own Traits (not just the paged
-// specialization below) actually compiles in the kHasSink==true branches instead of silently
-// leaving them dead code.
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+// ck_tile::test::Model has no key-padding parameter and always builds its Traits with
+// kPadSeqLenK=true; take every other field from BaseModelFor.
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 struct TraitsFor : BaseModelFor<Group, Mask, Lse>::Traits
 {
-    static constexpr bool kHasSink    = Sink;
     static constexpr bool kPadSeqLenK = KPad;
 };
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 using ProblemFor = ck_tile::BlockFmhaPipelineProblem<
     typename BaseModelFor<Group, Mask, Lse>::QDataType,
     typename BaseModelFor<Group, Mask, Lse>::KDataType,
@@ -232,74 +228,75 @@ using ProblemFor = ck_tile::BlockFmhaPipelineProblem<
     typename BaseModelFor<Group, Mask, Lse>::AttentionVariant,
     typename BaseModelFor<Group, Mask, Lse>::FmhaMask,
     BaseModelFor<Group, Mask, Lse>::kUseTrLoad,
-    TraitsFor<Group, Mask, Sink, Lse, KPad>>;
+    TraitsFor<Group, Mask, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
-using PolicyFor = ck_tile::test::Policy<ProblemFor<Group, Mask, Sink, Lse, KPad>>;
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
+using PolicyFor = ck_tile::test::Policy<ProblemFor<Group, Mask, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 using DensePipelineFor =
-    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<ProblemFor<Group, Mask, Sink, Lse, KPad>,
-                                             PolicyFor<Group, Mask, Sink, Lse, KPad>>;
+    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<ProblemFor<Group, Mask, Lse, KPad>,
+                                             PolicyFor<Group, Mask, Lse, KPad>>;
 
 // The problem and traits types the pagedkv_prefill codegen instantiates, with the flags of
 // ProblemFor.
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 using PagedTraitsFor =
-    ck_tile::TileFmhaFwdPagedKVTraits<ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadSeqLenQ,
-                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadSeqLenK,
-                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadHeadDimQ,
-                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kPadHeadDimV,
+    ck_tile::TileFmhaFwdPagedKVTraits<ProblemFor<Group, Mask, Lse, KPad>::kPadSeqLenQ,
+                                      ProblemFor<Group, Mask, Lse, KPad>::kPadSeqLenK,
+                                      ProblemFor<Group, Mask, Lse, KPad>::kPadHeadDimQ,
+                                      ProblemFor<Group, Mask, Lse, KPad>::kPadHeadDimV,
                                       false, // kHasLogitsSoftCap
                                       ck_tile::BlockAttentionBiasEnum::NO_BIAS,
                                       false, // kHasBiasGrad
                                       Lse,
                                       true,  // kIsPagedKV
                                       false, // kDoFp8StaticQuant
-                                      ProblemFor<Group, Mask, Sink, Lse, KPad>::kBlockPerCu,
-                                      false, // kSkipMinSeqlenQ
-                                      Sink>;
+                                      ProblemFor<Group, Mask, Lse, KPad>::kBlockPerCu,
+                                      false,  // kSkipMinSeqlenQ
+                                      false>; // kHasSink
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 using PagedProblemFor = ck_tile::BlockFmhaFwdPagedKVPipelineProblem<
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::QDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::KDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::VDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::SaccDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::SMPLComputeDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::BiasDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::LSEDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::PDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::OaccDataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::ODataType,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::BlockFmhaShape,
+    typename ProblemFor<Group, Mask, Lse, KPad>::QDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::KDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::VDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::SaccDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::SMPLComputeDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::BiasDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::LSEDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::PDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::OaccDataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::ODataType,
+    typename ProblemFor<Group, Mask, Lse, KPad>::BlockFmhaShape,
     Group,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::AttentionVariant,
-    typename ProblemFor<Group, Mask, Sink, Lse, KPad>::FmhaMask,
-    PagedTraitsFor<Group, Mask, Sink, Lse, KPad>>;
+    typename ProblemFor<Group, Mask, Lse, KPad>::AttentionVariant,
+    typename ProblemFor<Group, Mask, Lse, KPad>::FmhaMask,
+    PagedTraitsFor<Group, Mask, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
-using PagedPolicyFor = ck_tile::test::Policy<PagedProblemFor<Group, Mask, Sink, Lse, KPad>>;
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
+using PagedPolicyFor = ck_tile::test::Policy<PagedProblemFor<Group, Mask, Lse, KPad>>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+// Built without sink support, as the generated qr_pagedkv_tdm_sched instances are.
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 using PagedPipelineFor =
-    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<PagedProblemFor<Group, Mask, Sink, Lse, KPad>,
-                                             PagedPolicyFor<Group, Mask, Sink, Lse, KPad>>;
+    ck_tile::BlockFmhaPipelineQRKSVSTdmSched<PagedProblemFor<Group, Mask, Lse, KPad>,
+                                             PagedPolicyFor<Group, Mask, Lse, KPad>,
+                                             false>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
-using DenseKernelFor =
-    ck_tile::FmhaFwdKernel<DensePipelineFor<Group, Mask, Sink, Lse, KPad>, Epilogue>;
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
+using DenseKernelFor = ck_tile::FmhaFwdKernel<DensePipelineFor<Group, Mask, Lse, KPad>, Epilogue>;
 
-template <bool Group, bool Mask, bool Sink, bool Lse, bool KPad = true>
+template <bool Group, bool Mask, bool Lse, bool KPad = true>
 using PagedKernelFor =
-    ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<Group, Mask, Sink, Lse, KPad>, Epilogue>;
+    ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<Group, Mask, Lse, KPad>, Epilogue>;
 
 // The codegen blob name carries the pipeline name, so the paged instances must not share
 // the dense one.
 TEST(QrTdmSchedPaged, PipelineNameDiffersFromDense)
 {
-    constexpr const char* paged = PagedPipelineFor<false, false, false, false>::name;
-    constexpr const char* dense = DensePipelineFor<false, false, false, false>::name;
+    constexpr const char* paged = PagedPipelineFor<false, false, false>::name;
+    constexpr const char* dense = DensePipelineFor<false, false, false>::name;
     EXPECT_STREQ(paged, "qr_pagedkv_tdm_sched");
     EXPECT_STREQ(dense, "qr_tdm_sched");
 }
@@ -317,18 +314,16 @@ void LaunchDirect(const typename Kernel::Kargs& kargs,
 }
 
 // Batch-mode (fixed seqlen across the batch) dense/paged launcher, templated
-// on whether it should run the paged kernel, whether a mask is active,
-// whether the compile-time sink branches are present, and whether LSE is
-// written out.
+// on whether it should run the paged kernel, whether a mask is active, and
+// whether LSE is written out.
 // Optional parts of a LaunchBatch run.
 struct BatchOptions
 {
     bool key_length_ptr = false; // key length through seqlen_k_ptr, with a spare NaN page
     int nhead_k         = 0;     // K/V heads when fewer than the query heads (0: the same)
-    bool sink_logit     = false; // pass sink_ptr, one virtual-sink logit per query head
 };
 
-template <bool IsPaged, bool Mask, bool Sink, bool Lse, bool KPad = true>
+template <bool IsPaged, bool Mask, bool Lse, bool KPad = true>
 FwdResult LaunchBatch(int batch,
                       int nhead,
                       int seqlen_q,
@@ -338,7 +333,6 @@ FwdResult LaunchBatch(int batch,
                       bool shuffle,
                       MaskKind mask_kind,
                       int window,
-                      int sink,
                       const OLayout& o_layout    = {},
                       const BatchOptions& option = {})
 {
@@ -373,7 +367,6 @@ FwdResult LaunchBatch(int batch,
 
     ck_tile::index_t window_left  = -1;
     ck_tile::index_t window_right = -1;
-    ck_tile::index_t sink_size    = 0;
     ck_tile::index_t mask_type =
         static_cast<ck_tile::index_t>(ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT);
     if constexpr(Mask)
@@ -388,7 +381,6 @@ FwdResult LaunchBatch(int batch,
             window_left  = window;
             window_right = 0;
         }
-        sink_size = sink;
     }
 
     Buffer<Data> qb(q.size()), ob(o.size());
@@ -397,13 +389,6 @@ FwdResult LaunchBatch(int batch,
     Buffer<float> lb(Lse ? lse.size() : std::size_t{1});
     if constexpr(Lse)
         lb.Upload(lse);
-
-    // One virtual-sink logit per query head.
-    std::vector<float> sink_logit(static_cast<std::size_t>(nhead));
-    for(int h = 0; h < nhead; ++h)
-        sink_logit[static_cast<std::size_t>(h)] = 0.5f + 0.25f * static_cast<float>(h);
-    Buffer<float> sink_logit_buf(sink_logit.size());
-    sink_logit_buf.Upload(sink_logit);
 
     const ck_tile::stream_config stream{nullptr, false, 0, 0, 1};
 
@@ -486,7 +471,7 @@ FwdResult LaunchBatch(int batch,
         args.seqstart_q_ptr = nullptr;
         args.seqstart_k_ptr = nullptr;
         args.seqlen_k_ptr   = key_length_ptr ? key_length_buf.ptr : nullptr;
-        args.sink_ptr       = option.sink_logit ? sink_logit_buf.ptr : nullptr;
+        args.sink_ptr       = nullptr;
 
         args.seqlen_q     = seqlen_q;
         args.seqlen_k     = key_length_ptr ? pages_per_batch * page_block_size : seqlen_k;
@@ -524,11 +509,11 @@ FwdResult LaunchBatch(int batch,
 
         args.window_size_left  = window_left;
         args.window_size_right = window_right;
-        args.sink_size         = sink_size;
+        args.sink_size         = 0;
         args.mask_type         = mask_type;
         args.min_seqlen_q      = 0;
 
-        using Kernel        = PagedKernelFor<false, Mask, Sink, Lse, KPad>;
+        using Kernel        = PagedKernelFor<false, Mask, Lse, KPad>;
         auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<Kernel>(args);
         LaunchDirect<Kernel>(kargs, stream, grids);
     }
@@ -545,7 +530,7 @@ FwdResult LaunchBatch(int batch,
         args.bias_ptr = nullptr;
         args.lse_ptr  = Lse ? static_cast<void*>(lb.ptr) : nullptr;
         args.o_ptr    = ob.ptr;
-        args.sink_ptr = option.sink_logit ? sink_logit_buf.ptr : nullptr;
+        args.sink_ptr = nullptr;
 
         args.seqlen_q     = seqlen_q;
         args.seqlen_k     = seqlen_k;
@@ -578,10 +563,10 @@ FwdResult LaunchBatch(int batch,
 
         args.window_size_left  = window_left;
         args.window_size_right = window_right;
-        args.sink_size         = sink_size;
+        args.sink_size         = 0;
         args.mask_type         = mask_type;
 
-        using Kernel        = DenseKernelFor<false, Mask, Sink, Lse, KPad>;
+        using Kernel        = DenseKernelFor<false, Mask, Lse, KPad>;
         auto [kargs, grids] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
         LaunchDirect<Kernel>(kargs, stream, grids);
     }
@@ -823,7 +808,7 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         args.mask_type         = mask_type;
         args.min_seqlen_q      = 0;
 
-        using Kernel        = PagedKernelFor<true, Mask, false, false>;
+        using Kernel        = PagedKernelFor<true, Mask, false>;
         auto [kargs, grids] = fmha_fwd_pagedkv_create_kargs_and_grids<Kernel>(args);
         LaunchDirect<Kernel>(kargs, stream, grids);
     }
@@ -879,7 +864,7 @@ FwdResult LaunchGroup(const std::vector<int>& seqlens_q,
         args.sink_size         = 0;
         args.mask_type         = mask_type;
 
-        using Kernel        = DenseKernelFor<true, Mask, false, false>;
+        using Kernel        = DenseKernelFor<true, Mask, false>;
         auto [kargs, grids] = fmha_fwd_create_kargs_and_grids<Kernel>(args);
         LaunchDirect<Kernel>(kargs, stream, grids);
     }
@@ -898,25 +883,13 @@ FwdResult run_dense_tdm_sched(int batch,
                               int seqlen_k,
                               int hdim,
                               MaskKind mask = MaskKind::None,
-                              int window    = 0,
-                              int sink      = 0)
+                              int window    = 0)
 {
-    // LaunchBatch only wires sink_size into kargs under if constexpr(Mask), so
-    // sink > 0 with mask == MaskKind::None would be silently dropped: the call
-    // would compile, run, and test nothing. Fail loudly instead, so the next
-    // caller gets an immediate error rather than a green but vacuous test.
-    if(sink > 0 && mask == MaskKind::None)
-        throw std::invalid_argument(
-            "run_dense_tdm_sched: sink > 0 requires a mask (sink_size is only "
-            "assigned under if constexpr(Mask) in LaunchBatch)");
     if(mask == MaskKind::None)
-        return LaunchBatch<false, false, false, false>(
-            batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, mask, window, sink);
-    if(sink > 0)
-        return LaunchBatch<false, true, true, false>(
-            batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, mask, window, sink);
-    return LaunchBatch<false, true, false, false>(
-        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, mask, window, sink);
+        return LaunchBatch<false, false, false>(
+            batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, mask, window);
+    return LaunchBatch<false, true, false>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, mask, window);
 }
 
 FwdResult run_paged_tdm_sched(int batch,
@@ -927,22 +900,13 @@ FwdResult run_paged_tdm_sched(int batch,
                               int page_block_size,
                               bool shuffle,
                               MaskKind mask = MaskKind::None,
-                              int window    = 0,
-                              int sink      = 0)
+                              int window    = 0)
 {
-    // See run_dense_tdm_sched above: same vacuity trap, same guard.
-    if(sink > 0 && mask == MaskKind::None)
-        throw std::invalid_argument(
-            "run_paged_tdm_sched: sink > 0 requires a mask (sink_size is only "
-            "assigned under if constexpr(Mask) in LaunchBatch)");
     if(mask == MaskKind::None)
-        return LaunchBatch<true, false, false, false>(
-            batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, mask, window, sink);
-    if(sink > 0)
-        return LaunchBatch<true, true, true, false>(
-            batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, mask, window, sink);
-    return LaunchBatch<true, true, false, false>(
-        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, mask, window, sink);
+        return LaunchBatch<true, false, false>(
+            batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, mask, window);
+    return LaunchBatch<true, true, false>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, mask, window);
 }
 
 FwdResult run_dense_tdm_sched_group(const std::vector<int>& seqlens_q,
@@ -963,15 +927,15 @@ FwdResult run_paged_tdm_sched_group(const std::vector<int>& seqlens_q,
 
 FwdResult run_dense_tdm_sched_with_lse(int batch, int nhead, int seqlen_q, int seqlen_k, int hdim)
 {
-    return LaunchBatch<false, false, false, true>(
-        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::None, 0, 0);
+    return LaunchBatch<false, false, true>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::None, 0);
 }
 
 FwdResult run_paged_tdm_sched_with_lse(
     int batch, int nhead, int seqlen_q, int seqlen_k, int hdim, int page_block_size, bool shuffle)
 {
-    return LaunchBatch<true, false, false, true>(
-        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, MaskKind::None, 0, 0);
+    return LaunchBatch<true, false, true>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, shuffle, MaskKind::None, 0);
 }
 
 TEST(QrTdmSchedPagedHarness, ShuffledBlockTableIsNotIdentity)
@@ -1080,54 +1044,6 @@ TEST(QrTdmSchedPaged, SlidingWindowMaskMatchesDense)
     }
 }
 
-// Sink is the only path that jumps the window an arbitrary distance, crossing
-// several pages at once. K and V jump on different iterations (K two tiles
-// ahead, V one), so both seek sites must be correct independently.
-TEST(QrTdmSchedPaged, AttentionSinkMatchesDense)
-{
-    // seqlen_q == seqlen_k on purpose. Under MASK_FROM_TOP_LEFT a query tile
-    // reads K only up to x_end = min(i_y + kM0, seqlen_k), so with a smaller
-    // seqlen_q the mask caps the K range well below seqlen_k and most pages are
-    // never read -- which would defeat the point of testing a paged walk.
-    constexpr int batch = 2, nhead = 4, seqlen_q = 2048, seqlen_k = 2048, hdim = 128;
-
-    // sink=128 gives num_sink_loop==1 (prologue jump site);
-    // sink=256 gives num_sink_loop==2, the only case where K's main-loop jump
-    // fires on the very first main-loop iteration
-    // (i_total_loops == num_sink_loop - 2 == 0);
-    // sink=384 gives num_sink_loop==3 (main-loop jump site, later iteration).
-    for(int sink : {128, 256, 384})
-    {
-        for(int page_block_size : {128, 256})
-        {
-            auto dense = run_dense_tdm_sched(batch,
-                                             nhead,
-                                             seqlen_q,
-                                             seqlen_k,
-                                             hdim,
-                                             MaskKind::SlidingWindow,
-                                             /*window=*/512,
-                                             sink);
-            auto paged = run_paged_tdm_sched(batch,
-                                             nhead,
-                                             seqlen_q,
-                                             seqlen_k,
-                                             hdim,
-                                             page_block_size,
-                                             /*shuffle=*/true,
-                                             MaskKind::SlidingWindow,
-                                             /*window=*/512,
-                                             sink);
-
-            AssertNotAllZero(dense.out, "dense.out");
-            ASSERT_EQ(dense.out.size(), paged.out.size());
-            for(size_t i = 0; i < dense.out.size(); ++i)
-                ASSERT_EQ(dense.out[i], paged.out[i])
-                    << "sink=" << sink << " page_block_size=" << page_block_size << " elem=" << i;
-        }
-    }
-}
-
 // Group mode with identical logical content, so the run_*_group harness path
 // is exercised as well.
 TEST(QrTdmSchedPaged, GroupModeMatchesDenseForIdenticalLogicalContent)
@@ -1222,38 +1138,34 @@ TEST(QrTdmSchedPaged, KeyLengthPointerMatchesDense)
         {
             const std::string what =
                 "seqlen=" + std::to_string(seqlen) + " page=" + std::to_string(page_block_size);
-            ExpectSameOutput(
-                LaunchBatch<false, false, false, false>(
-                    batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::None, 0, 0),
-                LaunchBatch<true, false, false, false>(batch,
-                                                       nhead,
-                                                       seqlen,
-                                                       seqlen,
-                                                       hdim,
-                                                       page_block_size,
-                                                       true,
-                                                       MaskKind::None,
-                                                       0,
-                                                       0,
-                                                       OLayout{},
-                                                       BatchOptions{.key_length_ptr = true}),
-                what);
-            ExpectSameOutput(
-                LaunchBatch<false, true, false, false>(
-                    batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::Causal, 0, 0),
-                LaunchBatch<true, true, false, false>(batch,
-                                                      nhead,
-                                                      seqlen,
-                                                      seqlen,
-                                                      hdim,
-                                                      page_block_size,
-                                                      true,
-                                                      MaskKind::Causal,
-                                                      0,
-                                                      0,
-                                                      OLayout{},
-                                                      BatchOptions{.key_length_ptr = true}),
-                what + " causal");
+            ExpectSameOutput(LaunchBatch<false, false, false>(
+                                 batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::None, 0),
+                             LaunchBatch<true, false, false>(batch,
+                                                             nhead,
+                                                             seqlen,
+                                                             seqlen,
+                                                             hdim,
+                                                             page_block_size,
+                                                             true,
+                                                             MaskKind::None,
+                                                             0,
+                                                             OLayout{},
+                                                             BatchOptions{.key_length_ptr = true}),
+                             what);
+            ExpectSameOutput(LaunchBatch<false, true, false>(
+                                 batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::Causal, 0),
+                             LaunchBatch<true, true, false>(batch,
+                                                            nhead,
+                                                            seqlen,
+                                                            seqlen,
+                                                            hdim,
+                                                            page_block_size,
+                                                            true,
+                                                            MaskKind::Causal,
+                                                            0,
+                                                            OLayout{},
+                                                            BatchOptions{.key_length_ptr = true}),
+                             what + " causal");
         }
 }
 
@@ -1265,107 +1177,45 @@ TEST(QrTdmSchedPaged, GroupedQueryHeadsMatchDense)
     for(int page_block_size : {128, 256})
     {
         const std::string what = "page=" + std::to_string(page_block_size);
-        ExpectSameOutput(LaunchBatch<false, false, false, false>(batch,
-                                                                 nhead,
-                                                                 seqlen,
-                                                                 seqlen,
-                                                                 hdim,
-                                                                 0,
-                                                                 false,
-                                                                 MaskKind::None,
-                                                                 0,
-                                                                 0,
-                                                                 OLayout{},
-                                                                 option),
-                         LaunchBatch<true, false, false, false>(batch,
-                                                                nhead,
-                                                                seqlen,
-                                                                seqlen,
-                                                                hdim,
-                                                                page_block_size,
-                                                                true,
-                                                                MaskKind::None,
-                                                                0,
-                                                                0,
-                                                                OLayout{},
-                                                                option),
-                         what);
-        ExpectSameOutput(LaunchBatch<false, true, false, false>(batch,
-                                                                nhead,
-                                                                seqlen,
-                                                                seqlen,
-                                                                hdim,
-                                                                0,
-                                                                false,
-                                                                MaskKind::Causal,
-                                                                0,
-                                                                0,
-                                                                OLayout{},
-                                                                option),
-                         LaunchBatch<true, true, false, false>(batch,
-                                                               nhead,
-                                                               seqlen,
-                                                               seqlen,
-                                                               hdim,
-                                                               page_block_size,
-                                                               true,
-                                                               MaskKind::Causal,
-                                                               0,
-                                                               0,
-                                                               OLayout{},
-                                                               option),
+        ExpectSameOutput(
+            LaunchBatch<false, false, false>(
+                batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::None, 0, OLayout{}, option),
+            LaunchBatch<true, false, false>(batch,
+                                            nhead,
+                                            seqlen,
+                                            seqlen,
+                                            hdim,
+                                            page_block_size,
+                                            true,
+                                            MaskKind::None,
+                                            0,
+                                            OLayout{},
+                                            option),
+            what);
+        ExpectSameOutput(LaunchBatch<false, true, false>(batch,
+                                                         nhead,
+                                                         seqlen,
+                                                         seqlen,
+                                                         hdim,
+                                                         0,
+                                                         false,
+                                                         MaskKind::Causal,
+                                                         0,
+                                                         OLayout{},
+                                                         option),
+                         LaunchBatch<true, true, false>(batch,
+                                                        nhead,
+                                                        seqlen,
+                                                        seqlen,
+                                                        hdim,
+                                                        page_block_size,
+                                                        true,
+                                                        MaskKind::Causal,
+                                                        0,
+                                                        OLayout{},
+                                                        option),
                          what + " causal");
     }
-}
-
-// sink_ptr adds one virtual-sink term per query head to the softmax normalization.
-TEST(QrTdmSchedPaged, VirtualSinkLogitMatchesDense)
-{
-    constexpr int batch = 2, nhead = 4, seqlen = 1024, hdim = 128, page_block_size = 128;
-    const BatchOptions option{.sink_logit = true};
-    const auto plain = run_dense_tdm_sched(batch, nhead, seqlen, seqlen, hdim);
-    const auto dense = LaunchBatch<false, false, false, false>(
-        batch, nhead, seqlen, seqlen, hdim, 0, false, MaskKind::None, 0, 0, OLayout{}, option);
-    ASSERT_NE(plain.out, dense.out) << "the sink logit did not change the dense output";
-    ExpectSameOutput(dense,
-                     LaunchBatch<true, false, false, false>(batch,
-                                                            nhead,
-                                                            seqlen,
-                                                            seqlen,
-                                                            hdim,
-                                                            page_block_size,
-                                                            true,
-                                                            MaskKind::None,
-                                                            0,
-                                                            0,
-                                                            OLayout{},
-                                                            option),
-                     "no mask");
-    ExpectSameOutput(LaunchBatch<false, true, false, false>(batch,
-                                                            nhead,
-                                                            seqlen,
-                                                            seqlen,
-                                                            hdim,
-                                                            0,
-                                                            false,
-                                                            MaskKind::Causal,
-                                                            0,
-                                                            0,
-                                                            OLayout{},
-                                                            option),
-                     LaunchBatch<true, true, false, false>(batch,
-                                                           nhead,
-                                                           seqlen,
-                                                           seqlen,
-                                                           hdim,
-                                                           page_block_size,
-                                                           true,
-                                                           MaskKind::Causal,
-                                                           0,
-                                                           0,
-                                                           OLayout{},
-                                                           option),
-                     "causal");
 }
 
 TEST(QrTdmSchedPaged, GroupModeSlidingWindowMatchesDense)
@@ -1452,18 +1302,17 @@ TEST(QrTdmSchedPaged, LseMatchesDenseUnderCausalMask)
     for(int page_block_size : {128, 256})
     {
         SCOPED_TRACE(page_block_size);
-        auto dense = LaunchBatch<false, true, false, true>(
-            batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::Causal, 0, 0);
-        auto paged = LaunchBatch<true, true, false, true>(batch,
-                                                          nhead,
-                                                          seqlen_q,
-                                                          seqlen_k,
-                                                          hdim,
-                                                          page_block_size,
-                                                          /*shuffle=*/true,
-                                                          MaskKind::Causal,
-                                                          0,
-                                                          0);
+        auto dense = LaunchBatch<false, true, true>(
+            batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::Causal, 0);
+        auto paged = LaunchBatch<true, true, true>(batch,
+                                                   nhead,
+                                                   seqlen_q,
+                                                   seqlen_k,
+                                                   hdim,
+                                                   page_block_size,
+                                                   /*shuffle=*/true,
+                                                   MaskKind::Causal,
+                                                   0);
 
         AssertNotAllZero(dense.out, "dense.out");
         ASSERT_EQ(dense.out.size(), paged.out.size());
@@ -1488,28 +1337,26 @@ TEST(QrTdmSchedPaged, OutputStoreStaysInsideLogicalRows)
     for(const int seqlen_q : {100, 200, 256})
     {
         SCOPED_TRACE(seqlen_q);
-        const auto compact = LaunchBatch<true, true, false, false>(batch,
-                                                                   nhead,
-                                                                   seqlen_q,
-                                                                   seqlen_k,
-                                                                   hdim,
-                                                                   page_block_size,
-                                                                   /*shuffle=*/true,
-                                                                   MaskKind::Causal,
-                                                                   0,
-                                                                   0);
+        const auto compact = LaunchBatch<true, true, false>(batch,
+                                                            nhead,
+                                                            seqlen_q,
+                                                            seqlen_k,
+                                                            hdim,
+                                                            page_block_size,
+                                                            /*shuffle=*/true,
+                                                            MaskKind::Causal,
+                                                            0);
         const auto guarded =
-            LaunchBatch<true, true, false, false>(batch,
-                                                  nhead,
-                                                  seqlen_q,
-                                                  seqlen_k,
-                                                  hdim,
-                                                  page_block_size,
-                                                  /*shuffle=*/true,
-                                                  MaskKind::Causal,
-                                                  0,
-                                                  0,
-                                                  OLayout{/*row_pad=*/0, /*spare_rows=*/128});
+            LaunchBatch<true, true, false>(batch,
+                                           nhead,
+                                           seqlen_q,
+                                           seqlen_k,
+                                           hdim,
+                                           page_block_size,
+                                           /*shuffle=*/true,
+                                           MaskKind::Causal,
+                                           0,
+                                           OLayout{/*row_pad=*/0, /*spare_rows=*/128});
         AssertNotAllZero(compact.out, "compact.out");
         AssertAllFinite(guarded.out, "guarded.out");
         ASSERT_TRUE(guarded.o_padding_intact) << "a store reached the spare O rows";
@@ -1526,28 +1373,26 @@ TEST(QrTdmSchedPaged, UnalignedOutputStrideMatchesAlignedLayout)
     constexpr int batch = 2, nhead = 2, seqlen_q = 200, seqlen_k = 512, hdim = 128;
     constexpr int page_block_size = 128;
 
-    const auto aligned = LaunchBatch<true, false, false, false>(batch,
-                                                                nhead,
-                                                                seqlen_q,
-                                                                seqlen_k,
-                                                                hdim,
-                                                                page_block_size,
-                                                                /*shuffle=*/true,
-                                                                MaskKind::None,
-                                                                0,
-                                                                0);
+    const auto aligned = LaunchBatch<true, false, false>(batch,
+                                                         nhead,
+                                                         seqlen_q,
+                                                         seqlen_k,
+                                                         hdim,
+                                                         page_block_size,
+                                                         /*shuffle=*/true,
+                                                         MaskKind::None,
+                                                         0);
     const auto unaligned =
-        LaunchBatch<true, false, false, false>(batch,
-                                               nhead,
-                                               seqlen_q,
-                                               seqlen_k,
-                                               hdim,
-                                               page_block_size,
-                                               /*shuffle=*/true,
-                                               MaskKind::None,
-                                               0,
-                                               0,
-                                               OLayout{/*row_pad=*/4, /*spare_rows=*/128});
+        LaunchBatch<true, false, false>(batch,
+                                        nhead,
+                                        seqlen_q,
+                                        seqlen_k,
+                                        hdim,
+                                        page_block_size,
+                                        /*shuffle=*/true,
+                                        MaskKind::None,
+                                        0,
+                                        OLayout{/*row_pad=*/4, /*spare_rows=*/128});
     AssertNotAllZero(aligned.out, "aligned.out");
     AssertAllFinite(unaligned.out, "unaligned.out");
     ASSERT_TRUE(unaligned.o_padding_intact) << "a store reached the O row pad or spare rows";
@@ -1620,10 +1465,10 @@ TEST(QrTdmSchedPaged, CausalMaskWithoutKeyPaddingMatchesCpuReference)
     constexpr int batch = 1, nhead = 1, seqlen_q = 512, seqlen_k = 512, hdim = 128;
     constexpr int page_block_size = 128;
 
-    const auto dense = LaunchBatch<false, true, false, false, false>(
-        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::Causal, 0, 0);
-    const auto paged = LaunchBatch<true, true, false, false, false>(
-        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, true, MaskKind::Causal, 0, 0);
+    const auto dense = LaunchBatch<false, true, false, false>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, 0, false, MaskKind::Causal, 0);
+    const auto paged = LaunchBatch<true, true, false, false>(
+        batch, nhead, seqlen_q, seqlen_k, hdim, page_block_size, true, MaskKind::Causal, 0);
 
     const auto q_float = Decode(make_input(batch, nhead, seqlen_q, hdim, 0));
     const auto k_float = Decode(make_input(batch, nhead, seqlen_k, hdim, 1));

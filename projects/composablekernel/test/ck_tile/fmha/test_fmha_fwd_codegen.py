@@ -2936,6 +2936,21 @@ class TestGfx125PagedKVTdmSchedGateCodegen(unittest.TestCase):
         for call, count in expected.items():
             self.assertEqual(api.count(call), count, call)
 
+        # No sink support: no sink instance, the pipeline built without it, and a
+        # sink logit declined in every branch.
+        for kernel in sched_kernels:
+            self.assertEqual(kernel.F_pipeline.F_sink, "f")
+            self.assertIn(
+                f"ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem_{kernel.F_idx}>, false>;",
+                kernel.template,
+            )
+        self.assertEqual(
+            api.count(
+                "a.sink_ptr == nullptr && fmha_fwd_pagedkv_tdm_sched_applicable("
+            ),
+            gate_count,
+        )
+
 
 @unittest.skipUnless(_HOST_CXX, "a C++17 host compiler is required")
 class TestCompiledGfx125V128Dispatch(unittest.TestCase):
