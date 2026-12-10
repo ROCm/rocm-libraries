@@ -56,11 +56,16 @@ endmacro()
 #
 # This family of macros is called by fetch_monorepo_dep.
 macro(configure_rocprim _source_dir)
+  if(CMAKE_VERSION VERSION_LESS "3.28")
+    message(WARNING
+      "FetchContent wants to use EXCLUDE_FROM_ALL, but this is only supported "
+      "in CMake >=3.28. On lower versions this exposes unwanted build targets!")
+  endif()
+
   # rocPRIM is a header-only library. 'BUILD_SHARED_LIBS' has no effect on it.
   #
-  # Not OVERRIDE_FIND_PACKAGE: find_package(rocprim) must still resolve to the
-  # installed package. Under USE_SYSTEM_LIB the tests link the installed
-  # rocPRIM, and every find_package(rocprim) call site passes an install prefix.
+  # We do not use 'OVERRIDE_FIND_PACKAGE', because when compiling with
+  # 'USE_SYSTEM_LIB', the tests must link to the system provided rocPRIM.
   FetchContent_Declare(
     rocprim
     SOURCE_DIR    ${_source_dir}
@@ -72,9 +77,13 @@ endmacro()
 
 # Fetches and configures rocRAND for a given source directory.
 macro(configure_rocrand _source_dir)
-  # rocRAND should share 'BUILD_SHARED_LIBS' similarly to the consuming library.
-  #
-  # Not OVERRIDE_FIND_PACKAGE, for the same reason as rocPRIM above.
+  if(CMAKE_VERSION VERSION_LESS "3.28")
+    message(WARNING
+      "FetchContent wants to use EXCLUDE_FROM_ALL, but this is only supported "
+      "in CMake >=3.28. On lower versions this exposes unwanted build targets!")
+  endif()
+
+  # See the 'configure_rocprim' macro.
   FetchContent_Declare(
     rocrand
     SOURCE_DIR    ${_source_dir}
