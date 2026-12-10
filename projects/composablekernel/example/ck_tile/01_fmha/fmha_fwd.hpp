@@ -10,7 +10,7 @@
 #include "ck_tile/ops/fmha.hpp"
 
 #include "bias.hpp"
-#include "fmha_fwd_cr_support.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_fwd_cr_args.hpp"
 #include "mask.hpp"
 #include "quant.hpp"
 #include "rotary.hpp"

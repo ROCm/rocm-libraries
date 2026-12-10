@@ -73,8 +73,7 @@ bool fmha_fwd_cr_score_args(const Args& a)
     return true;
 }
 
-// Fixed tuning variants take priority over the default dispatch heuristics.
-// Generic CR stays available as a fallback, including CR-only filtered builds.
+// Shapes with fixed compact tile tuning.
 template <typename Args>
 bool fmha_fwd_cr_has_static_tuning(const Args& a)
 {
@@ -161,9 +160,7 @@ bool fmha_fwd_cr_flat_head_order(const Args& a, int64_t num_cus, int min_heads =
            !fmha_fwd_cr_vector_kv(a);
 }
 
-// The default dispatcher applies this alignment preference to native
-// D64/D128/D192 without bias, soft cap, sink, or skip. Expanded CR families
-// prefer all supported views.
+// Alignment shared by generated CR selection and native launch tuning.
 template <typename Args>
 bool fmha_fwd_cr_preferred_args(const Args& a)
 {

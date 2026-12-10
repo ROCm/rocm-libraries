@@ -228,7 +228,7 @@ constexpr std::array<ForwardCase, 16> kCases{{
 }};
 
 // These inputs extend coverage without changing the original sixteen inputs or their indices.
-constexpr std::array<ForwardCase, 23> kAdditionalCases{{
+constexpr std::array<ForwardCase, 25> kAdditionalCases{{
     {"D64GroupDense", 64, 128, 512, mask_enum::no_mask, false, 2, 1, SequencePointers::Packed, 64},
     {"D128GroupDense",
      128,
@@ -519,6 +519,26 @@ constexpr std::array<ForwardCase, 23> kAdditionalCases{{
      0,
      70,
      513},
+    {"D128BatchDenseM128",
+     128,
+     512,
+     512,
+     mask_enum::no_mask,
+     true,
+     24,
+     24,
+     SequencePointers::Batch,
+     128},
+    {"D128BatchCausalM128",
+     128,
+     512,
+     512,
+     mask_enum::mask_top_left,
+     true,
+     24,
+     24,
+     SequencePointers::Batch,
+     128},
 }};
 
 constexpr auto kVirtualSinkCases = [] {
@@ -1740,10 +1760,14 @@ std::vector<QrTdmSchedForward::ParamType> ForwardParameters()
                 {ValuePattern::Signed, ValuePattern::Constant, ValuePattern::Nonnegative})
             {
                 result.emplace_back(index, lse, pattern, false);
-                // Virtual sinks are qr_tdm fallback tests, outside sched's
-                // generated support. CR also covers sched's short-Q fallback,
-                // but generated CR dispatch is restricted to calls without LSE.
-                if(!lse && !GetCase(index).virtual_sink)
+                const auto& c = GetCase(index);
+                // Generated CR covers aligned BF16 D128 batch inference. Compact
+                // BSHD and the sequence/feature fallbacks stay on their existing paths.
+                if(std::is_same_v<DataTypeConfig, FmhaFwdBf16> && !lse && c.dimension == 128 &&
+                   c.pointers == SequencePointers::Batch && c.query_length % 128 == 0 &&
+                   c.key_length % 128 == 0 && !c.virtual_sink &&
+                   ((c.bhsd && c.query_heads > 1) || c.query_heads != c.kv_heads ||
+                    c.layout_padding != 0))
                     result.emplace_back(index, lse, pattern, true);
             }
     return result;

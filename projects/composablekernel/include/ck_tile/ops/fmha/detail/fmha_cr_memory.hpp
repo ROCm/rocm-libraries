@@ -100,8 +100,7 @@ __device__ __forceinline__ void store_strided(T* lds, T* global, int remaining, 
     shape.tensorDim0Stride(Chunk); // One iteration covers a complete output row.
     U4 g0 = bit_cast<U4>(address.bitfield);
     I8 g1 = bit_cast<I8>(shape.bitfield);
-    // Iteration uses exactly four dwords. Pack the count in dword 3's high half;
-    // TDM_GROUP2_MODE0's nested unions do not place iterate_count there.
+    // Iteration uses exactly four dwords; the count occupies dword 3's high half.
     // The count excludes the first row; increments use 16-bit element units.
     I4 g2 = {0, LdsPitch, int(row_stride), (count - 1) << 16};
     g0    = amd_wave_read_first_lane(g0);
