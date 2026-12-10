@@ -638,6 +638,9 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateSeeds(hiprandGenerator_t generator);
  *
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and \p stream belongs
+ *   to a different device than the one that was current when \p generator was created \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR if the device of \p stream could not be queried \n
  * - HIPRAND_STATUS_SUCCESS if stream was set successfully \n
  */
 hiprandStatus_t HIPRANDAPI hiprandSetStream(hiprandGenerator_t generator, hipStream_t stream);
