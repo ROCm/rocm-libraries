@@ -44,6 +44,7 @@ from ..Common import assignParameterWithDefault, IsaInfo, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
                     deriveWaveParams, \
                     swizzleGeometry
+from ..Common.Architectures import codeObjectVersionFor
 from ..Common.DataType import DataType
 from ..Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from ..Common.LdsPaddingLimits import B128_PAD_STEP_BYTES, LDS_PAD_STEP_BYTES, \
@@ -85,6 +86,7 @@ from ..Common.ValidParameters import validParameters, \
                                             SW_INSTRUCTION_PREFETCH_ABSOLUTE, \
                                             SW_INSTRUCTION_PREFETCH_AUTO
 from .Naming import getSolutionNameFull
+from .mxs_interleave_extra import extraVgprMatters
 from .Problem import ProblemType
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
@@ -1191,11 +1193,14 @@ class Solution(collections.abc.Mapping):
         printWarning(f"ISA not set on config using {targetIsas[0]}.")
         self._state['ISA'] = targetIsas[0]
 
-    if "CodeObjectVersion" not in self._state:
-      if "CodeObjectVersion" in config:
-        self._state["CodeObjectVersion"] = str(config["CodeObjectVersion"])
-      else:
-        self._state["CodeObjectVersion"] = self.assembler.code_object_version
+    # The runtime takes the code object version from the amdhsa.version metadata,
+    # not the ELF header, so the metadata must follow the version the kernel is
+    # assembled with; a per-solution value from logic files only stands in when
+    # the caller passes no assembler (LibraryLogic hands over the C++ compiler).
+    requested = getattr(self.assembler, "code_object_version", None)
+    if requested is None:
+      requested = str(config.get("CodeObjectVersion", globalParameters["CodeObjectVersion"]))
+    self._state["CodeObjectVersion"] = codeObjectVersionFor(requested, self._state["ISA"])
     # assign parameters without defaults
     for key in config:
       if (key != "ProblemType" or key != "InternalSupportParams") and key not in self._state:
@@ -3829,6 +3834,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state["LDSSegmentBRotate"] == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][1] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -4053,6 +4060,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state["LDSSegmentBRotate"] == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][1] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -4578,6 +4587,13 @@ class Solution(collections.abc.Mapping):
                % (state["DepthU"], asem))
         return
       state["AssertSummationElementMultiple"] = state["DepthU"]
+      threadsPerRowB = state["DepthU"] // state["GlobalReadVectorWidthB"]
+      if state["UseGeneralizedNLCOneB"] and state["NumThreads"] % threadsPerRowB != 0:
+        reject(state, printRejectionReason,
+               "FusedA2A=A2AGemm requires NumThreads (%u) to be a multiple of "
+               "DepthU / GlobalReadVectorWidthB (%u) under UseGeneralizedNLCOneB"
+               % (state["NumThreads"], threadsPerRowB))
+        return
 
     # NoTailLoop parameter initialization.
     # If ASEM is multiple of DepthU TailLoop will not be used.
@@ -4911,25 +4927,26 @@ class Solution(collections.abc.Mapping):
     if state.get("_GlobalAccumulation") == "MultipleBufferSingleKernel":
       vgprsPerElement += vgprsPerAddr  # addrGSUSyncVgprs
 
-    # One buffer set per resident k-tile: a ValuA block plus its MX scale block,
-    # LoopIters blocks of each, one per iteration whatever the prefetch slots.
-    # Mirrors vgprAllocationImplClassic, including its ceil: at MXBlock 128 a
-    # WaveTile's single e8 still takes a whole VGPR, which flooring the product
-    # would price at none. The MX TileSpan halving is deliberately not modelled:
-    # leaving it out overstates R, which understates k, and only the
-    # understating direction is safe here.
+    # One buffer set per resident k-tile: a Valu block of the resident operand
+    # plus its MX scale block, LoopIters blocks of each, one per iteration
+    # whatever the prefetch slots. Mirrors vgprAllocationImplClassic, including
+    # its ceil: at MXBlock 128 a WaveTile's single e8 still takes a whole VGPR,
+    # which flooring the product would price at none. The MX TileSpan halving is
+    # deliberately not modelled: leaving it out overstates R, which understates
+    # k, and only the understating direction is safe here.
+    tc = "A" if state["ReuseAcrossPersistent"] == 1 else "B"
     numVgprBuffer = state["LoopIters"]
-    macA = problemType.get("MacDataTypeA") or problemType["DataType"]
-    bpeA = bpr * macA.numRegisters()
-    mxsaPerBlock = 0
-    if problemType["MXBlockA"]:
-      mxsaWaveTiles = state["MIWaveTileMXSA"]
-      if problemType.get("MXBlockFreeA", 1) > 1:
+    mac = problemType.get("MacDataType%s" % tc) or problemType["DataType"]
+    bpe = bpr * mac.numRegisters()
+    mxsPerBlock = 0
+    if problemType["MXBlock%s" % tc]:
+      mxsWaveTiles = state["MIWaveTileMXS%s" % tc]
+      if problemType.get("MXBlockFree%s" % tc, 1) > 1:
         # A 2D tile gives VectorWidth WaveTiles one shared SSSS VGPR.
-        mxsaWaveTiles = max(1, mxsaWaveTiles // max(1, int(state["VectorWidthMXSA"])))
-      mxsaPerBlock = mxsaWaveTiles * int(math.ceil(state["MIInputPerThreadMXSA"] / bpr))
+        mxsWaveTiles = max(1, mxsWaveTiles // max(1, int(state["VectorWidthMXS%s" % tc])))
+      mxsPerBlock = mxsWaveTiles * int(math.ceil(state["MIInputPerThreadMXS%s" % tc] / bpr))
     residentPerKTile = numVgprBuffer * (
-        int(state["MIWaveTileA"] * state["MIInputPerThreadA"] * bpeA // bpr) + mxsaPerBlock)
+        int(state["MIWaveTile%s" % tc] * state["MIInputPerThread%s" % tc] * bpe // bpr) + mxsPerBlock)
     if residentPerKTile <= 0:
       return None
 
@@ -4938,7 +4955,13 @@ class Solution(collections.abc.Mapping):
     # that block is lent back to the store. Measured 24+2+14 and 28+2+10 on the two
     # audited configs -- exactly 40 both times. Anything in 29..52 reproduces both
     # bounds, so there is roughly a fifth of a k-tile of margin either side.
-    storeOverhead = 40
+    #
+    # A resident B lends the ValuA block below it rather than the block above, and
+    # its scales split the lendable scale registers in two. Against the true bounds
+    # of nine B-resident configs (MacroTile 256x64, 512x64, 128x128 by F8, MX F8 and
+    # MX F8 x F4), 40 is one k-tile high on 512x64 MX F8 x F4 and anything in 42..53
+    # reproduces all nine; 48 sits in the middle.
+    storeOverhead = 40 if tc == "A" else 48
     # With TDMStoreInst on the NonEdge store goes through the TDM block, which holds one more VGPR:
     # the staged tile's base.
     if state.get("TDMStoreInst", False):
@@ -8680,6 +8703,12 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, "with PrefetchLocalRead %u LoopIters %u LocalReadVectorWidthB %u, not enough LoopIters to prefetch %ux%u iterations, " \
           % (state["PrefetchLocalRead"],state["LoopIters"],state["LocalReadVectorWidthB"], state["PrefetchLocalRead"] , wlrMultiple) )
 
+    # Only the gfx1250 MX scale-VGPR interleave reads MXScaleVgprInterleaveExtraVgpr.
+    if state["MXScaleVgprInterleaveExtraVgpr"] and not (
+        state["ISA"][:2] == (12, 5) and state["ProblemType"]["MXBlockA"] and state["ProblemType"]["MXBlockB"]):
+      reject(state, printRejectionReason, "MXScaleVgprInterleaveExtraVgpr requires gfx1250 with MX scales on both A and B")
+      return
+
     if state["PrefetchGL2"] == 0:
       state["PrefetchGL2Inc64Bit"] = False
       state["PrefetchGL2SAddr"] = False
@@ -9125,7 +9154,7 @@ class Solution(collections.abc.Mapping):
         return
       # The RAP null writes that parity assumption into the kernel: it zeroes the
       # even waves of a descriptor set's enable word
-      # (KernelWriterAssembly.rapNullTdmDescriptorForEvenWaves), once per set
+      # (KernelWriterAssembly.rapNullResidentTdmDescriptor), once per set
       # owner. RAP holds both A and its scale resident, so both have to be
       # silenced. TDMFuse=0 gives each its own set on exactly the even waves and
       # both are, and without MX scales TDMFuse 1-3 give A and B a set each on
@@ -9153,8 +9182,10 @@ class Solution(collections.abc.Mapping):
       if state["InnerUnroll"] != 1:
         reject(state, printRejectionReason, "ReuseAcrossPersistent requires InnerUnroll = 1")
         return
-      if state["DirectToVgprA"] or state.get("DirectToVgprMXSA", False):
-        reject(state, printRejectionReason, "ReuseAcrossPersistent is not supported with DirectToVgpr on A")
+      # The resident operand: 1 holds A, 2 holds B (see ValidParameters).
+      tc = "A" if state["ReuseAcrossPersistent"] == 1 else "B"
+      if state["DirectToVgpr%s" % tc] or state.get("DirectToVgprMXS%s" % tc, False):
+        reject(state, printRejectionReason, "ReuseAcrossPersistent is not supported with DirectToVgpr on %s" % tc)
         return
       if state["ExpandPointerSwap"]:
         reject(state, printRejectionReason, "ReuseAcrossPersistent requires ExpandPointerSwap = 0")
@@ -9162,6 +9193,31 @@ class Solution(collections.abc.Mapping):
       if state.get("UseSubtileImpl", False):
         reject(state, printRejectionReason, "ReuseAcrossPersistent is not implemented for the subtile path")
         return
+      # HalfPLR sizes the value buffers at 1.5 blocks, which overrides the
+      # resident k-tile growth, and the kernel then aborts in the backend instead
+      # of being refused here.
+      if state["HalfPLR"]:
+        reject(state, printRejectionReason, "ReuseAcrossPersistent does not support HalfPLR")
+        return
+      if tc == "B":
+        # Silencing the resident transfers relies on the per-parity aliased set,
+        # which only TDMFuse 0 gives B; the fused groupings keep B in its own set.
+        if state.get("TDMFuse", 0) != 0:
+          reject(state, printRejectionReason, "ReuseAcrossPersistent = 2 requires TDMFuse = 0")
+          return
+        # Sparse metadata travels with the sparse operand and is not part of the
+        # resident block.
+        if state["ProblemType"]["Sparse"]:
+          reject(state, printRejectionReason, "ReuseAcrossPersistent = 2 does not support Sparse")
+          return
+        # A 2D B scale whose MacroTile1 neither divides nor is a multiple of its
+        # tile takes the workgroup phase (mxPhaseLraFixup), which has not been
+        # verified on a resident scale block -- on either side; RAP 1 has the
+        # same gap for A.
+        freeB = state["ProblemType"]["MXBlockFreeB"]
+        if freeB > 1 and state["MacroTile1"] % freeB and freeB % state["MacroTile1"]:
+          reject(state, printRejectionReason, "ReuseAcrossPersistent = 2 does not support a 2D B scale with a workgroup phase")
+          return
       # The entry guard repeats DefaultWGM's remap to learn which M-tile a tile
       # reads, and the phased tile walk derives its period from that remap.
       # SpaceFillingCurveWalk is DefaultWGM's sibling,
@@ -9173,11 +9229,11 @@ class Solution(collections.abc.Mapping):
       if len(state["SpaceFillingAlgo"]):
         reject(state, printRejectionReason, "ReuseAcrossPersistent is not supported with SpaceFillingAlgo")
         return
-      # The A-side local-read pack buffers are sized from numVgprBufferPackA,
-      # which RAP does not grow, so the resident buffer sets would alias each
-      # other's pack registers. UnrollMajorLDSA is what suppresses that path.
-      if not state["UnrollMajorLDSA"]:
-        reject(state, printRejectionReason, "ReuseAcrossPersistent requires UnrollMajorLDSA (the A local-read pack path is not supported)")
+      # The local-read pack buffers are sized from numVgprBufferPack, which RAP
+      # does not grow, so the resident buffer sets would alias each other's pack
+      # registers. UnrollMajorLDS on the resident side suppresses that path.
+      if not state["UnrollMajorLDS%s" % tc]:
+        reject(state, printRejectionReason, "ReuseAcrossPersistent requires UnrollMajorLDS%s (the %s local-read pack path is not supported)" % (tc, tc))
         return
       # The unrolled loop owns every resident k-tile, so the NGLL/NLL drain would
       # recompute the last PrefetchGlobalRead of them into the same accumulators.
@@ -9203,6 +9259,12 @@ class Solution(collections.abc.Mapping):
       kMax = Solution.rapMaxResidentKTiles(
           state, problemType, isa, isaInfoMap, packedC0, packedC1)
       state["_RAPNumResidentKTiles"] = max(state["PrefetchGlobalRead"] + 1, kMax or 0)
+
+    # MXScaleVgprInterleaveExtraVgpr only changes the scale layout when the conflict-free layout does not
+    # fit the default VGPR span. Elsewhere True builds the same kernel as False under another name, so fold
+    # it into False (undecidable cases keep True). Last, so every derived input is final.
+    if state["MXScaleVgprInterleaveExtraVgpr"] and extraVgprMatters(state, isaInfoMap[isa]) is False:
+      state["MXScaleVgprInterleaveExtraVgpr"] = False
 
   ########################################
   @ staticmethod

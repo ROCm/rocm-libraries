@@ -270,7 +270,9 @@ inline bool isServableRaggedOffsetTensor(const MatchContext& context, int64_t ui
  * Its ragged offset is @p offsetUid and its `ragged_offset_multiplier` is its own (positive)
  * sequence stride, as for isPackedThrough. Unlike isPackedThrough, the sequence stride need not
  * cover one token's span: a head-major `(H, T)` packing has a sequence stride of 1 and a head
- * stride of at least the token count.
+ * stride of at least the token count. Checks elementsDoNotOverlap() with batch ignored and
+ * `packedSequenceStepsBatches = true`, so for `batch > 1` and `seq == 1`, `SEQ_AXIS` is still
+ * checked as stepped across batches.
  */
 inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
 {
@@ -283,7 +285,9 @@ inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, i
         return false;
     }
     const int64_t sequenceStride = strides->Get(SEQ_AXIS);
-    return sequenceStride > 0 && tensor.ragged_offset_multiplier() == sequenceStride;
+    return sequenceStride > 0 && tensor.ragged_offset_multiplier() == sequenceStride
+           && elementsDoNotOverlap(
+               tensor, /*ignoreBatch=*/true, /*packedSequenceStepsBatches=*/true);
 }
 
 /**
@@ -294,8 +298,10 @@ inline bool isPackedStatsThrough(const data_objects::TensorAttributes& tensor, i
  * so `offset[b]` is sequence b's first token and `offset[b + 1] - offset[b]` its length, as the
  * kernels read them (AITER's and AOTriton's `cu_seqlens`). Both token-major `[T, H, D]` and
  * head-major `[H, T, D]` packings are accepted as long as consecutive tokens do not overlap
- * (`sequenceStride >= headDim`) and no two elements share an address (elementsDoNotOverlap()
- * with batch ignored, since a packed tensor's batch stride is not read).
+ * (`sequenceStride >= headDim`) and no two elements share an address (checked by
+ * isPackedStatsThrough() via elementsDoNotOverlap() with batch ignored and
+ * `packedSequenceStepsBatches = true`, so for `batch > 1` and `seq == 1`, `SEQ_AXIS` is still
+ * checked as stepped across batches).
  */
 inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_t offsetUid)
 {
@@ -307,12 +313,8 @@ inline bool isPackedThrough(const data_objects::TensorAttributes& tensor, int64_
     const auto* strides = tensor.strides();
     const int64_t headDim = dims->Get(HEAD_DIM_AXIS);
     const int64_t sequenceStride = strides->Get(SEQ_AXIS);
-    if(headDim <= 0 || dims->Get(HEAD_AXIS) <= 0 || dims->Get(SEQ_AXIS) <= 0
-       || sequenceStride < headDim)
-    {
-        return false;
-    }
-    return elementsDoNotOverlap(tensor, /*ignoreBatch=*/true);
+    return headDim > 0 && dims->Get(HEAD_AXIS) > 0 && dims->Get(SEQ_AXIS) > 0
+           && sequenceStride >= headDim;
 }
 
 /**

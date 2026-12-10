@@ -643,6 +643,54 @@ TEST(TestFlydslSdpaBwdMatcher, DT9AcceptsBshdSlabsBetweenTwoAndFourGiB)
                          ACCEPT_FLOAT));
 }
 
+TEST(TestFlydslSdpaBwdMatcher, DT9KeyAxisStoreSuppressionSentinelBelow32BitLimit)
+{
+    // BSHD f16 with Hkv=32, D=60 (padded to 64), headStride=64, seqStride=2048:
+    // at Skv = 2^20, addressedKeyRows(Skv) == Skv and ((2^20 - 1) * 2048 + 64) * 2 < 2^32,
+    // while the gfx950 dK/dV store-suppression sentinel 2^20 * 2048 * 2 == 2^32.
+    const auto makeBshdSpec = [](int64_t seqKv, bool allKeyStrides2048) {
+        SdpaBwdSpec spec;
+        spec.dtype = data_objects::DataType::HALF;
+        spec.batch = 1;
+        spec.heads = 32;
+        spec.kvHeads = 32;
+        spec.seqQ = 64;
+        spec.seqKv = seqKv;
+        spec.headDimQk = 60;
+        spec.headDimV = 60;
+        return spec.withEdit([seqKv, allKeyStrides2048](SdpaBwdGraph& g) {
+            for(const char* name : {"q", "o", "do", "dq"})
+            {
+                g.tensor(name).strides = {int64_t{64} * 2048, 64, 2048, 1};
+            }
+            for(const char* name : {"k", "v", "dk", "dv"})
+            {
+                g.tensor(name).strides
+                    = allKeyStrides2048 ? std::vector<int64_t>{seqKv * 2048, 64, 2048, 1}
+                                        : std::vector<int64_t>{seqKv * 32 * 64, seqKv * 64, 64, 1};
+            }
+            g.tensor("stats").strides = {int64_t{32} * 64, 64, 1, 1};
+        });
+    };
+
+    constexpr int64_t SENTINEL_LIMIT_SKV = int64_t{1} << 20;
+    declined(makeBshdSpec(SENTINEL_LIMIT_SKV, true), "layout", "4 GiB byte offset limit");
+    ASSERT_TRUE(accepted(makeBshdSpec(SENTINEL_LIMIT_SKV, false)));
+    for(const auto& [tensor, label] :
+        {std::pair{"k", "K"}, std::pair{"v", "V"}, std::pair{"dk", "dK"}, std::pair{"dv", "dV"}})
+    {
+        const char* const tensorName = tensor;
+        SCOPED_TRACE(tensorName);
+        const auto singleKey
+            = makeBshdSpec(SENTINEL_LIMIT_SKV, false).withEdit([tensorName](SdpaBwdGraph& g) {
+                  g.tensor(tensorName).strides = {g.seqKv * 2048, 64, 2048, 1};
+              });
+        declined(singleKey, "layout", std::string(label) + " (uid ");
+        declined(singleKey, "layout", "4 GiB byte offset limit");
+    }
+    EXPECT_TRUE(accepted(makeBshdSpec(SENTINEL_LIMIT_SKV - 128, true)));
+}
+
 TEST(TestFlydslSdpaBwdMatcherFp32, DT8HeadDimNotAMultipleOf4NeedsRowStrideOfThePaddedWidth)
 {
     // A FLOAT vector is 4 elements: D = 60 needs no slack, D = 61 needs rows 64 apart.

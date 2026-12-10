@@ -19,9 +19,10 @@ try
     Arguments arg;
     arg.init();
 
-    bool verify   = false;
-    bool timing   = false;
-    bool numaBind = false;
+    bool verify     = false;
+    bool timing     = false;
+    bool numaBind   = false;
+    bool stagingKeep = false;
     // 0 marks "not given on the command line".
     int         a2a_world  = 0;
     int         sdmaRotate = kSdmaRotateDefault;
@@ -54,6 +55,10 @@ try
         ("a2a_world",
          value<int>(&a2a_world)->default_value(0),
          "Checked against WORLD_SIZE, which wins")
+
+        ("a2a_staging_keep",
+         value<bool>(&stagingKeep)->default_value(false),
+         "a2a-gemm: also leave every rank's block in the staging buffer")
 
         ("timing",
          value<bool>(&timing)->default_value(false),
@@ -144,6 +149,7 @@ try
     RankResources res;
     res.rendezvous = &rendezvous;
     res.collective = collective;
+    res.stagingKeep = stagingKeep;
     if(!setup_rank(env, arg, res, sdmaRotate))
         return 1;
 

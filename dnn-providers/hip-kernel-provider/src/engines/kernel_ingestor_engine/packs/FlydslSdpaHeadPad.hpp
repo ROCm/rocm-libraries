@@ -393,8 +393,7 @@ inline bool headPadStatsCopyable(const data_objects::TensorAttributes& stats,
         }
     }
     return dims->Get(HEAD_DIM_AXIS) == 1
-           && isPackedStatsThrough(stats, *q.ragged_offset_tensor_uid())
-           && elementsDoNotOverlap(stats, isRaggedTensor(stats));
+           && isPackedStatsThrough(stats, *q.ragged_offset_tensor_uid());
 }
 
 /// The padded graph's serialized bytes and the graph over them. Built in place and never moved:
