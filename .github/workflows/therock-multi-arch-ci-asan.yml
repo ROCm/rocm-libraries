@@ -3,9 +3,16 @@
 
 # Multi-Arch CI ASAN for rocm-libraries
 #
-# Presubmit and on-demand ASAN builds. TheRock's configure_multi_arch_ci.py
-# automatically selects host-asan for pull_request events (faster, host-only)
-# and full asan for workflow_dispatch (comprehensive device-side instrumentation).
+# Opt-in host-asan presubmit and on-demand ASAN builds, run through TheRock's
+# reusable multi_arch_ci_asan.yml. A pull request runs only when it carries the
+# `ci:host-asan` label, and then builds host-asan (host-only instrumentation)
+# for gfx90a. The default family is gfx90a, which has no sandbox runner, so it
+# uses its normal runner. TheRock gates gfx90a tests to the nightly unless the
+# PR carries `ci:gfx90a`, so add that label to also test the projects the PR
+# changes. A `ci:gfx<family>` label adds another family to both build and
+# test, e.g. `ci:gfx950`.
+# workflow_dispatch runs host-asan by default; pick `build_variant: asan` for
+# full device-side instrumentation. `ci:asan` does not escalate a pull request.
 #
 # For scheduled nightly runs, see therock-multi-arch-ci-asan-nightly.yml.
 
@@ -26,9 +33,16 @@ on:
       - labeled
   workflow_dispatch:
     inputs:
+      build_variant:
+        type: choice
+        description: "ASAN variant to build and test: host-asan (host-only instrumentation) or asan (full device-side instrumentation)."
+        options:
+          - host-asan
+          - asan
+        default: host-asan
       linux_amdgpu_families:
         type: string
-        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family."
+        description: "Comma-separated Linux GPU families to build and test, ex: gfx94X,gfx120X. Use 'none' to skip Linux or 'all' for every family. Empty uses gfx90a."
         default: ""
       pr_labels:
         type: string
@@ -51,89 +65,20 @@ permissions:
   contents: read
   actions: read
 
-concurrency:
-  # Only allow one run at a time for 'pull_request' events.
-  # Allow multiple runs for 'push' and 'workflow_dispatch'.
-  #
-  # `github.workflow`: each workflow gets its own concurrency group
-  # `github.head_ref`: the branch name (only defined for pull_request events)
-  # `github.run_id`  : fallback, unique for each run
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
-  setup:
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+  asan:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@d435f497d3c3072a890b799dedc6c389a6a461df # 2026-12-10
     with:
-      build_variant: "asan"
-      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx94X,gfx950,gfx125X' }}
+      build_variant: ${{ inputs.build_variant || 'host-asan' }}
+      linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+      # Pull requests run only with this label; without it setup skips the run.
+      pull_request_opt_in_label: "ci:host-asan"
+      run_rocm_tests: "true"
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (github.event_name == 'workflow_dispatch' && github.repository) || '' }}
-      # Python/PyTorch/JAX builds are not supported with ASAN yet
-      build_python_packages: false
-      build_pytorch: false
-      build_jax: false
-      repository: ROCm/TheRock
-      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-      # The SHAs, event name, and skip-CI config path let TheRock compute the
-      # changed-file set and skip CI for docs-only changes. Without them it
-      # falls back to `git diff HEAD^` against a depth-1 checkout, which fails.
-      external_repo: >-
-        {
-          "repository": "${{ github.repository }}",
-          "ref": "${{ github.sha }}",
-          "base_sha": "${{ github.event.pull_request.base.sha || github.event.before }}",
-          "head_sha": "${{ github.sha }}",
-          "pr_number": ${{ github.event.pull_request.number || 'null' }},
-          "event_name": "${{ github.event_name }}",
-          "skip_ci_config": ".github/skip-ci-config.toml"
-        }
-
-  linux_build_and_test:
-    name: Linux::${{ fromJSON(needs.setup.outputs.linux_build_config || '{}').build_variant_label || 'skip' }}
-    needs: setup
-    if: >-
-      ${{
-        needs.setup.outputs.linux_build_config != '' &&
-        needs.setup.outputs.enable_build_jobs == 'true'
-      }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-    secrets: inherit
-    with:
-      build_config: ${{ needs.setup.outputs.linux_build_config }}
-      test_labels: ${{ needs.setup.outputs.linux_test_labels }}
-      rocm_package_version: ${{ needs.setup.outputs.rocm_package_version }}
-      rocm_deb_package_version: ${{ needs.setup.outputs.rocm_deb_package_version }}
-      rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
-      test_type: ${{ needs.setup.outputs.test_type }}
-      external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      repository: ROCm/TheRock
-      ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-    permissions:
-      contents: read
-      id-token: write
-
-  multi_arch_ci_asan_summary:
-    name: Multi-Arch CI ASAN Summary
-    if: always()
-    needs:
-      - setup
-      - linux_build_and_test
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout TheRock repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          repository: "ROCm/TheRock"
-          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
-          sparse-checkout: build_tools/github_actions
-          sparse-checkout-cone-mode: true
-
-      - name: Evaluate workflow results
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          python build_tools/github_actions/workflow_summary.py \
-            --needs-json '${{ toJSON(needs) }}'
