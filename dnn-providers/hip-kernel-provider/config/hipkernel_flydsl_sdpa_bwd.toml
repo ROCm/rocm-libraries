@@ -134,3 +134,10 @@ rtol = 1.6e-2
 archs = ["gfx90a"]
 filters = ["full_SdpaBackward_Default.x06_b1h1k1v1_64x65536_d128_fp16_none_dom128to128_told"]
 reason = "gfx90a MFMA flushes fp16 subnormal operands: P is about 1.5e-5 (below 2^-14) for this shape, so dV is 0"
+
+# -- Dynamic Tolerance Allowances --
+# Golden bfloat16 backward cases (quick_SdpaBackward_Golden_*) carry no
+# tolerance_overrides row and fall through to the dynamic tolerance.
+# Covers 16-bit P/dS MFMA rounding on CDNA3 (gfx942), matching ASM_SDPA_ENGINE.toml.
+[sdpa_bwd_tolerance.bfloat16]
+lambda = 7.5

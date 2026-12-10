@@ -1791,7 +1791,7 @@ and `minNormal`.
   existing three large-reduction pure-bf16 skips in `hipkernel_RmsNormBwd.toml` remain until
   bundle test data derives `inv_rms` from `x`.
 - **SDPA Forward (`calculateSdpaFwdOutputTolerance`):** Models `O`, `STATS` (LSE), `MAX`, and
-  `SUM_EXP` from `headDimQk`, `headDimV`, effective sequence length `effectiveSeqKv`, logit
+  `SUM_EXP` from `headDimQk`, effective sequence length `effectiveSeqKv`, logit
   spread (distinguishing diffuse vs peaked softmax), and optional FP8 input descaling / P
   quantization; explicit-mask dropout (`dropout_mask_tensor_uid` + optional
   `dropout_scale_tensor_uid`) scales by `rms(mask) * |dropout_scale|`. FP8 outputs retain
@@ -1799,15 +1799,18 @@ and `minNormal`.
   `cu_seq_len_*`, Philox dropout without `rng_dump`/`dropout_mask`, and FP8 P-quantization at
   `Skv > 128` fall back to `ToleranceResolver`. `ASM_SDPA_ENGINE.toml` sets
   `[sdpa_fwd_tolerance.bfloat16] lambda = 1.0` for AITER ASM bfloat16 P-quantization and `exp2`
-  rounding; float and half remain at `lambda = 0`.
+  rounding (float and half remain at `lambda = 0`), and `hipkernel_flydsl_sdpa.toml` sets
+  `[sdpa_fwd_tolerance.half] lambda = 1.0` and `[sdpa_fwd_tolerance.bfloat16] lambda = 1.0`
+  for FlyDSL RDNA/CDNA 16-bit P-quantization and `exp2f` rounding (float remains at `lambda = 0`).
 - **SDPA Backward (`calculateSdpaBwdOutputTolerance`):** Models `dQ`, `dK`, `dV`, `dBias`
   (including broadcast reduction), and `dSink` across both standalone `SdpaBackward` and
   `FwdBwdChained` graphs, capturing causal/peaked attention, single-key cancellation floor, and
   query/key reduction lengths. In `ASM_SDPA_ENGINE.toml`, the 13 static tolerance-class
   `[[tolerance_overrides]]` rows are replaced by `[sdpa_bwd_tolerance.half] lambda = 4.5` and
   `[sdpa_bwd_tolerance.bfloat16] lambda = 7.5` (covering 16-bit P/dS MFMA rounding), while
-  keeping existing `[[test_skips]]` intact. `hipkernel_flydsl_sdpa_bwd.toml` is left unchanged
-  because the FlyDSL engines are disabled by default and were not part of this calibration pass.
+  keeping existing `[[test_skips]]` intact. In `hipkernel_flydsl_sdpa_bwd.toml`,
+  `[sdpa_bwd_tolerance.bfloat16] lambda = 7.5` covers un-overridden `quick_SdpaBackward_Golden_*`
+  bfloat16 cases while preserving its existing generated sweep override block.
 
 ### Calibration summary across MI250 (`gfx90a`) and MI300-series (`gfx942`)
 

@@ -5,3 +5,15 @@
 
 [meta]
 version = 1
+
+# -- Dynamic Tolerance Allowances --
+# FlyDSL SDPA forward kernels (CDNA MFMA and RDNA WMMA) quantize intermediate
+# softmax probabilities P to 16-bit before P @ V and use hardware exp2f.
+# Calibrated across RDNA3 (gfx1101) and CDNA3 (gfx942): max need @ 1.5x headroom
+# is 0.54 eps*sigma (bfloat16) and 0.31 eps*sigma (half); float has 0 failures at
+# the conforming SDK default (lambda = 0).
+[sdpa_fwd_tolerance.half]
+lambda = 1.0
+
+[sdpa_fwd_tolerance.bfloat16]
+lambda = 1.0
