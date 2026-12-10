@@ -669,3 +669,62 @@ def test_the_kv_segment_body_reads_strided_q_but_writes_packed_o(arm, monkeypatc
     )
     assert got == _admitted_strides(spec, views)
     assert got["stride_q_head"] != packed_launch_strides(spec)["stride_q_head"]
+
+
+def _o_end(spec, views):
+    """One byte past the last byte of the packed O view."""
+    o = views["o"].info()
+    return o.byte_span()[1]
+
+
+def _run_with(module, spec, views, *, bias=None, sinks=None):
+    """Launch through the runner with the given bias and sinks views."""
+    return module.run_attention_dense_torch(
+        spec=spec,
+        q=views["q"],
+        k=views["k"],
+        v=views["v"],
+        out=views["o"],
+        scale=_SCALE,
+        additive_bias=bias,
+        sinks=sinks,
+    )
+
+
+@pytest.mark.parametrize("arm", _BIAS_ARMS)
+def test_a_bias_launch_refuses_an_output_that_shares_the_bias_memory(arm, monkeypatch):
+    """The kernels write O while other workgroups still read the bias, so an O whose
+    bytes meet the bias's is refused before anything is built, LSE on or off. A bias
+    on the byte after O's last one launches."""
+    spec = _spec(arm)
+    assert not spec.emit_lse
+    module = _MODULES[_ARMS[arm][0]]
+    views = _packed_views(spec)
+    inside = _bias(spec.seqlen_kv).with_ptr(views["o"].data_ptr() + 0x1000)
+    _forbid_build(monkeypatch, module)
+    with pytest.raises(ValueError, match=r"out overlaps additive_bias: out bytes"):
+        _run_with(module, spec, views, bias=inside)
+    launches, _ = _record_launches(monkeypatch, module, spec)
+    after = _bias(spec.seqlen_kv).with_ptr(_o_end(spec, views))
+    _run_with(module, spec, views, bias=after)
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("arm", ["gfx950-grid", "gfx942-grid", "gfx942-persistent"])
+def test_a_sinks_launch_refuses_an_output_that_shares_the_sinks_memory(
+    arm, monkeypatch
+):
+    """The sink logits are read while O is written: an O over them is refused
+    before anything is built; sinks on the byte after O's last one launch."""
+    spec = dataclasses.replace(_spec(arm), use_sinks=True)
+    module = _MODULES[_ARMS[arm][0]]
+    views = _packed_views(spec)
+    sinks = _sinks(spec)
+    _forbid_build(monkeypatch, module)
+    with pytest.raises(ValueError, match=r"out overlaps sinks: out bytes"):
+        _run_with(
+            module, spec, views, sinks=sinks.with_ptr(views["o"].data_ptr() + 0x40)
+        )
+    launches, _ = _record_launches(monkeypatch, module, spec)
+    _run_with(module, spec, views, sinks=sinks.with_ptr(_o_end(spec, views)))
+    assert len(launches) == 1

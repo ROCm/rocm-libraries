@@ -24,6 +24,7 @@ from kernels.common._attention_dense_paged import (
     validate_paged_launch,
 )
 from kernels.common._attention_dense_varlen import validate_varlen_offsets
+from kernels.common._launch_aliasing import refuse_output_aliasing
 from kernels.common._lse_store import validate_dense_lse
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -665,7 +666,10 @@ def validate_dense_launch(
     (:func:`kernels.common._attention_additive_bias.validate_dense_additive_bias`),
     the LSE buffer (:func:`kernels.common._lse_store.validate_dense_lse`, whose
     presence checks must fail before any input is touched), the q/k/v/out
-    shapes (:func:`validate_dense_tensor_shapes`), and a packed launch's offsets
+    shapes (:func:`validate_dense_tensor_shapes`), out held apart from the sinks
+    and the bias the kernel reads while it writes out
+    (:func:`kernels.common._launch_aliasing.refuse_output_aliasing`; out against
+    q, k and v is the stride admission's), and a packed launch's offsets
     against those shapes
     (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`).
 
@@ -706,6 +710,11 @@ def validate_dense_launch(
         additive_bias=additive_bias,
     )
     validate_dense_tensor_shapes(spec, q=q, k=k, v=v, out=out)
+    refuse_output_aliasing(
+        "out",
+        out,
+        {"sinks": sinks, "additive_bias": additive_bias},
+    )
     # The additive bias is sized by the spec maxima and loaded unmasked, by
     # in-sequence position, so a bias launch checks its offsets even with
     # validate_varlen=False.

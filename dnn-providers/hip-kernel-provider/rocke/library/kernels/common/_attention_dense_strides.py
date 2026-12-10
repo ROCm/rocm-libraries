@@ -669,15 +669,16 @@ def _refuse_output_overlap(spans: Mapping[str, tuple[int, int] | None]) -> None:
     interleaved with an input without sharing an element is refused too. A
     tensor whose span is None (``_byte_span``) is not checked.
 
-    The LSE output has a check of its own (``_lse_store._check_lse_buffer``) with
-    the same span formula. The two stay apart because their inputs differ: that
-    one reads ``data_ptr()`` and ``element_size()`` off torch-like tensors and
-    holds LSE against every input of the launch, the bias and the sinks included.
-    This one takes the address forms the launcher packs (an int, ``data_ptr()``
-    or ``ptr()``), counts each tensor at the spec's element size, skips address 0
-    (synthetic host launches), and holds O against Q, K and V only: the runner
-    passes it no other tensor, and the C++ launch check
-    (``denseOutputOverlapsInput``) has the same scope."""
+    The other arrays O is held apart from (the bias and the sinks), and the LSE
+    output against everything, go through
+    ``_launch_aliasing.refuse_output_aliasing`` with the same span formula, from
+    ``validate_dense_launch``. This check stays apart because its inputs differ:
+    that one reads ``array_info`` of described arrays. This one takes the address
+    forms the launcher packs for Q, K, V and O (an int, ``data_ptr()`` or
+    ``ptr()``), counts each tensor at the spec's element size and skips address
+    0 (synthetic host launches). The C++ launch check
+    (``denseOutputOverlapsInput``) holds O against Q, K, V and the bias, the
+    only other array the dense engines serve."""
     o = spans.get("o")
     if o is None:
         return

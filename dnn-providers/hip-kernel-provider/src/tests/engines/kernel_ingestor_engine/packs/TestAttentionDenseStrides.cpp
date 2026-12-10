@@ -591,26 +591,35 @@ TEST(TestAttentionDenseStrides, ReportsTheFirstInputWhoseBytesTheOutputShares)
     constexpr std::uintptr_t BASE = 0x7f0000000000;
 
     // Packed tensors in buffers of their own, side by side: no byte shared.
-    EXPECT_FALSE(denseOutputOverlapsInput(
-                     problem, packed, {BASE, BASE + span, BASE + 2 * span, BASE + 3 * span})
-                     .has_value());
+    EXPECT_FALSE(
+        denseOutputOverlapsInput(
+            problem, packed, {BASE, BASE + span, BASE + 2 * span, BASE + 3 * span}, 0, std::nullopt)
+            .has_value());
     // The output passed as one of the inputs.
     for(std::size_t input = 0; input < 3; ++input)
     {
         std::array<std::uintptr_t, 4> bases{BASE, BASE + span, BASE + 2 * span, 0};
         bases.at(3) = bases.at(input);
-        EXPECT_EQ(denseOutputOverlapsInput(problem, packed, bases), input) << input;
+        EXPECT_EQ(denseOutputOverlapsInput(problem, packed, bases, 0, std::nullopt), input)
+            << input;
     }
     // The output starting one element inside the value's last bytes.
-    EXPECT_EQ(denseOutputOverlapsInput(
-                  problem, packed, {BASE, BASE + span, BASE + 2 * span, BASE + 3 * span - 2}),
+    EXPECT_EQ(denseOutputOverlapsInput(problem,
+                                       packed,
+                                       {BASE, BASE + span, BASE + 2 * span, BASE + 3 * span - 2},
+                                       0,
+                                       std::nullopt),
               std::size_t{2});
     // The output ending on the byte before the query, and one element inside it.
-    EXPECT_FALSE(denseOutputOverlapsInput(
-                     problem, packed, {BASE + span, BASE + 2 * span, BASE + 3 * span, BASE})
-                     .has_value());
-    EXPECT_EQ(denseOutputOverlapsInput(
-                  problem, packed, {BASE + span - 2, BASE + 4 * span, BASE + 5 * span, BASE}),
+    EXPECT_FALSE(
+        denseOutputOverlapsInput(
+            problem, packed, {BASE + span, BASE + 2 * span, BASE + 3 * span, BASE}, 0, std::nullopt)
+            .has_value());
+    EXPECT_EQ(denseOutputOverlapsInput(problem,
+                                       packed,
+                                       {BASE + span - 2, BASE + 4 * span, BASE + 5 * span, BASE},
+                                       0,
+                                       std::nullopt),
               std::size_t{0});
 }
 
@@ -630,22 +639,29 @@ TEST(TestAttentionDenseStrides, ComparesTheSpansOfViewsIntoOneFusedBuffer)
     {
         strides.at(denseStrideIndex(3, axis)) = packed.at(denseStrideIndex(3, axis));
     }
-    EXPECT_FALSE(denseOutputOverlapsInput(
-                     problem, strides, {BASE, BASE + slot, BASE + 2 * slot, BASE + buffer})
-                     .has_value());
+    EXPECT_FALSE(
+        denseOutputOverlapsInput(
+            problem, strides, {BASE, BASE + slot, BASE + 2 * slot, BASE + buffer}, 0, std::nullopt)
+            .has_value());
 
     // The output as a fourth slot of the same buffer: its rows interleave with the inputs'
     // without sharing an element, and the spans meet, so it is reported (the conservative
     // answer), against the query first.
     const auto fourSlots = slotStrides(problem, 4);
-    EXPECT_EQ(denseOutputOverlapsInput(
-                  problem, fourSlots, {BASE, BASE + slot, BASE + 2 * slot, BASE + 3 * slot}),
+    EXPECT_EQ(denseOutputOverlapsInput(problem,
+                                       fourSlots,
+                                       {BASE, BASE + slot, BASE + 2 * slot, BASE + 3 * slot},
+                                       0,
+                                       std::nullopt),
               std::size_t{0});
 
     // The output written over the key's slot of the three-slot buffer: inside the query's span
     // too, which is asked first.
-    EXPECT_EQ(denseOutputOverlapsInput(
-                  problem, threeSlots, {BASE, BASE + slot, BASE + 2 * slot, BASE + slot}),
+    EXPECT_EQ(denseOutputOverlapsInput(problem,
+                                       threeSlots,
+                                       {BASE, BASE + slot, BASE + 2 * slot, BASE + slot},
+                                       0,
+                                       std::nullopt),
               std::size_t{0});
 }
 
@@ -655,8 +671,10 @@ TEST(TestAttentionDenseStrides, SkipsAnOperandWithoutABuffer)
     const auto packed = *packedLaunchStrides(problem);
     constexpr std::uintptr_t BASE = 0x7f0000000000;
     // No output buffer: nothing to compare. No query buffer: the key it sits on is reported.
-    EXPECT_FALSE(denseOutputOverlapsInput(problem, packed, {BASE, BASE, BASE, 0}).has_value());
-    EXPECT_EQ(denseOutputOverlapsInput(problem, packed, {0, BASE, BASE + (1U << 20), BASE}),
+    EXPECT_FALSE(denseOutputOverlapsInput(problem, packed, {BASE, BASE, BASE, 0}, 0, std::nullopt)
+                     .has_value());
+    EXPECT_EQ(denseOutputOverlapsInput(
+                  problem, packed, {0, BASE, BASE + (1U << 20), BASE}, 0, std::nullopt),
               std::size_t{1});
 }
 
@@ -671,10 +689,43 @@ std::array<int64_t, 3> packedBiasStrides(const DenseStrideProblem& problem)
             problem.seqLenKv};
 }
 
-/// Where denseStatsOverlapsOperand reports the additive bias.
-constexpr std::size_t BIAS_OPERAND = 4;
-
 } // namespace
+
+TEST(TestAttentionDenseStrides, ReportsAnOutputThatSharesTheBiasesBytes)
+{
+    // The kernels write O while other workgroups still read the bias, so an output over the
+    // bias's elements is reported, by DENSE_BIAS_BUFFER, after the inputs are asked.
+    const auto problem = fusableProblem();
+    const auto packed = *packedLaunchStrides(problem);
+    const auto biasStrides = packedBiasStrides(problem);
+    const auto span = static_cast<std::uintptr_t>(*denseOperandSpanBytes(problem, packed, 0));
+    const auto biasSpan = static_cast<std::uintptr_t>(*denseBiasSpanBytes(problem, biasStrides));
+    constexpr std::uintptr_t BASE = 0x7f0000000000;
+    const std::uintptr_t bias = BASE + 4 * span;
+    const auto bases = [span](std::uintptr_t output) {
+        return std::array<std::uintptr_t, 4>{BASE, BASE + span, BASE + 2 * span, output};
+    };
+
+    // The output on the byte after the bias's last one, and ending on the byte before it.
+    EXPECT_FALSE(
+        denseOutputOverlapsInput(problem, packed, bases(bias + biasSpan), bias, biasStrides)
+            .has_value());
+    EXPECT_FALSE(denseOutputOverlapsInput(problem, packed, bases(bias - span), bias, biasStrides)
+                     .has_value());
+    // The output at the bias's base, one float into its end, and one element over its start.
+    EXPECT_EQ(denseOutputOverlapsInput(problem, packed, bases(bias), bias, biasStrides),
+              DENSE_BIAS_BUFFER);
+    EXPECT_EQ(
+        denseOutputOverlapsInput(problem, packed, bases(bias + biasSpan - 4), bias, biasStrides),
+        DENSE_BIAS_BUFFER);
+    EXPECT_EQ(denseOutputOverlapsInput(problem, packed, bases(bias - span + 2), bias, biasStrides),
+              DENSE_BIAS_BUFFER);
+    // No bias pointer, or no bias strides (a kernel that reads no bias): nothing to compare.
+    EXPECT_FALSE(
+        denseOutputOverlapsInput(problem, packed, bases(bias), 0, biasStrides).has_value());
+    EXPECT_FALSE(
+        denseOutputOverlapsInput(problem, packed, bases(bias), bias, std::nullopt).has_value());
+}
 
 TEST(TestAttentionDenseStrides, TheStatsOutputSpansItsWholePackedTensor)
 {
@@ -752,13 +803,13 @@ TEST(TestAttentionDenseStrides, ReportsTheFirstBufferWhoseBytesTheStatsOutputSha
             << operand;
     }
     EXPECT_EQ(denseStatsOverlapsOperand(problem, packed, bases, bias, bias, biasStrides),
-              BIAS_OPERAND);
+              DENSE_BIAS_BUFFER);
     // Inside the query, one float into the bias's end, and one float into the query's start.
     EXPECT_EQ(denseStatsOverlapsOperand(problem, packed, bases, BASE + 1024, bias, biasStrides),
               std::size_t{0});
     EXPECT_EQ(
         denseStatsOverlapsOperand(problem, packed, bases, bias + biasSpan - 4, bias, biasStrides),
-        BIAS_OPERAND);
+        DENSE_BIAS_BUFFER);
     EXPECT_EQ(
         denseStatsOverlapsOperand(problem, packed, bases, BASE - lseSpan + 4, bias, biasStrides),
         std::size_t{0});
@@ -802,14 +853,14 @@ TEST(TestAttentionDenseStrides, MeasuresABroadcastBiasByTheElementsTheKernelRead
     EXPECT_FALSE(
         denseStatsOverlapsOperand(problem, packed, far, BIAS + end, BIAS, broadcast).has_value());
     EXPECT_EQ(denseStatsOverlapsOperand(problem, packed, far, BIAS + end - 4, BIAS, broadcast),
-              BIAS_OPERAND);
+              DENSE_BIAS_BUFFER);
     EXPECT_EQ(denseStatsOverlapsOperand(problem,
                                         packed,
                                         far,
                                         BIAS + end,
                                         BIAS,
                                         std::array<int64_t, 3>{int64_t{64} * 64, 0, 64}),
-              BIAS_OPERAND);
+              DENSE_BIAS_BUFFER);
 }
 
 TEST(TestAttentionDenseStrides, SkipsABufferTheStatsOutputHasNoAddressFor)
@@ -851,7 +902,7 @@ TEST(TestAttentionDenseStrides, CountsAStatsOrBiasSpanPastInt64AsShared)
                                         BASE,
                                         BASE + FAR,
                                         std::array<int64_t, 3>{int64_t{1} << 62, 0, 0}),
-              BIAS_OPERAND);
+              DENSE_BIAS_BUFFER);
     // An LSE whose span passes int64_t is reported against the first buffer there is, though
     // that buffer's own span (zero strides: one row of D) lies far from the LSE's base.
     auto huge = problem;
@@ -862,7 +913,7 @@ TEST(TestAttentionDenseStrides, CountsAStatsOrBiasSpanPastInt64AsShared)
               std::size_t{2});
     EXPECT_EQ(denseStatsOverlapsOperand(
                   huge, packed, {0, 0, 0, 0}, BASE, BASE + FAR, std::array<int64_t, 3>{0, 0, 0}),
-              BIAS_OPERAND);
+              DENSE_BIAS_BUFFER);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::testing

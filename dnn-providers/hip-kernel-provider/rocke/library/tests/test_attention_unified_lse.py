@@ -593,6 +593,43 @@ def _run(problem, **overrides):
     return au.run_unified_attention_torch(**args)
 
 
+# The problem flags and launch arguments that let each optional input through its own
+# checks, so the overlap check is what a test of it meets.
+_OPTIONAL_INPUT_ARGS = {
+    "additive_bias": (
+        {"use_additive_bias": True},
+        {"additive_bias_sq_stride": 0},
+        (4096,),
+    ),
+    "sinks": ({}, {}, (32,)),
+    "alibi_slopes": ({}, {}, (32,)),
+    "qq_bias": ({}, {}, (32,)),
+}
+
+
+@pytest.mark.parametrize("name", list(_OPTIONAL_INPUT_ARGS))
+def test_runner_refuses_an_output_that_shares_an_optional_inputs_memory(runner, name):
+    """The kernels write O while other workgroups still read the bias, the sinks,
+    the ALiBi slopes and the query bias, so an O whose bytes meet one of them is
+    refused before anything is routed or launched, LSE on or off. The same array
+    on the byte after O's last one passes that check."""
+    flags, args, shape = _OPTIONAL_INPUT_ARGS[name]
+    problem = _problem(**flags)
+    q = HostArray((4, 32, 128), problem.dtype)
+    out = HostArray((4, 32, 128), problem.dtype)
+    start, end = out.info().byte_span()
+    inside = _At(HostArray(shape, "fp32"), start + 64)
+    with pytest.raises(ValueError, match=f"out overlaps {name}: out bytes"):
+        _run(problem, q=q, out=out, **args, **{name: inside})
+    assert runner.red_vals is None and runner.vals2d is None
+    try:
+        _run(
+            problem, q=q, out=out, **args, **{name: _At(HostArray(shape, "fp32"), end)}
+        )
+    except (ValueError, NotImplementedError) as refusal:
+        assert "overlaps" not in str(refusal)
+
+
 def test_runner_passes_the_lse_buffer_to_the_reduce_launch(runner):
     lse = object()
     _run(_problem(emit_lse=True), lse=lse)

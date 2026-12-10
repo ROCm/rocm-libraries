@@ -532,6 +532,37 @@ def test_an_f32_bias_is_used_in_place():
     assert args["additive_bias_sq_stride"] == 8
 
 
+class _BiasInOutputMemory:
+    """An f32 bias described at the address of the output O: a bias view cut out
+    of O's storage. Only its description is read; nothing writes through it."""
+
+    def __init__(self, bias: DeviceArray, data_ptr: int) -> None:
+        self._info = replace(array_info(bias), data_ptr=data_ptr)
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("the bias is read on the device only")
+
+
+def test_an_f32_bias_that_shares_the_outputs_memory_is_converted_not_read_in_place():
+    """The kernel writes O in place while other workgroups still read the bias, so
+    a bias whose bytes meet O's goes through the f32 workspace, a copy made before
+    the launch, instead of being read in place."""
+    from dispatch.sdpa import SdpaBias
+
+    dims = (2, 4, 8, 8)
+    req = make_request(d=64, bias=SdpaBias(packed(dims, "fp32")))
+    tensors = {n: strided_array(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    out_start = array_info(tensors["o"]).data_ptr
+    tensors["bias"] = _BiasInOutputMemory(_bias_array(dims, "fp32"), out_start)
+    plan = _LaunchPlan(req, tensors)
+    assert plan.o_inplace
+    assert plan.bias.ws is not None
+    assert plan.bias.kernel_args()["additive_bias"] is plan.bias.ws
+
+
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 def test_a_half_precision_bias_is_converted_into_an_f32_workspace(dtype):
     plan, bias = _bias_plan(dtype)

@@ -1624,6 +1624,52 @@ TEST_P(TestAttentionDenseBiasDispatch, RefusesToPrepareAStridedGraphForABiasBody
     EXPECT_EQ(packedFailure.find(OUTPUT_LAYOUT_MARKER), std::string::npos) << packedFailure;
 }
 
+/// launch() refuses an output that shares memory with the additive bias its kernel reads: the
+/// kernel writes O while other workgroups still read the bias. No stats output here, so this is
+/// the output check alone. The served bias broadcasts its head axis, so it spans
+/// B * Sq * Skv * 4 bytes. Under a contract that passes no bias pointer the kernel reads no bias,
+/// and the same pointer is not compared.
+TEST_P(TestAttentionDenseBiasDispatch, RefusesALaunchWhoseOutputSharesTheBiasMemory)
+{
+    const Graph graph(arch(), servedBiasGraph());
+    const auto launch = attention_dense_graphs::resolveLaunchOf(
+        graph, bindingsFor(graph), makeBiasKernel(arch(), /*bias=*/true));
+    ASSERT_TRUE(launch.binding.bias.has_value());
+    ASSERT_EQ(launch.binding.stats, ATTENTION_DENSE_NO_STATS);
+    constexpr auto SPAN = static_cast<std::size_t>(BATCH * SEQ * HEADS * HEAD_SIZE * 2);
+    constexpr auto BIAS_SPAN = static_cast<std::size_t>(BATCH * SEQ * SEQ * 4);
+    constexpr std::size_t BIAS = 4 * SPAN;
+    std::vector<uint8_t> storage(4 * SPAN + BIAS_SPAN + SPAN);
+    const auto at
+        = [&storage](std::size_t offset) { return static_cast<void*>(storage.data() + offset); };
+    const auto failure = [&](attention_dense::AttentionDenseAbi abi, std::size_t output) {
+        // 4 pointers, scale, 5 shape values, the bias pointer and its 3 strides when the
+        // contract adds a bias, then the strides.
+        const std::size_t count = abi == attention_dense::AttentionDenseAbi::RUNTIME_STRIDES
+                                      ? 4U + 1U + 5U + 12U
+                                      : 4U + 1U + 5U + 4U + 12U;
+        return kernelArgumentsFailure(arch(),
+                                      launch,
+                                      abi,
+                                      {at(0), at(SPAN), at(2 * SPAN), at(output)},
+                                      nullptr,
+                                      at(BIAS),
+                                      count);
+    };
+    constexpr auto WITH_BIAS = attention_dense::AttentionDenseAbi::RUNTIME_STRIDES_WITH_BIAS;
+    constexpr std::string_view REFUSAL = "the output shares memory with the additive bias;";
+
+    // The output on the byte after the bias's last one.
+    EXPECT_EQ(failure(WITH_BIAS, BIAS + BIAS_SPAN), "");
+    // The output at the bias's base, and one float into its end.
+    EXPECT_NE(failure(WITH_BIAS, BIAS).find(REFUSAL), std::string::npos)
+        << failure(WITH_BIAS, BIAS);
+    EXPECT_NE(failure(WITH_BIAS, BIAS + BIAS_SPAN - 4).find(REFUSAL), std::string::npos)
+        << failure(WITH_BIAS, BIAS + BIAS_SPAN - 4);
+    // The kernel of a contract without the bias tail reads no bias.
+    EXPECT_EQ(failure(attention_dense::AttentionDenseAbi::RUNTIME_STRIDES, BIAS), "");
+}
+
 INSTANTIATE_TEST_SUITE_P(,
                          TestAttentionDenseBiasDispatch,
                          ::testing::ValuesIn(biasServingArches()),

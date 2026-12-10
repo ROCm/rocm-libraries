@@ -28,8 +28,10 @@
  * (`rocke/platform/tests/golden/attention_dense_stride_vectors.json`), which the Python test
  * and this engine's TestAttentionDenseStrides both run. It also holds the checks the predicate
  * cannot make, since it sees each operand alone and no address: at launch, the output must not
- * share bytes with an input (denseOperandSpanBytes and denseOutputOverlapsInput, the twins of the
- * same module's `_byte_span` and `_refuse_output_overlap`), and the LSE (stats) output must not
+ * share bytes with an input or the additive bias (denseOperandSpanBytes and
+ * denseOutputOverlapsInput, the twins of the same module's `_byte_span` and
+ * `_refuse_output_overlap` and of `_launch_aliasing.refuse_output_aliasing`), and the LSE (stats)
+ * output must not
  * share bytes with Q, K, V, O or the additive bias (denseStatsOverlapsOperand, the twin of
  * `_lse_store._check_lse_buffer`). The vectors file has no rows for these checks, so each side's
  * own tests pin them; a change to one is made on both sides.
@@ -398,70 +400,9 @@ constexpr bool denseByteRangesIntersect(std::uintptr_t first,
                            : first - second < static_cast<std::uintptr_t>(secondBytes);
 }
 
-/**
- * @brief The first input (0 = Q, 1 = K, 2 = V) whose bytes the output's view shares, for
- *        operands based at @p bases (Q, K, V, O) and addressed with @p strides over
- *        @p problem; nullopt when O shares none. A zero base (no buffer) is skipped.
- *
- * The kernels declare o_ptr noalias and write O while other workgroups still read Q, K and V,
- * so an output that is a view of an input (O cut out of a fused QKV buffer, or O passed as Q)
- * gives a wrong result that can change from run to run, with no fault. The inputs may share
- * storage with each other: the kernels only read them. Spans are compared, not elements, so an
- * output interleaved with an input without sharing an element is reported too (the
- * conservative answer). A span past int64_t, which the predicate never admits, counts as
- * shared.
- *
- * The twin of rocKE's `_refuse_output_overlap` (kernels/common/_attention_dense_strides.py),
- * which `admit_dense_launch_strides` asks before a Python runner launches: the same scope (O
- * against Q, K and V), the same span test, the same skip of an operand with no address. A change
- * to the operands checked, or to the span (denseOperandSpanBytes, `_byte_span`), is made on both
- * sides. The LSE output is held to the same rule against every other buffer, the bias included,
- * by denseStatsOverlapsOperand (Python's `_lse_store._check_lse_buffer`).
- */
-inline std::optional<std::size_t>
-    denseOutputOverlapsInput(const DenseStrideProblem& problem,
-                             const AttentionDenseStrides& strides,
-                             const std::array<std::uintptr_t, 4>& bases)
-{
-    constexpr std::size_t OUTPUT = 3;
-    if(bases.at(OUTPUT) == 0)
-    {
-        return std::nullopt;
-    }
-    const auto outputBytes = denseOperandSpanBytes(problem, strides, OUTPUT);
-    for(std::size_t input = 0; input < OUTPUT; ++input)
-    {
-        if(bases.at(input) == 0)
-        {
-            continue;
-        }
-        const auto inputBytes = denseOperandSpanBytes(problem, strides, input);
-        if(!outputBytes.has_value() || !inputBytes.has_value()
-           || denseByteRangesIntersect(
-               bases.at(OUTPUT), *outputBytes, bases.at(input), *inputBytes))
-        {
-            return input;
-        }
-    }
-    return std::nullopt;
-}
-
-/**
- * @brief The bytes the LSE (stats) output of @p problem spans from its base address:
- *        `4 * B * Hq * Sq`, or nullopt past int64_t.
- *
- * The engine serves only the packed FP32 [B, Hq, Sq, 1] stats tensor (the graph match's
- * isServableStatsTensor), and the kernel writes row (b, h, s) at element (b * Hq + h) * Sq + s,
- * so the span is the whole tensor. rocKE's `_check_lse_buffer` takes the same end for the
- * caller's contiguous buffer, `numel * element_size`.
- */
-inline std::optional<int64_t> denseStatsSpanBytes(const DenseStrideProblem& problem)
-{
-    using dense_strides_detail::checkedMul;
-    const auto rows = checkedMul(problem.batch, problem.numQueryHeads);
-    const auto elements = rows.has_value() ? checkedMul(*rows, problem.seqLenQ) : std::nullopt;
-    return elements.has_value() ? checkedMul(DENSE_FP32_BYTES, *elements) : std::nullopt;
-}
+/// The index denseOutputOverlapsInput and denseStatsOverlapsOperand report the additive bias by,
+/// after Q, K, V and O (0 to 3).
+inline constexpr std::size_t DENSE_BIAS_BUFFER = 4;
 
 /**
  * @brief The bytes the additive bias of @p problem spans from its base address, one past the
@@ -490,10 +431,85 @@ inline std::optional<int64_t> denseBiasSpanBytes(const DenseStrideProblem& probl
 }
 
 /**
+ * @brief The first buffer whose bytes the output's view shares: 0 = Q, 1 = K, 2 = V (based at
+ *        @p bases, Q, K, V, O, and addressed with @p strides over @p problem), or
+ *        DENSE_BIAS_BUFFER = the additive bias at @p biasBase, read with @p biasStrides; nullopt
+ *        when O shares none. A zero base (no buffer) is skipped.
+ *
+ * The kernels declare o_ptr noalias and write O while other workgroups still read Q, K, V and
+ * the bias, so an output that is a view of one of them (O cut out of a fused QKV buffer, O
+ * passed as Q, a bias cut out of O's storage) gives a wrong result that can change from run to
+ * run, with no fault. The inputs may share storage with each other: the kernels only read them.
+ * Spans are compared, not elements, so an output interleaved with an input without sharing an
+ * element is reported too (the conservative answer). A span past int64_t, which the predicate
+ * never admits, counts as shared. The bias is compared only when @p biasBase is nonzero and
+ * @p biasStrides holds its strides (a launch whose kernel reads no bias passes nullopt).
+ *
+ * The twin of rocKE's `_refuse_output_overlap` (kernels/common/_attention_dense_strides.py,
+ * O against Q, K and V, which `admit_dense_launch_strides` asks) and of
+ * `_launch_aliasing.refuse_output_aliasing` (O against the bias and the sinks, which
+ * `validate_dense_launch` asks) before a Python runner launches: the same span test, the same
+ * skip of an operand with no address. The dense engines serve no sinks. A change to the buffers
+ * compared or to a span (denseOperandSpanBytes, denseBiasSpanBytes, `_byte_span`,
+ * `ArrayInfo.byte_span`) is made on both sides. The LSE output is held to the same rule against
+ * every other buffer by denseStatsOverlapsOperand (Python's `_lse_store._check_lse_buffer`).
+ */
+inline std::optional<std::size_t>
+    denseOutputOverlapsInput(const DenseStrideProblem& problem,
+                             const AttentionDenseStrides& strides,
+                             const std::array<std::uintptr_t, 4>& bases,
+                             std::uintptr_t biasBase,
+                             const std::optional<std::array<int64_t, 3>>& biasStrides)
+{
+    constexpr std::size_t OUTPUT = 3;
+    if(bases.at(OUTPUT) == 0)
+    {
+        return std::nullopt;
+    }
+    const auto outputBytes = denseOperandSpanBytes(problem, strides, OUTPUT);
+    const auto shares
+        = [&outputBytes, &bases](std::uintptr_t base, const std::optional<int64_t>& bytes) {
+              return !outputBytes.has_value() || !bytes.has_value()
+                     || denseByteRangesIntersect(bases.at(OUTPUT), *outputBytes, base, *bytes);
+          };
+    for(std::size_t input = 0; input < OUTPUT; ++input)
+    {
+        if(bases.at(input) != 0
+           && shares(bases.at(input), denseOperandSpanBytes(problem, strides, input)))
+        {
+            return input;
+        }
+    }
+    if(biasBase != 0 && biasStrides.has_value()
+       && shares(biasBase, denseBiasSpanBytes(problem, *biasStrides)))
+    {
+        return DENSE_BIAS_BUFFER;
+    }
+    return std::nullopt;
+}
+
+/**
+ * @brief The bytes the LSE (stats) output of @p problem spans from its base address:
+ *        `4 * B * Hq * Sq`, or nullopt past int64_t.
+ *
+ * The engine serves only the packed FP32 [B, Hq, Sq, 1] stats tensor (the graph match's
+ * isServableStatsTensor), and the kernel writes row (b, h, s) at element (b * Hq + h) * Sq + s,
+ * so the span is the whole tensor. rocKE's `_check_lse_buffer` takes the same end for the
+ * caller's contiguous buffer, `numel * element_size`.
+ */
+inline std::optional<int64_t> denseStatsSpanBytes(const DenseStrideProblem& problem)
+{
+    using dense_strides_detail::checkedMul;
+    const auto rows = checkedMul(problem.batch, problem.numQueryHeads);
+    const auto elements = rows.has_value() ? checkedMul(*rows, problem.seqLenQ) : std::nullopt;
+    return elements.has_value() ? checkedMul(DENSE_FP32_BYTES, *elements) : std::nullopt;
+}
+
+/**
  * @brief The first buffer whose bytes the LSE (stats) output at @p lseBase shares: 0 = Q,
  *        1 = K, 2 = V, 3 = O (based at @p bases and addressed with @p strides over @p problem),
- *        4 = the additive bias at @p biasBase, read with @p biasStrides; nullopt when it shares
- *        none.
+ *        DENSE_BIAS_BUFFER = the additive bias at @p biasBase, read with @p biasStrides;
+ *        nullopt when it shares none.
  *
  * The kernel writes each row's LSE while other workgroups still read Q, K, V and the bias and
  * write O, so a stats buffer that shares their bytes gives a wrong result with no fault, as an
@@ -517,7 +533,6 @@ inline std::optional<std::size_t>
                               std::uintptr_t biasBase,
                               const std::optional<std::array<int64_t, 3>>& biasStrides)
 {
-    constexpr std::size_t BIAS = 4;
     if(lseBase == 0)
     {
         return std::nullopt;
@@ -539,7 +554,7 @@ inline std::optional<std::size_t>
     if(biasBase != 0 && biasStrides.has_value()
        && shares(biasBase, denseBiasSpanBytes(problem, *biasStrides)))
     {
-        return BIAS;
+        return DENSE_BIAS_BUFFER;
     }
     return std::nullopt;
 }

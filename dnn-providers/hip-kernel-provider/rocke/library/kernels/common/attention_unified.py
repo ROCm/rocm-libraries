@@ -75,6 +75,7 @@ from ._attention_additive_bias import (
     check_additive_bias_reach,
     check_additive_bias_tensor,
 )
+from ._launch_aliasing import refuse_output_aliasing
 from ._lse_store import validate_unified_lse
 
 __all__ = [
@@ -6556,6 +6557,18 @@ def run_unified_attention_torch(
         additive_bias_head_stride,
         additive_bias_sq_stride,
         q_device,
+    )
+    # The kernels write O while other workgroups still read these optional
+    # inputs (a bias view cut from O's storage, say).
+    refuse_output_aliasing(
+        "out",
+        out,
+        {
+            "sinks": sinks,
+            "alibi_slopes": alibi_slopes,
+            "qq_bias": qq_bias,
+            "additive_bias": additive_bias,
+        },
     )
 
     if kv_layout not in ("paged", "strided"):

@@ -4044,7 +4044,8 @@ def run_attention_dense_torch(
     itself; keys whose biases differ below it are not told apart. A NaN bias on a
     visible key makes its row NaN (O and LSE), as in the reference; a NaN on a key
     the mask removes is ignored. A varlen bias launch always checks its offsets, as
-    above. With LSE on, the LSE buffer may not overlap the bias. ``ValueError`` for
+    above. ``out`` may not overlap the bias or the sinks, and with LSE on the LSE
+    buffer may not overlap the bias either. ``ValueError`` for
     a missing, unexpected or malformed bias, ``NotImplementedError`` when its
     largest element index reaches 2**31 (the kernel indexes it in i32)."""
     ok, why = supports_attention_dense(spec, arch=arch)

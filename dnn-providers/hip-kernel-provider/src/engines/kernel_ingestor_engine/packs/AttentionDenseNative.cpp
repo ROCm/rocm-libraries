@@ -1233,27 +1233,59 @@ void requireBiasBindingMatchesContract(const AttentionDenseBinding& binding,
             : where + "passes a bias pointer and strides, but the plan binds no additive bias");
 }
 
-void requireOutputDisjointFromInputs(const AttentionDenseLaunchInputs& launch,
-                                     const std::array<const void*, 4>& operands,
-                                     std::string_view archLabel)
+namespace
+{
+
+/// The buffers denseOutputOverlapsInput and denseStatsOverlapsOperand report, by the index they
+/// report them with (Q, K, V, O, then DENSE_BIAS_BUFFER), as the refusals name them.
+constexpr std::array<std::string_view, DENSE_BIAS_BUFFER + 1> DENSE_BUFFER_NAMES{
+    "query input", "key input", "value input", "output", "additive bias"};
+
+/// The base addresses of Q, K, V and O, in that order.
+std::array<std::uintptr_t, 4> operandBases(const std::array<const void*, 4>& operands)
 {
     std::array<std::uintptr_t, 4> bases{};
     for(std::size_t tensor = 0; tensor < bases.size(); ++tensor)
     {
         bases.at(tensor) = reinterpret_cast<std::uintptr_t>(operands.at(tensor));
     }
-    const auto shared = denseOutputOverlapsInput(
-        denseStrideProblem(launch.problem, launch.binding.blockN), launch.binding.strides, bases);
+    return bases;
+}
+
+/// The (batch, query head, query row) element strides of the bias @p launch binds, or nullopt
+/// for a launch that binds none.
+std::optional<std::array<int64_t, 3>> boundBiasStrides(const AttentionDenseLaunchInputs& launch)
+{
+    if(!launch.binding.bias.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto& strides = launch.binding.bias->strides;
+    return std::array<int64_t, 3>{strides.at(0), strides.at(1), strides.at(2)};
+}
+
+} // namespace
+
+void requireOutputDisjointFromInputs(const AttentionDenseLaunchInputs& launch,
+                                     const std::array<const void*, 4>& operands,
+                                     const void* bias,
+                                     std::string_view archLabel)
+{
+    const auto shared
+        = denseOutputOverlapsInput(denseStrideProblem(launch.problem, launch.binding.blockN),
+                                   launch.binding.strides,
+                                   operandBases(operands),
+                                   reinterpret_cast<std::uintptr_t>(bias),
+                                   boundBiasStrides(launch));
     if(!shared.has_value())
     {
         return;
     }
-    constexpr std::array<std::string_view, 3> INPUTS{"query", "key", "value"};
     throw hipdnn_plugin_sdk::HipdnnPluginException(
         HIPDNN_PLUGIN_STATUS_BAD_PARAM,
         std::string(archLabel) + " attention_dense: the output shares memory with the "
-            + std::string(INPUTS.at(*shared))
-            + " input; the kernel writes the output while other workgroups still read the "
+            + std::string(DENSE_BUFFER_NAMES.at(*shared))
+            + "; the kernel writes the output while other workgroups still read the "
               "inputs, so it would give a wrong result. Give the output storage of its own");
 }
 
@@ -1263,34 +1295,21 @@ void requireStatsDisjointFromOperands(const AttentionDenseLaunchInputs& launch,
                                       const void* bias,
                                       std::string_view archLabel)
 {
-    std::array<std::uintptr_t, 4> bases{};
-    for(std::size_t tensor = 0; tensor < bases.size(); ++tensor)
-    {
-        bases.at(tensor) = reinterpret_cast<std::uintptr_t>(operands.at(tensor));
-    }
-    std::optional<std::array<int64_t, 3>> biasStrides;
-    if(launch.binding.bias.has_value())
-    {
-        const auto& strides = launch.binding.bias->strides;
-        biasStrides = std::array<int64_t, 3>{strides.at(0), strides.at(1), strides.at(2)};
-    }
     const auto shared
         = denseStatsOverlapsOperand(denseStrideProblem(launch.problem, launch.binding.blockN),
                                     launch.binding.strides,
-                                    bases,
+                                    operandBases(operands),
                                     reinterpret_cast<std::uintptr_t>(lse),
                                     reinterpret_cast<std::uintptr_t>(bias),
-                                    biasStrides);
+                                    boundBiasStrides(launch));
     if(!shared.has_value())
     {
         return;
     }
-    constexpr std::array<std::string_view, 5> OPERANDS{
-        "query input", "key input", "value input", "output", "additive bias"};
     throw hipdnn_plugin_sdk::HipdnnPluginException(
         HIPDNN_PLUGIN_STATUS_BAD_PARAM,
         std::string(archLabel) + " attention_dense: the stats output shares memory with the "
-            + std::string(OPERANDS.at(*shared))
+            + std::string(DENSE_BUFFER_NAMES.at(*shared))
             + "; the kernel writes the LSE while other workgroups still read the inputs and "
               "write the output, so it would give a wrong result. Give the stats output storage "
               "of its own");
@@ -1692,11 +1711,16 @@ AttentionDenseKernelArguments::AttentionDenseKernelArguments(
     // The first point at which the buffers are known: the stride checks saw each operand
     // alone, so an output inside an input's storage is refused here, before any argument is
     // packed. Every launch builds its arguments here, so none can skip the check.
+    // A contract without a bias passes no bias pointer, so it is compared with nothing there.
+    const void* readBias = addsBias(abi) ? bias : nullptr;
     requireOutputDisjointFromInputs(
-        launch, {operands.at(0), operands.at(1), operands.at(2), operands.at(3)}, archLabel);
+        launch,
+        {operands.at(0), operands.at(1), operands.at(2), operands.at(3)},
+        readBias,
+        archLabel);
     // The LSE is written the same way, so a launch that writes it holds the stats output apart
-    // from every buffer the kernel touches. A launch without LSE passes no lse_ptr, and a
-    // contract without a bias passes no bias pointer, so neither is compared there.
+    // from every buffer the kernel touches. A launch without LSE passes no lse_ptr, so its LSE
+    // pointer is not compared.
     const bool writesLse = launch.binding.stats != ATTENTION_DENSE_NO_STATS;
     if(writesLse)
     {
@@ -1704,7 +1728,7 @@ AttentionDenseKernelArguments::AttentionDenseKernelArguments(
             launch,
             {operands.at(0), operands.at(1), operands.at(2), operands.at(3)},
             lse,
-            addsBias(abi) ? bias : nullptr,
+            readBias,
             archLabel);
     }
     // Exactly the arguments kernelSignature lists for this ABI: a BAKED_HEAD_COUNTS code

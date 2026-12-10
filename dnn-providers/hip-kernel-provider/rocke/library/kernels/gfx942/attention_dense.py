@@ -3568,8 +3568,9 @@ def run_attention_dense_torch(
     PyTorch, with an LSE of about -2**97 where the reference's is about the bias
     itself; keys whose biases differ below it are not told apart. A NaN bias on a
     visible key makes its row NaN (O and LSE), as in the reference; a NaN on a key
-    the mask removes is ignored. With LSE on, the LSE buffer may not overlap the
-    bias. ``ValueError`` for a missing, unexpected or malformed bias,
+    the mask removes is ignored. ``out`` may not overlap the bias or the sinks, and
+    with LSE on the LSE buffer may not overlap the bias either. ``ValueError`` for a
+    missing, unexpected or malformed bias,
     ``NotImplementedError`` when its largest element index reaches 2**31 (the kernel
     indexes it in i32)."""
     spec = _as_gfx942_spec(spec)

@@ -2306,11 +2306,12 @@ class TestAttentionHelpers(unittest.TestCase):
         qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
         kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
         # Host-only stand-ins: the sinks check reads q's dtype and the sinks
-        # array's description; k, v and out are read for their shape only.
+        # array's description, and out is held apart from the sinks; k and v are
+        # read for their shape only.
         q = HostArray(qshape, "bf16")
         k = SimpleNamespace(shape=kvshape)
         v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
+        out = HostArray(qshape, "bf16")
         sinks = HostArray((spec.num_query_heads,), "bf16")
         sentinel = RuntimeError("reached-compile")
 

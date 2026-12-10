@@ -346,15 +346,17 @@ class _BiasPlan:
     """The f32 additive bias the kernels read, from the request's ``bias``.
 
     A caller's bias that is already f32 and ``s_kv`` wide is read in place when
-    the kernels accept its layout; any other is converted on the device each
-    launch, on the launch stream, into a dense f32 workspace, which also expands
-    a key dim of 1 (``convert_bias_to_f32``). The kernel arguments come from the
+    the kernels accept its layout and its bytes do not meet those of ``out``, the
+    O buffer the kernel writes (the kernel writes O while other workgroups still
+    read the bias); any other is converted on the device each launch, on the
+    launch stream, into a dense f32 workspace, which also expands a key dim of 1
+    (``convert_bias_to_f32``). The kernel arguments come from the
     tuning binding's ``_tuning_additive_bias``, which owns the stride, i32 and
     storage rules.
     """
 
     def __init__(
-        self, req: SdpaRequest, array: Any, attn: Any, problem: Any, q: Any
+        self, req: SdpaRequest, array: Any, attn: Any, problem: Any, q: Any, out: Any
     ) -> None:
         from dispatch.attention.bindings import _tuning_additive_bias
 
@@ -378,6 +380,7 @@ class _BiasPlan:
             info.dtype == "fp32"
             and desc.dims[3] == req.s_kv
             and info.data_ptr % _KERNEL_ALIGNMENT == 0
+            and not info.overlaps(array_info(out))
         ):
             try:
                 self.kwargs = _tuning_additive_bias(
@@ -512,7 +515,9 @@ class _LaunchPlan:
         self.bias = (
             None
             if req.bias is None
-            else _BiasPlan(req, tensors["bias"], attn, self.problem, self.q_packed)
+            else _BiasPlan(
+                req, tensors["bias"], attn, self.problem, self.q_packed, self.o_packed
+            )
         )
         self.lse = None
         self.neg_inf = None
