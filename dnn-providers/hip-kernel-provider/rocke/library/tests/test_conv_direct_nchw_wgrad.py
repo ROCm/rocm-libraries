@@ -84,12 +84,18 @@ def _problem(N, C, K, H, W, stride=1, k=3, dtype="fp16"):
 
 
 def run_direct_nchw_wgrad(
-    arch: str, spec: DirectNchwWgradSpec, split: int = 1, poison: bool = False
+    arch: str,
+    spec: DirectNchwWgradSpec,
+    split: int = 1,
+    poison: bool = False,
+    art=None,
 ):
     """Compile, launch and check one spec; returns ``(ok, rel_err)``.
 
     ``poison`` fills dW with NaN instead of zero (plain-store epilogue only:
-    an element the kernel misses then fails the check).
+    an element the kernel misses then fails the check). ``art``: launch this
+    already-compiled binary (built for another shape) instead of compiling
+    ``spec``.
     """
     from rocke import compile_kernel
     from rocke.runtime import synchronize_and_release
@@ -100,7 +106,8 @@ def run_direct_nchw_wgrad(
     ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     if not ok:
         raise AssertionError(f"invalid spec {spec.kernel_name()}: {why}")
-    art = compile_kernel(build_direct_conv_nchw_wgrad(spec, arch=arch), arch=arch)
+    if art is None:
+        art = compile_kernel(build_direct_conv_nchw_wgrad(spec, arch=arch), arch=arch)
 
     td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
     torch.manual_seed(0)
@@ -129,7 +136,7 @@ def run_direct_nchw_wgrad(
         )
         launcher(
             direct_nchw_wgrad_launch_values(
-                bufs[0], bufs[1], bufs[2], dY_t.nbytes, X_t.nbytes, split
+                bufs[0], bufs[1], bufs[2], dY_t.nbytes, X_t.nbytes, split, spec
             ),
             config=LaunchConfig(
                 grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
@@ -147,6 +154,71 @@ def run_direct_nchw_wgrad(
         return False, float("inf")
     rel = float((out - ref).abs().max() / ref.abs().max().clamp(min=1.0))
     return rel < _TOL[p.dtype], rel
+
+
+def _lowered(spec: DirectNchwWgradSpec) -> str:
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    return lower_kernel_to_llvm(build_direct_conv_nchw_wgrad(spec), arch="gfx950")
+
+
+# Shapes one binary has to serve: batch, channels, image size and the
+# Ho / Wo tails all differ (every tile in the knob rows below divides C, K).
+_SHAPES = ((2, 64, 64, 32, 32), (1, 128, 256, 24, 64), (3, 192, 64, 17, 48))
+
+
+class TestDirectNchwWgradShapeInvariance(unittest.TestCase):
+    """CPU only: the extents are kernargs, so the IR is the same for every
+    shape -- an AOT binary built on the cache's probe problem serves them all."""
+
+    def test_ir_identical_across_shapes(self):
+        knob_rows = (
+            {},
+            dict(y_groups=3, epilogue="direct", tile_m=32, tile_c=32, waves_m=1),
+            dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+            dict(lds_buffers=2, tile_h=2, atomic=False),
+            dict(prefetch=False, xcd_remap=False),
+        )
+        for stride in (1, 2):
+            for kw in knob_rows:
+                irs = set()
+                for N, C, K, H, W in _SHAPES:
+                    spec = DirectNchwWgradSpec(
+                        problem=_problem(N, C, K, H, W, stride=stride), **kw
+                    )
+                    ok, why = is_valid_direct_nchw_wgrad_spec(spec)
+                    self.assertTrue(ok, why)
+                    irs.add(_lowered(spec))
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+
+    def test_launch_values_carry_the_extents(self):
+        p = _problem(3, 192, 64, 17, 48, stride=2)
+        spec = DirectNchwWgradSpec(problem=p)
+        vals = direct_nchw_wgrad_launch_values(1, 2, 3, 4, 5, 6, spec)
+        sig = direct_nchw_wgrad_signature(spec)
+        self.assertEqual(list(vals), [a["name"] for a in sig])
+        self.assertEqual(
+            [vals[n] for n in ("N", "C", "K", "H", "W", "Ho", "Wo")],
+            [3, 192, 64, 17, 48, 9, 24],
+        )
+
+    def test_tile_decode_magic_pairs(self):
+        """The host magic pairs reproduce t // n_tiles_w, then // n_tiles_h,
+        for every spatial tile of the shape (the kernel's tile decode)."""
+        for N, C, K, H, W in _SHAPES:
+            for stride in (1, 2):
+                spec = DirectNchwWgradSpec(problem=_problem(N, C, K, H, W, stride))
+                v = direct_nchw_wgrad_launch_values(0, 0, 0, 0, 0, 1, spec)
+                nht, nwt = spec.n_tiles_hw()
+
+                def div(x, m, sh):
+                    return ((((x * (m % (1 << 32))) >> 32) + x) % (1 << 32)) >> sh
+
+                for t in range(spec.n_tiles):
+                    r2 = div(t, v["nwt_magic"], v["nwt_shift"])
+                    self.assertEqual(r2, t // nwt)
+                    self.assertEqual(div(r2, v["nht_magic"], v["nht_shift"]), r2 // nht)
 
 
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
@@ -167,6 +239,22 @@ class TestDirectNchwWgrad(unittest.TestCase):
                             problem=p, tile_m=64, tile_c=32, waves_m=2, waves_c=1
                         )
                         self._check(spec, split=1)
+
+    def test_one_binary_serves_every_shape(self):
+        """One binary, built on the first shape, launched on all of them."""
+        from rocke import compile_kernel
+
+        for stride in (1, 2):
+            specs = [
+                DirectNchwWgradSpec(problem=_problem(*s, stride=stride))
+                for s in _SHAPES
+            ]
+            art = compile_kernel(build_direct_conv_nchw_wgrad(specs[0]), arch=GPU_ARCH)
+            for spec in specs:
+                p = spec.problem
+                with self.subTest(stride=stride, shape=p.short()):
+                    ok, rel = run_direct_nchw_wgrad(GPU_ARCH, spec, 2, art=art)
+                    self.assertTrue(ok, f"{p.short()}: rel_err={rel:.3e}")
 
     def test_fp16_knobs(self):
         """Tiles, wave splits, stage group, LDS pad, MFMA order, prefetch and split degree."""

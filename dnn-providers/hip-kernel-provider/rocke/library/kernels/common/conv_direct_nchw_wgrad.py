@@ -14,8 +14,11 @@ parity pair under ``library/tests/parity/``. Runtime dispatch selection is
 in ``kernels/conv/direct_variants.py`` / ``kernels/conv/direct_aot_jobs.py``
 with variant ``"direct_nchw_wgrad"``), not via the request-level dispatcher.
 Sibling of :mod:`kernels.common.conv_wgrad_nchw_proto` (the implicit-GEMM-style
-NCHW wgrad spike, still a research spike). Every problem extent is compiled
-in, ``groups == 1``, no dilation, fp16 / bf16, ``gfx950``.
+NCHW wgrad spike, still a research spike). The filter, stride and padding
+are compiled in; the problem extents (``N``, ``C``, ``K``, ``H``, ``W``,
+``Ho``, ``Wo``) are kernargs, so one binary serves every shape its knobs fit
+(:func:`is_valid_direct_nchw_wgrad_spec` on the real problem). ``groups ==
+1``, no dilation, fp16 / bf16, ``gfx950``.
 
 Algorithm
 ---------
@@ -83,6 +86,10 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 from rocke.core.ir import BF16, F16, I32, IRBuilder, KernelDef, PtrType, Value
+from rocke.helpers.magic_division import (
+    calculate_magic_numbers,
+    do_magic_division_dynamic,
+)
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
@@ -298,10 +305,11 @@ class DirectNchwWgradSpec:
         return (gx * gy * gz, 1, 1) if self.xcd_remap else (gx, gy, gz)
 
     def kernel_name(self) -> str:
+        # The problem extents are kernargs: only the baked geometry is named.
         p = self.problem
         return kernel_name_join(
             self.name,
-            p.short(),
+            f"f{p.KH}x{p.KW}s{p.stride}p{p.PAD}",
             f"t{self.tile_m}x{self.tile_c}",
             f"s{self.tile_h}x{self.tile_w}",
             f"w{self.waves_m}x{self.waves_c}x{self.waves_t}",
@@ -509,13 +517,39 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
         .scalar("dY_bytes", "i32")
         .scalar("X_bytes", "i32")
         .scalar("split", "i32")
+        .scalar("N", "i32")
+        .scalar("C", "i32")
+        .scalar("K", "i32")
+        .scalar("H", "i32")
+        .scalar("W", "i32")
+        .scalar("Ho", "i32")
+        .scalar("Wo", "i32")
+        .scalar("nwt_magic", "i32")
+        .scalar("nwt_shift", "i32")
+        .scalar("nht_magic", "i32")
+        .scalar("nht_shift", "i32")
         .build()
     )
 
 
 def direct_nchw_wgrad_launch_values(
-    dY_ptr: int, X_ptr: int, dW_ptr: int, dY_bytes: int, X_bytes: int, split: int
+    dY_ptr: int,
+    X_ptr: int,
+    dW_ptr: int,
+    dY_bytes: int,
+    X_bytes: int,
+    split: int,
+    spec: DirectNchwWgradSpec,
 ) -> dict:
+    """Kernarg values; ``spec.problem`` supplies the runtime extents.
+
+    The spatial-tile decode divides by the tile counts along ``Wo`` and
+    ``Ho`` once per tile; their magic-division pairs come from the host.
+    """
+    p = spec.problem
+    nht, nwt = spec.n_tiles_hw()
+    nwt_m, nwt_s = calculate_magic_numbers(nwt)
+    nht_m, nht_s = calculate_magic_numbers(nht)
     return {
         "dY": int(dY_ptr),
         "X": int(X_ptr),
@@ -523,13 +557,29 @@ def direct_nchw_wgrad_launch_values(
         "dY_bytes": int(dY_bytes),
         "X_bytes": int(X_bytes),
         "split": int(split),
+        "N": int(p.N),
+        "C": int(p.total_c),
+        "K": int(p.total_k),
+        "H": int(p.H),
+        "W": int(p.W),
+        "Ho": int(p.Ho),
+        "Wo": int(p.Wo),
+        # The multipliers are uint32 bit patterns in an i32 slot.
+        "nwt_magic": nwt_m - (1 << 32) if nwt_m >= 1 << 31 else nwt_m,
+        "nwt_shift": nwt_s,
+        "nht_magic": nht_m - (1 << 32) if nht_m >= 1 << 31 else nht_m,
+        "nht_shift": nht_s,
     }
 
 
 def build_direct_conv_nchw_wgrad(
     spec: DirectNchwWgradSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one direct-style native-NCHW wgrad prototype kernel."""
+    """Build the IR of one direct-style native-NCHW wgrad prototype kernel.
+
+    Only the filter, stride, padding and dtype of ``spec.problem`` are baked;
+    the extents are kernargs (:func:`direct_nchw_wgrad_signature`).
+    """
     ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid DirectNchwWgradSpec for {arch}: {why}")
@@ -538,11 +588,9 @@ def build_direct_conv_nchw_wgrad(
     dtype = p.dtype
     io = BF16 if dtype == "bf16" else F16
     EB = 2
-    C, K, H, W = p.total_c, p.total_k, p.H, p.W
-    Ho, Wo, S, P = p.Ho, p.Wo, p.stride, p.PAD
+    S, P = p.stride, p.PAD
     KW = p.KW
     T = p.KH * KW
-    HW, HoWo = H * W, Ho * Wo
     YG = spec.rows_per_group
     TM, TC, TH, TW = spec.tile_m, spec.tile_c, spec.tile_h, spec.tile_w
     G = spec.stage_group
@@ -553,8 +601,6 @@ def build_direct_conv_nchw_wgrad(
     DYS = spec.dy_stride
     HALO_L, HALO_R = spec.halo_l, spec.halo_r
     KSTEPS = spec.k_steps
-    NHT, NWT = spec.n_tiles_hw()
-    N_TILES = spec.n_tiles
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -567,11 +613,27 @@ def build_direct_conv_nchw_wgrad(
     dY_bytes = b.param("dY_bytes", I32)
     X_bytes = b.param("X_bytes", I32)
     split = b.param("split", I32)
+    # Runtime extents (wave-uniform kernargs, so all the shape math is scalar).
+    N, C, K, H, W, Ho, Wo = (
+        b.param(n, I32) for n in ("N", "C", "K", "H", "W", "Ho", "Wo")
+    )
+    # Magic-division pairs of the tile counts along Wo / Ho (host-computed):
+    # the per-tile decode is then scalar mul-hi / add / shift.
+    nwt_m, nwt_s, nht_m, nht_s = (
+        b.param(n, I32) for n in ("nwt_magic", "nwt_shift", "nht_magic", "nht_shift")
+    )
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
 
     c0, c1 = ci(0), ci(1)
+    HW, HoWo = b.mul(H, W), b.mul(Ho, Wo)
+    NHT = b.div(b.add(Ho, ci(TH - 1)), ci(TH))
+    NWT = b.div(b.add(Wo, ci(TW - 1)), ci(TW))
+    N_TILES = b.mul(N, b.mul(NHT, NWT))
+    # The (c x y-group, k) tile grid of :meth:`DirectNchwWgradSpec.grid`.
+    GX = b.mul(b.div(C, ci(TC)), ci(spec.y_groups))
+    GY = b.div(K, ci(TM))
     oob = ci(_OOB_BASE)
     dy_rsrc = b.buffer_rsrc(dY, dY_bytes)
     x_rsrc = b.buffer_rsrc(X, X_bytes)
@@ -596,18 +658,18 @@ def build_direct_conv_nchw_wgrad(
         # renumber so each XCD gets a contiguous run of logical ids, i.e. the
         # (c, y-group, k) tiles of the same spatial slice, which then share
         # that XCD's L2 for the X window and the dY tile.
-        n_xy = spec.grid(1)[0] * spec.grid(1)[1]
+        n_xy = b.mul(GX, GY)
         lin = b.block_id_x()
-        n_blocks = b.mul(split, ci(n_xy))
+        n_blocks = b.mul(split, n_xy)
         xcd = b.mod(lin, ci(_XCDS))
         pos = b.div(lin, ci(_XCDS))
         per_x = b.div(n_blocks, ci(_XCDS))
         rem = b.mod(n_blocks, ci(_XCDS))
         lin = b.add(b.add(b.mul(xcd, per_x), b.smin(xcd, rem)), pos)
-        bx = b.mod(lin, ci(spec.grid(1)[0]))
-        rest = b.div(lin, ci(spec.grid(1)[0]))
-        by = b.mod(rest, ci(spec.grid(1)[1]))
-        z = b.div(rest, ci(spec.grid(1)[1]))
+        bx = b.mod(lin, GX)
+        rest = b.div(lin, GX)
+        by = b.mod(rest, GY)
+        z = b.div(rest, GY)
     else:
         bx, by, z = b.block_id_x(), b.block_id_y(), b.block_id_z()
     if spec.y_groups > 1:
@@ -621,9 +683,9 @@ def build_direct_conv_nchw_wgrad(
     c_base = b.mul(c_tile, ci(TC))
 
     # ---- spatial-tile slice of this split ----------------------------------
-    per = b.div(b.add(ci(N_TILES), b.sub(split, c1)), split)
+    per = b.div(b.add(N_TILES, b.sub(split, c1)), split)
     t_lo = b.mul(z, per)
-    t_hi = b.smin(b.add(t_lo, per), ci(N_TILES))
+    t_hi = b.smin(b.add(t_lo, per), N_TILES)
 
     # ---- staging units ------------------------------------------------------
     def passes(n_units: int):
@@ -642,7 +704,10 @@ def build_direct_conv_nchw_wgrad(
         r2 = b.div(u, ci(NVY))
         row = b.mod(r2, ci(TH))
         k = b.div(r2, ci(TH))
-        src = b.add(b.mul(b.add(m_base, k), ci(HoWo)), b.mul(v, ci(_RUN)))
+        # Loop-invariant part of the element offset: channel, row and run.
+        src = b.add(
+            b.add(b.mul(b.add(m_base, k), HoWo), b.mul(row, Wo)), b.mul(v, ci(_RUN))
+        )
         dst = b.add(b.mul(k, ci(DYS)), b.add(b.mul(row, ci(TW)), b.mul(v, ci(_RUN))))
         if in_tile is not None:
             dst = b.select(in_tile, dst, dy_dump)
@@ -658,7 +723,11 @@ def build_direct_conv_nchw_wgrad(
         r2 = b.div(u, ci(NVX))
         cg = b.mod(r2, ci(NCG))
         wr = b.div(r2, ci(NCG))
-        src = b.add(b.mul(b.add(c_base, b.mul(cg, ci(G))), ci(HW)), b.mul(v, ci(_RUN)))
+        # Loop-invariant part of the element offset: channel, window row, run.
+        src = b.add(
+            b.add(b.mul(b.add(c_base, b.mul(cg, ci(G))), HW), b.mul(wr, W)),
+            b.mul(v, ci(_RUN)),
+        )
         dst0 = b.add(
             b.mul(
                 b.add(b.mul(wr, ci(LDS_W)), b.add(b.mul(v, ci(_RUN)), ci(HALO_L))),
@@ -691,7 +760,7 @@ def build_direct_conv_nchw_wgrad(
         for u, in_tile in passes(NCG * LDS_H):
             cg = b.mod(u, ci(NCG))
             wr = b.div(u, ci(NCG))
-            src = b.mul(b.add(c_base, b.mul(cg, ci(G))), ci(HW))
+            src = b.add(b.mul(b.add(c_base, b.mul(cg, ci(G))), HW), b.mul(wr, W))
             if side == "l":
                 elems = list(range(hv - h, hv))
                 col0 = 0  # LDS columns [0, h)
@@ -711,57 +780,61 @@ def build_direct_conv_nchw_wgrad(
                 dsts.append(d)
             x_halo.append((src, wr, (side, wofs), elems, dsts, hv, in_tile))
 
+    # Per-channel soffsets of the G staging loads of one unit.
+    x_soff = [b.mul(HW, ci(g * EB)) if g else c0 for g in range(G)]
+
     def tile_origin(t: Value):
-        tw_i = b.mod(t, ci(NWT))
-        r2 = b.div(t, ci(NWT))
-        th_i = b.mod(r2, ci(NHT))
-        n = b.div(r2, ci(NHT))
+        r2 = do_magic_division_dynamic(b, t, nwt_m, nwt_s)
+        tw_i = b.sub(t, b.mul(r2, NWT))
+        n = do_magic_division_dynamic(b, r2, nht_m, nht_s)
+        th_i = b.sub(r2, b.mul(n, NHT))
         return n, b.mul(th_i, ci(TH)), b.mul(tw_i, ci(TW))
 
     def issue_loads(t: Value):
         n, ho0, wo0 = tile_origin(t)
         live = b.cmp_lt(t, t_hi)
         # dY
-        dy_img = b.add(b.mul(n, ci(K * HoWo)), b.add(b.mul(ho0, ci(Wo)), wo0))
+        dy_img = b.add(b.mul(n, b.mul(K, HoWo)), b.add(b.mul(ho0, Wo), wo0))
         dys = []
         for src, row, v, _dst, in_tile in dy_units:
             ho = b.add(ho0, row)
             wo = b.add(wo0, b.mul(v, ci(_RUN)))
-            ok = b.land(live, b.land(b.cmp_lt(ho, ci(Ho)), b.cmp_lt(wo, ci(Wo))))
+            ok = b.land(live, b.land(b.cmp_lt(ho, Ho), b.cmp_lt(wo, Wo)))
             if in_tile is not None:
                 ok = b.land(ok, in_tile)
-            e = b.add(dy_img, b.add(src, b.mul(row, ci(Wo))))
+            e = b.add(dy_img, src)
             off = b.select(ok, b.mul(e, ci(EB)), oob)
             dys.append(b.buffer_load_vN(dy_rsrc, off, c0, io, _RUN))
         # X window: rows h = S*ho0 - P + y0 + wr, body columns from S*wo0.
         h0 = b.add(b.sub(b.mul(ho0, ci(S)), ci(P)), y0)
         w0 = b.mul(wo0, ci(S))
-        x_img = b.add(b.mul(n, ci(C * HW)), w0)
+        # Image, first window row and first body column (wave-uniform).
+        x_img = b.add(b.add(b.mul(n, b.mul(C, HW)), b.mul(h0, W)), w0)
         xs = []
         for src, wr, kind, _elems, _dsts, width, in_tile in x_body + x_halo:
             h = b.add(h0, wr)
             ok = live
             if "rows_unmasked" not in _MUTATIONS:
-                ok = b.land(ok, b.land(b.cmp_ge(h, c0), b.cmp_lt(h, ci(H))))
+                ok = b.land(ok, b.land(b.cmp_ge(h, c0), b.cmp_lt(h, H)))
             if not isinstance(kind, tuple):  # body unit: kind is its run index v
                 col = b.mul(kind, ci(_RUN))
                 w = b.add(w0, col)
-                ok = b.land(ok, b.cmp_lt(w, ci(W)))
-                e = b.add(b.add(x_img, src), b.mul(h, ci(W)))
+                ok = b.land(ok, b.cmp_lt(w, W))
+                e = b.add(x_img, src)
             else:
                 side, wofs = kind
                 w = b.add(w0, ci(wofs))
                 if "halo_unmasked" not in _MUTATIONS:
-                    wok = b.cmp_ge(w, c0) if side == "l" else b.cmp_lt(w, ci(W))
+                    wok = b.cmp_ge(w, c0) if side == "l" else b.cmp_lt(w, W)
                     ok = b.land(ok, wok)
-                e = b.add(b.add(b.add(x_img, src), b.mul(h, ci(W))), ci(wofs))
+                e = b.add(b.add(x_img, src), ci(wofs))
             if in_tile is not None:
                 ok = b.land(ok, in_tile)
             if "no_loads" in _MUTATIONS:  # profiling only: every load reads zero
                 ok = b.cmp_lt(t_hi, c0)
             off = b.select(ok, b.mul(e, ci(EB)), oob)
             for g in range(G):
-                xs.append(b.buffer_load_vN(x_rsrc, off, ci(g * HW * EB), io, width))
+                xs.append(b.buffer_load_vN(x_rsrc, off, x_soff[g], io, width))
         return dys, xs
 
     def commit(dys, xs, yo=None, xo=None) -> None:
@@ -973,7 +1046,7 @@ def build_direct_conv_nchw_wgrad(
     if "no_epilogue" in _MUTATIONS:  # profiling only: drop the dW writes
         has_work = b.land(has_work, b.cmp_lt(split, c0))
     if not spec.atomic:
-        dw_rsrc = b.buffer_rsrc(dW, ci(EB * K * C * T))
+        dw_rsrc = b.buffer_rsrc(dW, b.mul(b.mul(K, C), ci(EB * T)))
 
     def _atomic(idx: Value, pk: Value) -> None:
         if not spec.atomic:
@@ -1035,7 +1108,7 @@ def build_direct_conv_nchw_wgrad(
                             b.add(c_base, ci(ct * _ATOM)), b.mul(wcb, ci(CT_W * _ATOM))
                         )
                         idx = b.add(
-                            b.add(b.mul(k, ci(C * T)), b.mul(cg, ci(T))),
+                            b.add(b.mul(k, b.mul(C, ci(T))), b.mul(cg, ci(T))),
                             b.mul(off, ci(2)),
                         )
                         if n_dw % THREADS:
@@ -1060,7 +1133,7 @@ def build_direct_conv_nchw_wgrad(
                         k = b.add(
                             b.add(m_wave, ci(mt * _ATOM + i)), b.mul(lane_g, ci(4))
                         )
-                        flat0 = b.add(b.mul(k, ci(C * T)), ctap)
+                        flat0 = b.add(b.mul(k, b.mul(C, ci(T))), ctap)
                         vals = [
                             _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
                             for t in range(TPW)

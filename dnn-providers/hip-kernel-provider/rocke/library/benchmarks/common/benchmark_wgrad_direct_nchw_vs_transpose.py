@@ -617,7 +617,7 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
                 continue
             for sk in dnat_splits(spec):
                 vals = direct_nchw_wgrad_launch_values(
-                    dev["dY"], dev["X"], dev["dWd"], dY.nbytes, X.nbytes, sk
+                    dev["dY"], dev["X"], dev["dWd"], dY.nbytes, X.nbytes, sk, spec
                 )
                 run = la.bind(
                     vals,

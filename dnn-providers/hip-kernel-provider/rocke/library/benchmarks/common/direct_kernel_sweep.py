@@ -121,6 +121,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
     DIRECT_NCHW_FWD,
+    DIRECT_NCHW_WGRAD,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     DIRECT_WGRAD_FOLD as _WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED as _WGRAD_FOLDED,
@@ -627,6 +628,15 @@ def plan_for(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "y")
         )
         return DirectPlan(identity, (step,)), "ok"
+    if variant == DIRECT_NCHW_WGRAD:
+        # Its kernargs are the family's own (direct_nchw_wgrad_signature: a
+        # 16-bit dW, the split degree and the runtime extents), not the
+        # direct-conv block a DirectStep binds; launch it with
+        # direct_nchw_wgrad_launch_values and spec.launch_grid(split).
+        return None, (
+            f"{DIRECT_NCHW_WGRAD} takes its own kernargs "
+            "(direct_nchw_wgrad_launch_values), not the direct-conv block"
+        )
     if identity.direction == "direct_wgrad" and variant in _WGRAD_FOLDED:
         # The pass stores one partial slot per partition into the scratch
         # ``ws``; the fold sums them into dW (written whole, no zeroing).
