@@ -65,6 +65,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_fwd_rdna_cross_engine.py"
     "tests/library/tests/test_conv_fwd_direct_rdna.py"
     "tests/library/tests/test_conv_fwd_direct_rdna_gpu.py::TestCasesAreValid"
+    "tests/library/tests/test_conv_dgrad_via_fwd.py"
     "tests/library/tests/test_conv_winograd_fwd_cpu.py"
     "tests/library/tests/test_conv_winograd_fwd_rt_cpu.py"
     "tests/library/tests/test_conv_winograd_gemm_wmma.py"

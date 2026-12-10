@@ -245,6 +245,32 @@ class KernelCache:
             self._write_atomic(path, hsaco)
         return path
 
+    def _aux_path(self, name: str) -> Path:
+        return self._base / "aux" / f"{name}.hsaco"
+
+    def put_aux(self, name: str, hsaco: bytes, kernel_name: str) -> Path:
+        """Store an auxiliary AOT kernel (one with no KernelIdentity of its own,
+        e.g. the dgrad weight flip of ``--dgrad-via-fwd``) under ``<arch>/aux/<name>``.
+        """
+        path = self._aux_path(name)
+        self._write_atomic(
+            path.with_suffix(".json"),
+            json.dumps({"kernel_name": kernel_name}).encode("utf-8"),
+        )
+        self._write_atomic(path, hsaco)
+        return path
+
+    def get_aux(self, name: str) -> Optional[Tuple[bytes, str]]:
+        """``(hsaco, kernel_name)`` of an auxiliary kernel, or None if absent."""
+        path = self._aux_path(name)
+        side = path.with_suffix(".json")
+        if not (path.exists() and side.exists()):
+            return None
+        return (
+            path.read_bytes(),
+            json.loads(side.read_text(encoding="utf-8"))["kernel_name"],
+        )
+
     def blob_kernel_name(self, key: str) -> str:
         """Entry-point symbol of the stored binary ``key``."""
         side = self.blob_path(key).with_suffix(".json")

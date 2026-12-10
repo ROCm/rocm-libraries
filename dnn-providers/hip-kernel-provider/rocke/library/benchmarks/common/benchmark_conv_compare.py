@@ -299,6 +299,8 @@ def _build_implicit_only_args(args) -> list[str]:
         a += ["--split-k-prune", str(args.split_k_prune)]
     if args.two_stage != "auto":
         a += ["--two-stage", args.two_stage]
+    if args.dgrad_via_fwd != "off":
+        a += ["--dgrad-via-fwd", args.dgrad_via_fwd]
     if args.streamk == "off" and (
         args.streamk_reductions is not None or args.streamk_ctas != -1
     ):
@@ -693,6 +695,16 @@ def main() -> int:
         help=(
             "randomly sample FRAC of the candidate combinations before sweeping "
             "(e.g. 0.1 for ~10%%). Forwarded to implicit-GEMM only."
+        ),
+    )
+    implicit_grp.add_argument(
+        "--dgrad-via-fwd",
+        default="off",
+        choices=["off", "also", "only"],
+        dest="dgrad_via_fwd",
+        help=(
+            "stride-1 dgrad also through the forward kernels after the cached "
+            "weight flip. Forwarded to implicit-GEMM only."
         ),
     )
     implicit_grp.add_argument(
