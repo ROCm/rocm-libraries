@@ -5,6 +5,7 @@
 
 #include "cache/UnifiedCache.hpp"
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheKeyBuilder.hpp>
 
 #include <algorithm>
@@ -86,8 +87,9 @@ uint64_t alignUp(uint64_t value, uint64_t alignment)
     return (value + alignment - 1) & ~(alignment - 1);
 }
 
-constexpr uint64_t PT_NOTE = 4;
-constexpr uint64_t NT_GNU_BUILD_ID = 3;
+// Not PT_NOTE and NT_GNU_BUILD_ID: <elf.h>, which <sys/auxv.h> pulls in, defines those as macros.
+constexpr uint64_t ELF_PT_NOTE = 4;
+constexpr uint64_t ELF_NT_GNU_BUILD_ID = 3;
 /// Larger note segments are not plausible and are not read.
 constexpr uint64_t MAX_NOTE_SEGMENT_BYTES = uint64_t{1} << 20U;
 constexpr uint64_t MAX_PROGRAM_HEADERS = 4096;
@@ -112,7 +114,7 @@ std::optional<std::vector<uint8_t>> buildIdInNotes(const std::vector<uint8_t>& n
         {
             return std::nullopt;
         }
-        if(type == NT_GNU_BUILD_ID && nameSize == 4 && descriptionSize > 0
+        if(type == ELF_NT_GNU_BUILD_ID && nameSize == 4 && descriptionSize > 0
            && std::memcmp(&notes[nameStart], "GNU", 4) == 0)
         {
             const auto first = notes.begin() + static_cast<std::ptrdiff_t>(descriptionStart);
@@ -222,7 +224,7 @@ std::optional<std::vector<uint8_t>> elfBuildId(const std::filesystem::path& file
             {
                 return std::nullopt;
             }
-            if(littleEndian(entry.data(), 4) != PT_NOTE)
+            if(littleEndian(entry.data(), 4) != ELF_PT_NOTE)
             {
                 continue;
             }
@@ -266,14 +268,120 @@ std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
     return std::nullopt;
 }
 
+DeviceBitcode findDeviceBitcode(const std::filesystem::path& libraryDirectory)
+{
+    namespace fs = std::filesystem;
+    DeviceBitcode result;
+    try
+    {
+        std::vector<std::pair<std::string, fs::path>> candidates;
+#ifdef _WIN32
+        const auto overridePath
+            = fs::path(hipdnn_data_sdk::utilities::getSecureEnvW(L"HIP_DEVICE_LIB_PATH"));
+#else
+        const auto overridePath
+            = fs::path(hipdnn_data_sdk::utilities::getSecureEnv("HIP_DEVICE_LIB_PATH"));
+#endif
+        if(!overridePath.empty())
+        {
+            candidates.emplace_back("HIP_DEVICE_LIB_PATH", overridePath);
+        }
+#ifdef _WIN32
+        // DLLs live in "bin"; a wheel keeps its bitcode under "lib/llvm".
+        candidates.emplace_back("lib/llvm/amdgcn/bitcode",
+                                libraryDirectory.parent_path() / "lib" / "llvm" / "amdgcn"
+                                    / "bitcode");
+#else
+        candidates.emplace_back("llvm/amdgcn/bitcode",
+                                libraryDirectory / "llvm" / "amdgcn" / "bitcode");
+#endif
+        candidates.emplace_back("amdgcn/bitcode",
+                                libraryDirectory.parent_path() / "amdgcn" / "bitcode");
+
+        for(const auto& [name, directory] : candidates)
+        {
+            std::error_code error;
+            if(!fs::is_directory(directory, error))
+            {
+                continue;
+            }
+            result.source = name;
+            for(fs::directory_iterator it(directory, error), end; !error && it != end;
+                it.increment(error))
+            {
+                if(it->path().extension() == ".bc")
+                {
+                    result.files.push_back(it->path());
+                }
+            }
+            std::sort(result.files.begin(), result.files.end());
+            return result;
+        }
+    }
+    catch(...)
+    {
+        // Missing bitcode is not an error: comgr embeds its own device libraries.
+        return DeviceBitcode{};
+    }
+    return result;
+}
+
+std::vector<std::string> compilerEnvironment()
+{
+    // Variables that change generated code without changing a file (RFC 0026 §7.1), in a fixed
+    // order. Where each is read upstream:
+    //   AMD_COMGR_DRIVER_OPTIONS_APPEND   comgr/src/comgr-env.cpp:245
+    //   AMD_COMGR_USE_EMBEDDED_LIBCXX     comgr/src/comgr-env.cpp:250
+    //   GPU_ENABLE_WGP_MODE               clr/rocclr/utils/flags.hpp:150, used by
+    //                                     clr/hipamd/src/hiprtc/hiprtcInternal.cpp:56 (-mcumode)
+    //   HIPRTC_COMPILE_OPTIONS_APPEND     clr/rocclr/utils/flags.hpp:232, used by
+    //                                     clr/hipamd/src/hiprtc/hiprtcInternal.hpp:132
+    //   HIPRTC_LINK_OPTIONS_APPEND        clr/rocclr/utils/flags.hpp:234, used by
+    //                                     clr/hipamd/src/hip_comgr_helper.hpp:236
+    // HIP_DEVICE_LIB_PATH is covered by the bitcode it selects (findDeviceBitcode). Install
+    // locations (HIP_PATH, ROCM_PATH, LLVM_PATH) are left out: they are absolute paths, so they
+    // would split identical toolchains under different prefixes, and what they point to is
+    // already content-hashed. Logging, save-temps, cache, VFS and timing variables
+    // (AMD_COMGR_SAVE_TEMPS, AMD_COMGR_LOG_LEVEL, AMD_COMGR_CACHE*, AMD_COMGR_USE_VFS,
+    // AMD_COMGR_TIME_STATISTICS, AMD_LOG_LEVEL, ...) do not change output and are left out.
+    static constexpr std::array<const char*, 5> NAMES = {"AMD_COMGR_DRIVER_OPTIONS_APPEND",
+                                                         "AMD_COMGR_USE_EMBEDDED_LIBCXX",
+                                                         "GPU_ENABLE_WGP_MODE",
+                                                         "HIPRTC_COMPILE_OPTIONS_APPEND",
+                                                         "HIPRTC_LINK_OPTIONS_APPEND"};
+    std::vector<std::string> inputs;
+    for(const char* name : NAMES)
+    {
+        const auto value = hipdnn_data_sdk::utilities::getSecureEnv(name);
+        if(!value.empty())
+        {
+            inputs.push_back(std::string(name) + "=" + value);
+        }
+    }
+    return inputs;
+}
+
 std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
-                                                  const std::vector<std::filesystem::path>& files)
+                                                  const CompilerInputs& inputs,
+                                                  const std::vector<std::string>& environment)
 {
     try
     {
-        CacheKeyBuilder builder("hipdnn.compiler_fingerprint.v1");
-        builder.addUnsigned(files.size());
-        for(const auto& file : files)
+        CacheKeyBuilder builder("hipdnn.compiler_fingerprint.v2");
+        builder.addUnsigned(inputs.libraries.size());
+        for(const auto& library : inputs.libraries)
+        {
+            // "build-id:<hex>" when the ELF carries one, else "sha256:<hex>". Windows DLLs are
+            // PE files, which elfBuildId does not parse, so they always take the SHA-256 path.
+            const auto identity = libraryRevisionFallback(cache, library.path);
+            if(!identity)
+            {
+                return std::nullopt;
+            }
+            builder.addString(library.logicalName).addString(*identity);
+        }
+        builder.addString(inputs.bitcode.source).addUnsigned(inputs.bitcode.files.size());
+        for(const auto& file : inputs.bitcode.files)
         {
             const auto digest = fileDigest(cache, file);
             if(!digest)
@@ -281,6 +389,11 @@ std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
                 return std::nullopt;
             }
             builder.addString(file.filename().u8string()).addDigest(*digest);
+        }
+        builder.addUnsigned(environment.size());
+        for(const auto& input : environment)
+        {
+            builder.addString(input);
         }
         const auto& bytes = builder.bytes();
         return hipdnn_data_sdk::utilities::sha256(bytes.data(), bytes.size());
@@ -296,9 +409,10 @@ std::optional<Sha256Digest> compilerFingerprint()
     static std::once_flag s_once;
     static std::optional<Sha256Digest> s_fingerprint;
     std::call_once(s_once, [] {
-        if(const auto files = compilerFiles())
+        if(const auto inputs = compilerFiles())
         {
-            s_fingerprint = compilerFingerprintOf(UnifiedCache::instance(), *files);
+            s_fingerprint
+                = compilerFingerprintOf(UnifiedCache::instance(), *inputs, compilerEnvironment());
         }
     });
     return s_fingerprint;

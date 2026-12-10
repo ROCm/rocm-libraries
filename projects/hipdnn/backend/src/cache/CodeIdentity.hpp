@@ -60,21 +60,64 @@ std::optional<std::vector<uint8_t>> elfBuildId(const std::filesystem::path& file
 std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
                                                    const std::filesystem::path& library);
 
-/// The files whose bytes decide what a JIT compile produces: the comgr and hipRTC libraries
-/// (and hipRTC's builtin headers) that the loaded HIP runtime uses, and the device-library
-/// bitcode installed beside it. A library already loaded is used as loaded; one not yet loaded
-/// is the file the HIP runtime will load from its own directory. Nothing if comgr or hipRTC
-/// cannot be found.
-std::optional<std::vector<std::filesystem::path>> compilerFiles();
+/// A compiler library under the name it is hashed as: a fixed logical stem ("amd_comgr",
+/// "hiprtc", "hiprtc-builtins"), so "libhiprtc.so.7" and "libhiprtc.so.7.1.70100" holding the
+/// same bytes give the same fingerprint.
+struct CompilerLibrary
+{
+    std::string logicalName;
+    std::filesystem::path path;
+};
 
-/// SHA-256 over the name and digest of each of @p files, in order. File names, not paths, so
-/// the same toolchain installed under another prefix gives the same fingerprint. Nothing if any
-/// file cannot be read.
+/// The device-library bitcode a JIT compile links (RFC 0026 §7.1). @p source names the
+/// directory logically, never by absolute path: "HIP_DEVICE_LIB_PATH", "llvm/amdgcn/bitcode",
+/// "amdgcn/bitcode" (relative to the library directory), or "none" when no directory exists,
+/// which is not an error because comgr embeds its own device libraries.
+struct DeviceBitcode
+{
+    std::string source = "none";
+    std::vector<std::filesystem::path> files;
+};
+
+/// The files whose bytes decide what a JIT compile produces.
+struct CompilerInputs
+{
+    std::vector<CompilerLibrary> libraries;
+    DeviceBitcode bitcode;
+};
+
+/// The device-library bitcode for libraries installed in @p libraryDirectory: the first
+/// existing directory of HIP_DEVICE_LIB_PATH (read with getSecureEnv, as clang's driver
+/// honours it), then "<libdir>/llvm/amdgcn/bitcode" (TheRock wheels), then
+/// "<libdir>/../amdgcn/bitcode" (classic /opt/rocm). On Windows the DLL directory is "bin", so
+/// the wheel layout is "<dir>/../lib/llvm/amdgcn/bitcode". The .bc files are sorted by path.
+DeviceBitcode findDeviceBitcode(const std::filesystem::path& libraryDirectory);
+
+/// The comgr and hipRTC libraries (and hipRTC's builtin headers) that the loaded HIP runtime
+/// uses, and the device-library bitcode beside them (findDeviceBitcode). A library already
+/// loaded is used as loaded; one not yet loaded is the file the HIP runtime will load from its
+/// own directory. Nothing if comgr or hipRTC cannot be found.
+std::optional<CompilerInputs> compilerFiles();
+
+/// "NAME=value" for each set environment variable that changes the code hipRTC and comgr
+/// generate without changing any file, in a fixed order. Read now, not memoized. Logging,
+/// cache, timing and temporary-directory variables are excluded: they do not change output.
+std::vector<std::string> compilerEnvironment();
+
+/// The compiler fingerprint (RFC 0026 §7.1): SHA-256 over
+///   - each library's logical name and identity: "build-id:<hex>" when it carries a GNU build
+///     ID, else "sha256:<hex>" of its bytes (always the latter on Windows: PE files are not
+///     parsed);
+///   - the bitcode source name, then each .bc file's basename and SHA-256;
+///   - @p environment, in order.
+/// Names, never paths, so the same toolchain installed under another prefix gives the same
+/// fingerprint. Nothing if any library or bitcode file cannot be read.
 std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
-                                                  const std::vector<std::filesystem::path>& files);
+                                                  const CompilerInputs& inputs,
+                                                  const std::vector<std::string>& environment);
 
-/// compilerFingerprintOf(compilerFiles()) through the process-wide cache, computed once per
-/// process.
+/// compilerFingerprintOf(compilerFiles(), compilerEnvironment()) through the process-wide
+/// cache. Files and environment are read once per process.
 std::optional<Sha256Digest> compilerFingerprint();
 
 } // namespace hipdnn_backend::cache

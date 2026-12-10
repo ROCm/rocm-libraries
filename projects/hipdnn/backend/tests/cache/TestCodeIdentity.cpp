@@ -6,7 +6,9 @@
 #include "cache/UnifiedCache.hpp"
 
 #include <gtest/gtest.h>
+#include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -231,8 +233,8 @@ std::vector<uint8_t> elfWithNotes(bool is64, const std::vector<NoteSegment>& seg
 }
 
 const std::vector<uint8_t> BUILD_ID = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23, 0x45, 0x67};
-constexpr uint32_t NT_GNU_BUILD_ID = 3;
-constexpr uint32_t NT_GNU_PROPERTY_TYPE_0 = 5;
+constexpr uint32_t ELF_NT_GNU_BUILD_ID = 3;
+constexpr uint32_t ELF_NT_GNU_PROPERTY_TYPE_0 = 5;
 
 TEST_F(TestCodeIdentity, FileDigestIsTheSha256OfTheBytes)
 {
@@ -280,8 +282,9 @@ TEST_F(TestCodeIdentity, ElfBuildIdIsReadFromAnyNoteSegment)
     {
         // An 8-byte aligned property note ahead of the build ID, as newer linkers emit.
         const std::vector<NoteSegment> segments
-            = {{note("GNU", NT_GNU_PROPERTY_TYPE_0, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 8), 8},
-               {note("GNU", NT_GNU_BUILD_ID, BUILD_ID, 4), 4}};
+            = {{note("GNU", ELF_NT_GNU_PROPERTY_TYPE_0, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 8),
+                8},
+               {note("GNU", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}};
         const auto file = writeFile(is64 ? "elf64.so" : "elf32.so", elfWithNotes(is64, segments));
         EXPECT_EQ(elfBuildId(file), BUILD_ID) << (is64 ? "ELF64" : "ELF32");
     }
@@ -292,13 +295,13 @@ TEST_F(TestCodeIdentity, FilesWithoutABuildIdHaveNone)
     // Another vendor's note with the build-ID type, an ELF without notes, not an ELF file, a
     // big-endian ELF, and program headers past the end of the file.
     const auto otherVendor = writeFile(
-        "other.so", elfWithNotes(true, {{note("XYZ", NT_GNU_BUILD_ID, BUILD_ID, 4), 4}}));
+        "other.so", elfWithNotes(true, {{note("XYZ", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}}));
     const auto noNotes = writeFile("plain.so", elfWithNotes(true, {}));
     const auto text = writeFile("text.so", "not an ELF file at all");
-    auto bigEndianBytes = elfWithNotes(true, {{note("GNU", NT_GNU_BUILD_ID, BUILD_ID, 4), 4}});
+    auto bigEndianBytes = elfWithNotes(true, {{note("GNU", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}});
     bigEndianBytes[5] = 2;
     const auto bigEndian = writeFile("big.so", bigEndianBytes);
-    auto truncatedBytes = elfWithNotes(true, {{note("GNU", NT_GNU_BUILD_ID, BUILD_ID, 4), 4}});
+    auto truncatedBytes = elfWithNotes(true, {{note("GNU", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}});
     truncatedBytes.resize(70);
     const auto truncated = writeFile("truncated.so", truncatedBytes);
 
@@ -312,7 +315,7 @@ TEST_F(TestCodeIdentity, TheRevisionFallbackPrefersTheBuildIdOverTheBytes)
 {
     auto cache = makeCache();
     const auto withId = writeFile(
-        "plugin.so", elfWithNotes(true, {{note("GNU", NT_GNU_BUILD_ID, BUILD_ID, 4), 4}}));
+        "plugin.so", elfWithNotes(true, {{note("GNU", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}}));
     EXPECT_EQ(libraryRevisionFallback(*cache, withId), "build-id:deadbeef01234567");
 
     const auto withoutId = writeFile("plugin.dll", "a library without a build ID");
@@ -322,44 +325,186 @@ TEST_F(TestCodeIdentity, TheRevisionFallbackPrefersTheBuildIdOverTheBytes)
     EXPECT_FALSE(libraryRevisionFallback(*cache, _dir / "missing.so").has_value());
 }
 
+using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
+
+/// Compiler inputs for two libraries at @p comgr and @p hiprtc, with no bitcode.
+CompilerInputs libraries(const fs::path& comgr, const fs::path& hiprtc)
+{
+    CompilerInputs inputs;
+    inputs.libraries = {{"amd_comgr", comgr}, {"hiprtc", hiprtc}};
+    return inputs;
+}
+
 TEST_F(TestCodeIdentity, TheCompilerFingerprintFollowsContentsNotTheInstallPrefix)
 {
     auto cache = makeCache();
-    const std::vector<fs::path> install = {writeFile("a/lib/libamd_comgr.so.3", "comgr"),
-                                           writeFile("a/lib/libhiprtc.so.7", "hiprtc")};
-    const std::vector<fs::path> elsewhere = {writeFile("b/lib/libamd_comgr.so.3", "comgr"),
-                                             writeFile("b/lib/libhiprtc.so.7", "hiprtc")};
-    const auto first = compilerFingerprintOf(*cache, install);
+    const auto install = libraries(writeFile("a/lib/libamd_comgr.so.3", "comgr"),
+                                   writeFile("a/lib/libhiprtc.so.7", "hiprtc"));
+    const auto elsewhere = libraries(writeFile("b/lib/libamd_comgr.so.3", "comgr"),
+                                     writeFile("b/lib/libhiprtc.so.7", "hiprtc"));
+    const auto first = compilerFingerprintOf(*cache, install, {});
     ASSERT_TRUE(first.has_value());
-    EXPECT_EQ(compilerFingerprintOf(*cache, elsewhere), first)
+    EXPECT_EQ(compilerFingerprintOf(*cache, elsewhere, {}), first)
         << "the same toolchain under another prefix must share entries";
 
-    const std::vector<fs::path> patched = {writeFile("c/lib/libamd_comgr.so.3", "comgr, patched"),
-                                           writeFile("c/lib/libhiprtc.so.7", "hiprtc")};
-    const auto changed = compilerFingerprintOf(*cache, patched);
+    const auto patched = libraries(writeFile("c/lib/libamd_comgr.so.3", "comgr, patched"),
+                                   writeFile("c/lib/libhiprtc.so.7", "hiprtc"));
+    const auto changed = compilerFingerprintOf(*cache, patched, {});
     ASSERT_TRUE(changed.has_value());
     EXPECT_NE(*changed, *first) << "a changed compiler must miss every code object";
 
-    const std::vector<fs::path> incomplete = {install[0], _dir / "a/lib/missing.so"};
-    EXPECT_FALSE(compilerFingerprintOf(*cache, incomplete).has_value())
+    const auto incomplete = libraries(install.libraries[0].path, _dir / "a/lib/missing.so");
+    EXPECT_FALSE(compilerFingerprintOf(*cache, incomplete, {}).has_value())
         << "an unknown identity keeps code in process memory (§7.1)";
+}
+
+TEST_F(TestCodeIdentity, VersionedAndBareLibraryNamesGiveTheSameFingerprint)
+{
+    auto cache = makeCache();
+    const auto versioned = libraries(writeFile("a/libamd_comgr.so.3.0.70100", "comgr"),
+                                     writeFile("a/libhiprtc.so.7.1.70100", "hiprtc"));
+    const auto bare = libraries(writeFile("b/libamd_comgr.so.3", "comgr"),
+                                writeFile("b/libhiprtc.so.7", "hiprtc"));
+    const auto first = compilerFingerprintOf(*cache, versioned, {});
+    ASSERT_TRUE(first.has_value());
+    EXPECT_EQ(compilerFingerprintOf(*cache, bare, {}), first);
+}
+
+TEST_F(TestCodeIdentity, ALibraryWithABuildIdIsIdentifiedByItNotItsBytes)
+{
+    auto cache = makeCache();
+    const auto hiprtc = writeFile("hiprtc/libhiprtc.so.7", "hiprtc without a build ID");
+    auto comgrBytes = elfWithNotes(true, {{note("GNU", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}});
+    const auto first = compilerFingerprintOf(
+        *cache, libraries(writeFile("a/libamd_comgr.so.3", comgrBytes), hiprtc), {});
+    ASSERT_TRUE(first.has_value());
+
+    // Different bytes, same build ID: the same compiler.
+    comgrBytes.push_back(0x42);
+    EXPECT_EQ(compilerFingerprintOf(
+                  *cache, libraries(writeFile("b/libamd_comgr.so.3", comgrBytes), hiprtc), {}),
+              first);
+
+    // A library without a build ID falls back to its bytes.
+    const auto comgr = writeFile("c/libamd_comgr.so.3", comgrBytes);
+    const auto otherHiprtc = writeFile("hiprtc2/libhiprtc.so.7", "hiprtc, patched");
+    EXPECT_NE(compilerFingerprintOf(*cache, libraries(comgr, otherHiprtc), {}), first);
+}
+
+TEST_F(TestCodeIdentity, TheBitcodeSourceAndFilesAreInTheFingerprint)
+{
+    auto cache = makeCache();
+    auto inputs = libraries(writeFile("lib/libamd_comgr.so.3", "comgr"),
+                            writeFile("lib/libhiprtc.so.7", "hiprtc"));
+    const auto none = compilerFingerprintOf(*cache, inputs, {});
+
+    inputs.bitcode.source = "llvm/amdgcn/bitcode";
+    inputs.bitcode.files = {writeFile("lib/llvm/amdgcn/bitcode/ocml.bc", "ocml")};
+    const auto withBitcode = compilerFingerprintOf(*cache, inputs, {});
+    ASSERT_TRUE(none.has_value());
+    ASSERT_TRUE(withBitcode.has_value());
+    EXPECT_NE(*withBitcode, *none);
+
+    inputs.bitcode.source = "HIP_DEVICE_LIB_PATH";
+    EXPECT_NE(compilerFingerprintOf(*cache, inputs, {}), withBitcode)
+        << "the directory the bitcode came from is recorded";
+}
+
+#if !defined(_WIN32)
+TEST_F(TestCodeIdentity, BitcodeIsFoundInTheWheelLayoutFirst)
+{
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH", "");
+    const auto libraryDirectory = _dir / "lib";
+    writeFile("lib/llvm/amdgcn/bitcode/ocml.bc", "wheel ocml");
+    writeFile("lib/llvm/amdgcn/bitcode/ockl.bc", "wheel ockl");
+    writeFile("lib/llvm/amdgcn/bitcode/readme.txt", "not bitcode");
+    writeFile("amdgcn/bitcode/ocml.bc", "classic ocml");
+
+    const auto bitcode = findDeviceBitcode(libraryDirectory);
+    EXPECT_EQ(bitcode.source, "llvm/amdgcn/bitcode");
+    const std::vector<fs::path> expected = {libraryDirectory / "llvm/amdgcn/bitcode/ockl.bc",
+                                            libraryDirectory / "llvm/amdgcn/bitcode/ocml.bc"};
+    EXPECT_EQ(bitcode.files, expected);
+}
+
+TEST_F(TestCodeIdentity, BitcodeFallsBackToTheClassicLayout)
+{
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH", "");
+    fs::create_directories(_dir / "lib");
+    const auto classic = writeFile("amdgcn/bitcode/ocml.bc", "classic ocml");
+
+    const auto bitcode = findDeviceBitcode(_dir / "lib");
+    EXPECT_EQ(bitcode.source, "amdgcn/bitcode");
+    EXPECT_EQ(bitcode.files, std::vector<fs::path>{classic});
+}
+#endif
+
+TEST_F(TestCodeIdentity, HipDeviceLibPathWinsOverTheInstalledBitcode)
+{
+    const auto custom = writeFile("custom/ocml.bc", "custom ocml");
+    writeFile("lib/llvm/amdgcn/bitcode/ocml.bc", "wheel ocml");
+    writeFile("amdgcn/bitcode/ocml.bc", "classic ocml");
+    const ScopedEnvironmentVariableSetter customPath("HIP_DEVICE_LIB_PATH",
+                                                     (_dir / "custom").string());
+
+    const auto bitcode = findDeviceBitcode(_dir / "lib");
+    EXPECT_EQ(bitcode.source, "HIP_DEVICE_LIB_PATH");
+    EXPECT_EQ(bitcode.files, std::vector<fs::path>{custom});
+}
+
+TEST_F(TestCodeIdentity, MissingBitcodeIsRecordedAsNone)
+{
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH", "");
+    fs::create_directories(_dir / "lib");
+    const auto bitcode = findDeviceBitcode(_dir / "lib");
+    EXPECT_EQ(bitcode.source, "none");
+    EXPECT_TRUE(bitcode.files.empty());
+}
+
+TEST_F(TestCodeIdentity, CodegenEnvironmentChangesTheFingerprintButLoggingDoesNot)
+{
+    auto cache = makeCache();
+    const auto inputs = libraries(writeFile("lib/libamd_comgr.so.3", "comgr"),
+                                  writeFile("lib/libhiprtc.so.7", "hiprtc"));
+    const ScopedEnvironmentVariableSetter wgp("GPU_ENABLE_WGP_MODE", "");
+    const ScopedEnvironmentVariableSetter logLevel("AMD_COMGR_LOG_LEVEL", "");
+    const auto baseline = compilerFingerprintOf(*cache, inputs, compilerEnvironment());
+    ASSERT_TRUE(baseline.has_value());
+
+    const ScopedEnvironmentVariableSetter logging("AMD_COMGR_LOG_LEVEL", "3");
+    const ScopedEnvironmentVariableSetter saveTemps("AMD_COMGR_SAVE_TEMPS", "1");
+    EXPECT_EQ(compilerFingerprintOf(*cache, inputs, compilerEnvironment()), baseline);
+
+    const ScopedEnvironmentVariableSetter cuMode("GPU_ENABLE_WGP_MODE", "0");
+    const auto environment = compilerEnvironment();
+    EXPECT_NE(std::find(environment.begin(), environment.end(), "GPU_ENABLE_WGP_MODE=0"),
+              environment.end());
+    EXPECT_NE(compilerFingerprintOf(*cache, inputs, environment), baseline);
 }
 
 #if defined(__linux__)
 TEST_F(TestCodeIdentity, CompilerFilesAreTheOnesBesideTheLoadedHipRuntime)
 {
-    const auto files = compilerFiles();
-    ASSERT_TRUE(files.has_value()) << "comgr and hipRTC were not found beside libamdhip64";
-    ASSERT_GE(files->size(), 3U);
-    const auto nameOf = [&](size_t index) { return (*files)[index].filename().string(); };
+    const auto inputs = compilerFiles();
+    ASSERT_TRUE(inputs.has_value()) << "comgr and hipRTC were not found beside libamdhip64";
+    const auto& found = inputs->libraries;
+    ASSERT_EQ(found.size(), 3U);
+    EXPECT_EQ(found[0].logicalName, "amd_comgr");
+    EXPECT_EQ(found[1].logicalName, "hiprtc");
+    EXPECT_EQ(found[2].logicalName, "hiprtc-builtins");
+    const auto nameOf = [&](size_t index) { return found[index].path.filename().string(); };
     EXPECT_EQ(nameOf(0).rfind("libamd_comgr.so", 0), 0U) << nameOf(0);
     EXPECT_EQ(nameOf(1).rfind("libhiprtc.so", 0), 0U) << nameOf(1);
     EXPECT_EQ(nameOf(2).rfind("libhiprtc-builtins.so", 0), 0U) << nameOf(2);
-    for(const auto& file : *files)
+    for(const auto& library : found)
+    {
+        EXPECT_TRUE(fs::is_regular_file(library.path)) << library.path;
+    }
+    for(const auto& file : inputs->bitcode.files)
     {
         EXPECT_TRUE(fs::is_regular_file(file)) << file;
     }
-    EXPECT_EQ((*files)[0].parent_path(), (*files)[1].parent_path());
+    EXPECT_EQ(found[0].path.parent_path(), found[1].path.parent_path());
 }
 #endif
 

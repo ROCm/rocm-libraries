@@ -4,12 +4,14 @@
 #include "cache/CodeIdentity.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <link.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
 #include <system_error>
+#include <utility>
 
 namespace hipdnn_backend::cache
 {
@@ -121,7 +123,7 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     return stamp;
 }
 
-std::optional<std::vector<fs::path>> compilerFiles()
+std::optional<CompilerInputs> compilerFiles()
 {
     try
     {
@@ -133,8 +135,12 @@ std::optional<std::vector<fs::path>> compilerFiles()
         }
         const auto directory = hip->parent_path();
 
-        std::vector<fs::path> files;
-        for(const std::string_view stem : {"libamd_comgr", "libhiprtc", "libhiprtc-builtins"})
+        CompilerInputs inputs;
+        constexpr std::array<std::pair<std::string_view, std::string_view>, 3> LIBRARIES
+            = {{{"libamd_comgr", "amd_comgr"},
+                {"libhiprtc", "hiprtc"},
+                {"libhiprtc-builtins", "hiprtc-builtins"}}};
+        for(const auto& [stem, logicalName] : LIBRARIES)
         {
             auto library = findLoaded(objects, stem);
             if(!library)
@@ -145,25 +151,13 @@ std::optional<std::vector<fs::path>> compilerFiles()
             {
                 return std::nullopt;
             }
-            files.push_back(std::move(*library));
+            inputs.libraries.push_back({std::string(logicalName), std::move(*library)});
         }
 
-        // Device-library bitcode, when installed beside the libraries. comgr also embeds its
-        // own copy, which its digest already covers.
-        std::vector<fs::path> bitcode;
-        std::error_code error;
-        const auto bitcodeDirectory = directory.parent_path() / "amdgcn" / "bitcode";
-        for(fs::directory_iterator it(bitcodeDirectory, error), end; !error && it != end;
-            it.increment(error))
-        {
-            if(it->path().extension() == ".bc")
-            {
-                bitcode.push_back(it->path());
-            }
-        }
-        std::sort(bitcode.begin(), bitcode.end());
-        files.insert(files.end(), bitcode.begin(), bitcode.end());
-        return files;
+        // Device-library bitcode, when installed; comgr also embeds its own copy, which its
+        // identity already covers (RFC 0026 §7.1).
+        inputs.bitcode = findDeviceBitcode(directory);
+        return inputs;
     }
     catch(...)
     {

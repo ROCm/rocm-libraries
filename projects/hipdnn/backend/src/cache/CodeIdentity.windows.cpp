@@ -154,7 +154,7 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     return stamp;
 }
 
-std::optional<std::vector<fs::path>> compilerFiles()
+std::optional<CompilerInputs> compilerFiles()
 {
     try
     {
@@ -166,7 +166,7 @@ std::optional<std::vector<fs::path>> compilerFiles()
         }
         const auto directory = hip->parent_path();
 
-        std::vector<fs::path> files;
+        CompilerInputs inputs;
         for(const std::wstring_view stem : {L"amd_comgr", L"hiprtc", L"hiprtc-builtins"})
         {
             auto library = findLoaded(modules, stem);
@@ -178,23 +178,13 @@ std::optional<std::vector<fs::path>> compilerFiles()
             {
                 return std::nullopt;
             }
-            files.push_back(std::move(*library));
+            // The stems are ASCII, so they are also the logical names (RFC 0026 §7.1).
+            inputs.libraries.push_back(
+                {fs::path(std::wstring(stem)).string(), std::move(*library)});
         }
 
-        std::vector<fs::path> bitcode;
-        std::error_code error;
-        const auto bitcodeDirectory = directory.parent_path() / "amdgcn" / "bitcode";
-        for(fs::directory_iterator it(bitcodeDirectory, error), end; !error && it != end;
-            it.increment(error))
-        {
-            if(it->path().extension() == L".bc")
-            {
-                bitcode.push_back(it->path());
-            }
-        }
-        std::sort(bitcode.begin(), bitcode.end());
-        files.insert(files.end(), bitcode.begin(), bitcode.end());
-        return files;
+        inputs.bitcode = findDeviceBitcode(directory);
+        return inputs;
     }
     catch(...)
     {
