@@ -91,6 +91,7 @@ set_target_properties(rpp_tests PROPERTIES INSTALL_RPATH "${RPP_TEST_RPATH_ORIGI
 install(TARGETS rpp_tests RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT test)
 
 # Tier labels (quick/standard/...) for TheRock.
+set(RPP_TEST_TIERS_REGISTERED FALSE)
 if(DEFINED ROCM_LIBRARIES_ROOT AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake")
     include(${ROCM_LIBRARIES_ROOT}/shared/ctest/TestCategories.cmake)
 
@@ -111,4 +112,9 @@ if(DEFINED ROCM_LIBRARIES_ROOT AND EXISTS "${ROCM_LIBRARIES_ROOT}/shared/ctest/T
         DESTINATION ${CMAKE_INSTALL_BINDIR}/rpp
         COMPONENT test
         RENAME CTestTestfile.cmake)
+    set(RPP_TEST_TIERS_REGISTERED TRUE)
+endif()
+
+if(NOT RPP_TEST_TIERS_REGISTERED)
+    add_test(NAME rpp_tests_all COMMAND rpp_tests)
 endif()
