@@ -34,14 +34,24 @@ that gfx942 does not have. gfx950 keeps its own file, byte-identical.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 import os
 from typing import ClassVar, Optional, Tuple
 
-from kernels.common._fmha_common import check_head_counts, gqa_ratio
+from kernels.common._fmha_common import check_head_counts
 from kernels.common._lse_store import lse_row_has_mass, lse_store
 from kernels.common.attention_mask_type import band_mask_type
 from kernels.common._spec_checks import require_bool
+from kernels.common._attention_tiled_shared import (
+    AccLayout,
+    Fp8KvSyncLoader,
+    Tiled2DSpecMixin,
+    TiledLaneMap,
+    fast_paged_kv_blocks,
+    mfma_32x32_c_col,
+    mfma_32x32_c_row,
+)
 
 from rocke.core.ir import (
     BF16,
@@ -54,12 +64,11 @@ from rocke.core.ir import (
     IRBuilder,
     KernelDef,
     PtrType,
-    Type,
     Value,
     VectorType,
     cache_policy_from_name,
 )
-from rocke.helpers.atoms import MfmaAtom, make_c_warp_dstr_encoding
+from rocke.helpers.atoms import MfmaAtom
 from rocke.helpers.attention import (
     apply_softcap_log2,
     binary_search_seq_idx,
@@ -76,7 +85,6 @@ from rocke.helpers.attention import (
     warp_xor_reduce_sum_32lane,
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
-from rocke.helpers.distribution import make_static_tile_distribution
 from rocke.helpers.layouts import TransposeLdsReader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.transforms import (
@@ -97,59 +105,6 @@ from kernels.common._attention_kv_seq_tail import (
 
 MFMA_M = 16
 MFMA_N = 16
-
-
-# CK-Tile C-accumulator warp distribution for the 32x32x16 MFMA atom. The
-# hand-rolled ``mfma_32x32x16_c_row/col`` lane arithmetic (in
-# ``helpers/attention.py``) is exactly the ``calculate_x`` of CK Tile's
-# ``CWarpDstrEncoding`` (``warp_gemm_attribute_mfma.hpp``): for one wavefront
-# the lane splits as ``(m_blk, n) = (lane // 32, lane % 32)`` and the per-lane
-# ``<16 x f32>`` accumulator slot ``i`` splits row-major over the two M Y dims
-# ``(kCM0PerLane, kCM1PerLane) = (4, 4)``. The distribution's ``calculate_x``
-# then yields ``row = (i // 4) * 8 + m_blk * 4 + (i % 4)`` and ``col = n`` --
-# the same mapping the scalar helpers produce, but emitted by the tile-
-# distribution algebra instead of open-coded ``div``/``mul``/``add`` (Phase-C
-# "adopt the vocabulary" adoption; the C layout is dtype-independent so the
-# f16 atom drives it for both fp16 and bf16). The 3D tiled kernel still imports
-# the scalar helpers from ``helpers/attention.py`` directly; this distribution-
-# driven form is local to the 2D kernel.
-_C32_DIST = make_static_tile_distribution(
-    make_c_warp_dstr_encoding(MfmaAtom.f16_32x32x16())
-)
-
-
-def _mfma_32x32_c_row(b, lane, elem_idx: int):
-    """MFMA-local output row for a ``32x32x16`` C element ``elem_idx`` (0..15).
-
-    Drives CK Tile's C-warp ``TileDistribution.calculate_x`` instead of the
-    hand-rolled ``row = (i//4)*8 + (lane//32)*4 + (i%4)`` lane arithmetic.
-    """
-    if not (0 <= elem_idx < 16):
-        raise ValueError(f"mfma_32x32x16 elem_idx must be 0..15, got {elem_idx}")
-    m_blk = b.div(lane, b.const_i32(32))
-    n = b.mod(lane, b.const_i32(32))
-    y0 = b.const_i32(elem_idx // 4)
-    y1 = b.const_i32(elem_idx % 4)
-    row, _col = _C32_DIST.calculate_x(b, ys=[y0, y1], ps=[[m_blk, n]])
-    return row
-
-
-def _mfma_32x32_c_col(b, lane, n_tile32: int = 0):
-    """MFMA-local output col for ``32x32x16`` C elements in N-tile ``n_tile32``.
-
-    The per-lane column is the N coordinate of CK Tile's C-warp distribution
-    (``lane % 32``); ``n_tile32 * 32`` is the 32-column tile base added on top.
-    Every per-lane accumulator slot shares this column, so the element index
-    does not enter the formula.
-    """
-    m_blk = b.div(lane, b.const_i32(32))
-    n = b.mod(lane, b.const_i32(32))
-    _row, col = _C32_DIST.calculate_x(
-        b, ys=[b.const_i32(0), b.const_i32(0)], ps=[[m_blk, n]]
-    )
-    if n_tile32 == 0:
-        return col
-    return b.add(b.const_i32(n_tile32 * 32), col)
 
 
 # Backwards-compatible aliases. The 3D tiled kernel currently imports these
@@ -179,7 +134,7 @@ def _sched_group_pin_mfma_step(b, ds_reads: int, mfma_count: int, sgid: int) -> 
 
 
 @dataclass(frozen=True)
-class UnifiedAttention2DTiledSpec:
+class UnifiedAttention2DTiledSpec(Tiled2DSpecMixin):
     # Problem fields this body reads as trailing i32 kernargs instead of baking
     # them, in ABI order. The launch signature, the argument pack and the cache
     # key read the same tuple (``_runtime_kernarg_fields``).
@@ -310,8 +265,8 @@ class UnifiedAttention2DTiledSpec:
     # gfx942 (CDNA3) wide-fragment 32x32 path using the **32x32x8** f16 MFMA
     # atom (``mfma_f32_32x32x8_f16``), which -- unlike the gfx950-only
     # 32x32x16 atom -- IS legal on gfx942. It uses the SAME 32x32 C-output
-    # distribution (``_C32_DIST``), mask, softmax, P_lds bridge, and epilogue
-    # as the 32x32x16 path; only the K-step (8 vs 16) and the per-lane A/B
+    # distribution (``C32_DIST`` in ``common/_attention_tiled_shared.py``),
+    # mask, softmax, P_lds bridge, and epilogue as the 32x32x16 path; only the K-step (8 vs 16) and the per-lane A/B
     # operand widths (<4 x half> vs <8 x half>) differ. The PV V B-operand is
     # built from NAIVE strided LDS reads (no ds_read_tr16_b64 -- gfx950-only),
     # accepting today's bank conflicts (a conflict-free V feed is a follow-on).
@@ -966,10 +921,6 @@ class UnifiedAttention2DTiledSpec:
                     f"(got tile_size={self.tile_size}, block_size={self.block_size})"
                 )
 
-    @property
-    def num_queries_per_kv(self) -> int:
-        return gqa_ratio(self.num_query_heads, self.num_kv_heads)
-
     def resolved_num_queries_per_kv(self) -> int:
         """The GQA ratio the kernel bakes (the head counts are kernargs), as a bound
         method so ``hkp_pack`` can observe it as catalog metadata."""
@@ -989,10 +940,6 @@ class UnifiedAttention2DTiledSpec:
         )
 
     @property
-    def block_m(self) -> int:
-        return self.block_m_per_warp * self.num_warps
-
-    @property
     def regs_per_lane(self) -> int:
         """Number of accumulator register slots per lane per N-tile.
 
@@ -1009,24 +956,6 @@ class UnifiedAttention2DTiledSpec:
         if self.use_mfma_32x32 or self.use_mfma_32x32x8:
             return 16
         return self.block_m_per_warp // 4  # 4 for M=16, 8 for M=32
-
-    @property
-    def block_q(self) -> int:
-        return self.block_m // self.num_queries_per_kv
-
-    @property
-    def tile_size_eff(self) -> int:
-        """Effective per-iter KV-tile size in tokens."""
-        return self.tile_size if self.tile_size is not None else self.block_size
-
-    @property
-    def n_blocks_per_tile(self) -> int:
-        """How many paged-KV cache blocks one kernel iter consumes."""
-        return self.tile_size_eff // self.block_size
-
-    @property
-    def dtype_ir(self) -> Type:
-        return F16 if self.dtype == "fp16" else BF16
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -2340,94 +2269,25 @@ def build_unified_attention_2d_tiled(
     lane_rg_is1 = b.cmp_eq(lane_rg, b.const_i32(1))
     lane_rg_is2 = b.cmp_eq(lane_rg, b.const_i32(2))
 
-    # ---- Per-lane row map ----
-    # For ``block_m_per_warp=16`` the lane owns 4 row slots within one
-    # 16-row atom (rows ``lane_rg*4 + r`` for ``r in 0..3``). For
-    # ``block_m_per_warp=32`` the lane owns 8 row slots across 2
-    # stacked atoms: reg ``r`` maps to ``(atom_idx, in_atom) =
-    # (r // 4, r % 4)`` and the in-warp row is
-    # ``atom_idx * 16 + lane_rg * 4 + in_atom``.
-    def _in_warp_row(r: int) -> Value:
-        atom_idx = r // 4
-        in_atom = r % 4
-        return b.add(
-            b.mul(lane_rg, b.const_i32(4)),
-            b.const_i32(atom_idx * 16 + in_atom),
-        )
-
-    def _state_row(r: int) -> Value:
-        """Row represented by softmax state slot ``r`` in the active layout."""
-        if USE_MFMA_32X32 and not TRANSPOSED_QK_32X32:
-            return _mfma_32x32_c_row(b, lane, r)
-        return _in_warp_row(r)
-
-    def _bit2(v: Value, bit: int) -> Value:
-        return b.land(b.lshr(v, b.const_i32(bit)), b.const_i32(1))
-
-    def _select_lane_rg(v0: Value, v1: Value, v2: Value, v3: Value) -> Value:
-        return b.select(
-            lane_rg_is0, v0, b.select(lane_rg_is1, v1, b.select(lane_rg_is2, v2, v3))
-        )
-
-    def _permute_p_c_to_a16(p_regs_f32: list[Value]) -> list[Value]:
-        """Convert one 16-col P tile from 16x16 MFMA-C regs to PV-A regs.
-
-        Current production geometry (not the 32x32 migration) has QK C
-        indexed by lane fields ``(A=lane/16, B=(lane%16)/4, C=lane%4)``
-        and per-lane register ``R``:
-
-            P[row=A*4+R, col=B*4+C]
-
-        PV's A operand wants:
-
-            P[row=B*4+C, col=A*4+R]
-
-        so the transform is ``(A,B,C,R) -> (B,A,R,C)``. This is the same
-        register-P idea CK Tile uses to avoid an LDS bridge between two
-        GEMMs. Two bit-level transposes swap ``C`` with ``R`` inside a
-        lane quad; then lane-field swaps exchange ``A`` and ``B``.
-        """
-
-        vals = p_regs_f32
-        for bit in (0, 1):
-            lane_bit = _bit2(lane_col_mod4, bit)
-            reg_bit = 1 << bit  # 1 or 2: intra-quad -> dpp (quad_perm), no ds_swizzle
-            old = vals
-            vals = []
-            for reg in range(4):
-                partner = b.warp_shuffle_xor_dpp(old[reg ^ reg_bit], reg_bit)
-                same_bit = b.cmp_eq(lane_bit, b.const_i32((reg >> bit) & 1))
-                vals.append(b.select(same_bit, old[reg], partner))
-
-        for bit, lane_xor in ((0, 20), (1, 40)):
-            a_bit = _bit2(lane_rg, bit)
-            b_bit = _bit2(lane_col_div4, bit)
-            swap = b.cmp_ne(a_bit, b_bit)
-            vals = [b.select(swap, b.warp_shuffle_xor(v, lane_xor), v) for v in vals]
-        return vals
-
-    def _pack_p_a16(p_regs_f32: list[Value]) -> Value:
-        return b.vec_pack(
-            [b.cast_f32_to(v, dtype) for v in _permute_p_c_to_a16(p_regs_f32)], dtype
-        )
-
-    def _pack_p_a32(p_regs0_f32: list[Value], p_regs1_f32: list[Value]) -> Value:
-        vals0 = _permute_p_c_to_a16(p_regs0_f32)
-        vals1 = _permute_p_c_to_a16(p_regs1_f32)
-        lo: list[Value] = []
-        hi: list[Value] = []
-        for j in range(4):
-            v0 = vals0[j]
-            v1 = vals1[j]
-            v0_x16 = b.warp_shuffle_xor(v0, 16)
-            v0_x32 = b.warp_shuffle_xor(v0, 32)
-            v0_x48 = b.warp_shuffle_xor(v0, 48)
-            v1_x16 = b.warp_shuffle_xor(v1, 16)
-            v1_x32 = b.warp_shuffle_xor(v1, 32)
-            v1_x48 = b.warp_shuffle_xor(v1, 48)
-            lo.append(_select_lane_rg(v0, v0_x48, v1_x32, v1_x16))
-            hi.append(_select_lane_rg(v0_x16, v0_x32, v1_x48, v1))
-        return b.vec_pack([b.cast_f32_to(v, dtype) for v in (lo + hi)], dtype)
+    # ---- Per-lane row map and register-P helpers ----
+    # Shared with the other arch's tiled 2D kernel; see TiledLaneMap.
+    lanes = TiledLaneMap(
+        b=b,
+        lane=lane,
+        lane_rg=lane_rg,
+        lane_col_div4=lane_col_div4,
+        lane_col_mod4=lane_col_mod4,
+        lane_rg_is0=lane_rg_is0,
+        lane_rg_is1=lane_rg_is1,
+        lane_rg_is2=lane_rg_is2,
+        dtype=dtype,
+        use_mfma_32x32=USE_MFMA_32X32,
+        transposed_qk_32x32=TRANSPOSED_QK_32X32,
+    )
+    _in_warp_row = lanes.in_warp_row
+    _state_row = lanes.state_row
+    _pack_p_a16 = lanes.pack_p_a16
+    _pack_p_a32 = lanes.pack_p_a32
 
     if USE_SINKS:
         m_inits = []
@@ -2463,8 +2323,8 @@ def build_unified_attention_2d_tiled(
     acc_zero = b.zero_vec_f32(16) if USE_MFMA_32X32 else b.zero_vec_f32(4)
     acc_inits = [acc_zero for _ in range(ACC_N_TILES * ACC_M_ATOMS)]
 
-    def _acc_idx(n: int, atom: int) -> int:
-        return n * ACC_M_ATOMS + atom
+    acc_layout = AccLayout(ACC_M_ATOMS)
+    _acc_idx = acc_layout.idx
 
     iter_args = []
     for r in range(SOFTMAX_STATE_SLOTS):
@@ -2654,20 +2514,13 @@ def build_unified_attention_2d_tiled(
         FAST_CALLS_PER_BLOCK = (BS * HD) // KV_HALVES_PER_CALL
         assert kv_calls_per_tile == 2 * FAST_CALLS_PER_BLOCK
 
-        def _fast_paged_kv_blocks(kv_tile_idx: Value) -> tuple[Value, Value]:
-            block0, block1 = (
-                tile_page_id(
-                    b,
-                    block_tables,
-                    seq_base,
-                    block_table_max_idx,
-                    kv_tile_idx,
-                    blk,
-                    2,
-                )
-                for blk in range(2)
-            )
-            return block0, block1
+        _fast_paged_kv_blocks = functools.partial(
+            fast_paged_kv_blocks,
+            b,
+            block_tables=block_tables,
+            seq_base=seq_base,
+            block_table_max_idx=block_table_max_idx,
+        )
 
         def _fast_paged_kv_voff(call: int, block0: Value, block1: Value):
             # ``FAST_CALLS_PER_BLOCK`` consecutive calls drain one logical
@@ -3422,12 +3275,11 @@ def build_unified_attention_2d_tiled(
     #      this is the same capped 1-dword (4 bytes/lane) width as the bf16
     #      path (CDNA3 load-to-LDS limit); each lane moves 4 fp8 elements
     #      vs 2 bf16 halves, so fp8 needs half the bf16 call count.
-    #   2. `_dequant_fp8_lds_to_bf16` runs in the kv loop, after the
-    #      ``s_waitcnt vmcnt=0; s_barrier`` that publishes the fp8
-    #      bytes. Each thread reads 8 fp8 from the fp8 slab, applies
-    #      ``cvt_fp8_to_f32 * scale -> bf16``, writes 8 bf16 to the
-    #      regular K_lds / V_lds slab. The dequant is LDS-to-LDS so it
-    #      runs at LDS throughput (no HBM stall).
+    #   2. An LDS->LDS dequant (fp8 slab -> K_lds / V_lds) was meant to
+    #      follow the ``s_waitcnt vmcnt=0; s_barrier`` that publishes
+    #      the fp8 bytes. It never gained a caller and was removed;
+    #      the kv loop uses the sync loader below or the native
+    #      fp8-MFMA loaders.
     #
     # This replaces the round-1 sync path (`_issue_fp8_dequant_loads`)
     # which issued `global_load_vN(FP8, n=8)` per chunk and blocked the
@@ -3528,59 +3380,6 @@ def build_unified_attention_2d_tiled(
                     coherency=kv_cache_aux,
                 )
 
-        # The dequant step distributes T*HD elements across THREADS in
-        # 8-element chunks (matches the existing fp8_chunks_per_thread
-        # layout). Each thread reads 8 fp8 from K_fp8_lds, applies the
-        # dequant chain, and writes 8 bf16 to K_lds. The K_lds layout is
-        # exactly what the bf16 async DMA produces, so the rest of the
-        # kernel (Q gather, QK MFMA, PV MFMA) is identical to bf16.
-        fp8_dequant_elems_per_chunk = 8
-        fp8_dequant_total_chunks = (T * HD) // fp8_dequant_elems_per_chunk
-        assert fp8_dequant_total_chunks % THREADS == 0, (
-            f"fp8 dequant: total chunks {fp8_dequant_total_chunks} must be "
-            f"divisible by THREADS={THREADS}"
-        )
-        fp8_dequant_chunks_per_thread = fp8_dequant_total_chunks // THREADS
-        fp8_cols_per_row = HD // fp8_dequant_elems_per_chunk
-
-        def _dequant_fp8_lds_to_bf16(
-            buf_idx: Value, scale: Value, fp8_lds, bf16_lds, bf16_buf: Value
-        ) -> None:
-            """LDS->LDS dequant: fp8 -> f32 * scale -> bf16.
-
-            `buf_idx` selects the fp8 source buffer (for K, the active
-            double-buffer slot; for V, always 0).
-            `bf16_buf` selects the bf16 destination buffer (for K, always
-            0 since FP8 path single-buffers the bf16 K_lds; for V, 0).
-            """
-            for c in range(fp8_dequant_chunks_per_thread):
-                chunk_id = b.add(b.mul(b.const_i32(c), b.const_i32(THREADS)), tid)
-                row = b.div(chunk_id, b.const_i32(fp8_cols_per_row))
-                col = b.mul(
-                    b.mod(chunk_id, b.const_i32(fp8_cols_per_row)),
-                    b.const_i32(fp8_dequant_elems_per_chunk),
-                )
-                fp8_vec = b.smem_load_vN(
-                    fp8_lds,
-                    buf_idx,
-                    row,
-                    col,
-                    dtype=FP8E4M3,
-                    n=fp8_dequant_elems_per_chunk,
-                )
-                dequanted = []
-                for i in range(fp8_dequant_elems_per_chunk):
-                    fp8_v = b.vec_extract(fp8_vec, i)
-                    f32_v = b.fmul(b.cvt_fp8_to_f32(fp8_v), scale)
-                    dequanted.append(b.cast_f32_to(f32_v, dtype))
-                packed = b.vec_pack(dequanted, dtype)
-                b.smem_store_vN(
-                    bf16_lds,
-                    [bf16_buf, row, col],
-                    packed,
-                    fp8_dequant_elems_per_chunk,
-                )
-
     # ---------------- FP8 K/V cache: sync dequant loader (round 1, kept as fallback) ----------------
     # Each thread loads one byte per fp8 element from HBM, dequantises
     # (cvt_fp8_to_f32 * scale), casts to the working bf16/fp16 dtype, and
@@ -3602,127 +3401,30 @@ def build_unified_attention_2d_tiled(
         )
     fp8_chunks_per_thread = fp8_total_chunks // THREADS if KV_FP8 else 0
 
-    def _issue_fp8_dequant_loads(
-        kv_tile_idx: Value, buf_idx: Value, lds_token: str
-    ) -> None:
-        """Sync per-thread fp8 -> f32 -> *scale -> bf16/fp16 -> LDS.
-
-        ``lds_token`` is either ``"K"`` or ``"V"``; selects the LDS slab
-        and the per-tensor scale parameter.
-
-        Per-chunk serial structure: each iteration issues one VMEM load,
-        does the dequant chain, then publishes to LDS. The AMDGPU
-        compiler's instruction scheduler interleaves the back-to-back
-        chunks' loads, dequant, and stores.
-
-        Cvt chain: uses ``cvt_pk_f32_fp8x4`` (lowers to two packed
-        ``v_cvt_pk_f32_fp8`` instructions per 4 fp8 inputs) instead of
-        the per-element ``cvt_fp8_to_f32`` (which the compiler does NOT
-        fuse into the packed variant on its own — ISA inspection of the
-        round-1 sync loader showed 48 separate ``v_cvt_f32_fp8_e32``
-        instructions instead of 24 ``v_cvt_pk_f32_fp8`` for the same
-        kernel). The packed primitive matches AITER's ``to_float_fp8x4``
-        helper in ``csrc/include/attention_common.cuh`` which is what
-        AITER's production paged-attention FP8 K/V path uses.
-
-        For each ``fp8_elems_per_chunk = 8``-fp8 chunk we issue two
-        packed cvts (4 fp8 each) — 4 ``v_cvt_pk_f32_fp8`` total per
-        chunk vs the previous 8 scalar ``v_cvt_f32_fp8`` (50% fewer
-        cvt-class instructions).
-        """
-        scale = k_scale_p if lds_token == "K" else v_scale_p
-        lds = K_lds if lds_token == "K" else V_lds
-        src = key if lds_token == "K" else value
-        assert fp8_elems_per_chunk == 8, (
-            f"FP8 dequant loader expects 8-elem chunks (got "
-            f"{fp8_elems_per_chunk}); the packed-cvt path needs the chunk "
-            f"to split cleanly into 2× <4 x fp8> sub-chunks."
+    if KV_FP8:
+        # Shared with the other arch's tiled 2D kernel; see Fp8KvSyncLoader.
+        fp8_kv = Fp8KvSyncLoader(
+            b=b,
+            hd=HD,
+            threads=THREADS,
+            tid=tid,
+            key=key,
+            value=value,
+            k_scale=k_scale_p,
+            v_scale=v_scale_p,
+            k_lds=K_lds,
+            v_lds=V_lds,
+            kv_head_idx=kv_head_idx,
+            paged_kv_desc=paged_kv_desc,
+            dtype=dtype,
+            i64_kv_addr=I64_KV_ADDR,
+            elems_per_chunk=fp8_elems_per_chunk,
+            chunks_per_thread=fp8_chunks_per_thread,
+            seq_len=seq_len,
+            tile_size=T,
         )
-        for call in range(fp8_chunks_per_thread):
-            chunk_id = b.add(
-                b.mul(b.const_i32(call), b.const_i32(THREADS)),
-                tid,
-            )
-            row = b.div(chunk_id, b.const_i32(HD // fp8_elems_per_chunk))
-            col = b.mul(
-                b.mod(chunk_id, b.const_i32(HD // fp8_elems_per_chunk)),
-                b.const_i32(fp8_elems_per_chunk),
-            )
-            linear_half_first = b.add(
-                b.mul(row, b.const_i32(HD)),
-                col,
-            )
-            if I64_KV_ADDR:
-                # Flat per-lane global load: full i64 byte/element offset so
-                # the per-thread physical_block * stride cannot overflow the
-                # cache addressing for paged caches > 2 GiB.
-                voff, _ = paged_kv_desc.offset_i64(
-                    b,
-                    "physical_block",
-                    tile_idx=kv_tile_idx,
-                    linear_half=linear_half_first,
-                    kv_head=kv_head_idx,
-                )
-            else:
-                voff, _ = paged_kv_desc.offset(
-                    b,
-                    tile_idx=kv_tile_idx,
-                    linear_half=linear_half_first,
-                    kv_head=kv_head_idx,
-                )
-            fp8_vec = b.global_load_vN(
-                src, voff, FP8E4M3, n=fp8_elems_per_chunk, align=fp8_elems_per_chunk
-            )
-            # Split <8 x fp8> into 2x <4 x fp8> via extract+pack so we
-            # can apply the packed cvt (the LLVM backend collapses the
-            # extract+pack chain back into a bitcast-equivalent shuffle
-            # once it sees the cvt.pk.f32.fp8 operand is whole-i32).
-            lo_quad = b.vec_pack(
-                [b.vec_extract(fp8_vec, i) for i in range(4)],
-                FP8E4M3,
-            )
-            hi_quad = b.vec_pack(
-                [b.vec_extract(fp8_vec, i) for i in range(4, 8)],
-                FP8E4M3,
-            )
-            # CORRECTNESS: ``v_cvt_scalef32_pk_f32_fp8`` interprets its
-            # ``scale`` operand as an E8M0 microscaling factor (only the
-            # f32 exponent bits matter, mantissa is discarded). For
-            # arbitrary per-tensor scales like ``k_scale = max_abs/448 ≈
-            # 0.011`` the hardware silently rounds to the nearest
-            # power-of-two (0.0078 instead of 0.011), giving outputs
-            # ~0.71x of expected. Power-of-two scales happen to work
-            # bit-correctly by coincidence, which is why the original
-            # bench-driven "win" measurement looked correct on shapes
-            # whose extracted ``k_scale`` rounded toward the right
-            # exponent.
-            #
-            # The correct sequence is unfused: ``cvt_pk_f32_fp8`` (no
-            # scaling) followed by a regular ``v_pk_mul`` against the
-            # f32 scale. We pay ~4 extra packed muls per inner-loop
-            # iter; that's the cost of being correct for non-pow2
-            # scales. A future fast path can detect pow2 scales and
-            # opt into the fused intrinsic, but the production trace
-            # has only non-pow2 scales.
-            lo_f32x4 = b.cvt_pk_f32_fp8x4(lo_quad)
-            hi_f32x4 = b.cvt_pk_f32_fp8x4(hi_quad)
-            lo_scaled = []
-            hi_scaled = []
-            for i in range(4):
-                lo_scaled.append(b.fmul(b.vec_extract(lo_f32x4, i), scale))
-                hi_scaled.append(b.fmul(b.vec_extract(hi_f32x4, i), scale))
-            lo_f32x4 = b.vec_pack(lo_scaled, F32)
-            hi_f32x4 = b.vec_pack(hi_scaled, F32)
-            dequanted = []
-            for i in range(4):
-                dequanted.append(b.cast_f32_to(b.vec_extract(lo_f32x4, i), dtype))
-            for i in range(4):
-                dequanted.append(b.cast_f32_to(b.vec_extract(hi_f32x4, i), dtype))
-            packed = b.vec_pack(dequanted, dtype)
-            b.smem_store_vN(lds, [buf_idx, row, col], packed, fp8_elems_per_chunk)
-        # Caller is expected to issue a `b.sync()` (LDS visibility) when
-        # appropriate. The sync loader has no in-flight async work, so the
-        # consumer side only needs the LDS barrier, not VMEM waitcnt.
+        _issue_fp8_dequant_loads = fp8_kv.issue_dequant_loads
+        _issue_v_fp8_mfma_stripe = fp8_kv.issue_v_mfma_stripe
 
     def _issue_k_fp8_mfma_async(kv_tile_idx: Value, buf_idx: Value) -> None:
         """fp8-K-LDS path: async DMA raw fp8 K bytes into fp8 K_lds.
@@ -3815,47 +3517,6 @@ def build_unified_attention_2d_tiled(
                 zero_soff,
                 K_FP8_DWORDS,
                 coherency=kv_cache_aux,
-            )
-
-    def _issue_v_fp8_mfma_stripe(kv_tile_idx: Value) -> None:
-        """Load raw fp8 V and store it into V_lds as
-        [V_BUFS=1, N_STRIPES=HD/16, T, 16].
-
-        Each thread loads 8 contiguous fp8 values from V[token, col..col+7]
-        in HBM, then writes them as one 8-byte LDS vec store into the
-        owning stripe at V_lds[0, col/16, token, col%16].
-
-        Because our chunk size is exactly 8 fp8 (= half a 16-byte stripe
-        row), col%16 is always 0 or 8 — both 8-byte-aligned, so the LDS
-        vec store stays b64 and there is no scalar-byte regression.
-        """
-        for call in range(fp8_chunks_per_thread):
-            chunk_id = b.add(
-                b.mul(b.const_i32(call), b.const_i32(THREADS)),
-                tid,
-            )
-            token = b.div(chunk_id, b.const_i32(HD // fp8_elems_per_chunk))
-            col = b.mul(
-                b.mod(chunk_id, b.const_i32(HD // fp8_elems_per_chunk)),
-                b.const_i32(fp8_elems_per_chunk),
-            )
-            linear_first = b.add(b.mul(token, b.const_i32(HD)), col)
-            voff, _ = paged_kv_desc.offset(
-                b,
-                tile_idx=kv_tile_idx,
-                linear_half=linear_first,
-                kv_head=kv_head_idx,
-            )
-            fp8_vec = b.global_load_vN(
-                value, voff, FP8E4M3, n=fp8_elems_per_chunk, align=fp8_elems_per_chunk
-            )
-            stripe_idx = b.div(col, b.const_i32(16))
-            col_in_stripe = b.mod(col, b.const_i32(16))
-            b.smem_store_vN(
-                V_lds,
-                [b.const_i32(0), stripe_idx, token, col_in_stripe],
-                fp8_vec,
-                fp8_elems_per_chunk,
             )
 
     def _issue_k(tile_idx: Value, buf_idx: Value, pages: Optional[list] = None) -> None:
@@ -4169,7 +3830,7 @@ def build_unified_attention_2d_tiled(
     hoist_causal_lim = []
     for reg in range(REGS_PER_LANE):
         if USE_MFMA_32X32:
-            row = b.add(wave_row_base, _mfma_32x32_c_row(b, lane, reg))
+            row = b.add(wave_row_base, mfma_32x32_c_row(b, lane, reg))
         else:
             row = b.add(wave_row_base, _in_warp_row(reg))
         qp_r = b.add(qb_start_pos, b.div(row, b.const_i32(NQK)))
@@ -4203,7 +3864,7 @@ def build_unified_attention_2d_tiled(
         hoist_alibi = None
 
     if USE_MFMA_32X32 and TRANSPOSED_QK_32X32 and TRANSPOSED_INVARIANT_HOIST:
-        st_q_row = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
+        st_q_row = b.add(wave_row_base, mfma_32x32_c_col(b, lane, 0))
         st_qp = b.add(qb_start_pos, b.div(st_q_row, b.const_i32(NQK)))
         st_qh = b.add(
             b.mul(kv_head_idx, b.const_i32(NQK)), b.mod(st_q_row, b.const_i32(NQK))
@@ -4270,8 +3931,7 @@ def build_unified_attention_2d_tiled(
         ]
 
         # acc_vals is flat indexed by (n * M_ATOMS_PER_WARP + atom).
-        def _acc_get(n: int, atom: int) -> Value:
-            return acc_vals[n * ACC_M_ATOMS + atom]
+        _acc_get = acc_layout.getter(acc_vals)
 
         cur_buf = carry[ml_count + ACC_N_TILES * ACC_M_ATOMS]
         if PAGE_PREFETCH:
@@ -4299,7 +3959,7 @@ def build_unified_attention_2d_tiled(
             tile_off_g1 = None
 
         if USE_MFMA_32X32 and TRANSPOSED_QK_32X32 and TRANSPOSED_MASK_ONCE:
-            st_q_row_iter = b.add(wave_row_base, _mfma_32x32_c_col(b, lane, 0))
+            st_q_row_iter = b.add(wave_row_base, mfma_32x32_c_col(b, lane, 0))
             st_qp_iter = b.add(qb_start_pos, b.div(st_q_row_iter, b.const_i32(NQK)))
             st_qh_iter = b.add(
                 b.mul(kv_head_idx, b.const_i32(NQK)),
@@ -4642,7 +4302,7 @@ def build_unified_attention_2d_tiled(
                         # as the hoisted versions above; matches AITER
                         # ``unified_attention.py:317``.
                         q_row_t_alibi = b.add(
-                            wave_row_base, _mfma_32x32_c_col(b, lane, 0)
+                            wave_row_base, mfma_32x32_c_col(b, lane, 0)
                         )
                         qh_t_alibi = b.add(
                             b.mul(kv_head_idx, b.const_i32(NQK)),
@@ -4683,7 +4343,7 @@ def build_unified_attention_2d_tiled(
                             else:
                                 k_local = b.add(
                                     b.const_i32(n * 32),
-                                    _mfma_32x32_c_row(b, lane, reg),
+                                    mfma_32x32_c_row(b, lane, reg),
                                 )
                                 if TRANSPOSED_INVARIANT_HOIST:
                                     qp_r = st_qp
@@ -4695,7 +4355,7 @@ def build_unified_attention_2d_tiled(
                                     causal_lim = st_causal_lim_iter
                                 else:
                                     q_row_t = b.add(
-                                        wave_row_base, _mfma_32x32_c_col(b, lane, 0)
+                                        wave_row_base, mfma_32x32_c_col(b, lane, 0)
                                     )
                                     qp_r = b.add(
                                         qb_start_pos, b.div(q_row_t, b.const_i32(NQK))
@@ -4951,7 +4611,7 @@ def build_unified_attention_2d_tiled(
                 row_ok = hoist_row_ok[reg]
                 causal_lim = hoist_causal_lim[reg]
                 for n in range(QK_N_TILES):
-                    col_abs = b.add(tile_off, _mfma_32x32_c_col(b, lane, n))
+                    col_abs = b.add(tile_off, mfma_32x32_c_col(b, lane, n))
                     causal_ok = b.cmp_le(col_abs, causal_lim)
                     in_prefix = b.cmp_lt(col_abs, max_seq_prefix_len)
                     m_ok = b.land(b.land(row_ok, causal_ok), in_prefix)
@@ -5011,7 +4671,7 @@ def build_unified_attention_2d_tiled(
                 sum_p = zero_f
                 for n in range(QK_N_TILES):
                     p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
-                    col = _mfma_32x32_c_col(b, lane, n)
+                    col = mfma_32x32_c_col(b, lane, n)
                     b.smem_store_vN(P_lds, [row, col], b.cast_f32_to(p, dtype), 1)
                     sum_p = b.fadd(sum_p, p)
                 l_local.append(_warp_xor_reduce_sum_32lane(b, sum_p))
@@ -5788,8 +5448,7 @@ def build_unified_attention_2d_tiled(
         for atom in range(ACC_M_ATOMS)
     ]
 
-    def _acc_final_get(n: int, atom: int) -> Value:
-        return acc_final[n * ACC_M_ATOMS + atom]
+    _acc_final_get = acc_layout.getter(acc_final)
 
     # Per-row reciprocal of L (computed once, reused across stripes). Only an
     # exact-zero L marks a keyless row (stored as 0); a NaN L stays NaN in O.
@@ -5877,7 +5536,7 @@ def build_unified_attention_2d_tiled(
                 acc32 = _acc_final_get(n, 0)
                 for reg in range(REGS_PER_LANE):
                     out_col_t = b.add(
-                        b.const_i32(n * 32), _mfma_32x32_c_row(b, lane, reg)
+                        b.const_i32(n * 32), mfma_32x32_c_row(b, lane, reg)
                     )
                     v = b.vec_extract(acc32, reg)
                     normalized = b.fmul(v, inv_l_t)
@@ -5925,7 +5584,7 @@ def build_unified_attention_2d_tiled(
             dim=b.const_i32(0),
         )
         if spec.emit_lse:
-            # Slot r is C-row wave_row_base + _mfma_32x32_c_row(lane, r); the
+            # Slot r is C-row wave_row_base + mfma_32x32_c_row(lane, r); the
             # 32 lanes of a half share it (_warp_xor_reduce_sum_32lane). Lanes
             # 0 and 32 write; together they cover the warp's 32 rows. These
             # stores come before the first Acc_lds b.sync(), so the barrier
@@ -5933,12 +5592,12 @@ def build_unified_attention_2d_tiled(
             writer32 = b.cmp_eq(lane_col32, b.const_i32(0))
             for r in range(SOFTMAX_STATE_SLOTS):
                 _store_row_lse(
-                    b.add(wave_row_base, _mfma_32x32_c_row(b, lane, r)), r, writer32
+                    b.add(wave_row_base, mfma_32x32_c_row(b, lane, r)), r, writer32
                 )
         for n in range(ACC_N_TILES):
             acc32 = _acc_final_get(n, 0)
             for reg in range(REGS_PER_LANE):
-                row = b.add(wave_row_base, _mfma_32x32_c_row(b, lane, reg))
+                row = b.add(wave_row_base, mfma_32x32_c_row(b, lane, reg))
                 col_in_stripe = lane_col32
                 v = b.vec_extract(acc32, reg)
                 normalized = b.fmul(v, rcp_l[reg])

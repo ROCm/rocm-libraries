@@ -281,11 +281,17 @@ _SHIPPED = {
 }
 # Distinct binaries of the full-space arm the F recipe builds (see ``_scratch_arm``).
 # Only a run of the registry yields them: the plain part is every bias-off production
-# spec of the cut cells, the bias part the tile sweep of the bias cells. On gfx942 the
-# bias part also holds the 10 kernels of the manifest's `also` section (5 cells x LSE on
-# and off): the arm's cut drops the LSE twins of the primary cells only.
+# spec of the cut cells, the bias part the tile sweep of the bias cells.
+#
+# gfx950's arm equals its shipped catalog. ``_scratch_arm`` forces ``space: full`` on the
+# manifest, and that manifest now declares ``hold_fields``, which holds every performance
+# knob but the tile, so there is no sweep left for the arm to widen. gfx942 is still
+# ``space: slice``, so forcing full there sweeps the knobs and the arm stays wider than
+# what it ships. On gfx942 the bias part also holds the 10 kernels of the manifest's
+# `also` section (5 cells x LSE on and off): the arm's cut drops the LSE twins of the
+# primary cells only.
 _ARM = {
-    "gfx950": dict(plain=1304, bias=616),
+    "gfx950": dict(plain=52, bias=_BIAS_CELLS * 1),
     "gfx942": dict(plain=256, bias=44 + 10),
 }
 
