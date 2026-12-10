@@ -356,13 +356,17 @@ void testing_rotg_strided_batched(const Arguments& arg)
         for(int iter = 0; iter < total_calls; iter++)
         {
             if(iter == number_cold_calls)
+            {
+                getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
+            }
 
             DAPI_DISPATCH(
                 rocblas_rotg_strided_batched_fn,
                 (handle, da, stride_a, db, stride_b, dc, stride_c, ds, stride_s, batch_count));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
+        getFrequencyMonitor().stop();
 
         ArgumentModel<e_stride_a, e_stride_b, e_stride_c, e_stride_d, e_batch_count>{}.log_args<T>(
             rocblas_cout,

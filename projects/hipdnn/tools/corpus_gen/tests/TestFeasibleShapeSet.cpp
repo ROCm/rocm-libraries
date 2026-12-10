@@ -73,7 +73,7 @@ TEST(TestFeasibleShapeSet, FindsARegionTooSparseForRejectionSampling)
         return shape[0] % 8 == 0 && shape[1] % 8 == 0 && shape[2] % 8 == 0;
     };
 
-    auto request = requestFor(matmulLikeDimensions());
+    const auto request = requestFor(matmulLikeDimensions());
     const auto result = buildFeasibleShapeSet(region, request);
 
     // The corpus is the occupied cells; many cells hold no feasible point, so the target count
@@ -204,6 +204,27 @@ TEST(TestFeasibleShapeSet, StaysInsideTheDeclaredSearchWindow)
         EXPECT_GE(shape[1], 16);
         EXPECT_LE(shape[1], 512);
     }
+}
+
+TEST(TestFeasibleShapeSet, ASeedCrossedIntoAStartLandsOnTheRequiredMultiple)
+{
+    // A pooled seed off a stepped dimension's multiple (K 100 where K must be a multiple of 32)
+    // starts the walk at the nearest multiple inside the window, as every random start does.
+    const std::vector<ShapeDimension> dimensions{{"K", 1, 4096, 32}, {"M", 1, 4096, 1}};
+    const Shape seed{100, 777};
+    std::mt19937_64 rng(3);
+    std::set<int64_t> fromSeed;
+    for(int i = 0; i < 200; ++i)
+    {
+        const auto shape = detail::drawCrossedWithSeed(dimensions, seed, rng);
+        ASSERT_EQ(shape.size(), 2U);
+        EXPECT_EQ(shape[0] % 32, 0) << "K " << shape[0] << " is off its step";
+        if(shape[1] == 777)
+        {
+            fromSeed.insert(shape[0]);
+        }
+    }
+    EXPECT_EQ(fromSeed.count(96), 1U) << "the seed's K is never taken, snapped to 96";
 }
 
 } // namespace hipdnn_corpus_gen

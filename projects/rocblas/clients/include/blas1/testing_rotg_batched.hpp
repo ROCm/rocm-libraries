@@ -329,7 +329,10 @@ void testing_rotg_batched(const Arguments& arg)
         for(int iter = 0; iter < total_calls; iter++)
         {
             if(iter == number_cold_calls)
+            {
+                getFrequencyMonitor().start(stream);
                 gpu_time_used = get_time_us_sync(stream);
+            }
 
             DAPI_DISPATCH(rocblas_rotg_batched_fn,
                           (handle,
@@ -340,6 +343,7 @@ void testing_rotg_batched(const Arguments& arg)
                            batch_count));
         }
         gpu_time_used = get_time_us_sync(stream) - gpu_time_used;
+        getFrequencyMonitor().stop();
 
         ArgumentModel<e_batch_count>{}.log_args<T>(rocblas_cout,
                                                    arg,

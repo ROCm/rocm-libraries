@@ -4,7 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
-#include <hipdnn_data_sdk/types/Bfloat16.hpp>
+#include <functional>
+#include <numeric>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -16,6 +17,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
@@ -23,8 +25,6 @@
 #include "ConvolutionWrwGraphTestUtils.hpp"
 #include "RaggedGraphTestUtils.hpp"
 #include "harness/gpu-graph-executor/detail/GpuConvolutionWrwPlan.hpp"
-#include "harness/gpu-graph-executor/detail/GpuConvolutionWrwSignatureKey.hpp"
-#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_data_sdk::utilities;
@@ -36,14 +36,15 @@ using namespace hipdnn_gpu_ref::common::gpu_fp_reference_tensor;
 namespace
 {
 
+constexpr int64_t X_UID = 10;
+constexpr int64_t DY_UID = 11;
+constexpr int64_t DW_UID = 12;
+
 inline flatbuffers::FlatBufferBuilder
     createCustomConvWrwGraph(hipdnn_flatbuffers_sdk::data_objects::DataType inputDataType
                              = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
                              hipdnn_flatbuffers_sdk::data_objects::DataType outputDataType
-                             = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-                             int64_t xUid = 10,
-                             int64_t dyUid = 11,
-                             int64_t dwUid = 12)
+                             = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
 {
     const std::vector<int64_t> xDims = {4, 4, 4, 4};
     const std::vector<int64_t> xStrides = {64, 16, 4, 1};
@@ -52,9 +53,9 @@ inline flatbuffers::FlatBufferBuilder
     const std::vector<int64_t> dyDims = {4, 4, 4, 4};
     const std::vector<int64_t> dyStrides = {64, 16, 4, 1};
 
-    return createConvWrwGraph(xUid,
-                              dyUid,
-                              dwUid,
+    return createConvWrwGraph(X_UID,
+                              DY_UID,
+                              DW_UID,
                               xDims,
                               dyDims,
                               dwDims,
@@ -68,7 +69,9 @@ inline flatbuffers::FlatBufferBuilder
                               outputDataType);
 }
 
-template <typename XType, typename DyType, typename DwType, typename ComputeType>
+// Runs the GPU plan and the CPU reference executor on one graph from the same random operands
+// and compares dw element-wise. The node's compute type is FLOAT.
+template <typename XType, typename DyType, typename DwType>
 void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                                const std::vector<int64_t>& dyDims,
                                const std::vector<int64_t>& dwDims,
@@ -77,21 +80,21 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                                const std::vector<int64_t>& dilation,
                                const std::vector<int64_t>& postPaddingOverride = {})
 {
-    constexpr int64_t X_UID = 1;
-    constexpr int64_t DY_UID = 2;
-    constexpr int64_t DW_UID = 3;
+    constexpr int64_t PLAN_X_UID = 1;
+    constexpr int64_t PLAN_DY_UID = 2;
+    constexpr int64_t PLAN_DW_UID = 3;
 
-    auto xStrides = generateStrides(xDims);
-    auto dyStrides = generateStrides(dyDims);
-    auto dwStrides = generateStrides(dwDims);
+    const auto xStrides = generateStrides(xDims);
+    const auto dyStrides = generateStrides(dyDims);
+    const auto dwStrides = generateStrides(dwDims);
 
     // An empty override means symmetric padding.
     const auto& postPadding = postPaddingOverride.empty() ? padding : postPaddingOverride;
 
-    auto graphBuilder
-        = createConvWrwGraphWithPadding(X_UID,
-                                        DY_UID,
-                                        DW_UID,
+    const auto graphBuilder
+        = createConvWrwGraphWithPadding(PLAN_X_UID,
+                                        PLAN_DY_UID,
+                                        PLAN_DW_UID,
                                         xDims,
                                         dyDims,
                                         dwDims,
@@ -105,7 +108,7 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                                         hipdnn_test_sdk::utilities::nativeTypeToDataType<XType>(),
                                         hipdnn_test_sdk::utilities::nativeTypeToDataType<DwType>());
 
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
     const auto* nodeAttributes = graphWrap.getNode(0).attributes_as_ConvolutionWrwAttributes();
@@ -120,14 +123,14 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
                                        dilation,
                                        ConvMode::CROSS_CORRELATION);
 
-    GpuConvolutionWrwPlan<XType, DyType, DwType, ComputeType> patient(std::move(params));
+    GpuConvolutionWrwPlan patient(std::move(params));
 
-    auto xCount = std::accumulate(
-        xDims.begin(), xDims.end(), static_cast<size_t>(1), std::multiplies<size_t>());
-    auto dyCount = std::accumulate(
-        dyDims.begin(), dyDims.end(), static_cast<size_t>(1), std::multiplies<size_t>());
-    auto dwCount = std::accumulate(
-        dwDims.begin(), dwDims.end(), static_cast<size_t>(1), std::multiplies<size_t>());
+    const auto xCount = static_cast<size_t>(
+        std::accumulate(xDims.begin(), xDims.end(), int64_t{1}, std::multiplies<>()));
+    const auto dyCount = static_cast<size_t>(
+        std::accumulate(dyDims.begin(), dyDims.end(), int64_t{1}, std::multiplies<>()));
+    const auto dwCount = static_cast<size_t>(
+        std::accumulate(dwDims.begin(), dwDims.end(), int64_t{1}, std::multiplies<>()));
 
     // Prepare CPU tensors and fill with random data
     hipdnn_data_sdk::utilities::Tensor<XType> cpuX(xDims, xStrides);
@@ -153,9 +156,9 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
 
     // Execute GPU plan
     std::unordered_map<int64_t, void*> variantPack;
-    variantPack[X_UID] = dX.get();
-    variantPack[DY_UID] = dDy.get();
-    variantPack[DW_UID] = dDw.get();
+    variantPack[PLAN_X_UID] = dX.get();
+    variantPack[PLAN_DY_UID] = dDy.get();
+    variantPack[PLAN_DW_UID] = dDw.get();
 
     patient.execute(variantPack);
 
@@ -167,9 +170,9 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
 
     // Run CPU reference executor with host pointers (same graph)
     std::unordered_map<int64_t, void*> cpuVariantPack;
-    cpuVariantPack[X_UID] = cpuX.rawHostData();
-    cpuVariantPack[DY_UID] = cpuDy.rawHostData();
-    cpuVariantPack[DW_UID] = cpuDw.rawHostData();
+    cpuVariantPack[PLAN_X_UID] = cpuX.rawHostData();
+    cpuVariantPack[PLAN_DY_UID] = cpuDy.rawHostData();
+    cpuVariantPack[PLAN_DW_UID] = cpuDw.rawHostData();
 
     hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor cpuExecutor;
     cpuExecutor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), cpuVariantPack);
@@ -189,221 +192,74 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
 
 TEST(TestGpuConvolutionWrwPlanBuilder, PlanConstruction)
 {
-    auto graphBuilder = createCustomConvWrwGraph();
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphBuilder = createCustomConvWrwGraph();
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionWrwPlanBuilder patient;
 
-    auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
+    const auto builtPlan = patient.buildNodePlan(graphWrap, graphWrap.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuConvolutionWrwPlan<float, float, float, float>*>(builtPlan.get())
-          != nullptr;
+    const bool result = dynamic_cast<GpuConvolutionWrwPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
 TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicable)
 {
-    auto graphBuilder = createCustomConvWrwGraph();
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto graphBuilder = createCustomConvWrwGraph();
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuConvolutionWrwPlanBuilder patient;
 
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // Half builder should not be applicable for a float graph
-    const GpuConvolutionWrwPlanBuilder<DataType::HALF,
-                                       DataType::HALF,
-                                       DataType::HALF,
-                                       DataType::FLOAT>
-        halfPlanBuilder;
-
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    // Operand types differing from each other are inside acceptsConvolutionWrw.
+    const auto mixedGraph = createCustomConvWrwGraph(DataType::HALF, DataType::FLOAT);
+    const auto mixedWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        mixedGraph.GetBufferPointer(), mixedGraph.GetSize());
+    EXPECT_TRUE(patient.isApplicable(mixedWrap.getNode(0), mixedWrap.getTensorMap()));
 
     // Missing tensor should return false
     auto tensorMapCopy = graphWrap.getTensorMap();
-    tensorMapCopy.erase(11); // DY_UID
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graphWrap.getNode(0), tensorMapCopy));
+    tensorMapCopy.erase(DY_UID);
+    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
 }
 
 TEST(TestGpuConvolutionWrwPlanBuilder, IsNotApplicableForRaggedTensors)
 {
-    auto graphBuilder = createCustomConvWrwGraph();
+    const auto graphBuilder = createCustomConvWrwGraph();
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        floatPlanBuilder;
+    const GpuConvolutionWrwPlanBuilder patient;
 
-    auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-    ASSERT_TRUE(floatPlanBuilder.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
+    ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
 
     auto ragged = markFirstTensorRagged(graphBuilder.GetBufferPointer());
-    auto raggedWrap
+    const auto raggedWrap
         = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
+    EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
 }
 
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenXTypeMismatched)
+TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenOperandTypeOutsideRule)
 {
-    auto graphBuilder = createCustomConvWrwGraph(DataType::HALF, DataType::FLOAT);
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenDyTypeMismatched)
-{
-    constexpr int64_t X_UID = 10;
-    constexpr int64_t DY_UID = 11;
-    constexpr int64_t DW_UID = 12;
-
-    const std::vector<int64_t> xDims = {4, 4, 4, 4};
-    const std::vector<int64_t> xStrides = {64, 16, 4, 1};
-    const std::vector<int64_t> dyDims = {4, 4, 4, 4};
-    const std::vector<int64_t> dyStrides = {64, 16, 4, 1};
-    const std::vector<int64_t> dwDims = {4, 4, 1, 1};
-    const std::vector<int64_t> dwStrides = {4, 1, 1, 1};
-
-    flatbuffers::FlatBufferBuilder builder;
-    std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
-        tensors;
-
-    tensors.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder,
-        X_UID,
-        "x",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        &xStrides,
-        &xDims));
-    tensors.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder,
-        DY_UID,
-        "dy",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::HALF,
-        &dyStrides,
-        &dyDims));
-    tensors.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder,
-        DW_UID,
-        "dw",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        &dwStrides,
-        &dwDims));
-
-    const std::vector<int64_t> padding = {0, 0};
-    const std::vector<int64_t> stride = {1, 1};
-    const std::vector<int64_t> dilation = {1, 1};
-    auto convWrwAttrs = hipdnn_flatbuffers_sdk::data_objects::CreateConvolutionWrwAttributesDirect(
-        builder,
-        X_UID,
-        DY_UID,
-        DW_UID,
-        &padding,
-        &padding,
-        &stride,
-        &dilation,
-        hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION);
-
-    std::vector<flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
-    nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
-        builder,
-        "conv_wrw_node",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::NodeAttributes::ConvolutionWrwAttributes,
-        convWrwAttrs.Union()));
-
-    auto graph = hipdnn_flatbuffers_sdk::data_objects::CreateGraphDirect(
-        builder,
-        "ConvWrwTestGraph",
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
-        &tensors,
-        &nodes);
-    builder.Finish(graph);
-
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenDwTypeMismatched)
-{
-    auto graphBuilder = createCustomConvWrwGraph(DataType::FLOAT, DataType::HALF);
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenComputeTypeMismatched)
-{
-    auto graphBuilder = createCustomConvWrwGraph();
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::HALF>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenOnlyOneOperandTypeDiffers)
-{
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionWrwPlanBuilder patient;
 
     // Each operand is changed on its own, so every per-operand type check is isolated.
     for(const auto& [name, uid] :
-        std::vector<std::pair<const char*, int64_t>>{{"x", 10}, {"dy", 11}, {"dw", 12}})
+        std::vector<std::pair<const char*, int64_t>>{{"x", X_UID}, {"dy", DY_UID}, {"dw", DW_UID}})
     {
         SCOPED_TRACE(name);
+        // NOLINTBEGIN(misc-const-correctness) written through const_cast below
         auto graphBuilder = createCustomConvWrwGraph();
         auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        // NOLINTEND(misc-const-correctness)
         ASSERT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
         auto* tensor = const_cast<TensorAttributes*>(graphWrap.getTensorMap().at(uid));
-        ASSERT_TRUE(tensor->mutate_data_type(DataType::HALF));
+        ASSERT_TRUE(tensor->mutate_data_type(DataType::INT8));
 
         EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
     }
@@ -411,18 +267,14 @@ TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenOnlyOneOperandTypeDi
 
 TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenOperandIsRuntimePassByValue)
 {
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionWrwPlanBuilder patient;
 
     for(const auto& [name, uid] :
-        std::vector<std::pair<const char*, int64_t>>{{"x", 10}, {"dy", 11}, {"dw", 12}})
+        std::vector<std::pair<const char*, int64_t>>{{"x", X_UID}, {"dy", DY_UID}, {"dw", DW_UID}})
     {
         SCOPED_TRACE(name);
-        auto graphBuilder = createCustomConvWrwGraph();
-        auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        const auto graphBuilder = createCustomConvWrwGraph();
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
             graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
         ASSERT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
@@ -449,181 +301,54 @@ TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenOperandIsRuntimePass
 
 TEST(TestGpuConvolutionWrwPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionWrwPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graphWrap, graphWrap.getNode(0)), std::runtime_error);
 }
 
 TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableReturnsFalseForWrongAttributesType)
 {
-    auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+    const auto builder = hipdnn_test_sdk::utilities::createValidConvFwdGraph();
+    const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionWrwPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenXTensorMissing)
+TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenTensorMissing)
 {
-    constexpr int64_t X_UID = 10;
-    auto graphBuilder = createCustomConvWrwGraph(DataType::FLOAT, DataType::FLOAT, X_UID);
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    const GpuConvolutionWrwPlanBuilder patient;
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    for(const auto& [name, uid] :
+        std::vector<std::pair<const char*, int64_t>>{{"x", X_UID}, {"dy", DY_UID}, {"dw", DW_UID}})
+    {
+        SCOPED_TRACE(name);
+        const auto graphBuilder = createCustomConvWrwGraph();
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
 
-    auto tensorMapCopy = graphWrap.getTensorMap();
-    tensorMapCopy.erase(X_UID);
+        auto tensorMapCopy = graphWrap.getTensorMap();
+        tensorMapCopy.erase(uid);
 
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenDyTensorMissing)
-{
-    constexpr int64_t DY_UID = 11;
-    auto graphBuilder = createCustomConvWrwGraph(DataType::FLOAT, DataType::FLOAT, 10, DY_UID);
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
-
-    auto tensorMapCopy = graphWrap.getTensorMap();
-    tensorMapCopy.erase(DY_UID);
-
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, IsApplicableFalseWhenDwTensorMissing)
-{
-    constexpr int64_t DW_UID = 12;
-    auto graphBuilder = createCustomConvWrwGraph(DataType::FLOAT, DataType::FLOAT, 10, 11, DW_UID);
-    auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
-
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
-
-    auto tensorMapCopy = graphWrap.getTensorMap();
-    tensorMapCopy.erase(DW_UID);
-
-    EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
-}
-
-TEST(TestGpuConvolutionWrwPlanBuilder, UnregisteredSignatureThrows)
-{
-    GpuPlanBuilderRegistry registry;
-
-    // INT8 is not in the registered signatures for convolution wrw
-    const GpuConvolutionWrwSignatureKey unregisteredKey{
-        DataType::INT8, DataType::INT8, DataType::INT8, DataType::FLOAT};
-
-    EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
-}
-
-// ============================================================================
-// FP32 plan execution tests
-// ============================================================================
-
-TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlan)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
-}
-
-TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanMultiChannel)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 3, 8, 8}, {1, 6, 8, 8}, {6, 3, 3, 3}, {1, 1}, {1, 1}, {1, 1});
-}
-
-TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanStride2)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 1, 8, 8}, {1, 2, 3, 3}, {2, 1, 3, 3}, {0, 0}, {2, 2}, {1, 1});
-}
-
-TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanDilation)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 2, 6, 6}, {1, 3, 4, 4}, {3, 2, 3, 3}, {1, 1}, {1, 1}, {2, 2});
-}
-
-TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanAsymmetricPadding)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<float, float, float, float>(
-        {1, 2, 6, 6}, {1, 3, 6, 5}, {3, 2, 3, 3}, {2, 0}, {1, 1}, {1, 1}, {0, 1});
-}
-
-// ============================================================================
-// FP16 plan execution tests
-// ============================================================================
-
-TEST(TestGpuConvolutionWrwPlanDeviceFp16, ExecutePlan)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<half, half, half, float>(
-        {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
-}
-
-// ============================================================================
-// BF16 plan execution tests
-// ============================================================================
-
-TEST(TestGpuConvolutionWrwPlanDeviceBfp16, ExecutePlan)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runWrwPlanExecuteVsCpuRef<bfloat16, bfloat16, bfloat16, float>(
-        {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), tensorMapCopy));
+    }
 }
 
 TEST(TestGpuConvolutionWrwPlanBuilder, IsNotApplicableForConvolutionMode)
 {
+    // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto graphBuilder = createCustomConvWrwGraph();
     auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    // NOLINTEND(misc-const-correctness)
 
-    const GpuConvolutionWrwPlanBuilder<DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT,
-                                       DataType::FLOAT>
-        patient;
+    const GpuConvolutionWrwPlanBuilder patient;
 
     EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
@@ -636,16 +361,47 @@ TEST(TestGpuConvolutionWrwPlanBuilder, IsNotApplicableForConvolutionMode)
     EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 }
 
-TEST(TestGpuConvolutionWrwPlanBuilder, PureReducedPrecisionComputeSignatureThrows)
+// ============================================================================
+// FP32 plan execution tests. Other type combinations, and the node's compute type, are
+// checked against the CPU executor in TestGpuConvolutionWrwDataTypeParity.cpp.
+// ============================================================================
+
+TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlan)
 {
-    GpuPlanBuilderRegistry registry;
+    SKIP_IF_NO_DEVICES();
 
-    // Reduced-precision compute would accumulate in 16 bits, so it is not registered.
-    const GpuConvolutionWrwSignatureKey halfKey{
-        DataType::HALF, DataType::HALF, DataType::HALF, DataType::HALF};
-    const GpuConvolutionWrwSignatureKey bfloat16Key{
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16};
+    runWrwPlanExecuteVsCpuRef<float, float, float>(
+        {1, 1, 4, 4}, {1, 1, 2, 2}, {1, 1, 3, 3}, {0, 0}, {1, 1}, {1, 1});
+}
 
-    EXPECT_THROW(registry.getPlanBuilder(halfKey), std::runtime_error);
-    EXPECT_THROW(registry.getPlanBuilder(bfloat16Key), std::runtime_error);
+TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanMultiChannel)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runWrwPlanExecuteVsCpuRef<float, float, float>(
+        {1, 3, 8, 8}, {1, 6, 8, 8}, {6, 3, 3, 3}, {1, 1}, {1, 1}, {1, 1});
+}
+
+TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanStride2)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runWrwPlanExecuteVsCpuRef<float, float, float>(
+        {1, 1, 8, 8}, {1, 2, 3, 3}, {2, 1, 3, 3}, {0, 0}, {2, 2}, {1, 1});
+}
+
+TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanDilation)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runWrwPlanExecuteVsCpuRef<float, float, float>(
+        {1, 2, 6, 6}, {1, 3, 4, 4}, {3, 2, 3, 3}, {1, 1}, {1, 1}, {2, 2});
+}
+
+TEST(TestGpuConvolutionWrwPlanDevice, ExecutePlanAsymmetricPadding)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runWrwPlanExecuteVsCpuRef<float, float, float>(
+        {1, 2, 6, 6}, {1, 3, 6, 5}, {3, 2, 3, 3}, {2, 0}, {1, 1}, {1, 1}, {0, 1});
 }

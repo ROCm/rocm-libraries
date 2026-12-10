@@ -3,6 +3,8 @@
 
 // Ragged SDPA graphs that no native ragged plan accepts (backward, or a forward with a bias) run
 // through the ragged-as-dense rewrite in both executors; the GPU result must equal the CPU one.
+// The registry and executor routing between the dense, native ragged and rewritten paths is
+// checked here too.
 
 #include <gtest/gtest.h>
 
@@ -12,15 +14,25 @@
 #include <cstring>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/FloatOperandTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLayoutTestSupport.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedSdpaDensifyTestGraphs.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
+#include "SdpaFwdGraphTestUtils.hpp"
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
+#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
+#include "harness/gpu-graph-executor/detail/GpuSdpaFwdPlan.hpp"
+#include "harness/gpu-graph-executor/detail/GpuSdpaRaggedFwdPlan.hpp"
 
 using namespace hipdnn_test_sdk::utilities::ragged_densify_test;
 using hipdnn_test_sdk::utilities::ragged_layout_test::stridedAuxBuffer;
@@ -134,7 +146,7 @@ std::vector<uint8_t> withSeqLens(const std::vector<uint8_t>& graph)
 std::vector<uint8_t> withAuxStrides(const std::vector<uint8_t>& graph, int64_t stride)
 {
     return editGraph(graph, [&](GraphT& g) {
-        for(auto& attrs : g.tensors)
+        for(const auto& attrs : g.tensors)
         {
             if(attrs->uid == Q_OFFSETS || attrs->uid == KV_OFFSETS || attrs->uid == SEQ_Q
                || attrs->uid == SEQ_KV)
@@ -143,6 +155,57 @@ std::vector<uint8_t> withAuxStrides(const std::vector<uint8_t>& graph, int64_t s
             }
         }
     });
+}
+
+constexpr int64_t ROUTE_Q_UID = 10;
+constexpr int64_t ROUTE_K_UID = 11;
+constexpr int64_t ROUTE_V_UID = 12;
+constexpr int64_t ROUTE_O_UID = 13;
+constexpr int64_t ROUTE_OFFSET_Q_UID = 20;
+constexpr int64_t ROUTE_OFFSET_KV_UID = 21;
+constexpr int64_t ROUTE_DESCALE_Q_UID = 30;
+constexpr int64_t ROUTE_DESCALE_K_UID = 31;
+constexpr int64_t ROUTE_DESCALE_V_UID = 32;
+
+// One ragged batch. Only dtypes and ragged_offset matter for routing, not the shape.
+const std::vector<int64_t> ROUTE_DIMS = hipdnn_test_sdk::utilities::raggedDims(1, 8, 2, 16);
+
+const hipdnn_integration_tests::gpu_graph_executor::detail::GpuOperationSignatureKey DENSE_SDPA_KEY{
+    NodeAttributes::SdpaAttributes};
+const hipdnn_integration_tests::gpu_graph_executor::detail::GpuOperationSignatureKey
+    RAGGED_SDPA_KEY{NodeAttributes::SdpaAttributes,
+                    hipdnn_integration_tests::gpu_graph_executor::detail::GpuPlanVariant::RAGGED};
+
+// The registry GpuReferenceGraphExecutor looks nodes up in must hold the native ragged builder
+// under the ragged key. Returns whether that builder takes the graph's node. isApplicable alone
+// cannot show the routing: a ragged node the ragged plan declines still runs through the
+// executor's dense rewrite.
+bool raggedKeyedBuilderTakesNode(const std::vector<uint8_t>& graph)
+{
+    using namespace hipdnn_integration_tests::gpu_graph_executor::detail;
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrap(graph.data(),
+                                                                               graph.size());
+    const GpuPlanBuilderRegistry registry;
+    const auto& builder = registry.getPlanBuilder(RAGGED_SDPA_KEY);
+    EXPECT_NE(dynamic_cast<const GpuSdpaRaggedFwdPlanBuilder*>(&builder), nullptr);
+    return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
+}
+
+// Whether the builder under the plain (dense) key takes the graph's node.
+bool denseKeyedBuilderTakesNode(const std::vector<uint8_t>& graph)
+{
+    using namespace hipdnn_integration_tests::gpu_graph_executor::detail;
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graphWrap(graph.data(),
+                                                                               graph.size());
+    const GpuPlanBuilderRegistry registry;
+    const auto& builder = registry.getPlanBuilder(DENSE_SDPA_KEY);
+    EXPECT_NE(dynamic_cast<const GpuSdpaFwdPlanBuilder*>(&builder), nullptr);
+    return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
+}
+
+std::vector<uint8_t> toBytes(const flatbuffers::FlatBufferBuilder& builder)
+{
+    return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
 }
 
 } // namespace
@@ -310,10 +373,174 @@ TEST(TestGpuRaggedSdpaDensifyDevice, AuxOffTheBatchAxisIsNotApplicable)
         });
     };
     hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor gpu;
-    auto applicable
+    const auto applicable
         = [&](std::vector<uint8_t> graph) { return gpu.isApplicable(graph.data(), graph.size()); };
     const auto withLens = withSeqLens(raggedGraph(false, true));
     EXPECT_TRUE(applicable(withLens));
     EXPECT_FALSE(applicable(reshape(withLens, SEQ_Q, B)));
     EXPECT_FALSE(applicable(reshape(raggedGraph(false, true), Q_OFFSETS, B + 1)));
+}
+
+// A ragged node is taken by the native ragged plan under the ragged key and by no dense plan; a
+// dense node is the other way round. The executor accepts both.
+TEST(TestGpuRaggedSdpaDensify, RegistryRoutesRaggedAndDenseNodesToTheirOwnPlan)
+{
+    auto ragged = raggedGraph(false, false, true, DataType::BFLOAT16);
+    EXPECT_TRUE(raggedKeyedBuilderTakesNode(ragged));
+    EXPECT_FALSE(denseKeyedBuilderTakesNode(ragged));
+
+    // Same shape and dtype but no ragged_offset: a dense node.
+    auto dense
+        = toBytes(hipdnn_integration_tests::test_utils::createSdpaFwdGraph(ROUTE_Q_UID,
+                                                                           ROUTE_K_UID,
+                                                                           ROUTE_V_UID,
+                                                                           ROUTE_O_UID,
+                                                                           ROUTE_DIMS,
+                                                                           ROUTE_DIMS,
+                                                                           ROUTE_DIMS,
+                                                                           ROUTE_DIMS,
+                                                                           DataType::BFLOAT16));
+    EXPECT_TRUE(denseKeyedBuilderTakesNode(dense));
+    EXPECT_FALSE(raggedKeyedBuilderTakesNode(dense));
+
+    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+    EXPECT_TRUE(executor.isApplicable(ragged.data(), ragged.size()));
+    EXPECT_TRUE(executor.isApplicable(dense.data(), dense.size()));
+}
+
+// Dense Q with ragged K/V/O fits neither plan, and the dense rewrite has no lengths for it. The
+// dense plan must not run it, or it would read packed data as dense.
+TEST(TestGpuRaggedSdpaDensify, ExecutorDeclinesPartlyRaggedNode)
+{
+    const auto raggedBf16 = raggedGraph(false, false, true, DataType::BFLOAT16);
+    auto partlyRagged = editGraph(raggedBf16, [](GraphT& g) {
+        tensorOf(g, Q).ragged_offset_tensor_uid = flatbuffers::nullopt;
+    });
+    EXPECT_FALSE(raggedKeyedBuilderTakesNode(partlyRagged));
+    EXPECT_FALSE(denseKeyedBuilderTakesNode(partlyRagged));
+
+    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+    EXPECT_FALSE(executor.isApplicable(partlyRagged.data(), partlyRagged.size()));
+}
+
+// fp8 Q/K/V with bf16 O and scalar descales is taken by the native ragged plan too.
+TEST(TestGpuRaggedSdpaDensify, Fp8RaggedNodeRoutesToNativeRaggedPlan)
+{
+    hipdnn_test_sdk::utilities::RaggedSdpaFwdGraphOptions options;
+    options.descaleQ = hipdnn_test_sdk::utilities::FloatOperandSpec{ROUTE_DESCALE_Q_UID};
+    options.descaleK = hipdnn_test_sdk::utilities::FloatOperandSpec{ROUTE_DESCALE_K_UID};
+    options.descaleV = hipdnn_test_sdk::utilities::FloatOperandSpec{ROUTE_DESCALE_V_UID};
+    options.oDataType = DataType::BFLOAT16;
+    auto fp8 = toBytes(hipdnn_test_sdk::utilities::createRaggedSdpaFwdGraph(ROUTE_Q_UID,
+                                                                            ROUTE_K_UID,
+                                                                            ROUTE_V_UID,
+                                                                            ROUTE_O_UID,
+                                                                            ROUTE_OFFSET_Q_UID,
+                                                                            ROUTE_OFFSET_KV_UID,
+                                                                            /*batch=*/1,
+                                                                            ROUTE_DIMS,
+                                                                            ROUTE_DIMS,
+                                                                            ROUTE_DIMS,
+                                                                            ROUTE_DIMS,
+                                                                            DataType::FP8_E4M3,
+                                                                            options));
+    EXPECT_TRUE(raggedKeyedBuilderTakesNode(fp8));
+    EXPECT_FALSE(denseKeyedBuilderTakesNode(fp8));
+
+    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+    EXPECT_TRUE(executor.isApplicable(fp8.data(), fp8.size()));
+}
+
+// The executor end to end on a bf16 ragged graph the native ragged plan takes, against the same
+// graph with an all-zero bias, which the native plan declines, so it runs through the dense
+// rewrite. The two paths must agree.
+TEST(TestGpuRaggedSdpaDensifyDevice, ExecutorRaggedBf16PlanEqualsZeroBiasRewrite)
+{
+    SKIP_IF_NO_DEVICES();
+    using hipdnn_data_sdk::types::bfloat16;
+
+    const auto bf16Tensor = [](const std::vector<float>& values) {
+        Tensor<bfloat16> t({static_cast<int64_t>(values.size())});
+        auto* host = t.memory().hostData();
+        for(size_t i = 0; i < values.size(); ++i)
+        {
+            host[i] = static_cast<bfloat16>(values[i]);
+        }
+        return t;
+    };
+    const auto intTensor = [](const std::vector<int32_t>& values) {
+        Tensor<int32_t> t({static_cast<int64_t>(values.size())});
+        auto* host = t.memory().hostData();
+        for(size_t i = 0; i < values.size(); ++i)
+        {
+            host[i] = values[i];
+        }
+        return t;
+    };
+    constexpr int64_t TOKENS_Q = 10;
+    constexpr int64_t TOKENS_KV = 13;
+    auto q = bf16Tensor(packedValues(TOKENS_Q, H * D, 61));
+    auto k = bf16Tensor(packedValues(TOKENS_KV, H * D, 62));
+    auto v = bf16Tensor(packedValues(TOKENS_KV, H * D, 63));
+    auto qOffsets = intTensor(Q_TOKENS);
+    auto kvOffsets = intTensor(KV_TOKENS);
+    Tensor<float> zeroBias({SQ * SKV});
+    zeroBias.fillWithValue(0.0F);
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const auto run = [&](bool bias) {
+        auto graph = raggedGraph(false, bias, /*ragged=*/true, DataType::BFLOAT16);
+        // The bias-free graph is the native plan's; the bias makes the plan decline it.
+        EXPECT_EQ(raggedKeyedBuilderTakesNode(graph), !bias);
+        Tensor<bfloat16> o({TOKENS_Q * H * D});
+        Tensor<float> lse({TOKENS_Q * H});
+        o.fillWithValue(static_cast<bfloat16>(nan));
+        lse.fillWithValue(nan);
+        std::unordered_map<int64_t, void*> pack = {{Q, q.memory().deviceData()},
+                                                   {K, k.memory().deviceData()},
+                                                   {V, v.memory().deviceData()},
+                                                   {O, o.memory().deviceData()},
+                                                   {STATS, lse.memory().deviceData()},
+                                                   {Q_OFFSETS, qOffsets.memory().deviceData()},
+                                                   {KV_OFFSETS, kvOffsets.memory().deviceData()}};
+        if(bias)
+        {
+            pack[BIAS] = zeroBias.memory().deviceData();
+        }
+        hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+        EXPECT_TRUE(executor.isApplicable(graph.data(), graph.size()));
+        executor.execute(graph.data(), graph.size(), pack);
+        o.memory().markDeviceModified();
+        lse.memory().markDeviceModified();
+        std::vector<float> oHost(static_cast<size_t>(TOKENS_Q * H * D));
+        for(size_t i = 0; i < oHost.size(); ++i)
+        {
+            oHost[i] = static_cast<float>(o.memory().hostData()[i]);
+        }
+        const std::vector<float> lseHost(lse.memory().hostData(),
+                                         lse.memory().hostData() + TOKENS_Q * H);
+        return std::make_pair(oHost, lseHost);
+    };
+    const auto native = run(false);
+    const auto rewritten = run(true);
+
+    // Both arms compute in float and round O to bf16, so they may differ by one bf16 step.
+    for(size_t i = 0; i < native.first.size(); ++i)
+    {
+        ASSERT_FALSE(std::isnan(native.first[i])) << "native plan left O element " << i;
+        EXPECT_NEAR(native.first[i], rewritten.first[i], 0.0078125F) << "O element " << i;
+    }
+    for(size_t i = 0; i < native.second.size(); ++i)
+    {
+        ASSERT_FALSE(std::isnan(native.second[i])) << "native plan left LSE element " << i;
+        // A dead row's LSE is -inf on both sides (SEM-010); infinities compare exactly.
+        if(std::isinf(native.second[i]))
+        {
+            EXPECT_EQ(native.second[i], rewritten.second[i]) << "LSE element " << i;
+        }
+        else
+        {
+            EXPECT_NEAR(native.second[i], rewritten.second[i], 1e-5F) << "LSE element " << i;
+        }
+    }
 }

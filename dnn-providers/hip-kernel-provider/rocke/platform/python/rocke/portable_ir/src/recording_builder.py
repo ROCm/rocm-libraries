@@ -8,7 +8,7 @@ a recipe (schema ``rocke.recipe/v1``) *as the kernel is built*. Any production
 ``build_*`` records with zero changes -- helpers, closures, dataclasses, and
 descriptor math execute normally; only their emitted ops are captured.
 
-This is Step 1 of ``dsl_docs/architecture/portable_ir_scaling_plan.md``: the
+This is Step 1 of ``portable_ir/portable_ir_scaling_plan.md``: the
 universal "record" path (the recorded recipe is concrete / per-shape, == portable
 IR). Rolling builds on top of it.
 
@@ -85,21 +85,18 @@ def _result_fields(op: Op) -> Dict[str, Any]:
     }
 
 
-# The refusal for an scf.if_else that yields values. Its results' types live
-# only on the op (an scf.for's come from its iter inits), and the recipe's
-# scf_if_else carries none, so a recorded one would replay with its results
-# unbound. The C recipe VM (recipe_vm.cpp) and the IR JSON importer
-# (ir_import_json.cpp) refuse one with the same text.
-IF_ELSE_RESULTS_UNSUPPORTED = (
-    "portable IR does not support an scf.if_else with results; "
-    "lower the kernel directly"
-)
-
-
-def refuse_if_else_results(op: Op) -> None:
-    """Refuse recording the ``scf.if_else`` ``op`` when it yields values."""
-    if op.results:
-        raise NotImplementedError(IF_ELSE_RESULTS_UNSUPPORTED)
+def if_else_result_fields(op: Op) -> Dict[str, Any]:
+    """The ``results`` of the recipe's ``scf_if_else`` for the ``scf.if_else``
+    ``op``: one ``{"bind", "type"}`` per value it yields, or nothing when it
+    yields none. The types live only on the op (an scf.for's come from its iter
+    inits), so the recipe carries them for the C recipe VM to build the op."""
+    if not op.results:
+        return {}
+    return {
+        "results": [
+            {"bind": _reg(r), "type": _type_to_json(r.type)} for r in op.results
+        ]
+    }
 
 
 def shallow_instr(op: Op) -> Tuple[Dict[str, Any], List[List]]:
@@ -143,7 +140,6 @@ def shallow_instr(op: Op) -> Tuple[Dict[str, Any], List[List]]:
         # at one block. A distinct recipe op rather than scf_if + "else": an
         # engine that predates it must refuse the recipe, not silently drop the
         # else arm (older VMs ignore unknown keys on scf_if).
-        refuse_if_else_results(op)
         t_body: List = []
         e_body: List = []
         instr = {
@@ -151,6 +147,7 @@ def shallow_instr(op: Op) -> Tuple[Dict[str, Any], List[List]]:
             "cond": _reg(op.operands[0]),
             "then": t_body,
             "else": e_body,
+            **if_else_result_fields(op),
         }
         return instr, [t_body, e_body]
     if op.name == "cf.return":
