@@ -1107,14 +1107,14 @@ TEST(TestCoreOpDynamicTolerance, PointwiseValidInputsMatchSdkAcrossRemainingMode
     constexpr int64_t IN1_UID = 1;
     constexpr int64_t OUT_UID = 2;
 
-    const auto buildModeledPointwise = [](PointwiseMode mode,
-                                          bool hasIn1,
-                                          flatbuffers::Optional<float> eluAlpha
-                                          = flatbuffers::nullopt,
-                                          flatbuffers::Optional<float> softplusBeta
-                                          = flatbuffers::nullopt,
-                                          flatbuffers::Optional<float> swishBeta
-                                          = flatbuffers::nullopt) {
+    const auto buildModeledPointwise = [=](PointwiseMode mode,
+                                           bool hasIn1,
+                                           flatbuffers::Optional<float> eluAlpha
+                                           = flatbuffers::nullopt,
+                                           flatbuffers::Optional<float> softplusBeta
+                                           = flatbuffers::nullopt,
+                                           flatbuffers::Optional<float> swishBeta
+                                           = flatbuffers::nullopt) {
         flatbuffers::FlatBufferBuilder b;
         const std::vector<int64_t> dims = {2, 8};
         const std::vector<int64_t> ones = {1, 1};

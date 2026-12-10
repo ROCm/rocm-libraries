@@ -1450,7 +1450,7 @@ TEST(TestSdpaDynamicTolerance, ExplicitDropoutMaskAndScaleModulateForwardAndBack
     const tol::InputMomentsLookup maskLookup = [](int64_t uid) -> std::optional<tol::InputMoments> {
         if(uid == 10)
         {
-            return tol::recipeMoments(FillRecipe::values({1.0f, 0.0f}));
+            return tol::recipeMoments(FillRecipe::values(std::vector<double>{1.0, 0.0}));
         }
         return freeUnitMoments();
     };

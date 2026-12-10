@@ -796,7 +796,8 @@ TEST(TestNormDynamicTolerance, BatchnormBackwardSavedVsRecomputedAndThreeNodeRel
         DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, flatbuffers::nullopt);
     const auto chainBf16Buf = buildBnInfReluBwdGraph(
         DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, flatbuffers::nullopt, true);
-    = buildBnInfReluBwdGraph(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, 2.5f);
+    const auto chainLeakyBuf
+        = buildBnInfReluBwdGraph(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, 2.5f);
 
     const fb::GraphWrapper chainFloatWrapper(chainFloatBuf.data(), chainFloatBuf.size());
     const fb::GraphWrapper chainBf16Wrapper(chainBf16Buf.data(), chainBf16Buf.size());

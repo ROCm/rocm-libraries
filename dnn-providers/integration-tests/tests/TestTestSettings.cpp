@@ -1983,40 +1983,44 @@ TEST(TestSettingsParser, EveryOpTableAndTypeKeepsItsOwnCoefficients)
             body += "lambda = " + std::to_string(next++) + "\n";
             body += "lambda_per_quartic_root_k = " + std::to_string(next++) + "\n";
             body += "lambda_max = " + std::to_string(next++) + "\n\n";
-            const TempTomlFile file("[meta]\nversion = 1\n\n" + body);
-            const TestSettings settings(file.path());
-
-            double expected = 1.0;
-            for(const auto kind : ALL_OP_KINDS)
-            {
-                for(const auto type : hipdnn_integration_tests::K_OP_TOLERANCE_TYPES)
-                {
-                    const auto c = settings.opToleranceCoefficients(kind, type, NO_ARCH);
-                    const bool expectsSummationOrder
-                        = (type == "float"
-                           && kind != hipdnn_integration_tests::OpToleranceKind::BATCHNORM_INF
-                           && kind != hipdnn_integration_tests::OpToleranceKind::POINTWISE);
-                    if(expectsSummationOrder)
-                    {
-                        ASSERT_TRUE(c.summationOrder.has_value()) << type;
-                        EXPECT_DOUBLE_EQ(*c.summationOrder, expected++) << type;
-                    }
-                    else
-                    {
-                        EXPECT_FALSE(c.summationOrder.has_value()) << type;
-                    }
-                    EXPECT_DOUBLE_EQ(*c.lambda, expected++) << type;
-                    ASSERT_TRUE(c.lambdaPerQuarticRootK.has_value()) << type;
-                    EXPECT_DOUBLE_EQ(*c.lambdaPerQuarticRootK, expected++) << type;
-                    ASSERT_TRUE(c.lambdaMax.has_value()) << type;
-                    EXPECT_DOUBLE_EQ(*c.lambdaMax, expected++) << type;
-                }
-            }
         }
+    }
 
-        TEST(TestSettingsParser, NewOpTableArchOverrideReplacesTypeTableWhole)
+    const TempTomlFile file("[meta]\nversion = 1\n\n" + body);
+    const TestSettings settings(file.path());
+
+    double expected = 1.0;
+    for(const auto kind : ALL_OP_KINDS)
+    {
+        for(const auto type : hipdnn_integration_tests::K_OP_TOLERANCE_TYPES)
         {
-            const TempTomlFile file(R"(
+            const auto c = settings.opToleranceCoefficients(kind, type, NO_ARCH);
+            const bool expectsSummationOrder
+                = (type == "float"
+                   && kind != hipdnn_integration_tests::OpToleranceKind::BATCHNORM_INF
+                   && kind != hipdnn_integration_tests::OpToleranceKind::POINTWISE);
+            if(expectsSummationOrder)
+            {
+                ASSERT_TRUE(c.summationOrder.has_value()) << type;
+                EXPECT_DOUBLE_EQ(*c.summationOrder, expected++) << type;
+            }
+            else
+            {
+                EXPECT_FALSE(c.summationOrder.has_value()) << type;
+            }
+            ASSERT_TRUE(c.lambda.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambda, expected++) << type;
+            ASSERT_TRUE(c.lambdaPerQuarticRootK.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambdaPerQuarticRootK, expected++) << type;
+            ASSERT_TRUE(c.lambdaMax.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambdaMax, expected++) << type;
+        }
+    }
+}
+
+TEST(TestSettingsParser, NewOpTableArchOverrideReplacesTypeTableWhole)
+{
+    const TempTomlFile file(R"(
 [meta]
 version = 1
 
@@ -2035,46 +2039,44 @@ lambda = 4.0
 lambda = 15.0
 lambda_max = 40.0
 )");
-            const TestSettings settings(file.path());
+    const TestSettings settings(file.path());
 
-            const auto matmul90a = settings.opToleranceCoefficients(
-                hipdnn_integration_tests::OpToleranceKind::MATMUL, "half", GFX90A);
-            ASSERT_TRUE(matmul90a.lambda.has_value());
-            EXPECT_DOUBLE_EQ(*matmul90a.lambda, 25.0);
-            EXPECT_FALSE(matmul90a.lambdaPerQuarticRootK.has_value());
-            EXPECT_FALSE(matmul90a.lambdaMax.has_value());
+    const auto matmul90a = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::MATMUL, "half", GFX90A);
+    ASSERT_TRUE(matmul90a.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*matmul90a.lambda, 25.0);
+    EXPECT_FALSE(matmul90a.lambdaPerQuarticRootK.has_value());
+    EXPECT_FALSE(matmul90a.lambdaMax.has_value());
 
-            const auto matmul942 = settings.opToleranceCoefficients(
-                hipdnn_integration_tests::OpToleranceKind::MATMUL, "half", GFX942);
-            ASSERT_TRUE(matmul942.lambda.has_value());
-            EXPECT_DOUBLE_EQ(*matmul942.lambda, 12.0);
-            ASSERT_TRUE(matmul942.lambdaPerQuarticRootK.has_value());
-            EXPECT_DOUBLE_EQ(*matmul942.lambdaPerQuarticRootK, 2.0);
-            ASSERT_TRUE(matmul942.lambdaMax.has_value());
-            EXPECT_DOUBLE_EQ(*matmul942.lambdaMax, 30.0);
+    const auto matmul942 = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::MATMUL, "half", GFX942);
+    ASSERT_TRUE(matmul942.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*matmul942.lambda, 12.0);
+    ASSERT_TRUE(matmul942.lambdaPerQuarticRootK.has_value());
+    EXPECT_DOUBLE_EQ(*matmul942.lambdaPerQuarticRootK, 2.0);
+    ASSERT_TRUE(matmul942.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*matmul942.lambdaMax, 30.0);
 
-            const auto sdpa90a = settings.opToleranceCoefficients(
-                hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "bfloat16", GFX90A);
-            ASSERT_TRUE(sdpa90a.lambda.has_value());
-            EXPECT_DOUBLE_EQ(*sdpa90a.lambda, 15.0);
-            ASSERT_TRUE(sdpa90a.lambdaMax.has_value());
-            EXPECT_DOUBLE_EQ(*sdpa90a.lambdaMax, 40.0);
-        }
+    const auto sdpa90a = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "bfloat16", GFX90A);
+    ASSERT_TRUE(sdpa90a.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*sdpa90a.lambda, 15.0);
+    ASSERT_TRUE(sdpa90a.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*sdpa90a.lambdaMax, 40.0);
+}
 
-        TEST(TestSettingsParser, NewOpTablesDetectArchCollisionsOnLoadAndLookup)
-        {
-            for(const char* section : {"matmul_tolerance.half", "sdpa_bwd_tolerance.bfloat16"})
-            {
-                const std::string body = "[" + std::string(section) + ".gfx9]\nlambda = 1.0\n\n["
-                                         + std::string(section) + ".gfx90a]\nlambda = 2.0\n";
-                const auto message = loadErrorOf(body);
-                EXPECT_NE(message.find(std::string(section) + ".gfx9]"), std::string::npos)
-                    << message;
-                EXPECT_NE(message.find(std::string(section) + ".gfx90a]"), std::string::npos)
-                    << message;
-            }
+TEST(TestSettingsParser, NewOpTablesDetectArchCollisionsOnLoadAndLookup)
+{
+    for(const char* section : {"matmul_tolerance.half", "sdpa_bwd_tolerance.bfloat16"})
+    {
+        const std::string body = "[" + std::string(section) + ".gfx9]\nlambda = 1.0\n\n["
+                                 + std::string(section) + ".gfx90a]\nlambda = 2.0\n";
+        const auto message = loadErrorOf(body);
+        EXPECT_NE(message.find(std::string(section) + ".gfx9]"), std::string::npos) << message;
+        EXPECT_NE(message.find(std::string(section) + ".gfx90a]"), std::string::npos) << message;
+    }
 
-            const TempTomlFile file(R"(
+    const TempTomlFile file(R"(
 [meta]
 version = 1
 
@@ -2084,67 +2086,63 @@ lambda = 5.0
 [layernorm_fwd_tolerance.float."sramecc+"]
 lambda = 7.0
 )");
-            const TestSettings settings(file.path());
-            try
-            {
-                static_cast<void>(settings.opToleranceCoefficients(
-                    hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "float", GFX90A));
-                ADD_FAILURE() << "two matching arch tables did not throw";
-            }
-            catch(const std::runtime_error& e)
-            {
-                const std::string message = e.what();
-                EXPECT_NE(message.find("layernorm_fwd_tolerance.float.gfx90a]"), std::string::npos)
-                    << message;
-                EXPECT_NE(message.find("layernorm_fwd_tolerance.float.sramecc+]"),
-                          std::string::npos)
-                    << message;
-            }
-        }
+    const TestSettings settings(file.path());
+    try
+    {
+        static_cast<void>(settings.opToleranceCoefficients(
+            hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "float", GFX90A));
+        ADD_FAILURE() << "two matching arch tables did not throw";
+    }
+    catch(const std::runtime_error& e)
+    {
+        const std::string message = e.what();
+        EXPECT_NE(message.find("layernorm_fwd_tolerance.float.gfx90a]"), std::string::npos)
+            << message;
+        EXPECT_NE(message.find("layernorm_fwd_tolerance.float.sramecc+]"), std::string::npos)
+            << message;
+    }
+}
 
-        TEST(TestSettingsParser, NewOpTablesEnforceStrictCoefficientValidation)
-        {
-            for(const char* table : {"matmul_tolerance",
-                                     "sdpa_bwd_tolerance",
-                                     "batchnorm_inf_tolerance",
-                                     "layernorm_fwd_tolerance"})
-            {
-                const std::string t(table);
-                EXPECT_NE(
-                    loadErrorOf("[" + t + ".half]\nsummation_order = 2.0\n").find(t + ".half"),
-                    std::string::npos);
-                EXPECT_NE(loadErrorOf("[" + t + ".bfloat16]\nsummation_order = 2.0\n")
-                              .find(t + ".bfloat16"),
-                          std::string::npos);
-                EXPECT_NE(
-                    loadErrorOf("[" + t + ".float]\nlambda_max = 5.0\n").find("needs 'lambda'"),
-                    std::string::npos);
-                EXPECT_NE(loadErrorOf("[" + t + ".half]\nlambda = 5.0\nlambda_max = 4.0\n")
-                              .find("lambda_max"),
-                          std::string::npos);
+TEST(TestSettingsParser, NewOpTablesEnforceStrictCoefficientValidation)
+{
+    for(const char* table : {"matmul_tolerance",
+                             "sdpa_bwd_tolerance",
+                             "batchnorm_inf_tolerance",
+                             "layernorm_fwd_tolerance"})
+    {
+        const std::string t(table);
+        EXPECT_NE(loadErrorOf("[" + t + ".half]\nsummation_order = 2.0\n").find(t + ".half"),
+                  std::string::npos);
+        EXPECT_NE(
+            loadErrorOf("[" + t + ".bfloat16]\nsummation_order = 2.0\n").find(t + ".bfloat16"),
+            std::string::npos);
+        EXPECT_NE(loadErrorOf("[" + t + ".float]\nlambda_max = 5.0\n").find("needs 'lambda'"),
+                  std::string::npos);
+        EXPECT_NE(
+            loadErrorOf("[" + t + ".half]\nlambda = 5.0\nlambda_max = 4.0\n").find("lambda_max"),
+            std::string::npos);
 
-                // lambda_max with lambda and without lambda_per_quartic_root_k is valid.
-                const TempTomlFile valid("[meta]\nversion = 1\n\n[" + t
-                                         + ".half]\nlambda = 5.0\nlambda_max = 10.0\n");
-                EXPECT_NO_THROW(const TestSettings settings(valid.path())) << t;
-            }
+        // lambda_max with lambda and without lambda_per_quartic_root_k is valid.
+        const TempTomlFile valid("[meta]\nversion = 1\n\n[" + t
+                                 + ".half]\nlambda = 5.0\nlambda_max = 10.0\n");
+        EXPECT_NO_THROW(const TestSettings settings(valid.path())) << t;
+    }
 
-            const auto unknownMsg = loadErrorOf("[matmul_fwd_tolerance.float]\nlambda = 1.0\n");
-            EXPECT_NE(unknownMsg.find("matmul_fwd_tolerance"), std::string::npos) << unknownMsg;
-        }
+    const auto unknownMsg = loadErrorOf("[matmul_fwd_tolerance.float]\nlambda = 1.0\n");
+    EXPECT_NE(unknownMsg.find("matmul_fwd_tolerance"), std::string::npos) << unknownMsg;
+}
 
-        TEST(TestSettingsParser, RejectsSummationOrderForNonAccumulatingOperations)
-        {
-            for(const char* section : {"batchnorm_inf_tolerance.float",
-                                       "pointwise_tolerance.float",
-                                       "batchnorm_inf_tolerance.float.gfx942",
-                                       "pointwise_tolerance.float.gfx90a"})
-            {
-                const auto message
-                    = loadErrorOf(std::string("[") + section + "]\nsummation_order = 2.0\n");
-                EXPECT_NE(message.find(section), std::string::npos) << message;
-                EXPECT_NE(message.find("'summation_order'"), std::string::npos) << message;
-            }
-        }
+TEST(TestSettingsParser, RejectsSummationOrderForNonAccumulatingOperations)
+{
+    for(const char* section : {"batchnorm_inf_tolerance.float",
+                               "pointwise_tolerance.float",
+                               "batchnorm_inf_tolerance.float.gfx942",
+                               "pointwise_tolerance.float.gfx90a"})
+    {
+        const auto message = loadErrorOf(std::string("[") + section + "]\nsummation_order = 2.0\n");
+        EXPECT_NE(message.find(section), std::string::npos) << message;
+        EXPECT_NE(message.find("'summation_order'"), std::string::npos) << message;
+    }
+}
 
-    // NOLINTEND(readability-identifier-naming)
+// NOLINTEND(readability-identifier-naming)
