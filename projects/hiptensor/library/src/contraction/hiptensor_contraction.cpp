@@ -32,6 +32,7 @@
 
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
+#include "ck_tensor_limits.hpp"
 #include "contraction_selection.hpp"
 #include "contraction_solution.hpp"
 #include "contraction_solution_instances.hpp"
@@ -63,6 +64,176 @@ static bool hasSharedBatchMode(std::vector<int32_t> const& modeA,
         }
     }
     return false;
+}
+
+static bool hasMode(std::vector<int32_t> const& modes, int32_t mode)
+{
+    return std::find(modes.cbegin(), modes.cend(), mode) != modes.cend();
+}
+
+// Checks the modes of one contraction step Z = X * Y, whichever backend runs it:
+//  - a mode repeated within one tensor (a diagonal) is not supported;
+//  - every mode must be carried by exactly two of the three tensors. A mode carried by one
+//    tensor only would be summed or broadcast, which is not a contraction, so it is not
+//    supported, unless its extent is 1, which leaves every element unchanged. A mode carried by
+//    all three (a batch mode) is rejected by hasSharedBatchMode();
+//  - a mode shared by two tensors must have the same extent in both
+//    (HIPTENSOR_STATUS_INVALID_VALUE).
+static hiptensorStatus_t checkContractionModes(char const*                     apiFuncName,
+                                               char const*                     nameX,
+                                               std::vector<int32_t> const&     modeX,
+                                               std::vector<std::size_t> const& lengthsX,
+                                               char const*                     nameY,
+                                               std::vector<int32_t> const&     modeY,
+                                               std::vector<std::size_t> const& lengthsY,
+                                               char const*                     nameZ,
+                                               std::vector<int32_t> const&     modeZ,
+                                               std::vector<std::size_t> const& lengthsZ)
+{
+    auto& logger = hiptensor::Logger::instance();
+    char  msg[256];
+
+    struct Tensor
+    {
+        char const*                     name;
+        std::vector<int32_t> const&     modes;
+        std::vector<std::size_t> const& lengths;
+    };
+    Tensor const tensors[]
+        = {{nameX, modeX, lengthsX}, {nameY, modeY, lengthsY}, {nameZ, modeZ, lengthsZ}};
+
+    for(auto const& t : tensors)
+    {
+        std::set<int32_t> seen;
+        for(auto mode : t.modes)
+        {
+            if(!seen.insert(mode).second)
+            {
+                snprintf(msg,
+                         sizeof(msg),
+                         "Contraction where mode %s is repeated within %s is not supported",
+                         hiptensor::modeName(mode).c_str(),
+                         t.name);
+                logger->logError(apiFuncName, msg);
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
+            }
+        }
+    }
+
+    for(std::size_t i = 0; i < 3; i++)
+    {
+        auto const& t      = tensors[i];
+        auto const& other1 = tensors[(i + 1) % 3];
+        auto const& other2 = tensors[(i + 2) % 3];
+        for(std::size_t j = 0; j < t.modes.size(); j++)
+        {
+            auto mode = t.modes[j];
+            if(t.lengths[j] != 1 && !hasMode(other1.modes, mode) && !hasMode(other2.modes, mode))
+            {
+                snprintf(msg,
+                         sizeof(msg),
+                         "Contraction where mode %s is carried by %s only (neither %s nor "
+                         "%s carries it) is not supported",
+                         hiptensor::modeName(mode).c_str(),
+                         t.name,
+                         other1.name,
+                         other2.name);
+                logger->logError(apiFuncName, msg);
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
+            }
+        }
+    }
+
+    for(std::size_t i = 0; i < 3; i++)
+    {
+        auto const& t     = tensors[i];
+        auto const& other = tensors[(i + 1) % 3];
+        for(std::size_t j = 0; j < t.modes.size(); j++)
+        {
+            auto it = std::find(other.modes.cbegin(), other.modes.cend(), t.modes[j]);
+            if(it != other.modes.cend()
+               && other.lengths[std::distance(other.modes.cbegin(), it)] != t.lengths[j])
+            {
+                snprintf(msg,
+                         sizeof(msg),
+                         "Mode %s has a different extent in tensor %s than in tensor %s",
+                         hiptensor::modeName(t.modes[j]).c_str(),
+                         t.name,
+                         other.name);
+                logger->logError(apiFuncName, msg);
+                return HIPTENSOR_STATUS_INVALID_VALUE;
+            }
+        }
+    }
+
+    return HIPTENSOR_STATUS_SUCCESS;
+}
+
+// Checks the additive input of a contraction (C of a contraction, D of a trinary one) against
+// the output, whichever backend runs it. It must carry the output's modes, each once and in any
+// order; other modes would be broadcast or summed, which is not supported. Given without modes,
+// it carries the output's modes in the output's order, so a different rank is
+// HIPTENSOR_STATUS_INVALID_VALUE, as is an extent that differs from the output's.
+static hiptensorStatus_t checkAdditiveModes(char const*                     apiFuncName,
+                                            char const*                     nameIn,
+                                            std::vector<int32_t> const&     modeIn,
+                                            std::vector<std::size_t> const& lengthsIn,
+                                            char const*                     nameOut,
+                                            std::vector<int32_t> const&     modeOut,
+                                            std::vector<std::size_t> const& lengthsOut)
+{
+    auto& logger = hiptensor::Logger::instance();
+    char  msg[256];
+
+    auto const& modes = modeIn.empty() ? modeOut : modeIn;
+    if(lengthsIn.size() != modes.size())
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Tensor %s, given without modes, has %zu modes but tensor %s has %zu",
+                 nameIn,
+                 lengthsIn.size(),
+                 nameOut,
+                 modes.size());
+        logger->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_INVALID_VALUE;
+    }
+
+    auto const uniqueModes = std::set<int32_t>(modes.cbegin(), modes.cend());
+    bool       sameModes   = modes.size() == modeOut.size() && uniqueModes.size() == modes.size();
+    for(std::size_t i = 0; sameModes && i < modes.size(); i++)
+    {
+        sameModes = hasMode(modeOut, modes[i]);
+    }
+    if(!sameModes)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Contraction where tensor %s does not carry the modes of tensor %s, each once, is "
+                 "not supported",
+                 nameIn,
+                 nameOut);
+        logger->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
+    for(std::size_t i = 0; i < modes.size(); i++)
+    {
+        auto it = std::find(modeOut.cbegin(), modeOut.cend(), modes[i]);
+        if(lengthsOut[std::distance(modeOut.cbegin(), it)] != lengthsIn[i])
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "Mode %s has a different extent in tensor %s than in tensor %s",
+                     hiptensor::modeName(modes[i]).c_str(),
+                     nameIn,
+                     nameOut);
+            logger->logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_INVALID_VALUE;
+        }
+    }
+
+    return HIPTENSOR_STATUS_SUCCESS;
 }
 
 // Measures kernel selection time for the performance log. The measurement is diagnostic only, so
@@ -349,8 +520,8 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
     {
         snprintf(msg,
                  sizeof(msg),
-                 "Batched contraction (mode '%c' shared by A, B and D) is not supported",
-                 sharedMode);
+                 "Batched contraction (mode %s shared by A, B and D) is not supported",
+                 hiptensor::modeName(sharedMode).c_str());
         logger->logError("hiptensorCreateContraction", msg);
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
@@ -365,6 +536,36 @@ hiptensorStatus_t hiptensorCreateContraction(const hiptensorHandle_t            
             continue;
         }
         if(auto status = hiptensor::checkUnaryOperator("hiptensorCreateContraction", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    if(auto status = checkContractionModes("hiptensorCreateContraction",
+                                           "A",
+                                           modeAV,
+                                           descA->mLengths,
+                                           "B",
+                                           modeBV,
+                                           descB->mLengths,
+                                           "D",
+                                           modeDV,
+                                           descD->mLengths);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    if(descC != nullptr)
+    {
+        if(auto status = checkAdditiveModes("hiptensorCreateContraction",
+                                            "C",
+                                            modeCV,
+                                            descC->mLengths,
+                                            "D",
+                                            modeDV,
+                                            descD->mLengths);
            status != HIPTENSOR_STATUS_SUCCESS)
         {
             return status;
@@ -761,7 +962,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
                                       hiptensorPlan_t                      plan,
                                       const hiptensorOperationDescriptor_t desc,
                                       const hiptensorPlanPreference_t      pref,
-                                      uint64_t                             workspaceSizeLimit)
+                                      uint64_t                             workspaceSizeLimit,
+                                      std::string&                         reason)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -799,13 +1001,8 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
     if(solnQ.solutionCount() == 0)
     {
         // No kernels found!
-        auto errorCode = HIPTENSOR_STATUS_INTERNAL_ERROR;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Internal Error : No Kernels Found (%s)",
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("hiptensorInitContractionFind", msg);
-        return errorCode;
+        reason = "no CK contraction kernels are registered for this build";
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
     }
 
     // Extract the solutions to the candidates vector.
@@ -957,11 +1154,11 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     if(result != HIPTENSOR_STATUS_SUCCESS)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Init contraction plan not successful (%s)",
-                 hiptensorGetErrorString(result));
-        logger->logError("hiptensorInitContractionPlan", msg);
+        reason = result == HIPTENSOR_STATUS_ALLOC_FAILED
+                     ? "allocation failed during CK contraction kernel selection"
+                     : pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                           ? "the ACTOR_CRITIC model found no matching kernel"
+                           : "no CK kernel admits the problem within the workspace limit";
         return result;
     }
 
@@ -1141,6 +1338,133 @@ static std::vector<hiptensor::ContractionProblem>
     return {std::move(step1), std::move(step2)};
 }
 
+// The CK contraction kernels address the modes of a step Z = X * Y in the groups that
+// normalizeTensorModes places them in (see hiptensor::contractionModeGroups): at least one and at
+// most MaxNumDimsM M modes, at least one and at most MaxNumDimsN N modes, and at most MaxNumDimsK
+// K modes.
+static hiptensorStatus_t checkCkContractionStep(char const*                 apiFuncName,
+                                                char const*                 stepName,
+                                                std::vector<int32_t> const& modeX,
+                                                std::vector<int32_t> const& modeY,
+                                                std::vector<int32_t> const& modeZ)
+{
+    auto const groups = hiptensor::contractionModeGroups(modeX, modeY, modeZ);
+    if(!groups.fitKernels())
+    {
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "Contraction %s with %zu M, %zu N and %zu K modes is not supported by the "
+                 "contraction kernels (1 to %d M, 1 to %d N and at most %d K modes)",
+                 stepName,
+                 groups.numM,
+                 groups.numN,
+                 groups.numK,
+                 MaxNumDimsM,
+                 MaxNumDimsN,
+                 MaxNumDimsK);
+        hiptensor::Logger::instance()->logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+    return HIPTENSOR_STATUS_SUCCESS;
+}
+
+// True if the additive input stores every element of the output at the output's offset.
+// An additive input without modes carries the output's modes in the output's order.
+static bool hasSameLayout(std::vector<int32_t> const&       modeIn,
+                          const hiptensorTensorDescriptor_t descIn,
+                          std::vector<int32_t> const&       modeOut,
+                          const hiptensorTensorDescriptor_t descOut)
+{
+    auto const& modes = modeIn.empty() ? modeOut : modeIn;
+    if(descIn->mStrides.size() != modes.size() || descOut->mStrides.size() != modeOut.size())
+    {
+        return false;
+    }
+    for(std::size_t i = 0; i < modeOut.size(); i++)
+    {
+        auto it = std::find(modes.cbegin(), modes.cend(), modeOut[i]);
+        if(it == modes.cend())
+        {
+            return false;
+        }
+        if(descOut->mLengths[i] != 1
+           && descIn->mStrides[std::distance(modes.cbegin(), it)] != descOut->mStrides[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Checks, when a contraction plan is created (or its workspace estimated) on the CK backend,
+// the limits of the CK contraction kernels, which other backends need not share: the M, N and K
+// modes each step addresses (see checkCkContractionStep), and, for a complex contraction, an
+// additive input laid out like the output, since the complex kernels read it with the output's
+// strides. The create functions have already checked the modes and extents.
+hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                       char const*                          apiFuncName)
+{
+    if(desc == nullptr)
+    {
+        return HIPTENSOR_STATUS_NOT_INITIALIZED;
+    }
+
+    bool const isComplex = desc->mDescCompute == HIPTENSOR_COMPUTE_DESC_C32F
+                           || desc->mDescCompute == HIPTENSOR_COMPUTE_DESC_C64F;
+
+    hiptensorTensorDescriptor_t bias       = nullptr;
+    hiptensorTensorDescriptor_t output     = nullptr;
+    std::vector<int32_t> const* modeBias   = nullptr;
+    std::vector<int32_t> const* modeOutput = nullptr;
+    char const*                 layoutMsg  = nullptr;
+
+    if(desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY)
+    {
+        auto modeT = computeTrinaryContractionIntermediateModes(
+            desc->mModeA, desc->mModeB, desc->mModeC, desc->mModeE);
+        if(auto status
+           = checkCkContractionStep(apiFuncName, "step A * B", desc->mModeA, desc->mModeB, modeT);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        if(auto status = checkCkContractionStep(
+               apiFuncName, "step (A * B) * C", modeT, desc->mModeC, desc->mModeE);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        bias       = desc->mDescD;
+        modeBias   = &desc->mModeD;
+        output     = desc->mDescE;
+        modeOutput = &desc->mModeE;
+        layoutMsg  = "Complex contraction requires tensor D to have the same layout as tensor E";
+    }
+    else
+    {
+        if(auto status
+           = checkCkContractionStep(apiFuncName, "A * B", desc->mModeA, desc->mModeB, desc->mModeD);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+        bias       = desc->mDescC;
+        modeBias   = &desc->mModeC;
+        output     = desc->mDescD;
+        modeOutput = &desc->mModeD;
+        layoutMsg  = "Complex contraction requires tensor C to have the same layout as tensor D";
+    }
+
+    if(isComplex && bias != nullptr && output != nullptr
+       && !hasSameLayout(*modeBias, bias, *modeOutput, output))
+    {
+        hiptensor::Logger::instance()->logError(apiFuncName, layoutMsg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+    return HIPTENSOR_STATUS_SUCCESS;
+}
+
 // Create the operation descriptor for a trinary contraction.
 //
 // Five tensors are involved:
@@ -1232,9 +1556,9 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
         char msg[256];
         snprintf(msg,
                  sizeof(msg),
-                 "Batched contraction (mode '%c' shared by both inputs and the output of the %s "
+                 "Batched contraction (mode %s shared by both inputs and the output of the %s "
                  "step) is not supported",
-                 sharedMode,
+                 hiptensor::modeName(sharedMode).c_str(),
                  sharedStep);
         logger->logError("hiptensorCreateContractionTrinary", msg);
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -1252,6 +1576,54 @@ hiptensorStatus_t hiptensorCreateContractionTrinary(const hiptensorHandle_t     
         }
         if(auto status
            = hiptensor::checkUnaryOperator("hiptensorCreateContractionTrinary", op, opName);
+           status != HIPTENSOR_STATUS_SUCCESS)
+        {
+            return status;
+        }
+    }
+
+    // Each step must be a contraction: T = A * B, then E = T * C.
+    auto lengthsT = buildTrinaryContractionIntermediateDescriptor(
+                        modeTV, descA, modeAV, descB, modeBV, descE->mType)
+                        .mLengths;
+    if(auto status = checkContractionModes("hiptensorCreateContractionTrinary",
+                                           "A",
+                                           modeAV,
+                                           descA->mLengths,
+                                           "B",
+                                           modeBV,
+                                           descB->mLengths,
+                                           "T (A * B)",
+                                           modeTV,
+                                           lengthsT);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+    if(auto status = checkContractionModes("hiptensorCreateContractionTrinary",
+                                           "T (A * B)",
+                                           modeTV,
+                                           lengthsT,
+                                           "C",
+                                           modeCV,
+                                           descC->mLengths,
+                                           "E",
+                                           modeEV,
+                                           descE->mLengths);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
+    if(descD != nullptr)
+    {
+        if(auto status = checkAdditiveModes("hiptensorCreateContractionTrinary",
+                                            "D",
+                                            modeDV,
+                                            descD->mLengths,
+                                            "E",
+                                            modeEV,
+                                            descE->mLengths);
            status != HIPTENSOR_STATUS_SUCCESS)
         {
             return status;
@@ -1408,7 +1780,8 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
                                              hiptensorPlan_t                      plan,
                                              const hiptensorOperationDescriptor_t desc,
                                              const hiptensorPlanPreference_t      pref,
-                                             uint64_t workspaceSizeLimit)
+                                             uint64_t                             workspaceSizeLimit,
+                                             std::string&                         reason)
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1440,6 +1813,16 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     auto intermediateDesc = buildTrinaryContractionIntermediateDescriptor(
         modeT, desc->mDescA, desc->mModeA, desc->mDescB, desc->mModeB, tDataType);
 
+    // Both steps address T, so it has the same size limit as the operation's own tensors,
+    // which hiptensorCreatePlan has checked.
+    if(auto status = hiptensor::reportCkTensorLimitViolation(
+           hiptensor::ckTensorSizeViolation(intermediateDesc, "T (A * B)"),
+           "contractionTrinaryInitPlan");
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
+    }
+
     auto tBytes        = tensorByteSize(intermediateDesc);
     auto tBytesAligned = alignUp256(tBytes);
 
@@ -1462,13 +1845,8 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     if(solnQ.solutionCount() == 0)
     {
-        auto errorCode = HIPTENSOR_STATUS_INTERNAL_ERROR;
-        snprintf(msg,
-                 sizeof(msg),
-                 "Internal Error : No Kernels Found (%s)",
-                 hiptensorGetErrorString(errorCode));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return errorCode;
+        reason = "no CK contraction kernels are registered for this build";
+        return HIPTENSOR_STATUS_INTERNAL_ERROR;
     }
 
     auto allCandidatesVoid = toVoidVec(solnQ.solutions());
@@ -1630,12 +2008,11 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     if(result != HIPTENSOR_STATUS_SUCCESS || winner == nullptr)
     {
-        snprintf(msg,
-                 sizeof(msg),
-                 "Failed to select kernel for trinary contraction (%s)",
-                 hiptensorGetErrorString(result));
-        logger->logError("contractionTrinaryInitPlan", msg);
-        return result;
+        reason = pref->mSelectionAlgorithm == HIPTENSOR_ALGO_ACTOR_CRITIC
+                     ? "the ACTOR_CRITIC model found no matching kernel for the trinary "
+                       "contraction"
+                     : "no CK kernel admits the trinary contraction within the workspace limit";
+        return result == HIPTENSOR_STATUS_SUCCESS ? HIPTENSOR_STATUS_INTERNAL_ERROR : result;
     }
 
     snprintf(msg,

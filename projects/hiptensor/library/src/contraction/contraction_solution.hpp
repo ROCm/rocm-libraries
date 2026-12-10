@@ -46,6 +46,26 @@
 
 namespace hiptensor
 {
+    // The groups the contraction kernels address the modes of D = A * B in: M, the modes of D
+    // that A carries; N, the other modes of D that B carries; K, the modes that A and B both
+    // carry. A mode of D that neither input carries is in no group. normalizeTensorModes places
+    // the modes in these groups, and the kernels address at most MaxNumDimsM, MaxNumDimsN and
+    // MaxNumDimsK modes in them.
+    struct ContractionModeGroups
+    {
+        std::size_t numM = 0;
+        std::size_t numN = 0;
+        std::size_t numK = 0;
+
+        // Whether the kernels can address the groups: 1 to MaxNumDimsM M modes, 1 to
+        // MaxNumDimsN N modes and at most MaxNumDimsK K modes.
+        bool fitKernels() const;
+    };
+
+    ContractionModeGroups contractionModeGroups(std::vector<int32_t> const& modesA,
+                                                std::vector<int32_t> const& modesB,
+                                                std::vector<int32_t> const& modesD);
+
     struct ContractionUnaryOps
     {
         hiptensorOperator_t opA = HIPTENSOR_OP_IDENTITY;
