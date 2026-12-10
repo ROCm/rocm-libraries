@@ -202,9 +202,7 @@ _CONFIGS = (
     # 33: prep LDS exceeds 64 KiB budget
     (
         "prep",
-        KdaChunkPrepSpec(
-            tile=KdaTileSpec(chunk=32, tile_atom_m=16, scan_atom_m=16)
-        ),
+        KdaChunkPrepSpec(tile=KdaTileSpec(chunk=32, tile_atom_m=16, scan_atom_m=16)),
         _ARCH,
     ),
     # ---- 34..41: invalid fused specs (is_valid_fused_spec + _check_scan_partition) ----
@@ -226,9 +224,7 @@ _CONFIGS = (
         KdaChunkScanSpec(
             head_k=48,
             head_v=128,
-            tile=KdaTileSpec(
-                chunk=32, tile_atom_m=16, scan_atom_m=32, block_size=256
-            ),
+            tile=KdaTileSpec(chunk=32, tile_atom_m=16, scan_atom_m=32, block_size=256),
         ),
         _ARCH,
     ),
