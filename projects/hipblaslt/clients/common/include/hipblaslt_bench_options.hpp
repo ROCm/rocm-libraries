@@ -50,6 +50,13 @@ struct Arguments;
 // device, before the first GEMM. 0 leaves the environment as it is, and takes a valid value
 // already there into icache_rotate, so the run reports the copies the library uses. A positive
 // icache_rotate adds an icache_rotate column to the results.
+//
+// preheat_ms is how long the first solution of each problem runs back to back, untimed, after
+// the inputs are generated and before the first solution is timed (0 turns it off).
+//
+// candidate_passes is how many times each solution of a problem is timed, in passes that
+// take the solutions in the reversed and the listed order by turns and end in the listed
+// order; each solution reports the median of its passes (1 times each once).
 namespace hipblaslt_bench_options
 {
     // Same limit as the library's for HIPBLASLT_ICACHE_ROTATE_COPIES.
@@ -76,4 +83,6 @@ namespace hipblaslt_bench_options
     // hipblaslt_bench_options.cpp without the headers required by Arguments.
     void         apply_to(Arguments& arg);
     int32_t&     post_bench_verify_iters();
+    float&       preheat_ms();
+    int32_t&     candidate_passes();
 }

@@ -28,6 +28,8 @@
 
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/ExactLogicLibrary.hpp>
+#include <Tensile/SolutionLibrary.hpp>
 
 namespace TensileLite
 {
@@ -37,6 +39,24 @@ namespace TensileLite
     TENSILELITEHOST_EXPORT Hardware::~Hardware()               = default;
     TENSILELITEHOST_EXPORT Solution::~Solution()               = default;
     TENSILELITEHOST_EXPORT SolutionAdapter::~SolutionAdapter() = default;
+
+    SelectedSolutionsScope const*& SelectedSolutionsScope::innermost()
+    {
+        thread_local SelectedSolutionsScope const* scope = nullptr;
+        return scope;
+    }
+
+    MatchedPredicateScope const*& MatchedPredicateScope::innermost()
+    {
+        thread_local MatchedPredicateScope const* scope = nullptr;
+        return scope;
+    }
+
+    TilewrightRowOrder*& TilewrightRowOrder::slot()
+    {
+        thread_local TilewrightRowOrder* order = nullptr;
+        return order;
+    }
 
     template <typename MyProblem, typename MySolution>
     std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>

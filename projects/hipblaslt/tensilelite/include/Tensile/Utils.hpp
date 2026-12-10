@@ -28,12 +28,14 @@
 
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -331,6 +333,66 @@ namespace TensileLite
     /**
  * @}
  */
+    /// Where the last '_'-separated part of `head` starts, when that part is
+    /// `tag` followed by decimal digits (hex digits and '-' for `hex`): a
+    /// CU-count or chip-ID part of a library file prefix. npos otherwise.
+    inline size_t libraryTagPart(std::string const& head, std::string const& tag, bool hex)
+    {
+        auto const pos = head.rfind('_');
+        if(pos == std::string::npos)
+            return pos;
+        auto const part = head.substr(pos + 1);
+        if(part.size() <= tag.size() || part.compare(0, tag.size(), tag) != 0)
+            return std::string::npos;
+        for(size_t i = tag.size(); i < part.size(); i++)
+        {
+            unsigned char const c = part[i];
+            if(!(hex ? (std::isxdigit(c) || c == '-') : std::isdigit(c)))
+                return std::string::npos;
+        }
+        return pos;
+    }
+
+    /// `filePrefix` without the CU-count and chip-ID parts the library build puts
+    /// before the architecture: library files with equal keys hold the same
+    /// problem type for the same architecture.
+    inline std::string libraryProblemTypeKey(std::string const& filePrefix)
+    {
+        auto const archPos = filePrefix.rfind('_');
+        if(archPos == std::string::npos)
+            return filePrefix;
+
+        std::string head = filePrefix.substr(0, archPos);
+        if(auto const id = libraryTagPart(head, "ID", true); id != std::string::npos)
+            head.resize(id);
+        if(auto const cu = libraryTagPart(head, "CU", false); cu != std::string::npos)
+            head.resize(cu);
+        return head + filePrefix.substr(archPos);
+    }
+
+    /// `filePrefix` without its CU-count part, keeping a chip-ID part after it:
+    /// the file of the same problem type that devices of other CU counts load.
+    /// `filePrefix` itself when it has no CU-count part.
+    inline std::string libraryWithoutCuCount(std::string const& filePrefix)
+    {
+        auto const archPos = filePrefix.rfind('_');
+        if(archPos == std::string::npos)
+            return filePrefix;
+
+        std::string head = filePrefix.substr(0, archPos);
+        std::string chip;
+        if(auto const id = libraryTagPart(head, "ID", true); id != std::string::npos)
+        {
+            chip = head.substr(id);
+            head.resize(id);
+        }
+        auto const cu = libraryTagPart(head, "CU", false);
+        if(cu == std::string::npos)
+            return filePrefix;
+        head.resize(cu);
+        return head + chip + filePrefix.substr(archPos);
+    }
+
 } // namespace TensileLite
 
 /**

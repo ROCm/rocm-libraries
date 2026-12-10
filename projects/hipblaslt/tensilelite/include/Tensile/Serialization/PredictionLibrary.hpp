@@ -164,6 +164,11 @@ namespace TensileLite
                                 = OrigamiOLC::solutionNameIds(lib.solution_list);
                     }
 #endif
+
+#ifdef TENSILELITE_HAS_TILEWRIGHT
+                    if(ctx != nullptr && Debug::Instance().useTilewright())
+                        lib.loadTilewright(ctx->filename);
+#endif
                 }
             }
             const static bool flow = false;

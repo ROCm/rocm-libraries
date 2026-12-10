@@ -38,6 +38,11 @@ PER_ARCH_REQUIRED = {
 # architecture. origami_nn_index maps logic stems to tilewright manifests (NN builds only).
 ARCH_NEUTRAL_FILES = frozenset({"metadata.yaml", "origami_nn_index"})
 
+# tilewright models are found through the subtree's tilewright_index by library
+# stem, so their names carry the architecture a model was trained for, not the
+# subtree's.
+_TILEWRIGHT_FILE_RE = re.compile(r"^(?:tilewright_index|.+\.tilewright\.bin)$")
+
 FORBIDDEN_FLAT_ROOT_BASENAMES = (
     "TensileLibrary.dat",
     "TensileLibrary.dat.zlib",
@@ -221,7 +226,7 @@ def validate(install_root: Path) -> List[str]:
                 )
 
         for fname in entries:
-            if fname in ARCH_NEUTRAL_FILES:
+            if fname in ARCH_NEUTRAL_FILES or _TILEWRIGHT_FILE_RE.match(fname):
                 continue
             if not _filename_arch_matches_dir(fname, arch_dir.name):
                 if stepping_of:
