@@ -1,0 +1,277 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Non-skipping pybind bridge & ROCKE_BACKEND=cpp|both tests for gfx950 gdn_decode."""
+
+from __future__ import annotations
+
+import concurrent.futures
+import dataclasses as dc
+import inspect
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_TESTS_DIR = Path(__file__).resolve().parent
+_LIB_ROOT = _TESTS_DIR.parent
+for _p in (str(_LIB_ROOT), str(_TESTS_DIR), str(_TESTS_DIR / "parity")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import rocke_library_engine as native  # noqa: E402
+import test_gdn_decode_golden as golden  # noqa: E402
+from gfx950_gdn_decode_emit import (  # noqa: E402
+    _CASES,
+    _CONFIGS,
+    _GOLDEN_COUNT,
+    _VALID_CASE_IDS,
+    _VALID_COUNT,
+)
+from kernels.gfx950.gdn_decode import (  # noqa: E402
+    GdnDecodeSpec,
+    build_gdn_decode,
+    gdn_decode_spec_to_dict,
+    lower_gdn_decode,
+)
+from rocke.core.ir_serialize import serialize  # noqa: E402
+from rocke.core.lower_llvm import lower_kernel_to_llvm  # noqa: E402
+from rocke.core.verify import verify  # noqa: E402
+
+_REQUIRED_SYMBOLS = (
+    "gfx950_gdn_decode_lower_llvm",
+    "gfx950_gdn_decode_serialize_ir",
+    "gfx950_gdn_decode_verify",
+)
+
+_BOOL_FIELDS = (
+    "use_qk_l2norm",
+    "fuse_gate",
+    "simple",
+    "fuse_conv",
+    "fuse_out_norm",
+    "dpp_reduce",
+    "xcd_remap",
+    "stream_rows",
+    "interleave_cols",
+    "conv_once",
+    "norm_gate_once",
+    "out_lds",
+)
+
+_INT_FIELDS = (
+    "num_k_heads",
+    "num_v_heads",
+    "head_k_dim",
+    "head_v_dim",
+    "wave_size",
+    "num_warps",
+    "warp_threads_k",
+    "blocks_per_v_dim",
+    "waves_per_eu",
+)
+
+_VALID_INDICES = list(range(_VALID_COUNT))
+_INVALID_INDICES = list(range(_VALID_COUNT, len(_CONFIGS)))
+
+
+class _Str(str):
+    pass
+
+
+def test_required_binding_symbols_present():
+    """Fail loudly (never skip) if any gfx950 gdn_decode binding symbol is absent."""
+    missing = [sym for sym in _REQUIRED_SYMBOLS if not hasattr(native, sym)]
+    assert not missing, f"rocke_library_engine missing symbols: {missing}"
+
+
+def test_parity_emitter_covers_all_338_golden_cases():
+    """The parity emitter's valid cases must cover 100% of test_gdn_decode_golden._cases()."""
+    golden_cases = golden._cases()
+    assert len(golden_cases) == 338
+    assert _GOLDEN_COUNT == len(golden_cases)
+    golden_ids = set(golden_cases.keys())
+    valid_ids = set(_VALID_CASE_IDS)
+    missing = golden_ids - valid_ids
+    assert (
+        not missing
+    ), f"golden cases missing from gfx950_gdn_decode_emit: {sorted(missing)}"
+
+    # Verify every golden case ID matches its exact GdnDecodeSpec in _CASES.
+    by_id = {cid: spec for cid, spec, _arch in _CASES[:_VALID_COUNT]}
+    for cid, fn in golden_cases.items():
+        expected_spec = getattr(fn, "spec", None)
+        if expected_spec is None:
+            expected_spec = inspect.signature(fn).parameters["spec"].default
+        assert by_id[cid] == expected_spec, f"spec drift for golden case {cid!r}"
+
+
+def test_all_valid_configs_binding_and_backend_routing():
+    """Every valid config (all 338 golden + extra valid) matches Python byte-for-byte."""
+    for index in _VALID_INDICES:
+        spec, arch = _CONFIGS[index]
+        k = build_gdn_decode(spec, arch=arch)
+        py_ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
+        py_ir = serialize(k)
+        py_diags = [str(d) for d in verify(k)]
+
+        sd = gdn_decode_spec_to_dict(spec)
+        assert (
+            native.gfx950_gdn_decode_lower_llvm(sd, arch) == py_ll
+        ), f"ll mismatch at {index}"
+        assert (
+            native.gfx950_gdn_decode_serialize_ir(sd, arch) == py_ir
+        ), f"ir mismatch at {index}"
+        assert (
+            native.gfx950_gdn_decode_verify(sd, arch) == py_diags
+        ), f"verify mismatch at {index}"
+
+    # Verify ROCKE_BACKEND=cpp and ROCKE_BACKEND=both routing across representative + golden cases.
+    routed_indices = sorted(
+        set(range(0, _VALID_COUNT, 17))
+        | {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, _GOLDEN_COUNT - 1, _VALID_COUNT - 1}
+    )
+    for index in routed_indices:
+        spec, arch = _CONFIGS[index]
+        k = build_gdn_decode(spec, arch=arch)
+        py_ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
+        py_ir = serialize(k)
+        for backend in ("cpp", "both"):
+            res = lower_gdn_decode(spec, arch=arch, backend=backend, want_ir=True)
+            assert res.backend == backend
+            assert res.llvm_text == py_ll
+            assert res.ir_text == py_ir
+
+
+@pytest.mark.parametrize("index", _INVALID_INDICES)
+def test_invalid_configs_rejected_identically(index):
+    """Every reachable invalid-spec refusal matches Python ValueError text byte-for-byte."""
+    spec, arch = _CONFIGS[index]
+    with pytest.raises(ValueError) as py_exc:
+        build_gdn_decode(spec, arch=arch)
+
+    sd = gdn_decode_spec_to_dict(spec)
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_gdn_decode_lower_llvm(sd, arch)
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+    with pytest.raises(ValueError) as routed_exc:
+        lower_gdn_decode(spec, arch=arch, backend="cpp")
+    assert str(routed_exc.value) == str(py_exc.value)
+
+
+@pytest.mark.parametrize("bad_flag", [1, 0, None, "true", "false", np.bool_(True)])
+@pytest.mark.parametrize("field_name", _BOOL_FIELDS)
+def test_strict_bool_flag_rejection_parity(field_name, bad_flag):
+    """Non-bool flags (1, 0, None, 'true', 'false', numpy.bool_) must be rejected identically."""
+    spec = dc.replace(GdnDecodeSpec(), **{field_name: bad_flag})
+    with pytest.raises(ValueError) as py_exc:
+        build_gdn_decode(spec, arch="gfx950")
+
+    sd = gdn_decode_spec_to_dict(spec)
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_gdn_decode_lower_llvm(sd, "gfx950")
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+    with pytest.raises(ValueError) as ir_exc:
+        native.gfx950_gdn_decode_serialize_ir(sd, "gfx950")
+    assert str(ir_exc.value) == str(py_exc.value)
+
+
+@pytest.mark.parametrize("bad_int", [True, False, 1.0, "4", None])
+@pytest.mark.parametrize("field_name", _INT_FIELDS)
+def test_strict_int_rejection_parity(field_name, bad_int):
+    """Bools-as-ints, floats, strings, and None must be rejected identically on int fields."""
+    spec = dc.replace(GdnDecodeSpec(), **{field_name: bad_int})
+    with pytest.raises(ValueError) as py_exc:
+        build_gdn_decode(spec, arch="gfx950")
+
+    sd = gdn_decode_spec_to_dict(spec)
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_gdn_decode_lower_llvm(sd, "gfx950")
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+
+def test_binding_strict_real_str_and_unexpected_fields():
+    base = gdn_decode_spec_to_dict(GdnDecodeSpec())
+
+    # bool / str / None for lower_bound
+    for bad_lb in (True, False, "-5.0", None):
+        spec = GdnDecodeSpec(lower_bound=bad_lb)
+        with pytest.raises(ValueError) as py_exc:
+            build_gdn_decode(spec, arch="gfx950")
+        with pytest.raises(ValueError) as cpp_exc:
+            native.gfx950_gdn_decode_lower_llvm(gdn_decode_spec_to_dict(spec), "gfx950")
+        assert str(cpp_exc.value) == str(py_exc.value)
+
+    # str subclass for row_loads (type(v) is str -> PyUnicode_CheckExact)
+    sub_spec = GdnDecodeSpec(row_loads=_Str("late"))
+    with pytest.raises(ValueError) as py_exc:
+        build_gdn_decode(sub_spec, arch="gfx950")
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_gdn_decode_lower_llvm(gdn_decode_spec_to_dict(sub_spec), "gfx950")
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+    # Non-str hints
+    for hint_field in ("state_load_hint", "state_store_hint", "row_loads"):
+        for bad_hint in (None, True, 1):
+            sp = dc.replace(GdnDecodeSpec(), **{hint_field: bad_hint})
+            with pytest.raises(ValueError) as py_exc:
+                build_gdn_decode(sp, arch="gfx950")
+            with pytest.raises(ValueError) as cpp_exc:
+                native.gfx950_gdn_decode_lower_llvm(
+                    gdn_decode_spec_to_dict(sp), "gfx950"
+                )
+            assert str(cpp_exc.value) == str(py_exc.value)
+
+    # Unexpected field
+    extra = dict(base, unknown_extra_field=1)
+    with pytest.raises(TypeError, match="unexpected field"):
+        native.gfx950_gdn_decode_serialize_ir(extra, "gfx950")
+
+    # Embedded NUL in arch or string field
+    with pytest.raises(ValueError, match="NUL"):
+        native.gfx950_gdn_decode_serialize_ir(base, "gfx950\x00bad")
+    bad_name = dict(base, name="bad\x00name")
+    with pytest.raises(ValueError, match="NUL"):
+        native.gfx950_gdn_decode_serialize_ir(bad_name, "gfx950")
+
+    # Overflowing integer field
+    huge = dict(base, num_k_heads=1 << 40)
+    with pytest.raises(ValueError, match="32-bit int range"):
+        native.gfx950_gdn_decode_serialize_ir(huge, "gfx950")
+
+
+def test_concurrent_thread_safety():
+    """Concurrent threads lowering through python/cpp/both must stay race-free and identical."""
+    indices = [0, 1, 3, 6, 10, 15, 25, 40]
+    expected = {}
+    for idx in indices:
+        spec, arch = _CONFIGS[idx]
+        expected[idx] = lower_kernel_to_llvm(
+            build_gdn_decode(spec, arch=arch), arch=arch, backend="python"
+        )
+
+    env_before = os.environ.get("ROCKE_BACKEND")
+
+    def worker(task_id: int):
+        idx = indices[task_id % len(indices)]
+        spec, arch = _CONFIGS[idx]
+        backend = ("cpp", "both", "python")[task_id % 3]
+        res = lower_gdn_decode(spec, arch=arch, backend=backend)
+        assert res.backend == backend
+        assert res.llvm_text == expected[idx]
+        return task_id
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(worker, range(48)))
+    assert results == list(range(48))
+    assert os.environ.get("ROCKE_BACKEND") == env_before
+
+
+def test_active_env_backend_not_python_when_requested():
+    env_backend = os.environ.get("ROCKE_BACKEND")
+    if env_backend in ("cpp", "both"):
+        res = lower_gdn_decode(GdnDecodeSpec(), arch="gfx950")
+        assert res.backend == env_backend
