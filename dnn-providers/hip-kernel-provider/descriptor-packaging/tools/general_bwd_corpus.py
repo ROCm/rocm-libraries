@@ -55,12 +55,12 @@ os.environ.setdefault("ROCKE_BACKEND", "python")
 
 from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 from dispatch.attention_bwd import hipdnn_catalog as C  # noqa: E402
+from general_bwd_constants import FULL_CUS  # noqa: E402
 from kernels.common.attention_bwd_plan import REASON_CODES, AttnBwdRequest  # noqa: E402
 
 BUNDLES = _HKP.parent / "integration-tests" / "integration-test-bundles"
 GENERATOR = "general_bwd_corpus.py"
 BASE_SEED = 20261105
-FULL_CUS = {"gfx942": 304, "gfx950": 256}
 CU_COUNTS = (304, 256, 80, 38, 32)
 DEFAULT_MAX_BYTES = 6 * 1024 * 1024
 DETAIL_CHARS = 160

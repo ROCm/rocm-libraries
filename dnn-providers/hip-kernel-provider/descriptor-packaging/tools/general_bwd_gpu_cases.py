@@ -40,7 +40,11 @@ os.environ.setdefault("ROCKE_BACKEND", "python")
 
 from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 from dispatch.attention_bwd import hipdnn_catalog as C  # noqa: E402
-from general_bwd_constants import clang_format, find_clang_format  # noqa: E402
+from general_bwd_constants import (  # noqa: E402
+    FULL_CUS,
+    clang_format,
+    find_clang_format,
+)
 
 HEADER = "AttentionGeneralBwdGpuCases.generated.hpp"
 TOOL = "dnn-providers/hip-kernel-provider/descriptor-packaging/tools/general_bwd_gpu_cases.py"
@@ -49,7 +53,6 @@ BUNDLE = (
     _HKP / "src/engines/kernel_ingestor_engine/descriptors/rocKE/attention_general_bwd"
 )
 # Full compute-unit count of the device each arch's suite runs on.
-FULL_CUS = {"gfx942": 304, "gfx950": 256}
 # Batch sizes the row search tries on each candidate shape (the fill bucket follows B).
 BATCHES = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
 # Shapes above this many multiply-adds per GEMM are not searched.

@@ -37,7 +37,6 @@ BUNDLES = HKP.parent / "integration-tests" / "integration-test-bundles"
 ENGINE = "hipkernel:AttentionGeneralBwd"
 ASM_ENGINE = "ASM_SDPA_ENGINE"
 ARCHES = ("gfx942", "gfx950")
-FULL_CUS = {"gfx942": 304, "gfx950": 256}
 
 # Lowering details a bundle graph may legitimately draw: graphs that are malformed as
 # hipDNN graphs, which the shared bundles carry to exercise other engines' refusals, and
@@ -73,7 +72,7 @@ def bundle_cases(corpus_tool):
 
 
 def _verdict(tool, graph, arch):
-    expect, _request = tool.outcome(graph, arch, FULL_CUS[arch])
+    expect, _request = tool.outcome(graph, arch, tool.FULL_CUS[arch])
     return expect
 
 
@@ -134,7 +133,7 @@ def test_accepted_cases_are_a_function_of_the_lowered_request(
         expect = verdicts[arch][cid]
         if expect["code"] != "OK":
             continue
-        request = H.from_hipdnn_graph(graph, num_cus=FULL_CUS[arch])
+        request = H.from_hipdnn_graph(graph, num_cus=corpus_tool.FULL_CUS[arch])
         rewritten = corpus_tool.normalize(H.to_hipdnn_graph(request))
         again = _verdict(corpus_tool, rewritten, arch)
         assert again == expect, f"{cid}: the rewritten graph plans differently"
