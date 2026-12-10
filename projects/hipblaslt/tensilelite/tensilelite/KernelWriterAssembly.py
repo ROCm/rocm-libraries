@@ -98,7 +98,7 @@ from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, 
 from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
-                                tdmPairedSwapMask, \
+                                tdmPairedSwapMask, tdmPairedSwapOwners, \
                                 tdmSeparateABDescriptors, tdmWaveSeparated, \
                                 tdmSharedScaleSetOwner, tdmSetIncsSgpr, tdmSetOwner, tdmSetOwners, tdmSetGroup, \
                                 tdmGrouping, tdmSharedSetOrder, tdmSharedScaleSetActive, \
@@ -9597,7 +9597,13 @@ class KernelWriterAssembly(KernelWriter):
     tc = tP["tensorChar"]
     isTDM = self._isTdmTensor(kernel, tc)
     imod.addComment(f" removeStagger {tc}")
-    with self.allocTmpSgpr(3, tag="removeStagger_tmpSgprInfo") as tmpSgprInfo:
+    # The third temporary holds the metadata increment of a DirectToVgprSparseMetadata kernel
+    # and nothing else. A persistent kernel, where the budget is short and removeStagger sits
+    # at the peak of a kernel that keeps its tail loop, does not take it otherwise;
+    # non-persistent kernels keep the allocation they had.
+    metaIncTmp = bool(kernel["ProblemType"]["Sparse"]) and bool(kernel["DirectToVgprSparseMetadata"])
+    numTmp = 3 if metaIncTmp or not isPersistent(kernel) else 2
+    with self.allocTmpSgpr(numTmp, tag="removeStagger_tmpSgprInfo") as tmpSgprInfo:
       tmp = tmpSgprInfo.idx
       tmpIncSparse = tmpSgprInfo.idx + 2
       # might be able to refactor this to eliminate signed math
@@ -18072,6 +18078,103 @@ class KernelWriterAssembly(KernelWriter):
         module.add(self._tdmDecoupledSwapArm(kernel, tcOdd, ldsAddrSgprName, tmpSgprIdx))
       module.add(lblEnd)
     return module
+
+  def pairedSwapMaskNames(self, kernel) -> list:
+    """The per-wave ping/pong swap masks of a paired-buffer kernel: one per live descriptor SET
+    (tdmPairedSwapMask), the MX scale sets included."""
+    if not (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
+      return []
+    owners = list(tdmPairedSwapOwners(kernel) or ["A"])
+    if kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
+      owners += tdmPairedSwapOwners(kernel, True) or ["MXSA"]
+    # A scale riding a data tensor's set names that set's owner, so the lists overlap;
+    # defining the name twice orphans the first SGPR and overflows the pool.
+    return list(dict.fromkeys(tdmPairedSwapMask(kernel, owner) for owner in owners))
+
+  def pairedSwapMasksDeferred(self, kernel) -> bool:
+    """Whether the paired swap masks get their SGPRs in setupNewTile (definePairedSwapMasks)
+    rather than with the kernel's other named SGPRs.
+
+    A mask is (ldsAddr + bufferStride) ^ ldsAddr for the wave's own buffer-0 address, and its
+    first reader is the swap after the tile's first tensor load. Defined up front the masks
+    sit on top of everything the tile setup releases before the unroll loop: WaveIdx, and in
+    a tail-folded kernel the stagger-only registers (_releaseStaggerOnlySgprs). That is
+    where a persistent MX kernel peaks; the StreamK LocalSplitU MX kernels reach the limit
+    exactly without the masks. Until the first swap the descriptor's LDS address field
+    still holds the buffer-0 address, so a persistent kernel computes the masks from that
+    field after those releases and they take freed registers.
+
+    Limited to persistent kernels with runtime StaggerU that emit the tile setup once;
+    every other kernel is left as it was."""
+    return bool(self.pairedSwapMaskNames(kernel)) and isPersistent(kernel) \
+        and bool(self.states.staggerUCode) and self.states.actualSummationLoops == 1 \
+        and not kernel["ReuseAcrossPersistent"] and not kernel["PrefetchAcrossPersistent"] \
+        and not kernel["AdaptiveGemmNTAB"] and not kernel.get("UseSubtileImpl") \
+        and not kernel["ClusterBarrier"] and self.isTdmWaveSeparated(kernel) \
+        and kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["NumWaves"] > 1
+
+  def _pairedSwapMaskFromDescriptor(self, kernel, tP) -> Module:
+    """mask = (ldsAddr + bufferStride) ^ ldsAddr, from tP's descriptor LDS address field."""
+    tc: str = tP["tensorChar"]
+    comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
+    ldsAddr = sgpr(comp.getLdsAddrSgprName(f"tdm{tc}Group0"))
+    # The mask of the set tc rides, as the descriptor build names it.
+    swapMask = sgpr(tdmPairedSwapMask(kernel, tc))
+    mod = Module(f"Paired swap mask {tc}")
+    mod.add(SAddU32(swapMask, ldsAddr, kernel["LDSSegInterleaveOffsets"]["bufferStride" + tc],
+                    "Paired TDM buffer base"))
+    mod.add(SXorB32(swapMask, swapMask, ldsAddr, "Per-wave paired TDM buffer swap mask"))
+    return mod
+
+  def definePairedSwapMasks(self, kernel, tPA, tPB, waveIdxReleased: bool) -> Module:
+    """Define and compute the deferred paired swap masks (see pairedSwapMasksDeferred).
+
+    Each tensor writes its set's mask on the waves that carry it, through the same dispatch
+    as initTDMDescriptorWaveSeparated, so every wave ends with the value the descriptor
+    build used to leave there.
+
+    setupNewTile calls this on both sides of the WaveIdx release. A shared scale set picks
+    its waves by wave id and is served before the release; every other arrangement needs at
+    most the wave parity, which outlives WaveIdx, and is served after it so the masks can
+    take WaveIdx's register as well."""
+    mod = Module("DefinePairedSwapMasks")
+    if not self.pairedSwapMasksDeferred(kernel):
+      return mod
+    needsWaveIdx = tdmSharedScaleSetActive(kernel)
+    if waveIdxReleased == needsWaveIdx:
+      return mod
+    if needsWaveIdx and not self.isTdmWaveIdxLive(kernel):
+      raise RuntimeError("paired swap masks are deferred but WaveIdx is no longer live")
+    for name in self.pairedSwapMaskNames(kernel):
+      if name in self.sgprs:
+        raise RuntimeError(f"paired swap mask {name} is defined twice")
+      mod.add(self.defineSgpr(name, 1))
+    emitFor = lambda tP: self._pairedSwapMaskFromDescriptor(kernel, tP)
+    pairs = [(tPA, tPB)]
+    if kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
+      pairs.append((tPA.get("MX"), tPB.get("MX")))
+    for tP0, tP1 in pairs:
+      if tP0 is None or tP1 is None:
+        mod.add(self._tdmLoneScaleSetup(kernel, tP0 or tP1, "WaveIdx", emitFor, "PairedSwapMask"))
+      elif needsWaveIdx:
+        mod.add(self._tdmSharedScaleDispatch(kernel, tP0, tP1, "WaveIdx", emitFor, "PairedSwapMask"))
+      elif self.tdmPairOnEveryWave(kernel, tP0, tP1):
+        mod.add(emitFor(tP0))
+        mod.add(emitFor(tP1))
+      else:
+        tPEven, tPOdd = self._tdmPairedParityOrder(kernel, tP0, tP1)
+        tcEven, tcOdd = tPEven["tensorChar"], tPOdd["tensorChar"]
+        lblOdd = Label(self.labels.getNameInc(f"PairedSwapMask{tcOdd}"), "")
+        lblEnd = Label(self.labels.getNameInc(f"PairedSwapMask{tcEven}{tcOdd}End"), "")
+        self._emitTdmWaveParitySCCAuto(mod, kernel, comment="Check parity of wId",
+                                       tmpTag="pairedSwapMask_waveIdTmp")
+        mod.add(SCBranchSCC1(lblOdd.getLabelName(), f"Jump to {tcOdd} if wId is odd"))
+        mod.add(emitFor(tPEven))
+        mod.add(SBranch(lblEnd.getLabelName()))
+        mod.add(lblOdd)
+        mod.add(emitFor(tPOdd))
+        mod.add(lblEnd)
+    return mod
 
   def tdmSwapLdsOffset(self, kernel, tP, advanceSharedInc=None) -> Module:
     # The scaffold walk calls this with no advance and discards the module. The emit
@@ -29112,7 +29215,8 @@ class KernelWriterAssembly(KernelWriter):
                                     ldsConstOffset, ldsBlockSizePerPad, ldsPadSize,
                                     waveOffsetSgprIdx, tmpPadSgprIdx))
         mod.add(comp.setLdsAddr(descSgprName(0), sgpr(waveOffsetSgprIdx)))
-        if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
+        if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers") \
+            and not self.pairedSwapMasksDeferred(kernel):
           # Each descriptor set has one mask, written by whichever wave programs this member.
           swapMask = tdmPairedSwapMask(kernel, tc)
           mod.add(SAddU32(sgpr(swapMask), sgpr(waveOffsetSgprIdx),

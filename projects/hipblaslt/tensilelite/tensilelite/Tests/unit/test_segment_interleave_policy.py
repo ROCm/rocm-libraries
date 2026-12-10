@@ -893,9 +893,9 @@ def test_persistent_yaml_reaches_paired_tail_reset(problem_index, monkeypatch):
     emitted = emit_kernels_from_config(config, arch="gfx1250", limit=None, canonical=False,
                                        problem_index=problem_index, expected_fork_count=forks)
     assert len(emitted) == forks
-    # Known gap: with shadow init on, the four StreamK forks run out of SGPRs and stop in
-    # code generation: 111 of 106 with the tail loop kept, as here, and 108 tail-folded,
-    # as the configuration runs.
+    # Known gap: with shadow init on and the tail loop kept, as here, the four StreamK forks
+    # run out of SGPRs (110 of 106; the unpaired mode-1 layout overflows too, at 109) and
+    # stop in code generation. Tail-folded, as the configuration runs, they fit at 106.
     overflowed = [name for name, _, error in emitted if error]
     assert len(overflowed) == (4 if problem_index == 3 else 0), overflowed
     for name, source, error in emitted:
@@ -1064,11 +1064,8 @@ def test_persistent_mx_shadow_init_paired_swap_state(derive, assembler, monkeypa
     kernel, = generateKernelObjectsFromSolutions([sol])
     writer = KernelWriterAssembly(assembler, DebugConfig())
     name, source, error = emit_one_kernel(writer, kernel, canonical=False)
-    if strategy == "StreamK" and not fold_tail:
-        # Known gap: StreamK with the tail loop kept peaks at 107 of 106 SGPRs paired
-        # (106 unpaired) and stops in code generation. Take this branch out when it fits.
-        assert error == -2 and writer.states.overflowedResources == 2, name
-        return
+    # StreamK with the tail loop kept is the tightest of the four: 106 of 106 SGPRs, with the
+    # masks defined after the WaveIdx release and removeStagger on two temporaries.
     assert error == 0, name
     assert writer.sgprPool.size() <= writer.states.regCaps["MaxSgpr"]
     assert_assembles(source, name)

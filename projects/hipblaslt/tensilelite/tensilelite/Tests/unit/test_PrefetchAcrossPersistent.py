@@ -222,6 +222,9 @@ class _SetupNewTilePapTdmWriter:
     def removeGRSrdVariableSgprsFromPool(self, kernel):
         return self._module("removeGRSrdVariableSgprsFromPool")
 
+    def definePairedSwapMasks(self, kernel, tpa, tpb, waveIdxReleased):
+        return self._module("definePairedSwapMasks")
+
     def initTDMDescriptorWaveSeparated(self, kernel, tpa, tpb):
         return self._module("initTDMDescriptorWaveSeparated_%s_%s" % (tpa["tensorChar"], tpb["tensorChar"]))
 

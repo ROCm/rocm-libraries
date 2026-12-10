@@ -79,7 +79,7 @@ from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileR
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
-from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
+from .Components.TDMFuse import tdmWavePartition
 from .Components import TDMSplit as _tdm_split
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelFirstLoad, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
@@ -3754,8 +3754,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # bit 8 up (in-place SALU, no tmp while WaveIdx is live), then release:
       # later parity sites s_bitcmp1 ArgType rather than v_readfirstlane(Serial).
       # ClusterBarrier keeps WaveIdx and must not pack.
+      # The paired swap masks, after the stagger-only registers are back in the pool so they
+      # take those slots instead of raising the peak: before the WaveIdx release when the
+      # arrangement selects waves by id, after it otherwise (definePairedSwapMasks).
+      module.add(self.definePairedSwapMasks(kernel, tensorParametersA, tensorParametersB, waveIdxReleased=False))
       module.add(self.packTdmParityIntoArgType(kernel))
       module.add(self.releaseWaveIdxAfterStagger(kernel))
+      module.add(self.definePairedSwapMasks(kernel, tensorParametersA, tensorParametersB, waveIdxReleased=True))
 
       # LRO and LWA as assigned
       # init lds read pointers before each unrolled loop
@@ -11999,15 +12004,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("MXSARotateLRDelta", 1)
       if mxsaRotateMidGroup(kernel):
         self.defineSgpr("MXSARotateMidDelta", 1)
-    if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
-      # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET.
-      _owners = list(tdmPairedSwapOwners(kernel) or ["A"])
-      if kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]:
-        _owners += tdmPairedSwapOwners(kernel, True) or ["MXSA"]
-      # A scale riding a data tensor's set names that set's owner, so the lists overlap;
-      # defining the name twice orphans the first SGPR and overflows the pool.
-      for _mask in dict.fromkeys(tdmPairedSwapMask(kernel, _owner) for _owner in _owners):
-        self.defineSgpr(_mask, 1)
+    if not self.pairedSwapMasksDeferred(kernel):
+      # One mask per live descriptor SET (pairedSwapMaskNames). A persistent kernel with
+      # runtime StaggerU defines them in setupNewTile (definePairedSwapMasks).
+      for name in self.pairedSwapMaskNames(kernel):
+        self.defineSgpr(name, 1)
 
     # PostLoopStoreInNll: persistent "this tile fuses the store" predicate, precomputed
     # per-tile before the main loop (see computePostLoopFusedStore). It ANDs every

@@ -568,15 +568,12 @@ _BUDGET_CASES = [
 # (mode, carrier, feature) -> why code generation runs out of SGPRs today. No Solution rule
 # refuses these: a tuning sweep drops the kernel and a library build stops on it. Quote the
 # peak measured when the entry is written; the test reports the current one.
-_BUDGET_OVERFLOWS = {
-    ("streamk", "alone", "PairedInterleave-shadowinit"): (
-        "108 of 106: runtime StaggerU is live here (StaggerUIter, four WrapU pairs and four "
-        "GlobalReadIncs), TDMIterateMode 1 adds tdmAGroup2, shadow init keeps SrdD and SrdC "
-        "and pairing adds the two swap masks, all defined before the grid arguments are "
-        "released. The same kernel fits at 101 on the gl2 carrier, where StaggerU is off, "
-        "and at 100 as DataParallel."
-    ),
-}
+#
+# The last one was paired interleave with shadow init on the plain StreamK carrier (108):
+# runtime StaggerU is live there and the two swap masks were defined on top of it. A
+# tail-folded persistent kernel now computes the masks after the tile setup has released
+# the stagger-only registers (KernelWriterAssembly.definePairedSwapMasks), and it fits.
+_BUDGET_OVERFLOWS = {}
 
 # (mode, carrier, feature) -> the rejection validation gives (a substring of it). All of
 # them are features that exclude PrefetchAcrossPersistent, which the tight carrier has; the
