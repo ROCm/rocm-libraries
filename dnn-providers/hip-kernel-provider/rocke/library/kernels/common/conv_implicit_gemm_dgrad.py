@@ -830,8 +830,9 @@ class DgradConvSpec:
     # unlike uniform_k_decode there is no fallback loop in the binary, so the
     # validator rejects a problem that breaks this, and the AOT cache offers
     # the binary only to problems that keep it. Also needs split_k == 1 and
-    # the wave64 MFMA loop, and replaces the loop uniform_k_decode would build
-    # (setting both is rejected). Default False; tags the name ``tapk``.
+    # a synchronous K loop (MFMA or WMMA, not the wavelet pipeline), and
+    # replaces the loop uniform_k_decode would build (setting both is
+    # rejected). Default False; tags the name ``tapk``.
     tap_outer_k: bool = False
 
     # XCD-contiguous tile order for grouped stride-1 kernels on the targets in
@@ -1375,9 +1376,9 @@ def _tap_outer_k_conflict(spec: DgradConvSpec) -> str:
         )
     if spec.split_k != 1:
         return "tap_outer_k needs split_k == 1 (a K slice could start mid-tap)"
-    if spec.wave_size != 64 or spec.pipeline == "wavelet":
+    if spec.pipeline == "wavelet":
         return (
-            "tap_outer_k is a wave64 MFMA K loop (the wavelet pipeline has its "
+            "tap_outer_k is a synchronous K loop (the wavelet pipeline has its "
             "own K loop)"
         )
     if spec.uniform_k_decode:
@@ -1424,7 +1425,7 @@ def _dy_halo_conflict(spec: DgradConvSpec) -> str:
     if not spec.tap_outer_k:
         return (
             "dy_halo needs the tap-outer K loop (tap_outer_k: stride 1, "
-            "dilation 1, kpg % tile_k == 0, no split-K, wave64)"
+            "dilation 1, kpg % tile_k == 0, no split-K)"
         )
     if p.Ho != p.Hi or p.Wo != p.Wi:
         return "dy_halo needs an output the size of the input (Ho == Hi and Wo == Wi)"
@@ -2731,8 +2732,8 @@ def _build_tilde_dgrad(
     def emit_mfma_phase(
         A_src: Value, B_src: Value, iter_vars: Sequence[Value], a_row_map=None
     ) -> List[Value]:
-        """One K tile of MMAs. ``a_row_map`` (MFMA only, the dY halo loop)
-        rewrites each A fragment row before its LDS read."""
+        """One K tile of MMAs. ``a_row_map`` (the dY halo loop) rewrites each
+        A fragment row before its LDS read."""
         if op.family == "wmma":
             a_map = op.a_layout()
             b_map = op.b_layout()
@@ -2746,6 +2747,22 @@ def _build_tilde_dgrad(
                 a_rows = []
                 for mi in range(mfmas_m):
                     atom_row = b.add(warp_m_off, b.const_i32(mi * spec.warp_tile_m))
+                    if a_row_map is not None:
+                        # The lane's fragment row, mapped as a whole (the dY
+                        # halo shift and its zero-row select).
+                        a_rows.append(
+                            _emit_frag_smem_load(
+                                b,
+                                A_src,
+                                a_row_map(b.add(atom_row, a_row_in_atom)),
+                                a_k_in_atom,
+                                b.const_i32(0),
+                                k_tile_base,
+                                a_per_lane,
+                                smem_dtype=_smem_dtype,
+                            )
+                        )
+                        continue
                     a_rows.append(
                         _emit_frag_smem_load(
                             b,
