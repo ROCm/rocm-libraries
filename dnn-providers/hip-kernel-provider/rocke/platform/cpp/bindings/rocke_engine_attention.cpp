@@ -99,12 +99,6 @@ bool a_str(const py::dict& d, const char* key, std::string& out)
     return false;
 }
 
-[[noreturn]] void raise_not_implemented(const std::string& msg)
-{
-    PyErr_SetString(PyExc_NotImplementedError, msg.c_str());
-    throw py::error_already_set();
-}
-
 /* A Python spec/problem field the C struct has no slot for. Its default is
  * accepted (so asdict() of a default spec still lowers); any other value would
  * be silently dropped, so it is rejected instead. dflt_none: the Python default
@@ -125,8 +119,8 @@ void reject_unported(const py::dict& d, const char* binding, const unported_fiel
             continue;
         if(!f.dflt_none && d[f.key].cast<double>() == f.dflt)
             continue;
-        raise_not_implemented(std::string(binding) + ": " + f.key
-                              + " is not yet ported to the C++ engine");
+        rocke_bind::refuse_not_implemented(std::string(binding) + ": " + f.key
+                                           + " is not yet ported to the C++ engine");
     }
 }
 
@@ -1712,7 +1706,7 @@ static void raise_if_spec_invalid(const char* who, Fn&& validate)
     if(err.empty())
         return;
     if(code == ROCKE_ERR_NOTIMPL)
-        raise_not_implemented(err);
+        rocke_bind::refuse_not_implemented(err);
     throw py::value_error(err);
 }
 
@@ -1725,8 +1719,9 @@ py::dict attn_tiled_spec_from_problem(const py::dict& d,
 {
     require_arch(arch);
     if(arch != hook_arch)
-        raise_not_implemented("attn_tiled_spec_from_problem: this hook builds only the " + hook_arch
-                              + " spec (got " + arch + ")");
+        rocke_bind::refuse_not_implemented(
+            "attn_tiled_spec_from_problem: this hook builds only the " + hook_arch + " spec (got "
+            + arch + ")");
     Store st;
     rocke_unified_attention_problem_t p = problem_dict_to_c(d, st);
     const char* a = arch.c_str();
@@ -1843,8 +1838,9 @@ static py::dict attn_tiled_3d_spec_from_problem(const py::dict& d,
 {
     require_arch(arch);
     if(arch != hook_arch)
-        raise_not_implemented("attn_tiled_3d_spec_from_problem: this hook builds only the "
-                              + hook_arch + " spec (got " + arch + ")");
+        rocke_bind::refuse_not_implemented(
+            "attn_tiled_3d_spec_from_problem: this hook builds only the " + hook_arch
+            + " spec (got " + arch + ")");
     Store st;
     rocke_unified_attention_problem_t p = problem_fields_from_dict(d, st);
     if(p.num_kv_heads <= 0 || p.num_query_heads % p.num_kv_heads != 0)
