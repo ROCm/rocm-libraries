@@ -42,22 +42,12 @@ def make_params(gfx950_iim, mi, depth_u, **over):
     return params
 
 
-# The path a test takes when it names no DepthU: the single-period one.
-_DEFAULT_PATH = dict(depth_u=256, PrefetchGlobalRead=1, PrefetchLocalRead=1)
-
-
-def solve(gfx950_iim, assembler, mi, depth_u=None, **over):
-    if depth_u is None:
-        over = dict(_DEFAULT_PATH, **over)
-        depth_u = over.pop("depth_u")
+def solve(gfx950_iim, assembler, mi, depth_u=128, **over):
     params = make_params(gfx950_iim, mi, depth_u, **over)
     return Solution(params, False, True, False, assembler, gfx950_iim)
 
 
-def emit(gfx950_iim, assembler, mi, depth_u=None, **over):
-    if depth_u is None:
-        over = dict(_DEFAULT_PATH, **over)
-        depth_u = over.pop("depth_u")
+def emit(gfx950_iim, assembler, mi, depth_u=128, **over):
     from tensilelite.Toolchain.Validators import validateToolchain
     cxx = validateToolchain("amdclang++")
     if not cxx or not shutil.which(cxx):
