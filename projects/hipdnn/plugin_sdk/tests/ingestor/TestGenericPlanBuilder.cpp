@@ -314,7 +314,7 @@ TEST(TestIngestorGenericPlanBuilder, IsApplicableDeclinesWhenTheDeviceResolverTh
 // error.
 TEST(TestIngestorGenericPlanBuilder, IsApplicableDeclinesWhenTheDeviceArchIsUnresolved)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -334,7 +334,7 @@ TEST(TestIngestorGenericPlanBuilder, IsApplicableDeclinesWhenTheDeviceArchIsUnre
 // winner-cache records would be keyed on facts the cache refuses to read back.
 TEST(TestIngestorGenericPlanBuilder, IsApplicableDeclinesWhenAnyDeviceFactIsUnresolved)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1392,7 +1392,7 @@ public:
 /// running.
 TEST(TestIngestorGenericPlanBuilder, FallsBackWhenTheFrontCandidateCannotPrepare)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -2685,7 +2685,7 @@ TEST(TestIngestorGenericPlanBuilder,
 /// facts, written through the same deviceFeatureValues() the extractor binds.
 TEST(TestIngestorGenericPlanBuilderBenchmarkRecord, EveryCandidateRowCarriesTheDeviceFacts)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
     const ScopedConstantScore constantScore;
@@ -2795,6 +2795,9 @@ TEST(TestIngestorCandidateEnumeration, SparsePagesEnrollExactlyTheirReportedCand
     // The graph's own id, which corpora and their evaluation slices name the problem by.
     EXPECT_EQ(first.graph_id, hipdnn_flatbuffers_sdk::utilities::formatUuid(makeGraphId(0xDA)));
     EXPECT_EQ(first.device_id, second.device_id);
+    // The revision the problem features were computed at, so catalog rows record it.
+    EXPECT_EQ(first.feature_semantics_revision,
+              hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
     EXPECT_EQ(nlohmann::json::parse(first.problem_features).at("test.bound_token"),
               BOUND_TOKEN_VALUE);
     EXPECT_FALSE(nlohmann::json::parse(first.problem_features).contains("q.test.bound_token"));
@@ -2922,7 +2925,7 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
 {
     // A `sort_kernel_catalog` model is fitted on enumeration pages and sweep rows and scored
     // through the live ranker, so all three must bind every name to the same value.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const ScopedSymbols symbols(
         "test.graph", bindEveryTokenShape, "test.kernel", countingFloatKernels);
@@ -3037,6 +3040,8 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
     model.featuresSignature = signature;
     model.categoricalEncoding = encoding;
     model.featuresHash = hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature, encoding);
+    model.trainedAgainstJson = {
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     const auto ranker = UhdKernelHeuristic::tryCreate(
         model, "parity probe", {BLOCK_SIZE, DTYPE}, {BLOCK_SIZE, DTYPE});
     ASSERT_NE(ranker, nullptr);

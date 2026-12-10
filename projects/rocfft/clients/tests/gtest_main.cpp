@@ -350,11 +350,10 @@ int main(int argc, char* argv[])
     const auto opt_ngpus
         = app.add_option("--ngpus",
                          gpus_per_rank,
-                         "Maximum number of GPUs per process to be considered (cannot exceed 1 if "
-                         "mp_lib == mpi). An upper bound of "
+                         "Maximum number of GPUs per process to be considered. An upper bound of "
                              + std::to_string(upper_bound_gpus_per_rank)
                              + " is enforced. The number of GPUs must not exceed the available "
-                               "device count.")
+                               "device count (on each rank if mp_lib == mpi).")
               ->option_text("Default value is 1 if mp_lib == mpi; all visible "
                             "devices are considered if mp_lib == none")
               ->check(CLI::PositiveNumber);
@@ -520,8 +519,7 @@ int main(int argc, char* argv[])
         {
             if(!*opt_ngpus)
                 gpus_per_rank = 1;
-            else if(gpus_per_rank > 1)
-                throw std::invalid_argument("--ngpus must be 1 if mp_lib == mpi (see --help)");
+            gpus_per_rank = std::min(gpus_per_rank, upper_bound_gpus_per_rank);
             if(mp_launch.empty())
                 throw std::invalid_argument(
                     "--mp_launch must be specified if mp_lib == mpi (see --help)");
@@ -647,7 +645,8 @@ int main(int argc, char* argv[])
 
     app.add_option("--repro-db",
                    repro_db_path,
-                   "Database file full path name for bitwise reproducibility tests");
+                   "Database file full path name for bitwise reproducibility tests. Tests "
+                   "comparing results to the database are only generated if this is set.");
     app.add_option("--precompile",
                    precompile_file,
                    "Precompile kernels to a file for all test cases before running tests")
@@ -672,6 +671,10 @@ int main(int argc, char* argv[])
     {
         return app.exit(e);
     }
+
+    // InitGoogleTest() evaluates the bitwise_repro_test generators, which read repro_db.
+    if(!repro_db_path.empty() && !*opt_help)
+        repro_db = std::make_unique<fft_hash_db>(repro_db_path);
 
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
@@ -805,9 +808,6 @@ int main(int argc, char* argv[])
         fftw_import_wisdom_from_string(fftw_wisdom.c_str());
         fftwf_import_wisdom_from_string(fftwf_wisdom.c_str());
     }
-
-    if(!repro_db_path.empty())
-        repro_db.reset(new fft_hash_db(repro_db_path));
 
     if(!test_token.empty())
     {
