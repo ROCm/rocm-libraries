@@ -118,6 +118,23 @@ class TestTapOuterSpec(unittest.TestCase):
             self.assertIsNotNone(why, knobs)
             self.assertIn(needle, why)
 
+    def test_rdna_aot_grid(self):
+        from kernels.conv.direct_aot_jobs import (
+            DIRECT_CAPABILITIES,
+            FWD_TAPOUTER_RDNA_KNOBS,
+            _caps_jobs,
+            _knob_grid,
+        )
+
+        _, caps_list = DIRECT_CAPABILITIES[VARIANT]
+        for caps in caps_list:
+            knobs = list(_knob_grid(VARIANT, "gfx1201", "bf16", caps))
+            self.assertEqual(len(knobs), len(FWD_TAPOUTER_RDNA_KNOBS), caps)
+            _, jobs = _caps_jobs("gfx1201", 32, VARIANT, "fwd", caps, "bf16")
+            self.assertEqual(len(jobs), len(knobs), caps)
+            _, jobs = _caps_jobs("gfx11-generic", 32, VARIANT, "fwd", caps, "bf16")
+            self.assertEqual(jobs, [], caps)
+
     def test_ir_is_shape_independent(self):
         """One binary serves every extent, group count and channel count."""
         from rocke.core.ir_serialize import serialize

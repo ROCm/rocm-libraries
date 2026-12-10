@@ -149,6 +149,35 @@ class TestFwdWmmaSpec(unittest.TestCase):
         tdm = DirectFwdWmmaSpec(problem=_problem())
         self.assertEqual(tdm.x_pitch, tdm.ck + 8)
 
+    def test_rdna_aot_grid(self):
+        from kernels.conv.direct_aot_jobs import (
+            DIRECT_CAPABILITIES,
+            FWD_WMMA_RDNA_1D_KNOBS,
+            _caps_jobs,
+            _knob_grid,
+        )
+
+        _, caps_list = DIRECT_CAPABILITIES["direct_fwd_wmma"]
+        for arch, expect in (("gfx1201", True), ("gfx11-generic", False)):
+            n_jobs = sum(
+                len(_caps_jobs(arch, 32, "direct_fwd_wmma", "fwd", caps, "fp16")[1])
+                for caps in caps_list
+            )
+            self.assertEqual(n_jobs > 0, expect, arch)
+        # 1 x R stride-1 caps get the one-row staged rows (tile_w = block_p);
+        # the other rectangular caps get none on RDNA.
+        rect = [c for c in caps_list if c.KH != c.KW]
+        self.assertTrue(any(c.KH == 1 and c.stride == 1 for c in rect))
+        for caps in rect:
+            rows = list(_knob_grid("direct_fwd_wmma", "gfx1201", "fp16", caps))
+            if caps.KH == 1 and caps.stride == 1:
+                self.assertEqual(len(rows), len(FWD_WMMA_RDNA_1D_KNOBS), caps)
+                for k in rows:
+                    self.assertEqual(k["tile_w"], k["waves_p"] * k["tiles_p"] * 16)
+                    self.assertEqual(k["ck"], 16)
+            else:
+                self.assertEqual(rows, [], caps)
+
     def test_rejects(self):
         for problem, knobs, needle in (
             (_problem(), dict(ck=48), "ck 48"),

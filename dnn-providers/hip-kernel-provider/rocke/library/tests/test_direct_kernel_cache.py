@@ -238,7 +238,27 @@ def test_wave32_only_fwd_capability_rows_are_built_on_gfx1250():
     for variant in _WAVE32_ONLY_FWD:
         for c in dks.DIRECT_CAPABILITIES[variant][1]:
             key = (variant, c.KH, c.PAD, c.stride, c.cpg, c.kpg, c.dil_h, c.dil_w)
+            if variant == "direct_fwd_smallc_wmma" and c.cpg % 8 == 0:
+                # Tap-major small C is register-staged (gfx12 RDNA) only.
+                assert key not in built, (variant, c)
+                continue
             assert key in built, (variant, c)
+
+
+def test_rdna_only_smallc_rows_are_built_on_gfx1201():
+    jobs = dks.enumerate_direct_jobs(
+        arch="gfx1201",
+        target=ArchTarget.from_gfx("gfx1201"),
+        directions=("fwd",),
+    )
+    built = {
+        (j.identity.filter_h, j.identity.pad_h, j.identity.stride_h, j.identity.cpg)
+        for j in jobs
+        if j.identity.algorithm == "direct_fwd_smallc_wmma"
+    }
+    for c in dks.DIRECT_CAPABILITIES["direct_fwd_smallc_wmma"][1]:
+        if c.cpg % 8 == 0:
+            assert (c.KH, c.PAD, c.stride, c.cpg) in built, c
 
 
 def test_identities_are_unique(jobs):

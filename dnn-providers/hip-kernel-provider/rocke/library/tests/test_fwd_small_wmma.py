@@ -125,11 +125,18 @@ class TestSmallSpecs(unittest.TestCase):
             )
             for caps in caps_list:
                 probe = probe_problem(caps, "bf16", variant)
+                # Tap-major small C (C a multiple of 8) is register-staged
+                # (gfx12 RDNA) only.
+                arch = "gfx1201" if caps.cpg and caps.cpg % 8 == 0 else "gfx1250"
                 n_ok = 0
-                for knobs in _knob_grid(variant, "gfx1250", "bf16", caps):
+                for knobs in _knob_grid(variant, arch, "bf16", caps):
                     spec = make_direct_spec(variant, probe, knobs)
-                    n_ok += validate_direct_spec(variant, spec, "gfx1250")[0]
+                    n_ok += validate_direct_spec(variant, spec, arch)[0]
                 self.assertGreater(n_ok, 0, (variant, caps))
+                if arch == "gfx1201":
+                    self.assertEqual(
+                        list(_knob_grid(variant, "gfx1250", "bf16", caps)), []
+                    )
 
     def test_rdna_k_fast_and_tap_major(self):
         """k_fast (the RDNA raster) swaps the grid axes and names the kernel

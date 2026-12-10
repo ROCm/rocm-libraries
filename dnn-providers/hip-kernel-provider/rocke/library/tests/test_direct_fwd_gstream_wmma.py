@@ -137,6 +137,24 @@ class TestFwdGstreamSpec(unittest.TestCase):
             self.assertIsNotNone(why, knobs)
             self.assertIn(needle, why)
 
+    def test_rdna_aot_grid(self):
+        from kernels.conv.direct_aot_jobs import (
+            DIRECT_CAPABILITIES,
+            FWD_GSTREAM_RDNA_KNOBS,
+            _caps_jobs,
+            _knob_grid,
+        )
+
+        _, caps_list = DIRECT_CAPABILITIES["direct_fwd_gstream_wmma"]
+        for caps in caps_list:
+            knobs = list(_knob_grid("direct_fwd_gstream_wmma", "gfx1201", "bf16", caps))
+            self.assertEqual(len(knobs), len(FWD_GSTREAM_RDNA_KNOBS), caps)
+            self.assertFalse(any(k.get("phase_split") for k in knobs))
+            _, jobs = _caps_jobs(
+                "gfx11-generic", 32, "direct_fwd_gstream_wmma", "fwd", caps, "bf16"
+            )
+            self.assertEqual(jobs, [], caps)
+
     def test_aot_grid(self):
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,
