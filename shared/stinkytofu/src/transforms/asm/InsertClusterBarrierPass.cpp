@@ -716,19 +716,34 @@ StinkyInstruction* findLatchBranchFor(StinkyInstruction* labelInst) {
 /// \p inst. Hoisting is confined to such a region, because the compensating
 /// pair this pass emits only balances a signal that a loop carries from one
 /// trip into the next.
+///
+/// A label's latch is its first branch back from below (findLatchBranchFor), so
+/// the latch sits at or below \p inst exactly when no branch between the label
+/// and \p inst targets it and some branch at or below \p inst does. Both sets of
+/// targets are gathered in one pass over the block, so the cost stays linear in
+/// the block however many labels sit above \p inst.
 StinkyInstruction* findEnclosingLoopHead(StinkyInstruction* inst) {
     BasicBlock* parent = inst->getParent();
     if (parent == nullptr) return nullptr;
+    std::unordered_set<std::string> targetsBelow;
+    for (auto it = BasicBlock::iterator(inst); it != parent->end(); ++it) {
+        auto* below = dyn_cast<StinkyInstruction>(it.getNodePtr());
+        if (below != nullptr && isBranch(*below)) targetsBelow.insert(getBranchTarget(*below));
+    }
+    std::unordered_set<std::string> targetsAbove;
     auto it = BasicBlock::iterator(inst);
     while (it != parent->begin()) {
         --it;
         auto* cand = dyn_cast<StinkyInstruction>(it.getNodePtr());
-        if (cand == nullptr || !isLabel(*cand)) continue;
-        StinkyInstruction* latch = findLatchBranchFor(cand);
-        if (latch == nullptr) continue;
-        for (auto fwd = BasicBlock::iterator(inst); fwd != parent->end(); ++fwd) {
-            if (fwd.getNodePtr() == latch) return cand;
+        if (cand == nullptr) continue;
+        if (isBranch(*cand)) {
+            targetsAbove.insert(getBranchTarget(*cand));
+            continue;
         }
+        if (!isLabel(*cand)) continue;
+        const auto* labelData = cand->getModifier<LabelData>();
+        if (labelData == nullptr || targetsAbove.count(labelData->label) != 0) continue;
+        if (targetsBelow.count(labelData->label) != 0) return cand;
     }
     return nullptr;
 }
