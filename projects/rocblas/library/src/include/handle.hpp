@@ -101,7 +101,8 @@ enum class Processor : int
     gfx1171 = 1171,
     gfx1200 = 1200,
     gfx1201 = 1201,
-    gfx1250 = 1250
+    gfx1250 = 1250,
+    gfx1251 = 1251
 };
 
 // helper function in handle.cpp
@@ -302,8 +303,8 @@ public:
     bool isDefaultHipBLASLtArch()
     {
         int gfx_arch = getArch();
-        if(gfx_arch == 1200 || gfx_arch == 1201 || gfx_arch == 1250 || gfx_arch == 950
-           || gfx_arch == 942 || gfx_arch == 1170 || gfx_arch == 1171)
+        if(gfx_arch == 1200 || gfx_arch == 1201 || gfx_arch == 1250 || gfx_arch == 1251
+           || gfx_arch == 950 || gfx_arch == 942 || gfx_arch == 1170 || gfx_arch == 1171)
         {
             return true;
         }
