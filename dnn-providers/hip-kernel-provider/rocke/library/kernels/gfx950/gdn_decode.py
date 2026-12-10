@@ -885,8 +885,8 @@ class GdnDecodeSpec:
         if self.gate_kind != "gdn":
             parts += (self.gate_kind,)
             if self.fuse_gate:
-                if self.lower_bound != -5.0:
-                    parts += (f"lb{self.lower_bound:g}",)
+                if float(self.lower_bound) != -5.0:
+                    parts += (f"lb{float(self.lower_bound):g}",)
             else:
                 parts += ("nofg",)
         if self.wave_size != 64:
@@ -1082,15 +1082,13 @@ def _spec_error(spec: GdnDecodeSpec, arch: str) -> str | None:
         why = fuse_conv_heads_error(spec.num_k_heads, spec.num_v_heads)
         if why is not None:
             return why
-    if (
-        spec.gate_kind == "kda"
-        and spec.fuse_gate
-        and (not math.isfinite(spec.lower_bound) or spec.lower_bound >= 0.0)
-    ):
-        return (
-            "lower_bound must be finite negative for the fused KDA gate, "
-            f"got {spec.lower_bound}"
-        )
+    if spec.gate_kind == "kda" and spec.fuse_gate:
+        lb = float(spec.lower_bound)
+        if not math.isfinite(lb) or lb >= 0.0:
+            return (
+                "lower_bound must be finite negative for the fused KDA gate, "
+                f"got {lb}"
+            )
     for _field, _value in (
         ("num_k_heads", spec.num_k_heads),
         ("num_v_heads", spec.num_v_heads),
