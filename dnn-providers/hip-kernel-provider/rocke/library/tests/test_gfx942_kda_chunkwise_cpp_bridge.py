@@ -24,7 +24,7 @@ from kernels.gfx942.kda_chunkwise import (
 from parity.gfx942_kda_chunkwise_emit import _CONFIGS
 from rocke.core.backend import resolve_backend
 from rocke.core.ir_serialize import serialize
-from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.core.verify import verify
 
 _REQUIRED_SYMBOLS = (
@@ -69,11 +69,13 @@ def test_valid_configs_binding_and_backend_routing(index):
     # Pure Python reference oracle.
     py_kernel = _BUILDERS[kind](spec, arch=arch)
     py_ir = serialize(py_kernel)
-    py_ll = _lower_kernel_to_llvm_python(py_kernel, arch=arch)
+    py_ll = lower_kernel_to_llvm(py_kernel, arch=arch)
     py_diags = [str(d) for d in verify(py_kernel)]
 
     # Direct rocke_library_engine calls (no fallback possible).
-    assert getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(fields, arch) == py_ir
+    assert (
+        getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(fields, arch) == py_ir
+    )
     assert getattr(native, f"gfx942_kda_chunk_{kind}_lower_llvm")(fields, arch) == py_ll
     assert getattr(native, f"gfx942_kda_chunk_{kind}_verify")(fields, arch) == py_diags
 
@@ -147,19 +149,31 @@ def test_truthy_flag_parity_fused_and_scan():
     )
     py_fused = build_kda_chunk_fused(fused_int, arch="gfx942")
     py_fused_ir = serialize(py_fused)
-    py_fused_ll = _lower_kernel_to_llvm_python(py_fused, arch="gfx942")
+    py_fused_ll = lower_kernel_to_llvm(py_fused, arch="gfx942")
 
     # Pass raw int flags directly through the dict AND via lower_kda_chunk_fused.
     fused_dict = asdict(fused_int)
-    assert fused_dict["has_initial_state"] == 1 and type(fused_dict["has_initial_state"]) is int
-    assert native.gfx942_kda_chunk_fused_serialize_ir(fused_dict, "gfx942") == py_fused_ir
+    assert (
+        fused_dict["has_initial_state"] == 1
+        and type(fused_dict["has_initial_state"]) is int
+    )
+    assert (
+        native.gfx942_kda_chunk_fused_serialize_ir(fused_dict, "gfx942") == py_fused_ir
+    )
     assert native.gfx942_kda_chunk_fused_lower_llvm(fused_dict, "gfx942") == py_fused_ll
     for mode in ("cpp", "both"):
-        res = lower_kda_chunk_fused(fused_int, arch="gfx942", backend=mode, want_ir=True)
+        res = lower_kda_chunk_fused(
+            fused_int, arch="gfx942", backend=mode, want_ir=True
+        )
         assert res.backend == mode
         assert res.ir_text == py_fused_ir
         assert res.llvm_text == py_fused_ll
-    assert lower_kda_chunk_fused(fused_bool, arch="gfx942", backend="cpp", want_ir=True).llvm_text == py_fused_ll
+    assert (
+        lower_kda_chunk_fused(
+            fused_bool, arch="gfx942", backend="cpp", want_ir=True
+        ).llvm_text
+        == py_fused_ll
+    )
 
     scan_int = KdaChunkScanSpec(
         has_initial_state=1,  # type: ignore[arg-type]
@@ -171,10 +185,13 @@ def test_truthy_flag_parity_fused_and_scan():
     )
     py_scan = build_kda_chunk_scan(scan_int, arch="gfx942")
     py_scan_ir = serialize(py_scan)
-    py_scan_ll = _lower_kernel_to_llvm_python(py_scan, arch="gfx942")
+    py_scan_ll = lower_kernel_to_llvm(py_scan, arch="gfx942")
 
     scan_dict = asdict(scan_int)
-    assert scan_dict["has_initial_state"] == 1 and type(scan_dict["has_initial_state"]) is int
+    assert (
+        scan_dict["has_initial_state"] == 1
+        and type(scan_dict["has_initial_state"]) is int
+    )
     assert native.gfx942_kda_chunk_scan_serialize_ir(scan_dict, "gfx942") == py_scan_ir
     assert native.gfx942_kda_chunk_scan_lower_llvm(scan_dict, "gfx942") == py_scan_ll
     for mode in ("cpp", "both"):
@@ -182,7 +199,12 @@ def test_truthy_flag_parity_fused_and_scan():
         assert res.backend == mode
         assert res.ir_text == py_scan_ir
         assert res.llvm_text == py_scan_ll
-    assert lower_kda_chunk_scan(scan_bool, arch="gfx942", backend="cpp", want_ir=True).llvm_text == py_scan_ll
+    assert (
+        lower_kda_chunk_scan(
+            scan_bool, arch="gfx942", backend="cpp", want_ir=True
+        ).llvm_text
+        == py_scan_ll
+    )
 
 
 def test_binding_rejects_unexpected_fields():

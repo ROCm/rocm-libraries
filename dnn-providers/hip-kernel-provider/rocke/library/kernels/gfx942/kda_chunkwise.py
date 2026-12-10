@@ -2643,11 +2643,11 @@ def lower_kda_chunk_prep(
 ):
     """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         k = build_kda_chunk_prep(spec, arch=arch)
-        ll = _lower_kernel_to_llvm_python(k, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
         ir = ""
         if wi:
             from rocke.core.ir_serialize import serialize
@@ -2680,11 +2680,11 @@ def lower_kda_chunk_fused(
 ):
     """Lower a :class:`KdaChunkFusedSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         k = build_kda_chunk_fused(spec, arch=arch)
-        ll = _lower_kernel_to_llvm_python(k, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
         ir = ""
         if wi:
             from rocke.core.ir_serialize import serialize
@@ -2717,11 +2717,11 @@ def lower_kda_chunk_scan(
 ):
     """Lower a :class:`KdaChunkScanSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         k = build_kda_chunk_scan(spec, arch=arch)
-        ll = _lower_kernel_to_llvm_python(k, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
         ir = ""
         if wi:
             from rocke.core.ir_serialize import serialize
