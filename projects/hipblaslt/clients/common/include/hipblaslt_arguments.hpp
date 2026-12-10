@@ -199,6 +199,8 @@ struct Arguments
     int8_t  allow_no_solution;
     // PCI chip IDs on which allow_no_solution does not apply, so no solution fails (0 = unused)
     int32_t require_solution_chip_ids[4];
+    // pass only when the library offers no solution; fail if it offers one
+    int8_t  expect_no_solution;
     int8_t  timing;
 
     char transA;
@@ -268,6 +270,11 @@ struct Arguments
     // we don't have a constructor as the python generated data is used for memory initializer for testing
     // thus this is for other use where we want defaults to match those specified in hipblaslt_common.yaml
     void init();
+
+    // Raise each problem's leading dimensions, and its batch strides when
+    // `strides` is set, to at least those of packed column-major storage.
+    // An operation other than 'N' transposes its operand.
+    void raise_to_packed_layout(bool strides);
 
     // clang-format off
 
@@ -352,6 +359,7 @@ struct Arguments
     OPER(integer_exact_pattern) SEP  \
     OPER(allow_no_solution) SEP      \
     OPER(require_solution_chip_ids) SEP \
+    OPER(expect_no_solution) SEP     \
     OPER(timing) SEP                 \
     OPER(transA) SEP                 \
     OPER(transB) SEP                 \
@@ -657,7 +665,6 @@ inline void set_computeInterface(computeTypeInterface& src, double value, hipDat
         return;
     }
 
-
     switch(typeCompute)
     {
     case HIP_R_32F:
@@ -765,8 +772,6 @@ enum hipblaslt_argument : int
 // the FOR_EACH_ARGUMENT loop. Those out-of-range enum values are not used except here, and are
 // only used so that the FOR_EACH_ARGUMENT loop can be used to loop over all of the arguments.
 
-#if __cplusplus >= 201703L
-// C++17
 // ArgumentsHelper contains a templated lambda apply<> where there is a template
 // specialization for each line in the CPP macro FOR_EACH_ARGUMENT. For example,
 // the first lambda is:  apply<e_M> = [](auto&& func, const Arguments& arg, auto){func("M", arg.m)}
@@ -1077,10 +1082,6 @@ namespace ArgumentsHelper
         };
 };
 // clang-format on
-
-#else
-#error "Unsupported C++ version"
-#endif
 
 #undef APPLY
 

@@ -68,7 +68,8 @@ DEFAULT_TEST_TIMEOUT = 50 * 60
 # step with time left to reap and exit.
 DEFAULT_SUITE_TIMEOUT = 90 * 60
 # After the suite timeout's SIGINT, time for pytest to stop its xdist workers
-# before the clients are killed.
+# before the clients are killed. ROCJITSU_SUITE_GRACE overrides it, so tests of
+# the stop path do not wait the full 30 s.
 SUITE_GRACE = 30
 # From <linux/prctl.h>.
 PR_SET_CHILD_SUBREAPER = 36
@@ -335,7 +336,8 @@ def main(argv=None, env=None):
     print(f"rocjitsu version: {' '.join(version.stdout.split())}", flush=True)
     timeout = float(env.get("ROCJITSU_SUITE_TIMEOUT") or DEFAULT_SUITE_TIMEOUT)
     try:
-        result = supervise([*prefix, *command], run_env, timeout, SUITE_GRACE)
+        grace = float(env.get("ROCJITSU_SUITE_GRACE") or SUITE_GRACE)
+        result = supervise([*prefix, *command], run_env, timeout, grace)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         result = dict(exit_code=1, timed_out=False, error=str(error))
     return summarize(report_dir, result)
