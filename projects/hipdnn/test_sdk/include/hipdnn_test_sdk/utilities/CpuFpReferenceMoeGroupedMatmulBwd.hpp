@@ -138,7 +138,7 @@ public:
             // keeps the scratch buffer off the per-work-item allocation path - this
             // functor body runs once per (expert, k) pair, on every worker thread.
             thread_local std::vector<ComputeDataType> s_acc;
-            s_acc.assign(static_cast<size_t>(outputN), ComputeDataType{0});
+            s_acc.assign(static_cast<size_t>(outputN), static_cast<ComputeDataType>(0.0F));
 
             for(int64_t r = start; r < end; ++r)
             {

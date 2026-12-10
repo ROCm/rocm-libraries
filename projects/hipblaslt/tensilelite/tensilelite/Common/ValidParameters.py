@@ -48,6 +48,7 @@ SW_INSTRUCTION_PREFETCH_AUTO = -1
 SW_INSTRUCTION_PREFETCH_OFF = 0
 SW_INSTRUCTION_PREFETCH_RELATIVE = 1
 SW_INSTRUCTION_PREFETCH_ABSOLUTE = 2
+SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES = 32640
 
 
 def normalizeSwInstructionPrefetch(value):
@@ -427,8 +428,10 @@ validParameters = { # we need to make sure this matches develop
     # Applies only to gfx1250 wave-separated TDM kernels, and requires:
     #   - TDMInst=3, UnrollMajorLDS, MIWaveGroup [2,2], [4,1], [1,4]
     #   - dtype bf16 / fp16 / fp8 / fp4 (incl. MXFP8/MXFP4 and mixed narrow types such as F8xF4)
-    #   - VWA (for [2,2], [4,1]) = WaveTileA or WaveTileA/2; VWB (for [1,4]) = WaveTileB or WaveTileB/2;
-    #     the WaveTile/2 case needs TDMSplit
+    #   - Without TDMSplit: VWA (for [2,2]) divides WaveTileA.
+    #     VWA (for [4,1]) = WaveTileA; VWB (for [1,4]) = WaveTileB.
+    #   - With TDMSplit: VWA (for [2,2], [4,1]) = WaveTileA or WaveTileA/2;
+    #     VWB (for [1,4]) = WaveTileB or WaveTileB/2.
     # Not applied with 1LDSBuffer=1, LocalSplitU>1, subtile, or sparse.
     #
     # Values:
@@ -440,20 +443,24 @@ validParameters = { # we need to make sure this matches develop
     #
     # Recommended: set [0, 1] when tuning to compare baseline vs interleaved.
     "LDSSegmentInterleave": [-1, 0, 1],
-    # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1 aligned [2,2] layout): split B into
+    # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1; MIWaveGroup [2,2], [4,1] or [1,4]): split B into
     # two N-halves in different LDS segments and let SIMD pair 1 (odd waves) read its B vIdx groups
     # rotated by half (v -> (v + nV/2) mod nV), so the two LDS read ports never read the same
     # segment at the same time. Pair 1's accumulator halves are swapped back before the epilogue.
+    # An odd nV = 2h + 1 (nV >= 3) swaps groups v and v + h + 1; the middle group h straddles the
+    # two halves and is read unrotated through a third B (and MXSB) local-read address.
+    # Odd nV, full-wave MXSB tiles and MX with nV > 2 on [4,1] need MIWaveGroup [2,2].
     #   0 = off (default), 1 = on.
     "LDSSegmentBRotate": [0, 1],
-    # gfx1250 TDM, MIWaveGroup [2, 2]: each wave covers one M half.
-    # With smaller VectorWidthA, adjacent lanes read adjacent A rows.
-    # VectorWidthA and inherited VectorWidthMXSA retain their values.
-    # WTA == VWA (MIWaveTile[0] == VectorWidthA) keeps the original path.
-    # B keeps its VectorWidthB layout and iterate setting.
-    # When active with LDSSegmentInterleave, requires paired LDS buffers;
-    # persistent unpaired fallback (including PrefetchAcrossPersistent) is rejected.
-    "WaveTileContiguousA": [False, True],
+    # MXScaleVgprInterleaveExtraVgpr (gfx1250, MX kernels on both A and B): the scale-VGPR interleave
+    # lays MXSA/MXSB on disjoint VGPR banks so v_wmma_scale avoids the +1 cycle bank-conflict penalty.
+    #   False (default): never use more VGPRs than the default layout; when the conflict-free layout does
+    #        not fit, use the layout with the fewest bank conflicts that does.
+    #   True: let the scale region grow to hold the conflict-free layout. The kernel then uses more VGPRs
+    #        and can exceed the 1024 VGPR limit, in which case it does not build. It is rejected where the
+    #        interleave does not apply (not gfx1250, or MX scales not on both A and B) and folded into False
+    #        where the conflict-free layout already fits the default span (the kernel would be identical).
+    "MXScaleVgprInterleaveExtraVgpr": [False, True],
     # Persistent loop: use the current tile's no-load-loop window to
     # issue the first global-read group for the next persistent tile. The
     # generated code keeps that first-PGR data durable and restores borrowed
@@ -463,10 +470,11 @@ validParameters = { # we need to make sure this matches develop
     # so tiles that share it skip reloading it. The size predicates cap K at the resident k-tiles;
     # a K remainder ((AssertSummationElementMultiple % DepthU != 0)) is tail-folded into the main loop, 
     # so there is no tail loop in RAP kernel.
+    # The value names the one resident operand; it is not a bit mask, and A and B are never both held.
     #   0 = off (default)
     #   1 = A resident
-    #   2 = B resident -- planned, not implemented yet
-    "ReuseAcrossPersistent": [0, 1],
+    #   2 = B resident
+    "ReuseAcrossPersistent": [0, 1, 2],
     # Split the unroll summation into multiple sections and combine the sections
     # GSU applies only to the unroll summation dimension
     # Set to 0 to disable GSU, kernel code will be generated without GSU support
@@ -1166,7 +1174,7 @@ validParameters = { # we need to make sure this matches develop
     # For gfx942, sets sc0/sc1/nt bits
     # 0: none, 1: sc0, 2: sc1, 3: sc0 sc1, 4: nt, 5: nt sc0, 6: nt sc1, 7: nt sc0 sc1
     "NonTemporalE": list(range(0, 8)),
-    "NonTemporalGate": list(range(0, 8)),
+    "NonTemporalGate": list(range(-1, 8)),
     "NonTemporalD": list(range(0, 8)),
     "NonTemporalC": list(range(0, 8)),
     "NonTemporalA": list(range(0, 8)),
@@ -1451,7 +1459,6 @@ validParameters = { # we need to make sure this matches develop
     # 1: Use iterate-mode for A
     # 2: Use iterate-mode for B
     # 3: Use iterate-mode for both A and B
-    # WaveTileContiguousA disables A iterate: 1 resolves to 0, 3 to 2; auto only checks B.
     "TDMIterateMode": [-1, 0, 1, 2, 3]
 }
 

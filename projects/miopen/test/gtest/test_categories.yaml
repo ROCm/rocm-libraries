@@ -394,21 +394,6 @@ exclude_gpu:
       - "full"
       - "ex_gpu_gfx120X"
 
-  exclude_gpu_gfx120X_linux:
-    test_patterns:
-      # Both FP16 backward log-softmax cases hang after "Testing solution functions..." until the 60-min ctest timeout on the
-      # Linux gfx1201 hosts CS-RORDMZ-DT87 and CS-RORDMZ-DT81 (ALMIOPEN-3130, issue #14874). channel_mode: 3 of 3 executions
-      # (TheRock PR #9651 run 41113572856 attempts 1-2, PR #9680 run 41405101044). instance_mode: hung on DT87 and took 27 s
-      # on DT81 (normally < 1.3 s) in PR #14882 run 41516836287. BFP16/FP32 cases pass in ~0.3 s on Linux gfx1201; both FP16
-      # cases pass in < 1.3 s on Linux gfx1200 and Windows gfx1201. Remove when ALMIOPEN-3130 closes.
-      - "Standard/GPU_SoftmaxFind20_FP16.*"
-    labels:
-      - "quick"
-      - "standard"
-      - "comprehensive"
-      - "full"
-      - "ex_gpu_gfx120X"
-
   exclude_gpu_gfx110X:
     test_patterns:
       - *gfx11_common_patterns
