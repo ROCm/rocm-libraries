@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+################################################################################
+# Unit test: runtime ClusterDim [-1, -1] parameter and validation.
+#
+# ClusterDim = [-1, -1] leaves the cluster shape to the host, which always picks
+# more than one workgroup. It must classify as a cluster everywhere [1, 1] does
+# not, and Solution.assignDerivedParameters accepts it only on the
+# non-persistent path (no persistent loop, StreamK, GL2 prefetch or fused A2A).
+#
+# Usage:
+#   pytest test_runtime_cluster_dim.py -v
+################################################################################
+
+import copy
+import importlib
+import os
+import sys
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+_DESIGNED = os.path.join(
+    os.path.dirname(__file__), "characterization",
+    "_codegen", "data", "test_data", "_designed", "gfx1250")
+# Known-good gfx1250 non-persistent ClusterDim=[2,4] config.
+_NON_PERSISTENT = os.path.join(_DESIGNED, "cluster_padding_npot_mt1.yaml")
+# Known-good gfx1250 persistent DataParallel/StaticGrid cluster config.
+_PERSISTENT = os.path.join(_DESIGNED, "streamk_cluster_coop_load.yaml")
+
+_ARCH = "gfx1250"
+_RUNTIME = [-1, -1]
+
+
+def _write_variant(tmp_path, base, name, overrides):
+    """Copy base, replacing/appending the given fork parameter values."""
+    from tensilelite import LibraryIO
+    import yaml
+
+    cfg = copy.deepcopy(LibraryIO.read(base))
+    fork = cfg["BenchmarkProblems"][0][1]["ForkParameters"]
+    for key, val in overrides.items():
+        for entry in fork:
+            if key in entry:
+                entry[key] = val
+                break
+        else:
+            fork.append({key: val})
+    out = tmp_path / name
+    with open(out, "w") as f:
+        yaml.safe_dump(cfg, f, default_flow_style=None)
+    return str(out)
+
+
+def _derive_states(cfg_path):
+    from config_harness import derive_states
+    return derive_states(cfg_path, arch=_ARCH, limit_solutions=8)
+
+
+@pytest.fixture
+def rejections(monkeypatch):
+    """Messages passed to Solution's reject(), so a test can tell which check fired."""
+    solutionModule = importlib.import_module("tensilelite.SolutionStructs.Solution")
+    messages = []
+    original = solutionModule.reject
+
+    def recordingReject(state, printSolutionRejectionReason=True, *args):
+        messages.append(" ".join(str(a) for a in args))
+        return original(state, printSolutionRejectionReason, *args)
+
+    monkeypatch.setattr(solutionModule, "reject", recordingReject)
+    return messages
+
+
+def _rejectedForRuntimeCluster(messages, requirement):
+    return any(m.startswith("Runtime ClusterDim") and requirement in m for m in messages)
+
+
+@pytest.mark.parametrize("clusterDim, enabled", [
+    ([1, 1], False), ([2, 1], True), ([1, 2], True), ([4, 4], True),
+    (_RUNTIME, True), (tuple(_RUNTIME), True),
+])
+def test_cluster_enabled(clusterDim, enabled):
+    """[-1, -1] multiplies to 1 like [1, 1] but is a cluster."""
+    from tensilelite.Common import clusterEnabled, isRuntimeClusterDim
+    assert clusterEnabled(clusterDim) is enabled
+    assert isRuntimeClusterDim(clusterDim) is (list(clusterDim) == _RUNTIME)
+
+
+def test_runtime_cluster_dim_is_valid_parameter():
+    from tensilelite.Common.ValidParameters import validParameters
+    assert _RUNTIME in validParameters["ClusterDim"]
+
+
+def test_kernel_name_abbreviation():
+    from tensilelite.SolutionStructs.Naming import getParameterValueAbbreviation
+    assert getParameterValueAbbreviation("ClusterDim", _RUNTIME) == "n1_n1"
+
+
+def test_non_persistent_runtime_cluster_derives_like_fixed_cluster(tmp_path):
+    """[-1, -1] derives on the non-persistent path with the same cluster
+    features as a fixed cluster, and keeps its value for the host."""
+    fixed = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "fixed.yaml",
+                                          {"ClusterDim": [[2, 4]]}))
+    runtime = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "runtime.yaml",
+                                            {"ClusterDim": [_RUNTIME]}))
+    assert fixed and runtime
+    for state in runtime:
+        assert list(state["ClusterDim"]) == _RUNTIME
+        assert state["Multicast"] == fixed[0]["Multicast"]
+        assert state["ClusterBarrier"] == fixed[0]["ClusterBarrier"]
+
+
+def test_non_persistent_no_cluster_has_no_cluster_features(tmp_path):
+    states = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "none.yaml",
+                                           {"ClusterDim": [[1, 1]]}))
+    assert states
+    assert not any(s["Multicast"] or s["ClusterBarrier"] for s in states)
+
+
+@pytest.mark.parametrize("policy", [
+    {},
+    {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["StaticGrid"]},
+], ids=["DataParallel", "StreamK"])
+def test_persistent_runtime_cluster_rejected(tmp_path, rejections, policy):
+    """The persistent base derives with its fixed cluster and not with [-1, -1]."""
+    control = _derive_states(_write_variant(tmp_path, _PERSISTENT, "fixed.yaml", policy))
+    runtime = _derive_states(_write_variant(tmp_path, _PERSISTENT, "runtime.yaml",
+                                            {**policy, "ClusterDim": [_RUNTIME]}))
+    assert control, "control: the fixed-cluster persistent config should derive"
+    assert runtime == [], "persistent kernels must reject runtime ClusterDim"
+    assert _rejectedForRuntimeCluster(rejections, "TileProcessingStrategy=None"), rejections
+
+
+@pytest.mark.parametrize("policy", [
+    {"StreamK": [3]},
+    {"StreamK": [4]},
+    {"StreamK": [5]},
+    {"StreamK": [3], "StreamKForceDPOnly": [1]},
+    {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["DynamicWorkQueue"]},
+    {"TileProcessingStrategy": ["StreamK"], "WorkAssignment": ["Hybrid"]},
+], ids=["SK3", "SK4", "SK5", "SK3-ForceDPOnly", "DynamicWorkQueue", "Hybrid"])
+def test_every_persistent_policy_rejects_runtime_cluster(tmp_path, rejections, policy):
+    """Legacy StreamK selectors normalize to a persistent strategy before
+    derivation, so they hit the same runtime ClusterDim check."""
+    runtime = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "runtime.yaml",
+                                            {**policy, "ClusterDim": [_RUNTIME]}))
+    assert runtime == []
+    assert _rejectedForRuntimeCluster(rejections, "TileProcessingStrategy=None"), rejections
+
+
+def test_gl2_prefetch_runtime_cluster_rejected(tmp_path, rejections):
+    control = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "fixed.yaml",
+                                            {"ClusterDim": [[2, 4]], "PrefetchGL2": [1]}))
+    runtime = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "runtime.yaml",
+                                            {"ClusterDim": [_RUNTIME], "PrefetchGL2": [1]}))
+    assert control, "control: the fixed-cluster PrefetchGL2 config should derive"
+    assert runtime == [], "PrefetchGL2 must reject runtime ClusterDim"
+    assert _rejectedForRuntimeCluster(rejections, "PrefetchGL2=0"), rejections
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))
