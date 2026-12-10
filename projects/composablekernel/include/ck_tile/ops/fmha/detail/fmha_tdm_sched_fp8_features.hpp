@@ -63,8 +63,12 @@ struct FmhaTdmSchedFp8Features
         (QScale == BlockAttentionQuantScaleEnum::PERHEAD || kBlockScale);
     // Quantized modes cast P to fp8 against this fixed scale and undo it in the epilogue.
     static constexpr float kPScale = 256.0f;
+    // D64 MX without LSE or sink sums the quantized P with WMMAs inside its PV stream.
+    static constexpr bool kD64MxWmmaRowSum = kMx && Geometry::kHeadDimQK == 64 &&
+                                             !Problem::kStoreLSE && !Problem::kHasSink &&
+                                             !EnableVirtualSink;
     // Normalize O by the row sum of the fp8 P gemm_1 consumed, so a common rounding gain cancels.
-    static constexpr bool kNormalizeQuantizedP = kQuantized && !kMx;
+    static constexpr bool kNormalizeQuantizedP = kQuantized && (!kMx || kD64MxWmmaRowSum);
     // P is rounded stochastically where O is normalized by the sum of the same quantized P.
     static constexpr bool kStochasticP = kNormalizeQuantizedP;
     // Without LSE or sink nothing needs the unquantized row sum, so l sums q(P) directly.
@@ -77,7 +81,8 @@ struct FmhaTdmSchedFp8Features
         : Bias == BlockAttentionBiasEnum::NO_BIAS ? FmhaTdmSchedFp8KDescale::InSoftmax
                                                   : FmhaTdmSchedFp8KDescale::WithScaleS;
     // Every-tile sink escape: one P seed per wavefront (not blockscale); other SR draws, same mean.
-    static constexpr bool kScalarPSeed = kSinkEscapeEveryTile && !kBlockScale;
+    // D64 MX WMMA row sum: one scalar P seed per wavefront keeps the seeds out of VGPRs.
+    static constexpr bool kScalarPSeed = (kSinkEscapeEveryTile && !kBlockScale) || kD64MxWmmaRowSum;
 
     // ISA tuning only: same values, chosen for register use or the instruction schedule.
     // Merged D192 at two workgroups per CU cannot afford IsOutOfBoundUnsigned's per-row VGPRs.

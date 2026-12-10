@@ -189,6 +189,42 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8Policy
         c_warp_tensor.get_thread_buffer() = c.get_thread_buffer();
     }
 
+    // K128 WMMA of K = [K_n0 | K_n1] against a prebuilt [Q | 0], [0 | Q] or masked Q operand.
+    // ASel / BSel pick the lane half holding the Q / K scale rows.
+    template <index_t ASel = 0,
+              index_t BSel = 0,
+              typename CWarpTensor,
+              typename AFull,
+              typename BWarpTensor>
+    CK_TILE_DEVICE static void RunNPairedScaledWmma(CWarpTensor& c_warp_tensor,
+                                                    const AFull& a_full,
+                                                    const BWarpTensor& b_lo,
+                                                    const BWarpTensor& b_hi,
+                                                    int32_t a_scale,
+                                                    int32_t b_scale)
+    {
+        using QDataType     = typename Geometry::QDataType;
+        using PairedGemm    = WarpGemmDispatcher<QDataType, QDataType, float, 16, 16, 128, true>;
+        using Half          = int32_t __attribute__((ext_vector_type(8)));
+        constexpr auto zero = number<0>{};
+        constexpr auto one  = number<1>{};
+        static_assert(BWarpTensor::get_thread_buffer_size() == sizeof(Half) &&
+                      sizeof(AFull) == 2 * sizeof(Half));
+
+        typename PairedGemm::AWarpTensor a;
+        typename PairedGemm::BWarpTensor b;
+        typename PairedGemm::CWarpTensor c;
+        a.get_thread_buffer().template set_as<AFull>(zero, a_full);
+        b.get_thread_buffer().template set_as<Half>(zero, bit_cast<Half>(b_lo.get_thread_buffer()));
+        b.get_thread_buffer().template set_as<Half>(one, bit_cast<Half>(b_hi.get_thread_buffer()));
+        c.get_thread_buffer() = c_warp_tensor.get_thread_buffer();
+        if constexpr(ASel == 0 && BSel == 0)
+            PairedGemm{}(c, a, b, a_scale, b_scale);
+        else
+            PairedGemm{}.template operator()<OpSelA<ASel>, OpSelB<BSel>>(c, a, b, a_scale, b_scale);
+        c_warp_tensor.get_thread_buffer() = c.get_thread_buffer();
+    }
+
     // QK stage WMMAs interleaved with reads of the next K group (last stage: the PV V tile).
     template <index_t Stage,
               typename Mode,
