@@ -2626,6 +2626,31 @@ def test_native_nchw_batch_split_for_tensors_past_the_masked_offset(variant):
     assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
 
 
+def test_native_nchw_wgrad_batch_split_is_atomic_only():
+    """Wgrad N-chunks add into one caller-zeroed dW: only the atomic kernels
+    split; a plain-store one is refused; a row that fits is not split."""
+    from kernels.common.conv_direct_nchw_wgrad import _OOB_BASE
+
+    variant, knobs = "direct_nchw_wgrad", {"lds_pad": 0, "stage_group": 4}
+    big = _problem(
+        N=8, H=768, W=768, KH=3, KW=3, PAD=1, groups=1, cpg=256, kpg=256, dtype="bf16"
+    )  # 2.25 GB of X and of dY
+    assert direct_spec_for_problem(variant, big, knobs, _ARCH, 64)[0] is None
+    chunks = dks.nchw_batch_chunks(variant, big, knobs, _ARCH, 64)
+    assert chunks and sum(chunks) == 8 and max(chunks) - min(chunks) <= 1
+    assert max(chunks) * 2 * 256 * 768 * 768 < _OOB_BASE
+    for n in set(chunks):
+        sub, why = direct_spec_for_problem(variant, replace(big, N=n), knobs, _ARCH, 64)
+        assert sub is not None and sub.atomic, why
+    store = dict(knobs, atomic=False)
+    assert dks.nchw_batch_chunk_refusal(variant, store)
+    assert dks.nchw_batch_chunk_refusal(variant, knobs) is None
+    assert dks.nchw_batch_chunks(variant, big, store, _ARCH, 64) is None
+    assert dks.nchw_batch_chunks(variant, replace(big, N=2), knobs, _ARCH, 64) is None
+    huge = replace(big, N=1, H=4096, W=4096)
+    assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
+
+
 def _off_runs(problem) -> tuple:
     """(W, Wo) not whole 8-element runs: what the native-NCHW w_tail serve."""
     return problem.W % 8 != 0, problem.Wo % 8 != 0

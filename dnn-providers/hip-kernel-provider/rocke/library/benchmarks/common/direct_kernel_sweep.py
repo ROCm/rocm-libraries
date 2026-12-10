@@ -838,12 +838,26 @@ def _batch_split_plan(
     return DirectPlan(identity, tuple(steps)), "ok"
 
 
+def nchw_batch_chunk_refusal(variant: str, knobs: dict) -> Optional[str]:
+    """Why ``variant`` with ``knobs`` cannot run as batch chunks, or None.
+
+    A plain-store wgrad kernel (``atomic=False``) overwrites dW, so a second
+    chunk would erase the first one's partial sums.
+    """
+    if variant == DIRECT_NCHW_WGRAD and not knobs.get("atomic", True):
+        return "a batch-split wgrad launch needs the atomic dW epilogue"
+    return None
+
+
 def nchw_batch_chunks(
     variant: str, problem, knobs: dict, arch: str, wave_size: int
 ) -> Optional[List[int]]:
-    """Images per launch for a native-NCHW forward / dgrad problem whose
-    tensors reach the masked-access offset (``_OOB_BASE``), or None when the
-    kernel cannot take the problem in pieces either.
+    """Images per launch for a native-NCHW forward / dgrad / wgrad problem
+    whose tensors reach the masked-access offset (``_OOB_BASE``), or None when
+    the kernel cannot take the problem in pieces either.
+
+    Wgrad: only the atomic kernels (:func:`nchw_batch_chunk_refusal`); every
+    chunk adds its partial sums into the one caller-zeroed dW.
 
     The kernels bake no extent (the shape-invariance tests), so the one cached
     binary serves every chunk; the images are independent, so the batch is
@@ -854,6 +868,7 @@ def nchw_batch_chunks(
     if (
         "tensors must fit"
         not in direct_spec_for_problem(variant, problem, knobs, arch, wave_size)[1]
+        or nchw_batch_chunk_refusal(variant, knobs) is not None
     ):
         return None
     in_img, out_img = _image_bytes(problem)
