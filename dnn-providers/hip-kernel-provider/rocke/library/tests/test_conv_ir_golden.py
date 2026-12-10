@@ -874,8 +874,9 @@ def build_direct_nongrouped(
 
 def build_direct_wgrad(name, arch, kind, problem, **spec_kw):
     """A direct wgrad kernel: ``kind`` is tiled / dw_lds / dw_cols / gather /
-    dw_mfma / grouped_mfma / fold, or the gfx1250 wave32 image (and small-C)
-    ``w32`` and depthwise ``dw_valu`` kernels; ``problem`` overrides the
+    dw_mfma / grouped_mfma / fold, the gfx1250 wave32 image (and small-C)
+    ``w32`` and depthwise ``dw_valu`` kernels, or the gfx12 RDNA small-K
+    ``smallk`` kernel; ``problem`` overrides the
     DirectConvProblem fields (unused by the fold). Configs mirror
     parity/conv_direct_grouped_emit.* (indices 95+ and 201+), where the C++
     engine is gated byte-identical by check_byte_identity.py."""
@@ -885,6 +886,7 @@ def build_direct_wgrad(name, arch, kind, problem, **spec_kw):
         from kernels.common import conv_direct_dw_wgrad_mfma as dwm
         from kernels.common import conv_direct_grouped_wgrad_mfma as gwm
         from kernels.common import conv_direct_wgrad_gather as wg
+        from kernels.common import conv_direct_wgrad_smallk as wsk
         from kernels.common import conv_direct_wgrad_tiled as wt
         from kernels.common import conv_direct_grouped as dc
         from kernels.common.conv_direct_grouped import DirectConvProblem
@@ -920,6 +922,7 @@ def build_direct_wgrad(name, arch, kind, problem, **spec_kw):
             ),
             "w32": (dc.DirectConvWgradSpec, dc.build_direct_conv_wgrad),
             "dw_valu": (dc.DirectDepthwiseWgradSpec, dc.build_direct_depthwise_wgrad),
+            "smallk": (wsk.WgradSmallKSpec, wsk.build_wgrad_smallk),
         }[kind]
         return build(spec_cls(problem=p, name=name, **spec_kw), arch=arch)
 
@@ -4732,9 +4735,11 @@ def cases():
             ),
         )
 
-    # The gfx12 RDNA (gfx1201) register-staged depthwise wgrad rings
-    # (wave_size 32) with and without the filter-window split. Mirrors
-    # library/tests/parity/conv_direct_grouped_emit.* (indices 371+).
+    # The gfx12 RDNA (gfx1201) direct wgrad kernels: the register-staged
+    # depthwise rings (wave_size 32) with and without the filter-window
+    # split, and the small-K VALU kernel. Mirrors
+    # library/tests/parity/conv_direct_grouped_emit.* (indices 371+) and
+    # library/tests/parity/conv_direct_wgrad_smallk_emit.*.
     for _case_id, _kind, _prob, _over in (
         (
             "dw_lds_w32_c64",
@@ -4778,6 +4783,19 @@ def cases():
                 tap_rows=1,
                 tap_cols=8,
             ),
+        ),
+        ("smallk_k4_bf16", "smallk", dict(cpg=320, kpg=4, H=12, W=20), {}),
+        (
+            "smallk_k3_cpl4_fp16",
+            "smallk",
+            dict(cpg=256, kpg=3, H=12, W=20, dtype="fp16"),
+            dict(cpl=4, unroll=4, target_blocks=256),
+        ),
+        (
+            "smallk_k8_one_wave",
+            "smallk",
+            dict(cpg=96, kpg=8, H=12, W=20),
+            dict(waves=1),
         ),
     ):
         add(
