@@ -9,6 +9,7 @@ Ductile consumes benchmark results before deriving its next candidates.
 """
 
 import importlib
+import multiprocessing
 import os
 import sys
 import threading
@@ -128,6 +129,28 @@ def _workerPid(_item):
     return os.getpid()
 
 
+@pytest.fixture(autouse=True)
+def _freshPoolWidth(monkeypatch):
+    """Start each test without a pool width remembered from an earlier test."""
+    monkeypatch.setattr(Build, "_poolWidth", 0)
+
+
+def _buildInPoolWorker():
+    def workflow():
+        workers = yield Build.BuildStage(Build.Phase.DERIVE, _workerPid, [0, 1])
+        links = yield Build.BuildStage(Build.Phase.LINK, _recordLinkThreads, [0, 1], passThreads=True)
+        return workers, links
+
+    return os.getpid(), Build.runBuildStages([workflow()], 4)[0].result()
+
+
+def test_build_inside_multiprocessing_pool_runs_inline():
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        owner, (workers, links) = pool.apply(_buildInPoolWorker)
+    assert workers == [owner, owner]
+    assert links == [(0, 4), (1, 4)]
+
+
 def _workerPidSlow(_item):
     time.sleep(0.05)
     return os.getpid()
@@ -163,8 +186,8 @@ def test_groups_share_each_phase_and_wait_for_all_other_groups(monkeypatch):
         outcomes = Build.runBuildStages([group("a"), group("b")], 2)
     assert [outcome.result() for outcome in outcomes] == ["a", "b"]
     assert [p for p, _ in completed] == sorted(p for p, _ in completed)
-    assert getPool.call_count == 1
-    assert getPool.call_args.kwargs["n_jobs"] == 2
+    assert getPool.call_count == len(Build.Phase) - 1
+    assert {call.kwargs["n_jobs"] for call in getPool.call_args_list} == {2}
 
 
 def test_skipped_and_empty_phases_do_not_move_later_work_forward():
@@ -813,7 +836,7 @@ def test_warm_loky_workers_survive_narrow_phase_in_next_run_build_stages(tmp_pat
 
     def narrowThenWide():
         derivePids = yield Build.BuildStage(Build.Phase.DERIVE, _workerPid, [0, 1])
-        assert Build._liveExecutorWidth() == 4
+        assert Build._poolWidth == 4
         genPids = yield Build.BuildStage(Build.Phase.GENERATE, _barrierPid, [(str(b2), 4)] * 4)
         return derivePids, genPids
 
@@ -863,7 +886,6 @@ def test_link_phase_scales_threads_by_batch_job_count(
     with ThreadPoolExecutor(min(budget, max(1, jobCount))) as pool:
         getPool = MagicMock(return_value=pool)
         monkeypatch.setattr(Build, "get_memmapping_executor", getPool)
-        monkeypatch.setattr(Build, "_liveExecutorWidth", lambda: 0)
         outcomes = Build.runBuildStages(workflows, budget)
 
     assert (getPool.call_count > 0) is expectPool
@@ -908,7 +930,7 @@ def test_zero_surviving_solutions_after_kernel_stages_exits_after_earlier_groups
         print("collected group 0")
         collected.append(errors)
 
-    with pytest.raises(RuntimeError, match="No valid solutions found"):
+    with pytest.raises(RuntimeError, match="^No valid solutions found$"):
         with BP._stepBatchFor(True) as stepBatch:
             _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=0)
             stepBatch.endGroup("group0.csv", 0, collect)
@@ -918,8 +940,8 @@ def test_zero_surviving_solutions_after_kernel_stages_exits_after_earlier_groups
     assert wroteGroups == [0]
     assert helperFinished == [0, 1]
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert "collected group 0" in lines
-    assert not any(line.startswith("Tensile::FATAL:") for line in lines)
+    assert lines.index("collected group 0") < len(lines) - 1
+    assert lines[-1] == "Tensile::FATAL: No valid solutions found"
     assert "stopped by the error above" not in "\n".join(lines)
 
 
@@ -1035,8 +1057,8 @@ def test_python_profile_nested_run_build_stages_starts_and_stops_yappi_once(tmp_
 def test_synchronous_step_batch_none_does_not_nest_run_build_stages_or_tag_timings(
     tmp_path, stubbedStep
 ):
-    """Feedback backends (stepBatch=None) build synchronously via writeBenchmarkFiles without
-    nesting runBuildStages or tagging timers as benchmark_step.*."""
+    """Feedback backends (stepBatch=None) build each step through the batched step workflow
+    without nesting runBuildStages or tagging timers as benchmark_step.*."""
     depth = 0
     maxDepth = 0
     calls = []
@@ -1052,16 +1074,8 @@ def test_synchronous_step_batch_none_does_not_nest_run_build_stages_or_tag_timin
         finally:
             depth -= 1
 
-    def fakeWriteBenchmarkFiles(*args, **kwargs):
-        # Real writeBenchmarkFiles invokes runBuildStages once for kernel stages.
-        Build.runBuildStages([_ready(["k.co"])], 1)[0].result()
-        with Timing.timing_context("python_kernel_codegen"):
-            pass
-        return ["k.co"], "lib.dat"
-
     stubbedStep.setattr(Build, "runBuildStages", trackedRunBuildStages)
     stubbedStep.setattr(BP, "runBuildStages", trackedRunBuildStages)
-    stubbedStep.setattr(BP, "writeBenchmarkFiles", fakeWriteBenchmarkFiles)
     stubbedStep.setitem(BP.globalParameters, "TimingInstrumentation", True)
     Timing._timing_buffer.clear()
 
@@ -1071,9 +1085,10 @@ def test_synchronous_step_batch_none_does_not_nest_run_build_stages_or_tag_timin
     finally:
         Timing._timing_buffer.clear()
 
-    # One call from TensileBackend.run() and one from writeBenchmarkFiles(); never nested.
+    # One call from TensileBackend.run() and one for the step's build; never nested.
     assert calls == [1, 1]
     assert maxDepth == 1
+    assert stubbedStep.calls[1:] == ["finish files", "solutions", "cache.yaml"]
     assert all(not name.startswith("benchmark_step.") for name in recorded)
     assert "python_kernel_compilation" in recorded
     assert "python_solution_indexing" in recorded
@@ -1114,7 +1129,6 @@ def test_batched_phase_timings_record_once_per_phase_without_inflation(tmp_path,
     try:
         with ThreadPoolExecutor(2) as pool:
             stubbedStep.setattr(Build, "get_memmapping_executor", lambda *a, **kw: pool)
-            stubbedStep.setattr(Build, "_liveExecutorWidth", lambda: 0)
             with BP._stepBatchFor(True) as stepBatch:
                 _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=0)
                 _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=1)
@@ -1135,6 +1149,17 @@ def test_batched_phase_timings_record_once_per_phase_without_inflation(tmp_path,
     assert recorded.count("benchmark_step.python_write_solutions") == 2
     assert "python_solution_indexing" not in recorded
     assert "python_write_solutions" not in recorded
+
+
+def test_mixed_candidates_report_only_the_shared_derivation_time(monkeypatch):
+    monkeypatch.setitem(BP.globalParameters, "TimingInstrumentation", True)
+    monkeypatch.setattr(Timing, "_timing_buffer", [])
+    monkeypatch.setattr(BP, "_generate_single_solution", lambda *a, **kw: None)
+    monkeypatch.setattr(BP, "_generateCustomKernelSolutions", lambda *a, **kw: [])
+    stages = BP._candidateSolutionStages({}, {}, [{}], None, DebugConfig(), {}, customNames=["ck"])
+
+    assert Build.runBuildStages([stages], 1)[0].result() == []
+    assert [name for name, _ in Timing._timing_buffer] == ["python_solution_generation"]
 
 
 def test_single_group_inline_write_keeps_unprefixed_main_tree_timings(tmp_path, stubbedStep):
@@ -1189,16 +1214,13 @@ def test_tensile_backend_console_output_parity(monkeypatch, capsys):
 
     monkeypatch.setattr(
         "tensilelite.backends.tensile_backend.constructForkPermutations",
-        lambda *_a: [{}, {}, {}],
+        lambda *_a: [{"id": 0}, {"id": 1}, {"id": 2}],
     )
-    monkeypatch.setattr(
-        BP,
-        "_candidateSolutionStages",
-        lambda *_a: _ready([{"CustomKernelName": ""}, {"CustomKernelName": "ck1"}]),
-    )
+    monkeypatch.setattr(BP, "_generate_single_solution", lambda params, **_: "fork" if params["id"] == 0 else None)
+    monkeypatch.setattr(BP, "_generateCustomKernelSolutions", lambda *_a: ["custom"])
     stages, isCached = backend.planSolutions(config, cacheValid=False)
     assert not isCached
-    Build.runBuildStages([stages], 1)[0].result()
+    assert Build.runBuildStages([stages], 1)[0].result() == ["fork", "custom"]
     out = capsys.readouterr().out
     assert "# Actual Solutions: 2 / 4 after SolutionStructs" in out
 
@@ -1263,7 +1285,6 @@ def test_mid_phase_submit_failure_records_group_error_and_preserves_earlier_grou
         return (yield Build.BuildStage(Build.Phase.GENERATE, lambda x: x * 10, [3]))
 
     monkeypatch.setattr(Build, "get_memmapping_executor", lambda *a, **kw: _FailingSubmitExecutor())
-    monkeypatch.setattr(Build, "_liveExecutorWidth", lambda: 0)
 
     out0, out1, out2 = Build.runBuildStages([g0(), g1(), g2()], 2)
     assert out0.result() == [10]
@@ -1332,11 +1353,11 @@ def test_in_place_executor_shrink_between_phases_rewidens_for_outer_budget(tmp_p
 
     def outerWide():
         first = yield Build.BuildStage(Build.Phase.DERIVE, _barrierPid, [(str(b1), 4)] * 4)
-        assert Build._liveExecutorWidth() == 4
+        assert Build._poolWidth == 4
         inner = Build.runBuildStages([innerNarrow()], 2)[0].result()
-        assert Build._liveExecutorWidth() == 2
+        assert Build._poolWidth == 2
         second = yield Build.BuildStage(Build.Phase.GENERATE, _barrierPid, [(str(b2), 4)] * 4)
-        assert Build._liveExecutorWidth() == 4
+        assert Build._poolWidth == 4
         return first, inner, second
 
     Parallel.shutdownWorkerPool()
@@ -1432,7 +1453,6 @@ def test_run_phase_cuts_off_later_groups_after_earlier_group_fails(monkeypatch, 
     else:
         with ThreadPoolExecutor(2) as pool:
             monkeypatch.setattr(Build, "get_memmapping_executor", lambda *a, **kw: pool)
-            monkeypatch.setattr(Build, "_liveExecutorWidth", lambda: 0)
             out0, out1 = Build.runBuildStages([g0(), g1()], 2)
         # At most the initial lookahead window (2*width - 1 = 3) could be queued before g0 failed.
         assert len(ranGroup1) < 10
@@ -1457,6 +1477,42 @@ def test_between_phase_shutdown_recreates_loky_executor():
         assert not (set(first) & set(second))
     finally:
         Parallel.shutdownWorkerPool()
+
+
+def test_worker_exit_is_reported_after_the_helper_finishes(monkeypatch, capfd):
+    monkeypatch.setattr(BP, "_poolSize", lambda: 2)
+    releaseHelper = threading.Event()
+
+    def helper():
+        assert releaseHelper.wait(timeout=30)
+        print("helper finished", flush=True)
+
+    def reject(candidate):
+        try:
+            BP.printExit(candidate)
+        finally:
+            print("worker cleanup")
+
+    def workflow():
+        try:
+            yield Build.BuildStage(Build.Phase.DERIVE, reject, ["invalid candidate"] * 2)
+        finally:
+            releaseHelper.set()
+
+    Parallel.shutdownWorkerPool()
+    try:
+        with pytest.raises(SystemExit) as exc:
+            with BP._stepBatchFor(True) as batch:
+                batch.helperExecutor.submit(helper)
+                batch.addStep("dir0", workflow())
+    finally:
+        Parallel.shutdownWorkerPool()
+    assert exc.value.code == -1
+    lines = capfd.readouterr().out.splitlines()
+    assert "Tensile::FATAL: invalid candidate" in lines
+    assert "worker cleanup" in lines
+    assert "helper finished" in lines
+    assert lines[-1].startswith("Tensile::FATAL:")
 
 
 def test_advance_failure_stops_subsequent_groups_and_keeps_closing_fatal(capsys):
@@ -1520,7 +1576,7 @@ def test_group0_zero_solutions_after_derive_stops_later_groups(tmp_path, stubbed
     assert "0 valid solutions" in lines[-1] or any("0 valid solutions" in line for line in lines[-3:])
 
 
-def test_group0_zero_solutions_after_kernel_stages_skips_later_write(tmp_path, stubbedStep):
+def test_group0_zero_solutions_after_kernel_stages_skips_later_write(tmp_path, stubbedStep, capsys):
     """Group 0 losing all solutions in kernel stages must stop Group 1 from running Phase.WRITE."""
     wroteGroups = []
     helperFinished = []
@@ -1547,13 +1603,15 @@ def test_group0_zero_solutions_after_kernel_stages_skips_later_write(tmp_path, s
     stubbedStep.setattr(BP, "prepareBenchmarkFiles", prepareBenchmarkFiles)
     stubbedStep.setattr(BP, "benchmarkKernelStages", kernelStages)
 
-    with pytest.raises(RuntimeError, match="No valid solutions found"):
+    with pytest.raises(RuntimeError, match="^No valid solutions found$"):
         with BP._stepBatchFor(True) as stepBatch:
             _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=0)
             _benchmarkProblemType(tmp_path, stepBatch, problemSizeGroupIdx=1)
 
     assert wroteGroups == []
     assert helperFinished == [0]
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines[-1] == "Tensile::FATAL: No valid solutions found"
 
 
 def test_link_phase_schedules_largest_code_object_first_across_groups():
@@ -1723,7 +1781,6 @@ def test_priority_key_submit_failures_do_not_leave_earlier_group_unexecuted(monk
     monkeypatch.setattr(
         Build, "get_memmapping_executor", lambda *a, **kw: _HigherIndexFailsSubmitExecutor()
     )
-    monkeypatch.setattr(Build, "_liveExecutorWidth", lambda: 0)
 
     # 7 groups with budget=2 (2*width=4): g6..g1 fail submit (6 > 4 consecutive failures),
     # yet g0 (lowest priority) must still be pulled and executed rather than returning [None].
@@ -1796,7 +1853,6 @@ def test_run_phase_cancels_queued_futures_for_failing_and_later_groups(monkeypat
         yield Build.BuildStage(Build.Phase.GENERATE, lambda x: x, ["g1_queued"])
 
     monkeypatch.setattr(Build, "get_memmapping_executor", lambda *a, **kw: _QueuedExecutor())
-    monkeypatch.setattr(Build, "_liveExecutorWidth", lambda: 0)
 
     out0, out1 = Build.runBuildStages([g0(), g1()], 2)
     with pytest.raises(RuntimeError, match="g0 boom"):

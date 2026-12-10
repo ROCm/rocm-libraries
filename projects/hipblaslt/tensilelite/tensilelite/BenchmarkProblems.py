@@ -51,7 +51,7 @@ from .SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIP
 from .SolutionStructs.Naming import RegisterAllocationMerges, getSolutionNameMin, \
     getKernelNameMin
 
-from .BenchmarkBuild import BuildStage, DeferredExit, Phase, runBuildStages
+from .BenchmarkBuild import BuildStage, DeferredExit, EarlyBenchmarkExit, Phase, runBuildStages
 from .BenchmarkStructs import BenchmarkProcess
 from .backends import BackendFactory
 from .backends.config import parse_backend_config
@@ -348,18 +348,6 @@ def _build_and_validate_solution(solution, assembler, debugConfig, isaInfoMap, s
             print(f"Error processing permutation: {e}")
     return None
 
-def _generateForkedSolutions(problemType, constantParams, forkPermutations, assembler: Assembler,
-                             debugConfig: DebugConfig, isaInfoMap: Dict[IsaVersion, IsaInfo]):
-    """Build the valid solutions for one step's fork parameter permutations.
-
-    Apply each permutation to the constant parameters for this problem type. Return
-    the first valid solution for each distinct solution name, in permutation order.
-    """
-    stages = _candidateSolutionStages(problemType, constantParams, forkPermutations, assembler,
-                                      debugConfig, isaInfoMap)
-    return runBuildStages([stages], _poolSize())[0].result()
-
-
 def _candidateSolutionStages(problemType, constantParams, permutations, assembler, debugConfig,
                              isaInfoMap, customNames=(), internalSupportParams=None, failOnMismatch=False):
     """Yield one derivation stage for the step's fork permutations and custom kernel names.
@@ -379,7 +367,13 @@ def _candidateSolutionStages(problemType, constantParams, permutations, assemble
         return deriveFork(candidate)
 
     forks = list(permutations)
-    category = "python_solgen_forked_solutions" if forks else ("python_solgen_custom_kernels" if customNames else None)
+    category = None
+    if forks and customNames:
+        category = "python_solution_generation"
+    elif forks:
+        category = "python_solgen_forked_solutions"
+    elif customNames:
+        category = "python_solgen_custom_kernels"
     raw = yield BuildStage(Phase.DERIVE, derive if customNames else deriveFork,
                            forks + list(customNames), batchLimit=32, timingCategory=category)
 
@@ -398,8 +392,11 @@ def _candidateSolutionStages(problemType, constantParams, permutations, assemble
         else:
             merges.add(first, sol, str(sol))
     merges.warn("Benchmark it in a separate run.")
+    numForked = len(solutions)
     for custom in raw[len(forks):]:
         solutions.extend(custom)
+    maxPossible = len(forks) + (len(solutions) - numForked)
+    print1("# Actual Solutions: {} / {} after SolutionStructs\n".format(len(solutions), maxPossible))
     return solutions
 
 
@@ -522,21 +519,12 @@ def _create_solution_from_state(solutionState, problemType,
         print(f"Error creating solution from pool: {e}")
         return None
 
-def _constructAllPoolSolutions(poolEntries, assembler, debugConfig, isaInfoMap):
-    """Construct solutions from all logic files matched to one problem type in a single pass.
-
-    Return the successfully constructed solutions in file and entry order. Duplicate
-    entries remain separate solutions until the kernel builder groups their kernels.
-    """
-    stages = _poolSolutionStages(poolEntries, assembler, debugConfig, isaInfoMap)
-    return runBuildStages([stages], _poolSize())[0].result()
-
-
 def _poolSolutionStages(poolEntries, assembler, debugConfig, isaInfoMap):
     """Yield the derivation work for one problem type's nonempty list of (file, logic) pairs.
 
     A worker constructs each solution from a copy of its saved state so the parsed
-    logic can be reused. The generator returns the solutions that constructed successfully.
+    logic can be reused. Return successfully constructed solutions in file and entry order.
+    Duplicate entries remain separate until the kernel builder groups them.
     """
     problemType = ProblemType(poolEntries[0][1]["ProblemType"], debugConfig.printIndexAssignmentInfo)
     inputs = [(state, poolFile) for poolFile, data in poolEntries for state in data["Solutions"]]
@@ -760,12 +748,21 @@ def _writeBuiltSolutions(writeFiles, solutions, filename, step, splitGSU, data, 
     return files
 
 
+def _raiseNoBuiltSolutions():
+    message = "No valid solutions found"
+    print(f"Tensile::FATAL: {message}", flush=True)
+    raise RuntimeError(message)
+
+
 def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles):
     """Write the benchmark library and configure its client with the linked code objects.
 
     Return (code object paths, library path) relative to context.sourcePath for use
     in the cache manifest. The caller supplies the solutions that survived compilation.
     """
+    if not context.solutions:
+        _raiseNoBuiltSolutions()
+
     with timing_context("python_kernel_bench_postprocess"):
         with timing_context("python_benchpost_naming"):
             for s in context.solutions:
@@ -836,9 +833,6 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles):
                     gateTypeArgs=context.gateTypeArgs, probSolMap=context.probSolMap,
                     sourceDir=str(context.sourcePath), writeResultsFile=context.writeResultsFile,
                 )
-
-    if len(context.solutions) == 0:
-        printExit("write solutions and kernels results 0 valid soultion.")
 
     return codeObjectFiles, libraryFileRel
 
@@ -912,11 +906,9 @@ class _StepBatch:
             if isinstance(event, int):
                 try:
                     finish = outcomes[event].result()
-                except SystemExit:
+                except SystemExit as error:
                     if ranEarlier:
-                        print("Tensile::FATAL: stopped by the error above, after finishing the steps"
-                              " prepared before it")
-                        sys.stdout.flush()
+                        raise EarlyBenchmarkExit(error.code) from error
                     raise
                 _, returncode = finish()
                 ranEarlier = True
@@ -939,22 +931,25 @@ def _stepBatchFor(batchSteps: bool):
     at the failing step. Leaving the helper executor cancels queued compiles and
     waits for any compile already running.
     """
-    with helperCompileExecutor() as helperExecutor:
-        stepBatch = _StepBatch(helperExecutor) if batchSteps else None
-        try:
-            yield stepBatch
-        except SystemExit:
-            if stepBatch is not None and stepBatch.finish():
-                print("Tensile::FATAL: stopped by the error above, after finishing the steps"
-                      " prepared before it")
-                sys.stdout.flush()
-            raise
-        except Exception:
+    try:
+        with helperCompileExecutor() as helperExecutor:
+            stepBatch = _StepBatch(helperExecutor) if batchSteps else None
+            try:
+                yield stepBatch
+            except SystemExit as error:
+                if stepBatch is not None and stepBatch.finish():
+                    raise EarlyBenchmarkExit(error.code) from error
+                raise
+            except Exception:
+                if stepBatch is not None:
+                    stepBatch.finish()
+                raise
             if stepBatch is not None:
                 stepBatch.finish()
-            raise
-        if stepBatch is not None:
-            stepBatch.finish()
+    except EarlyBenchmarkExit as error:
+        if error.code not in (None, 0):
+            print("Tensile::FATAL: stopped by the error above.", flush=True)
+        raise
 
 
 def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConfig, problemSizeGroupIdx,
@@ -1087,12 +1082,12 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                         "to see why each parameter combination was rejected."
             return msg
 
-        # Pre-compute benchmark runner helper
-        def buildStep(solutions, isCached, buildOnly):
-            """Build precomputed solutions for a batched step and return its finish callable.
+        def buildStep(solutions, isCached, buildOnly, helperExecutor):
+            """Build precomputed solutions for one step and return its finish callable.
 
             Yield the kernel and file-writing stages and stage the solutions YAML
-            for publication in YAML order. A cache hit goes straight to finishStep.
+            for publication in YAML order. Queue C++ helper compiles on helperExecutor.
+            A cache hit goes straight to finishStep.
             """
             complete = None
             stagedSolutions = None
@@ -1118,13 +1113,13 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                         sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
                 with timing_context("python_kernel_compilation"):
                     filesBuild = prepareBenchmarkFiles(*filesArgs, writeResultsFile=writeResultsFile,
-                                                       helperExecutor=stepBatch.helperExecutor)
+                                                       helperExecutor=helperExecutor)
                 objects = yield from benchmarkKernelStages(filesBuild.kernels)
                 if not solutions:
                     def exitNoSolutions():
                         with timing_context("python_kernel_compilation"):
                             filesBuild.kernels.finish()
-                        raise RuntimeError("No valid solutions found")
+                        _raiseNoBuiltSolutions()
                     return DeferredExit(exitNoSolutions)
                 # Data/<step>.yaml is also read and updated by cache hits. Publish it
                 # in order after the helper succeeds, together with the cache manifest.
@@ -1144,7 +1139,7 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
             """Register candidate derivation and the resulting kernel build as one batched step."""
             def workflow():
                 solutions = yield from stages
-                return (yield from buildStep(solutions, isCached, buildOnly))
+                return (yield from buildStep(solutions, isCached, buildOnly, stepBatch.helperExecutor))
             stepBatch.addStep(cacheDir, workflow())
 
         def benchmark_runner(solutions, isCached=False, buildOnly=False):
@@ -1158,33 +1153,12 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
             """
             nonlocal benchmarkTestFails
             if stepBatch is not None:
-                stepBatch.addStep(cacheDir, buildStep(solutions, isCached, buildOnly))
+                stepBatch.addStep(cacheDir, buildStep(solutions, isCached, buildOnly, stepBatch.helperExecutor))
                 return None
-            files = None
-            numSolutions = 1
-            if not isCached:
-                # New compiles always go to the hash-keyed dir, never overwrite legacy in place.
-                _resetCacheDir(cacheDir)
-                ensurePath(sourcePath)
-                if not solutions:
-                    printExit(noValidSolutionsMessage())
-
-                for solution in solutions:
-                    print2("#    ({}:{}) {}".format(0, 0, getSolutionNameMin(solution, debugConfig.splitGSU)))
-                print2(HR)
-
-                prevCount = len(solutions)
-                filesArgs = (stepBaseDir, solutions, \
-                        benchmarkStep.problemSizes, benchmarkStep.biasTypeArgs, \
-                        benchmarkStep.factorDimArgs, benchmarkStep.activationArgs, \
-                        benchmarkStep.icacheFlushArgs, shortName, [], asmToolchain, srcToolchain, \
-                        sourcePath, debugConfig, getattr(benchmarkStep, "gateTypeArgs", None), deviceId, gfxName, isaInfoMap, probSolMap, archNames)
-                with timing_context("python_kernel_compilation"):
-                    files = writeBenchmarkFiles(*filesArgs, writeResultsFile=writeResultsFile)
-                _indexAndWriteSolutions(solutions, solutionsFileName, benchmarkStep, debugConfig.splitGSU)
-                numSolutions = len(solutions)
-                print1("# Actual Solutions: {} / {} after KernelWriter".format(numSolutions, prevCount))
-            resultsFileName, returncode = finishStep(isCached, buildOnly, files, None, None, numSolutions)
+            with helperCompileExecutor() as helperExecutor:
+                step = buildStep(solutions, isCached, buildOnly, helperExecutor)
+                finish = runBuildStages([step], _poolSize(), timeCompilation=True)[0].result()
+                resultsFileName, returncode = finish()
             if returncode:
                 benchmarkTestFails += 1
             return resultsFileName, returncode
@@ -1384,16 +1358,9 @@ def main(
     usesBenchmarkResults = backendImpl.uses_benchmark_results()
     writeResultsFile = globalParameters["ForceResultsFile"] or hasLibraryLogic or usesBenchmarkResults
 
-    # Load solution pool index if provided and supported by the backend
-    solutionPoolIndex = None
-    if solutionPoolFiles:
-        if backendImpl.supports_solution_pool():
-            solutionPoolIndex = _loadSolutionPool(solutionPoolFiles)
-        else:
-            printWarning(f"Backend '{backend_name}' does not support solution pools; ignoring provided pool files.")
-            solutionPoolFiles = None
-
-    benchmarkDataPath = ensurePath(outputPath / BENCHMARK_DATA_DIR)
+    if solutionPoolFiles and not backendImpl.supports_solution_pool():
+        printWarning(f"Backend '{backend_name}' does not support solution pools; ignoring provided pool files.")
+        solutionPoolFiles = None
 
     totalTestFails = 0
     # Recover the originating YAML path (or first of a list) so input-YAML
@@ -1442,6 +1409,8 @@ def main(
     batchSteps = not usesBenchmarkResults
 
     with _stepBatchFor(batchSteps) as stepBatch:
+        solutionPoolIndex = _loadSolutionPool(solutionPoolFiles) if solutionPoolFiles else None
+        benchmarkDataPath = ensurePath(outputPath / BENCHMARK_DATA_DIR)
         for outerIdx, benchmarkProblemTypeConfig in enumerate(config):
             problemTypeConfig = benchmarkProblemTypeConfig[0]
             if len(benchmarkProblemTypeConfig) < 2:

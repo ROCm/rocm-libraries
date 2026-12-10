@@ -24,17 +24,7 @@ class TensileBackend(OptimizationBackend):
     """
 
     def run(self, backend_config, benchmark_config, benchmark_runner, cacheValid=False, buildOnly=False):
-        """Derive the exhaustive candidate set for one benchmark step and call benchmark_runner.
-
-        benchmark_config supplies the step's fork and custom-kernel parameters, problem
-        type, assembler, debug settings, ISA capabilities and solution-pool index.
-        backend_config is accepted for compatibility with OptimizationBackend.run.
-
-        A matching solution-pool entry takes precedence over cacheValid. On a cache
-        hit the runner receives None for solutions and isCached=True. Otherwise it
-        receives the derived solutions. Forward buildOnly so the runner can skip
-        benchmarking. This backend ignores the runner's result and returns None.
-        """
+        """Adapt the staged solution plan to the synchronous backend interface."""
         from ..BenchmarkBuild import runBuildStages
         from ..BenchmarkProblems import _poolSize
 
@@ -91,13 +81,9 @@ class TensileBackend(OptimizationBackend):
                 with timing_context("python_solgen_fork_permutations"):
                     permutations = (constructForkPermutations(benchmarkStep.forkParams, benchmarkStep.paramGroups)
                                     if forkParametersEnabled else [])
-            candidates = yield from _candidateSolutionStages(
+            return (yield from _candidateSolutionStages(
                 problemType, benchmarkStep.constantParams, permutations, assembler, debugConfig, isaInfoMap,
-                benchmarkStep.customKernels, benchmarkStep.internalSupportParams, not benchmarkStep.customKernelWildcard)
-            numCustom = sum(1 for s in candidates if getattr(s, "get", lambda *_: "")("CustomKernelName"))
-            maxPossible = len(permutations) + numCustom
-            print1("# Actual Solutions: {} / {} after SolutionStructs\n".format(len(candidates), maxPossible))
-            return candidates
+                benchmarkStep.customKernels, benchmarkStep.internalSupportParams, not benchmarkStep.customKernelWildcard))
 
         return solutions(), isCached
 

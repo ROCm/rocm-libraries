@@ -4,14 +4,15 @@
 """One all-group map per CPU build phase, with a barrier between maps."""
 
 import os
+import sys
 from contextlib import ExitStack
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import dataclass
 from enum import IntEnum, auto
+from multiprocessing import current_process
 from typing import Callable, Optional
 
 from joblib.executor import get_memmapping_executor
-from joblib.externals.loky import reusable_executor
 
 from .Common.GlobalParameters import globalParameters
 from .Common.Parallel import OverwriteGlobalParameters
@@ -61,41 +62,48 @@ class DeferredExit:
         return self._action()
 
 
-def _isExecutorLive(executor) -> bool:
-    """Return whether a loky/joblib or thread pool executor can still accept tasks."""
-    if executor is None:
-        return False
-    flags = getattr(executor, "_flags", None)
-    if flags is not None:
-        return not (flags.broken or flags.shutdown)
-    if getattr(executor, "_broken", False):
-        return False
-    if getattr(executor, "_shutdown", False) or getattr(executor, "_shutdown_thread", False):
-        return False
-    return True
+class EarlyBenchmarkExit(SystemExit):
+    """An exit whose diagnostic may be followed by output from other benchmark work."""
 
 
-def _liveExecutorWidth() -> int:
-    """Return the worker count of an active reusable loky executor, or 0 if none is live."""
-    executor = getattr(reusable_executor, "_executor", None)
-    if not _isExecutorLive(executor):
-        return 0
-    return getattr(executor, "_max_workers", 0) or 0
+# Widest pool requested in this process, so a narrower phase or a later
+# runBuildStages call reuses warm workers instead of shrinking the pool.
+_poolWidth = 0
 
 
-def _runBatch(function, items, parameters, threads=None, tagStepTimings=False):
+def _poolFor(demand, budget, env):
+    """Return (width, executor) for a phase that can use demand workers.
+
+    joblib's reusable executor replaces a broken or shut-down pool and resizes a
+    live one to the requested width. Thread-pool caps in env stay fixed so a
+    width change does not force new workers.
+    """
+    global _poolWidth
+    _poolWidth = min(budget, max(_poolWidth, demand))
+    return _poolWidth, get_memmapping_executor(n_jobs=_poolWidth, timeout=300, env=env)
+
+
+def _runBatch(function, items, parameters, threads=None, inWorker=False):
     """Apply one worker's share of a stage with the run's global parameters."""
     OverwriteGlobalParameters(parameters)
     try:
         with ExitStack() as stack:
-            if tagStepTimings:
+            if inWorker:
                 stack.enter_context(benchmarkStepTimings())
             if threads is not None:
                 return [function(item, threads) for item in items]
             return [function(item) for item in items]
+    except SystemExit as error:
+        if inWorker:
+            raise EarlyBenchmarkExit(error.code) from error
+        raise
     finally:
         if parameters is not globalParameters and parameters.get("TimingInstrumentation"):
             flush_timing_buffer()
+        if inWorker:
+            # A reusable worker may outlive the coordinator's closing diagnostic.
+            sys.stdout.flush()
+            sys.stderr.flush()
 
 
 class _Step:
@@ -182,7 +190,7 @@ def _runPhase(groups, executor, width, threads):
             if skipped(group):
                 continue
             try:
-                values = _runBatch(*args, tagStepTimings=False)
+                values = _runBatch(*args)
                 results[group][start:start + len(values)] = values
             except (Exception, SystemExit) as error:
                 recordFailure(group, error)
@@ -251,11 +259,11 @@ def _runStages(workflows, budget, *, timeCompilation=False):
         steps.append(step)
         if step.stopsFollowing:
             aborted = True
-    width = 1
-    executor = None
-    # Keep worker thread-pool caps fixed across width changes so growing the pool
-    # within or across runBuildStages calls reuses warm workers; using joblib's
-    # MemmappingExecutor ensures crash-free handoff with ParallelMap2.
+    # A multiprocessing.Pool worker cannot start child processes. Its inline
+    # link jobs can still use the caller's thread budget.
+    maxWorkers = 1 if current_process().daemon else budget
+    # joblib's MemmappingExecutor lets ParallelMap2 replace this pool safely. Its
+    # worker settings differ, so the two do not share warm workers.
     env = {key: os.environ.get(key, "1") for key in
            ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
     try:
@@ -271,19 +279,8 @@ def _runStages(workflows, budget, *, timeCompilation=False):
             if not groups:
                 continue
             count = sum(len(s.stage.items) for s in groups)
-            demand = min(count, budget)
-            if demand > 1:
-                liveWidth = _liveExecutorWidth()
-                target = min(budget, max(width, demand, liveWidth))
-                activeGlobal = getattr(reusable_executor, "_executor", None)
-                if (
-                    not _isExecutorLive(executor)
-                    or target > width
-                    or (activeGlobal is executor and liveWidth < target)
-                ):
-                    width = target
-                    executor = get_memmapping_executor(n_jobs=width, timeout=300, env=env)
-            phaseExecutor = executor if count > 1 else None
+            demand = min(count, maxWorkers)
+            width, phaseExecutor = _poolFor(demand, budget, env) if demand > 1 else (1, None)
             threads = max(1, budget // max(1, demand))
             print1(f"# Benchmark {phase.name.lower()}: {count} inputs across {len(groups)} groups")
             with ExitStack() as phaseStack:

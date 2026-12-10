@@ -10,7 +10,7 @@ the **config-driven** solution-generation surface that the logic-driven
 
     TensileLite config YAML  ->  BenchmarkProcess (BenchmarkStructs)
                          ->  constructForkPermutations
-                         ->  _generateForkedSolutions  ->  Solution(s)
+                         ->  _candidateSolutionStages  ->  Solution(s)
                          ->  generateKernelObjectsFromSolutions  ->  kernel dict(s)
                          ->  codegen_harness.emit_prepared_kernels  ->  assembly text
 
@@ -176,7 +176,7 @@ def _solutions_from_config_unguarded(
 
     Walks the real config-driven path: ``BenchmarkProcess`` parses the
     ProblemType + ProblemSizeGroup, ``constructForkPermutations`` enumerates the
-    fork cartesian product, and ``_generateForkedSolutions`` derives one
+    fork cartesian product, and ``_candidateSolutionStages`` derives one
     ``Solution`` per permutation. CPU-only; nothing is compiled or run.
 
     ``limit_solutions`` caps the number of fork permutations fed to solution
@@ -186,7 +186,8 @@ def _solutions_from_config_unguarded(
     permutation count before the cap is applied. ``size_group_index`` selects
     the ProblemSizeGroup within the entry.
     """
-    from tensilelite.BenchmarkProblems import _generateForkedSolutions
+    from tensilelite.BenchmarkBuild import runBuildStages
+    from tensilelite.BenchmarkProblems import _candidateSolutionStages
     from tensilelite.BenchmarkStructs import BenchmarkProcess, constructForkPermutations
     from tensilelite.Common.Types import makeDebugConfig
 
@@ -222,7 +223,7 @@ def _solutions_from_config_unguarded(
     if limit_solutions is not None:
         perms = perms[:limit_solutions]
 
-    solutions = _generateForkedSolutions(
+    stages = _candidateSolutionStages(
         benchmarkProcess.problemType,
         benchmarkStep.constantParams,
         perms,
@@ -230,6 +231,7 @@ def _solutions_from_config_unguarded(
         debugConfig,
         isaInfoMap,
     )
+    solutions = runBuildStages([stages], 1)[0].result()
     return solutions
 
 
@@ -265,7 +267,7 @@ def emit_kernels_from_config(config_path, limit=8, arch=_DEFAULT_ARCH, canonical
     """Emit assembly for the kernels of a ``BenchmarkProblems`` config.
 
     Drives ``config -> BenchmarkProcess -> constructForkPermutations ->
-    _generateForkedSolutions -> Solution(s)`` then emits each via the *same*
+    _candidateSolutionStages -> Solution(s)`` then emits each via the *same*
     path :mod:`codegen_harness` uses (``generateKernelObjectsFromSolutions`` +
     ``emit_prepared_kernels``), returning ``[(basename, source, err), ...]`` sorted
     by basename.

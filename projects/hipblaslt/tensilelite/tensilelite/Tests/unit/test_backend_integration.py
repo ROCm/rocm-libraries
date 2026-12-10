@@ -10,6 +10,7 @@ from tensilelite.backends.base import BackendFactory, OptimizationBackend
 import tensilelite.backends.ductile_backend as ductile_backend_mod
 from tensilelite.backends.tensile_backend import TensileBackend
 from tensilelite.backends.ductile_backend import DuctileBackend
+from tensilelite.BenchmarkBuild import runBuildStages
 
 pytestmark = pytest.mark.unit
 
@@ -52,9 +53,8 @@ def test_backend_factory_has_expected_backends():
     assert isinstance(backend, TensileBackend)
 
 
-def test_tensile_backend_run_calls_benchmark_runner(monkeypatch):
+def test_tensile_plan_derives_fork_and_custom_solutions(monkeypatch, capsys):
     backend = TensileBackend()
-    calls = {}
 
     monkeypatch.setattr(
         "tensilelite.backends.tensile_backend.constructForkPermutations",
@@ -64,14 +64,8 @@ def test_tensile_backend_run_calls_benchmark_runner(monkeypatch):
     import tensilelite.BenchmarkProblems as bp
 
     monkeypatch.setattr(bp, "_generate_single_solution", lambda p, **kw: {1: "fork_a", 2: "fork_b"}[p["x"]])
-    monkeypatch.setattr(bp, "_poolSize", lambda: 1)
     monkeypatch.setattr(bp, "_generateCustomKernelSolutions", lambda *_args, **_kwargs: ["ck_a"])
-
-    def benchmark_runner(solutions, isCached=False, buildOnly=False):
-        calls["solutions"] = solutions
-        calls["isCached"] = isCached
-        calls["buildOnly"] = buildOnly
-        return "results.csv", 0
+    monkeypatch.setitem(bp.globalParameters, "PrintLevel", 1)
 
     benchmark_step = types.SimpleNamespace(
         forkParams={"x": [1, 2]},
@@ -92,10 +86,10 @@ def test_tensile_backend_run_calls_benchmark_runner(monkeypatch):
         "solutionPoolIndex": {},
     }
 
-    backend.run({}, benchmark_config, benchmark_runner, cacheValid=False, buildOnly=False)
-    assert calls["solutions"] == ["fork_a", "fork_b", "ck_a"]
-    assert calls["isCached"] is False
-    assert calls["buildOnly"] is False
+    stages, isCached = backend.planSolutions(benchmark_config, cacheValid=False)
+    assert runBuildStages([stages], 1)[0].result() == ["fork_a", "fork_b", "ck_a"]
+    assert isCached is False
+    assert "# Actual Solutions: 3 / 3 after SolutionStructs" in capsys.readouterr().out
 
 
 def test_ductile_backend_warns_when_cache_or_build_only(monkeypatch, tmp_path):
@@ -172,7 +166,7 @@ def test_tensile_backend_missing_required_key_raises():
     }
 
     with pytest.raises(ValueError, match="Missing required backend config key: solutionPoolIndex"):
-        backend.run({}, cfg, lambda *_args, **_kwargs: ("unused.csv", 0))
+        backend.planSolutions(cfg, cacheValid=False)
 
 
 def test_tensile_backend_solution_pool_path_uses_pool_entries(monkeypatch):
@@ -187,12 +181,6 @@ def test_tensile_backend_solution_pool_path_uses_pool_entries(monkeypatch):
     monkeypatch.setattr(bp, "_poolSolutionStages", fromPool)
     monkeypatch.setattr(bp, "_candidateSolutionStages", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("no fork path")))
     monkeypatch.setattr(bp, "_generateCustomKernelSolutions", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("no custom path")))
-
-    def benchmark_runner(solutions, isCached=False, buildOnly=False):
-        calls["solutions"] = solutions
-        calls["isCached"] = isCached
-        calls["buildOnly"] = buildOnly
-        return "results.csv", 0
 
     problem_type = object()
     benchmark_step = types.SimpleNamespace(
@@ -214,11 +202,10 @@ def test_tensile_backend_solution_pool_path_uses_pool_entries(monkeypatch):
         "solutionPoolIndex": {str(problem_type): [("pool.yaml", {"Solutions": [1]})]},
     }
 
-    backend.run({}, benchmark_config, benchmark_runner, cacheValid=False, buildOnly=False)
-
+    stages, isCached = backend.planSolutions(benchmark_config, cacheValid=True)
+    assert runBuildStages([stages], 1)[0].result() == ["pool_sol"]
     assert calls["pool_entries"] == [("pool.yaml", {"Solutions": [1]})]
-    assert calls["solutions"] == ["pool_sol"]
-    assert calls["isCached"] is False
+    assert isCached is False
 
 
 def test_ductile_backend_does_not_support_solution_pool():
