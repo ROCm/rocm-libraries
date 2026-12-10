@@ -4,8 +4,8 @@
 
 Each config builds the smallest kernel that puts the barrier between a global
 load staged through LDS and the LDS read that consumes it, on one arch. The
-gfx12 RDNA targets take the inline-asm barrier; every other target takes
-``sync_lds_only``; an unknown arch must be refused by both engines.
+gfx12 RDNA targets take the split inline-asm barrier, the gfx11 RDNA targets
+the ``lgkmcnt`` one; every other target takes ``sync_lds_only``; an unknown arch must be refused by both engines.
 
 Config index = arch index. Every builder call is its own statement in the
 order the C emitter issues it: each call consumes an SSA id, so a reordering
@@ -17,7 +17,16 @@ from rocke.helpers.asm import lds_barrier_keep_vmem
 
 from _emit_common import run_emit
 
-ARCHES = ("gfx1201", "gfx1200", "gfx12-generic", "gfx950", "gfx11-generic", "gfx0000")
+ARCHES = (
+    "gfx1201",
+    "gfx1200",
+    "gfx12-generic",
+    "gfx950",
+    "gfx11-generic",
+    "gfx0000",
+    "gfx1100",
+    "gfx1151",
+)
 BLOCK = 256
 
 

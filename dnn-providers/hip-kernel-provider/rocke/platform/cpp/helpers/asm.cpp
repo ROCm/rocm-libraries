@@ -316,6 +316,10 @@ static const char* lds_barrier_asm(const char* target_family)
     {
         return "s_wait_dscnt 0x0\ns_barrier_signal -1\ns_barrier_wait -1";
     }
+    if(strcmp(target_family, "gfx11_rdna") == 0)
+    {
+        return "s_waitcnt lgkmcnt(0)\ns_barrier";
+    }
     return NULL;
 }
 
