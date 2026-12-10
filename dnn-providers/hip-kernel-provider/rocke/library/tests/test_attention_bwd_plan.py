@@ -114,6 +114,7 @@ _TRIGGERS = {
     "DETERMINISTIC": (_req(deterministic=True), "gfx942", FULL),
     "UNSUPPORTED_FEATURE": (_req(other_features=("sink_token",)), "gfx942", FULL),
     "SCALE_DEVICE_TENSOR": (_req(scale_is_device_tensor=True), "gfx942", FULL),
+    "SCALE_RANGE": (_req(scale=float("nan")), "gfx942", FULL),
     "DTYPE": (_req(k_dtype="bf16"), "gfx942", FULL),
     "OUT_DTYPE": (_req(dq_dtype="fp32"), "gfx942", FULL),
     "LSE_FORMAT": (_req(lse_dtype="fp16"), "gfx942", FULL),
@@ -188,7 +189,7 @@ def test_reason_code_order_is_the_documented_one():
     )
     assert REASON_CODES.index("STRIDE_ALIGN") < REASON_CODES.index("INDEX_RANGE")
     assert REASON_CODES.index("RAGGED_FORMAT") < REASON_CODES.index("EMPTY")
-    assert len(set(REASON_CODES)) == len(REASON_CODES) == 33
+    assert len(set(REASON_CODES)) == len(REASON_CODES) == 34
     assert (
         REASON_CODES.index("BAND_BOUND") + 1
         == REASON_CODES.index("STRIDE_FORMAT")
@@ -204,6 +205,27 @@ def test_every_reason_code_reachable(code):
     assert v.detail
     with pytest.raises(ValueError, match=code):
         attn_bwd_plan(req, arch, policy=policy)
+
+
+@pytest.mark.parametrize(
+    "scale,match",
+    [
+        (float("nan"), r"SCALE_RANGE: scale nan is not finite"),
+        (float("inf"), r"SCALE_RANGE: scale inf is not finite"),
+        (float("-inf"), r"SCALE_RANGE: scale -inf is not finite"),
+        (16.5, r"SCALE_RANGE: \|scale\| 16\.5 exceeds 16\.0"),
+        (-1024.0, r"SCALE_RANGE: \|scale\| 1024\.0 exceeds 16\.0"),
+    ],
+)
+def test_scale_outside_the_validated_range_is_refused(scale, match):
+    with pytest.raises(ValueError, match=match):
+        attn_bwd_plan(_req(scale=scale), "gfx942", policy=FULL)
+
+
+@pytest.mark.parametrize("scale", [0.0, -0.0, -1.2, 1e-40, 16.0, -16.0])
+def test_scale_inside_the_validated_range_plans(scale):
+    # zero, negative and subnormal scales match the oracle on the device
+    assert attn_bwd_support(_req(scale=scale), "gfx942", policy=FULL).ok
 
 
 def _accept_rows():
@@ -727,7 +749,7 @@ _CASES = backward_cases()
 
 
 def test_case_table_size():
-    assert len(_CASES) == 343
+    assert len(_CASES) == 347
 
 
 @pytest.mark.parametrize("arch", ("gfx942", "gfx950", "gfx1151", "gfx1201", "gfx90a"))
@@ -1610,7 +1632,7 @@ def test_feature_group_counts_per_tier():
                 counts[(rank, tier)] += 1
     expected = {
         1: (2, 16, 27),
-        2: (16, 83, 121),
+        2: (18, 87, 125),
         3: (5, 26, 57),
         4: (0, 0, 2),
         5: (5, 32, 67),

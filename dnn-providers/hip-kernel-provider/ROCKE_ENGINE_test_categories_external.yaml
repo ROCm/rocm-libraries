@@ -276,6 +276,7 @@ test_categories:
       - "rocke_library_attention_gpu_pytest"
       - "rocke_library_attention_bias_gpu_pytest"
       - "rocke_library_attention_bwd_gpu_pytest"
+      - "rocke_library_attention_bwd_debug_gpu_pytest"
       - "rocke_oracle_free_pytest"
     labels:
       - "standard"

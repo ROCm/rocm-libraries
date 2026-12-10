@@ -132,6 +132,23 @@ REQ_SCOPE_D256_BWD = (
     "only)"
 )
 
+# Largest |scale| the backward accepts, the forward dense family's bound
+# (DENSE_MAX_SCALE). Zero, negative and subnormal scales match the float64
+# oracle on gfx942 / gfx950; large scales make the softmax near one-hot and
+# fp32 logits lose precision (the low-precision model misses the tolerance
+# from 256, the device from 1024).
+BWD_MAX_ABS_SCALE = 16.0
+
+
+def scale_range_detail(scale: float) -> Optional[str]:
+    """Why ``scale`` is outside the backward's range (``None``: inside)."""
+    if not math.isfinite(scale):
+        return f"scale {scale!r} is not finite"
+    if abs(scale) > BWD_MAX_ABS_SCALE:
+        return f"|scale| {abs(scale)!r} exceeds {BWD_MAX_ABS_SCALE!r}"
+    return None
+
+
 # Kinds of decline (see the module docstring), published per reason code.
 DECLINE_KIND_NAMES = ("out_of_scope", "not_yet_implemented", "request_limit", "policy")
 _NYI = "not_yet_implemented"
@@ -153,6 +170,7 @@ DECLINE_KINDS: Mapping[str, str] = MappingProxyType(
         "DETERMINISTIC": _NYI,
         "UNSUPPORTED_FEATURE": _NYI,
         "SCALE_DEVICE_TENSOR": _NYI,
+        "SCALE_RANGE": _LIMIT,
         "DTYPE": _NYI,
         "OUT_DTYPE": _NYI,
         "LSE_FORMAT": _LIMIT,
@@ -303,6 +321,7 @@ REASON_CODES = (
     "ARCH_NOT_VALIDATED",
     *FEATURE_DECLINES,
     "SCALE_DEVICE_TENSOR",
+    "SCALE_RANGE",
     "DTYPE",
     "OUT_DTYPE",
     "LSE_FORMAT",
@@ -1548,6 +1567,9 @@ def _request_checks(
         return v
     if req.scale_is_device_tensor:
         return _decline("SCALE_DEVICE_TENSOR", "scale is a device-buffer tensor")
+    why = scale_range_detail(req.resolved_scale())
+    if why is not None:
+        return _decline("SCALE_RANGE", why)
     ins = [req.dtype, req.k_dtype, req.v_dtype, req.o_dtype, req.do_dtype]
     ins = [req.dtype if x is None else x for x in ins]
     if req.dtype not in BWD_DTYPES or any(x != req.dtype for x in ins):
