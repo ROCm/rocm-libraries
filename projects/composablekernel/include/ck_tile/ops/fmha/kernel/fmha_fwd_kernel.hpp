@@ -284,12 +284,8 @@ struct FmhaFwdKernel
     static constexpr uint64_t kAsyncOTileSpanLimitBytes = uint64_t{1} << 32;
     // Opt-in batch-local causal order (Path::BatchCausal): matched by pipelines
     // declaring kUsesBatchLocalCausalOrder = true (validated sched D64/D128) and
-    // plain qr_tdm via detail::is_named_qr_tdm. Sched D192 and qr_tdm_pingpong
-    // fail closed to Path::BhsdXcd (or Path::HeadMajor on varlen / num_xcds == 0):
-    // pingpong is dispatched under GFX125_QR_TDM_PINGPONG_RANGE (max_seqlen_q < 640
-    // && batch * nhead_q >= 2 * num_cus), where unremapped BatchCausal aliases Q
-    // tiles across XCDs whenever num_heads % num_xcds != 0 (e.g. H=2, nQ=4 ->
-    // H * nQ == 8 == num_xcds) and breaks cross-Q K/V L2 reuse. GetTileIndex
+    // plain qr_tdm via detail::is_named_qr_tdm; other pipelines (such as sched
+    // D192 or subclasses of qr_tdm) do not take BatchCausal. GetTileIndex
     // additionally requires batch BHSD, square causal attention, one V tile, and
     // no dropout for this order.
     static constexpr bool kUseBatchLocalCausalOrder =
