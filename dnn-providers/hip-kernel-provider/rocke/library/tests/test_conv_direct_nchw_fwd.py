@@ -28,7 +28,10 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
+
 from rocke.runtime.hip_module import get_device_arch
+from tests import _nchw_conv_ref as nref
 
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 if _HAS_TORCH:
@@ -109,10 +112,10 @@ def _data(p: DirectConvProblem):
     td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
     torch.manual_seed(0)
     X = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td).uniform_(-1.0, 1.0)
-    W = torch.empty(p.total_k, p.total_c, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
+    W = torch.empty(p.total_k, p.cpg, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
     with torch.no_grad():
         ref = torch.nn.functional.conv2d(
-            X.float(), W.float(), stride=p.stride, padding=p.PAD
+            X.float(), W.float(), stride=p.stride, padding=p.PAD, groups=p.groups
         )
     return td, X, W, ref
 
@@ -143,7 +146,7 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
         spec.threads_per_block,
         spec.grid(),
         X,
-        repack_weights_krsc(W),
+        repack_weights_krsc(W, spec.weight_c_align),
         (p.N, p.total_k, p.Ho, p.Wo),
         td,
     )
@@ -256,6 +259,170 @@ class TestFwdNchwProtoHost(unittest.TestCase):
             self.assertIn("llvm.amdgcn.sched.barrier", ll)
 
 
+class TestFwdNchwWTailHost(unittest.TestCase):
+    """``w_tail``: the binaries for W % 8 != 0, and only those."""
+
+    def test_validation_routes_by_width(self):
+        tail, aligned = _problem(1, 16, 14, 64, 64), _problem(1, 16, 16, 64, 64)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(aligned, w_tail=True))
+        self.assertFalse(ok)
+        self.assertIn("w_tail", why)
+        self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(tail))[0])
+        for kw in (dict(persist=1), dict(smallk=True)):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, **kw))
+            self.assertFalse(ok, kw)
+
+    def test_name_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, kw in ((1, {}), (1, dict(whole_halo=True)), (2, {})):
+            specs = [
+                _spec(_problem(2, 16, w, 64, 64, stride=stride), w_tail=True, **kw)
+                for w in (7, 30, 65)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_wt"))
+            irs = {ir(s) for s in specs}
+            # One binary serves every tail width; the aligned one differs.
+            self.assertEqual(len(irs), 1, (stride, kw))
+            aligned = _spec(_problem(2, 16, 64, 64, 64, stride=stride), **kw)
+            self.assertNotIn(ir(aligned), irs)
+
+
+class TestFwdNchwCTailHost(unittest.TestCase):
+    """``c_tail``: the binaries for C % ck != 0, and only those."""
+
+    def test_validation_routes_by_channels(self):
+        tail, aligned = _problem(1, 16, 16, 48, 64), _problem(1, 16, 16, 64, 64)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, c_tail=True))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(aligned, c_tail=True))
+        self.assertFalse(ok)
+        self.assertIn("c_tail", why)
+        self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(tail))[0])
+        for C in (16, 24, 80):
+            p = _problem(1, 16, 16, C, 24)
+            self.assertTrue(is_valid_direct_nchw_fwd_spec(_spec(p, c_tail=True))[0])
+        # C % 8 != 0 is P2c's (small channel counts), not a c_tail row.
+        self.assertFalse(
+            is_valid_direct_nchw_fwd_spec(
+                _spec(_problem(1, 16, 16, 20, 64), c_tail=True)
+            )[0]
+        )
+        for kw in (dict(persist=1), dict(split_c=2), dict(smallk=True)):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, c_tail=True, **kw))
+            self.assertFalse(ok, kw)
+        # Both tails at once (W and C).
+        both = _problem(1, 16, 14, 48, 64)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(both, c_tail=True, w_tail=True))
+        self.assertTrue(ok, why)
+
+    def test_name_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, kw in (
+            (1, {}),
+            (1, dict(whole_halo=True, load_spread=4)),
+            (2, dict(col_split=True)),
+            (1, dict(w_tail=True)),
+        ):
+            W = 14 if kw.get("w_tail") else 32
+            specs = [
+                _spec(_problem(2, 16, W, c, 64, stride=stride), c_tail=True, **kw)
+                for c in (16, 24, 200)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_ct"))
+            irs = {ir(s) for s in specs}
+            # One binary serves every channel tail; the aligned one differs.
+            self.assertEqual(len(irs), 1, (stride, kw))
+            aligned = _spec(_problem(2, 16, W, 64, 64, stride=stride), **kw)
+            self.assertNotIn(ir(aligned), irs)
+            self.assertNotEqual(aligned.kernel_name(), specs[0].kernel_name())
+
+
+_CM = dict(atom="32x32x8", ck=8, stage_group=4, lds_pad=0, c_mask=True)
+
+
+class TestFwdNchwCMaskHost(unittest.TestCase):
+    """``c_mask``: the binaries for C % 8 != 0 (small-C stems), and only those."""
+
+    def test_validation_routes_by_channels(self):
+        for C in (1, 3, 4, 5, 12):
+            p = _problem(1, 16, 16, C, 64)
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(p, **_CM))
+            self.assertTrue(ok, (C, why))
+            self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(p))[0], C)
+            self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(p, c_tail=True))[0], C)
+        for C in (8, 16, 48, 64):
+            ok, why = is_valid_direct_nchw_fwd_spec(
+                _spec(_problem(1, 16, 16, C, 64), **_CM)
+            )
+            self.assertFalse(ok, C)
+            self.assertIn("c_mask", why)
+        small = _problem(1, 16, 16, 3, 64)
+        for kw in (dict(c_tail=True), dict(persist=1), dict(split_c=2)):
+            self.assertFalse(
+                is_valid_direct_nchw_fwd_spec(_spec(small, **dict(_CM, **kw)))[0], kw
+            )
+        # The 7x7 stride-2 stem, a W tail and the 16x16x32 atom too.
+        stem = _problem(1, 32, 32, 3, 64, F=7, P=3, stride=2)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(stem, col_split=True, **_CM))
+        self.assertTrue(ok, why)
+        tail = _problem(1, 15, 15, 3, 32, P=0, stride=2)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, **_CM))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(
+            _spec(small, atom="16x16x32", tile_j=32, c_mask=True)
+        )
+        self.assertTrue(ok, why)
+
+    def test_name_ir_and_weight_padding(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, kw in ((1, {}), (2, dict(col_split=True))):
+            specs = [
+                _spec(_problem(2, 16, 32, c, 64, stride=stride), **kw, **_CM)
+                for c in (3, 4, 12)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_cm"))
+            self.assertEqual(specs[0].weight_c_align, 8)
+            # One binary serves every small C; not the aligned one.
+            irs = {ir(s) for s in specs}
+            self.assertEqual(len(irs), 1, (stride, kw))
+            aligned = _spec(
+                _problem(2, 16, 32, 64, 64, stride=stride),
+                **dict(_CM, c_mask=False),
+                **kw,
+            )
+            self.assertNotIn(ir(aligned), irs)
+            self.assertEqual(aligned.weight_c_align, 1)
+
+    def test_repack_pads_channels_with_zeros(self):
+        W = nref.tensor_like(np.arange(2 * 3 * 3 * 3, dtype=np.float32))
+        W = W.reshape(2, 3, 3, 3)
+        out = repack_weights_krsc(W, 8)
+        self.assertEqual(tuple(out.shape), (2, 3, 3, 8))
+        self.assertTrue(np.array_equal(out[..., :3], repack_weights_krsc(W)))
+        self.assertEqual(float(np.abs(out[..., 3:]).sum()), 0.0)
+        self.assertTrue(out.flags["C_CONTIGUOUS"])
+
+
 class _FakeCache:
     """The two cache lookups ``plan_for`` makes: every entry present."""
 
@@ -264,6 +431,89 @@ class _FakeCache:
 
     def hsaco_path(self, identity):
         return Path(identity.algorithm + ".hsaco")
+
+
+def _gproblem(N, H, W, G, cpg, kpg, stride=1, dtype="fp16"):
+    return replace(_problem(N, H, W, cpg, kpg, stride=stride, dtype=dtype), groups=G)
+
+
+# The grouped (P3) knobs of the AOT grid's 16-wide k tile.
+_GR = dict(
+    atom="16x16x32",
+    tile_k=16,
+    ck=32,
+    waves_m=1,
+    waves_n=4,
+    stage_group=8,
+    lds_pad=16,
+    grouped=True,
+)
+
+
+class TestFwdNchwGroupedHost(unittest.TestCase):
+    """``grouped``: the binaries for groups > 1 (not depthwise), and only those."""
+
+    def test_validation_routes_by_groups(self):
+        g = _gproblem(1, 16, 16, 4, 32, 32)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(g, **_GR))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(g, **dict(_GR, grouped=False)))
+        self.assertFalse(ok)
+        self.assertIn("groups", why)
+        dense = _problem(1, 16, 16, 32, 32)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(dense, **_GR))
+        self.assertFalse(ok)
+        self.assertIn("groups > 1", why)
+        dw = _gproblem(1, 16, 16, 32, 1, 1)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(dw, **_GR))
+        self.assertFalse(ok)
+        self.assertIn("depthwise", why)
+        for kw in (dict(persist=1), dict(split_c=2), dict(smallk=True)):
+            self.assertFalse(
+                is_valid_direct_nchw_fwd_spec(_spec(g, **dict(_GR, **kw)))[0], kw
+            )
+        # Composes with the channel / width tails: per-group C 8 / 56 (c_tail),
+        # 4 (c_mask), a W tail.
+        for cpg in (8, 56):
+            ok, why = is_valid_direct_nchw_fwd_spec(
+                _spec(_gproblem(1, 16, 16, 4, cpg, cpg), c_tail=True, **_GR)
+            )
+            self.assertTrue(ok, (cpg, why))
+        cm = dict(_CM, tile_k=32, waves_m=1, waves_n=4, grouped=True)
+        ok, why = is_valid_direct_nchw_fwd_spec(
+            _spec(_gproblem(1, 16, 16, 8, 4, 4), **cm)
+        )
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(
+            _spec(_gproblem(1, 16, 14, 4, 32, 32), w_tail=True, **_GR)
+        )
+        self.assertTrue(ok, why)
+
+    def test_name_grid_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        spec = _spec(_gproblem(2, 16, 32, 4, 32, 40), **_GR)
+        self.assertTrue(spec.kernel_name().endswith("_gr"))
+        # 1 w tile x 2 h tiles x 2 images x 4 groups x 3 k tiles of 16 (40).
+        self.assertEqual(spec.grid(), (1 * 2 * 2 * 4 * 3, 1, 1))
+        for stride, kw in ((1, {}), (2, dict(col_split=True, tile_i=4, tile_j=16))):
+            # One binary serves every group count and per-group channel count.
+            irs = {
+                ir(_spec(_gproblem(2, 16, 32, G, c, c, stride=stride), **_GR, **kw))
+                for G, c in ((2, 32), (4, 64), (8, 32))
+            }
+            self.assertEqual(len(irs), 1, (stride, kw))
+            dense = _spec(
+                _problem(2, 16, 32, 64, 64, stride=stride),
+                **dict(_GR, grouped=False),
+                **kw,
+            )
+            self.assertNotIn(ir(dense), irs)
 
 
 class TestFwdNchwKnobsHost(unittest.TestCase):
@@ -410,6 +660,8 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             identity = job.identity
             knobs = json.loads(identity.knobs)
             if identity.algorithm != DIRECT_NCHW_FWD or knobs.get("split_c", 1) == 1:
+                continue
+            if knobs.get("w_tail"):  # W 16: the aligned binaries serve it
                 continue
             plan, why = plan_for(
                 _FakeCache(),
@@ -581,7 +833,11 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
 
     def _check(self, p, **kw):
         spec = _spec(p, **kw)
-        ok, rel = run_fwd_nchw_spec(GPU_ARCH, spec)
+        # run_fwd_nchw_spec reads Y straight from D; a split-C spec writes
+        # the fp32 [split_c, N, K, Ho, Wo] workspace there, which the split
+        # fold of run_fwd_nchw_np reduces into Y.
+        run = run_fwd_nchw_np if spec.split_c > 1 else run_fwd_nchw_spec
+        ok, rel = run(GPU_ARCH, spec)
         tag = f"{spec.kernel_name()} N{p.N}H{p.H}W{p.W}C{p.total_c}K{p.total_k}"
         print(f"  {'PASS' if ok else 'FAIL'} {tag} rel={rel:.2e}", flush=True)
         self.assertTrue(ok, f"{tag}: rel_err {rel:.3e}")
@@ -629,6 +885,96 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
         )
         for p, kw in cases:
             with self.subTest(F=p.KH, P=p.PAD, stride=p.stride, dtype=p.dtype, **kw):
+                self._check(p, **kw)
+
+    def test_w_tail(self):
+        # W % 8 != 0 (the next row's columns sit past the row end of the last
+        # run): stride 1 / 2, whole_halo, col_split, pad 0 and a split-C row.
+        cases = []
+        for W in (7, 14, 30, 65):
+            cases.append((_problem(2, 12, W, 64, 64), {}))
+            cases.append((_problem(1, 13, W, 64, 32, stride=2), {}))
+        cases.append((_problem(1, 12, 28, 64, 64), dict(whole_halo=True)))
+        cases.append((_problem(1, 15, 30, 64, 64, stride=2), dict(col_split=True)))
+        cases.append((_problem(1, 17, 35, 64, 64, P=0, stride=2), {}))
+        cases.append((_problem(1, 14, 14, 128, 64), dict(split_c=2)))
+        cases.append((_problem(1, 14, 14, 64, 64, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(W=p.W, stride=p.stride, P=p.PAD, **kw):
+                self._check(p, w_tail=True, **kw)
+
+    def test_c_tail(self):
+        # C % ck != 0 (the last chunk is part channels, part zero fill): one
+        # partial chunk, two chunks, K tails, stride 2, whole_halo, the
+        # load_spread path, a W tail as well, bf16.
+        cases = []
+        for C in (16, 24, 48, 80):
+            cases.append((_problem(2, 12, 32, C, 64), {}))
+            cases.append((_problem(1, 13, 32, C, 24, stride=2), dict(col_split=True)))
+        cases.append((_problem(1, 12, 32, 48, 192), dict(whole_halo=True)))
+        cases.append((_problem(1, 12, 32, 24, 24), dict(load_spread=4, ck=64)))
+        cases.append((_problem(1, 12, 30, 80, 64, P=0), dict(w_tail=True)))
+        cases.append((_problem(1, 12, 35, 48, 64, F=5, P=2), dict(w_tail=True)))
+        cases.append((_problem(1, 14, 32, 48, 64, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(C=p.cpg, K=p.kpg, stride=p.stride, W=p.W, **kw):
+                self._check(p, c_tail=True, **kw)
+
+    def test_c_mask(self):
+        # C % 8 != 0 (the small-C stems): C 1..5 and 12 (two chunks), stride
+        # 1 / 2 with both column layouts, the 7x7 stride-2 stem, a K tail, a W
+        # tail, every staging group, the 16x16x32 atom (ck 32), bf16.
+        cases = []
+        for C in (1, 3, 4, 5, 12):
+            cases.append((_problem(2, 12, 32, C, 64), {}))
+            cases.append((_problem(1, 13, 32, C, 24, stride=2), dict(col_split=True)))
+        cases.append((_problem(1, 21, 40, 3, 64, F=7, P=3, stride=2), {}))
+        cases.append(
+            (_problem(1, 20, 48, 3, 64, F=7, P=3, stride=2), dict(col_split=True))
+        )
+        cases.append((_problem(1, 15, 29, 3, 32, P=0, stride=2), dict(w_tail=True)))
+        for g in (1, 2, 8):
+            cases.append((_problem(1, 12, 32, 3, 64), dict(stage_group=g)))
+        cases.append(
+            (_problem(1, 12, 32, 3, 64), dict(atom="16x16x32", ck=32, stage_group=8))
+        )
+        cases.append((_problem(1, 14, 32, 4, 64, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(C=p.cpg, K=p.kpg, F=p.KH, stride=p.stride, W=p.W, **kw):
+                self._check(p, **dict(_CM, **kw))
+
+    def test_grouped(self):
+        # groups > 1: per-group C 8 / 16 / 56 (c_tail), 32 / 64 / 128, 4
+        # (c_mask), K tiles past kpg, stride 2 with both column layouts, a W
+        # tail, the 32-wide k tile, bf16.
+        cases = []
+        for G, c in ((4, 8), (2, 16), (3, 56)):
+            cases.append((_gproblem(2, 12, 32, G, c, c), dict(_GR, c_tail=True)))
+            cases.append(
+                (
+                    _gproblem(1, 13, 32, G, c, c, stride=2),
+                    dict(_GR, c_tail=True, col_split=True, tile_i=4, tile_j=16),
+                )
+            )
+        for G, c in ((4, 32), (2, 64), (2, 128)):
+            cases.append((_gproblem(2, 12, 32, G, c, c), dict(_GR, tile_k=32)))
+            cases.append(
+                (_gproblem(1, 13, 32, G, c, c, stride=2), dict(_GR, tile_k=32))
+            )
+        cases.append((_gproblem(1, 12, 32, 4, 32, 24), dict(_GR, tile_k=16)))
+        cases.append(
+            (
+                _gproblem(2, 12, 32, 8, 4, 4),
+                dict(_CM, tile_k=32, waves_m=1, waves_n=4, grouped=True),
+            )
+        )
+        cases.append((_gproblem(1, 12, 14, 4, 32, 32), dict(_GR, w_tail=True)))
+        cases.append(
+            (_gproblem(1, 12, 28, 4, 56, 56), dict(_GR, w_tail=True, c_tail=True))
+        )
+        cases.append((_gproblem(1, 12, 32, 4, 32, 32, dtype="bf16"), _GR))
+        for p, kw in cases:
+            with self.subTest(G=p.groups, cpg=p.cpg, kpg=p.kpg, stride=p.stride, W=p.W):
                 self._check(p, **kw)
 
     def test_knobs(self):

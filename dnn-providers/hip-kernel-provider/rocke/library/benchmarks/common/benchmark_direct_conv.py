@@ -296,13 +296,13 @@ def parse_miopen_cmd_direct(cmd: str):
 
     dilated = miopen_args.dH != 1 or miopen_args.dW != 1
     # Dilated: direct_nongrouped, direct_fwd_wmma, direct_fwd_tapouter_wmma
-    # (forward) and direct_dgrad_wmma compute one; this benchmark takes
-    # ungrouped forward and dgrad problems.
-    if dilated and (miopen_args.forw not in (1, 2) or groups != 1):
+    # (forward), direct_dgrad_wmma and the native-NCHW forward / dgrad / wgrad
+    # compute one; this benchmark takes ungrouped problems.
+    if dilated and (miopen_args.forw not in (1, 2, 4) or groups != 1):
         raise ValueError(
             f"the direct conv benchmark runs a dilated convolution only forward / "
-            f"dgrad and ungrouped (got -l {miopen_args.dH} -j {miopen_args.dW}, "
-            f"-F {miopen_args.forw}, -g {groups})"
+            f"dgrad / wgrad and ungrouped (got -l {miopen_args.dH} -j "
+            f"{miopen_args.dW}, -F {miopen_args.forw}, -g {groups})"
         )
 
     # The direct kernels take one stride for both axes (a 1-D conv's row
@@ -325,20 +325,28 @@ def parse_miopen_cmd_direct(cmd: str):
     # dilated or not (direct_fwd_wmma), are the problems a direct kernel
     # computes with per-axis padding: the shapes of PER_AXIS_PAD_VARIANTS
     # (kernels.conv.direct_variants), which the cache selection checks per
-    # variant. Every other problem keeps one padding for both axes.
+    # variant. Every other problem keeps one padding for both axes. The
+    # native-NCHW forward and dgrad (also strided) join that list, and the
+    # native-NCHW depthwise forward and wgrad (any stride). The ungrouped
+    # stride-1 1 x R with column dilation (and no row padding) is taken
+    # forward, dgrad and wgrad (the native-NCHW families), and so is every
+    # ungrouped undilated one (the native-NCHW wgrad too: its row and column
+    # paddings are its window's rows and halo columns).
     pad_w_ok = (
         (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
+        or (miopen_args.forw in (1, 4) and cpg == 1 and kpg == 1 and not dilated)
         or (
             miopen_args.forw == 1 and groups == 1 and (sH == 1 or one_d) and not dilated
         )
         or (
-            miopen_args.forw == 1
+            miopen_args.forw in (1, 2, 4)
             and groups == 1
             and sH == 1
             and miopen_args.Y == 1
             and miopen_args.pH == 0
             and miopen_args.dH == 1
         )
+        or (miopen_args.forw in (1, 2, 4) and groups == 1 and not dilated)
     )
     if miopen_args.pH != miopen_args.pW and not pad_w_ok:
         raise ValueError(

@@ -5,7 +5,8 @@
  * direct forward convolution builder in
  * library/kernels/common/conv_direct_nchw_fwd.py.
  *
- * A dense (groups == 1) forward that consumes X in NCHW and produces Y in
+ * A dense (groups == 1; the grouped binaries: groups > 1, not depthwise)
+ * forward that consumes X in NCHW and produces Y in
  * NKHW directly (no host transpose of the activations), reusing the design of
  * the native dgrad prototype: a workgroup owns a tile_i x tile_j block of
  * output positions and tile_k output channels, stages the input window in LDS
@@ -77,6 +78,11 @@ extern "C" {
  *      persist: int = 0
  *      num_cus: int = 256
  *      persist_ep: int = 0
+ *      w_tail: bool = False
+ *      c_tail: bool = False
+ *      c_mask: bool = False
+ *      grouped: bool = False
+ *      row_bands: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_nchw_fwd_spec
 {
@@ -119,25 +125,43 @@ typedef struct rocke_direct_nchw_fwd_spec
     int num_cus; /* default 256 */
     /* 1 = a tile's epilogue runs in the next iteration, after its commit. */
     int persist_ep; /* default 0   */
+    /* Rows with W % 8 != 0 (and only those): staged elements at or past
+     * column W are zeroed at commit time; with W odd the tiles that hold the
+     * products of X's last element add them after the epilogue. */
+    bool w_tail; /* default false */
+    /* Rows with C % ck != 0 (and only those): ceil(C / ck) chunks, the loads
+     * of channels at or past C read zero. */
+    bool c_tail; /* default false */
+    /* Rows with C % 8 != 0 (and only those): as c_tail, every X channel load
+     * masked on its own, W repacked with C zero-padded to a multiple of 8. */
+    bool c_mask; /* default false */
+    /* Rows with groups > 1 (not depthwise): every group's k tiles in the grid
+     * (group-major), C / K per group from the p_groups kernarg. */
+    bool grouped; /* default false */
+    /* Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i rows
+     * the filter rows read instead of the whole dilated row span. */
+    bool row_bands; /* default false */
 } rocke_direct_nchw_fwd_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
 rocke_direct_nchw_fwd_spec_t rocke_direct_nchw_fwd_spec_default(void);
 
 /* kernel_name(): kernel_name_join(name, f"f{KH}x{KW}s{stride}p{PAD}",
- * f"t{tile_i}x{tile_j}x{tile_k}", f"ck{ck}", f"w{waves_m}x{waves_n}",
+ * f"d{dil_h}x{dil_w}" (if dilated), f"t{tile_i}x{tile_j}x{tile_k}", f"ck{ck}", f"w{waves_m}x{waves_n}",
  * f"a{atom}", f"g{stage_group}", f"lp{lds_pad}", f"wp{lds_wpad}" (if nonzero),
  * "cs" (if col_split), f"wpe{waves_per_eu}" (if nonzero), "pin" (if
  * pin_prefetch), f"sc{split_c}" (if > 1), "wh" (if whole_halo), "sk" (if
  * smallk), f"xg{swizzle_wgm}" (if chiplet_swizzle), f"xc{chiplet_chunk}" (if
  * chiplet_swizzle and the chunk is not 64), f"ks{commit_skew}" (if nonzero),
  * f"ls{load_spread}" (if nonzero), f"ps{persist}" (if nonzero),
- * f"pe{persist_ep}" (if nonzero), "bf16" (if bf16)). */
+ * f"pe{persist_ep}" (if nonzero), "wt" (if w_tail), "ct" (if c_tail), "cm" (if
+ * c_mask), "gr" (if grouped), "rb" (if row_bands), "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_nchw_fwd_spec_t* spec,
                                                  char* out,
                                                  size_t out_cap);
 
-/* spec.grid(): (tiles * split_c, 1, 1); with persist,
+/* spec.grid(): (tiles * split_c, 1, 1) (grouped: the k tiles of every group);
+ * with persist,
  * (min(tiles * split_c, persist * num_cus), 1, 1). */
 void rocke_direct_nchw_fwd_grid(const rocke_direct_nchw_fwd_spec_t* spec, int grid[3]);
 

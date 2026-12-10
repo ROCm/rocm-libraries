@@ -117,10 +117,12 @@ def test_direct_parse_rejects_mode_value_as_keyword():
 def test_direct_parse_rejects_per_axis_stride_or_padding(geom, what):
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
+    # Grouped, not depthwise: the native-NCHW depthwise forward takes a column
+    # padding of its own (test_conv_direct_nchw_dw_fwd).
     with pytest.raises(ValueError, match=f"one {what} for both axes"):
         parse_miopen_cmd_direct(
             "MIOpenDriver convfp16 -n 2 -c 64 -H 16 -W 16 -k 64 -y 3 -x 3 "
-            f"{geom} -g 64 -F 1"
+            f"{geom} -g 16 -F 1"
         )
 
 

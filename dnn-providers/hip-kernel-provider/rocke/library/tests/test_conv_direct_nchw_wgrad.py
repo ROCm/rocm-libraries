@@ -84,12 +84,18 @@ def _problem(N, C, K, H, W, stride=1, k=3, dtype="fp16"):
 
 
 def run_direct_nchw_wgrad(
-    arch: str, spec: DirectNchwWgradSpec, split: int = 1, poison: bool = False
+    arch: str,
+    spec: DirectNchwWgradSpec,
+    split: int = 1,
+    poison: bool = False,
+    art=None,
 ):
     """Compile, launch and check one spec; returns ``(ok, rel_err)``.
 
     ``poison`` fills dW with NaN instead of zero (plain-store epilogue only:
-    an element the kernel misses then fails the check).
+    an element the kernel misses then fails the check). ``art``: launch this
+    already-compiled binary (built for another shape) instead of compiling
+    ``spec``.
     """
     from rocke import compile_kernel
     from rocke.runtime import synchronize_and_release
@@ -100,7 +106,8 @@ def run_direct_nchw_wgrad(
     ok, why = is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
     if not ok:
         raise AssertionError(f"invalid spec {spec.kernel_name()}: {why}")
-    art = compile_kernel(build_direct_conv_nchw_wgrad(spec, arch=arch), arch=arch)
+    if art is None:
+        art = compile_kernel(build_direct_conv_nchw_wgrad(spec, arch=arch), arch=arch)
 
     td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
     torch.manual_seed(0)
@@ -112,6 +119,7 @@ def run_direct_nchw_wgrad(
         dY_t.float(),
         stride=p.stride,
         padding=p.PAD,
+        groups=p.groups,
     )
     dW_t = torch.zeros(p.total_k, p.cpg, p.KH, p.KW, dtype=td)
 
@@ -129,7 +137,7 @@ def run_direct_nchw_wgrad(
         )
         launcher(
             direct_nchw_wgrad_launch_values(
-                bufs[0], bufs[1], bufs[2], dY_t.nbytes, X_t.nbytes, split
+                bufs[0], bufs[1], bufs[2], dY_t.nbytes, X_t.nbytes, split, spec
             ),
             config=LaunchConfig(
                 grid=spec.launch_grid(split), block=(spec.threads, 1, 1), fence=True
@@ -147,6 +155,361 @@ def run_direct_nchw_wgrad(
         return False, float("inf")
     rel = float((out - ref).abs().max() / ref.abs().max().clamp(min=1.0))
     return rel < _TOL[p.dtype], rel
+
+
+def _lowered(spec: DirectNchwWgradSpec) -> str:
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    return lower_kernel_to_llvm(build_direct_conv_nchw_wgrad(spec), arch="gfx950")
+
+
+# Shapes one binary has to serve: batch, channels, image size and the
+# Ho / Wo tails all differ (every tile in the knob rows below divides C, K).
+_SHAPES = ((2, 64, 64, 32, 32), (1, 128, 256, 24, 64), (3, 192, 64, 17, 48))
+
+
+class TestDirectNchwWgradShapeInvariance(unittest.TestCase):
+    """CPU only: the extents are kernargs, so the IR is the same for every
+    shape -- an AOT binary built on the cache's probe problem serves them all."""
+
+    def test_ir_identical_across_shapes(self):
+        knob_rows = (
+            {},
+            dict(y_groups=3, epilogue="direct", tile_m=32, tile_c=32, waves_m=1),
+            dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+            dict(lds_buffers=2, tile_h=2, atomic=False),
+            dict(prefetch=False, xcd_remap=False),
+        )
+        for stride in (1, 2):
+            for kw in knob_rows:
+                irs = set()
+                for N, C, K, H, W in _SHAPES:
+                    spec = DirectNchwWgradSpec(
+                        problem=_problem(N, C, K, H, W, stride=stride), **kw
+                    )
+                    ok, why = is_valid_direct_nchw_wgrad_spec(spec)
+                    self.assertTrue(ok, why)
+                    irs.add(_lowered(spec))
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+
+    def test_launch_values_carry_the_extents(self):
+        p = _problem(3, 192, 64, 17, 48, stride=2)
+        spec = DirectNchwWgradSpec(problem=p)
+        vals = direct_nchw_wgrad_launch_values(1, 2, 3, 4, 5, 6, spec)
+        sig = direct_nchw_wgrad_signature(spec)
+        self.assertEqual(list(vals), [a["name"] for a in sig])
+        self.assertEqual(
+            [vals[n] for n in ("N", "C", "K", "H", "W", "Ho", "Wo")],
+            [3, 192, 64, 17, 48, 9, 24],
+        )
+
+    def test_tile_decode_magic_pairs(self):
+        """The host magic pairs reproduce t // n_tiles_w, then // n_tiles_h,
+        for every spatial tile of the shape (the kernel's tile decode)."""
+        for N, C, K, H, W in _SHAPES:
+            for stride in (1, 2):
+                spec = DirectNchwWgradSpec(problem=_problem(N, C, K, H, W, stride))
+                v = direct_nchw_wgrad_launch_values(0, 0, 0, 0, 0, 1, spec)
+                nht, nwt = spec.n_tiles_hw()
+
+                def div(x, m, sh):
+                    return ((((x * (m % (1 << 32))) >> 32) + x) % (1 << 32)) >> sh
+
+                for t in range(spec.n_tiles):
+                    r2 = div(t, v["nwt_magic"], v["nwt_shift"])
+                    self.assertEqual(r2, t // nwt)
+                    self.assertEqual(div(r2, v["nht_magic"], v["nht_shift"]), r2 // nht)
+
+
+class TestDirectNchwWgradWTailHost(unittest.TestCase):
+    """``w_tail``: the binaries for W or Wo % 8 != 0, and only those."""
+
+    def test_validation_routes_by_width(self):
+        def ok(p, **kw):
+            return is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p, **kw))
+
+        tail, aligned = _problem(1, 64, 64, 14, 14), _problem(1, 64, 64, 16, 16)
+        self.assertTrue(ok(tail, w_tail=True)[0], ok(tail, w_tail=True)[1])
+        self.assertIn("w_tail", ok(aligned, w_tail=True)[1])
+        self.assertFalse(ok(tail)[0])
+        # W aligned, Wo not (stride 2, W 16 -> Wo 8 is aligned; W 24 -> 12 not).
+        self.assertTrue(ok(_problem(1, 64, 64, 24, 24, stride=2), w_tail=True)[0])
+
+    def test_ir_identical_across_tail_shapes(self):
+        knob_rows = (
+            {},
+            dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+            dict(lds_buffers=2, tile_h=2),
+            dict(prefetch=False),
+            dict(
+                tile_m=32,
+                tile_c=32,
+                waves_m=1,
+                waves_c=1,
+                waves_t=3,
+                tile_h=8,
+                tile_w=16,
+            ),
+        )
+        shapes = ((2, 64, 64, 14, 14), (1, 128, 64, 9, 65), (3, 64, 192, 17, 30))
+        for stride in (1, 2):
+            for kw in knob_rows:
+                specs = [
+                    DirectNchwWgradSpec(
+                        problem=_problem(*s, stride=stride), w_tail=True, **kw
+                    )
+                    for s in shapes
+                ]
+                self.assertTrue(specs[0].kernel_name().endswith("_wt"))
+                irs = {_lowered(s) for s in specs}
+                aligned = DirectNchwWgradSpec(
+                    problem=_problem(1, 64, 64, 32, 32, stride=stride), **kw
+                )
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+                    self.assertNotIn(_lowered(aligned), irs)
+
+
+class TestDirectNchwWgradCTailHost(unittest.TestCase):
+    """``c_tail``: the binaries for K % tile_m or C % tile_c != 0, and only those."""
+
+    _TAPS3 = dict(
+        tile_m=32, tile_c=32, waves_m=1, waves_c=1, waves_t=3, tile_h=8, tile_w=16
+    )
+
+    def test_validation_routes_by_channels(self):
+        def ok(p, **kw):
+            return is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p, **kw))
+
+        for C, K in ((24, 24), (24, 96), (48, 192), (16, 512), (80, 192)):
+            p = _problem(1, C, K, 16, 16)
+            self.assertTrue(ok(p, c_tail=True, **self._TAPS3)[0], (C, K))
+            self.assertFalse(ok(p, **self._TAPS3)[0], (C, K))
+        aligned = _problem(1, 64, 64, 16, 16)
+        self.assertIn("c_tail", ok(aligned, c_tail=True, **self._TAPS3)[1])
+        self.assertFalse(ok(_problem(1, 24, 4, 16, 16), c_tail=True)[0])  # P2c
+        self.assertIn(
+            "lds epilogue",
+            ok(_problem(1, 24, 64, 16, 16), c_tail=True, epilogue="direct", y_groups=3)[
+                1
+            ],
+        )
+        both = _problem(1, 48, 192, 14, 14, stride=2)
+        self.assertTrue(ok(both, c_tail=True, w_tail=True, **self._TAPS3)[0])
+
+    def test_grid_rounds_up(self):
+        spec = DirectNchwWgradSpec(
+            problem=_problem(1, 24, 40, 16, 16), c_tail=True, **self._TAPS3
+        )
+        self.assertEqual(spec.grid(2), (1, 2, 2))
+        self.assertEqual(spec.launch_grid(2), (4, 1, 1))
+
+    def test_ir_identical_across_tail_shapes(self):
+        knob_rows = (
+            {},
+            dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+            dict(prefetch=False),
+            dict(atomic=False),
+            self._TAPS3,
+        )
+        shapes = ((2, 24, 24, 16, 16), (1, 48, 192, 32, 64), (3, 80, 72, 16, 32))
+        for stride in (1, 2):
+            for kw in knob_rows:
+                specs = [
+                    DirectNchwWgradSpec(
+                        problem=_problem(*s, stride=stride), c_tail=True, **kw
+                    )
+                    for s in shapes
+                ]
+                self.assertTrue(specs[0].kernel_name().endswith("_ct"))
+                irs = {_lowered(s) for s in specs}
+                aligned = DirectNchwWgradSpec(
+                    problem=_problem(1, 64, 64, 32, 32, stride=stride), **kw
+                )
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+                    self.assertNotIn(_lowered(aligned), irs)
+
+
+_CM_K = dict(tile_m=16, waves_m=1, c_mask=True)
+_CM_C = dict(tile_c=16, waves_c=1, epilogue="direct", c_mask=True)
+_CM_C3 = dict(_CM_C, tile_m=32, waves_m=1, waves_t=3, tile_h=8, tile_w=16)
+
+
+class TestDirectNchwWgradCMaskHost(unittest.TestCase):
+    """``c_mask``: the binaries for C or K % 8 != 0 (small-channel stems and
+    heads), and only those."""
+
+    def test_validation_routes_by_channels(self):
+        def ok(p, **kw):
+            return is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p, **kw))
+
+        # Small K, even C: the lds epilogue; small (odd) C: the direct one.
+        for C, K, kw in (
+            (128, 3, _CM_K),
+            (320, 4, _CM_K),
+            (64, 1, _CM_K),
+            (3, 64, _CM_C),
+            (4, 320, _CM_C),
+            (3, 24, _CM_C3),
+            (3, 16, _CM_C3),
+            (5, 6, _CM_C3),
+        ):
+            p = _problem(1, C, K, 16, 16)
+            self.assertTrue(ok(p, **kw)[0], (C, K, ok(p, **kw)[1]))
+            plain = {k: v for k, v in kw.items() if k != "c_mask"}
+            self.assertFalse(ok(p, **plain)[0], (C, K))
+            self.assertFalse(ok(p, **dict(plain, c_tail=True))[0], (C, K))
+        for C, K in ((64, 64), (24, 24), (48, 192)):
+            why = ok(_problem(1, C, K, 16, 16), **_CM_C3)[1]
+            self.assertIn("c_mask", why)
+        small = _problem(1, 3, 64, 16, 16)
+        # C * KH * KW odd: no lds epilogue; plain stores; c_tail exclusive.
+        self.assertIn("lds epilogue", ok(small, tile_c=16, waves_c=1, c_mask=True)[1])
+        self.assertFalse(ok(small, **dict(_CM_C, atomic=False))[0])
+        self.assertFalse(ok(small, **dict(_CM_C, c_tail=True))[0])
+        # K * C * KH * KW odd: the last packed atomic would pass the end of dW.
+        self.assertIn("even", ok(_problem(1, 3, 3, 16, 16), **_CM_C3)[1])
+        # The 7x7 stride-2 stem (waves_t 7 or y_groups 7) and a W / Wo tail.
+        stem = _problem(1, 3, 64, 32, 32, stride=2, k=7)
+        for kw in (
+            dict(_CM_C, tile_m=32, waves_m=1, waves_t=7),
+            dict(_CM_C, y_groups=7),
+        ):
+            self.assertTrue(ok(stem, **kw)[0], ok(stem, **kw)[1])
+        tail = _problem(1, 3, 64, 30, 30, stride=2, k=7)
+        self.assertTrue(
+            ok(tail, **dict(_CM_C, tile_m=32, waves_m=1, waves_t=7, w_tail=True))[0]
+        )
+
+    def test_grid_rounds_up(self):
+        spec = DirectNchwWgradSpec(problem=_problem(1, 3, 40, 16, 16), **_CM_C3)
+        self.assertEqual(spec.grid(2), (1, 2, 2))
+        spec = DirectNchwWgradSpec(problem=_problem(1, 128, 3, 16, 16), **_CM_K)
+        self.assertEqual(spec.grid(1), (2, 1, 1))
+
+    def test_ir_identical_across_small_channel_shapes(self):
+        cases = (
+            (_CM_K, ((2, 128, 3, 16, 16), (1, 64, 1, 32, 64), (3, 320, 4, 16, 32))),
+            (_CM_C, ((2, 3, 64, 16, 16), (1, 5, 24, 32, 64), (3, 4, 320, 16, 32))),
+            (_CM_C3, ((2, 3, 24, 16, 16), (1, 3, 16, 32, 64), (3, 6, 5, 16, 32))),
+        )
+        for stride in (1, 2):
+            for kw, shapes in cases:
+                specs = [
+                    DirectNchwWgradSpec(problem=_problem(*s, stride=stride), **kw)
+                    for s in shapes
+                ]
+                self.assertTrue(specs[0].kernel_name().endswith("_cm"))
+                irs = {_lowered(s) for s in specs}
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+
+
+def _gproblem(N, G, cpg, kpg, H, W, stride=1, dtype="fp16"):
+    return replace(_problem(N, cpg, kpg, H, W, stride=stride, dtype=dtype), groups=G)
+
+
+# The grouped (P3) knobs of the AOT grid: 16 x 16 channel tiles, taps over 3
+# waves.
+_GR = dict(
+    tile_m=16,
+    tile_c=16,
+    waves_m=1,
+    waves_c=1,
+    waves_t=3,
+    tile_h=8,
+    tile_w=16,
+    grouped=True,
+)
+
+
+class TestDirectNchwWgradGroupedHost(unittest.TestCase):
+    """``grouped``: the binaries for groups > 1 (not depthwise), and only
+    those; their kernargs end in ``groups`` (C / K stay the totals)."""
+
+    def test_validation_routes_by_groups(self):
+        def ok(p, **kw):
+            return is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p, **kw))
+
+        g = _gproblem(1, 4, 32, 32, 16, 16)
+        self.assertTrue(ok(g, **_GR)[0], ok(g, **_GR)[1])
+        self.assertIn("groups must be 1", ok(g, **dict(_GR, grouped=False))[1])
+        self.assertIn("groups > 1", ok(_problem(1, 32, 32, 16, 16), **_GR)[1])
+        self.assertIn("depthwise", ok(_gproblem(1, 32, 1, 1, 16, 16), **_GR)[1])
+        # Per-group channel tiles: 8 / 56 need c_tail, 4 c_mask, 16 / 32 none.
+        for c in (8, 56):
+            p = _gproblem(1, 4, c, c, 16, 16)
+            self.assertFalse(ok(p, **_GR)[0], c)
+            self.assertTrue(ok(p, **dict(_GR, c_tail=True))[0], c)
+        for c in (16, 32):
+            p = _gproblem(1, 4, c, c, 16, 16)
+            self.assertTrue(ok(p, **_GR)[0], c)
+            self.assertFalse(ok(p, **dict(_GR, c_tail=True))[0], c)
+        p = _gproblem(1, 8, 4, 4, 16, 16)
+        self.assertTrue(
+            ok(p, **dict(_GR, c_mask=True))[0], ok(p, **dict(_GR, c_mask=True))[1]
+        )
+        p = _gproblem(1, 4, 32, 32, 14, 14)
+        self.assertTrue(ok(p, **dict(_GR, w_tail=True))[0])
+
+    def test_grid_signature_and_launch_values(self):
+        p = _gproblem(2, 4, 32, 48, 16, 16)
+        spec = DirectNchwWgradSpec(problem=p, **_GR)
+        self.assertTrue(spec.kernel_name().endswith("_gr"))
+        # 2 C tiles x (3 K tiles x 4 groups) x split.
+        self.assertEqual(spec.grid(3), (2, 12, 3))
+        sig = direct_nchw_wgrad_signature(spec)
+        vals = direct_nchw_wgrad_launch_values(1, 2, 3, 4, 5, 6, spec)
+        self.assertEqual(list(vals), [a["name"] for a in sig])
+        self.assertEqual(sig[-1]["name"], "groups")
+        self.assertEqual([vals[n] for n in ("C", "K", "groups")], [128, 192, 4])
+        # The ungrouped binaries' kernargs are unchanged (no groups).
+        dense = DirectNchwWgradSpec(problem=_problem(2, 32, 48, 16, 16))
+        self.assertNotIn(
+            "groups", [a["name"] for a in direct_nchw_wgrad_signature(dense)]
+        )
+
+    def test_ir_identical_across_grouped_shapes(self):
+        cases = (
+            (
+                _GR,
+                (
+                    (2, 2, 32, 32, 16, 16),
+                    (1, 4, 64, 16, 32, 64),
+                    (3, 8, 16, 32, 17, 32),
+                ),
+            ),
+            (dict(_GR, c_tail=True), ((2, 2, 56, 56, 16, 16), (1, 4, 8, 8, 32, 64))),
+        )
+        for stride in (1, 2):
+            for kw, shapes in cases:
+                irs = {
+                    _lowered(
+                        DirectNchwWgradSpec(problem=_gproblem(*s, stride=stride), **kw)
+                    )
+                    for s in shapes
+                }
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+            dense = dict(_GR, grouped=False)
+            dense_ir = _lowered(
+                DirectNchwWgradSpec(
+                    problem=_problem(2, 64, 64, 16, 16, stride=stride), **dense
+                )
+            )
+            self.assertNotIn(
+                dense_ir,
+                {
+                    _lowered(
+                        DirectNchwWgradSpec(
+                            problem=_gproblem(2, 2, 32, 32, 16, 16, stride=stride),
+                            **_GR,
+                        )
+                    )
+                },
+            )
 
 
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
@@ -167,6 +530,22 @@ class TestDirectNchwWgrad(unittest.TestCase):
                             problem=p, tile_m=64, tile_c=32, waves_m=2, waves_c=1
                         )
                         self._check(spec, split=1)
+
+    def test_one_binary_serves_every_shape(self):
+        """One binary, built on the first shape, launched on all of them."""
+        from rocke import compile_kernel
+
+        for stride in (1, 2):
+            specs = [
+                DirectNchwWgradSpec(problem=_problem(*s, stride=stride))
+                for s in _SHAPES
+            ]
+            art = compile_kernel(build_direct_conv_nchw_wgrad(specs[0]), arch=GPU_ARCH)
+            for spec in specs:
+                p = spec.problem
+                with self.subTest(stride=stride, shape=p.short()):
+                    ok, rel = run_direct_nchw_wgrad(GPU_ARCH, spec, 2, art=art)
+                    self.assertTrue(ok, f"{p.short()}: rel_err={rel:.3e}")
 
     def test_fp16_knobs(self):
         """Tiles, wave splits, stage group, LDS pad, MFMA order, prefetch and split degree."""
@@ -295,6 +674,99 @@ class TestDirectNchwWgrad(unittest.TestCase):
                 waves_c=2,
             )
             self._check(spec, split=4)
+
+    def test_fp16_w_tail(self):
+        """W / Wo % 8 != 0 (``w_tail``): runs that cross the row end."""
+        for stride in (1, 2):
+            for H, W in ((14, 14), (9, 65), (12, 30), (7, 7)):
+                p = _problem(2, 32, 32, H, W, stride=stride)
+                for kw in (
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2),
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2, lds_buffers=2),
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2, prefetch=False),
+                ):
+                    self._check(DirectNchwWgradSpec(problem=p, w_tail=True, **kw), 3)
+
+    def test_fp16_c_tail(self):
+        """K % tile_m or C % tile_c != 0 (``c_tail``): edge tiles of k / c."""
+        taps3 = TestDirectNchwWgradCTailHost._TAPS3
+        for stride in (1, 2):
+            for C, K in ((24, 24), (24, 96), (48, 40), (16, 32), (80, 24)):
+                p = _problem(2, C, K, 16, 16, stride=stride)
+                for kw in (
+                    taps3,
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2, lds_buffers=2),
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2, atomic=False),
+                    dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+                ):
+                    split = 1 if kw.get("atomic") is False else 3
+                    self._check(
+                        DirectNchwWgradSpec(problem=p, c_tail=True, **kw), split
+                    )
+        # W tail as well.
+        p = _problem(2, 48, 64, 14, 14, stride=2)
+        self._check(
+            DirectNchwWgradSpec(problem=p, c_tail=True, w_tail=True, **taps3), 3
+        )
+
+    def test_fp16_c_mask(self):
+        """C or K % 8 != 0 (``c_mask``): small K (lds epilogue), small / odd C
+        (direct epilogue, per-k pairing), both, the 7x7 stride-2 stem, a W
+        tail, bf16."""
+        cases = []
+        for stride in (1, 2):
+            for C, K, kw in (
+                (128, 3, _CM_K),
+                (64, 4, _CM_K),
+                (40, 1, _CM_K),
+                (3, 64, _CM_C),
+                (4, 48, _CM_C),
+                (3, 24, _CM_C3),
+                (5, 6, _CM_C3),
+                (1, 16, _CM_C3),
+            ):
+                cases.append((_problem(2, C, K, 16, 16, stride=stride), kw))
+        for kw in (
+            dict(_CM_C, tile_m=32, waves_m=1, waves_t=7),
+            dict(_CM_C, waves_m=1, waves_t=7),
+            dict(_CM_C, y_groups=7),
+        ):
+            cases.append((_problem(2, 3, 64, 32, 32, stride=2, k=7), kw))
+        cases.append(
+            (
+                _problem(1, 3, 64, 30, 30, stride=2, k=7),
+                dict(_CM_C, tile_m=32, waves_m=1, waves_t=7, w_tail=True),
+            )
+        )
+        cases.append((_problem(1, 3, 32, 15, 15, stride=2), dict(_CM_C3, w_tail=True)))
+        cases.append((_problem(2, 3, 64, 16, 16, dtype="bf16"), _CM_C))
+        for p, kw in cases:
+            self._check(DirectNchwWgradSpec(problem=p, **kw), 3)
+
+    def test_fp16_grouped(self):
+        """groups > 1 (``grouped``): per-group C / K 16 / 32 / 64, 8 / 56
+        (c_tail), 4 (c_mask), K != C, stride 2, W / Wo tails, the 32-wide
+        tiles, splits, bf16."""
+        cases = []
+        for stride in (1, 2):
+            for G, c, kw in (
+                (4, 16, {}),
+                (2, 32, {}),
+                (2, 64, dict(tile_m=32, tile_c=32)),
+                (4, 8, dict(c_tail=True)),
+                (3, 56, dict(c_tail=True)),
+            ):
+                cases.append((_gproblem(2, G, c, c, 16, 16, stride=stride), kw))
+        cases.append((_gproblem(2, 4, 32, 48, 16, 16), {}))
+        cases.append((_gproblem(2, 8, 4, 4, 16, 16), dict(c_mask=True)))
+        cases.append((_gproblem(1, 4, 32, 32, 14, 14), dict(w_tail=True)))
+        cases.append(
+            (_gproblem(1, 4, 56, 56, 28, 28, stride=2), dict(c_tail=True, w_tail=True))
+        )
+        cases.append((_gproblem(2, 4, 32, 32, 16, 16, dtype="bf16"), {}))
+        for p, kw in cases:
+            for split in (1, 3):
+                self._check(DirectNchwWgradSpec(problem=p, **dict(_GR, **kw)), split)
 
     def test_fp16_5x5(self):
         for stride in (1, 2):
