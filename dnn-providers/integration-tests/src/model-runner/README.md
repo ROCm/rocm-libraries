@@ -259,11 +259,17 @@ where it did) and `values`
 (the case's `axis=value` pairs). Before each case runs, the runner also writes a started line
 carrying `started:true`, `i`, `key` and `values`, so a crash still names the case.
 
+To keep the input, oracle and engine tensors of each case, set the environment variable
+`HIPDNN_TEST_DUMP_DIR` to a directory; see
+[Dumping tensors](../../docs/model-runner.md#dumping-tensors).
+
 ### Exit codes
 
 - `0` — the run completed and no case failed.
 - `1` — a case failed, or the run hit an error (bad state file, write failure, …).
 - `2` — a command-line usage error.
+- `3` — the tensor dump (`HIPDNN_TEST_DUMP_DIR`) could not be written; the run stopped at the case
+  that it failed on and printed `tensor dump failed: <reason>` on stderr.
 - `77` — no HIP device is available and the run needed one (a `--tier` or `--fuzz` run that is not
   `--list`-only; the benchmark mode — `--cases generated --generator` with no `--tier` — needs no
   GPU either, so it never returns this code). This is the CTest `SKIP_RETURN_CODE`, so CTest

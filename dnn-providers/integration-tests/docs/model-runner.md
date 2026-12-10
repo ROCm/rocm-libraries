@@ -288,6 +288,77 @@ fixed name, so give each shard its own `--report-dir` when you use `shapes_at_ba
 The exit code is not zero when a case fails. A generator that gives fewer cases than the run
 asks for is reported on stderr and does not change the exit code.
 
+## Dumping tensors
+
+When the environment variable `HIPDNN_TEST_DUMP_DIR` names a directory, the runner writes the
+tensors of each case that gets an engine run to `<dir>/<case key>/`. When the variable is unset
+or empty, the runner writes no file for this purpose. There is no command-line option for it.
+
+```
+<dir>/<case key>/
+    case.json                        the case and a table of its tensors
+    in/<id>.bin                      every input tensor of the graph
+    ref/<id>.bin                     the oracle's output tensors
+    eng/<engine>/<id>.bin            the engine's output tensors
+    eng/<engine>/result.json         the verdict and the tolerance of this engine
+```
+
+- `<case key>` is the 16-hex key of the case. `<id>` is the tensor id of the model
+  (`Q`, `K`, `V`, `dO`, `O`, `Stats`, `Bias`, `SeqLenQ`, `SeqLenKv`, `DropoutMask`, `DropoutScale`,
+  `DropoutScaleInv`, `Scale`, `dQ`, `dK`, `dV`, `dBias` for `sdpa_bwd`), not the name in the graph.
+  `<engine>` is the engine name with every `:` replaced by `_`.
+- A `.bin` file has no header. It holds the tensor in logical dense row-major order (the last
+  dimension varies fastest), little-endian, in the tensor's own data type, whatever the strides of
+  the tensor in memory. The data types are `fp32`, `fp16`, `bf16`, `int32` and `int64`; a tensor of
+  another data type stops the run (see below). A scalar input that has a value in the graph is
+  written as that value, in its own data type, because the engine uses the graph value; this holds
+  for `fp32` and `int32` scalars, and a scalar of another type stops the run. Any other input is
+  written from its buffer after the fill.
+- The output tensors are written before they are compared, so a failing case is dumped too and a
+  `--data-mode nan-inf` run keeps the non-finite values that the comparison later treats as equal.
+  A ragged tensor is not written, and `case.json` then has `"fit_formula": false`. So has a case
+  that has the tensors `SeqLenQ` and `SeqLenKv` (per-batch lengths): rows past a length have no
+  defined value.
+- A `.bin` file is written as `<file>.tmp`, closed and renamed. A run that stops during a write
+  leaves no partial file under the final name; a stale `<file>.tmp` is overwritten by the next
+  write. A file that exists is never replaced, so `in/*.bin` and `ref/*.bin` keep the bytes of the
+  first run that wrote them when another engine runs the same case against the same `<dir>`; the
+  runner does not compare the later oracle output with them.
+- An engine run is published by `case.json`: the engine is listed in `engines` when the run
+  captured all its outputs, whatever the comparison found; the error of a comparison that failed
+  after the capture is in `harness_error` of `result.json`. The runner writes `result.json`
+  first and `case.json` last. A run that did not capture its outputs (for example an engine error
+  after the inputs were filled) is listed in `engines_incomplete`: its `result.json` exists and its
+  output tensors do not. An engine counts as published only when `case.json` lists it and
+  `eng/<engine>/result.json` and every output file of the engine that the table names are regular
+  files. Before the run of an engine, the runner checks this: an engine that is not published
+  loses its `eng/<engine>/` directory and its entries in `engines` and `engines_incomplete`, so
+  that a run which stops early advertises nothing, and the run writes its files and its result
+  again. Other engines, `in/` and `ref/` are not touched. A published engine keeps its files and
+  its result, so that the result and the tensors come from one run.
+- `case.json` is merged with the file that an earlier engine run left: tensors are added by role
+  and id. A case that a second list also contains keeps its first `list` and gets the other list in
+  `list_also`; this also happens when the engine is already published, and then nothing else
+  changes. `list.list_seed` is the seed the list was made with (the `--seed` of a tier run, the
+  seed of the model when the run gives none, the `--seed` of a fuzz run, `null` for pins and gaps).
+  The runner does not know `list.stream`, `runner.sha256_16`, `runner.git`, `job` and `chunk`: it
+  writes `null`, and the script that drives the runner has to fill them in.
+- A case that the engine declines, or that stops before the inputs are filled, writes nothing,
+  except that an engine which `case.json` lists and which is no longer intact is taken out of
+  both listings first. A case that a skip rule skips does the same and writes nothing else.
+- When any step of the dump fails, the run stops: a file, a directory or a manifest that cannot be
+  written or read, a path whose lookup fails (a symbolic link loop, no access), a path that is a
+  directory where a file belongs, a tensor that cannot be copied to the host, a tensor of a data
+  type that the dump does not hold, a failed allocation of the dump. No record of the case is
+  written after its `started` line, the runner prints one line `hipdnn_model_runner_tests: tensor
+  dump failed: <reason>` on stderr (line breaks of the reason become spaces) and exits with
+  status 3. This is not a verdict of the case, and the case is not marked as a harness error. A run
+  that exits with 3 has not finished its list. Status 3 is also what a hold wrapper may report as
+  "no GPU"; the runner's line on stderr tells the two apart.
+- One `<dir>` must have one writer at a time. It is meant for one GPU and one `--data-seed`: the
+  case key does not hold them, so a second run with other values would find the first run's files
+  and keep them.
+
 ## Fuzzing
 
 ```

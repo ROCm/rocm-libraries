@@ -25,11 +25,17 @@
 
 #include <argparse.hpp>
 #include <hip/hip_runtime.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "common/PlatformUtils.hpp"
 #include "model-runner/CaseExecutor.hpp"
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/Coverage.hpp"
+#include "model-runner/DumpManifest.hpp"
 #include "model-runner/EngineConfig.hpp"
 #include "model-runner/Envelope.hpp"
 #include "model-runner/Fuzz.hpp"
@@ -54,6 +60,8 @@ namespace
 constexpr int EXIT_USAGE = 2;
 // CTest SKIP_RETURN_CODE of the runner tests.
 constexpr int EXIT_SKIP = 77;
+// The tensor dump could not be written; the run stops at the case that it failed on.
+constexpr int EXIT_DUMP_FAILURE = 3;
 
 const auto PROGRAM_START = std::chrono::steady_clock::now();
 
@@ -925,6 +933,16 @@ void forEachSelected(
     }
 }
 
+std::string hostName()
+{
+#ifdef _WIN32
+    return hipdnn_data_sdk::utilities::getEnv("COMPUTERNAME");
+#else
+    char name[256] = {};
+    return gethostname(name, sizeof(name) - 1) == 0 ? std::string(name) : std::string();
+#endif
+}
+
 // Runs single cases against the engine, prints their MR lines, writes their records and counts
 // their verdicts.
 class CaseRunner
@@ -1024,13 +1042,15 @@ public:
         }
         record.envelope = mr::envelopeSideName(context.envelope);
         mr::VerdictResult verdict;
+        mr::CaseOutcome outcome;
         if(const auto hit = _config.findSkip(c, gpuArch(), _platform))
         {
             verdict = mr::skippedVerdict(*hit);
+            reconcileDumpForSkip(record.key);
         }
         else
         {
-            const mr::CaseOutcome outcome = _executor.run(c, key, record.name, pinFill);
+            outcome = _executor.run(c, key, record.name, pinFill);
             context.inLedger = _ledger.contains(record.key);
             context.pinRequiresEngine = pinRequiresEngine;
             verdict = mr::verdictOf(outcome, context);
@@ -1064,6 +1084,11 @@ public:
         record.wallMs
             = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin)
                   .count();
+        if(!outcome.dump.root.empty())
+        {
+            hipdnn_integration_tests::bundle::dumpGuard(
+                "manifests", [&] { mr::writeDumpManifests(outcome, record, dumpListFacts()); });
+        }
         _summary.add(verdict.verdict, verdict.cause, record.envelope);
         _anyFailed = _anyFailed || verdict.fails;
         std::cout << mr::mrLine(record) << "\n" << std::flush;
@@ -1085,6 +1110,57 @@ public:
     }
 
 private:
+    // Takes an engine that the case folder lists but that is no longer intact out of the listing,
+    // for a case that a skip rule skips; a case folder that does not exist stays absent.
+    void reconcileDumpForSkip(const std::string& keyHex) const
+    {
+        hipdnn_integration_tests::bundle::dumpGuard("engine preparation", [&] {
+            const std::filesystem::path root = hipdnn_integration_tests::bundle::outputDumpRoot();
+            if(root.empty() || _options.executor.probe != mr::ProbeStage::None)
+            {
+                return;
+            }
+            mr::prepareEnginePublication(
+                root / keyHex,
+                hipdnn_integration_tests::bundle::dumpEngineDir(_options.executor.engine));
+        });
+    }
+
+    mr::DumpListFacts dumpListFacts() const
+    {
+        mr::DumpListFacts facts;
+        if(!_options.cases)
+        {
+            facts.cases = "fuzz";
+        }
+        else if(*_options.cases == CaseKind::Generated)
+        {
+            facts.cases = "generated";
+        }
+        else
+        {
+            facts.cases = *_options.cases == CaseKind::Pins ? "pins" : "model-reference-gaps";
+        }
+        facts.generator = _options.generator;
+        facts.maxChanges = _options.maxChanges;
+        facts.tier = _options.tier;
+        if(!_options.cases)
+        {
+            facts.listSeed = _options.seed;
+        }
+        else if(*_options.cases == CaseKind::Generated)
+        {
+            facts.listSeed = _options.generator == "random"
+                                 ? _model.seed
+                                 : _options.tierSeed.value_or(_model.seed);
+        }
+        facts.dataSeed = _options.executor.dataSeed;
+        facts.oracle = _options.executor.oracle == mr::OracleKind::Gpu ? "gpu" : "cpu";
+        facts.node = hostName();
+        facts.nodeModel = mr::currentGpuName();
+        return facts;
+    }
+
     const Options& _options;
     const mr::Model& _model;
     const mr::EngineConfig& _config;
@@ -1491,6 +1567,14 @@ int main(int argc, char** argv)
     try
     {
         return run(*options);
+    }
+    catch(const hipdnn_integration_tests::bundle::DumpError& e)
+    {
+        std::string reason = e.what();
+        std::replace(reason.begin(), reason.end(), '\n', ' ');
+        std::replace(reason.begin(), reason.end(), '\r', ' ');
+        std::cerr << "hipdnn_model_runner_tests: tensor dump failed: " << reason << "\n";
+        return EXIT_DUMP_FAILURE;
     }
     catch(const std::exception& e)
     {

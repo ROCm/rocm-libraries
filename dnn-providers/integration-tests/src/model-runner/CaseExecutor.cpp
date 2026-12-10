@@ -4,9 +4,11 @@
 #include "model-runner/CaseExecutor.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -16,6 +18,7 @@
 #include <hipdnn_backend.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
@@ -40,7 +43,9 @@
 #include "harness/tolerance/ConvFwdDynamicTolerance.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 #include "model-runner/Capacity.hpp"
+#include "model-runner/CaseKey.hpp"
 #include "model-runner/CaseScope.hpp"
+#include "model-runner/DumpManifest.hpp"
 #include "model-runner/EngineStages.hpp"
 #include "model-runner/SplitMix64.hpp"
 #include "model-runner/detail/NonFinite.hpp"
@@ -308,6 +313,31 @@ std::string capacityProblemOf(const hipdnn_flatbuffers_sdk::data_objects::Graph&
                            largestOutputUid);
 }
 
+const char* validatorKindName(itb::ValidatorKind kind)
+{
+    switch(kind)
+    {
+    case itb::ValidatorKind::ALLCLOSE:
+        return "allclose";
+    case itb::ValidatorKind::RMS:
+        return "rms";
+    case itb::ValidatorKind::ALLCLOSE_MATCHING_INFINITIES:
+        return "allclose_matching_infinities";
+    default:
+        return "unknown";
+    }
+}
+
+std::vector<int64_t> dimsOf(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs)
+{
+    std::vector<int64_t> dims;
+    if(attrs.dims() != nullptr)
+    {
+        dims.assign(attrs.dims()->begin(), attrs.dims()->end());
+    }
+    return dims;
+}
+
 } // namespace
 
 std::string currentGpuArch()
@@ -319,6 +349,16 @@ std::string currentGpuArch()
     }
     std::string arch = props.gcnArchName;
     return arch.substr(0, arch.find(':'));
+}
+
+std::string currentGpuName()
+{
+    hipDeviceProp_t props{};
+    if(hipGetDeviceProperties(&props, 0) != hipSuccess)
+    {
+        return "unknown";
+    }
+    return props.name;
 }
 
 struct CaseExecutor::State
@@ -427,6 +467,19 @@ CaseOutcome CaseExecutor::run(const Case& c,
 {
     State& s = *_state;
     CaseOutcome out;
+    if(s.options.probe == ProbeStage::None)
+    {
+        itb::dumpGuard("engine preparation", [&] {
+            const std::filesystem::path dumpRoot = itb::outputDumpRoot();
+            if(dumpRoot.empty())
+            {
+                return;
+            }
+            out.dump.root = dumpRoot / toHex16(key);
+            out.dump.engineDir = itb::dumpEngineDir(s.options.engine);
+            out.dump.published = prepareEnginePublication(out.dump.root, out.dump.engineDir);
+        });
+    }
 
     // Graph.
     auto bundle = std::make_shared<itb::IntegrationTestBundle>();
@@ -623,6 +676,45 @@ CaseOutcome CaseExecutor::run(const Case& c,
                 }
             }
         }
+        if(!out.dump.root.empty())
+        {
+            itb::dumpGuard("inputs", [&] {
+                for(const TensorDef& def : _model.tensors)
+                {
+                    out.dump.ids.emplace(def.uid, def.id);
+                }
+                for(const int64_t uid : leafUids)
+                {
+                    const auto& attrs = *tensors.at(uid);
+                    const std::string graphName = itb::tensorLabel(uid, attrs);
+                    if(attrs.value_type()
+                       != hipdnn_flatbuffers_sdk::data_objects::TensorValue::NONE)
+                    {
+                        itb::dumpScalarToSink(
+                            out.dump,
+                            uid,
+                            graphName,
+                            attrs.data_type(),
+                            dimsOf(attrs),
+                            hipdnn_flatbuffers_sdk::utilities::extractDoubleFromTensorValue(
+                                &attrs, graphName.c_str()));
+                    }
+                    else
+                    {
+                        itb::dumpTensorToSink(out.dump,
+                                              itb::DumpRole::In,
+                                              uid,
+                                              graphName,
+                                              attrs.data_type(),
+                                              *inputs.at(uid));
+                    }
+                }
+            });
+        }
+    }
+    catch(const itb::DumpError&)
+    {
+        throw;
     }
     catch(const std::exception& e)
     {
@@ -837,6 +929,35 @@ CaseOutcome CaseExecutor::run(const Case& c,
         {
             return out;
         }
+        if(!out.dump.root.empty())
+        {
+            itb::dumpGuard("outputs", [&] {
+                for(const int64_t uid : comparedUids)
+                {
+                    const auto& attrs = *tensors.at(uid);
+                    const std::string graphName = itb::tensorLabel(uid, attrs);
+                    itb::dumpTensorToSink(out.dump,
+                                          itb::DumpRole::Ref,
+                                          uid,
+                                          graphName,
+                                          attrs.data_type(),
+                                          *refOutputs.at(uid));
+                    itb::dumpTensorToSink(out.dump,
+                                          itb::DumpRole::Eng,
+                                          uid,
+                                          graphName,
+                                          attrs.data_type(),
+                                          *engineOutputs.at(uid));
+                    const auto tolerance = toleranceFor(graphName, attrs.data_type());
+                    out.dump.tolerances.push_back(
+                        itb::DumpedTolerance{out.dump.idOf(uid, graphName),
+                                             tolerance.atol,
+                                             tolerance.rtol,
+                                             validatorKindName(tolerance.kind)});
+                }
+                out.dump.outputsCaptured = true;
+            });
+        }
         std::string nonFiniteNotes;
         if(s.options.dataMode == DataMode::NanInf)
         {
@@ -877,6 +998,10 @@ CaseOutcome CaseExecutor::run(const Case& c,
             out.mismatches.front() = nonFiniteNotes + out.mismatches.front();
         }
         out.compared = true;
+    }
+    catch(const itb::DumpError&)
+    {
+        throw;
     }
     catch(const std::exception& e)
     {

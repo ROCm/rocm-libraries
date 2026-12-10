@@ -10,6 +10,7 @@ add_library(hipdnn_model_runner_core STATIC
     CaseKey.cpp
     CaseScope.cpp
     Coverage.cpp
+    DumpManifest.cpp
     EngineConfig.cpp
     EngineStages.cpp
     Envelope.cpp

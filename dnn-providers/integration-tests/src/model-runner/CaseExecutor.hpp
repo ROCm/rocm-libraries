@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "harness/bundle/OutputDump.hpp"
 #include "model-runner/EngineConfig.hpp"
 #include "model-runner/Fuzz.hpp"
 #include "model-runner/GraphTemplate.hpp"
@@ -97,6 +98,8 @@ struct CaseOutcome
     std::vector<std::string> mismatches;
     bool harnessError = false;
     std::string harnessMessage;
+    // What the run wrote to the tensor dump; the root is empty when HIPDNN_TEST_DUMP_DIR is unset.
+    bundle::OutputDumpSink dump;
 };
 
 // Runs cases of one model against one engine and one oracle. Construct it once per run: it
@@ -136,6 +139,10 @@ private:
 
 // The GPU architecture name of device 0, for example gfx942; "unknown" when HIP cannot tell.
 std::string currentGpuArch();
+
+// The product name that HIP reports for device 0, for example "AMD Instinct MI300X"; "unknown"
+// when HIP cannot tell.
+std::string currentGpuName();
 
 // The data seed of a case: the same case key and run seed give the same input data.
 std::uint32_t caseDataSeed(std::uint64_t key, std::uint64_t dataSeed);

@@ -122,6 +122,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGraphSession.cpp
     TestEnginePlanSteps.cpp
     TestOutputComparison.cpp
+    TestOutputDump.cpp
     TestRngDumpHandoff.cpp
 )
 
@@ -150,6 +151,7 @@ if(TARGET hipdnn_model_runner_core)
     target_sources(hipdnn_integration_tests_unit_tests PRIVATE
         TestModelRunnerCapacity.cpp
         TestModelRunnerCaseKey.cpp
+        TestModelRunnerDumpManifest.cpp
         TestModelRunnerEngineConfig.cpp
         TestModelRunnerEngineStages.cpp
         TestModelRunnerEnvelope.cpp
