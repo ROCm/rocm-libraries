@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
+from rocke.assets import platform_root
 from rocke.tests.ctest_listing import (
     PROVIDER_CTEST_SUBDIR,
     configure_installed_ctest,
@@ -266,13 +267,13 @@ def test_the_windows_registration_leaves_out_its_non_windows_entries(
 
 
 _WINDOWS_UNTIMED_ENTRIES = (
-    Path(__file__).resolve().parents[1] / "cmake" / "WindowsUntimedEntries.cmake"
+    platform_root() / "tests" / "cmake" / "WindowsUntimedEntries.cmake"
 )
 
 
 @pytest.mark.parametrize("register_untimed", ["OFF", "ON"])
 def test_a_windows_host_can_register_its_untimed_entries_to_time_them(
-    tmp_path: Path, register_untimed: str
+    build_programs: None, tmp_path: Path, register_untimed: str
 ) -> None:
     """A Windows configure leaves out the entries with no Windows time, and
     ROCKE_REGISTER_WINDOWS_UNTIMED_ENTRIES=ON registers them, so a Windows host
