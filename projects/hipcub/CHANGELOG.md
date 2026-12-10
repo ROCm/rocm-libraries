@@ -7,6 +7,7 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 ### Fixed
 
 * Memory leak in device_reduce unit test.
+* `BUILD_SHARED_LIBS` is no longer left forced to `OFF` in the CMake cache after configuring dependencies, which switched reconfigures and later projects in a superbuild to static libraries.
 * Incorrect benchmark measurements for block_run_length_encode and block_histogram.
 
 ### Upcoming changes

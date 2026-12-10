@@ -12,6 +12,12 @@
   working (symbolic links on Linux, copies on Windows).
 * Project documentation under `../docs/`, buildable with `BUILD_DOCS=ON`.
 
+### Resolved issues
+
+* hipCUB and rocPRIM no longer leave `BUILD_SHARED_LIBS` forced to `OFF` in the CMake cache after
+  configuring their dependencies, which switched reconfigures and later projects in a superbuild
+  to static libraries.
+
 ### Deprecated
 
 * This hipCCL2 folder is meant as a temporary pre-CCCL 3.0 compatibility layer and 
