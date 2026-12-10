@@ -36,6 +36,9 @@ void register_gfx942_kda_chunkwise(py::module_& m);
 /* rocke_library_engine_gfx950_kda_chunkwise.cpp: gfx950 chunkwise KDA & GDN (prep, fused, scan). */
 void register_gfx950_kda_chunkwise(py::module_& m);
 
+/* rocke_library_engine_gfx950_gdn_decode.cpp: gfx950 GDN & KDA single-token decode. */
+void register_gfx950_gdn_decode(py::module_& m);
+
 /* rocke_library_engine_img2col.cpp: the img2col family. */
 void register_img2col(py::module_& m);
 
@@ -74,6 +77,7 @@ PYBIND11_MODULE(rocke_library_engine, m)
     register_gfx950_attention_dense(m);
     register_gfx942_kda_chunkwise(m);
     register_gfx950_kda_chunkwise(m);
+    register_gfx950_gdn_decode(m);
     register_img2col(m);
     register_winograd_fwd(m);
     register_winograd_gemm(m);

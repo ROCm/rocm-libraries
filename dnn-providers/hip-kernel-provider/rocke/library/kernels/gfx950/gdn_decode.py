@@ -157,6 +157,8 @@ __all__ = [
     "register_demand",
     "register_budget",
     "register_error",
+    "gdn_decode_spec_to_dict",
+    "lower_gdn_decode",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -2448,3 +2450,75 @@ def gdn_decode_signature(spec: GdnDecodeSpec):
     if spec.fuse_out_norm:
         sig = sig.scalar("og_stride", "i32").scalar("norm_eps", "f32")
     return sig.build()
+
+
+def gdn_decode_spec_to_dict(spec: GdnDecodeSpec) -> dict:
+    """Marshal a :class:`GdnDecodeSpec` to the dict shape ``rocke_library_engine`` expects."""
+    return {
+        "num_k_heads": spec.num_k_heads,
+        "num_v_heads": spec.num_v_heads,
+        "head_k_dim": spec.head_k_dim,
+        "head_v_dim": spec.head_v_dim,
+        "dtype": spec.dtype,
+        "state_dtype": spec.state_dtype,
+        "use_qk_l2norm": spec.use_qk_l2norm,
+        "gate_kind": spec.gate_kind,
+        "lower_bound": spec.lower_bound,
+        "fuse_gate": spec.fuse_gate,
+        "wave_size": spec.wave_size,
+        "num_warps": spec.num_warps,
+        "warp_threads_k": spec.warp_threads_k,
+        "blocks_per_v_dim": spec.blocks_per_v_dim,
+        "simple": spec.simple,
+        "fuse_conv": spec.fuse_conv,
+        "fuse_out_norm": spec.fuse_out_norm,
+        "state_load_hint": spec.state_load_hint,
+        "state_store_hint": spec.state_store_hint,
+        "dpp_reduce": spec.dpp_reduce,
+        "xcd_remap": spec.xcd_remap,
+        "stream_rows": spec.stream_rows,
+        "interleave_cols": spec.interleave_cols,
+        "conv_once": spec.conv_once,
+        "norm_gate_once": spec.norm_gate_once,
+        "out_lds": spec.out_lds,
+        "waves_per_eu": spec.waves_per_eu,
+        "row_loads": spec.row_loads,
+        "name": spec.name,
+    }
+
+
+def lower_gdn_decode(
+    spec: GdnDecodeSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`GdnDecodeSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    from rocke.core.backend import import_engine, lower_family, name_of
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        k = build_gdn_decode(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    def eng():
+        return import_engine("rocke_library_engine")
+
+    sd = gdn_decode_spec_to_dict(spec)
+    return lower_family(
+        family="gfx950_gdn_decode",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().gfx950_gdn_decode_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().gfx950_gdn_decode_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
