@@ -199,6 +199,38 @@ class TestDgradNchwProtoHost(unittest.TestCase):
             self.assertIn("llvm.amdgcn.mfma", ll)
 
 
+class TestDgradNchwWTailHost(unittest.TestCase):
+    """``w_tail``: the binaries for Wo % 8 != 0, and only those."""
+
+    def test_validation_routes_by_width(self):
+        tail, aligned = _problem(1, 16, 14, 64, 64), _problem(1, 16, 16, 64, 64)
+        ok, why = is_valid_direct_nchw_dgrad_spec(_spec(tail, w_tail=True), "gfx950")
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(_spec(aligned, w_tail=True), "gfx950")
+        self.assertFalse(ok)
+        self.assertIn("w_tail", why)
+        self.assertFalse(is_valid_direct_nchw_dgrad_spec(_spec(tail), "gfx950")[0])
+
+    def test_name_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_dgrad(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride in (1, 2):
+            specs = [
+                _spec(_problem(2, 16, w, 64, 64, stride=stride), w_tail=True)
+                for w in (7, 30, 65)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_wt"))
+            irs = {ir(s) for s in specs}
+            self.assertEqual(len(irs), 1, stride)
+            aligned = _spec(_problem(2, 16, 64, 64, 64, stride=stride))
+            self.assertNotIn(ir(aligned), irs)
+
+
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestDgradNchwProtoGpu(unittest.TestCase):
     """On silicon: dX against torch's native-NCHW ``conv2d_input``."""
@@ -237,6 +269,20 @@ class TestDgradNchwProtoGpu(unittest.TestCase):
             for N, H, W, C, K in [(1, 16, 32, 64, 64), (2, 18, 48, 64, 32)]:
                 with self.subTest(stride=stride, shape=(N, H, W, C, K)):
                     self._check(_problem(N, H, W, C, K, F=5, P=2, stride=stride))
+
+    def test_w_tail(self):
+        # Wo % 8 != 0: stride 1 / 2, every staging group, pad 0, bf16.
+        cases = []
+        for W in (7, 14, 30, 65):
+            cases.append((_problem(2, 12, W, 64, 64), {}))
+            cases.append((_problem(1, 13, W, 64, 32, stride=2), {}))
+        for g in (1, 2, 4, 8):
+            cases.append((_problem(1, 12, 28, 64, 64), dict(stage_group=g)))
+        cases.append((_problem(1, 17, 35, 64, 64, P=0, stride=2), {}))
+        cases.append((_problem(1, 14, 14, 64, 64, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(W=p.W, stride=p.stride, P=p.PAD, **kw):
+                self._check(p, w_tail=True, **kw)
 
     def test_knobs(self):
         """Every staging group, both atom sizes, wider tiles."""

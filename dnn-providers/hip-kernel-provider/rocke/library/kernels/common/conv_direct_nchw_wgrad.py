@@ -77,7 +77,10 @@ waves per SIMD, double-buffered LDS and a plain-store split-1 epilogue.
 
 Preconditions (checked by :func:`is_valid_direct_nchw_wgrad_spec`): ``W`` and
 ``Wo`` multiples of 8, ``tile_w`` a power of two >= 8, ``tile_h * tile_w`` a
-multiple of 32, halo widths <= 8.
+multiple of 32, halo widths <= 8. The ``w_tail`` binaries serve the rows with
+``W % 8`` or ``Wo % 8`` instead (and only those): the commit zeroes every
+staged ``dY`` element at or past column ``Wo`` and every ``X`` element at or
+past column ``W`` (a run crossing the row end holds the next row's columns).
 """
 
 from __future__ import annotations
@@ -171,6 +174,9 @@ class DirectNchwWgradSpec:
     # only). Each (k, c, tap) then has one writer, so the host must launch
     # with split == 1 -- and need not zero dW (no memset launch).
     atomic: bool = True
+    # Rows with W % 8 or Wo % 8 (and only those): staged elements past the
+    # row end are zeroed at commit time.
+    w_tail: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -325,6 +331,7 @@ class DirectNchwWgradSpec:
             f"wp{self.lds_wpad}" if self.lds_wpad else "",
             "db" if self.lds_buffers == 2 else "",
             "" if self.atomic else "st",
+            "wt" if self.w_tail else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -342,7 +349,13 @@ class DirectNchwWgradSpec:
             raise ValueError("dilation is not supported")
         if p.PAD_W != p.PAD:
             raise ValueError("per-axis padding is not supported")
-        if p.W % _RUN or p.Wo % _RUN:
+        if self.w_tail:
+            if not (p.W % _RUN or p.Wo % _RUN):
+                raise ValueError(
+                    f"w_tail binaries serve W or Wo % {_RUN} != 0 only "
+                    f"(W {p.W}, Wo {p.Wo})"
+                )
+        elif p.W % _RUN or p.Wo % _RUN:
             raise ValueError(f"W {p.W} and Wo {p.Wo} must be multiples of {_RUN}")
         if self.halo_l > _RUN or self.halo_r > _RUN:
             raise ValueError("halo wider than 8 columns")
@@ -601,6 +614,7 @@ def build_direct_conv_nchw_wgrad(
     DYS = spec.dy_stride
     HALO_L, HALO_R = spec.halo_l, spec.halo_r
     KSTEPS = spec.k_steps
+    WT = spec.w_tail
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -837,17 +851,44 @@ def build_direct_conv_nchw_wgrad(
                 xs.append(b.buffer_load_vN(x_rsrc, off, x_soff[g], io, width))
         return dys, xs
 
-    def commit(dys, xs, yo=None, xo=None) -> None:
-        """Stage one tile's loads; ``yo`` / ``xo``: runtime buffer offsets."""
-        for (_s, _r, _v, dst, _it), val in zip(dy_units, dys):
+    def commit(dys, xs, yo=None, xo=None, t=None) -> None:
+        """Stage one tile's loads; ``yo`` / ``xo``: runtime buffer offsets.
+        ``t``: the tile the loads belong to (``w_tail`` masks)."""
+        if WT:
+            # Columns left in the row from each unit's first load column of
+            # tile t; element e is kept only when e < that.
+            _n, _h, wo0 = tile_origin(t)
+            w0 = b.mul(wo0, ci(S))
+            zero = b.vec_extract(b.zero_vec(io, 2), 0)
+
+            def _masked(vals, rem):
+                return [
+                    b.select(b.cmp_lt(ci(e), rem), x, zero) for e, x in enumerate(vals)
+                ]
+
+        for (_s, _r, v, dst, _it), val in zip(dy_units, dys):
             d = dst if yo is None else b.add(dst, yo)
+            if WT:
+                rem = b.sub(Wo, b.add(wo0, b.mul(v, ci(_RUN))))
+                vals = [b.vec_extract(val, e) for e in range(_RUN)]
+                val = b.vec_pack(_masked(vals, rem), io)
             b.smem_store_vN(dy_lds, [c0, d], val, _RUN)
         i = 0
-        for _s, _wr, _k, elems, dsts, _w, _it in x_body + x_halo:
+        for _s, _wr, kind, elems, dsts, _w, _it in x_body + x_halo:
             runs = xs[i : i + G]
             i += G
+            if WT:
+                if isinstance(kind, tuple):  # halo: (side, column offset)
+                    col = b.add(w0, ci(kind[1]))
+                else:  # body: run index
+                    col = b.add(w0, b.mul(kind, ci(_RUN)))
+                rem = b.sub(W, col)
             for e, d in zip(elems, dsts):
-                vec = b.vec_pack([b.vec_extract(r, e) for r in runs], io)
+                vals = [b.vec_extract(r, e) for r in runs]
+                if WT:
+                    keep = b.cmp_lt(ci(e), rem)
+                    vals = [b.select(keep, x, zero) for x in vals]
+                vec = b.vec_pack(vals, io)
                 d = d if xo is None else b.add(d, xo)
                 b.smem_store_vN(x_lds, [c0, d], vec, G)
 
@@ -971,7 +1012,7 @@ def build_direct_conv_nchw_wgrad(
     cur["b"] = b_base
     if NBUF == 2:
         # Prologue: stage tile t_lo into buffer 0, loads of t_lo + 1 in flight.
-        commit(dy0, xs0)
+        commit(dy0, xs0, t=t_lo)
         dy1, xs1 = issue_loads(b.add(t_lo, c1))
         iter_args = iter_args[:n_acc]
         iter_args += [(f"y{i}", v) for i, v in enumerate(dy1)]
@@ -989,7 +1030,8 @@ def build_direct_conv_nchw_wgrad(
             nxt = b.sub(c1, par)
             # Tile tv + 1 into the buffer the previous tile's MFMAs read
             # (released by the barrier that ended that tile).
-            commit(dys, xs, yo=b.mul(nxt, ci(DB)), xo=b.mul(nxt, ci(XB)))
+            yo, xo = b.mul(nxt, ci(DB)), b.mul(nxt, ci(XB))
+            commit(dys, xs, yo=yo, xo=xo, t=b.add(tv, c1) if WT else None)
             dyn, xsn = issue_loads(b.add(tv, ci(2)))
             b.sched_barrier(0)
             cur["a"] = b.add(a_base, b.mul(par, ci(DB)))
@@ -1009,7 +1051,7 @@ def build_direct_conv_nchw_wgrad(
                 # for here; other workgroups on the CU cover the latency.
                 dys, xs = issue_loads(tv)
             b.sync(fence="workgroup")
-            commit(dys, xs)
+            commit(dys, xs, t=tv)
             b.sync(fence="workgroup")
             if spec.prefetch:
                 dyn, xsn = issue_loads(b.add(tv, c1))

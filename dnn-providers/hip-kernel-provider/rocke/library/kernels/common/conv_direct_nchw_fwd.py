@@ -52,7 +52,10 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
   prefetch ahead of the MFMA stream) and the LDS pads.
 
 Runtime precondition (checked by :func:`is_valid_direct_nchw_fwd_spec` on the
-spec's problem, *not* by the binary): ``W % 8 == 0``.
+spec's problem, *not* by the binary): ``W % 8 == 0``. The ``w_tail`` binaries
+serve the other widths instead (and only those): a run that crosses the row
+end is still one vector load, but the commit zeroes its elements past ``W``
+(they would hold the next row's first columns).
 """
 
 from __future__ import annotations
@@ -149,6 +152,9 @@ class DirectNchwFwdSpec:
     # 1 = run a tile's epilogue in the next iteration, after its commit (the
     # staging registers are dead there), instead of after the last MFMAs.
     persist_ep: int = 0
+    # Rows with W % 8 != 0 (and only those): every staged element at or past
+    # column W is zeroed at commit time (a per-unit "columns left" value).
+    w_tail: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -352,6 +358,7 @@ class DirectNchwFwdSpec:
             f"ls{self.load_spread}" if self.load_spread else "",
             f"ps{self.persist}" if self.persist else "",
             f"pe{self.persist_ep}" if self.persist_ep else "",
+            "wt" if self.w_tail else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -365,8 +372,8 @@ class DirectNchwFwdSpec:
                 raise ValueError(why)
             if p.dtype not in _DTYPES or p.groups != 1 or p.is_dilated:
                 raise ValueError("smallk: fp16/bf16, groups 1, no dilation")
-            if p.cpg % self.ck or p.W % _ALIGN:
-                raise ValueError("smallk: C % ck, W % 8")
+            if p.cpg % self.ck or p.W % _ALIGN or self.w_tail:
+                raise ValueError("smallk: C % ck, W % 8, no w_tail")
             return
         if p.dtype not in _DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
@@ -417,7 +424,14 @@ class DirectNchwFwdSpec:
             raise ValueError(f"C / ck not divisible by split_c {self.split_c}")
         if self.workspace_bytes > _OOB_BASE:
             raise ValueError("split_c workspace must fit below the masked offset")
-        if p.W % _ALIGN:
+        if self.w_tail:
+            if not p.W % _ALIGN:
+                raise ValueError(
+                    f"w_tail binaries serve W % {_ALIGN} != 0 only (W {p.W})"
+                )
+            if self.persist:
+                raise ValueError("w_tail: persist not supported")
+        elif p.W % _ALIGN:
             raise ValueError(f"W {p.W} must be a multiple of {_ALIGN} (whole X runs)")
         if not (0 <= p.PAD_W <= _ALIGN) or self.halo_r > _ALIGN:
             raise ValueError("halo wider than 8 columns")
@@ -561,6 +575,7 @@ def build_direct_conv_nchw_fwd(
     SKEW = spec.commit_skew
     LEAD = 0 if SKEW else spec.wh_lead * CSTRIDE
     RSE = spec.row_stride
+    WT = spec.w_tail
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -662,6 +677,10 @@ def build_direct_conv_nchw_fwd(
     wg0 = b.block_id_x()
     T0 = decode(wg0)
 
+    # w_tail: per x unit (in x_units order), W minus its first load column;
+    # element e is kept only when e < that (not persist, so one tile).
+    x_rem: List[Value] = []
+
     def stage_meta(T):
         """(x units, w meta) of tile ``T``: offsets are tile-dependent,
         LDS destinations are not."""
@@ -720,6 +739,8 @@ def build_direct_conv_nchw_fwd(
                 w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
                 if VLO == 0:
                     w0 = b.sub(w0, b.const_i32(_ALIGN))
+                if WT:
+                    x_rem.append(b.sub(p_Wi, w0))
                 valid = b.land(ok_h, b.land(b.cmp_ge(w0, c0), b.cmp_lt(w0, p_Wi)))
                 if in_tile is not None:
                     valid = b.land(valid, in_tile)
@@ -737,6 +758,8 @@ def build_direct_conv_nchw_fwd(
         for u, in_tile in _unit_passes(0 if WH else n_kg * LDS_H * NV):
             v, row, cg, ok_h, src = _row_meta(u, NV)
             w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
+            if WT:
+                x_rem.append(b.sub(p_Wi, w0))
             valid = b.land(ok_h, b.cmp_lt(w0, p_Wi))
             if in_tile is not None:
                 valid = b.land(valid, in_tile)
@@ -777,6 +800,8 @@ def build_direct_conv_nchw_fwd(
                     valid = b.land(ok_h, b.cmp_lt(w0, p_Wi))
                     elems = list(range(h))
                     xs_ = [HALO_L + BODY + e for e in elems]
+                if WT:
+                    x_rem.append(b.sub(p_Wi, w0))
                 if in_tile is not None:
                     valid = b.land(valid, in_tile)
                 off = b.select(valid, b.mul(b.add(src, w0), c_eb), oob)
@@ -820,6 +845,7 @@ def build_direct_conv_nchw_fwd(
         return body + halos, w_meta
 
     x_units, w_meta = stage_meta(T0)
+    assert not WT or len(x_rem) == len(x_units)
 
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), x_c_stride), c_eb)
     w_chunk_bytes = b.const_i32(CK * EB)
@@ -858,11 +884,17 @@ def build_direct_conv_nchw_fwd(
 
     def commit(xs, ws):
         i = 0
-        for _off, elems, dsts, _width in x_units:
+        if WT:
+            zero = b.vec_extract(b.zero_vec(io, 2), 0)
+        for ui, (_off, elems, dsts, _width) in enumerate(x_units):
             runs = xs[i : i + G]
             i += G
             for e, d in zip(elems, dsts):
                 vals = [b.vec_extract(r, e) for r in runs]
+                if WT:
+                    # Column (first load column + e) at or past W: zero.
+                    keep = b.cmp_lt(b.const_i32(e), x_rem[ui])
+                    vals = [b.select(keep, v, zero) for v in vals]
                 if G == 1:
                     b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
                 else:
@@ -1475,9 +1507,10 @@ _AOT_GEOMS = (
 )
 
 
-def nchw_fwd_knobs(stride: int, kpg: int = 0):
-    """Knob dicts of the AOT geometry table for a ``stride`` / baked-K caps row."""
-    for row in _AOT_GEOMS:
+def nchw_fwd_knobs(stride: int, kpg: int = 0, rows=_AOT_GEOMS):
+    """Knob dicts of the AOT geometry table (or ``rows`` in its format) for a
+    ``stride`` / baked-K caps row."""
+    for row in rows:
         s, kk, atom, ti, tj, tk, ck, wm, wn, sg, wpe, pad, sc, xc, skew, ls, flags = row
         if s != stride or kk != kpg:
             continue

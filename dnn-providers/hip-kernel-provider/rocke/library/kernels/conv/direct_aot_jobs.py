@@ -1506,6 +1506,96 @@ _NCHW_EXTRA_FILTER_CAPS: Tuple["DirectCaps", ...] = (
     DirectCaps(KH=3, PAD=0, stride=2, cpg=0, kpg=0),
 )
 
+# Native-NCHW wgrad rows that only carry ``w_tail`` binaries (_knob_grid):
+# the "valid" 3x3 the corpus has only at W % 8 != 0 (no aligned grid there).
+_NCHW_WGRAD_TAIL_ONLY_CAPS: Tuple["DirectCaps", ...] = (
+    DirectCaps(KH=3, PAD=0, stride=1, cpg=0, kpg=0),
+    DirectCaps(KH=3, PAD=0, stride=2, cpg=0, kpg=0),
+)
+
+# W / Wo tails of the native-NCHW families: per caps row (KH, KW, PAD, PAD_W,
+# stride), the knobs built a second time with ``w_tail`` (binaries that serve
+# W % 8 != 0 -- dgrad Wo, wgrad W or Wo -- and only those). A small set per
+# row: the lever settings / searched 3x3 geometries that win most often on
+# the row's aligned shapes (the narrow ones for the 3x3, as the tail widths
+# are), no persistent geometries (w_tail does not take persist). Rows not
+# listed get no tail binaries. The forward's searched 3x3 geometries are
+# rows of conv_direct_nchw_fwd._AOT_GEOMS (decoded by nchw_fwd_knobs).
+_FWD_LEVER_TAIL = (
+    dict(lds_pad=8, waves_per_eu=0, pin_prefetch=True),
+    dict(lds_pad=8, waves_per_eu=2, pin_prefetch=True),
+)
+_FWD_LEVER_TAIL_S2 = (
+    dict(lds_pad=8, waves_per_eu=0, pin_prefetch=True, col_split=True),
+    dict(lds_pad=8, waves_per_eu=2, pin_prefetch=False, col_split=True),
+)
+_FWD_TAIL_GEOMS = (
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 2, 16, 8, 0, 0, 8, ""),
+    (2, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 8, 4, 64, 5, 8, "cs"),
+    (2, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 4, 0, 8, 1, 64, 5, 4, "cs"),
+    (2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 8, 0, 8, 1, 0, 0, 0, "cs"),
+)
+_WG_TAPS3 = dict(
+    tile_m=32, tile_c=32, waves_m=1, waves_c=1, waves_t=3, tile_h=8, tile_w=16
+)
+_WG_2ROW = dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2)
+_NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
+    DIRECT_NCHW_FWD: {
+        (3, 3, 1, 1, 1): _FWD_TAIL_GEOMS,
+        (3, 3, 1, 1, 2): _FWD_TAIL_GEOMS,
+        (1, 1, 0, 0, 2): _FWD_LEVER_TAIL_S2,
+        (2, 2, 0, 0, 2): (
+            dict(lds_pad=8, waves_per_eu=2, pin_prefetch=True, col_split=True),
+            dict(lds_pad=8, waves_per_eu=2, pin_prefetch=False, col_split=True),
+        ),
+        (3, 3, 0, 0, 2): _FWD_LEVER_TAIL_S2,
+        (1, 7, 0, 3, 1): _FWD_LEVER_TAIL,
+        (7, 1, 3, 0, 1): _FWD_LEVER_TAIL,
+        (3, 3, 0, 0, 1): _FWD_LEVER_TAIL,
+        (5, 5, 0, 0, 1): _FWD_LEVER_TAIL,
+    },
+    # (lds_pad, stage_group)
+    DIRECT_NCHW_DGRAD: {
+        (3, 3, 1, 1, 1): ((8, 4), (8, 8)),
+        # (8, 4) / (0, 8) win more aligned rows but spill with the tail masks.
+        (3, 3, 1, 1, 2): ((0, 4), (8, 1)),
+        (1, 1, 0, 0, 2): ((8, 8), (0, 8)),
+        (2, 2, 0, 0, 2): ((8, 8), (8, 4)),
+        (1, 7, 0, 3, 1): ((8, 2), (8, 1)),
+        (7, 1, 3, 0, 1): ((8, 8), (8, 4)),
+        (3, 3, 0, 0, 2): ((8, 1), (8, 4)),
+        (3, 3, 0, 0, 1): ((8, 4), (8, 8)),
+        (5, 5, 0, 0, 1): ((8, 4), (8, 8)),
+    },
+    DIRECT_NCHW_WGRAD: {
+        (3, 3, 1, 1, 1): (_WG_TAPS3, dict(prefetch=False)),
+        (3, 3, 0, 0, 1): (_WG_TAPS3, dict(prefetch=False)),
+        (3, 3, 1, 1, 2): (_WG_TAPS3, _WG_2ROW),
+        (3, 3, 0, 0, 2): (_WG_TAPS3, _WG_2ROW),
+        (1, 1, 0, 0, 2): (_WG_2ROW, dict()),
+        (2, 2, 0, 0, 2): (_WG_2ROW, dict(lds_buffers=2, tile_h=2)),
+    },
+}
+
+
+def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
+    """The ``w_tail`` knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS)."""
+    if caps is None or caps.cpg or caps.kpg:
+        return
+    key = (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride)
+    rows = _NCHW_TAIL_KNOBS[variant].get(key, ())
+    if variant == DIRECT_NCHW_DGRAD:
+        rows = tuple(dict(lds_pad=lp, stage_group=sg) for lp, sg in rows)
+    if rows is _FWD_TAIL_GEOMS:
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
+    for knobs in rows:
+        yield dict(knobs, w_tail=True)
+
 
 # variant -> (direction, capability list). Forward rows only list "same"
 # padding: every forward direct kernel streams input rows and flushes output
@@ -1585,7 +1675,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for k, s in itertools.product((3, 5), _STRIDES)
         )
         # Strided pointwise and 2x2 "valid" filters; no per-axis padding here.
-        + tuple(DirectCaps(KH=k, PAD=0, stride=2, cpg=0, kpg=0) for k in (1, 2)),
+        + tuple(DirectCaps(KH=k, PAD=0, stride=2, cpg=0, kpg=0) for k in (1, 2))
+        # The "valid" 3x3: W / Wo tail binaries only.
+        + _NCHW_WGRAD_TAIL_ONLY_CAPS,
     ),
     # Depthwise forward: square odd filters 3..11, stride 1 and 2, plus the
     # large stride-1 filters.
@@ -2841,6 +2933,8 @@ def _knob_grid(
             else:
                 yield knobs
         yield dict(lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
+        # W % 8 != 0 binaries (w_tail) of this row.
+        yield from _nchw_tail_knobs(variant, caps)
     elif variant == DIRECT_NCHW_DGRAD:
         # A small lever grid (as the native-NCHW forward's row, minus the
         # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,
@@ -2848,6 +2942,8 @@ def _knob_grid(
         # value (DirectNchwDgradSpec.validate: 1/2/4/8, must divide ck).
         for lds_pad, stage_group in itertools.product((0, 8), (1, 2, 4, 8)):
             yield dict(lds_pad=lds_pad, stage_group=stage_group)
+        # Wo % 8 != 0 binaries (w_tail) of this row.
+        yield from _nchw_tail_knobs(variant, caps)
     elif variant == DIRECT_NCHW_WGRAD:
         # This family has by far the most knobs of the three native-NCHW
         # kernels (DirectNchwWgradSpec); a full cross product is not cached --
@@ -2857,6 +2953,9 @@ def _knob_grid(
         # NHWC ``direct_wgrad`` / ``direct_wgrad_tiled`` rows in this module do
         # for their own, larger knob spaces. Invalid combinations (e.g. kmap
         # "2row" with an odd tile_h) are dropped by the validator downstream.
+        if caps in _NCHW_WGRAD_TAIL_ONLY_CAPS:
+            yield from _nchw_tail_knobs(variant, caps)
+            return
         for lds_pad, stage_group in itertools.product((0, 8), (4, 8)):
             yield dict(lds_pad=lds_pad, stage_group=stage_group)
         yield dict(mfma_order="ks")
@@ -2881,6 +2980,8 @@ def _knob_grid(
                 tile_h=8,
                 tile_w=16,
             )
+        # W or Wo % 8 != 0 binaries (w_tail) of this row.
+        yield from _nchw_tail_knobs(variant, caps)
     else:
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
@@ -3246,22 +3347,27 @@ def _dw_mfma_probe_width(caps: DirectCaps, knobs: dict) -> int:
     return 64
 
 
-def _nchw_probe_width(variant: Optional[str], caps: DirectCaps) -> int:
+def _nchw_probe_width(
+    variant: Optional[str], caps: DirectCaps, w_tail: bool = False
+) -> int:
     """The probe's W: 64 unless a native-NCHW family needs another.
 
     The native-NCHW kernels read 8-column runs: the forward wants ``W % 8``,
     the dgrad its output width ``Wo % 8`` and the wgrad both. At pad 0 (or
     with a filter wider than one tap) 64 is not always one of them, so take
     the narrowest W from 64 up that is (the emitted IR does not depend on W).
+    A ``w_tail`` binary serves exactly the other widths: its probe takes the
+    narrowest W from 64 up that breaks the rule.
     """
     rules = {
         DIRECT_NCHW_FWD: lambda w, wo: w % 8 == 0,
         DIRECT_NCHW_DGRAD: lambda w, wo: wo % 8 == 0,
         DIRECT_NCHW_WGRAD: lambda w, wo: w % 8 == 0 and wo % 8 == 0,
     }
-    ok = rules.get(variant)
-    if ok is None:
+    rule = rules.get(variant)
+    if rule is None:
         return 64
+    ok = (lambda w, wo: not rule(w, wo)) if w_tail else rule
     for w in range(64, 64 + 8 * caps.KW * caps.stride + 8):
         wo = (w + 2 * caps.PAD_W - caps.KW) // caps.stride + 1
         if wo >= 16 and ok(w, wo):
@@ -3432,7 +3538,7 @@ def probe_problem(
         return DirectConvProblem(
             N=1,
             H=64,
-            W=_nchw_probe_width(variant, caps),
+            W=_nchw_probe_width(variant, caps, bool(knobs and knobs.get("w_tail"))),
             groups=1,
             cpg=channels,
             kpg=channels,
@@ -3588,6 +3694,10 @@ def _caps_jobs(
     knob_probe = rtc_dgrad or variant in (
         "direct_wgrad_dw_cols",
         "direct_wgrad_dw_mfma",
+        # The native-NCHW w_tail binaries take a W % 8 != 0 probe.
+        DIRECT_NCHW_FWD,
+        DIRECT_NCHW_DGRAD,
+        DIRECT_NCHW_WGRAD,
     )
     probe = None if knob_probe else probe_problem(caps, dtype, variant)
     for knobs in _knob_grid(variant, arch, dtype, caps):

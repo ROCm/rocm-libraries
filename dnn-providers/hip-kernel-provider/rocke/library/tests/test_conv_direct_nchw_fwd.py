@@ -256,6 +256,42 @@ class TestFwdNchwProtoHost(unittest.TestCase):
             self.assertIn("llvm.amdgcn.sched.barrier", ll)
 
 
+class TestFwdNchwWTailHost(unittest.TestCase):
+    """``w_tail``: the binaries for W % 8 != 0, and only those."""
+
+    def test_validation_routes_by_width(self):
+        tail, aligned = _problem(1, 16, 14, 64, 64), _problem(1, 16, 16, 64, 64)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(aligned, w_tail=True))
+        self.assertFalse(ok)
+        self.assertIn("w_tail", why)
+        self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(tail))[0])
+        for kw in (dict(persist=1), dict(smallk=True)):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, **kw))
+            self.assertFalse(ok, kw)
+
+    def test_name_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, kw in ((1, {}), (1, dict(whole_halo=True)), (2, {})):
+            specs = [
+                _spec(_problem(2, 16, w, 64, 64, stride=stride), w_tail=True, **kw)
+                for w in (7, 30, 65)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_wt"))
+            irs = {ir(s) for s in specs}
+            # One binary serves every tail width; the aligned one differs.
+            self.assertEqual(len(irs), 1, (stride, kw))
+            aligned = _spec(_problem(2, 16, 64, 64, 64, stride=stride), **kw)
+            self.assertNotIn(ir(aligned), irs)
+
+
 class _FakeCache:
     """The two cache lookups ``plan_for`` makes: every entry present."""
 
@@ -410,6 +446,8 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             identity = job.identity
             knobs = json.loads(identity.knobs)
             if identity.algorithm != DIRECT_NCHW_FWD or knobs.get("split_c", 1) == 1:
+                continue
+            if knobs.get("w_tail"):  # W 16: the aligned binaries serve it
                 continue
             plan, why = plan_for(
                 _FakeCache(),
@@ -630,6 +668,22 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
         for p, kw in cases:
             with self.subTest(F=p.KH, P=p.PAD, stride=p.stride, dtype=p.dtype, **kw):
                 self._check(p, **kw)
+
+    def test_w_tail(self):
+        # W % 8 != 0 (the next row's columns sit past the row end of the last
+        # run): stride 1 / 2, whole_halo, col_split, pad 0 and a split-C row.
+        cases = []
+        for W in (7, 14, 30, 65):
+            cases.append((_problem(2, 12, W, 64, 64), {}))
+            cases.append((_problem(1, 13, W, 64, 32, stride=2), {}))
+        cases.append((_problem(1, 12, 28, 64, 64), dict(whole_halo=True)))
+        cases.append((_problem(1, 15, 30, 64, 64, stride=2), dict(col_split=True)))
+        cases.append((_problem(1, 17, 35, 64, 64, P=0, stride=2), {}))
+        cases.append((_problem(1, 14, 14, 128, 64), dict(split_c=2)))
+        cases.append((_problem(1, 14, 14, 64, 64, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(W=p.W, stride=p.stride, P=p.PAD, **kw):
+                self._check(p, w_tail=True, **kw)
 
     def test_knobs(self):
         """Every staging group, both atom sizes, pads and the occupancy levers."""

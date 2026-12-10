@@ -66,7 +66,9 @@ per ``ck``-deep chunk of the reduction channels ``k``:
 
 Runtime precondition (checked by :func:`is_valid_direct_nchw_dgrad_spec` on the
 spec's problem, *not* by the binary): ``Wo % 8 == 0`` so every 8-wide ``dY``
-run is entirely inside or outside a row.
+run is entirely inside or outside a row. The ``w_tail`` binaries serve the
+other widths instead (and only those): the commit zeroes every staged element
+at or past column ``Wo`` (the next row's first columns).
 """
 
 from __future__ import annotations
@@ -151,6 +153,9 @@ class DirectNchwDgradSpec:
     # LDS vectors per position (8: register transpose + ds_write_b128;
     # 1: per-element ds_write_b16 scatter).
     stage_group: int = 8
+    # Rows with Wo % 8 != 0 (and only those): every staged dY element at or
+    # past column Wo is zeroed at commit time.
+    w_tail: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -305,6 +310,7 @@ class DirectNchwDgradSpec:
             f"a{self.atom}",
             f"g{self.stage_group}",
             f"lp{self.lds_pad}",
+            "wt" if self.w_tail else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -337,7 +343,12 @@ class DirectNchwDgradSpec:
             raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
         if p.kpg % self.ck:
             raise ValueError(f"K {p.kpg} not divisible by ck {self.ck}")
-        if p.Wo % _ALIGN:
+        if self.w_tail:
+            if not p.Wo % _ALIGN:
+                raise ValueError(
+                    f"w_tail binaries serve Wo % {_ALIGN} != 0 only (Wo {p.Wo})"
+                )
+        elif p.Wo % _ALIGN:
             raise ValueError(
                 f"Wo {p.Wo} must be a multiple of {_ALIGN} (whole dY runs)"
             )
@@ -425,6 +436,7 @@ def build_direct_conv_nchw_dgrad(
     HV_R = spec._halo_vec(HALO_R) if HALO_R else 0
     TAPS_H, TAPS_W = spec.taps_h, spec.taps_w
     N_TAPS = KH * KW
+    WT = spec.w_tail
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -511,11 +523,17 @@ def build_direct_conv_nchw_dgrad(
         src = b.add(b.add(dy_img, b.mul(k0, dy_k_stride)), b.mul(ho, p_Wo))
         return inner, row, kg, ok_h, src
 
+    # w_tail: per x unit (in x_units order), Wo minus its first load column;
+    # element e is kept only when e < that.
+    x_rem: List[Value] = []
+
     # Body: columns [j0, j0+TJ) of the phase grid == dY columns (offset 0).
     body = []
     for u, in_tile in _unit_passes(n_kg * LDS_H * NV):
         v, row, kg, ok_h, src = _row_meta(u, NV)
         wo0 = b.add(j0, b.mul(v, b.const_i32(_ALIGN)))
+        if WT:
+            x_rem.append(b.sub(p_Wo, wo0))
         valid = b.land(ok_h, b.cmp_lt(wo0, p_Wo))
         if in_tile is not None:
             valid = b.land(valid, in_tile)
@@ -558,6 +576,8 @@ def build_direct_conv_nchw_dgrad(
                 valid = b.land(ok_h, b.cmp_lt(wo0, p_Wo))
                 elems = list(range(h))
                 col0 = b.const_i32(-DW_LO + TJ)
+            if WT:
+                x_rem.append(b.sub(p_Wo, wo0))
             if in_tile is not None:
                 valid = b.land(valid, in_tile)
             off = b.select(valid, b.mul(b.add(src, wo0), c_eb), oob)
@@ -635,11 +655,17 @@ def build_direct_conv_nchw_dgrad(
 
     def commit(xs, ws):
         i = 0
-        for _off, elems, dsts, _width in x_units:
+        if WT:
+            zero = b.vec_extract(b.zero_vec(io, 2), 0)
+        for ui, (_off, elems, dsts, _width) in enumerate(x_units):
             runs = xs[i : i + G]
             i += G
             for e, d in zip(elems, dsts):
                 vals = [b.vec_extract(r, e) for r in runs]
+                if WT:
+                    # dY column (first load column + e) at or past Wo: zero.
+                    keep = b.cmp_lt(b.const_i32(e), x_rem[ui])
+                    vals = [b.select(keep, v, zero) for v in vals]
                 if G == 1:
                     b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
                 else:

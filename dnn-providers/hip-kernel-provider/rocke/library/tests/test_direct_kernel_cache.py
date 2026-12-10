@@ -1276,8 +1276,9 @@ def test_nongrouped_only_serves_one_group(cache):
     assert not _nongrouped(plans)
     assert all(i.algorithm != "direct_nongrouped" for i, _ in rejected)
     # At stride 2 the non-grouped kernel serves one group; so do the windowed
-    # MFMA forward, whose grouped form takes a 64-channel group, and the
-    # flattened-pixel MFMA forward.
+    # MFMA forward, whose grouped form takes a 64-channel group, the
+    # flattened-pixel MFMA forward and (W 28: a w_tail binary) the native-NCHW
+    # forward.
     plans, _ = dks.direct_plans(
         cache, _problem(groups=1, cpg=64, kpg=64, stride=2), "fwd", _ARCH
     )
@@ -1285,6 +1286,7 @@ def test_nongrouped_only_serves_one_group(cache):
         "direct_nongrouped",
         "direct_depthwise_win",
         DIRECT_FWD_FLEX_MFMA,
+        "direct_nchw_fwd",
     }
 
 
@@ -2475,7 +2477,8 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
     for variant, _, c in _nchw_rows():
         if variant == "direct_nchw_wgrad" or c.kpg:
             continue
-        n = sum(1 for _ in _knob_grid(variant, _ARCH, "fp16", c))
+        grid = _knob_grid(variant, _ARCH, "fp16", c)
+        n = sum(1 for k in grid if not k.get("w_tail"))
         same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
         if variant == "direct_nchw_dgrad":
             assert n == 8, (c, n)
@@ -2508,6 +2511,8 @@ def test_native_nchw_probe_width_meets_the_alignment_rules():
 
     wave = ArchTarget.from_gfx(_ARCH).wave_size
     for variant, direction, c in _nchw_rows():
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
+            continue  # no aligned binaries (see the w_tail tests)
         probe = daj.probe_problem(c, "fp16", variant)
         if variant != "direct_nchw_dgrad":
             assert probe.W % 8 == 0
@@ -2601,3 +2606,73 @@ def test_native_nchw_batch_split_for_tensors_past_the_masked_offset(variant):
     # a single image that is too big has no split
     huge = _problem(N=1, H=4096, W=4096, groups=1, cpg=256, kpg=256, dtype="bf16")
     assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
+
+
+def _off_runs(problem) -> tuple:
+    """(W, Wo) not whole 8-element runs: what the native-NCHW w_tail serve."""
+    return problem.W % 8 != 0, problem.Wo % 8 != 0
+
+
+def test_native_nchw_w_tail_grid_probe_and_count():
+    """Every w_tail knob is a second build of a small set per caps row, on a
+    probe whose width breaks the aligned rule; the aligned grid is unchanged."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts = {}
+    for variant, direction, c in _nchw_rows():
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        tails = [k for k in grid if k.get("w_tail")]
+        tail_only = variant == "direct_nchw_wgrad"
+        if tail_only and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
+            assert tails and len(tails) == len(grid), c
+        assert len(tails) <= 4, (variant, c)
+        assert not any(k.get("persist") for k in tails)
+        for knobs in tails:
+            probe = daj.probe_problem(c, "fp16", variant, knobs)
+            w_bad, wo_bad = _off_runs(probe)
+            rule = {
+                "direct_nchw_fwd": w_bad,
+                "direct_nchw_dgrad": wo_bad,
+                "direct_nchw_wgrad": w_bad or wo_bad,
+            }[variant]
+            assert rule, (variant, c, probe.W, probe.Wo)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.identity.algorithm == variant]
+        assert sum(1 for j in built if j.spec_kwargs.get("w_tail")) == len(tails)
+        for _, job in jobs:
+            if job.spec_kwargs.get("w_tail"):
+                rebuilt = daj.direct_job_for_identity(job.identity)
+                assert rebuilt.spec_kwargs == job.spec_kwargs
+        counts[variant] = counts.get(variant, 0) + len(tails)
+    assert counts == {
+        "direct_nchw_fwd": 21,
+        "direct_nchw_dgrad": 18,
+        "direct_nchw_wgrad": 12,
+    }
+
+
+@pytest.mark.parametrize(
+    "variant,knobs",
+    [
+        ("direct_nchw_fwd", {"lds_pad": 8, "waves_per_eu": 0, "pin_prefetch": True}),
+        ("direct_nchw_dgrad", {"lds_pad": 8, "stage_group": 4}),
+        ("direct_nchw_wgrad", {"prefetch": False}),
+    ],
+)
+def test_native_nchw_w_tail_selection(variant, knobs):
+    """Aligned rows keep their binaries, tail rows get only the w_tail ones."""
+    tail_knobs = dict(knobs, w_tail=True)
+    for W, tail in ((64, False), (65, True), (14, True), (7, True), (32, False)):
+        problem = _problem(N=2, H=W, W=W, groups=1, cpg=64, kpg=64)
+        aligned, why_a = direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)
+        tailed, why_t = direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)
+        assert (aligned is None) == tail, (W, why_a)
+        assert (tailed is None) == (not tail), (W, why_t)
+        if tailed is not None:
+            assert tailed.w_tail
+    # wgrad: W aligned but Wo not (stride 2) is a tail row too.
+    if variant == "direct_nchw_wgrad":
+        problem = _problem(N=1, H=24, W=24, groups=1, cpg=64, kpg=64, stride=2)
+        assert direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)[0] is None
+        assert direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)[0]

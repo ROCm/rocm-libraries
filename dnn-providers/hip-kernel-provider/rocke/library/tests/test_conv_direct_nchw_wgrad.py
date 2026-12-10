@@ -221,6 +221,55 @@ class TestDirectNchwWgradShapeInvariance(unittest.TestCase):
                     self.assertEqual(div(r2, v["nht_magic"], v["nht_shift"]), r2 // nht)
 
 
+class TestDirectNchwWgradWTailHost(unittest.TestCase):
+    """``w_tail``: the binaries for W or Wo % 8 != 0, and only those."""
+
+    def test_validation_routes_by_width(self):
+        def ok(p, **kw):
+            return is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p, **kw))
+
+        tail, aligned = _problem(1, 64, 64, 14, 14), _problem(1, 64, 64, 16, 16)
+        self.assertTrue(ok(tail, w_tail=True)[0], ok(tail, w_tail=True)[1])
+        self.assertIn("w_tail", ok(aligned, w_tail=True)[1])
+        self.assertFalse(ok(tail)[0])
+        # W aligned, Wo not (stride 2, W 16 -> Wo 8 is aligned; W 24 -> 12 not).
+        self.assertTrue(ok(_problem(1, 64, 64, 24, 24, stride=2), w_tail=True)[0])
+
+    def test_ir_identical_across_tail_shapes(self):
+        knob_rows = (
+            {},
+            dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2),
+            dict(lds_buffers=2, tile_h=2),
+            dict(prefetch=False),
+            dict(
+                tile_m=32,
+                tile_c=32,
+                waves_m=1,
+                waves_c=1,
+                waves_t=3,
+                tile_h=8,
+                tile_w=16,
+            ),
+        )
+        shapes = ((2, 64, 64, 14, 14), (1, 128, 64, 9, 65), (3, 64, 192, 17, 30))
+        for stride in (1, 2):
+            for kw in knob_rows:
+                specs = [
+                    DirectNchwWgradSpec(
+                        problem=_problem(*s, stride=stride), w_tail=True, **kw
+                    )
+                    for s in shapes
+                ]
+                self.assertTrue(specs[0].kernel_name().endswith("_wt"))
+                irs = {_lowered(s) for s in specs}
+                aligned = DirectNchwWgradSpec(
+                    problem=_problem(1, 64, 64, 32, 32, stride=stride), **kw
+                )
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+                    self.assertNotIn(_lowered(aligned), irs)
+
+
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
 class TestDirectNchwWgrad(unittest.TestCase):
     def _check(self, spec, split=1, poison=False):
@@ -383,6 +432,18 @@ class TestDirectNchwWgrad(unittest.TestCase):
                 waves_c=2,
             )
             self._check(spec, split=4)
+
+    def test_fp16_w_tail(self):
+        """W / Wo % 8 != 0 (``w_tail``): runs that cross the row end."""
+        for stride in (1, 2):
+            for H, W in ((14, 14), (9, 65), (12, 30), (7, 7)):
+                p = _problem(2, 32, 32, H, W, stride=stride)
+                for kw in (
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2),
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2, lds_buffers=2),
+                    dict(tile_m=32, tile_c=32, waves_m=1, waves_c=2, prefetch=False),
+                ):
+                    self._check(DirectNchwWgradSpec(problem=p, w_tail=True, **kw), 3)
 
     def test_fp16_5x5(self):
         for stride in (1, 2):
