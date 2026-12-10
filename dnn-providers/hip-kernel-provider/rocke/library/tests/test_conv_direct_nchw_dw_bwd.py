@@ -664,7 +664,9 @@ def test_gpu_dgrad_matches_reference(shape, dtype):
     caps = daj.DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
     for knobs in daj._nchw_dw_knobs(caps, DIRECT_NCHW_DW_DGRAD):
         spec = make_direct_spec(DIRECT_NCHW_DW_DGRAD, p, knobs, 64)
-        art = compile_kernel(dwb.build_direct_conv_nchw_dw_dgrad(spec, _ARCH), _ARCH)
+        art = compile_kernel(
+            dwb.build_direct_conv_nchw_dw_dgrad(spec, _ARCH), arch=_ARCH
+        )
         out = nref.launch_direct(
             art,
             p,
@@ -700,11 +702,13 @@ def test_gpu_wgrad_matches_reference(shape, dtype):
     p = _problem(dtype=dtype, **shape)
     X, dY, want = _gpu_wgrad_inputs(p, dtype)
     fold = DwWgradFoldSpec(taps=p.KH * p.KW)
-    fold_art = compile_kernel(build_dw_wgrad_fold(fold, _ARCH), _ARCH)
+    fold_art = compile_kernel(build_dw_wgrad_fold(fold, _ARCH), arch=_ARCH)
     caps = daj.DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
     for knobs in daj._nchw_dw_knobs(caps, DIRECT_NCHW_DW_WGRAD):
         spec = make_direct_spec(DIRECT_NCHW_DW_WGRAD, p, knobs, 64)
-        art = compile_kernel(dwb.build_direct_conv_nchw_dw_wgrad(spec, _ARCH), _ARCH)
+        art = compile_kernel(
+            dwb.build_direct_conv_nchw_dw_wgrad(spec, _ARCH), arch=_ARCH
+        )
         dW = np.full((p.total_c, 1, p.KH, p.KW), np.nan, np.float32)
         rt = Runtime()
         ws_bytes = spec.workspace_bytes()

@@ -806,14 +806,14 @@ def test_gpu_fwd_dgrad_match_reference(shape, direction):
             X, W, want = _gpu_fwd_data(p)
             spec = pt.DirectNchwPatchFwdSpec(problem=p, **knobs)
             art = compile_kernel(
-                pt.build_direct_conv_nchw_patch_fwd(spec, _ARCH), _ARCH
+                pt.build_direct_conv_nchw_patch_fwd(spec, _ARCH), arch=_ARCH
             )
             a, b = X, W
         else:
             dY, W, want = _gpu_dgrad_data(p)
             spec = pt.DirectNchwPatchDgradSpec(problem=p, **knobs)
             art = compile_kernel(
-                pt.build_direct_conv_nchw_patch_dgrad(spec, _ARCH), _ARCH
+                pt.build_direct_conv_nchw_patch_dgrad(spec, _ARCH), arch=_ARCH
             )
             a, b = dY, np.ascontiguousarray(W.transpose(1, 2, 3, 0))
         out = nref.launch_direct(
@@ -851,8 +851,8 @@ def test_gpu_wgrad_matches_reference(shape):
     X, dY, want = _gpu_wgrad_data(p)
     spec = pt.DirectNchwPatchWgradSpec(problem=p, target_blocks=64)
     fold = DwWgradFoldSpec(taps=spec.taps)
-    art = compile_kernel(pt.build_direct_conv_nchw_patch_wgrad(spec, _ARCH), _ARCH)
-    fold_art = compile_kernel(build_dw_wgrad_fold(fold, _ARCH), _ARCH)
+    art = compile_kernel(pt.build_direct_conv_nchw_patch_wgrad(spec, _ARCH), arch=_ARCH)
+    fold_art = compile_kernel(build_dw_wgrad_fold(fold, _ARCH), arch=_ARCH)
     dW = np.full((p.total_k, p.cpg, p.KH, p.KW), np.nan, np.float32)
     rt = Runtime()
     ws_bytes = spec.workspace_bytes()
