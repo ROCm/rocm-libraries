@@ -1806,6 +1806,12 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     ):
         return False, f"unsupported {spec.data.mma_a} warp_tile {atom} on {arch}"
 
+    # Run before the broad async_dma refusal below so async_dma +
+    # stage_ab_sequential reports its specific conflict (matching validate()).
+    _seqab_why = _stage_ab_sequential_conflict(spec)
+    if _seqab_why:
+        return False, _seqab_why
+
     # The dgrad builder has no direct global->LDS path, no K-unrolled loop and
     # no chiplet-swizzled tile order: these knobs used to be accepted and then
     # silently ignored (async_dma / unroll_k still doubled the charged LDS,
@@ -1889,9 +1895,6 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _lfw_why = _lds_frag_window_conflict(spec)
     if _lfw_why:
         return False, _lfw_why
-    _seqab_why = _stage_ab_sequential_conflict(spec)
-    if _seqab_why:
-        return False, _seqab_why
     if spec.pipeline == "wavelet":
         if spec.num_load_waves < 1:
             return False, "pipeline='wavelet' requires num_load_waves >= 1"

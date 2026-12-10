@@ -747,6 +747,45 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
         return false;
     }
 
+    /* Python _stage_ab_sequential_conflict (reasons verbatim). Ordered ahead
+     * of the broad async_dma refusal below so async_dma + stage_ab_sequential
+     * reports its specific conflict rather than being shadowed. */
+    if(s->stage_ab_sequential)
+    {
+        if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
+        {
+            snprintf(
+                reason, reason_cap, "stage_ab_sequential is not supported with pipeline='wavelet'");
+            return false;
+        }
+        if(s->wave_size != 64)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "NOT_YET_IMPLEMENTED: stage_ab_sequential is only supported on wave64 MFMA "
+                     "(got wave_size=%d)",
+                     s->wave_size);
+            return false;
+        }
+        if(s->dy_halo > 0)
+        {
+            snprintf(reason, reason_cap, "stage_ab_sequential is not supported with dy_halo");
+            return false;
+        }
+        if(s->tap_outer_k)
+        {
+            snprintf(reason,
+                     reason_cap,
+                     "NOT_YET_IMPLEMENTED: stage_ab_sequential is not supported with tap_outer_k");
+            return false;
+        }
+        if(s->async_dma)
+        {
+            snprintf(reason, reason_cap, "stage_ab_sequential is not supported with async_dma");
+            return false;
+        }
+    }
+
     /* Knobs the dgrad builder does not implement: rejected rather than
      * silently ignored. Mirrors is_valid_dgrad_spec. */
     {
@@ -898,42 +937,6 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      "(got lds_frag_window=%d, k_atoms=%d)",
                      s->lds_frag_window,
                      k_atoms);
-            return false;
-        }
-    }
-    /* Python _stage_ab_sequential_conflict (reasons verbatim). */
-    if(s->stage_ab_sequential)
-    {
-        if(s->pipeline && strcmp(s->pipeline, "wavelet") == 0)
-        {
-            snprintf(
-                reason, reason_cap, "stage_ab_sequential is not supported with pipeline='wavelet'");
-            return false;
-        }
-        if(s->wave_size != 64)
-        {
-            snprintf(reason,
-                     reason_cap,
-                     "NOT_YET_IMPLEMENTED: stage_ab_sequential is only supported on wave64 MFMA "
-                     "(got wave_size=%d)",
-                     s->wave_size);
-            return false;
-        }
-        if(s->dy_halo > 0)
-        {
-            snprintf(reason, reason_cap, "stage_ab_sequential is not supported with dy_halo");
-            return false;
-        }
-        if(s->tap_outer_k)
-        {
-            snprintf(reason,
-                     reason_cap,
-                     "NOT_YET_IMPLEMENTED: stage_ab_sequential is not supported with tap_outer_k");
-            return false;
-        }
-        if(s->async_dma)
-        {
-            snprintf(reason, reason_cap, "stage_ab_sequential is not supported with async_dma");
             return false;
         }
     }

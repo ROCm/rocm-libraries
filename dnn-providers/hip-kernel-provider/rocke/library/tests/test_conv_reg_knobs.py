@@ -570,18 +570,24 @@ class TestDgradConvRegKnobs(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("wave64 MFMA", why)
 
-        # async_dma refused by both validate() (_stage_ab_sequential_conflict)
-        # and is_valid_dgrad_spec() (earlier unconditional dgrad async_dma gate).
+        # async_dma + stage_ab_sequential must hit _stage_ab_sequential_conflict
+        # in both validate() and is_valid_dgrad_spec() (ordered ahead of the
+        # broad async_dma refusal); async_dma alone still hits the broad gate.
         async_seqab = _dgrad_spec(
             lds_k_outer=False,
             async_dma=True,
             stage_ab_sequential=True,
         )
         with self.assertRaisesRegex(
-            ValueError, "stage_ab_sequential is not supported with async_dma"
+            ValueError, r"^stage_ab_sequential is not supported with async_dma$"
         ):
             async_seqab.validate()
         ok, why = is_valid_dgrad_spec(async_seqab, "gfx950")
+        self.assertFalse(ok)
+        self.assertEqual(why, "stage_ab_sequential is not supported with async_dma")
+
+        async_only = replace(async_seqab, stage_ab_sequential=False)
+        ok, why = is_valid_dgrad_spec(async_only, "gfx950")
         self.assertFalse(ok)
         self.assertIn("dgrad does not implement async_dma", why)
 

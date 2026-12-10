@@ -1263,8 +1263,19 @@ static void test_reg_knobs_spatial_and_stream(void)
     dg.epilogue = "default";
     dg.async_dma = true;
     dg.stage_ab_sequential = true;
+    reason[0] = '\0';
     CHECK(!rocke_dgrad_conv_is_valid_spec(&dg, "gfx950", reason, sizeof(reason)),
           "dgrad is_valid accepted async_dma + stage_ab_sequential");
+    CHECK(strcmp(reason, "stage_ab_sequential is not supported with async_dma") == 0,
+          "dgrad async_dma + stage_ab_sequential wrong reason: %s",
+          reason);
+    dg.stage_ab_sequential = false;
+    reason[0] = '\0';
+    CHECK(!rocke_dgrad_conv_is_valid_spec(&dg, "gfx950", reason, sizeof(reason)),
+          "dgrad is_valid accepted async_dma alone");
+    CHECK(strstr(reason, "dgrad does not implement async_dma") != NULL,
+          "dgrad async_dma-only wrong reason: %s",
+          reason);
 }
 
 int main(void)
