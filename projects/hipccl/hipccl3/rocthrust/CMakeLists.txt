@@ -2,7 +2,7 @@
 # Copyright 2019-2026 Advanced Micro Devices, Inc.
 # ########################################################################
 
-cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.25 FATAL_ERROR)
 
 # --------------------------------------
 # Update these variables at release time
