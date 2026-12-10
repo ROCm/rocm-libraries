@@ -185,8 +185,8 @@ namespace
 
     struct AttrType
     {
-        Kind        kind;
-        const char* c_enum  = nullptr; // when the value is a member of an enum
+        Kind kind;
+        // The bound enum (in hipblaslt._core) whose members are the attribute's only values.
         const char* py_enum = nullptr;
         // Why the bindings can't set or get it yet, for an attribute whose value needs an object
         // they don't bind.
@@ -198,12 +198,12 @@ namespace
     const std::map<hipblasLtMatmulDescAttributes_t, AttrType>& matmul_desc_types()
     {
         static const std::map<hipblasLtMatmulDescAttributes_t, AttrType> t = {
-            {HIPBLASLT_MATMUL_DESC_TRANSA, {Kind::I32, "hipblasOperation_t", "Operation"}},
-            {HIPBLASLT_MATMUL_DESC_TRANSB, {Kind::I32, "hipblasOperation_t", "Operation"}},
+            {HIPBLASLT_MATMUL_DESC_TRANSA, {Kind::I32, "Operation"}},
+            {HIPBLASLT_MATMUL_DESC_TRANSB, {Kind::I32, "Operation"}},
             // The header says uint32_t; it holds a hipblasLtEpilogue_t, stored as int32_t.
-            {HIPBLASLT_MATMUL_DESC_EPILOGUE, {Kind::I32, "hipblasLtEpilogue_t", "Epilogue"}},
+            {HIPBLASLT_MATMUL_DESC_EPILOGUE, {Kind::I32, "Epilogue"}},
             {HIPBLASLT_MATMUL_DESC_BIAS_POINTER, {Kind::PTR}},
-            {HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE, {Kind::I32, "hipDataType", "DataType"}},
+            {HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE, {Kind::I32, "DataType"}},
             {HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, {Kind::PTR}},
             {HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER, {Kind::PTR}},
             {HIPBLASLT_MATMUL_DESC_C_SCALE_POINTER, {Kind::PTR}},
@@ -212,33 +212,26 @@ namespace
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER, {Kind::PTR}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, {Kind::I64}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE, {Kind::I64}},
-            {HIPBLASLT_MATMUL_DESC_POINTER_MODE,
-             {Kind::I32, "hipblasLtPointerMode_t", "PointerMode"}},
+            {HIPBLASLT_MATMUL_DESC_POINTER_MODE, {Kind::I32, "PointerMode"}},
             {HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER, {Kind::PTR}},
-            {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE, {Kind::I32, "hipDataType", "DataType"}},
+            {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE, {Kind::I32, "DataType"}},
             // The implementation stores int32_t (and rejects negative values).
             {HIPBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE, {Kind::I32}},
-            {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE,
-             {Kind::I32, "hipblasLtMatmulMatrixScale_t", "ScaleMode"}},
-            {HIPBLASLT_MATMUL_DESC_B_SCALE_MODE,
-             {Kind::I32, "hipblasLtMatmulMatrixScale_t", "ScaleMode"}},
+            {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, {Kind::I32, "ScaleMode"}},
+            {HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, {Kind::I32, "ScaleMode"}},
             {HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET, {Kind::I32}},
             {HIPBLASLT_MATMUL_DESC_ALPHA_BATCH_STRIDE, {Kind::I64}},
             {HIPBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE, {Kind::I64}},
-            {HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT,
-             {Kind::I32, "hipDataType", "DataType"}},
-            {HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT,
-             {Kind::I32, "hipDataType", "DataType"}},
+            {HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT, {Kind::I32, "DataType"}},
+            {HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT, {Kind::I32, "DataType"}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT, {Kind::F32}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT, {Kind::F32}},
             {HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT,
-             {Kind::I32, "hipblasLtStreamKTileSchedulingMode_t", "StreamKTileSchedulingMode"}},
+             {Kind::I32, "StreamKTileSchedulingMode"}},
             {HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, {Kind::I32}},
-            {HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT,
-             {Kind::I32, "hipblasLtInt4Encoding_t", "Int4Encoding"}},
+            {HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT, {Kind::I32, "Int4Encoding"}},
             {HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR,
              {Kind::PTR,
-              nullptr,
               nullptr,
               "it takes a hipblasLtEmulationDesc_t, which the bindings don't bind yet"}},
         };
@@ -250,22 +243,21 @@ namespace
         static const std::map<hipblasLtMatrixLayoutAttribute_t, AttrType> t = {
             {HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, {Kind::I32}},
             {HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, {Kind::I64}},
-            {HIPBLASLT_MATRIX_LAYOUT_TYPE, {Kind::U32, "hipDataType", "DataType"}},
-            {HIPBLASLT_MATRIX_LAYOUT_ORDER, {Kind::I32, "hipblasLtOrder_t", "Order"}},
+            {HIPBLASLT_MATRIX_LAYOUT_TYPE, {Kind::U32, "DataType"}},
+            {HIPBLASLT_MATRIX_LAYOUT_ORDER, {Kind::I32, "Order"}},
             {HIPBLASLT_MATRIX_LAYOUT_ROWS, {Kind::U64}},
             {HIPBLASLT_MATRIX_LAYOUT_COLS, {Kind::U64}},
             {HIPBLASLT_MATRIX_LAYOUT_LD, {Kind::I64}},
             // Not in the header; the implementation stores int32_t.
-            {HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, {Kind::I32, "hipblasLtBatchMode_t", "BatchMode"}},
+            {HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, {Kind::I32, "BatchMode"}},
             // Not in the header; the implementation stores int64_t.
             {HIPBLASLT_MATRIX_LAYOUT_OFFSET, {Kind::I64}},
             {HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY, {Kind::PTR}},
             {HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY, {Kind::PTR}},
             {HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY, {Kind::PTR}},
             {HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_COLS_ARRAY_INTEGER_WIDTH,
-             {Kind::I32, "hipblasLtIntegerWidth_t", "IntegerWidth"}},
-            {HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH,
-             {Kind::I32, "hipblasLtIntegerWidth_t", "IntegerWidth"}},
+             {Kind::I32, "IntegerWidth"}},
+            {HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH, {Kind::I32, "IntegerWidth"}},
         };
         return t;
     }
@@ -340,17 +332,20 @@ namespace
         return (std::string("AEIOU").find(word[0]) != std::string::npos ? "an " : "a ") + word;
     }
 
+    nb::object bound_enum(const char* py_enum)
+    {
+        return nb::module_::import_("hipblaslt._core").attr(py_enum);
+    }
+
     void check_enum_value(nb::handle value, const AttrType& t, long long v, const std::string& name)
     {
-        nb::handle type = value.type();
-        if(nb::hasattr(type, "_value2member_map_"))
-        {
-            std::string got = nb::cast<std::string>(type.attr("__name__"));
-            if(got != t.py_enum)
-                throw nb::type_error(
-                    (name + " takes " + a_or_an(t.py_enum) + ", not " + a_or_an(got)).c_str());
-        }
-        if(!enum_has_value(t.c_enum, v))
+        nb::object enum_type = bound_enum(t.py_enum);
+        nb::handle type      = value.type();
+        if(nb::hasattr(type, "_value2member_map_") && !type.is(enum_type))
+            throw nb::type_error((name + " takes " + a_or_an(t.py_enum) + ", not "
+                                  + a_or_an(nb::cast<std::string>(type.attr("__name__"))))
+                                     .c_str());
+        if(!nb::borrow<nb::dict>(enum_type.attr("_value2member_map_")).contains(nb::int_(v)))
             throw nb::value_error((name + " takes " + a_or_an(t.py_enum) + ", and "
                                    + std::to_string(v) + " isn't one")
                                       .c_str());
@@ -370,14 +365,14 @@ namespace
         case Kind::I32:
         {
             int32_t v = to_integer<int32_t>(value, name);
-            if(t.c_enum)
+            if(t.py_enum)
                 check_enum_value(value, t, v, name);
             return put(v);
         }
         case Kind::U32:
         {
             uint32_t v = to_integer<uint32_t>(value, name);
-            if(t.c_enum)
+            if(t.py_enum)
                 check_enum_value(value, t, v, name);
             return put(v);
         }
@@ -440,7 +435,7 @@ namespace
         }
         if(t.py_enum)
         {
-            nb::object enum_type = nb::module_::import_("hipblaslt._core").attr(t.py_enum);
+            nb::object enum_type = bound_enum(t.py_enum);
             try
             {
                 return enum_type(out);

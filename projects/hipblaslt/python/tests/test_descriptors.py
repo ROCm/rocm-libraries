@@ -7,6 +7,8 @@ accepts most values unchecked. So the bindings' type table is the only guard aga
 or out-of-range value, and these tests prove it for every attribute.
 """
 
+import enum
+
 import pytest
 
 import hipblaslt
@@ -200,6 +202,13 @@ def test_a_member_of_the_wrong_enum_is_refused():
     d = _new("MatmulDescAttr")
     with pytest.raises(TypeError, match="takes an Operation, not an Epilogue"):
         d.set_attribute(c.MatmulDescAttr.TRANSA, c.Epilogue.RELU)
+
+
+def test_an_enum_from_elsewhere_with_the_same_name_is_refused():
+    # The check is by type, not name: another package's Operation isn't the bound one.
+    Operation = enum.IntEnum("Operation", {"T": int(c.Operation.T)})
+    with pytest.raises(TypeError, match="takes an Operation"):
+        _new("MatmulDescAttr").set_attribute(c.MatmulDescAttr.TRANSA, Operation.T)
 
 
 def test_max_workspace_bytes_is_written_as_uint64():
