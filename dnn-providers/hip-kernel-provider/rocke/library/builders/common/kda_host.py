@@ -21,6 +21,8 @@ from rocke.runtime.device_array import DeviceArray
 
 __all__ = [
     "ChunkTiles",
+    "I32_MAX",
+    "check_i32_index_span",
     "check_prep",
     "dense_inputs",
     "initial_state",
@@ -35,6 +37,90 @@ _PEAK_FLOOR = 1e-30
 
 #: The tiles stored as bf16, in pool order; ``dec`` is a separate fp32 buffer.
 _BF16_TILES = tuple(name for name in CHUNKWISE_TILES if name != "dec")
+
+#: Signed 32-bit integer maximum; every element offset in the chunkwise KDA /
+#: GDN kernels is computed in i32, so any tensor with element count above this
+#: bound wraps negative or modulo 2^32.
+I32_MAX = (1 << 31) - 1
+
+
+def check_i32_index_span(
+    *,
+    head_k: int,
+    head_v: int = 0,
+    chunk: int = 0,
+    batch: int | None = None,
+    heads: int | None = None,
+    tseq: int | None = None,
+    bh: int | None = None,
+    nc: int | None = None,
+    num_tiles: int | None = None,
+    kv_group: int = 1,
+) -> int:
+    """Reject shapes whose i32 element indices would overflow in the kernel.
+
+    Checks every global tensor span indexed with 32-bit signed arithmetic:
+
+    - Raw token-major ``[B, T, Hk, DK]`` (``q``/``k``/``g``):
+      ``batch * tseq * (heads // kv_group) * head_k``
+    - Raw token-major ``[B, T, H, DV]`` (``v``/``o``):
+      ``batch * tseq * heads * head_v``
+    - Flat chunk-packed ``[NT, C * D]`` (inputs, outputs, workspace tiles):
+      ``num_tiles * chunk * max(head_k, head_v, chunk)``
+    - State ``[BH, DV, DK]`` (``h0``/``ht``):
+      ``bh * head_v * head_k``
+
+    Raises :class:`ValueError` if any span exceeds :data:`I32_MAX`
+    (``2**31 - 1``). Returns the maximum element count checked.
+    """
+    kv_group_i = int(kv_group)
+    if kv_group_i <= 0:
+        raise ValueError(f"kv_group must be positive, got {kv_group}")
+    dk = int(head_k)
+    dv = int(head_v)
+    c = int(chunk)
+    spans: dict[str, int] = {}
+
+    if batch is not None and heads is not None and tseq is not None:
+        b_i, h_i, t_i = int(batch), int(heads), int(tseq)
+        hk_i = h_i // kv_group_i
+        spans["raw q/k"] = b_i * t_i * hk_i * dk
+        spans["raw beta/a"] = b_i * t_i * h_i
+        if dv > 0:
+            spans["raw v/o"] = b_i * t_i * h_i * dv
+
+    bh_eff = (
+        int(bh)
+        if bh is not None
+        else (
+            int(batch) * int(heads) if batch is not None and heads is not None else None
+        )
+    )
+    nt_eff = int(num_tiles) if num_tiles is not None else None
+    if nt_eff is None and bh_eff is not None:
+        if nc is not None:
+            nt_eff = bh_eff * int(nc)
+        elif tseq is not None and c > 0:
+            nt_eff = bh_eff * (int(tseq) // c)
+
+    if nt_eff is not None and c > 0:
+        spans["packed tiles (C*DK)"] = nt_eff * c * dk
+        spans["packed tiles (C*C)"] = nt_eff * c * c
+        if dv > 0:
+            spans["packed v/o (C*DV)"] = nt_eff * c * dv
+
+    if bh_eff is not None and dv > 0:
+        spans["state (DV*DK)"] = bh_eff * dv * dk
+
+    if not spans:
+        return 0
+    worst_name, worst_elems = max(spans.items(), key=lambda kv: kv[1])
+    if worst_elems > I32_MAX:
+        raise ValueError(
+            f"{worst_name} element span {worst_elems} exceeds signed i32 "
+            f"index limit {I32_MAX} (2**31 - 1); kernel addressing would wrap"
+        )
+    return worst_elems
 
 
 def dense_inputs(

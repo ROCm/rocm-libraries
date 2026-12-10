@@ -529,3 +529,255 @@ def test_shortcut_rejections_say_they_are_shortcuts():
     )
     ok, why = is_valid_spec(gdn_unfused)
     assert not ok and "NOT a hardware limit" in why, why
+
+
+class TestI32IndexSpanGuard:
+    """Host-side guard against signed 32-bit element index overflow in the
+    gfx950 chunkwise KDA / GDN kernels (CPU-only, before compile or launch)."""
+
+    def test_exact_i32_max_passes_and_one_above_raises(self):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        # Exact 2**31 - 1 elements (Mersenne prime) passes cleanly.
+        assert (
+            check_i32_index_span(batch=1, tseq=I32_MAX, heads=1, head_k=1, kv_group=1)
+            == I32_MAX
+        )
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=1, tseq=I32_MAX + 1, heads=1, head_k=1, kv_group=1
+            )
+
+    def test_raw_token_major_boundary_and_batch_wrap(self):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        # Largest valid chunk-aligned shape below 2**31:
+        # 511 * 1024 * 32 * 128 = 2,143,289,344 <= 2**31 - 1.
+        below = check_i32_index_span(
+            batch=511,
+            tseq=1024,
+            heads=32,
+            head_k=128,
+            head_v=128,
+            chunk=32,
+            kv_group=1,
+        )
+        assert below == 511 * 1024 * 32 * 128 <= I32_MAX
+
+        # Exact 2**31 boundary: 512 * 1024 * 32 * 128 = 2**31.
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=512,
+                tseq=1024,
+                heads=32,
+                head_k=128,
+                head_v=128,
+                chunk=32,
+                kv_group=1,
+            )
+
+        # Concrete wrap case: batch index 1024 wraps 1024 * 4,194,304 = 2**32.
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=1025, tseq=1024, heads=32, head_k=128, kv_group=1
+            )
+
+        # GQA: raw q/k is 2**29, but raw v/o and workspace tiles reach 2**31.
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(
+                batch=512,
+                tseq=1024,
+                heads=32,
+                head_k=128,
+                head_v=128,
+                chunk=32,
+                kv_group=4,
+            )
+
+    def test_flat_packed_and_state_boundaries(self):
+        from builders.common.kda_host import I32_MAX, check_i32_index_span
+
+        # Flat packed tiles [NT, C*DK]: 524287 * 32 * 128 < 2**31; 524288 == 2**31.
+        assert (
+            check_i32_index_span(num_tiles=524287, chunk=32, head_k=128)
+            == 524287 * 32 * 128
+            <= I32_MAX
+        )
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(num_tiles=524288, chunk=32, head_k=128)
+
+        # State [BH, DV, DK] can overflow even when T < DK (nc=1, C=32).
+        assert (
+            check_i32_index_span(bh=131071, nc=1, chunk=32, head_k=128, head_v=128)
+            == 131071 * 128 * 128
+            <= I32_MAX
+        )
+        with pytest.raises(ValueError, match="i32"):
+            check_i32_index_span(bh=131072, nc=1, chunk=32, head_k=128, head_v=128)
+
+    def test_host_builders_reject_before_compile_or_launch(self):
+        from types import SimpleNamespace
+
+        from builders.gfx950.kda import (
+            gdn_prefill,
+            kda_chunk_fused,
+            kda_chunk_prep,
+            kda_chunk_split,
+        )
+
+        # Raw prep: batch=1025, tseq=1024, heads=32, head_k=128 wraps i32.
+        raw_prep = KdaChunkPrepSpec(
+            raw_inputs=True,
+            fuse_gate=True,
+            fuse_qk_l2norm=True,
+            fuse_beta_sigmoid=True,
+        )
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_prep.run_prep(
+                raw_prep,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                batch=1025,
+                heads=32,
+                tseq=1024,
+                nc=32,
+            )
+
+        # Packed prep: 524288 tiles * 32 * 128 == 2**31.
+        fake_q = SimpleNamespace(shape=(524288, 32 * 128))
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_prep.run_prep(
+                KdaChunkPrepSpec(), fake_q, None, None, None, None, 1.0
+            )
+
+        # Fused: bh=512*32=16384, nc=32 -> 16384 * 32 * 32 * 128 == 2**31.
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_fused.run_fused(
+                KdaChunkFusedSpec(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                bh=512 * 32,
+                nc=32,
+            )
+
+        # Scan (token-major) and raw split: batch=1025, heads=32, tseq=1024.
+        scan_tm = KdaChunkScanSpec(token_major_io=True)
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_split.run_scan(
+                scan_tm,
+                None,
+                None,
+                None,
+                None,
+                bh=1025 * 32,
+                nc=32,
+                batch=1025,
+                heads=32,
+                tseq=1024,
+            )
+        with pytest.raises(ValueError, match="i32"):
+            kda_chunk_split.run_raw_split(
+                scan_tm,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1.0,
+                batch=1025,
+                heads=32,
+                tseq=1024,
+            )
+
+        # GDN prefill validator with lightweight shape/dtype stubs (no allocation).
+        import numpy as np
+
+        scan_gdn, prep_gdn = gdn_prefill.gdn_specs(128, 128, kv_group=1, with_h0=False)
+        io_dt = np.dtype(np.uint16)
+        f32 = np.dtype(np.float32)
+        stub = lambda shape, dt: SimpleNamespace(shape=shape, dtype=dt)  # noqa: E731
+        B, T, H = 1025, 1024, 32
+        with pytest.raises(ValueError, match="i32"):
+            gdn_prefill._validate_prefill_inputs(
+                scan_gdn,
+                prep_gdn,
+                stub((B, T, H, 128), io_dt),
+                stub((B, T, H, 128), io_dt),
+                stub((B, T, H, 128), io_dt),
+                stub((B, T, H), f32),
+                stub((B, T, H), f32),
+                stub((H,), f32),
+                stub((H,), f32),
+                None,
+            )
+
+    def test_dispatchers_reject_overflow_and_admit_below_boundary(self):
+        from dispatch.gdn import GdnPrefillRequest, dispatch_gdn_prefill
+        from dispatch.kda import KdaRequest, dispatch_kda
+
+        ok_kda = KdaRequest(
+            batch=511,
+            num_heads=32,
+            seqlen=1024,
+            arch="gfx950",
+            head_k=128,
+            head_v=128,
+            chunk_size=32,
+        )
+        assert dispatch_kda(ok_kda).candidate.name == "kda_gfx950_chunk_fused"
+
+        for bad_batch in (512, 1025):
+            bad_kda = KdaRequest(
+                batch=bad_batch,
+                num_heads=32,
+                seqlen=1024,
+                arch="gfx950",
+                head_k=128,
+                head_v=128,
+                chunk_size=32,
+            )
+            with pytest.raises(ValueError, match="i32"):
+                dispatch_kda(bad_kda)
+
+        ok_gdn = GdnPrefillRequest(
+            batch=511,
+            seqlen=1024,
+            arch="gfx950",
+            num_k_heads=32,
+            num_v_heads=32,
+            head_k_dim=128,
+            head_v_dim=128,
+            algorithm="chunk_prep",
+        )
+        assert (
+            dispatch_gdn_prefill(ok_gdn).candidate.name
+            == "gdn_prefill_gfx950_chunk_prep"
+        )
+
+        for bad_batch in (512, 1025):
+            bad_gdn = GdnPrefillRequest(
+                batch=bad_batch,
+                seqlen=1024,
+                arch="gfx950",
+                num_k_heads=32,
+                num_v_heads=32,
+                head_k_dim=128,
+                head_v_dim=128,
+                algorithm="chunk_prep",
+            )
+            with pytest.raises(ValueError, match="i32"):
+                dispatch_gdn_prefill(bad_gdn)
