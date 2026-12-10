@@ -53,13 +53,3 @@ The full tree (~2246 files) can take several minutes, so passing a subdirectory 
 ### run_tensile_logic_check.sh (Unix only)
 
 Thin wrapper that runs the script with `.venv/bin/python`, if it's present, and with `python3` otherwise. Use the `.py` script directly on Windows.
-
-## generate_grouped_gemm_type_table.py
-
-Writes the grouped GEMM data type table in the docs (`docs/data/reference/grouped-gemm-support.yaml`, rendered by `docs/reference/data-type-support.rst`) from the logic files whose `ProblemType` has `GroupedGemm: true`. Rerun it from the hipblaslt project root after adding, removing or retuning grouped logic, and commit the result:
-
-```bash
-python scripts/generate_grouped_gemm_type_table.py
-```
-
-It needs only Python and PyYAML, and takes a few seconds. `--check` compares instead of writing and exits 1 when the table is stale. The logic-corpus CI lane runs the same comparison (`test_grouped_gemm_type_table.py`), so a pull request that changes grouped logic without regenerating the table fails there. When a grouped logic file uses a data type, compute type or MX scale format that the script doesn't map yet, it stops and names the file, so the new combination gets a deliberate row instead of a guess.

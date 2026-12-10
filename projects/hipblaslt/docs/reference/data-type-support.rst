@@ -215,59 +215,8 @@ For complete details on supported data type combinations, including specific
 compute types, scale types, and bias configurations, see the
 :ref:`hipBLASLt API reference page <api-reference>`.
 
-.. _hipblaslt-grouped-gemm-type-support:
+.. note::
 
-Grouped GEMM data types
-=======================
-
-Grouped GEMM runs only kernels built for grouped GEMM, and they cover fewer data
-type combinations than the ones listed for ``hipblasLtMatmul``. This applies to
-``hipblaslt_ext::GroupedGemm`` and to ``hipblasLtMatmul`` with grouped layouts
-(``HIPBLASLT_BATCH_MODE_GROUPED``). The following table lists every combination
-that has grouped GEMM kernels, by GPU architecture, with the transposes
-(``opA`` and ``opB``) they cover.
-
-An architecture, combination of A, B, and C/D types, or transpose that the table
-doesn't list has no grouped GEMM kernels. For it, the grouped heuristic query
-succeeds but returns no algorithms, which means that it isn't supported on that
-architecture. Other problem settings, such as the epilogue, can still leave a
-listed combination without an algorithm.
-
-The computeType column shows a compute type that selects these kernels. Where A
-and B have different types, or for ``HIP_R_32F`` with
-``HIPBLAS_COMPUTE_32F_FAST_TF32``, it's the one to pass. Some rows also accept
-other compute types that hipBLASLt maps to the same kernels, for example
-``HIPBLAS_COMPUTE_16F`` or ``HIPBLAS_COMPUTE_32F_FAST_16F`` with ``HIP_R_16F`` A
-and B.
-
-``gfx1250-strict`` has its own library, separate from gfx1250's, so it has its own
-rows.
-
-..
-   The table data is generated from the logic files with GroupedGemm: true by
-   projects/hipblaslt/scripts/generate_grouped_gemm_type_table.py. Rerun it after
-   changing grouped logic; the logic-corpus CI lane fails when the data is stale.
-
-.. datatemplate:yaml:: /data/reference/grouped-gemm-support.yaml
-
-    .. list-table::
-        :header-rows: 1
-
-        *
-            - Architecture
-            - Atype
-            - Btype
-            - Ctype/Dtype
-            - computeType
-            - opA, opB
-            - Notes
-    {% for row in data.combinations %}
-        *
-            - {{ row.architecture }}
-            - ``{{ row.a_type }}``
-            - ``{{ row.b_type }}``
-            - ``{{ row.cd_type }}``
-            - ``{{ row.compute_type }}``
-            - {{ row.transposes }}
-            - {{ row.notes }}
-    {% endfor %}
+   Grouped GEMM supports a smaller set of data type combinations than
+   ``hipblasLtMatmul``, and the set depends on the GPU architecture. See
+   :ref:`Grouped GEMM <grouped-gemm>`.
