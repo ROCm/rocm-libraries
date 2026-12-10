@@ -476,7 +476,7 @@ CACHE_DGRAD_HALO_MODES: tuple[int, ...] = (2,)
 # one A width, the widest the tile's loader admits (_dgrad_wmma_tapk_vec_a):
 # a problem it serves has kpg % tile_k == 0, so every dY width divides kpg
 # and a narrower A load only costs.
-CACHE_DGRAD_WMMA_S1_ARCHS: tuple[str, ...] = CACHE_RDNA4_ARCHS
+CACHE_DGRAD_WMMA_S1_ARCHS: tuple[str, ...] = CACHE_RDNA4_ARCHS + CACHE_RDNA3_ARCHS
 # The WMMA halo tiles, as (tile_m, tile_n, tile_k, warp_m, warp_n, warp
 # tile): 256x64 on 4x1 waves at tile_k 16 and 32, 256x32x16 and 128x32x32 on
 # 4x1 waves, the ones that led the measured halo rows. The B tile stays
@@ -534,6 +534,14 @@ CACHE_DGRAD_WMMA_DIL_TILES: tuple[tuple[int, ...], ...] = (
 # finalists for, a row of the RDNA4 dgrad benchmark corpus. The tilde rows the
 # targets built before are not filtered.
 CACHE_DGRAD_RDNA4_KERNEL_ARCHS: tuple[str, ...] = CACHE_RDNA4_ARCHS
+# The RDNA3 target builds the same rows, plus the register-prefetch twin
+# (DgradConvSpec.regt_prefetch = 3) of every register-transpose tap-outer
+# row, with the tile restrictions above lifted for the register-transpose
+# tap-outer and the dilated tap-outer rows; only the ones in
+# CACHE_DGRAD_RDNA3_KERNELS (kernels/conv/rdna3_dgrad_kernels.py, the kernels
+# that won, or were finalists for, a row of the gfx1100 dgrad benchmark
+# corpus) are built.
+CACHE_DGRAD_RDNA3_TAPK_PREFETCH_MODES: tuple[int, ...] = (0, 3)
 # Sub-GEMM records an implicit-GEMM dgrad binary dispatches over (its tilde
 # decomposition has stride_h * stride_w of them at most): 32x32, so the
 # patch-embedding strides 14 and 16 of vision transformers fit. The CTA's
@@ -1350,11 +1358,21 @@ def _dgrad_rdna4_key(cfg: dict, caps: dict) -> tuple:
     )
 
 
+def _dgrad_rdna3_key(cfg: dict, caps: dict) -> tuple:
+    """The CACHE_DGRAD_RDNA3_KERNELS entry of an RDNA3 dgrad job: the
+    :func:`_dgrad_rdna4_key` entry plus ``regt_prefetch``."""
+    return _dgrad_rdna4_key(cfg, caps) + (cfg.get("regt_prefetch", 0),)
+
+
 def _dgrad_rdna4_listed(arch: str, cfg: dict, caps: dict) -> bool:
-    """Whether an RDNA4 dgrad row (WMMA tap-outer, dilated tap-outer,
+    """Whether an RDNA dgrad row (WMMA tap-outer, dilated tap-outer,
     register transpose or WMMA halo) is built: always off the
-    CACHE_DGRAD_RDNA4_KERNEL_ARCHS targets, else only when listed in
-    CACHE_DGRAD_RDNA4_KERNELS."""
+    CACHE_DGRAD_RDNA4_KERNEL_ARCHS and CACHE_RDNA3_ARCHS targets, else only
+    when listed in CACHE_DGRAD_RDNA4_KERNELS / CACHE_DGRAD_RDNA3_KERNELS."""
+    if arch in CACHE_RDNA3_ARCHS:
+        from kernels.conv.rdna3_dgrad_kernels import CACHE_DGRAD_RDNA3_KERNELS
+
+        return _dgrad_rdna3_key(cfg, caps) in CACHE_DGRAD_RDNA3_KERNELS
     if arch not in CACHE_DGRAD_RDNA4_KERNEL_ARCHS:
         return True
     from kernels.conv.rdna4_dgrad_kernels import CACHE_DGRAD_RDNA4_KERNELS
@@ -2510,7 +2528,11 @@ def _dgrad_jobs_base(
             # multiple of tile_k (supports_problem).
             base_cfg = cfg
             tile = (tile_m, tile_n, tile_k, warp_m, warp_n, wt)
-            if caps.get("dilated") and tile not in CACHE_DGRAD_WMMA_DIL_TILES:
+            if (
+                caps.get("dilated")
+                and tile not in CACHE_DGRAD_WMMA_DIL_TILES
+                and arch not in CACHE_RDNA3_ARCHS
+            ):
                 continue
             # A WMMA tap-outer binary is built at its one A width.
             tapk_vec_a = (
@@ -2590,15 +2612,30 @@ def _dgrad_jobs_base(
             # and the dilated capability) on CACHE_DGRAD_WMMA_REGT_S1_TILES
             # only, at the one A width of the plain WMMA tap-outer binary.
             # Built with the stepped address decode (CACHE_REGT_ADDR_STEP).
+            # The RDNA3 target takes the tap-outer twins on every tile, and
+            # their register-prefetch twins, as its list picks.
+            rdna3 = arch in CACHE_RDNA3_ARCHS
             if (
-                arch in CACHE_REGT_ARCHS
+                (arch in CACHE_REGT_ARCHS or rdna3)
                 and wave_size == 32
                 and not lds_k_outer
                 and vec_bc in CACHE_REGT_VECS
                 and pipeline != "wavelet"
             ):
-                tapk_ok = tile in CACHE_DGRAD_WMMA_REGT_S1_TILES and vec_a == tapk_vec_a
-                for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline, arch):
+                tapk_ok = (
+                    rdna3 or tile in CACHE_DGRAD_WMMA_REGT_S1_TILES
+                ) and vec_a == tapk_vec_a
+                for tapk, rpf in (
+                    (tapk, rpf)
+                    for tapk in _dgrad_tap_outer_variants(
+                        caps, wave_size, pipeline, arch
+                    )
+                    for rpf in (
+                        CACHE_DGRAD_RDNA3_TAPK_PREFETCH_MODES
+                        if tapk and rdna3
+                        else (0,)
+                    )
+                ):
                     if tapk and not tapk_ok:
                         continue
                     rcfg = {**cfg, "reg_transpose": True}
@@ -2606,6 +2643,8 @@ def _dgrad_jobs_base(
                         rcfg.update(uniform_k_decode=False, tap_outer_k=True)
                     if CACHE_REGT_ADDR_STEP:
                         rcfg["regt_addr_step"] = True
+                    if rpf:
+                        rcfg["regt_prefetch"] = rpf
                     if not _dgrad_rdna4_listed(arch, rcfg, caps):
                         continue
                     yield BuildJob(

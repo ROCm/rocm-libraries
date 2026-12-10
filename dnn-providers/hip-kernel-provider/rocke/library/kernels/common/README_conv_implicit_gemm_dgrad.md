@@ -472,6 +472,16 @@ Of these rows only the kernels listed in `CACHE_DGRAD_RDNA4_KERNELS`
 finalists for, a row of the RDNA4 dgrad benchmark corpus. Every other arch
 keeps its grid.
 
+## RDNA3 AOT rows
+
+On gfx11-generic (one binary for gfx1100 / gfx1101 / gfx1102 / gfx1151) the
+same rows are walked, plus the `regt_prefetch=3` twin of every
+register-transpose tap-outer row, and the register-transpose tap-outer and
+dilated tap-outer rows are walked on every tile. Only the kernels listed in
+`CACHE_DGRAD_RDNA3_KERNELS` (`../conv/rdna3_dgrad_kernels.py`, keyed by
+`_dgrad_rdna3_key`) are built: the kernels that won, or were finalists for, a
+row of the gfx1100 dgrad benchmark corpus.
+
 ## XCD-contiguous tile order (`xcd_tile_order`)
 
 The hardware hands workgroups to the XCDs round-robin in launch order, and

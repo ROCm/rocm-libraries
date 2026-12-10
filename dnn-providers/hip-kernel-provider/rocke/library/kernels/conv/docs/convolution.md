@@ -325,6 +325,7 @@ The gfx12 RDNA targets carry these implicit-GEMM dgrad additions. Every knob is 
 - **Dilated tap-outer.** At stride 1 a dilated tap is a pixel shift, so the tap-outer loop serves dilated problems with the tap scaled by the dilation. A binary built for a dilated problem reads `dH` / `dW` as kernargs and serves every dilation (AOT identity dilation 0); a dilation-1 build emits the former loop.
 - **Register-transpose B load** (`reg_transpose`, `regt_addr_step`): the `RegTransposeTileLoader` of the wgrad knob fills dgrad's M-outer `W` tile with 16-byte K runs; `regt_addr_step` decodes each micro-tile's first K position once and steps `k_out` where `kpg` and the slice start are multiples of 8.
 - **AOT rows.** The WMMA tap-outer, dilated tap-outer, halo and register-transpose rows are built only where `CACHE_DGRAD_RDNA4_KERNELS` (`kernels/conv/rdna4_dgrad_kernels.py`) lists them: the kernels that won, or were finalists for, a row of the RDNA4 dgrad benchmark corpus. Every other arch keeps its grid.
+- **RDNA3 (gfx11-generic).** The same rows, plus the register-prefetch tap-outer loop (`regt_prefetch`, gfx11 only), are built only where `CACHE_DGRAD_RDNA3_KERNELS` (`kernels/conv/rdna3_dgrad_kernels.py`) lists them: the kernels that won, or were finalists for, a row of the gfx1100 dgrad benchmark corpus.
 
 ### Step-By-Step Trace (one workgroup)
 

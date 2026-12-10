@@ -368,5 +368,48 @@ class TestRdna3WgradGrid(unittest.TestCase):
         self.assertIsNone(_wgrad_regt_kernels("gfx1250"))
 
 
+class TestRdna3DgradGrid(unittest.TestCase):
+    ARCH = "gfx11-generic"
+
+    def _jobs(self, dtype="fp16"):
+        from kernels.conv.aot_jobs import CACHE_DGRAD_MAX_SUB_GEMMS, _dgrad_jobs
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx(self.ARCH)
+        return list(
+            _dgrad_jobs(self.ARCH, dtype, 32, "wmma", target, CACHE_DGRAD_MAX_SUB_GEMMS)
+        )
+
+    def test_new_rows_are_listed(self):
+        from kernels.conv.aot_jobs import _dgrad_rdna3_key
+        from kernels.conv.rdna3_dgrad_kernels import CACHE_DGRAD_RDNA3_KERNELS
+
+        seen = set()
+        for j in self._jobs():
+            c = j.spec_kwargs
+            if c.get("tap_outer_k") or c.get("reg_transpose"):
+                key = _dgrad_rdna3_key(c, j.caps)
+                self.assertIn(key, CACHE_DGRAD_RDNA3_KERNELS, j.identity.label())
+                seen.add(key)
+        # Every listed kernel is walked (fp16 and bf16 alike).
+        self.assertEqual(seen, set(CACHE_DGRAD_RDNA3_KERNELS))
+        # The register-prefetch rows are tap-outer register-transpose rows.
+        rtp = [k for k in CACHE_DGRAD_RDNA3_KERNELS if k[14]]
+        self.assertTrue(rtp)
+        for k in rtp:
+            self.assertIn(k[10], ("tapk", "tapk_dil"))
+            self.assertTrue(k[11])
+
+    def test_count_jobs_matches_the_walk(self):
+        from kernels.conv.aot_jobs import count_jobs
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx(self.ARCH)
+        self.assertEqual(
+            len(self._jobs("bf16")),
+            count_jobs(dtype="bf16", target=target, directions=("dgrad",)),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
