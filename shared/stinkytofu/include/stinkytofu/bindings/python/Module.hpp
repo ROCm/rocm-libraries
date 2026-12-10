@@ -90,6 +90,7 @@
     X(SubGroup1, int)                             \
     X(WaveGroup0, int)                            \
     X(WaveGroup1, int)                            \
+    X(LocalSplitU, int)                           \
     X(VectorWidthA, int)                          \
     X(VectorWidthB, int)                          \
     X(GlobalReadVectorWidthA, int)                \
@@ -169,6 +170,7 @@
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
     X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
     X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
+    X(SwInstructionPrefetchEntryWindowBytes, int, 0)                                               \
     X(VgprMsbUnusedSlotsDontCare, bool, true)
 
 namespace stinkytofu {
@@ -219,6 +221,13 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
         /// mode applies and the configuration allocates scalars. A pass after
         /// allocation that found SGPRs by the producer's numbering asks this.
         bool sgprsCompacted() const;
+
+        /// Waves in the workgroup, the value GemmTileConfig::NumWaves takes:
+        /// WaveGroup0 * WaveGroup1 * LocalSplitU. Each LocalSplitU slice is its
+        /// own set of MIWaveGroup waves, and they all share the LDS. A LocalSplitU
+        /// that is unset (0) counts as 1. The result is 0 when the wave group is
+        /// unset; it is passed through as 0, not defaulted to 1 (see Backend.cpp).
+        uint32_t numWaves() const;
     };
 
     /**

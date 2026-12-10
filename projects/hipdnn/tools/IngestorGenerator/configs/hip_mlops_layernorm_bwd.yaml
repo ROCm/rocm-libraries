@@ -45,9 +45,49 @@ packs:
   # the entry points after the first by symbol (entryPointKernelDefinition). One kernel per
   # reduction and workgroup size: parallel 0 runs the one-pass sequence, parallel 1 the
   # parallel one, whose partial sums need workspace; local_size, a power of two the kernels'
-  # tree reductions halve, is the workgroup of every launch (256, 512 or 1024 threads).
+  # tree reductions halve, is the workgroup of every launch (64 to 1024 threads).
   - name: layernorm_bwd
     kernels:
+      - name: hip_mlops.layernorm_bwd.one_pass_local64
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 64
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local64
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 64
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.one_pass_local128
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 0
+          local_size: 128
+        priority: 0
+      - name: hip_mlops.layernorm_bwd.parallel_local128
+        kernel_source:
+          kind: embedded_source
+          source_file: kernels/LayernormBwd.cpp
+          entry_point: LayernormBwd
+        metadata:
+          operation: LAYERNORM_BWD
+          parallel: 1
+          local_size: 128
+        priority: 0
       - name: hip_mlops.layernorm_bwd.one_pass_local256
         kernel_source:
           kind: embedded_source

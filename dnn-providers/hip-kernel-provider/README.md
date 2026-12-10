@@ -44,14 +44,14 @@ RMS normalization accepts unary `IDENTITY` in either direction; backward
 passthrough does not require ReLU's second input. Existing tensor/layout and
 graph connectivity requirements still apply.
 
-Batch normalization and RMS normalization share the same activation-mode
-validation for direction, passthrough and supported ReLU parameters.
+Leaky ReLU is **unsupported** in these normalization fusions. For batch
+normalization, a `relu_lower_clip_slope` of `0.0` or `-0.0` has the same effect
+as an unset slope, including when clip bounds are set. RMS normalization
+requires the slope to be unset.
 
-Leaky ReLU is **unsupported** in these normalization fusions: any supplied
-`relu_lower_clip_slope` on a ReLU node (including an explicit zero) is rejected.
-Although the common activation enum names `LEAKY_RELU`, the shared scalar kernels
-do not implement its forward function or gradient, so accepting the slope would
-silently produce incorrect results.
+Batch normalization training and backward statistics recomputation use
+Welford reductions for variance to avoid cancellation when inputs have a large
+mean and a small spread.
 
 Layer normalization supports only a single normalization node, not fused
 pointwise graphs (including `IDENTITY`, ReLU, and leaky ReLU). These restrictions
@@ -135,7 +135,7 @@ You can save a built execution plan to bytes and load it later, in the same proc
 
 ### Supported Engines
 
-Only kernel ingestor engines support saving and loading plans, and only when every kernel of the engine is a single-launch kpack code object. A multi-launch kernel cannot be saved yet, and an engine that declares slots (RFC 0021) does not advertise plan serialization, whatever its kernels are. Every dispatch handler of the engine must also support saving. The kernel ingestor needs a build with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (on by default). A supported engine reports the behavior note `SUPPORTS_EXECUTION_PLAN_SERIALIZATION`. To check the engine of a built plan:
+Only kernel ingestor engines support saving and loading plans, and only when every launch of every kernel of the engine is a kpack code object. Every dispatch handler of the engine must also support saving. A handler for a kernel with several launches (RFC 0017 section 15.1), or one that launches a second kernel from the code object of a one-launch kernel, must also save and restore every launch (`supportsSavingAllLaunches()`, `restoreLaunches` and `SavedKernelCode::launchName`). A plan of an engine that declares slots (RFC 0021) is saved as a multi-kernel plan, one stage for each slot. See RFC 0009 for the opt-in contract and the payload. The kernel ingestor needs a build with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` (on by default). A supported engine reports the behavior note `SUPPORTS_EXECUTION_PLAN_SERIALIZATION`. To check the engine of a built plan:
 
 ```cpp
 #include <algorithm>

@@ -167,11 +167,13 @@ size_t MiopenEngine::getMaxWorkspaceSize(
     initializeMiopenSettings(engineConfig, baseExecutionSettings);
 
     size_t workspaceSize = 0;
+    bool anyApplicable = false;
 
     for(const auto& planBuilder : _planBuilders)
     {
         if(planBuilder->isApplicable(handle, opGraph))
         {
+            anyApplicable = true;
             HipdnnMiopenSettings executionSettings = baseExecutionSettings;
             planBuilder->initializeExecutionSettings(
                 handle, opGraph, engineConfig, executionSettings);
@@ -179,6 +181,13 @@ size_t MiopenEngine::getMaxWorkspaceSize(
                 = std::max(workspaceSize,
                            planBuilder->getMaxWorkspaceSize(handle, opGraph, executionSettings));
         }
+    }
+
+    if(!anyApplicable)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "No MIOpen plan builder is applicable to the graph for engine " + std::to_string(_id));
     }
 
     return workspaceSize;

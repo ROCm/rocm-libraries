@@ -235,6 +235,8 @@ HeuristicDescriptor modelDescriptor(const std::filesystem::path& dir,
     descriptor.score.transform = scoreTransform;
     descriptor.modelArtifactPath = artifact;
     descriptor.baseDir = dir;
+    descriptor.trainedAgainstJson
+        = {{"feature_semantics_revision", heuristics::FEATURE_SEMANTICS_REVISION}};
     return descriptor;
 }
 
@@ -275,7 +277,8 @@ nlohmann::json uhdDocument(const std::string& artifact,
     document["trained_against"]
         = {{"ued", {{"id", "11000000-0000-0000-0000-000000000000"}, {"revision", "1.0"}}},
            {"kmd", {{"id", "12000000-0000-0000-0000-000000000000"}, {"revision", "1.0"}}},
-           {"umd", nlohmann::json::array()}};
+           {"umd", nlohmann::json::array()},
+           {"feature_semantics_revision", heuristics::FEATURE_SEMANTICS_REVISION}};
     return document;
 }
 

@@ -309,6 +309,7 @@ namespace TensileLite
         size_t                  staggerUMapping            = 0;
         int                     streamKAtomic              = 0;
         size_t                  synchronizerSizePerWG      = 0;
+        int                     TDMFuse                    = 0;
         int                     TDMInst                    = 0;
         int                     temporalHintA              = 0;
         int                     temporalHintB              = 0;
@@ -346,10 +347,10 @@ namespace TensileLite
                                    : nonTemporalB;
         }
 
+        // TH 3 is LU (last use, non-temporal) on loads but WB (high-priority temporal, kept dirty) on stores.
         int cacheHintD() const
         {
-            return hasTemporalHint ? (temporalHintD == 1 || temporalHintD == 3 ? 4 : 0)
-                                   : NonTemporalD;
+            return hasTemporalHint ? (temporalHintD == 1 ? 4 : 0) : NonTemporalD;
         }
 
         bool hasDynamicAssignment() const
@@ -904,6 +905,16 @@ namespace TensileLite
                                    uint32_t                            autoGsuVal,
                                    AdaptiveGemmNTAB                    ntab) const;
 
+        // Bit of the gemm_count arg (ArgType is bits 30-31) set for a single call that is a
+        // pure gemm, see pureGemmCall. Only grouped gemm reads the count.
+        static constexpr uint32_t PureGemmArgBit = 1u << 29;
+
+        // True when the kernel's pure-gemm store pass gives this call's result: beta == 0,
+        // null bias and scaleAlphaVec, activation none. Mirrors the kernel's epilogue test
+        // (KernelWriterAssembly.pureGemmEpilogueFlag); false unless the solution has the
+        // pureGemmArgBit capability.
+        bool pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const;
+
         // Common kernel related arguments (e.g. gemm_count, arg type, MT, GSU...)
         template <bool T_Debug, bool Legacy, typename KA>
         void kernelArgs(uint32_t                            gemmCount,
@@ -1041,6 +1052,8 @@ namespace TensileLite
             bool dynamicUnevenParts = false;
             // Kernel takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args (CU-occupancy probe).
             bool occupancyProbe     = false;
+            // Kernel reads bit 29 of the gemm_count arg (PureGemmArgBit) as "pure gemm call".
+            bool pureGemmArgBit     = false;
             bool useUniversalArgs   = true;
             bool useSFC             = false;
         };

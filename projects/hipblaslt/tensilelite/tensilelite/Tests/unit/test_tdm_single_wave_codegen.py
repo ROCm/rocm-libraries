@@ -114,6 +114,11 @@ def test_store_swap_addr_swaps_each_tensor_descriptor(tmp_path):
     assert_assembles(source, name)
     assert re.search(r"\.max_flat_workgroup_size:\s+32\b", source), name
     insts = _instructions(source)
+    # The InitCIterWmma clone of the first iteration jumps into the loop body wherever the schedule cuts it, so
+    # the clone can hold one tensor's swap and not the other's: count the swaps outside the clone.
+    clone = next((i for i, line in enumerate(insts) if line.startswith("label_InitCIterWmma_label_LoopBeginL")), None)
+    if clone is not None:
+        insts = insts[:clone] + insts[insts.index("label_LoopBeginL:"):]
     swaps = {}
     for tc in "AB":
         lds = re.escape("s[sgprtdm%sGroup0+1]" % tc)

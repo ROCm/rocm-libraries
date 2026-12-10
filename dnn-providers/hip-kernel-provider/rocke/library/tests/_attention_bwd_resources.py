@@ -19,8 +19,9 @@ emits IR. Four parts:
 * :func:`evaluate_resource_gate` applies the backward resource rules (scratch
   0, spills 0, arch VGPR and AGPR within their own budgets, occupancy >= 1,
   LDS within the per-arch capacity, q-loop AGPR copies within the model
-  ceiling) and records the LLVM flavor and comgr version the result was
-  produced with. A gate result is valid only on the ``llvm22`` flavor.
+  ceiling) and records the loaded compiler the result was produced with. The
+  rules hold on any compiler; a known exception of one compiler build is a
+  record in ``rocke.tests.pending_lanes`` (:func:`gate_allowances`).
 * :func:`lds_barrier_crossings` compares the LDS bytes between consecutive
   prologue barriers in the LLVM IR and in the ISA: an LDS access the compiler
   moved across a barrier that orders it against other waves shows up there.
@@ -44,21 +45,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-GATE_FLAVOR = "llvm22"
-# The production comgr: the ROCm vintage of the library that compiled the gate's
-# kernels must be this one (torch's bundled comgr on the cluster, pinned by path
-# without importing torch: :func:`pin_production_comgr`). The flavor alone does
-# not say it: a preset ``ROCKE_LLVM_FLAVOR=llvm22`` also reports llvm22 when a
-# process loaded a newer system comgr, whose register allocation differs.
-GATE_COMGR_ROCM = "7.2"
-
-
 # Per-arch register and LDS budgets used by the gate. The CDNA register file is
 # two budgets: at most 256 arch VGPRs and at most 256 AGPRs per wave.
 ARCH_VGPR_BUDGET = 256
 AGPR_BUDGET = 256
-# SGPR trip-wire: the largest SGPR count among the shipped backward instances
-# on the production comgr (the gfx942 d64 atomic-mode instance; the narrow THD
+# SGPR trip-wire: the largest SGPR count among the shipped gfx942 backward
+# instances when it was measured (the d64 atomic-mode instance; the narrow THD
 # tiles are at 102-104). A count above it is not a failure by itself (no
 # spill), but it is recorded as the warning ``sgpr_margin`` so kernarg or ABI
 # growth is looked at before it spills.
@@ -738,113 +730,88 @@ def disassemble(hsaco: bytes, *, arch: str) -> str:
     return _probe_isa_inspect().disassemble_hsaco(bytes(hsaco), mcpu=arch)
 
 
-def pin_production_comgr() -> str | None:
-    """Make the next compile in this process use the production comgr
-    (torch's bundled library, pinned by path) without importing torch; the
-    library conftest already did it for the session. Returns the pinned path
-    (None: nothing to pin, the gate then reads whichever comgr loads)."""
-    from kernels.common.attention_bwd_comgr import ensure_production_comgr
-
-    return ensure_production_comgr()
-
-
-def comgr_version() -> str | None:
-    """``major.minor`` of the loaded comgr library plus its ROCm vintage, if known."""
+def loaded_compiler() -> str | None:
+    """Provenance of the loaded compiler
+    (``rocke.runtime.comgr.loaded_compiler_info().describe()``), None when no
+    COMGR loads."""
     try:
-        import ctypes
+        from rocke.runtime.comgr import loaded_compiler_info
 
-        from rocke.runtime import comgr as _comgr
-
-        lib = _comgr._resolve_lib()
-        major, minor = ctypes.c_size_t(), ctypes.c_size_t()
-        lib.amd_comgr_get_version(ctypes.byref(major), ctypes.byref(minor))
-        rocm = _comgr.resolved_lib_rocm_version()
-        rocm_s = f"{rocm[0]}.{rocm[1]}" if rocm else "unknown"
-        return f"comgr{major.value}.{minor.value}/rocm{rocm_s}"
+        info = loaded_compiler_info()
+        return None if info is None else info.describe()
     except Exception:  # noqa: BLE001 - recorded as unknown, never fatal
         return None
 
 
-def comgr_is_production(comgr: str | None) -> bool:
-    """True for a :func:`comgr_version` string of the production ROCm vintage."""
-    return bool(comgr) and comgr.rsplit("/rocm", 1)[-1] == GATE_COMGR_ROCM
-
-
 def current_flavor() -> str:
-    try:
-        from rocke.core.lower_llvm import _detect_llvm_flavor
+    """The LLVM flavor the lowering here uses, for the record
+    (``kernels.common.attention_bwd_cache.compile_flavor``: ``ROCKE_LLVM_FLAVOR``,
+    else the measured flavor of the loaded compiler)."""
+    from kernels.common.attention_bwd_cache import compile_flavor
 
-        return _detect_llvm_flavor()
-    except Exception:  # noqa: BLE001
-        return os.environ.get("ROCKE_LLVM_FLAVOR", "unknown")
-
-
-def comgr_targets() -> frozenset[str] | None:
-    """The processors (``gfx950``, ...) the loaded comgr library has an ISA
-    for (None: the library cannot be asked)."""
-    try:
-        import ctypes
-
-        from rocke.runtime import comgr as _comgr
-
-        lib = _comgr._resolve_lib()
-        count = ctypes.c_size_t()
-        if lib.amd_comgr_get_isa_count(ctypes.byref(count)) != 0:
-            return None
-        out = set()
-        for i in range(count.value):
-            name = ctypes.c_char_p()
-            if lib.amd_comgr_get_isa_name(ctypes.c_size_t(i), ctypes.byref(name)):
-                return None
-            out.add(name.value.decode().rsplit("-", 1)[-1].split(":")[0])
-        return frozenset(out)
-    except Exception:  # noqa: BLE001 - unknown, never fatal
-        return None
+    return compile_flavor()
 
 
-def gate_toolchain_gap(arch: str) -> str | None:
-    """Why the loaded toolchain is not the gate's for ``arch`` (None: it is:
-    the ``GATE_FLAVOR`` flavor and the production comgr, with a target for
-    ``arch``)."""
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR:
-        return f"flavor {flavor}"
-    if not comgr_is_production(comgr):
-        return f"comgr {comgr}"
-    targets = comgr_targets()
-    if targets is not None and arch not in targets:
-        return f"comgr {comgr} has no {arch} target"
-    return None
+def require_gate_tools(arch: str) -> None:
+    """Skip the calling resource-gate test before it builds anything, unless
+    ``llvm-objdump`` is found and the loaded COMGR targets ``arch``; fail
+    instead under ``ROCKE_REQUIRE_COMPILER_TOOLS=1``."""
+    from rocke.tests.comgr import require_comgr_target
+    from rocke.tests.compiler_tools import require_tools_or_skip
+
+    if find_objdump() is None:
+        require_tools_or_skip(
+            "llvm-objdump not found (needed for the resource gate's ISA rules)"
+        )
+    require_comgr_target(arch)
+
+
+def gate_allowances(path: str, resources: "KernelResources") -> frozenset[str]:
+    """The gate failures the test file ``path`` (relative to the rocke
+    directory) allows the kernel of ``resources`` on the loaded compiler:
+    ``scratch`` and ``vgpr_spill`` when its scratch is within the registry's
+    measured bytes for it, ``sgpr_spill`` when its spilled SGPRs are within the
+    measured count (``rocke.tests.pending_lanes``)."""
+    from rocke.tests.comgr import loaded_compiler_build
+    from rocke.tests.pending_lanes import measured_budget
+
+    budget = measured_budget(path, resources.name, loaded_compiler_build())
+    out = set()
+    if budget is not None:
+        if 0 < resources.scratch_bytes <= budget.scratch_bytes:
+            out |= {"scratch", "vgpr_spill"}
+        if 0 < resources.sgpr_spill <= budget.sgpr_spills:
+            out.add("sgpr_spill")
+    return frozenset(out)
+
+
+def gate_findings(result: "ResourceGateResult", test_file: str) -> tuple[str, ...]:
+    """The failures of ``result`` the registry does not allow its kernel in
+    the library test file ``test_file`` (the test's ``__file__``)."""
+    here = Path(__file__).resolve().parent
+    rel = Path(test_file).resolve().relative_to(here).as_posix()
+    return result.unallowed(gate_allowances(f"library/tests/{rel}", result.resources))
 
 
 def compile_or_skip(kernel: Any, *, arch: str, **kw: Any) -> Any:
     """``compile_kernel(kernel, arch=arch, **kw)`` for a test that compiles.
 
-    A loaded compiler that does not accept a ``-mllvm`` option the kernel
+    A COMGR that does not load or cannot target ``arch`` first takes the
+    compiler-tool policy (``rocke.tests.comgr.require_comgr_target``). A
+    loaded compiler that does not accept a ``-mllvm`` option the kernel
     needs is handled by the shared compile-test policy
     (:func:`~._compiler_test_utils.skip_where_compiler_refuses_option`): the
     test skips, or fails under ``ROCKE_REQUIRE_COMPILER_TOOLS=1``. Any other
-    compile error skips the test only where the loaded toolchain is not the
-    gate's (:func:`gate_toolchain_gap`). On the gate's toolchain (the
-    production comgr, ``llvm22``) a kernel the validator admits must compile,
-    so the error is raised and fails the test.
+    compile error of a kernel the validator admits fails the test.
     """
-    import pytest
     from rocke.helpers.compile import compile_kernel
-    from rocke.runtime import CompilerOptionNotAccepted
+    from rocke.tests.comgr import require_comgr_target
 
     from ._compiler_test_utils import skip_where_compiler_refuses_option
 
+    require_comgr_target(arch)
     with skip_where_compiler_refuses_option():
-        try:
-            return compile_kernel(kernel, arch=arch, **kw)
-        except CompilerOptionNotAccepted:
-            raise  # a fact about the host's compiler: the shared policy decides
-        except Exception as exc:  # noqa: BLE001 - a defect unless the toolchain differs
-            gap = gate_toolchain_gap(arch)
-            if gap is None:
-                raise
-            pytest.skip(f"comgr cannot compile for {arch} ({gap}): {exc}")
+        return compile_kernel(kernel, arch=arch, **kw)
 
 
 # --------------------------------------------------------------------------- gate
@@ -856,24 +823,14 @@ class ResourceGateResult:
     copy_ceiling: AgprCopies | None
     failures: tuple[str, ...]
     flavor: str
-    comgr: str | None
+    comgr: str | None  # the loaded compiler (:func:`loaded_compiler`)
     warnings: tuple[str, ...] = ()
     loops: tuple[dict, ...] = ()  # per matrix loop: copies and MFMA dst classes
 
-    @property
-    def matches_reference_toolchain(self) -> bool:
-        """Whether this result uses the historical resource-table toolchain."""
-        return self.flavor == GATE_FLAVOR and comgr_is_production(self.comgr)
-
-    @property
-    def valid(self) -> bool:
-        """Compatibility name for historical resource-table qualification."""
-        return self.matches_reference_toolchain
-
-    @property
-    def passes_reference_policy(self) -> bool:
-        """Whether resource checks pass on the historical reference toolchain."""
-        return self.matches_reference_toolchain and not self.failures
+    def unallowed(self, allowed: Iterable[str] = ()) -> tuple[str, ...]:
+        """The failures not in ``allowed`` (:func:`gate_allowances`)."""
+        allowed = frozenset(allowed)
+        return tuple(f for f in self.failures if f not in allowed)
 
     def record(self) -> dict:
         return {
@@ -893,7 +850,6 @@ class ResourceGateResult:
             "loops": [dict(x) for x in self.loops],
             "flavor": self.flavor,
             "comgr": self.comgr,
-            "matches_reference_toolchain": self.matches_reference_toolchain,
         }
 
 
@@ -1000,7 +956,7 @@ def evaluate_resource_gate(
         copy_ceiling=ceiling,
         failures=tuple(fails),
         flavor=flavor if flavor is not None else current_flavor(),
-        comgr=comgr if comgr is not None else comgr_version(),
+        comgr=comgr if comgr is not None else loaded_compiler(),
         warnings=tuple(warns),
         loops=tuple(loop_records),
     )

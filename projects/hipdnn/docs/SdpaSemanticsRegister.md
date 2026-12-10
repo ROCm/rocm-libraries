@@ -451,10 +451,24 @@ batch when `seq_len_q/kv` are set).
   would relax the rule for inputs only.
 - **Engines:** the FlyDSL packed prefill engines (RDNA prefill, aiw, CDNA generic) address each batch at its origin
   for its length, origins in any order and with gaps, and write no element outside a batch; they serve
-  token-major INT32 tables and lengths at batch stride 1, and decline INT64 tables, other batch strides,
-  element-unit offsets and head-major packing (hip-kernel-provider `flydsl/COVERAGE.md` §5.9, §7.10; SEM-028).
+  token-major and head-major (`sequenceStride >= headDim`) INT32 tables and lengths at batch stride 1, and decline
+  INT64 tables, other batch strides, element-unit offsets and overlapping sequence strides (`sequenceStride < headDim`)
+  (hip-kernel-provider `flydsl/COVERAGE.md` §5.9, §7.10; SEM-028).
   That holds for a valid table: the caller must keep each origin plus its length inside the allocation, with no
-  two batches overlapping. The engines never read the table values on the host, so this is not checked.
+  two batches overlapping, and must provide aligned sequence starts: each `offset[b] * multiplier` keeps the
+  tensor's declared alignment (16 bytes by default), matching `cudnn-frontend` develop (`docs/operations/Attention.md`,
+  after v1.33.0). The engines never read the table values on the host, so none of this is checked; a violation is
+  undefined (wrong results without an error, or a fault). For head-major packed Q/K/V/O, the caller must also keep
+  `head_stride >= total_tokens * seq_stride` (since total tokens live on device, the full bound is not checked on the
+  host, mirroring the head-major LSE precondition; when `B > 1` and `S == 1`, the host overlap check steps `SEQ_AXIS`
+  as extent 2, so `H > 1` operands still require `head_stride >= D + seq_stride`, or `head_stride >= 1 + seq_stride`
+  for packed LSE, even if runtime `total_tokens <= 1`). When a packed operand has no per-batch length tensor
+  head-pad copy keeps the caller's token table and sizes its workspace for `B * S` tokens; the caller must keep
+  `ragged_offset[b] + len[b] <= B * S` (in tokens) for every batch `b` (out-of-range origins are undefined behavior).
+  The FlyDSL SDPA backward engines serve any
+  `ragged_offset_multiplier` >= 1 under that precondition (multiplier > 1 is a hipDNN extension); the forward engines
+  serve only a multiplier equal to the sequence stride (see
+  [KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-ragged-offsets-in-element-units)).
   The ASM SDPA forward engine (gfx942, gfx950; AITER group mode) serves ragged Q, K, V and O whose offsets are in
   token units (multiplier equal to the sequence stride), Q and O on one INT32 `[B+1, 1, 1, 1]` table and K and V on
   another, with an optional stats tensor laid out as AITER's `[H, total_q]` LSE (ragged on the Q/O table, sequence
@@ -523,7 +537,10 @@ batch when `seq_len_q/kv` are set).
   `seq_len_q = diff(offsets)`) has the same meaning and result.
 - **Engines:** the FlyDSL RDNA prefill (gfx11, gfx12), aiw (gfx12) and CDNA generic prefill engines serve the
   packed form, K's sequences at origins in any order (SEM-026); a dense K/V beside the ragged Q declines there
-  (the references serve it).
+  (the references serve it). When Q/O's head dimension is not divisible by 8, Q/O has no `seq_len_q`, so the
+  FlyDSL head-pad copy keeps Q's token table and sizes its workspace for `B * S` tokens; the caller must keep
+  `ragged_offset[b] + len[b] <= B * S` (in tokens) for every batch `b` (out-of-range origins are undefined behavior;
+  SEM-026).
 - **Conversion:** `cu_seqlens_q` / `query_start_loc` becomes Q's (and O's, the LSE's) ragged offset; `cu_seqlens_k`
   K's and V's; `seqused_k` / `seq_lens` becomes `seq_len_kv` `[B, 1, 1, 1]`. All views, no copy.
 

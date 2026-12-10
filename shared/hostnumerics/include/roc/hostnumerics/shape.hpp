@@ -10,8 +10,6 @@
 #include <limits>
 #include <optional>
 #include <ranges>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/permutation.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -19,7 +17,40 @@
 #include <utility>
 #include <vector>
 
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+
 namespace roc::hostnumerics {
+namespace detail {
+inline void validateShapeOrder(const Permutation& order, size_t rank) {
+    if (order.size() != rank)
+        throw std::runtime_error("Tensor index order rank " + std::to_string(order.size()) +
+                                 " does not match shape rank " + std::to_string(rank) + ".");
+}
+
+inline void validateLogicalIndex(size_t index, size_t elementCount) {
+    if (index >= elementCount)
+        throw std::runtime_error("Tensor logical index " + std::to_string(index) +
+                                 " is outside [0, " + std::to_string(elementCount) + ").");
+}
+
+inline void validateCoordinateSelection(const IndexRange& range, const Permutation& order,
+                                        size_t rank, size_t elementCount) {
+    validateShapeOrder(order, rank);
+    if (range.stop() > elementCount)
+        throw std::runtime_error("Index range stop " + std::to_string(range.stop()) +
+                                 " exceeds the element count " + std::to_string(elementCount) +
+                                 ".");
+}
+
+template <typename Indices>
+void validateCoordinateSelection(const Indices& indices, const Permutation& order, size_t rank,
+                                 size_t elementCount) {
+    validateShapeOrder(order, rank);
+    for (size_t index : indices) validateLogicalIndex(index, elementCount);
+}
+}  // namespace detail
+
 // A Shape traversal callback, taking (flat index, coordinates) or only
 // (coordinates). The two-argument form is used when both are available.
 template <typename Function>
@@ -128,7 +159,8 @@ class Shape {
     // original axis order: Shape{2, 3, 5}.coordinates(27, (1, 2, 0)) is (1, 2, 3).
     // The index must lie in [0, elementCount()).
     std::vector<size_t> coordinates(size_t index, const Permutation& order) const {
-        validateCoordinates(index, order);
+        detail::validateShapeOrder(order, rank());
+        detail::validateLogicalIndex(index, elementCount());
         std::vector<size_t> result(rank());
         computeCoordinates(index, order, result);
         return result;
@@ -155,11 +187,7 @@ class Shape {
     template <CoordinateVisitor Function>
     void forEachCoordinate(const IndexRange& range, const Permutation& order,
                            Function&& function) const {
-        validateOrder(order);
-        if (range.stop() > elementCount())
-            throw std::runtime_error("Index range stop " + std::to_string(range.stop()) +
-                                     " exceeds the element count " +
-                                     std::to_string(elementCount()) + ".");
+        detail::validateCoordinateSelection(range, order, rank(), elementCount());
         const size_t count = range.count();
         if (count == 0) return;
         std::vector<size_t> coordinates(rank());
@@ -187,12 +215,7 @@ class Shape {
                  std::same_as<std::ranges::range_value_t<const Indices>, size_t>
     void forEachCoordinate(const Indices& indices, const Permutation& order,
                            Function&& function) const {
-        validateOrder(order);
-        for (size_t index : indices)
-            if (index >= elementCount())
-                throw std::runtime_error("Tensor logical index " + std::to_string(index) +
-                                         " is outside [0, " + std::to_string(elementCount()) +
-                                         ").");
+        detail::validateCoordinateSelection(indices, order, rank(), elementCount());
         std::vector<size_t> coordinates(rank());
         for (size_t index : indices) {
             computeCoordinates(index, order, coordinates);
@@ -237,14 +260,8 @@ class Shape {
         for (size_t axis : axes) validateDimension(axis);
     }
 
-    void validateOrder(const Permutation& order) const {
-        if (order.size() != rank())
-            throw std::runtime_error("Tensor index order rank " + std::to_string(order.size()) +
-                                     " does not match shape rank " + std::to_string(rank()) + ".");
-    }
-
     void validateLinearIndex(std::span<const size_t> indices, const Permutation& order) const {
-        validateOrder(order);
+        detail::validateShapeOrder(order, rank());
         if (indices.size() != rank())
             throw std::runtime_error("Tensor coordinate rank " + std::to_string(indices.size()) +
                                      " does not match shape rank " + std::to_string(rank()) + ".");
@@ -254,13 +271,6 @@ class Shape {
                                          " in dimension " + std::to_string(axis) +
                                          " is outside [0, " + std::to_string(m_dimensions[axis]) +
                                          ").");
-    }
-
-    void validateCoordinates(size_t index, const Permutation& order) const {
-        validateOrder(order);
-        if (index >= elementCount())
-            throw std::runtime_error("Tensor logical index " + std::to_string(index) +
-                                     " is outside [0, " + std::to_string(elementCount()) + ").");
     }
 
     size_t computeLinearIndex(std::span<const size_t> indices,
