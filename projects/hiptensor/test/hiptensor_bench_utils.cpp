@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -86,6 +87,56 @@ namespace hiptensor
             std::replace(info.kernelName.begin(), info.kernelName.end(), ',', ';');
             std::replace(info.kernelName.begin(), info.kernelName.end(), '\n', ' ');
             return info;
+        }
+
+        void readPlanCache(hiptensorHandle_t handle)
+        {
+            auto const& fileName = planCacheFile();
+            if(fileName.empty() || handle == nullptr)
+            {
+                return;
+            }
+            auto            status = HIPTENSOR_STATUS_SUCCESS;
+            std::error_code error;
+            if(std::filesystem::exists(fileName, error))
+            {
+                uint32_t lines = 0;
+                status = hiptensorHandleReadPlanCacheFromFile(handle, fileName.c_str(), &lines);
+            }
+            // After the read, which sets the capacity the file was written with
+            if(status == HIPTENSOR_STATUS_SUCCESS)
+            {
+                status = hiptensorHandleResizePlanCache(handle, kBenchPlanCacheLines);
+            }
+            if(status != HIPTENSOR_STATUS_SUCCESS)
+            {
+                std::cerr << "hipTensor test: cannot read the plan cache file " << fileName << ": "
+                          << hiptensorGetErrorString(status) << std::endl;
+            }
+        }
+
+        void writePlanCache(hiptensorHandle_t handle)
+        {
+            auto const& fileName = planCacheFile();
+            if(fileName.empty() || handle == nullptr)
+            {
+                return;
+            }
+            // Written to a temporary file then renamed, so an interrupted run leaves no partial
+            // file
+            auto const      temporary = fileName + ".tmp";
+            auto            status = hiptensorHandleWritePlanCacheToFile(handle, temporary.c_str());
+            std::error_code error;
+            if(status == HIPTENSOR_STATUS_SUCCESS && std::filesystem::exists(temporary, error))
+            {
+                std::filesystem::rename(temporary, fileName, error);
+                status = error ? HIPTENSOR_STATUS_IO_ERROR : status;
+            }
+            if(status != HIPTENSOR_STATUS_SUCCESS)
+            {
+                std::cerr << "hipTensor test: cannot write the plan cache file " << fileName << ": "
+                          << hiptensorGetErrorString(status) << std::endl;
+            }
         }
 
         hiptensorStatus_t createPlanTimed(hiptensorHandle_t                    handle,

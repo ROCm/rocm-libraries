@@ -26,6 +26,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <cstdint>
 
 namespace hiptensor
@@ -48,5 +50,10 @@ namespace hiptensor
         uint64_t flushBatchCount();
         uint64_t flushMemorySize();
         void     setFlush(uint64_t batchCount, uint64_t memorySize);
+
+        // Plan cache file (--plan_cache_file, default none): see readPlanCache() and
+        // writePlanCache() in hiptensor_bench_utils.hpp.
+        std::string const& planCacheFile();
+        void               setPlanCacheFile(std::string const& fileName);
     }
 }
