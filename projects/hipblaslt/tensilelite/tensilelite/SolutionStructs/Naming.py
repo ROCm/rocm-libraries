@@ -199,7 +199,28 @@ _CLS_PREFIX = getParameterNameAbbreviation("CompactLoopStore")
 _CLS_TOKEN = re.compile(rf"(^|_){_CLS_PREFIX}[01](?=_|$)")
 
 
-def _withLiveCompactLoopStore(name: str, state) -> str:
+def _insertCompactLoopStoreToken(name: str, token: str, state, requiredParameters) -> str:
+  """Put token where a fresh derivation would, so one kernel has one name.
+
+  Parameter tokens follow sorted(requiredParameters). Insert before the token of
+  the first parameter that sorts after CompactLoopStore and is in the stamp.
+  A stamp that holds none of them gets the token at the end.
+  """
+  for key in sorted(requiredParameters):
+    if key <= "CompactLoopStore" or key == "CustomKernel" or key not in state:
+      continue
+    follower = _getParameterToken(key, state[key])
+    match = re.search(rf"_{re.escape(follower)}(?=_|$)", name)
+    if match:
+      return name[:match.start()] + "_" + token + name[match.start():]
+  return name + "_" + token
+
+
+def _getParameterToken(key, value) -> str:
+  return f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, value)}'
+
+
+def _withLiveCompactLoopStore(name: str, state, requiredParameters) -> str:
   """Overlay the live CompactLoopStore onto a generated kernel's stamped symbol.
 
   The name key itself stays: CustomKernel.FromOriginalState requires it.
@@ -212,7 +233,7 @@ def _withLiveCompactLoopStore(name: str, state) -> str:
   if _CLS_TOKEN.search(name):
     return _CLS_TOKEN.sub(lambda m: m.group(1) + token, name, count=1)
   if live != "0":
-    return name + "_" + token
+    return _insertCompactLoopStoreToken(name, token, state, requiredParameters)
   return name
 
 
@@ -230,7 +251,7 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
   if isinstance(ck, dict) and ck.get("name") and (not generated or ignoreInternalArgs):
     name = ck["name"]
     if generated:
-      name = _withLiveCompactLoopStore(name, state)
+      name = _withLiveCompactLoopStore(name, state, requiredParameters)
     return name
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]

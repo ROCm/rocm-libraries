@@ -175,7 +175,8 @@ def test_generated_kernel_name_tracks_compact_loop_store(make_state):
     assert off["CustomKernel"]["name"] == stamp
     assert on["CustomKernel"]["name"] == stamp
 
-    # A stamp from before the token existed still has to show CLS when it is on.
+    # A stamp from before the token existed still has to show CLS when it is on,
+    # in the place a fresh derivation puts it, so one kernel has one name.
     legacy = "Cijk_example_MT64x64x16_ISA950"
     legacy_on = make_state(CompactLoopStore=True, CustomKernel={"name": legacy, "generated": True})
     legacy_off = make_state(CompactLoopStore=False, CustomKernel={"name": legacy, "generated": True})
@@ -185,6 +186,32 @@ def test_generated_kernel_name_tracks_compact_loop_store(make_state):
     # Handwritten names are not parameter encodings; a CLS substring stays put.
     hand = make_state(CompactLoopStore=True, CustomKernel={"name": stamp})
     assert N.getKernelNameMin(hand, splitGSU=False) == stamp
+
+
+def test_legacy_stamp_gets_compact_loop_store_in_sorted_position(make_state):
+    # Parameters are named in sorted key order, so CLS sits between
+    # ClusterLocalRead and ConvertAfterDS. A stamp from before the token
+    # must end up with the name a fresh derivation gives the same kernel.
+    params = dict(
+        BufferLoad=True,
+        ClusterLocalRead=1,
+        ConvertAfterDS=False,
+        DirectToLdsA=False,
+        ISA=(9, 5, 0),
+        CompactLoopStore=True,
+    )
+    fresh = N.getKernelNameMin(make_state(**params), splitGSU=False)
+    tokens = fresh.split("_")
+    assert tokens[tokens.index("CLS1") - 1] == "CLR1"
+    assert tokens[tokens.index("CLS1") + 1] == "CADS0"
+
+    legacy = "_".join(t for t in tokens if t != "CLS1")
+    stamped = make_state(**params, CustomKernel={"name": legacy, "generated": True})
+    assert N.getKernelNameMin(stamped, splitGSU=False) == fresh
+
+    # Without any later-sorting token in the stamp it goes at the end.
+    bare = make_state(CompactLoopStore=True, CustomKernel={"name": "Cijk_bare", "generated": True})
+    assert N.getKernelNameMin(bare, splitGSU=False) == "Cijk_bare_CLS1"
 
 
 def test_name_with_thread_tile_no_matrix_inst(make_state, snapshot):
