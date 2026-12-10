@@ -14,7 +14,6 @@ rocBLAS documentation is available at
 * Fix the clocks that `rocblas-bench` reports with `ROCBLAS_BENCH_FREQ` and `ROCBLAS_BENCH_FREQ_ALL` for functions other than GEMM. Only the GEMM benchmarks sampled the clocks, so every other function reported the clocks of the previous GEMM run, or zero. The clocks are now sampled during the timed calls of every function.
 * Fix the time `rocblas-bench` reports for `scal` and `copy`, including batched and strided-batched forms, and for `hpmv_batched` and `spmv_batched`. With the default event-based timing, their timer start and stop calls were not paired, so `scal` and `copy` reported a negative time.
 * Fix `rocblas-bench` with `ROCBLAS_BENCH_FREQ` failing with `--parallel_devices`, and failing on platforms where AMD SMI cannot report PCI IDs, such as WSL. Each benchmark thread now samples its own device, and a device that cannot be matched by PCI ID falls back to the AMD SMI processor with the same index, with a warning.
-* Fix `rocblas-test` failing `logging_kernel_select_no_hipblaslt` on GPU architectures in `ROCBLAS_TENSILE_ARCH_SKIPLIST`, such as `gfx1250-strict`. The test expected a Tensile kernel even though rocBLAS uses the source GEMM kernels on those architectures by design. It now also accepts the source kernel when it is reported as a fallback from Tensile, and is renamed from `kernel_select_tensile` to `kernel_select_non_hipblaslt`.
 
 ## (Unreleased) rocBLAS 5.9.0
 
