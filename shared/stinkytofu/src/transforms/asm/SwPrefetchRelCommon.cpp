@@ -331,7 +331,7 @@ bool isCfgBackEdge(BasicBlock* pred, BasicBlock* succ,
 void walkBlockLayoutAndPostCp(BasicBlock& bb, int64_t blockGlobalByteOffset,
                               std::unordered_map<std::string, int64_t>& labelOff,
                               const std::unordered_map<std::string, int64_t>* asmSetSymbols,
-                              std::unordered_map<StinkyInstruction*, int64_t>& layoutGlobal,
+                              std::unordered_map<StinkyInstruction*, int64_t>* layoutGlobal,
                               int64_t& blockLocalBytes, int64_t& blockLocalBytesPostCp,
                               int64_t& firstPostCpLayoutByte) {
     blockLocalBytes = 0;
@@ -361,7 +361,7 @@ void walkBlockLayoutAndPostCp(BasicBlock& bb, int64_t blockGlobalByteOffset,
         const int literalExtra = getLiteralExtraBytes(inst, &labelOff, layoutBefore, asmSetSymbols);
         const int instBytes = baseSize + literalExtra;
 
-        layoutGlobal[&inst] = layoutBefore;
+        if (layoutGlobal != nullptr) (*layoutGlobal)[&inst] = layoutBefore;
         const int64_t postCpInsn = postCpBytesForInstructionSpan(layoutBefore, instBytes);
         if (postCpInsn > 0 && firstPostCpLayoutByte == kSwPrefetchNoPerBbGridAnchor) {
             // First byte of this insn that lies in the post-CP zone (clamped to P(0)). This is the
@@ -1383,7 +1383,9 @@ int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t window
     constexpr int64_t kLineBytes = 128;
     constexpr int64_t kHintLines = kSwPrefetchSpacingBytes / kLineBytes;
     SwPrefetchRelPhase1Accum kernelSize;
-    computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, kernelSize, nullptr, debugPassTag);
+    computeSwPrefetchRelPhase1Accum(func, asmSetSymbols, kernelSize, nullptr, debugPassTag,
+                                    /*phase2UsesPerBbAnchorGrid=*/false,
+                                    /*recordLayoutGlobal=*/false);
     const int64_t lines =
         std::min(windowBytes / kLineBytes, kernelSize.totalLayoutBytes / kLineBytes);
     if (lines <= 0) return 0;
@@ -1464,7 +1466,8 @@ int insertSwPrefetchEntryWindow(Function& func, GfxArchID archId, int64_t window
 void computeSwPrefetchRelPhase1Accum(Function& func,
                                      const std::unordered_map<std::string, int64_t>* asmSetSymbols,
                                      SwPrefetchRelPhase1Accum& out, std::ostream* dbgOut,
-                                     const char* debugPassTag, bool phase2UsesPerBbAnchorGrid) {
+                                     const char* debugPassTag, bool phase2UsesPerBbAnchorGrid,
+                                     bool recordLayoutGlobal) {
     const char* tag =
         debugPassTag != nullptr ? debugPassTag : "SwInstructionPrefetchRelDynamicPass";
 
@@ -1485,8 +1488,9 @@ void computeSwPrefetchRelPhase1Accum(Function& func,
         int64_t localBytes = 0;
         int64_t localPostCp = 0;
         int64_t firstPostCp = kSwPrefetchNoPerBbGridAnchor;
-        walkBlockLayoutAndPostCp(bb, layoutBase, labelOff, asmSetSymbols, out.layoutGlobal,
-                                 localBytes, localPostCp, firstPostCp);
+        walkBlockLayoutAndPostCp(bb, layoutBase, labelOff, asmSetSymbols,
+                                 recordLayoutGlobal ? &out.layoutGlobal : nullptr, localBytes,
+                                 localPostCp, firstPostCp);
         out.blockLocalBytes[&bb] = localBytes;
         out.blockLocalBytesPostCp[&bb] = localPostCp;
         out.firstPostCpLayoutByte[&bb] = firstPostCp;

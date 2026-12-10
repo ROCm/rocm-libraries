@@ -215,6 +215,19 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest, Phase1Accum_LayoutGlobalPerInstr
         EXPECT_EQ(found->second, expectedOffset);
         expectedOffset += getEffectiveBaseSizeInBytes(inst);
     }
+
+    SwPrefetchRelPhase1Accum phase1NoMap;
+    computeSwPrefetchRelPhase1Accum(*func, nullptr, phase1NoMap, nullptr,
+                                    "SwInstructionPrefetchRelDynamicPass", false,
+                                    /*recordLayoutGlobal=*/false);
+    EXPECT_TRUE(phase1NoMap.layoutGlobal.empty());
+    EXPECT_EQ(phase1NoMap.totalLayoutBytes, phase1.totalLayoutBytes);
+    EXPECT_EQ(phase1NoMap.layoutStart[bb], phase1.layoutStart[bb]);
+    EXPECT_EQ(phase1NoMap.blockLocalBytes[bb], phase1.blockLocalBytes[bb]);
+    EXPECT_EQ(phase1NoMap.blockLocalBytesPostCp[bb], phase1.blockLocalBytesPostCp[bb]);
+    EXPECT_EQ(phase1NoMap.firstPostCpLayoutByte[bb], phase1.firstPostCpLayoutByte[bb]);
+    EXPECT_EQ(phase1NoMap.accumByte[bb], phase1.accumByte[bb]);
+    EXPECT_EQ(phase1NoMap.accumExit[bb], phase1.accumExit[bb]);
 }
 
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, ExactP0End_NoPrefetchInserted) {
