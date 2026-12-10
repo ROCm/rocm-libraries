@@ -56,10 +56,13 @@ const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* LayernormFwdParams
     return _mean;
 }
 
-std::vector<KernelLaunchShape>
-    layernormFwdLaunchShapes(int64_t outerSize, int64_t stride, int64_t localSize)
+std::vector<KernelLaunchShape> layernormFwdLaunchShapes(int64_t outerSize,
+                                                        int64_t innerSize,
+                                                        int64_t stride,
+                                                        int64_t localSize)
 {
-    return {{"LayernormFwd", outerSize * stride, localSize}};
+    const auto block = rowBlockShape(innerSize, stride, localSize);
+    return {{"LayernormFwd", outerSize * stride / block.y, block.x * block.y}};
 }
 
 namespace
@@ -74,16 +77,18 @@ ProblemDescription fwdProblem(const LayernormFwdParams& params)
 
 } // namespace
 
-LayernormFwdConfig defaultLayernormFwdConfig()
+LayernormFwdConfig defaultLayernormFwdConfig(const LayernormFwdParams& params)
 {
-    return {LayernormFwdParams::LOCAL_SIZE};
+    const auto problem = fwdProblem(params);
+    return {defaultFwdLocalSize(problem.innerSize(), problem.stride())};
 }
 
 std::vector<KernelLaunchShape> layernormFwdLaunchShapes(const LayernormFwdParams& params,
                                                         const LayernormFwdConfig& config)
 {
     const auto problem = fwdProblem(params);
-    return layernormFwdLaunchShapes(problem.outerSize(), problem.stride(), config.localSize);
+    return layernormFwdLaunchShapes(
+        problem.outerSize(), problem.innerSize(), problem.stride(), config.localSize);
 }
 
 LayernormKernelBuild buildLayernormFwdKernel(const LayernormFwdParams& params,
@@ -105,13 +110,13 @@ LayernormKernelBuild buildLayernormFwdKernel(const LayernormFwdParams& params,
     const int64_t innerSize = problem.innerSize();
     const int64_t stride = problem.stride();
 
-    const auto shapes = layernormFwdLaunchShapes(outerSize, stride, config.localSize);
+    const auto shapes = layernormFwdLaunchShapes(outerSize, innerSize, stride, config.localSize);
     for(const auto& shape : shapes)
     {
         checkLaunchFitsThreadLimit(shape);
     }
 
-    const int64_t xlocalsize = shapes[0].threadsPerBlock;
+    const auto block = rowBlockShape(innerSize, stride, config.localSize);
     const int64_t xgridsize = shapes[0].blocks;
 
     // Determine input/output data type configuration
@@ -130,7 +135,9 @@ LayernormKernelBuild buildLayernormFwdKernel(const LayernormFwdParams& params,
     options.add("HIP_PLUGIN_LAYERNORM_OUTER_SIZE", outerSize);
     options.add("HIP_PLUGIN_LAYERNORM_INNER_SIZE", innerSize);
     options.add("HIP_PLUGIN_LAYERNORM_STRIDE", stride);
-    options.add("HIP_PLUGIN_LAYERNORM_LOCAL_SIZE", xlocalsize);
+    options.add("HIP_PLUGIN_LAYERNORM_LOCAL_SIZE", block.x);
+    options.add("HIP_PLUGIN_LAYERNORM_BLOCK_Y", block.y);
+    options.add("HIP_PLUGIN_LAYERNORM_VEC_SIZE", rowVectorSize(innerSize, stride));
     options.add("HIP_PLUGIN_LAYERNORM_INPUT_TYPE", inputTypeString);
     options.add("HIP_PLUGIN_LAYERNORM_OUTPUT_TYPE", outputTypeString);
     options.add("HIP_PLUGIN_LAYERNORM_SCALE_BIAS_TYPE", scaleBiasTypeString);
@@ -138,8 +145,9 @@ LayernormKernelBuild buildLayernormFwdKernel(const LayernormFwdParams& params,
 
     return {std::move(options),
             {{"LayernormFwd",
-              static_cast<unsigned int>(xlocalsize),
-              static_cast<unsigned int>(xgridsize)}}};
+              static_cast<unsigned int>(block.x),
+              static_cast<unsigned int>(xgridsize),
+              static_cast<unsigned int>(block.y)}}};
 }
 
 } // namespace hip_kernel_provider::layernorm

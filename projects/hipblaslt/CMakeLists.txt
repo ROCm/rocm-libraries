@@ -58,6 +58,8 @@ if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 endif()
 
 option(HIPBLASLT_ENABLE_DEVICE "Build hipBLASLt device libraries." ON)
+option(HIPBLASLT_PREPARE_TENSILELITE_GENERATOR "Prepare a packaged generator for other consumers." OFF)
+set(TENSILELITE_GENERATOR_WHEEL "" CACHE FILEPATH "Explicit TensileLite generator wheel (empty builds locally).")
 option(HIPBLASLT_ENABLE_EXTOPS "Build hipBLASLt ExtOp device libraries." ON)
 option(HIPBLASLT_ENABLE_MATRIX_TRANSFORM "Build hipBLASLt MatrixTransform device library." ON)
 option(HIPBLASLT_ENABLE_CLIENT "Build hipBLASLt client apps." ON)
@@ -65,6 +67,7 @@ option(HIPBLASLT_ENABLE_HOST "Build hipBLASLt host library." ON)
 option(HIPBLASLT_BUILD_SHARED_LIBS "Build the hipBLASLt library as shared vs static." ON)
 option(TENSILELITE_BUILD_SHARED_LIBS "Build the TensileLite host library as shared vs static." ON)
 option(HIPBLASLT_ENABLE_FETCH "Fetch dependencies using fetch content" OFF)
+option(ROCISA_BUILD_PYTHON "Build the in-tree rocisa Python extension without device libraries." OFF)
 option(HIPBLASLT_ENABLE_COVERAGE "Build coverage support." OFF)
 option(HIPBLASLT_ENABLE_THEROCK "Build hipBLASLt for TheRock." OFF)
 option(ORIGAMI_ENABLE_NN "Build origami with NN inference support." OFF)
@@ -73,14 +76,6 @@ if(HIPBLASLT_ENABLE_JIT AND NOT HIPBLASLT_ENABLE_HOST)
     message(FATAL_ERROR "HIPBLASLT_ENABLE_JIT requires the host library")
 endif()
 option(HIPBLASLT_VALIDATE_INSTALL "Run post-install per-base layout / .dat integrity checks on the install tree." OFF)
-option(HIPBLASLT_ENABLE_GEMM_A2A_FUSION "Build experimental fused GEMM + all-to-all support." OFF)
-
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT HIPBLASLT_ENABLE_HOST)
-    message(FATAL_ERROR "HIPBLASLT_ENABLE_GEMM_A2A_FUSION requires HIPBLASLT_ENABLE_HOST=ON")
-endif()
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT HIPBLASLT_ENABLE_DEVICE)
-    message(FATAL_ERROR "HIPBLASLT_ENABLE_GEMM_A2A_FUSION requires HIPBLASLT_ENABLE_DEVICE=ON")
-endif()
 
 option(HIPBLASLT_ENABLE_LOCAL_KERNELS "Build experimental runtime local kernel registration." OFF)
 if(HIPBLASLT_ENABLE_LOCAL_KERNELS AND NOT HIPBLASLT_ENABLE_HOST)
@@ -102,12 +97,16 @@ option(TENSILELITE_ENABLE_CLIENT "Build tensilelite client" ${TENSILELITE_BUILD_
 option(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS
        "Install TensileLite Python packages and test tools into the test artifact tree."
        OFF)
+
 if(HIPBLASLT_ENABLE_CLIENT)
     option(HIPBLASLT_BUILD_TESTING "Build hipblaslt client tests." ON)
     option(HIPBLASLT_ENABLE_SAMPLES "Build client samples." ON)
     # amd-smi is not presently available on Windows so we do not require it.
     cmake_dependent_option(HIPBLASLT_ENABLE_AMD_SMI "Require amd_smi." ON "NOT WIN32" OFF)
     option(HIPBLASLT_ENABLE_BLIS "Enable BLIS support." ON)
+    # Off by default, so an ordinary client build needs neither hsakmt nor libnuma.
+    cmake_dependent_option(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
+        "Build the GEMM+A2A clients that create SDMA queues (needs hsakmt)." OFF "NOT WIN32" OFF)
 endif()
 
 if(HIPBLASLT_ENABLE_HOST OR TENSILELITE_ENABLE_HOST)
@@ -135,7 +134,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE CACHE BOOL "Use link path for RPATH"
 
 # Holds the vendored libnuma/libdrm pulled in as direct DT_NEEDED entries by
 # the static libhsakmt that SDMA links.
-if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
     list(APPEND CMAKE_INSTALL_RPATH "$ORIGIN/../lib/rocm_sysdeps/lib")
 endif()
 
@@ -148,6 +147,7 @@ mark_as_advanced(HIPBLASLT_ENABLE_THEROCK)
 mark_as_advanced(HIPBLASLT_VALIDATE_INSTALL)
 mark_as_advanced(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS)
 mark_as_advanced(HIPBLASLT_ENABLE_COVERAGE)
+mark_as_advanced(ROCISA_BUILD_PYTHON)
 
 set(GPU_TARGETS "" CACHE STRING "AMD GFX targets to cross-compile")
 
@@ -242,7 +242,7 @@ if(HIPBLASLT_ENABLE_YAML)
     find_package(LLVM REQUIRED)
 endif()
 
-if(HIPBLASLT_ENABLE_DEVICE AND NOT WIN32)
+if((HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR) AND NOT WIN32)
     if(HIPBLASLT_ENABLE_ASAN OR THEROCK_SANITIZER STREQUAL "ASAN" OR THEROCK_SANITIZER STREQUAL "HOST_ASAN")
         set(_suffix "asan")
         set(_clang_rt_names "libclang_rt.${_suffix}.so" "libclang_rt.${_suffix}-x86_64.so")
@@ -292,22 +292,26 @@ if(HIPBLASLT_ENABLE_DEVICE AND NOT WIN32)
     endif()
 endif()
 
-set(HIPBLASLT_PYTHON_DEPS "_rocisa")
-set(hipblaslt_python_dev Development.Module)
-hipblaslt_find_python("${hipblaslt_python_dev}")
-hipblaslt_configure_bundled_python_command("${CMAKE_CURRENT_BINARY_DIR}/tensilelite/rocisa;${CMAKE_CURRENT_BINARY_DIR}/tensilelite" "${san_opts}")
+hipblaslt_find_build_python()
 
-# The installed test artifact is the only consumer of the release wheel.
+# Device generation, the prepared generator and the installed test artifact
+# consume the release wheel.
 set(_tensilelite_needs_canonical_wheel FALSE)
-if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
+# An explicit wheel serves generation and the test artifact alike.
+if((HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
+        OR (HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32))
+        AND NOT TENSILELITE_GENERATOR_WHEEL)
     set(_tensilelite_needs_canonical_wheel TRUE)
 endif()
 
-if(_tensilelite_needs_canonical_wheel OR TENSILELITE_ENABLE_CLIENT)
+if(_tensilelite_needs_canonical_wheel OR TENSILELITE_ENABLE_CLIENT
+        OR HIPBLASLT_ENABLE_DEVICE OR HIPBLASLT_PREPARE_TENSILELITE_GENERATOR
+        OR HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS)
     set(_tensilelite_source_root "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
     set(TENSILELITE_SOURCE_REVISION "" CACHE STRING
         "rocm-libraries commit to record when building from a tree without git")
     hipblaslt_resolve_build_rocm_root(HIPBLASLT_BUILD_ROCM_ROOT)
+    hipblaslt_resolve_build_rocm_version(HIPBLASLT_BUILD_ROCM_VERSION)
     include(cmake/TensileLiteMetadata.cmake)
     hipblaslt_configure_tensilelite_metadata("${_tensilelite_source_root}"
         "${CMAKE_CURRENT_BINARY_DIR}/tensilelite-client-generated")
@@ -463,12 +467,6 @@ target_link_libraries(hipblaslt-benchmark INTERFACE hip::host)
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/library/include/hipblaslt-version.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/library/include/hipblaslt/hipblaslt-version.h"
-)
-
-set(HIPBLASLT_HAS_GEMM_A2A_FUSION ${HIPBLASLT_ENABLE_GEMM_A2A_FUSION})
-configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/library/include/hipblaslt-opt-in-features.h.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/library/include/hipblaslt/hipblaslt-opt-in-features.h"
 )
 
 # Experimental API registry: fails configure once a feature is past its deadline, and
@@ -635,10 +633,6 @@ if(HIPBLASLT_ENABLE_HOST
     else()
         message(STATUS "llvm-ifs not found; hipblaslt.symbol-contract.tensilelite-host test disabled")
     endif()
-endif()
-
-if(HIPBLASLT_ENABLE_DEVICE)
-    add_subdirectory(device-library)
 endif()
 
 if(HIPBLASLT_ENABLE_CLIENT)
@@ -832,7 +826,7 @@ if(HIPBLASLT_ENABLE_CLIENT)
         )
     endif()
 
-    if(HIPBLASLT_ENABLE_GEMM_A2A_FUSION AND NOT WIN32)
+    if(HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
         rocm_install(
             TARGETS hipblaslt-bench-a2a
             COMPONENT benchmarks
@@ -895,6 +889,14 @@ if(HIPBLASLT_ENABLE_CLIENT AND (HIPBLASLT_BUILD_TESTING OR BUILD_TESTING))
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT tests
     )
+    # Install the solution-index driver beside the Linux rocjitsu race check.
+    if(NOT WIN32)
+        rocm_install(
+            PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/clients/scripts/rocjitsu/run_solution_indices.py"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/hipblaslt/rocjitsu"
+            COMPONENT tests
+        )
+    endif()
     rocm_package_setup_client_component(tests
         DEPENDS
         COMPONENT clients-common
@@ -922,32 +924,25 @@ hipblaslt_add_version_resource(hipblaslt-test-hostunit "AMD hipBLASLt Host Unit 
 hipblaslt_add_version_resource(hipblaslt-test-tuning-store "AMD hipBLASLt Tuning Store Tests")
 
 # Build the hermetic tensilelite release wheel from refreshed build metadata.
+set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
+include(cmake/TensileLiteWheel.cmake)
 if(_tensilelite_needs_canonical_wheel)
-    set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
-    include(cmake/TensileLiteWheel.cmake)
     hipblaslt_add_tensilelite_release_wheel("${_tensilelite_src}")
-    add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
+    if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
+        add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
+    endif()
+endif()
+
+hipblaslt_configure_tensilelite_python("${san_opts}")
+
+if(HIPBLASLT_ENABLE_DEVICE)
+    add_subdirectory(device-library)
 endif()
 
 # Install the release wheel and installed tests for artifact-based testing.
 if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
     set(_tensilelite_install_dest "${CMAKE_INSTALL_DATADIR}/hipblaslt/tensilelite")
-    # TheRock runs pytest with this artifact root on PYTHONPATH. Extract the
-    # validated pure-Python wheel so its packages are importable there while
-    # retaining the wheel file for installation tests.
-    install(CODE "
-        execute_process(
-            COMMAND \"${Python3_EXECUTABLE}\"
-                \"${_tensilelite_src}/scripts/install_release_wheels.py\"
-                --destination \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_tensilelite_install_dest}\"
-                --manifest \"${TENSILELITE_CANONICAL_WHEEL_MANIFEST}\"
-                --copy-wheels \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_tensilelite_install_dest}/wheels\"
-            RESULT_VARIABLE _tensilelite_wheel_install_result
-        )
-        if(NOT _tensilelite_wheel_install_result EQUAL 0)
-            message(FATAL_ERROR \"Failed to install TensileLite wheels into the test artifact\")
-        endif()
-    " COMPONENT tests)
+    hipblaslt_install_tensilelite_test_wheel("${_tensilelite_src}" "${_tensilelite_install_dest}")
 
     install(
         DIRECTORY "${_tensilelite_src}/tensilelite/Tests/"
@@ -1005,6 +1000,7 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
         PATTERN "*.pyc" EXCLUDE
     )
 
+    # pytest config (marker registration, xfail_strict)
     install(
         FILES "${_tensilelite_src}/pytest.ini"
         DESTINATION "${_tensilelite_install_dest}"
@@ -1012,6 +1008,8 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
         OPTIONAL
     )
 
+    # Test filter standardization config consumed by TheRock's pytest_runner.py
+    # to drive quick/standard/comprehensive/full categories from the installed tree.
     install(
         FILES "${_tensilelite_src}/test_categories.yaml"
         DESTINATION "${_tensilelite_install_dest}"
@@ -1038,6 +1036,7 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
             COMPONENT tests
         )
     endif()
+
 endif()
 
 if(HIPBLASLT_ENABLE_CLIENT AND HIPBLASLT_ENABLE_SAMPLES)

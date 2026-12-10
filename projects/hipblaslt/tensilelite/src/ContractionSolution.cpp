@@ -27,6 +27,8 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
 #include <Tensile/MagicDivision.hpp>
+#include <Tensile/RocRollerStreamKGrid.hpp>
+#include <Tensile/RocRollerStreamKKernargs.hpp>
 #include <Tensile/RocRollerWgmKernargs.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 
@@ -63,7 +65,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
-#include <unordered_map>
 
 #include <sstream>
 
@@ -83,6 +84,22 @@ namespace TensileLite
         {
             return static_cast<int64_t>(reinterpret_cast<intptr_t>(inputs.peerD)
                                         - reinterpret_cast<intptr_t>(inputs.d));
+        }
+
+        size_t checkedAdd(size_t a, size_t b)
+        {
+            if(b > std::numeric_limits<size_t>::max() - a)
+                throw std::runtime_error("Kernel launch size overflows size_t");
+            return a + b;
+        }
+
+        // Twinned with KernelWriterAssembly.py a2aTailCopy.
+        size_t a2aGemmTailWorkGroups(ContractionSolution::Problem const& problem)
+        {
+            const size_t rowBytes = problem.boundSize(0) / problem.world()
+                                    * static_cast<size_t>(problem.b().elementBytes());
+            const size_t rows = std::max<size_t>(1, FUSED_A2A_TAIL_COPY_BYTES / rowBytes);
+            return CeilDivide(problem.freeSizeB(0), rows);
         }
 
         size_t checkedMultiply(size_t a, size_t b)
@@ -2019,6 +2036,37 @@ namespace TensileLite
             std::cout << "solution doesn't support configurable staggerU" << std::endl;
     }
 
+    bool ContractionSolution::pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const
+    {
+        if(!internalArgsSupport.pureGemmArgBit || problemType.groupedGemm)
+            return false;
+        // Features the pure-gemm pass has no copy of (the capability excludes them already).
+        if(problemType.useGradient || problemType.useE || problemType.useGateResidual
+           || problemType.useScaleCD || !problemType.useScaleAB.empty() || problemType.outputAmaxD
+           || problemType.outputPeerD || problem.getParams().deviceScalarAlpha())
+            return false;
+        if(problemType.useBeta)
+        {
+            // The kernel tests the bits of the beta kernarg, so -0.0 is not pure.
+            KernelArguments beta(false);
+            beta.append("beta", inputs.beta, problem.betaType());
+            auto const* bytes = static_cast<uint8_t const*>(beta.data());
+            for(size_t i = 0; i < beta.size(); i++)
+                if(bytes[i] != 0)
+                    return false;
+        }
+        if(problemType.useBias
+           && (problemType.stridedBatched ? inputs.bias : static_cast<void const*>(inputs.batchBias))
+                  != nullptr)
+            return false;
+        if(problemType.useScaleAlphaVec && inputs.scaleAlphaVec != nullptr)
+            return false;
+        if(problemType.activationType != ActivationType::None
+           && problem.getParams().activationEnum() != ActivationType::None)
+            return false;
+        return true;
+    }
+
     template <bool T_Debug, bool Legacy, typename KA>
     void ContractionSolution::kernelArgs(uint32_t                            gemmCount,
                                          uint32_t                            argType,
@@ -2269,6 +2317,15 @@ namespace TensileLite
             }
         }
 
+        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
+        {
+            if(enableCluster || sizeMapping.isPersistent() || rv.numWorkGroups.y != 1
+               || rv.numWorkGroups.z != 1)
+                throw std::runtime_error(
+                    "[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
+            rv.numWorkGroups.x = checkedAdd(rv.numWorkGroups.x, a2aGemmTailWorkGroups(problem));
+        }
+
         rv.clusterDim = sizeMapping.clusterDim;
 
         // The HIP driver rejects a cluster launch whose grid is not divisible by
@@ -2307,9 +2364,14 @@ namespace TensileLite
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
             }
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
+            uint32_t const   gemmCount = 1 | (pureGemmCall(problem, inputs) ? PureGemmArgBit : 0);
+            if(T_Debug)
+                std::cout << "PureGemmArgBit: " << ((gemmCount & PureGemmArgBit) ? 1 : 0)
+                          << " (capability " << internalArgsSupport.pureGemmArgBit << ")"
+                          << std::endl;
             if(problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             3,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2329,7 +2391,7 @@ namespace TensileLite
             }
             else
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             0,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2385,6 +2447,8 @@ namespace TensileLite
         {
             if(problemType.fusedA2A == FusedA2A::A2AGemm)
                 checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+            if(problemType.fusedA2A == FusedA2A::GemmA2A)
+                checkGemmA2AGsu(gsu);
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
             appendFusedSegment(rv.args,
                                inputs.fusedA2APeers,
@@ -2546,6 +2610,19 @@ namespace TensileLite
             throw std::runtime_error(
                 concatenate("Solution ", kernelName, " has uninitialized customKernel metadata"));
 
+        // Resolved once, and only for a kernel that reads it: the launch geometry
+        // and the numWGs kernarg are the same value by construction, and so is
+        // the workspace sized from it. The grid itself lives in StreamK.cpp.
+        std::optional<uint32_t> rrSKGridValue;
+
+        auto rrSKGrid = [&]() -> uint32_t {
+            if(!rrSKGridValue)
+                rrSKGridValue = rocRollerStreamKCheckedGrid(problem, hardware);
+            return *rrSKGridValue;
+        };
+        if(usesRocRollerStreamK())
+            rrSKGrid();
+
         dim3 tiles;
         calculateTiles(tiles, problem);
 
@@ -2612,6 +2689,9 @@ namespace TensileLite
                     break;
                 case CustomGridSize::ComputeUnits:
                     dim = static_cast<size_t>(computeUnits);
+                    break;
+                case CustomGridSize::RocRollerStreamKGrid:
+                    dim = static_cast<size_t>(rrSKGrid());
                     break;
                 default:
                     throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", static_cast<int>(size)));
@@ -2788,6 +2868,28 @@ namespace TensileLite
             return *wgmKernargs;
         };
 
+        // rocRoller Stream-K kernels read M, N, K, the macrotile and the grid.
+        // Same memoisation: computed only if a custom kernel argument asks for
+        // one of these semantics.
+        std::optional<RocRollerStreamKKernargs> skKernargs;
+        auto skKernarg = [&]() -> RocRollerStreamKKernargs const& {
+            if(!skKernargs)
+            {
+                if(problem.problemSizes().size() < 3)
+                    throw std::runtime_error(
+                        "rocRoller Stream-K kernargs need M, N and K problem sizes");
+                skKernargs = evaluateRocRollerStreamKKernargs(
+                    static_cast<int64_t>(problem.problemSizes()[0]),
+                    static_cast<int64_t>(problem.problemSizes()[1]),
+                    static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
+                    customKernel.macrotile.x,
+                    customKernel.macrotile.y,
+                    customKernel.macrotile.z,
+                    rrSKGrid());
+            }
+            return *skKernargs;
+        };
+
         for(auto arg : customKernel.args)
         {
             if constexpr(T_Debug)
@@ -2833,6 +2935,18 @@ namespace TensileLite
                         problem.problemSizes().size() >= 3
                             ? problem.problemSizes()[problem.problemSizes().size() - 3]
                             : 1,
+                        arg.type);
+                    break;
+                // rocRoller sizes A's scale tensor {M, K / block} and reads the
+                // second extent; the division truncates as it does there.
+                case CustomArgSemantic::SizeSumScaleA:
+                    if(problem.mxBlockA() == 0)
+                        throw std::runtime_error(
+                            "SizeSumScaleA needs an MX block size for A");
+                    rv.args.appendCustomType(
+                        "SizeSumScaleA",
+                        problem.problemSizes()[problem.problemSizes().size() - 1]
+                            / problem.mxBlockA(),
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideA0:
@@ -3230,7 +3344,8 @@ namespace TensileLite
                     // Encode argType (high 2 bits) so the kernel can distinguish
                     // single/strided-batched (0) from general-batched POINTER_ARRAY (3).
                     // Matches the legacy generateSingleCall encoding used by the
-                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py).
+                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py), except
+                    // the pure-gemm bit 29: custom kernels never have SupportPureGemmArgBit.
                     uint32_t argType = (problem.batchMode()
                                         == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
                                            ? 3u
@@ -3448,8 +3563,13 @@ namespace TensileLite
                     break;
                 case CustomArgSemantic::FusedA2ASegment:
                 {
+                    if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
+                        throw std::runtime_error(
+                            "[fused-a2a] A2AGemm staging-keep requires a generated kernel");
                     if(problemType.fusedA2A == FusedA2A::A2AGemm)
                         checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+                    if(problemType.fusedA2A == FusedA2A::GemmA2A)
+                        checkGemmA2AGsu(gsu);
                     AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
                     appendFusedSegment(
                         rv.args,
@@ -3508,7 +3628,50 @@ namespace TensileLite
                 case CustomArgSemantic::RR_MagicShiftAndSignWgmMainBlock:
                     rv.args.appendCustomType("RR_MagicShiftAndSignWgmMainBlock", wgmKernarg().magicShiftAndSignWgmMainBlock, arg.type);
                     break;
+                // ceil(size / tile) as int64. A 32-bit declaration would truncate.
+                case CustomArgSemantic::RR_NumTilesM:
+                    if(arg.type != CustomArgType::int64)
+                        throw std::runtime_error("RR_NumTilesM needs an int64 kernel argument");
+                    rv.args.appendCustomType("RR_NumTilesM", wgmKernarg().numTilesM, arg.type);
+                    break;
+                case CustomArgSemantic::RR_NumTilesN:
+                    if(arg.type != CustomArgType::int64)
+                        throw std::runtime_error("RR_NumTilesN needs an int64 kernel argument");
+                    rv.args.appendCustomType("RR_NumTilesN", wgmKernarg().numTilesN, arg.type);
+                    break;
 
+                // rocRoller Stream-K. The work decomposition is hoisted into
+                // kernargs; see RocRollerStreamKKernargs.hpp.
+                case CustomArgSemantic::RR_SKNumTilesN:
+                    rv.args.appendCustomType("RR_SKNumTilesN", skKernarg().numTilesN, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumWGs:
+                    rv.args.appendCustomType("RR_SKNumWGs", skKernarg().numWGs, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumSKTiles:
+                    rv.args.appendCustomType("RR_SKNumSKTiles", skKernarg().numSKTiles, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumSKTilesPerWG:
+                    rv.args.appendCustomType("RR_SKNumSKTilesPerWG", skKernarg().numSKTilesPerWG, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumDPTiles:
+                    rv.args.appendCustomType("RR_SKNumDPTiles", skKernarg().numDPTiles, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumDPTilesPerWG:
+                    rv.args.appendCustomType("RR_SKNumDPTilesPerWG", skKernarg().numDPTilesPerWG, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicMultipleIters:
+                    rv.args.appendCustomType("RR_SKMagicMultipleIters", skKernarg().magicMultipleIters, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicShiftsIters:
+                    rv.args.appendCustomType("RR_SKMagicShiftsIters", skKernarg().magicShiftsIters, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
+                    rv.args.appendCustomType("RR_SKMagicMultipleNumTilesN", skKernarg().magicMultipleNumTilesN, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
+                    rv.args.appendCustomType("RR_SKMagicShiftsNumTilesN", skKernarg().magicShiftsNumTilesN, arg.type);
+                    break;
                 default:
                     throw std::runtime_error(concatenate("Invalid kernel argument type: ", arg));
             }
@@ -5745,6 +5908,16 @@ namespace TensileLite
                 }
             }
         }
+        else if(workspaceType == CustomWorkspaceType::RocRollerStreamK)
+        {
+            // One partial tile per workgroup, reserved unconditionally: unlike
+            // Tensile's Stream-K, rocRoller emits partials whenever tiles >=
+            // grid, so there is no `tiles % grid` exemption to test. The grid
+            // comes from the same helper the launch uses.
+            size += sizeMapping.macroTile.x * sizeMapping.macroTile.y
+                    * sizeMapping.workspaceSizePerElemC
+                    * rocRollerStreamKGrid(problem, hardware);
+        }
         else if(workspaceType == CustomWorkspaceType::SplitK)
         {
             // TODO: Pass GSU from problem and change value[2] to gsu if gsu != default value
@@ -6174,6 +6347,37 @@ namespace TensileLite
                                           ? *effectiveDynamicHint
                                           : streamK5EffectiveDynamic(problem, hardware);
         return !effectiveDynamic;
+    }
+
+    bool ContractionSolution::usesRocRollerStreamK() const
+    {
+        if(!handwrittenCustomKernel())
+            return false;
+        if(customKernel.grid.x == CustomGridSize::RocRollerStreamKGrid
+           || customKernel.grid.y == CustomGridSize::RocRollerStreamKGrid
+           || customKernel.grid.z == CustomGridSize::RocRollerStreamKGrid
+           || customKernel.workspaceType == CustomWorkspaceType::RocRollerStreamK)
+            return true;
+        for(auto const& arg : customKernel.args)
+        {
+            switch(arg.semantic)
+            {
+            case CustomArgSemantic::RR_SKNumTilesN:
+            case CustomArgSemantic::RR_SKNumWGs:
+            case CustomArgSemantic::RR_SKNumSKTiles:
+            case CustomArgSemantic::RR_SKNumSKTilesPerWG:
+            case CustomArgSemantic::RR_SKNumDPTiles:
+            case CustomArgSemantic::RR_SKNumDPTilesPerWG:
+            case CustomArgSemantic::RR_SKMagicMultipleIters:
+            case CustomArgSemantic::RR_SKMagicShiftsIters:
+            case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
+            case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
+                return true;
+            default:
+                break;
+            }
+        }
+        return false;
     }
 
     StreamKSettings ContractionSolution::resolveClusteredStreamKSettings(
@@ -6859,10 +7063,42 @@ namespace TensileLite
             return detail;
         };
 
-        if(handwrittenCustomKernel() && !customKernel.uniformSummationOrder)
+        // rocRoller Stream-K is not USO compliant when its grid splits output
+        // tiles. A data-parallel rocRoller kernel declares uniformSummationOrder.
+        if(usesRocRollerStreamK())
+        {
+            uint32_t grid = 0;
+            try
+            {
+                grid = rocRollerStreamKGrid(problem, hardware);
+            }
+            catch(RocRollerStreamKBatchError const&)
+            {
+                return refuse("RocRollerStreamKBatch",
+                              "rocRoller Stream-K launches a single batch");
+            }
+            catch(std::runtime_error const&)
+            {
+                return refuse("RocRollerStreamKGrid",
+                              "rocRoller Stream-K grid is not available");
+            }
+            const bool uneven = problem.problemSizes().size() >= 3
+                                && rocRollerStreamKSplitsTilesUnevenly(
+                                    static_cast<int64_t>(problem.problemSizes()[0]),
+                                    static_cast<int64_t>(problem.problemSizes()[1]),
+                                    static_cast<uint32_t>(customKernel.macrotile.x),
+                                    static_cast<uint32_t>(customKernel.macrotile.y),
+                                    grid);
+            if(uneven)
+                return refuse("RocRollerStreamKSplit",
+                              "rocRoller Stream-K splits output tiles unevenly");
+        }
+        else if(handwrittenCustomKernel() && !customKernel.uniformSummationOrder)
+        {
             return refuse("CustomKernel",
                           "custom kernel " + customKernel.name
                               + " is not supported under uniform summation order");
+        }
 
         if(sizeMapping.isStreamK())
         {
