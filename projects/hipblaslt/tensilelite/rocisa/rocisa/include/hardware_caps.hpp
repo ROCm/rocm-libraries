@@ -653,6 +653,14 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // in KernelWriterAssembly's shiftK and LocalRead.
     rv["HasUnpackedMXScale"]          = isaVersion[0] == 9 && isaVersion[1] == 5;
 
+    // gfx950's MFMA local-read uses an unpacked/per-element tile layout, so LraTileAssignment
+    // keeps the unroll offset (noUnrollOffset forced False), bumps the fp4 input-per-thread to
+    // MIInputPerThread, and takes the MX unpacked local-read path. Distinct behavior from
+    // HasUnpackedMXScale (which is specifically the MX block-scale operand layout) even though
+    // both happen to key on gfx950 (9,5) today -- kept separate so they can diverge. Mirrors the
+    // old kernel["ISA"][:2] == (9,5) gate in Components/LraTileAssignment.
+    rv["HasUnpackedMFMALocalRead"]    = isaVersion[0] == 9 && isaVersion[1] == 5;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
