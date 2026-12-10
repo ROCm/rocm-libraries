@@ -112,6 +112,118 @@ def _configs():
 _CONFIGS = _configs()
 
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr.
+_EXPECTED_REJECTIONS = {
+    3: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    7: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    11: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    15: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    19: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    23: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    27: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    31: r"bf16_cast='rne_noguard' applies to bf16 operands only",
+    32: r"rne_noguard_bf16 packs element pairs: n must be even",
+    33: r"bf16_cast='bogus' not in \('generic', 'rne_noguard'\)",
+    40: r"bwd_exp2='bogus' not in \('exact', 'fast'\)",
+    41: r"bwd_exp2='bogus' not in \('exact', 'fast'\)",
+    46: r"bwd_exp2='bogus' not in \('exact', 'fast'\)",
+    47: r"bwd_exp2='bogus' not in \('exact', 'fast'\)",
+    51: r"stats_vec=3 not in \(1, 2, 4\)",
+    52: r"stats_vec=8 not in \(1, 2, 4\)",
+    56: r"stats_vec=3 not in \(1, 2, 4\)",
+    57: r"stats_vec=8 not in \(1, 2, 4\)",
+    58: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_f16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    59: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_f16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    60: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_f16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    61: r"stats_vec=3 not in \(1, 2, 4\)",
+    62: r"stats_vec=8 not in \(1, 2, 4\)",
+    66: r"stats_vec=3 not in \(1, 2, 4\)",
+    67: r"stats_vec=8 not in \(1, 2, 4\)",
+    71: r"stats_vec=3 not in \(1, 2, 4\)",
+    72: r"stats_vec=8 not in \(1, 2, 4\)",
+    73: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_bf16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    74: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_bf16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    75: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_bf16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    76: r"stats_vec=3 not in \(1, 2, 4\)",
+    77: r"stats_vec=8 not in \(1, 2, 4\)",
+    81: r"stats_vec=3 not in \(1, 2, 4\)",
+    82: r"stats_vec=8 not in \(1, 2, 4\)",
+    86: r"stats_vec=3 not in \(1, 2, 4\)",
+    87: r"stats_vec=8 not in \(1, 2, 4\)",
+    91: r"stats_vec=3 not in \(1, 2, 4\)",
+    92: r"stats_vec=8 not in \(1, 2, 4\)",
+    96: r"stats_vec=3 not in \(1, 2, 4\)",
+    97: r"stats_vec=8 not in \(1, 2, 4\)",
+    98: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_f16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    99: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_f16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    100: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_f16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    101: r"stats_vec=3 not in \(1, 2, 4\)",
+    102: r"stats_vec=8 not in \(1, 2, 4\)",
+    106: r"stats_vec=3 not in \(1, 2, 4\)",
+    107: r"stats_vec=8 not in \(1, 2, 4\)",
+    111: r"stats_vec=3 not in \(1, 2, 4\)",
+    112: r"stats_vec=8 not in \(1, 2, 4\)",
+    116: r"stats_vec=3 not in \(1, 2, 4\)",
+    117: r"stats_vec=8 not in \(1, 2, 4\)",
+    121: r"stats_vec=3 not in \(1, 2, 4\)",
+    122: r"stats_vec=8 not in \(1, 2, 4\)",
+    123: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_bf16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    124: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_bf16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    125: (
+        r"no verified 'dst' layout map for MMA op_id 'mfma_f32_4x4x4_bf16' \(4x4x4\); "
+        r"add one to _MMA_FRAGMENT_INFO before consuming it"
+    ),
+    126: r"stats_vec=3 not in \(1, 2, 4\)",
+    127: r"stats_vec=8 not in \(1, 2, 4\)",
+    176: r"lse2 / Dsum workspaces must share their row model",
+    177: r"lse2 / Dsum workspaces must share their row model",
+    178: r"stats_vec > 1 needs head-major one-float stats rows",
+    179: r"stats_vec > 1 needs head-major one-float stats rows",
+    180: r"stats_vec > 1 needs head-major one-float stats rows",
+    181: r"stats_vec > 1 needs head-major one-float stats rows",
+    182: r"lse2 / Dsum workspaces must share their row model",
+    183: r"lse2 / Dsum workspaces must share their row model",
+    184: r"lse2 / Dsum workspaces must share their row model",
+    185: r"lse2 / Dsum workspaces must share their row model",
+    186: r"9 rows do not split into runs of 4",
+    187: r"3 rows do not split into runs of 2",
+}
+
+
 def _spec(idx: int):
     if not 0 <= idx < len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
