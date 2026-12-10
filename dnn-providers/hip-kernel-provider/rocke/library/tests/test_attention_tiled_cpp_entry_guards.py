@@ -166,6 +166,13 @@ _S1MASK = {
 # Specs each spec class accepts; every case changes one of them.
 _GFX950_GKV2 = {**_PROBLEM_64_8, **_GKV2_R4}
 _GFX950_VALU = {**_PROBLEM_64_8, **_S1MASK, "use_mfma_32x32": True}
+# The non-transposed 32x32 score path, which has no additive-bias site.
+_GFX950_WIDE32 = {
+    **_PROBLEM_64_8,
+    "tile_size": 32,
+    "block_m_per_warp": 32,
+    "use_mfma_32x32": True,
+}
 _GFX942_VALU = {**_PROBLEM_64_8, **_S1MASK, "use_mfma_32x32x8": True}
 _FASTKV_GKV2 = {
     **_GFX950_GKV2,
@@ -614,6 +621,25 @@ _ENTRIES = [
         "gfx950_attention_tiled_2d",
         ("gfx950",),
         _GFX950_SPEC_RULES,
+    ),
+    _Entry(
+        "gfx950 tiled 2D, non-transposed 32x32",
+        Gfx950Spec2D,
+        _GFX950_WIDE32,
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        [
+            _Refusal(
+                rule="additive bias without a bias site",
+                change={"use_additive_bias": True},
+                py_reason=(
+                    "gfx950 tiled 2D additive bias failed - "
+                    "use_transposed_qk_32x32=False with use_mfma_32x32=True, "
+                    "expected True (the bias is added on the 16x16 and plain "
+                    "transposed 32x32 score paths only)"
+                ),
+            )
+        ],
     ),
     _Entry(
         "gfx950 tiled 2D, single-K",
