@@ -143,6 +143,7 @@ struct Arguments
     rocsparse_int batch_count_B;
     rocsparse_int batch_count_C;
     rocsparse_int batch_stride;
+    rocsparse_int ld_multiplier_A;
     rocsparse_int ld_multiplier_B;
     rocsparse_int ld_multiplier_C;
 
@@ -305,6 +306,7 @@ struct Arguments
         ROCSPARSE_FORMAT_CHECK(batch_count_B);
         ROCSPARSE_FORMAT_CHECK(batch_count_C);
         ROCSPARSE_FORMAT_CHECK(batch_stride);
+        ROCSPARSE_FORMAT_CHECK(ld_multiplier_A);
         ROCSPARSE_FORMAT_CHECK(ld_multiplier_B);
         ROCSPARSE_FORMAT_CHECK(ld_multiplier_C);
         ROCSPARSE_FORMAT_CHECK(algo);
@@ -572,6 +574,7 @@ private:
         print("batch_count_B", arg.batch_count_B);
         print("batch_count_C", arg.batch_count_C);
         print("batch_stride", arg.batch_stride);
+        print("ld_multiplier_A", arg.ld_multiplier_A);
         print("ld_multiplier_B", arg.ld_multiplier_B);
         print("ld_multiplier_C", arg.ld_multiplier_C);
         print("solve_mode", arg.solve_mode);

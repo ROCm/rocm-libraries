@@ -22,7 +22,10 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${HOSTNUMERICS_SOURCE_DIR}/cmake")
 include(HostNumericsTestDependencies)
 include("${HOSTNUMERICS_SOURCE_DIR}/tests/CoreTestSources.cmake")
-add_executable(hostnumerics-embedded-test ${hostnumerics_core_test_sources})
+add_executable(hostnumerics-embedded-test
+    ${hostnumerics_core_test_sources}
+    "${HOSTNUMERICS_SOURCE_DIR}/tests/scalar_ulp_test.cpp"
+)
 target_link_libraries(hostnumerics-embedded-test PRIVATE roc::hostnumerics GTest::gtest_main)
 
 enable_testing()

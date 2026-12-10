@@ -666,30 +666,12 @@ class M16StoreHelper(dualwave.DualwaveKernelContext):
     """
 
     def _pack_out(self, vals):
-        """Four f32 accumulator values as four output elements, in either dtype.
-
-        **The one place in this family that was dtype-specific**, and the way
-        it was wrong under f16 is the reason it is a method now: it emitted
-        `cvt_pk_bf16_f32` and then *bitcast* the result to `elem_dtype`, so an
-        f16 build would have written bf16 bit patterns reinterpreted as f16 --
-        finite, wrongly scaled by about 2^112, and with no diagnostic. A cast
-        that reinterprets rather than converts cannot fail loudly.
-
-        `_o_pack_2dw` and `_bf16_rne_pack_v8` in the production helpers
-        already branch this way; this is the same branch, on the same trait,
-        for the accumulator shape this family has. bf16 keeps the packed
-        two-at-a-time instruction, so its emitted code is unchanged.
-        """
+        """Four f32 accumulator values as four output elements, in either dtype."""
         if const_expr(self.traits.DTYPE_STR == "bf16"):
             return Vec.from_elements(
-                [
-                    dualwave.rocdl.cvt_pk_bf16_f32(vals[2 * j], vals[2 * j + 1])
-                    for j in range_constexpr(ACC16 // 2)
-                ],
-                fx.Int32,
-            ).bitcast(self.elem_dtype)
-        # f16: convert each value (round-to-nearest-even) and build the vector
-        # directly. There is no `cvt_pk_f16_f32` pair form to use here.
+                [fx.Float32(vals[i]) for i in range_constexpr(ACC16)],
+                fx.Float32,
+            ).to(fx.BFloat16)
         return Vec.from_elements(
             [fx.Float32(vals[i]).to(self.elem_dtype) for i in range_constexpr(ACC16)],
             self.elem_dtype,

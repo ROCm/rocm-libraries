@@ -7,7 +7,7 @@ gfx950,dkdv,f16,hq=8 hk=4 hv=2 dqk=64 dv=64 bias=none pitch=none mask=none dropo
 gfx950,dq,f16,hq=8 hk=4 hv=2 dqk=64 dv=64 bias=none pitch=none mask=none dropout=0 dbias=0,dd71a8c274f8
 gfx950,prep,f16,hq=8 hk=8 hv=8 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,d400f1a24d40;27f65549e280;0b770108568c
 gfx950,dkdv,f16,hq=8 hk=8 hv=8 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,a5161345fc48;19ac8fe61c23;2e0314fc682d;b1a0412576d0;d6636b025ae7;0af4249fe3fb;9ec0e6f34063;f4d4a2f99c5b;eb59ddd1070b;b48fb150b209;bdef82577733;be1c5270435e;826d7e598637;2f3a3c93dcdc;5d9496d5fc20;f955d6477d02;261bd4f4f499;72859cc68916;ca516fd4467f;baf7f68d776b;258211df3aa3;303c74a81afe;8a9517528849;d9392f3252fa
-gfx950,dq,f16,hq=8 hk=8 hv=8 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,0d2952b96b37;86195c749c3b;97eed75b62cf;bef146ae918b;0da382abcff8;aeb9a803e805;0d1d69c1a910;bb80bb4932a4;e658c975bb6a;75aff018624f;2f85fb3ba1b6;d5760a964f59;dd1d975c3280;a8a2119cdd17;7f1801c3bdb6;d3784e1ab324
+gfx950,dq,f16,hq=8 hk=8 hv=8 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,86195c749c3b;0d2952b96b37;97eed75b62cf;bef146ae918b;aeb9a803e805;0da382abcff8;0d1d69c1a910;bb80bb4932a4;e658c975bb6a;75aff018624f;2f85fb3ba1b6;d5760a964f59;dd1d975c3280;a8a2119cdd17;7f1801c3bdb6;d3784e1ab324
 gfx950,prep,f16,hq=8 hk=4 hv=2 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,d400f1a24d40;27f65549e280;0b770108568c
 gfx950,dkdv,f16,hq=8 hk=4 hv=2 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,b8964ef31c3a
 gfx950,dq,f16,hq=8 hk=4 hv=2 dqk=64 dv=64 bias=none pitch=none mask=causal dropout=0 dbias=0,ecaa56c3e061

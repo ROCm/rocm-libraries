@@ -167,6 +167,14 @@ extern "C" miopenStatus_t miopenSetTensorCastType(miopenTensorDescriptor_t tenso
     return miopenSetTensorCastType_impl(tensorDesc, cast_type);
 }
 
+extern "C" miopenStatus_t miopenGetTensorCastType(miopenTensorDescriptor_t tensorDesc,
+                                                  bool* isSet,
+                                                  miopenDataType_t* cast_type)
+{
+    MIOPEN_WRAPPER_DISPATCH(miopenGetTensorCastType);
+    return miopenGetTensorCastType_impl(tensorDesc, isSet, cast_type);
+}
+
 extern "C" miopenStatus_t miopenGetTensorDescriptorSize(miopenTensorDescriptor_t tensorDesc,
                                                         int* size)
 {
