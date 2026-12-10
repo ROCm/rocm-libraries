@@ -44,6 +44,15 @@ namespace
         cplx    beta   = cplx(-1.0, 0.0);
         bool    device = false;
         int64_t pad    = 2;
+        // Store NaNs in the logical entries of the C passed to gemmi, while the reference is
+        // still computed from finite values. A beta == 0 that multiplies C by zero instead of
+        // overwriting it then leaves NaNs behind.
+        bool nan_C = false;
+        // Store NaNs in A (all entries, padding excluded) and in the values of B passed to gemmi,
+        // while the reference is still computed from finite values. With alpha == 0 the product is
+        // not used, so these NaNs must not reach C: 0 * NaN would be NaN.
+        bool nan_A = false;
+        bool nan_B = false;
     };
 
     template <typename T>
@@ -59,11 +68,42 @@ namespace
         const int64_t lda = min_ld(Ad, rocsparse_order_column) + c.pad;
         const int64_t ldc = min_ld(C0, rocsparse_order_column) + c.pad;
 
-        DevBuf<T>             dA  = up_raw<T>(store_dense<T>(Ad, rocsparse_order_column, lda));
-        DevBuf<T>             dC  = up_raw<T>(store_dense<T>(C0, rocsparse_order_column, ldc));
+        Dense Cin = C0;
+        if(c.nan_C)
+        {
+            for(cplx& x : Cin.v)
+            {
+                x = cplx(std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN());
+            }
+        }
+
+        Dense Ain = Ad;
+        if(c.nan_A)
+        {
+            for(cplx& x : Ain.v)
+            {
+                x = cplx(std::numeric_limits<double>::quiet_NaN(),
+                         std::numeric_limits<double>::quiet_NaN());
+            }
+        }
+
+        std::vector<cplx> Bval = B.val;
+        if(c.nan_B)
+        {
+            for(size_t i = 0; i < Bval.size(); ++i)
+            {
+                Bval[i] = (i % 2 == 0) ? cplx(std::numeric_limits<double>::quiet_NaN(),
+                                              std::numeric_limits<double>::quiet_NaN())
+                                       : cplx(std::numeric_limits<double>::infinity(), 0.0);
+            }
+        }
+
+        DevBuf<T>             dA  = up_raw<T>(store_dense<T>(Ain, rocsparse_order_column, lda));
+        DevBuf<T>             dC  = up_raw<T>(store_dense<T>(Cin, rocsparse_order_column, ldc));
         DevBuf<rocsparse_int> ptr = up_idx<rocsparse_int>(B.ptr);
         DevBuf<rocsparse_int> col = up_idx<rocsparse_int>(B.col);
-        DevBuf<T>             val = up_val<T>(B.val);
+        DevBuf<T>             val = up_val<T>(Bval);
         ASSERT_TRUE(dA.ptr && dC.ptr && ptr.ptr && col.ptr && val.ptr);
 
         MatDescrH        descr;
@@ -96,7 +136,10 @@ namespace
                                  to_c<T>(beta.h),
                                  C0);
         expect_dense_equal<T>(dC.host(), want, rocsparse_order_column, ldc, "C");
-        expect_dense_equal<T>(dA.host(), Ad, rocsparse_order_column, lda, "A");
+        if(!c.nan_A)
+        {
+            expect_dense_equal<T>(dA.host(), Ad, rocsparse_order_column, lda, "A");
+        }
     }
 
     struct ExtraGemmi : public rocsparse_ut::HandleTest
@@ -121,15 +164,14 @@ TEST_F(ExtraGemmi, rows_float)
         }
 }
 
-// k == 0 and alpha == 0 leave C = beta * C. (ldc == m here: these paths scale
-// the m * n leading elements of C.)
+// k == 0 and alpha == 0 leave C = beta * C. These paths scale the logical entries of C only,
+// so the leading-dimension padding of C (GemmiCase::pad) has to stay untouched.
 TEST_F(ExtraGemmi, quick_returns)
 {
     for(bool device : {false, true})
     {
         GemmiCase c;
         c.device = device;
-        c.pad    = 0; // AISPARSE-923
         c.k      = 0;
         run_gemmi<float>(handle, c);
         if(HasFatalFailure())
@@ -141,6 +183,63 @@ TEST_F(ExtraGemmi, quick_returns)
             return;
         c.beta = cplx(0.0, 0.0);
         run_gemmi<double>(handle, c);
+        if(HasFatalFailure())
+            return;
+    }
+}
+
+// With alpha == 0 the product A * B^T must not be read: C = beta * C even when A or the values of B
+// hold NaN or Inf (0 * NaN would be NaN). Both pointer modes have to agree, the device pointer mode
+// goes through the kernel instead of the host quick return. beta == 1 and beta == -1 also check
+// that the kernel scales C by beta rather than adding beta * C to it, and beta == 0 that it
+// overwrites the NaNs stored in C.
+TEST_F(ExtraGemmi, alpha_zero_ignores_nan_A_and_B)
+{
+    for(bool device : {false, true})
+        for(double beta : {1.0, -1.0, 0.0})
+            for(int which = 0; which < 3; ++which)
+            {
+                GemmiCase c;
+                c.device = device;
+                c.alpha  = cplx(0.0, 0.0);
+                c.beta   = cplx(beta, 0.0);
+                c.nan_A  = (which == 0 || which == 2);
+                c.nan_B  = (which == 1 || which == 2);
+                c.nan_C  = (beta == 0.0);
+                run_gemmi<float>(handle, c);
+                if(HasFatalFailure())
+                    return;
+                run_gemmi<double>(handle, c);
+                if(HasFatalFailure())
+                    return;
+                run_gemmi<rocsparse_float_complex>(handle, c);
+                if(HasFatalFailure())
+                    return;
+            }
+}
+
+// With k == 0 and beta == 0, C is overwritten with zeros, it is not multiplied by zero: the NaNs
+// stored in the logical entries of C must not survive. C is padded, so the padding has to keep
+// its sentinel as well. Both pointer modes go through the same k == 0 quick return.
+TEST_F(ExtraGemmi, k_zero_beta_zero_overwrites_nan_C)
+{
+    for(bool device : {false, true})
+    {
+        GemmiCase c;
+        c.device = device;
+        c.k      = 0;
+        c.beta   = cplx(0.0, 0.0);
+        c.nan_C  = true;
+        run_gemmi<float>(handle, c);
+        if(HasFatalFailure())
+            return;
+        run_gemmi<double>(handle, c);
+        if(HasFatalFailure())
+            return;
+        run_gemmi<rocsparse_float_complex>(handle, c);
+        if(HasFatalFailure())
+            return;
+        run_gemmi<rocsparse_double_complex>(handle, c);
         if(HasFatalFailure())
             return;
     }
