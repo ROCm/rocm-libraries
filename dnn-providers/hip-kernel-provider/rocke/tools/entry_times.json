@@ -136,8 +136,7 @@
         "rocke_library_attention_builds_pytest",
         "rocke_library_attention_cpu_pytest",
         "rocke_library_conv_ir_pytest",
-        "rocke_library_gdn_pytest",
-        "rocke_library_gpu_pytest"
+        "rocke_library_gdn_pytest"
       ],
       "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
         "rocke_library_conv_fwd_aot_packaging_pytest"
@@ -145,12 +144,12 @@
       "Linux hipdnn-superbuild-ci.yml HipDNN Linux Superbuild job on users/jakpiase/rocke/conv-direct-review-followups at 85adc9ccdaf, 2026-12-03: unsharded 'full' ctest run": [
         "rocke_conv_direct_pp_mfma_host"
       ],
+      "Linux gfx94X TheRock Multi-Arch CI hipkernelprovider test job, standard shards of run 47722725734, commit 32305128da, 2026-12-07": [
+        "rocke_library_gpu_pytest"
+      ],
       "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
-      ],
-      "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-10: one ctest -V run of each entry": [
-        "rocke_flag_wait_ordering"
       ],
       "Linux gfx94X CI test jobs (4 shards), PR 16862 run 48574982676, 2026-12-10": [
         "rocke_hip_source_identity",
@@ -192,7 +191,6 @@
       "rocke_entry_time_check": 22.27,
       "rocke_f64_lowering": 0.03,
       "rocke_f64_mma": 0.38,
-      "rocke_flag_wait_ordering": 0.0,
       "rocke_flavor_datalayout_ssot": 0.0,
       "rocke_flavor_decl_chain": 0.0,
       "rocke_float_format": 0.0,
@@ -234,7 +232,7 @@
       "rocke_library_engine_parity_pytest": 43.72,
       "rocke_library_gdn_pytest": 60.13,
       "rocke_library_gfx950_dense_builder_pytest": 6.27,
-      "rocke_library_gpu_pytest": 434.69,
+      "rocke_library_gpu_pytest": 560.16,
       "rocke_library_host_pytest": 5.8,
       "rocke_library_mla_pytest": 17.59,
       "rocke_library_sdpa_pytest": 42.15,
@@ -858,7 +856,7 @@
       "rocke_library_dsa_pytest": 49,
       "rocke_library_engine_parity_pytest": 7,
       "rocke_library_gdn_pytest": 1324,
-      "rocke_library_gpu_pytest": 3508,
+      "rocke_library_gpu_pytest": 3510,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 279,
       "rocke_library_sdpa_pytest": 5599,
