@@ -530,33 +530,13 @@ def _lower_llvm_via_backend(
     accepted for backward compatibility but is no longer consulted (the
     serialized-IR hand-off makes it unnecessary).
     """
-    from ..core.backend import BACKEND_ENV, lower_kernel_via_backend, resolve_backend
-
-    chosen = resolve_backend(backend)
-    if backend is not None and chosen != resolve_backend():
-        # An explicit backend= argument was passed that differs from the
-        # resolved default; honour it by lowering against that backend
-        # directly rather than the chokepoint's env-resolved default.
-        import os
-
-        prev = os.environ.get(BACKEND_ENV)
-        os.environ[BACKEND_ENV] = chosen
-        try:
-            return lower_kernel_via_backend(
-                kernel,
-                arch=arch,
-                python_lower=_lower_kernel_to_llvm_python,
-            )
-        finally:
-            if prev is None:
-                os.environ.pop(BACKEND_ENV, None)
-            else:
-                os.environ[BACKEND_ENV] = prev
+    from ..core.backend import lower_kernel_via_backend
 
     return lower_kernel_via_backend(
         kernel,
         arch=arch,
         python_lower=_lower_kernel_to_llvm_python,
+        backend=backend,
     )
 
 
