@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <initializer_list>
@@ -12,7 +13,7 @@
 #include "profiler/profile_grouped_conv_bwd_data_impl.hpp"
 #include "ck/host_utility/device_prop.hpp"
 
-static ck::index_t param_mask     = 0xffffff;
+static uint64_t param_mask        = ~uint64_t{0}; // run all cases by default
 static ck::index_t instance_index = -1;
 
 template <typename Tuple>
@@ -42,7 +43,7 @@ class TestGroupedConvndBwdData : public ::testing::Test
         {
             for(size_t i = 0; i < conv_params.size(); i++)
             {
-                if((param_mask & (1 << i)) == 0)
+                if(((param_mask >> i) & 1) == 0)
                 {
                     continue;
                 }
@@ -205,7 +206,7 @@ int main(int argc, char** argv)
     if(argc == 1) {}
     else if(argc == 3)
     {
-        param_mask     = strtol(argv[1], nullptr, 0);
+        param_mask     = strtoull(argv[1], nullptr, 0);
         instance_index = atoi(argv[2]);
     }
     else
