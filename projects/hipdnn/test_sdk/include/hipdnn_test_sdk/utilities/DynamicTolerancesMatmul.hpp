@@ -3,8 +3,14 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
@@ -106,6 +112,92 @@ float calculateMatmulTolerance(ITensor& a, ITensor& b)
     hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(totalTolerance);
 
     return static_cast<float>(totalTolerance);
+}
+
+using hipdnn_test_sdk::utilities::AbsRelTolerance;
+using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
+using hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+using hipdnn_test_sdk::utilities::RoundingPoint;
+using MatmulToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+
+/**
+ * @brief Per-element tolerance for a matmul output stored as half, bfloat16, or float, with float
+ * accumulation, graded against a float-accumulating reference.
+ *
+ *   |impl_i - ref_i| <= rtol * |ref_i| + atol
+ *   rtol = 2 * eps                       (half, bfloat16)
+ *   rtol = 2 * eps + c * sqrt(K) * u32   (float)
+ *   atol = c * sqrt(K) * u32 * sigma0 + lambda(K) * eps * sigma0
+ *          + sum over roundingPoints of (slope * epsilon * magnitude) + minNormal
+ *
+ * @tparam OutputType half, bfloat16, or float.
+ * @param k Reduction dimension length (must be > 0).
+ * @param sigma0 Typical output magnitude (root mean square; finite and >= 0).
+ * @param roundingPoints Optional intermediate rounding points from fused graphs.
+ * @param coeffs Engine-set tolerance coefficients.
+ * @return atol and rtol for an allclose comparison.
+ * @throws std::invalid_argument if k == 0, sigma0 is negative or non-finite, any rounding point
+ *         has a negative or non-finite field, or coeffs are invalid.
+ * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
+ *         non-finite.
+ */
+template <typename OutputType>
+AbsRelTolerance calculateMatmulOutputTolerance(uint64_t k,
+                                               double sigma0,
+                                               const std::vector<RoundingPoint>& roundingPoints
+                                               = {},
+                                               const MatmulToleranceCoefficients& coeffs = {})
+{
+    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+        coeffs, "calculateMatmulOutputTolerance");
+
+    const auto validMoment = [](double v) { return std::isfinite(v) && v >= 0.0; };
+    const bool validPoints
+        = std::all_of(roundingPoints.begin(), roundingPoints.end(), [&](const RoundingPoint& p) {
+              return validMoment(p.epsilon) && validMoment(p.magnitude) && validMoment(p.slope);
+          });
+    if(k == 0 || !validMoment(sigma0) || !validPoints)
+    {
+        throw std::invalid_argument(
+            "calculateMatmulOutputTolerance: k must be positive, sigma0 must be finite and not "
+            "negative, and rounding points must have finite non-negative fields.");
+    }
+
+    constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
+    const double u32 = std::ldexp(1.0, -24);
+    const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
+    const double c = coeffs.summationOrder.value_or(
+        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+    const auto kDouble = static_cast<double>(k);
+    const double summationError = c * std::sqrt(kDouble) * u32;
+    const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDouble, coeffs);
+
+    double roundingPointError = 0.0;
+    for(const auto& point : roundingPoints)
+    {
+        roundingPointError += point.slope * point.epsilon * point.magnitude;
+    }
+
+    AbsRelTolerance tol;
+    tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+    if constexpr(std::is_same_v<OutputType, float>)
+    {
+        tol.rtol += summationError;
+    }
+
+    const double partialResultError = (lambda == 0.0) ? 0.0 : lambda * eps * sigma0;
+    tol.atol = summationError * sigma0 + partialResultError + roundingPointError + minNormal;
+    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
+    {
+        throw std::overflow_error(
+            "calculateMatmulOutputTolerance: the computed tolerance overflowed or is not a "
+            "number.");
+    }
+
+    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    return tol;
 }
 
 } // namespace hipdnn_test_sdk::utilities::matmul

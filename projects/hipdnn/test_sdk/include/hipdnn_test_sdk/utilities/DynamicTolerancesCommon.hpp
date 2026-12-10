@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -280,5 +281,85 @@ struct OpToleranceCoefficients
     /// Finite and not negative, not below lambda, and only together with lambda.
     std::optional<double> lambdaMax;
 };
+
+namespace detail
+{
+
+/// Validates that OutputType is one of the output types modeled by the output tolerance functions.
+template <typename OutputType>
+constexpr void validateModeledOutputType()
+{
+    static_assert(std::is_same_v<OutputType, half> || std::is_same_v<OutputType, bfloat16>
+                      || std::is_same_v<OutputType, float>,
+                  "Output tolerance models half, bfloat16, and float outputs only.");
+}
+
+/// Returns the SDK's default summation-order coefficient for OutputType.
+template <typename OutputType>
+constexpr double defaultSummationOrder()
+{
+    if constexpr(std::is_same_v<OutputType, float>)
+    {
+        return DEFAULT_FLOAT_SUMMATION_ORDER;
+    }
+    else
+    {
+        return 1.0;
+    }
+}
+
+/// Validates engine-supplied OpToleranceCoefficients according to the shared contract.
+inline void validateOpToleranceCoefficients(const OpToleranceCoefficients& coeffs,
+                                            const char* caller)
+{
+    const auto validAllowance = [](const std::optional<double>& v) {
+        return !v.has_value() || (std::isfinite(*v) && *v >= 0.0);
+    };
+    if(coeffs.summationOrder.has_value()
+       && (!std::isfinite(*coeffs.summationOrder) || !(*coeffs.summationOrder > 0.0)))
+    {
+        throw std::invalid_argument(std::string(caller)
+                                    + ": the summation-order coefficient must be finite and "
+                                      "positive.");
+    }
+    if(!validAllowance(coeffs.lambda) || !validAllowance(coeffs.lambdaPerQuarticRootK)
+       || !validAllowance(coeffs.lambdaMax))
+    {
+        throw std::invalid_argument(std::string(caller)
+                                    + ": the lambda coefficients must be finite and not "
+                                      "negative.");
+    }
+    if((coeffs.lambdaPerQuarticRootK.has_value() || coeffs.lambdaMax.has_value())
+       && !coeffs.lambda.has_value())
+    {
+        throw std::invalid_argument(std::string(caller)
+                                    + ": lambdaPerQuarticRootK and lambdaMax need lambda: they "
+                                      "adjust it.");
+    }
+    if(coeffs.lambdaMax.has_value() && coeffs.lambda.has_value()
+       && *coeffs.lambdaMax < *coeffs.lambda)
+    {
+        throw std::invalid_argument(std::string(caller) + ": lambdaMax must not be below lambda.");
+    }
+}
+
+/// Resolves the intermediate/partial-result allowance lambda(size) from SDK default and coeffs.
+inline double
+    resolveOpLambda(double defaultLambda, double size, const OpToleranceCoefficients& coeffs)
+{
+    if(!coeffs.lambda.has_value())
+    {
+        return defaultLambda;
+    }
+    double lambda
+        = *coeffs.lambda + coeffs.lambdaPerQuarticRootK.value_or(0.0) * std::sqrt(std::sqrt(size));
+    if(coeffs.lambdaMax.has_value())
+    {
+        lambda = std::min(lambda, *coeffs.lambdaMax);
+    }
+    return lambda;
+}
+
+} // namespace detail
 
 } // namespace hipdnn_test_sdk::utilities

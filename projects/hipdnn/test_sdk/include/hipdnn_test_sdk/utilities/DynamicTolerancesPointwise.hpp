@@ -3,8 +3,11 @@
 
 #pragma once
 
+#include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 
 #include <hipdnn_data_sdk/types.hpp>
@@ -117,6 +120,93 @@ float calculatePointwiseTolerance(double scale, PointwiseErrorClass errorClass)
         += hipdnn_test_sdk::utilities::computeOutputCastingError<OutputType, ComputeType>(scale);
 
     return static_cast<float>(tolerance);
+}
+
+using hipdnn_test_sdk::utilities::AbsRelTolerance;
+using hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+using PointwiseToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+
+/**
+ * @brief Per-element tolerance for a pointwise output stored as half, bfloat16, or float.
+ *
+ * @tparam OutputType half, bfloat16, or float.
+ * @param errorClass Error classification of the pointwise operation.
+ * @param outputScale Typical output magnitude (finite and >= 0).
+ * @param sameInputOutputType True if input and output share the same data type.
+ * @param computeInDouble True if computation uses double precision (u = 2^-53), false for float
+ *                        (u = 2^-24).
+ * @param coeffs Engine-set tolerance coefficients.
+ * @return atol and rtol for an allclose comparison.
+ * @throws std::invalid_argument if outputScale is negative or non-finite, errorClass is
+ *         unsupported, or coeffs are invalid.
+ * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
+ *         non-finite.
+ */
+template <typename OutputType>
+AbsRelTolerance calculatePointwiseOutputTolerance(PointwiseErrorClass errorClass,
+                                                  double outputScale,
+                                                  bool sameInputOutputType,
+                                                  bool computeInDouble = false,
+                                                  const PointwiseToleranceCoefficients& coeffs = {})
+{
+    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+        coeffs, "calculatePointwiseOutputTolerance");
+
+    if(!std::isfinite(outputScale) || outputScale < 0.0)
+    {
+        throw std::invalid_argument(
+            "calculatePointwiseOutputTolerance: outputScale must be finite and not negative.");
+    }
+
+    const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
+    const double uC = computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
+    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, 1.0, coeffs);
+    const double lamTerm = (lam == 0.0) ? 0.0 : lam * eps;
+
+    double kC = 0.0;
+    switch(errorClass)
+    {
+    case PointwiseErrorClass::BITWISE:
+        return sameInputOutputType ? AbsRelTolerance{0.0, 0.0}
+                                   : AbsRelTolerance{minNormal, 2.0 * eps};
+    case PointwiseErrorClass::LINEAR:
+        kC = 4.0;
+        break;
+    case PointwiseErrorClass::RATIONAL:
+        kC = 8.0;
+        break;
+    case PointwiseErrorClass::TRANSCENDENTAL_FWD:
+        kC = 12.0;
+        break;
+    case PointwiseErrorClass::TRANSCENDENTAL_BWD:
+        kC = 16.0;
+        break;
+    case PointwiseErrorClass::COMPOSITE_FWD:
+        kC = 24.0;
+        break;
+    case PointwiseErrorClass::COMPOSITE_BWD:
+        kC = 32.0;
+        break;
+    default:
+        throw std::invalid_argument(
+            "calculatePointwiseOutputTolerance: unsupported PointwiseErrorClass.");
+    }
+
+    AbsRelTolerance tol;
+    tol.rtol = 2.0 * eps + kC * uC;
+    tol.atol = (kC * uC + lamTerm) * outputScale + minNormal;
+
+    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
+    {
+        throw std::overflow_error(
+            "calculatePointwiseOutputTolerance: the computed tolerance overflowed or is not a "
+            "number.");
+    }
+
+    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    return tol;
 }
 
 } // namespace hipdnn_test_sdk::utilities::pointwise

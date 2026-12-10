@@ -9,6 +9,8 @@
 #include <hipdnn_test_sdk/utilities/pointwise/CpuDeviceExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/pointwise/PointwiseErrorClassification.hpp>
 #include <hipdnn_test_sdk/utilities/pointwise/ReferencePointwiseBase.hpp>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 
 using namespace hipdnn_data_sdk::types;
@@ -521,4 +523,145 @@ TEST(TestClassifyPointwiseOp, BoundedOutputCorrect)
         EXPECT_FALSE(isBoundedOutput(mode))
             << EnumNamesPointwiseMode()[static_cast<int>(mode)] << " should not be bounded";
     }
+}
+
+// =================================================================================================
+// TestPointwiseOutputTolerance
+// =================================================================================================
+
+template <typename T>
+class TestPointwiseOutputTolerance : public ::testing::Test
+{
+};
+
+using PointwiseOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
+// Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
+TYPED_TEST_SUITE(TestPointwiseOutputTolerance, PointwiseOutputToleranceTypes, );
+
+TYPED_TEST(TestPointwiseOutputTolerance, BitwiseExactAndCast)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+
+    const auto exactTol
+        = calculatePointwiseOutputTolerance<T>(PointwiseErrorClass::BITWISE, 5.0, true);
+    EXPECT_DOUBLE_EQ(exactTol.atol, 0.0);
+    EXPECT_DOUBLE_EQ(exactTol.rtol, 0.0);
+
+    const auto castTol
+        = calculatePointwiseOutputTolerance<T>(PointwiseErrorClass::BITWISE, 5.0, false);
+    EXPECT_DOUBLE_EQ(castTol.atol, minNormal);
+    EXPECT_DOUBLE_EQ(castTol.rtol, 2.0 * eps);
+}
+
+TYPED_TEST(TestPointwiseOutputTolerance, ArithmeticClassesClosedFormAndMonotonic)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+    constexpr double OUTPUT_SCALE = 5.0;
+
+    struct ClassExpectation
+    {
+        PointwiseErrorClass errorClass;
+        double kC;
+    };
+
+    const std::vector<ClassExpectation> classes = {
+        {PointwiseErrorClass::LINEAR, 4.0},
+        {PointwiseErrorClass::RATIONAL, 8.0},
+        {PointwiseErrorClass::TRANSCENDENTAL_FWD, 12.0},
+        {PointwiseErrorClass::TRANSCENDENTAL_BWD, 16.0},
+        {PointwiseErrorClass::COMPOSITE_FWD, 24.0},
+        {PointwiseErrorClass::COMPOSITE_BWD, 32.0},
+    };
+
+    double prevRtol = -1.0;
+    double prevAtol = -1.0;
+    for(const auto& item : classes)
+    {
+        const auto tol = calculatePointwiseOutputTolerance<T>(item.errorClass, OUTPUT_SCALE, true);
+        const double expectedRtol = 2.0 * eps + item.kC * u32;
+        const double expectedAtol = item.kC * u32 * OUTPUT_SCALE + minNormal;
+        EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
+        EXPECT_GT(tol.rtol, prevRtol);
+        EXPECT_GT(tol.atol, prevAtol);
+        prevRtol = tol.rtol;
+        prevAtol = tol.atol;
+    }
+}
+
+TYPED_TEST(TestPointwiseOutputTolerance, DoubleComputeAndLambdaAndOutputScale)
+{
+    using T = TypeParam;
+    const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u53 = std::ldexp(1.0, -53);
+    constexpr double OUTPUT_SCALE = 5.0;
+
+    const auto floatCompute = calculatePointwiseOutputTolerance<T>(
+        PointwiseErrorClass::RATIONAL, OUTPUT_SCALE, true, false);
+    const auto doubleCompute = calculatePointwiseOutputTolerance<T>(
+        PointwiseErrorClass::RATIONAL, OUTPUT_SCALE, true, true);
+    EXPECT_NEAR(doubleCompute.rtol, 2.0 * eps + 8.0 * u53, 1e-15);
+    EXPECT_NEAR(doubleCompute.atol, 8.0 * u53 * OUTPUT_SCALE + minNormal, 1e-12);
+    EXPECT_LT(doubleCompute.rtol, floatCompute.rtol);
+    EXPECT_LT(doubleCompute.atol, floatCompute.atol);
+
+    PointwiseToleranceCoefficients coeffs;
+    coeffs.lambda = 3.0;
+    coeffs.lambdaPerQuarticRootK = 2.0;
+    coeffs.lambdaMax = 4.0;
+    const auto withLambda = calculatePointwiseOutputTolerance<T>(
+        PointwiseErrorClass::RATIONAL, OUTPUT_SCALE, true, false, coeffs);
+    EXPECT_NEAR(withLambda.atol - floatCompute.atol, 4.0 * eps * OUTPUT_SCALE, 1e-12);
+    EXPECT_DOUBLE_EQ(withLambda.rtol, floatCompute.rtol);
+
+    const auto doubledScale = calculatePointwiseOutputTolerance<T>(
+        PointwiseErrorClass::RATIONAL, 2.0 * OUTPUT_SCALE, true, false);
+    EXPECT_NEAR(doubledScale.atol - minNormal, 2.0 * (floatCompute.atol - minNormal), 1e-12);
+    EXPECT_DOUBLE_EQ(doubledScale.rtol, floatCompute.rtol);
+}
+
+TYPED_TEST(TestPointwiseOutputTolerance, InvalidInputsAndOverflowAreRejected)
+{
+    using T = TypeParam;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+
+    for(const double badScale : {-1.0, nan, inf, -inf})
+    {
+        EXPECT_THROW(
+            calculatePointwiseOutputTolerance<T>(PointwiseErrorClass::LINEAR, badScale, true),
+            std::invalid_argument);
+    }
+
+    EXPECT_THROW(
+        calculatePointwiseOutputTolerance<T>(static_cast<PointwiseErrorClass>(255), 1.0, true),
+        std::invalid_argument);
+
+    PointwiseToleranceCoefficients perKAlone;
+    perKAlone.lambdaPerQuarticRootK = 1.0;
+    EXPECT_THROW(calculatePointwiseOutputTolerance<T>(
+                     PointwiseErrorClass::LINEAR, 1.0, true, false, perKAlone),
+                 std::invalid_argument);
+
+    PointwiseToleranceCoefficients badLambda;
+    badLambda.lambda = -1.0;
+    EXPECT_THROW(calculatePointwiseOutputTolerance<T>(
+                     PointwiseErrorClass::LINEAR, 1.0, true, false, badLambda),
+                 std::invalid_argument);
+
+    EXPECT_THROW(calculatePointwiseOutputTolerance<T>(PointwiseErrorClass::LINEAR, 1e100, true),
+                 std::overflow_error);
+
+    PointwiseToleranceCoefficients hugeLambda;
+    hugeLambda.lambda = 1e308;
+    hugeLambda.lambdaPerQuarticRootK = 1e308;
+    EXPECT_THROW(calculatePointwiseOutputTolerance<T>(
+                     PointwiseErrorClass::LINEAR, 0.0, true, false, hugeLambda),
+                 std::overflow_error);
 }
