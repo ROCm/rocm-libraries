@@ -138,6 +138,9 @@ inline constexpr std::string_view SCALE_TOKEN = "flydsl_sdpa_rdna.scale";
 /// graph (FlydslSdpaVarlen.hpp).
 inline constexpr std::string_view SEQ_LEN_Q_TOKEN = "flydsl_sdpa_rdna.seq_len_q.uid";
 inline constexpr std::string_view SEQ_LEN_KV_TOKEN = "flydsl_sdpa_rdna.seq_len_kv.uid";
+/// The uids of the cumulative query and key lengths (`[B + 1, 1, 1, 1]`, INT32), or NO_SEQ_LEN.
+inline constexpr std::string_view CU_SEQ_LEN_Q_TOKEN = "flydsl_sdpa_rdna.cu_seq_len_q.uid";
+inline constexpr std::string_view CU_SEQ_LEN_KV_TOKEN = "flydsl_sdpa_rdna.cu_seq_len_kv.uid";
 /// The uids of the ragged-offset tables packed Q/O and K/V go through, or NO_SEQ_LEN for
 /// unpacked operands (FlydslSdpaVarlen.hpp servablePackedVarlen).
 inline constexpr std::string_view RAGGED_OFFSET_Q_TOKEN = "flydsl_sdpa_rdna.ragged_offset_q.uid";
@@ -573,7 +576,8 @@ inline std::optional<std::string> rdnaKernelDataTypeName(data_objects::DataType 
 inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchContext& context,
                                                                 bool servesF32,
                                                                 BiasAccess biasAccess
-                                                                = BiasAccess::LEGACY_TILE_LOAD)
+                                                                = BiasAccess::LEGACY_TILE_LOAD,
+                                                                bool allowCuSeqLen = false)
 {
     // --- 1. One SDPA-forward node; each kernel serves one complete graph.
     const auto* attributesPtr = sdpaNode(context);
@@ -725,16 +729,86 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     }
     // Variable sequence lengths (padding, or packed THD Q/K/V/O) and dropout (the probability,
     // seed, offset, mask, scale and RNG dump): each feature's rules live in its own header.
-    // Cumulative lengths (cu_seq_len_*) are a different form from the per-batch lengths the
-    // varlen helpers read; the kernels do not implement them.
-    if(attributes.cu_seq_len_q_tensor_uid().has_value()
-       || attributes.cu_seq_len_kv_tensor_uid().has_value())
+    const bool hasCuSeqLenQ = attributes.cu_seq_len_q_tensor_uid().has_value();
+    const bool hasCuSeqLenKv = attributes.cu_seq_len_kv_tensor_uid().has_value();
+    int64_t cuSeqLenQ = NO_SEQ_LEN;
+    int64_t cuSeqLenKv = NO_SEQ_LEN;
+    std::optional<SdpaVarlen> varlen;
+    if(hasCuSeqLenQ || hasCuSeqLenKv)
     {
-        return std::nullopt;
+        if(!allowCuSeqLen || !attributes.padding_mask())
+        {
+            return std::nullopt;
+        }
+        if((hasCuSeqLenQ && attributes.seq_len_q_tensor_uid().has_value())
+           || (hasCuSeqLenKv && attributes.seq_len_kv_tensor_uid().has_value()))
+        {
+            return std::nullopt;
+        }
+        if(hasCuSeqLenQ)
+        {
+            const int64_t uid = *attributes.cu_seq_len_q_tensor_uid();
+            if(!isServableRaggedOffsetTensor(context, uid, problem.batch))
+            {
+                return std::nullopt;
+            }
+            cuSeqLenQ = uid;
+        }
+        if(hasCuSeqLenKv)
+        {
+            const int64_t uid = *attributes.cu_seq_len_kv_tensor_uid();
+            if(!isServableRaggedOffsetTensor(context, uid, problem.batch))
+            {
+                return std::nullopt;
+            }
+            cuSeqLenKv = uid;
+        }
+        SdpaVarlen cuVarlen;
+        if(hasRaggedOperand(context, attributes))
+        {
+            const int64_t offsetQ = q->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
+            const int64_t offsetKv = k->ragged_offset_tensor_uid().value_or(NO_SEQ_LEN);
+            if(!isPackedThrough(*q, offsetQ) || !isPackedThrough(*o, offsetQ)
+               || !isPackedThrough(*k, offsetKv) || !isPackedThrough(*v, offsetKv)
+               || !isServableRaggedOffsetTensor(context, offsetQ, problem.batch)
+               || !isServableRaggedOffsetTensor(context, offsetKv, problem.batch))
+            {
+                return std::nullopt;
+            }
+            cuVarlen.raggedOffsetQ = offsetQ;
+            cuVarlen.raggedOffsetKv = offsetKv;
+        }
+        if(attributes.seq_len_q_tensor_uid().has_value())
+        {
+            const int64_t uid = *attributes.seq_len_q_tensor_uid();
+            if(!isServableSeqLenTensor(context, uid, problem.batch))
+            {
+                return std::nullopt;
+            }
+            cuVarlen.seqLenQ = uid;
+        }
+        if(attributes.seq_len_kv_tensor_uid().has_value())
+        {
+            const int64_t uid = *attributes.seq_len_kv_tensor_uid();
+            if(!isServableSeqLenTensor(context, uid, problem.batch))
+            {
+                return std::nullopt;
+            }
+            cuVarlen.seqLenKv = uid;
+        }
+        if(cuSeqLenQ == NO_SEQ_LEN && cuVarlen.seqLenQ == NO_SEQ_LEN
+           && cuVarlen.raggedOffsetQ != NO_SEQ_LEN)
+        {
+            cuVarlen.seqLenQ = cuVarlen.raggedOffsetQ;
+        }
+        varlen = cuVarlen;
     }
-    const auto varlen = hasRaggedOperand(context, attributes)
-                            ? servablePackedVarlenWithLengths(context, attributes, problem.batch)
-                            : servableVarlenAsReferenceReads(context, attributes, problem.batch);
+    else
+    {
+        varlen = hasRaggedOperand(context, attributes)
+                     ? servablePackedVarlenWithLengths(context, attributes, problem.batch)
+                     : servableVarlenAsReferenceReads(context, attributes, problem.batch);
+    }
     const auto dropout = servableDropout(context, attributes);
     if(!varlen.has_value() || !dropout.has_value())
     {
@@ -911,6 +985,8 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     bound[std::string(SCALE_TOKEN)] = scaleToken;
     bound[std::string(SEQ_LEN_Q_TOKEN)] = varlen->seqLenQ;
     bound[std::string(SEQ_LEN_KV_TOKEN)] = varlen->seqLenKv;
+    bound[std::string(CU_SEQ_LEN_Q_TOKEN)] = cuSeqLenQ;
+    bound[std::string(CU_SEQ_LEN_KV_TOKEN)] = cuSeqLenKv;
     bound[std::string(RAGGED_OFFSET_Q_TOKEN)] = varlen->raggedOffsetQ;
     bound[std::string(RAGGED_OFFSET_KV_TOKEN)] = varlen->raggedOffsetKv;
     bound[std::string(DROPOUT_P_TOKEN)] = floatToken(dropout->probability);
@@ -955,6 +1031,8 @@ struct FlydslSdpaRdnaBinding
     int64_t scale = 0;
     int64_t seqLenQ = NO_SEQ_LEN;
     int64_t seqLenKv = NO_SEQ_LEN;
+    int64_t cuSeqLenQ = NO_SEQ_LEN;
+    int64_t cuSeqLenKv = NO_SEQ_LEN;
     int64_t raggedOffsetQ = NO_SEQ_LEN;
     int64_t raggedOffsetKv = NO_SEQ_LEN;
     float dropoutProbability = 0.0F;
@@ -965,7 +1043,7 @@ struct FlydslSdpaRdnaBinding
     /// Whether the graph pads its sequences (per-batch lengths under padding_mask).
     bool padded() const
     {
-        return seqLenQ != NO_SEQ_LEN;
+        return seqLenQ != NO_SEQ_LEN || cuSeqLenQ != NO_SEQ_LEN || cuSeqLenKv != NO_SEQ_LEN;
     }
 
     /// Whether the graph packs its sequences (THD, through ragged-offset tables).
@@ -1013,6 +1091,8 @@ inline FlydslSdpaRdnaBinding flydslSdpaRdnaBinding(const BoundTokens& bound)
     binding.scale = read(SCALE_TOKEN);
     binding.seqLenQ = read(SEQ_LEN_Q_TOKEN);
     binding.seqLenKv = read(SEQ_LEN_KV_TOKEN);
+    binding.cuSeqLenQ = tryGetBoundInt(bound, CU_SEQ_LEN_Q_TOKEN).value_or(NO_SEQ_LEN);
+    binding.cuSeqLenKv = tryGetBoundInt(bound, CU_SEQ_LEN_KV_TOKEN).value_or(NO_SEQ_LEN);
     binding.raggedOffsetQ = read(RAGGED_OFFSET_Q_TOKEN);
     binding.raggedOffsetKv = read(RAGGED_OFFSET_KV_TOKEN);
     binding.dropoutProbability = tokenFloat(read(DROPOUT_P_TOKEN));

@@ -978,6 +978,138 @@ TEST(TestFlydslSdpaGfx1250Graph, CompactBottomRightBandsMatchButSchemaOnlyFeatur
     }
 }
 
+#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+TEST(TestFlydslSdpaGfx1250Graph, CuSeqLenAdmitsValidShapesAndComputesWorkspace)
+{
+    const auto makeCuSeqLenGraph = [](SdpaGraphSpec spec,
+                                      bool addCuQ,
+                                      bool addCuKv,
+                                      std::vector<int64_t> cuDims,
+                                      DataType cuType = DataType::INT32) {
+        constexpr int64_t kCuQUid = 191;
+        constexpr int64_t kCuKvUid = 192;
+        spec.extraAttributes = [=](auto& attributes) {
+            if(addCuQ)
+            {
+                attributes.add_cu_seq_len_q_tensor_uid(kCuQUid);
+            }
+            if(addCuKv)
+            {
+                attributes.add_cu_seq_len_kv_tensor_uid(kCuKvUid);
+            }
+        };
+        auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.data());
+        const auto appendCuTensor = [&](int64_t uid, const char* name) {
+            auto tensor = std::make_unique<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>();
+            tensor->uid = uid;
+            tensor->name = name;
+            tensor->data_type = cuType;
+            tensor->dims = cuDims;
+            tensor->strides = {1, 1, 1, 1};
+            graph->tensors.push_back(std::move(tensor));
+        };
+        if(addCuQ)
+        {
+            appendCuTensor(kCuQUid, "cu_seq_len_q");
+        }
+        if(addCuKv)
+        {
+            appendCuTensor(kCuKvUid, "cu_seq_len_kv");
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        return std::vector<uint8_t>(builder.GetBufferPointer(),
+                                    builder.GetBufferPointer() + builder.GetSize());
+    };
+
+    // 1. Unpacked (no ragged_offset_tensor_uid) with cu_seq_len_q/kv and padding_mask=true.
+    {
+        SdpaGraphSpec spec;
+        spec.batch = 3;
+        spec.seqLenQ = 64;
+        spec.seqLenKv = 64;
+        spec.paddingMask = true;
+        const GraphFixture graph(
+            makeCuSeqLenGraph(spec, true, true, {spec.batch + 1, 1, 1, 1}),
+            devicePropertiesFor("gfx1250"));
+        const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250, graph.context());
+        ASSERT_TRUE(bound.has_value());
+        const auto binding = flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*bound);
+        EXPECT_TRUE(binding.padded());
+        EXPECT_FALSE(binding.packed());
+        EXPECT_EQ(binding.cuSeqLenQ, 191);
+        EXPECT_EQ(binding.cuSeqLenKv, 192);
+        EXPECT_TRUE(matchesKernel(
+            FLYDSL_SDPA_GFX1250, graph.context(), generalCandidate(spec), *bound));
+
+        // Non-gfx1250 arches must not admit cu_seq_len.
+        const GraphFixture rdnaGraph(
+            makeCuSeqLenGraph(spec, true, true, {spec.batch + 1, 1, 1, 1}),
+            devicePropertiesFor("gfx1201"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, rdnaGraph.context()).has_value());
+
+        // Workspace must be non-zero for [B] conversion (256-byte aligned per side).
+        const size_t ws = dispatchHandler(FLYDSL_SDPA_GFX1250)
+                              .workspaceBytes(graph.context(), *bound, generalCandidate(spec));
+        EXPECT_GE(ws, 2 * static_cast<size_t>(spec.batch) * sizeof(int32_t));
+        EXPECT_EQ(ws, 512U);
+    }
+
+    // 2. Packed (THD with ragged_offset_tensor_uid) + cu_seq_len_q/kv + padding_mask=true.
+    {
+        SdpaGraphSpec spec;
+        spec.seqLenQ = 39;
+        spec.seqLenKv = 23;
+        setPacked(spec, {39, 19}, {23, 11});
+        spec.paddingMask = true;
+        const GraphFixture graph(
+            makeCuSeqLenGraph(spec, true, true, {spec.batch + 1, 1, 1, 1}),
+            devicePropertiesFor("gfx1250"));
+        const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250, graph.context());
+        ASSERT_TRUE(bound.has_value());
+        const auto binding = flydsl_sdpa_rdna::flydslSdpaRdnaBinding(*bound);
+        EXPECT_TRUE(binding.padded());
+        EXPECT_TRUE(binding.packed());
+        EXPECT_EQ(binding.cuSeqLenQ, 191);
+        EXPECT_EQ(binding.cuSeqLenKv, 192);
+    }
+
+    // 3. Reject invalid shapes ([B, 1, 1, 1]), non-INT32, padding_mask=false, or both seq_len + cu_seq_len.
+    {
+        SdpaGraphSpec spec;
+        spec.batch = 3;
+        spec.seqLenQ = 64;
+        spec.seqLenKv = 64;
+        spec.paddingMask = true;
+
+        const GraphFixture badDims(
+            makeCuSeqLenGraph(spec, true, true, {spec.batch, 1, 1, 1}),
+            devicePropertiesFor("gfx1250"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, badDims.context()).has_value());
+
+        const GraphFixture badType(
+            makeCuSeqLenGraph(spec, true, true, {spec.batch + 1, 1, 1, 1}, DataType::INT64),
+            devicePropertiesFor("gfx1250"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, badType.context()).has_value());
+
+        auto noPad = spec;
+        noPad.paddingMask = false;
+        const GraphFixture badPad(
+            makeCuSeqLenGraph(noPad, true, true, {spec.batch + 1, 1, 1, 1}),
+            devicePropertiesFor("gfx1250"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, badPad.context()).has_value());
+
+        auto bothLengths = spec;
+        setPadding(bothLengths, {32, 16, 8}, {32, 16, 8});
+        const GraphFixture badBoth(
+            makeCuSeqLenGraph(bothLengths, true, true, {bothLengths.batch + 1, 1, 1, 1}),
+            devicePropertiesFor("gfx1250"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, badBoth.context()).has_value());
+    }
+}
+#endif // HIPDNN_GFX1250_SDPA_ALGORITHMS
+
 TEST(TestFlydslSdpaGfx1250Graph, HelperSelectionCannotEscapeItsSiblingDirectory)
 {
     KernelDefinition attention;

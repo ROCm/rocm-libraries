@@ -266,3 +266,43 @@ hipError_t scatter(hipStream_t stream, const Geometry& g, int queryBegin, const 
     return hipGetLastError();
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::grouped_backward
+
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+namespace
+{
+__global__ void cuSeqLenToLengthsKernel(
+    const int32_t* cuQ, const int32_t* cuKv, int32_t* outQ, int32_t* outKv, int64_t batch)
+{
+    const int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if(i < batch)
+    {
+        if(cuQ != nullptr && outQ != nullptr)
+        {
+            outQ[i] = cuQ[i + 1] - cuQ[i];
+        }
+        if(cuKv != nullptr && outKv != nullptr)
+        {
+            outKv[i] = cuKv[i + 1] - cuKv[i];
+        }
+    }
+}
+} // namespace
+
+hipError_t cuSeqLenToLengths(hipStream_t stream,
+                             const int32_t* cuQ,
+                             const int32_t* cuKv,
+                             int32_t* outQ,
+                             int32_t* outKv,
+                             int64_t batch)
+{
+    if(batch <= 0 || ((cuQ == nullptr || outQ == nullptr) && (cuKv == nullptr || outKv == nullptr)))
+    {
+        return hipSuccess;
+    }
+    constexpr int kThreads = 256;
+    const unsigned int blocks = static_cast<unsigned int>((batch + kThreads - 1) / kThreads);
+    cuSeqLenToLengthsKernel<<<blocks, kThreads, 0, stream>>>(cuQ, cuKv, outQ, outKv, batch);
+    return hipGetLastError();
+}
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine

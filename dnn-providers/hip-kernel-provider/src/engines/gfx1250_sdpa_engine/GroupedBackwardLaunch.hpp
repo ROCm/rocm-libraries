@@ -66,3 +66,13 @@ hipError_t derivative(hipStream_t stream, const Geometry& g, int queryBegin, int
 hipError_t scatter(hipStream_t stream, const Geometry& g, int queryBegin, const float* packedDq,
                    const float* lse, float* dq);
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::grouped_backward
+
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+hipError_t cuSeqLenToLengths(hipStream_t stream,
+                             const int32_t* cuQ,
+                             const int32_t* cuKv,
+                             int32_t* outQ,
+                             int32_t* outKv,
+                             int64_t batch);
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine

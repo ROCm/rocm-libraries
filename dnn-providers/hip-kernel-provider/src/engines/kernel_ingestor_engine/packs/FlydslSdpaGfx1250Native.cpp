@@ -49,6 +49,9 @@
 #ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Materialized.hpp"
 #endif
+#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+#include "engines/gfx1250_sdpa_engine/GroupedBackwardLaunch.hpp"
+#endif
 
 /**
  * @file FlydslSdpaGfx1250Native.cpp
@@ -70,7 +73,45 @@ using namespace flydsl_sdpa_rdna;
 
 std::optional<BoundTokens> flydslSdpaGfx1250GraphMatches(const MatchContext& context)
 {
-    return flydsl_sdpa_gfx1250::graphMatches(context, true);
+#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+    return flydsl_sdpa_gfx1250::graphMatches(context, true, true);
+#else
+    return flydsl_sdpa_gfx1250::graphMatches(context, true, false);
+#endif
+}
+
+struct CuSeqLenWorkspaceLayout
+{
+    size_t offsetQ = 0;
+    size_t offsetKv = 0;
+    size_t totalBytes = 0;
+};
+
+CuSeqLenWorkspaceLayout cuSeqLenWorkspaceLayout(const FlydslSdpaRdnaBinding& binding,
+                                                int64_t batch,
+                                                bool hasSeedWorkspace)
+{
+    constexpr size_t kAlign = 256;
+    const auto alignUp = [](size_t value, size_t alignment) -> size_t {
+        return (value + alignment - 1) / alignment * alignment;
+    };
+    CuSeqLenWorkspaceLayout layout;
+    size_t offset = hasSeedWorkspace ? SEED_WORKSPACE_BYTES : 0;
+    const size_t perSideBytes = alignUp(static_cast<size_t>(batch) * sizeof(int32_t), kAlign);
+    if(binding.cuSeqLenQ != NO_SEQ_LEN)
+    {
+        offset = alignUp(offset, kAlign);
+        layout.offsetQ = offset;
+        offset += perSideBytes;
+    }
+    if(binding.cuSeqLenKv != NO_SEQ_LEN)
+    {
+        offset = alignUp(offset, kAlign);
+        layout.offsetKv = offset;
+        offset += perSideBytes;
+    }
+    layout.totalBytes = offset;
+    return layout;
 }
 
 // The contract with the installed descriptor files, which restate these same strings.
@@ -768,9 +809,14 @@ public:
                 materializedShape(context, binding, problem, kernel), context.deviceId);
         }
 #endif
-        return philoxSources(context, flydslSdpaRdnaBinding(bound)).seedValue.has_value()
-                   ? SEED_WORKSPACE_BYTES
-                   : 0;
+        const auto binding = flydslSdpaRdnaBinding(bound);
+        const bool hasSeed = philoxSources(context, binding).seedValue.has_value();
+        if(binding.cuSeqLenQ != NO_SEQ_LEN || binding.cuSeqLenKv != NO_SEQ_LEN)
+        {
+            const int64_t batch = requireTensor(context, binding.q).dims()->Get(BATCH_AXIS);
+            return cuSeqLenWorkspaceLayout(binding, batch, hasSeed).totalBytes;
+        }
+        return hasSeed ? SEED_WORKSPACE_BYTES : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -957,6 +1003,46 @@ public:
                                    binding.seqLenQ,
                                    binding.raggedOffsetQ);
         void* seqLenKv = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
+#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+        if(binding.cuSeqLenQ != NO_SEQ_LEN || binding.cuSeqLenKv != NO_SEQ_LEN)
+        {
+            const auto wsLayout = cuSeqLenWorkspaceLayout(
+                binding, problem.batch, preparedSdpa.philox().seedValue.has_value());
+            if(workspace == nullptr)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    "flydsl_sdpa_gfx1250: null workspace for cu_seq_len conversion");
+            }
+            auto* wsBytes = static_cast<uint8_t*>(workspace);
+            const auto* cuQPtr = static_cast<const int32_t*>(
+                optionalBuffer(binding.cuSeqLenQ, deviceBuffers, numDeviceBuffers));
+            const auto* cuKvPtr = static_cast<const int32_t*>(
+                optionalBuffer(binding.cuSeqLenKv, deviceBuffers, numDeviceBuffers));
+            int32_t* wsLenQ = cuQPtr != nullptr
+                                  ? reinterpret_cast<int32_t*>(wsBytes + wsLayout.offsetQ)
+                                  : nullptr;
+            int32_t* wsLenKv = cuKvPtr != nullptr
+                                   ? reinterpret_cast<int32_t*>(wsBytes + wsLayout.offsetKv)
+                                   : nullptr;
+            const hipError_t status = gfx1250_sdpa_engine::cuSeqLenToLengths(
+                handle.getStream(), cuQPtr, cuKvPtr, wsLenQ, wsLenKv, problem.batch);
+            if(status != hipSuccess)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "flydsl_sdpa_gfx1250: cuSeqLenToLengths launch failed");
+            }
+            if(wsLenQ != nullptr)
+            {
+                seqLenQ = wsLenQ;
+            }
+            if(wsLenKv != nullptr)
+            {
+                seqLenKv = wsLenKv;
+            }
+        }
+#endif
         // Each packed sequence's token range (kernel modification 29); null when not packed.
         void* rowOffQ = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
         void* rowOffKv = optionalBuffer(binding.raggedOffsetKv, deviceBuffers, numDeviceBuffers);

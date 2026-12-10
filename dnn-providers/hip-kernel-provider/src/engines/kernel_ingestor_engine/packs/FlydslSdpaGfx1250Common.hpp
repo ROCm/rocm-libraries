@@ -53,7 +53,9 @@ inline bool tensorSpanFits(const data_objects::TensorAttributes& tensor)
            && checkedProduct({last + 1, bytes}).has_value();
 }
 
-inline std::optional<BoundTokens> graphMatches(const MatchContext& context, bool servesF32)
+inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
+                                               bool servesF32,
+                                               bool allowCuSeqLen = false)
 {
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
@@ -62,7 +64,8 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context, bool
     // The broad family's query-tile bound depends on the selected object. Here
     // only check that a row fits; the kernel matcher checks the actual tile
     // (or the whole plane for legacy objects).
-    auto bound = flydslSdpaRdnaGraphMatchesFor(context, servesF32, BiasAccess::QUERY_TILE_SCALAR);
+    auto bound = flydslSdpaRdnaGraphMatchesFor(
+        context, servesF32, BiasAccess::QUERY_TILE_SCALAR, allowCuSeqLen);
     if(!bound.has_value())
     {
         return std::nullopt;
@@ -76,13 +79,15 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context, bool
         return std::nullopt;
     }
     const std::array<int64_t, 3> outputs{binding.o, binding.stats, binding.rngDump};
-    const std::array<int64_t, 12> inputs{binding.q,
+    const std::array<int64_t, 14> inputs{binding.q,
                                          binding.k,
                                          binding.v,
                                          binding.bias,
                                          binding.sink,
                                          binding.seqLenQ,
                                          binding.seqLenKv,
+                                         binding.cuSeqLenQ,
+                                         binding.cuSeqLenKv,
                                          binding.raggedOffsetQ,
                                          binding.raggedOffsetKv,
                                          binding.dropoutSeed,
@@ -149,7 +154,7 @@ inline void validateBuffers(const FlydslSdpaRdnaBinding& binding,
     const std::array<void*, 3> outputs{aligned(binding.o, VECTOR_BYTES),
                                        aligned(binding.stats, sizeof(float)),
                                        aligned(binding.rngDump, sizeof(float))};
-    const std::array<void*, 11> inputs{aligned(binding.q, VECTOR_BYTES),
+    const std::array<void*, 13> inputs{aligned(binding.q, VECTOR_BYTES),
                                        aligned(binding.k, VECTOR_BYTES),
                                        aligned(binding.v, VECTOR_BYTES),
                                        aligned(binding.bias, VECTOR_BYTES),
@@ -159,6 +164,8 @@ inline void validateBuffers(const FlydslSdpaRdnaBinding& binding,
                                                    : static_cast<size_t>(BYTES_PER_ELEMENT)),
                                        aligned(binding.seqLenQ, sizeof(int32_t)),
                                        aligned(binding.seqLenKv, sizeof(int32_t)),
+                                       aligned(binding.cuSeqLenQ, sizeof(int32_t)),
+                                       aligned(binding.cuSeqLenKv, sizeof(int32_t)),
                                        aligned(binding.raggedOffsetQ, sizeof(int32_t)),
                                        aligned(binding.raggedOffsetKv, sizeof(int32_t)),
                                        binding.dropsOut() && !philox.seedValue.has_value()
