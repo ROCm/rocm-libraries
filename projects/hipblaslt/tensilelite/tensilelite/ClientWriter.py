@@ -36,6 +36,7 @@ from glob import glob
 from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
+from .Common.PureGemmCall import PureGemmCallModes
 from .Toolchain.Component import Assembler
 
 from . import LibraryIO
@@ -294,7 +295,27 @@ def _killClientProcessGroup(process):
   process.wait()
 
 
-def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None):
+def _pureGemmCallConfig(configPath, mode, primary):
+  """Same kernels and problems, called as PureGemmCallModes[mode]; alternate-mode results kept separate."""
+  path = Path(configPath)
+  suffix = "_PureGemmCall" + mode
+  modePath = path.with_name(path.stem + suffix + path.suffix)
+  overrides = PureGemmCallModes[mode]
+  lines = []
+  for line in path.read_text().splitlines(keepends=True):
+    key = line.split("=", 1)[0]
+    if key in overrides:
+      line = f"{key}={overrides[key]}\n"
+    elif not primary and key == "results-file":
+      results = Path(line.split("=", 1)[1].strip())
+      results = results.with_name(results.stem + suffix + results.suffix)
+      line = f"results-file={results}\n"
+    lines.append(line)
+  modePath.write_text("".join(lines))
+  return str(modePath)
+
+
+def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
   buildPath = ensurePath(outputPath / "build")
   timingEnabled = globalParameters.get("TimingInstrumentation", False)
   parallelGpus = globalParameters.get("ParallelGpuExecution", 1)
@@ -305,6 +326,17 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
     configPaths.append(os.path.join(buildPath, "../source/ClientParameters.ini"))
     if enableTileSelection:
       configPaths.append(os.path.join(buildPath, "../source/ClientParameters_Granularity.ini"))
+
+  if pureGemmCallModes is not None:
+    # Same kernels per mode; only the first mode feeds LibraryLogic (as DeviceScalarAlpha below).
+    returncode = 0
+    for index, mode in enumerate(pureGemmCallModes):
+      print1(f"# Running client with PureGemmCall={mode}")
+      for modePath in [_pureGemmCallConfig(path, mode, index == 0) for path in configPaths]:
+        modeExit = runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler,
+                             outputPath, configPaths=[modePath], deviceScalarAlphaModes=deviceScalarAlphaModes)
+        returncode = returncode or modeExit
+    return returncode
 
   if deviceScalarAlphaModes is not None:
     # Each mode launches the same kernels. Only the first mode feeds LibraryLogic;
@@ -962,6 +994,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if problemType.fusedA2A != 'Disabled':
             for world in globalParameters["WorldFilter"]:
                 param("world-filter", world)
+        if problemType.fusedA2A == 'A2AGemm' and globalParameters["A2AStagingKeep"]:
+            param("a2a-staging-keep", True)
         if globalParameters["RocProfCounter"]:
             for counter in globalParameters["RocProfCounter"]:
                 param("rocprof-counter", counter)

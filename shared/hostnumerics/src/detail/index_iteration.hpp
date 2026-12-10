@@ -6,9 +6,10 @@
 #include <cassert>
 #include <cstddef>
 #include <limits>
-#include <roc/hostnumerics/layout.hpp>
 #include <span>
 #include <type_traits>
+
+#include <roc/hostnumerics/layout.hpp>
 
 namespace roc::hostnumerics::detail {
 // Tensor construction validates the layout's element bounds and storage once. Unsigned

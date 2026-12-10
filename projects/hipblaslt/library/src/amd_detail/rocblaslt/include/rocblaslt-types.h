@@ -704,13 +704,15 @@ struct RocblasltContractionProblem
     // sm_count_target came from the adaptive estimator rather than the user.
     bool adaptive_sm_count = false;
 
-    // The five below are set post-construction, not through the constructor.
-    // fused_epilogue, fused_prologue and fused_a2a_peer_flag are non-owning.
+    // The six below are set post-construction, not through the constructor.
+    // fused_epilogue, fused_prologue, fused_a2a_peer_flag and fused_a2a_direct are
+    // non-owning.
     const struct hipblasLtExperimentalFusionDescriptor* fused_epilogue      = nullptr;
     const struct hipblasLtExperimentalFusionDescriptor* fused_prologue      = nullptr;
     uint32_t                                            fused_a2a_world     = 0;
     uint32_t                                            fused_a2a_rank      = 0;
     void* const*                                        fused_a2a_peer_flag = nullptr;
+    const bool*                                         fused_a2a_direct    = nullptr;
 
     // The bias type used when the caller leaves it HIPBLASLT_DATATYPE_INVALID.
     static hipDataType defaultBiasType(hipDataType            a_type,
@@ -806,13 +808,14 @@ struct RocblasltFusionInfo
         A2AGemm,
     };
 
-    Mode                                     mode            = Mode::Disabled;
-    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues   = nullptr;
-    void* const*                             a2aRecvPtrs     = nullptr;
-    void* const*                             a2aPeerBPtrs    = nullptr;
-    size_t                                   a2aPeerBCount   = 0;
-    void*                                    a2aGatherBuffer = nullptr;
-    int64_t                                  a2aExtent       = 0;
+    Mode                                     mode             = Mode::Disabled;
+    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues    = nullptr;
+    void* const*                             a2aRecvPtrs      = nullptr;
+    void* const*                             a2aPeerBPtrs     = nullptr;
+    size_t                                   a2aPeerBCount    = 0;
+    void*                                    a2aStagingBuffer = nullptr;
+    bool                                     a2aStagingKeep   = false;
+    int64_t                                  a2aExtent        = 0;
     hipblasLtExperimentalA2ACompletionMode_t a2aCompletionMode
         = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
     uint32_t commChannel = 0;

@@ -11,14 +11,6 @@
 #include <limits>
 #include <memory>
 #include <ostream>
-#include <roc/hostnumerics/detail/prime.hpp>
-#include <roc/hostnumerics/index_range.hpp>
-#include <roc/hostnumerics/layout.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/sampling.hpp>
-#include <roc/hostnumerics/scalar_type.hpp>
-#include <roc/hostnumerics/shape.hpp>
-#include <roc/hostnumerics/version.hpp>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -28,6 +20,15 @@
 #include <typeindex>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/detail/prime.hpp>
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/sampling.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/version.hpp>
 
 namespace roc::hostnumerics {
 void PrintTo(const Shape& shape, std::ostream* output) {
@@ -807,6 +808,14 @@ TEST(ShapeVisitationCpp, WholeShapesExplicitOrdersAndCoordinateOnlyCallbacks) {
     EXPECT_EQ(calls, 0);
 }
 
+TEST(ShapeCpp, CheckedElementCountWithoutConstruction) {
+    using roc::hostnumerics::Shape;
+    constexpr size_t max = std::numeric_limits<size_t>::max();
+    EXPECT_EQ(Shape::getElementCount({}), 1u);
+    EXPECT_FALSE(Shape::getElementCount(std::array{max, size_t{2}}));
+    EXPECT_EQ(Shape::getElementCount(std::array{max, size_t{2}, size_t{0}}), 0u);
+}
+
 TEST(LayoutCpp, OwnedStridesAndArrayCoordinates) {
     std::vector<ptrdiff_t> strides{5, -1};
     const Layout layout(Shape{2, 3}, strides, 2);
@@ -907,6 +916,7 @@ TEST(LayoutCpp, ContiguousFailureIsReturnedBeforeBoundaryReporting) {
     const auto rank = Layout::getContiguousLayout(Shape{2, 3}, Permutation{0});
     ASSERT_FALSE(rank);
     EXPECT_EQ(rank.error().error, LayoutError::OrderRankMismatch);
+    EXPECT_FALSE(rank.error().dimension);
     EXPECT_EQ(rank.error().value, 1);
     EXPECT_EQ(rank.error().limit, 2);
     const size_t halfRange = (static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()) + 1) / 2;
@@ -914,6 +924,8 @@ TEST(LayoutCpp, ContiguousFailureIsReturnedBeforeBoundaryReporting) {
     ASSERT_FALSE(overflow);
     EXPECT_EQ(overflow.error().error, LayoutError::ContiguousStrideOverflow);
     EXPECT_EQ(overflow.error().dimension, 0);
+    EXPECT_FALSE(overflow.error().value);
+    EXPECT_FALSE(overflow.error().limit);
     static_assert(noexcept(std::declval<const Layout&>() == std::declval<const Layout&>()));
 }
 
@@ -927,6 +939,7 @@ TEST(LayoutCpp, OffsetFailuresCarryContextWithoutThrowing) {
     const auto rank = layout.elementOffset(std::array<size_t, 1>{0});
     ASSERT_FALSE(rank);
     EXPECT_EQ(rank.error().error, LayoutError::CoordinateRankMismatch);
+    EXPECT_FALSE(rank.error().dimension);
     EXPECT_EQ(rank.error().value, 1);
     EXPECT_EQ(rank.error().limit, 2);
     const auto bounds = layout.elementOffset(std::array<size_t, 2>{2, 3});
