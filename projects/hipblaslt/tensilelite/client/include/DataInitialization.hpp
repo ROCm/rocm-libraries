@@ -109,8 +109,8 @@ namespace TensileLite
         //   BFloat16, FP8); block-scaled (MX) sides use mxDataGenerator Maf2_1 (data U[-1, 1]
         //   rounded to the element; E8M0 scales 2^e with e uniform over [-127, 0], E4M3/E5M3
         //   scales U[0, 1] rounded). Seeded like Maf2_0, from its own base.
-        // Grouped GEMM does not run mxDataGenerator, so it refuses Maf1_0, Maf2_0 and
-        //   Maf2_0UnitScale on a block-scaled (MX) side (its data or its block scales).
+        // Grouped GEMM does not run mxDataGenerator, so it refuses Maf1_0, Maf2_0,
+        //   Maf2_0UnitScale and Maf2_1 on a block-scaled (MX) side (its data or its block scales).
         enum class InitMode
         {
             Zero = 0, // 0
@@ -170,7 +170,7 @@ namespace TensileLite
         static bool IsMaf(InitMode const& mode)
         {
             return mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
-                   || mode == InitMode::Maf2_0UnitScale;
+                   || mode == InitMode::Maf2_0UnitScale || mode == InitMode::Maf2_1;
         }
 
         // Whether `elements` values of `dataType` fill whole bytes. Sub-byte types are packed back
@@ -1078,8 +1078,8 @@ namespace TensileLite
             }
 
             // Maf2_1 draws U[-1, 1] with Maf2_0's seeding scheme from its own base, 2^30 above
-            // Maf2_0's (as hipBLASLt's maf2_1), so the two never share a stream. Conversion as in
-            // initArrayMaf2_0.
+            // Maf2_0's (as hipBLASLt's maf2_1), so the two never share a stream. Each draw is made
+            // in double and rounded once to T (roundMaf1_0), as in initArrayMaf2_0.
             template <typename T>
             static void initArrayMaf2_1(T* array, size_t elements, size_t tensorIndex)
             {
@@ -1099,7 +1099,7 @@ namespace TensileLite
                         std::uniform_real_distribution<double> dist(-1.0, 1.0);
 #pragma omp for schedule(static)
                         for(size_t i = 0; i < elements; i++)
-                            array[i] = static_cast<T>(dist(gen));
+                            array[i] = roundMaf1_0<T>(dist(gen));
                     }
                 }
                 else
