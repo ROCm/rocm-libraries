@@ -14,21 +14,52 @@
 namespace hip_kernel_provider::compilation
 {
 
-Program::Program(std::string kernelFileName, const std::vector<std::string>& options)
-    : _programName(std::move(kernelFileName))
+ProgramSources loadProgramSources(const std::string& programName)
 {
-    // Load source/includes
-    const auto kernelSrc = hip_plugin::getKernelSrc(_programName.c_str());
+    ProgramSources sources;
+    sources.source = hip_plugin::getKernelSrc(programName.c_str());
+
     std::vector<std::string_view> includeTexts;
     std::vector<const char*> includeNames;
     hip_plugin::getKernelIncList(includeTexts, includeNames);
 
-    // Convert includes
-    std::vector<const char*> headersData;
-    headersData.reserve(includeTexts.size());
-    for(const auto& h : includeTexts)
+    sources.headers.reserve(includeTexts.size());
+    for(size_t i = 0; i < includeTexts.size(); ++i)
     {
-        headersData.emplace_back(h.data());
+        sources.headers.push_back({includeNames[i], includeTexts[i]});
+    }
+    return sources;
+}
+
+Program::Program(std::string kernelFileName, const std::vector<std::string>& options)
+    : Program(LoadCodeObject{},
+              kernelFileName,
+              compile(kernelFileName, loadProgramSources(kernelFileName), options))
+{
+}
+
+Program::Program(LoadCodeObject, std::string programName, std::vector<char> codeObject)
+    : _programName(std::move(programName))
+    , _binary(std::move(codeObject))
+{
+    HIP_CHECK(hipModuleLoadData(&_module, _binary.data()));
+}
+
+std::vector<char> Program::compile(const std::string& programName,
+                                   const ProgramSources& sources,
+                                   const std::vector<std::string>& options)
+{
+    std::vector<const char*> headersData;
+    std::vector<const char*> headerNames;
+    headersData.reserve(sources.headers.size());
+    headerNames.reserve(sources.headers.size());
+    for(const auto& header : sources.headers)
+    {
+        // Embedded headers are generated from R-string literals (null-terminated) — see
+        // kernels/templates/kernel_includes.cpp.in.
+        // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+        headersData.push_back(header.text.data());
+        headerNames.push_back(header.name);
     }
 
     // Create program
@@ -37,11 +68,11 @@ Program::Program(std::string kernelFileName, const std::vector<std::string>& opt
     // kernels/templates/kernel_sources.cpp.in.
     // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
     HIPRTC_CHECK(hiprtcCreateProgram(&prog,
-                                     kernelSrc.data(),
-                                     _programName.c_str(),
+                                     sources.source.data(),
+                                     programName.c_str(),
                                      static_cast<int>(headersData.size()),
                                      headersData.data(),
-                                     includeNames.data()));
+                                     headerNames.data()));
 
     // Compile
     std::vector<const char*> optPtrs;
@@ -70,21 +101,20 @@ Program::Program(std::string kernelFileName, const std::vector<std::string>& opt
         hiprtcDestroyProgram(&prog);
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "hiprtcCompileProgram failed for " + _programName + ": " + hiprtcGetErrorString(result)
+            "hiprtcCompileProgram failed for " + programName + ": " + hiprtcGetErrorString(result)
                 + "\nCompilation log:\n" + log);
     }
 
     // Extract binary
     size_t codeSize;
     HIPRTC_CHECK(hiprtcGetCodeSize(prog, &codeSize));
-    _binary.resize(codeSize);
-    HIPRTC_CHECK(hiprtcGetCode(prog, _binary.data()));
+    std::vector<char> binary(codeSize);
+    HIPRTC_CHECK(hiprtcGetCode(prog, binary.data()));
 
     // Cleanup rtc program (no longer needed)
     hiprtcDestroyProgram(&prog);
 
-    // Load module
-    HIP_CHECK(hipModuleLoadData(&_module, _binary.data()));
+    return binary;
 }
 
 hipFunction_t Program::getKernel(const std::string& kernelName) const

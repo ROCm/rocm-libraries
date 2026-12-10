@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "CodeObjectCache.hpp"
 #include "ModuleCache.hpp"
 #include "Program.hpp"
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -34,12 +35,14 @@ public:
         return key;
     }
 
+    /// Loads through the backend cache (CodeObjectCache.hpp). This cache stays in front of
+    /// it, so a program this process has loaded is never looked up there again.
     static std::shared_ptr<Program> load(const std::string& kernelFileName,
                                          const std::vector<std::string>& options)
     {
         try
         {
-            return std::make_shared<Program>(kernelFileName, options);
+            return loadProgram(kernelFileName, options);
         }
         catch(hipdnn_plugin_sdk::HipdnnPluginException&)
         {
