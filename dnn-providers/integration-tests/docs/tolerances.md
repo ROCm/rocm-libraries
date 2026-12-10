@@ -319,7 +319,7 @@ own value.
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
 | forward | `summation_order` 9 | `lambda` 12 | the SDK's |
-| backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
+| backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46 + 15 `K^(1/4)`, at most 120) | `lambda` 6 |
 | backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) | `lambda` 2 + 2 `K^(1/4)`, at most 24 |
 
 The float tables of backward data and backward weights keep `c` = 4, and the
@@ -1375,7 +1375,7 @@ MI308X / MI325X, and the allowances:
 
 | Direction, output | Not conforming: largest need, MI250 / MI308X / MI325X | Conforming: largest need, MI250 / MI308X / MI325X | SDK | MIOpen |
 |---|---|---|---|---|
-| backward data, half | Winograd (`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3`, `Sf2x3g1`, `Sf3x2`) none / 9.87 / 7.02; CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) none / 2.55 / 2.01; assembly split-K fp16 (`ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`, kernel named in the log or not) none / 3.01 / 2.45; `GemmBwdRest` (column results added in half) none / 1.63 / 1.45; fp16 alternate implementation (`GemmBwdRest`, `GemmBwd1x1_stride1`, `GemmBwd1x1_stride2`, `ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`) 27.87 / none / none | 0.01 (`ConvHipImplicitGemm3DGroupBwdXdlops`, `K` = 96) / none / none | 0 | 15 (gfx90a 46) |
+| backward data, half | Winograd (`ConvWinoRageRxS<2-3>`, `ConvBinWinogradRxSf2x3`, `Sf2x3g1`, `Sf3x2`) none / 9.87 / 7.02; CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) none / 2.55 / 2.01; assembly split-K fp16 (`ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`, kernel named in the log or not) none / 3.01 / 2.45; `GemmBwdRest` (column results added in half) none / 1.63 / 1.45; fp16 alternate implementation (`GemmBwdRest`, `GemmBwd1x1_stride1`, `GemmBwd1x1_stride2`, `ConvAsmImplicitGemmGTCDynamicBwdXdlopsNHWC`) 27.87 / none / none | 0.01 (`ConvHipImplicitGemm3DGroupBwdXdlops`, `K` = 96) / none / none | 0 | 15 (gfx90a 46 + 15 `K^(1/4)`, at most 120) |
 | backward data, bfloat16 | CK split-K (`ConvHipImplicitGemmGroupBwdXdlops`) none / 1.85 / 2.01; `GemmBwdRest` (column results added in bfloat16) 1.25 / 1.59 / 1.16 | none / none / none | 0 | 6 |
 | backward weights, half | assembly split-K fp16 (`ConvAsmImplicitGemmGTCDynamicWrwXdlopsNHWC`) none / 26.57 at `K` = 819,200 / 26.80 at `K` = 819,200, and, kernel not named in the log, none / 14.38 / 34.45 at `K` = 2.77 million; CK split-K (`ConvHipImplicitGemm3DGroupWrwXdlops`, `ConvHipImplicitGemmGroupWrwXdlops`) none / 14.12 at `K` = 32,768 / 13.91 at `K` = 524,288; per-sample GEMMs added in half (`GemmWrwUniversal`, `GemmWrw1x1_stride1` in NCHW, `N` > 1) none / 1.08 / 0.91; Winograd none / 9.48 / 8.54; fp16 alternate implementation (the assembly solver again, `GemmWrw1x1_stride1`, `GemmWrwUniversal`) 38.34 at `K` = 25,088 / none / none | none / none / none | 0 | 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) |
 | backward weights, bfloat16 | CK split-K (`ConvHipImplicitGemm3DGroupWrwXdlops`, `ConvHipImplicitGemmGroupWrwXdlops`) none / 13.69 at `K` = 32,768 / 13.66 at `K` = 65,536; per-sample GEMMs added in bfloat16 (`GemmWrw1x1_stride1` in NCHW, `N` > 1) 1.08 / 0.47 / 0.42; multipass Winograd (one output) 2.31 / none / none | none / none / none | 0 | 2 + 2 `K^(1/4)`, at most 24 |
@@ -1401,7 +1401,7 @@ against the allowance at that `K`:
 | backward data, float, 15 | 11.3 | `R073_2d_i28x28_n56c256k2_f1x1_fp32_cf`, `ConvBinWinogradRxSf2x3g1`, `K` = 2, one MI325X seed |
 | backward data, float, gfx90a 18 | 17.2 | `L16a_2d_i56x56_n4c64k128_f1x3_fp32_cf`, `ConvBinWinogradRxSf3x2`, `K` = 384, whose error fits inside the summation term at headroom 1 (a need of -2.1) |
 | backward data, half, 15 | 15.05 | `R197_2d_i256x256_n16c64k2_f1x1_fp16_cf`, `ConvWinoRageRxS<2-3>`, `K` = 2, an MI308X seed |
-| backward data, half, gfx90a 46 | 45.9 | `R186_2d_i56x56_n128c128k128g32_f3x3_fp16_cf`, `GemmBwdRest` (fp16 alternate implementation), `K` = 36 |
+| backward data, half, gfx90a, base 46 | 45.9 | `R186_2d_i56x56_n128c128k128g32_f3x3_fp16_cf`, `GemmBwdRest` (fp16 alternate implementation), `K` = 36 |
 | backward data, bfloat16, 6 | 3.6 | `S30_2d_i16x16_n2c16k32_f7x7_bf16_cl`, CK split-K, `K` = 512, split 16 |
 | backward weights, float, 15 | 14.5 | `L13_2d_i56x56_n1c32k64_f56x56_fp32_cf`, `ConvBinWinogradRxSf2x3g1`, `K` = 1 |
 | backward weights, half, at most 54 | 53.8 | `R153_2d_i147x147_n128c32k64_f3x3_fp16_cf`, assembly kernel not named in the log, `K` = 2,765,952, an MI325X seed |
@@ -1495,7 +1495,7 @@ alternate implementation, which the GEMM and xdlops implicit-GEMM solvers use
 fp16 denormal flush. Its error is about 6 bfloat16 roundoffs (2^-8) of `sigma`,
 where the CK, naive and depthwise solvers, which stay at half precision, leave
 about 0.4. It is not an io-type sum either, so it is MIOpen's allowance and
-not the SDK's: the gfx90a tables of backward-data half (46) and
+not the SDK's: the gfx90a tables of backward-data half (46 + 15 `K^(1/4)`, at most 120) and
 backward-weights half (37 + 2 `K^(1/4)`, at most 62).
 
 The float `lambda` covers what the summation term leaves at the shortest
@@ -1550,12 +1550,17 @@ and the reading is the same.
 Two operands with a nonzero mean (uniform on `[0, a]`: the class `F21large`,
 the only such class in the data of the earlier gfx942 fit, now excluded) are
 not modeled by an engine's `lambda`, which is priced on `sigma` like the SDK's.
-Float and backward data do not need it: the `|ref|` term of the band carries
-the mean, as the derivation says (`c` needed 0.75 to 1.0). The split-K error
-of backward-weights half and bfloat16 may grow with the partial sums, which
-with a nonzero mean on both operands grow with `|ref|`; no calibration output
-has such inputs, so the tolerance does not model it. A calibration with them
-would show whether an engine needs more.
+Float and non-gfx90a backward data do not need extra `lambda`: the `|ref|` term
+of the band carries the mean, as the derivation says (`c` needed 0.75 to 1.0).
+On gfx90a, however, `MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL` truncates fp16
+operands to bfloat16 and introduces a coherent ~0.56-0.67% downward bias on
+`F21large` positive inputs (`~0.75 * sqrt(K) * sigma0`), which
+`[conv_dgrad_tolerance.half.gfx90a]`'s `K`-scaled `lambda`
+(`46 + 15 K^(1/4)`, capped at `120`) covers for the dgrad bundle set
+(`K <= 512`). The split-K error of backward-weights half and bfloat16 may grow
+with the partial sums, which with a nonzero mean on both operands grow with
+`|ref|`; no calibration output has such inputs, so the tolerance does not model
+it. A calibration with them would show whether an engine needs more.
 
 ### The cases the SDK bound failed, backward
 

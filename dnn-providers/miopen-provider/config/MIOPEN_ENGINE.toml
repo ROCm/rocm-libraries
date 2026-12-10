@@ -47,11 +47,18 @@ lambda = 18.0
 lambda = 15.0
 
 # Backward data, half, on gfx90a: the fp16 alternate implementation, whose GEMM and xdlops
-# implicit-GEMM solvers round the operands to bf16. This is MIOpen's design on gfx90a, not a
+# implicit-GEMM solvers truncate fp16 operands to bf16. This is MIOpen's design on gfx90a, not a
 # defect, so it has no ticket: MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL
-# (projects/miopen/src/convolution.cpp).
+# (projects/miopen/src/convolution.cpp). On zero-mean inputs the base lambda = 46.0 covers it;
+# under strictly-positive nonzero-mean inputs (F21large, uniform [0, a]), bf16 operand truncation
+# produces a coherent ~0.56-0.67% downward bias proportional to |ref| (~0.75 * sqrt(K) * sigma0).
+# Keeping lambda = 46.0 with lambda_per_quartic_root_k = 15.0 capped at lambda_max = 120.0
+# (11.7% of sigma0, below sigma0 / 4) covers all six F21large fp16 dgrad cases (K <= 512) with
+# ~1.5x headroom and no skips.
 [conv_dgrad_tolerance.half.gfx90a]
 lambda = 46.0
+lambda_per_quartic_root_k = 15.0
+lambda_max = 120.0
 
 # Backward data, bfloat16: the CK grouped backward-data split-K kernels (ALMIOPEN-3380).
 [conv_dgrad_tolerance.bfloat16]
