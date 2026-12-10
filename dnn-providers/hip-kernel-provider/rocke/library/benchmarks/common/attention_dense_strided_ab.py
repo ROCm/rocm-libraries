@@ -764,6 +764,13 @@ class _Capture:
         self.workspace: dict[int, int] = {}
         self._call: dict[str, Any] = {}
 
+    def observe_call(
+        self, signature: Sequence[Mapping[str, Any]], values: Mapping[str, Any]
+    ) -> None:
+        """Keep the launcher call's signature and values: the launch that follows
+        reads from them which argument each kernarg slot holds."""
+        self._call = {"signature": signature, "values": dict(values)}
+
     def load_module(self, blob: bytes) -> Any:
         """A module whose ``get_function`` returns the code object and the name."""
 
@@ -828,24 +835,28 @@ class _Capture:
 def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
     """Route every kernel launch of the runner into a :class:`_Capture` (and with
     ``dry_run`` replace the compiler by a stand-in that returns a placeholder code
-    object), restoring everything on exit. Use it in a process of its own (the
+    object), for the length of the scope. Use it in a process of its own (the
     export command): launchers the runners cache inside the scope keep the
     recorder's handles."""
     import rocke.helpers.compile as rcompile
     import rocke.runtime.launcher as rlauncher
 
-    if not hasattr(rlauncher, "use_runtime"):
+    seams = (
+        (rlauncher, "use_runtime"),
+        (rlauncher, "observe_launcher_calls"),
+        (rcompile, "use_compiler"),
+    )
+    missing = [
+        f"{module.__name__}.{name}"
+        for module, name in seams
+        if not hasattr(module, name)
+    ]
+    if missing:
         raise SystemExit(
-            "cannot record this arm's launches: its rocke has no "
-            "rocke.runtime.launcher.use_runtime; export the arm from a tree that has it"
+            f"cannot record this arm's launches: its rocke has no {', '.join(missing)}; "
+            "export the arm from a tree that has them"
         )
     cap = _Capture(bases)
-    real_call = rlauncher.KernelLauncher.__call__
-    real_compile = rcompile.compile_kernel
-
-    def call(self: Any, values: Mapping[str, Any], *, config: Any) -> Any:
-        cap._call = {"signature": self.signature, "values": dict(values)}
-        return real_call(self, values, config=config)
 
     def stand_in(kernel: Any, **_: Any) -> types.SimpleNamespace:
         return types.SimpleNamespace(
@@ -853,15 +864,12 @@ def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
             kernel_name=kernel.name,
         )
 
-    rlauncher.KernelLauncher.__call__ = call
-    if dry_run:
-        rcompile.compile_kernel = stand_in
-    try:
-        with rlauncher.use_runtime(cap):
-            yield cap
-    finally:
-        rlauncher.KernelLauncher.__call__ = real_call
-        rcompile.compile_kernel = real_compile
+    with contextlib.ExitStack() as scope:
+        scope.enter_context(rlauncher.use_runtime(cap))
+        scope.enter_context(rlauncher.observe_launcher_calls(cap.observe_call))
+        if dry_run:
+            scope.enter_context(rcompile.use_compiler(stand_in))
+        yield cap
 
 
 def _arch_num_cus(arch: str) -> int:

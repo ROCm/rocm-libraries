@@ -44,19 +44,18 @@ _COHORT_IDS = [c.id for c in h.COHORTS]
 
 
 @pytest.fixture
-def compile_log(monkeypatch):
+def compile_log():
     """The name of every kernel compiled while the test runs."""
-    import rocke.helpers.compile as compile_module
+    from rocke.helpers.compile import compile_kernel, use_compiler
 
     log: list = []
-    real = compile_module.compile_kernel
 
-    def counted(kernel, *args, **kwargs):
+    def counted(kernel, **options):
         log.append(kernel.name)
-        return real(kernel, *args, **kwargs)
+        return compile_kernel(kernel, **options)
 
-    monkeypatch.setattr(compile_module, "compile_kernel", counted)
-    return log
+    with use_compiler(counted):
+        yield log
 
 
 @pytest.mark.gpu

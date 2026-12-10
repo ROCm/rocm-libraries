@@ -26,12 +26,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib
 import importlib.util
 import inspect
 import itertools
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -700,21 +702,24 @@ def test_a_rocke_without_the_cu_table_is_a_refusal_and_num_cus_still_works(
     assert ab.resolve_num_cus(run) == 77
 
 
-def test_a_rocke_without_use_runtime_is_a_refusal_before_anything_is_recorded(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("module", "seam"),
+    [
+        ("rocke.runtime.launcher", "use_runtime"),
+        ("rocke.runtime.launcher", "observe_launcher_calls"),
+        ("rocke.helpers.compile", "use_compiler"),
+    ],
+)
+def test_a_rocke_without_a_recording_seam_is_a_refusal_before_anything_is_recorded(
+    monkeypatch, module, seam
 ):
-    """An arm tree whose rocke predates ``rocke.runtime.launcher.use_runtime``
-    cannot route its launches into the recorder: that is a refusal that says what
-    the arm needs, before the compiler is replaced."""
-    import rocke.helpers.compile as rcompile
-    import rocke.runtime.launcher as rlauncher
-
-    monkeypatch.delattr(rlauncher, "use_runtime")
-    compiler = rcompile.compile_kernel
-    with pytest.raises(SystemExit, match="has no rocke.runtime.launcher.use_runtime"):
+    """An arm tree whose rocke predates one of the scoped seams the recorder routes
+    the runner through cannot be recorded: that is a refusal that names the seam,
+    before the scope opens."""
+    monkeypatch.delattr(importlib.import_module(module), seam)
+    with pytest.raises(SystemExit, match=rf"has no {re.escape(f'{module}.{seam}')}"):
         with ab.capturing({}, dry_run=True):
-            pass
-    assert rcompile.compile_kernel is compiler
+            pytest.fail("the scope opened without the seam")
 
 
 def test_cu_count_defaults_to_the_device_and_a_mismatched_export_is_refused(
