@@ -14,6 +14,7 @@ reads it has to see retired instead of a full drain.  These tests pin:
   * the scope: what the scheduler asserts and what Solution validation rejects.
 """
 
+import re
 import types
 
 import pytest
@@ -283,6 +284,18 @@ def test_a_global_read_wait_counts_behind_its_collision_read_and_names_its_regis
     assert "collides with: v10-13" in wait.instructions[0].comment
 
 
+def test_a_global_read_wait_finds_its_collision_read_in_the_previous_body_whatever_registers_that_copy_fills():
+    """The copies of an unrolled loop fill different registers for the same read; the read is matched by name."""
+    pred_read = _lrModule('A', 40, slot=2)          # the copy that ran before fills v40
+    pred = _body([], [], [pred_read, _lrModule('B', 50, slot=2)])
+    this_read = _lrModule('A', 10, slot=2)          # this copy fills v10
+    wait = _waitModule(collisions=[this_read.source])
+    body = _body([wait], [_lrModule('B', 60, slot=1)], [this_read])
+    SLW.assignCountedLgkmWaits(body, [pred])
+    # behind the collision read of the previous body: its B read, and nothing of this body before the wait
+    assert _count(wait) == 1
+
+
 def test_a_global_read_wait_counts_the_reads_it_is_ordered_behind():
     collided = _lrModule('A', 10, slot=0)
     chain = _lrModule('B', 20, slot=1)
@@ -383,3 +396,62 @@ def test_a_lookahead_below_two_validates_as_before(gp_gfx950, gfx950_iim, assemb
     sol = _deep(gfx950_iim, assembler, PrefetchLocalRead=plr)
     assert sol["Valid"]
     assert sol["PrefetchLocalRead"] == plr
+
+
+# ---------------------------------------------------------------------------
+# Counted global-read waits across the copies of an unrolled loop
+# ---------------------------------------------------------------------------
+
+
+def _sections(asm):
+    """Text of each named section ('PRELOOP', 'MAINLOOP_C0', ...) of an emitted kernel."""
+    parts = re.split(r"^/\* (\w+) (start|end) \*/$", asm, flags=re.M)
+    return {parts[i]: parts[i + 2] for i in range(1, len(parts) - 2, 3) if parts[i + 1] == "start"}
+
+
+def _ds_read_dst_regs(line):
+    m = re.match(r"ds_read\w+ v(?:(\d+)|\[(\d+):(\d+)\])", line)
+    if not m:
+        return set()
+    lo, hi = (int(m.group(1)),) * 2 if m.group(1) else (int(m.group(2)), int(m.group(3)))
+    return set(range(lo, hi + 1))
+
+
+def _wait_registers(line):
+    regs = set()
+    for lo, hi in re.findall(r"v(\d+)(?:-(\d+))?", line.split("collides with:")[1]):
+        regs |= set(range(int(lo), int(hi or lo) + 1))
+    return regs
+
+
+def test_a_counted_global_read_wait_covers_the_collision_read_of_the_previous_unroll_copy(gp_gfx950, gfx950_iim, assembler):
+    """Unroll copies fill different registers for the same read; the count must still reach the read the wait names."""
+    from subtile_mxfp8_odd_test_helpers import emit
+    sections = _sections(emit(gfx950_iim, assembler, _MT16X16, depth_u=512, PrefetchLocalRead=3,
+                              PrefetchGlobalRead=2, WorkGroup=[16, 4, 1], LocalReadVectorWidth=16))
+    copies = sorted(name for name in sections if name.startswith("MAINLOOP_C"))
+    assert len(copies) > 1
+    checked = 0
+    for n, name in enumerate(copies):
+        lines = [ln.strip() for ln in sections[name].split("\n") if ln.strip()]
+        own_reads = [ln for ln in lines if ln.startswith("ds_read")]
+        previous = [ln.strip() for ln in sections[copies[n - 1]].split("\n") if ln.strip().startswith("ds_read")]
+        issued = 0
+        for ln in lines:
+            if ln.startswith("ds_read"):
+                issued += 1
+            m = re.match(r"s_waitcnt lgkmcnt\((\d+)\)\s+// Wait for the LR this GR collides with", ln)
+            if not m:
+                continue
+            regs = _wait_registers(ln)
+            named = [r for r in own_reads if _ds_read_dst_regs(r) & regs]
+            assert named, "the wait names no read of its own copy"
+            behind = []
+            for read in named:
+                key = read.split("//")[1].strip()
+                earlier = [j for j, r in enumerate(previous) if r.split("//")[1].strip() == key]
+                assert earlier
+                behind.append(len(previous) - 1 - earlier[-1] + issued)
+            assert int(m.group(1)) <= min(min(behind), 15), (name, ln)
+            checked += 1
+    assert checked

@@ -24,8 +24,9 @@ that shares the counter.
 
 The wait of a global read (before it overwrites LDS that local reads still
 use) is counted the same way against the reads it collides with. Those are
-matched by the registers they fill, which also finds the reads of the previous
-iteration, and of the preloop that stands in for it. A read of the same slot
+matched by name (tensor, slot, tiles), which also finds the reads of the previous
+iteration, and of the preloop that stands in for it, whichever registers the
+copy of an unrolled loop that issued them fills. A read of the same slot
 only counts when the wait is ordered behind it; any doubt keeps the full drain.
 """
 
@@ -63,12 +64,15 @@ def _moduleReads(lrs):
   return [frozenset(_vgprIndices(inst.dst)) for em in lrs for inst in em.instructions]
 
 
-def _slotReads(emList):
-  """VGPR sets written by the local reads of a slot, in issue order.
+def _moduleKeys(lrs):
+  """What names the read of each instruction of the modules, in the order _moduleReads lists them."""
+  return [_lrKey(em.source) for em in lrs for _ in em.instructions]
 
-  A slot without any MFMA (the preloop) is emitted in the order it was built.
-  """
-  return _moduleReads(_lrModules(emList))
+
+def _slotHistory(emList):
+  """(name, registers) of the local reads of a slot in issue order."""
+  lrs = _lrModules(emList)
+  return list(zip(_moduleKeys(lrs), _moduleReads(lrs)))
 
 
 def _slotOperands(emList):
@@ -142,6 +146,21 @@ def _formatRegisters(regs):
   return " ".join("v%d" % lo if lo == hi else "v%d-%d" % (lo, hi) for lo, hi in runs)
 
 
+def _readsBehindKeys(keys, history):
+  """Fewest reads issued after the latest read named by any of keys; None when one of them is not in `history`.
+
+  history is a list of (key, registers) in issue order.  A read is found by its name and not by the registers
+  it fills, as the copies of an unrolled loop fill different registers for the same read.
+  """
+  fewest = None
+  for key in keys:
+    behind = next((n for n, (name, _) in enumerate(reversed(history)) if name == key), None)
+    if behind is None:
+      return None
+    fewest = behind if fewest is None else min(fewest, behind)
+  return fewest
+
+
 def _countGrWait(wait, emList, byId, slots, own, predHistories):
   """lgkmcnt of a global read's wait and the registers it covers, or None to keep the full drain."""
   collided = _collisionRegisters(wait, slots)
@@ -155,9 +174,11 @@ def _countGrWait(wait, emList, byId, slots, own, predHistories):
   unordered = {_lrKey(em.source) for em in slotLrs if em.moduleId not in before}
   if any(_lrKey(source) in unordered for source in wait.source.collisions):
     return None
+  keys = [_lrKey(source) for source in wait.source.collisions]
+  inSlot = list(zip(_moduleKeys(ordered), _moduleReads(ordered)))
   counts = []
   for past in predHistories:
-    behind = _readsBehindProducers(collided, past + own + _moduleReads(ordered))
+    behind = _readsBehindKeys(keys, past + own + inSlot)
     if behind is None:
       return None
     counts.append(behind)
@@ -177,7 +198,7 @@ def assignCountedLgkmWaits(emitted_3d, predecessors):
   """
   slots = _flatSlots(emitted_3d)
   byId = {em.moduleId: em for emList in slots for em in emList}
-  predHistories = [[written for emList in _flatSlots(pred) for written in _slotReads(emList)]
+  predHistories = [[read for emList in _flatSlots(pred) for read in _slotHistory(emList)]
                    for pred in predecessors]
   own = []
   for emList in slots:
@@ -193,9 +214,9 @@ def assignCountedLgkmWaits(emitted_3d, predecessors):
     if mfmaWaits:
       operands = _slotOperands(emList)
       # A producer is at most one body back, as a tensor reads no further ahead than its K chunks (d_t <= nkg_t).
-      counts = [_readsBehindProducers(operands, past + own) for past in predHistories or [[]]]
+      counts = [_readsBehindProducers(operands, [regs for _, regs in past + own]) for past in predHistories or [[]]]
       counts = [c for c in counts if c is not None]
       for em in mfmaWaits:
         em.instructions = [SWaitCnt(dscnt=min(min(counts), MAX_LGKM_COUNT), vlcnt=-1, vscnt=-1,
                                     comment="Wait for the LR this slot consumes")] if counts else []
-    own += _slotReads(emList)
+    own += _slotHistory(emList)
