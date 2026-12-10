@@ -92,8 +92,8 @@ void markAlternateWaveLoopBlocks(std::vector<BasicBlock*> const& ordered,
         for (IRBase& irNode : *ordered[i]) {
             StinkyInstruction* inst = dyn_cast<StinkyInstruction>(&irNode);
             if (inst == nullptr || !isBranch(*inst)) continue;
-            std::string target = getBranchTarget(*inst);
-            if (isAlternateWaveHeader(target)) lastBranchTo[std::move(target)] = i;
+            const std::string& target = getBranchTarget(*inst);
+            if (isAlternateWaveHeader(target)) lastBranchTo[target] = i;
         }
     }
     for (size_t headerIdx = 0; headerIdx < ordered.size(); ++headerIdx) {
@@ -364,7 +364,7 @@ class EstimateAsmCyclesPassImpl : public Pass {
             for (IRBase& irNode : bb) {
                 StinkyInstruction* inst = dyn_cast<StinkyInstruction>(&irNode);
                 if (inst == nullptr || !isBranch(*inst)) continue;
-                std::string const target = getBranchTarget(*inst);
+                std::string const& target = getBranchTarget(*inst);
                 if (isPrimaryLoopBackTarget(target)) return true;
             }
             return false;
@@ -410,7 +410,7 @@ class EstimateAsmCyclesPassImpl : public Pass {
             }
             bool fallsThrough = true;
             if (term != nullptr && isBranch(*term)) {
-                std::string const target = getBranchTarget(*term);
+                std::string const& target = getBranchTarget(*term);
                 // Branch to the partial-tile store, either a short cbranch or a
                 // long s_setpc_b64. Leave it untaken so the path stays on NonEdge.
                 bool const skipEdgeStore = isGlobalWriteEdgeTarget(target);
