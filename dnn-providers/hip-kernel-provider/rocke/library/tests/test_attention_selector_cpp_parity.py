@@ -198,7 +198,11 @@ def test_selectors_match_python(engine):
 def test_selectors_ignore_python_knobs(engine, knobs):
     _check_selectors(
         engine,
-        _grid(heads=((32, 8), (16, 16), (32, 4)), biases=("none", "alibi")),
+        _grid(
+            heads=((32, 8), (16, 16), (32, 4)),
+            seqlens=(1, 512, 2048),
+            biases=("none", "alibi", "additive"),
+        ),
         knobs=knobs,
     )
 
@@ -382,12 +386,16 @@ def test_spec_field_sets(engine):
     assert set(cpp) - set(py) == _CPP_GFX942_ONLY_SPEC_FIELDS
 
 
-def test_gfx950_spec_matches_python(engine):
+def _check_gfx950_spec(engine, problems, knobs=None):
+    """C++'s gfx950 spec with ``knobs`` set against Python's with every knob
+    unset; returns how many problems fell in each known gap's cohort."""
     arch = "gfx950"
     bad = []
     hits = dict.fromkeys(_KNOWN_SPEC_GAPS, 0)
-    for p in _spec_problems():
-        py, cpp = _spec_pair(engine, p, arch)
+    for p in problems:
+        py = asdict(au._tiled_spec_from_problem(p, arch))
+        with knob_set(knobs or {}):
+            cpp = engine.gfx950_attn_tiled_spec_from_problem(asdict(p), arch)
         skip = set()
         for name, gap in _KNOWN_SPEC_GAPS.items():
             if gap.cohort(p, arch):
@@ -397,8 +405,22 @@ def test_gfx950_spec_matches_python(engine):
         if diff:
             bad.append(f"{diff}: {p}")
     assert not bad, f"{len(bad)} spec mismatches, first ones:\n" + "\n".join(bad[:10])
+    return hits
+
+
+def test_gfx950_spec_matches_python(engine):
+    hits = _check_gfx950_spec(engine, _spec_problems())
     # Each gap's cohort must be exercised, or its xfail below passes vacuously.
     assert all(hits.values()), hits
+
+
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS[1:], ids=knob_setting_id)
+def test_gfx950_spec_ignores_python_knobs(engine, knobs):
+    problems = itertools.chain(
+        _matrix_problems(),
+        _grid(heads=((32, 8), (16, 16)), seqlens=(1, 512), biases=("none", "alibi")),
+    )
+    _check_gfx950_spec(engine, problems, knobs=knobs)
 
 
 # Generated only while a gap is listed: an empty parameter set would report a

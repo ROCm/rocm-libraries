@@ -30,7 +30,12 @@ from kernels.common.attention_unified import (
 )
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-from ._python_selector_knobs import unset_knobs
+from ._python_selector_knobs import (
+    KNOB_SETTINGS,
+    knob_set,
+    knob_setting_id,
+    unset_knobs,
+)
 
 _ARCHES = (
     "gfx942",
@@ -196,13 +201,11 @@ def _python_gate(fn, p, arch):
         return False, str(e)
 
 
-def test_tiled_3d_gate_matches_python(engine):
-    # _tiled_2d_shapes() adds the caches that need i64 KV addressing.
-    for p, arch in itertools.chain(
-        itertools.product(_gate_problems(), _ARCHES),
-        itertools.product(_tiled_2d_shapes(), ("gfx942", "gfx950")),
-    ):
-        ok, reason = engine.unified_attention_supports_tiled_3d(asdict(p), arch)
+def _check_tiled_3d(engine, cases, knobs=None):
+    """C++'s 3D gate with ``knobs`` set against Python's with every knob unset."""
+    for p, arch in cases:
+        with knob_set(knobs or {}):
+            ok, reason = engine.unified_attention_supports_tiled_3d(asdict(p), arch)
         py_ok, py_reason = _python_gate(
             supports_native_unified_attention_3d_tiled, p, arch
         )
@@ -212,6 +215,31 @@ def test_tiled_3d_gate_matches_python(engine):
             assert not ok and canon == "gfx1250", ctx
         else:
             assert (ok, reason) == (py_ok, py_reason), ctx
+
+
+def test_tiled_3d_gate_matches_python(engine):
+    # _tiled_2d_shapes() adds the caches that need i64 KV addressing.
+    _check_tiled_3d(
+        engine,
+        itertools.chain(
+            itertools.product(_gate_problems(), _ARCHES),
+            itertools.product(_tiled_2d_shapes(), ("gfx942", "gfx950")),
+        ),
+    )
+
+
+def _knob_gate_shapes():
+    """Every third tiled shape: the stride is prime to the extras axis, so every
+    extra (the i64 and 2 GiB caches included) is sampled, at a third of the cost
+    the knob settings multiply."""
+    return itertools.islice(_tiled_2d_shapes(), 0, None, 3)
+
+
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS[1:], ids=knob_setting_id)
+def test_tiled_3d_gate_ignores_python_knobs(engine, knobs):
+    _check_tiled_3d(
+        engine, itertools.product(_knob_gate_shapes(), ("gfx942", "gfx950")), knobs
+    )
 
 
 def test_tiled_3d_admitted_problems_build(engine):
@@ -314,15 +342,22 @@ def _tiled_2d_shapes():
         )
 
 
-def _check_tiled_2d(engine, problems, arches):
+def _check_tiled_2d(engine, problems, arches, knobs=None):
+    """C++'s 2D gate with ``knobs`` set against Python's with every knob unset."""
     for p, arch in itertools.product(problems, arches):
-        got = tuple(engine.unified_attention_supports_tiled_2d(asdict(p), arch))
+        with knob_set(knobs or {}):
+            got = tuple(engine.unified_attention_supports_tiled_2d(asdict(p), arch))
         assert got == _expected_tiled_2d(p, arch), (p, arch)
 
 
 def test_tiled_2d_gate_matches_python(engine):
     _check_tiled_2d(engine, _tiled_2d_shapes(), ("gfx942", "gfx950"))
     _check_tiled_2d(engine, _gate_problems(), _ARCHES)
+
+
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS[1:], ids=knob_setting_id)
+def test_tiled_2d_gate_ignores_python_knobs(engine, knobs):
+    _check_tiled_2d(engine, _knob_gate_shapes(), ("gfx942", "gfx950"), knobs)
 
 
 def test_tiled_2d_admitted_problems_build(engine):

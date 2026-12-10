@@ -311,9 +311,7 @@ def _problems_3d():
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-@pytest.mark.parametrize(
-    "knobs", ({}, {"HIPDNN_GFX942_3D_WKV": "0"}), ids=knob_setting_id
-)
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS, ids=knob_setting_id)
 def test_3d_spec_matches_python(engine, arch, knobs):
     _check_spec(engine, arch, _problems_3d(), dim="3d", knobs=knobs)
 
