@@ -3,12 +3,14 @@
 
 """Packaging adapter for the shape-generic AOT backward-data convolution engines.
 
-Two engines share it, one per architecture (:data:`TARGETS`):
-``hipkernel:Gfx950ConvDgradAot`` (wave64) and ``hipkernel:Gfx1250ConvDgradAot``
-(wave32). Each has one flat descriptor spec (:class:`Gfx950ConvDgradAotSpec`,
+Three engines share it, one per architecture (:data:`TARGETS`):
+``hipkernel:Gfx950ConvDgradAot`` and ``hipkernel:Gfx942ConvDgradAot`` (wave64) and
+``hipkernel:Gfx1250ConvDgradAot`` (wave32). Each has one flat descriptor spec
+(:class:`Gfx950ConvDgradAotSpec`, :class:`Gfx942ConvDgradAotSpec`,
 :class:`Gfx1250ConvDgradAotSpec`, every field an ``int`` or ``str``) per rocKE
 ``KernelIdentity`` of its dgrad AOT sweeps, built exactly as the sweeps build it, so
 the packaged IR is the swept kernel's byte for byte apart from its symbol name. The
+gfx942 spec is the gfx950 one plus the streaming depthwise channels per lane; the
 gfx1250 spec is the gfx950 one plus the knobs of its own pipelines.
 
 The contract is 2-D cross-correlation, NHWK dY, KYXC W, NHWC dX, uniform fp16/bf16,
@@ -21,14 +23,14 @@ fp32 accumulation, symmetric padding. Three families are packaged:
   dY-halo, tap-outer K loop and patch forms serve only the problems they compute. The
   ABI is the 44-argument dgrad block of ``kernels.common.conv_abi``.
 * **Direct** (``kernel_family`` 1), the dgrad pipelines of rocKE's direct sweep. On
-  both architectures ``depthwise_dgrad`` and ``depthwise_dgrad_win`` (the direct dgrad
-  ABI). On gfx950 ``grouped_dgrad_fused`` and ``grouped_dgrad_4c`` (one forward kernel
-  over the transposed problem reading the original weights), and the MFMA pipelines
-  ``grouped_dgrad_mfma`` / ``dgrad_mfma_rtc`` (weight transforms into the workspace,
-  then a forward kernel over the transposed problem). On gfx1250 the wave32 WMMA
-  pipelines ``dgrad_wmma``, ``dgrad_smallc_wmma`` and ``dgrad_patch_wmma`` (one
-  launch each, the direct dgrad ABI).
-* **MFMA helpers** (``kernel_family`` 2, gfx950): the weight transforms the MFMA
+  every architecture ``depthwise_dgrad`` and ``depthwise_dgrad_win`` (the direct
+  dgrad ABI). On gfx950 and gfx942 ``grouped_dgrad_fused`` and ``grouped_dgrad_4c``
+  (one forward kernel over the transposed problem reading the original weights), and
+  the MFMA pipelines ``grouped_dgrad_mfma`` / ``dgrad_mfma_rtc`` (weight transforms
+  into the workspace, then a forward kernel over the transposed problem). On gfx1250
+  the wave32 WMMA pipelines ``dgrad_wmma``, ``dgrad_smallc_wmma`` and
+  ``dgrad_patch_wmma`` (one launch each, the direct dgrad ABI).
+* **MFMA helpers** (``kernel_family`` 2, gfx950 and gfx942): the weight transforms the MFMA
   pipelines launch. They are packaged so the pipeline's handler can load them, and
   never serve a problem on their own.
 
@@ -57,6 +59,7 @@ from kernels.common import conv_implicit_gemm_dgrad as _dgrad
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
+from rocke.core.arch import ArchTarget
 from rocke.core.ir import KernelDef
 from rocke.helpers.spec import require_bool
 
@@ -176,6 +179,23 @@ class ConvDgradAotTarget:
         )
 
 
+#: The implicit-GEMM pipelines of the wave64 MFMA engines (gfx950, gfx942);
+#: ``basic`` is an alias the sweep skips.
+_MFMA_PIPELINES = ("mem", "compv3", "compv4")
+#: The direct and helper algorithms of the wave64 MFMA engines (gfx950, gfx942).
+_MFMA_DIRECT_ALGORITHMS = (
+    "direct_depthwise_dgrad",
+    "direct_depthwise_dgrad_win",
+    "direct_grouped_dgrad_mfma",
+    "direct_dgrad_mfma_rtc",
+    "direct_grouped_dgrad_fused",
+    "direct_grouped_dgrad_4c",
+    "direct_dgrad_transpose_rtc",
+    "direct_dgrad_reorganize_rtc",
+    "direct_dgrad_transpose",
+    "direct_dgrad_reorganize",
+)
+
 #: The packaged dgrad engines, by architecture.
 TARGETS = {
     "gfx950": ConvDgradAotTarget(
@@ -183,20 +203,19 @@ TARGETS = {
         engine="hipkernel:Gfx950ConvDgradAot",
         wave_size=64,
         llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx950"],
-        # ``basic`` is an alias the sweep skips.
-        pipelines=("mem", "compv3", "compv4"),
-        direct_algorithms=(
-            "direct_depthwise_dgrad",
-            "direct_depthwise_dgrad_win",
-            "direct_grouped_dgrad_mfma",
-            "direct_dgrad_mfma_rtc",
-            "direct_grouped_dgrad_fused",
-            "direct_grouped_dgrad_4c",
-            "direct_dgrad_transpose_rtc",
-            "direct_dgrad_reorganize_rtc",
-            "direct_dgrad_transpose",
-            "direct_dgrad_reorganize",
-        ),
+        pipelines=_MFMA_PIPELINES,
+        direct_algorithms=_MFMA_DIRECT_ALGORITHMS,
+    ),
+    "gfx942": ConvDgradAotTarget(
+        arch="gfx942",
+        engine="hipkernel:Gfx942ConvDgradAot",
+        wave_size=64,
+        llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx942"],
+        # gfx950's pipelines and direct algorithms; its instances leave every
+        # gfx950-only instruction (16x16x32 MFMA, ds_read_tr) off, and one that
+        # states it is refused (_instruction_error).
+        pipelines=_MFMA_PIPELINES,
+        direct_algorithms=_MFMA_DIRECT_ALGORITHMS,
     ),
     "gfx1250": ConvDgradAotTarget(
         arch="gfx1250",
@@ -318,13 +337,19 @@ _WMMA_KNOBS = {
     "waves_c": "waves_c",
     "waves_p": "waves_p",
 }
+
+
+def _depthwise_cpl_knobs() -> dict:
+    """The streaming depthwise pipeline's knobs where it takes a channels-per-lane count
+    (gfx942, gfx1250): gfx950's, plus ``cpl``. A fresh dict for each arch's table, so an
+    edit to one arch's entry never reaches another's."""
+    return {**AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE], "cpl": "cpl"}
+
+
 #: gfx1250's knob table: the depthwise pipelines as on gfx950, the streaming
 #: depthwise one with its channels per lane, and the WMMA pipelines.
 GFX1250_DGRAD_DIRECT_KNOBS = {
-    DIRECT_VARIANT_DEPTHWISE: {
-        **AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE],
-        "cpl": "cpl",
-    },
+    DIRECT_VARIANT_DEPTHWISE: _depthwise_cpl_knobs(),
     DIRECT_VARIANT_DEPTHWISE_WIN: AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE_WIN],
     DIRECT_VARIANT_WMMA: {
         **_WMMA_KNOBS,
@@ -337,6 +362,12 @@ GFX1250_DGRAD_DIRECT_KNOBS = {
     },
     DIRECT_VARIANT_SMALLC_WMMA: {**_WMMA_KNOBS, "out_h": "out_h", "out_w": "out_w"},
     DIRECT_VARIANT_PATCH_WMMA: {**_WMMA_KNOBS, "r_blk": "r_blk", "tile_w": "tile_w"},
+}
+#: gfx942's knob table: gfx950's, with the streaming depthwise pipeline's
+#: channels per lane as on gfx1250.
+GFX942_DGRAD_DIRECT_KNOBS = {
+    **AOT_DGRAD_DIRECT_KNOBS,
+    DIRECT_VARIANT_DEPTHWISE: _depthwise_cpl_knobs(),
 }
 #: Knobs whose 0 is a value rather than "not stated": no LDS padding, and the
 #: unset occupancy hint.
@@ -389,6 +420,8 @@ _KNOB_DEFAULTS = {
     "xcd_tiles": 0,
     "stage_rows": 0,
 }
+#: gfx942's block knobs: gfx950's, then the streaming depthwise channels per lane.
+_GFX942_KNOB_DEFAULTS = {**_KNOB_DEFAULTS, "cpl": 0}
 #: gfx1250's block knobs: gfx950's, then the ones its own pipelines add.
 _GFX1250_KNOB_DEFAULTS = {
     **_KNOB_DEFAULTS,
@@ -1076,6 +1109,20 @@ class Gfx950ConvDgradAotSpec(ConvDgradAotSpec):
 
 
 @dataclass(frozen=True)
+class Gfx942ConvDgradAotSpec(ConvDgradAotSpec):
+    """An instance of hipkernel:Gfx942ConvDgradAot: the shared fields, then the
+    streaming depthwise pipeline's channels per lane
+    (:data:`GFX942_DGRAD_DIRECT_KNOBS`)."""
+
+    ARCH: ClassVar[str] = "gfx942"
+    DIRECT_KNOBS: ClassVar[dict] = GFX942_DGRAD_DIRECT_KNOBS
+    KNOB_DEFAULTS: ClassVar[dict] = _GFX942_KNOB_DEFAULTS
+
+    # Streaming depthwise: channels per lane.
+    cpl: int = 0
+
+
+@dataclass(frozen=True)
 class Gfx1250ConvDgradAotSpec(ConvDgradAotSpec):
     """An instance of hipkernel:Gfx1250ConvDgradAot: the shared fields, then the
     knobs of gfx1250's own pipelines (:data:`GFX1250_DGRAD_DIRECT_KNOBS`). Its
@@ -1108,11 +1155,16 @@ class Gfx1250ConvDgradAotSpec(ConvDgradAotSpec):
 
 #: The spec class of each packaged engine, by architecture.
 SPEC_CLASSES: dict[str, type[ConvDgradAotSpec]] = {
-    cls.ARCH: cls for cls in (Gfx950ConvDgradAotSpec, Gfx1250ConvDgradAotSpec)
+    cls.ARCH: cls
+    for cls in (
+        Gfx950ConvDgradAotSpec,
+        Gfx942ConvDgradAotSpec,
+        Gfx1250ConvDgradAotSpec,
+    )
 }
 
 
-def gfx950_conv_dgrad_aot_helper_fields(
+def conv_dgrad_aot_helper_fields(
     spec: ConvDgradAotSpec,
 ) -> list[dict]:
     """The helper instances an MFMA instance's pipeline launches, in launch order,
@@ -1209,6 +1261,29 @@ def _persistent_cells_reason(rocke_spec) -> str:
     return ""
 
 
+def _instruction_error(spec: ConvDgradAotSpec) -> str:
+    """Why ``spec`` states an instruction its architecture lacks, or ``""``.
+
+    gfx942 shares gfx950's pipelines but not its 16x16x32 MFMA (``fold_k32``) or its
+    ``ds_read_b64_tr_b16`` (``dgrad_weights_lds``). rocKE's validators refuse either
+    per pipeline, a shape rule sometimes first, and a helper has no validator at all;
+    this refuses them by the architecture alone, so a catalog cannot ship one.
+    """
+    target = ArchTarget.from_gfx(spec.ARCH)
+    if spec.fold_k32:
+        ab_dtype = "bf16" if spec.dtype == "bf16" else "f16"
+        if not target.mma.has_shape(
+            a_dtype=ab_dtype, b_dtype=ab_dtype, c_dtype="fp32", m=16, n=16, k=32
+        ):
+            return (
+                f"fold_k32 needs mfma_f32_16x16x32_{ab_dtype}, which {spec.ARCH} "
+                f"does not have"
+            )
+    if spec.dgrad_weights_lds and not target.memory.has_ds_read_tr:
+        return f"dgrad_weights_lds needs ds_read_b64_tr_b16, which {spec.ARCH} does not have"
+    return ""
+
+
 def _direct_error(spec: ConvDgradAotSpec) -> str:
     """The direct and helper instance contract, before rocKE's validators."""
     for name, value in _DIRECT_PLACEHOLDERS.items():
@@ -1297,6 +1372,9 @@ def _direct_error(spec: ConvDgradAotSpec) -> str:
             # makes sense for the kernel is rocKE's validator to say, not this shape
             # check's.
             return f"{name} must be a nonnegative signed 32-bit integer"
+    why = _instruction_error(spec)
+    if why:
+        return why
     if spec.is_mfma:
         why = _mfma_knobs_reason(spec, spec.kpg)
         if why:
@@ -1972,16 +2050,16 @@ def _flavor_rank(flavor: str) -> int:
 def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
     """Refuse to package under an LLVM older than the catalog's.
 
-    The catalog's instances are the kernels the rocKE sweep measured, lowered for
-    the target's flavor (gfx950 ``llvm22``, gfx1250 ``llvm24``) and compiled by a
+    The catalog's instances are the kernels the rocKE sweep measured, lowered for the
+    target's flavor (gfx950 and gfx942 ``llvm22``, gfx1250 ``llvm24``) and compiled by a
     COMGR of that LLVM or newer. A pack step that resolves an older COMGR -- the ROCm
     the build found, rather than the one the sweep ran -- lowers for its flavor and
     gets that LLVM's code generation: the same configuration, but compiled to more
     registers and slower code, shipped without a word. Point
     ``HIPKERNELPROVIDER_ROCKE_COMGR_LIB`` at a COMGR of that LLVM or newer (and
     ``HIPKERNELPROVIDER_ROCKE_LLVM_FLAVOR`` at the flavor to lower exactly as the
-    sweep did; that pin is build-wide, so a build packing both engines pins the
-    newer, ``llvm24``).
+    sweep did; that pin is build-wide, so a build packing gfx1250 with another
+    engine pins ``llvm24``).
     """
     from rocke.core.lower_llvm import _resolve_llvm_flavor
 
@@ -1996,7 +2074,7 @@ def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
 
 
 def _build_conv_dgrad_aot(spec: ConvDgradAotSpec, arch: str) -> KernelDef:
-    """Build an instance of either engine.
+    """Build an instance of its target's engine.
 
     Dispatches on the family as the sweeps do: implicit GEMM through
     ``build_implicit_gemm_conv_dgrad`` (``kernel_sweep.build_kernel``), the direct
@@ -2039,6 +2117,14 @@ def supports_gfx950_conv_dgrad_aot(
     return supports_conv_dgrad_aot(spec, arch=arch)
 
 
+def supports_gfx942_conv_dgrad_aot(
+    spec: Gfx942ConvDgradAotSpec, *, arch: str = "gfx942"
+) -> tuple[bool, str]:
+    """The support predicate hkp_pack resolves for
+    :func:`build_gfx942_conv_dgrad_aot`: :func:`supports_conv_dgrad_aot`."""
+    return supports_conv_dgrad_aot(spec, arch=arch)
+
+
 def supports_gfx1250_conv_dgrad_aot(
     spec: Gfx1250ConvDgradAotSpec, *, arch: str = "gfx1250"
 ) -> tuple[bool, str]:
@@ -2052,6 +2138,14 @@ def build_gfx950_conv_dgrad_aot(
 ) -> KernelDef:
     """The typed ``(spec, *, arch)`` entry point hkp_pack calls for an instance of
     hipkernel:Gfx950ConvDgradAot."""
+    return _build_conv_dgrad_aot(spec, arch)
+
+
+def build_gfx942_conv_dgrad_aot(
+    spec: Gfx942ConvDgradAotSpec, *, arch: str = "gfx942"
+) -> KernelDef:
+    """The typed ``(spec, *, arch)`` entry point hkp_pack calls for an instance of
+    hipkernel:Gfx942ConvDgradAot."""
     return _build_conv_dgrad_aot(spec, arch)
 
 
