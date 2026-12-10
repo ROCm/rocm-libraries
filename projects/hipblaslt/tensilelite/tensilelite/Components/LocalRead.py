@@ -32,8 +32,8 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
                             ECvtPkFP8toF32, ECvtF32toF16, DSLoadU8
 
 from ..Component import LocalRead
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit
-from ..SolutionStructs.segment_interleave import num_components as segNumComponents
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -184,7 +184,7 @@ class LocalReadMFMA(LocalRead):
         """
         mxUnit = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlockB"]
         vStep = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]
-        half = kernel["MIWaveTile"][1] // kernel["VectorWidthB"] // 2
+        half = (kernel["MIWaveTile"][1] // kernel["VectorWidthB"] + 1) // 2
         return half * vStep * mxUnit
 
     @staticmethod
@@ -703,17 +703,21 @@ class LocalReadMFMA(LocalRead):
         tileSpanInfo = self.getMxsTileSpanInfo(kernel, tc, tile01, writer.states.asmCaps)
         mxsTileSpan = tileSpanInfo is not None
         rotateSplit = tc == "MXSB" and mxsbRotateSplit(kernel)
+        rotateGroups = mxsbRotateGroups(kernel) if tc == "MXSB" else 0
         if tc == "MXSB" and kernel.get("LDSSegmentBRotate") and not rotateSplit:
-            # LRA rotates MXSB by flipping the half-wave select, which covers only one group.
-            assert mxsTileSpan and tileSpanInfo["numGroups"] == 1 and kernel["MIWaveGroup"][1] > 1, \
-                "LDSSegmentBRotate: MXSB needs the single-group TileSpan wave-split layout"
+            # LRA rotates MXSB by flipping the half-wave select; group g holds vectors g and g + G.
+            assert mxsTileSpan and tileSpanInfo["numGroups"] == rotateGroups and (kernel["MIWaveGroup"][1] > 1 or rotateGroups == 1), \
+                "LDSSegmentBRotate: MXSB needs the TileSpan wave-split layout"
+            assert rotateGroups == 1 or (not mx2d and (kernel["LdsBlockSizePerPad%s"%tc] == 0 or kernel["LdsPad%s"%tc] == 0)), \
+                "LDSSegmentBRotate: MXSB with more than one TileSpan group needs unpadded 1D scales"
         numVectorsPerTile = self.getMxNumVectorsPerTile(kernel, tc, tile01, writer.states.asmCaps)
         if rotateSplit:
             # Logical half h of the vIdx range reads LocalReadAddrMXSB+h; per pair the two
             # registers are swapped in LRA, so the immediate carries only the in-half offset.
-            assert not mxsTileSpan and not mx2d and numVectorsPerTile % 2 == 0, \
+            rotateMid = mxsbRotateMidGroup(kernel)
+            assert not mxsTileSpan and not mx2d and (numVectorsPerTile % 2 == 0 or numVectorsPerTile == 2 * rotateMid + 1), \
                 "LDSSegmentBRotate: split MXSB needs a 1D non-TileSpan layout with even vIdx count"
-            rotateHalf = numVectorsPerTile // 2
+            rotateHalf = (numVectorsPerTile + 1) // 2
             rotateHalfStride = self.getMxsbRotateHalfStride(kernel)
         # 2D phase: each vector reads through its own LocalReadAddr+vIdx, which
         # already holds its scale row (mxPhaseLraFixup); no vIdx immediate.
@@ -774,7 +778,7 @@ class LocalReadMFMA(LocalRead):
                 # Each tile-span group spans 2 scale blocks (the lower half-wave reads block
                 # 2*vIdx; the upper half-wave grabs partner block 2*vIdx+1 via the LRA
                 # wave-split), so the per-group stride is twice the per-vector stride.
-                blockStep = (2 * vIdx) if mxsTileSpan else vIdx
+                blockStep = (2 * vIdx) if (mxsTileSpan and not rotateGroups) else vIdx
                 mStep = MIWaveGroupShape[tile01]
                 if contiguousA:
                     mStep = kernel["MatrixInstM"] * vectorWidth
@@ -802,7 +806,7 @@ class LocalReadMFMA(LocalRead):
                     half = vIdx // rotateHalf
                     paramList[0] -= half * rotateHalfStride
                     assert paramList[0] >= 0
-                    srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, half))
+                    srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, 2 if rotateMid and vIdx == rotateMid else half))
                 if mxPhase:
                     assert addrIdx == 0, "MXS 2D phase: LocalReadAddr+vIdx needs offsets below 64K"
                     srcAddr = vgpr("LocalReadAddr%s+%u"%(tc, vIdx))
@@ -2035,6 +2039,9 @@ class LocalReadMFMA(LocalRead):
                                     "LDSSegmentBRotate: B read vIdx=%u uses LocalReadAddrB+%u" % (vIdx, addrIdx)
                             addressWindows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
                             registerIndex = addressWindows.index(addrIdx) if addressWindows is not None else addrIdx
+                            if tc == "B" and kernel.get("LDSSegmentBRotate") and vIdx == segBRotateMidGroup(kernel) > 0:
+                                assert addrIdx == 0
+                                registerIndex = 2
                             if tc in ("A", "B") and kernel.get("LDSSegmentInterleave") == 1:
                                 numLra = (writer.states.a if tc == "A" else writer.states.b).numVgprLocalReadAddr
                                 assert registerIndex < numLra, \

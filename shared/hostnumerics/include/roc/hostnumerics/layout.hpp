@@ -9,14 +9,15 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
-#include <roc/hostnumerics/expected.hpp>
-#include <roc/hostnumerics/permutation.hpp>
-#include <roc/hostnumerics/shape.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/expected.hpp>
+#include <roc/hostnumerics/permutation.hpp>
+#include <roc/hostnumerics/shape.hpp>
 
 namespace roc::hostnumerics {
 namespace detail {

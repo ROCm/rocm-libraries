@@ -302,7 +302,7 @@ jobs:
         run: pip install --constraint build_tools/packaging/linux/requirements.txt boto3 pyzstd
 
       - name: Download and install TheRock artifacts
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           # Require fresh destinations: artifact_manager treats existing archives as cached.
           mkdir "${OUTPUT_ARTIFACTS_DIR}"
