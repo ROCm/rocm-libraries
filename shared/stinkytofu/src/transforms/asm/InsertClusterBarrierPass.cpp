@@ -203,7 +203,7 @@ bool isSccLiveIn(StinkyInstruction* at) {
     std::unordered_map<std::string, StinkyInstruction*> labels;
     bool labelsBuilt = false;
     auto branchTarget = [&](const StinkyInstruction& branch) -> StinkyInstruction* {
-        const std::string target = getBranchTarget(branch);
+        const std::string& target = getBranchTarget(branch);
         if (target.empty()) return nullptr;
         if (!labelsBuilt) {
             labelsBuilt = true;
@@ -259,7 +259,7 @@ bool isSgprLiveIn(StinkyInstruction* at, uint32_t index) {
     std::unordered_map<std::string, StinkyInstruction*> labels;
     bool labelsBuilt = false;
     auto branchTarget = [&](const StinkyInstruction& branch) -> StinkyInstruction* {
-        const std::string target = getBranchTarget(branch);
+        const std::string& target = getBranchTarget(branch);
         if (target.empty()) return nullptr;
         if (!labelsBuilt) {
             labelsBuilt = true;
@@ -829,7 +829,7 @@ std::string findLoopExitLabelName(StinkyInstruction* loopHead) {
         auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
         if (inst == nullptr) continue;
         if (isBranch(*inst) && inst != latch) {
-            const std::string target = getBranchTarget(*inst);
+            const std::string& target = getBranchTarget(*inst);
             if (!target.empty() && target != headData->label) return target;
         }
         if (inst == latch) break;
