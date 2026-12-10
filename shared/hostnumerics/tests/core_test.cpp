@@ -808,7 +808,7 @@ TEST(ShapeVisitationCpp, WholeShapesExplicitOrdersAndCoordinateOnlyCallbacks) {
     EXPECT_EQ(calls, 0);
 }
 
-TEST(ShapeCpp, CheckedDescriptorExtents) {
+TEST(ShapeCpp, CheckedElementCountWithoutConstruction) {
     using roc::hostnumerics::Shape;
     constexpr size_t max = std::numeric_limits<size_t>::max();
     EXPECT_EQ(Shape::getElementCount({}), 1u);

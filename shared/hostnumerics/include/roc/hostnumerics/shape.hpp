@@ -118,7 +118,8 @@ class Shape {
     }
 
     // The product of the extents, or std::nullopt if it does not fit size_t.
-    // Descriptor translators use it to reject an extent list without throwing.
+    // Any zero extent gives 0, even if the other extents overflow. An empty list
+    // gives 1. Shape construction throws exactly when this returns std::nullopt.
     static std::optional<size_t> getElementCount(std::span<const size_t> dimensions) noexcept {
         if (std::find(dimensions.begin(), dimensions.end(), size_t{0}) != dimensions.end())
             return 0;
