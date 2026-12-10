@@ -52,10 +52,7 @@ def _owned(name: str) -> bool:
 
 
 HEADER_ENUMS = parse_enums(_preprocess(), select=_owned)
-REGISTRY = {
-    c_enum: {c_name.split("::")[-1]: v for c_name, v in values.items()}
-    for c_enum, values in hipblaslt._core._enum_registry().items()
-}
+REGISTRY = hipblaslt._core._enum_registry()
 _OURS = sorted(HEADER_ENUMS)
 _SOURCE = f"the headers in {_build_info.INCLUDE_DIR}"
 
@@ -82,7 +79,7 @@ def test_every_value_is_bound_or_allowed(c_enum):
         if v.name not in bound and v.name not in allowed
     ]
     assert not missing, (
-        f"{c_enum} in {_SOURCE} has values the bindings don't bind: {missing}. Add a reg(...) line for each to "
+        f"{c_enum} in {_SOURCE} has values the bindings don't bind: {missing}. Add an ENUM_VALUE(...) line for each to "
         "projects/hipblaslt/python/csrc/enums.cpp, or add it to ALLOWED_MISSING in "
         "src/hipblaslt/_coverage.py with a reason."
     )
