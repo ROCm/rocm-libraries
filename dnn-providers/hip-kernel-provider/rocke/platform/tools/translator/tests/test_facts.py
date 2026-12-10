@@ -56,11 +56,13 @@ def _code_objects(co):
 
 
 @pytest.mark.parametrize(
-    "name", ["<snippet>"] + sorted(p.name for p in COMMON.glob("*.py"))
+    "name",
+    ["<snippet>"]
+    + sorted(p.name.removesuffix(".fixture") for p in COMMON.glob("*.py.fixture")),
 )
 def test_keys_follow_cpython(name):
     """Every code object CPython compiles has exactly one key, at its line."""
-    src = SNIPPET if name == "<snippet>" else (COMMON / name).read_text()
+    src = SNIPPET if name == "<snippet>" else (COMMON / f"{name}.fixture").read_text()
     real = collections.Counter(
         (c.co_qualname, c.co_firstlineno)
         for c in _code_objects(compile(src, name, "exec"))
@@ -107,7 +109,7 @@ def _old_format(facts: dict, src: str) -> dict:
 @pytest.mark.parametrize("module", [VALU, "_attention_bwd_counted"])
 def test_rekey_converts_old_keys(module):
     facts = json.loads((FIXTURES / "data" / "facts" / f"{module}.json").read_text())
-    src = (COMMON / f"{module}.py").read_text()
+    src = (COMMON / f"{module}.py.fixture").read_text()
     out, left = rekey(_old_format(facts, src), src)
     assert left == []
     assert out == facts
@@ -118,17 +120,15 @@ def _translate(tr: Tr, abi, out) -> tuple[str, str]:
     return out.read_text(), p.stderr
 
 
-def test_old_keys_still_read(generated, tmp_path):
+def test_old_keys_still_read(generated, fixture_library, tmp_path):
     """Facts files written before the qualname keys translate the same."""
     out, _runs = generated
     data = tmp_path / "data"
     shutil.copytree(FIXTURES / "data", data)
     p = data / "facts" / f"{VALU}.json"
-    src = (COMMON / f"{VALU}.py").read_text()
+    src = (COMMON / f"{VALU}.py.fixture").read_text()
     p.write_text(json.dumps(_old_format(json.loads(p.read_text()), src)))
-    text, err = _translate(
-        Tr(FIXTURES / "library", data), out / "abi", tmp_path / "v.cpp"
-    )
+    text, err = _translate(Tr(fixture_library, data), out / "abi", tmp_path / "v.cpp")
     assert normalize(text) == normalize((GOLDEN / f"{VALU}.cpp.golden").read_text())
     assert "facts stale" not in err
 

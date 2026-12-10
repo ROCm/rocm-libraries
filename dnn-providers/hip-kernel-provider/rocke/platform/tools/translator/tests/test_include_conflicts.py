@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 import pytest
-from trtest import FIXTURES, TR, Tr, overlay_root
+from trtest import TR, Tr, copy_fixture_library, overlay_root
 
 MODULE = "_attention_bwd_include_probe"
 INC = "platform/cpp/include/rocke"
@@ -74,7 +74,7 @@ def run(root, fill, tool_args):
         overlay_root(rocke, {f"{INC}/{TV}": TV_CONFLICT})
     lib = root / "library"
     if not lib.exists():
-        shutil.copytree(FIXTURES / "library", lib)
+        copy_fixture_library(lib)
         (lib / "kernels" / "common" / f"{MODULE}.py").write_text(SOURCE)
     holes = root / "holes" / MODULE
     holes.mkdir(parents=True, exist_ok=True)

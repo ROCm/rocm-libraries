@@ -10,12 +10,11 @@ needs only that one."""
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import sys
 
 import pytest
-from trtest import FIXTURES, ROCKE, TR, Tr
+from trtest import ROCKE, TR, Tr, copy_fixture_library
 
 MODULE = "_attention_bwd_include_probe"
 
@@ -47,7 +46,7 @@ rocke_status_t rocke_attn_bwd_probe_name(const char* prefix, char* out, size_t o
 def cpp(tmp_path_factory, clang_format):
     root = tmp_path_factory.mktemp("includes")
     lib = root / "library"
-    shutil.copytree(FIXTURES / "library", lib)
+    copy_fixture_library(lib)
     (lib / "kernels" / "common" / f"{MODULE}.py").write_text(SOURCE)
     holes = root / "holes" / MODULE
     holes.mkdir(parents=True)

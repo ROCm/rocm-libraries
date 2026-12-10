@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 import pytest
-from trtest import FIXTURES, ROCKE, TR, Tr
+from trtest import ROCKE, TR, Tr, copy_fixture_library
 
 sys.path.insert(0, str(TR))
 from tr.translate import used_internals  # noqa: E402
@@ -68,7 +68,7 @@ def probe(tmp_path_factory, clang_format):
     """The probe's generated header directory and source."""
     root = tmp_path_factory.mktemp("unused")
     lib = root / "library"
-    shutil.copytree(FIXTURES / "library", lib)
+    copy_fixture_library(lib)
     (lib / "kernels" / "common" / f"{MODULE}.py").write_text(SOURCE)
     tr = Tr(lib)
     abi = root / "abi"

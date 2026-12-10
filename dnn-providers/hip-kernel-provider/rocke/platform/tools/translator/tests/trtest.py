@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,22 @@ CLANG_FORMAT_VERSION = "18.1.4"  # the version the goldens were formatted with
 # the generated headers (addr is needed by valu and counted) and the sources
 ABI_MODULES = ("_attention_bwd_addr", "_attention_bwd_valu", "_attention_bwd_counted")
 CPP_MODULES = ("_attention_bwd_valu", "_attention_bwd_counted")
+
+
+def copy_fixture_library(dst: Path) -> Path:
+    """Materialize fixtures/library into dst, stripping the .fixture suffix."""
+    src_root = FIXTURES / "library"
+    for src in sorted(src_root.rglob("*")):
+        rel = src.relative_to(src_root)
+        if rel.name.endswith(".py.fixture"):
+            rel = rel.with_name(rel.name.removesuffix(".fixture"))
+        target = dst / rel
+        if src.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+    return dst
 
 
 class Tr:

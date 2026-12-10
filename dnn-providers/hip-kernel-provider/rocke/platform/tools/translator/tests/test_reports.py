@@ -9,12 +9,11 @@ summary line and tr.regen's per-module line count the same four the same way
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import sys
 
 import pytest
-from trtest import FIXTURES, ROCKE, TR, Tr
+from trtest import ROCKE, TR, Tr, copy_fixture_library
 
 MODULE = "_attention_bwd_report_probe"
 
@@ -62,7 +61,7 @@ def probe(tmp_path_factory, clang_format):
     """(root, env): the fixture modules plus the probe and its fill."""
     root = tmp_path_factory.mktemp("reports")
     lib = root / "library"
-    shutil.copytree(FIXTURES / "library", lib)
+    copy_fixture_library(lib)
     (lib / "kernels" / "common" / f"{MODULE}.py").write_text(SOURCE)
     holes = root / "holes" / MODULE
     holes.mkdir(parents=True)
@@ -132,7 +131,7 @@ def refusal(tmp_path_factory, clang_format):
     """(root, env): the fixture modules plus a module tr.abi refuses a function of."""
     root = tmp_path_factory.mktemp("refusal")
     lib = root / "library"
-    shutil.copytree(FIXTURES / "library", lib)
+    copy_fixture_library(lib)
     (lib / "kernels" / "common" / f"{REFUSED_MODULE}.py").write_text(REFUSED_SOURCE)
     env = Tr(lib).env()
     abi = root / "abi"

@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trtest import CLANG_FORMAT_VERSION, FIXTURES, Tr  # noqa: E402
+from trtest import CLANG_FORMAT_VERSION, Tr, copy_fixture_library  # noqa: E402
 
 
 def pytest_addoption(parser):
@@ -54,8 +54,14 @@ def clang_format() -> str:
 
 
 @pytest.fixture(scope="session")
-def fixture_tr() -> Tr:
-    return Tr(FIXTURES / "library")
+def fixture_library(tmp_path_factory) -> Path:
+    """Read-only materialized copy of fixtures/library."""
+    return copy_fixture_library(tmp_path_factory.mktemp("fixture_library"))
+
+
+@pytest.fixture(scope="session")
+def fixture_tr(fixture_library) -> Tr:
+    return Tr(fixture_library)
 
 
 @pytest.fixture(scope="session")
@@ -69,6 +75,4 @@ def generated(tmp_path_factory, fixture_tr, clang_format):
 @pytest.fixture
 def copy_library(tmp_path) -> Path:
     """A writable copy of the fixture modules."""
-    lib = tmp_path / "library"
-    shutil.copytree(FIXTURES / "library", lib)
-    return lib
+    return copy_fixture_library(tmp_path / "library")
