@@ -123,6 +123,7 @@ block()
                           "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/src/pass/cycle.cpp"
                           "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/src/pass/remove.cpp"
                           "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/src/pass/insert_delay_alu.cpp"
+                          "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/src/pass/insert_vnop_after_tensor_op.cpp"
                           "${CMAKE_CURRENT_SOURCE_DIR}/rocisa/src/pass/macro_inline.cpp")
 
     set(_rocisa_nb_flags NOMINSIZE NB_SUPPRESS_WARNINGS)

@@ -244,5 +244,11 @@ struct AsmCapsConfig {
     /// sets it -- `Backend::configurePassManager` from `ModuleOptions`, and
     /// `stinkytofu-opt` from its `--arch` target ID.
     bool enableXnackReplay = false;
+
+    /// rocisa archCaps `RequiresVNopAfterTensorOp`: a 32-bit v_nop must be the next
+    /// instruction after every tensor op (InsertTensorOpVNopPass, which also checks the arch).
+    /// On by default: the standalone path keeps it, and TensileLite turns it off only for
+    /// a performance comparison (DisableVNopAfterTensorOp).
+    bool requiresVNopAfterTensorOp = true;
 };
 }  // namespace stinkytofu

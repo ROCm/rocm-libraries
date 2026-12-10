@@ -348,6 +348,8 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["RequiresXCntForVolatileVMEM"] = checkInList(v, {{12, 5, 0}});
     rv["EnableXnackReplay"] = checkInList(v, {{12, 5, 0}});
     rv["DefaultScopeIsCULocal"] = checkInList(v, {{12, 5, 0}});
+    // Keep in lock-step with rocisa hardware_caps.hpp.
+    rv["RequiresVNopAfterTensorOp"] = checkInList(v, {{12, 5, 0}});
 
     rv["LDSBankCount"] = 64;
     rv["LDSBankWidth"] = 4;

@@ -34,6 +34,9 @@ namespace rocisa
         bool removeDupAssign = true;
         bool getCycles       = true;
         int  numWaves        = 0; // is used when getCycles is true
+        // Place a v_nop right after every tensor op (see insertVNopAfterTensorOp).
+        // Runs last, after insertDelayAlu and getCycles.
+        bool insertVNopAfterTensorOp = false;
 
         bool doOpt() const
         {
@@ -93,6 +96,12 @@ namespace rocisa
     };
 
     void insertDelayAlu(std::shared_ptr<Module> module);
+    // On architectures with the RequiresVNopAfterTensorOp arch cap, a 32-bit v_nop must be
+    // the next instruction after every tensor op (tensor_load_to_lds /
+    // tensor_store_from_lds). Adds a VNop(1) as the item right after each tensor op, recursively over
+    // submodules; a tensor op already followed by a VNop is left as is. Returns the number
+    // of v_nops added. Run it after every pass that inserts instructions.
+    int insertVNopAfterTensorOp(std::shared_ptr<Module> module);
     void removeDuplicatedFunction(std::shared_ptr<Module> module);
     void macroToInstruction(std::shared_ptr<Module>& module);
     void compositeToInstruction(std::shared_ptr<Module>& module);

@@ -171,7 +171,8 @@
     X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
     X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
     X(SwInstructionPrefetchEntryWindowBytes, int, 0)                                               \
-    X(VgprMsbUnusedSlotsDontCare, bool, true)
+    X(VgprMsbUnusedSlotsDontCare, bool, true)                                                      \
+    X(RequiresVNopAfterTensorOp, bool, true) /* v_nop right after each tensor op (gfx1250) */
 
 namespace stinkytofu {
 /**

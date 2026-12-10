@@ -1,0 +1,40 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertTensorOpVNopPass --SwInstructionPrefetchRelDynamicPass --AccumulateInstructionSizeDebugPass 2>&1
+#
+# On gfx1250 a 32-bit v_nop must be the next instruction after every tensor op.
+# InsertTensorOpVNopPass adds it; the relative SW prefetch must not split the pair.
+
+#--- A v_nop right after each tensor op: back to back, before a branch, before s_endpgm.
+# CHECK-LABEL: function "back_to_back"
+# CHECK: total=12 bytes{{.*}}"st.tensor_load_to_lds"
+# CHECK: total=16 bytes{{.*}}"st.v_nop"
+# CHECK: total=28 bytes{{.*}}"st.tensor_store_from_lds"
+# CHECK: total=32 bytes{{.*}}"st.v_nop"
+# CHECK: total=36 bytes{{.*}}"st.s_branch"
+# CHECK: total=48 bytes{{.*}}"st.tensor_load_to_lds"
+# CHECK: total=52 bytes{{.*}}"st.v_nop"
+# CHECK: total=56 bytes{{.*}}"st.s_endpgm"
+st.func @back_to_back() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11]) { issueCycles = 1, latencyCycles = 1 }
+  "st.tensor_store_from_lds"(s[12:15], s[16:23]) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_branch"("next")
+^next:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11]) { issueCycles = 1, latencyCycles = 1 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The tensor op ends at 32636, so the v_nop's span ends on P(0)=32640: the prefetch
+#     goes before the tensor op, not between the tensor op and its v_nop.
+# CHECK-LABEL: function "prefetch_window"
+# CHECK: total=32632 bytes{{.*}}"st.s_prefetch_inst_pc_rel"
+# CHECK: total=32644 bytes{{.*}}"st.tensor_load_to_lds"
+# CHECK-NOT: s_prefetch_inst_pc_rel
+# CHECK: total=32648 bytes{{.*}}"st.v_nop"
+# CHECK: total size = 32652 bytes
+st.func @prefetch_window() {
+^entry:
+  v0 = "st.v_add_f32"(v1, v2) { issueCycles = 1, latencyCycles = 5 }
+  "st.asm_directive"(".align", "32624")
+  "st.tensor_load_to_lds"(s[0:3], s[4:11]) { issueCycles = 1, latencyCycles = 1 }
+  v3 = "st.v_add_f32"(v4, v5) { issueCycles = 1, latencyCycles = 5 }
+}

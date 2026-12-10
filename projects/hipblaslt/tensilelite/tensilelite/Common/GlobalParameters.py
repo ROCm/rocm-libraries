@@ -490,6 +490,13 @@ globalParameters["StinkyTofuRegisterAllocationDump"] = False
 
 globalParameters["DisableSTWaitCnt"] = True
 
+# On gfx1250 every tensor op (tensor_load_to_lds / tensor_store_from_lds) is followed by a
+# 32-bit v_nop as the very next instruction; KernelWriter checks the generated text for it.
+# True leaves the
+# v_nops out (and skips the check). For performance comparison only: kernels built this way
+# do not meet that requirement. Changes code but not the kernel name, so it is global.
+globalParameters["DisableVNopAfterTensorOp"] = False
+
 # Internal plumbing for the --cpu-only CLI switch (see run.py addCommonArguments).
 # When True, the benchmark flow runs GPU-less: ISA is spoofed, the GPU clock-frequency
 # probe is skipped, and the client device-launch is stubbed with a synthetic results CSV.

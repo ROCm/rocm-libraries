@@ -195,7 +195,8 @@ void insertPrefetchBeforeGetpcAndRewalkWindow(
     int64_t totalBytesAtGetpcStart, int64_t& nextPrefetchLocal, int64_t blockGlobalByteOffset,
     GfxArchID archId, AsmIRBuilder& builder, std::unordered_map<std::string, int64_t>& labelOff,
     int64_t& totalBytes, std::ostream* dbgOut, const char* debugPassTag,
-    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait) {
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
+    const char* windowKind = "getpc") {
     int64_t dummyWalk = 0;
     const int64_t d = insertSwPrefetchInstPcRelBefore(bb, anchorIt, archId, builder, &labelOff,
                                                       blockGlobalByteOffset, nextPrefetchLocal,
@@ -213,11 +214,62 @@ void insertPrefetchBeforeGetpcAndRewalkWindow(
     }
 
     if (dbgOut != nullptr && debugPassTag != nullptr) {
-        *dbgOut << "[" << debugPassTag << "] getpc-window redirect insert: bb=\"" << bb.getLabel()
-                << "\", window_insn_count=" << windowIters.size()
+        *dbgOut << "[" << debugPassTag << "] " << windowKind << "-window redirect insert: bb=\""
+                << bb.getLabel() << "\", window_insn_count=" << windowIters.size()
                 << ", cumulative_bytes_before_getpc=" << bytesInsertedBeforeGetpc << "\n";
     }
 }
+
+/// **Tensor op + v_nop pair.**  On gfx1250 a 32-bit `v_nop` must be the next
+/// instruction after every tensor op (InsertTensorOpVNopPass places it), so the
+/// two form an unsplittable two-instruction window.  When a P(k) would insert
+/// **before** that v_nop -- between the pair -- the prefetch is redirected to just
+/// **before** the tensor op instead, with the same rewalk as the getpc window
+/// (`insertPrefetchBeforeGetpcAndRewalkWindow`).  The window opens only when the
+/// v_nop is the next real instruction in the block with no label or directive in
+/// between, which is how the pass emits it.
+struct TensorOpVNopWindow {
+    /// {tensor op, v_nop} while the current instruction is that v_nop; else empty.
+    std::vector<IRList::iterator> iters;
+    /// Block-local offset at the start of the tensor op (rewalk baseline).
+    int64_t totalBytesAtTensorOpStart = 0;
+    /// Prefetch encoding start before the tensor op; grows per stacked prefetch.
+    int64_t nextPrefetchBlockOffsetBeforeTensorOp = 0;
+
+    bool active() const {
+        return !iters.empty();
+    }
+
+    /// A label or directive between the two breaks the pair.
+    void breakPair() {
+        m_lastRealIsTensorOp = false;
+    }
+
+    /// Call for each real instruction, before its P(k) loop.
+    void enter(IRList::iterator it, const StinkyInstruction& inst) {
+        iters.clear();
+        if (m_lastRealIsTensorOp && inst.getUnifiedOpcode() == GFX::v_nop) {
+            iters.push_back(m_tensorOpIt);
+            iters.push_back(it);
+            nextPrefetchBlockOffsetBeforeTensorOp = totalBytesAtTensorOpStart;
+        }
+    }
+
+    /// Call after `totalBytes` has moved past the instruction (\p instBytes long).
+    void leave(IRList::iterator it, const StinkyInstruction& inst, int64_t totalBytesAfterInst,
+               int instBytes) {
+        m_lastRealIsTensorOp = isTensorOp(inst);
+        if (m_lastRealIsTensorOp) {
+            m_tensorOpIt = it;
+            totalBytesAtTensorOpStart = totalBytesAfterInst - instBytes;
+        }
+        iters.clear();
+    }
+
+   private:
+    IRList::iterator m_tensorOpIt;
+    bool m_lastRealIsTensorOp = false;
+};
 
 /// True when insn span ends on or past P(0)=32640 (touch or fully post-CP). Used for `pathEntered`.
 bool insnSpanEndsOnOrPastCpBoundary(int64_t layoutBefore, int64_t instBytes) {
@@ -495,16 +547,21 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
     int64_t totalBytesAtGetpcStart = 0;
     int64_t nextPrefetchBlockOffsetBeforeGetpc = 0;
     std::vector<IRList::iterator> getpcWindowIters;
+    TensorOpVNopWindow tensorOpWindow;
 
     for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
         IRBase* node = it.getNodePtr();
         addAlignmentPaddingFromDirectiveNode(node, blockGlobalByteOffset, totalBytes, insertDbgOut);
-        if (node->getType() == IRBase::IRType::StinkyAsmDirective) continue;
+        if (node->getType() == IRBase::IRType::StinkyAsmDirective) {
+            tensorOpWindow.breakPair();
+            continue;
+        }
         if (node->getType() != IRBase::IRType::StinkyTofu) continue;
 
         StinkyInstruction& inst = getStinkyInst(it);
         if (inst.getUnifiedOpcode() == GFX::PHI) continue;
         if (inst.getUnifiedOpcode() == GFX::LABEL) {
+            tensorOpWindow.breakPair();
             if (const LabelData* ld = inst.getModifier<LabelData>()) {
                 addAlignmentPaddingForLabelInstruction(inst, blockGlobalByteOffset, totalBytes,
                                                        insertDbgOut);
@@ -525,6 +582,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                 static_cast<size_t>(kSwPrefetchForwardWindowRealInsnCount))
                 getpcWindowIters.push_back(it);
         }
+        tensorOpWindow.enter(it, inst);
 
         const int64_t walkOffsetAtInstStart = totalBytes;
         const int64_t globalPcBefore = blockGlobalByteOffset + totalBytes;
@@ -561,13 +619,17 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
             const bool wouldInsert = layoutGate && cfgGate;
             const bool getpcRedirect =
                 getpcPcRelChainGuardRemaining > 0u && !getpcWindowIters.empty();
+            // The getpc window, when open, already places the prefetch ahead of both.
+            const bool tensorOpRedirect = !getpcRedirect && tensorOpWindow.active();
             const bool pathEntered = cfgPathEnteredPostCp(globalPcBefore, instBytes);
 
             if (planOs != nullptr) {
                 *planOs << "  [insert-site k=" << result.kNext << " P=" << P
                         << " label=label_SWprefetch_" << result.kNext << " BB=\"" << bb.getLabel()
                         << "\" insertPoint="
-                        << (getpcRedirect ? "before_getpc_redirect" : "before_insn")
+                        << (getpcRedirect      ? "before_getpc_redirect"
+                            : tensorOpRedirect ? "before_tensor_op_redirect"
+                                               : "before_insn")
                         << " layoutGate=" << (layoutGate ? "yes" : "no")
                         << " cfgGate=" << (cfgGate ? "yes" : "no")
                         << " pathEntered=" << (pathEntered ? "yes" : "no")
@@ -585,6 +647,9 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                 if (getpcRedirect) {
                     *planOs << "insertBefore=";
                     debugDumpInsnRef(*planOs, getStinkyInst(getpcWindowIters.front()));
+                } else if (tensorOpRedirect) {
+                    *planOs << "insertBefore=";
+                    debugDumpInsnRef(*planOs, getStinkyInst(tensorOpWindow.iters.front()));
                 } else {
                     *planOs << "insertBefore=";
                     debugDumpInsnRef(*planOs, inst);
@@ -608,6 +673,15 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
                                 blockGlobalByteOffset, archId, *builder, labelOff, totalBytes,
                                 insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait);
                             redirectRewalkAbsorbedCurrentInstSizes = true;
+                        } else if (tensorOpRedirect) {
+                            insertPrefetchBeforeGetpcAndRewalkWindow(
+                                bb, tensorOpWindow.iters.front(), tensorOpWindow.iters,
+                                tensorOpWindow.totalBytesAtTensorOpStart,
+                                tensorOpWindow.nextPrefetchBlockOffsetBeforeTensorOp,
+                                blockGlobalByteOffset, archId, *builder, labelOff, totalBytes,
+                                insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait,
+                                "tensor-op");
+                            redirectRewalkAbsorbedCurrentInstSizes = true;
                         } else {
                             (void)insertSwPrefetchInstPcRelBefore(
                                 bb, it, archId, *builder, &labelOff, blockGlobalByteOffset,
@@ -623,6 +697,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlock(
         }
 
         if (!redirectRewalkAbsorbedCurrentInstSizes) totalBytes += instBytes;
+        tensorOpWindow.leave(it, inst, totalBytes, instBytes);
         postCpCumul = postCpCumulAfter;
 
         if (!isGetpc && getpcPcRelChainGuardRemaining > 0u) {
@@ -734,16 +809,21 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
     int64_t totalBytesAtGetpcStart = 0;
     int64_t nextPrefetchBlockOffsetBeforeGetpc = 0;
     std::vector<IRList::iterator> getpcWindowIters;
+    TensorOpVNopWindow tensorOpWindow;
 
     for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
         IRBase* node = it.getNodePtr();
         addAlignmentPaddingFromDirectiveNode(node, blockGlobalByteOffset, totalBytes, insertDbgOut);
-        if (node->getType() == IRBase::IRType::StinkyAsmDirective) continue;
+        if (node->getType() == IRBase::IRType::StinkyAsmDirective) {
+            tensorOpWindow.breakPair();
+            continue;
+        }
         if (node->getType() != IRBase::IRType::StinkyTofu) continue;
 
         StinkyInstruction& inst = getStinkyInst(it);
         if (inst.getUnifiedOpcode() == GFX::PHI) continue;
         if (inst.getUnifiedOpcode() == GFX::LABEL) {
+            tensorOpWindow.breakPair();
             if (const LabelData* ld = inst.getModifier<LabelData>()) {
                 addAlignmentPaddingForLabelInstruction(inst, blockGlobalByteOffset, totalBytes,
                                                        insertDbgOut);
@@ -764,6 +844,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                 static_cast<size_t>(kSwPrefetchForwardWindowRealInsnCount))
                 getpcWindowIters.push_back(it);
         }
+        tensorOpWindow.enter(it, inst);
 
         const int64_t walkOffsetAtInstStart = totalBytes;
         const int64_t globalPcBefore = blockGlobalByteOffset + totalBytes;
@@ -799,6 +880,8 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
             const bool wouldInsert = layoutGate && cfgGate;
             const bool getpcRedirect =
                 getpcPcRelChainGuardRemaining > 0u && !getpcWindowIters.empty();
+            // The getpc window, when open, already places the prefetch ahead of both.
+            const bool tensorOpRedirect = !getpcRedirect && tensorOpWindow.active();
             const bool pathEntered = cfgPathEnteredPostCp(globalPcBefore, instBytes);
 
             if (planOs != nullptr) {
@@ -806,7 +889,9 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                         << " localK=" << result.kNext << " P=" << P << " label="
                         << swPrefetchPerBbRelLabelName(blockGlobalByteOffset, result.kNext)
                         << " BB=\"" << bb.getLabel() << "\" insertPoint="
-                        << (getpcRedirect ? "before_getpc_redirect" : "before_insn")
+                        << (getpcRedirect      ? "before_getpc_redirect"
+                            : tensorOpRedirect ? "before_tensor_op_redirect"
+                                               : "before_insn")
                         << " layoutGate=" << (layoutGate ? "yes" : "no")
                         << " cfgGate=" << (cfgGate ? "yes" : "no")
                         << " pathEntered=" << (pathEntered ? "yes" : "no")
@@ -824,6 +909,9 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                 if (getpcRedirect) {
                     *planOs << "insertBefore=";
                     debugDumpInsnRef(*planOs, getStinkyInst(getpcWindowIters.front()));
+                } else if (tensorOpRedirect) {
+                    *planOs << "insertBefore=";
+                    debugDumpInsnRef(*planOs, getStinkyInst(tensorOpWindow.iters.front()));
                 } else {
                     *planOs << "insertBefore=";
                     debugDumpInsnRef(*planOs, inst);
@@ -847,6 +935,15 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
                                 blockGlobalByteOffset, archId, *builder, labelOff, totalBytes,
                                 insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait);
                             redirectRewalkAbsorbedCurrentInstSizes = true;
+                        } else if (tensorOpRedirect) {
+                            insertPrefetchBeforeGetpcAndRewalkWindow(
+                                bb, tensorOpWindow.iters.front(), tensorOpWindow.iters,
+                                tensorOpWindow.totalBytesAtTensorOpStart,
+                                tensorOpWindow.nextPrefetchBlockOffsetBeforeTensorOp,
+                                blockGlobalByteOffset, archId, *builder, labelOff, totalBytes,
+                                insertDbgOut, debugPassTag, asmSetSymbols, emitXnackWait,
+                                "tensor-op");
+                            redirectRewalkAbsorbedCurrentInstSizes = true;
                         } else {
                             (void)insertSwPrefetchInstPcRelBefore(
                                 bb, it, archId, *builder, &labelOff, blockGlobalByteOffset,
@@ -862,6 +959,7 @@ SwPrefetchGridWalkResult walkSwPrefetchRelGridInBlockPerBbAnchor(
         }
 
         if (!redirectRewalkAbsorbedCurrentInstSizes) totalBytes += instBytes;
+        tensorOpWindow.leave(it, inst, totalBytes, instBytes);
         postCpCumul = postCpCumulAfter;
 
         if (!isGetpc && getpcPcRelChainGuardRemaining > 0u) {
@@ -1142,17 +1240,24 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
     /// per stacked prefetch at that anchor.
     int64_t nextPrefetchBlockOffsetBeforeGetpc = 0;
 
+    /// Tensor op + v_nop pair (see TensorOpVNopWindow).
+    TensorOpVNopWindow tensorOpWindow;
+
     AsmIRBuilder builder(bb, archId);
 
     for (IRList::iterator it = bb.begin(); it != bb.end(); ++it) {
         IRBase* node = it.getNodePtr();
         addAlignmentPaddingFromDirectiveNode(node, blockGlobalByteOffset, totalBytes, dbgOut);
-        if (node->getType() == IRBase::IRType::StinkyAsmDirective) continue;
+        if (node->getType() == IRBase::IRType::StinkyAsmDirective) {
+            tensorOpWindow.breakPair();
+            continue;
+        }
         if (node->getType() != IRBase::IRType::StinkyTofu) continue;
 
         StinkyInstruction& inst = getStinkyInst(it);
         if (inst.getUnifiedOpcode() == GFX::PHI) continue;
         if (inst.getUnifiedOpcode() == GFX::LABEL) {
+            tensorOpWindow.breakPair();
             if (const LabelData* ld = inst.getModifier<LabelData>()) {
                 addAlignmentPaddingForLabelInstruction(inst, blockGlobalByteOffset, totalBytes,
                                                        dbgOut);
@@ -1178,6 +1283,7 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
                 static_cast<size_t>(kSwPrefetchForwardWindowRealInsnCount))
                 getpcWindowIters.push_back(it);
         }
+        tensorOpWindow.enter(it, inst);
 
         /// Walk offset at the **start** of this real instruction (before inner P
         /// loop).
@@ -1213,7 +1319,16 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
                     // StinkyInstruction* lbl = builder.createLabel(name, 1);
                     // bb.insertIR(it, lbl);
                     labelOff[name] = globalPcAfter;
-                    if (getpcPcRelChainGuardRemaining == 0u) {
+                    if (getpcPcRelChainGuardRemaining == 0u && tensorOpWindow.active()) {
+                        // Keep the tensor op and its v_nop together (TensorOpVNopWindow).
+                        insertPrefetchBeforeGetpcAndRewalkWindow(
+                            bb, tensorOpWindow.iters.front(), tensorOpWindow.iters,
+                            tensorOpWindow.totalBytesAtTensorOpStart,
+                            tensorOpWindow.nextPrefetchBlockOffsetBeforeTensorOp,
+                            blockGlobalByteOffset, archId, builder, labelOff, totalBytes, dbgOut,
+                            debugPassTag, asmSetSymbols, emitXnackWait, "tensor-op");
+                        redirectRewalkAbsorbedCurrentInstSizes = true;
+                    } else if (getpcPcRelChainGuardRemaining == 0u) {
                         (void)insertSwPrefetchInstPcRelBefore(
                             bb, it, archId, builder, &labelOff, blockGlobalByteOffset,
                             walkOffsetAtInstStart, totalBytes, asmSetSymbols, emitXnackWait);
@@ -1231,6 +1346,7 @@ void insertSwPrefetchLabels(BasicBlock& bb, int64_t blockGlobalByteOffset, GfxAr
         }
 
         if (!redirectRewalkAbsorbedCurrentInstSizes) totalBytes += instBytes;
+        tensorOpWindow.leave(it, inst, totalBytes, instBytes);
 
         if (!isGetpc && getpcPcRelChainGuardRemaining > 0u) {
             --getpcPcRelChainGuardRemaining;

@@ -53,6 +53,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -385,6 +386,13 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // WARNING: temporary workaround; see FlattenCalleesPass. Remove once
         // SwInstructionPrefetchRelStaticPass handles multiple functions directly.
         pm.addPass(createFlattenCalleesPass(module.getFunctions()));
+        // A 32-bit v_nop must be the next instruction after every tensor op. Placed after
+        // flatten, so callee bodies are covered too, and after every pass that inserts
+        // waits, delays or hazard fillers, so none of those can come between a tensor op
+        // and its v_nop. The byte-layout passes below see the final stream (SW prefetch
+        // keeps each tensor op and its v_nop together). Gated by the module option
+        // RequiresVNopAfterTensorOp.
+        pm.addPass(createInsertTensorOpVNopPass());
         // Hardware-entrypoint prologue: `s_mov_b64` of an SGPR pair + `v_nop` +
         // `global_prefetch_b8 v0, [pair] scope:SCOPE_SE th:TH_LOAD_RT`, which
         // ignores EXEC and so leaves the first VMEM instruction non-clause-bound.

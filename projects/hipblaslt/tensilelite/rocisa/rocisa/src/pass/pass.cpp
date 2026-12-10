@@ -74,6 +74,11 @@ namespace rocisa
         if(option.getCycles)
             result.cycles = getCycles(kernel->body, option.numWaves);
 
+        // Last, so no later pass can come between a tensor op and its v_nop, and so the
+        // cycle estimate above is unchanged.
+        if(option.insertVNopAfterTensorOp)
+            insertVNopAfterTensorOp(kernel->body);
+
         return std::move(result);
     }
 } // namespace rocisa
@@ -86,6 +91,11 @@ void init_pass(nb::module_ m)
                &rocisa::getActFuncBranchModuleName,
                "getActFuncBranchModuleName.");
     m_pass.def("rocIsaPass", &rocisa::rocIsaPass, "rocIsaPass.");
+    m_pass.def("insertVNopAfterTensorOp",
+               &rocisa::insertVNopAfterTensorOp,
+               nb::arg("module"),
+               "Place a v_nop right after every tensor op in module (recursive). Returns the "
+               "number of v_nops added.");
 
     nb::class_<rocisa::rocIsaPassOption>(m_pass, "rocIsaPassOption")
         .def(nb::init<>())
@@ -93,7 +103,8 @@ void init_pass(nb::module_ m)
         .def_rw("removeDupFunc", &rocisa::rocIsaPassOption::removeDupFunc)
         .def_rw("removeDupAssign", &rocisa::rocIsaPassOption::removeDupAssign)
         .def_rw("getCycles", &rocisa::rocIsaPassOption::getCycles)
-        .def_rw("numWaves", &rocisa::rocIsaPassOption::numWaves);
+        .def_rw("numWaves", &rocisa::rocIsaPassOption::numWaves)
+        .def_rw("insertVNopAfterTensorOp", &rocisa::rocIsaPassOption::insertVNopAfterTensorOp);
 
     nb::class_<rocisa::rocIsaPassResult>(m_pass, "rocIsaPassResult")
         .def(nb::init<>())

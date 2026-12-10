@@ -607,6 +607,11 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["EnableXnackReplay"]            = checkInList(isaVersion, {{12, 5, 0}});
     rv["DefaultScopeIsCULocal"]        = checkInList(isaVersion, {{12, 5, 0}});
 
+    // A 32-bit v_nop must be the next instruction after every tensor op
+    // (tensor_load_to_lds / tensor_store_from_lds). Covers gfx1250 and
+    // gfx1250-strict (same ISA tuple).
+    rv["RequiresVNopAfterTensorOp"]    = checkInList(isaVersion, {{12, 5, 0}});
+
     // LDS bank geometry — used for swizzle/rotation in subtile-based tiling.
     rv["LDSBankCount"] = 64;
     rv["LDSBankWidth"] = 4; // bytes per bank
