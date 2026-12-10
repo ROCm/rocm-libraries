@@ -278,6 +278,42 @@ class TestRegistrySplit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contiguous"):
             attention_bindings.validate_tuning_attention_tensors(problem, tensors)
 
+    def test_explicit_binding_bounds_each_sequences_query_rows(self):
+        """A bias launch bounds the bias's largest index by max_seqlen_q, so the
+        query offsets of a 2-sequence problem must stay monotonic and give no
+        sequence more than max_seqlen_q rows."""
+        problem = attention_problem(_req(batch=2))
+        self.assertEqual(problem.num_seqs, 2)
+        self.assertEqual(problem.max_seqlen_q, 1024)
+        valid = {
+            "q": _array((2048, 32, 128), "bf16"),
+            "out": _array((2048, 32, 128), "bf16"),
+            "k": _array((128, 16, 8, 128), "bf16"),
+            "v": _array((128, 16, 8, 128), "bf16"),
+            "cu_seqlens_q": _array((3,), "i32", [0, 1024, 2048]),
+            "seqused_k": _array((2,), "i32", [1024, 1024]),
+            "block_table": _array(
+                (2, 64), "i32", [list(range(64)), list(range(64, 128))]
+            ),
+        }
+        self.assertEqual(
+            attention_bindings.validate_tuning_attention_tensors(problem, valid), 128
+        )
+        content_cases = {
+            # Sequence 0 has 1536 rows, past max_seqlen_q=1024.
+            "longer_than_max_seqlen_q": (
+                [0, 1536, 2048],
+                "cu_seqlens_q contains an unsupported per-sequence length",
+            ),
+            # The offsets go down from 2100 to 2048.
+            "decreasing": ([0, 2100, 2048], "must start at 0, end at total_q, and be"),
+        }
+        for label, (offsets, message) in content_cases.items():
+            with self.subTest(name=label), self.assertRaisesRegex(ValueError, message):
+                tensors = dict(valid)
+                tensors["cu_seqlens_q"] = _array((3,), "i32", offsets)
+                attention_bindings.validate_tuning_attention_tensors(problem, tensors)
+
     def test_explicit_binding_can_skip_only_metadata_content_sync(self):
         problem = attention_problem(_req())
         tensors = _paged_tensors()
