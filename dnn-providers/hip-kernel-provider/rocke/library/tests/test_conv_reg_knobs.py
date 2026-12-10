@@ -6,7 +6,7 @@
 Covers the three default-off codegen knob groups and the gfx950 depthwise-
 spatial ``dot2`` AOT grid entries:
 
-* ``DirectDepthwiseSpatialSpec.dot2`` (``_dot2``) and ``direct_aot_jobs``
+* ``DirectDepthwiseSpatialSpec.dot2`` (``_dot2``)
 * ``DirectDepthwiseDgradStreamSpec.prune_zero_slots`` / ``waves_per_eu``
   (``_pzs``, ``_we<N>``)
 * ``DgradConvSpec.lds_frag_window`` / ``stage_ab_sequential``
@@ -44,7 +44,6 @@ from kernels.common.conv_implicit_gemm_dgrad import (
     build_implicit_gemm_conv_dgrad,
     is_valid_dgrad_spec,
 )
-from kernels.conv import direct_aot_jobs as daj
 
 _BAD_BOOLS = ("false", "True", 1, 0, None)
 _BAD_WAVES_PER_EU = (0, -1, 9, 16, True, False, 1.5, "3")
@@ -218,41 +217,6 @@ class TestDirectDepthwiseSpatialDot2(unittest.TestCase):
         self.assertIn("zext i16", kw1_ll)
         self.assertIn("llvm.amdgcn.fdot2", s2_ll)
         self.assertNotEqual(kw1_ll, s2_ll)
-
-    def test_gfx950_aot_grid_emits_dot2_for_16bit_only(self):
-        _, caps_list = daj.DIRECT_CAPABILITIES["direct_depthwise_spatial"]
-        wave_950 = ArchTarget.from_gfx("gfx950").wave_size
-        for dtype in ("fp16", "bf16"):
-            jobs = [
-                job
-                for caps in caps_list
-                for _, job in daj._caps_jobs(
-                    "gfx950", wave_950, "direct_depthwise_spatial", "fwd", caps, dtype
-                )[1]
-            ]
-            dot2_jobs = [j for j in jobs if json.loads(j.identity.knobs).get("dot2")]
-            plain_jobs = [j for j in jobs if "dot2" not in json.loads(j.identity.knobs)]
-            self.assertEqual(len(dot2_jobs), len(caps_list) * len(daj.DW_BLOCK_WAVES))
-            self.assertEqual(len(plain_jobs), len(dot2_jobs))
-            # Round-trip one 11x11 dot2 identity through direct_job_for_identity and IR build.
-            sample = next(j for j in dot2_jobs if j.identity.filter_h == 11)
-            rebuilt = daj.direct_job_for_identity(sample.identity)
-            self.assertEqual(rebuilt.identity, sample.identity)
-            kernel, _meta = daj.direct_kernel_for_job(rebuilt, "gfx950", dtype)
-            ll = _lower_py(kernel)
-            self.assertIn("llvm.amdgcn.fdot2", ll)
-
-        # Non-gfx950 arches and fp32 never emit dot2=True in the spatial grid.
-        for arch, dtype in (
-            ("gfx942", "bf16"),
-            ("gfx1250", "fp16"),
-            ("gfx950", "fp32"),
-        ):
-            knobs = list(
-                daj._knob_grid("direct_depthwise_spatial", arch, dtype, caps_list[0])
-            )
-            self.assertTrue(knobs)
-            self.assertTrue(all("dot2" not in k for k in knobs))
 
 
 class TestDirectDepthwiseDgradStreamRegKnobs(unittest.TestCase):

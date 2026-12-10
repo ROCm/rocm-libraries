@@ -2168,15 +2168,8 @@ def _knob_grid(
                 for bw, waves in itertools.product(bws, waves_list):
                     yield dict(block_w=bw, block_waves=waves, cpl=cpl)
     elif variant == "direct_depthwise_spatial":
-        from kernels.common.conv_direct_grouped import DW_DGRAD_WIN_DOT2_ARCHES
-
         for waves in DW_BLOCK_WAVES:
             yield dict(block_waves=waves)
-            if (
-                arch in DW_DGRAD_WIN_DOT2_ARCHES
-                and direct_storage_dtype(dtype) != "fp32"
-            ):
-                yield dict(block_waves=waves, dot2=True)
     elif variant == "direct_depthwise_tiled":
         for bw, bh, waves, unroll in itertools.product(
             DW_TILED_BLOCK_W, DW_TILED_BLOCK_H, DW_TILED_BLOCK_WAVES, DW_TILED_UNROLL
