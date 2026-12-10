@@ -241,7 +241,9 @@ std::pair<std::shared_ptr<jitkcKernel_t>, std::string>
 {
     const auto path = resolveInsideDescriptorTree(
         kernel, relative, label(kernel) + ": jitkc descriptor '" + relative + "'", "descriptor");
-    std::string key = path.string();
+    // jitkc's C API takes UTF-8 paths; path::string() would be the ANSI code page on Windows.
+    const auto utf8 = path.u8string(); // std::string before C++20, std::u8string from C++20
+    std::string key(utf8.begin(), utf8.end());
     auto& j = jit();
     const std::lock_guard<std::mutex> lock(j.mutex);
     const auto it = j.kernels.find(key);

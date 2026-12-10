@@ -27,6 +27,10 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
 - Strings returned through out-parameters live as long as the object that returned them.
 - A failing call can return a diagnostic through an optional `jitkcDiag_t**` argument. Pass `NULL` if you do not
   want it; otherwise destroy it with `jitkcDiagDestroy`.
+- File paths are UTF-8 strings on every platform, both ones you pass (`descriptorPath`, `stdDir`, `modulePaths`,
+  `workerPath`) and ones you get back (the `workerPath` from `jitkcContextJitAvailable`, paths in diagnostics). On
+  Windows a path that is not valid UTF-8 is read in the ANSI code page instead, so older ANSI callers keep working
+  for paths the code page can represent.
 - Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
 - `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 7) and `jitkcBuildId()` the compiler

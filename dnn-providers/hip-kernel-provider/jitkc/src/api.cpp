@@ -561,7 +561,8 @@ std::string checkBool(const std::string& text, const jitkc::desc::Expr::Env& env
 // Reads a descriptor or kernel file: regular files only (not /dev/zero, a FIFO or a directory)
 // and at most `limit` bytes (its size limit, core/input_limits.h), so a bad path cannot hang the caller or
 // exhaust its memory. tooLarge: the file's size when it is over the limit (0 otherwise).
-std::string readFile(const std::string& path, bool& ok, uint64_t limit, uint64_t& tooLarge)
+std::string
+    readFile(const std::filesystem::path& path, bool& ok, uint64_t limit, uint64_t& tooLarge)
 {
     std::error_code ec;
     tooLarge = 0;
@@ -912,6 +913,9 @@ jitkcStatus_t jitkcKernelLoadFile(jitkcContext_t* ctx,
     }
     try
     {
+        // Paths in and out of the C API are UTF-8 (jitkc.h *Conventions*).
+        namespace proc = jitkc::worker::proc;
+        const std::filesystem::path descPath = proc::pathFromUtf8(descriptorPath);
         std::string limitErr;
         const jitkc::InputLimits limits = jitkc::inputLimits(limitErr);
         if(!limitErr.empty())
@@ -920,7 +924,7 @@ jitkcStatus_t jitkcKernelLoadFile(jitkcContext_t* ctx,
         }
         bool ok = false;
         uint64_t tooLarge = 0;
-        const std::string dj = readFile(descriptorPath, ok, limits.descriptor, tooLarge);
+        const std::string dj = readFile(descPath, ok, limits.descriptor, tooLarge);
         if(tooLarge != 0)
         {
             return fail(diag,
@@ -943,7 +947,7 @@ jitkcStatus_t jitkcKernelLoadFile(jitkcContext_t* ctx,
             return fail(diag, JITKC_STATUS_PARSE_ERROR, std::string(descriptorPath) + ": " + e);
         }
         // The kernel file sits next to its descriptor: a relative path that stays below it.
-        const std::filesystem::path rel(probe.kernelFile);
+        const std::filesystem::path rel = proc::pathFromUtf8(probe.kernelFile);
         if(probe.kernelFile.empty() || rel.is_absolute() || rel.has_root_name()
            || std::ranges::any_of(rel, [](const std::filesystem::path& c) { return c == ".."; }))
         {
@@ -952,33 +956,34 @@ jitkcStatus_t jitkcKernelLoadFile(jitkcContext_t* ctx,
                         std::string(descriptorPath) + ": \"kernel\": '" + probe.kernelFile
                             + "' must be a relative path inside the descriptor's directory");
         }
-        const auto kpath = std::filesystem::path(descriptorPath).parent_path() / rel;
-        const std::string kt = readFile(kpath.string(), ok, limits.kernel, tooLarge);
+        const auto kpath = descPath.parent_path() / rel;
+        const std::string kt = readFile(kpath, ok, limits.kernel, tooLarge);
         if(tooLarge != 0)
         {
-            return fail(diag,
-                        JITKC_STATUS_INVALID_ARGUMENT,
-                        jitkc::inputLimitDiagnostic(
-                            "kernel", "kernel file " + kpath.string(), tooLarge, limits.kernel));
+            return fail(
+                diag,
+                JITKC_STATUS_INVALID_ARGUMENT,
+                jitkc::inputLimitDiagnostic(
+                    "kernel", "kernel file " + proc::pathToUtf8(kpath), tooLarge, limits.kernel));
         }
         if(!ok)
         {
             return fail(diag,
                         JITKC_STATUS_IO_ERROR,
-                        "cannot read kernel file " + kpath.string()
+                        "cannot read kernel file " + proc::pathToUtf8(kpath)
                             + " (missing or not a regular file)");
         }
         const jitkcStatus_t st = loadKernel(dj, kt, out, diag);
         if(st == JITKC_STATUS_SUCCESS)
         {
             std::error_code ec;
-            std::filesystem::path parent = std::filesystem::path(descriptorPath).parent_path();
+            std::filesystem::path parent = descPath.parent_path();
             if(parent.empty())
             {
                 parent = ".";
             }
             const auto dir = std::filesystem::absolute(parent, ec);
-            (*out)->baseDir = ec ? parent.string() : dir.string();
+            (*out)->baseDir = proc::pathToUtf8(ec ? parent : dir);
         }
         return st;
     }
@@ -1038,15 +1043,18 @@ const char* jitkcKernelName(const jitkcKernel_t* k)
 }
 // Module search for kernel `k` in context `ctx`: the context's std directory; the descriptor's
 // module_paths (relative to the descriptor), then the context's roots; and the module bundle
-// beside the descriptor (jitkc_modules/), searched last. Returns a diagnostic or empty.
+// beside the descriptor (jitkc_modules/), searched last. Every path stays UTF-8 (resolveModules
+// decodes them). Returns a diagnostic or empty.
 static std::string
     moduleSearch(const jitkcContext_t* ctx, const jitkcKernel_t* k, jitkc::ModuleSearch& out)
 {
+    namespace proc = jitkc::worker::proc;
     out = jitkc::ModuleSearch{};
     out.stdDir = ctx->stdDir;
+    const std::filesystem::path base = proc::pathFromUtf8(k->baseDir);
     for(const std::string& p : k->desc.modulePaths)
     {
-        std::filesystem::path mp(p);
+        std::filesystem::path mp = proc::pathFromUtf8(p);
         if(mp.is_relative())
         {
             if(k->baseDir.empty())
@@ -1056,9 +1064,9 @@ static std::string
                          "jitkcKernelLoadFile "
                          "or pass the directory as a context module path";
             }
-            mp = std::filesystem::path(k->baseDir) / mp;
+            mp = base / mp;
         }
-        out.roots.push_back(mp.lexically_normal().string());
+        out.roots.push_back(proc::pathToUtf8(mp.lexically_normal()));
     }
     for(const std::string& p : ctx->modulePaths)
     {
@@ -1066,9 +1074,7 @@ static std::string
     }
     if(!k->baseDir.empty())
     {
-        out.bundleDir = (std::filesystem::path(k->baseDir) / jitkc::MODULE_BUNDLE_DIR)
-                            .lexically_normal()
-                            .string();
+        out.bundleDir = proc::pathToUtf8((base / jitkc::MODULE_BUNDLE_DIR).lexically_normal());
     }
     return {};
 }

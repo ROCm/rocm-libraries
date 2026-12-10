@@ -1929,6 +1929,30 @@ int testDllDirs()
             jitkcDiagDestroy(d);
             jitkcContextDestroy(c);
         }
+        // A descriptor there loads through the C API's UTF-8 descriptorPath, and its relative
+        // module_paths resolve under that directory (the module search decodes UTF-8 too).
+        {
+            const fs::path fixture = proc::pathFromUtf8(gKernels) / ".." / "diagnostics";
+            const fs::path modDir = nonAsciiDir / "mod";
+            fs::create_directories(modDir);
+            for(const char* f : {"mod.jitkcd.json", "mod.jitkc"})
+            {
+                fs::copy_file(fixture / f, modDir / f, fs::copy_options::overwrite_existing, ce);
+                CHECK(!ce, "copying %s: %s", f, ce.message().c_str());
+            }
+            fs::copy(fixture / "modules",
+                     modDir / "modules",
+                     fs::copy_options::recursive | fs::copy_options::overwrite_existing,
+                     ce);
+            CHECK(!ce, "copying modules: %s", ce.message().c_str());
+            jitkcContext_t* c = makeCtx({});
+            const Res r = compileDesc(c, proc::pathToUtf8(modDir / "mod.jitkcd.json"), "gfx1151");
+            CHECK(r.st == JITKC_STATUS_SUCCESS && r.md.find("diagmod.good") != std::string::npos,
+                  "non-ASCII descriptorPath with module_paths: %d %s",
+                  r.st,
+                  r.diag.c_str());
+            jitkcContextDestroy(c);
+        }
         // JITKC_HIP_RUNTIME naming a DLL there is loaded; it lacks the HIP entry points, so the error
         // says so instead of "could not be loaded". The runtime is resolved once per process, and
         // nothing else in this test binary loads it.
