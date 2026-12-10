@@ -43,10 +43,22 @@ This table lists all operations supported in hipDNN:
      - Datatypes
      - Layouts
      - Notes
+   * - Batchnorm Inference
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
+     - Spatial mode only¹
+   * - Batchnorm Inference + Activation
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
+     - Fused graph³
    * - Batchnorm Inference with Variance
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
      - Spatial mode only¹
+   * - Batchnorm Inference with Variance + Activation
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
+     - Fused graph³
    * - Batchnorm Inference + DRelu + Backward
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
@@ -105,6 +117,19 @@ This table lists all operations supported in hipDNN:
   - For annotations ¹ through ⁴ and ⁶ through ¹⁰, see :ref:`operations`.
   - For annotation ⁵, see :ref:`detailed` for more information.
 
+.. note::
+
+   **Batchnorm tensor datatypes.** For standalone and fused Batchnorm in the MIOpen
+   provider, data inputs and outputs at the graph boundary must share a datatype
+   (FP16, BFP16, or FP32). This includes data gradients in backward graphs. Scale,
+   bias, and their gradients must use FP32. Statistics tensors consumed or produced
+   by the plan (mean, variance, and inverse variance, including saved and running
+   statistics where applicable) must also use FP32. Intermediates between fused
+   nodes must be virtual and use FP32.
+
+   Every node in a standalone or fused Batchnorm graph, including fused Pointwise
+   nodes, must set ``compute_data_type`` to FP32.
+
 .. _detailed:
 
 Detailed requirements
@@ -157,6 +182,8 @@ Operation notes
 - ² **Convolution Operations**: Only cross-correlation convolutions are supported. True mathematical convolution (with kernel flipping) is not yet implemented. In practice, cross-correlation is the standard operation used in modern deep learning frameworks.
 - ³ **Fused Operations**: Fused graph patterns combine multiple operations.
 
+  - **Batchnorm Inference + Activation**: Combines batchnorm inference with forward activation.
+  - **Batchnorm Inference with Variance + Activation**: Combines batchnorm inference using variance with forward activation.
   - **Batchnorm Inference + DReLU + Backward**: Combines batchnorm inference, activation backward (DReLU), and batchnorm backward.
   - **Batchnorm Training + Activation**: Combines batchnorm training with forward activation.
   - **Convolution Forward + (Bias) + Activation**: Combines convolution forward, optional bias addition, and forward activation.
