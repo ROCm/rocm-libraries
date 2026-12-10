@@ -260,6 +260,12 @@ static bool writer_unit_coords(
 static rocke_attn_bwd_xt_writer_t
     default_xt_writer(int seq, int depth, int threads, int elem_bytes, int max_vec_bytes)
 {
+    if(threads <= 0)
+        throw ckc::ValueError("default_xt_writer failed - threads=" + std::to_string(threads)
+                              + ", expected a positive count");
+    if(elem_bytes <= 0)
+        throw ckc::ValueError("default_xt_writer failed - elem_bytes=" + std::to_string(elem_bytes)
+                              + ", expected a positive size");
     int max_vec = std::max(1, max_vec_bytes / elem_bytes);
     int per_thread = std::max(1, (seq * depth) / threads);
     int vec_d = std::min(max_vec, depth);

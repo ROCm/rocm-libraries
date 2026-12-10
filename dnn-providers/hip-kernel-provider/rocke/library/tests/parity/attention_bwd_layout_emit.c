@@ -178,7 +178,7 @@ static std::vector<std::string> configs()
     for(const auto& s : XT_SHAPES)
         out.push_back("xt|" + std::to_string(s[0]) + "," + std::to_string(s[1]) + ","
                       + std::to_string(s[2]) + "," + std::to_string(s[3]));
-    for(int n = 0; n < 3; ++n)
+    for(int n = 0; n < 4; ++n)
         out.push_back("writer|" + std::to_string(n));
     for(int r : {32, 64, 128})
         for(int c : {16, 32, 64, 128, 192, 256})
@@ -752,6 +752,22 @@ static Lines dump_writer(int group)
                 }
             lines.push_back(s);
         }
+        return lines;
+    }
+    if(group == 3)
+    {
+        /* default_xt_writer refuses a thread count or element size it would divide by */
+        const int cases[][4] = {{64, 64, 0, 2}, {64, 64, -64, 2}, {64, 64, 256, 0}};
+        for(const auto& c : cases)
+            attempt(lines,
+                    "default " + I(c[0]) + "," + I(c[1]) + "," + I(c[2]) + ",eb" + I(c[3]),
+                    [&](Err* er) {
+                        rocke_attn_bwd_xt_writer_t w;
+                        if(rocke_attn_bwd_default_xt_writer(&w, c[0], c[1], c[2], c[3], 16, er)
+                           != ROCKE_OK)
+                            return std::string();
+                        return I(w.vec_d);
+                    });
         return lines;
     }
     std::vector<int> threads

@@ -138,7 +138,7 @@ def _configs():
     out += [f"tiles|{w}" for w in range(9)]
     out += [f"small|{d}" for d in (32, 64, 128)]
     out += ["xt|" + ",".join(map(str, s)) for s in _XT_SHAPES]
-    out += [f"writer|{n}" for n in range(3)]
+    out += [f"writer|{n}" for n in range(4)]
     out += ["choose|" + ",".join(map(str, s)) for s in _CHOOSE_SHAPES]
     out += ["dma|" + ",".join(map(str, s)) for s in _DMA_SHAPES]
     out += [f"plan|{a}|{int(s)}|{f}" for a, s, f in _PLAN_REQUESTS]
@@ -479,6 +479,18 @@ def _writer(group):
             lines.append(
                 "coords: "
                 + " ".join("-" if c is None else f"{c[0]},{c[1]}" for c in coords)
+            )
+    elif group == 3:
+        # default_xt_writer refuses a thread count or element size it would divide by
+        for seq, depth, t, eb in ((64, 64, 0, 2), (64, 64, -64, 2), (64, 64, 256, 0)):
+            _try(
+                lines,
+                f"default {seq},{depth},{t},eb{eb}",
+                lambda *a: lds.default_xt_writer(*a[:3], elem_bytes=a[3]).vec_d,
+                seq,
+                depth,
+                t,
+                eb,
             )
     else:
         threads = (64, 128, 256, 512) if group == 1 else (32, 96, 1024)
