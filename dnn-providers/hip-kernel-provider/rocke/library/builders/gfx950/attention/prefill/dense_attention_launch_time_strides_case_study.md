@@ -380,17 +380,15 @@ the gfx950 kernels before that change. The speed rows were re-timed on the code 
 `c3448b0c5f5` moved none of the 47 rows.)
 
 Rows added since the measurements were not timed: the fp8 K/V-cache and paged rows (packed-only),
-the additive-bias rows (19 gfx942 and 5 gfx950 in the shared shard, 29 in the gfx942 library
-golden; packed-only, section 1), and two rows that pin bodies the study did time (the gfx942
-non-causal D128 grid and the gfx950 wide-DMA persistent body in the query-block-major order). The
-representative IR golden was re-recorded when the tree took the IR value names of the platform it
-now builds on (`platform/tests/golden/rocke_representative_ir_sha256/attention_dense.json`): every
-hash moved, and with local value names and the numeric suffixes of global names normalized, every
-one of its 98 dense rows is the same IR as before the re-record at LLVM 20, 22, 23 and 24. These
-are representative rows, not every shape timed
-above. For arms taken from another tree, the harness runs of part (1) checked that the IR, the code
-object and the `.text` section of each cross-loaded arm were identical to what its own tree builds,
-on all 26 gfx950 shapes.
+the additive-bias rows (19 gfx942 and 5 gfx950 in the shared shard, 29 in the gfx942 library golden;
+packed-only, section 1), and two rows that pin bodies the study did time (the gfx942 non-causal D128
+grid and the gfx950 wide-DMA persistent body in the query-block-major order). The representative IR
+golden (`platform/tests/golden/rocke_representative_ir_sha256/attention_dense.json`) has since been
+re-recorded for the IR value names of the base: with local value names and the numeric suffixes of
+global names normalized, each of its 98 dense rows is the same IR as before, at LLVM 20, 22, 23 and
+24. These are representative rows, not every shape timed above. For arms taken from another tree,
+the harness runs of part (1) checked that the IR, the code object and the `.text` section of each
+cross-loaded arm were identical to what its own tree builds, on all 26 gfx950 shapes.
 
 ## 4. What the kernels showed
 
@@ -657,12 +655,12 @@ This is independent of the strides and is relevant to any regeneration of these 
 
 Two sets of device runs of the shipped harness (`dense-strided-ab-2`, from this change, unedited),
 packed BSHD tensors, LLVM 22 in every arm and in the timing process, 24 rounds, an A/A' control in
-every run, one 304-CU gfx942 and one 256-CU gfx950. The code timed is this change at `2cb5a1aed24`. The
-base merged since changed both dense kernel files only by naming the LDS-DMA widths (the per-arch capability
-table change), which left the dense IR unchanged; the later re-record of the IR golden changed
-value names only (section 3.3). The numeric gate passed for every arm, before and after timing, in every run, and
-the output hash of every arm equals the baseline's in every case: the outputs are bit-identical to
-the baseline's.
+every run, one 304-CU gfx942 and one 256-CU gfx950. The code timed is this change at `2cb5a1aed24`.
+The base merged since changed both dense kernel files only by naming the LDS-DMA widths (the
+per-arch capability table change), which left the dense IR unchanged; the golden's later re-record
+changed value names only (section 3.3). The numeric gate passed for every arm, before and after
+timing, in every run, and the output hash of every arm equals the baseline's in every case: the
+outputs are bit-identical to the baseline's.
 
 - **gfx942 held-out run.** The 22 shapes of the design below, none of them one of the 30 that chose
   the body changes. Baseline A: the merge base of this change, `05205668b34`. The pass rule
