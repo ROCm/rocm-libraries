@@ -377,4 +377,131 @@ TEST(FmhaFwdWorkgroupMapping, PairedOptInKeepsItsOwnFallbackWithXcdCausalEnabled
     }
 }
 
+TEST(FmhaFwdWorkgroupMapping, GlobalCausalThresholdVarlenAndFallbacks)
+{
+    static_assert(FmhaFwdGlobalCausalConfig::kMaxBh == 512);
+    static_assert(FmhaFwdGlobalCausalConfig::kMaxQTiles == 2);
+    static_assert(FmhaFwdGlobalCausalConfig::kMaxTotalWorkgroups == 8192);
+
+    auto check_global = [](const FmhaFwdWorkgroupFeatures& features,
+                           const FmhaFwdWorkgroupGrid& grid,
+                           index_t xcds,
+                           bool expect_global) {
+        const index_t num_bh = grid.num_heads * grid.num_batches;
+        const index_t total  = num_bh * grid.num_qv_tiles;
+        bool any_diff        = false;
+        for(index_t l = 0; l < total; ++l)
+        {
+            const auto block = PhysicalBlock(l, grid);
+            const auto out   = MapFmhaFwdWorkgroup<true, true, false, false, false, true, false>(
+                features, grid, block, xcds, 1);
+            const index_t rank  = l / num_bh;
+            const index_t bh    = l - rank * num_bh;
+            const index_t batch = bh / grid.num_heads;
+            const FmhaFwdTileIndex global_expected{
+                grid.num_qv_tiles - 1 - rank, 0, bh - batch * grid.num_heads, batch};
+            const auto fallback =
+                MapFmhaFwdWorkgroup<true, true, false>(features, grid, block, xcds, 1);
+            if(global_expected.q_tile != fallback.q_tile || global_expected.head != fallback.head ||
+               global_expected.batch != fallback.batch)
+                any_diff = true;
+            const auto expected = expect_global ? global_expected : fallback;
+            ASSERT_EQ(out.q_tile, expected.q_tile);
+            ASSERT_EQ(out.v_tile, expected.v_tile);
+            ASSERT_EQ(out.head, expected.head);
+            ASSERT_EQ(out.batch, expected.batch);
+        }
+        EXPECT_TRUE(any_diff);
+    };
+
+    const auto uniform = XcdCausalFeatures();
+    // Exact BH (512 vs 513), Q-tile (2 vs 3), and total-WG (8192 vs 8193) boundaries with 8 XCDs.
+    check_global(uniform, {1, 17, 512, 1, false}, 8, true);  // BH=512 <= 512 (total=8704 > 8192)
+    check_global(uniform, {2, 17, 256, 1, false}, 8, true);  // BH=512 <= 512 (total=8704 > 8192)
+    check_global(uniform, {1, 17, 513, 1, false}, 8, false); // BH=513 > 512, total=8721 > 8192
+    check_global(uniform, {1, 2, 4097, 1, false}, 8, true);  // nQ=2 <= 2 (total=8194 > 8192)
+    check_global(uniform, {2, 4, 1024, 1, false}, 8, true);  // total=8192 <= 8192 (BH=2048, nQ=4)
+    check_global(uniform, {1, 3, 2731, 1, false}, 8, false); // BH=2731, nQ=3, total=8193 > 8192
+    check_global(uniform, {2, 5, 1280, 1, false}, 8, false); // LBSS 532: BH=2560, nQ=5, total=12800
+    check_global(uniform, {16, 16, 64, 1, false}, 8, false); // BH=1024, nQ=16, total=16384
+
+    // When Path::BhsdXcd is unavailable (varlen or num_xcds == 0), stay on GlobalCausal
+    // instead of falling into unremapped Path::HeadMajor.
+    auto varlen            = uniform;
+    varlen.uniform_lengths = false;
+    check_global(varlen, {2, 5, 1280, 1, false}, 8, true);
+    check_global(uniform, {2, 5, 1280, 1, false}, 0, true);
+
+    // Non-square, non-BHSD, and multi-V-tile grids retain their existing fallbacks.
+    for(int variant = 0; variant < 3; ++variant)
+    {
+        auto f = uniform;
+        FmhaFwdWorkgroupGrid g{2, 4, 4, 1, false};
+        if(variant == 0)
+            f.is_bhsd = false;
+        if(variant == 1)
+            f.square_causal = false;
+        if(variant == 2)
+            g = {2, 6, 4, 2, false};
+        for(index_t l = 0; l < g.num_heads * g.num_qv_tiles * g.num_batches; ++l)
+        {
+            const auto block = PhysicalBlock(l, g);
+            const auto out   = MapFmhaFwdWorkgroup<true, true, false, false, false, true, false>(
+                f, g, block, 8, 1);
+            const auto fallback = MapFmhaFwdWorkgroup<true, true, false>(f, g, block, 8, 1);
+            EXPECT_EQ(out.q_tile, fallback.q_tile);
+            EXPECT_EQ(out.v_tile, fallback.v_tile);
+            EXPECT_EQ(out.head, fallback.head);
+            EXPECT_EQ(out.batch, fallback.batch);
+        }
+    }
+
+    // Bijection coverage across threshold-crossing grids.
+    for(index_t batches : {256, 1280})
+        for(index_t qtiles : {2, 5})
+            for(index_t xcds : {0, 8})
+                CheckCoverage({2, qtiles, batches, 1, false}, [=](auto grid, auto block) {
+                    return MapFmhaFwdWorkgroup<true, true, false, false, false, true, false>(
+                        uniform, grid, block, xcds, 1);
+                });
+}
+
+TEST(FmhaFwdWorkgroupMapping, GlobalCausalAssumeSingleQTileBypassesThresholds)
+{
+    const auto uniform = XcdCausalFeatures();
+    // Grid above every GlobalCausal threshold (BH=2731 > 512, nQ=3 > 2, total=8193 > 8192):
+    // AssumeSingleQTile = false falls through to BhsdXcd, while AssumeSingleQTile = true
+    // (used by kMergeNumHeadGroupsSeqLenQ / packgqa decode to avoid extra prologue SGPR
+    // pressure) short-circuits at compile time and stays on GlobalCausal.
+    const FmhaFwdWorkgroupGrid grid{1, 3, 2731, 1, false};
+    const index_t num_bh = grid.num_heads * grid.num_batches;
+    const index_t total  = num_bh * grid.num_qv_tiles;
+    bool any_diff        = false;
+    for(index_t l = 0; l < total; ++l)
+    {
+        const auto block    = PhysicalBlock(l, grid);
+        const auto single_q = MapFmhaFwdWorkgroup<true, true, false, false, false, true, true>(
+            uniform, grid, block, 8, 1);
+        const auto runtime_gated =
+            MapFmhaFwdWorkgroup<true, true, false, false, false, true, false>(
+                uniform, grid, block, 8, 1);
+        const auto global_expected = MapFmhaFwdGlobalCausalWorkgroup(grid, block);
+        const auto bhsd_expected =
+            MapFmhaFwdWorkgroup<true, true, false>(uniform, grid, block, 8, 1);
+        if(global_expected.q_tile != bhsd_expected.q_tile ||
+           global_expected.head != bhsd_expected.head ||
+           global_expected.batch != bhsd_expected.batch)
+            any_diff = true;
+        ASSERT_EQ(single_q.q_tile, global_expected.q_tile);
+        ASSERT_EQ(single_q.v_tile, global_expected.v_tile);
+        ASSERT_EQ(single_q.head, global_expected.head);
+        ASSERT_EQ(single_q.batch, global_expected.batch);
+        ASSERT_EQ(runtime_gated.q_tile, bhsd_expected.q_tile);
+        ASSERT_EQ(runtime_gated.v_tile, bhsd_expected.v_tile);
+        ASSERT_EQ(runtime_gated.head, bhsd_expected.head);
+        ASSERT_EQ(runtime_gated.batch, bhsd_expected.batch);
+    }
+    EXPECT_TRUE(any_diff);
+}
+
 } // namespace

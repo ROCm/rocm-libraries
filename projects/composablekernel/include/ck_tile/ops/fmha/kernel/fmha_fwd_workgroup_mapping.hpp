@@ -72,6 +72,21 @@ struct FmhaFwdXcdCausalConfig
                   "group selection assumes three consecutive power-of-two sizes");
 };
 
+// Measured working-set thresholds for qr_tdm_fp8_sched GlobalCausal on 256-CU,
+// 8-XCD gfx1250 (256 MB MALL). Sweeping all (batch, head) streams at each Q rank
+// evicts K/V before the next Q rank returns once BH > kMaxBh, nQ > kMaxQTiles,
+// and BH * nQ > kMaxTotalWorkgroups (~256 MB K+V at D128 FP8 with M0=128:
+// 8192 * 32 KB). Revalidate before extrapolating to 96-CU partitions or gfx1251.
+struct FmhaFwdGlobalCausalConfig
+{
+    static constexpr index_t kMaxBh               = 512;
+    static constexpr index_t kMaxQTiles           = 2;
+    static constexpr uint64_t kMaxTotalWorkgroups = 8192;
+    static_assert(kMaxBh > 0 && kMaxQTiles > 0);
+    static_assert(kMaxTotalWorkgroups >=
+                  static_cast<uint64_t>(kMaxBh) * static_cast<uint64_t>(kMaxQTiles));
+};
+
 struct FmhaFwdPairedPartition
 {
     index_t rows;
@@ -184,14 +199,29 @@ MapFmhaFwdXcdCausalWorkgroup(const FmhaFwdWorkgroupGrid& grid, const FmhaFwdWork
             static_cast<index_t>(batch)};
 }
 
+// Pure coordinates for global causal workgroup order: visit the longest Q tiles
+// across all batches and heads first.
+CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex
+MapFmhaFwdGlobalCausalWorkgroup(const FmhaFwdWorkgroupGrid& grid, const FmhaFwdWorkgroup& block)
+{
+    const index_t num_bh    = grid.num_heads * grid.num_batches;
+    const index_t linear_id = FmhaFwdLinearWorkgroupId(grid, block);
+    const index_t rank      = linear_id / num_bh;
+    const index_t bh        = linear_id - rank * num_bh;
+    const index_t i_batch   = bh / grid.num_heads;
+    return {grid.num_qv_tiles - 1 - rank, 0, bh - i_batch * grid.num_heads, i_batch};
+}
+
 // Map a normalized physical workgroup directly to its logical tile. Pipeline
 // eligibility is compile-time; only layout, sequence and topology facts are runtime.
 // Paired opt-in and its fallback take precedence over the measured XCD grouping.
 template <bool HasMask,
           bool EnableHeadMajor,
           bool EnableBatchCausal,
-          bool EnablePaired    = false,
-          bool EnableXcdCausal = false>
+          bool EnablePaired                  = false,
+          bool EnableXcdCausal               = false,
+          bool EnableGlobalCausal            = false,
+          bool GlobalCausalAssumeSingleQTile = false>
 CK_TILE_HOST_DEVICE constexpr FmhaFwdTileIndex
 MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     const FmhaFwdWorkgroupGrid& grid,
@@ -199,6 +229,39 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     index_t num_xcds,
                     index_t nhead_ratio_qk = 1)
 {
+    if constexpr(HasMask && EnableHeadMajor && EnableGlobalCausal)
+    {
+        // Square causal: visit the longest tiles across all batches and heads first,
+        // except when large-batch multi-Q-tile launches can fall through to Path::BhsdXcd
+        // (num_xcds > 0 && uniform_lengths). When Path::BhsdXcd is unavailable (varlen or
+        // num_xcds == 0), keep GlobalCausal so workgroups do not fall into unremapped
+        // Path::HeadMajor.
+        if(features.is_bhsd && features.square_causal && grid.num_v_tiles == 1)
+        {
+            if constexpr(GlobalCausalAssumeSingleQTile)
+            {
+                // Merged-head (packgqa) launches fit one Q tile (num_qv_tiles == 1);
+                // compile-time short-circuit avoids extra prologue SGPR pressure on
+                // register-tight 1-wave decode kernels.
+                return FmhaFwdBroadcastTileIndex(MapFmhaFwdGlobalCausalWorkgroup(grid, block));
+            }
+            else
+            {
+                using Config                = FmhaFwdGlobalCausalConfig;
+                const bool can_use_bhsd_xcd = num_xcds > 0 && features.uniform_lengths;
+                const index_t num_bh        = grid.num_heads * grid.num_batches;
+                const uint64_t total_wgs =
+                    static_cast<uint64_t>(num_bh) * static_cast<uint64_t>(grid.num_qv_tiles);
+                if(!can_use_bhsd_xcd || num_bh <= Config::kMaxBh ||
+                   grid.num_qv_tiles <= Config::kMaxQTiles ||
+                   total_wgs <= Config::kMaxTotalWorkgroups)
+                {
+                    return FmhaFwdBroadcastTileIndex(MapFmhaFwdGlobalCausalWorkgroup(grid, block));
+                }
+            }
+        }
+    }
+
     // These are internal code paths, not independently tunable policies.
     enum class Path
     {
