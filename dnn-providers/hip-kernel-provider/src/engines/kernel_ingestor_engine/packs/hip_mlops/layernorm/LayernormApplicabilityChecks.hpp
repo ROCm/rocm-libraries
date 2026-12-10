@@ -110,8 +110,8 @@ void checkLaunchShapesFitThreadLimit(
 
 // Whether the forward launch of config can run params: a supported local size
 // (isLocalSizeSupported()) whose launch (layernormFwdLaunchShapes()) stays below the 2^32
-// threads HIP accepts. checkLaunchShapesFitThreadLimit() checks the default's; a narrower
-// workgroup launches fewer threads.
+// threads HIP accepts. checkLaunchShapesFitThreadLimit() checks the default's; a wider
+// workgroup launches more threads, so it can be declined where the default is admitted.
 bool isFwdConfigApplicable(const LayernormFwdParams& params, const LayernormFwdConfig& config);
 
 // Whether the backward launches of config can run params on a device with

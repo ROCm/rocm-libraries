@@ -101,18 +101,12 @@ enum class Processor : int
     gfx1171 = 1171,
     gfx1200 = 1200,
     gfx1201 = 1201,
-    gfx1250 = 1250
+    gfx1250 = 1250,
+    gfx1251 = 1251
 };
 
 // helper function in handle.cpp
 static rocblas_status free_existing_device_memory(rocblas_handle);
-
-// helper function in handle.cpp
-// for_new_handle is true only while constructing a handle. Only then are the
-// ROCBLAS_DEVICE_MEMORY_SIZE and thread-local overrides applied. A later restore
-// always gives the rocBLAS-managed architecture default and must not consume the
-// one-shot thread-local size meant for the next handle.
-static rocblas_status allocate_default_managed_device_memory(rocblas_handle, bool for_new_handle);
 
 // declare data packet methods for internal API
 ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
@@ -309,8 +303,8 @@ public:
     bool isDefaultHipBLASLtArch()
     {
         int gfx_arch = getArch();
-        if(gfx_arch == 1200 || gfx_arch == 1201 || gfx_arch == 1250 || gfx_arch == 950
-           || gfx_arch == 942 || gfx_arch == 1170 || gfx_arch == 1171)
+        if(gfx_arch == 1200 || gfx_arch == 1201 || gfx_arch == 1250 || gfx_arch == 1251
+           || gfx_arch == 950 || gfx_arch == 942 || gfx_arch == 1170 || gfx_arch == 1171)
         {
             return true;
         }
@@ -483,7 +477,6 @@ public:
     friend rocblas_status(::rocblas_get_device_memory_size)(_rocblas_handle*, size_t*);
     friend rocblas_status(::rocblas_set_device_memory_size)(_rocblas_handle*, size_t);
     friend rocblas_status(::free_existing_device_memory)(rocblas_handle);
-    friend rocblas_status(::allocate_default_managed_device_memory)(rocblas_handle, bool);
     friend rocblas_status(::rocblas_set_workspace)(_rocblas_handle*, void*, size_t);
     friend bool(::rocblas_is_managing_device_memory)(_rocblas_handle*);
     friend bool(::rocblas_is_user_managing_device_memory)(_rocblas_handle*);

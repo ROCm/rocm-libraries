@@ -105,12 +105,19 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t ROW_VECTOR_ELEMENTS = 8;
 
 /// Whether @p tensor's batch, head and sequence strides keep each row 16-byte aligned (an
-/// axis of extent 1 is never stepped, so its stride is free).
+/// axis of extent 1 is never stepped, so its stride is free). A packed (ragged) tensor's batch
+/// stride is never read, but its sequence stride steps tokens at any extent, one included.
 bool rowsAligned(const data_objects::TensorAttributes& tensor)
 {
+    const bool packed = isRaggedTensor(tensor);
     for(const uint32_t axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
     {
-        if(tensor.dims()->Get(axis) > 1 && tensor.strides()->Get(axis) % ROW_VECTOR_ELEMENTS != 0)
+        if(packed && axis == BATCH_AXIS)
+        {
+            continue;
+        }
+        const bool stepped = tensor.dims()->Get(axis) > 1 || (packed && axis == SEQ_AXIS);
+        if(stepped && tensor.strides()->Get(axis) % ROW_VECTOR_ELEMENTS != 0)
         {
             return false;
         }

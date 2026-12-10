@@ -267,6 +267,8 @@ inline constexpr uint32_t DIM_AXIS = 3;
 
 using compilation::launchAxisFits;
 using sdpa_graph::INT32_LIMIT;
+inline constexpr int64_t UINT32_BYTES_LIMIT = int64_t{1} << 32;
+inline constexpr int64_t INT32_BYTES_LIMIT = int64_t{1} << 31;
 inline constexpr int64_t STATS_BYTES_PER_ELEMENT = 4; // stats is FLOAT
 inline constexpr int64_t INT32_BYTES = 4;
 inline constexpr int64_t INT64_BYTES = 8;
@@ -849,18 +851,22 @@ private:
     }
 
     /// DT-9: whether a per-(batch, head) slab of @p rows + 1 rows at @p rowStride elements, the
-    /// last @p width elements wide, of elements @p elementBytes wide, fits the kernels' 32-bit
-    /// byte offsets. Callers pass the rows the kernels address (addressedQueryRows,
-    /// addressedKeyRows), padding included. DT-7: this is the only bound on sequence length
-    /// and tensor size; a tensor larger than 4 GiB in total is served when every slab fits.
-    static bool slabFits(int64_t rows, int64_t rowStride, int64_t width, uint32_t elementBytes)
+    /// last @p width elements wide, of elements @p elementBytes wide, fits below @p byteLimit
+    /// (4 GiB for data tensors, 2 GiB for bias and dBias). Callers pass the rows the kernels
+    /// address (addressedQueryRows, addressedKeyRows), padding included, and on the key axis
+    /// also the store-suppression sentinel row (seqlen_kv, width 0). DT-7: this is the only
+    /// bound on sequence length and tensor size; a tensor larger than 4 GiB in total is served
+    /// when every slab fits.
+    static bool slabFits(
+        int64_t rows, int64_t rowStride, int64_t width, uint32_t elementBytes, int64_t byteLimit)
     {
-        const auto reach = checkedProduct({rows, rowStride});
-        if(!reach.has_value() || *reach > INT32_LIMIT)
+        const auto elements = slabElements(rows, rowStride, width);
+        if(!elements.has_value())
         {
             return false;
         }
-        return (*reach + width) * static_cast<int64_t>(elementBytes) <= INT32_LIMIT;
+        const auto bytes = checkedProduct({*elements, static_cast<int64_t>(elementBytes)});
+        return bytes.has_value() && *bytes < byteLimit;
     }
 
     /// LY-2: the last stride is 1, the others are independent. LY-3: every stride of an axis of
@@ -868,8 +874,8 @@ private:
     /// more than one row has a non-zero stride on every operand (padding rows read zero through
     /// the row bound, and an aliased row would feed them data). DT-8: a head dim that is not a
     /// multiple of 8 (4 for FLOAT) needs a smallest stride of at least ceil8(D) (ceil4(D)).
-    /// DT-9: the per-head slab,
-    /// padding rows included, fits. LY-5: output elements do not overlap.
+    /// DT-9: the per-head slab, padding rows and (on the key axis) the store-suppression
+    /// sentinel included, fits. LY-5: output elements do not overlap.
     Verdict checkTensorLayout(
         const Operand& operand, int64_t headDim, bool isOutput, bool ragged, bool queryAxis)
     {
@@ -880,6 +886,17 @@ private:
             return Decline{"layout",
                            describe(operand) + " last stride is "
                                + std::to_string(strides.Get(DIM_AXIS)) + ", not 1"};
+        }
+        // A ragged tensor's sequence stride is the row pitch every batch base is built from. The
+        // axis loop below skips an axis of extent 1, so a one-row ragged tensor is checked here.
+        if(ragged && (strides.Get(SEQ_AXIS) <= 0 || strides.Get(SEQ_AXIS) % vectorElements() != 0))
+        {
+            return Decline{"layout",
+                           describe(operand) + " is ragged and its sequence-axis stride "
+                               + std::to_string(strides.Get(SEQ_AXIS))
+                               + " is not a positive multiple of "
+                               + std::to_string(vectorElements()) + " elements (extent "
+                               + std::to_string(dims.Get(SEQ_AXIS)) + ")"};
         }
         int64_t smallest = std::numeric_limits<int64_t>::max();
         for(uint32_t axis = BATCH_AXIS; axis <= SEQ_AXIS; ++axis)
@@ -930,14 +947,28 @@ private:
         }
         const int64_t addressed = queryAxis ? addressedQueryRows(dims.Get(SEQ_AXIS))
                                             : addressedKeyRows(dims.Get(SEQ_AXIS));
-        if(!slabFits(addressed - 1, strides.Get(SEQ_AXIS), padded, _problem.elementBytes))
+        // The gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a
+        // 32-bit byte offset and must stay below 2^32 bytes even when addressedKeyRows(seqlen_kv)
+        // == seqlen_kv and stride > padded (query axis already satisfies this because
+        // addressedQueryRows(Sq) >= Sq + 192).
+        if(!slabFits(addressed - 1,
+                     strides.Get(SEQ_AXIS),
+                     padded,
+                     _problem.elementBytes,
+                     UINT32_BYTES_LIMIT)
+           || (!queryAxis
+               && !slabFits(dims.Get(SEQ_AXIS),
+                            strides.Get(SEQ_AXIS),
+                            0,
+                            _problem.elementBytes,
+                            UINT32_BYTES_LIMIT)))
         {
             return Decline{"layout",
                            describe(operand) + " per-head slab of " + std::to_string(addressed)
                                + " addressed rows (" + std::to_string(dims.Get(SEQ_AXIS))
                                + " plus the kernels' padding) at stride "
                                + std::to_string(strides.Get(SEQ_AXIS))
-                               + " exceeds the 32-bit byte offset limit"};
+                               + " exceeds the 4 GiB byte offset limit"};
         }
         if(isOutput && !elementsDoNotOverlap(*operand.tensor, ragged))
         {
@@ -960,19 +991,47 @@ private:
                 &_problem.ragged.dV};
     }
 
+    /// Declines a non-ragged tensor that carries a ragged offset tensor or a non-unit
+    /// ragged_offset_multiplier without one.
+    static Verdict checkNotRagged(const Operand& operand, const char* offsetReason = "varlen")
+    {
+        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        {
+            return Decline{offsetReason, describe(operand) + " has a ragged offset tensor"};
+        }
+        const int64_t unusedMultiplier = operand.tensor->ragged_offset_multiplier();
+        if(unusedMultiplier != 1)
+        {
+            return Decline{"varlen",
+                           describe(operand) + " has ragged_offset_multiplier "
+                               + std::to_string(unusedMultiplier) + " but no ragged offset tensor"};
+        }
+        return std::nullopt;
+    }
+
     /// @p owner's ragged offset, when it has one: a device INT32 [B + 1, 1, 1, 1] tensor with
     /// dense strides and a declared alignment of at least 4 bytes, and a multiplier of at least
-    /// 1. Where the offsets point, their monotonicity and the extent they address are the
-    /// caller's preconditions; the base of batch b is offset[b] * multiplier elements.
+    /// 1. The base of batch b is offset[b] * multiplier elements. Precondition: the caller
+    /// provides aligned sequence starts, so that base keeps the tensor's declared alignment
+    /// (16 bytes by default). The offset values are device data, so neither graph build nor
+    /// execute validates them; a violation is undefined: wrong results without an error, or a
+    /// fault. checkTensorLayout holds the matcher's half, the sequence-axis stride. A tensor
+    /// with no offset tensor is dense and declines [varlen] when it carries a multiplier other
+    /// than 1: a multiplier means nothing without offsets. The offset tensor is dense too
+    /// (checkNotRagged).
     Verdict checkOffsetTensor(const Operand& owner, RaggedOffset& out)
     {
         const auto uid = optionalLong(owner.tensor->ragged_offset_tensor_uid());
         if(!uid.has_value())
         {
-            return std::nullopt;
+            return checkNotRagged(owner);
         }
         Operand offset{"ragged_offset", *uid};
         if(auto verdict = resolveOperand(_context, offset, "varlen"))
+        {
+            return verdict;
+        }
+        if(auto verdict = checkNotRagged(offset))
         {
             return verdict;
         }
@@ -1248,9 +1307,9 @@ private:
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand))
         {
-            return Decline{"varlen", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(operand.tensor->data_type() != data_objects::DataType::INT32)
         {
@@ -1394,9 +1453,9 @@ private:
         {
             return verdict;
         }
-        if(bias.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(bias))
         {
-            return Decline{"varlen", describe(bias) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(bias.tensor->dims() == nullptr || bias.tensor->strides() == nullptr
            || bias.tensor->dims()->size() != bias.tensor->strides()->size())
@@ -1451,8 +1510,11 @@ private:
         const auto biasSlabRows
             = view.dims[SEQ_AXIS] > 1 ? addressedQueryRows(_problem.seqLenQ) - 1 : int64_t{0};
         const auto biasSlabWidth = addressedKeyRows(_problem.seqLenKv);
-        if(!slabFits(
-               biasSlabRows, view.strides[SEQ_AXIS], biasSlabWidth, _problem.biasElementBytes))
+        if(!slabFits(biasSlabRows,
+                     view.strides[SEQ_AXIS],
+                     biasSlabWidth,
+                     _problem.biasElementBytes,
+                     INT32_BYTES_LIMIT))
         {
             return Decline{"layout",
                            describe(bias) + " per-head slab at row stride "
@@ -1488,9 +1550,9 @@ private:
         {
             return verdict;
         }
-        if(dbias.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(dbias))
         {
-            return Decline{"varlen", describe(dbias) + " has a ragged offset tensor"};
+            return verdict;
         }
         if(dbias.tensor->dims() == nullptr || dbias.tensor->strides() == nullptr
            || dbias.tensor->dims()->size() != dbias.tensor->strides()->size())
@@ -1537,8 +1599,11 @@ private:
             dbiasView.dims[axis] = view.dims[axis];
             dbiasView.strides[axis] = axis < lead ? 0 : dbiasStrides.Get(axis - lead);
         }
-        if(!slabFits(
-               biasSlabRows, dbiasView.strides[SEQ_AXIS], biasSlabWidth, _problem.biasElementBytes))
+        if(!slabFits(biasSlabRows,
+                     dbiasView.strides[SEQ_AXIS],
+                     biasSlabWidth,
+                     _problem.biasElementBytes,
+                     INT32_BYTES_LIMIT))
         {
             return Decline{"layout",
                            describe(dbias) + " per-head slab at row stride "
@@ -1568,9 +1633,9 @@ private:
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand))
         {
-            return Decline{"varlen", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto* dims = operand.tensor->dims();
         // A scalar of any rank: every extent is 1 (the frontend's constant form is [1]).
@@ -1712,17 +1777,17 @@ private:
     }
 
     /// A sink or dSink tensor the kernels read or write: a device tensor without a ragged
-    /// offset, [Hq] or [1, Hq, 1, 1], a unit head stride (any when Hq is 1) and a declared
-    /// alignment of 16 bytes. Anything else declines [sink] (SK-2).
+    /// offset (checkNotRagged), [Hq] or [1, Hq, 1, 1], a unit head stride (any when Hq is 1)
+    /// and a declared alignment of 16 bytes. Anything else declines [sink] (SK-2).
     Verdict checkSinkTensor(Operand& operand) const
     {
         if(auto verdict = resolveOperand(_context, operand, "sink"))
         {
             return verdict;
         }
-        if(operand.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(operand, "sink"))
         {
-            return Decline{"sink", describe(operand) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto& dims = dimsOf(operand);
         const auto& strides = stridesOf(operand);
@@ -1881,9 +1946,9 @@ private:
         {
             return Decline{"scale", describe(scale) + " is a device tensor, not pass-by-value"};
         }
-        if(scale.tensor->ragged_offset_tensor_uid().has_value())
+        if(auto verdict = checkNotRagged(scale, "scale"))
         {
-            return Decline{"scale", describe(scale) + " has a ragged offset tensor"};
+            return verdict;
         }
         const auto* dims = scale.tensor->dims();
         if(dims == nullptr

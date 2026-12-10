@@ -7,6 +7,7 @@ rocBLAS documentation is available at
 
 ### Added
 
+* `ROCBLAS_BENCH_PERF` makes `rocblas-bench` report the clocks and, for GEMM functions on gfx942 and gfx950, the efficiency against the matrix-core peak at the measured engine clock.
 * Environment variables `ROCBLAS_EMULATE_DOUBLE_PRECISION` and `ROCBLAS_EMULATE_SINGLE_PRECISION`: set to 1 to request hipBLASLt fixed-point emulation of `f64_r` or `f32_r` GEMM on the hipBLASLt backend (non-batched, or strided-batched with `batch_count` = 1; no explicit solution index). Needs rocBLAS built with hipBLASLt fixed-point emulation support (hipBLASLt 1.5.1 or later). hipBLASLt still decides each call.
 * `rocblas_set_emulation_strategy`, `rocblas_get_emulation_strategy` and `rocblas_emulation_strategy` (`default`, `performant`, `eager`) set and get the emulation strategy of a handle. Use eager to use emulation regardless of estimated performance impact, where hipBLASLt supports it.
 * `rocblas-bench` options `--emulation` and `--emulation_strategy`. Use `--emulation 1 --emulation_strategy 2` to measure emulation; with the default strategy, hipBLASLt can run native GEMM where it predicts emulation to be slower. Bench logging (`ROCBLAS_LAYER=2`) and kernel-select logging (`ROCBLAS_LAYER=0x10`) add `--emulation_strategy` when a handle has a non-default strategy. Kernel-select logging also adds `--emulation 1` to `f64_r`/`f32_r` GEMM lines of a precision the handle requested with `ROCBLAS_EMULATE_*`; bench logging does not record that request.
@@ -17,6 +18,9 @@ rocBLAS documentation is available at
 
 ### Resolved issues
 
+* Fix the clocks that `rocblas-bench` reports with `ROCBLAS_BENCH_FREQ` and `ROCBLAS_BENCH_FREQ_ALL` for functions other than GEMM. Only the GEMM benchmarks sampled the clocks, so every other function reported the clocks of the previous GEMM run, or zero. The clocks are now sampled during the timed calls of every function.
+* Fix the time `rocblas-bench` reports for `scal` and `copy`, including batched and strided-batched forms, and for `hpmv_batched` and `spmv_batched`. With the default event-based timing, their timer start and stop calls were not paired, so `scal` and `copy` reported a negative time.
+* Fix `rocblas-bench` with `ROCBLAS_BENCH_FREQ` failing with `--parallel_devices`, and failing on platforms where AMD SMI cannot report PCI IDs, such as WSL. Each benchmark thread now samples its own device, and a device that cannot be matched by PCI ID falls back to the AMD SMI processor with the same index, with a warning.
 * In builds against hipBLASLt 1.4.1 or later, the workspace offered to hipBLASLt is now rounded down to a multiple of 64 bytes. With a device memory pool whose size is not a multiple of 64 bytes (possible with `ROCBLAS_DEVICE_MEMORY_SIZE` or `rocblas_set_workspace`), a hipBLASLt solution that used the whole remainder, as fixed-point emulation does when the pool is smaller than it asks for, could not be allocated. The GEMM then ran on Tensile, or on the source kernels in builds without Tensile, and reported it only when `ROCBLAS_VERBOSE_HIPBLASLT_ERROR` was set.
 
 ## (Unreleased) rocBLAS 5.9.0
@@ -35,7 +39,6 @@ rocBLAS documentation is available at
 
 ### Resolved issues
 
-* Fix `rocblas_set_workspace(handle, NULL, 0)` and `rocblas_set_device_memory_size(handle, 0)` leaving the handle with 0 bytes of device memory. The handle stayed rocBLAS-managed, but GEMM treated that empty pool as a permanent workspace budget, so hipBLASLt could no longer select split-K. Both calls now restore a rocBLAS-managed pool at the architecture default size. `ROCBLAS_DEVICE_MEMORY_SIZE` still applies only to newly created handles.
 * Fix wrong results from `gemm_strided_batched_ex` when `batch_count > 1` and a batch stride is 2^32 elements or more (for example `int8` with `m = n = 65536` and `stride_c = m * n`). Tensile and hipBLASLt kernels receive batch strides as 32-bit values, so every batch after the first was read from or written to the wrong place while the call returned `rocblas_status_success`. Such problems are now issued one batch at a time.
 * Fix trace and bench logging of `alpha` for `axpy_ex` and `scal_ex`, including batched and strided-batched forms, when `alpha_type` is `bf16_r`. The trace log wrote an empty `alpha` field, and the bench log omitted `--alpha`, so replaying the logged command with `rocblas-bench` ran with the default `alpha` of 1. Logging-helper failures in the `_ex` functions are now reported on `stderr` rather than silently discarded.
 * Fix the hipBLASLt backend ignoring the `rocblas_xf32_xdl_math_op` math mode for real `f32_r` Level 3 `gemm` and `gemm_ex`. The hipBLASLt compute type was always derived from the compute precision alone, so the backend ran full single precision while `rocblas_get_math_mode` still reported xf32, whereas the Tensile path applied `setF32XdlMathOp(XFloat32)` for the same problem. The hipBLASLt path now selects `HIPBLAS_COMPUTE_32F_FAST_TF32` when the handle requests xf32. This is newly reachable because `f32_r` now defaults to hipBLASLt on the MI300A.

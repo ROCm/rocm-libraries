@@ -1,6 +1,8 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "scoped_env.hpp"
+
 #include <Tensile/hip/HipSolutionAdapter.hpp>
 #include <gtest/gtest.h>
 
@@ -8,7 +10,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <map>
@@ -22,21 +23,9 @@
 
 extern "C" void hipblaslt_debug_reload();
 
-#ifdef _WIN32
-static int setenv(const char* name, const char* value, int overwrite)
-{
-    return _putenv_s(name, value);
-}
-static int unsetenv(const char* name)
-{
-    return _putenv_s(name, "");
-}
-#endif
-
 #ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+#include "client_process.hpp"
 #include "local_kernel_test_common.hpp"
-
-#include <unistd.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -600,8 +589,9 @@ namespace
     // hipModuleLoad can crash inside the runtime on such a file.
     TEST_F(HipSolutionAdapterTest, smoke_TruncatedLocalCodeObjectIsNotLoaded)
     {
-        auto path = std::filesystem::temp_directory_path()
-                    / ("hipblaslt-truncated-" + std::to_string(getpid()) + ".co");
+        auto path
+            = std::filesystem::temp_directory_path()
+              / ("hipblaslt-truncated-" + std::to_string(hipblaslt_clients::processId()) + ".co");
 
         // An ELF64 header whose section table lies past the end of the file.
         std::vector<unsigned char> elf(64, 0);
@@ -801,9 +791,7 @@ namespace
             // construction, hence the local adapter in each case, and it lives in
             // libtensilelite-host, so the reload goes through the library hook rather than
             // this binary's Debug::Instance().
-            const char* const existing = getenv("TENSILE_DB2");
-            m_savedDb2 = existing ? std::optional<std::string>(existing) : std::nullopt;
-            setenv("TENSILE_DB2", "0x1", 1);
+            m_db2.emplace("TENSILE_DB2", "0x1");
             hipblaslt_debug_reload();
 
             ASSERT_EQ(hipSetDevice(0), hipSuccess);
@@ -828,11 +816,11 @@ namespace
                 static_cast<void>(hipEventDestroy(m_onDeviceZero));
             }
 
-            if(m_savedDb2)
-                setenv("TENSILE_DB2", m_savedDb2->c_str(), 1);
-            else
-                unsetenv("TENSILE_DB2");
-            hipblaslt_debug_reload();
+            if(m_db2)
+            {
+                m_db2.reset();
+                hipblaslt_debug_reload();
+            }
 
             static_cast<void>(hipSetDevice(0));
         }
@@ -846,7 +834,7 @@ namespace
         int                        m_devices           = 0;
         hipEvent_t                 m_onDeviceZero      = nullptr;
         hipStream_t                m_streamOnDeviceOne = nullptr;
-        std::optional<std::string> m_savedDb2;
+        std::optional<test_env::ScopedEnv> m_db2;
     };
 
     TEST_F(HipSolutionAdapterEventTest_multi_gpu, AnUnrecordableEventFailsTheLaunchByDefault)
