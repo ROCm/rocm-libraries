@@ -43,6 +43,12 @@ read different B (X) fragments; the M tiles of a wave inside one group share
 theirs. Blocks of 64 or more input channels keep the halo transfer's
 contiguous runs long.
 
+gfx12 RDNA (no TDM) stages the halo through registers (16-byte buffer loads
+of band ``it + 1`` issued before band ``it`` is multiplied, stored to the
+other LDS slot, or past a barrier over the only one, after it) and splits
+each 32-wide k-step into two 16x16x16 WMMAs over the fragments' 8-element
+halves (the lane halves split K, as on gfx1250).
+
 AOT
 ---
 Batch, spatial extents and the group count are kernargs. The filter, stride,
@@ -56,6 +62,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rocke.core.arch import ArchTarget
 from rocke.core.codegen_policy import (
     CodegenPolicy,
     apply_codegen_policy,
@@ -84,8 +91,12 @@ from kernels.common.conv_fwd_wmma_gate import (
     wmma_fwd_limits_reason,
     wmma_fwd_op,
 )
+from kernels.common.conv_wmma_rdna import OOB_VOFF, rdna_wmma_atom
 
 GSTREAM_VGPR_BUDGET = 448
+# Without TDM: the 256 architectural VGPRs of an RDNA lane, less the
+# addresses and loop state the estimate leaves out.
+GSTREAM_RDNA_VGPR_BUDGET = 224
 
 
 @dataclass(frozen=True)
@@ -189,6 +200,14 @@ class FwdGstreamWmmaSpec:
     def lds_bytes(self) -> int:
         return 2 * self.stages * self.slot_elems
 
+    def halo_vecs(self) -> int:
+        """16-byte runs of one band's halo (the register-staged loads): the
+        block's channels, plus the row skew when the last k-step reads it."""
+        past = not self.span16 and self.problem.cpg % WMMA_K
+        return (
+            self.halo_h * self.halo_w * ((self.x_pitch if past else self.block_c) // 8)
+        )
+
     @property
     def taps(self) -> int:
         return self.problem.KH * self.problem.KW
@@ -261,9 +280,22 @@ def fwd_gstream_tile_efficiency(spec: FwdGstreamWmmaSpec) -> float:
 def fwd_gstream_reason(spec: FwdGstreamWmmaSpec, arch: str = "gfx1250") -> str | None:
     """Why ``spec`` cannot run on ``arch`` (None when it can)."""
     p = spec.problem
-    why, target = wmma_fwd_gate(p, arch, "direct_fwd_gstream_wmma", spec.wave_size)
+    why, target = wmma_fwd_gate(
+        p, arch, "direct_fwd_gstream_wmma", spec.wave_size, register_staged=True
+    )
     if why:
         return why
+    tdm = target.memory.has_tdm
+    if not tdm:
+        # gfx12 RDNA: each 32-wide k-step is two 16x16x16 WMMAs over the two
+        # 8-element halves of every lane's fragment (the lane halves split
+        # K). The halo is staged through registers.
+        if spec.phase_split:
+            return "phase_split needs TDM"
+        if spec.stages not in (1, 2):
+            return "stages must be 1 or 2 without TDM (register-staged bands)"
+        if spec.block_c % 8:
+            return f"block channels {spec.block_c} must be a multiple of 8"
     if p.stride not in (1, 2):
         return f"stride {p.stride} not in (1, 2)"
     if (p.dil_h, p.dil_w) != (1, 1):
@@ -288,7 +320,7 @@ def fwd_gstream_reason(spec: FwdGstreamWmmaSpec, arch: str = "gfx1250") -> str |
         return f"K {p.total_k} not a multiple of block_k {spec.block_k}"
     if spec.pf_depth < 1 or (spec.pf_depth > 1 and not spec.prefetch):
         return f"pf_depth {spec.pf_depth}: >= 1, and > 1 only with prefetch"
-    if spec.stages < 2 or spec.walk < 1:
+    if (tdm and spec.stages < 2) or spec.walk < 1:
         return "stages must be >= 2 and walk >= 1"
     tw = spec.tile_w
     if tw < 1 or spec.block_p % tw:
@@ -300,7 +332,7 @@ def fwd_gstream_reason(spec: FwdGstreamWmmaSpec, arch: str = "gfx1250") -> str |
             return "phase_split needs two waves (one transfer each)"
     if spec.threads_per_block > target.limits.max_threads_per_block:
         return f"{spec.threads_per_block} threads per block"
-    if max(spec.x_pitch, spec.halo_w, spec.halo_h) > 0xFFFF:
+    if tdm and max(spec.x_pitch, spec.halo_w, spec.halo_h) > 0xFFFF:
         return "tile too wide for a TDM descriptor"
     if not target.fits_lds(spec.lds_bytes()):
         return f"LDS {spec.lds_bytes()} B > {target.lds_capacity_bytes}"
@@ -312,6 +344,10 @@ def fwd_gstream_reason(spec: FwdGstreamWmmaSpec, arch: str = "gfx1250") -> str |
         + 8 * TM * nks
         + 8 * b_sets * (1 + spec.pf_depth if spec.prefetch else 1)
     )
+    if not tdm:
+        vgprs += 4 * ceil_div(spec.halo_vecs(), spec.threads_per_block)
+        if vgprs > GSTREAM_RDNA_VGPR_BUDGET:
+            return f"~{vgprs} VGPRs of weights, accumulators, fragments and loads"
     if vgprs > GSTREAM_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of weights, accumulators and fragments"
     return wmma_fwd_limits_reason(p, spec.sched, spec.grid()[0])
@@ -336,7 +372,13 @@ def build_fwd_gstream_wmma(
     S, PAD = p.stride, p.PAD
     CPG = p.cpg
     io_type = _io_type(p.dtype)
-    wmma_op = wmma_fwd_op(p.dtype, arch)
+    # Without TDM (gfx12 RDNA): register-staged bands, and every 32-wide
+    # k-step as two 16x16x16 WMMAs over the fragments' 8-element halves.
+    TDM = ArchTarget.from_gfx(arch).memory.has_tdm
+    if TDM:
+        wmma_op = wmma_fwd_op(p.dtype, arch)
+    else:
+        wmma_op = rdna_wmma_atom(arch, p.dtype).op
 
     WAVE = spec.wave_size
     WK = spec.waves_k
@@ -546,7 +588,7 @@ def build_fwd_gstream_wmma(
             if t1 < 0:
                 keep = b.cmp_eq(lhalf, c0)
                 lo, hi = b.select(keep, lo, zero8), b.select(keep, hi, zero8)
-            frags.append(b.vec_concat(lo, hi))
+            frags.append(b.vec_concat(lo, hi) if TDM else (lo, hi))
         afrag.append(frags)
 
     # ---- per-lane B (X) read offsets.
@@ -601,6 +643,15 @@ def build_fwd_gstream_wmma(
     else:
         m_choff = [c0] * TM
 
+    def _read16(addr):
+        """One B fragment at ``addr``: one 16-element vector with TDM, the
+        two 8-element halves (one per 16x16x16 WMMA) without."""
+        if TDM:
+            return _lds_frag16(b, lds, addr, c0=c0, c8=c8, io_type=io_type)
+        lo = b.smem_load_vN(lds, c0, addr, dtype=io_type, n=8)
+        hi = b.smem_load_vN(lds, c0, b.add(addr, c8), dtype=io_type, n=8)
+        return (lo, hi)
+
     def _bfrags(slot_base, ks):
         static, var = ks_off[ks]
         out = []
@@ -616,7 +667,7 @@ def build_fwd_gstream_wmma(
             if BK > KPAD:
                 addr = b.add(addr, m_choff[m])
             addr = b.add(addr, b.const_i32(static))
-            out.append(_lds_frag16(b, lds, addr, c0=c0, c8=c8, io_type=io_type))
+            out.append(_read16(addr))
         return out
 
     # ---- epilogue: 16 bytes per lane, masked through the buffer bounds.
@@ -658,6 +709,67 @@ def build_fwd_gstream_wmma(
                 val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
                 _buf_store_vN(b, p.dtype, y_rsrc, voff, c0, val, 4)
 
+    if not TDM:
+        x_rsrc = b.buffer_rsrc(Xp, params["A_bytes"])
+
+        def _multiply(slot_base):
+            accs = [b.zero_vec_f32(8)] * (TM * TN)
+            b.s_setprio(1)
+            NKS = len(KSTEPS)
+            PD = spec.pf_depth if spec.prefetch else 0
+            queue = [_bfrags(slot_base, j) for j in range(min(PD, NKS))]
+            for ks in range(NKS):
+                if PD:
+                    bf = queue.pop(0)
+                    if ks + PD < NKS:
+                        queue.append(_bfrags(slot_base, ks + PD))
+                else:
+                    bf = _bfrags(slot_base, ks)
+                for h in range(2):  # the fragments' two 8-element halves
+                    for m in range(TM):
+                        for tn in range(TN):
+                            i = m * TN + tn
+                            bi = tn if SHARE_B else i
+                            accs[i] = b.mma(
+                                wmma_op, afrag[m][ks][h], bf[bi][h], accs[i]
+                            )
+            b.s_setprio(0)
+            return accs
+
+        _walk_staged(
+            b,
+            (
+                tid,
+                THREADS,
+                HALO_H,
+                HALO_W,
+                CH,
+                XP,
+                SLOT,
+                NS,
+                S,
+                PAD,
+                TH,
+                n_bands,
+                c_H,
+                c_W,
+                xs_n,
+                xs_h,
+                xs_w,
+                w0,
+                c_base,
+                x_rsrc,
+                lds,
+                io_type,
+                task0,
+                n_it,
+                _multiply,
+                _epilogue,
+                bool(not SPAN16 and CPG % WMMA_K),
+            ),
+        )
+        return b.kernel
+
     # ---- the walk.
     for st in range(NS - 1):
         with b.scf_if(b.cmp_lt(b.const_i32(st), n_it)):
@@ -690,3 +802,102 @@ def build_fwd_gstream_wmma(
         b.s_setprio(0)
         _epilogue(b.add(task0, it), accs)
     return b.kernel
+
+
+def _walk_staged(b, ctx) -> None:
+    """The walk without TDM: band ``it + 1``'s halo is loaded into registers
+    (16-byte buffer loads; a masked lane reads past the tensor and gets 0,
+    the padding) before band ``it`` is multiplied, and stored after it to the
+    other slot (two slots) or, past a barrier, over the only one."""
+    (
+        tid,
+        THREADS,
+        HALO_H,
+        HALO_W,
+        CH,
+        XP,
+        SLOT,
+        NS,
+        S,
+        PAD,
+        TH,
+        n_bands,
+        c_H,
+        c_W,
+        xs_n,
+        xs_h,
+        xs_w,
+        w0,
+        c_base,
+        x_rsrc,
+        lds,
+        io_type,
+        task0,
+        n_it,
+        multiply,
+        epilogue,
+        past_ch,
+    ) = ctx
+    c0 = b.const_i32(0)
+    c1 = b.const_i32(1)
+    c2 = b.const_i32(2)
+    c8 = b.const_i32(8)
+    oob = b.const_i32(OOB_VOFF)
+    # With past_ch the last k-step reads the row skew past the block's
+    # channels (zero weights there): it is written with zeros too.
+    C8 = (XP if past_ch else CH) // 8
+    n_v = HALO_H * HALO_W * C8
+    tasks = []  # (row, column-mask, lane offset without row / n, LDS offset)
+    for j in range(0, n_v, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        if j + THREADS > n_v:
+            v = b.smin(v, b.const_i32(n_v - 1))  # repeats the last task
+        c8i = b.mul(b.mod(v, b.const_i32(C8)), c8)
+        cell = b.div(v, b.const_i32(C8))
+        row = b.div(cell, b.const_i32(HALO_W))
+        wx = b.add(w0, b.mod(cell, b.const_i32(HALO_W)))
+        col_ok = b.land(b.cmp_ge(wx, c0), b.cmp_lt(wx, c_W))
+        if past_ch:
+            col_ok = b.land(col_ok, b.cmp_lt(c8i, b.const_i32(CH)))
+        part = b.add(b.mul(wx, xs_w), b.add(c_base, c8i))
+        tasks.append((row, col_ok, part, b.add(b.mul(cell, b.const_i32(XP)), c8i)))
+
+    def _load(task):
+        """Band ``task``'s halo (zeros for a task past the walk)."""
+        ok_t = b.cmp_lt(task, b.add(task0, n_it))
+        n = b.div(task, n_bands)
+        h0 = b.sub(b.mul(b.mod(task, n_bands), b.const_i32(TH * S)), b.const_i32(PAD))
+        nb = b.mul(n, xs_n)
+        vals = []
+        for row, col_ok, part, _ in tasks:
+            hx = b.add(h0, row)
+            ok = b.land(
+                b.land(ok_t, col_ok), b.land(b.cmp_ge(hx, c0), b.cmp_lt(hx, c_H))
+            )
+            off = b.add(nb, b.add(b.mul(hx, xs_h), part))
+            vals.append(
+                b.buffer_load_vN(
+                    x_rsrc, b.select(ok, b.mul(off, c2), oob), c0, io_type, 8
+                )
+            )
+        return vals
+
+    def _store(vals, slot):
+        base = b.mul(slot, b.const_i32(SLOT))
+        for (_, _, _, loff), x in zip(tasks, vals):
+            b.smem_store_vN(lds, [c0, b.add(base, loff)], x, n=8)
+
+    _store(_load(task0), c0)
+    b.sync_lds_only()
+    with b.scf_for(c0, n_it, c1, iv_name="it") as it:
+        task = b.add(task0, it)
+        vals = _load(b.add(task, c1))
+        slot = b.mod(it, b.const_i32(NS)) if NS > 1 else c0
+        accs = multiply(b.mul(slot, b.const_i32(SLOT)))
+        if NS > 1:
+            _store(vals, b.sub(c1, slot))
+        else:
+            b.sync_lds_only()
+            _store(vals, c0)
+        b.sync_lds_only()
+        epilogue(task, accs)

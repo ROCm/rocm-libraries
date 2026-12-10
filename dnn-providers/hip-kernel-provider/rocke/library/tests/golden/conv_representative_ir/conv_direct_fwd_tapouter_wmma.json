@@ -2,7 +2,16 @@
   "aliases": {},
   "flavors": {
     "llvm20": {
-      "cases": {},
+      "cases": {
+        "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
+          "arch": "gfx1201",
+          "bytes": 49831,
+          "family": "conv_direct_fwd_tapouter_wmma",
+          "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
+          "sha256": "10a7ea86b16d43496722692e9a899e50947f4dfc98dd373acfbdc4c99f6b91e9",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_direct_fwd_tapouter_wmma/gfx1250/bf16_dil12": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm20",
@@ -15,7 +24,16 @@
       }
     },
     "llvm22": {
-      "cases": {},
+      "cases": {
+        "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
+          "arch": "gfx1201",
+          "bytes": 49964,
+          "family": "conv_direct_fwd_tapouter_wmma",
+          "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
+          "sha256": "a6d998744dfb610b573bd7ec3268b965707a98a7c4606f7ae29b69dcbf1f7bce",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_direct_fwd_tapouter_wmma/gfx1250/bf16_dil12": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm22",
@@ -29,6 +47,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
+          "arch": "gfx1201",
+          "bytes": 50028,
+          "family": "conv_direct_fwd_tapouter_wmma",
+          "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
+          "sha256": "a6581f66415cd0272c0bbb0e904fbdb0de8ac9f1e99ba9207acf8fcd1881c276",
+          "status": "ok"
+        },
         "conv_direct_fwd_tapouter_wmma/gfx1250/bf16_dil12": {
           "arch": "gfx1250",
           "bytes": 167573,
@@ -50,6 +76,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_fwd_tapouter_wmma/gfx1201/bf16_dil12": {
+          "arch": "gfx1201",
+          "bytes": 50028,
+          "family": "conv_direct_fwd_tapouter_wmma",
+          "kernel_name": "direct_fwd_tapouter_wmma_f3x3_p12_dil12x12_wk1_wp8_tk4_tp2_tw32_ck32_st2_bf16",
+          "sha256": "a6581f66415cd0272c0bbb0e904fbdb0de8ac9f1e99ba9207acf8fcd1881c276",
+          "status": "ok"
+        },
         "conv_direct_fwd_tapouter_wmma/gfx1250/bf16_dil12": {
           "arch": "gfx1250",
           "bytes": 167573,

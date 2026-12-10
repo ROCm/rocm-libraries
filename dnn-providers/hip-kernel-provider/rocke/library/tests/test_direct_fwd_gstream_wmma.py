@@ -101,6 +101,60 @@ class TestFwdGstreamSpec(unittest.TestCase):
             self.assertIsNotNone(why, (problem, knobs))
             self.assertIn(needle, why)
 
+    def test_register_staged_without_tdm(self):
+        """gfx12 RDNA stages the halo through registers and splits each
+        32-wide k-step into two 16x16x16 WMMAs; gfx11 keeps refusing the
+        family."""
+        for pkw, knobs in (
+            (dict(c=8, g=8), _k(2, 2, 1, 2, 16, 4)),
+            (dict(c=16, g=8, S=2), _k(2, 4, 2, 1, 16, 4, st=1)),
+            (dict(c=32, g=4), _k(2, 4, 1, 1, 16, 8)),
+            (dict(c=64, g=4), _k(4, 2, 1, 2, 16, 4)),
+            (dict(c=56, g=4), _k(8, 1, 1, 2, 16, 4)),
+        ):
+            spec = FwdGstreamWmmaSpec(problem=_problem(**pkw), **knobs)
+            for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+                self.assertIsNone(fwd_gstream_reason(spec, arch), (pkw, arch))
+            self.assertEqual(
+                fwd_gstream_reason(spec, "gfx11-generic"), "no TDM on gfx11-generic"
+            )
+        for pkw, knobs, needle in (
+            (
+                dict(c=16, g=8, S=2),
+                _k(2, 2, 2, 2, 16, 4, phase_split=True),
+                "phase_split needs TDM",
+            ),
+            (dict(c=16, g=8), _k(2, 2, 2, 2, 16, 4, st=3), "stages must be 1 or 2"),
+            (
+                dict(c=64, g=4),
+                _k(2, 2, 1, 4, 16, 4),
+                "VGPRs of weights, accumulators, fragments and loads",
+            ),
+        ):
+            why = fwd_gstream_reason(
+                FwdGstreamWmmaSpec(problem=_problem(**pkw), **knobs), "gfx1201"
+            )
+            self.assertIsNotNone(why, knobs)
+            self.assertIn(needle, why)
+
+    def test_rdna_aot_grid(self):
+        from kernels.conv.direct_aot_jobs import (
+            DIRECT_CAPABILITIES,
+            FWD_GSTREAM_RDNA_KNOBS,
+            _caps_jobs,
+            _knob_grid,
+        )
+
+        _, caps_list = DIRECT_CAPABILITIES["direct_fwd_gstream_wmma"]
+        for caps in caps_list:
+            knobs = list(_knob_grid("direct_fwd_gstream_wmma", "gfx1201", "bf16", caps))
+            self.assertEqual(len(knobs), len(FWD_GSTREAM_RDNA_KNOBS), caps)
+            self.assertFalse(any(k.get("phase_split") for k in knobs))
+            _, jobs = _caps_jobs(
+                "gfx11-generic", 32, "direct_fwd_gstream_wmma", "fwd", caps, "bf16"
+            )
+            self.assertEqual(jobs, [], caps)
+
     def test_aot_grid(self):
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,

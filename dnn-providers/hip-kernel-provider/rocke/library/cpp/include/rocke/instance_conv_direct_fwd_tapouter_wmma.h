@@ -43,6 +43,10 @@ extern "C" {
 
 /* TAPOUTER_VGPR_BUDGET (conv_direct_fwd_tapouter_wmma.py). */
 #define ROCKE_FWD_TAPOUTER_VGPR_BUDGET 512
+/* TAPOUTER_RDNA_VGPR_BUDGET: the register-staged (gfx12 RDNA, no TDM) path's
+ * budget -- the 256 architectural VGPRs of a lane, less the addresses and loop
+ * state the estimate leaves out. */
+#define ROCKE_FWD_TAPOUTER_RDNA_VGPR_BUDGET 224
 
 /* ===================================================================== *
  *  DirectFwdTapOuterSpec

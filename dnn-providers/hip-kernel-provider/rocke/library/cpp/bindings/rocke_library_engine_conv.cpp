@@ -556,6 +556,7 @@ rocke_fwd_smallc_wmma_spec_t fscw_build_spec(const py::dict& d, std::deque<std::
     s.out_w = dict_int(d, "out_w", s.out_w);
     s.tiles_per_block = dict_int(d, "tiles_per_block", s.tiles_per_block);
     s.tdm_store = dict_bool(d, "tdm_store", s.tdm_store);
+    s.k_fast = dict_bool(d, "k_fast", s.k_fast);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
 }

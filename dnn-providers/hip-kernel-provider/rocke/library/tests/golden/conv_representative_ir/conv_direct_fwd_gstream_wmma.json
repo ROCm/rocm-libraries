@@ -2,7 +2,24 @@
   "aliases": {},
   "flavors": {
     "llvm20": {
-      "cases": {},
+      "cases": {
+        "conv_direct_fwd_gstream_wmma/gfx1201/bf16_c64_g4": {
+          "arch": "gfx1201",
+          "bytes": 69296,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_c64k64_wk4_wp2_tk1_tp2_tw16_wa4_st2_pf_bf16",
+          "sha256": "0a84f90d8bbaa1b5c01d609f13e00077fcc45eea5f840b3f05e5759eecf9a33b",
+          "status": "ok"
+        },
+        "conv_direct_fwd_gstream_wmma/gfx1201/fp16_c16_s2_st1": {
+          "arch": "gfx1201",
+          "bytes": 46793,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_str2_c16k16_wk2_wp4_tk2_tp1_tw16_wa4_st1_pf",
+          "sha256": "4b3e337bb637a51925269664c1bccd81add7478810869ff86a4b81184891beb7",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_direct_fwd_gstream_wmma/gfx1250/bf16_c16_s1": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm20",
@@ -15,7 +32,24 @@
       }
     },
     "llvm22": {
-      "cases": {},
+      "cases": {
+        "conv_direct_fwd_gstream_wmma/gfx1201/bf16_c64_g4": {
+          "arch": "gfx1201",
+          "bytes": 69392,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_c64k64_wk4_wp2_tk1_tp2_tw16_wa4_st2_pf_bf16",
+          "sha256": "35d23af06696e526630c5b80c160b1c871e09b3c40262d1f5224ee8265919096",
+          "status": "ok"
+        },
+        "conv_direct_fwd_gstream_wmma/gfx1201/fp16_c16_s2_st1": {
+          "arch": "gfx1201",
+          "bytes": 46885,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_str2_c16k16_wk2_wp4_tk2_tp1_tw16_wa4_st1_pf",
+          "sha256": "a618c96f6a6bcac1c446d670fa13e591d1b337b94974f2e1e6d2eb89886efa97",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_direct_fwd_gstream_wmma/gfx1250/bf16_c16_s1": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm22",
@@ -29,6 +63,22 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_fwd_gstream_wmma/gfx1201/bf16_c64_g4": {
+          "arch": "gfx1201",
+          "bytes": 69456,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_c64k64_wk4_wp2_tk1_tp2_tw16_wa4_st2_pf_bf16",
+          "sha256": "73a685b3914665d62d6744d6f74a60e62356aea207eb2460bf35964196e224b4",
+          "status": "ok"
+        },
+        "conv_direct_fwd_gstream_wmma/gfx1201/fp16_c16_s2_st1": {
+          "arch": "gfx1201",
+          "bytes": 46949,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_str2_c16k16_wk2_wp4_tk2_tp1_tw16_wa4_st1_pf",
+          "sha256": "f70486f0b5e5c6ae4f3f8df1922d5b3b3deee64f2e44c38993b892b3aca6002e",
+          "status": "ok"
+        },
         "conv_direct_fwd_gstream_wmma/gfx1250/bf16_c16_s1": {
           "arch": "gfx1250",
           "bytes": 114069,
@@ -50,6 +100,22 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_fwd_gstream_wmma/gfx1201/bf16_c64_g4": {
+          "arch": "gfx1201",
+          "bytes": 69456,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_c64k64_wk4_wp2_tk1_tp2_tw16_wa4_st2_pf_bf16",
+          "sha256": "73a685b3914665d62d6744d6f74a60e62356aea207eb2460bf35964196e224b4",
+          "status": "ok"
+        },
+        "conv_direct_fwd_gstream_wmma/gfx1201/fp16_c16_s2_st1": {
+          "arch": "gfx1201",
+          "bytes": 46949,
+          "family": "conv_direct_fwd_gstream_wmma",
+          "kernel_name": "direct_fwd_gstream_wmma_f3x3_p1_str2_c16k16_wk2_wp4_tk2_tp1_tw16_wa4_st1_pf",
+          "sha256": "f70486f0b5e5c6ae4f3f8df1922d5b3b3deee64f2e44c38993b892b3aca6002e",
+          "status": "ok"
+        },
         "conv_direct_fwd_gstream_wmma/gfx1250/bf16_c16_s1": {
           "arch": "gfx1250",
           "bytes": 114069,
