@@ -43,21 +43,38 @@ class ExecutionPolicy:
         return self.strategy == TileProcessingStrategy.STREAM_K
 
 
+_STRATEGY_LOOKUP = {e.value: e for e in TileProcessingStrategy}
+_ASSIGNMENT_LOOKUP = {e.value: e for e in WorkAssignment}
+_POLICY_CACHE = {
+    (s, a): ExecutionPolicy(s, a)
+    for s in TileProcessingStrategy
+    for a in WorkAssignment
+}
+
+
 def resolve_policy(state):
     """Validate the public pair without importing configuration or codegen."""
+    raw_strategy = state.get("TileProcessingStrategy", "None")
     try:
-        strategy = TileProcessingStrategy(state.get("TileProcessingStrategy", "None"))
-    except (ValueError, TypeError) as exc:
+        strategy = _STRATEGY_LOOKUP.get(raw_strategy)
+    except TypeError as exc:
         raise ValueError("TileProcessingStrategy must be 'None', DataParallel, or StreamK") from exc
+    if strategy is None:
+        raise ValueError("TileProcessingStrategy must be 'None', DataParallel, or StreamK")
+
+    raw_assignment = state.get("WorkAssignment", "StaticGrid")
     try:
-        assignment = WorkAssignment(state.get("WorkAssignment", "StaticGrid"))
-    except (ValueError, TypeError) as exc:
+        assignment = _ASSIGNMENT_LOOKUP.get(raw_assignment)
+    except TypeError as exc:
         raise ValueError("WorkAssignment must be StaticGrid, DynamicWorkQueue, or Hybrid") from exc
+    if assignment is None:
+        raise ValueError("WorkAssignment must be StaticGrid, DynamicWorkQueue, or Hybrid")
+
     if strategy == TileProcessingStrategy.NONE:
         assignment = WorkAssignment.STATIC_GRID
     elif strategy == TileProcessingStrategy.DATA_PARALLEL and assignment != WorkAssignment.STATIC_GRID:
         raise UnsupportedExecutionPolicy(f"{strategy.value} supports WorkAssignment=StaticGrid only")
-    policy = ExecutionPolicy(strategy, assignment)
+    policy = _POLICY_CACHE[(strategy, assignment)]
     if "_PersistentLoop" in state and state["_PersistentLoop"] != policy.persistent:
         raise ValueError("_PersistentLoop disagrees with the derived execution policy")
     return policy
@@ -84,7 +101,8 @@ def isStreamK(state):
 
 
 def hasStaticAssignment(state):
-    return isPersistent(state) and _policy(state).assignment == WorkAssignment.STATIC_GRID
+    policy = _policy(state)
+    return policy.persistent and policy.assignment == WorkAssignment.STATIC_GRID
 
 
 def isStreamKSpatialCluster(state):
@@ -109,7 +127,8 @@ def hasHybridAssignment(state):
 
 def hasDynamicPath(state):
     """DynamicWorkQueue, or Hybrid (whose sub-mode can be dynamic)."""
-    return hasDynamicAssignment(state) or hasHybridAssignment(state)
+    assignment = _policy(state).assignment
+    return assignment == WorkAssignment.DYNAMIC_WORK_QUEUE or assignment == WorkAssignment.HYBRID
 
 
 def usesStreamKArrivalFixup(debugStreamK, hasSAtomic, prefetchAcrossPersistent):
@@ -251,10 +270,10 @@ def normalize_execution_policy(config, explicit_keys=None, regenerate=True):
     defaults. ``regenerate=False`` preserves the layout of a prebuilt artifact.
     """
     result = dict(config)
-    explicit = set(config if explicit_keys is None else explicit_keys)
+    explicit = config if explicit_keys is None else set(explicit_keys)
     if "PersistentLoop" in explicit:
         raise ValueError("PersistentLoop is derived from TileProcessingStrategy and WorkAssignment; it is not a tuning parameter")
-    legacy = bool(explicit & {"StreamK", "StreamKForceDPOnly"})
+    legacy = ("StreamK" in explicit) or ("StreamKForceDPOnly" in explicit)
     if legacy:
         _translate_legacy_streamk_selectors(config, explicit, result)
     for old, new in ALIASES.items():
@@ -301,7 +320,11 @@ def normalize_execution_policy(config, explicit_keys=None, regenerate=True):
         # it below, while preserving explicit and prebuilt layout contracts.
         if not regenerate or handwritten or "InternalSupportParams" in explicit:
             raise ValueError("PersistentLoopArgsVersion=1 requires DataParallel/StaticGrid")
-    cluster_stream_k = isStreamKSpatialCluster(result)
+    cluster_stream_k = (
+        policy.stream_k
+        and policy.assignment == WorkAssignment.STATIC_GRID
+        and any(axis > 1 for axis in result.get("ClusterDim", [1, 1]))
+    )
     if version == 2 and not cluster_stream_k:
         if not regenerate or handwritten or "InternalSupportParams" in explicit:
             raise ValueError("PersistentLoopArgsVersion=2 requires StreamK/StaticGrid with a spatial cluster")
