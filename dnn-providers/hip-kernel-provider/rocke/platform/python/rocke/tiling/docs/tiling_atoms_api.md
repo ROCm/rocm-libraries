@@ -995,7 +995,7 @@ Counts per family. Only `hardware` and `schedule` names are atoms.
 
 | Family | `hardware` | `schedule` | Atoms | `pattern` | `tool` | `value` |
 |---|---|---|---|---|---|---|
-| WP7 (4 GEMM families) | 24 | 13 | 37 | 1 | 11 | 8 |
+| WP7 (4 GEMM families) | 25 | 13 | 38 | 1 | 11 | 8 |
 | WP8 (held-out GEMM) | 4 | 0 | 4 | 1 | 0 | 0 |
 | F8 (attention forward) | 15 | 3 | 18 | 4 | 0 | 0 |
 
@@ -1009,6 +1009,8 @@ Changes in F11 step 3:
   instruction.
 - `device.DeviceProfile`: `hardware` -> `value`. It is a fact that the dispatch passes in.
   `BlockMap` owns the decision.
+- `copy.AsyncLdsTileCopy` was missing from `copy.__all__` since WP7. Three GEMM kernels import it. It
+  is now public, listed under `F11` in `atom_api_additions.json`, and counted in WP7.
 - `lds_tile.lds_addresses` and `grid.Lanes` stay `hardware`. `lds_addresses` owns the LDS address-space
   cast. `Lanes.token` owns the lane-to-token map. A merge would remove a public name: not done.
 
@@ -1022,6 +1024,7 @@ Generated from `atom_tiers.json`. The JSON file is the source of truth.
 |---|---|---|
 | `copy.AsyncLdsKRowCopy` | WP8 | Lane-to-row map and K-row order of an LDS-DMA copy of an MN-contiguous tile. |
 | `copy.AsyncLdsRowCopy` | F8 | One LDS-DMA operation per tile row, with the LDS address per row. |
+| `copy.AsyncLdsTileCopy` | WP7 | Lane-to-chunk map and slot layout of an LDS-DMA copy of a K-contiguous tile. |
 | `copy.G2L` | WP7 | Instruction `buffer_load ... lds` and its width gate per target. |
 | `copy.G2R` | WP7 | Instruction and width of a global load to registers. |
 | `copy.GlobalMatrix` | WP7 | Buffer resource descriptor of a K-contiguous global operand. |

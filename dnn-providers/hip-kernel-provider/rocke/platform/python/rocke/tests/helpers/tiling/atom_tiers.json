@@ -47,6 +47,11 @@
    "family": "F8",
    "reason": "One LDS-DMA operation per tile row, with the LDS address per row."
   },
+  "copy.AsyncLdsTileCopy": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Lane-to-chunk map and slot layout of an LDS-DMA copy of a K-contiguous tile."
+  },
   "copy.G2L": {
    "tier": "hardware",
    "family": "WP7",

@@ -44,6 +44,7 @@ __all__ = [
     "G2L",
     "select_g2l_mover",
     "RegStagedTileCopy",
+    "AsyncLdsTileCopy",
     "MmaOperandReader",
     "GlobalMatrix",
 ]
