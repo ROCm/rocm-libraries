@@ -13,14 +13,11 @@ against a reference dilated convolution (every tap read inside the staged
 window, outputs equal), kernel names, IR shape invariance of every dilated
 AOT instance, the AOT caps / knob grid / probe, selection and the MIOpen
 command front end. The GPU class (skipped without a gfx950) checks the
-binaries against torch.
+binaries against a numpy reference.
 """
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
-import json
 
 import numpy as np
 import pytest
@@ -49,6 +46,7 @@ from kernels.conv.direct_variants import (
     select_direct_kernel_builder,
     validate_direct_spec,
 )
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
 _VARIANTS = (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD)
@@ -483,7 +481,7 @@ def test_selection():
 
 
 def test_front_end():
-    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
 
     base = "convfp16 -n 16 -c 256 -k 256 -H 128 -W 128 -y 3 -x 3 -p 2 -q 2 -u 1 -v 1 -l 2 -j 2 -m conv"
     for forw in (1, 2, 4):
@@ -498,10 +496,8 @@ def test_front_end():
 
 
 # ---------------------------------------------------------------------------
-# GPU (gfx950): the dilated AOT knobs against torch
+# GPU (gfx950): the dilated AOT knobs against a numpy reference
 # ---------------------------------------------------------------------------
-
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
 
 
 def _gpu_skip() -> str:
@@ -510,8 +506,6 @@ def _gpu_skip() -> str:
     arch = get_device_arch(0)
     if not arch:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if arch != _ARCH:
         return f"needs {_ARCH} (got {arch!r})"
     return ""
@@ -530,15 +524,49 @@ _GPU_CASES = (
 )
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
+def _gpu_data(p, dtype):
+    """Device arrays X, W, dY (NCHW / KCYX / NKHW) and their fp32 values."""
+    X, x32 = nref.device_array(nref.seeded_uniform((p.N, p.cpg, p.H, p.W)), dtype)
+    Wt, w32 = nref.device_array(
+        nref.seeded_uniform((p.kpg, p.cpg, p.KH, p.KW), 1), dtype
+    )
+    dY, dy32 = nref.device_array(
+        nref.seeded_uniform((p.N, p.kpg, p.Ho, p.Wo), 2), dtype
+    )
+    return (X, Wt, dY), (x32, w32, dy32)
+
+
+def _gpu_ref(variant, p, f32):
+    x32, w32, dy32 = f32
+    kw = dict(stride=1, pad=(p.PAD, p.PAD_W), dilation=(p.dil_h, p.dil_w))
+    if variant == DIRECT_NCHW_FWD:
+        return nref.conv_fwd(x32, w32, **kw)
+    if variant == DIRECT_NCHW_DGRAD:
+        return nref.conv_dgrad(dy32, w32, x32.shape, **kw)
+    return nref.conv_wgrad(x32, dy32, w32.shape, **kw)
+
+
+@pytest.mark.parametrize("variant", _VARIANTS)
+@pytest.mark.parametrize("dtype", ("fp16", "bf16"))
+def test_gpu_inputs_build_on_cpu(variant, dtype):
+    p = _p(dtype=dtype, **_GPU_CASES[0])
+    dev, f32 = _gpu_data(p, dtype)
+    want = _gpu_ref(variant, p, f32)
+    assert np.isfinite(want).all() and dev[0].shape == f32[0].shape
+    assert (
+        want.shape
+        == {
+            DIRECT_NCHW_FWD: dev[2].shape,
+            DIRECT_NCHW_DGRAD: dev[0].shape,
+            DIRECT_NCHW_WGRAD: dev[1].shape,
+        }[variant]
+    )
 
 
 @pytest.mark.skipif(bool(_gpu_skip()), reason=_gpu_skip() or "gpu")
 @pytest.mark.parametrize("variant", _VARIANTS)
 @pytest.mark.parametrize("dtype", ("fp16", "bf16"))
 def test_gpu_dilated_knobs(variant, dtype):
-    import torch
     from rocke import compile_kernel
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import Runtime
@@ -553,7 +581,6 @@ def test_gpu_dilated_knobs(variant, dtype):
         direct_nchw_wgrad_signature,
     )
 
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
     tol = (
         5e-2 if variant == DIRECT_NCHW_WGRAD else (5e-3 if dtype == "fp16" else 1.5e-2)
     )
@@ -564,11 +591,8 @@ def test_gpu_dilated_knobs(variant, dtype):
             for c in _dilated_caps(variant)
             if (c.KH, c.KW, c.dil_h, c.dil_w) == (p.KH, p.KW, p.dil_h, p.dil_w)
         )
-        torch.manual_seed(0)
-        X = torch.empty(p.N, p.cpg, p.H, p.W).uniform_(-1, 1).to(td)
-        Wt = torch.empty(p.kpg, p.cpg, p.KH, p.KW).uniform_(-1, 1).to(td)
-        dY = torch.empty(p.N, p.kpg, p.Ho, p.Wo).uniform_(-1, 1).to(td)
-        kw = dict(stride=1, padding=(p.PAD, p.PAD_W), dilation=(p.dil_h, p.dil_w))
+        (X, Wt, dY), f32 = _gpu_data(p, dtype)
+        want = _gpu_ref(variant, p, f32)
         for knobs in daj._knob_grid(variant, _ARCH, dtype, caps):
             spec = make_direct_spec(variant, p, knobs)
             if not validate_direct_spec(variant, spec, _ARCH)[0]:
@@ -580,24 +604,23 @@ def test_gpu_dilated_knobs(variant, dtype):
             if variant == DIRECT_NCHW_FWD:
                 if spec.split_c > 1:
                     continue  # needs the split fold (harness path)
-                ref = torch.nn.functional.conv2d(X.float(), Wt.float(), **kw)
-                ins = (X, repack_weights_krsc(Wt, spec.weight_c_align).contiguous())
-                O = torch.full((p.N, p.kpg, p.Ho, p.Wo), float("nan"), dtype=td)
-                sig, vals_fn = conv_direct_args_signature(dtype), None
+                wk = repack_weights_krsc(nref.tensor_like(Wt), spec.weight_c_align)
+                ins = (X, np.ascontiguousarray(wk))
+                O = nref.nan_fill(dY.shape, dtype)
+                sig = conv_direct_args_signature(dtype)
             elif variant == DIRECT_NCHW_DGRAD:
-                ref = torch.nn.grad.conv2d_input(X.shape, Wt.float(), dY.float(), **kw)
-                ins = (dY, repack_weights_cyxk(Wt, spec.weight_k_align).contiguous())
-                O = torch.full(X.shape, float("nan"), dtype=td)
+                wk = repack_weights_cyxk(nref.tensor_like(Wt), spec.weight_k_align)
+                ins = (dY, np.ascontiguousarray(wk))
+                O = nref.nan_fill(X.shape, dtype)
                 sig = conv_direct_args_signature(dtype, direction="fwd")
             else:
-                ref = torch.nn.grad.conv2d_weight(X.float(), Wt.shape, dY.float(), **kw)
                 ins = (dY, X)
-                O = torch.zeros(Wt.shape, dtype=td)
+                O = np.zeros(Wt.shape, X.dtype)
                 sig = direct_nchw_wgrad_signature(spec)
             bufs = [rt.alloc(t.nbytes) for t in (*ins, O)]
             try:
                 for b_, t in zip(bufs, (*ins, O)):
-                    rt.memcpy_h2d(b_, _u8(t), t.nbytes)
+                    rt.memcpy_h2d(b_, nref.u8(t), t.nbytes)
                 kl = KernelLauncher(
                     hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig
                 )
@@ -623,13 +646,11 @@ def test_gpu_dilated_knobs(variant, dtype):
                         fence=True,
                     )
                 kl(vals, config=cfg)
-                out = torch.empty_like(O)
-                rt.memcpy_d2h(_u8(out), bufs[2], O.nbytes)
+                out = np.empty_like(O)
+                rt.memcpy_d2h(nref.u8(out), bufs[2], O.nbytes)
             finally:
                 for b_ in bufs:
                     rt.free(b_)
                 synchronize_and_release(0)
-            out = out.float()
-            assert torch.isfinite(out).all(), (case, knobs)
-            rel = float((out - ref).abs().max() / ref.abs().max().clamp(min=1.0))
-            assert rel < tol, (case, knobs, rel)
+            rel = nref.rel_err(nref.from_device(out, dtype), want)
+            assert np.isfinite(rel) and rel < tol, (case, knobs, rel)

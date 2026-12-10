@@ -41,6 +41,7 @@ from kernels.conv.direct_variants import (
 )
 from rocke.core.arch import ArchTarget
 from rocke.runtime.packing import compile_packer
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
 # Variants the grid builds only for wave32 targets.
@@ -2606,7 +2607,7 @@ def test_native_nchw_wgrad_per_axis_padding_rows():
 
 
 def test_benchmark_parser_takes_per_axis_padding_ungrouped():
-    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
 
     def cmd(forw, **kw):
         a = dict(n=4, c=64, k=64, H=1, W=64, y=1, x=7, p=0, q=3, u=1, v=1, g=1)

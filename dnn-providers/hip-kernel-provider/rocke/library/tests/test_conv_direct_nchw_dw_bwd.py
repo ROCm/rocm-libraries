@@ -41,6 +41,7 @@ from kernels.conv.direct_variants import (
     validate_direct_spec,
     variant_layout,
 )
+from tests import _nchw_conv_ref as nref
 from tests.test_conv_direct_nchw_dw_fwd import _FakeBuilder
 
 _ARCH = "gfx950"
@@ -567,7 +568,7 @@ def test_plans_bind_the_direct_abi_and_the_fold():
 
 
 def test_front_end_takes_depthwise_wgrad_column_padding():
-    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
 
     p, dt, _ = parse_miopen_cmd_direct(
         "convbfp16 -F 4 -n 16 -c 80 -k 80 -H 1 -W 200 -y 1 -x 31 -p 0 "
@@ -577,19 +578,20 @@ def test_front_end_takes_depthwise_wgrad_column_padding():
 
 
 # ---------------------------------------------------------------------------
-# GPU (gfx950): dX / dW against torch. dgrad reuses the native-NCHW forward
-# test's launcher (forward ABI); the wgrad runs its pass and the fold.
+# GPU (gfx950): dX / dW against a numpy reference. dgrad reuses the numpy
+# launcher of the shared NCHW helpers (forward ABI); the wgrad runs its pass
+# and the fold.
 # ---------------------------------------------------------------------------
+
+_TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
 
 
 def _gpu_skip_reason() -> str:
-    import importlib.util
-
     from rocke.runtime.hip_module import get_device_arch
 
-    if importlib.util.find_spec("torch") is None:
-        return "torch not importable"
     arch = get_device_arch(0)
+    if not arch:
+        return "no ROCm GPU detected"
     if arch != _ARCH:
         return f"needs a {_ARCH} GPU (got {arch!r})"
     return ""
@@ -603,60 +605,86 @@ _GPU_SHAPES = [
 ]
 
 
+def _gpu_dgrad_inputs(p: DirectConvProblem, dtype: str):
+    """Device arrays W (C, 1, KH, KW), dY and the fp64 reference dX."""
+    W, w32 = nref.device_array(nref.seeded_uniform((p.total_c, 1, p.KH, p.KW)), dtype)
+    dY, dy32 = nref.device_array(
+        nref.seeded_uniform((p.N, p.total_c, p.Ho, p.Wo), 1), dtype
+    )
+    dx = nref.conv_dgrad(
+        dy32,
+        w32,
+        (p.N, p.total_c, p.H, p.W),
+        stride=p.stride,
+        pad=(p.PAD, p.PAD_W),
+        groups=p.groups,
+    )
+    return W, dY, dx
+
+
+def _gpu_wgrad_inputs(p: DirectConvProblem, dtype: str):
+    """Device arrays X, dY and the fp64 reference dW (C, 1, KH, KW)."""
+    X, x32 = nref.device_array(nref.seeded_uniform((p.N, p.total_c, p.H, p.W)), dtype)
+    dY, dy32 = nref.device_array(
+        nref.seeded_uniform((p.N, p.total_c, p.Ho, p.Wo), 1), dtype
+    )
+    dw_ = nref.conv_wgrad(
+        x32,
+        dy32,
+        (p.total_c, 1, p.KH, p.KW),
+        stride=p.stride,
+        pad=(p.PAD, p.PAD_W),
+        groups=p.groups,
+    )
+    return X, dY, dw_
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("shape", _GPU_SHAPES)
+def test_gpu_inputs_build_on_cpu(shape, dtype):
+    p = _problem(dtype=dtype, **shape)
+    _, dY, dx = _gpu_dgrad_inputs(p, dtype)
+    assert dx.shape == (p.N, p.total_c, p.H, p.W) and np.isfinite(dx).all()
+    X, dY, dw_ = _gpu_wgrad_inputs(p, dtype)
+    assert dw_.shape == (p.total_c, 1, p.KH, p.KW) and np.isfinite(dw_).all()
+    assert X.shape == (p.N, p.total_c, p.H, p.W)
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_SHAPES)
-def test_gpu_dgrad_matches_torch(shape, dtype):
+def test_gpu_dgrad_matches_reference(shape, dtype):
     why = _gpu_skip_reason()
     if why:
         pytest.skip(why)
-    import torch
-
     from rocke import compile_kernel
-    from tests.test_conv_direct_nchw_fwd import TOL, _launch, _rel
 
     p = _problem(dtype=dtype, **shape)
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    W = torch.empty(p.total_c, 1, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
-    dY = torch.empty(p.N, p.total_c, p.Ho, p.Wo, dtype=td).uniform_(-1.0, 1.0)
-    ref = torch.nn.grad.conv2d_input(
-        (p.N, p.total_c, p.H, p.W),
-        W.float(),
-        dY.float(),
-        stride=p.stride,
-        padding=(p.PAD, p.PAD_W),
-        groups=p.groups,
-    )
+    W, dY, dx = _gpu_dgrad_inputs(p, dtype)
     caps = daj.DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
     for knobs in daj._nchw_dw_knobs(caps, DIRECT_NCHW_DW_DGRAD):
         spec = make_direct_spec(DIRECT_NCHW_DW_DGRAD, p, knobs, 64)
         art = compile_kernel(dwb.build_direct_conv_nchw_dw_dgrad(spec, _ARCH), _ARCH)
-        out = _launch(
+        out = nref.launch_direct(
             art,
             p,
             spec.threads_per_block,
             spec.grid(),
             dY,
-            W.contiguous(),
-            (p.N, p.total_c, p.H, p.W),
-            td,
+            W,
+            nref.nan_fill(dx.shape, dtype),
         )
-        ok, rel = _rel(out, ref, dtype)
-        assert ok, (spec.kernel_name(), rel, TOL[dtype])
+        rel = nref.rel_err(nref.from_device(out, dtype), dx)
+        assert rel < _TOL[dtype], (spec.kernel_name(), rel, _TOL[dtype])
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_SHAPES)
-def test_gpu_wgrad_matches_torch(shape, dtype):
+def test_gpu_wgrad_matches_reference(shape, dtype):
     why = _gpu_skip_reason()
     if why:
         pytest.skip(why)
-    import ctypes
-
-    import torch
-
     from rocke import compile_kernel
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import Runtime
@@ -670,33 +698,21 @@ def test_gpu_wgrad_matches_torch(shape, dtype):
     )
 
     p = _problem(dtype=dtype, **shape)
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    X = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td).uniform_(-1.0, 1.0)
-    dY = torch.empty(p.N, p.total_c, p.Ho, p.Wo, dtype=td).uniform_(-1.0, 1.0)
-    ref = torch.nn.grad.conv2d_weight(
-        X.float(),
-        (p.total_c, 1, p.KH, p.KW),
-        dY.float(),
-        stride=p.stride,
-        padding=(p.PAD, p.PAD_W),
-        groups=p.groups,
-    )
+    X, dY, want = _gpu_wgrad_inputs(p, dtype)
     fold = DwWgradFoldSpec(taps=p.KH * p.KW)
     fold_art = compile_kernel(build_dw_wgrad_fold(fold, _ARCH), _ARCH)
-    u8 = lambda t: (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())  # noqa
     caps = daj.DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
     for knobs in daj._nchw_dw_knobs(caps, DIRECT_NCHW_DW_WGRAD):
         spec = make_direct_spec(DIRECT_NCHW_DW_WGRAD, p, knobs, 64)
         art = compile_kernel(dwb.build_direct_conv_nchw_dw_wgrad(spec, _ARCH), _ARCH)
-        dW = torch.full((p.total_c, 1, p.KH, p.KW), float("nan"))
+        dW = np.full((p.total_c, 1, p.KH, p.KW), np.nan, np.float32)
         rt = Runtime()
         ws_bytes = spec.workspace_bytes()
         bufs = [rt.alloc(n) for n in (dY.nbytes, X.nbytes, ws_bytes, dW.nbytes)]
         try:
-            rt.memcpy_h2d(bufs[0], u8(dY), dY.nbytes)
-            rt.memcpy_h2d(bufs[1], u8(X), X.nbytes)
-            rt.memcpy_h2d(bufs[3], u8(dW), dW.nbytes)
+            rt.memcpy_h2d(bufs[0], nref.u8(dY), dY.nbytes)
+            rt.memcpy_h2d(bufs[1], nref.u8(X), X.nbytes)
+            rt.memcpy_h2d(bufs[3], nref.u8(dW), dW.nbytes)
             KernelLauncher(
                 hsaco=art.hsaco,
                 kernel_name=art.kernel_name,
@@ -731,10 +747,10 @@ def test_gpu_wgrad_matches_torch(shape, dtype):
                 config=LaunchConfig(grid=grid, block=block, fence=True),
             )
             synchronize_and_release(0)
-            rt.memcpy_d2h(u8(dW), bufs[3], dW.nbytes)
+            rt.memcpy_d2h(nref.u8(dW), bufs[3], dW.nbytes)
         finally:
             for b_ in bufs:
                 rt.free(b_)
-        assert torch.isfinite(dW).all(), spec.kernel_name()
-        rel = float((dW - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+        assert np.isfinite(dW).all(), spec.kernel_name()
+        rel = nref.rel_err(dW, want)
         assert rel < 1e-3, (spec.kernel_name(), rel)

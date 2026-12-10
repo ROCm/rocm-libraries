@@ -26,9 +26,6 @@ binaries with data only in the last row; it is not run on the CPU node.
 
 from __future__ import annotations
 
-import ctypes
-import importlib.util
-
 import numpy as np
 import pytest
 
@@ -43,6 +40,7 @@ from kernels.conv.direct_variants import (
     select_direct_kernel_builder,
     validate_direct_spec,
 )
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
 _RUN = 8
@@ -117,48 +115,70 @@ def test_run_load_model(shape):
     assert lost.tolist() == ([X.size - 1] if shape[3] % 2 else [])
 
 
-def test_stem_harness_error():
+def _stem_image(i, last=None):
+    """Image ``i`` of the stem data (fp16, uniform in [-1, 1]); ``last``
+    pins the image's last element."""
+    rng = np.random.default_rng(i)
+    X = (rng.random((1, 3, 299, 299), dtype=np.float32) * 2 - 1).astype(np.float16)
+    if last is not None:
+        X[0, -1, -1, -1] = last
+    return X
+
+
+def _stem_weights():
+    rng = np.random.default_rng(1 << 20)
+    return (rng.random((32, 3, 3, 3), dtype=np.float32) * 2 - 1).astype(np.float16)
+
+
+def _stem_conv(X, W):
+    return nref.conv_fwd(X.astype(np.float32), W.astype(np.float32), 2, acc=np.float32)
+
+
+@pytest.mark.parametrize(
+    "N, last, exceeds",
+    [(64, 0.99, True), (1, 0.05, False), (16, 0.05, False), (128, 0.05, False)],
+)
+def test_stem_harness_error(N, last, exceeds):
     """The fp16 3x3 stride-2 stem (C 3, K 32, 299 x 299) at N 64: losing X's
-    last element is the error the GPU verify reported for both binaries
-    (0.07749512791633606 against a bound of 0.05); at N 1 / 16 / 128 the same
-    loss stays under the bound. The fix restores the element."""
-    torch = pytest.importorskip("torch")
+    last element is the error a GPU verify reported for both binaries (a bound
+    of 0.05); the loss is one product of the element with a weight, over the
+    largest output of the batch, so it exceeds the bound for an element near
+    the top of the data range and stays under it for a small one. The fix
+    restores the element. Image ``i`` of the batch is seeded by ``i``; the
+    last image's last element is pinned."""
     from benchmarks.common.direct_kernel_sweep import DIRECT_VERIFY_TOL
 
     tol = DIRECT_VERIFY_TOL["fp16"]
-    for N, gpu in ((64, 0.07749512791633606), (1, None), (16, None), (128, None)):
-        g = torch.Generator().manual_seed(0)  # the harness's data
-        X = (torch.rand(N, 3, 299, 299, generator=g) * 2 - 1).to(torch.float16)
-        W = (torch.rand(32, 3, 3, 3, generator=g) * 2 - 1).to(torch.float16)
-        ref = torch.nn.functional.conv2d(X.float(), W.float(), stride=2)
-        top = ref.abs().max().clamp(min=1.0)
-        last = X[-1:, -1:, -2:]  # the last image's last two rows of its last plane
-        assert np.array_equal(_staged(last.float().numpy()), last.float().numpy())
-        old = _staged(last.float().numpy(), fix=False)
-        Xo = X.clone()
-        Xo[-1:, -1:, -2:] = torch.from_numpy(old).to(torch.float16)
-        out = torch.nn.functional.conv2d(Xo.float(), W.float(), stride=2)
-        rel = float((out.half().float() - ref).abs().max() / top)
-        if gpu is not None:
-            assert abs(rel - gpu) < 1e-6 and rel > tol, rel
-        else:
-            assert rel < tol, (N, rel)
+    W = _stem_weights()
+    top = 0.0
+    for i in range(N - 1):
+        top = max(top, float(np.abs(_stem_conv(_stem_image(i), W)).max()))
+    X = _stem_image(N - 1, last)
+    want = _stem_conv(X, W)
+    top = max(top, float(np.abs(want).max()), 1.0)
+    tail = X[:, -1:, -2:].astype(np.float32)  # the last plane's last two rows
+    assert np.array_equal(_staged(tail), tail)
+    old = _staged(tail, fix=False)
+    Xo = X.copy()
+    Xo[:, -1:, -2:] = old.astype(np.float16)
+    out = _stem_conv(Xo, W)
+    rel = float(np.abs(out.astype(np.float16).astype(np.float32) - want).max() / top)
+    assert (rel > tol) == exceeds, (N, rel)
 
 
 # The kernels' fix: the products of the lost element, added after the
 # epilogue by the workgroups that computed with it (fwd / dgrad: the outputs of
 # their tile; wgrad: their dW slice, the tiles of their split, the X element's
-# product with the dY element only once). Reference: torch, fp64.
+# product with the dY element only once). Reference: numpy, fp64.
 
 
 def _ref(direction, X, Wt, dY, S, P, D):
-    torch = pytest.importorskip("torch")
-    kw = dict(stride=S, padding=P, dilation=D)
+    """fp64 reference; ``S`` / ``P`` / ``D`` are scalars of both axes."""
     if direction == "fwd":
-        return torch.nn.functional.conv2d(X, Wt, **kw)
+        return nref.conv_fwd(X, Wt, S, P, D)
     if direction == "dgrad":
-        return torch.nn.grad.conv2d_input(X.shape, Wt, dY, **kw)
-    return torch.nn.grad.conv2d_weight(X, Wt.shape, dY, **kw)
+        return nref.conv_dgrad(dY, Wt, X.shape, S, P, D)
+    return nref.conv_wgrad(X, dY, Wt.shape, S, P, D)
 
 
 def _tdiv(a, b):
@@ -167,8 +187,8 @@ def _tdiv(a, b):
 
 
 def _lost(t):
-    out = t.clone()
-    out.view(-1)[-1] = 0
+    out = t.copy()
+    out.flat[-1] = 0
     return out
 
 
@@ -192,15 +212,14 @@ def test_lost_element_fix_model(shape):
     the per-workgroup fix of the kernels equals the reference; the kernels'
     uniform gate (tile against the window of the element's outputs, split
     against the window's tiles) admits every workgroup that has a product."""
-    torch = pytest.importorskip("torch")
     N, C, K, H, W, KH, KW, S, P, D, TI, TJ = shape
-    g = torch.Generator().manual_seed(1)
-    X = torch.rand(N, C, H, W, generator=g, dtype=torch.float64) - 0.5
-    Wt = torch.rand(K, C, KH, KW, generator=g, dtype=torch.float64) - 0.5
+    rng = np.random.default_rng(1)
+    X = rng.random((N, C, H, W)) - 0.5
+    Wt = rng.random((K, C, KH, KW)) - 0.5
     Ho = (H + 2 * P - D * (KH - 1) - 1) // S + 1
     Wo = (W + 2 * P - D * (KW - 1) - 1) // S + 1
-    dY = torch.rand(N, K, Ho, Wo, generator=g, dtype=torch.float64) - 0.5
-    x_l, dy_l = X.view(-1)[-1], dY.view(-1)[-1]
+    dY = rng.random((N, K, Ho, Wo)) - 0.5
+    x_l, dy_l = X.flat[-1], dY.flat[-1]
 
     # fwd: Y[N-1, k, ho, wo] += X_last * W[k, C-1, r, s], per output tile.
     Y = _ref("fwd", _lost(X), Wt, dY, S, P, D)
@@ -220,7 +239,7 @@ def test_lost_element_fix_model(shape):
                         continue
                     assert gate
                     Y[N - 1, :, hn // S, wn // S] += x_l * Wt[:, C - 1, r, s]
-    assert torch.allclose(Y, _ref("fwd", X, Wt, dY, S, P, D))
+    assert np.allclose(Y, _ref("fwd", X, Wt, dY, S, P, D))
 
     # dgrad: dX[N-1, c, h, w] += dY_last * W[K-1, c, r, s], per dX tile in
     # phase-grid units (h // S, w // S).
@@ -240,7 +259,7 @@ def test_lost_element_fix_model(shape):
                     if 0 <= w < W and j0 <= w // S < j0 + TJ:
                         assert gate
                         dX[N - 1, :, h, w] += dy_l * Wt[K - 1, :, r, s]
-    assert torch.allclose(dX, _ref("dgrad", X, Wt, dY, S, P, D))
+    assert np.allclose(dX, _ref("dgrad", X, Wt, dY, S, P, D))
 
     # wgrad: both lost; the spatial tiles of image-major order split over
     # three workgroups; filter rows in two groups where KH allows.
@@ -293,7 +312,7 @@ def test_lost_element_fix_model(shape):
                             continue  # in the X fix already
                         dW[K - 1, c, r, s] += dy_l * X[N - 1, c, h, w]
     ref = _ref("wgrad", X, Wt, dY, S, P, D)
-    assert torch.allclose(dW, ref)
+    assert np.allclose(dW, ref)
 
 
 # ---------------------------------------------------------------------------
@@ -486,8 +505,6 @@ def test_corpus_shapes_select(row):
 # GPU (gfx950): w_tail binaries with data only in the buffers' last row
 # ---------------------------------------------------------------------------
 
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
-
 
 def _gpu_skip() -> str:
     from rocke.runtime.hip_module import get_device_arch
@@ -495,8 +512,6 @@ def _gpu_skip() -> str:
     arch = get_device_arch(0)
     if not arch:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if arch != _ARCH:
         return f"needs {_ARCH} (got {arch!r})"
     return ""
@@ -514,27 +529,16 @@ _GPU_CASES = (
 )
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
-
-
 def _tail_only(t):
     """``t`` zeroed but the last row of the last plane of the last image."""
-    out = torch_mod().zeros_like(t)
+    out = np.zeros_like(t)
     out[-1, -1, -1] = t[-1, -1, -1]
     return out
 
 
-def torch_mod():
-    import torch
-
-    return torch
-
-
 def _run(variant, spec, a, b_):
-    """Launch ``spec`` on host tensors: fwd (X, W), dgrad (dY, W), wgrad
-    (X, dY); returns the output."""
-    torch = torch_mod()
+    """Launch ``spec`` on host device-dtype arrays: fwd (X, W), dgrad (dY, W),
+    wgrad (X, dY); returns the output as fp32."""
     from rocke import compile_kernel
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import Runtime
@@ -553,21 +557,23 @@ def _run(variant, spec, a, b_):
     art = compile_kernel(select_direct_kernel_builder(variant, spec, _ARCH), arch=_ARCH)
     if variant == DIRECT_NCHW_WGRAD:
         ins = (b_, a)  # dY, X
-        out = torch.zeros(p.kpg, p.cpg, p.KH, p.KW, dtype=a.dtype)
+        out = np.zeros((p.kpg, p.cpg, p.KH, p.KW), a.dtype)
         sig = direct_nchw_wgrad_signature(spec)
     elif variant == DIRECT_NCHW_DGRAD:
-        ins = (a, repack_weights_cyxk(b_, spec.weight_k_align))
-        out = torch.zeros(p.N, p.cpg, p.H, p.W, dtype=a.dtype)
+        wk = repack_weights_cyxk(nref.tensor_like(b_), spec.weight_k_align)
+        ins = (a, np.ascontiguousarray(wk))
+        out = np.zeros((p.N, p.cpg, p.H, p.W), a.dtype)
         sig = conv_direct_args_signature(p.dtype)
     else:
-        ins = (a, repack_weights_krsc(b_, spec.weight_c_align))
-        out = torch.zeros(p.N, p.kpg, p.Ho, p.Wo, dtype=a.dtype)
+        wk = repack_weights_krsc(nref.tensor_like(b_), spec.weight_c_align)
+        ins = (a, np.ascontiguousarray(wk))
+        out = np.zeros((p.N, p.kpg, p.Ho, p.Wo), a.dtype)
         sig = conv_direct_args_signature(p.dtype)
     rt = Runtime()
     bufs = [rt.alloc(t.nbytes) for t in (*ins, out)]
     try:
         for buf, t in zip(bufs, (*ins, out)):
-            rt.memcpy_h2d(buf, _u8(t), t.nbytes)
+            rt.memcpy_h2d(buf, nref.u8(t), t.nbytes)
         kl = KernelLauncher(hsaco=art.hsaco, kernel_name=art.kernel_name, signature=sig)
         if variant == DIRECT_NCHW_WGRAD:
             vals = direct_nchw_wgrad_launch_values(
@@ -585,42 +591,63 @@ def _run(variant, spec, a, b_):
             )
             grid, block = spec.grid(), spec.threads_per_block
         kl(vals, config=LaunchConfig(grid=grid, block=(block, 1, 1), fence=True))
-        res = torch.empty_like(out)
-        rt.memcpy_d2h(_u8(res), bufs[2], out.nbytes)
+        res = np.empty_like(out)
+        rt.memcpy_d2h(nref.u8(res), bufs[2], out.nbytes)
     finally:
         for buf in bufs:
             rt.free(buf)
         synchronize_and_release(0)
-    return res.float()
+    return nref.from_device(res, p.dtype)
+
+
+def _gpu_data(case, dtype):
+    """``(p, datas, ref)``: the problem, the operand pairs (device dtype) and
+    the fp64 reference of one operand pair."""
+    variant, key, (N, C, K, H, W) = _GPU_CASES[case]
+    p = _p(N, C, K, H, W, KH=key[0], KW=key[1], P=key[2], s=key[4], dtype=dtype)
+    X, _ = nref.device_array(nref.seeded_uniform((N, C, H, W)), dtype)
+    Wt, _ = nref.device_array(nref.seeded_uniform((K, C, key[0], key[1]), 1), dtype)
+    dY, _ = nref.device_array(nref.seeded_uniform((N, K, p.Ho, p.Wo), 2), dtype)
+    kw = dict(stride=key[4], pad=(key[2], key[3]))
+
+    def f32(t):
+        return nref.from_device(t, dtype)
+
+    if variant == DIRECT_NCHW_FWD:
+        datas = [(X, Wt), (_tail_only(X), Wt)]
+        ref = lambda a, b_: nref.conv_fwd(f32(a), f32(b_), **kw)  # noqa: E731
+    elif variant == DIRECT_NCHW_DGRAD:
+        datas = [(dY, Wt), (_tail_only(dY), Wt)]
+        ref = lambda a, b_: nref.conv_dgrad(  # noqa: E731
+            f32(a), f32(b_), X.shape, **kw
+        )
+    else:
+        datas = [(X, dY), (_tail_only(X), dY), (X, _tail_only(dY))]
+        ref = lambda a, b_: nref.conv_wgrad(  # noqa: E731
+            f32(a), f32(b_), Wt.shape, **kw
+        )
+    return p, datas, ref
+
+
+@pytest.mark.parametrize("dtype", ("fp16", "bf16"))
+@pytest.mark.parametrize("case", range(len(_GPU_CASES)))
+def test_gpu_inputs_build_on_cpu(dtype, case):
+    p, datas, ref = _gpu_data(case, dtype)
+    assert len(datas) in (2, 3)
+    for a, b_ in datas:
+        want = ref(a, b_)
+        assert np.isfinite(want).all() and want.size
+    # The tail-only operand keeps exactly the last row of its last plane.
+    nz = nref.from_device(datas[1][0], dtype) != 0
+    assert not nz[:-1].any() and not nz[-1, :-1].any() and not nz[-1, -1, :-1].any()
 
 
 @pytest.mark.skipif(bool(_gpu_skip()), reason=_gpu_skip() or "gpu")
 @pytest.mark.parametrize("dtype", ("fp16", "bf16"))
 @pytest.mark.parametrize("case", range(len(_GPU_CASES)))
 def test_gpu_tail_rows(dtype, case):
-    torch = torch_mod()
-    variant, key, (N, C, K, H, W) = _GPU_CASES[case]
-    p = _p(N, C, K, H, W, KH=key[0], KW=key[1], P=key[2], s=key[4], dtype=dtype)
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    X = torch.empty(N, C, H, W).uniform_(-1, 1).to(td)
-    Wt = torch.empty(K, C, key[0], key[1]).uniform_(-1, 1).to(td)
-    dY = torch.empty(N, K, p.Ho, p.Wo).uniform_(-1, 1).to(td)
-    conv = torch.nn.functional.conv2d
-    pad = (key[2], key[3])
-    if variant == DIRECT_NCHW_FWD:
-        datas = [(X, Wt), (_tail_only(X), Wt)]
-        ref = lambda a, b_: conv(a.float(), b_.float(), stride=key[4], padding=pad)
-    elif variant == DIRECT_NCHW_DGRAD:
-        datas = [(dY, Wt), (_tail_only(dY), Wt)]
-        ref = lambda a, b_: torch.nn.grad.conv2d_input(
-            X.shape, b_.float(), a.float(), stride=key[4], padding=pad
-        )
-    else:
-        datas = [(X, dY), (_tail_only(X), dY), (X, _tail_only(dY))]
-        ref = lambda a, b_: torch.nn.grad.conv2d_weight(
-            a.float(), Wt.shape, b_.float(), stride=key[4], padding=pad
-        )
+    variant, key, _ = _GPU_CASES[case]
+    p, datas, ref = _gpu_data(case, dtype)
     n = 0
     for knobs in daj._knob_grid(variant, _ARCH, dtype, _caps(variant, key)):
         if not knobs.get("w_tail"):
@@ -630,7 +657,7 @@ def test_gpu_tail_rows(dtype, case):
             continue
         for a, b_ in datas:
             out, r = _run(variant, spec, a, b_), ref(a, b_)
-            rel = float((out - r).abs().max() / r.abs().max().clamp(min=1.0))
-            assert torch.isfinite(out).all() and rel < 5e-2, (knobs, rel)
+            rel = nref.rel_err(out, r)
+            assert np.isfinite(out).all() and rel < 5e-2, (knobs, rel)
         n += 1
     assert n, (variant, key)

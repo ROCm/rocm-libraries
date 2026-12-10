@@ -43,6 +43,7 @@ from kernels.conv.direct_variants import (
     PER_AXIS_PAD_VARIANTS,
     direct_spec_for_problem,
 )
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
 _VARIANTS = (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD, DIRECT_NCHW_WGRAD)
@@ -452,7 +453,7 @@ def test_aot_count_delta():
 
 
 def test_front_end():
-    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
 
     one_d = (
         "convfp16 -n 16 -c 256 -k 256 -H 1 -W 1600 -y 1 -x 11 -p 0 -q 25 -u 1 -v 1 "

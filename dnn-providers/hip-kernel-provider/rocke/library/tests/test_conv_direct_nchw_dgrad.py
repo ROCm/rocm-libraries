@@ -26,7 +26,10 @@ import importlib.util
 import unittest
 from dataclasses import replace
 
+import numpy as np
+
 from rocke.runtime.hip_module import get_device_arch
+from tests import _nchw_conv_ref as nref
 
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 if _HAS_TORCH:
@@ -340,13 +343,13 @@ class TestDgradNchwCMaskHost(unittest.TestCase):
             self.assertNotIn(ir(aligned), irs)
             self.assertEqual(aligned.weight_k_align, 1)
 
-    @unittest.skipUnless(_HAS_TORCH, "torch not importable")
     def test_repack_pads_channels_with_zeros(self):
-        W = torch.arange(3 * 2 * 3 * 3, dtype=torch.float32).reshape(3, 2, 3, 3)
+        W = nref.tensor_like(np.arange(3 * 2 * 3 * 3, dtype=np.float32))
+        W = W.reshape(3, 2, 3, 3)
         out = repack_weights_cyxk(W, 8)
         self.assertEqual(tuple(out.shape), (2, 3, 3, 8))
-        self.assertTrue(torch.equal(out[..., :3], repack_weights_cyxk(W)))
-        self.assertEqual(float(out[..., 3:].abs().sum()), 0.0)
+        self.assertTrue(np.array_equal(out[..., :3], repack_weights_cyxk(W)))
+        self.assertEqual(float(np.abs(out[..., 3:]).sum()), 0.0)
 
 
 def _gproblem(N, H, W, G, cpg, kpg, stride=1, dtype="fp16"):
@@ -417,17 +420,15 @@ class TestDgradNchwGroupedHost(unittest.TestCase):
             )
             self.assertNotIn(ir(dense), irs)
 
-    @unittest.skipUnless(_HAS_TORCH, "torch not importable")
     def test_grouped_repack_is_per_group(self):
         G, kpg, cpg = 3, 4, 2
-        W = torch.arange(G * kpg * cpg * 9, dtype=torch.float32).reshape(
-            G * kpg, cpg, 3, 3
-        )
+        W = nref.tensor_like(np.arange(G * kpg * cpg * 9, dtype=np.float32))
+        W = W.reshape(G * kpg, cpg, 3, 3)
         out = repack_weights_cyxk(W, 8, groups=G)
         self.assertEqual(tuple(out.shape), (G * cpg, 3, 3, 8))
         for g in range(G):
             ref = repack_weights_cyxk(W[g * kpg : (g + 1) * kpg], 8)
-            self.assertTrue(torch.equal(out[g * cpg : (g + 1) * cpg], ref), g)
+            self.assertTrue(np.array_equal(out[g * cpg : (g + 1) * cpg], ref), g)
 
 
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")

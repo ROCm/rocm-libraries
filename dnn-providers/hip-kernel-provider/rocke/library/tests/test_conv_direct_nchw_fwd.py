@@ -28,7 +28,10 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
+
 from rocke.runtime.hip_module import get_device_arch
+from tests import _nchw_conv_ref as nref
 
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 if _HAS_TORCH:
@@ -410,14 +413,14 @@ class TestFwdNchwCMaskHost(unittest.TestCase):
             self.assertNotIn(ir(aligned), irs)
             self.assertEqual(aligned.weight_c_align, 1)
 
-    @unittest.skipUnless(_HAS_TORCH, "torch not importable")
     def test_repack_pads_channels_with_zeros(self):
-        W = torch.arange(2 * 3 * 3 * 3, dtype=torch.float32).reshape(2, 3, 3, 3)
+        W = nref.tensor_like(np.arange(2 * 3 * 3 * 3, dtype=np.float32))
+        W = W.reshape(2, 3, 3, 3)
         out = repack_weights_krsc(W, 8)
         self.assertEqual(tuple(out.shape), (2, 3, 3, 8))
-        self.assertTrue(torch.equal(out[..., :3], repack_weights_krsc(W)))
-        self.assertEqual(float(out[..., 3:].abs().sum()), 0.0)
-        self.assertTrue(out.is_contiguous())
+        self.assertTrue(np.array_equal(out[..., :3], repack_weights_krsc(W)))
+        self.assertEqual(float(np.abs(out[..., 3:]).sum()), 0.0)
+        self.assertTrue(out.flags["C_CONTIGUOUS"])
 
 
 class _FakeCache:

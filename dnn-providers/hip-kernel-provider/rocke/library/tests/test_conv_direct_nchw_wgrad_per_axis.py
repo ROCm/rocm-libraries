@@ -17,13 +17,10 @@ w_tail zeroing, read from a flat plane so a wrong run reads a neighbouring
 row) and of the tap reads against a reference per-axis padded, strided
 convolution, refusals, names, the AOT rows, IR shape invariance, selection of
 the corpus shapes and the front end. The GPU class (skipped without a gfx950)
-checks the knobs against torch; it is not run on the CPU node.
+checks the knobs against a numpy reference; it is not run on the CPU node.
 """
 
 from __future__ import annotations
-
-import ctypes
-import importlib.util
 
 import numpy as np
 import pytest
@@ -41,6 +38,7 @@ from kernels.conv.direct_variants import (
     select_direct_kernel_builder,
     validate_direct_spec,
 )
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
 _V = DIRECT_NCHW_WGRAD
@@ -423,7 +421,7 @@ def test_corpus_shapes_select(key):
 
 
 def test_front_end():
-    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
 
     def cmd(**kw):
         a = dict(n=16, c=64, k=64, H=1, W=1600, y=1, x=7, p=0, q=3, u=1, v=1, g=1)
@@ -450,23 +448,20 @@ def test_front_end():
         parse_miopen_cmd_direct(cmd(H=8, W=64, v=2))
 
 
-def test_torch_reference_of_the_1d_fold():
+def test_reference_of_the_1d_fold():
     """The harness reference takes the row's (1, 2) stride; on a 1-D row it
     equals the folded (2, 2) problem's."""
-    torch = pytest.importorskip("torch")
-    X = torch.randn(2, 4, 1, 64, dtype=torch.float64)
-    dY = torch.randn(2, 3, 1, 32, dtype=torch.float64)
-    kw = dict(padding=(0, 1))
-    a = torch.nn.grad.conv2d_weight(X, (3, 4, 1, 4), dY, stride=(1, 2), **kw)
-    b = torch.nn.grad.conv2d_weight(X, (3, 4, 1, 4), dY, stride=(2, 2), **kw)
-    assert torch.allclose(a, b)
+    X = nref.seeded_uniform((2, 4, 1, 64), 0).astype(np.float64)
+    dY = nref.seeded_uniform((2, 3, 1, 32), 1).astype(np.float64)
+    a = nref.conv_wgrad(X, dY, (3, 4, 1, 4), stride=(1, 2), pad=(0, 1))
+    b = nref.conv_wgrad(X, dY, (3, 4, 1, 4), stride=(2, 2), pad=(0, 1))
+    assert a.shape == (3, 4, 1, 4) and np.abs(a).max() > 0
+    assert np.allclose(a, b)
 
 
 # ---------------------------------------------------------------------------
-# GPU (gfx950): the per-axis knobs against torch (not run on the CPU node)
+# GPU (gfx950): the per-axis knobs against a numpy reference
 # ---------------------------------------------------------------------------
-
-_HAS_TORCH = importlib.util.find_spec("torch") is not None
 
 
 def _gpu_skip() -> str:
@@ -475,8 +470,6 @@ def _gpu_skip() -> str:
     arch = get_device_arch(0)
     if not arch:
         return "no ROCm GPU detected"
-    if not _HAS_TORCH:
-        return "torch not importable"
     if arch != _ARCH:
         return f"needs {_ARCH} (got {arch!r})"
     return ""
@@ -497,14 +490,37 @@ _GPU_CASES = (
 )
 
 
-def _u8(t):
-    return (ctypes.c_uint8 * t.nbytes).from_address(t.data_ptr())
+def _gpu_data(key, shape, dtype):
+    """``(p, X, dY, dW_ref)``: the corpus problem, device-dtype X / dY and the
+    fp64 reference weight gradient."""
+    p = _corpus_problem(key, shape, dtype)
+    X, x32 = nref.device_array(nref.seeded_uniform((p.N, p.cpg, p.H, p.W)), dtype)
+    dY, dy32 = nref.device_array(
+        nref.seeded_uniform((p.N, p.kpg, p.Ho, p.Wo), 1), dtype
+    )
+    stride = (1, key[4]) if p.H == 1 else key[4]
+    want = nref.conv_wgrad(
+        x32,
+        dy32,
+        (p.kpg, p.cpg, p.KH, p.KW),
+        stride=stride,
+        pad=(p.PAD, p.PAD_W),
+    )
+    return p, X, dY, want
+
+
+@pytest.mark.parametrize("dtype", ("fp16", "bf16"))
+@pytest.mark.parametrize("case", range(len(_GPU_CASES)))
+def test_gpu_inputs_build_on_cpu(dtype, case):
+    key, shape = _GPU_CASES[case]
+    p, X, dY, want = _gpu_data(key, shape, dtype)
+    assert want.shape == (p.kpg, p.cpg, p.KH, p.KW) and np.isfinite(want).all()
+    assert X.shape == (p.N, p.cpg, p.H, p.W) and dY.shape[:2] == (p.N, p.kpg)
 
 
 @pytest.mark.skipif(bool(_gpu_skip()), reason=_gpu_skip() or "gpu")
 @pytest.mark.parametrize("dtype", ("fp16", "bf16"))
 def test_gpu_per_axis_knobs(dtype):
-    import torch
     from rocke import compile_kernel
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import Runtime
@@ -515,20 +531,8 @@ def test_gpu_per_axis_knobs(dtype):
         direct_nchw_wgrad_signature,
     )
 
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
     for key, shape in _GPU_CASES:
-        p = _corpus_problem(key, shape, dtype)
-        torch.manual_seed(0)
-        X = torch.empty(p.N, p.cpg, p.H, p.W).uniform_(-1, 1).to(td)
-        dY = torch.empty(p.N, p.kpg, p.Ho, p.Wo).uniform_(-1, 1).to(td)
-        stride = (1, key[4]) if p.H == 1 else key[4]
-        ref = torch.nn.grad.conv2d_weight(
-            X.float(),
-            (p.kpg, p.cpg, p.KH, p.KW),
-            dY.float(),
-            stride=stride,
-            padding=(p.PAD, p.PAD_W),
-        )
+        p, X, dY, want = _gpu_data(key, shape, dtype)
         n = 0
         for knobs in daj._knob_grid(_V, _ARCH, dtype, _caps(key)):
             spec, _ = direct_spec_for_problem(_V, p, knobs, _ARCH)
@@ -538,11 +542,11 @@ def test_gpu_per_axis_knobs(dtype):
                 select_direct_kernel_builder(_V, spec, _ARCH), arch=_ARCH
             )
             rt = Runtime()
-            O = torch.zeros(p.kpg, p.cpg, p.KH, p.KW, dtype=td)
+            O = np.zeros((p.kpg, p.cpg, p.KH, p.KW), X.dtype)
             bufs = [rt.alloc(t.nbytes) for t in (dY, X, O)]
             try:
                 for b_, t in zip(bufs, (dY, X, O)):
-                    rt.memcpy_h2d(b_, _u8(t), t.nbytes)
+                    rt.memcpy_h2d(b_, nref.u8(t), t.nbytes)
                 kl = KernelLauncher(
                     hsaco=art.hsaco,
                     kernel_name=art.kernel_name,
@@ -555,15 +559,14 @@ def test_gpu_per_axis_knobs(dtype):
                     grid=spec.launch_grid(1), block=(spec.threads, 1, 1), fence=True
                 )
                 kl(vals, config=cfg)
-                out = torch.empty_like(O)
-                rt.memcpy_d2h(_u8(out), bufs[2], O.nbytes)
+                out = np.empty_like(O)
+                rt.memcpy_d2h(nref.u8(out), bufs[2], O.nbytes)
             finally:
                 for b_ in bufs:
                     rt.free(b_)
                 synchronize_and_release(0)
-            out = out.float()
-            assert torch.isfinite(out).all(), (key, shape, knobs)
-            rel = float((out - ref).abs().max() / ref.abs().max().clamp(min=1.0))
+            rel = nref.rel_err(nref.from_device(out, dtype), want)
+            assert np.isfinite(rel), (key, shape, knobs)
             assert rel < 5e-2, (key, shape, knobs, rel)
             n += 1
         assert n, (key, shape)

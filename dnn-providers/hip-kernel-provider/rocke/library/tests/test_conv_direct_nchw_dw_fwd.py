@@ -33,8 +33,10 @@ from kernels.conv.direct_variants import (
     validate_direct_spec,
     variant_layout,
 )
+from tests import _nchw_conv_ref as nref
 
 _ARCH = "gfx950"
+_TOL = {"fp16": 5e-3, "bf16": 1.5e-2}
 
 
 def _problem(**kw) -> DirectConvProblem:
@@ -370,7 +372,7 @@ def test_selection():
 
 
 def test_front_end_takes_depthwise_column_padding():
-    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+    parse_miopen_cmd_direct = nref.import_parse_miopen_cmd_direct()
 
     p, dt, _ = parse_miopen_cmd_direct(
         "convbfp16 -F 1 -n 16 -c 80 -k 80 -H 1 -W 200 -y 1 -x 31 -p 0 -q 15 "
@@ -402,68 +404,71 @@ def test_read_conflict_model_picks_a_free_stride():
 
 
 # ---------------------------------------------------------------------------
-# GPU (gfx950): Y against torch's depthwise conv2d. Reuses the native-NCHW
-# forward test's launcher (same direct-conv ABI).
+# GPU (gfx950): Y against a numpy depthwise reference. Reuses the numpy
+# launcher of the shared NCHW helpers (same direct-conv ABI).
 # ---------------------------------------------------------------------------
 
 
 def _gpu_skip_reason() -> str:
-    import importlib.util
-
     from rocke.runtime.hip_module import get_device_arch
 
-    if importlib.util.find_spec("torch") is None:
-        return "torch not importable"
     arch = get_device_arch(0)
+    if not arch:
+        return "no ROCm GPU detected"
     if arch != _ARCH:
         return f"needs a {_ARCH} GPU (got {arch!r})"
     return ""
 
 
+_GPU_SHAPES = [
+    dict(N=2, H=30, W=30, groups=96),
+    dict(N=1, H=7, W=7, groups=200, KH=7, KW=7, PAD=3),
+    dict(N=3, H=33, W=45, groups=40, KH=5, KW=5, PAD=2, stride=2),
+    dict(N=2, H=1, W=200, groups=80, KH=1, KW=31, PAD=0, pad_w=15),
+]
+
+
+def _gpu_inputs(p: DirectConvProblem, dtype: str):
+    """Device arrays X (NCHW), W (C, 1, KH, KW) and the fp64 reference Y."""
+    X, x32 = nref.device_array(nref.seeded_uniform((p.N, p.total_c, p.H, p.W)), dtype)
+    W, w32 = nref.device_array(
+        nref.seeded_uniform((p.total_c, 1, p.KH, p.KW), 1), dtype
+    )
+    y = nref.conv_fwd(x32, w32, stride=p.stride, pad=(p.PAD, p.PAD_W), groups=p.groups)
+    return X, W, y
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("shape", _GPU_SHAPES)
+def test_gpu_inputs_build_on_cpu(shape, dtype):
+    p = _problem(dtype=dtype, **shape)
+    X, W, y = _gpu_inputs(p, dtype)
+    assert y.shape == (p.N, p.total_c, p.Ho, p.Wo) and np.isfinite(y).all()
+    assert X.shape == (p.N, p.total_c, p.H, p.W) and W.shape[0] == p.total_c
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
-@pytest.mark.parametrize(
-    "shape",
-    [
-        dict(N=2, H=30, W=30, groups=96),
-        dict(N=1, H=7, W=7, groups=200, KH=7, KW=7, PAD=3),
-        dict(N=3, H=33, W=45, groups=40, KH=5, KW=5, PAD=2, stride=2),
-        dict(N=2, H=1, W=200, groups=80, KH=1, KW=31, PAD=0, pad_w=15),
-    ],
-)
-def test_gpu_matches_torch(shape, dtype):
+@pytest.mark.parametrize("shape", _GPU_SHAPES)
+def test_gpu_matches_reference(shape, dtype):
     why = _gpu_skip_reason()
     if why:
         pytest.skip(why)
-    import torch
-
     from rocke import compile_kernel
-    from tests.test_conv_direct_nchw_fwd import TOL, _launch, _rel
 
     p = _problem(dtype=dtype, **shape)
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    X = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td).uniform_(-1.0, 1.0)
-    W = torch.empty(p.total_c, 1, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
-    ref = torch.nn.functional.conv2d(
-        X.float(),
-        W.float(),
-        stride=p.stride,
-        padding=(p.PAD, p.PAD_W),
-        groups=p.groups,
-    )
+    X, W, y = _gpu_inputs(p, dtype)
     for knobs in daj._nchw_dw_knobs(None):
         spec = make_direct_spec(DIRECT_NCHW_DW_FWD, p, knobs, 64)
         art = compile_kernel(dw.build_direct_conv_nchw_dw_fwd(spec, _ARCH), arch=_ARCH)
-        out = _launch(
+        out = nref.launch_direct(
             art,
             p,
             spec.threads_per_block,
             spec.grid(),
             X,
-            W.contiguous(),
-            (p.N, p.total_c, p.Ho, p.Wo),
-            td,
+            W,
+            nref.nan_fill(y.shape, dtype),
         )
-        ok, rel = _rel(out, ref, dtype)
-        assert ok, (spec.kernel_name(), rel, TOL[dtype])
+        rel = nref.rel_err(nref.from_device(out, dtype), y)
+        assert rel < _TOL[dtype], (spec.kernel_name(), rel, _TOL[dtype])
