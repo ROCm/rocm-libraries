@@ -1844,14 +1844,28 @@ struct FmhaFwdKernel
 #else
         constexpr bool kEnableXcdCausal = false;
 #endif
-        const auto tile = MapFmhaFwdWorkgroup<kHasMask,
-                                              kEnableHeadMajor,
-                                              kEnableBatchCausal,
-                                              kEnablePaired,
-                                              kEnableXcdCausal,
-                                              kEnableGlobalCausal,
-                                              kMergeNumHeadGroupsSeqLenQ>(
-            features, grid, block, CK_TILE_XCD_REMAP_NUM_XCDS, kargs.nhead_ratio_qk);
+        index_t seqlen_k           = 0;
+        index_t kv_bytes_per_token = 0;
+        if constexpr(kEnableGlobalCausal && !kMergeNumHeadGroupsSeqLenQ)
+        {
+            seqlen_k           = kargs.seqlen_k;
+            kv_bytes_per_token = kargs.hdim_q * static_cast<index_t>(sizeof(KDataType)) +
+                                 kargs.hdim_v * static_cast<index_t>(sizeof(VDataType));
+        }
+        const auto tile =
+            MapFmhaFwdWorkgroup<kHasMask,
+                                kEnableHeadMajor,
+                                kEnableBatchCausal,
+                                kEnablePaired,
+                                kEnableXcdCausal,
+                                kEnableGlobalCausal,
+                                kMergeNumHeadGroupsSeqLenQ>(features,
+                                                            grid,
+                                                            block,
+                                                            CK_TILE_XCD_REMAP_NUM_XCDS,
+                                                            kargs.nhead_ratio_qk,
+                                                            seqlen_k,
+                                                            kv_bytes_per_token);
         return ck_tile::make_tuple(tile.q_tile, tile.v_tile, tile.head, tile.batch);
     }
 

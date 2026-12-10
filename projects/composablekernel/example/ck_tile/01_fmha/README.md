@@ -109,9 +109,11 @@ causal attention with one V tile and no dropout, including top-left/bottom-right
 finite left windows with right window 0, `qr_tdm` and sched D64/D128 visit the
 longest Q tile across heads within each batch first, subject to the grouped XCD
 path described below. `qr_tdm_fp8_sched` visits the longest Q tile across all
-batches and heads first (`GlobalCausal`) when `BH <= 512`, `nQ <= 2`, total
-workgroups `<= 8192`, merged-head (`packgqa`) decode is active, or `Path::BhsdXcd`
-is unavailable (varlen or `num_xcds == 0`), and falls through to `Path::BhsdXcd`
+batches and heads first (`GlobalCausal`) when `BH <= 512`, `nQ <= 2`, unique
+K+V footprint `(BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v
+* sizeof(V)) <= 256 MiB`, merged-head (`packgqa`) decode is active, or
+`Path::BhsdXcd` is unavailable (varlen or `num_xcds == 0`), and falls through to
+`Path::BhsdXcd`
 on larger uniform multi-Q-tile grids to avoid cross-rank K/V cache eviction.
 `qr_tdm_pingpong` and sched D192 keep the existing head-major XCD remap; group
 mode does not enter these batch-mode causal orders. The XCC

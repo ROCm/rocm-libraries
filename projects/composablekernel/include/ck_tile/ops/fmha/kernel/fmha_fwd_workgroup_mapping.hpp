@@ -73,18 +73,17 @@ struct FmhaFwdXcdCausalConfig
 };
 
 // Measured working-set thresholds for qr_tdm_fp8_sched GlobalCausal on 256-CU,
-// 8-XCD gfx1250 (256 MB MALL). Sweeping all (batch, head) streams at each Q rank
+// 8-XCD gfx1250 (256 MiB MALL). Sweeping all (batch, head) streams at each Q rank
 // evicts K/V before the next Q rank returns once BH > kMaxBh, nQ > kMaxQTiles,
-// and BH * nQ > kMaxTotalWorkgroups (~256 MB K+V at D128 FP8 with M0=128:
-// 8192 * 32 KB). Revalidate before extrapolating to 96-CU partitions or gfx1251.
+// and the unique K+V footprint exceeds kMaxKvBytes:
+//   (BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v * sizeof(V)) > kMaxKvBytes.
+// Revalidate before extrapolating to 96-CU partitions or gfx1251.
 struct FmhaFwdGlobalCausalConfig
 {
-    static constexpr index_t kMaxBh               = 512;
-    static constexpr index_t kMaxQTiles           = 2;
-    static constexpr uint64_t kMaxTotalWorkgroups = 8192;
-    static_assert(kMaxBh > 0 && kMaxQTiles > 0);
-    static_assert(kMaxTotalWorkgroups >=
-                  static_cast<uint64_t>(kMaxBh) * static_cast<uint64_t>(kMaxQTiles));
+    static constexpr index_t kMaxBh       = 512;
+    static constexpr index_t kMaxQTiles   = 2;
+    static constexpr uint64_t kMaxKvBytes = uint64_t{256} * 1024 * 1024;
+    static_assert(kMaxBh > 0 && kMaxQTiles > 0 && kMaxKvBytes > 0);
 };
 
 struct FmhaFwdPairedPartition
@@ -227,7 +226,9 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                     const FmhaFwdWorkgroupGrid& grid,
                     const FmhaFwdWorkgroup& block,
                     index_t num_xcds,
-                    index_t nhead_ratio_qk = 1)
+                    index_t nhead_ratio_qk     = 1,
+                    index_t seqlen_k           = 0,
+                    index_t kv_bytes_per_token = 0)
 {
     if constexpr(HasMask && EnableHeadMajor && EnableGlobalCausal)
     {
@@ -250,11 +251,15 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                 using Config                = FmhaFwdGlobalCausalConfig;
                 const bool can_use_bhsd_xcd = num_xcds > 0 && features.uniform_lengths;
                 const index_t num_bh        = grid.num_heads * grid.num_batches;
-                const uint64_t total_wgs =
-                    static_cast<uint64_t>(num_bh) * static_cast<uint64_t>(grid.num_qv_tiles);
+                const uint64_t kv_bytes =
+                    static_cast<uint64_t>(num_bh) *
+                    static_cast<uint64_t>(seqlen_k > 0 ? seqlen_k : 0) *
+                    static_cast<uint64_t>(kv_bytes_per_token > 0 ? kv_bytes_per_token : 0);
+                const uint64_t max_kv_bytes =
+                    Config::kMaxKvBytes *
+                    static_cast<uint64_t>(nhead_ratio_qk > 0 ? nhead_ratio_qk : 1);
                 if(!can_use_bhsd_xcd || num_bh <= Config::kMaxBh ||
-                   grid.num_qv_tiles <= Config::kMaxQTiles ||
-                   total_wgs <= Config::kMaxTotalWorkgroups)
+                   grid.num_qv_tiles <= Config::kMaxQTiles || kv_bytes <= max_kv_bytes)
                 {
                     return FmhaFwdBroadcastTileIndex(MapFmhaFwdGlobalCausalWorkgroup(grid, block));
                 }
