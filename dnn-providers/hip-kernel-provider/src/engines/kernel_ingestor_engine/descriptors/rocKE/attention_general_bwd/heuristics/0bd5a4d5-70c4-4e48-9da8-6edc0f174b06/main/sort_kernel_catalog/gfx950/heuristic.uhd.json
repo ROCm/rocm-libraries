@@ -44,7 +44,16 @@
         "revision": "1.0"
       }
     ],
-    "feature_semantics_revision": 1
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "feature_semantics_revision",
+        "from": 1,
+        "to": 2,
+        "proof": "unread",
+        "compared": []
+      }
+    ]
   },
   "objective": "min",
   "score": {
