@@ -36,20 +36,11 @@ Still rejected with a structured reason by `supports_attention_dense`: varlen an
 A sliding window that leaves query rows no key (`seqlen_q - seqlen_kv >= W`, or a last
 query block whose window starts past `seqlen_kv`) is supported: those rows write O = 0,
 with or without sinks or the LSE output.
-Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits:
-every kernel takes twelve trailing `i32` arguments, a batch, head and token element stride
-per tensor (the head-dim stride is 1), so BSHD, BHSD, batch slices and packed QKV views
-launch without a copy. The default and persistent grids and the KV-segment grid read them.
-Three kinds of body take the arguments and ignore them: the opt-in `v_reg_prefetch=1` and
-`lds_num_buffers=2` pipelines, the paged body, and the additive-bias bodies
-(`use_additive_bias`). `run_attention_dense_torch` admits packed tensors only for those
-(`body_serves_strides`) and raises `ValueError` for any other layout; serving strides
-there is open work, per body family: additive bias, paged, and the K double-buffer and
-V register-prefetch pipelines. The strides are not
-a spec field: the kernel name and the cache key do not change. The admission rules
-(stride multiples, alignment, overlap, size limits) are in
-`kernels/common/_attention_dense_strides.py`; it also refuses an O whose bytes meet those
-of Q, K or V, since the kernel writes O while other workgroups still read the inputs. The
+Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits,
+through the twelve [launch-time stride arguments](../../../../../platform/dsl_docs/instances/attention.md#launch-time-strides) (that section
+owns the contract and the admission rules). On gfx942 the default and persistent grids and
+the KV-segment grid read them; the opt-in `v_reg_prefetch=1` and `lds_num_buffers=2`
+pipelines, the paged body and the additive-bias bodies launch packed tensors only. The
 measured cost of the strides against the baseline kernels on gfx942 and gfx950 and the
 strided-layout catalog sweep are in
 [the case study](../../../gfx950/attention/prefill/dense_attention_launch_time_strides_case_study.md)
@@ -149,17 +140,15 @@ window shorter than the distance to the last key) writes exact-zero output and
 carries no LSE stores. The LSE buffer must not
 overlap any input or the output; supplying it with the flag off is an error. The
 dispatcher exposes it as `AttentionRequest(emit_lse=True)` pinned to `gfx942_dense`,
-with the buffer passed as `tensors["lse"]` to `bind_torch`; hipDNN does not yet.
+with the buffer passed as `tensors["lse"]` to `bind_torch`; hipDNN serves it through the
+`emit_lse` variants of `hipkernel:Gfx942AttentionDense` (see the
+`gfx942_attention_dense` descriptor README).
 
 ### Optional additive bias through the direct runner
 
-An additive bias (hipDNN's `attn_mask`, PyTorch's float `attn_mask`) is added to the
-scaled scores before the mask: `softmax(QK * scale + bias)`. It is a compile-time
-opt-in on the gfx942 dense spec, `use_additive_bias=True`, served by both grids (the
-default and the persistent one). The kernel name gains `addb`, and the kernel gains
-four params (the bias pointer and its three strides), declared after every other param
-except the twelve launch-time stride params, which stay last (`attention_dense_signature`
-is the order).
+The [dense additive bias](../../../../../platform/dsl_docs/instances/attention.md#dense-additive-bias) (formula, arguments, layout, size
+limit, masking values, packed Q/K/V/O) is a compile-time opt-in on the gfx942 dense
+spec, `use_additive_bias=True`, served by both grids (the default and the persistent one).
 
 ```python
 spec = Gfx942AttentionDenseSpec(
@@ -175,30 +164,8 @@ run_attention_dense_torch(
 )
 ```
 
-- **Layout.** fp32 `[B|1, Hq|1, Sq|1, Skv]`, on q's device, indexed by the query head
-  (not the KV head). The key axis must be full length at unit stride; the other strides
-  are free (a padded row pitch works), and an extent-1 axis broadcasts through stride 0.
-- **Size.** The kernel indexes the bias in i32: a launch whose largest element index
-  reaches 2**31 (8 GiB of fp32) raises `NotImplementedError`; broadcast an axis or split
-  the launch. Strides that reach past the tensor's storage raise `ValueError`.
-- **Masking values.** `-inf` masks a key. A row with no unmasked key writes zero output
-  and `LSE=-inf` (`LSE=sink` with a finite sink), as the hipDNN reference does for a row
-  of `-inf` scores; that includes the rows a sliding window leaves without a key, whatever
-  their bias. A finite bias is an ordinary score, except that one below -2**97 (about
-  -1.6e29) is raised to that, which keeps it above the kernel's own mask sentinel. A row
-  whose visible keys are all below it (e.g. `finfo(float32).min` padding) therefore gets
-  the uniform softmax over them, as the reference and PyTorch give it (O = mean(V) over
-  the keys the mask leaves), with an `LSE` of about -2**97 where theirs is about the bias
-  itself; biases that differ below -2**97 are not told apart. A NaN bias on a visible key
-  makes its row NaN (O and `LSE`), as in the reference; a NaN on a key the mask removes is
-  ignored. A bias above about 2.3e38 overflows to a NaN row.
 - **Composes with** every mask the kernel serves (none, top-left and bottom-right
   causal, sliding window), sinks and LSE, fp16/bf16, D64/D128, and both grids.
-- **Packed Q, K, V and O only.** The bias bodies take the twelve Q/K/V/O stride
-  arguments and ignore them: the bias read indexes only by the bias's own three
-  strides, and the bias bodies were added while the stride work was open and were not
-  ported to it. A strided Q, K, V or O raises `ValueError`; the hipDNN engine
-  declines such a graph with the cause `attn_mask`. Serving strides here is open work.
 - **Refused** by `supports_attention_dense`: the KV-segment split (`kv_segments > 1`;
   its segment store skips the bias epilogue), the opt-in K double-buffer / V
   register-prefetch pipeline (`lds_num_buffers=2`, `v_reg_prefetch=True`; the bias
@@ -227,7 +194,13 @@ non-persistent grid, with a 32-key tile at D128 and a 64-key tile at D64, the wo
 order that follows the mask, and the waves-per-eu of the other configs at bf16 D64: the
 default geometry measured slower with a bias. fp16 at D64 under a causal band is the
 exception: it measured no clear gain there, so it keeps the default geometry. Every other
-bias request keeps the default geometry. hipDNN does not serve the bias on gfx942 yet.
+bias request keeps the default geometry. The geometry comes from #14904's paired A/B of
+the bias geometry against the default one, both with 4-wide bias loads: D64 and D128,
+bf16 and fp16, causal and unmasked, equal long and mid sequence lengths, on a 304-CU
+gfx942 at LLVM 20, 22, 23 and 24; the A/B harness
+(`library/benchmarks/common/attention_dense_strided_ab.py`) has no bias mode yet, so no
+in-tree command re-measures it. hipDNN serves the bias through the `_addb` variants of
+`hipkernel:Gfx942AttentionDense` (see the `gfx942_attention_dense` descriptor README).
 
 ## Why a separate kernel (not an arch branch in the gfx950 file)
 

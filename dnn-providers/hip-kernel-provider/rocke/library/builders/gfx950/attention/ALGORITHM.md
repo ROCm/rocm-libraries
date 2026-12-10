@@ -477,14 +477,8 @@ reshapes the schedule around a 256-row query tile.
   num_kv_heads` are runtime `i32` arguments (the persistent grid adds a
   fast-division pair per work-decode divisor); the sub-modes that bake the shape
   keep it as constants. Every kernel takes the `q/k/v/o` pointers, the `f32`
-  softmax scale $\tau$, and, last, twelve `i32` element strides
-  (`stride_{q,k,v,o}_{batch,head,token}`; the head-dim stride is 1): the grid and
-  persistent bodies address Q/K/V/O through them, so a batch slice, a BHSD buffer
-  or a packed QKV view launches without a copy
-  (`kernels/common/_attention_dense_strides.py`). The `gqa_pair` orders, the
-  ragged, varlen, paged and fp8 K/V-cache bodies and the additive-bias bodies take
-  the same twelve arguments, ignore them and launch packed tensors only
-  (`body_serves_strides`).
+  softmax scale $\tau$, and, last, the twelve `i32` launch-time strides of Q/K/V/O
+  ([contract](../../../../platform/dsl_docs/instances/attention.md#launch-time-strides)).
   The supported scale range is `DENSE_MIN_SCALE`..`DENSE_MAX_SCALE` in
   `kernels/common/attention_dense_spec.py`: `check_dense_scale` there makes
   `run_attention_dense_torch` raise `ValueError` for a NaN or infinite scale and
