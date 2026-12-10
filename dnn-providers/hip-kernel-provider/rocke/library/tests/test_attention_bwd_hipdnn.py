@@ -787,6 +787,22 @@ def test_inverse_refuses_what_hipdnn_cannot_express():
             to_hipdnn_graph(AttnBwdRequest(**base, **kw))
 
 
+def test_inverse_refuses_seq_len_tensors_of_mixed_forms():
+    """from_hipdnn_graph records seq_len_dtype='mixed' when the two SEQ_LEN tensors
+    differ (dtype, dims or stride) and the plan refuses it; writing one int32 form
+    for both would turn that refused request into an accepted graph."""
+    g = _dense_graph(padding_mask=True)
+    for side, uid, dtype in (("q", 30, "int32"), ("kv", 31, "int64")):
+        g["nodes"][0]["inputs"][f"seq_len_{side}_tensor_uid"] = uid
+        g["tensors"].append(
+            _tensor(uid, f"seq_len_{side}", (2, 1, 1, 1), (1, 1, 1, 1), dtype)
+        )
+    req = _lower(g)
+    assert req.seq_len_dtype == "mixed"
+    with pytest.raises(ValueError, match=r"seq_len_dtype='mixed', expected one form"):
+        to_hipdnn_graph(req)
+
+
 def test_plan_record_lists_every_launch_in_abi_order():
     req = _lower(_thd_graph(h_k=4, h_v=2))
     _code, _, plan = engine_verdict(req, "gfx942")
