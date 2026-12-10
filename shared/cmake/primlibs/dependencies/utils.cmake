@@ -55,11 +55,11 @@ function(filter_cxx_flags_for_deps _flags_variable _out_variable)
   )
   if(MSVC)
     # Remove MSVC warning flags
-    list(FILTER _cxx_flags_list EXCLUDE REGEX "/[Ww]([0-4]?)(all)?")
+    list(FILTER _cxx_flags_list EXCLUDE REGEX "^/[Ww]([0-4]?)(all)?$")
     list(APPEND _cxx_flags_list /w)
   else()
     # Remove GCC/LLVM flags
-    list(FILTER _cxx_flags_list EXCLUDE REGEX "-W(all|extra|everything)")
+    list(FILTER _cxx_flags_list EXCLUDE REGEX "^-W(all|extra|everything)$")
     list(APPEND _cxx_flags_list -w)
   endif()
   list(JOIN _cxx_flags_list " " ${_out_variable})
