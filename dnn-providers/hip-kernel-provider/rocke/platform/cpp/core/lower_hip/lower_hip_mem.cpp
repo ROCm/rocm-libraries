@@ -832,6 +832,7 @@ static const char* const k_hip_sync_scopes[] = {"workgroup", "agent", "system", 
 static const char* const k_hip_fence_orderings[]
     = {"acquire", "release", "acq_rel", "seq_cst", NULL};
 static const char* const k_hip_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_hip_flag_load_orderings[] = {"monotonic", "acquire", "seq_cst", NULL};
 
 /* Python ir._sync_attr: the lowerer may run on unverified IR, so a missing or
  * unknown scope / ordering is rejected rather than defaulted. */
@@ -965,7 +966,7 @@ static rocke_status_t _op_memref_global_flag_wait_ge_bounded(rocke_h_lowerer_t* 
             lw, ROCKE_ERR_VALUE, "memref.global_flag_wait_ge_bounded: bad operand/result count");
     }
     scp = hip_sync_attr(lw, op, "scope", k_hip_sync_scopes);
-    ord = rocke_attr_get_str(&op->attrs, "ordering");
+    ord = hip_sync_attr(lw, op, "ordering", k_hip_flag_load_orderings);
     res = rocke_h_name(lw, op->results[0]);
     rocke_h_emitf(lw, "int %s = 0;", res);
     /* At least one poll, like the LLVM lowering: max_polls <= 0 still loads once. */
@@ -976,7 +977,7 @@ static rocke_status_t _op_memref_global_flag_wait_ge_bounded(rocke_h_lowerer_t* 
                   res,
                   rocke_h_name(lw, op->operands[0]),
                   rocke_h_name(lw, op->operands[1]),
-                  (ord && !strcmp(ord, "monotonic")) ? "__ATOMIC_RELAXED" : "__ATOMIC_ACQUIRE",
+                  hip_atomic_order(ord),
                   hip_memory_scope(scp),
                   res,
                   rocke_h_name(lw, op->operands[2]),

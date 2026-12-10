@@ -317,10 +317,10 @@ static const char* const* required_attrs(rocke_opcode_t o, int* n)
         return asm_keys;
     case ROCKE_OP_MEMREF_FENCE:
     case ROCKE_OP_MEMREF_GLOBAL_FLAG_STORE:
+    case ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_GE_BOUNDED:
         *n = 2;
         return scope_order_keys;
     case ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_EQ:
-    case ROCKE_OP_MEMREF_GLOBAL_FLAG_WAIT_GE_BOUNDED:
         *n = 1;
         return scope_keys;
     default:
@@ -338,6 +338,7 @@ static void check_op(verifier_t* v, const rocke_op_t* op);
 static const char* const k_fence_scopes[] = {"workgroup", "agent", "system", NULL};
 static const char* const k_fence_orderings[] = {"acquire", "release", "acq_rel", "seq_cst", NULL};
 static const char* const k_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_flag_load_orderings[] = {"monotonic", "acquire", "seq_cst", NULL};
 
 static bool in_set(const char* s, const char* const* set)
 {
@@ -678,12 +679,7 @@ static void check_contract(verifier_t* v, const rocke_op_t* op)
                 v_errf(v, op, "%s: %s must be i32, got %s", name, what[i], tn(t));
             }
         }
-        check_sync_attrs(v, op, NULL);
-        const char* ordering = rocke_attr_get_str(&op->attrs, "ordering");
-        if(ordering && strcmp(ordering, "acquire") && strcmp(ordering, "monotonic"))
-        {
-            v_errf(v, op, "%s: unknown ordering '%s'", name, ordering);
-        }
+        check_sync_attrs(v, op, k_flag_load_orderings);
     }
     else if(o == ROCKE_OP_TILE_SMEM_STORE_VN)
     {

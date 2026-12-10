@@ -1085,8 +1085,8 @@ void rocke_b_global_flag_wait_eq(rocke_ir_builder_t* b,
 /* IRBuilder.global_flag_wait_ge_bounded: spin until ptr[idx] >= expect, at
  * most max_polls polls; returns the last value read (i32). The flag is
  * always loaded at least once (do-while); a constant max_polls < 1 is refused.
- * NULL scope / ordering select agent / acquire; ordering in {acquire,
- * monotonic}. */
+ * NULL scope / ordering select agent / acquire; ordering in {monotonic,
+ * acquire, seq_cst}. */
 rocke_value_t* rocke_b_global_flag_wait_ge_bounded(rocke_ir_builder_t* b,
                                                    rocke_value_t* ptr,
                                                    rocke_value_t* idx,

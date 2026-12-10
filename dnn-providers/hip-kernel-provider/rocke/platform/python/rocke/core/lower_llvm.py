@@ -44,6 +44,7 @@ from .codegen_policy import codegen_policy_for_kernel
 from .ir import (
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
+    _FLAG_LOAD_ORDERINGS,
     _FLAG_STORE_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     _fcmp_error,
@@ -3756,14 +3757,16 @@ class _Lowerer:
     def _op_memref_global_flag_wait_ge_bounded(self, op: Op) -> None:
         """Lower ``memref.global_flag_wait_ge_bounded`` to a bounded spin loop.
 
-        The loop re-issues an ``acquire`` atomic load until the flag is at
-        least ``expect`` or ``max_polls`` polls were made; the result is the
-        last value read.
+        The loop re-issues an atomic load at the op's ``ordering`` (monotonic,
+        acquire or seq_cst) until the flag is at least ``expect`` or
+        ``max_polls`` polls were made. It always polls at least once
+        (do-while), so ``max_polls <= 1`` is one poll; the result is the last
+        value read.
         """
         ptr, idx, expect, max_polls = op.operands
         self._require_global_header_ptr("global_flag_wait_ge_bounded", ptr)
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
-        ordering = op.attrs.get("ordering", "acquire")
+        ordering = _sync_attr(op, "ordering", _FLAG_LOAD_ORDERINGS)
         gep = self._fresh("gep")
         cur = self._current()
         cur.emit(

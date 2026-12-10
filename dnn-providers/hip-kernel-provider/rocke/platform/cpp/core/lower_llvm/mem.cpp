@@ -256,6 +256,7 @@ static const char* const k_ll_sync_scopes[] = {"workgroup", "agent", "system", N
 static const char* const k_ll_fence_orderings[]
     = {"acquire", "release", "acq_rel", "seq_cst", NULL};
 static const char* const k_ll_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_ll_flag_load_orderings[] = {"monotonic", "acquire", "seq_cst", NULL};
 
 /* Python ir._sync_attr: the lowerer may run on unverified IR, so a missing or
  * unknown scope / ordering is rejected rather than defaulted or rendered into
@@ -377,7 +378,7 @@ static void op_memref_global_flag_wait_ge_bounded(rocke_lower_t* L, const rocke_
     const rocke_value_t* max_polls = op->operands[3];
     rocke_ll_require_global_header_ptr(L, "global_flag_wait_ge_bounded", ptr, "ptr");
     const char* scope = ll_sync_attr(L, op, "scope", k_ll_sync_scopes);
-    const char* ordering = ll_attr_str(op, "ordering", "acquire");
+    const char* ordering = ll_sync_attr(L, op, "ordering", k_ll_flag_load_orderings);
     const char* gep = rocke_ll_fresh(L, "gep");
     rocke_ll_block_t* cur = rocke_ll_current(L);
     if(!cur)

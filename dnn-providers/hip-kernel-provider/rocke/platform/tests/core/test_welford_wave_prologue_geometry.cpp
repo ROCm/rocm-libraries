@@ -137,8 +137,8 @@ int main()
         {
             std::string got = run_block_lds(c.block, c.wave);
             expect(got.find(c.want) != std::string::npos,
-                   "block_lds block " + std::to_string(c.block) + " wave "
-                       + std::to_string(c.wave) + ": error '" + got + "' lacks '" + c.want + "'");
+                   "block_lds block " + std::to_string(c.block) + " wave " + std::to_string(c.wave)
+                       + ": error '" + got + "' lacks '" + c.want + "'");
         }
     }
     expect(run_block_lds(256, 64).empty(), "block_lds 256/64 refused");

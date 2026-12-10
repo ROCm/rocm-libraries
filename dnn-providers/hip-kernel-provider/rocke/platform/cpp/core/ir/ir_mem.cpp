@@ -795,7 +795,7 @@ rocke_value_t* rocke_b_global_flag_wait_ge_bounded(rocke_ir_builder_t* b,
     if(!rocke_i_fence_scope_ok(scope))
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "unknown flag scope '%s'", scope);
-    if(strcmp(ordering, "acquire") && strcmp(ordering, "monotonic"))
+    if(strcmp(ordering, "acquire") && strcmp(ordering, "monotonic") && strcmp(ordering, "seq_cst"))
         return (rocke_value_t*)rocke_i_set_err(
             b, ROCKE_ERR_VALUE, "unknown flag wait ordering '%s'", ordering);
     if(max_polls->op && max_polls->op->opcode == ROCKE_OP_ARITH_CONSTANT)

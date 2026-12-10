@@ -5,7 +5,9 @@
 
 Builder refusals, verifier errors, HIP and LLVM text. A bounded wait always
 polls at least once and returns the last value read, in both lowerers; a
-constant ``max_polls < 1`` is refused by the builder.
+constant ``max_polls < 1`` is refused by the builder. ``ordering`` is one of
+monotonic / acquire / seq_cst (the orderings a load can carry), checked by the
+builder, the verifier and both lowerers.
 """
 
 from __future__ import annotations
@@ -68,6 +70,42 @@ def test_builder_accepts_one_poll_and_a_runtime_max_polls():
     b.global_flag_wait_ge_bounded(flags, one, one, polls)
 
 
+@pytest.mark.parametrize("ordering", ["release", "acq_rel", "relaxed", ""])
+def test_builder_refuses_orderings_a_load_cannot_carry(ordering):
+    b = IRBuilder("refuse_ordering")
+    flags = b.param("flags", PtrType(I32, "global"))
+    one = b.const_i32(1)
+    with pytest.raises(ValueError, match="ordering"):
+        b.global_flag_wait_ge_bounded(flags, one, one, one, ordering=ordering)
+
+
+@pytest.mark.parametrize("ordering", ["release", "acq_rel", "relaxed"])
+def test_lowerers_refuse_an_invalid_ordering_on_unverified_ir(ordering):
+    """Hand-edited / deserialized IR never saw the builder or the verifier."""
+    b = _kernel()
+    op = next(
+        o for o in b.kernel.body.ops if o.name == "memref.global_flag_wait_ge_bounded"
+    )
+    op.attrs["ordering"] = ordering
+    with pytest.raises(ValueError, match="unknown ordering"):
+        _lower_kernel_to_llvm_python(b.kernel, arch="gfx950")
+    with pytest.raises(ValueError, match="unknown ordering"):
+        lower_kernel_to_hip(b.kernel)
+    op.attrs.pop("ordering")
+    with pytest.raises(ValueError, match="ordering attribute missing"):
+        _lower_kernel_to_llvm_python(b.kernel, arch="gfx950")
+    with pytest.raises(ValueError, match="ordering attribute missing"):
+        lower_kernel_to_hip(b.kernel)
+
+
+def test_seq_cst_is_kept_by_both_lowerers():
+    k = _kernel(ordering="seq_cst").kernel
+    assert not [d for d in verify(k) if d.severity == "error"]
+    ll = _lower_kernel_to_llvm_python(k, arch="gfx950")
+    assert 'syncscope("agent") seq_cst' in ll
+    assert "__ATOMIC_SEQ_CST" in lower_kernel_to_hip(k)
+
+
 @pytest.mark.parametrize("max_polls", [1, 7])
 def test_one_poll_budget_is_the_same_in_both_lowerers(max_polls):
     k = _kernel(max_polls=max_polls).kernel
@@ -77,7 +115,9 @@ def test_one_poll_budget_is_the_same_in_both_lowerers(max_polls):
     assert re.search(rf"icmp sge i32 %\S+, {max_polls}\b", ll)
     src = lower_kernel_to_hip(k)
     # same shape in HIP: load first, then ``flag >= expect || ++i >= max_polls``
-    assert re.search(r"__hip_atomic_load\(.*\); if \(.*\|\| \+\+\w+ >= \w+\) break;", src)
+    assert re.search(
+        r"__hip_atomic_load\(.*\); if \(.*\|\| \+\+\w+ >= \w+\) break;", src
+    )
 
 
 def test_verifier_flags_a_wrong_arity_and_a_bad_ordering():

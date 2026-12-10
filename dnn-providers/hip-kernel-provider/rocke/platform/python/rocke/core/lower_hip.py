@@ -31,6 +31,7 @@ from .ir import (
     I32,
     _FENCE_ORDERINGS,
     _FENCE_SCOPES,
+    _FLAG_LOAD_ORDERINGS,
     _FLAG_STORE_ORDERINGS,
     _ORPHAN_YIELD_ERROR,
     F64,
@@ -2398,13 +2399,14 @@ class _Lowerer:
         """Lower ``memref.global_flag_wait_ge_bounded`` to a bounded poll loop."""
         ptr, idx, expect, max_polls = op.operands
         scope = _sync_attr(op, "scope", _FENCE_SCOPES)
+        ordering = _sync_attr(op, "ordering", _FLAG_LOAD_ORDERINGS)
         res = _name(op.result)
         self._emit(f"int {res} = 0;")
         # At least one poll, like the LLVM lowering: max_polls <= 0 still loads once.
         self._emit(
             f"for (int {res}_i = 0;;) {{ "
             f"{res} = __hip_atomic_load(&{_name(ptr)}[{_name(idx)}], "
-            f"{'__ATOMIC_RELAXED' if op.attrs.get('ordering') == 'monotonic' else '__ATOMIC_ACQUIRE'}, "
+            f"{_HIP_ATOMIC_ORDER[ordering]}, "
             f"{_HIP_MEMORY_SCOPE[scope]}); "
             f"if ({res} >= {_name(expect)} || ++{res}_i >= {_name(max_polls)}) break; }}"
         )

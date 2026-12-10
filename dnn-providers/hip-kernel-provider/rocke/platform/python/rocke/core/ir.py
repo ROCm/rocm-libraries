@@ -299,6 +299,9 @@ _FENCE_SCOPES = ("workgroup", "agent", "system")
 # Orderings each op accepts; the verifier checks serialized IR against these.
 _FENCE_ORDERINGS = ("acquire", "release", "acq_rel", "seq_cst")
 _FLAG_STORE_ORDERINGS = ("monotonic", "release", "seq_cst")
+# Orderings a flag *load* (``global_flag_wait_ge_bounded``) can carry: a load has
+# no release half, so release / acq_rel are not legal.
+_FLAG_LOAD_ORDERINGS = ("monotonic", "acquire", "seq_cst")
 
 # Element types an LDS vector access (``smem_load_vN`` and ``smem_store_vN``)
 # admits, in the order its refusal lists them. One list for both directions
@@ -4708,7 +4711,8 @@ class IRBuilder:
         ``max_polls`` only bounds the number of *further* polls after the
         first, and a value ``<= 1`` means a single poll. A constant
         ``max_polls < 1`` is refused here as a likely mistake; a runtime value
-        below 1 behaves as 1.
+        below 1 behaves as 1. ``ordering`` is one of ``monotonic``,
+        ``acquire`` or ``seq_cst`` (the orderings a load can carry).
         """
         _check_flag_ptr("global_flag_wait_ge_bounded", ptr)
         for what, v in (("expect", expect), ("max_polls", max_polls), ("idx", idx)):
@@ -4718,7 +4722,7 @@ class IRBuilder:
                 )
         if scope not in _FENCE_SCOPES:
             raise ValueError(f"unknown flag scope {scope!r}")
-        if ordering not in ("acquire", "monotonic"):
+        if ordering not in _FLAG_LOAD_ORDERINGS:
             raise ValueError(f"unknown flag wait ordering {ordering!r}")
         mp_def = max_polls.op
         if (

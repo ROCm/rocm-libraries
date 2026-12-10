@@ -241,9 +241,8 @@ rocke_value_t* rocke_butterfly_allreduce(
 /* Python reduction.py::_check_wave_prologue_geometry: refuse a (block_size,
  * wave_size) the wave prologue cannot reduce, with the same texts. Returns 1
  * when the geometry is fine, 0 after setting the builder error. */
-static int rocke_red_check_wave_prologue_geometry(rocke_ir_builder_t* b,
-                                                  int block_size,
-                                                  int wave_size)
+static int
+    rocke_red_check_wave_prologue_geometry(rocke_ir_builder_t* b, int block_size, int wave_size)
 {
     if(wave_size <= 0)
     {

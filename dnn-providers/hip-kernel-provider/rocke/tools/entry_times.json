@@ -156,6 +156,9 @@
       "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
+      ],
+      "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-10: one ctest -V run of each entry": [
+        "rocke_flag_wait_ordering"
       ]
     },
     "seconds": {
@@ -189,6 +192,7 @@
       "rocke_entry_time_check": 22.27,
       "rocke_f64_lowering": 0.03,
       "rocke_f64_mma": 0.38,
+      "rocke_flag_wait_ordering": 0.0,
       "rocke_flavor_datalayout_ssot": 0.0,
       "rocke_flavor_decl_chain": 0.0,
       "rocke_float_format": 0.0,
