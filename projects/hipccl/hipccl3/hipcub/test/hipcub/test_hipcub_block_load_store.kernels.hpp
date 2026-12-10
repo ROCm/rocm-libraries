@@ -147,21 +147,14 @@ __launch_bounds__(BlockSize) __global__
         TileSize = BlockSize * ItemsPerThread
     };
 
-    // The input value type
-    using InputT = hipcub::detail::it_value_t<InputIteratorT>;
-
-    // The output value type
-    using OutputT = typename std::conditional<
-        (std::is_same_v<hipcub::detail::it_value_t<OutputIteratorT>,
-                        void>), // OutputT =  (if output iterator's value type is void) ?
-        hipcub::detail::it_value_t<InputIteratorT>, // ... then the input iterator's
-        // value type,
-        hipcub::detail::it_value_t<OutputIteratorT>>::
-        type; // ... else the output iterator's value type
+    // The item type used for both load and store, taken from the input iterator. The output
+    // iterator's value type may not be usable as an item type (e.g. thrust::discard_iterator's
+    // is thrust::detail::any_assign, which cub::BlockLoad<ValueT> cannot load into).
+    using ValueT = hipcub::detail::it_value_t<InputIteratorT>;
 
     // Threadblock load/store abstraction types
-    using BlockLoad  = hipcub::BlockLoad<InputT, BlockSize, ItemsPerThread, LoadMethod>;
-    using BlockStore = hipcub::BlockStore<OutputT, BlockSize, ItemsPerThread, StoreMethod>;
+    using BlockLoad  = hipcub::BlockLoad<ValueT, BlockSize, ItemsPerThread, LoadMethod>;
+    using BlockStore = hipcub::BlockStore<ValueT, BlockSize, ItemsPerThread, StoreMethod>;
 
     // Shared memory type for this thread block
     union TempStorage
@@ -178,7 +171,7 @@ __launch_bounds__(BlockSize) __global__
     int guarded_elements = max(num_items - block_offset, 0);
 
     // Tile of items
-    OutputT data[ItemsPerThread];
+    ValueT data[ItemsPerThread];
 
     // Load data
     BlockLoad(temp_storage.load).Load(d_in + block_offset, data);
@@ -193,7 +186,7 @@ __launch_bounds__(BlockSize) __global__
     // reset data
     _CCCL_PRAGMA_UNROLL_FULL()
     for(unsigned int item = 0; item < ItemsPerThread; ++item)
-        data[item] = OutputT();
+        data[item] = ValueT();
 
     __syncthreads();
 
