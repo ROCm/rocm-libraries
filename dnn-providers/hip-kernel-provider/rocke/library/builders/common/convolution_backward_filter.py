@@ -1893,7 +1893,9 @@ def gfx950_conv_wgrad_aot_plan(
         return _implicit_plan(
             spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
         )
-    except (AssertionError, KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
+    except ValueError as exc:
+        # rocKE's refusal type (the split-K resolver, a spec constructor):
+        # anything else is a bug and propagates.
         return None, f"{type(exc).__name__}: {exc}"
 
 
