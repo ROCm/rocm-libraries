@@ -4878,10 +4878,16 @@ def _cache_dispatch(args, arch, target, cases) -> int:
     cache = KernelCache(Path(args.run_from_cache), arch)
     # Only the directions this run launches (see _run_from_cache): describing
     # the whole cache would parse every other direction's entries for nothing.
-    used = directions or sorted(
-        {case[2] if len(case) > 2 else args.direction for case in cases}
+    used = set(
+        directions or {case[2] if len(case) > 2 else args.direction for case in cases}
     )
-    rc = describe_cache(cache, directions=used)
+    # --dgrad-via-fwd runs dgrad cases on the forward kernels; with "only" the
+    # cache needs no dgrad kernel at all.
+    if "dgrad" in used and args.dgrad_via_fwd != "off":
+        used.add("fwd")
+        if args.dgrad_via_fwd == "only":
+            used.discard("dgrad")
+    rc = describe_cache(cache, directions=sorted(used))
     if rc:
         return rc
     return _run_from_cache(args, arch, target, cases, cache, directions)
@@ -5128,6 +5134,11 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                 + (
                     f", sampled {len(candidates)} (--sample {args.sample})"
                     if args.sample is not None
+                    else ""
+                )
+                + (
+                    f", {len(via_fwd)} forward kernels through the weight flip"
+                    if via_fwd
                     else ""
                 ),
                 flush=True,
