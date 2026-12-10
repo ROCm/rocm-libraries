@@ -355,15 +355,18 @@ such plugin. The lane runs on changes under
 Two things to keep in mind when reading its result:
 
 - `pytest` runs without `-v`, so the log prints one progress line per test file (a `.` per pass, an
-  `s` per skip), not test names. To confirm that a particular test ran rather than skipped, look at
-  the line for its file.
+  `s` per skip), not test names. That line shows whether a file had any skips, not which tests
+  skipped. To see the skipped tests by name, run the suite with `pytest -v`, which
+  `cd tensilelite && tox -e rocisa` does locally.
 - Tests that hand generated text to the ROCm assembler (the `assemble` fixture in
   [`rocisa/test/conftest.py`](rocisa/test/conftest.py)) skip when ROCm clang is not found, so a green
   job alone does not show that they ran.
 
-The same suite also runs in Math CI on a coverage-instrumented build, through `tox -e coverage-cpp`
-(see [Coverage](#coverage)). The lane does not run the TensileLite Python suite under
-`tensilelite/Tests`; for that, see [Where these tests actually run](#where-these-tests-actually-run).
+Math CI also runs the tests in this directory, on a coverage-instrumented build, through
+`tox -e coverage-cpp` (see [Coverage](#coverage)). It is not exactly the same set: that environment
+deselects `test_macro_inline.py::test_prnd_generator`. The lane does not run the TensileLite
+Python suite under `tensilelite/Tests`; for that, see
+[Where these tests actually run](#where-these-tests-actually-run).
 
 ## Build-Time Validation of Library Logic
 
