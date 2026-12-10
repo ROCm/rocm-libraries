@@ -947,7 +947,7 @@ class DirectDepthwiseDgradWindowedSpec:
     block_waves: int = 1
     ch_per_lane: int = 1    # 1/2/4/8 adjacent channels per lane (vector I/O)
     block_h: int = 8        # dX rows per block: a tile height, must be > 0
-    dot2: bool = False      # tap pairs on arith.fdot2 (gfx950 only)
+    dot2: bool = False      # tap pairs on arith.fdot2 (gfx950, gfx12 RDNA)
     mfma: bool = False      # Toeplitz form (groups % 8 == 0): MFMA (gfx950),
                             # wave32 WMMA at wave_size 32 (gfx1250)
     w_fold: int = 1         # mfma: images per 16x16 tile (1, 2, 4)
@@ -984,7 +984,8 @@ signed i32 add never overflows. The tensors must therefore stay within
 it) that the validator checks on the real problem.
 
 `dot2` pairs taps `(s, s+1)` into one `arith.fdot2`
-(`v_dot2c_f32_{f16,bf16}`), with the window packed once per row; an odd KW
+(`v_dot2c_f32_{f16,bf16}`; `v_dot2_f32_{f16,bf16}` on gfx12 RDNA), with the
+window packed once per row; an odd KW
 issues its tail pair `(w[KW-1], 0)` against `(x, 0)` first, so the zero
 weight only ever meets a zero (an Inf one column outside the receptive field
 cannot turn into a NaN).
@@ -993,7 +994,8 @@ Constraints (`is_valid_depthwise_dgrad_win_spec` /
 `rocke_direct_depthwise_dgrad_win_is_valid_spec`, same reason text):
 fp16/bf16, `cpg == kpg == 1`, `stride == 1`, no dilation, `block_h >= 1`,
 `ch_per_lane in {1, 2, 4, 8}` dividing `groups`, `dot2` only with
-`ch_per_lane == 1` and only on `DW_DGRAD_WIN_DOT2_ARCHES` (gfx950), at most
+`ch_per_lane == 1` and only on `DW_DGRAD_WIN_DOT2_ARCHES` (gfx950, gfx1200,
+gfx1201, gfx12-generic), at most
 `DW_DGRAD_WIN_MAX_UNROLL` unrolled FMAs
 (`block_h * KH * KW * block_w * ch_per_lane`), and `w_fold` /
 `prefetch_rows` left at 1 without `mfma`.
@@ -1090,7 +1092,8 @@ Choosing between the forms is left to the dispatcher rework. The MFMA form
 was measured ahead of the `dot2` VALU kernel, with warm and with cold caches,
 only inside a bounded region of "same"-padded large filters and moderate
 image sizes; outside it, and on the memory-bound 3x3, the VALU form (with
-`dot2` from 5-wide filters on gfx950, channel pairs on 3x3) is the starting
+`dot2` from 5-wide filters on gfx950 and the gfx12 RDNA targets, channel
+pairs on 3x3) is the starting
 point. Stride 2 runs the row-streaming kernel (`direct_depthwise_dgrad`).
 
 Parity gate: configs 0-19 of
@@ -1098,7 +1101,8 @@ Parity gate: configs 0-19 of
 `dot2` forms, 11-19 the MFMA form, including the gfx942, `groups % 8 != 0` and
 `block_h = 0` configs both engines reject) and 62-72 (the wave32 WMMA form;
 68-72 -- 9x9 past the fragment budget, wave32 on gfx950, wave64 on gfx1250,
-`fwd` at stride 1 and 2 -- both reject). Case study:
+`fwd` at stride 1 and 2 -- both reject) and 89-93 (`dot2` at wave32 on the
+gfx12 RDNA targets; 93, `dot2` on gfx1100, both reject). Case study:
 [`depthwise_windowed_dgrad_case_study.md`](../../../builders/gfx950/conv_dgrad/depthwise_windowed_dgrad_case_study.md).
 
 ### Row-Streaming Depthwise Dgrad Kernel (`DirectDepthwiseDgradStreamSpec`)
@@ -1269,6 +1273,24 @@ gated by `library/tests/parity/conv_dgrad_{patch,smallc}_wmma_emit.{c,py}`
 `rocke_library_engine.conv_dgrad_{patch,smallc}_wmma_*` /
 `kernels.conv.engine_bridge.lower_conv_dgrad_{patch,smallc}_wmma`.
 
+On the gfx12 RDNA targets (gfx1200, gfx1201, gfx12-generic: no TDM, the
+16x16x16 WMMA, 64 KB of LDS) both stems are register-staged (`_main_rdna` /
+`_build_dgrad_smallc_rdna`): per dY channel chunk the dY pixels (16-byte
+buffer loads, zeros past the image and the channels) and the weight columns
+(element by element, since a `P*P*C` or `R*S*C` row is not 16-byte aligned,
+stored transposed to `[col][k]` so the A fragment is a plain 16-byte LDS
+read) are loaded before the previous chunk is multiplied and stored after
+it, to the other LDS slot (`stages = 2`) or, past a barrier, over the only
+one (`stages = 1`); each K step is one 16x16x16 WMMA. The patch shuffle and
+the small-C overlap-add are gfx1250's; the dX tile is stored with buffer
+stores clipped to the image (element by element). The AOT rows of these
+targets are `DGRAD_PATCH_RDNA_KNOBS` (per patch size) and
+`DGRAD_SMALLC_RDNA_KNOBS` (per stem): the rows whose kernels won a gfx1201
+dgrad benchmark row or were among its finalists. The C++ twins share the
+staged loop (`RdnaGemm`, `rdna_k_loop` in
+`instance_conv_dgrad_stem_wmma_internal.hpp`); the GPU numerics are in
+`library/tests/test_conv_dgrad_direct_rdna_gpu.py`.
+
 ## Direct Dgrad on WMMA (gfx1250)
 
 `library/kernels/common/conv_direct_dgrad_wmma.py`, spec `DirectDgradWmmaSpec`,
@@ -1333,6 +1355,39 @@ packed super-group under the phase decomposition), `DGRAD_WMMA_STRIDED_KNOBS`,
 (`kernels/conv/direct_aot_jobs.py`, variant `direct_dgrad_wmma`). The C++ twin
 covers every knob; the byte-identity gate is
 `library/tests/parity/conv_direct_dgrad_wmma_emit.{c,py}` (llvm23 lane).
+
+### Register-staged path on gfx12 RDNA
+
+`direct_dgrad_wmma` also builds for the gfx12 RDNA targets (gfx1200, gfx1201,
+gfx12-generic), through the register-staged layout of
+`kernels.common.conv_wmma_rdna` (see the forward's register-staged path); a
+target without TDM and without a layout row (gfx11) keeps its "no TDM"
+refusal. Every lane holds a fixed share of the halo cells (16-byte buffer
+loads of 8 dY channels) and of the weights (8 k x 8 c blocks of one tap,
+transposed in registers with `transpose8`, 32 byte permutes, to `[tap][c][k]`,
+so the A fragment is a plain 16-byte LDS read and no transposing read is
+needed), with offsets and edge masks computed once; a masked lane reads past
+every tensor and the buffer returns zeros (padding, image and batch edges,
+channel tail). Chunk `kc + 1` is loaded before chunk `kc` is multiplied and
+stored after it, to the other LDS slot (`stages = 2`) or, past a barrier,
+over the only one (`stages = 1`); each K step is one 16x16x16 WMMA, so `ck`
+is a multiple of 16 (a 16-channel row needs no LDS skew). Stride 2, the
+2x2 patch merge, dilation and packed small groups keep gfx1250's structure.
+The epilogue stages the dX tile as on gfx1250, `rdna_epi_tiles` channel tiles
+of every wave per pass when it does not fit the 64 KB, and every lane stores
+16-byte runs of it, clipped through the buffer bounds. `split_barrier` and
+`wave_epilogue` need TDM; the validator also checks the staged LDS
+(`lds_bytes(tdm=False)`) and a VGPR estimate of the accumulators, fragments
+and in-flight loads (`DGRAD_WMMA_RDNA_VGPR_BUDGET`).
+
+The AOT rows of these targets are `DGRAD_WMMA_RDNA_KNOBS` (keyed by the
+capability row's filter, padding, stride, packed channel count and dilation;
+selected by `_wmma_register_staged(arch)`): the rows whose kernels won a
+gfx1201 dgrad benchmark row or were among its finalists. Capability rows
+without an entry (packed small groups at stride 2, dilation 6, the 14x14
+patch) build nothing there. The C++ twin covers the staged path; parity
+configs 38..52 of `conv_direct_dgrad_wmma_emit` (all flavors), GPU numerics
+in `library/tests/test_conv_dgrad_direct_rdna_gpu.py`.
 
 ## Direct Dgrad on MFMA with LDS DMA (gfx950)
 
@@ -1629,7 +1684,7 @@ The AOT grid of these targets is the `*_RDNA_*` tables of
 `FWD_GSTREAM_RDNA_KNOBS`, `FWD_SMALLC_RDNA_KNOBS`,
 `FWD_SMALLC_RDNA_VEC_KNOBS` over `FWD_SMALLC_RDNA_STEMS`,
 `FWD_SMALLK_RDNA_KNOBS` / `FWD_SMALLK_RDNA_KNOBS_BY_LAYER`), selected by
-`_fwd_register_staged(arch)`; the rows kept are those whose kernels won a
+`_wmma_register_staged(arch)`; the rows kept are those whose kernels won a
 gfx1201 forward benchmark row or were among its finalists. The other
 rectangular filters (7x1 / 1x7 / 3x1 / 1x3) get no register-staged rows.
 
