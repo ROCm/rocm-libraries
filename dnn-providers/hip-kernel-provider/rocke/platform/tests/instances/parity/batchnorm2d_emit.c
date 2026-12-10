@@ -46,6 +46,8 @@ typedef struct
     /* NULL => gfx950. The spec's wave_size is this target's, as the
      * dispatcher sets it, and the kernel is built for and lowered to it. */
     const char* arch;
+    int reg_chunks; /* > 0: register-cached training forward */
+    bool ragged;
 } bn_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_emit.py (index for index). */
@@ -151,6 +153,28 @@ static const bn_cfg_t CONFIGS[] = {
     {4, 4, 16, 16, 256, 2, "bf16", false, false, 1, 2, false, false, "f32", "inv_var"},
     {2, 8, 16, 16, 64, 4, "f32", false, false, 1, 1, false, false, "", "inv_var"},
     {1, 16, 14, 14, 64, 2, "f16", false, false, 1, 1, false, false, "f32"},
+    /* 77..86 register-cached training forward (reg_chunks); blocks <= 512
+     * prefetch the running statistics, 1024 writes them first */
+    {2, 8, 14, 14, 256, 4, "f16", true, false, 1, 1, false, true, "", "", NULL, 4},
+    {2, 8, 14, 14, 256, 8, "bf16", true, false, 1, 1, true, true, "", "", NULL, 8},
+    {2, 8, 14, 14, 512, 4, "f32", true, false, 1, 1, true, true, "", "", NULL, 2},
+    {2, 8, 14, 14, 1024, 4, "f16", true, false, 1, 1, true, true, "", "", NULL, 12},
+    {2, 8, 14, 14, 1024, 8, "bf16", true, false, 1, 1, false, true, "", "", NULL, 1},
+    {2, 8, 14, 14, 256, 1, "f16", true, false, 1, 1, false, true, "", "", NULL, 1},
+    {2, 8, 14, 14, 256, 1, "f32", true, false, 1, 1, true, true, "", "", NULL, 2},
+    {2, 8, 14, 14, 512, 8, "f16", true, false, 1, 1, false, true, "f32", "", NULL, 16},
+    {2, 8, 14, 14, 64, 4, "f16", true, false, 1, 1, true, true, "", "", NULL, 3},
+    {2, 8, 14, 14, 256, 4, "fp16", true, false, 1, 1, false, true, "", "", NULL, 4},
+    /* 87..91 ragged: H*W not a multiple of vec */
+    {2, 8, 7, 7, 256, 2, "f16", true, false, 1, 1, true, true, "", "", NULL, 2, true},
+    {2, 8, 7, 7, 1024, 4, "bf16", true, false, 1, 1, true, true, "", "", NULL, 6, true},
+    {2, 8, 7, 7, 512, 8, "f16", true, false, 1, 1, false, true, "f32", "", NULL, 3, true},
+    {2, 8, 7, 7, 256, 4, "f32", true, false, 1, 1, true, true, "", "", NULL, 6, true},
+    {2, 8, 7, 7, 1024, 8, "bf16", true, false, 1, 1, false, true, "", "", NULL, 12, true},
+    /* 92..94 wave32 targets */
+    {2, 8, 14, 14, 256, 4, "f16", true, false, 1, 1, true, true, "", "", "gfx1100", 4},
+    {2, 8, 7, 7, 1024, 8, "bf16", true, false, 1, 1, true, true, "", "", "gfx1100", 8, true},
+    {2, 8, 7, 7, 512, 4, "f32", true, false, 1, 1, false, true, "", "", "gfx1201", 2, true},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -179,6 +203,8 @@ static int make_spec(int idx, rocke_batchnorm2d_spec_t* spec)
     spec->n_groups = CONFIGS[idx].n_groups;
     spec->fast_reduce = CONFIGS[idx].fast_reduce;
     spec->dynamic = CONFIGS[idx].dynamic;
+    spec->reg_chunks = CONFIGS[idx].reg_chunks;
+    spec->ragged = CONFIGS[idx].ragged;
     {
         const rocke_archtarget_t* target = rocke_archtarget_from_gfx(cfg_arch(idx));
         if(target == NULL)

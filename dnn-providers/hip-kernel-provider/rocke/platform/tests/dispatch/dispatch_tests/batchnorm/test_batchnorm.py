@@ -640,6 +640,146 @@ SPEC_REFUSALS = (
     ),
     ("block outside set", "gfx950", dict(block_size=32), "block_size 32 not in"),
     ("unknown arch", "gfx000", {}, "unknown gfx target 'gfx000'"),
+    # register-cached training forward (reg_chunks) and its ragged form
+    ("cached", "gfx950", dict(reg_chunks=2, dynamic=True), ""),
+    ("cached ragged", "gfx950", dict(reg_chunks=2, dynamic=True, ragged=True), ""),
+    ("cached vec 1", "gfx950", dict(reg_chunks=2, dynamic=True, vec=1), ""),
+    ("vec 1 uncached", "gfx950", dict(vec=1), "vec 1 not in"),
+    (
+        "cached f32 vec 8",
+        "gfx950",
+        dict(reg_chunks=2, dynamic=True, dtype="f32", vec=8),
+        "vec 8 not in",
+    ),
+    (
+        "cached depth",
+        "gfx950",
+        dict(reg_chunks=5, dynamic=True),
+        "reg_chunks must be one of 1/2/3/4/6/8/12/16",
+    ),
+    (
+        "cached static",
+        "gfx950",
+        dict(reg_chunks=2),
+        "register-cached forward is the dynamic training kind",
+    ),
+    (
+        "cached inference",
+        "gfx950",
+        dict(reg_chunks=2, dynamic=True, training=False),
+        "register-cached forward is the dynamic training kind",
+    ),
+    (
+        "cached cpb",
+        "gfx950",
+        dict(reg_chunks=2, dynamic=True, channels_per_block=2),
+        "register-cached forward is one channel per CTA, one group",
+    ),
+    (
+        "cached ng",
+        "gfx950",
+        dict(reg_chunks=2, dynamic=True, n_groups=2),
+        "register-cached forward is one channel per CTA, one group",
+    ),
+    (
+        "cached partial wave",
+        "gfx950",
+        dict(reg_chunks=2, dynamic=True, block_size=96),
+        "block_size must be a wave multiple",
+    ),
+    (
+        "cached wave 0",
+        "gfx950",
+        dict(reg_chunks=2, dynamic=True, wave_size=0),
+        "wave_size 0 must be a positive power of two",
+    ),
+    (
+        "ragged uncached",
+        "gfx950",
+        dict(ragged=True),
+        "ragged applies to the register-cached forward only",
+    ),
+)
+# Substring-matched rows (set iteration order, arch list).
+_SUBSTRING_LABELS = (
+    "block outside set",
+    "unknown arch",
+    "vec 1 uncached",
+    "cached f32 vec 8",
+)
+_BWD_BASE = dict(block_size=256, vec=4)
+BWD_SPEC_REFUSALS = (
+    ("accepted", "gfx950", {}, ""),
+    ("cached", "gfx950", dict(reg_chunks=2), ""),
+    ("cached ragged", "gfx950", dict(reg_chunks=2, ragged=True), ""),
+    ("cached vec 1", "gfx950", dict(reg_chunks=2, vec=1), ""),
+    (
+        "cached f32 vec 8",
+        "gfx950",
+        dict(reg_chunks=2, dtype="f32", vec=8),
+        "vec 8 not in",
+    ),
+    (
+        "cached depth",
+        "gfx950",
+        dict(reg_chunks=5),
+        "reg_chunks must be one of 1/2/3/4/6/8/12/16",
+    ),
+    (
+        "cached cpb",
+        "gfx950",
+        dict(reg_chunks=2, channels_per_block=2),
+        "register-cached backward is one channel per CTA, one group",
+    ),
+    (
+        "cached ng",
+        "gfx950",
+        dict(reg_chunks=2, n_groups=2),
+        "register-cached backward is one channel per CTA, one group",
+    ),
+    (
+        "cached partial wave",
+        "gfx950",
+        dict(reg_chunks=2, block_size=96),
+        "block_size must be a wave multiple",
+    ),
+    (
+        "wave 0",
+        "gfx950",
+        dict(wave_size=0),
+        "wave_size must be a positive power of two",
+    ),
+    (
+        "ragged uncached",
+        "gfx950",
+        dict(ragged=True),
+        "ragged applies to the register-cached backward only",
+    ),
+)
+# Runtime-shape admission of the register-cached kernels (train_cached_admits /
+# bwd_cached_admits share one rule): (label, spec overrides, (n, c, h, w), reason).
+# The base caches reg_chunks * block_size = 128 chunks of vec = 2 elements.
+_CACHED_ADMIT_BASE = dict(block_size=64, vec=2, reg_chunks=2)
+CACHED_ADMITS = (
+    ("fits", {}, (2, 8, 8, 8), ""),
+    ("fits exactly", {}, (4, 8, 8, 8), ""),
+    ("over the cache", {}, (5, 8, 8, 8), "channel does not fit the register cache"),
+    ("hw not a vec multiple", {}, (1, 8, 7, 7), "H*W not a multiple of vec"),
+    ("ragged", dict(ragged=True), (1, 8, 7, 7), ""),
+    (
+        "ragged over the cache",
+        dict(ragged=True),
+        (6, 8, 7, 7),
+        "channel does not fit the register cache",
+    ),
+    ("ragged vec 1", dict(ragged=True, vec=1), (1, 8, 7, 7), "ragged needs vec > 1"),
+    ("ragged hw below vec", dict(ragged=True), (4, 8, 1, 1), "H*W below vec"),
+    (
+        "i32 range",
+        dict(block_size=1024, vec=8, reg_chunks=16),
+        (1, 30000, 300, 300),
+        "element count out of i32 range",
+    ),
 )
 _SPLIT_BASE = dict(n=1, c=16, h=32, w=32, split_hw=4, block_size=64, vec=2)
 SPLIT_SPEC_REFUSALS = (
@@ -698,7 +838,7 @@ class TestBatchNorm2DRefusalTexts(unittest.TestCase):
                 ok, why = validate(make(overrides), arch=arch)
                 if want:
                     self.assertFalse(ok)
-                    if label in ("block outside set", "unknown arch"):
+                    if label in _SUBSTRING_LABELS:
                         self.assertIn(want, why)
                     else:
                         self.assertEqual(why, want)
@@ -722,6 +862,35 @@ class TestBatchNorm2DRefusalTexts(unittest.TestCase):
             _bn.is_valid_split_spec,
             lambda o: _bn.BatchNorm2DSplitSpec(**{**_SPLIT_BASE, **o}),
         )
+
+    def test_bwd_refusals(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        self._check(
+            BWD_SPEC_REFUSALS,
+            _bn.is_valid_bwd_spec,
+            lambda o: _bn.BatchNorm2DBwdSpec(**{**_BWD_BASE, **o}),
+        )
+
+    def test_cached_admission(self):
+        from rocke.instances.common import batchnorm2d as _bn
+
+        for label, overrides, shape, want in CACHED_ADMITS:
+            fwd = _bn.BatchNorm2DSpec(
+                n=1,
+                c=1,
+                h=1,
+                w=1,
+                dynamic=True,
+                **{**_CACHED_ADMIT_BASE, **overrides},
+            )
+            bwd = _bn.BatchNorm2DBwdSpec(**{**_CACHED_ADMIT_BASE, **overrides})
+            for kind, admits, spec in (
+                ("fwd", _bn.train_cached_admits, fwd),
+                ("bwd", _bn.bwd_cached_admits, bwd),
+            ):
+                with self.subTest(label=label, kind=kind):
+                    self.assertEqual(admits(spec, *shape), (not want, want))
 
 
 class TestBatchNorm2DGrid(unittest.TestCase):

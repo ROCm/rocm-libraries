@@ -10,6 +10,8 @@
 # with the C emitter batchnorm2d_bwd_emit.c (CONFIGS in lockstep).
 from _emit_common import run_emit
 
+from rocke.core.arch import ArchTarget
+
 from rocke.instances.common.batchnorm2d import (
     BatchNorm2DBwdSpec,
     BatchNorm2DBwdSplitSpec,
@@ -19,9 +21,10 @@ from rocke.instances.common.batchnorm2d import (
 )
 
 # (kind, block_size, vec, dtype, channels_per_block, n_groups, fast_reduce[, out_dtype
-#  [, recompute_stats, reg_chunks]])
-# channels_per_block / n_groups / recompute_stats / reg_chunks apply to kind "bwd" only;
-# out_dtype is the dY dtype.
+#  [, recompute_stats, reg_chunks[, ragged[, arch]]]])
+# channels_per_block / n_groups / recompute_stats / reg_chunks / ragged apply to kind
+# "bwd" only; out_dtype is the dY dtype. ``arch`` (default gfx950) is the lowering
+# target; the spec's wave_size is that target's.
 CONFIGS = [
     ("bwd", 256, 4, "f16", 1, 1, False),  # 0 defaults
     ("bwd", 256, 4, "bf16", 1, 1, False),  # 1
@@ -180,6 +183,18 @@ CONFIGS = [
         False,
         16,
     ),  # 46 register-cached saved, f32 dY
+    # ragged register-cached (H*W not a multiple of vec), fused statistics
+    ("bwd", 1024, 8, "f16", 1, 1, False, "", True, 8, True),  # 47
+    ("bwd", 512, 4, "bf16", 1, 1, True, "", True, 4, True),  # 48
+    ("bwd", 512, 8, "f16", 1, 1, True, "f32", True, 2, True),  # 49 f32 dY
+    ("bwd", 256, 2, "f32", 1, 1, False, "", True, 3, True),  # 50
+    # ragged register-cached, saved statistics
+    ("bwd", 512, 4, "f16", 1, 1, True, "", False, 8, True),  # 51
+    ("bwd", 256, 8, "bf16", 1, 1, False, "f32", False, 16, True),  # 52 f32 dY
+    ("bwd", 256, 2, "f32", 1, 1, True, "", False, 1, True),  # 53
+    # wave32 targets
+    ("bwd", 256, 4, "f16", 1, 1, True, "", True, 4, True, "gfx1100"),  # 54
+    ("bwd", 512, 8, "bf16", 1, 1, True, "", False, 2, False, "gfx1100"),  # 55
 ]
 
 
@@ -194,6 +209,8 @@ def _spec(idx: int):
     kind, bs, vec, dt, cpb, ng, fr = CONFIGS[idx][:7]
     od = CONFIGS[idx][7] if len(CONFIGS[idx]) > 7 else ""
     rs, kk = CONFIGS[idx][8:10] if len(CONFIGS[idx]) > 8 else (False, 0)
+    rg = CONFIGS[idx][10] if len(CONFIGS[idx]) > 10 else False
+    arch = CONFIGS[idx][11] if len(CONFIGS[idx]) > 11 else "gfx950"
     if kind == "bwd":
         spec = BatchNorm2DBwdSpec(
             block_size=bs,
@@ -205,12 +222,14 @@ def _spec(idx: int):
             out_dtype=od,
             recompute_stats=rs,
             reg_chunks=kk,
+            ragged=rg,
+            wave_size=ArchTarget.from_gfx(arch).wave_size,
         )
     else:
         spec = BatchNorm2DBwdSplitSpec(
             block_size=bs, vec=vec, dtype=dt, fast_reduce=fr, out_dtype=od
         )
-    return _Sel(kind, spec)
+    return _Sel(kind, spec), arch
 
 
 def _build(sel, arch="gfx950"):
