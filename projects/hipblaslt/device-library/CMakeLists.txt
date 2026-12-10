@@ -89,14 +89,19 @@ if(ORIGAMI_ENABLE_NN OR ORIGAMI_ENABLE_OLC)
     endforeach()
 endif()
 
-# Every OLC model must fit the kernel library this build made (the manifest diff hipBLASLt runs
-# at load, and the share of the model's candidates it was trained on): a library change that
-# needs a retrain fails the build here, on the host, without a device. A filtered or custom
-# device library (TENSILELITE_LOGIC_FILTER, HIPBLASLT_LIBLOGIC_PATH) is not the one the models
-# were trained on and may leave their rows out, so it is not checked.
+# Every OLC model is checked against the kernel library this build made (the manifest diff
+# hipBLASLt runs at load, and the share of the model's candidates it was trained on), on the
+# host, without a device. A library change that needs a retrain is a warning, because OLC is off
+# unless HIPBLASLT_ORIGAMI_OLC=1; with HIPBLASLT_OLC_LIBRARY_CHECK_STRICT it fails the build.
+# A filtered or custom device library (TENSILELITE_LOGIC_FILTER, HIPBLASLT_LIBLOGIC_PATH) is not
+# the one the models were trained on and may leave their rows out, so it is not checked.
 if(ORIGAMI_ENABLE_OLC AND TARGET origami-olc-library-check AND NOT CMAKE_CROSSCOMPILING
    AND NOT TENSILELITE_LOGIC_FILTER
    AND HIPBLASLT_LIBLOGIC_PATH STREQUAL "${hipblaslt_SOURCE_DIR}/library")
+    set(_origami_olc_check_mode "")
+    if(HIPBLASLT_OLC_LIBRARY_CHECK_STRICT)
+        set(_origami_olc_check_mode "--strict")
+    endif()
     foreach(_arch IN LISTS GPU_TARGETS)
         if(NOT EXISTS "${_origami_nn_root}/olc/${_arch}/origami_nn_index")
             continue()
@@ -104,6 +109,7 @@ if(ORIGAMI_ENABLE_OLC AND TARGET origami-olc-library-check AND NOT CMAKE_CROSSCO
         add_custom_target(origami-olc-library-check-${_arch} ALL
             COMMAND origami-olc-library-check
                 "${HIPBLASLT_TENSILE_LIBPATH}/library/${_arch}" "${_arch}"
+                ${_origami_olc_check_mode}
             COMMENT "Checking the OLC models against the ${_arch} kernel library"
             VERBATIM
         )

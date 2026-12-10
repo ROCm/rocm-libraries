@@ -153,6 +153,9 @@ target_compile_definitions(tensilelite-tests
         TENSILELITE_TEST_INSTALLED_LIBRARY_DIR="${CMAKE_INSTALL_LIBDIR}/hipblaslt/library"
         ORIGAMI_OLC_SHIPPED_MODELS="${_origami_olc_models}"
 )
+if(HIPBLASLT_OLC_LIBRARY_CHECK_STRICT)
+    target_compile_definitions(tensilelite-tests PRIVATE ORIGAMI_OLC_LIBRARY_CHECK_STRICT)
+endif()
 
 target_include_directories(tensilelite-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_include_directories(tensilelite-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../clients/common/include")
