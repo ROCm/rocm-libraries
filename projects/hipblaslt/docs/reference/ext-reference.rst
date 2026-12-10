@@ -260,7 +260,9 @@ you can call the run API to launch the kernel directly.
 Grouped GEMM
 --------------
 
-``hipblasLtExt`` supports grouped GEMM. It shares the same class with normal GEMM.
+``hipblasLtExt`` supports grouped GEMM through the ``GroupedGemm`` class. It
+derives from the same ``GemmInstance`` base class as ``Gemm``, the class for
+normal GEMM.
 
 Grouped GEMM supports fewer data type combinations than normal GEMM, and which
 ones depends on the GPU architecture. See
