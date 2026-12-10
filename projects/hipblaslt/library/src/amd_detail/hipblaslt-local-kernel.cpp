@@ -4,6 +4,7 @@
 #include "hipblaslt/hipblaslt-local-kernel.h"
 #include "exceptions.hpp"
 #include "hipblaslt_internal.hpp"
+#include "rocblaslt_algo_fields.hpp"
 #include "tensile_host.hpp"
 
 #include <algorithm>
@@ -86,9 +87,8 @@ try
     if(!algo || !isLocalKernel)
         return HIPBLAS_STATUS_INVALID_VALUE;
 
-    // Same layout getIndexFromAlgo reads.
-    int index = 0;
-    std::memcpy(&index, algo->data, sizeof(index));
+    const int index
+        = rocblaslt::algo::buildIndex(*reinterpret_cast<const rocblaslt_matmul_algo*>(algo));
     *isLocalKernel = rocblaslt_is_local_kernel_index(index) ? 1 : 0;
 
     return HIPBLAS_STATUS_SUCCESS;

@@ -17,6 +17,7 @@
 
 #include "Debug.hpp"
 #include "handle.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "utility.hpp"
 
 #include <rocRoller/GPUArchitecture/GPUArchitectureLibrary.hpp>
@@ -498,11 +499,10 @@ rocblaslt_status
 
         // Fill out heuristicResultsArray
         // The most important thing to do is set the solutionIndex
-        memset(heuristicResultsArray[i].algo.data, 0, sizeof(heuristicResultsArray[i].algo.data));
-        int* solutionIndex = (int*)(heuristicResultsArray[i].algo.data);
-        *solutionIndex     = index;
+        // A rocRoller solution has no SolutionUID, so the algo records none.
+        heuristicResultsArray[i].algo = rocblaslt_matmul_algo{};
+        rocblaslt::algo::setSolution(heuristicResultsArray[i].algo, index);
         heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
-        heuristicResultsArray[i].algo.fallback            = false;
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
         heuristicResultsArray[i].workspaceSize            = kernel->workspaceRequired(prob);
         i++;
@@ -545,11 +545,9 @@ void getRocRollerSolutionsFromIndex(
 {
     rocblaslt_matmul_heuristic_result result;
     memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
-    memset(result.algo.data, 0, sizeof(result.algo.data));
-    int* index                      = (int*)(result.algo.data);
-    *index                          = solutionIndex;
+    // A rocRoller solution has no SolutionUID, so the algo records none.
+    rocblaslt::algo::setSolution(result.algo, solutionIndex);
     result.algo.max_workspace_bytes = maxWorkSpaceBytes;
-    result.algo.fallback            = false;
     result.state                    = rocblaslt_status_success;
     result.workspaceSize            = 0;
     heuristicResults.push_back(result);
@@ -574,7 +572,7 @@ rocblaslt_status getKernelFromAlgo(rocblaslt_handle                   handle,
 
     // An algo from the Tensile path holds a Tensile index. Decoding it as a rocRoller index
     // yields an arbitrary tile whose kernel can take minutes to generate.
-    const int solutionIndex = *reinterpret_cast<const int*>(algo->data);
+    const int solutionIndex = rocblaslt::algo::buildIndex(*algo);
     if(!isRocRollerSolutionIndex(solutionIndex))
     {
         log_info(__func__, "not a rocRoller solution index: ", solutionIndex);
@@ -674,12 +672,12 @@ rocblaslt_status runRocRollerContractionProblem(rocblaslt_handle                
     int32_t             hotIterations      = ClientArguments.GetHotIterationsValue();
     int32_t             coldIterations     = ClientArguments.GetColdIterationsValue();
 
-    int* solutionIndex = (int*)algo->data;
+    const int32_t solutionIndex = rocblaslt::algo::buildIndex(*algo);
 
     if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
        || rocblaslt::Debug::Instance().printLogAsMarker())
     {
-        logBench(prob, *solutionIndex, flush, rotatingBufferSize, coldIterations, hotIterations);
+        logBench(prob, solutionIndex, flush, rotatingBufferSize, coldIterations, hotIterations);
     }
 
     if(get_logger_layer_mode() & rocblaslt_layer_mode_log_profile)
@@ -696,7 +694,7 @@ rocblaslt_status runRocRollerContractionProblem(rocblaslt_handle                
     {
         auto kernelName = genKernelName(kernel->params);
         logExtendedProfile(prob,
-                           *solutionIndex,
+                           solutionIndex,
                            kernelName,
                            flush,
                            rotatingBufferSize,

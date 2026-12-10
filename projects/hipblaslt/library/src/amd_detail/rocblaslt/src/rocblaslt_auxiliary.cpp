@@ -46,6 +46,7 @@
 #include "definitions.h"
 #include "handle.h"
 #include "rocblaslt.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
@@ -166,11 +167,10 @@ inline void heuristicResult_copy(rocblaslt_matmul_heuristic_result* heuristicRes
                                  size_t&                            maxWorkSpaceBytes,
                                  size_t&                            required_workspace_size)
 {
-    memcpy(heuristicResultsDest->algo.data,
-           heuristicResultsSrc->algo.data,
-           sizeof(heuristicResultsDest->algo.data));
+    // Copy the whole algo, not only data[]: data[] is bytes 0-7, and bytes 8-15
+    // hold the SolutionUID.
+    heuristicResultsDest->algo                     = heuristicResultsSrc->algo;
     heuristicResultsDest->algo.max_workspace_bytes = maxWorkSpaceBytes;
-    heuristicResultsDest->algo.fallback            = false;
     heuristicResultsDest->state                    = rocblaslt_status_success;
     heuristicResultsDest->workspaceSize            = required_workspace_size;
 }
@@ -188,8 +188,8 @@ inline bool
 
     for(int i = 0; i < AlgoCount; i++)
     {
-        if(*(int*)(heuristicResultsArray[i].algo.data)
-           == *(int*)(SolutionsResult->algo.data)) //solution index
+        if(rocblaslt::algo::buildIndex(heuristicResultsArray[i].algo)
+           == rocblaslt::algo::buildIndex(SolutionsResult->algo))
         {
             ++duplicated_counts;
             index = i;
@@ -683,9 +683,9 @@ namespace
                              rocblaslt_matmul_algo*             algo)
     {
         // What getSolutionsFromIndex returns for this index.
-        *algo                               = rocblaslt_matmul_algo{};
-        *reinterpret_cast<int*>(algo->data) = index;
-        algo->max_workspace_bytes           = max_workspace_bytes;
+        *algo = rocblaslt_matmul_algo{};
+        rocblaslt::algo::setSolution(*algo, index);
+        algo->max_workspace_bytes = max_workspace_bytes;
 
         size_t required = 0;
         if(rocblaslt_status_success
@@ -3654,7 +3654,7 @@ rocblaslt_status
         // tagged; the other results and AlgoCheck report the plain size.
         if(prob.adaptive_sm_count && !override_success && !routedToRocRoller && *returnAlgoCount > 0
            && heuristicResultsArray[0].state == rocblaslt_status_success
-           && *(int*)heuristicResultsArray[0].algo.data >= 0)
+           && rocblaslt::algo::buildIndex(heuristicResultsArray[0].algo) >= 0)
         {
             using namespace rocblaslt::adaptive_sm;
             auto& r0 = heuristicResultsArray[0];
@@ -3943,8 +3943,8 @@ rocblaslt_status
                 {
                     bool duplicated_sol = false;
                     for(int j = 0; j < oriReturnAlgoCount; j++)
-                        if(*(int*)(results[j].algo.data)
-                           == *(int*)(allSolutionsResults[i].algo.data)) //solution index
+                        if(rocblaslt::algo::buildIndex(results[j].algo)
+                           == rocblaslt::algo::buildIndex(allSolutionsResults[i].algo))
                         {
                             ++duplicated_counts;
                             duplicated_sol = true;

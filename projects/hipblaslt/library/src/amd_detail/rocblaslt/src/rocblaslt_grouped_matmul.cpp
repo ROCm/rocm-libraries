@@ -12,6 +12,7 @@
 #include "handle.h"
 #include "mx_scale_format.hpp"
 #include "rocblaslt.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
 #include "utility.hpp"
@@ -920,7 +921,7 @@ rocblaslt_status rocblaslt_grouped_matmul(rocblaslt_handle             handle,
            status != rocblaslt_status_success)
             return status;
 
-        const int32_t algoIndex = *reinterpret_cast<const int32_t*>(algo->data);
+        const int32_t algoIndex = rocblaslt::algo::buildIndex(*algo);
         auto launch = std::static_pointer_cast<GroupedLaunch>(desc->grouped_launch);
         bool reuse  = launch && launch->algoIndex == algoIndex && launch->workspace == workspace
                      && launch->workspaceSize == workspaceSizeInBytes && launch->stream == stream
