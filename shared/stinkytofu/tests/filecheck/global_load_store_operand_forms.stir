@@ -9,6 +9,7 @@
 # CHECK-LABEL: @saddr_form
 # CHECK: v1 = "st.global_load_b32"(v0, s[0:1])
 # CHECK: v[2:3] = "st.global_load_b64"(v0, s[0:1])
+# CHECK: v[4:7] = "st.global_load_b128"(v0, s[0:1])
 # CHECK: "st.global_store_b32"(v0, v1, s[0:1])
 # CHECK: "st.global_store_b64"(v0, v[2:3], s[0:1])
 # CHECK: "st.global_store_b128"(v0, v[4:7], s[0:1])
@@ -16,6 +17,7 @@ st.func @saddr_form() {
 ^entry:
   v1 = "st.global_load_b32"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 1 }
   v[2:3] = "st.global_load_b64"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 1 }
+  v[4:7] = "st.global_load_b128"(v0, s[0:1]) { issueCycles = 1, latencyCycles = 1 }
   "st.global_store_b32"(v0, v1, s[0:1]) { issueCycles = 1, latencyCycles = 1 }
   "st.global_store_b64"(v0, v[2:3], s[0:1]) { issueCycles = 1, latencyCycles = 1 }
   "st.global_store_b128"(v0, v[4:7], s[0:1]) { issueCycles = 1, latencyCycles = 1 }
@@ -25,6 +27,7 @@ st.func @saddr_form() {
 # CHECK-LABEL: @saddr_off_form
 # CHECK: v1 = "st.global_load_b32"(v[8:9], off)
 # CHECK: v[2:3] = "st.global_load_b64"(v[8:9], off)
+# CHECK: v[4:7] = "st.global_load_b128"(v[8:9], off)
 # CHECK: "st.global_store_b32"(v[8:9], v1, off)
 # CHECK: "st.global_store_b64"(v[8:9], v[2:3], off)
 # CHECK: "st.global_store_b128"(v[8:9], v[4:7], off)
@@ -32,6 +35,7 @@ st.func @saddr_off_form() {
 ^entry:
   v1 = "st.global_load_b32"(v[8:9], off) { issueCycles = 1, latencyCycles = 1 }
   v[2:3] = "st.global_load_b64"(v[8:9], off) { issueCycles = 1, latencyCycles = 1 }
+  v[4:7] = "st.global_load_b128"(v[8:9], off) { issueCycles = 1, latencyCycles = 1 }
   "st.global_store_b32"(v[8:9], v1, off) { issueCycles = 1, latencyCycles = 1 }
   "st.global_store_b64"(v[8:9], v[2:3], off) { issueCycles = 1, latencyCycles = 1 }
   "st.global_store_b128"(v[8:9], v[4:7], off) { issueCycles = 1, latencyCycles = 1 }
