@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "ck_tile/ops/megakernel/attention/attention_output.hpp"
+#include "ck_tile/ops/megakernel/attention/decode_attention_phase.hpp"
 #include "ck_tile/ops/megakernel/epilogue/attn_gate_phase.hpp"
 #include "ck_tile/ops/megakernel/epilogue/epilogue_common.hpp"
 #include "ck_tile/ops/megakernel/epilogue/epilogues.hpp"
