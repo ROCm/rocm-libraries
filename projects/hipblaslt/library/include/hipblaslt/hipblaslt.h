@@ -721,12 +721,19 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  * the current ROCm device. To use the library on multiple devices, one
  * hipBLASLt handle should be created for each device.
  *
+ *  If creation fails, the function frees anything it allocated (a free that
+ * fails is handled as in hipblasLtDestroy()), sets \p *handle to NULL, and
+ * returns an error status. It never ends the process.
+ *
  *  @param[out]
  *  handle  Pointer to the allocated hipBLASLt handle for the created hipBLASLt
  * context.
  *
  *  \retval HIPBLAS_STATUS_SUCCESS The allocation completed successfully.
  *  \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ *  \retval HIPBLAS_STATUS_ALLOC_FAILED Memory could not be allocated.
+ *  \retval other A HIP call failed, for example because no device is visible
+ * or a stream capture is in progress. The status is mapped from its error.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
@@ -742,12 +749,20 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  * implicitly calls ``hipDeviceSynchronize``, it is recommended to minimize
  * the number of hipblasLtCreate() / hipblasLtDestroy() occurrences.
  *
+ *  A non-NULL \p handle is always destroyed, whatever the returned status, and
+ * must not be used again. If freeing one of its buffers fails, the function
+ * still frees the rest and returns the first failure. A buffer whose free
+ * fails, for example during a stream capture, is leaked and named in the
+ * hipBLASLt error log (enabled with HIPBLASLT_LOG_LEVEL).
+ *
  *  @param[in]
  *  handle  Pointer to the hipBLASLt handle to be destroyed.
  *
  *  \retval HIPBLAS_STATUS_SUCCESS The hipBLASLt context was successfully
- * destroyed. \retval HIPBLAS_STATUS_NOT_INITIALIZED The hipBLASLt library was
- * not initialized. \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ * destroyed.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ *  \retval other A free failed. The status is mapped from the first failure's
+ * HIP error.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle);

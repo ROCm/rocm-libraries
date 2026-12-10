@@ -953,7 +953,7 @@ RocblasltContractionProblem construct_rocblaslt_problem(rocblaslt_handle        
                                         matmul_descr->act0,
                                         matmul_descr->act1,
                                         nullptr,
-                                        handle->Synchronizer,
+                                        handle->Synchronizer.get(),
                                         swizzleA,
                                         swizzleB,
                                         batchMode,
@@ -1149,8 +1149,9 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
         // Allocate
         try
         {
-            *handle = new _rocblaslt_handle();
-            log_api(__func__, "handle[out]", *handle);
+            std::unique_ptr<_rocblaslt_handle> created(new _rocblaslt_handle());
+            log_api(__func__, "handle[out]", created.get());
+            *handle = created.release();
         }
         catch(const rocblaslt_status& status)
         {
@@ -1170,21 +1171,10 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
         log_error(__func__, "handle", handle);
         return rocblaslt_status_invalid_value;
     }
+    // The handle is deleted whatever happens below.
+    const std::unique_ptr<_rocblaslt_handle> owned(handle);
     log_api(__func__, "handle", handle);
-// Destruct
-#ifdef HIPBLASLT_USE_ROCROLLER
-    if(handle->rocroller_handle)
-        rocroller_destroy_handle(handle->rocroller_handle);
-#endif
-    try
-    {
-        delete handle;
-    }
-    catch(const rocblaslt_status& status)
-    {
-        return status;
-    }
-    return rocblaslt_status_success;
+    return get_rocblaslt_status_for_hip_status(owned->release_all());
 }
 
 /********************************************************************************
@@ -4542,5 +4532,5 @@ extern "C" HIPBLASLT_EXPORT size_t hipblaslt_adaptive_reselections_for_test(void
 // atomicCAS, or null when checking is off for the handle.
 extern "C" HIPBLASLT_EXPORT void* hipblaslt_check_numerics_flag_for_test(void* handle)
 {
-    return handle ? static_cast<rocblaslt_handle>(handle)->check_numerics_flag : nullptr;
+    return handle ? static_cast<rocblaslt_handle>(handle)->check_numerics_flag.get() : nullptr;
 }

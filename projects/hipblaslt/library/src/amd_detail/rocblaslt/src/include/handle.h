@@ -27,6 +27,7 @@
 
 #pragma once
 
+#include "hip_owners.hpp"
 #include "rocblaslt.h"
 #include "rocblaslt_adaptive_sm_controller.hpp"
 //#include "rocblaslt_ostream.hpp"
@@ -102,12 +103,33 @@ private:
  * to all subsequent library function calls.
  * It should be destroyed at the end using rocblaslt_destroy_handle().
  *******************************************************************************/
+// Writes a failed free of a check-numerics buffer where the other
+// HIPBLASLT_CHECK_NUMERICS diagnostics go.
+void rocblaslt_check_numerics_log_release(const char* what, hipError_t err) noexcept;
+
+#ifdef HIPBLASLT_USE_ROCROLLER
+struct rocblaslt_rocroller_deleter
+{
+    void operator()(void* rocroller_handle) const noexcept;
+};
+#endif
+
 struct _rocblaslt_handle
 {
-    // constructor
+    // Acquires the members below in declaration order. If a required step
+    // fails, it throws a rocblaslt_status and the members built so far free
+    // themselves. An optional feature that fails to set up is turned off.
     _rocblaslt_handle();
-    // destructor
+    // Calls release_all().
     ~_rocblaslt_handle();
+
+    // Releases every resource in reverse order of acquisition and returns the
+    // first error. Every resource is released whatever the earlier frees
+    // returned; one whose free fails is leaked and logged.
+    hipError_t release_all() noexcept;
+    // release_all()'s check-numerics step: the teardown drain and tail
+    // report, and the flag and mirror frees.
+    hipError_t release_check_numerics() noexcept;
 
     // device id
     int device;
@@ -120,10 +142,10 @@ struct _rocblaslt_handle
 
     // GSU (MBSK) reduction flags, and the amax reduction counter. Shared across
     // streams, indexed by problem, exactly as before.
-    void* Synchronizer = nullptr;
+    rocblaslt::DeviceBuffer Synchronizer{"Synchronizer"};
     // Stream-K inter-workgroup flags. Private to a (stream, problem) pair; see
     // streamKFlagsForStream below.
-    void* StreamKFlags = nullptr;
+    rocblaslt::DeviceBuffer StreamKFlags{"StreamKFlags"};
     // pointer mode ; default mode is host
     rocblaslt_pointer_mode pointer_mode = rocblaslt_pointer_mode_host;
 
@@ -141,7 +163,7 @@ struct _rocblaslt_handle
     //  1: force that path. 0: Tensile only. Parsed even when rocRoller is not linked.
     int useRocRoller = -1;
 #ifdef HIPBLASLT_USE_ROCROLLER
-    void* rocroller_handle = nullptr;
+    std::unique_ptr<void, rocblaslt_rocroller_deleter> rocroller_handle;
 #endif
 
     // HIPBLASLT_CHECK_NUMERICS state. Read once in the ctor; opt-in via env.
@@ -152,13 +174,14 @@ struct _rocblaslt_handle
     // holds the FIRST matmul's call_id whose D contained a NaN. Always a
     // hipMalloc allocation: a device atomic against mapped host memory is a
     // PCIe AtomicOp, and root ports without an AtomicOp completer drop it.
-    uint32_t*             check_numerics_flag          = nullptr;
-    // STOP_ON_FIRST host mirror (null otherwise). The CAS winner publishes
+    rocblaslt::DeviceBuffer check_numerics_flag{"check-numerics flag",
+                                                rocblaslt_check_numerics_log_release};
+    // STOP_ON_FIRST host mirror (empty otherwise). The CAS winner publishes
     // call_id here with a plain store so scan_D can peek without syncing.
-    // check_numerics_flag_host is the CPU address; _dev is the device
-    // address of the same allocation passed into the scanner kernel.
-    uint32_t*             check_numerics_flag_host     = nullptr;
-    uint32_t*             check_numerics_flag_host_dev = nullptr;
+    // get() is the CPU address; mapped() is the device address of the same
+    // allocation passed into the scanner kernel.
+    rocblaslt::PinnedHostBuffer check_numerics_flag_host{"check-numerics host mirror",
+                                                         rocblaslt_check_numerics_log_release};
     // Per-matmul counter; 1-indexed so 0 stays the "no NaN" sentinel.
     std::atomic<uint32_t> check_numerics_call_id{0};
     uint32_t              check_numerics_scan_every = 1u;
@@ -198,9 +221,9 @@ struct _rocblaslt_handle
     // SynchronizerSizeCheck and calculateAutoGSU are what ensure that.
     void* gsuFlagsForProblem(size_t problemIndex) const
     {
-        if(Synchronizer == nullptr || problemIndex >= c_syncGsuSlots)
+        if(Synchronizer.get() == nullptr || problemIndex >= c_syncGsuSlots)
             return nullptr;
-        return static_cast<char*>(Synchronizer) + problemIndex * c_syncGsuSlotBytes;
+        return Synchronizer.get<char>() + problemIndex * c_syncGsuSlotBytes;
     }
 
     // Stream-K indexes its flags by workgroup id (StreamK.py emits "flag offset
@@ -238,7 +261,7 @@ struct _rocblaslt_handle
     rocblaslt_status streamKFlagsForStream(hipStream_t stream, size_t problemIndex, void** out)
     {
         *out = nullptr;
-        if(StreamKFlags == nullptr)
+        if(StreamKFlags.get() == nullptr)
             return rocblaslt_status_success;
 
         if(problemIndex >= c_syncSkSlotsPerStream)
@@ -248,7 +271,7 @@ struct _rocblaslt_handle
         if(i < 0)
             return rocblaslt_status_internal_error;
 
-        *out = static_cast<char*>(StreamKFlags)
+        *out = StreamKFlags.get<char>()
                + (i * c_syncSkSlotsPerStream + problemIndex) * c_syncSkSlotBytes;
         return rocblaslt_status_success;
     }

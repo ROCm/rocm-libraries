@@ -71,8 +71,8 @@ namespace rocblaslt
         {
             ~Stream()
             {
-                if(event)
-                    static_cast<void>(hipEventDestroy(event));
+                if(event && hipEventDestroy(event) != hipSuccess)
+                    static_cast<void>(hipGetLastError());
             }
 
             size_t                slot = 0; // index in the handle's stream slots
@@ -88,7 +88,7 @@ namespace rocblaslt
                 finish();
         }
 
-        std::unique_ptr<Controller> Controller::create(size_t streams, uint32_t nCu)
+        std::unique_ptr<Controller> Controller::create(size_t streams, uint32_t nCu, int device)
         {
             const Config& cfg = rocblaslt_adaptive_sm_config();
             if(!cfg.enabled)
@@ -103,26 +103,22 @@ namespace rocblaslt
 
             std::unique_ptr<Controller> c(new Controller(cfg, streams, nCu));
             const size_t                bytes = streams * c_probeSlots * sizeof(uint32_t);
-            void*                       host  = nullptr;
             hipError_t                  err
-                = hipHostMalloc(&host, bytes, hipHostMallocCoherent | hipHostMallocMapped);
-            if(err == hipSuccess)
-            {
-                c->m_probeHost = static_cast<uint32_t*>(host);
-                std::memset(host, 0, bytes);
-                err = hipHostGetDevicePointer(&c->m_probeDev, host, 0);
-            }
+                = c->m_probe.allocate(bytes, hipHostMallocCoherent | hipHostMallocMapped, device);
             if(err != hipSuccess)
             {
+                static_cast<void>(hipGetLastError());
                 rocblaslt_adaptive_sm_log("disabled: probe allocation failed (hipError="
                                           + std::to_string(static_cast<int>(err)) + ")");
                 return nullptr;
             }
+            uint32_t* const probeHost = c->m_probe.get<uint32_t>();
+            std::memset(probeHost, 0, bytes);
             for(size_t i = 0; i < streams; ++i)
             {
                 Stream& st   = c->m_streams[i];
                 st.slot      = i;
-                st.estimator = Estimator(cfg, c->m_probeHost + i * c_probeSlots, nCu);
+                st.estimator = Estimator(cfg, probeHost + i * c_probeSlots, nCu);
                 err          = hipEventCreateWithFlags(&st.event, hipEventDisableTiming);
                 if(err != hipSuccess)
                 {
@@ -143,11 +139,7 @@ namespace rocblaslt
         {
         }
 
-        Controller::~Controller()
-        {
-            if(m_probeHost)
-                static_cast<void>(hipHostFree(m_probeHost));
-        }
+        Controller::~Controller() = default;
 
         Launch Controller::begin(hipStream_t stream, int slot, bool tiny)
         {
@@ -188,8 +180,8 @@ namespace rocblaslt
                     publish(*st, stream);
                     if(launch.epoch)
                     {
-                        launch.probeAddr = static_cast<char*>(m_probeDev)
-                                           + slot * c_probeSlots * sizeof(uint32_t);
+                        launch.probeAddr
+                            = m_probe.mapped<char>() + slot * c_probeSlots * sizeof(uint32_t);
                         launch.m_stream = stream;
                         launch.m_state  = st;
                         launch.m_lock   = std::move(lock);
