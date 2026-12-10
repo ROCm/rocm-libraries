@@ -4,16 +4,19 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <variant>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBatchnorm.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/BatchnormRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -30,13 +33,16 @@ struct BatchnormBwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dbiasAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* meanAttributes = nullptr,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVarianceAttributes
-        = nullptr)
+        = nullptr,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : dyTensor(unpackTensorAttributes(dyAttributes))
         , xTensor(unpackTensorAttributes(xAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
         , dxTensor(unpackTensorAttributes(dxAttributes))
         , dscaleTensor(unpackTensorAttributes(dscaleAttributes))
         , dbiasTensor(unpackTensorAttributes(dbiasAttributes))
+        , computeType(computeDataType)
     {
         if(meanAttributes != nullptr && invVarianceAttributes != nullptr)
         {
@@ -53,7 +59,9 @@ struct BatchnormBwdParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& scaleAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dxAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dscaleAttributes,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dbiasAttributes)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dbiasAttributes,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : dyTensor(unpackTensorAttributes(dyAttributes))
         , xTensor(unpackTensorAttributes(xAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
@@ -62,6 +70,7 @@ struct BatchnormBwdParams
         , dbiasTensor(unpackTensorAttributes(dbiasAttributes))
         , meanTensor(unpackTensorAttributes(meanAttributes))
         , invVarianceTensor(unpackTensorAttributes(invVarianceAttributes))
+        , computeType(computeDataType)
     {
     }
 
@@ -73,18 +82,17 @@ struct BatchnormBwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT dbiasTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> meanTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> invVarianceTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename DyDataType,
-          typename XDataType,
-          typename ScaleBiasDataType,
-          typename MeanVarianceDataType,
-          typename OutputDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time: every operand is loaded into a compute-type copy,
+// the backward pass runs on those in the node's compute type, and dx, dscale and dbias are
+// stored back in their own types.
 class BatchnormBwdPlan : public IGraphNodePlanExecutor
 {
 public:
-    BatchnormBwdPlan(BatchnormBwdParams&& params)
+    explicit BatchnormBwdPlan(BatchnormBwdParams&& params)
         : _params(std::move(params))
     {
     }
@@ -96,79 +104,68 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowDyTensor = createShallowTensor<DyDataType>(
-            _params.dyTensor, variantPack.at(_params.dyTensor.uid));
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
+            using Tensor = ComputeTypeTensor<ComputeType>;
+            using TensorView = hipdnn_data_sdk::utilities::TensorBase<ComputeType>;
 
-        auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto dy = Tensor::load(_params.dyTensor, variantPack.at(_params.dyTensor.uid));
+            auto x = Tensor::load(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto scale = Tensor::load(_params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            auto dx = Tensor::output(_params.dxTensor, variantPack.at(_params.dxTensor.uid));
+            auto dscale
+                = Tensor::output(_params.dscaleTensor, variantPack.at(_params.dscaleTensor.uid));
+            auto dbias
+                = Tensor::output(_params.dbiasTensor, variantPack.at(_params.dbiasTensor.uid));
 
-        auto shallowScaleTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            std::optional<Tensor> mean;
+            std::optional<Tensor> invVariance;
+            const TensorView* meanPtr = nullptr;
+            const TensorView* invVariancePtr = nullptr;
+            if(_params.meanTensor.has_value() && _params.invVarianceTensor.has_value())
+            {
+                const auto& meanAttributes = _params.meanTensor.value();
+                const auto& invVarianceAttributes = _params.invVarianceTensor.value();
+                mean.emplace(Tensor::load(meanAttributes, variantPack.at(meanAttributes.uid)));
+                invVariance.emplace(
+                    Tensor::load(invVarianceAttributes, variantPack.at(invVarianceAttributes.uid)));
+                meanPtr = &mean->tensor();
+                invVariancePtr = &invVariance->tensor();
+            }
 
-        auto shallowDxTensor = createShallowTensor<OutputDataType>(
-            _params.dxTensor, variantPack.at(_params.dxTensor.uid));
+            utilities::CpuFpReferenceBatchnorm::backward<ComputeType,
+                                                         ComputeType,
+                                                         ComputeType,
+                                                         ComputeType,
+                                                         ComputeType,
+                                                         ComputeType>(dy.tensor(),
+                                                                      x.tensor(),
+                                                                      scale.tensor(),
+                                                                      dx.tensor(),
+                                                                      dscale.tensor(),
+                                                                      dbias.tensor(),
+                                                                      meanPtr,
+                                                                      invVariancePtr);
 
-        auto shallowDscaleTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.dscaleTensor, variantPack.at(_params.dscaleTensor.uid));
-
-        auto shallowDbiasTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.dbiasTensor, variantPack.at(_params.dbiasTensor.uid));
-
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
-            shallowMeanTensor;
-        std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>>
-            shallowInvVarianceTensor;
-        if(_params.meanTensor.has_value() && _params.invVarianceTensor.has_value())
-        {
-            shallowMeanTensor = createShallowTensor<MeanVarianceDataType>(
-                _params.meanTensor.value(), variantPack.at(_params.meanTensor.value().uid));
-
-            shallowInvVarianceTensor = createShallowTensor<MeanVarianceDataType>(
-                _params.invVarianceTensor.value(),
-                variantPack.at(_params.invVarianceTensor.value().uid));
-        }
-
-        utilities::CpuFpReferenceBatchnorm::backward(*shallowDyTensor,
-                                                     *shallowXTensor,
-                                                     *shallowScaleTensor,
-                                                     *shallowDxTensor,
-                                                     *shallowDscaleTensor,
-                                                     *shallowDbiasTensor,
-                                                     shallowMeanTensor.get(),
-                                                     shallowInvVarianceTensor.get());
+            dx.store(_params.dxTensor, variantPack.at(_params.dxTensor.uid));
+            dscale.store(_params.dscaleTensor, variantPack.at(_params.dscaleTensor.uid));
+            dbias.store(_params.dbiasTensor, variantPack.at(_params.dbiasTensor.uid));
+        });
     }
 
 private:
     BatchnormBwdParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType DyDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleBiasDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MeanVarianceDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class BatchnormBwdPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using DyDataType = utilities::DataTypeToNative<DyDataTypeEnum>;
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using ScaleBiasDataType = utilities::DataTypeToNative<ScaleBiasDataTypeEnum>;
-    using MeanVarianceDataType = utilities::DataTypeToNative<MeanVarianceDataTypeEnum>;
-    using OutputDataType = utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_BatchnormBackwardAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -182,13 +179,7 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dscale_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dbias_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dy_tensor_uid(), DyDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dx_tensor_uid(), OutputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dscale_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->dbias_tensor_uid(), ScaleBiasDataTypeEnum);
-
+        // The saved statistics come as a pair.
         const bool hasMean = nodeAttributes->mean_tensor_uid().has_value();
         const bool hasInvVariance = nodeAttributes->inv_variance_tensor_uid().has_value();
         if(hasMean != hasInvVariance)
@@ -199,11 +190,13 @@ public:
         if(hasMean)
         {
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(
-                tensorMap, nodeAttributes->mean_tensor_uid(), MeanVarianceDataTypeEnum);
             CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid());
-            CHECK_OPTIONAL_TENSOR_TYPE(
-                tensorMap, nodeAttributes->inv_variance_tensor_uid(), MeanVarianceDataTypeEnum);
+        }
+
+        if(!utilities::reference_rules::acceptsBatchnormBackward(
+               utilities::reference_rules::batchnormBackwardDataTypes(node, tensorMap)))
+        {
+            return false;
         }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
@@ -241,14 +234,10 @@ public:
                                   *tensorMap.at(nodeAttributes->dscale_tensor_uid()),
                                   *tensorMap.at(nodeAttributes->dbias_tensor_uid()),
                                   meanAttr,
-                                  invVarAttr);
+                                  invVarAttr,
+                                  node.compute_data_type());
 
-        return std::make_unique<BatchnormBwdPlan<DyDataType,
-                                                 XDataType,
-                                                 ScaleBiasDataType,
-                                                 MeanVarianceDataType,
-                                                 OutputDataType,
-                                                 ComputeDataType>>(std::move(params));
+        return std::make_unique<BatchnormBwdPlan>(std::move(params));
     }
 };
 
