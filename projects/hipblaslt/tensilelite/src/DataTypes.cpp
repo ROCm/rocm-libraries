@@ -28,8 +28,6 @@
 #include <Tensile/Utils.hpp>
 
 #include <algorithm>
-#include <type_traits>
-#include <variant>
 #include <vector>
 
 namespace rocisa
@@ -331,28 +329,36 @@ namespace TensileLite
 
     bool CompareValue(const ConstantVariant& d, double value)
     {
-        // Dispatch on the alternative actually held (the variant index does not follow the
-        // rocisa::DataType numbering). Packed types hold several values and have no single
-        // scalar to compare.
-        return std::visit(
-            [value](auto const& v) -> bool {
-                using T = std::decay_t<decltype(v)>;
-                if constexpr(std::is_same_v<T, Int8x4>
-#ifndef _WIN32
-                             || std::is_same_v<T, Float6x32> || std::is_same_v<T, BFloat6x32>
-                             || std::is_same_v<T, Float4x2>
-#endif
-                )
-                    throw std::runtime_error("Unsupported variant cast type.");
-                else if constexpr(std::is_same_v<T, E8>)
-                    return static_cast<double>(static_cast<float>(v)) == value;
-                else if constexpr(std::is_same_v<T, Float8> || std::is_same_v<T, BFloat8>
-                                  || std::is_same_v<T, Float8_fnuz>
-                                  || std::is_same_v<T, BFloat8_fnuz>)
-                    return v == T(static_cast<float>(value));
-                else
-                    return v == T(value);
-            },
-            d);
+        switch(d.index())
+        {
+        case static_cast<int>(rocisa::DataType::Float):
+            return (*std::get_if<float>(&d)) == float(value);
+        case static_cast<int>(rocisa::DataType::Double):
+            return (*std::get_if<double>(&d)) == double(value);
+        case static_cast<int>(rocisa::DataType::ComplexFloat):
+            return (*std::get_if<std::complex<float>>(&d)) == std::complex<float>(value);
+        case static_cast<int>(rocisa::DataType::ComplexDouble):
+            return (*std::get_if<std::complex<double>>(&d)) == std::complex<double>(value);
+        case static_cast<int>(rocisa::DataType::Half):
+            return (*std::get_if<Half>(&d)) == Half(value);
+        case static_cast<int>(rocisa::DataType::Int32):
+            return (*std::get_if<int32_t>(&d)) == int32_t(value);
+        case static_cast<int>(rocisa::DataType::Int64):
+            return (*std::get_if<int64_t>(&d)) == int64_t(value);
+        case static_cast<int>(rocisa::DataType::BFloat16):
+            return (*std::get_if<BFloat16>(&d)) == BFloat16(value);
+        case static_cast<int>(rocisa::DataType::Int8):
+            return (*std::get_if<int8_t>(&d)) == int8_t(value);
+        case static_cast<int>(rocisa::DataType::Float8):
+            return (*std::get_if<Float8>(&d)) == Float8(static_cast<float>(value));
+        case static_cast<int>(rocisa::DataType::BFloat8):
+            return (*std::get_if<BFloat8>(&d)) == BFloat8(static_cast<float>(value));
+        case static_cast<int>(rocisa::DataType::Float8_fnuz):
+            return (*std::get_if<Float8_fnuz>(&d)) == Float8_fnuz(static_cast<float>(value));
+        case static_cast<int>(rocisa::DataType::BFloat8_fnuz):
+            return (*std::get_if<BFloat8_fnuz>(&d)) == BFloat8_fnuz(static_cast<float>(value));
+        default:
+            throw std::runtime_error("Unsupported variant cast type.");
+        }
     }
 } // namespace TensileLite

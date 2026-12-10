@@ -51,6 +51,26 @@ namespace
             return static_cast<T>(v);
     }
 
+    // Two logical elements (v0, v1) laid out the way the reference indexes them. The
+    // packed floating-point types hold both in lanes 0 and 1 of their first object; every
+    // other type, Int8x4 included, uses one object per element.
+    template <typename T>
+    std::vector<T> makeOperand(float v0, float v1)
+    {
+        std::vector<T> out(4, makeValue<T>(0.0f));
+        if constexpr(std::is_same_v<T, Float4x2>)
+            out[0] = Float4x2(v0, v1);
+        else if constexpr(std::is_same_v<T, Float6x32> || std::is_same_v<T, BFloat6x32>)
+            out[0] = T(v0, v1, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f,
+                       0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f);
+        else
+        {
+            out[0] = makeValue<T>(v0);
+            out[1] = makeValue<T>(v1);
+        }
+        return out;
+    }
+
     template <typename T>
     double toDouble(T v)
     {
@@ -73,7 +93,7 @@ namespace
             return ConstantVariant(static_cast<float>(v));
     }
 
-    // Runs D = 1 * A(1x2) * B(2x1) + 1 * C with A = B = 1 and C = 1 through the
+    // Runs D = 1 * A(1x2) * B(2x1) + 1 * C with A = (2, 1), B = (1, 3) and C = 1 through the
     // slow (templated) reference for the type combination TG, and checks D.
     template <typename TG>
     void runTypedGemm(bool highPrecisionAccumulate = true)
@@ -113,10 +133,11 @@ namespace
 
         ASSERT_EQ(getInputContractionInputsTypeId(problem), TG::TypeId());
 
-        // Packed types carry several elements per object; four objects cover
-        // the two K elements of every operand.
-        std::vector<A> a(4, makeValue<A>(1.0f));
-        std::vector<B> b(4, makeValue<B>(1.0f));
+        // A = (2, 1) and B = (1, 3): the result needs both K elements, each read from its
+        // own position, so a reference that reads one element or one packed lane twice
+        // gives 4 or 2 instead of 5. Every value involved is exact in every type used.
+        std::vector<A> a = makeOperand<A>(2.0f, 1.0f);
+        std::vector<B> b = makeOperand<B>(1.0f, 3.0f);
         std::vector<C> c(4, makeValue<C>(1.0f));
         std::vector<D> d(4, makeValue<D>(0.0f));
 
@@ -126,10 +147,12 @@ namespace
         ASSERT_NO_THROW(
             SolveGemmCPU(problem, inputs, /*elementsToValidate=*/-1, /*tryFastPath=*/false));
 
-        // Int8x4 multiplies four lanes per element.
+        // 2*1 + 1*3 = 5, plus C = 1. Int8x4 multiplies four lanes per element.
         const double product  = std::is_same_v<A, Int8x4> ? 4.0 : 1.0;
-        const double expected = K * product + 1.0;
+        const double expected = 5.0 * product + 1.0;
         EXPECT_EQ(toDouble(d[0]), expected);
+        // Only the one output element is written.
+        EXPECT_EQ(toDouble(d[1]), 0.0);
     }
 
 #define COV_TYPED(TG)            \
