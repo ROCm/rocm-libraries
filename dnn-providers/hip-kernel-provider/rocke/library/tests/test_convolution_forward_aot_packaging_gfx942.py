@@ -251,6 +251,31 @@ def test_the_gfx942_wrappers_refuse_another_archs_instance(catalog):
     assert gfx942_conv_fwd_aot_runtime_candidates(problem, [twin]) == []
 
 
+def test_the_gfx950_wrappers_refuse_another_archs_instance(catalog):
+    """The mirror of the gfx942 test: a gfx942 instance passed to the gfx950
+    serve/capability/selection wrappers is refused the same way."""
+    from builders.common.convolution_forward import (
+        gfx950_conv_fwd_aot_capabilities,
+        gfx950_conv_fwd_aot_runtime_candidates,
+        gfx950_conv_fwd_aot_serves,
+    )
+
+    spec = next(s for _, s in catalog["fp16"] if s.is_direct)
+    twin = _as_gfx950(spec)
+    problem = next(
+        p for p in _direct_problems(spec, 64, _SEED) if conv_fwd_aot_serves(spec, p)[0]
+    )
+    assert conv_fwd_aot_serves(spec, problem)[0]
+    assert gfx950_conv_fwd_aot_serves(twin, problem) == (True, "ok")
+    ok, why = gfx950_conv_fwd_aot_serves(spec, problem)
+    assert not ok and "not a gfx950 instance" in why, why
+    gfx950_conv_fwd_aot_capabilities(twin)
+    with pytest.raises(TypeError, match="not a gfx950 instance"):
+        gfx950_conv_fwd_aot_capabilities(spec)
+    assert gfx950_conv_fwd_aot_runtime_candidates(problem, [twin])
+    assert gfx950_conv_fwd_aot_runtime_candidates(problem, [spec]) == []
+
+
 def test_the_identity_converters_refuse_the_other_arch(catalog):
     identity, _ = catalog["fp16"][0]
     spec, why = gfx950_conv_fwd_aot_spec_for_identity(identity)

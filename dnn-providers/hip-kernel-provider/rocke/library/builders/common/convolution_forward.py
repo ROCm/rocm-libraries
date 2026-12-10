@@ -2317,15 +2317,24 @@ def build_gfx942_conv_fwd_aot_split_reduce(
 def gfx950_conv_fwd_aot_capabilities(
     spec: Gfx950ConvFwdAotSpec,
 ) -> Gfx950ConvFwdCapabilities:
-    """:func:`conv_fwd_aot_capabilities` of a hipkernel:Gfx950ConvFwdAot instance."""
+    """:func:`conv_fwd_aot_capabilities` of a hipkernel:Gfx950ConvFwdAot instance;
+    another arch's instance raises ``TypeError``."""
+    mismatch = _arch_mismatch(spec, "gfx950")
+    if mismatch:
+        raise TypeError(mismatch)
     return conv_fwd_aot_capabilities(spec)
+
+
+def _arch_mismatch(spec, arch: str) -> str:
+    """Why ``spec`` is not an instance of the ``arch`` engine, or ``""``."""
+    if getattr(spec, "ARCH", None) == arch:
+        return ""
+    return f"a {type(spec).__name__} is not a {arch} instance"
 
 
 def _gfx942_arch_mismatch(spec) -> str:
     """Why ``spec`` is not a hipkernel:Gfx942ConvFwdAot instance, or ``""``."""
-    if getattr(spec, "ARCH", None) == "gfx942":
-        return ""
-    return f"a {type(spec).__name__} is not a gfx942 instance"
+    return _arch_mismatch(spec, "gfx942")
 
 
 def gfx942_conv_fwd_aot_capabilities(
@@ -2351,7 +2360,11 @@ def gfx942_conv_fwd_aot_batch_chunks(problem: Gfx950ConvFwdSpec) -> list[int] | 
 def gfx950_conv_fwd_aot_serves(
     spec: Gfx950ConvFwdAotSpec, problem: Gfx950ConvFwdSpec
 ) -> tuple[bool, str]:
-    """:func:`conv_fwd_aot_serves` for a hipkernel:Gfx950ConvFwdAot instance."""
+    """:func:`conv_fwd_aot_serves` for a hipkernel:Gfx950ConvFwdAot instance; another
+    arch's instance serves nothing."""
+    mismatch = _arch_mismatch(spec, "gfx950")
+    if mismatch:
+        return False, mismatch
     return conv_fwd_aot_serves(spec, problem)
 
 
@@ -2370,8 +2383,10 @@ def gfx950_conv_fwd_aot_runtime_candidates(
     problem: Gfx950ConvFwdSpec, specs: Sequence[Gfx950ConvFwdAotSpec]
 ) -> list[Gfx950ConvFwdAotSpec]:
     """:func:`conv_fwd_aot_runtime_candidates`: what hipkernel:Gfx950ConvFwdAot
-    selects for ``problem``."""
-    return conv_fwd_aot_runtime_candidates(problem, specs)
+    selects for ``problem``; another arch's instances are never candidates."""
+    return conv_fwd_aot_runtime_candidates(
+        problem, [spec for spec in specs if not _arch_mismatch(spec, "gfx950")]
+    )
 
 
 def gfx942_conv_fwd_aot_runtime_candidates(
