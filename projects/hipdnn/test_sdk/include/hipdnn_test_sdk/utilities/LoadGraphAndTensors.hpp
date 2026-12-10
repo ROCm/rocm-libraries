@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Visitor.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <optional>
 #ifndef HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
 #include <hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp>
 #endif
@@ -47,9 +49,8 @@ inline std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedTensorFromFile
     return tensor;
 }
 
-/// The length tensor of ragged tensor `uid` (raggedLengthUids), or null when the tensor's node has
-/// no seq_len. Length tensors are not ragged, so the map already holds them when ragged tensors
-/// are built.
+/// Backward-compatible lookup of the per-batch seq_len tensor of ragged tensor `uid`
+/// (raggedLengthUids), or null when the tensor's node has no length tensor.
 inline std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> findRaggedLengths(
     const std::unordered_map<int64_t, int64_t>& lengthUids,
     const std::unordered_map<int64_t, std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>>&
@@ -69,6 +70,60 @@ inline std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> findRaggedLengths(
                                  + std::to_string(lengthUidIt->second));
     }
     return lengthIt->second;
+}
+
+/// The per-batch length tensor of ragged tensor `uid` (raggedLengthSpecs), or null when the
+/// tensor's node has no length tensor. When `isCumulative` is set, materializes a [B, 1, 1, 1]
+/// INT32 tensor with `clamp(cu[b + 1] - cu[b], 0, maxSeq)` (or `>= 0` when `maxSeq` is unset).
+inline std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> findRaggedLengths(
+    const std::unordered_map<int64_t, RaggedLengthUid>& lengthUids,
+    const std::unordered_map<int64_t, std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>>&
+        tensorMap,
+    int64_t uid,
+    std::optional<int64_t> maxSeq = std::nullopt)
+{
+    const auto lengthUidIt = lengthUids.find(uid);
+    if(lengthUidIt == lengthUids.end())
+    {
+        return nullptr;
+    }
+    const auto lengthIt = tensorMap.find(lengthUidIt->second.uid);
+    if(lengthIt == tensorMap.end())
+    {
+        throw std::runtime_error("Error in findRaggedLengths(): ragged tensor "
+                                 + std::to_string(uid) + " references missing seq_len tensor "
+                                 + std::to_string(lengthUidIt->second.uid));
+    }
+    if(!lengthUidIt->second.isCumulative)
+    {
+        return lengthIt->second;
+    }
+    auto* cuTensor
+        = dynamic_cast<hipdnn_data_sdk::utilities::TensorBase<int32_t>*>(lengthIt->second.get());
+    if(cuTensor == nullptr || cuTensor->dims().empty() || cuTensor->dims()[0] < 2)
+    {
+        throw std::runtime_error("Error in findRaggedLengths(): cu_seq_len tensor "
+                                 + std::to_string(lengthUidIt->second.uid)
+                                 + " must be INT32 with at least 2 entries");
+    }
+    const int64_t batch = cuTensor->dims()[0] - 1;
+    auto lengths = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
+        std::vector<int64_t>{batch, 1, 1, 1});
+    std::vector<int64_t> idx(cuTensor->dims().size(), 0);
+    for(int64_t b = 0; b < batch; ++b)
+    {
+        idx[0] = b;
+        const auto cuCurr = static_cast<int64_t>(cuTensor->getHostValue(idx));
+        idx[0] = b + 1;
+        const auto cuNext = static_cast<int64_t>(cuTensor->getHostValue(idx));
+        int64_t len = std::max<int64_t>(0, cuNext - cuCurr);
+        if(maxSeq.has_value())
+        {
+            len = std::min(len, *maxSeq);
+        }
+        lengths->setHostValue(static_cast<int32_t>(len), {b, 0, 0, 0});
+    }
+    return lengths;
 }
 
 struct GraphAndTensorMap
@@ -107,7 +162,7 @@ struct GraphAndTensorMap
             outputTensorMap;
 
         auto tensorAttributeMap = createGraphWrapper().getTensorMap();
-        const auto lengthUids = raggedLengthUids(graph());
+        const auto lengthUids = raggedLengthSpecs(graph());
         for(const int64_t uid : outputTensorUids)
         {
             const auto* attributes = tensorAttributeMap[uid];
@@ -119,7 +174,13 @@ struct GraphAndTensorMap
                     = hipdnn_test_sdk::detail::createRaggedTensorFromAttributeAndOffset(
                         *attributes,
                         tensorMap.at(offsetUid.value()),
-                        findRaggedLengths(lengthUids, tensorMap, uid));
+                        findRaggedLengths(lengthUids,
+                                          tensorMap,
+                                          uid,
+                                          attributes->dims() != nullptr
+                                                  && attributes->dims()->size() > 2
+                                              ? std::optional<int64_t>(attributes->dims()->Get(2))
+                                              : std::nullopt));
                 zeroedTensorPtr->fillTensorWithValue(0.f);
                 std::swap(zeroedTensorPtr, outputTensorPtr);
                 outputTensorMap[uid] = std::move(zeroedTensorPtr);
@@ -269,7 +330,7 @@ inline GraphAndTensorMap loadGraphAndTensors(const std::filesystem::path& path)
         tensorMap[attributes->uid()] = tensorFromFileAndAttributes(tensorPath, *attributes);
     }
 
-    const auto lengthUids = raggedLengthUids(*graph);
+    const auto lengthUids = raggedLengthSpecs(*graph);
 
     for(auto attributes : raggedTensors)
     {
@@ -287,7 +348,12 @@ inline GraphAndTensorMap loadGraphAndTensors(const std::filesystem::path& path)
             tensorPath,
             *attributes,
             offsetIt->second,
-            findRaggedLengths(lengthUids, tensorMap, attributes->uid()));
+            findRaggedLengths(lengthUids,
+                              tensorMap,
+                              attributes->uid(),
+                              attributes->dims() != nullptr && attributes->dims()->size() > 2
+                                  ? std::optional<int64_t>(attributes->dims()->Get(2))
+                                  : std::nullopt));
     }
 
     return {graphBuilder.Release(), std::move(tensorMap), outputTensorUids};

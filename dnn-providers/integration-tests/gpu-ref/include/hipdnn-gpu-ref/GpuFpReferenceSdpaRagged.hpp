@@ -9,6 +9,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedTokenBoundaries.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -78,7 +79,9 @@ public:
                     hipdnn_data_sdk::utilities::TensorBase<float>* descaleV = nullptr,
                     const RaggedOffsetMultipliers& offsetMultipliers = {},
                     hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr,
-                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr)
+                    hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr,
+                    bool seqLenQIsCumulative = false,
+                    bool seqLenKvIsCumulative = false)
     {
         validateInput(q.dims,
                       k.dims,
@@ -102,10 +105,33 @@ public:
         constexpr auto SEQ_AXIS = hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS;
         const std::string who = "GpuFpReferenceSdpaRagged";
         const auto readSeqLens = [&](hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLen,
+                                     bool isCumulative,
+                                     int64_t maxSeqLen,
                                      const char* name) -> std::optional<std::vector<int64_t>> {
             if(seqLen == nullptr)
             {
                 return std::nullopt;
+            }
+            if(isCumulative)
+            {
+                if(seqLen->dims().size() != 4 || seqLen->dims()[0] != batch + 1
+                   || seqLen->dims()[1] != 1 || seqLen->dims()[2] != 1 || seqLen->dims()[3] != 1
+                   || seqLen->strides().size() != 4 || seqLen->strides()[0] != 1)
+                {
+                    throw std::invalid_argument(who + ": " + name
+                                                + " must have shape [B+1, 1, 1, 1] and stride 1");
+                }
+                const auto cu = readStridedValues(seqLen->memory().deviceData(),
+                                                  batch + 1,
+                                                  seqLen->strides()[0],
+                                                  who + ": " + name);
+                std::vector<int64_t> lens(static_cast<size_t>(batch));
+                for(int64_t b = 0; b < batch; ++b)
+                {
+                    const auto idx = static_cast<size_t>(b);
+                    lens[idx] = std::clamp(cu[idx + 1] - cu[idx], int64_t{0}, maxSeqLen);
+                }
+                return lens;
             }
             if(!hipdnn_data_sdk::utilities::detail::isBatchAxisVector(seqLen->dims(), batch))
             {
@@ -114,8 +140,10 @@ public:
             return readStridedValues(
                 seqLen->memory().deviceData(), batch, seqLen->strides()[0], who + ": " + name);
         };
-        const auto seqLensQ = readSeqLens(seqLenQ, "seq_len_q");
-        const auto seqLensKv = readSeqLens(seqLenKv, "seq_len_kv");
+        const auto seqLensQ
+            = readSeqLens(seqLenQ, seqLenQIsCumulative, q.dims[SEQ_AXIS], "seq_len_q");
+        const auto seqLensKv
+            = readSeqLens(seqLenKv, seqLenKvIsCumulative, k.dims[SEQ_AXIS], "seq_len_kv");
         const auto batchesOf = [&](hipdnn_data_sdk::utilities::TensorBase<int32_t>& offsets,
                                    int64_t multiplier,
                                    const std::vector<int64_t>& dims,
@@ -257,6 +285,8 @@ public:
         tensors.seqLenKv = seqLenKv != nullptr ? seqLenKv->memory().deviceData() : nullptr;
         tensors.seqLenQStride = seqLenQ != nullptr ? seqLenQ->strides()[0] : 0;
         tensors.seqLenKvStride = seqLenKv != nullptr ? seqLenKv->strides()[0] : 0;
+        tensors.seqLenQIsCumulative = seqLenQIsCumulative;
+        tensors.seqLenKvIsCumulative = seqLenKvIsCumulative;
         launchSdpaRaggedFwd(tensors,
                             dq.ptr,
                             dq.batchStride,
@@ -479,6 +509,8 @@ private:
         // Batch-axis strides (elements) of the seq_len tensors; 0 when not bound.
         int64_t seqLenQStride = 0;
         int64_t seqLenKvStride = 0;
+        bool seqLenQIsCumulative = false;
+        bool seqLenKvIsCumulative = false;
     };
 
     static void launchSdpaRaggedFwd(const RaggedLaunchTensors& tensors,

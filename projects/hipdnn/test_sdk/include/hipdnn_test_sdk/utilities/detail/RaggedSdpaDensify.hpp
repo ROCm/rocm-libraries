@@ -19,6 +19,7 @@
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/node_operands_generated.h>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedTokenBoundaries.hpp>
 
@@ -66,6 +67,10 @@ struct DenseSdpaFromRagged
     // Batch-axis strides (elements) of those seq_len tensors (1 for an added one).
     int64_t seqLenQStride = 1;
     int64_t seqLenKvStride = 1;
+    // Original cu_seq_len_* uids when the graph used cumulative lengths; the dense rewrite replaces
+    // them with addedSeqLen*Uid so callers convert cu[b + 1] - cu[b] into those buffers.
+    std::optional<int64_t> cuSeqLenQUid;
+    std::optional<int64_t> cuSeqLenKvUid;
 };
 
 namespace ragged_densify_detail
@@ -254,6 +259,44 @@ std::optional<DenseSdpaFromRagged> densify(hipdnn_flatbuffers_sdk::data_objects:
             return std::nullopt;
         }
     }
+    if constexpr(std::is_same_v<AttrsT, hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesT>)
+    {
+        if((attrs.seq_len_q_tensor_uid.has_value() && attrs.cu_seq_len_q_tensor_uid.has_value())
+           || (attrs.seq_len_kv_tensor_uid.has_value()
+               && attrs.cu_seq_len_kv_tensor_uid.has_value()))
+        {
+            return std::nullopt;
+        }
+        const bool hasCuQ = attrs.cu_seq_len_q_tensor_uid.has_value();
+        const bool hasCuKv = attrs.cu_seq_len_kv_tensor_uid.has_value();
+        if(hasCuQ || hasCuKv)
+        {
+            const bool hasQ = attrs.seq_len_q_tensor_uid.has_value() || hasCuQ;
+            const bool hasKv = attrs.seq_len_kv_tensor_uid.has_value() || hasCuKv;
+            if(!attrs.padding_mask || !hasQ || !hasKv || attrs.page_table_k_tensor_uid.has_value()
+               || attrs.page_table_v_tensor_uid.has_value() || attrs.max_seq_len_kv.has_value())
+            {
+                return std::nullopt;
+            }
+            for(const auto& cuUid : {attrs.cu_seq_len_q_tensor_uid, attrs.cu_seq_len_kv_tensor_uid})
+            {
+                if(!cuUid.has_value())
+                {
+                    continue;
+                }
+                const auto it = tensors.find(cuUid.value());
+                if(it == tensors.end() || it->second->data_type != DataType::INT32
+                   || it->second->virtual_
+                   || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(*it->second)
+                   || it->second->ragged_offset_tensor_uid.has_value()
+                   || it->second->dims != std::vector<int64_t>{qDims[0] + 1, 1, 1, 1}
+                   || it->second->strides.size() != 4 || it->second->strides[0] != 1)
+                {
+                    return std::nullopt;
+                }
+            }
+        }
+    }
 
     DenseSdpaFromRagged result;
     std::vector<int64_t> offsetUids;
@@ -344,6 +387,23 @@ std::optional<DenseSdpaFromRagged> densify(hipdnn_flatbuffers_sdk::data_objects:
     const bool kvRagged = std::any_of(result.primaries.begin(),
                                       result.primaries.end(),
                                       [](const auto& p) { return !p.queryPacking; });
+    if constexpr(std::is_same_v<AttrsT, hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesT>)
+    {
+        if(attrs.cu_seq_len_q_tensor_uid.has_value())
+        {
+            result.cuSeqLenQUid = attrs.cu_seq_len_q_tensor_uid;
+            result.addedSeqLenQUid = addSeqLen("seq_len_q (from cu_seq_len_q)");
+            attrs.seq_len_q_tensor_uid = result.addedSeqLenQUid;
+            attrs.cu_seq_len_q_tensor_uid.reset();
+        }
+        if(attrs.cu_seq_len_kv_tensor_uid.has_value())
+        {
+            result.cuSeqLenKvUid = attrs.cu_seq_len_kv_tensor_uid;
+            result.addedSeqLenKvUid = addSeqLen("seq_len_kv (from cu_seq_len_kv)");
+            attrs.seq_len_kv_tensor_uid = result.addedSeqLenKvUid;
+            attrs.cu_seq_len_kv_tensor_uid.reset();
+        }
+    }
     if(!attrs.seq_len_q_tensor_uid.has_value())
     {
         if(!qRagged)

@@ -364,6 +364,13 @@ bool flydslSdpaRdnaDecodeKernelMatches(const MatchContext& context,
     {
         return false;
     }
+    const auto queryCumulative = tryGetBoundInt(bound, QUERY_CUMULATIVE_TOKEN);
+    const auto keyCumulative = tryGetBoundInt(bound, KEY_CUMULATIVE_TOKEN);
+    if(!queryCumulative.has_value() || !keyCumulative.has_value() || *queryCumulative != 0
+       || *keyCumulative != 0)
+    {
+        return false;
+    }
     const auto dvSplit = decodeColumnSplit(kernel);
     const auto headDimMax = integerMetadata(kernel, HEAD_DIM_MAX_FIELD);
     if(!dvSplit.has_value() || !headDimMax.has_value() || *headDimMax % *dvSplit != 0

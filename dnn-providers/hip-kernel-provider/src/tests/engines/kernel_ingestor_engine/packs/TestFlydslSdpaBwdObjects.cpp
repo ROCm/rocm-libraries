@@ -606,6 +606,62 @@ TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, DeclinesAFullPrecisionGraph)
     expectDeclined(MERGED_ENGINE, fp32Spec());
 }
 
+TEST_F(TestGpuFlydslSdpaBwdMergedDispatch,
+       PaddedBottomRightWindowBothLengthOrdersMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 3;
+    c.heads = 4;
+    c.kvHeads = 2;
+    c.seqQ = 96;
+    c.seqKv = 96;
+    c.headDim = 64;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.windowLeft = 16;
+    c.windowRight = 4;
+    c.lengthsQ = {70, 31, 96};
+    c.lengthsKv = {40, 83, 64};
+    expectCase(MERGED_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdMergedDispatch,
+       RaggedBottomRightWindowBothLengthOrdersMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 3;
+    c.heads = 4;
+    c.kvHeads = 2;
+    c.seqQ = 96;
+    c.seqKv = 96;
+    c.headDim = 64;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.windowLeft = 16;
+    c.windowRight = 4;
+    c.lengthsQ = {70, 31, 60};
+    c.lengthsKv = {40, 83, 60};
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.packed = true;
+    expectCase(MERGED_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdMergedDispatch, LargeBiasOverTwoGiBWithoutDbiasMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 16640;
+    c.seqKv = 64;
+    c.headDim = 64;
+    c.bias = true;
+    c.dbias = false;
+    c.biasPitch = 65536;
+    expectCase(MERGED_ENGINE, c);
+}
+
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, PlainMatchesTheReference)
 {
     expectCase(SPLIT_ENGINE, plainCase(DataType::BFLOAT16));
@@ -789,10 +845,195 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32, RaggedBatch65536MatchesTheReferenc
     expectCase(SPLIT_ENGINE, c);
 }
 
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatchFp32,
+       PaddedBottomRightWindowBothLengthOrdersMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::FLOAT;
+    c.batch = 3;
+    c.heads = 4;
+    c.kvHeads = 2;
+    c.seqQ = 96;
+    c.seqKv = 96;
+    c.headDim = 64;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.windowLeft = 16;
+    c.windowRight = 4;
+    c.lengthsQ = {70, 31, 96};
+    c.lengthsKv = {40, 83, 64};
+    expectCase(SPLIT_ENGINE, c);
+}
+
 TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, DeclinesBiasBesideAPaddingMask)
 {
     expectDeclined(SPLIT_ENGINE, biasWithPaddingSpec());
 }
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch,
+       PaddedBottomRightWindowBothLengthOrdersMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 3;
+    c.heads = 4;
+    c.kvHeads = 2;
+    c.seqQ = 96;
+    c.seqKv = 96;
+    c.headDim = 64;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.windowLeft = 16;
+    c.windowRight = 4;
+    c.lengthsQ = {70, 31, 96};
+    c.lengthsKv = {40, 83, 64};
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch,
+       RaggedBottomRightWindowBothLengthOrdersMatchesTheReference)
+{
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 3;
+    c.heads = 4;
+    c.kvHeads = 2;
+    c.seqQ = 96;
+    c.seqKv = 96;
+    c.headDim = 64;
+    c.mask = BwdMask::BOTTOM_RIGHT;
+    c.windowLeft = 16;
+    c.windowRight = 4;
+    c.lengthsQ = {70, 31, 60};
+    c.lengthsKv = {40, 83, 60};
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.packed = true;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, LargeBiasOverTwoGiBWithoutDbiasMatchesTheReference)
+{
+    const auto arch = packedArchDeviceProperties().gcnArchName;
+    if(arch.rfind("gfx9", 0) != 0)
+    {
+        GTEST_SKIP() << "CDNA 16-bit >2 GiB bias tile rebase runs on gfx9*";
+    }
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 16640;
+    c.seqKv = 64;
+    c.headDim = 64;
+    c.bias = true;
+    c.dbias = false;
+    c.biasPitch = 65536;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch,
+       LargeDirectFloatBiasOverTwoGiBWithoutDbiasMatchesTheReference)
+{
+    const auto arch = packedArchDeviceProperties().gcnArchName;
+    if(arch.rfind("gfx9", 0) != 0)
+    {
+        GTEST_SKIP() << "CDNA 16-bit direct f32 >2 GiB bias tile rebase runs on gfx9*";
+    }
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 16640;
+    c.seqKv = 64;
+    c.headDim = 64;
+    c.bias = true;
+    c.dbias = false;
+    c.biasType = DataType::FLOAT;
+    c.biasPitch = 33280; // ((16640 - 1) * 33280 + 64) * 4 B = 2.215 GB > 2^31
+    expectCase(SPLIT_ENGINE, c);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, LargeBiasM16OverTwoGiBWithoutDbiasMatchesTheReference)
+{
+    const auto arch = packedArchDeviceProperties().gcnArchName;
+    if(arch.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "CDNA m16 >2 GiB bias tile rebase runs on gfx950";
+    }
+    BwdCase c;
+    c.dtype = DataType::BFLOAT16;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 16640;
+    c.seqKv = 64;
+    c.headDim = 384;
+    c.bias = true;
+    c.dbias = false;
+    c.biasPitch = 65536;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+struct SplitLargeBiasParam
+{
+    const char* name;
+    DataType dtype;
+    std::optional<DataType> biasType;
+    int64_t biasPitch;
+    bool rdnaOnly;
+};
+
+class TestGpuFlydslSdpaBwdSplitLargeBias : public FlydslSdpaBwdDevice,
+                                           public ::testing::WithParamInterface<SplitLargeBiasParam>
+{
+protected:
+    TestGpuFlydslSdpaBwdSplitLargeBias()
+        : FlydslSdpaBwdDevice(SPLIT_OPS)
+    {
+    }
+};
+
+TEST_P(TestGpuFlydslSdpaBwdSplitLargeBias, MatchesTheReference)
+{
+    const auto& p = GetParam();
+    const auto arch = packedArchDeviceProperties().gcnArchName;
+    if(p.rdnaOnly && arch.rfind("gfx9", 0) == 0)
+    {
+        GTEST_SKIP()
+            << "CDNA 16-bit >2 GiB bias runs in Standard TestGpuFlydslSdpaBwdSplitDispatch";
+    }
+    BwdCase c;
+    c.dtype = p.dtype;
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 16640;
+    c.seqKv = 64;
+    c.headDim = 64;
+    c.bias = true;
+    c.dbias = false;
+    c.biasType = p.biasType;
+    c.biasPitch = p.biasPitch;
+    expectCase(SPLIT_ENGINE, c);
+}
+
+std::string splitLargeBiasName(const ::testing::TestParamInfo<SplitLargeBiasParam>& info)
+{
+    return info.param.name;
+}
+
+// Comprehensive tier: exercises f32 >2 GiB bias across all architectures (CDNA + RDNA) and
+// RDNA 16-bit / direct-f32 >2 GiB bias without adding multi-GiB transfers to the Standard PR tier.
+INSTANTIATE_TEST_SUITE_P(
+    Comprehensive,
+    TestGpuFlydslSdpaBwdSplitLargeBias,
+    ::testing::Values(
+        SplitLargeBiasParam{"FloatOverTwoGiB", DataType::FLOAT, std::nullopt, 33280, false},
+        SplitLargeBiasParam{
+            "Bfloat16RdnaOverTwoGiB", DataType::BFLOAT16, std::nullopt, 65536, true},
+        SplitLargeBiasParam{
+            "DirectFloatRdnaOverTwoGiB", DataType::BFLOAT16, DataType::FLOAT, 33280, true}),
+    splitLargeBiasName);
 
 TEST_F(TestGpuFlydslSdpaBwdMergedLowestFiniteBiasBfp16, MatchesTheReference)
 {

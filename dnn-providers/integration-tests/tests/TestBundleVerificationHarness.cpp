@@ -719,7 +719,7 @@ TEST_F(TestGoldenHarnessFixtureDevice, RaggedDeviceSentinelFillMatchesTheHostFil
     const auto wrapper = bundle->graphWrapper();
     const auto& attributes = wrapper.getTensorMap();
 
-    const auto lengthUids = hipdnn_test_sdk::utilities::raggedLengthUids(wrapper.getGraph());
+    const auto lengthUids = hipdnn_test_sdk::utilities::raggedLengthSpecs(wrapper.getGraph());
 
     auto hostOutputs = detail::allocateSentinelOutputs(
         attributes, bundle->outputTensorUids, loadedTensors, lengthUids, /*onDevice=*/false);
@@ -861,7 +861,7 @@ TEST_F(TestGoldenHarnessFixture, RaggedSdpaSentinelOutputsTakeTheirLengthsFromSe
         wrapper.getTensorMap(),
         bundle->outputTensorUids,
         loadedTensors,
-        hipdnn_test_sdk::utilities::raggedLengthUids(wrapper.getGraph()),
+        hipdnn_test_sdk::utilities::raggedLengthSpecs(wrapper.getGraph()),
         /*onDevice=*/false);
 
     for(const int64_t uid : {fixtures::K_SDPA_O_UID, fixtures::K_SDPA_STATS_UID})

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 
@@ -111,26 +112,55 @@ private:
                               const std::unordered_map<int64_t, void*>& variantPack)
     {
         const auto& primaries = dense.primaries;
+        const auto cuToSeqLens
+            = [&](const std::optional<int64_t>& cuUid, int64_t maxSeq) -> std::vector<int32_t> {
+            std::vector<int32_t> lens;
+            if(!cuUid.has_value())
+            {
+                return lens;
+            }
+            const auto* cu = static_cast<const int32_t*>(variantPack.at(*cuUid));
+            lens.resize(static_cast<size_t>(dense.batch));
+            for(int64_t b = 0; b < dense.batch; ++b)
+            {
+                const auto idx = static_cast<size_t>(b);
+                const auto diff = static_cast<int64_t>(cu[idx + 1]) - static_cast<int64_t>(cu[idx]);
+                lens[idx] = static_cast<int32_t>(std::clamp(diff, int64_t{0}, maxSeq));
+            }
+            return lens;
+        };
+        const auto cuSeqLenQ = cuToSeqLens(dense.cuSeqLenQUid, dense.maxSeqQ);
+        const auto cuSeqLenKv = cuToSeqLens(dense.cuSeqLenKvUid, dense.maxSeqKv);
+
         std::vector<std::vector<int64_t>> offsets;
         std::vector<std::vector<int64_t>> lengths;
         for(const auto& primary : primaries)
         {
             offsets.push_back(detail::raggedElementOffsets(
                 primary, variantPack.at(primary.offsetUid), dense.batch));
-            const auto& added
-                = primary.queryPacking ? dense.addedSeqLenQUid : dense.addedSeqLenKvUid;
-            const auto seqLenUid = primary.queryPacking ? dense.seqLenQUid : dense.seqLenKvUid;
-            const auto seqLenStride
-                = primary.queryPacking ? dense.seqLenQStride : dense.seqLenKvStride;
-            lengths.push_back(detail::raggedLengths(
-                primary,
-                offsets.back(),
-                added.has_value() ? nullptr
-                                  : static_cast<const int32_t*>(variantPack.at(seqLenUid)),
-                seqLenStride));
+            const bool hasCu = primary.queryPacking ? dense.cuSeqLenQUid.has_value()
+                                                    : dense.cuSeqLenKvUid.has_value();
+            if(hasCu)
+            {
+                const auto& cuLens = primary.queryPacking ? cuSeqLenQ : cuSeqLenKv;
+                lengths.push_back(detail::raggedLengths(primary, offsets.back(), cuLens.data(), 1));
+            }
+            else
+            {
+                const auto& added
+                    = primary.queryPacking ? dense.addedSeqLenQUid : dense.addedSeqLenKvUid;
+                const auto seqLenUid = primary.queryPacking ? dense.seqLenQUid : dense.seqLenKvUid;
+                const auto seqLenStride
+                    = primary.queryPacking ? dense.seqLenQStride : dense.seqLenKvStride;
+                lengths.push_back(detail::raggedLengths(
+                    primary,
+                    offsets.back(),
+                    added.has_value() ? nullptr
+                                      : static_cast<const int32_t*>(variantPack.at(seqLenUid)),
+                    seqLenStride));
+            }
         }
         const auto [qLengths, kvLengths] = detail::raggedGroupLengths(dense, lengths);
-
         auto densePack = variantPack;
         std::vector<std::vector<uint8_t>> buffers(primaries.size());
         for(size_t i = 0; i < primaries.size(); ++i)
@@ -161,8 +191,18 @@ private:
         };
         std::vector<int32_t> seqLenQ;
         std::vector<int32_t> seqLenKv;
-        bindAddedSeqLen(dense.addedSeqLenQUid, dense.seqLenQUid, qLengths, seqLenQ);
-        bindAddedSeqLen(dense.addedSeqLenKvUid, dense.seqLenKvUid, kvLengths, seqLenKv);
+        bindAddedSeqLen(dense.addedSeqLenQUid,
+                        dense.seqLenQUid,
+                        dense.cuSeqLenQUid.has_value()
+                            ? std::vector<int64_t>(cuSeqLenQ.begin(), cuSeqLenQ.end())
+                            : qLengths,
+                        seqLenQ);
+        bindAddedSeqLen(dense.addedSeqLenKvUid,
+                        dense.seqLenKvUid,
+                        dense.cuSeqLenKvUid.has_value()
+                            ? std::vector<int64_t>(cuSeqLenKv.begin(), cuSeqLenKv.end())
+                            : kvLengths,
+                        seqLenKv);
 
         executeAsIs(dense.graph.data(), dense.graph.size(), densePack);
 

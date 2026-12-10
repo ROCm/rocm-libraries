@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -55,8 +56,16 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto seqLenQ = bindLengths(_params.seqLenQTensor, variantPack);
-        const auto seqLenKv = bindLengths(_params.seqLenKvTensor, variantPack);
+        const auto seqLenQ = bindLengths(_params.seqLenQTensor,
+                                         _params.cuSeqLenQTensor,
+                                         _params.qTensor.dims.at(0),
+                                         _params.qTensor.dims.at(2),
+                                         variantPack);
+        const auto seqLenKv = bindLengths(_params.seqLenKvTensor,
+                                          _params.cuSeqLenKvTensor,
+                                          _params.kTensor.dims.at(0),
+                                          _params.kTensor.dims.at(2),
+                                          variantPack);
 
         auto qTensor
             = RaggedFloatTensor::load(_params.qTensor,
@@ -148,11 +157,31 @@ private:
             variantPack.at(raggedOffset.uid), raggedOffset.dims, raggedOffset.strides);
     }
 
-    // The INT32 seq_len aux viewed in place; null when the node has none.
+    // The INT32 seq_len aux viewed in place, or derived from cu_seq_len ([B+1, 1, 1, 1] stride 1)
+    // as clamp(cu[b + 1] - cu[b], 0, maxSeq); null when the node has neither.
     static std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> bindLengths(
         const std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>& seqLen,
+        const std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>& cuSeqLen,
+        int64_t batch,
+        int64_t maxSeq,
         const std::unordered_map<int64_t, void*>& variantPack)
     {
+        if(cuSeqLen.has_value())
+        {
+            const auto cuTensor
+                = createShallowTensor<int32_t>(*cuSeqLen, variantPack.at(cuSeqLen->uid));
+            auto lengths = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
+                std::vector<int64_t>{batch, 1, 1, 1});
+            for(int64_t b = 0; b < batch; ++b)
+            {
+                const auto cuCurr = static_cast<int64_t>(cuTensor->getHostValue({b, 0, 0, 0}));
+                const auto cuNext = static_cast<int64_t>(cuTensor->getHostValue({b + 1, 0, 0, 0}));
+                lengths->setHostValue(
+                    static_cast<int32_t>(std::clamp(cuNext - cuCurr, int64_t{0}, maxSeq)),
+                    {b, 0, 0, 0});
+            }
+            return lengths;
+        }
         if(!seqLen.has_value())
         {
             return nullptr;

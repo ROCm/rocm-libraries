@@ -142,6 +142,17 @@ inline constexpr std::string_view SEQ_LEN_KV_TOKEN = "flydsl_sdpa_rdna.seq_len_k
 /// unpacked operands (FlydslSdpaVarlen.hpp servablePackedVarlen).
 inline constexpr std::string_view RAGGED_OFFSET_Q_TOKEN = "flydsl_sdpa_rdna.ragged_offset_q.uid";
 inline constexpr std::string_view RAGGED_OFFSET_KV_TOKEN = "flydsl_sdpa_rdna.ragged_offset_kv.uid";
+inline constexpr std::string_view RAGGED_OFFSET_V_TOKEN = "flydsl_sdpa_rdna.ragged_offset_v.uid";
+inline constexpr std::string_view RAGGED_OFFSET_O_TOKEN = "flydsl_sdpa_rdna.ragged_offset_o.uid";
+inline constexpr std::string_view RAGGED_OFFSET_STATS_TOKEN
+    = "flydsl_sdpa_rdna.ragged_offset_stats.uid";
+inline constexpr std::string_view RAGGED_MUL_Q_TOKEN = "flydsl_sdpa_rdna.ragged_mul_q";
+inline constexpr std::string_view RAGGED_MUL_K_TOKEN = "flydsl_sdpa_rdna.ragged_mul_k";
+inline constexpr std::string_view RAGGED_MUL_V_TOKEN = "flydsl_sdpa_rdna.ragged_mul_v";
+inline constexpr std::string_view RAGGED_MUL_O_TOKEN = "flydsl_sdpa_rdna.ragged_mul_o";
+inline constexpr std::string_view RAGGED_MUL_STATS_TOKEN = "flydsl_sdpa_rdna.ragged_mul_stats";
+inline constexpr std::string_view QUERY_CUMULATIVE_TOKEN = "flydsl_sdpa_rdna.query_cumulative";
+inline constexpr std::string_view KEY_CUMULATIVE_TOKEN = "flydsl_sdpa_rdna.key_cumulative";
 /// The dropout probability's f32 bit pattern (0 for none), and the uids of the Philox seed and
 /// offset tensors, or NO_DROPOUT_TENSOR (FlydslSdpaDropout.hpp).
 inline constexpr std::string_view DROPOUT_P_TOKEN = "flydsl_sdpa_rdna.dropout_p";
@@ -302,8 +313,8 @@ inline std::optional<SdpaMask> maskFor(const data_objects::SdpaAttributes& attri
 /// The softmax-statistics output the kernel can write: f32 `[B, H, Sq, 1]`, a real device
 /// tensor, with positive strides on its non-unit axes (the kernel takes its batch, sequence
 /// and head strides). Dense, or, under packed operands (@p raggedOffsetQ not NO_SEQ_LEN),
-/// packed through Q's own table like Q (isPackedThrough): one row per query token, where a
-/// dense LSE would need each sequence's batch, which a packed launch does not index.
+/// packed through its own ragged offset table with multiplier >= 1 (isPackedStatsThrough): one
+/// row per query token, where a dense LSE would need each sequence's batch.
 inline bool isServableStats(const data_objects::TensorAttributes& stats,
                             int64_t batch,
                             int64_t heads,
@@ -694,15 +705,8 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
         }
         biasUid = attributes.attn_mask_tensor_uid().value();
     }
-    // Variable sequence lengths (padding, or packed THD Q/K/V/O) and dropout (the probability,
-    // seed, offset, mask, scale and RNG dump): each feature's rules live in its own header.
-    // Cumulative lengths (cu_seq_len_*) are a different form from the per-batch lengths the
-    // varlen helpers read; the kernels do not implement them.
-    if(attributes.cu_seq_len_q_tensor_uid().has_value()
-       || attributes.cu_seq_len_kv_tensor_uid().has_value())
-    {
-        return std::nullopt;
-    }
+    // Variable sequence lengths (padding, cumulative lengths, or packed THD Q/K/V/O) and
+    // dropout (the probability, seed, offset, mask, scale and RNG dump).
     const auto varlen = hasRaggedOperand(context, attributes)
                             ? servablePackedVarlenWithLengths(context, attributes, problem.batch)
                             : servableVarlenAsReferenceReads(context, attributes, problem.batch);
@@ -796,7 +800,7 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
            || !elementsDoNotOverlap(*stats, isRaggedTensor(*stats))
            || (attributes.generate_stats().has_value() && !attributes.generate_stats().value())
            || !isServableStats(
-               *stats, problem.batch, problem.numHeads, problem.seqLenQ, varlen->raggedOffsetQ))
+               *stats, problem.batch, problem.numHeads, problem.seqLenQ, varlen->raggedOffsetStats))
         {
             return std::nullopt;
         }
@@ -883,7 +887,17 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     bound[std::string(SEQ_LEN_Q_TOKEN)] = varlen->seqLenQ;
     bound[std::string(SEQ_LEN_KV_TOKEN)] = varlen->seqLenKv;
     bound[std::string(RAGGED_OFFSET_Q_TOKEN)] = varlen->raggedOffsetQ;
-    bound[std::string(RAGGED_OFFSET_KV_TOKEN)] = varlen->raggedOffsetKv;
+    bound[std::string(RAGGED_OFFSET_KV_TOKEN)] = varlen->raggedOffsetK;
+    bound[std::string(RAGGED_OFFSET_V_TOKEN)] = varlen->raggedOffsetV;
+    bound[std::string(RAGGED_OFFSET_O_TOKEN)] = varlen->raggedOffsetO;
+    bound[std::string(RAGGED_OFFSET_STATS_TOKEN)] = varlen->raggedOffsetStats;
+    bound[std::string(RAGGED_MUL_Q_TOKEN)] = varlen->mulQ;
+    bound[std::string(RAGGED_MUL_K_TOKEN)] = varlen->mulK;
+    bound[std::string(RAGGED_MUL_V_TOKEN)] = varlen->mulV;
+    bound[std::string(RAGGED_MUL_O_TOKEN)] = varlen->mulO;
+    bound[std::string(RAGGED_MUL_STATS_TOKEN)] = varlen->mulStats;
+    bound[std::string(QUERY_CUMULATIVE_TOKEN)] = varlen->queryCumulative ? 1 : 0;
+    bound[std::string(KEY_CUMULATIVE_TOKEN)] = varlen->keyCumulative ? 1 : 0;
     bound[std::string(DROPOUT_P_TOKEN)] = floatToken(dropout->probability);
     bound[std::string(DROPOUT_SEED_TOKEN)] = dropout->seed;
     bound[std::string(DROPOUT_OFFSET_TOKEN)] = dropout->offset;
@@ -927,7 +941,17 @@ struct FlydslSdpaRdnaBinding
     int64_t seqLenQ = NO_SEQ_LEN;
     int64_t seqLenKv = NO_SEQ_LEN;
     int64_t raggedOffsetQ = NO_SEQ_LEN;
-    int64_t raggedOffsetKv = NO_SEQ_LEN;
+    int64_t raggedOffsetK = NO_SEQ_LEN;
+    int64_t raggedOffsetV = NO_SEQ_LEN;
+    int64_t raggedOffsetO = NO_SEQ_LEN;
+    int64_t raggedOffsetStats = NO_SEQ_LEN;
+    int64_t mulQ = 1;
+    int64_t mulK = 1;
+    int64_t mulV = 1;
+    int64_t mulO = 1;
+    int64_t mulStats = 1;
+    bool queryCumulative = false;
+    bool keyCumulative = false;
     float dropoutProbability = 0.0F;
     int64_t dropoutSeed = NO_DROPOUT_TENSOR;
     int64_t dropoutOffset = NO_DROPOUT_TENSOR;
@@ -985,7 +1009,17 @@ inline FlydslSdpaRdnaBinding flydslSdpaRdnaBinding(const BoundTokens& bound)
     binding.seqLenQ = read(SEQ_LEN_Q_TOKEN);
     binding.seqLenKv = read(SEQ_LEN_KV_TOKEN);
     binding.raggedOffsetQ = read(RAGGED_OFFSET_Q_TOKEN);
-    binding.raggedOffsetKv = read(RAGGED_OFFSET_KV_TOKEN);
+    binding.raggedOffsetK = read(RAGGED_OFFSET_KV_TOKEN);
+    binding.raggedOffsetV = read(RAGGED_OFFSET_V_TOKEN);
+    binding.raggedOffsetO = read(RAGGED_OFFSET_O_TOKEN);
+    binding.raggedOffsetStats = read(RAGGED_OFFSET_STATS_TOKEN);
+    binding.mulQ = read(RAGGED_MUL_Q_TOKEN);
+    binding.mulK = read(RAGGED_MUL_K_TOKEN);
+    binding.mulV = read(RAGGED_MUL_V_TOKEN);
+    binding.mulO = read(RAGGED_MUL_O_TOKEN);
+    binding.mulStats = read(RAGGED_MUL_STATS_TOKEN);
+    binding.queryCumulative = read(QUERY_CUMULATIVE_TOKEN) != 0;
+    binding.keyCumulative = read(KEY_CUMULATIVE_TOKEN) != 0;
     binding.dropoutProbability = tokenFloat(read(DROPOUT_P_TOKEN));
     binding.dropoutSeed = read(DROPOUT_SEED_TOKEN);
     binding.dropoutOffset = read(DROPOUT_OFFSET_TOKEN);
@@ -1236,11 +1270,14 @@ inline constexpr bool FILL_PADDED_ROWS = true;
 /// queryLengthsFromOffsets()).
 inline int32_t rdnaLaunchFlags(const FlydslSdpaRdnaBinding& binding)
 {
-    const bool queryFromTable
-        = binding.packed() && queryLengthsFromOffsets(binding.seqLenQ, binding.raggedOffsetQ);
+    const bool queryFromTable = binding.packed()
+                                && queryLengthsFromOffsets(binding.seqLenQ,
+                                                           binding.raggedOffsetQ,
+                                                           binding.queryCumulative);
     return (binding.stats == NO_STATS ? 0 : 1) | (binding.padded() ? 2 : 0)
            | (FILL_PADDED_ROWS && binding.padded() ? 4 : 0) | (binding.packed() ? 8 : 0)
-           | (queryFromTable ? 16 : 0);
+           | (queryFromTable ? 16 : 0) | (binding.queryCumulative ? 32 : 0)
+           | (binding.keyCumulative ? 64 : 0);
 }
 
 /// A bound tensor's device pointer, or nullptr for a token that names none (NO_STATS,

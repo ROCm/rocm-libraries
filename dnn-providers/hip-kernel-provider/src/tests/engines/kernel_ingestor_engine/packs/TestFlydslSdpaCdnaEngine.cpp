@@ -1709,9 +1709,9 @@ TEST(TestFlydslSdpaCdnaBiasDeclineLog, NamesTheViewBytesWhereThe32BitSizeCheckFa
     EXPECT_FALSE(cdnaGraphMatch(permutedF32BiasSpec(9000, 65536)).has_value());
     EXPECT_TRUE(
         recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [bias]"));
-    // (8999 * 1 + 8999 * 65536 + 1) elements of 4 bytes.
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
-                                          "one (batch, head) view spans 2359069856 bytes"));
+    // One query-tile view (up to 256 rows) spans 2359034880 bytes.
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "one query-tile view spans 2359034880 bytes"));
     EXPECT_TRUE(
         recorder.hasLogContaining(HIPDNN_SEV_INFO, "past the 32-bit limit of 2147483647 bytes"));
 }
@@ -9639,6 +9639,407 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, ServesHeadMajorPackedOperandsDirectAndHeadPa
                 expectCdnaMatchesReference(spec, BF16_TOLERANCE);
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified forward varlen ABI, fp32 Dv != D pair, and tile-rebased bias matcher coverage
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaCdnaGraphMatch, BindsFiveIndependentRaggedTablesWithAndWithoutStats)
+{
+    constexpr int64_t Q_TAB = 910;
+    constexpr int64_t K_TAB = 911;
+    constexpr int64_t V_TAB = 912;
+    constexpr int64_t O_TAB = 913;
+    constexpr int64_t S_TAB = 914;
+    const auto makeFiveTableGraph = [&](bool withStats) {
+        auto spec = cdnaSpec();
+        spec.batch = 2;
+        spec.heads = 4;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 8;
+        spec.seqLenKv = 8;
+        spec.stats = withStats ? SdpaStats::LSE : SdpaStats::NONE;
+        setPacked(spec, {4, 4}, {4, 4});
+        using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+        using hipdnn_flatbuffers_sdk::data_objects::Graph;
+        using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+        using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+        const auto addTable = [&](int64_t uid, const char* name) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->name = name;
+            t->data_type = DataType::INT32;
+            t->dims = {3, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            t->alignment = 4;
+            graph->tensors.push_back(std::move(t));
+        };
+        addTable(Q_TAB, "q_tab");
+        addTable(K_TAB, "k_tab");
+        addTable(V_TAB, "v_tab");
+        addTable(O_TAB, "o_tab");
+        if(withStats)
+        {
+            addTable(S_TAB, "s_tab");
+        }
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor == nullptr)
+            {
+                continue;
+            }
+            if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
+            {
+                tensor->ragged_offset_tensor_uid = Q_TAB;
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+            {
+                tensor->ragged_offset_tensor_uid = K_TAB;
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+            {
+                tensor->ragged_offset_tensor_uid = V_TAB;
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+            {
+                tensor->ragged_offset_tensor_uid = O_TAB;
+            }
+            else if(withStats && tensor->uid == FLYDSL_SDPA_RDNA_STATS_UID)
+            {
+                tensor->ragged_offset_tensor_uid = S_TAB;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        return builder;
+    };
+    {
+        const GraphFixture fixture(makeFiveTableGraph(true));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        const auto binding = flydsl_sdpa_cdna::flydslSdpaCdnaBinding(*bound);
+        EXPECT_EQ(binding.raggedOffsetQ, Q_TAB);
+        EXPECT_EQ(binding.raggedOffsetK, K_TAB);
+        EXPECT_EQ(binding.raggedOffsetV, V_TAB);
+        EXPECT_EQ(binding.raggedOffsetO, O_TAB);
+        EXPECT_EQ(binding.raggedOffsetStats, S_TAB);
+    }
+    {
+        const GraphFixture fixture(makeFiveTableGraph(false));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        const auto binding = flydsl_sdpa_cdna::flydslSdpaCdnaBinding(*bound);
+        EXPECT_EQ(binding.raggedOffsetQ, Q_TAB);
+        EXPECT_EQ(binding.raggedOffsetK, K_TAB);
+        EXPECT_EQ(binding.raggedOffsetV, V_TAB);
+        EXPECT_EQ(binding.raggedOffsetO, O_TAB);
+        EXPECT_EQ(binding.raggedOffsetStats, flydsl_sdpa::NO_SEQ_LEN);
+    }
+}
+
+TEST(TestFlydslSdpaCdnaGraphMatch, AcceptsElementAndArbitraryMultipliersAndDeclinesPastInt32)
+{
+    auto baseSpec = cdnaSpec();
+    baseSpec.batch = 2;
+    baseSpec.heads = 4;
+    baseSpec.kvHeads = 2;
+    baseSpec.seqLenQ = 8;
+    baseSpec.seqLenKv = 8;
+    setPacked(baseSpec, {4, 4}, {4, 4});
+
+    for(const int64_t mul : {int64_t{1}, int64_t{7}, flydsl_sdpa::INT32_LIMIT})
+    {
+        auto spec = baseSpec;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = mul;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_K_UID] = 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+        ASSERT_TRUE(bound.has_value()) << mul;
+        EXPECT_EQ(flydsl_sdpa_cdna::flydslSdpaCdnaBinding(*bound).mulQ, mul);
+    }
+    {
+        auto spec = baseSpec;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = flydsl_sdpa::INT32_LIMIT + 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+}
+
+TEST(TestFlydslSdpaCdnaGraphMatch, DeclinesDenseLseWithPackedOperands)
+{
+    auto spec = cdnaSpec();
+    spec.batch = 2;
+    spec.heads = 4;
+    spec.kvHeads = 2;
+    spec.seqLenQ = 8;
+    spec.seqLenKv = 8;
+    spec.stats = SdpaStats::LSE;
+    setPacked(spec, {4, 4}, {4, 4});
+    spec.packedStats = false;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+}
+
+TEST(TestFlydslSdpaCdnaGraphMatch, ValidatesCuSeqLenRulesAndDeclinesDecodeAndDualwave)
+{
+    const auto buildCuGraph = [](bool paddingMask,
+                                 std::optional<int64_t> cuQ,
+                                 std::optional<int64_t> cuKv,
+                                 std::optional<int64_t> seqQ,
+                                 std::optional<int64_t> seqKv,
+                                 bool packed,
+                                 DataType cuType = DataType::INT32,
+                                 int64_t cuStride = 1) {
+        auto spec = cdnaSpec();
+        spec.batch = 2;
+        spec.heads = 4;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 8;
+        spec.seqLenKv = 8;
+        if(packed)
+        {
+            setPacked(spec, {4, 4}, {4, 4});
+        }
+        using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+        using hipdnn_flatbuffers_sdk::data_objects::Graph;
+        using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+        using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+        const auto addAux = [&](int64_t uid,
+                                const char* name,
+                                DataType dt,
+                                std::vector<int64_t> dims,
+                                int64_t stride) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->name = name;
+            t->data_type = dt;
+            t->dims = std::move(dims);
+            t->strides = {stride, 1, 1, 1};
+            t->alignment = 4;
+            graph->tensors.push_back(std::move(t));
+        };
+        if(cuQ.has_value())
+        {
+            addAux(*cuQ, "cu_q", cuType, {3, 1, 1, 1}, cuStride);
+        }
+        if(cuKv.has_value())
+        {
+            addAux(*cuKv, "cu_kv", cuType, {3, 1, 1, 1}, cuStride);
+        }
+        if(seqQ.has_value())
+        {
+            addAux(*seqQ, "seq_q", DataType::INT32, {2, 1, 1, 1}, 1);
+        }
+        if(seqKv.has_value())
+        {
+            addAux(*seqKv, "seq_kv", DataType::INT32, {2, 1, 1, 1}, 1);
+        }
+        for(auto& node : graph->nodes)
+        {
+            if(auto* sdpa = node->attributes.AsSdpaAttributes())
+            {
+                sdpa->padding_mask = paddingMask;
+                sdpa->cu_seq_len_q_tensor_uid = cuQ;
+                sdpa->cu_seq_len_kv_tensor_uid = cuKv;
+                sdpa->seq_len_q_tensor_uid = seqQ;
+                sdpa->seq_len_kv_tensor_uid = seqKv;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        return builder;
+    };
+
+    // Valid dense, packed, and mixed per-side forms accepted by CDNA prefill, declined by decode/dualwave.
+    const auto decodeKernel = makeCdnaKernel("decode", 128, 0, "bf16", 256);
+    const auto dualwaveKernel = makeCdnaKernel("dualwave", 128, 0, "bf16", 256);
+    for(const bool packed : {false, true})
+    {
+        for(const auto& [cuQ, cuKv, seqQ, seqKv] :
+            std::vector<std::tuple<std::optional<int64_t>,
+                                   std::optional<int64_t>,
+                                   std::optional<int64_t>,
+                                   std::optional<int64_t>>>{{920, 921, std::nullopt, std::nullopt},
+                                                            {920, std::nullopt, std::nullopt, 923},
+                                                            {std::nullopt, 921, 922, std::nullopt}})
+        {
+            const GraphFixture fixture(buildCuGraph(true, cuQ, cuKv, seqQ, seqKv, packed));
+            EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+            if(const auto decodeBound = matchesGraph(FLYDSL_SDPA_CDNA_DECODE, fixture.context()))
+            {
+                EXPECT_FALSE(matchesCdnaKernel(fixture.context(), decodeKernel, *decodeBound));
+            }
+            if(const auto dualwaveBound
+               = matchesGraph(FLYDSL_SDPA_CDNA_DUALWAVE, fixture.context()))
+            {
+                EXPECT_FALSE(matchesCdnaKernel(fixture.context(), dualwaveKernel, *dualwaveBound));
+            }
+        }
+    }
+    // Rule 1: bad dtype/stride on cu_seq_len_q declined.
+    EXPECT_FALSE(
+        matchesGraph(
+            FLYDSL_SDPA_CDNA,
+            GraphFixture(
+                buildCuGraph(true, 920, 921, std::nullopt, std::nullopt, false, DataType::INT64))
+                .context())
+            .has_value());
+    EXPECT_FALSE(
+        matchesGraph(
+            FLYDSL_SDPA_CDNA,
+            GraphFixture(
+                buildCuGraph(true, 920, 921, std::nullopt, std::nullopt, false, DataType::INT32, 2))
+                .context())
+            .has_value());
+    // Rule 2: both seq_len_q and cu_seq_len_q on same side declined.
+    EXPECT_FALSE(
+        matchesGraph(FLYDSL_SDPA_CDNA,
+                     GraphFixture(buildCuGraph(true, 920, 921, 922, std::nullopt, false)).context())
+            .has_value());
+    // Rule 3: cu_seq_len_* without padding_mask declined.
+    EXPECT_FALSE(
+        matchesGraph(FLYDSL_SDPA_CDNA,
+                     GraphFixture(buildCuGraph(false, 920, 921, std::nullopt, std::nullopt, false))
+                         .context())
+            .has_value());
+    // Rule 4: cu_seq_len_kv without Q length declined (even when packed).
+    EXPECT_FALSE(
+        matchesGraph(
+            FLYDSL_SDPA_CDNA,
+            GraphFixture(buildCuGraph(true, std::nullopt, 921, std::nullopt, std::nullopt, true))
+                .context())
+            .has_value());
+}
+
+TEST(TestFlydslSdpaCdnaKernelMatch, SelectsFloatPairKernelForDifferentHeadDims)
+{
+    struct PairCase
+    {
+        int64_t d;
+        int64_t dv;
+        int64_t bucket;
+    };
+    for(const auto& c : {PairCase{64, 32, 64}, PairCase{64, 96, 128}, PairCase{32, 24, 64}})
+    {
+        for(const bool packed : {false, true})
+        {
+            auto spec = cdnaSpec();
+            spec.dataType = DataType::FLOAT;
+            spec.headDim = c.d;
+            spec.valueHeadDim = c.dv;
+            if(packed)
+            {
+                spec.batch = 2;
+                setPacked(spec, {4, 4}, {4, 4});
+            }
+            const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+            const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+            ASSERT_TRUE(bound.has_value()) << c.d << "/" << c.dv;
+            const auto pairKernel = makeCdnaKernel(
+                "generic", c.bucket, 0, "f32", c.bucket == 64 ? 256 : 128, 0, 1, 0, c.bucket, 1, 1);
+            EXPECT_TRUE(matchesCdnaKernel(fixture.context(), pairKernel, *bound));
+            const auto nonPairKernel
+                = makeCdnaKernel("generic", c.bucket, 0, "f32", c.bucket == 64 ? 256 : 128);
+            EXPECT_FALSE(matchesCdnaKernel(fixture.context(), nonPairKernel, *bound));
+        }
+    }
+}
+
+TEST(TestFlydslSdpaCdnaGraphMatch, BoundsBiasByQueryTileSpanAndDescribesStrideLimitDecline)
+{
+    // (66000 - 1) * 66000 > INT32_LIMIT, but tile span (255 * 66000) fits in int32.
+    {
+        auto spec = cdnaSpec();
+        spec.seqLenQ = 66000;
+        spec.seqLenKv = 66000;
+        spec.withBias = true;
+        spec.biasStrides = {0, 0, 66000, 1};
+        spec.biasDims = {1, 1, 66000, 66000};
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    // Permuted fp32 bias [B=3, Sq=10601, H=7, Sk_pad=11376] viewed as [B, H, Sq, Sk=11369]:
+    // per-(B, H) view is 3.38 GB (> 2^31), while per-tile span (255 * 79632 + 11369) * 4 B = 81 MB
+    // and batch/head strides fit in int32.
+    {
+        auto spec = cdnaSpec();
+        spec.dataType = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+        spec.batch = 3;
+        spec.heads = 7;
+        spec.kvHeads = 7;
+        spec.seqLenQ = 10601;
+        spec.seqLenKv = 11369;
+        spec.headDim = 120;
+        spec.valueHeadDim = 120;
+        spec.withBias = true;
+        spec.biasDataType = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
+        spec.biasDims = {3, 7, 10601, 11369};
+        spec.biasStrides = {10601 * 7 * 11376, 11376, 7 * 11376, 1};
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    // Query-tile span > INT32_LIMIT is declined.
+    {
+        auto spec = cdnaSpec();
+        spec.seqLenQ = 300;
+        spec.seqLenKv = 64;
+        spec.withBias = true;
+        spec.biasDims = {1, 1, 300, 64};
+        using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+        using hipdnn_flatbuffers_sdk::data_objects::Graph;
+        using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor != nullptr && tensor->uid == FLYDSL_SDPA_RDNA_BIAS_UID)
+            {
+                tensor->strides = {0, 0, 10000000, 1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    // describeBiasDecline names batch/head stride > INT32_LIMIT.
+    {
+        auto spec = cdnaSpec();
+        spec.heads = 2;
+        spec.kvHeads = 2;
+        spec.withBias = true;
+        using hipdnn_flatbuffers_sdk::data_objects::GetGraph;
+        using hipdnn_flatbuffers_sdk::data_objects::Graph;
+        using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<GraphT> graph(GetGraph(built.GetBufferPointer())->UnPack());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor != nullptr && tensor->uid == FLYDSL_SDPA_RDNA_BIAS_UID)
+            {
+                tensor->dims = {1, 2, 256, 256};
+                tensor->strides = {0, flydsl_sdpa::INT32_LIMIT + 1, 256, 1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        const auto* q = flydsl_sdpa::findTensor(fixture.context(), FLYDSL_SDPA_RDNA_Q_UID);
+        const auto* k = flydsl_sdpa::findTensor(fixture.context(), FLYDSL_SDPA_RDNA_K_UID);
+        const auto* v = flydsl_sdpa::findTensor(fixture.context(), FLYDSL_SDPA_RDNA_V_UID);
+        const auto* bias = flydsl_sdpa::findTensor(fixture.context(), FLYDSL_SDPA_RDNA_BIAS_UID);
+        ASSERT_NE(q, nullptr);
+        ASSERT_NE(k, nullptr);
+        ASSERT_NE(bias, nullptr);
+        const auto msg = flydsl_sdpa_cdna::describeBiasDecline(
+            bias, FLYDSL_SDPA_RDNA_BIAS_UID, flydsl_sdpa_cdna::problemFor(*q, *k, v));
+        EXPECT_NE(msg.find("exceeds the 32-bit limit"), std::string::npos) << msg;
     }
 }
 
