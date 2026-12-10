@@ -12,14 +12,13 @@ Every advance (`sync`, from review.advance):
 - puts a kept directory back when its review directory is gone from the RAM disk while its review is still in flight
   (REVIEW_RESTORED: when the verifier had written its notes and post, the verification is finished: the session posts
   it instead of verifying again);
-- removes the copy of a review no longer in flight once nothing in it changed for `retention.kept_reviews_h`
-  hours.
+The copies are a kept folder (rkmon_lib/retention.py, KEPT): the copy of a review no longer in flight goes once nothing
+in it changed for `retention.kept_reviews_h` hours (`quiet_hours`).
 Without the RAM disk the review directories are on the disk already, and nothing is copied.
 """
 
 import pathlib
 import shutil
-import time
 
 from . import paths, ramdisk, registry
 
@@ -104,18 +103,8 @@ def copy_changed(src: pathlib.Path, dest: pathlib.Path) -> int:
     return copied
 
 
-def _newest(d: pathlib.Path) -> float:
-    newest = d.stat().st_mtime
-    for p in d.rglob("*"):
-        try:
-            newest = max(newest, p.lstat().st_mtime)
-        except OSError:
-            continue
-    return newest
-
-
-def sync(cfg: dict, st: dict, store, clock=time.time) -> list[str]:
-    """Keep, restore and prune (the module's docstring); the lines to print."""
+def sync(cfg: dict, st: dict, store) -> list[str]:
+    """Keep and restore (the module's docstring); the lines to print."""
     from . import prep  # a call-time import: prep loads most of the package
 
     try:
@@ -137,7 +126,7 @@ def sync(cfg: dict, st: dict, store, clock=time.time) -> list[str]:
         n = prep.review_dir_pr(k.name)
         if n is None or not k.is_dir():
             continue
-        if n in live:
+        if n in live:  # the copies of the others are retention's (KEPT)
             if tmp.is_dir() and not (tmp / k.name).exists():
                 shutil.copytree(k, tmp / k.name, symlinks=False)
                 done = all((k / f).is_file() for f in VERIFIED) and any(
@@ -158,6 +147,4 @@ def sync(cfg: dict, st: dict, store, clock=time.time) -> list[str]:
                         else "; its verification goes on from what is in it"
                     )
                 )
-        elif _newest(k) < clock() - quiet_hours(cfg) * 3600:
-            shutil.rmtree(k, ignore_errors=True)
     return out

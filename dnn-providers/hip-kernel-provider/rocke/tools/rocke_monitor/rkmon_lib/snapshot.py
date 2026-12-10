@@ -9,16 +9,13 @@ import json
 import pathlib
 import re
 
-from . import gh, gitops, idle
+from . import events, gh, gh_reads, gitops, idle
 from . import config, paths, reviewer_name, whole_file
 from .store import minutes_since, now
 
-_SEARCH = """
-query($q: String!, $cursor: String) {
-  search(query: $q, type: ISSUE, first: 15, after: $cursor) {
-    issueCount
-    pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest {
+# The fields a PR's record is made from (_record): the fragment PR that the PR search and the reads by number spread
+# (_with_fields fills it in).
+_PR_FIELDS = """
       number title isDraft createdAt updatedAt additions deletions changedFiles
       author { login } baseRefName headRefName headRefOid mergeable mergeStateStatus reviewDecision
       autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
@@ -27,9 +24,36 @@ query($q: String!, $cursor: String) {
       labels(first: 30) { nodes { name } }
       commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 0) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
       latestOpinionatedReviews(first: 25) { nodes { author { login } state submittedAt commit { oid } } }
-    } }
+"""
+
+_SEARCH = """
+query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 15, after: $cursor) {
+    issueCount
+    pageInfo { hasNextPage endCursor }
+    nodes { ...PR }
   }
-}"""
+}
+fragment PR on PullRequest {PR_FIELDS}"""
+
+# PRs by number, each under its alias (pN: pullRequest(number: N)), BY_NUMBER_PAGE to a query: those the poll reads in
+# full (list_prs).
+_BY_NUMBER = """
+query($o: String!, $n: String!) {
+  repository(owner: $o, name: $n) {PULLS}
+}
+fragment PR on PullRequest {PR_FIELDS}"""
+BY_NUMBER_PAGE = 10
+# The poll reads every PR in full at least this often (list_prs), at st[LISTED_AT]: what a PR's last update does not
+# show (a check's counts, a review request) is read again within the hour.
+FULL_RELIST_MIN = 60
+LISTED_AT = "prs_read_in_full_at"
+
+
+def _with_fields(query: str) -> str:
+    """QUERY with the fields of the fragment PR it spreads (_PR_FIELDS); a query with no such fragment as it is."""
+    return query.replace("PR_FIELDS", _PR_FIELDS)
+
 
 VERDICT = re.compile("[\U0001f534\U0001f7e0\U0001f7e1\U0001f7e2⚪⏸]")
 HEAD_IN_META = re.compile(r"^- Head: .* @ ([0-9a-f]{7,40});", re.M)
@@ -147,9 +171,67 @@ def label_query(
     )
 
 
-def list_prs(cfg: dict) -> list[dict]:
-    """The open pull requests with a label in scope (config.Scope.searched); scope_filter keeps those in scope."""
-    return _list_label(cfg, label_query(cfg, config.scope(cfg).searched()))
+def list_prs(cfg: dict, st: dict | None = None) -> list[dict]:
+    """The open pull requests with a label in scope (config.Scope.searched), as records; scope_filter keeps those in
+    scope. With the state ST it reads only what changed: the short rows (label_rows, shared_rows: the change
+    fingerprint's, read once in a tick through gh_reads) give each PR's head, last update and auto-merge; a PR whose
+    record holds the same keeps the record, with the fields a short row brings up to date (_fast), and the others are
+    read in full by number (by_number). Every PR is read in full, in one search, without ST, and when the last such
+    read is FULL_RELIST_MIN old or more (st[LISTED_AT], set here).
+    """
+    last = (st or {}).get(LISTED_AT)
+    if st is None or not last or minutes_since(last) >= FULL_RELIST_MIN:
+        prs = _list_label(cfg, label_query(cfg, config.scope(cfg).searched()))
+        if st is not None:
+            st[LISTED_AT] = now()
+        return prs
+    rows = label_rows(cfg) + shared_rows(cfg, st)
+    got = {}
+    for row in rows:
+        rec = st["prs"].get(str(row["number"])) or {}
+        was = (
+            rec.get("head"),
+            rec.get("updated_at"),
+            (rec.get("auto_merge") or {}).get("at"),
+        )
+        seen = (
+            row["headRefOid"],
+            row["updatedAt"],
+            (row.get("autoMergeRequest") or {}).get("enabledAt"),
+        )
+        if rec.get("status") == "open" and was == seen:
+            got[row["number"]] = dict(
+                {f: rec.get(f) for f in events.PR_FIELDS},
+                n=row["number"],
+                **_fast(row, row.get("statusCheckRollup")),
+            )
+    todo = [r["number"] for r in rows if r["number"] not in got]
+    got.update((p["n"], p) for p in by_number(cfg, todo))
+    return [got[r["number"]] for r in rows if r["number"] in got]
+
+
+def by_number(cfg: dict, ns: list[int]) -> list[dict]:
+    """The records of the PRs NS, read in full by number, BY_NUMBER_PAGE to a query (_BY_NUMBER), as the search makes
+    them (_record); a read login with no organization access reads them without the review requests, as the search
+    does (_without_requests)."""
+    owner, name = cfg["repo"].split("/", 1)
+    template, out = _with_fields(_BY_NUMBER), []
+    for i in range(0, len(ns), BY_NUMBER_PAGE):
+        pulls = "".join(
+            f"\n    p{n}: pullRequest(number: {n}) {{ ...PR }}"
+            for n in ns[i : i + BY_NUMBER_PAGE]
+        )
+        while True:
+            query = template.replace("{PULLS}", "{" + pulls + "\n  }")
+            try:
+                repo = gh_reads.graphql(query, o=owner, n=name)["repository"]
+                break
+            except gh.GhError as e:
+                template = _without_requests(e, template)
+                if template is None:
+                    raise
+        out += [_record(cfg, node) for node in repo.values() if node]
+    return out
 
 
 def ci_counts(rollup: dict | None) -> str:
@@ -291,25 +373,35 @@ def rest_review_requests(cfg: dict, n: int, updated_at: str) -> list[str]:
     return data
 
 
+def _without_requests(e: gh.GhError, template: str) -> str | None:
+    """TEMPLATE without the review requests when E is GitHub refusing them to a read login with no organization access
+    (_NO_ORG_ACCESS) and TEMPLATE asks for them; else None."""
+    if _NO_ORG_ACCESS in str(e) and _REVIEW_REQUESTS_LINE in template:
+        return template.replace(_REVIEW_REQUESTS_LINE, "")
+    return None
+
+
 def search_pages(q: str, first: int = 15, query: str = _SEARCH):
-    """A search's result pages (`query`: a search with `first: <n>, after: $cursor`; the tick's PR search by default).
+    """A search's result pages (`query`: a search with `first: <n>, after: $cursor`; the tick's PR search by default),
+    read through the current reads (gh_reads), so the readers of one tick share them.
     GitHub answers HTTP 502 when a GraphQL request runs past its time limit (about 10 s): a page that does is asked
     again with half as many results, down to one, and the smaller size holds for the rest of the walk. A read login
-    with no organization access (_NO_ORG_ACCESS) searches without the review requests, which _list_label then reads
-    per PR over REST (rest_review_requests).
+    with no organization access (_NO_ORG_ACCESS) searches without the review requests (_without_requests), which
+    _record then reads per PR over REST (rest_review_requests).
     """
-    cursor, template = None, query
+    cursor, template = None, _with_fields(query)
     while True:
         query = re.sub(
             r"first: \d+, after: \$cursor", f"first: {first}, after: $cursor", template
         )
         try:
-            data = gh.graphql(
+            data = gh_reads.graphql(
                 query, attempts=1 if first > 1 else 3, q=q, cursor=cursor
             )["search"]
         except gh.GhError as e:
-            if _NO_ORG_ACCESS in str(e) and _REVIEW_REQUESTS_LINE in template:
-                template = template.replace(_REVIEW_REQUESTS_LINE, "")
+            fewer = _without_requests(e, template)
+            if fewer is not None:
+                template = fewer
                 continue
             if first == 1 or not gh.transient(str(e)):
                 raise
@@ -337,86 +429,82 @@ def closes(cfg: dict, node: dict) -> list[int]:
 
 
 def _list_label(cfg: dict, q: str) -> list[dict]:
-    prs = []
-    for data in search_pages(q):
-        for node in data["nodes"]:
-            if not node:
-                continue
-            commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
-            rollup = (commit.get("statusCheckRollup") or {}).get("state") or "NONE"
-            labels = [l["name"] for l in node["labels"]["nodes"]]
-            reviews = [
-                {
-                    "login": (r["author"] or {}).get("login", "?"),
-                    "state": r["state"],
-                    "at": r["submittedAt"],
-                    "commit": (r["commit"] or {}).get("oid"),
-                }
-                for r in node["latestOpinionatedReviews"]["nodes"]
+    return [
+        _record(cfg, node) for data in search_pages(q) for node in data["nodes"] if node
+    ]
+
+
+def _fast(node: dict, rollup: dict | None) -> dict:
+    """The fields of a PR's record that change with no new head or update: from GitHub's node NODE, a full one
+    (_PR_FIELDS) or a short row (_SLIM), and its head's check rollup ROLLUP."""
+    return {
+        "draft": node["isDraft"],
+        "labels": [l["name"] for l in node["labels"]["nodes"]],
+        "mergeable": node["mergeable"],
+        "merge_state": node["mergeStateStatus"],
+        "review_decision": node["reviewDecision"],
+        "ci_rollup": (rollup or {}).get("state") or "NONE",
+        "ci_counts": ci_counts(rollup),
+    }
+
+
+def _record(cfg: dict, node: dict) -> dict:
+    """A PR's record from GitHub's full node (_PR_FIELDS)."""
+    commit = (node["commits"]["nodes"] or [{}])[0].get("commit") or {}
+    reviews = [
+        {
+            "login": (r["author"] or {}).get("login", "?"),
+            "state": r["state"],
+            "at": r["submittedAt"],
+            "commit": (r["commit"] or {}).get("oid"),
+        }
+        for r in node["latestOpinionatedReviews"]["nodes"]
+    ]
+    return {
+        "n": node["number"],
+        "title": node["title"][:90],
+        "author": (node["author"] or {}).get("login", "?"),
+        "base": node["baseRefName"],
+        "head_ref": node["headRefName"],
+        "head": node["headRefOid"],
+        "created_at": node["createdAt"],
+        "updated_at": node["updatedAt"],
+        "size": node["additions"] + node["deletions"],
+        "files": node["changedFiles"],
+        **_fast(node, commit.get("statusCheckRollup")),
+        "reviews": reviews,
+        # When the head commit was made: the settle counts from it, not from the tick that first saw it.
+        "head_committed_at": commit.get("committedDate"),
+        # Users (login) and teams (slug) whose review is requested; GitHub drops a user once they review.
+        # A search without them (search_pages: no organization access) reads them per PR.
+        "review_requests": (
+            [
+                x
+                for x in (
+                    (rr.get("requestedReviewer") or {}).get("login")
+                    or (rr.get("requestedReviewer") or {}).get("slug")
+                    for rr in (node.get("reviewRequests") or {}).get("nodes") or []
+                )
+                if x
             ]
-            prs.append(
-                {
-                    "n": node["number"],
-                    "title": node["title"][:90],
-                    "author": (node["author"] or {}).get("login", "?"),
-                    "draft": node["isDraft"],
-                    "labels": labels,
-                    "base": node["baseRefName"],
-                    "head_ref": node["headRefName"],
-                    "head": node["headRefOid"],
-                    "created_at": node["createdAt"],
-                    "updated_at": node["updatedAt"],
-                    "size": node["additions"] + node["deletions"],
-                    "files": node["changedFiles"],
-                    "mergeable": node["mergeable"],
-                    "merge_state": node["mergeStateStatus"],
-                    "review_decision": node["reviewDecision"],
-                    "ci_rollup": rollup,
-                    "ci_counts": ci_counts(commit.get("statusCheckRollup")),
-                    "reviews": reviews,
-                    # When the head commit was made: the settle counts from it, not from the tick that first saw it.
-                    "head_committed_at": commit.get("committedDate"),
-                    # Users (login) and teams (slug) whose review is requested; GitHub drops a user once they review.
-                    # A search without them (search_pages: no organization access) reads them per PR.
-                    "review_requests": (
-                        [
-                            x
-                            for x in (
-                                (rr.get("requestedReviewer") or {}).get("login")
-                                or (rr.get("requestedReviewer") or {}).get("slug")
-                                for rr in (node.get("reviewRequests") or {}).get(
-                                    "nodes"
-                                )
-                                or []
-                            )
-                            if x
-                        ]
-                        if "reviewRequests" in node
-                        else rest_review_requests(
-                            cfg, node["number"], node["updatedAt"]
-                        )
-                    ),
-                    # The develop issues this PR closes when it merges: an open one among them makes it a develop
-                    # fix (queue.refresh_develop_fixes).
-                    "closes": closes(cfg, node),
-                    # Who armed auto-merge, if anyone: the author, a maintainer, or us.
-                    "auto_merge": (
-                        {
-                            "by": (
-                                (node["autoMergeRequest"].get("enabledBy") or {}).get(
-                                    "login"
-                                )
-                                or "?"
-                            ),
-                            "at": node["autoMergeRequest"].get("enabledAt"),
-                            "method": node["autoMergeRequest"].get("mergeMethod"),
-                        }
-                        if node.get("autoMergeRequest")
-                        else None
-                    ),
-                }
-            )
-    return prs
+            if "reviewRequests" in node
+            else rest_review_requests(cfg, node["number"], node["updatedAt"])
+        ),
+        # The develop issues this PR closes when it merges: an open one among them makes it a develop
+        # fix (queue.refresh_develop_fixes).
+        "closes": closes(cfg, node),
+        # Who armed auto-merge, if anyone: the author, a maintainer, or us.
+        "auto_merge": (
+            {
+                "by": (node["autoMergeRequest"].get("enabledBy") or {}).get("login")
+                or "?",
+                "at": node["autoMergeRequest"].get("enabledAt"),
+                "method": node["autoMergeRequest"].get("mergeMethod"),
+            }
+            if node.get("autoMergeRequest")
+            else None
+        ),
+    }
 
 
 def account_reviews(cfg: dict, n: int) -> list[dict]:
@@ -430,20 +518,37 @@ def account_reviews(cfg: dict, n: int) -> list[dict]:
     (review.covering_review).
     """
     me = config.operator_login(cfg)
-    rows = gh.rest(
-        f"repos/{cfg['repo']}/issues/{n}/comments?per_page=100",
-        paginate=True,
-        jq=f'[.[] | select(.user.login=="{me}") | {{id, at: .created_at, url: .html_url, '
-        f"body: (.body[0:1500])}}]",
+    rows = gh_reads.rest(
+        f"repos/{cfg['repo']}/issues/{n}/comments?per_page=100", paginate=True
     )
-    revs = gh.rest(
-        f"repos/{cfg['repo']}/pulls/{n}/reviews?per_page=100",
-        paginate=True,
-        jq=f'[.[] | select(.user.login=="{me}" and .submitted_at != null) | {{id, at: .submitted_at, '
-        f'url: .html_url, state, commit: .commit_id, body: ((.body // "")[0:1500])}}]',
+    revs = gh_reads.rest(
+        f"repos/{cfg['repo']}/pulls/{n}/reviews?per_page=100", paginate=True
     )
-    posts = [dict(r, kind="comment", commit=None) for r in rows]
-    posts += [dict(r, kind="review") for r in revs]
+    posts = [
+        {
+            "kind": "comment",
+            "id": r.get("id"),
+            "at": r.get("created_at"),
+            "url": r.get("html_url"),
+            "body": (r.get("body") or "")[:1500],
+            "commit": None,
+        }
+        for r in rows
+        if gh_reads.login(r) == me
+    ]
+    posts += [
+        {
+            "kind": "review",
+            "id": r.get("id"),
+            "at": r.get("submitted_at"),
+            "url": r.get("html_url"),
+            "state": r.get("state"),
+            "commit": r.get("commit_id"),
+            "body": (r.get("body") or "")[:1500],
+        }
+        for r in revs
+        if gh_reads.login(r) == me and r.get("submitted_at") is not None
+    ]
     return sorted(
         (p for p in posts if reviewer_name.is_review(p.get("body"))),
         key=lambda p: p.get("at") or "",
@@ -721,12 +826,27 @@ def develop_snapshot(cfg: dict, st: dict) -> dict:
         snap["rocke_commits"] = gitops.first_parent_since(
             repo, old, sha, paths.repository_folder(cfg)
         )
-    # CI: the newest 8 first-parent SHAs; those whose CI has not settled are read again (ci_settled).
+    # CI: the newest 8 first-parent SHAs; those whose CI has not settled are read again (ci_settled), in parallel.
     recent = [c for c, _ in gitops.first_parent_recent(repo, sha, 8)] or [sha]
-    ci = {}
-    for s in recent:
-        prev = st["develop"]["ci"].get(s)
-        ci[s] = prev if ci_settled(prev) else develop_ci(cfg, s)
+    ci = {s: st["develop"]["ci"].get(s) for s in recent}
+    todo = [s for s in recent if not ci_settled(ci[s])]
+    kept = st.setdefault(JOBS_KEPT, {})
+    if todo:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(8, len(todo))
+        ) as pool:
+            for s, rec in zip(
+                todo, pool.map(lambda s: develop_ci(cfg, s, kept, ci[s]), todo)
+            ):
+                ci[s] = rec
+    # The kept jobs of runs no longer in the window go.
+    window = {
+        str(r.get("id"))
+        for c in ci.values()
+        for r in ((c or {}).get("runs") or {}).values()
+    }
+    for key in [k for k in kept if k.split(":")[0] not in window]:
+        del kept[key]
     snap["ci"] = ci
     return snap
 
@@ -737,8 +857,9 @@ RERUN_VERDICTS = ("red", "red-other", "infra")
 
 
 def ci_settled(prev: dict | None) -> bool:
-    """A develop SHA's recorded CI is final: every watched run is complete and none failed. The tick reads every other
-    SHA of its window again, and so does the change fingerprint."""
+    """A develop SHA's recorded CI is final: every watched run is complete and none failed, or it has no CI
+    (NO_RUN_SETTLE_H). The tick reads every other SHA of its window again, and so does the change fingerprint.
+    """
     return (
         bool(prev)
         and bool(prev.get("complete"))
@@ -749,12 +870,16 @@ def ci_settled(prev: dict | None) -> bool:
 def watched_runs(cfg: dict, sha: str, branch: str = "") -> dict[str, dict]:
     """The latest run of each watched workflow (config `develop_watched_workflows`) for the push of `sha` to `branch`
     (blank: the repository's base branch, config.base_branch): name -> {id, name, status, conclusion, run_attempt}.
+    The change fingerprint and the poll share one read per SHA in a tick (gh_reads).
     """
     branch = branch or config.base_branch(cfg)
-    runs = gh.rest(
-        f"repos/{cfg['repo']}/actions/runs?branch={branch}&event=push&head_sha={sha}&per_page=50",
-        jq="[.workflow_runs[] | {id, name, status, conclusion, run_attempt}]",
+    answer = gh_reads.rest(
+        f"repos/{cfg['repo']}/actions/runs?branch={branch}&event=push&head_sha={sha}&per_page=50"
     )
+    runs = [
+        {k: r.get(k) for k in ("id", "name", "status", "conclusion", "run_attempt")}
+        for r in answer.get("workflow_runs") or []
+    ]
     watched = {}
     for r in runs:
         if r["name"] not in cfg["develop_watched_workflows"]:
@@ -772,10 +897,28 @@ SUMMARY_JOB = re.compile(r"\bSummary\b|\bNotify\b")
 NO_TEST_RUN = ("pending", "queued", "waiting", "requested", "skipped", "success")
 
 
-def develop_ci(cfg: dict, sha: str) -> dict:
+# A develop commit with no watched run this many hours after the monitor first saw it with none (its record's
+# `no_run_since`) has no CI: its record is complete, with no runs (develop_ci), so it counts as settled (ci_settled)
+# and no tick reads it again. Counted from the monitor's first sight, not the commit's date: an old commit merged late,
+# or a run GitHub starts late, still gets its hours.
+NO_RUN_SETTLE_H = 6
+# st[JOBS_KEPT]: each finished run attempt's jobs, "<run>:<attempt>" -> {"conclusion", "jobs"} (develop_ci); those of
+# runs no longer in the develop window go (develop_snapshot).
+JOBS_KEPT = "develop_ci_jobs"
+
+
+def develop_ci(
+    cfg: dict, sha: str, kept: dict | None = None, prev: dict | None = None
+) -> dict:
+    """The watched CI of the develop commit SHA. KEPT: the finished attempts' jobs (st[JOBS_KEPT]), each read once.
+    PREV: its record so far, whose `no_run_since` counts NO_RUN_SETTLE_H."""
     watched = watched_runs(cfg, sha)
     pat = re.compile(cfg["develop_rocke_job_pattern"], re.I)
     out = {"checked_at": now(), "runs": {}, "complete": bool(watched)}
+    if not watched:
+        out["no_run_since"] = (prev or {}).get("no_run_since") or out["checked_at"]
+        if minutes_since(out["no_run_since"]) >= NO_RUN_SETTLE_H * 60:
+            out.update(complete=True, no_ci=True)
     for name, r in watched.items():
         rec = {"id": r["id"], "status": r["status"], "conclusion": r["conclusion"]}
         if r["status"] != "completed":
@@ -788,7 +931,9 @@ def develop_ci(cfg: dict, sha: str) -> dict:
             if r["conclusion"] == "failure":
                 # Each failed job with its "Test" step's state. A job whose tests never ran failed for infrastructure
                 # (a runner lost in "Run setup test environment", Test pending and no log), never a develop break.
-                failed = _attempt_jobs(
+                failed = _finished_jobs(
+                    kept,
+                    r,
                     jobs,
                     '[.jobs[] | select(.conclusion=="failure") | {name, test: '
                     '([.steps[]? | select(.name=="Test") | .conclusion // .status] | first)}]',
@@ -808,8 +953,8 @@ def develop_ci(cfg: dict, sha: str) -> dict:
             elif (
                 r["conclusion"] == "success"
             ):  # which rocKE jobs actually ran and passed: path filters can skip them
-                passed = _attempt_jobs(
-                    jobs, '[.jobs[] | select(.conclusion=="success") | .name]'
+                passed = _finished_jobs(
+                    kept, r, jobs, '[.jobs[] | select(.conclusion=="success") | .name]'
                 )
                 rec["rocke_passed"] = [j for j in passed if pat.search(j)]
         except gh.GhError as exc:
@@ -821,6 +966,20 @@ def develop_ci(cfg: dict, sha: str) -> dict:
             out["complete"] = False
         out["runs"][name] = rec
     return out
+
+
+def _finished_jobs(kept: dict | None, run: dict, path: str, jq: str) -> list:
+    """The jobs of the run attempt RUN (_attempt_jobs): a finished attempt's are read once and kept in KEPT, by
+    "<run>:<attempt>"."""
+    if kept is None or run["status"] != "completed":
+        return _attempt_jobs(path, jq)
+    key = f"{run['id']}:{run.get('run_attempt') or 1}"
+    hit = kept.get(key)
+    if hit and hit.get("conclusion") == run["conclusion"]:
+        return hit["jobs"]
+    jobs = _attempt_jobs(path, jq)
+    kept[key] = {"conclusion": run["conclusion"], "jobs": jobs}
+    return jobs
 
 
 def _attempt_jobs(path: str, jq: str) -> list:
@@ -907,47 +1066,35 @@ query($q: String!, $cursor: String) {
     issueCount
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number isDraft updatedAt headRefOid mergeable autoMergeRequest { enabledAt }
-      labels(first: 30) { nodes { name } } statusCheckRollup { state }
+      number isDraft updatedAt headRefOid mergeable mergeStateStatus reviewDecision autoMergeRequest { enabledAt }
+      labels(first: 30) { nodes { name } }
+      statusCheckRollup { state contexts(first: 0) { totalCount checkRunCountsByState { state count }
+        statusContextCountsByState { state count } } }
     } }
   }
 }"""
 
 
-def pr_signatures(cfg: dict, q: str, keep=lambda node: True) -> list[list]:
-    """One row per open PR the search `q` finds (and `keep` keeps): number, head, last update, draft, mergeable, CI
-    rollup, auto-merge and labels. The poll's search with the fields a change shows in.
+def slim_rows(q: str) -> list[dict]:
+    """The short rows (_SLIM) of the open PRs the search Q finds, as GitHub gives them: read through the current reads
+    (search_pages), so the change fingerprint and the poll (list_prs) read them once in a tick.
     """
-    out = []
-    for data in search_pages(q, first=100, query=_SLIM):
-        for node in data["nodes"]:
-            if not node or not keep(node):
-                continue
-            out.append(
-                [
-                    node["number"],
-                    node["headRefOid"],
-                    node["updatedAt"],
-                    node["isDraft"],
-                    node["mergeable"],
-                    (node.get("statusCheckRollup") or {}).get("state") or "NONE",
-                    (node.get("autoMergeRequest") or {}).get("enabledAt"),
-                    sorted(n["name"] for n in node["labels"]["nodes"]),
-                ]
-            )
-    return sorted(out)
+    return [
+        node
+        for data in search_pages(q, first=100, query=_SLIM)
+        for node in data["nodes"]
+        if node
+    ]
 
 
-@idle.part("PRs by label", remote=True)
-def _prs_by_label(cfg: dict, st: dict, store) -> list[list]:
-    """The open PRs a scope label puts in scope."""
-    return pr_signatures(cfg, label_query(cfg, config.scope(cfg).labels))
+def label_rows(cfg: dict) -> list[dict]:
+    """The short rows of the open PRs a scope label puts in scope."""
+    return slim_rows(label_query(cfg, config.scope(cfg).labels))
 
 
-@idle.part("PRs by shared label", remote=True)
-def _prs_by_shared_label(cfg: dict, st: dict, store) -> list[list]:
-    """The open pull requests with a shared label and no scope label, but those the scope cache found to change no file
-    in their shared labels' folders at their head: their updates are not the monitor's business.
+def shared_rows(cfg: dict, st: dict) -> list[dict]:
+    """The short rows of the open pull requests with a shared label and no scope label, but those the scope cache found
+    to change no file in their shared labels' folders at their head: their updates are not the monitor's business.
     """
     sc = config.scope(cfg)
     if not sc.shared:
@@ -959,9 +1106,39 @@ def _prs_by_shared_label(cfg: dict, st: dict, store) -> list[list]:
         labels = [x["name"] for x in node["labels"]["nodes"]]
         return sc.takes(labels, lambda folder: known.get(folder) is not False)
 
-    return pr_signatures(
-        cfg, label_query(cfg, list(sc.shared), without=sc.labels), keep
+    rows = slim_rows(label_query(cfg, list(sc.shared), without=sc.labels))
+    return [r for r in rows if keep(r)]
+
+
+def pr_signatures(rows: list[dict]) -> list[list]:
+    """One signature per short row: number, head, last update, draft, mergeable, CI rollup, auto-merge and labels, the
+    fields a change the poll acts on shows in (a check's counts moving makes no full tick).
+    """
+    return sorted(
+        [
+            node["number"],
+            node["headRefOid"],
+            node["updatedAt"],
+            node["isDraft"],
+            node["mergeable"],
+            (node.get("statusCheckRollup") or {}).get("state") or "NONE",
+            (node.get("autoMergeRequest") or {}).get("enabledAt"),
+            sorted(n["name"] for n in node["labels"]["nodes"]),
+        ]
+        for node in rows
     )
+
+
+@idle.part("PRs by label", remote=True)
+def _prs_by_label(cfg: dict, st: dict, store) -> list[list]:
+    """The open PRs a scope label puts in scope."""
+    return pr_signatures(label_rows(cfg))
+
+
+@idle.part("PRs by shared label", remote=True)
+def _prs_by_shared_label(cfg: dict, st: dict, store) -> list[list]:
+    """The open PRs with a shared label and no scope label that may be in scope (shared_rows)."""
+    return pr_signatures(shared_rows(cfg, st))
 
 
 _BRANCH = "query($o: String!, $n: String!%s) { repository(owner: $o, name: $n) { %s { name target { oid } } } }"

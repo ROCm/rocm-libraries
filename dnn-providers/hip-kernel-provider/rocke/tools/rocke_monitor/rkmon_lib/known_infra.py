@@ -38,7 +38,7 @@ import datetime as dt
 import re
 import time
 
-from . import ci_runs, gh
+from . import ci_runs, gh, job_logs
 
 OTHER_PRS = 2  # other open PRs failing the same job the same way today
 BASE_COMMITS = (
@@ -148,20 +148,21 @@ def job_id(run: dict) -> int | None:
 
 
 class JobLogs:
-    """CI job logs read from GitHub. A log's whole text is not kept; its first error line is, per job, so the calls
-    that share one reader (one explain, or every explain of a tick's CI-after-post step) read each job's log once.
+    """CI job logs, read through rkmon_lib/job_logs.py. A log's whole text is not held; its first error line is, per
+    job, so the calls that share one reader (one explain, or every explain of a tick's CI-after-post step) read each
+    job's log once.
     """
 
     def __init__(self, cfg: dict):
         self.cfg, self.firsts = cfg, {}
 
     def text(self, run: dict) -> str | None:
-        """The log of RUN's job, read now; None when it is not read."""
+        """The log of RUN's job (job_logs.read); None when it is not read."""
         job = job_id(run)
         if job is None:
             return None
         try:
-            text = gh.raw(f"repos/{self.cfg['repo']}/actions/jobs/{job}/logs")
+            text = job_logs.read(self.cfg, job, job_logs.finished(run))
         except gh.GhError:
             self.firsts[job] = None
             return None

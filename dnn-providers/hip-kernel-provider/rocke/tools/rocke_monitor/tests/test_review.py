@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for Phase 1: post guards, family detection, the generated check script, and the job runner."""
 
+import inspect
 import json
 import pathlib
 import re
@@ -2083,10 +2084,15 @@ class TestChecksPlan(unittest.TestCase):
         script = review.checks_script(CFG, 1, "a" * 40, "follow-up", plan, None)
         sec = script.split("sec 'CI at head'", 1)[1].split("sec '", 1)[0]
         self.assertIn(f"tools/ci_attempts.py {'a' * 40} {CFG['repo']}", sec)
-        sha_tool = (
-            pathlib.Path(review.__file__).resolve().parents[1] / "tools" / "ci_sha.py"
-        ).read_text(encoding="utf-8")
-        self.assertIn("jobs?filter=all&", sha_tool)
+        tools = pathlib.Path(review.__file__).resolve().parents[1] / "tools"
+        for tool in (
+            "ci_sha.py",
+            "ci_attempts.py",
+        ):  # every attempt's jobs, one read for both
+            self.assertIn(
+                "ci_runs.run_jobs", (tools / tool).read_text(encoding="utf-8")
+            )
+        self.assertIn("jobs?filter=all&", inspect.getsource(review.ci_runs.run_jobs))
 
     def test_merge_detection_on_real_merges(self):
         """Only our merge counts, with the PR head as first parent (single PR) or second (batch step). A head that is
@@ -3398,7 +3404,7 @@ class TestLiveHead(unittest.TestCase):
         kind, name, script = self.jobs[-1]
         self.assertEqual((kind, name), ("checks", "pr7"))
         self.assertIn(f'if [ "$TH" != "{self.NEW}" ]', script)
-        self.assertIn(f"commits/{self.NEW}/check-runs", script)
+        self.assertIn(f"tools/ci_head.py {self.NEW} --counts", script)
         self.assertNotIn(self.OLD, script)
 
     def test_the_tick_reports_a_push_a_review_start_found(self):

@@ -216,7 +216,20 @@ NEW_DEPLOY_KEYS = (
     "features.ticket_creation.follow_up_sources.blocking",
     "features.ticket_creation.follow_up_sources.highly_recommended",
     "features.ticket_creation.follow_up_sources.other_reviewers",
+    "time_zone",
 )
+# The clone upkeep's package keys: no file an earlier setup wrote holds them, and the running configuration has each
+# at its package default.
+UPKEEP = (
+    "upkeep.time",
+    "upkeep.budget_min",
+    "upkeep.deep_days",
+    "upkeep.grace_h",
+    "upkeep.min_free_gb",
+)
+# The kept CI job logs' package keys (rkmon_lib/job_logs.py): no file an earlier setup wrote holds them, and the
+# running configuration has each at its package default.
+JOB_LOGS = ("retention.job_logs_days", "retention.job_logs_max_mb")
 # The modes of the features that send and had none: a file an older setup wrote holds none
 # and has those features off, and the running configuration has each at its default, prototype, which is what
 # features.mode takes without it.
@@ -233,6 +246,8 @@ PRODUCTION = (
     *NEW_PACKAGE_KEYS,
     *REPOSITORY_NAMES,
     *SIZING_AND_SETTLE,
+    *UPKEEP,
+    *JOB_LOGS,
     *GPU_JOB_OPTIONS,
     *NEW_DEPLOY_KEYS,
     "split_part_lines",
@@ -806,6 +821,8 @@ class TestLoad(Base):
                     *PEER_CHECK_KEYS,
                     *REPOSITORY_NAMES,
                     *SIZING_AND_SETTLE,
+                    *UPKEEP,
+                    *JOB_LOGS,
                     *GPU_JOB_OPTIONS,
                     *NEW_DEPLOY_KEYS,
                     *MODES_THEY_LACK,

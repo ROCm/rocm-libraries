@@ -402,7 +402,7 @@ def needs(repo: str, head: str, K: str, base: str) -> list[str]:
     reads, and the rocKE tree at the head (the merge base's is the same but for those changes).
     """
     mb = prtree.merge_base(repo, base, head)
-    return prtree.diff_blobs(repo, mb, head) + prtree.blobs(repo, head, [K])
+    return prtree.diff_blobs(repo, mb, head) + gitops.blobs_under(repo, head, [K])
 
 
 def run(

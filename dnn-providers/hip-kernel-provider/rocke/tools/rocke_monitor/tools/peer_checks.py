@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--pr", type=int, default=None)
     ap.add_argument(
+        "--job-logs",
+        default=None,
+        help="the folder CI job logs are kept in (rkmon_lib/job_logs.py): the CI checks read each log once",
+    )
+    ap.add_argument(
         "--threads-json",
         default=None,
         help="PR data as rkmon_lib.followups.read returns it",

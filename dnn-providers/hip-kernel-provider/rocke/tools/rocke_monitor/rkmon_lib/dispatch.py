@@ -8,11 +8,15 @@ unresolved threads and the operator's (config `operator.github_login`) comments,
 last review (the classification, the PR's own changed files, its own non-merge commits since our reviewed head and the
 merges); the checks' flags and the shared build; CI's FAIL and RUN lines (`rk ci-fails`); the overlap owner decisions
 that name the PR; a micro round's items; and whether the round gets the code quality pass (`lane: needed|exempt
-(<why>)`). Reads only (the review directory aside).
+(<why>)`). Reads only, but for the review directory and the installed skill: when the render's inputs changed since it
+was installed (a lessons edit mid-session), it renders and installs it again first (agentic.refresh; a digest check,
+nothing rendered when they did not), so the review agents this pack is for get today's lessons.
 
 `rk spec-post N --round R` runs `rk spec`, and only when it made the spec with no CHECK line, `rk post` with the
 premises (premises.post_checked). With `--devbase-recheck`, a post that stops only because develop changed some of the
-PR's own files prints develop's diff stat for those files and stops: nothing is posted.
+PR's own files prints develop's diff stat for those files and stops: nothing is posted. A stop there renders the
+installed skill again first when its inputs changed (`agent_lines`, as `rk dispatch-pack` does), as a narrow fresh
+verifier may start after it.
 
 `rk wait-quality DIR` blocks until the code quality pass's `quality.md` in the review directory DIR is final (it exists,
 is newer than `facts.txt`, and its Code quality row does not read `pending`): `ready`. Each call returns after at most
@@ -26,6 +30,7 @@ import re
 import time
 
 from . import (
+    agentic,
     ci_runs,
     gitops,
     overlaps,
@@ -244,6 +249,7 @@ def pack(
 ) -> tuple[list[str], bool]:
     """`rk dispatch-pack N`: prepare the review directory, then the compact pack. The lines, and whether every input was
     read."""
+    fresh = agent_lines(cfg)
     prep_lines, ok = prep.prepare(cfg, st, store, n, out)
     head_line = next(
         (x for x in prep_lines if x.startswith("head ") and " mb " in x),
@@ -254,7 +260,7 @@ def pack(
         + "; ".join(x for x in prep_lines if x.endswith(("exit 0", "exit 1")))
         + f"; {head_line}; {prep_lines[-1] if ok else '?'} files",
         prep.worktree_line(out),
-    ]
+    ] + fresh
     try:
         text = (out / "facts.txt").read_text(encoding="utf-8")
     except OSError:
@@ -325,7 +331,8 @@ def spec_post(
     if devbase_recheck:
         lines, ready = premises.check(cfg, store, n, spec, again=again)
         if not ready:
-            return head + lines + recheck_devbase(cfg, store, n, spec, lines, again), 4
+            more = recheck_devbase(cfg, store, n, spec, lines, again)
+            return head + lines + agent_lines(cfg) + more, 4
         return (
             head
             + lines
@@ -339,6 +346,16 @@ def spec_post(
         cfg, store, n, spec["SRC"], path, again=again, dry=dry_run, news=news
     )
     return head + lines, code
+
+
+def agent_lines(cfg: dict) -> list[str]:
+    """The installed skill rendered and installed again when its inputs changed since (agentic.refresh: a digest
+    check, nothing rendered when they did not), before review agents start: what it did, as `agents: ...` lines; a
+    render that fails is said there and stops nothing."""
+    try:
+        return [f"agents: {x}" for x in agentic.refresh(cfg)]
+    except (ValueError, OSError) as exc:
+        return [f"agents: (the installed skill was not rendered again: {exc})"]
 
 
 def recheck_devbase(

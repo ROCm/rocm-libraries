@@ -57,7 +57,8 @@ A file type is one header kind and its schema; a document is one file's values.
   left in a value: FAIL, with where the value comes from; left in a map entry's name: FAIL, rename it; what holds one
   has that row alone: no row for a value's type, value, form or bounds, whatever its key's type, nor for a name the
   map's rule for names would refuse), each a FAIL row named by its key, or one PASS row, "settings", when there is
-  none. The fix for a value out of its key's form quotes the key's description, which states the form, without its
+  none. Then a WARN row for each retired key the file still has (the schema's x-retired), saying why nothing reads
+  it, its fix deleting it: the file still works. The fix for a value out of its key's form quotes the key's description, which states the form, without its
   closing sentence (for a list's item or a map's entry, the list's or the map's). The keys missing while their
   feature is on share one row per section: the innermost section of the file around them, the row named by the
   section's own key (`alerts` for features.alerts), its fix `run PROGRAM SECTION_COMMAND, paste its text over SECTION
@@ -349,6 +350,8 @@ KEYWORDS = {
     "x-used-by": "the features that read the key",
     "x-off-reason": 'on a section or a map with x-used-by: written unused as {} with "Title: not used while REASON."',
     "x-secret-ref": "the key names the secret that keeps a model's key",
+    "x-retired": "at the top: each retired key, dotted, with why nothing reads it; a file that still has one gets a "
+    "WARN, delete it, not a FAIL",
 }
 # The registry's keywords, which the registry reads through this name; this module does not.
 REGISTRY_KEYWORDS = ("x-class", "x-applies", "x-internal")
@@ -907,11 +910,31 @@ def _check_choosers(root: dict) -> None:
             raise ValueError(f"{path}: x-chooses is for a key of a section")
 
 
+def _check_retired(root: dict) -> None:
+    """ValueError unless x-retired maps dotted keys to a why in words, each key one the schema no longer has: a
+    section around it may stay, the key itself is gone."""
+    retired = root.get("x-retired", {})
+    if not isinstance(retired, Mapping):
+        raise ValueError(
+            "x-retired maps each retired key, dotted, to why nothing reads it"
+        )
+    for key, why in retired.items():
+        if not (isinstance(why, str) and why.strip()):
+            raise ValueError(f"x-retired: {key} needs why nothing reads it, in words")
+        if schema_at(root, key) is not None:
+            raise ValueError(f"x-retired: {key} is still a key of the schema")
+
+
+def retired(root: dict, key: str) -> str:
+    """Why KEY, dotted, is a retired key of the schema ROOT (its x-retired); "" for any other key."""
+    return str((root.get("x-retired") or {}).get(key) or "")
+
+
 def _check_schema(root, file_type: FileType) -> None:
     """A schema this module can use for FILE_TYPE, or ValueError: its header's two keys first, fixed to the kind and
     the layout; no x- keyword but KEYWORDS and REGISTRY_KEYWORDS; every x-used-by naming a feature; x-off-reason only
     on a section or a map with x-used-by and a title, which the writer's "Title: not used while REASON." names;
-    x-chooses as `_check_choosers` says; every pattern one `schema_pattern` reads.
+    x-chooses as `_check_choosers` says; x-retired as `_check_retired` says; every pattern one `schema_pattern` reads.
     """
     props = root.get("properties") if isinstance(root, Mapping) else None
     if not isinstance(props, Mapping) or list(props)[:2] != list(HEADER_KEYS):
@@ -927,6 +950,7 @@ def _check_schema(root, file_type: FileType) -> None:
     _check_keywords(root)
     _check_choosers(root)
     _check_patterns(root)
+    _check_retired(root)
     for path, node, _ in _schema_nodes(root, root, ""):
         for feature in node.get("x-used-by") or ():
             if not is_feature(schema_at(root, str(feature))):
@@ -1677,6 +1701,9 @@ class _Checker:
         # False: rows for the values the document has alone (misfits), none for a key it leaves out
         self.report_missing = report_missing
         self.rows = []
+        self.retired = (
+            []
+        )  # a WARN row for each retired key the document still has (x-retired)
         # section -> (the features that are on, the keys they need that are missing): see missing
         self.sections = {}
 
@@ -1936,7 +1963,14 @@ class _Checker:
         )
 
     def unknown(self, props, key: str, name) -> None:
-        """A key the schema does not know, with the closest known key: beside it, else anywhere in the file."""
+        """A key the schema does not know, with the closest known key: beside it, else anywhere in the file. A
+        retired key (x-retired) is a WARN instead: nothing reads it, so the file still works; delete it.
+        """
+        why = retired(self.root, key)
+        if why:
+            found = f"no longer used, as {why}: nothing reads it"
+            self.retired.append(Check(key, Status.WARN, found, self.edit(key, DELETE)))
+            return
         parent = key[: -len(str(name))].rstrip(".")
         near = difflib.get_close_matches(str(name), list(props), n=1, cutoff=0.6)
         if near:
@@ -2048,6 +2082,7 @@ def validate(doc: Document) -> list:
                 f"every key fits the {doc.file_type.noun} schema, and no <...> is left",
             )
         ]
+    rows += checker.retired
     rows += _unused_rows(
         checker.root, _template_values(checker.root), doc.values, checker.where
     )

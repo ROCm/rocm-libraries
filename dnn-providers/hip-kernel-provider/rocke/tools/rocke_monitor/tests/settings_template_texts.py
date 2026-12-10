@@ -184,6 +184,10 @@ monitor:
   # queue and the develop guard all use these builds. The monitor then adjusts the number, within 1 to 8, to how busy
   # this host is. Default: 1.
   parallel_builds: 1
+  # The monitor's time zone, as an IANA name such as "Europe/Berlin". The monitor's daily work, such as its nightly
+  # upkeep of the repository clone, runs at its time of day in this zone, daylight saving time included. Leave blank
+  # to use UTC.
+  time_zone: ""
 
 # Features: what the monitor does. Each feature that posts or sends runs in prototype mode or live mode:
 #   "prototype": it does its work and shows you the result on the admin dashboard, but posts and sends nothing.
@@ -547,6 +551,10 @@ monitor:
   # queue and the develop guard all use these builds. The monitor then adjusts the number, within 1 to 8, to how busy
   # this host is. Default: 1.
   parallel_builds: 1
+  # The monitor's time zone, as an IANA name such as "Europe/Berlin". The monitor's daily work, such as its nightly
+  # upkeep of the repository clone, runs at its time of day in this zone, daylight saving time included. Leave blank
+  # to use UTC.
+  time_zone: ""
 
 # Features: what the monitor does. Each feature that posts or sends runs in prototype mode or live mode:
 #   "prototype": it does its work and shows you the result on the admin dashboard, but posts and sends nothing.
@@ -860,6 +868,10 @@ monitor:
   # queue and the develop guard all use these builds. The monitor then adjusts the number, within 1 to 8, to how busy
   # this host is. Default: 1.
   parallel_builds: 1
+  # The monitor's time zone, as an IANA name such as "Europe/Berlin". The monitor's daily work, such as its nightly
+  # upkeep of the repository clone, runs at its time of day in this zone, daylight saving time included. Leave blank
+  # to use UTC.
+  time_zone: ""
 
 # Features: what the monitor does. Each feature that posts or sends runs in prototype mode or live mode:
 #   "prototype": it does its work and shows you the result on the admin dashboard, but posts and sends nothing.
@@ -1103,6 +1115,10 @@ monitor:
   # queue and the develop guard all use these builds. The monitor then adjusts the number, within 1 to 8, to how busy
   # this host is. Default: 1.
   parallel_builds: 1
+  # The monitor's time zone, as an IANA name such as "Europe/Berlin". The monitor's daily work, such as its nightly
+  # upkeep of the repository clone, runs at its time of day in this zone, daylight saving time included. Leave blank
+  # to use UTC.
+  time_zone: ""
 
 # Features: what the monitor does. Each feature that posts or sends runs in prototype mode or live mode:
 #   "prototype": it does its work and shows you the result on the admin dashboard, but posts and sends nothing.
@@ -1275,9 +1291,6 @@ features:
         # Environment variables each job sets, as NAME: "value": each NAME letters, digits and '_', starting with a
         # letter or '_', and each value on one line. Example: {"HIP_VISIBLE_DEVICES": "0"}. Default: none.
         environment: {}
-        # Not read: the cluster clones nothing, as the GPU jobs get their trees from the monitor's own clone over ssh.
-        # A value here, an address with no spaces, changes nothing. Leave blank as nothing reads it.
-        clone_url: ""
       # The most GPU targets one review runs tests on, one job each. The cluster's own limits decide how many jobs run
       # at the same time. Default: 2.
       jobs_per_review: 2

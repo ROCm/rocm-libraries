@@ -1,9 +1,10 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """The blobs a check reads of the partial clone, fetched before the check runs in a PR runner's slot, where git fetches
-nothing: rkmon_lib/prtree.py's reads and fetch, and each check's `--fetch` (tools/ctest_labels.py,
-tools/import_probe.py, tools/mutation_sweep.py, tools/lane_of.py), after which what the check reads there is in the
-clone. A blobless clone of a small local repository, no network."""
+nothing: rkmon_lib/gitops.py's blob reads and fetch, rkmon_lib/prtree.py's archive, and each check's `--fetch`
+(tools/ctest_labels.py, tools/import_probe.py, tools/mutation_sweep.py, tools/lane_of.py), after which what the check
+reads there is in the clone. A blobless clone of a small local repository, no network.
+"""
 
 import contextlib
 import io
@@ -156,10 +157,10 @@ class TestReadsAndFetch(Base):
     def test_the_blobs_of_a_tree_and_of_a_diff_read_from_the_trees_alone(self):
         r = self.r
         self.assertEqual(
-            sorted(prtree.blobs(self.repo, r["head"], [f"{K}/platform"])),
+            sorted(gitops.blobs_under(self.repo, r["head"], [f"{K}/platform"])),
             sorted([self.id_at(r["head"], CORE), self.id_at(r["head"], TEST)]),
         )
-        self.assertEqual(prtree.blobs(self.repo, r["head"], []), [])
+        self.assertEqual(gitops.blobs_under(self.repo, r["head"], []), [])
         both = {
             self.id_at(rev, p) for rev in (r["mb"], r["head"]) for p in (CORE, TEST)
         }
@@ -177,36 +178,45 @@ class TestReadsAndFetch(Base):
             {self.id_at(r["mb"], OLD), self.id_at(r["head"], NEW)},
         )
         # none of them was fetched to tell
-        self.assertEqual(set(prtree.missing(self.repo, both)), both)
+        self.assertEqual(set(gitops.missing_blobs(self.repo, both)), both)
 
     def test_an_archive_reads_the_blobs_of_its_paths_alone(self):
         r = self.r
         prtree.extract(self.repo, r["head"], [K], self.d / "x")  # lazy fetches on
-        self.assertEqual(prtree.missing_blobs(self.repo, r["head"], [K]), [])
-        outside = prtree.blobs(
+        self.assertEqual(
+            gitops.missing_blobs(
+                self.repo, gitops.blobs_under(self.repo, r["head"], [K])
+            ),
+            [],
+        )
+        outside = gitops.blobs_under(
             self.repo, r["head"], ["a/b/CMakeLists.txt", "other", "shared"]
         )
-        self.assertEqual(sorted(prtree.missing(self.repo, outside)), sorted(outside))
+        self.assertEqual(
+            sorted(gitops.missing_blobs(self.repo, outside)), sorted(outside)
+        )
 
     def test_fetch_takes_the_missing_blobs_none_where_lazy_fetches_are_off(self):
         r = self.r
-        ids = prtree.blobs(self.repo, r["head"], [K])
+        ids = gitops.blobs_under(self.repo, r["head"], [K])
         with self.off():
-            self.assertEqual(sorted(prtree.fetch(self.repo, ids)), sorted(set(ids)))
+            self.assertEqual(
+                sorted(gitops.fetch_blobs(self.repo, ids)), sorted(set(ids))
+            )
             with self.assertRaises(RuntimeError):  # the archive fetches nothing either
                 prtree.extract(self.repo, r["head"], [K], self.d / "x")
-        self.assertEqual(sorted(prtree.missing(self.repo, ids)), sorted(set(ids)))
-        self.assertEqual(prtree.fetch(self.repo, ids), [])
-        self.assertEqual(prtree.missing(self.repo, ids), [])
+        self.assertEqual(sorted(gitops.missing_blobs(self.repo, ids)), sorted(set(ids)))
+        self.assertEqual(gitops.fetch_blobs(self.repo, ids), [])
+        self.assertEqual(gitops.missing_blobs(self.repo, ids), [])
         with self.off():  # what is in the clone, it reads
             prtree.extract(self.repo, r["head"], [K], self.d / "y")
         self.assertTrue((self.d / "y" / NEW).is_file())
 
     def test_a_fetch_git_cannot_make_is_an_error(self):
-        ids = prtree.blobs(self.repo, self.r["head"], [K])
+        ids = gitops.blobs_under(self.repo, self.r["head"], [K])
         git(self.repo, "remote", "set-url", "origin", (self.d / "gone").as_uri())
         with self.assertRaises(gitops.GitError):
-            prtree.fetch(self.repo, ids)
+            gitops.fetch_blobs(self.repo, ids)
         code, said = self.main_fetch(lambda: ids)
         self.assertEqual(code, 1)
         self.assertTrue(
@@ -218,7 +228,7 @@ class TestReadsAndFetch(Base):
         )
         # a clone git cannot read: an error, never "nothing missing"
         with self.assertRaises(gitops.GitError):
-            prtree.missing(str(self.d / "none"), ids)
+            gitops.missing_blobs(str(self.d / "none"), ids)
 
     def test_lazy_fetches_are_off_as_git_reads_its_switch(self):
         for value, off in (
@@ -240,7 +250,7 @@ class TestReadsAndFetch(Base):
         self.assertFalse(gitops.lazy_fetch_off({}))
 
     def test_a_checks_fetch_says_what_the_clone_lacks(self):
-        ids = prtree.blobs(self.repo, self.r["head"], [K])
+        ids = gitops.blobs_under(self.repo, self.r["head"], [K])
 
         def gone():
             raise prtree.NotRun("the head is not in the mirror")

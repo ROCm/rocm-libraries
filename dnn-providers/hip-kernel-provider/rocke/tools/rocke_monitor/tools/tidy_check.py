@@ -46,7 +46,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from rkmon_lib import prtree  # noqa: E402
+from rkmon_lib import gitops, prtree  # noqa: E402
 
 CPP = (".cpp", ".cc", ".cxx")
 CONFIG = ".clang-tidy"
@@ -115,7 +115,7 @@ def needs(trees: list[pathlib.Path]) -> list[str]:
             if CONFIG in names and link.is_symlink():
                 target = link_target(tree, link)
                 if not (target.startswith("..") or os.path.isabs(target)):
-                    out += prtree.blobs(str(tree), "HEAD", [target])
+                    out += gitops.blobs_under(str(tree), "HEAD", [target])
     return out
 
 

@@ -616,7 +616,7 @@ def needs(repo: str, rev: str, K: str) -> list[str]:
     """The blobs of the clone the tool reads (`--fetch`): the tree it configures at `rev`, which holds the targets'
     files."""
     sha = gitops.git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}").strip()
-    return prtree.blobs(repo, sha, cl.tree_paths(repo, sha, K))
+    return gitops.blobs_under(repo, sha, cl.tree_paths(repo, sha, K))
 
 
 def resolve_file(repo: str, sha: str, K: str, f: str, names: list[str]) -> str | None:

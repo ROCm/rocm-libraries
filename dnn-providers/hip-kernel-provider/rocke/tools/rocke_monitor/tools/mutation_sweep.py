@@ -713,7 +713,7 @@ def needs(
     scratch copy; the earlier rounds' checks at the head).
     """
     mb = git(repo, "merge-base", base, head).strip()
-    ids = prtree.diff_blobs(repo, mb, head, [K]) + prtree.blobs(
+    ids = prtree.diff_blobs(repo, mb, head, [K]) + gitops.blobs_under(
         repo, head, [provider(K)]
     )
     if since and gitops.has_commit(repo, since):

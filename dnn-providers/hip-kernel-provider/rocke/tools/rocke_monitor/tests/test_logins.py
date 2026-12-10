@@ -1046,8 +1046,8 @@ class TestReadLogin(Base):
                     (rc, out),
                     (
                         0,
-                        f"github_read: set ({self.read}; reader can write too, but acme/widgets is private: the "
-                        "monitor only reads with it)\n",
+                        f"github_read: set ({self.read}; "
+                        f"{ghlogins.private_writer('reader', 'acme/widgets')})\n",
                     ),
                 )
 
@@ -1173,10 +1173,7 @@ class TestReadLogin(Base):
             (dict(self.READS_ONLY, reads=True), ("SET", "reader reads only")),
             (
                 {"login": "reader", "can_write": True, "private": True, "reads": True},
-                (
-                    "SET",
-                    "reader can write too, but the repository is private: the monitor only reads with it",
-                ),
+                ("SET", ghlogins.private_writer("reader")),
             ),
             (
                 dict(self.READS_ONLY, reads=False, read_why="HTTP 403"),

@@ -86,7 +86,7 @@ import socket
 import subprocess
 import sys
 
-from . import checks, container_layout, models, paths, private_files, renames
+from . import checks, container_layout, gh, models, paths, private_files, renames
 
 # Public sites a shipped file may link (besides github.com/ROCm): documentation and schemas, listed one by one.
 PUBLIC_SITES = (
@@ -375,7 +375,9 @@ DOC = re.compile(
 )
 
 
-# An @handle: not an email (a word before it), a shell or jq form, a path, or a placeholder such as @BASE@.
+# An @handle: not an email (a word before it), a shell or jq form, a path, or a placeholder such as @BASE@. An @word
+# with an underscore is no handle here: it reads as a decorator (@needs_gpu) as often as an Enterprise Managed User's
+# login, and the logins the live state knows, those among them, are found by their value (state_logins, gh.LOGIN).
 HANDLE = re.compile(
     r"(?<![\w$.{}/\\@-])@([A-Za-z0-9][A-Za-z0-9-]*(?:/[\w.-]+)?)(?![\w@])"
 )
@@ -599,7 +601,7 @@ def _git(args: list[str], cwd: str | None = None) -> str:
 def _login_ok(x) -> bool:
     return (
         isinstance(x, str)
-        and bool(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", x))
+        and bool(gh.LOGIN.fullmatch(x))
         and x.lower() not in NOT_LOGINS
         and not x.endswith("[bot]")
     )

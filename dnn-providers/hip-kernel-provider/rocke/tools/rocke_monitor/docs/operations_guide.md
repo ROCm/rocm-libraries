@@ -271,7 +271,9 @@ The README's [Documentation](../README.md#documentation) lists every doc, who re
 |---|---|
 | `store.py`, `state_store.py`, `config.py`, `paths.py` | The on-disk state, the journal and the ledger; the internal state and the unsent items; the configuration: loading it, the values derived from it, and its checks; every path in one place |
 | `gh.py`, `ghlogins.py`, `gh_cap.py` | GitHub through `gh` under two logins: reads refuse write methods and GraphQL mutations; whether the read/write split holds; the cap on GitHub requests an hour |
-| `gitops.py` | Fetches and read-only plumbing on the clone; merge simulation with `git merge-tree --write-tree` |
+| `gitops.py` | Fetches and read-only plumbing on the clone; merge simulation with `git merge-tree --write-tree`; the blobs a read lacks, fetched in batches before it reads |
+| `gh_reads.py` | GitHub answers, each read once per piece of work (a tick, `rk facts`, a checks job) and shared by its readers; a kept folder |
+| `merge_cache.py` | Merge results, each made once and shared by G4, the merge plan, the head-to-head check and the conflict log |
 | `snapshot.py`, `events.py`, `idle.py` | One poll of the open in-scope pull requests and develop; events from the difference with the stored state; the idle tick's change fingerprint |
 | `plan.py` | What the tick should do next, in priority order P0–P4 |
 | `queue.py`, `mergeplan.py`, `batch.py`, `abi.py`, `merge.py` | The gates; the merge plan; merge batches; ABI lanes and G9; the merge queue: gate jobs, holds, proposals, arming, the auto-merge guard |
@@ -293,7 +295,10 @@ The README's [Documentation](../README.md#documentation) lists every doc, who re
 | `daylog.py`, `stats.py`, `lessons.py`, `insights.py`, `conflicts.py`, `ci_times.py`, `merges.py` | The daily log and saves; the weekly report; the lessons raw material; insights; conflict hot files; CI times; merges per day |
 | `usage.py`, `spend.py`, `spend_scan.py`, `scoreboard.py` | Tokens per day and review; review spend from the transcripts; the per-author scoreboard |
 | `gpu.py` | Remote GPU tests on a Slurm cluster |
-| `cleanup.py`, `retention.py`, `jobs.py`, `procs.py`, `control.py` | Cleanup of merged or closed pull requests; bounded logs; detached jobs; the processes the monitor started; the stop levels |
+| `schedule.py` | When a daily schedule falls due, in the monitor's time zone (`monitor.time_zone`), daylight saving time included |
+| `job_logs.py` | CI job logs, each finished job's downloaded once and kept (a kept folder) |
+| `upkeep.py` | The clone's daily upkeep (prune and repack, never fetching) and the free-disk floor |
+| `cleanup.py`, `retention.py`, `jobs.py`, `procs.py`, `control.py` | Cleanup of merged or closed pull requests; bounded logs and the kept folders (what goes when); detached jobs; the processes the monitor started; the stop levels |
 | `package_update.py`, `adopt.py`, `one_time_move.py`, `deployment.py`, `image.py`, `doctor.py`, `reach.py` | `rkmon package update`; `rkmon adopt`; the one-time move; building an image and deploying a container, each a numbered path with its guards; the container image: its name, its bases and the package's version; `rk doctor` and its live checks |
 | `provision.py` | The work volume set up from your confirmed settings at each start (`rk provision`) |
 | `releases.py`, `code_volume.py` | The container's code: the image's own, or the release installed over it in `/code` |

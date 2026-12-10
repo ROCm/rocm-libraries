@@ -33,6 +33,14 @@ and no <...> is left.
   (deploy_plan.regular_bytes); and in a row of their own, the checklist leads a verifier file there
   (verifier_file.FILE) lacks (verifier_file.missing), which a review in parts would say are missing. Else one PASS
   row: the package's files (PACKAGE_DIR's agentic/) the team's replace, and those they add.
+- `time_zone(doc, host_zone="", when=None) -> list[Check]`: check 21, the monitor's time zone (TIME_ZONE_KEY), which
+  its daily schedules follow (rkmon_lib/schedule.py), on this host, whose own zone is HOST_ZONE
+  (schedule.host_zone_name; "" when it has none). No file type's coherence either, as `resources`: `rkmon check` and
+  `rkmon confirm` add its row.
+  A name no zone of this machine has: FAIL, its fix this host's zone (a described zone when it has none). Blank, on
+  a host whose zone is not UTC: WARN, as blank means UTC, its fix this host's zone. Else a PASS that names the zone
+  the schedules run in. The PASS and the WARN name each daily schedule's next run after WHEN (now), in that zone, at
+  its package time (schedule.DAILY).
 - `skills_places()`: the places a file of a team's skills folder may be, as SKILLS_KEY's description, their one
   home, names them, "it may contain only A, B and C.": each a folder, with its /, any file in which (at any depth) is
   at that place, or a file's own path. ValueError while the description names none.
@@ -67,6 +75,7 @@ The rows, by their checks' numbers:
 - 17: while the remote GPU tests are on, a default target that is not one of gpu_types' targets: FAIL. Each value's
   own form is its key's schema pattern, which validate checks.
 - 20: a label in both repository.scope_labels and repository.shared_label_folders: one FAIL, "shared labels".
+- 21: the time zone (`time_zone`): one row, "time zone".
 - The build file's checks 4 and 5: a blank SHA-256 where nothing else checks the download (ROCm's public installer,
   the SDK from the package index): WARN, "not checked"; a package mirror with a base image that is not Ubuntu: FAIL.
 
@@ -94,6 +103,7 @@ from . import (
     image,
     program,
     repository_defaults,
+    schedule,
     settings_file,
     verifier_file,
     wrapping,
@@ -117,6 +127,8 @@ MEMORY = "host.resources.memory_gib"
 RAMDISK = "host.resources.ramdisk_gib"
 PARALLEL_REVIEWS = RA + ".parallel_reviews"
 PARALLEL_BUILDS = "monitor.parallel_builds"
+TIME_ZONE_KEY = "monitor.time_zone"
+TIME_ZONE = "time zone"  # check 21's row
 CLAUDE = "claude"  # a Claude model's provider
 
 # Check 2: each feature, and the feature it needs.
@@ -947,6 +959,54 @@ def resources(doc, host_memory_gib: float = 0.0, host_cpus: int = 0) -> list:
         _memory(f, memory, ramdisk, about, host_memory_gib)
     if cpus is not None and reviews is not None and builds is not None:
         _cpus(f, cpus, reviews, builds, host_cpus)
+    return f.rows
+
+
+# --- the time zone (check 21) ---------------------------------------------------------------------------------------
+
+
+def _next_runs(name: str, when) -> str:
+    """ "; the next <schedule>: <its local time>" for each daily schedule, in the zone NAME ("" for UTC)."""
+    import datetime as dt
+
+    cfg = {schedule.KEY: name}
+    tz, when = schedule.zone(cfg), when or dt.datetime.now(dt.timezone.utc)
+    return "".join(
+        f"; the next {what}: {schedule.shown(schedule.following(schedule.at_of({}, what), tz, when), tz)}"
+        for what in schedule.DAILY
+    )
+
+
+def time_zone(doc, host_zone: str = "", when=None) -> list:
+    """The monitor's time zone, on a host whose zone is HOST_ZONE, at WHEN (now): see the module's docstring."""
+    f = _File(doc)
+    name = str(f.value(TIME_ZONE_KEY) or "").strip()
+    suggested = host_zone or Described(
+        f'an IANA time zone name, such as "{schedule.EXAMPLE}"'
+    )
+    if name and schedule.zone_why(name):
+        f.fail(
+            TIME_ZONE,
+            f"{TIME_ZONE_KEY} is {_show(name)}: {schedule.zone_why(name)}",
+            f.edit(TIME_ZONE_KEY, suggested),
+        )
+    elif not name and host_zone and host_zone not in schedule.UTC_NAMES:
+        f.warn(
+            TIME_ZONE,
+            f"{TIME_ZONE_KEY} is blank, so the monitor's daily work runs on UTC time; this host's zone is "
+            f"{_show(host_zone)}" + _next_runs("", when),
+            f.edit(TIME_ZONE_KEY, host_zone),
+        )
+    else:
+        f.rows.append(
+            Check(
+                TIME_ZONE,
+                Status.PASS,
+                f"the monitor's daily work runs on {name or 'UTC'} time"
+                + ("" if name else f" ({TIME_ZONE_KEY} is blank)")
+                + _next_runs(name, when),
+            )
+        )
     return f.rows
 
 

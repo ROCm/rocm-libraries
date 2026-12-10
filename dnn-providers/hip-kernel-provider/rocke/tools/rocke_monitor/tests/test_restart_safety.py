@@ -30,6 +30,7 @@ from rkmon_lib import (  # noqa: E402
     procs,
     prtree,
     report,
+    retention,
     review,
     review_keep,
     scaler,
@@ -211,16 +212,44 @@ class TestKeep(Base):
         self.assertIn("rk spec-post 5 --round fu2", lines[0])
         self.assertEqual((v / "notes.md").read_text(), "premises: ...\n")
         self.assertEqual(review_keep.sync(self.cfg, self.st, self.store), [])  # once
-        self.st["review_ready"] = []  # posted: its copy goes once quiet
+        self.st["review_ready"] = (
+            []
+        )  # posted: its copy goes once quiet, a kept folder's entry
         review_keep.sync(self.cfg, self.st, self.store)
         self.assertTrue(kept.is_dir())
-        review_keep.sync(
+        self.trim()
+        self.assertTrue(kept.is_dir())
+        self.trim(later=(review_keep.quiet_hours(self.cfg) + 1) * 3600)
+        self.assertFalse(kept.exists())
+
+    def trim(self, later: float = 0.0):
+        return retention.trim(
             self.cfg,
             self.st,
             self.store,
-            clock=lambda: time.time() + (review_keep.quiet_hours(self.cfg) + 1) * 3600,
+            retention.kept("kept review copies"),
+            now=time.time() + later,
         )
-        self.assertFalse(kept.exists())
+
+    def test_sync_removes_no_copy(self):
+        """Removing old copies is retention's (KEPT) alone: sync, which once pruned them too, removes nothing."""
+        kept = self.root / review_keep.KEEP / "v5fu2"
+        kept.mkdir(parents=True)
+        (kept / "notes.md").write_text("x\n")
+        old = time.time() - 30 * 86400
+        for p in (kept / "notes.md", kept):
+            os.utime(p, (old, old))
+        self.st["review_ready"] = []
+
+        def no_rmtree(*a, **k):
+            raise AssertionError(f"sync removed {a[0]}")
+
+        with mock.patch.object(review_keep.shutil, "rmtree", no_rmtree):
+            review_keep.sync(self.cfg, self.st, self.store)
+        self.assertTrue(kept.is_dir())
+        self.assertEqual(
+            [e.path for e in self.trim().removed], [kept]
+        )  # a review in flight would have stayed (the test above)
 
     def test_the_kept_copys_hours_are_a_setting(self):
         """retention.kept_reviews_h: how long a finished review's copy stays (24 h by default)."""
@@ -235,12 +264,11 @@ class TestKeep(Base):
         kept.mkdir(parents=True)
         (kept / "notes.md").write_text("x\n")
         self.st["review_ready"] = []
-        later = time.time() + 3 * 3600
         self.cfg["retention"] = {"kept_reviews_h": 6}
-        review_keep.sync(self.cfg, self.st, self.store, clock=lambda: later)
+        self.trim(later=3 * 3600)
         self.assertTrue(kept.is_dir())  # 3 h quiet: kept under a 6 h setting
         self.cfg["retention"] = {"kept_reviews_h": 2}
-        review_keep.sync(self.cfg, self.st, self.store, clock=lambda: later)
+        self.trim(later=3 * 3600)
         self.assertFalse(kept.exists())  # gone under a 2 h one
 
     def test_without_the_ramdisk_nothing_is_copied(self):
@@ -267,6 +295,109 @@ class TestClone(Base):
         with steps.clone_lock(self.root / "not-a-repo") as none:
             self.assertFalse(none)
         self.assertFalse((self.root / "not-a-repo").exists())
+
+    def test_no_waiter_goes_on_without_the_lock_beside_a_sole_holder(self):
+        """While a sole holder (the upkeep's prune) has the lock, the toolkit's fetch and a staging each wait past
+        their wait for it, and get it once it is let go; the lock file is empty again.
+        """
+        import threading
+
+        repo = self.root / "clone"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        for name, take in (
+            ("toolkit", lambda: gitops.clone_lock(str(repo), wait_s=0.2)),
+            ("staging", lambda: steps.clone_lock(repo, wait_s=0.2)),
+        ):
+            with self.subTest(waiter=name):
+                got = []
+
+                def wait():
+                    with take() as held:
+                        got.append(held)
+
+                waiter = threading.Thread(target=wait)
+                with gitops.clone_lock(str(repo), sole=True) as held:
+                    self.assertTrue(held)
+                    waiter.start()
+                    time.sleep(1.5)
+                    self.assertEqual(got, [])  # past its wait, still waiting
+                waiter.join(10)
+                self.assertEqual(got, [True])
+                self.assertFalse(steps.sole_held(gitops.clone_lock_path(str(repo))))
+
+    def test_a_sole_holder_that_is_gone_holds_up_no_one(self):
+        """A sole holder killed while it waits for the lock (a stop, a time limit, a restart) leaves nothing that
+        makes a waiter wait past its wait."""
+        import threading
+
+        repo = self.root / "clone"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        path = gitops.clone_lock_path(str(repo))
+        with steps.clone_lock(repo, say=None) as held:
+            self.assertTrue(held)
+            sole = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.path.insert(0, sys.argv[1]); import steps\n"
+                    "with steps.clone_lock(sys.argv[2], wait_s=60, sole=True, say=None):\n    pass",
+                    str(ROOT / "worker"),
+                    str(repo),
+                ]
+            )
+            end = time.monotonic() + 10
+            while not steps.sole_held(path) and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertTrue(steps.sole_held(path))
+            sole.kill()
+            sole.wait(10)
+            got = []
+
+            def wait():
+                with steps.clone_lock(repo, wait_s=0.2, say=None) as other:
+                    got.append(other)
+
+            waiter = threading.Thread(target=wait, daemon=True)
+            waiter.start()
+            waiter.join(3)
+            self.assertEqual(got, [False])  # past its wait, on without it
+
+    def test_the_lock_files_are_made_at_one_mode_and_opened_read_only(self):
+        """Whoever makes them (the monitor or the writer, under umask 027), the lock files are CLONE_LOCK_MODE; one
+        this user may only read (another user's) is still taken."""
+        repo = self.root / "clone"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        path = pathlib.Path(gitops.clone_lock_path(str(repo)))
+        old = os.umask(0o027)
+        try:
+            with gitops.clone_lock(str(repo), sole=True) as held:
+                self.assertTrue(held)
+        finally:
+            os.umask(old)
+        for name in (steps.CLONE_LOCK, steps.SOLE_LOCK):
+            mode = (path.parent / name).stat().st_mode & 0o777
+            self.assertEqual(mode, steps.CLONE_LOCK_MODE, name)
+        path.chmod(0o444)
+        with steps.clone_lock(repo, wait_s=0, say=None) as held:
+            self.assertTrue(held)
+
+    def test_a_lock_file_that_cannot_be_opened_is_said_not_busy(self):
+        repo = self.root / "clone"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        path = gitops.clone_lock_path(str(repo))
+        (repo / ".git").chmod(0o555)
+        self.addCleanup(
+            lambda: (repo / ".git").exists() and (repo / ".git").chmod(0o755)
+        )
+        why = f"the clone's lock file {path} cannot be opened: Permission denied"
+        said = []
+        with steps.clone_lock(repo, wait_s=0, say=said.append) as held:
+            self.assertFalse(held)
+        self.assertEqual(said, [f"({why}: going on without the lock)"])
+        with self.assertRaises(steps.LockFileError):
+            with steps.clone_lock(repo, sole=True, say=None):
+                pass
+        self.assertEqual(gitops.lock_problem(str(repo)), why)
 
     def test_a_fetch_that_meets_the_shallow_race_runs_once_more(self):
         count = self.root / "n"
@@ -521,9 +652,10 @@ class TestNetwork(Base):
             str(clone),
         )
         rev = run("-C", str(clone), "rev-parse", "origin/main").stdout.strip()
-        self.assertEqual(len(prtree.missing_blobs(str(clone), rev, ["rk"])), 3)
-        self.assertEqual(prtree.prefetch(str(clone), rev, ["rk"]), 3)
-        self.assertEqual(prtree.missing_blobs(str(clone), rev, ["rk"]), [])
+        ids = gitops.blobs_under(str(clone), rev, ["rk"])
+        self.assertEqual(len(gitops.missing_blobs(str(clone), ids)), 3)
+        self.assertEqual(gitops.prefetch(str(clone), rev, ["rk"]), 3)
+        self.assertEqual(gitops.missing_blobs(str(clone), ids), [])
         prtree.extract(str(clone), rev, ["rk"], self.root / "out")
         self.assertEqual((self.root / "out" / "rk" / "f2.py").read_text(), "x = 2\n")
 

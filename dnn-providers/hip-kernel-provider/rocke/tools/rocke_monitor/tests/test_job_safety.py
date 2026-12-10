@@ -203,6 +203,54 @@ class TestPartialResults(Base):
             lines,
         )
 
+    def test_a_finished_run_with_no_status_is_not_green(self):
+        """A run that ended well but left no status (its output folder gone) is no evidence: not green."""
+        self.st["develop"]["pending_sanity"] = []
+        lines, _ = self.sanity("done", "")
+        self.assertFalse(any(x.startswith("SANITY_GREEN") for x in lines), lines)
+        self.assertTrue(
+            lines[-1].startswith("SANITY_INCOMPLETE aaaaaaaaaa: job done (no result)"),
+            lines,
+        )
+        self.assertIsNone(self.st["guard"].get("last_sanity_green"))
+
+    def bisect(self, status_now: str, result: str | None):
+        where = self.dir / "bisect"
+        where.mkdir(exist_ok=True)
+        if result is not None:
+            (where / "result").write_text(result)
+        job = {
+            "id": "bisect-INC-1-1",
+            "pid": 2**22 + 1,
+            "started": "2026-11-11T00:00:00Z",
+            "timeout_min": 480,
+        }
+        self.st["guard"] = {"bisect": {"incident": "INC-1", "job": job}}
+        with mock.patch.object(
+            guard, "bisect_dir", lambda cfg, inc_id: str(where)
+        ), mock.patch.object(
+            jobs, "status", lambda store, j: status_now
+        ), mock.patch.object(
+            jobs, "kill", lambda store, j, *a, **k: None
+        ), mock.patch.object(
+            guard, "worker_prefill", lambda st: True
+        ):
+            return guard.advance(self.cfg, self.st, self.store, [])
+
+    def test_a_bisect_with_no_result_is_no_verdict(self):
+        """A bisect that left an empty or no result says it has no verdict (run it again), never BISECT_DONE; a
+        result of `none` is a verdict."""
+        for status_now, result in (("done", ""), ("done", None), ("timeout", "")):
+            with self.subTest(status=status_now, result=result):
+                lines = self.bisect(status_now, result)
+                self.assertFalse(any(x.startswith("BISECT_DONE") for x in lines), lines)
+                self.assertIn(
+                    f"!! BISECT_INCOMPLETE INC-1: job {status_now}, no result", lines[0]
+                )
+                (self.dir / "bisect" / "result").unlink(missing_ok=True)
+        lines = self.bisect("done", "none" + chr(10))
+        self.assertTrue(lines[0].startswith("BISECT_DONE INC-1: none"), lines)
+
     def test_a_finished_run_is_still_green(self):
         lines, killed = self.sanity("done", "build pass ok\ngolden pass ok\n")
         self.assertTrue(any(x.startswith("SANITY_GREEN") for x in lines), lines)

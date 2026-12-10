@@ -27,7 +27,7 @@ import json
 import pathlib
 import re
 
-from . import abi, breakage, daylog, gh, guard, reviewer_name, snapshot
+from . import abi, breakage, daylog, gh, gh_reads, guard, reviewer_name, snapshot
 from . import config
 from .plan import last_review
 from .snapshot import worker_meta_head
@@ -232,11 +232,17 @@ def _breakages(cfg: dict, st: dict, store, n: int, ctx: dict) -> list[str]:
 
 
 def _reviews(cfg: dict, st: dict, store, n: int, ctx: dict) -> list[str]:
-    rows = gh.rest(
-        f"repos/{cfg['repo']}/pulls/{n}/reviews?per_page=100",
-        paginate=True,
-        jq='[.[] | {login: (.user.login // "ghost"), state, at: .submitted_at, commit: .commit_id}]',
-    )
+    rows = [
+        {
+            "login": gh_reads.login(r) or "ghost",
+            "state": r.get("state"),
+            "at": r.get("submitted_at"),
+            "commit": r.get("commit_id"),
+        }
+        for r in gh_reads.rest(
+            f"repos/{cfg['repo']}/pulls/{n}/reviews?per_page=100", paginate=True
+        )
+    ]
     latest, standing = {}, {}
     for r in rows:  # oldest first
         latest[r["login"]] = r
@@ -298,19 +304,23 @@ def _user_comments(cfg: dict, st: dict, store, n: int, ctx: dict) -> list[str]:
     # Our automated posts share the account. Each is known by its line 1, as followups knows it: it starts "Automated"
     # or is an early review's header, read as every reader reads it, quoted or bold too (reviewer_name.automated).
     me = config.operator_login(cfg)
-    conversation = gh.rest(
-        f"repos/{cfg['repo']}/issues/{n}/comments?per_page=100",
-        paginate=True,
-        jq=f'[.[] | select(.user.login == "{me}") | {{at: .created_at, url: .html_url, '
-        'body: (.body // "")}]',
+    conversation = gh_reads.rest(
+        f"repos/{cfg['repo']}/issues/{n}/comments?per_page=100", paginate=True
     )
-    threads = gh.rest(
-        f"repos/{cfg['repo']}/pulls/{n}/comments?per_page=100",
-        paginate=True,
-        jq=f'[.[] | select(.user.login == "{me}") | {{at: .created_at, url: .html_url, '
-        'body: (.body // ""), path: (.path // ""), line: (.line // .original_line // 0)}]',
+    threads = gh_reads.rest(
+        f"repos/{cfg['repo']}/pulls/{n}/comments?per_page=100", paginate=True
     )
-    rows = [*conversation, *threads]
+    rows = [
+        {
+            "at": r.get("created_at"),
+            "url": r.get("html_url"),
+            "body": r.get("body") or "",
+            "path": r.get("path") or "",
+            "line": r.get("line") or r.get("original_line") or 0,
+        }
+        for r in [*conversation, *threads]
+        if gh_reads.login(r) == me
+    ]
     lines = []
     for r in sorted(rows, key=lambda r: r["at"]):
         if not reviewer_name.automated(r["body"]):
@@ -328,12 +338,18 @@ def _others_comments(cfg: dict, st: dict, store, n: int, ctx: dict) -> list[str]
     """Other people's conversation comments since our last review, posted or kept unposted, in full (a reviewer's
     "Blocking" comment or a reminder belongs in the brief beside the operator's)."""
     me, since = config.operator_login(cfg), ctx.get("last_review") or ""
-    rows = gh.rest(
-        f"repos/{cfg['repo']}/issues/{n}/comments?per_page=100",
-        paginate=True,
-        jq=f'[.[] | select(.user.login != "{me}" and .user.type != "Bot") | '
-        '{login: .user.login, at: .created_at, url: .html_url, body: (.body // "")}]',
-    )
+    rows = [
+        {
+            "login": gh_reads.login(r),
+            "at": r.get("created_at") or "",
+            "url": r.get("html_url"),
+            "body": r.get("body") or "",
+        }
+        for r in gh_reads.rest(
+            f"repos/{cfg['repo']}/issues/{n}/comments?per_page=100", paginate=True
+        )
+        if gh_reads.login(r) != me and (r.get("user") or {}).get("type") != "Bot"
+    ]
     new = [r for r in rows if r["at"] > since]
     lines = (
         [f"({len(new) - OTHERS_SHOWN} earlier ones not shown: read them on the PR)"]
@@ -405,13 +421,22 @@ SECTIONS = (
 )
 
 
+def _public(answer) -> bool:
+    return isinstance(answer, dict) and answer.get("private") is False
+
+
 def visibility(cfg: dict) -> str:
     """Whether the repository (config `repo`) is public or private, as GitHub says: "private" only when GitHub says
     so, else "public", with why when GitHub's answer was not read or not true or false. The rules for what a post may
-    say in a public repository's history hold unless this says "private", so a failed read keeps them.
+    say in a public repository's history hold unless this says "private", so a failed read keeps them. A "public"
+    answer is kept a day (gh_reads.kept); any other is read again each time, so a repository made public gets the
+    public rules at once. worker/fetch_pr.py reads it here too.
     """
     try:
-        private = str(gh.rest(f"repos/{cfg['repo']}", jq=".private")).strip().lower()
+        with gh_reads.scope(gh_reads.kept(cfg, gh_reads.DAY_S, keep=_public)):
+            repo = gh_reads.rest(f"repos/{cfg['repo']}")
+        private = str(repo.get("private") if isinstance(repo, dict) else repo)
+        private = private.strip().lower()
     except Exception as exc:  # noqa: BLE001 - the title still prints
         return f"public (not read, so taken as public: {str(exc)[:120]})"
     if private in ("true", "false"):
@@ -420,7 +445,13 @@ def visibility(cfg: dict) -> str:
 
 
 def render(cfg: dict, st: dict, store, n: int) -> tuple[list[str], int]:
-    """The facts for PR n, section by section, and how many sections could not be read."""
+    """The facts for PR n, section by section, and how many sections could not be read. Each GitHub answer is read
+    once for all the sections (gh_reads.scope)."""
+    with gh_reads.scope(gh_reads.Reads()):
+        return _render(cfg, st, store, n)
+
+
+def _render(cfg: dict, st: dict, store, n: int) -> tuple[list[str], int]:
     from . import mirror
 
     posts, last = last_review(cfg, st, store, n)

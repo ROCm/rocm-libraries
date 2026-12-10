@@ -60,7 +60,6 @@ FIX_BY = re.compile(
 NO_FIX = re.compile(r"(?:none|no\b|n/?a\b|tbd\b|unknown|not yet)", re.I)
 # The PR that broke develop: "fails on develop since #101", "**Introduced by:** #102".
 INTRODUCED = re.compile(r"(?:introduced by|since)\W{0,6}#(\d{4,6})", re.I)
-LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
 # What the fix sweep matches on: file paths with a directory, pytest node ids (file::Class::test), test files and
 # test names, references (#N, owner/repo#N, .../issues/N, .../pull/N), and a title that reads as a fix.
 PATH = re.compile(
@@ -374,7 +373,7 @@ def parse_file(path: str, cfg: dict | None = None) -> dict:
     assign = [
         a.strip().lstrip("@") for a in meta.get("assign", "").split(",") if a.strip()
     ]
-    bad = [a for a in assign if not LOGIN.fullmatch(a)]
+    bad = [a for a in assign if not gh.LOGIN.fullmatch(a)]
     if bad:
         raise ValueError(f"assign: not GitHub logins: {', '.join(bad)}")
     if kinds[0] == STABILITY and not assign:

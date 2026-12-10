@@ -1,6 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Local git queries on the review clone (partial clone; blobs are fetched on demand).
+"""Local git queries on the review clone (a partial clone: the blobs a read lacks are fetched in batches before it
+reads, or on demand one by one; the section on the blobs a partial clone lacks).
 
 Only fetches and read-only plumbing: no checkouts, no merges in worktrees. Merge simulation uses
 `git merge-tree --write-tree`, which writes objects but never touches a ref or a working tree.
@@ -9,7 +10,6 @@ Only fetches and read-only plumbing: no checkouts, no merges in worktrees. Merge
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import subprocess
 import time
@@ -39,46 +39,33 @@ def lazy_fetch_off(env=None) -> bool:
 
 
 # The review clone is shared with the stagings (worker/mkwt.py): a fetch while another git changes its shallow history
-# fails ("shallow file has changed since we read it"). A fetch holds the clone's lock, the file worker/steps.py's
-# clone_lock takes, waiting at most CLONE_LOCK_WAIT_S for a staging to finish (then it goes on without it).
-CLONE_LOCK = "rkmon-clone.lock"
+# fails ("shallow file has changed since we read it"). A fetch holds the clone's lock, whose one home is worker/steps.py
+# (clone_lock: its files, their mode, the sole holder the upkeep's prune is), waiting at most CLONE_LOCK_WAIT_S for a
+# staging to finish (then it goes on without it, unless a sole holder is there).
 CLONE_LOCK_WAIT_S = 120
+
+
+def _steps():
+    from . import (
+        paths,
+    )  # a call-time import: worker/ is read only this way (paths.worker_module)
+
+    return paths.worker_module("steps")
 
 
 def clone_lock_path(repo: str) -> str | None:
     """The lock file in the clone's git folder (`.git`, or the folder itself when bare); None for no repository."""
-    git_dir = os.path.join(repo, ".git")
-    if os.path.isdir(git_dir):
-        return os.path.join(git_dir, CLONE_LOCK)
-    if os.path.isdir(os.path.join(repo, "objects")):
-        return os.path.join(repo, CLONE_LOCK)
-    return None
+    return _steps().clone_lock_path(repo)
 
 
-@contextlib.contextmanager
-def clone_lock(repo: str, wait_s: float = CLONE_LOCK_WAIT_S):
-    path = clone_lock_path(repo)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o664) if path else None
-    except OSError:
-        fd = None
-    if fd is None:  # no clone there (yet), or not writable: nothing to share
-        yield False
-        return
-    held, end = False, time.monotonic() + wait_s
-    try:
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                held = True
-                break
-            except BlockingIOError:
-                if time.monotonic() >= end:
-                    break
-                time.sleep(0.5)
-        yield held
-    finally:
-        os.close(fd)
+def clone_lock(repo: str, wait_s: float = CLONE_LOCK_WAIT_S, sole: bool = False):
+    """worker/steps.py's clone_lock, which says nothing here."""
+    return _steps().clone_lock(repo, wait_s, sole=sole, say=None)
+
+
+def lock_problem(repo: str) -> str:
+    """Why the clone's lock files cannot be opened ("" when they can): worker/steps.py's lock_problem."""
+    return _steps().lock_problem(repo)
 
 
 def git(
@@ -140,11 +127,14 @@ def grep_lines(
 ) -> dict[str, dict[int, str]]:
     """path -> {1-based line number: the line's text} of each line that holds one of NEEDLES (fixed text; WORDS: as
     whole words), for each text file under UNDER (folders or git pathspecs; the whole tree when empty) at REV, or in
-    REPO's working tree when REV is None, that has such a line: one `git grep`, binary files left out. LAZY: a blob
-    the clone lacks is fetched on demand (`git`)."""
+    REPO's working tree when REV is None, that has such a line: one `git grep`, binary files left out. LAZY: the blobs
+    the clone lacks under UNDER are fetched first, in one request (prefetch), and any the grep still lacks on demand
+    (`git`)."""
     needles = sorted({n for n in needles if n})
     if not needles:
         return {}
+    if rev and lazy:
+        prefetch(repo, rev, under or ["."], timeout)
     args = ["-c", "core.quotepath=false", "grep", "-I", "-n", "-F", "--no-color"]
     args += ["-w"] if words else []
     for n in needles:
@@ -235,6 +225,18 @@ def has_commit(repo: str, sha: str) -> bool:
         subprocess.run(
             ["git", "-C", repo, "cat-file", "-e", f"{sha}^{{commit}}"],
             capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
+def has_object(repo: str, oid: str) -> bool:
+    """The object OID is in the clone; a missing one is never fetched for the asking (a partial clone would)."""
+    return (
+        subprocess.run(
+            ["git", "-C", repo, "cat-file", "-e", oid],
+            capture_output=True,
+            env={**os.environ, **NO_LAZY_FETCH},
         ).returncode
         == 0
     )
@@ -335,16 +337,17 @@ def tree_blobs(repo: str, rev: str, paths: list[str]) -> dict[str, str]:
     return out
 
 
-def cat_blobs(repo: str, specs: list[str], timeout: int = 300) -> dict[str, str | None]:
-    """The text of each `rev:path` spec (a tree id works as rev; None when there is no such blob), in one
-    `git cat-file --batch`."""
-    if not specs:
-        return {}
+def _batch(
+    repo: str, specs: list[str], timeout: float, lazy: bool
+) -> dict[str, str | None]:
+    """cat_blobs' one `git cat-file --batch`; LAZY: a blob the clone lacks is fetched on demand (else it reads as
+    None)."""
     p = subprocess.run(
         ["git", "-C", repo, "cat-file", "--batch"],
         input="".join(s + "\n" for s in specs).encode(),
         capture_output=True,
         timeout=timeout,
+        env=None if lazy else {**os.environ, **NO_LAZY_FETCH},
     )
     out, buf, i = {}, p.stdout, 0
     for s in specs:
@@ -363,6 +366,141 @@ def cat_blobs(repo: str, specs: list[str], timeout: int = 300) -> dict[str, str 
         )
         i += size + 1  # the content, then a newline
     return out
+
+
+def cat_blobs(repo: str, specs: list[str], timeout: int = 300) -> dict[str, str | None]:
+    """The text of each `rev:path` spec (a tree id works as rev; None when there is no such blob), in one
+    `git cat-file --batch`; the blobs the clone lacks are fetched first, in one request (_prefetch_specs), then read.
+    """
+    if not specs:
+        return {}
+    out = _batch(repo, specs, timeout, lazy=False)
+    lacking = [s for s in dict.fromkeys(specs) if out[s] is None]
+    if lacking and not lazy_fetch_off():
+        _prefetch_specs(repo, lacking, timeout)
+        out.update(_batch(repo, lacking, timeout, lazy=True))
+    return out
+
+
+# --- the blobs a partial clone lacks ---------------------------------------------------------------------------------
+# The clone holds no blob it has not read (a blobless clone), and a read of one it lacks fetches that blob alone: a
+# `git grep` of a tree, or a loop of `git show`s, asks the remote once for each file. So a reader that knows the blobs
+# it reads fetches the missing ones first, FETCH_CHUNK ids to a request, as git's own fetch on demand asks for them
+# (fetch_blobs; prefetch for the files under some paths): cat_blobs and grep_lines do it themselves. Where lazy fetches
+# are off (lazy_fetch_off), nothing is fetched.
+FETCH_CHUNK = 2000
+
+
+def blobs_under(repo: str, rev: str, paths: list[str]) -> list[str]:
+    """The ids of the blobs under `paths` (files or directories; "." the whole tree) at `rev`, read from its trees
+    alone: no blob is fetched. No path, no blob."""
+    if not paths:
+        return []
+    listing = git(
+        repo,
+        "ls-tree",
+        "-r",
+        "-z",
+        rev,
+        "--",
+        *paths,
+        lazy=False,
+        errors="surrogateescape",  # file names need not be UTF-8
+    )
+    return [
+        e.split("\t", 1)[0].split()[2]
+        for e in listing.split("\0")
+        if e and e.split()[1:2] == ["blob"]
+    ]
+
+
+def missing_blobs(repo: str, ids) -> list[str]:
+    """The blobs of `ids` the clone lacks, read without fetching anything. GitError when git cannot tell."""
+    want = sorted(set(ids))
+    if not want:
+        return []
+    p = subprocess.run(
+        ["git", "-C", repo, "cat-file", "--batch-check"],
+        input="\n".join(want) + "\n",
+        capture_output=True,
+        text=True,
+        env={**os.environ, **NO_LAZY_FETCH},
+        timeout=120,
+    )
+    if p.returncode:
+        raise GitError(f"git cat-file --batch-check: {p.stderr.strip()[:300]}")
+    return [ln.split()[0] for ln in p.stdout.splitlines() if ln.endswith(" missing")]
+
+
+def fetch_blobs(repo: str, ids, timeout: float = 600) -> list[str]:
+    """Fetch the blobs of `ids` the clone lacks, FETCH_CHUNK to a request, holding the clone's lock; the ones still
+    missing after it. Where lazy fetches are off (a PR runner's slot) nothing is fetched: all the missing ones.
+    GitError when git cannot fetch; subprocess.TimeoutExpired when the fetches take more than TIMEOUT seconds.
+    """
+    want = missing_blobs(repo, ids)
+    if not want or lazy_fetch_off():
+        return want
+    end = time.monotonic() + timeout
+    with clone_lock(repo):
+        for i in range(0, len(want), FETCH_CHUNK):
+            chunk = want[i : i + FETCH_CHUNK]
+            p = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    repo,
+                    "-c",
+                    "fetch.negotiationAlgorithm=noop",
+                    "fetch",
+                    "-q",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--recurse-submodules=no",
+                    "--filter=blob:none",
+                    "--stdin",
+                    "origin",
+                ],
+                input="\n".join(chunk) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=max(1.0, end - time.monotonic()),
+            )
+            if p.returncode:
+                raise GitError(
+                    f"git fetch of {len(chunk)} blob(s): {p.stderr.strip()[:300]}"
+                )
+    return missing_blobs(repo, want)
+
+
+def prefetch(repo: str, rev: str, paths: list[str], timeout: float = 600) -> int:
+    """Fetch the blobs under `paths` at `rev` the clone lacks (fetch_blobs), so that what reads them next reads them
+    from the clone. Best effort: on any failure the reader fetches what it needs itself, where lazy fetches are on.
+    How many were missing."""
+    try:
+        want = missing_blobs(repo, blobs_under(repo, rev, paths))
+        if want:
+            fetch_blobs(repo, want, timeout)
+        return len(want)
+    except (GitError, OSError, subprocess.SubprocessError, IndexError):
+        return 0
+
+
+def _prefetch_specs(repo: str, specs: list[str], timeout: float) -> None:
+    """Fetch the blobs of the `rev:path` SPECS the clone lacks (fetch_blobs); best effort, as prefetch."""
+    by_rev: dict[str, list[str]] = {}
+    for s in specs:
+        rev, sep, p = s.partition(":")
+        if sep and p:
+            by_rev.setdefault(rev, []).append(p)
+    try:
+        ids = []
+        for rev, ps in by_rev.items():
+            found = tree_blobs(repo, rev, ps)
+            ids += [found[p] for p in ps if p in found]
+        if ids:
+            fetch_blobs(repo, ids, timeout)
+    except (GitError, OSError, subprocess.SubprocessError, IndexError):
+        pass
 
 
 # Where GitHub reads a repository's CODEOWNERS file, in its order.

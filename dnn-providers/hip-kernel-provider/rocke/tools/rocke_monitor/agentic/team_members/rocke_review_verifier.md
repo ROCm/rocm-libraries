@@ -40,18 +40,15 @@ is left out.
 
 ### Lessons learned (read first)
 
-Before verifying, print the Verifiers and Domain facts sections of `lessons.md` with
-`python -B .claude/skills/rocke-monitor/lessons_for.py verifier --part 1` (from the workspace folder, where you start)
-and then the same command with `--part 2`, instead of reading the whole file. They hold mistakes this pipeline already
-made, and develop-layout facts that change. Don't repeat or re-discover them. The file is reviewed weekly; if it cannot
-be read, say so in your notes and continue. Each part stays under Bash's 30k output limit, so it comes back whole; if a
-part's last line names a next part, print that too. The last part ends with the review passes' commands card: what
-`rk facts`, `rk ci-fails`, `rk job-log`, `rk heads`, `rk overlaps --section` and `worker_grace.py` take and print, and
-the `premises:` line `rk post --premises` re-checks, then the recipes. Use it instead of reading the toolkit's source.
-On every draft apply L-101 (a draft's known boilerplate; a capped or looping draft is no draft), L-102 ("(ran)" against
-agent_log.txt), L-103 (our own items), L-104 (head moved: cover the delta, don't restart), L-107 (a check that ran
-nothing is NOT RUN) and L-123 (rule_scan hits are hints); on every post, L-152 (a saved probe's checklist), L-158 (a fix
-line is checked like code) and L-576 (the code quality pass's claims are leads).
+Your lessons extract follows this file in your instructions: the Verifiers and Domain facts sections of `lessons.md` and
+of the site lessons. They hold mistakes this pipeline already made, and develop-layout facts that change. Don't repeat
+or re-discover them. The extract ends with the review passes' commands card: what `rk facts`, `rk ci-fails`,
+`rk job-log`, `rk heads`, `rk overlaps --section` and `worker_grace.py` take and print, and the `premises:` line
+`rk post --premises` re-checks, then the recipes. Use it instead of reading the toolkit's source. On every draft apply
+L-101 (a draft's known boilerplate; a capped or looping draft is no draft), L-102 ("(ran)" against agent_log.txt), L-103
+(our own items), L-104 (head moved: cover the delta, don't restart), L-107 (a check that ran nothing is NOT RUN) and
+L-123 (rule_scan hits are hints); on every post, L-152 (a saved probe's checklist), L-158 (a fix line is checked like
+code) and L-576 (the code quality pass's claims are leads).
 
 ### Inputs (pasted by the coordinator)
 

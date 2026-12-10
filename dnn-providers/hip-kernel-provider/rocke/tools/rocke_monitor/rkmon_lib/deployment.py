@@ -808,12 +808,14 @@ def settings_checks(cfg: dict, file: str = deploy_tree.FILE) -> list:
 def confirm_rows(cfg: dict, file: str, package_dir) -> list:
     """The rows rkmon confirm judges the deploy settings file FILE by after its own (read), CFG being the
     configuration it makes: the settings' checks (settings_checks), the container's share of this host, with its
-    memory and CPUs (coherence.resources, on host_size: checks 8 and 9), and the team's skills folder the file
-    names, against the package folder PACKAGE_DIR (coherence.skills: check 18). docker/rkmon's confirm and the
-    container tests' set-up both take this list."""
+    memory and CPUs (coherence.resources, on host_size: checks 8 and 9), the team's skills folder the file
+    names, against the package folder PACKAGE_DIR (coherence.skills: check 18), and the time zone, against this
+    host's (coherence.time_zone: check 21). docker/rkmon's confirm and the container tests' set-up both take this
+    list."""
     from . import (
         coherence,
         file_types,
+        schedule,
         settings_file,
     )  # which import this module (through coherence): read at the call
 
@@ -822,6 +824,7 @@ def confirm_rows(cfg: dict, file: str, package_dir) -> list:
         *settings_checks(cfg, file),
         *coherence.resources(doc, *host_size()),
         *coherence.skills(doc, package_dir),
+        *coherence.time_zone(doc, schedule.host_zone_name()),
     ]
 
 

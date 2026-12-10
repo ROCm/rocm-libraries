@@ -153,7 +153,8 @@ class TestMeta(unittest.TestCase):
     def test_meta_says_whether_the_repository_is_private(self):
         """meta.md's `Repository:` line, which the review book's public-history rules read (the drafter has no shell
         for `rk facts`): "private" only for GitHub's true; false, and no answer (gh failed), are "public", where the
-        rules hold. The line asks GitHub without failing the staging."""
+        rules hold. The line takes `rk facts`' answer (kept a day), else asks GitHub without failing the staging.
+        """
         tree = ast.parse(SRC.read_text(encoding="utf-8"))
         fn = next(
             n
@@ -172,9 +173,12 @@ class TestMeta(unittest.TestCase):
         ):
             with self.subTest(answer=answer):
                 self.assertEqual(mod.visibility(answer), want)
+        src = SRC.read_text(encoding="utf-8")
+        self.assertIn('f"- Repository: {repository()}",', src)
+        self.assertIn("return facts.visibility(store.load_config()).split()[0]", src)
         self.assertIn(
-            "f\"- Repository: {visibility(gh('api', f'repos/{REPO}', '--jq', '.private', check=False))}\",",
-            SRC.read_text(encoding="utf-8"),
+            'return visibility(gh("api", f"repos/{REPO}", "--jq", ".private", check=False))',
+            src,
         )
 
 

@@ -3,11 +3,13 @@
 """The files the monitor keeps for its runs, its caches and its CI tools, each written whole (rkmon_lib/whole_file.py):
 the state, the incidents and the copy of those they replace, the overlaps' cache and decisions, a process's record,
 the review requests' cache, a develop's clash cache, a run's lane listing (rkmon_lib/lanes.py and tools/lane_of.py),
-the develop outcomes' cache (tools/installed_tests.py) and a CI job's log (tools/ci_sha.py). A link planted beside the
-file, at a fixed temporary name or one with this process's id, is never followed and never stops the write: the file
-is a regular one at its kind's mode whatever the umask (worker/perms.py: the shared files', or a tree's), and the file
-the link points at is as it was. Temporary folders only; gh is faked."""
+the develop outcomes' cache (tools/installed_tests.py) and a CI job's log (tools/ci_sha.py, through
+rkmon_lib/job_logs.py). A link planted beside the file, at a fixed temporary name or one with this process's id, is
+never followed and never stops the write: the file is a regular one at its kind's mode whatever the umask
+(worker/perms.py: the shared files', or a tree's), and the file the link points at is as it was. Temporary folders
+only; gh is faked."""
 
+import gzip
 import json
 import os
 import pathlib
@@ -181,44 +183,46 @@ class TestTrees(Case):
 
 
 class TestCiLog(Case):
-    """A CI job's log ci_sha.py keeps in the scratch folder: a file the monitor and the writer share."""
+    """A CI job's log ci_sha.py keeps in the cache folder (rkmon_lib/job_logs.py): a file the monitor and the writer
+    share."""
 
     LOG = b"FAILED tests/test_a.py::test_x\nok\n"
 
     def test_a_job_log(self):
-        logs = self.dir / "ci_sha"
-        self.plant(logs / "job_101.log.tmp")
+        logs = self.dir / "job_logs"
+        self.plant(logs / "101.log.gz.tmp")
         cfg = {
             "repo": "o/r",
             "develop_watched_workflows": ["Build and test"],
             "develop_rocke_job_pattern": "unit",
-            "paths": {"scratch": str(self.dir)},
+            "paths": {"cache": str(self.dir)},
         }
 
-        def ghget(*args):
-            if "/actions/runs?" in args[0]:
-                return b"11\tBuild and test\tcompleted\tfailure\t2026-11-01T00:00:00Z"
-            if "/jobs?" in args[0]:
-                return b"101\tLinux / unit tests (shard 1)"
-            return b"a job [failure, attempt 1]"
+        def rest(path, jq=None, paginate=False, timeout=120):
+            if "/actions/runs?" in path:
+                run = {"id": 11, "name": "Build and test", "status": "completed"}
+                return {"workflow_runs": [dict(run, conclusion="failure")]}
+            if "/jobs?" in path:
+                job = {"id": 101, "status": "completed", "conclusion": "failure"}
+                name = "Linux / unit tests (shard 1)"
+                return [{"jobs": [dict(job, run_attempt=1, name=name)]}]
+            self.fail(f"read: {path}")
 
-        prints = [
-            sys.executable,
-            "-I",
-            "-c",
-            f"import sys; sys.stdout.buffer.write({self.LOG!r})",
-        ]
+        def raw(path, timeout=120):
+            self.assertEqual(path, "repos/o/r/actions/jobs/101/logs")
+            return self.LOG.decode()
+
         said = []
         with mock.patch.object(
             ci_sha.store, "load_config", return_value=cfg
-        ), mock.patch.object(ci_sha, "ghget", ghget), mock.patch.object(
-            ci_sha, "gh", return_value=prints
+        ), mock.patch.object(ci_sha.gh, "configure"), mock.patch.multiple(
+            ci_sha.gh, rest=rest, raw=raw
         ), mock.patch.object(
             ci_sha, "say", said.append
         ):
             self.assertEqual(ci_sha.main(["ci_sha.py", "a" * 40, "FAILED "]), 0)
-        self.assertWhole(logs / "job_101.log", PERMS.SHARED_FILE_MODE)
-        self.assertEqual((logs / "job_101.log").read_bytes(), self.LOG)
+        self.assertWhole(logs / "101.log.gz", PERMS.SHARED_FILE_MODE)
+        self.assertEqual(gzip.decompress((logs / "101.log.gz").read_bytes()), self.LOG)
         self.assertIn(b"     FAILED tests/test_a.py::test_x", said)
 
 

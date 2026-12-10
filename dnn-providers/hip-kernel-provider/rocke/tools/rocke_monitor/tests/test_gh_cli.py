@@ -159,6 +159,51 @@ class TestChecks(unittest.TestCase):
                 "FAIL",
             )
 
+    def test_an_enterprise_managed_user_s_login_is_read_whole(self):
+        """An Enterprise Managed User's login ends in an underscore and its enterprise's short code (gh.LOGIN): gh's
+        answer names it whole, so the gh row passes for that configured login, and for another names it whole.
+        """
+        said = "github.com\n  ✓ Logged in to github.com account dev-a_corp (keyring)\n"
+        self.assertEqual(gh.logged_in_as(said), ("github.com", "dev-a_corp"))
+        self.assertEqual(
+            gh.logged_in_as("Logged in to github.com as dev-a (oauth_token)"),
+            ("github.com", "dev-a"),
+        )
+        # a long one, up to 48 characters in all, is read whole
+        long = "someone-with-a-long-name-and-more_examplecorp"
+        self.assertEqual(len(long), 45)
+        self.assertEqual(
+            gh.logged_in_as(f"Logged in to github.com account {long} (keyring)"),
+            ("github.com", long),
+        )
+        # a login that breaks the rule is never read as its start: one longer than 48 characters, an underscore that
+        # ends it, two underscores
+        too_long = "someone-with-a-long-name-and-more-text_examplecorp"
+        self.assertEqual(len(too_long), 50)
+        for bad in (too_long, "dev-a_", "dev-a_corp_two"):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    gh.logged_in_as(f"Logged in to github.com account {bad} (keyring)"),
+                    ("", ""),
+                )
+        with tempfile.TemporaryDirectory() as d:
+            fake = pathlib.Path(d) / "gh"
+            fake.write_text(FAKE_GH.replace("op-login", "dev-a_corp"))
+            fake.chmod(0o755)
+            for me, status in (("dev-a_corp", "PASS"), ("dev-a", "FAIL")):
+                with self.subTest(configured=me):
+                    c = pkg_cfg(pathlib.Path(d))
+                    c["operator"]["github_login"] = me
+                    c["paths"]["gh"] = str(fake)
+                    self.assertEqual(doctor.gh_status(c)["login"], "dev-a_corp")
+                    row = next(
+                        x
+                        for x in doctor.prerequisites(c)
+                        if x.name == "gh (GitHub CLI)"
+                    )
+                    self.assertEqual(row.status, status, row)
+                    self.assertIn("logged in as dev-a_corp,", row.found)
+
 
 class _Release(http.server.BaseHTTPRequestHandler):
     files: dict = {}

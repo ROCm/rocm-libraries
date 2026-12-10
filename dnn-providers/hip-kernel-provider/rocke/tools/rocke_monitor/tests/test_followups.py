@@ -15,7 +15,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import github_rows  # noqa: E402
 import rkmon  # noqa: E402
 from rkmon_lib import daylog, followups, gh, registry  # noqa: E402
 from rkmon_lib.store import Store, empty_state  # noqa: E402
@@ -259,6 +261,11 @@ class Fake:
         }
 
     def rest(self, path, jq=None, paginate=False, timeout=120):
+        """The rows as a reader's jq leaves them, or with no jq as GitHub answers them (github_rows)."""
+        if jq is None and path.endswith("/issues/7/comments?per_page=100"):
+            return [github_rows.comment(r) for r in self.comments]
+        if jq is None and path.endswith("/pulls/7/reviews?per_page=100"):
+            return [github_rows.review(r) for r in self.reviews]
         return {
             "repos/ROCm/r/issues/7/comments?per_page=100": self.comments,
             "repos/ROCm/r/pulls/7/reviews?per_page=100": self.reviews,

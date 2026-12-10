@@ -94,7 +94,8 @@ Every `monitor.tick_interval_minutes` minutes (10 by default) the orchestrator r
    flight wait on, the configuration and the code. When nothing changed and no timer is due, the tick is idle: one
    line, and the dashboards' "checked" stamps. A full tick runs at least every `monitor.full_tick_max_interval_minutes`
    minutes.
-2. **A full tick** polls GitHub (GETs only) and turns what changed into events; reads finished drift checks and the
+2. **A full tick** polls GitHub (GETs only; a PR is read in full only when it changed, and a finished develop CI
+   attempt's jobs once: `rkmon_lib/snapshot.py` list_prs and develop_ci) and turns what changed into events; reads finished drift checks and the
    develop issues; marks merge-only pushes; recomputes the merge queue and the merge plan; sweeps open PRs for fixes to
    develop issues; advances the develop guard, the merge queue and the review pipeline (each while its feature is
    on); cleans up; polls remote GPU jobs and priority requests; refreshes the overlap scan; writes the board, the state,
@@ -272,13 +273,14 @@ one it files in the ledger (`rk followup-filed`), under the found-issue tickets'
 
 ## GitHub access
 
-- **Two logins.** The read login (a fine-grained, read-only token) serves every read: the ticks, the jobs, the Claude
-  session and its agents. The write login is used only by the guarded `rk` write commands. In the container the split
-  is enforced: the write login lives in its own volume, readable only by the writer (the user `rkwrite`), and the
-  write commands run as the writer through a root-owned broker (`docker/rk_write.py`, one sudo rule). The broker runs
+- **Two logins.** The read login (a fine-grained, read-only token; for a private repository gh's own sign-in or a
+  classic token, which may be able to write) serves every read: the ticks, the jobs, the Claude session and its
+  agents. The write login is used only by the guarded `rk` write commands. In the container the split is
+  enforced: the write login lives in its own volume, readable only by the writer (the user `rkwrite`), and the write
+  commands run as the writer through a root-owned broker (`docker/rk_write.py`, one sudo rule). The broker runs
   the writer's commands alone: those `rkmon_lib/outward.py`'s table gives the writer, the GitHub writes and the sends
   to the team chat, the web host and JIRA among them. Every tick probes both logins at most once an hour; a read login
-  that can write is a standing `!! GH_LOGIN` alert.
+  that can write to a public repository is a standing `!! GH_LOGIN` alert.
 - **PR code runs in the PR runners' slots.** Every command that builds or runs a PR's code (builds, tests, probes, the
   mutation sweep) runs in the container as a PR runner (`rkpr1` to `rkpr16`), in a slot of its own whose folders are
   made fresh for each job: it reads no secret and writes only its slot's folders, and the monitor reads what it keeps
@@ -354,7 +356,7 @@ Each guardrail, with what it refuses, and what the monitor may do on its own, on
   Claude turn); the rule filter.
 - **Paid:** verification, judgement and outward actions (Claude). Verification runs in the two review agents, so the
   session's context stays small; the session's prompt cache lives `claude.prompt_cache_ttl` (1h), the agents'
-  `claude.subagent_prompt_cache_ttl` (5m).
+  `claude.subagent_prompt_cache_ttl` (1h: their instructions are the same for every review).
 - **Scaled to the PR.** A carried merge-only head costs nothing; a micro round is the verifier alone; a giant PR's cost
   grows with its parts, and its later rounds are light.
 - **Review spend.** With the prices in `features.review_automation.spend`, `rk spend`, the admin dashboard's Review

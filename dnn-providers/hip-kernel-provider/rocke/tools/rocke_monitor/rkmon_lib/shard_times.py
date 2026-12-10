@@ -22,7 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from . import ci_runs, gh
+from . import ci_runs, gh, job_logs
 
 WINDOW_H = 24  # develop's runs this close to the PR's run, before or after
 DEVELOP_COMMITS = 15  # the base branch's newest commits read for runs
@@ -117,10 +117,11 @@ class Reader:
             )
         return self._jobs[job]
 
-    def log(self, job: int) -> str | None:
+    def log(self, job: int, ended: bool) -> str | None:
+        """Job JOB's log (rkmon_lib/job_logs.py; ENDED: the job has ended); None when it is not read."""
         if job not in self._logs:
             try:
-                self._logs[job] = ci_runs.job_text(self.cfg, job)
+                self._logs[job] = job_logs.read(self.cfg, job, ended)
             except gh.GhError:
                 self._logs[job] = None
         return self._logs[job]
@@ -148,7 +149,7 @@ def shard(reader: Reader, name: str, run: dict, base_shas: list[str]) -> dict:
         job = reader.job(jid)
     except gh.GhError as exc:
         return dict(out, error=f"job not read ({str(exc)[:80]})")
-    text = reader.log(jid)
+    text = reader.log(jid, job_logs.finished(run))
     if text is None:
         return dict(out, error="log not read")
     out["pool"], out["min"] = pool(job), minutes(job)
@@ -173,7 +174,7 @@ def shard(reader: Reader, name: str, run: dict, base_shas: list[str]) -> dict:
             continue
         if at and when and abs((when - at).total_seconds()) > WINDOW_H * 3600:
             continue
-        dtext = reader.log(_job_id(r))
+        dtext = reader.log(_job_id(r), job_logs.finished(r))
         if dtext is None:
             continue
         times, _ = entry_times(dtext)

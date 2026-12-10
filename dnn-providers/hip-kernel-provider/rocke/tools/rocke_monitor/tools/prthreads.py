@@ -5,23 +5,21 @@
 
 Usage: prthreads.py <N> <since ISO> [body chars]
 The repository and the scratch folder come from the job's RKMON_* environment (`rk env` when run by hand). The three
-lists are kept in <scratch>/thr<N>/ (rc.json, ic.json, rv.json). When a list is not read (gh's error on stderr) or
-cannot be kept there, a line names each such list and says which failed, nothing more is printed, and the exit is 1, so
-the checks run it once more when gh failed on the network (rkmon_lib/review.py, NET_FN); else 0.
+lists are kept in <scratch>/thr<N>/ (rc.json, ic.json, rv.json); they are read through rkmon_lib/gh_reads.py, so a
+checks job reads each once. When a list is not read (gh's error on stderr) or cannot be kept there, a line names
+each such list and says which failed, nothing more is printed, and the exit is 1, so the checks run it once more when
+gh failed on the network (rkmon_lib/review.py, NET_FN); else 0.
 """
 
 import json
 import os
+import pathlib
 import subprocess
 import sys
 
-# gh under the read login, reads only (tools/ghr.py).
-GHR = [
-    sys.executable,
-    "-I",
-    "-B",
-    os.path.join(os.path.dirname(os.path.realpath(__file__)), "ghr.py"),
-]
+sys.dont_write_bytecode = True  # the toolkit's folder is read-only at run time
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from rkmon_lib import gh, gh_reads  # noqa: E402
 
 
 def load_rk_env() -> None:
@@ -37,17 +35,21 @@ def load_rk_env() -> None:
 
 
 def fetch(api: str, dest: str) -> str:
-    """`gh api API --paginate > DEST` (gh's errors on stderr): "" when the list is read and kept, else what failed."""
+    """The list API (every page), kept as DEST: "" when it is read and kept, else what failed."""
     try:
-        fh = open(dest, "wb")
+        fh = open(dest, "w", encoding="utf-8")
     except OSError as exc:
         return f"not kept ({dest}: {exc.strerror})"
     with fh:
         try:
-            p = subprocess.run([*GHR, "api", api, "--paginate"], stdout=fh)
+            rows = gh_reads.rest(api, paginate=True)
+        except gh.GhError as exc:
+            sys.stderr.write(f"{exc}\n")
+            return "not read (GitHub API error)"
         except OSError as exc:
             return f"not read (gh did not run: {exc.strerror})"
-    return "" if p.returncode == 0 else "not read (GitHub API error)"
+        json.dump(rows, fh)
+    return ""
 
 
 def dump(o: str, since: str, lim: int) -> None:
@@ -93,14 +95,19 @@ def main(argv: list[str]) -> int:
         os.makedirs(o, exist_ok=True)
     except OSError as exc:
         sys.stderr.write(f"mkdir: cannot create directory '{o}': {exc.strerror}\n")
-    lists = {  # each list, by the name a line gives it: where gh reads it, and the file it is kept in
-        "review comments (threads)": (f"{r}/pulls/{n}/comments", f"{o}/rc.json"),
-        "issue comments": (f"{r}/issues/{n}/comments", f"{o}/ic.json"),
-        "reviews": (f"{r}/pulls/{n}/reviews", f"{o}/rv.json"),
-    }
-    missed = {
-        name: why for name, (api, dest) in lists.items() if (why := fetch(api, dest))
-    }
+    # Each list, by the name a line gives it: what failed when it is not read or not kept ("" when it is).
+    said = (
+        (
+            "review comments (threads)",
+            fetch(f"{r}/pulls/{n}/comments?per_page=100", f"{o}/rc.json"),
+        ),
+        (
+            "issue comments",
+            fetch(f"{r}/issues/{n}/comments?per_page=100", f"{o}/ic.json"),
+        ),
+        ("reviews", fetch(f"{r}/pulls/{n}/reviews?per_page=100", f"{o}/rv.json")),
+    )
+    missed = {name: why for name, why in said if why}
     sys.stdout.flush()
     if missed:
         for name, why in missed.items():

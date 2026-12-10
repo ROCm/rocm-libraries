@@ -930,6 +930,7 @@ class TestTheNoRestartStage(unittest.TestCase):
                 "settle #2": "2026-01-05T18:20:00Z",
                 "gap #3": "2026-01-05T18:20:00Z",
                 "weekly report": "2026-01-05T09:00:00Z",
+                "clone upkeep": "2026-01-05T21:30:00Z",
             },
         },
         "prs": {
@@ -996,9 +997,24 @@ class TestTheNoRestartStage(unittest.TestCase):
             (stage_no_restart.SPEND, False),
             ("features.weekly_report.enabled", False),
             ("features.review_automation.schedule.push_cooldown_minutes", None),
+            ("monitor.time_zone", None),
         ):
             with self.subTest(key=key):
                 self.assertEqual(stage_no_restart.CHECKS[key].show(seen), want)
+
+    def test_the_upkeep_timer_gives_what_the_time_zone_s_check_wants(self):
+        """The time zone's check wants what the clone upkeep's timer gives (rkmon_lib/upkeep.py due_at): the next run
+        at 03:00 in the zone, as a UTC time of day, at each of the check's values."""
+        import datetime as dt
+
+        from rkmon_lib import upkeep
+
+        check = stage_no_restart.CHECKS["monitor.time_zone"]
+        when = dt.datetime(2026, 1, 5, 10, 0, tzinfo=dt.timezone.utc)
+        for value, shown in zip(check.values, check.shown):
+            with self.subTest(value=value):
+                due = upkeep.due_at({"time_zone": value}, {}, when)
+                self.assertEqual(due.strftime(upkeep.TS)[11:16], shown)
 
     def test_nothing_seen_shows_nothing(self):
         for key, check in stage_no_restart.CHECKS.items():

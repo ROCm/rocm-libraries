@@ -36,8 +36,10 @@ from . import (
     draft_stage,
     events,
     gh,
+    gh_reads,
     gitops,
     idle,
+    job_logs,
     jobs,
     known_infra,
     lanes,
@@ -51,6 +53,7 @@ from . import (
     slots,
     snapshot,
 )
+from .clashes import CACHE_FOLDER as CLASH_CACHE
 from .clashes import SECTION as CLASH_SECTION
 from .overlaps import SECTION as OVERLAP_SECTION
 from .peer_checks import CHECKS as PEER_CHECKS
@@ -837,12 +840,13 @@ def shared_build_record(cfg: dict, n: int) -> list[str]:
 
 
 # What a peer check reads besides the tree (peer_checks.NEEDS), as its arguments in the checks script: the staged PR
-# metadata, the repository and the PR's number.
+# metadata, the repository, the PR's number and the folder CI job logs are kept in (rkmon_lib/job_logs.py).
 PEER_NEED_ARGS = {
     "meta": " --meta $WK/pr$N/pr/meta.md",
     "slug": " --slug {repo}",
     "pr": " --pr $N",
     "merged": " --merged $TM",
+    "job_logs": f" --job-logs $CA/{job_logs.FOLDER}",
 }
 
 
@@ -1828,18 +1832,17 @@ def checks_script(
             'echo "on the head alone ${HS:0:10}:"; PROBE_DETAIL=1 prc python3 -I -B $M/tools/run_probes.py $PB/pr$N '
             '"$D/wt$N" | sed \'s/^/   /\'; else echo "on the head alone: not run (wt$N is at ${HS:0:10})"; fi; fi; fi',
         ]
-        # Every page: a head with more than 100 check runs (re-runs, duplicate runs) counted from the first page only
-        # would miss failures.
+        # The CI tools share their GitHub answers through a folder of this run's own (rkmon_lib/gh_reads.py): the
+        # runs and the jobs at the head are read once.
         lines += [
+            f'rm -rf "$OUT/gh_reads"; export {gh_reads.ENV}="$OUT/gh_reads"',
             "sec 'CI at head'",
-            f"net python3 -I -B $M/tools/ghr.py api --paginate \"repos/{cfg['repo']}/commits/{head}/check-runs?per_page=100\" --jq '.check_runs[] "
-            "| .conclusion // .status' 2>/dev/null | sort | uniq -c "
-            '| awk \'{printf "%s%s %s", (n++ ? ", " : ""), $2, $1} END {print ""}\'',
-            # Per failing job: its first error line, failing tests, develop's latest run of the same job and a
-            # known-infrastructure label (tools/ci_head.py; the agents read job logs by hand in 34 of 39
-            # reviews, agent_script_overlap.md fix 1). Re-run attempts are marked. "Develop" is the PR's base branch.
+            # The check runs counted by conclusion (every attempt, every page), then per failing job: its first error
+            # line, failing tests, develop's latest run of the same job and a known-infrastructure label
+            # (tools/ci_head.py; the agents read job logs by hand in 34 of 39 reviews, agent_script_overlap.md fix 1).
+            # Re-run attempts are marked. "Develop" is the PR's base branch.
             "DVS=$(git -C $R0 rev-list -n 6 $BREF 2>/dev/null | tr '\\n' ' '); "
-            f"net timeout 600 python -I -B $M/tools/ci_head.py {head} --develop $DVS 2>&1 | head -60",
+            f"net timeout 600 python -I -B $M/tools/ci_head.py {head} --counts --develop $DVS 2>&1 | head -60",
             # A re-run hides its earlier attempts from the view above (lessons L-108: a failure in attempt 1
             # behind a hand re-run is still the head's failure).
             f"net python3 -I -B $M/tools/ci_attempts.py {head} {cfg['repo']} 2>/dev/null | head -12",
@@ -1850,8 +1853,7 @@ def checks_script(
             # gate's CI premise reads its facts (premises.ci_premise).
             *status_lines(
                 f"timeout {CI_SCOPE_S} python -I -B $M/tools/ci_scope.py --repo $R0 --head {head} --base $BREF "
-                f"--rocke-path $K{f' --reviewed {reviewed}' if reviewed else ''} --json \"$OUT/{ci_scope.FACTS}\" "
-                "--cache $CA/ci_scope",
+                f"--rocke-path $K{f' --reviewed {reviewed}' if reviewed else ''} --json \"$OUT/{ci_scope.FACTS}\"",
                 "ci_scope.txt",
                 "CISCOPE",
                 "ciscope",
@@ -1885,7 +1887,7 @@ def checks_script(
             f"sec '{CLASH_SECTION}'",
             *status_lines(
                 f"nice -n 10 timeout {CLASH_TIMEOUT_S} python -I -B $M/tools/clash_scan.py $N --head "
-                f'{head} --cache $CA/clash --json "$OUT/clash.json"',
+                f'{head} --cache $CA/{CLASH_CACHE} --json "$OUT/clash.json"',
                 "clash_report.txt",
                 "CLASH",
                 "clash",

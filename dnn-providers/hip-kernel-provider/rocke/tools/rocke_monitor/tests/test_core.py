@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import github_rows  # noqa: E402
 import guard_labels  # noqa: E402
 
 from rkmon_lib import config, events, gh, gitops, plan, queue, snapshot  # noqa: E402
@@ -533,7 +534,7 @@ class TestQueueOrder(unittest.TestCase):
         ), mock.patch.object(
             gitops, "changed_files", lambda repo, base, ref: files[ref]
         ), mock.patch.object(
-            gitops, "merge_conflicts", lambda repo, a, b: []
+            queue.merge_cache, "merged", lambda cfg, st, a, b, **kw: ("t", [])
         ), mock.patch.object(
             queue.abi, "develop_counters", lambda cfg: {"binary": 3, "recipe": 2}
         ), mock.patch.object(
@@ -926,15 +927,17 @@ class TestDevelopCi(unittest.TestCase):
 
         def rest(path, jq=None, paginate=False, timeout=120):
             if "/actions/runs?" in path:
-                return [
-                    {
-                        "id": 7,
-                        "name": "TheRock Multi-Arch CI",
-                        "status": "completed",
-                        "conclusion": "failure",
-                        "run_attempt": 1,
-                    }
-                ]
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 7,
+                            "name": "TheRock Multi-Arch CI",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 1,
+                        }
+                    ]
+                }
             return (
                 [shard] if "/runs/7/attempts/1/jobs" in path else []
             )  # the latest attempt: re-run, in progress
@@ -964,15 +967,17 @@ class TestDevelopCi(unittest.TestCase):
 
         def rest(path, jq=None, paginate=False, timeout=120):
             if "/actions/runs?" in path:
-                return [
-                    {
-                        "id": 7,
-                        "name": "TheRock Multi-Arch CI",
-                        "status": "completed",
-                        "conclusion": "failure",
-                        "run_attempt": 2,
-                    }
-                ]
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 7,
+                            "name": "TheRock Multi-Arch CI",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "run_attempt": 2,
+                        }
+                    ]
+                }
             return jobs if "/runs/7/attempts/2/jobs" in path else []
 
         cfg = dict(
@@ -1366,54 +1371,87 @@ class TestFacts(unittest.TestCase):
                 for i in range(8)
             ],
             "repos/ROCm/r/pulls/7/reviews?per_page=100": [
-                {
-                    "login": "dev-x",
-                    "state": "CHANGES_REQUESTED",
-                    "at": "2026-10-16T04:53:16Z",
-                    "commit": self.OLDER,
-                },
-                {
-                    "login": "me",
-                    "state": "COMMENTED",
-                    "at": "2026-10-16T17:13:56Z",
-                    "commit": self.OLDER,
-                },
-                {
-                    "login": "dev-x",
-                    "state": "APPROVED",
-                    "at": "2026-11-01T09:00:00Z",
-                    "commit": self.HEAD,
-                },
+                github_rows.review(r)
+                for r in (
+                    {
+                        "login": "dev-x",
+                        "state": "CHANGES_REQUESTED",
+                        "at": "2026-10-16T04:53:16Z",
+                        "commit": self.OLDER,
+                    },
+                    {
+                        "login": "me",
+                        "state": "COMMENTED",
+                        "at": "2026-10-16T17:13:56Z",
+                        "commit": self.OLDER,
+                    },
+                    {
+                        "login": "dev-x",
+                        "state": "APPROVED",
+                        "at": "2026-11-01T09:00:00Z",
+                        "commit": self.HEAD,
+                    },
+                )
             ],
-            # What the jq leaves: the account's comments only. Two of ours are automated, two hand-written; the
-            # queue notice's line 1 names this deployment, as post.notice_line writes it.
+            # The account's comments (two of ours automated, two hand-written; the queue notice's line 1 names this
+            # deployment, as post.notice_line writes it), then other people's.
             "repos/ROCm/r/issues/7/comments?per_page=100": [
-                {
-                    "at": "2026-10-21T15:23:33Z",
-                    "url": "u1",
-                    "body": "Automated review: Model - q, effort: max\n\n## PR #7",
-                },
-                {"at": "2026-10-30T14:41:04Z", "url": "u2", "body": long_body},
-                {
-                    "at": "2026-10-30T18:23:12Z",
-                    "url": "u3",
-                    "body": "@dev-a I rebased this branch onto develop.",
-                },
-                {
-                    "at": "2026-10-29T04:06:43Z",
-                    "url": "u4",
-                    "body": "\n" + post.notice_line(CFG, "queue"),
-                },
+                github_rows.comment(r, "me")
+                for r in (
+                    {
+                        "at": "2026-10-21T15:23:33Z",
+                        "url": "u1",
+                        "body": "Automated review: Model - q, effort: max\n\n## PR #7",
+                    },
+                    {"at": "2026-10-30T14:41:04Z", "url": "u2", "body": long_body},
+                    {
+                        "at": "2026-10-30T18:23:12Z",
+                        "url": "u3",
+                        "body": "@dev-a I rebased this branch onto develop.",
+                    },
+                    {
+                        "at": "2026-10-29T04:06:43Z",
+                        "url": "u4",
+                        "body": "\n" + post.notice_line(CFG, "queue"),
+                    },
+                )
+            ]
+            + [
+                github_rows.comment(r)
+                for r in (
+                    {
+                        "login": "dev-s",
+                        "at": "2026-10-29T10:00:00Z",
+                        "url": "u7",
+                        "body": "before our last review",
+                    },
+                    {
+                        "login": "dev-s",
+                        "at": "2026-10-31T16:01:00Z",
+                        "url": "u8",
+                        "body": "Blocking: x\ny",
+                    },
+                    {
+                        "login": "ci-bot",
+                        "type": "Bot",
+                        "at": "2026-10-31T17:00:00Z",
+                        "url": "u9",
+                        "body": "a bot's comment",
+                    },
+                )
             ],
             # The account's review-thread replies ("will follow up" is one, and the brief keeps it).
             "repos/ROCm/r/pulls/7/comments?per_page=100": [
-                {
-                    "at": "2026-10-31T12:00:00Z",
-                    "url": "u10",
-                    "body": "will follow up",
-                    "path": "rk/c.py",
-                    "line": 12,
-                }
+                github_rows.comment(
+                    {
+                        "at": "2026-10-31T12:00:00Z",
+                        "url": "u10",
+                        "body": "will follow up",
+                        "path": "rk/c.py",
+                        "line": 12,
+                    },
+                    "me",
+                )
             ],
         }
         issue = {
@@ -1430,25 +1468,6 @@ class TestFacts(unittest.TestCase):
         def fake_rest(path, jq=None, paginate=False, timeout=120):
             if path.startswith("repos/ROCm/r/issues?labels="):
                 return [issue] if guard_labels.STABILITY in path else []
-            if (
-                path == "repos/ROCm/r/issues/7/comments?per_page=100"
-                and jq
-                and "!=" in jq
-            ):
-                return [
-                    {
-                        "login": "dev-s",
-                        "at": "2026-10-29T10:00:00Z",
-                        "url": "u7",
-                        "body": "before our last review",
-                    },
-                    {
-                        "login": "dev-s",
-                        "at": "2026-10-31T16:01:00Z",
-                        "url": "u8",
-                        "body": "Blocking: x\ny",
-                    },
-                ]
             return rest[path]
 
         def fake_graphql(query, timeout=120, attempts=3, **v):
@@ -1557,8 +1576,9 @@ class TestFacts(unittest.TestCase):
                 "commit": self.HEAD,
             },
         ]
+        raw = [github_rows.review(r) for r in rows]
         with mock.patch.object(
-            gh, "rest", lambda path, jq=None, paginate=False, timeout=120: rows
+            gh, "rest", lambda path, jq=None, paginate=False, timeout=120: raw
         ):
             lines = facts._reviews(
                 dict(CFG, repo="ROCm/r"), {}, None, 7, {"head": self.HEAD}
@@ -1591,8 +1611,9 @@ class TestFacts(unittest.TestCase):
                 "commit": self.HEAD,
             },
         ]
+        raw = [github_rows.review(r) for r in rows]
         with mock.patch.object(
-            gh, "rest", lambda path, jq=None, paginate=False, timeout=120: rows
+            gh, "rest", lambda path, jq=None, paginate=False, timeout=120: raw
         ):
             lines = facts._reviews(
                 dict(CFG, repo="ROCm/r"),
@@ -1716,6 +1737,48 @@ class TestFacts(unittest.TestCase):
                 "Bots / CI: 🟡 running",
             ],
         )
+
+    def test_each_github_answer_is_read_once_for_all_the_sections(self):
+        """The sections that read the same lists (our account's reviews and comments, the reviews, the operator's
+        and other people's comments) share one read of each (gh_reads.scope): GitHub is a stub that fails the test on
+        a path read twice."""
+        from unittest import mock
+
+        from rkmon_lib import facts
+
+        fake_rest, fake_graphql, _ = self.gh_fakes()
+        cfg = dict(CFG, operator={"github_login": "me"})
+        shared = (
+            facts._account,
+            facts._reviews,
+            facts._user_comments,
+            facts._others_comments,
+        )
+        read = []
+
+        def once(path, jq=None, paginate=False, timeout=120):
+            self.assertNotIn(path, read, "read twice")
+            read.append(path)
+            if path.endswith(
+                "/timeline?per_page=100"
+            ):  # the head an account review stands for
+                return []
+            return fake_rest(path, jq, paginate, timeout)
+
+        with tempfile.TemporaryDirectory() as d:
+            cfg["paths"] = {"working_dir": d, "posted_dir": f"{d}/Downloads"}
+            store = Store(pathlib.Path(d) / "state")
+            st = empty_state()
+            st["prs"] = {"7": {"n": 7, "head": self.HEAD}}
+            with mock.patch.object(
+                facts, "SECTIONS", [s for s in facts.SECTIONS if s[1] in shared]
+            ), mock.patch.object(facts.gh, "rest", once), mock.patch.object(
+                facts.gh, "graphql", fake_graphql
+            ):
+                lines, failed = facts.render(cfg, st, store, 7)
+        self.assertEqual(failed, 0, lines)
+        for path in ("issues/7/comments", "pulls/7/comments", "pulls/7/reviews"):
+            self.assertIn(f"repos/ROCm/r/{path}?per_page=100", read)
 
     def test_facts_lists_force_pushes_and_full_user_comments(self):
         """`rk facts` lists every force-push (the author's after our last review included) and the operator's comments
@@ -1995,7 +2058,11 @@ class TestFacts(unittest.TestCase):
         ]
 
         def fake_rest(path, jq=None, paginate=False, timeout=120):
-            return rows if path.endswith("/issues/7/comments?per_page=100") else []
+            return (
+                [github_rows.comment(r, "me") for r in rows]
+                if path.endswith("/issues/7/comments?per_page=100")
+                else []
+            )
 
         with mock.patch.object(gh, "rest", fake_rest):
             lines = facts._user_comments(CFG, {}, None, 7, {})
@@ -2024,7 +2091,11 @@ class TestFacts(unittest.TestCase):
         ]
 
         def fake_rest(path, jq=None, paginate=False, timeout=120):
-            return rows if path.endswith("/issues/7/comments?per_page=100") else []
+            return (
+                [github_rows.comment(r, "me") for r in rows]
+                if path.endswith("/issues/7/comments?per_page=100")
+                else []
+            )
 
         with mock.patch.object(gh, "rest", fake_rest):
             lines = facts._user_comments(CFG, {}, None, 7, {})

@@ -710,7 +710,7 @@ def needs(repo: str, head: str, K: str, base: str) -> list[str]:
     return [
         b
         for rev in (mb, head)
-        for b in prtree.blobs(repo, rev, tree_paths(repo, rev, K))
+        for b in gitops.blobs_under(repo, rev, tree_paths(repo, rev, K))
     ]
 
 

@@ -43,7 +43,7 @@ PART_BYTES, LIMIT_BYTES = 28_000, 29_000  # Bash's output limit is 30,000 charac
 ROOM = 600  # kept in a part for its last line and a "(continued)" heading
 
 ROLES = {
-    # rocke_review_verifier.md: the Verifiers and Domain facts sections (two parts), and the card
+    # rocke_review_verifier.md: the Verifiers and Domain facts sections, and the card
     "verifier": {"take": ("## Verifiers", "## Domain facts that change"), "card": True},
     # rocke_code_quality_reviewer.md: the layout, host and run facts, the lessons it cites, and the card
     "quality": {

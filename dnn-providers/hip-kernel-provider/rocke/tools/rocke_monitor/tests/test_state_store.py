@@ -26,11 +26,11 @@ sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
 
 from rkmon_lib import (  # noqa: E402
-    breakage,
     checks,
     config,
     deploy_tree,
     file_types,
+    gh,
     paths,
     registry,
     repository_defaults,
@@ -186,13 +186,28 @@ class StateStoreTest(unittest.TestCase):
             self.assertEqual(str(e.exception), why)
         self.assertFalse(state_store.path(self.home).exists())
 
-    def test_a_jira_account_s_login_is_one_breakage_s_rule_takes(self):
+    def test_a_jira_account_s_login_is_one_the_github_login_rule_takes(self):
         """The state schema's pattern for a JIRA account's GitHub login, which rk jira-account add applies when it
-        records one, is breakage.LOGIN, the rule a develop issue's assignee is checked with (breakage, post), written
-        as JSON Schema writes a whole match."""
+        records one, is gh.LOGIN, written as JSON Schema writes a whole match: an Enterprise Managed User's login
+        (dev-a_corp, and a long one up to 48 characters) is taken, a login GitHub gives no one (dev.a, _corp, one of 40
+        characters with no short code, one of 50 with it) is not."""
         schema = file_types.INTERNAL_STATE.load()
         names = settings_file.schema_at(schema, "jira.accounts")["propertyNames"]
-        self.assertEqual(names["pattern"], f"^{breakage.LOGIN.pattern}$")
+        self.assertEqual(names["pattern"], f"^{gh.LOGIN.pattern}$")
+        for login, taken in (
+            ("dev-a", True),
+            ("dev-a_corp", True),
+            ("someone-with-a-long-name-and-more_examplecorp", True),
+            ("dev.a", False),
+            ("_corp", False),
+            ("a" * 40, False),
+            ("someone-with-a-long-name-and-more-text_examplecorp", False),
+        ):
+            with self.subTest(login=login):
+                self.assertIs(
+                    bool(settings_file.schema_pattern(names["pattern"]).search(login)),
+                    taken,
+                )
 
     def test_a_value_the_schema_refuses_is_refused_and_nothing_is_written(self):
         with self.assertRaises(state_store.StateError) as e:

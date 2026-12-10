@@ -181,22 +181,35 @@ class TestCiHead(unittest.TestCase):
         # the base branch's newest commits: develop's here (BREF), a feature branch's for a PR into one
         self.assertIn("BREF=refs/remotes/origin/develop\n", script)
         self.assertIn("DVS=$(git -C $R0 rev-list -n 6 $BREF ", sec)
-        self.assertIn(f"python -I -B $M/tools/ci_head.py {HEAD} --develop $DVS", sec)
+        self.assertIn(
+            f"python -I -B $M/tools/ci_head.py {HEAD} --counts --develop $DVS", sec
+        )
+        # the CI tools share their GitHub answers through a folder of this run's own, emptied first
+        before = script.split("sec 'CI at head'", 1)[0]
+        self.assertIn(
+            f'rm -rf "$OUT/gh_reads"; export {review.gh_reads.ENV}="$OUT/gh_reads"\n',
+            before,
+        )
         self.assertIn(
             "ci_attempts.py", sec
         )  # earlier attempts' failures behind a re-run stay listed
 
 
 class TestReader(unittest.TestCase):
-    def test_a_job_s_log_is_read_through_ci_runs(self):
+    def test_a_job_s_log_is_read_through_job_logs(self):
         reader = ci_head.Reader(CFG)
         with mock.patch.object(
-            ci_head.ci_runs, "job_text", return_value="the log"
+            ci_head.job_logs, "read", return_value="the log"
         ) as text, mock.patch.object(
             ci_head.gh, "raw", side_effect=gh.GhError("read another way")
         ):
             self.assertEqual(reader.log(run("unit", "failure", 5)), "the log")
-        text.assert_called_once_with(CFG, 5)
+            self.assertEqual(
+                reader.log(run("unit", None, 6, status="in_progress")), "the log"
+            )
+        self.assertEqual(
+            text.call_args_list, [mock.call(CFG, 5, True), mock.call(CFG, 6, False)]
+        )
         self.assertEqual(reader.failed, 0)
 
 

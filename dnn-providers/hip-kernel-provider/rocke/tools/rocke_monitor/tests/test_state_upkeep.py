@@ -108,7 +108,9 @@ class TestRetention(Base):
 
 
 class TestJobFolders(Base):
-    def test_a_lost_job_with_no_rc_is_pruned_once_old_and_named_by_nothing(self):
+    def test_a_job_folder_goes_once_old_only_when_nothing_names_it_and_it_does_not_run(
+        self,
+    ):
         lost = self.store.dir / "jobs" / "checks-pr5-1"
         lost.mkdir(parents=True)
         (lost / "meta.json").write_text(
@@ -123,6 +125,9 @@ class TestJobFolders(Base):
         )
         named = self.store.dir / "jobs" / "checks-pr6-1"
         named.mkdir()
+        (named / "rc").write_text(
+            "0\n"
+        )  # ended, but its reader has not taken its result yet
         meta6 = {
             "id": named.name,
             "pid": 2**22 + 6,
@@ -137,14 +142,14 @@ class TestJobFolders(Base):
         old = time.time() - 30 * 86400
         for d in (lost, named, self.store.dir / "jobs" / alive["id"]):
             os.utime(d, (old, old))
-        known = jobs.referenced(st)
-        self.assertTrue(cleanup.job_done(lost, known))
-        self.assertFalse(cleanup.job_done(named, known))
-        self.assertFalse(cleanup.job_done(self.store.dir / "jobs" / alive["id"], known))
-        kept = cleanup._old(
-            self.store.dir / "jobs", 7, keep=lambda p: not cleanup.job_done(p, known)
-        )
-        self.assertEqual([p.name for p in kept], [lost.name])
+        held = jobs.in_use(st, self.store)
+        self.assertNotIn(lost, held)
+        self.assertIn(named, held)  # the state names it, whatever its rc
+        self.assertIn(self.store.dir / "jobs" / alive["id"], held)
+        gone = retention.trim({}, st, self.store, retention.kept("job folders"))
+        self.assertEqual([e.path.name for e in gone.removed], [lost.name])
+        self.assertFalse(lost.exists())
+        self.assertTrue(named.is_dir())
 
 
 class TestWrittenWhole(Base):

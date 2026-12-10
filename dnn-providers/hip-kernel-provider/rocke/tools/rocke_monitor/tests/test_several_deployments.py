@@ -30,7 +30,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import github_rows  # noqa: E402
 from rkmon_lib import (
     bindings,
     config,
@@ -136,8 +138,8 @@ REVIEWS = [
 class FakeGitHub:
     """GitHub's REST lists of pull request 7's comments, formal reviews, review comments, commits (none) and timeline
     events (none unless given: rows as head_at's jq leaves them), and its review threads by GraphQL (none), with dev-a
-    its author: each row by its author, as gh returns them through the
-    callers' jq filters. A `select(.user.login=="...")` keeps that login's rows alone, a `select(.user.login !=
+    its author: each row by its author, as gh returns them through the callers' jq filters, or with no jq as GitHub
+    answers them (github_rows). A `select(.user.login=="...")` keeps that login's rows alone, a `select(.user.login !=
     "...")` every other login's, and a `select(.user.type != "Bot")` leaves out the bots'; a filter that ends
     `| .<time>]` gives the rows' times alone. One comment or formal review by its id gives its body (`.body`), and one
     it does not hold is GitHub's 404."""
@@ -160,6 +162,10 @@ class FakeGitHub:
             if row is None:
                 raise gh.GhError(f"gh: HTTP 404: Not Found ({path})")
             return row["body"] if jq == ".body" else dict(row)
+        if jq is None and path == f"repos/{REPO}/issues/7/comments?per_page=100":
+            return [github_rows.comment(r) for r in self.comments]
+        if jq is None and path == f"repos/{REPO}/pulls/7/reviews?per_page=100":
+            return [github_rows.review(r) for r in self.reviews]
         rows = {
             f"repos/{REPO}/issues/7/comments?per_page=100": self.comments,
             f"repos/{REPO}/pulls/7/reviews?per_page=100": self.reviews,

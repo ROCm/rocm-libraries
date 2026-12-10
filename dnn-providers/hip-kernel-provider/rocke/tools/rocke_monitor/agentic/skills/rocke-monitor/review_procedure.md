@@ -587,8 +587,10 @@ after the post).
    Nothing changed: set the develop SHA on the `premises:` line of `notes.md` to today's develop (10 characters) and
    run `rk spec-post` again, which writes the spec from the notes; or set the spec's `DEVBASE` and post it with
    `rk post N FILE --premises SPEC`. Something changed: start a small
-   fresh `rocke-review-verifier` with a narrow brief (the verifier's `notes.md`, the post, the changed files with
-   develop's commits on them, and what changed); it updates the post, the notes and the `premises:` line. Resume the
+   fresh `rocke-review-verifier` (the recheck rendered the review agents again first when the lessons changed, as
+   `rk dispatch-pack` does: its `agents:` lines) with a narrow brief (the verifier's `notes.md`, the post, the
+   changed files with develop's commits on them, and what changed); it updates the post, the notes and the
+   `premises:` line. Resume the
    original verifier instead only if it handed back minutes ago: a resume reloads its 300–450k context, often cold
    (about $4.5, against $1.5–2.5 for a fresh re-check).
 5. **Record.** The post logs itself in the daily log, with its verdict, findings and link, and records its saves:

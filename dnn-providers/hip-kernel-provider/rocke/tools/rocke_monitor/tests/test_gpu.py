@@ -1372,7 +1372,7 @@ class TestTheSettings(unittest.TestCase):
             )
             if path.startswith(block)
         ]
-        self.assertGreater(len(keys), 20)
+        self.assertGreaterEqual(len(keys), 20)
         for path in keys:
             with self.subTest(key=path):
                 self.assertTrue(fed.get(path, "").startswith("gpu."))

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 
-from . import abi, batch, gitops
+from . import abi, batch, gitops, merge_cache
 from .breakage import entry_label
 from . import config, paths, registry
 from .snapshot import covers, same_commit
@@ -478,7 +478,9 @@ def github_conflicting(rec: dict) -> bool:
     )
 
 
-def gate_fresh_merge(cfg: dict, rec: dict, local: bool) -> tuple:
+def gate_fresh_merge(cfg: dict, rec: dict, local: bool, st: dict) -> tuple:
+    """G4: the PR merges with today's develop: GitHub's word, and for a candidate (LOCAL) the clone's merge
+    (rkmon_lib/merge_cache.py, its conflicts)."""
     if github_conflicting(rec):
         return FAIL, f"conflicts with {config.base_branch(cfg)} (GitHub)"
     if not local:
@@ -488,8 +490,8 @@ def gate_fresh_merge(cfg: dict, rec: dict, local: bool) -> tuple:
             else (PENDING, "mergeability unknown")
         )
     try:
-        conflicts = gitops.merge_conflicts(
-            cfg["paths"]["repo"], config.develop_ref(cfg), ensure_pr_ref(cfg, rec)
+        _tree, conflicts = merge_cache.merged(
+            cfg, st, config.develop_ref(cfg), ensure_pr_ref(cfg, rec), tree=False
         )
     except (gitops.GitError, OSError) as exc:
         return PENDING, f"merge check failed: {str(exc)[:80]}"
@@ -558,8 +560,8 @@ def gates_dynamic(rec: dict, develop_sha: str, develop_tree: str | None = None) 
 
 def disruption(cfg: dict, st: dict, cands: list[dict]) -> dict:
     """For each candidate A: the other candidates that would need a rebase or a re-bless if A lands first. The fallback
-    when the merge plan has no develop merge to work from (mergeplan.prepare): heads merged on their own merge base,
-    plus shared hot spots."""
+    when the merge plan has no develop merge to work from (mergeplan.prepare): heads merged on their own merge base
+    (rkmon_lib/merge_cache.py), plus shared hot spots."""
     pairs = st.setdefault("pair_cache", {})
     hot = {r["n"]: set(pr_hotspots(cfg, r)["hot"]) for r in cands}
     score = {r["n"]: [] for r in cands}
@@ -569,10 +571,12 @@ def disruption(cfg: dict, st: dict, cands: list[dict]) -> dict:
             key = f"{a['head'][:12]}:{b['head'][:12]}"
             live.add(key)
             if key not in pairs:
-                c = gitops.merge_conflicts(
-                    cfg["paths"]["repo"],
+                _tree, c = merge_cache.merged(
+                    cfg,
+                    st,
                     f"refs/remotes/origin/pr{a['n']}",
                     f"refs/remotes/origin/pr{b['n']}",
+                    tree=False,
                 )
                 pairs[key] = {"conflicts": (c or [])[:6], "undecided": c is None}
             why = sorted(hot[a["n"]] & hot[b["n"]]) + (
@@ -749,7 +753,7 @@ def build_queue(cfg: dict, st: dict, develop_sha: str) -> list[dict]:
         g["G2"] = gate_humans(
             cfg, rec, owners, areas, (st.get("hold_reviews") or {}).get(str(rec["n"]))
         )
-        g["G4"] = gate_fresh_merge(cfg, rec, local=candidate)
+        g["G4"] = gate_fresh_merge(cfg, rec, candidate, st)
         g.update(gates_dynamic(rec, develop_sha, dtree))
         rows.append(
             {

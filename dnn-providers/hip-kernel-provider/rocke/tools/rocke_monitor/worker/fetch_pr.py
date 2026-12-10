@@ -88,6 +88,20 @@ def visibility(private: str) -> str:
     return "private" if private.strip() == "true" else "public"
 
 
+def repository() -> str:
+    """meta.md's `- Repository:` word as `rk facts` gives it (rkmon_lib/facts.py visibility: GitHub's answer, a
+    "public" one kept a day), with the monitor's configuration; when the toolkit or its configuration cannot be read,
+    GitHub is asked here.
+    """
+    try:
+        sys.path.append(str(rkenv.toolkit()))
+        from rkmon_lib import facts, store
+
+        return facts.visibility(store.load_config()).split()[0]
+    except Exception:  # noqa: BLE001 - GitHub is asked here instead
+        return visibility(gh("api", f"repos/{REPO}", "--jq", ".private", check=False))
+
+
 pr = json.loads(gh("pr", "view", N, "--repo", REPO, "--json", fields))
 pr["baseRefOid"] = gh("api", f"repos/{REPO}/pulls/{N}", "--jq", ".base.sha").strip()
 login = lambda a: (a or {}).get("login", "?")
@@ -101,7 +115,7 @@ meta = [
     f"- Labels: {', '.join(l['name'] for l in pr['labels'])}",
     f"- Operator: @{ME}",
     # whether a public history's rules hold, for a drafter with no shell to run `rk facts`
-    f"- Repository: {visibility(gh('api', f'repos/{REPO}', '--jq', '.private', check=False))}",
+    f"- Repository: {repository()}",
 ]
 # The round this draft is and its exact line 1, from the monitor (rk's review.worker_script): a draft left to guess its
 # round names the wrong one (lessons L-513, L-001). A run without them, by hand, stages neither.

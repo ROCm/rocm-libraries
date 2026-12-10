@@ -546,15 +546,14 @@ def quality_inputs(cfg: dict, n: int, head: str, base: str, repo: str):
 
     card = quality_lane.member_text(cfg).strip() or quality_lane.GENERIC_CARD
     diff = gitops.git(repo, "diff", "--unified=3", base, head, timeout=120)
-    sources = {}
-    for f in gitops.git(
+    names = gitops.git(
         repo, "diff", "--name-only", "--diff-filter=AM", base, head
-    ).splitlines()[:FILES_MAX]:
-        try:
-            text = gitops.git(repo, "show", f"{head}:{f}", timeout=60)
-        except gitops.GitError:
-            continue
-        if len(text) <= FILE_CAP:
+    ).splitlines()[:FILES_MAX]
+    texts = gitops.cat_blobs(repo, [f"{head}:{f}" for f in names], timeout=120)
+    sources = {}
+    for f in names:
+        text = texts.get(f"{head}:{f}")
+        if text is not None and len(text) <= FILE_CAP:
             sources[f] = text.split("\n")
     return [
         ("the code quality rules", card),

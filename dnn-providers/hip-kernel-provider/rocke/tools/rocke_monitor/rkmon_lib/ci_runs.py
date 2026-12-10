@@ -5,8 +5,8 @@ latest-attempt picture `rk post --premises` checks (premises.py).
 
 The latest attempt of a check run is the one of its name that started last; a re-run that has not started yet does not
 replace a started attempt. The post scripts counted that way, and the verifier writes the spec's FAILOK and RUNOK from
-`rk ci-fails`, so both read one picture (lessons L-224). `job_text` reads a CI job's whole log for its readers. GETs
-only.
+`rk ci-fails`, so both read one picture (lessons L-224). `head_runs` and `run_jobs` read the workflow runs at a commit
+and a run's jobs, through rkmon_lib/gh_reads.py, so the tools of one checks job share them. GETs only.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import re
 import tempfile
 import time
 
-from . import gh
+from . import gh, gh_reads, job_logs
 
 FAILED = ("failure", "timed_out", "action_required")
 LOG_HITS = re.compile(
@@ -35,6 +35,23 @@ def check_runs(cfg: dict, sha: str) -> list[dict]:
         jq='[.check_runs[] | {name, status, conclusion: (.conclusion // "-"), started: (.started_at // ""), '
         'completed: (.completed_at // ""), url: (.html_url // "")}]',
     )
+
+
+def head_runs(repo: str, sha: str) -> list[dict]:
+    """The workflow runs at commit SHA (the newest 100), as GitHub lists them."""
+    answer = gh_reads.rest(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")
+    return answer.get("workflow_runs") or []
+
+
+def run_jobs(repo: str, run_id) -> list[dict]:
+    """Every job of every attempt of workflow run RUN_ID (filter=all: a re-run hides its earlier attempt's jobs from
+    the default list), every page. per_page=50: GitHub answers 502 for the first 100 jobs of some large runs.
+    """
+    pages = gh_reads.rest(
+        f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page=50",
+        paginate=True,
+    )
+    return [j for page in pages for j in page.get("jobs") or []]
 
 
 def latest(runs: list[dict]) -> dict[str, dict]:
@@ -82,6 +99,8 @@ def fails(cfg: dict, n: int) -> tuple[list[str], bool]:
 # A job's whole log as `rk job-log` keeps it in the temporary folder, by the job's ID.
 JOB_LOG = "joblog_{}.txt"
 # The hours a log kept that way stays: its readers (the agents' commands, first_pass.py) read it within one review.
+# Not a kept folder (rkmon_lib/retention.py): the temporary folder is the caller's (an agent's sandbox), not the
+# monitor's.
 JOB_LOG_KEEP_H = 24
 
 
@@ -139,21 +158,17 @@ def log_errors(text: str, files: list[str] | None = None) -> list[str]:
     return head + out
 
 
-def job_text(cfg: dict, job: int) -> str:
-    """A CI job's whole log, as GitHub gives it; gh.GhError when it is not read."""
-    return gh.raw(f"repos/{cfg['repo']}/actions/jobs/{job}/logs")
-
-
 def job_log(
     cfg: dict, job: int, errors: bool = False, files=None
 ) -> tuple[list[str], bool]:
     """`rk job-log ID`: a CI job's log line count, then its failing lines as `<N>:<the line>` (at most 25, each cut to
-    260 characters; "error: 0" lines left out). The whole log is kept at job_log_path(ID); a log it cannot keep
+    260 characters; "error: 0" lines left out). The log is read through rkmon_lib/job_logs.py, and the whole
+    log is kept at job_log_path(ID) too; a log it cannot keep
     there is said, as one it cannot read. `errors`: log_errors instead (every distinct error line, and the changed
     sources in `files` the log never compiled).
     """
     try:
-        text = job_text(cfg, job)
+        text = job_logs.read(cfg, job)
     except gh.GhError as exc:
         return [f"(log not read: {exc})"], False
     kept = job_log_path(job)

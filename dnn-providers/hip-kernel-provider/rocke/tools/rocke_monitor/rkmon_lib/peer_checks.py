@@ -2399,6 +2399,7 @@ def run(check: str, a) -> dict:
                         v=v,
                         slug=getattr(a, "slug", None) or "",
                         pr=getattr(a, "pr", None),
+                        job_logs=getattr(a, "job_logs", None),
                         meta=functools.partial(staged_meta, getattr(a, "meta", None)),
                         threads=functools.partial(thread_data, a),
                     )

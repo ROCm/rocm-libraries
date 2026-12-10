@@ -1176,6 +1176,17 @@ def problems(cfg: dict) -> list[str]:
             out.append(
                 f"claude.{key} is {ttl!r}; it must be one of {', '.join(CACHE_TTLS)}"
             )
+    from . import (
+        schedule,
+    )  # a call-time import: schedule reads the registry, as this module does
+
+    zone = schedule.zone_problem(cfg.get(schedule.KEY) or "")
+    if zone:
+        out.append(f"{N(schedule.KEY)} is {zone}")
+    for key in schedule.DAILY.values():
+        at = registry.value(cfg, key, registry.BLANK)
+        if schedule.at_problem(at):
+            out.append(f"{N(key)} is {schedule.at_problem(at)}")
     tick = (cfg.get("claude") or {}).get("tick_min")
     if tick not in (None, "") and not (
         isinstance(tick, int) and not isinstance(tick, bool) and tick > 0

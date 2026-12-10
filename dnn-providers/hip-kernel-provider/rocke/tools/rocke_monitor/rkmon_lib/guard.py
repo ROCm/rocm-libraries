@@ -466,7 +466,7 @@ def bisect_script(
 ) -> str:
     """Re-run only the failing sections on each candidate merge, oldest first; the first failing one is the culprit.
     Writes scratch/sanity/bisect-<id>/result (`culprit <sha> <pr>` or `none`)."""
-    base = f"{paths.get(cfg, 'scratch')}/sanity/bisect-{inc_id}"
+    base = bisect_dir(cfg, inc_id)
     parts = [f"mkdir -p {base}; : > {base}/result"]
     for sha, pr in cands:
         out = f"{base}/{sha[:12]}"
@@ -512,6 +512,7 @@ def start_bisect(cfg: dict, st: dict, store) -> list[str]:
         inc["id"],
         bisect_script(cfg, inc["id"], full, failing or None, fams),
         timeout_min=480,
+        writes=[bisect_dir(cfg, inc["id"])],
     )
     st.setdefault("guard", {})["bisect"] = {"incident": inc["id"], "job": job}
     jobs.take_heavy(st, job, store)
@@ -520,8 +521,23 @@ def start_bisect(cfg: dict, st: dict, store) -> list[str]:
     ]
 
 
+def bisect_dir(cfg: dict, inc_id: str) -> str:
+    """The folder a bisect of incident INC_ID writes (its `result`, a folder per candidate)."""
+    return f"{paths.get(cfg, 'scratch')}/sanity/bisect-{inc_id}"
+
+
+def named_outputs(cfg: dict, st: dict) -> list[str]:
+    """The folders the guard state's running sanity run and bisect write (jobs.in_use holds them), whatever their
+    jobs' meta says."""
+    g = st.get("guard") or {}
+    run, b = g.get("running") or {}, g.get("bisect") or {}
+    return ([_out(cfg, run["sha"])] if run.get("sha") else []) + (
+        [bisect_dir(cfg, b["incident"])] if b.get("incident") else []
+    )
+
+
 def bisect_result(cfg: dict, inc_id: str) -> str | None:
-    p = pathlib.Path(f"{paths.get(cfg, 'scratch')}/sanity/bisect-{inc_id}/result")
+    p = pathlib.Path(bisect_dir(cfg, inc_id), "result")
     return p.read_text().strip() if p.exists() and p.read_text().strip() else None
 
 
@@ -581,7 +597,9 @@ def start_sanity(
     script = sanity_script(cfg, sha, tree, _out(cfg, sha), fams, full)
     # never two runs in one tree
     freed = jobs.free_tree(_trees(cfg, "wtsanity"), st, store, "sanity")
-    job = jobs.start(store, "sanity", sha[:12], script, timeout_min=240)
+    job = jobs.start(
+        store, "sanity", sha[:12], script, timeout_min=240, writes=[_out(cfg, sha)]
+    )
     g.update(
         running={
             "sha": sha,
@@ -657,10 +675,16 @@ def advance(cfg: dict, st: dict, store, events: list[dict]) -> list[str]:
                     x["culprit_sha"] = sha[:12]
             save_incidents(store, ii)
             lines.append(f"CULPRIT {b['incident']}: #{pr} ({sha[:10]}) by bisect")
-        else:
+        elif res:
             lines.append(
-                f"BISECT_DONE {b['incident']}: {res or 'no result'} (the failure may not reproduce per "
-                "merge: check flakiness or an interaction)"
+                f"BISECT_DONE {b['incident']}: {res} (the failure may not reproduce per merge: check flakiness or an "
+                "interaction)"
+            )
+        else:
+            # No verdict (cut short, or its result folder gone): never read as "no culprit".
+            lines.append(
+                f"!! BISECT_INCOMPLETE {b['incident']}: job {bs}, no result: no verdict; run `rk bisect` again (its "
+                "log: `rk jobs`)"
             )
     run = g.get("running")
     if run:
@@ -673,9 +697,10 @@ def advance(cfg: dict, st: dict, store, events: list[dict]) -> list[str]:
         failed = {k: v for k, v in res.items() if v[0] == "fail"}
         g["running"] = None
         jobs.release_heavy(st, run["job"])
-        if s != "done" and not failed:
-            # Cut short (past its time, lost, or its script stopped): the sections it wrote are not the whole run, so
-            # it is never green and closes nothing. Run again once; a second cut-short run of the same SHA is said.
+        if (s != "done" or not res) and not failed:
+            # Cut short (past its time, lost, or its script stopped), or no status read: the sections it wrote are
+            # not the whole run, so it is never green and closes nothing. Run again once; a second such run of the
+            # same SHA is said.
             got = f"{', '.join(sorted(res))} only" if res else "no result"
             if g.get("incomplete") != run["sha"] and not run.get("rehearsal"):
                 g["incomplete"] = run["sha"]

@@ -58,7 +58,7 @@ import json
 import re
 import typing
 
-from . import ci_runs, gh, gitops, known_infra, prtree, shard_times
+from . import ci_runs, gh, gitops, job_logs, known_infra, prtree, shard_times
 from .pr_lines import (
     CMAKE_FILE,
     def_span,
@@ -88,7 +88,7 @@ CHECKS = {
 }
 KEYS = {"ciskips": ("ci_tests",), "citimes": ("ci_tests", "entry_times")}
 VALUES_ONLY = ("ciskips", "citimes")
-NEEDS = {"ciskips": ("slug",), "citimes": ("slug",)}
+NEEDS = {"ciskips": ("slug", "job_logs"), "citimes": ("slug", "job_logs")}
 
 OVER_SHARE, OVER_MIN_S = 0.15, 5.0
 NAMES_SHOWN, REASONS_SHOWN, REASON_CHARS = 6, 3, 120
@@ -220,14 +220,17 @@ def test_runs(slug: str, sha: str, jobs: str) -> list[dict]:
     return ran
 
 
-def job_logs(slug: str, runs: list[dict]) -> typing.Iterator[tuple[dict, str]]:
-    """(run, its job's log) for each of RUNS, one at a time; NotRun when one is not read."""
+def logs_of(
+    slug: str, runs: list[dict], where: str | None = None
+) -> typing.Iterator[tuple[dict, str]]:
+    """(run, its job's log) for each of RUNS, one at a time, read through rkmon_lib/job_logs.py and kept in the folder
+    WHERE (the checks' --job-logs; None: nothing kept); NotRun when one is not read."""
     for r in runs:
         job = known_infra.job_id(r)
         if job is None:
             raise prtree.NotRun(f"{r['name']}: its check run names no job")
         try:
-            text = ci_runs.job_text({"repo": slug}, job)
+            text = job_logs.text(slug, job, job_logs.finished(r), where)
         except gh.GhError as exc:
             raise prtree.NotRun(
                 f"the log of {r['name']} was not read: {str(exc)[:120]}"
@@ -309,11 +312,15 @@ class Skips(typing.NamedTuple):
 
 
 def gather(
-    slug: str, runs: list[dict], names: frozenset[str], by_design: re.Pattern | None
+    slug: str,
+    runs: list[dict],
+    names: frozenset[str],
+    by_design: re.Pattern | None,
+    where: str | None = None,
 ) -> Skips:
-    """Skips over the logs of RUNS, for the test files named NAMES."""
+    """Skips over the logs of RUNS (kept in WHERE: logs_of), for the test files named NAMES."""
     out = Skips({}, set(), {}, {})
-    for _run, text in job_logs(slug, runs):
+    for _run, text in logs_of(slug, runs, where):
         rep = read_log(text, names)
         by_k: dict[int | None, list[tuple[str, int]]] = {}
         for f, line, why, k, n in rep.reasons:
@@ -429,7 +436,14 @@ def _skipped_entries(
 
 
 def ciskips(
-    repo: str, head: str, mb: str, diff: dict, K: str, slug: str, tests: dict
+    repo: str,
+    head: str,
+    mb: str,
+    diff: dict,
+    K: str,
+    slug: str,
+    tests: dict,
+    where: str | None = None,
 ) -> list[dict]:
     """The module's docstring: (1) per test file, its tests the PR adds or changes that every CI test job running their
     file skips, but by design; (2) the CTest entries the PR adds (its added CMake lines name them, the merge base MB
@@ -447,7 +461,7 @@ def ciskips(
     if not changed and not cmake:
         return []
     runs = test_runs(slug, _sha(repo, head), jobs)
-    got = gather(slug, runs, frozenset(_name(p) for p in changed), by_design)
+    got = gather(slug, runs, frozenset(_name(p) for p in changed), by_design, where)
     out = [
         x
         for path, fns in changed.items()
@@ -479,7 +493,14 @@ def _line(rows: list[str], system: str, key: str) -> int:
 
 
 def citimes(
-    repo: str, head: str, diff: dict, K: str, slug: str, tests: dict, spec: dict
+    repo: str,
+    head: str,
+    diff: dict,
+    K: str,
+    slug: str,
+    tests: dict,
+    spec: dict,
+    where: str | None = None,
 ) -> list[dict]:
     """The module's docstring: for a PR that changes the entry-time data SPEC names or its tools, the entries whose CI
     time is over the recorded one, the recorded entries CI never ran and the entries CI ran with no recorded time.
@@ -509,7 +530,7 @@ def citimes(
     timed = re.compile(spec["entries"]) if spec.get("entries") else None
     split = re.compile(spec["split"]) if spec.get("split") else None
     ran: dict[str, dict[str, list]] = {s: {} for s in systems}
-    for run, log in job_logs(slug, runs):
+    for run, log in logs_of(slug, runs, where):
         mine = [s for s, pattern in systems.items() if pattern.search(run["name"])]
         if not mine:
             continue
@@ -582,7 +603,16 @@ def citimes(
 # check -> (function of the run's context, one item, many items, the pass line)
 LINE_CHECKS = {
     "ciskips": (
-        lambda c: ciskips(c.repo, c.head, c.mb, c.diff, c.K, c.slug, c.v["ci_tests"]),
+        lambda c: ciskips(
+            c.repo,
+            c.head,
+            c.mb,
+            c.diff,
+            c.K,
+            c.slug,
+            c.v["ci_tests"],
+            c.job_logs,
+        ),
         "test file or CTest entry CI skips",
         "test files or CTest entries CI skips",
         "no test or CTest entry the PR adds or changes is skipped in every CI job that runs it",
@@ -596,6 +626,7 @@ LINE_CHECKS = {
             c.slug,
             c.v["ci_tests"],
             c.v["entry_times"],
+            c.job_logs,
         ),
         "entry time out of line with CI",
         "entry times out of line with CI",

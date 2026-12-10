@@ -2,26 +2,34 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """On a host: make gh's own folder hold a copy of the read login, so a gh that names no folder (a Claude session started
-by hand, its agents, anything run in a shell) only reads, and the write login live only in its own folder, where rk's
-guarded writes look.
+by hand, its agents, anything run in a shell) runs with the read login, and the write login live only in its own
+folder, where rk's guarded writes look.
 
   tools/gh_split_apply.py [--force]
   tools/gh_split_rollback.py [--no-probe]
 
-  apply     before: gh's own folder (~/.config/gh, or $XDG_CONFIG_HOME/gh) = the write login; the read login's folder
-            (<SECRETS_DIR>/gh-read) = the read login. After: the write login's folder (<SECRETS_DIR>/gh) = the write
-            login; the read login's folder = the read login still, and gh's own folder = a copy of it.
-  rollback  the other way: the copy goes, and gh's own folder has the write login again (tools/gh_split_rollback.py
-            runs this file's `main` with action "rollback").
+  apply     moves the write login from gh's own folder (~/.config/gh, or $XDG_CONFIG_HOME/gh) to the write login's
+            folder (<SECRETS_DIR>/gh), and copies the read login's folder (<SECRETS_DIR>/gh-read), which keeps it, to
+            gh's own folder. Before the move the login in gh's own folder must be able to comment, and the read login
+            must make neither while the repository is public (on a private one it may: ghlogins.may_write); after it
+            the copy must pass as the read login by the same rule, and the write login must be able to comment. A
+            check that fails before the move changes nothing (exit 2); one that fails after it puts the old layout
+            back (exit 1). apply refuses while there is no read login (`rkmon login github_read` sets it), and while
+            an rk command runs (--force skips that check).
+  rollback  the other way (tools/gh_split_rollback.py runs this file's `main` with action "rollback"): it removes
+            gh's own folder only when that holds the read login's copy (its login file is the one in the read login's
+            folder, byte for byte, or its probe names the read login's login and passes as the read login), else it
+            changes nothing (exit 2), as for a gh folder with no login file; then it moves the write login back
+            there, probes both logins, and says so when one is not what the layout expects (exit 1). On a private
+            repository, where a read login may write, a login of the read login's account that can write passes as
+            the copy too. --no-probe: no probe, before or after, so only the login file tells the copy.
 Each login's folder is the one the monitor reads it from (the login_dirs of rkmon_lib/gh.py: `rk gh-logins` shows
-them); apply refuses while there is no read login (`rkmon login github_read` sets it), and a read login set later
-reaches gh's own folder by rollback, then apply. Folders end 700 and files 600. Each login is probed before and after
-(the probe of rkmon_lib/gh.py: a comment with no body and a branch on a commit that does not exist, each refused either
-way, so nothing is made): the write login must be able to comment, the read login to make neither. A check that fails
-before the move changes nothing (exit 2); one that fails after it puts the old layout back (exit 1). apply refuses while
-an rk command runs (--force skips that check). rollback removes the copy only when its probe says that it reads only
-(--no-probe: no probe, before or after). GH_SPLIT_REPO and GH_SPLIT_ISSUE name the probe's repo and issue (default:
-config repo and gh.probe_issue). In the container the split is the write user's and needs none of this.
+them); a read login set later reaches gh's own folder by rollback, then apply. Folders end 700 and files 600. Each
+probe is that of rkmon_lib/gh.py: a comment with no body and a branch on a commit that does not exist, each refused
+either way, so nothing is made.
+
+GH_SPLIT_REPO and GH_SPLIT_ISSUE name the probe's repo and issue (default: config repo and gh.probe_issue). In the
+container the split is the write user's and needs none of this.
 """
 
 import argparse
@@ -95,8 +103,26 @@ def writes(p: dict) -> bool:
 
 
 def reads_only(p: dict) -> bool:
-    """Whether the login of probe P is a read login: it may neither comment nor push."""
-    return p["can_write"] is False
+    """Whether the login of probe P passes as a read login: it may neither comment nor push, or the repository is
+    private, where a read login may (ghlogins.may_write)."""
+    return p["can_write"] is False or (p["can_write"] is True and ghlogins.may_write(p))
+
+
+def is_copy(folder: pathlib.Path, rd: pathlib.Path, c=None, b=None) -> bool:
+    """Whether gh folder FOLDER holds the read login's copy, which apply made from the read login's folder RD: its
+    login file the same, byte for byte, or, with the probes C (of FOLDER) and B (of RD), the same login, and one that
+    passes as the read login (reads_only), so a write token of the read login's account is not taken for it.
+    """
+    mine, theirs = folder / gh.HOSTS_FILE, rd / gh.HOSTS_FILE
+    if mine.is_file() and theirs.is_file() and mine.read_bytes() == theirs.read_bytes():
+        return True
+    return bool(
+        c
+        and b
+        and c.get("login")
+        and c.get("login") == b.get("login")
+        and reads_only(c)
+    )
 
 
 def tighten(folder: pathlib.Path) -> None:
@@ -143,8 +169,8 @@ def apply(args) -> int:
         )
     if not reads_only(b):
         raise Refused(
-            f"the login in {rd} should be the read login, which may neither comment nor push: {ghlogins.may(b)} "
-            f"({b['why']}); nothing changed"
+            f"the login in {rd} should be the read login, which may neither comment nor push while the repository is "
+            f"public: {ghlogins.may(b)} ({b['why']}); nothing changed"
         )
     say(f"before: {d} {ghlogins.may(a, gh.WRITE)}, {rd} {ghlogins.may(b)}")
     wr.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -160,8 +186,8 @@ def apply(args) -> int:
     c, w = probe(d, repo, issue), probe(wr, repo, issue)
     if not reads_only(c) or not writes(w):
         print(
-            f"gh_split: after the move the default login ({d}) is {ghlogins.may(c)} (want read-only) and {wr} "
-            f"{ghlogins.may(w)} (want one that may comment): rolling back",
+            f"gh_split: after the move the default login ({d}) is {ghlogins.may(c)} (want one that passes as the read "
+            f"login) and {wr} {ghlogins.may(w)} (want one that may comment): rolling back",
             file=sys.stderr,
         )
         args.no_probe = True
@@ -182,13 +208,26 @@ def rollback(args) -> int:
     repo = issue = ""
     if not args.no_probe:
         repo, issue = target()
-        c = probe(d, repo, issue) if d.exists() else None
-        if c is not None and not reads_only(c):
-            raise Refused(
-                f"the login in {d} should be the read login's copy, which may neither comment nor push: "
-                f"{ghlogins.may(c)} ({c['why']}); nothing changed"
-            )
     if d.exists():
+        if not (d / gh.HOSTS_FILE).is_file():
+            raise Refused(
+                f"{d} has no login file ({gh.HOSTS_FILE}), so it is not the read login's copy: move it aside, then "
+                "run rollback again; nothing changed"
+            )
+        c = b = None
+        if not args.no_probe:
+            c, b = probe(d, repo, issue), probe(rd, repo, issue)
+        if not is_copy(d, rd, c, b):
+            logins = (
+                " (--no-probe: the login file alone tells the copy)"
+                if c is None
+                else f", and its probe finds {c.get('login') or 'no login'} {ghlogins.may(c)}, not the read login "
+                f"({b.get('login') or 'none'}) passing as the read login"
+            )
+            raise Refused(
+                f"the login in {d} is not the read login's copy: its login file is not the one in {rd}{logins}; "
+                "nothing changed"
+            )
         shutil.rmtree(str(d))
     try:
         shutil.move(str(wr), str(d))
@@ -204,7 +243,7 @@ def rollback(args) -> int:
     a, b = probe(d, repo, issue), probe(rd, repo, issue)
     say(
         f"probes: {d} {ghlogins.may(a, gh.WRITE)} (want one that may comment), {rd} {ghlogins.may(b)} "
-        "(want read-only)"
+        "(want one that passes as the read login)"
     )
     if not writes(a) or not reads_only(b):
         say("WARNING: a probe is not what the layout expects")

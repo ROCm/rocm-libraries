@@ -157,8 +157,8 @@ one there. Make the read login one of these instead:
 - gh's own sign-in: `./rkmon login github_read`. It prints a one-time code and the address to enter it at.
 - a classic token with the `repo` and `read:org` scopes: `./rkmon login github_read --with-token`.
 
-Either may be able to write too. On a private repository that is allowed: the monitor only reads with the read login.
-The write login is made as above.
+Either may be able to write too. On a private repository that is allowed: the monitor only reads with the read login,
+and `./rkmon doctor` shows it as a `WARN`, not a `FAIL`. The write login is made as above.
 
 The monitor's own git clones and fetches the repository with the read login too: gh answers git when GitHub asks for a
 login. The PR code the monitor runs never gets it.

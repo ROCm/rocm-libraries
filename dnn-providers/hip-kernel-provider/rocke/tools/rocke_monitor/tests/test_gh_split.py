@@ -21,6 +21,7 @@ import os
 import pathlib
 import pty
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -225,8 +226,9 @@ tokens = sorted(k for k in ("GH_TOKEN", "GITHUB_TOKEN") if k in os.environ)
 with open(os.environ["FAKE_GH_LOG"], "a") as f:
     f.write(json.dumps({"argv": a, "dir": d, "tokens": tokens}) + "\n")
 joined = " ".join(a)
-if a[:2] == ["api", "user"]:
-    print(os.path.basename(d) + "-login"); sys.exit(0)
+if a[:2] == ["api", "user"]:  # the login: the folder's LOGIN file, else the folder's name and "-login"
+    named = os.path.join(d, "LOGIN")
+    print(open(named).read().strip() if os.path.exists(named) else os.path.basename(d) + "-login"); sys.exit(0)
 if a[:3] == ["api", "-X", "POST"] and joined.endswith("-f body="):  # the login probe's comment
     if os.path.basename(d).startswith("write") or os.path.exists(os.path.join(d, "CAN_WRITE")) or (
             os.environ.get("FAKE_CAN_WRITE_DIR") == d):
@@ -1140,6 +1142,44 @@ class TestLogins(FakeGh):
             (none[0].status, none[0].name), ("WARN", "GitHub read/write split")
         )
 
+    def test_rk_doctor_asks_the_read_login_s_rule_whether_it_may_write(self):
+        """rk doctor judges a read login that can write by the rule the read login's own step refuses by
+        (ghlogins.may_write): on a public repository a FAIL, whose fix is a read-only token; on a private one, where no
+        fine-grained token reads the check runs, a WARN that says what guards GitHub's writes then, in the read login's
+        own words (ghlogins.private_writer), and no read-only token in its fix. The session's side, when it is another
+        folder, is judged the same way."""
+        from rkmon_lib import doctor
+
+        s = self.d / "session"
+        s.mkdir()
+        (s / "hosts.yml").write_text("")
+        for folder in (self.R, s):
+            (folder / "CAN_WRITE").write_text("")
+        for private, status in (("false", "FAIL"), ("true", "WARN")):
+            with self.subTest(private=private), mock.patch.dict(
+                os.environ, {"GH_CONFIG_DIR": str(s)}
+            ), mock.patch.object(ghlogins.gh, "settings", lambda cfg: ("gh", {})):
+                self.rules(
+                    {"has": ["api repos/o/r --jq .private"], "out": private + "\n"}
+                )
+                rows = {c.name: c for c in doctor.gh_split_checks(self.cfg)}
+                for name in ("GitHub read login", "GitHub session login"):
+                    row = rows[name]
+                    self.assertEqual(row.status, status, row)
+                    self.assertIn("can comment but not push", row.found)
+                    login = row.found.split(" in ")[0]
+                    said = ghlogins.private_writer(login, "o/r")
+                    if status == "WARN":
+                        self.assertTrue(row.found.endswith(f"; {said}"), row)
+                        self.assertIn(
+                            "guarded only by rk's guarded commands", row.found
+                        )
+                        self.assertNotIn("read-only token", str(row.fix))
+                    else:
+                        self.assertNotIn(said, row.found)
+                        self.assertIn("with a read-only token", str(row.fix))
+                self.assertEqual(rows["GitHub write login"].status, "PASS")
+
     def test_the_write_side_through_the_broker_when_its_folder_is_not_ours(self):
         seen = []
 
@@ -2038,8 +2078,8 @@ class TestGhSplitTool(FakeGh):
         """The read login must make neither: one that may push, though not comment, is refused."""
         (self.read / "CAN_PUSH").write_text("")
         self.refused_and_nothing_moved(
-            f"the login in {self.read} should be the read login, which may neither comment nor push: can push "
-            "but not comment"
+            f"the login in {self.read} should be the read login, which may neither comment nor push while the "
+            "repository is public: can push but not comment"
         )
 
     def test_apply_refuses_without_a_read_login(self):
@@ -2054,19 +2094,128 @@ class TestGhSplitTool(FakeGh):
         self.assertEqual(self.token(self.default), "WRITE-TOKEN")
         self.assertFalse(self.write.exists())
 
-    def test_rollback_keeps_a_login_in_ghs_own_folder_that_may_write(self):
-        """rollback removes the login in gh's own folder only when its probe says that it reads only, as the read
-        login's copy does: one that may write stays, and nothing changes."""
+    def test_on_a_private_repository_apply_takes_a_read_login_that_can_write(self):
+        """On a private repository the read login may be one that can write (ghlogins.may_write: no fine-grained token
+        reads its check runs), so apply moves it as it moves a read-only one; on a public one it refuses it.
+        """
+        (self.read / "CAN_WRITE").write_text("")
+        self.refused_and_nothing_moved(
+            f"the login in {self.read} should be the read login, which may neither comment nor push while the "
+            "repository is public: can comment but not push"
+        )
+        self.rules({"has": ["api repos/o/r --jq .private"], "out": "true\n"})
+        r = self.run_tool("apply", "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(
+            (self.token(self.default), self.token(self.write), self.token(self.read)),
+            ("READ-TOKEN", "WRITE-TOKEN", "READ-TOKEN"),
+        )
+
+    def files(self, *folders: pathlib.Path) -> dict:
+        """Every file in FOLDERS, by path, with its bytes."""
+        return {
+            str(f): f.read_bytes()
+            for folder in folders
+            for f in sorted(folder.rglob("*"))
+            if f.is_file()
+        }
+
+    def test_on_a_private_repository_rollback_puts_back_what_apply_moved(self):
+        """On a private repository the read login may be one that can write, and rollback still tells the read
+        login's copy by its login file, not by what it may do: after apply, then rollback, gh's own folder and the
+        read login's folder hold what they held before apply, file for file, and the write login's folder is gone.
+        """
+        self.rules({"has": ["api repos/o/r --jq .private"], "out": "true\n"})
+        (self.read / "CAN_WRITE").write_text("")
+        before = self.files(self.default, self.read)
         self.assertEqual(self.run_tool("apply", "--force").returncode, 0)
-        # the fake gh's mark: this login may write
+        r = self.run_tool("rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.files(self.default, self.read), before)
+        self.assertFalse(self.write.exists())
+
+    def test_rollback_tells_the_copy_by_its_login_once_the_read_login_is_set_again(
+        self,
+    ):
+        """The read login set again after apply (a new token, so the login files differ) is still the same login:
+        probed, rollback takes gh's own folder for its copy and puts the write login back; with --no-probe only the
+        login file tells the copy, so it changes nothing."""
+        (self.read / "LOGIN").write_text("dev-a\n")
+        self.assertEqual(self.run_tool("apply", "--force").returncode, 0)
+        (self.read / "hosts.yml").write_text(
+            "github.com:\n  oauth_token: READ-TOKEN-2\n"
+        )
+        r = self.run_tool("rollback", "--no-probe")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("--no-probe: the login file alone tells the copy", r.stderr)
+        self.assertEqual(self.token(self.default), "READ-TOKEN")
+        r = self.run_tool("rollback")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(
+            (self.token(self.default), self.token(self.read), self.write.exists()),
+            ("WRITE-TOKEN", "READ-TOKEN-2", False),
+        )
+
+    def test_rollback_keeps_a_write_token_of_the_read_login_s_account(self):
+        """One account with two tokens, a read-only one and one that writes: the write token put back in gh's own
+        folder by hand after apply names the read login's login, but on a public repository it does not pass as the
+        read login, so rollback keeps it and changes nothing."""
+        (self.read / "LOGIN").write_text("dev-a\n")
+        self.assertEqual(self.run_tool("apply", "--force").returncode, 0)
+        (self.default / "hosts.yml").write_text(
+            "github.com:\n  oauth_token: OTHER-WRITE-TOKEN\n"
+        )
         (self.default / "CAN_WRITE").write_text("")
         r = self.run_tool("rollback")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("its probe finds dev-a can comment", r.stderr)
         self.assertIn("nothing changed", r.stderr)
         self.assertEqual(
             (self.token(self.default), self.token(self.write)),
-            ("READ-TOKEN", "WRITE-TOKEN"),
+            ("OTHER-WRITE-TOKEN", "WRITE-TOKEN"),
         )
+
+    def test_rollback_keeps_a_gh_folder_with_no_login_file(self):
+        """A gh folder with no login file is no copy of the read login: rollback says so and changes nothing, probed
+        or not."""
+        self.assertEqual(self.run_tool("apply", "--force").returncode, 0)
+        (self.default / "hosts.yml").unlink()
+        for flags in ((), ("--no-probe",)):
+            r = self.run_tool("rollback", *flags)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(f"{self.default} has no login file (hosts.yml)", r.stderr)
+            self.assertTrue(self.default.exists())
+            self.assertEqual(self.token(self.write), "WRITE-TOKEN")
+
+    def test_rollback_keeps_a_login_in_ghs_own_folder_that_is_not_the_read_login_s_copy(
+        self,
+    ):
+        """rollback removes gh's own folder only when it holds the read login's copy, told by its login file (or,
+        probed, its login), not by what it may do: another login there stays, and nothing changes, on a public
+        repository and on a private one, where a read login may write too."""
+        for private in ("false", "true"):
+            with self.subTest(private=private):
+                self.rules(
+                    {"has": ["api repos/o/r --jq .private"], "out": private + "\n"}
+                )
+                self.assertEqual(self.run_tool("apply", "--force").returncode, 0)
+                # another login put in gh's own folder by hand after apply, one that may write
+                (self.default / "hosts.yml").write_text(
+                    "github.com:\n  oauth_token: OTHER-TOKEN\n"
+                )
+                (self.default / "CAN_WRITE").write_text("")
+                for flags in ((), ("--no-probe",)):
+                    r = self.run_tool("rollback", *flags)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("is not the read login's copy", r.stderr)
+                    self.assertIn("nothing changed", r.stderr)
+                    self.assertEqual(
+                        (self.token(self.default), self.token(self.write)),
+                        ("OTHER-TOKEN", "WRITE-TOKEN"),
+                    )
+                # the layout before apply again, for the next pass
+                shutil.rmtree(self.default)
+                shutil.move(str(self.write), str(self.default))
 
     def test_apply_rolls_back_when_the_check_after_fails(self):
         # after the move, the default login still writes

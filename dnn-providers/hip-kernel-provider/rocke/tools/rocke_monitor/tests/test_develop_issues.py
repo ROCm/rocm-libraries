@@ -179,6 +179,11 @@ class TestTwoLabels(unittest.TestCase):
                     ["silent-break", "rocke: platform"],
                 ),
             )
+            # an Enterprise Managed User's login, its underscore and short code with it
+            emu = parse("labels: silent-break\nassign: dev-a_corp, @dev-b")
+            self.assertEqual(emu["assign"], ["dev-a_corp", "dev-b"])
+            with self.assertRaisesRegex(ValueError, "not GitHub logins: dev-a_$"):
+                parse("labels: silent-break\nassign: dev-a_")
             renamed = dict(
                 CFG,
                 incident_issue={"labels": ["develop-break"], "stability_label": "stab"},
@@ -355,7 +360,10 @@ class TestTwoLabels(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(post.PostRefused, "not a GitHub login"):
                     post.issue_relabel(CFG, st, store, 12345, "stability", "a b")
-                out = post.issue_relabel(CFG, st, store, 12345, "stability", "@dev-k")
+                # an Enterprise Managed User's login, its underscore and short code with it
+                out = post.issue_relabel(
+                    CFG, st, store, 12345, "stability", "@dev-k_corp"
+                )
                 self.assertEqual(
                     ran,
                     [
@@ -371,13 +379,13 @@ class TestTwoLabels(unittest.TestCase):
                             "--remove-label",
                             "red-develop",
                             "--add-assignee",
-                            "dev-k",
+                            "dev-k_corp",
                         ]
                     ],
                 )
                 self.assertEqual(
                     out,
-                    "#12345 relabelled silent-break (was red-develop), assigned to dev-k",
+                    "#12345 relabelled silent-break (was red-develop), assigned to dev-k_corp",
                 )
                 self.assertEqual(
                     st["post_merge"]["open"][0]["kind"], breakage.STABILITY
@@ -1312,7 +1320,7 @@ class TestFixLink(unittest.TestCase):
         with mock.patch.object(
             queue, "pr_hotspots", lambda cfg, r: r["files_cache"]
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(

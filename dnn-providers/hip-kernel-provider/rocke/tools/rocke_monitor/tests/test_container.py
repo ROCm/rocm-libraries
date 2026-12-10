@@ -206,7 +206,7 @@ class TestClaudeSession(Base):
                 "permissions": {"allow": ["Read"]},
                 "autoCompactWindow": 300000,
                 "promptCacheTtl": "1h",
-                "subagentPromptCacheTtl": "5m",
+                "subagentPromptCacheTtl": "1h",
             },
         )
         self.assertEqual(
@@ -215,7 +215,7 @@ class TestClaudeSession(Base):
         self.assertEqual(
             said[-1],
             f"the session's settings: {ws / '.claude' / 'settings.json'} sets autoCompactWindow 300000, "
-            "promptCacheTtl 1h, subagentPromptCacheTtl 5m",
+            "promptCacheTtl 1h, subagentPromptCacheTtl 1h",
         )
         c = {c.name: c for c in doctor.container_checks(cfg)}["Claude session settings"]
         self.assertEqual(c.status, "PASS")
@@ -234,7 +234,7 @@ class TestClaudeSession(Base):
         self.assertEqual(
             orchestrator.write_settings(lag)[-1],
             f"the session's settings: {ws / '.claude' / 'settings.json'} sets autoCompactWindow 450000, "
-            "promptCacheTtl 1h, subagentPromptCacheTtl 5m",
+            "promptCacheTtl 1h, subagentPromptCacheTtl 1h",
         )
         self.assertEqual(
             json.loads((ws / ".claude" / "settings.json").read_text())[
@@ -281,12 +281,12 @@ class TestClaudeSession(Base):
     def test_the_prompt_cache_lifetimes_and_the_tick_minutes(self):
         d = config.load_defaults()["claude"]
         self.assertEqual(
-            (d["prompt_cache_ttl"], d["subagent_prompt_cache_ttl"]), ("1h", "5m")
+            (d["prompt_cache_ttl"], d["subagent_prompt_cache_ttl"]), ("1h", "1h")
         )
         cfg = {"claude": {"prompt_cache_ttl": "5m"}}
         self.assertEqual(orchestrator.session_settings(cfg)["promptCacheTtl"], "5m")
         self.assertEqual(
-            orchestrator.session_settings(cfg)["subagentPromptCacheTtl"], "5m"
+            orchestrator.session_settings(cfg)["subagentPromptCacheTtl"], "1h"
         )
         for bad in ("2h", 60):
             self.assertIn(

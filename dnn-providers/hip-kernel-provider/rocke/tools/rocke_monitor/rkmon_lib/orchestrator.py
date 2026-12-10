@@ -63,7 +63,7 @@ monitor skill unattended, where a person's Claude Code session runs `/rocke-moni
   runs on `orchestrator.model`, sent by its id (config.claude_model_id: a built-in model's, the latest Claude model's),
   at its role's effort (`effort.orchestrator` over `claude.effort`: the SDK's effort option).
   Its turns and its subagents' keep the prompt cache for `claude.prompt_cache_ttl` (1h by default) and
-  `claude.subagent_prompt_cache_ttl` (5m), which `rk orchestrate` writes into the session's settings file beside
+  `claude.subagent_prompt_cache_ttl` (1h), which `rk orchestrate` writes into the session's settings file beside
   autoCompactWindow before the session starts (session_settings, write_settings).
 - Usage, in tokens only (no prices and no cost here; rkmon_lib/usage.py reads them):
   each turn's Claude tokens (input, output, cache read and written) go to state/claude_usage.jsonl with what started

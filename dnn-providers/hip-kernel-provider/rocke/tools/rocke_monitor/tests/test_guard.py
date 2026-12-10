@@ -123,19 +123,24 @@ class TestIncidents(unittest.TestCase):
             )
             self.assertEqual(more["id"], gold["id"])
             self.assertEqual([n for _c, n in more["candidates"]], [10808, 2222, 10909])
-            # The bisect takes the attributable one
+            # The bisect takes the attributable one, and names the folder it writes
+            wrote = []
             with mock.patch.object(
                 guard.gitops, "git", lambda repo, *a: "0" * 40
             ), mock.patch.object(
                 guard.jobs,
                 "start",
-                lambda store, kind, key, script, timeout_min: "job-1",
+                lambda store, kind, key, script, timeout_min, writes: wrote.append(
+                    writes
+                )
+                or "job-1",
             ):
                 self.assertTrue(
                     guard.start_bisect(CFG, st, store)[0].startswith(
                         f"BISECT_START {gold['id']}: 3"
                     )
                 )
+            self.assertEqual(wrote, [[guard.bisect_dir(CFG, gold["id"])]])
             # A sanity green records on the incidents with sanity signals only; the freeze moves, then lifts
             self.assertIsNone(
                 guard.close_incident(store, st, "9" * 40, kind="sanity")

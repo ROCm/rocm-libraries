@@ -465,10 +465,36 @@ KINDS = (
         "a feature is on but not set up: tell the user once, with the fix it names",
     ),
     (
-        r"RETENTION ",
+        r"RETENTION [^:]+: [\d.]+ MB moved to ",
         ROUTINE,
         "retention.rotate",
-        "an old log or state file moved aside",
+        "an old log moved aside",
+    ),
+    (
+        r"RETENTION ",
+        ROUTINE,
+        "retention.trim",
+        "old entries of a kept folder removed",
+    ),
+    (r"UPKEEP_START ", ROUTINE, "upkeep.tick", "the clone's daily upkeep started"),
+    (
+        r"UPKEEP_FAILED ",
+        ACT,
+        "upkeep.tick",
+        "the clone's daily upkeep failed: tell the user, with the job's log (rk jobs ID); it runs again the next day",
+    ),
+    (
+        r"UPKEEP_SHORT ",
+        ACT,
+        "upkeep.tick",
+        "the clone's daily upkeep did not finish: the clone's lock stayed busy at each try (stagings or fetches all "
+        "the while): tell the user",
+    ),
+    (
+        r"UPKEEP_SKIPPED ",
+        ACT,
+        "upkeep.tick",
+        "the clone's light repack did not run for want of free disk: tell the user to free some",
     ),
     (
         r"WORKTREES #\d+: .* made again",

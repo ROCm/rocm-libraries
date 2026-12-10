@@ -325,7 +325,6 @@ HUMAN = (
     ("gpu.remote_dir", f"{RGT}.node.work_folder"),
     ("gpu.remote_python", f"{RGT}.node.python"),
     ("gpu.setup", f"{RGT}.node.setup_command"),
-    ("gpu.clone_url", f"{RGT}.node.clone_url"),
     ("gpu.max_jobs_per_pr", f"{RGT}.jobs_per_review"),
     ("gpu.pending_report_min", f"{RGT}.wait_report_after_minutes"),
     ("gpu.resubmits", f"{RGT}.bad_node_resubmits"),
@@ -342,6 +341,9 @@ WEB_HOST = (
     ("publish.html.user", "username"),
     ("publish.html.site", "site_folder"),
 )
+# The human keys of `advanced` whose layout 2 key is retired: dropped, each note saying why nothing reads it (the
+# deploy schema's x-retired).
+RETIRED = (("gpu.clone_url", f"{RGT}.node.clone_url"),)
 # The web host's keys of `advanced` that layout 2 has no key for: `why_dropped` says where each one goes.
 WEB_HOST_DROPPED = (
     "publish.html.key",
@@ -1604,6 +1606,10 @@ class _Deploy(_Step):
         """The human keys of advanced that keep one value, and the merged keys with a home in layout 2."""
         for old, new in HUMAN:
             self.human_move(old, new)
+        for old, new in RETIRED:
+            self.human_move(
+                old, None, settings_file.retired(self.file_type.load(), new)
+            )
         self.web_host()
         self.node_environment()
         self.prices()

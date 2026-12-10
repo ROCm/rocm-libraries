@@ -104,7 +104,6 @@ class Trees:
         """Each path's text at REV (None when REV has no such file), the blobs the clone lacks fetched first."""
         want = [p for p in dict.fromkeys(paths) if (rev, p) not in self._texts]
         if want:
-            prtree.prefetch(self.repo, rev, want)
             got = gitops.cat_blobs(self.repo, [f"{rev}:{p}" for p in want])
             for p in want:
                 self._texts[(rev, p)] = got.get(f"{rev}:{p}")

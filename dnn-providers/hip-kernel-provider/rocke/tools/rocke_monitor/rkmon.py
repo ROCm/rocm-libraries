@@ -93,9 +93,10 @@ container those run as the write user, through the broker (docker/rk_write.py).
   gh-logins [--side read|write|session] [--json]   which GitHub login each side uses and whether the split is right,
                        probed now (a comment with no body and a branch on a commit that does not exist, each refused
                        either way: 422 may, 403 may not; rkmon_lib/ghlogins.py): exit 1 when the read or the session
-                       login can write, or the write login cannot comment while something that is on writes to GitHub,
-                       or push while something that is on turns auto-merge on or off. --side: that side only (--json:
-                       its probe as JSON; the container's broker runs `--side write` as the write user)
+                       login can write to a public repository, or the write login cannot comment while something that
+                       is on writes to GitHub, or push while something that is on turns auto-merge on or off. --side:
+                       that side only (--json: its probe as JSON; the container's broker runs `--side write` as the
+                       write user)
   pause | resume       pause the monitor and resume it: while paused (OFF) the tick decides nothing and starts nothing
                        new; running jobs finish (the Claude loop checks this every tick)
   stop [--drain [--timeout-minutes N]]   stop the running pieces now: the review driver, the work in flight (the
@@ -470,8 +471,13 @@ container those run as the write user, through the broker (docker/rk_write.py).
   jobs [ID]            list recent jobs, or show one job's log tail
   cleanup [--dry-run] [--all]   what reviews of merged or closed PRs left on disk removed, as each tick does
                        (rkmon_lib/cleanup.py): their worktrees, builds and workers/pr<N> folders, for as many PRs as a
-                       tick takes (cleanup.PER_TICK) unless --all, then the finished jobs and sanity runs older than
-                       the jobs' retention; --dry-run: what it would remove, with nothing removed
+                       tick takes (cleanup.PER_TICK) unless --all, then the kept folders' trims (rkmon_lib/retention.py,
+                       KEPT); --dry-run: what it would remove, with nothing removed
+  upkeep [--deep] [--budget-min N] [--dry-run] [--scheduled]   the clone's upkeep now, as each day's run does
+                       (rkmon_lib/upkeep.py), waiting for the clone's lock: the free-disk floor, then prune and repack;
+                       --deep: the deep run; --budget-min: its limit in minutes (0: none); --dry-run: what it would
+                       remove and run; --scheduled: as the tick's daily job runs it, waiting at most a minute for the
+                       lock
   mirror-report --live-state DIR --mirror DIR [--live-claude DIR] [--json] [--out FILE]   the A/B comparison of a
                        live monitor and its mirror (a monitor beside the live one that sends nothing): each PR reviewed
                        at one head on both sides, its findings, priors, hygiene, Claude's dollars per pass and session
@@ -744,6 +750,7 @@ from rkmon_lib import (
     features,
     followups,
     gh_cap,
+    gh_reads,
     gpu,
     host_keys,
     paths,
@@ -781,6 +788,7 @@ from rkmon_lib import (
     scoreboard,
     spec as spec_mod,
     split,
+    upkeep,
 )  # noqa: E402
 from rkmon_lib.store import stopped  # noqa: E402
 from rkmon_lib.store import drain_stale, draining  # noqa: E402
@@ -891,7 +899,7 @@ def timed(name: str, fn, *a, **kw):
 
 
 def do_poll(cfg: dict, store: Store, st: dict, seed: bool = False) -> list[dict]:
-    prs = timed("search", snapshot.list_prs, cfg)
+    prs = timed("search", snapshot.list_prs, cfg, st)
     prs = timed(
         "scope", snapshot.scope_filter, cfg, prs, st.setdefault("scope_cache", {})
     )
@@ -1350,12 +1358,15 @@ def run_tick(args, cfg, store, t0: float) -> int:
             return 0
         for line in tick_checks(st, store) + ghlogins.tick_lines(cfg, store):
             print(line)
-        d = timed("fingerprint", idle.decide, cfg, st, store, full=args.full)
+        # The fingerprint and the poll share their GitHub answers (rkmon_lib/gh_reads.py).
+        reads = gh_reads.Reads()
+        with gh_reads.scope(reads):
+            d = timed("fingerprint", idle.decide, cfg, st, store, full=args.full)
         if d.idle:
             for line in idle.idle_tick(cfg, st, store, time.monotonic() - t0):
                 print(line)
             return 0
-        rc = full_tick(cfg, store, st)
+        rc = full_tick(cfg, store, st, reads)
         idle.record_full(cfg, store, d, time.monotonic() - t0)
         return rc
 
@@ -1569,11 +1580,15 @@ def tick_dry_run(args, cfg, store) -> int:
     return 0
 
 
-def full_tick(cfg: dict, store: Store, st: dict) -> int:
+def full_tick(
+    cfg: dict, store: Store, st: dict, reads: gh_reads.Reads | None = None
+) -> int:
     """The full tick, under the lock: poll, events, drift, develop issues, queue, plan, guard, merge queue, reviews,
     cleanup, GPU jobs, requests, follow-up scans, history, the model roles, overlaps, the board and the dashboards.
+    READS: the GitHub answers the change fingerprint read, which the poll reuses (gh_reads.scope).
     """
-    events = do_poll(cfg, store, st)
+    with gh_reads.scope(reads or gh_reads.Reads()):
+        events = do_poll(cfg, store, st)
     try:  # what the merge plan said about each PR that just merged, before the queue plans again (scoreboard.py)
         scoreboard.note_landings(st, events, cfg)
     except Exception as exc:  # noqa: BLE001 - advisory: never fail a tick on it
@@ -1700,6 +1715,10 @@ def full_tick(cfg: dict, store: Store, st: dict) -> int:
         if features.on(cfg, "review-drafts") or features.on(cfg, "merge-plan")
         else []
     )
+    try:  # the kept folders stay bounded (rkmon_lib/retention.py, KEPT)
+        cleanup_lines += timed("kept folders", retention.trim_all, cfg, st, store).lines
+    except Exception as exc:  # noqa: BLE001 - advisory: never fail a tick on it
+        cleanup_lines.append(f"(retention: {str(exc)[:160]})")
     try:  # the remote GPU jobs (rkmon_lib/gpu.py): queued, never waited for; a cluster that is down fails no tick
         gpu_lines = (
             timed("gpu", gpu.tick, cfg, st, store)
@@ -1769,6 +1788,10 @@ def full_tick(cfg: dict, store: Store, st: dict) -> int:
         spend_lines += timed("retention", retention.rotate, cfg, store)
     except Exception as exc:  # noqa: BLE001 - advisory: never fail a tick on it
         spend_lines.append(f"(retention: {str(exc)[:160]})")
+    try:  # the clone's daily upkeep (rkmon_lib/upkeep.py)
+        spend_lines += timed("upkeep", upkeep.tick, cfg, st, store)
+    except Exception as exc:  # noqa: BLE001 - as above
+        spend_lines.append(f"(upkeep: not started: {str(exc)[:160]})")
     st["last_tick"] = now()
     st["last_plan"] = plan
     bd = report.board(cfg, st, store, plan, q)
@@ -2318,7 +2341,7 @@ def cmd_jira_account(args, cfg: dict) -> int:
     again = checks.Steps(
         (
             doctor.rk_command("jira-account", "add", "LOGIN", "ACCOUNT"),
-            "again, with LOGIN a GitHub login (letters, digits and hyphens) and ACCOUNT the JIRA account (no spaces)",
+            f"again, with LOGIN a GitHub login ({gh.LOGIN_WORDS}) and ACCOUNT the JIRA account (no spaces)",
         )
     )
     pairs, home = dict(accounts, **{args.login: args.account}), config.home()
@@ -3647,6 +3670,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("cleanup")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--all", action="store_true")
+    p = sub.add_parser("upkeep")
+    p.add_argument("--deep", action="store_true")
+    p.add_argument("--budget-min", type=float)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--scheduled", action="store_true")
     p = sub.add_parser("log", help="add a daily-log entry by hand, e.g. a ticket")
     p.add_argument("type")
     p.add_argument("pr", help="PR number or -")
@@ -5534,18 +5562,30 @@ def _run_command(args, cfg: dict, store) -> int:
         if args.cmd == "cleanup":
             with store.locked(wait=True):
                 st = store.load()
-                for line in cleanup.sweep(
-                    cfg,
-                    st,
-                    store,
-                    pathlib.Path(paths.get(cfg, "working_dir")),
-                    limit=None if args.all else cleanup.PER_TICK,
-                    dry=args.dry_run,
+                for line in (
+                    cleanup.sweep(
+                        cfg,
+                        st,
+                        store,
+                        pathlib.Path(paths.get(cfg, "working_dir")),
+                        limit=None if args.all else cleanup.PER_TICK,
+                        dry=args.dry_run,
+                    )
+                    + retention.trim_all(cfg, st, store, dry=args.dry_run).lines
                 ):
                     print(line)
                 if not args.dry_run:
                     store.save(st)
             return 0
+        if args.cmd == "upkeep":
+            return upkeep.command(
+                cfg,
+                store,
+                deep=args.deep,
+                budget_min=args.budget_min,
+                dry=args.dry_run,
+                scheduled=args.scheduled,
+            )
         if args.cmd in ("log", "save"):
             with store.locked(wait=True):
                 pr = None if args.pr == "-" else int(args.pr.lstrip("#"))

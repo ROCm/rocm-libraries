@@ -1523,7 +1523,7 @@ def issue_relabel(
         lab[breakage.RED if kind == breakage.STABILITY else breakage.STABILITY],
     )
     problems = []
-    if assign is not None and not breakage.LOGIN.fullmatch(assign.lstrip("@")):
+    if assign is not None and not gh.LOGIN.fullmatch(assign.lstrip("@")):
         problems.append(f"--assign {assign!r} is not a GitHub login")
     if store.ledger_has("issue-relabel", n, kind):
         problems.append(f"#{n} was already relabelled {target}")

@@ -20,7 +20,7 @@ follows and the registry's rules:
   only on those (but the updates section's, which no profile has), once each, and passes once they are filled in,
   the checks across keys included; each profile's values in the file it writes;
 - the updates section: in no profile; the section command prints it as the every-key text has it, which, pasted into
-  each profile's file with its placeholders filled in, passes; 116 deploy keys, 114 of them in the every-key text,
+  each profile's file with its placeholders filled in, passes; 117 deploy keys, 115 of them in the every-key text,
   and 21 build keys;
 - a binding pasted into model_bindings as the template gives it, its name a placeholder too, one row for each key;
 - in the every-key text, the model bindings' three forms, a price's entry and the team dashboard's serve block,
@@ -124,6 +124,7 @@ KEYS = {
         "monitor.tick_interval_minutes",
         "monitor.full_tick_max_interval_minutes",
         "monitor.parallel_builds",
+        "monitor.time_zone",
         f"{RA}.enabled",
         f"{RA}.mode",
         f"{RA}.automated_reviewer_name",
@@ -164,7 +165,6 @@ KEYS = {
         f"{RGT}.node.python",
         f"{RGT}.node.setup_command",
         f"{RGT}.node.environment",
-        f"{RGT}.node.clone_url",
         f"{RGT}.jobs_per_review",
         f"{RGT}.wait_report_after_minutes",
         f"{RGT}.bad_node_resubmits",
@@ -295,7 +295,6 @@ PRIVATE = {
         f"{RGT}.node.python",
         f"{RGT}.node.setup_command",
         f"{RGT}.node.environment",
-        f"{RGT}.node.clone_url",
         f"{RA}.spend.usd_per_million_tokens",
         f"{DG}.issue_repository",
         f"{DG}.ci_red_label",
@@ -1097,7 +1096,6 @@ class TestTheSchemas(unittest.TestCase):
                 "setup_command",
                 "environment.*",
                 "environment names",
-                "clone_url",
             ],
         )
         self.assertEqual((looser, stricter), (set(), set()))

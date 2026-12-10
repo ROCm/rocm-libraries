@@ -126,9 +126,6 @@ class TestNames(unittest.TestCase):
             self.assertIsNone(ci_scope.read_facts(cfg, 7, "b" * 40))
             p.write_text("not json")
             self.assertIsNone(ci_scope.read_facts(cfg, 7, "a" * 40))
-            self.assertEqual(
-                ci_scope.cache_dir(cfg), str(pathlib.Path(d, "cache", "ci_scope"))
-            )
 
 
 class TestReach(unittest.TestCase):
@@ -222,24 +219,20 @@ class TestLogs(unittest.TestCase):
             return self.LOG
 
         with tempfile.TemporaryDirectory() as d, mock.patch.object(
-            ci_scope.gh, "raw", raw
+            ci_scope.job_logs.gh, "raw", raw
         ):
-            old = pathlib.Path(d, "5.json")
-            old.write_text('{"ran": ["stale"]}')
-            past = time.time() - (ci_scope.CACHE_DAYS + 1) * 86400
-            os.utime(old, (past, past))
-            names = ci_scope.LogNames({"repo": "o/r"}, d)
-            self.assertFalse(old.exists())  # kept longer than CACHE_DAYS: removed
+            cfg = {"repo": "o/r", "paths": {"working_dir": d}}
+            names = ci_scope.LogNames(cfg)
             self.assertEqual(names(job("a", 7)), ["kit_gpu", "kit_unit"])
             self.assertEqual(names(job("a", 7)), ["kit_gpu", "kit_unit"])
             self.assertEqual(asked, ["repos/o/r/actions/jobs/7/logs"])
-            again = ci_scope.LogNames({"repo": "o/r"}, d)
+            again = ci_scope.LogNames(cfg)
             self.assertEqual(
                 again(job("a", 7)), ["kit_gpu", "kit_unit"]
-            )  # from the cache folder
+            )  # the log rkmon_lib/job_logs.py kept
             self.assertEqual(len(asked), 1)
             self.assertIsNone(again(job("b", 9)))
-            self.assertEqual((again.failed, again.read), (1, 0))
+            self.assertEqual((again.failed, again.read), (1, 1))  # job 7's from disk
             self.assertIsNone(again(dict(job("c"), url="")))  # no job id
 
 
@@ -455,7 +448,7 @@ class TestTool(unittest.TestCase):
                 "--rocke-path",
                 K,
             ]
-            args += ["--json", str(facts), "--cache", str(pathlib.Path(d, "cache"))]
+            args += ["--json", str(facts)]
             code = tool.main(args + (["--reviewed", reviewed] if reviewed else []))
             written = json.loads(facts.read_text()) if facts.exists() else None
         return code, out.getvalue().splitlines(), written

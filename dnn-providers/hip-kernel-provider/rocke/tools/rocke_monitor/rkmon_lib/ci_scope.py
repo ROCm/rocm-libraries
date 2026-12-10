@@ -39,8 +39,8 @@ before the CI at its head finished, once it has, and reads the jobs the light wa
 run (`pending`): the test jobs, and the required checks, whose latest attempt has not completed.
 
 A log's CTest entries are those shard_times.entry_times reads in it: each entry a result line (`k/m Test #N: NAME ...
-sec`) finishes, and each a `Start N: NAME` line starts; LogNames keeps each job's in a cache folder (a completed job's
-log does not change), a file per job, CACHE_DAYS at most. GETs only.
+sec`) finishes, and each a `Start N: NAME` line starts; LogNames reads each job's log through rkmon_lib/job_logs.py,
+which keeps a completed job's log. GETs only.
 """
 
 from __future__ import annotations
@@ -48,14 +48,12 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-import time
 from typing import Callable
 
-from . import ci_runs, gh, gitops, known_infra, paths, registry, shard_times
+from . import ci_runs, gh, gitops, job_logs, known_infra, paths, registry, shard_times
 from .pr_lines import CXX, CXX_EXT, CXX_INCLUDE
 
 LOGS_READ = 3  # test jobs' logs read at most, per head, until one runs an entry of the watched folder
-CACHE_DAYS = 14
 FACTS = "ci_scope.json"  # the checks' facts (tools/ci_scope.py --json), in the review's checks folder
 SHARED_MAX = 80  # shared changed files whose includers are looked for
 VIA_SHOWN = 3  # the files shown for one arch
@@ -91,11 +89,6 @@ def read_facts(cfg: dict, n: int, head: str) -> dict | None:
     except (OSError, ValueError):
         return None
     return d if isinstance(d, dict) and d.get("head") == head else None
-
-
-def cache_dir(cfg: dict) -> str:
-    """The folder LogNames keeps the job logs' CTest entries in: the monitor's cache's ci_scope."""
-    return str(pathlib.Path(paths.get(cfg, "cache"), "ci_scope"))
 
 
 def ran(run: dict) -> bool:
@@ -177,7 +170,7 @@ def includers(
 ) -> dict[str, list[str]]:
     """{shared file: the files under SCOPE that include it (C and C++: an #include whose path is the file's path's
     end) or import it (Python: an import line that names its module, module_name)}, from one `git grep` of REPO's
-    working tree, or of its tree at REV (whose code files' blobs the clone must have: prtree.prefetch), through
+    working tree, or of its tree at REV (whose code files' blobs the clone must have: gitops.prefetch), through
     gitops.grep_lines.
     """
     cxx: dict[str, list[str]] = {}
@@ -260,22 +253,13 @@ def registered_names(entries) -> set[str]:
 
 
 class LogNames:
-    """The CTest entries each job's log runs (ctest_names), read once per job: kept in the cache folder CACHE (a
-    file per job) when it is given. A log that is not read gives None (`failed` counts it).
+    """The CTest entries each job's log runs (ctest_names), once per job; each log read through rkmon_lib/job_logs.py.
+    A log that is not read gives None (`failed` counts it); `read` counts the logs read.
     """
 
-    def __init__(self, cfg: dict, cache: str | None = None):
-        self.cfg, self.cache, self.failed, self.read = cfg, cache, 0, 0
+    def __init__(self, cfg: dict):
+        self.cfg, self.failed, self.read = cfg, 0, 0
         self._got: dict[int, list[str] | None] = {}
-        if cache:
-            pathlib.Path(cache).mkdir(parents=True, exist_ok=True)
-            cut = time.time() - CACHE_DAYS * 86400
-            for f in pathlib.Path(cache).glob("*.json"):
-                try:
-                    if f.stat().st_mtime < cut:
-                        f.unlink()
-                except OSError:
-                    pass
 
     def __call__(self, run: dict) -> list[str] | None:
         job = known_infra.job_id(run)
@@ -283,28 +267,14 @@ class LogNames:
             return None
         if job in self._got:
             return self._got[job]
-        f = pathlib.Path(self.cache, f"{job}.json") if self.cache else None
-        if f is not None and f.is_file():
-            try:
-                self._got[job] = json.loads(f.read_text(encoding="utf-8"))["ran"]
-                return self._got[job]
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
         try:
-            names = ctest_names(
-                gh.raw(f"repos/{self.cfg['repo']}/actions/jobs/{job}/logs")
-            )
+            names = ctest_names(job_logs.read(self.cfg, job, job_logs.finished(run)))
         except gh.GhError:
             self.failed += 1
             self._got[job] = None
             return None
         self.read += 1
         self._got[job] = names
-        if f is not None:
-            try:
-                f.write_text(json.dumps({"ran": names}), encoding="utf-8")
-            except OSError:
-                pass
         return names
 
 
@@ -472,7 +442,7 @@ def items_at(
         last,
         test_pattern(cfg),
         registered=set(facts.get("registered") or []),
-        names=names or LogNames(cfg, cache_dir(cfg)),
+        names=names or LogNames(cfg),
         ci_change=bool(facts.get("ci_change")),
         reached=facts.get("reach") or {},
         prefer=own_names(K),

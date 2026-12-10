@@ -90,7 +90,12 @@ class TestBaseBranch(unittest.TestCase):
         )
 
     def test_github_reads_use_it(self):
-        with mock.patch.object(snapshot.gh, "rest", return_value=[]) as rest:
+        def answer(
+            path, *_a, **_k
+        ):  # GitHub's answer: an object for the runs, a list for the rules
+            return {} if "/actions/runs?" in path else []
+
+        with mock.patch.object(snapshot.gh, "rest", side_effect=answer) as rest:
             snapshot.required_contexts(self.cfg)
             snapshot.watched_runs(
                 dict(self.cfg, develop_watched_workflows=[]), "a" * 40

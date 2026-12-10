@@ -502,6 +502,7 @@ class TestPackage(unittest.TestCase):
                 ("+", "monitor.tick_interval_minutes", NEW_CONTAINER),
                 ("+", "monitor.full_tick_max_interval_minutes", NO_RESTART),
                 ("+", "monitor.parallel_builds", NEW_CONTAINER),
+                ("+", "monitor.time_zone", NO_RESTART),
             ],
         )
 
@@ -514,6 +515,7 @@ class TestPackage(unittest.TestCase):
                 ("-", "monitor.tick_interval_minutes", NEW_CONTAINER),
                 ("-", "monitor.full_tick_max_interval_minutes", NO_RESTART),
                 ("-", "monitor.parallel_builds", NEW_CONTAINER),
+                ("-", "monitor.time_zone", NO_RESTART),
             ],
         )
 

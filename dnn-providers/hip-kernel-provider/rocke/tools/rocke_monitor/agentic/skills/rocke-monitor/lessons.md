@@ -9,7 +9,7 @@ One source of truth for what this pipeline has learned, so no agent repeats a kn
 fact.
 
 **Who reads what.** The qwen worker reads only the review book; its §11 mirrors the Worker section (rule text, same
-IDs). Verifiers read Verifiers and Domain facts before every draft (their team member file says so). The orchestrator
+IDs). Verifiers read Verifiers and Domain facts before every draft (their agent's file has them). The orchestrator
 reads all of it at session start, on `resume`, and before every verifier brief.
 
 **Format.** `L-NNN · rule · enforcement`: the rule in the present tense, then how a tool enforces it, when one does (a

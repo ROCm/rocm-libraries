@@ -57,6 +57,27 @@ class TestTable(unittest.TestCase):
         )
 
 
+class TestZoneData(unittest.TestCase):
+    def test_rk_doctor_checks_that_this_machine_knows_the_time_zones(self):
+        """The row passes where Python resolves the example zone (here, and in the image), and is advice naming
+        what it blocks where it does not (an image whose base dropped tzdata)."""
+        c = doctor.zone_data_check()
+        self.assertEqual((c.name, c.status), ("time zone data (tzdata)", "PASS"))
+        from rkmon_lib import schedule
+
+        with mock.patch.object(
+            schedule.zoneinfo, "ZoneInfo", side_effect=OSError("no data")
+        ), mock.patch.object(doctor, "run", return_value=(127, "")), mock.patch.object(
+            doctor, "claude_code", lambda *a, **k: ("", "unknown")
+        ):
+            c = {r.name: r for r in doctor.prerequisites(None)}[
+                "time zone data (tzdata)"
+            ]
+        self.assertEqual(c.status, "WARN")
+        self.assertIn("Europe/Berlin is no time zone this machine knows", c.found)
+        self.assertIn("it runs on UTC", c.found)
+
+
 class TestReport(unittest.TestCase):
     def test_rk_doctor_prints_its_rows_as_checks_render_does_then_the_counts(self):
         again = doctor.check_again({})

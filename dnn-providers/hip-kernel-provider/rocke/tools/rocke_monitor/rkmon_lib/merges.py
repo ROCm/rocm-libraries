@@ -4,8 +4,10 @@
 the dashboard's tile and chart and the board's merge-queue row.
 
 Two sources, each PR counted once:
-- GitHub, read-only: the weekly report's scoped search (`stats._scoped`: the monitor's rocKE scope rules), for the last
-  `DAYS` days, at most hourly, into st["merges_daily"]. A PR's day is its mergedAt.
+- GitHub, read-only: the weekly report's scoped search (`stats._scoped`: the monitor's rocKE scope rules), at most
+  hourly, into st["merges_daily"]: the days since the last read (one day back, for a merge GitHub's search had not
+  indexed yet), and the last `DAYS` days in full once a day (FULL_EVERY_H), which drops a PR that has left the scope
+  since. A PR's day is its mergedAt.
 - The daily log's `merged` entries: the monitor's own record of each tracked PR merging, so a merge counts at once
   between two GitHub reads. A PR the GitHub read already has keeps GitHub's day.
 Merges into another PR's branch (stacked PRs) are not merges into develop and are not counted: the daily log records
@@ -20,12 +22,15 @@ from .store import minutes_since, now
 
 DAYS = 14
 MAX_AGE_MIN = 60  # GitHub is read again at most this often
+FULL_EVERY_H = 24  # the last DAYS days are read in full this often; the reads between take the days since the last
 
 
 def refresh(
     cfg: dict, st: dict, days: int = DAYS, max_age_min: int = MAX_AGE_MIN
 ) -> bool:
-    """Re-read the last `days` days of rocKE merges into develop from GitHub, at most every `max_age_min` minutes."""
+    """Read the rocKE merges into develop of the last `days` days from GitHub, at most every `max_age_min` minutes: in
+    full every FULL_EVERY_H hours, else from the day before the last read on, added to the days already read.
+    """
     cache = st.get("merges_daily") or {}
     if (
         cache.get("at")
@@ -35,18 +40,32 @@ def refresh(
         return False
     from . import stats
 
+    today = dt.datetime.now(dt.timezone.utc).date()
+    first = today - dt.timedelta(days=days - 1)
+    full = (
+        not cache.get("full_at")
+        or minutes_since(cache["full_at"]) >= FULL_EVERY_H * 60
+        or cache.get("days", 0) < days
+    )
     since = (
-        dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=days - 1)
-    ).isoformat()
+        first
+        if full
+        else max(first, dt.date.fromisoformat(cache["at"][:10]) - dt.timedelta(days=1))
+    )
     found = stats._scoped(
-        cfg, st, f"is:merged base:{config.base_branch(cfg)} merged:>={since}"
+        cfg,
+        st,
+        f"is:merged base:{config.base_branch(cfg)} merged:>={since.isoformat()}",
+    )
+    prs = {} if full else dict(cache.get("prs") or {})
+    prs.update(
+        (str(p["number"]), p["mergedAt"][:10]) for p in found if p.get("mergedAt")
     )
     st["merges_daily"] = {
         "at": now(),
+        "full_at": now() if full else cache["full_at"],
         "days": days,
-        "prs": {
-            str(p["number"]): p["mergedAt"][:10] for p in found if p.get("mergedAt")
-        },
+        "prs": {n: d for n, d in prs.items() if d >= first.isoformat()},
     }
     return True
 

@@ -2392,6 +2392,37 @@ class TestValidate(Files):
                     self.rows(changed(changes)), [(row[0], Status.FAIL, row[1], row[2])]
                 )
 
+    def test_a_retired_key_is_a_warn_not_a_fail(self):
+        # Nothing reads a retired key, so a file that still has it works: one WARN row says why, and to delete it.
+        w = self.where
+        retiring = FileType(
+            "sample_settings",
+            2,
+            schema(
+                **{"x-retired": {"host.swap": "the host's swap is the machine's own"}}
+            ),
+        )
+        rows = self.rows(changed({"host.swap": 4}), retiring)
+        self.assertEqual(
+            rows,
+            [
+                (
+                    "settings",
+                    Status.PASS,
+                    "every key fits the sample settings schema, and no <...> is left",
+                    None,
+                ),
+                (
+                    "host.swap",
+                    Status.WARN,
+                    "no longer used, as the host's swap is the machine's own: nothing reads it",
+                    f"delete host.swap from {w}",
+                ),
+            ],
+        )
+        # Without x-retired, the same key is unknown: a FAIL.
+        self.assertEqual(self.rows(changed({"host.swap": 4}))[0][1], Status.FAIL)
+
     def test_missing_keys(self):
         w = self.where
         for changes, rows in (
@@ -3514,6 +3545,25 @@ class TestFileType(Files):
             "bindings (propertyNames): x-tempate is no keyword of a schema; did you mean x-template?",
         )
 
+    def test_retired_keys_the_schema_refuses(self):
+        for retired, words in (
+            (
+                ["host.swap"],
+                "x-retired maps each retired key, dotted, to why nothing reads it",
+            ),
+            (
+                {"host.swap": " "},
+                "x-retired: host.swap needs why nothing reads it, in words",
+            ),
+            (
+                {"host.cpus": "gone"},
+                "x-retired: host.cpus is still a key of the schema",
+            ),
+        ):
+            with self.subTest(retired=retired), self.assertRaises(ValueError) as cm:
+                FileType("sample_settings", 2, schema(**{"x-retired": retired})).load()
+            self.assertEqual(str(cm.exception), words)
+
     def test_the_registrys_keywords_are_known(self):
         data = schema()
         data["properties"]["host"]["x-applies"] = "restart"
@@ -3530,7 +3580,7 @@ class TestFileType(Files):
         named = set(re.findall(r"[\"'](x-[a-z-]+)[\"']", source))
         known = set(settings_file.KEYWORDS) | set(settings_file.REGISTRY_KEYWORDS)
         self.assertEqual(named - known, set())
-        self.assertEqual(len(settings_file.KEYWORDS), 13)
+        self.assertEqual(len(settings_file.KEYWORDS), 14)
         for keyword in settings_file.KEYWORDS:
             self.assertGreater(source.count(f'"{keyword}"'), 1, keyword)
 

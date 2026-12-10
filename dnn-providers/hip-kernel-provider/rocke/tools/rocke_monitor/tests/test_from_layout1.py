@@ -1452,10 +1452,6 @@ class TestMoves(unittest.TestCase):
             "gpu.remote_dir": ("work", "work"),
             "gpu.remote_python": ("/usr/bin/python3", "/usr/bin/python3"),
             "gpu.setup": ('"source env.sh"', "source env.sh"),
-            "gpu.clone_url": (
-                "https://example.com/my-org/my-repo.git",
-                "https://example.com/my-org/my-repo.git",
-            ),
             "gpu.max_jobs_per_pr": ("3", 3),
             "gpu.pending_report_min": ("120", 120),
             "gpu.resubmits": ("2", 2),
@@ -1483,6 +1479,21 @@ class TestMoves(unittest.TestCase):
                 values, notes = upgraded(nested(f"advanced.{old}", text))
                 self.assertEqual(at(values, moves[old]), value)
                 self.assertIn(f"advanced.{old} is now {moves[old]}", notes)
+
+    def test_a_human_key_whose_layout_2_key_is_retired_is_dropped_with_why(self):
+        # Nothing reads the GPU jobs' clone address: layout 2 retired it, and the note says why, from the schema.
+        values, notes = upgraded(
+            nested("advanced.gpu.clone_url", "https://example.com/my-org/my-repo.git")
+        )
+        self.assertIs(at(values, f"{RGT}.node"), GONE)
+        why = settings_file.retired(file_types.DEPLOY.load(), f"{RGT}.node.clone_url")
+        self.assertTrue(why)
+        self.assertEqual(
+            on(notes, "advanced"),
+            [
+                f'advanced.gpu.clone_url "https://example.com/my-org/my-repo.git": dropped, as {why}'
+            ],
+        )
 
     def test_the_human_keys_at_the_packages_values_are_counted(self):
         # Layout 2 writes the same values, so nothing is lost.

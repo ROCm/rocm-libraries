@@ -267,14 +267,14 @@ class TestOneHome(unittest.TestCase):
             ("17", "codec_suite", "Failed", "2.50"),
         )
 
-    def test_a_job_s_log_is_read_through_ci_runs(self):
+    def test_a_job_s_log_is_read_through_job_logs(self):
         with mock.patch.object(
-            shard_times.ci_runs, "job_text", return_value="the log"
+            shard_times.job_logs, "read", return_value="the log"
         ) as text, mock.patch.object(
             shard_times.gh, "raw", side_effect=gh.GhError("read another way")
         ):
-            self.assertEqual(shard_times.Reader(CFG).log(5), "the log")
-        text.assert_called_once_with(CFG, 5)
+            self.assertEqual(shard_times.Reader(CFG).log(5, True), "the log")
+        text.assert_called_once_with(CFG, 5, True)
 
 
 if __name__ == "__main__":

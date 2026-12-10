@@ -16,7 +16,7 @@ over its ssh connection (gpu.stage_script), which holds:
   tree instead, and the file `whole` says so. Neither, for a develop job.
 
 The commits are fetched first when the clone lacks them (the PR's head ref, the base branch, then each by its SHA),
-and the blobs the archives read, in one request each (prtree.prefetch): the clone is a partial one. Paths are taken
+and the blobs the archives read, in one request each (gitops.prefetch): the clone is a partial one. Paths are taken
 as they are (GIT_LITERAL_PATHSPECS); a folder of PATHS a tree does not have is left out.
 
 `main(argv)`: tools/gpu_pack.py, which the staging job runs. It prints "MODE <mode>", or "STAGE_FAIL <why>" (exit 1),
@@ -33,7 +33,7 @@ import sys
 import tarfile
 import tempfile
 
-from . import gitops, prtree
+from . import gitops
 
 MODES = ("merge", "head", "develop")
 MAX_LISTED = (
@@ -99,7 +99,7 @@ def _archive(repo: str, rev: str, paths: list[str], dest: pathlib.Path) -> None:
     if not paths:
         with tarfile.open(dest, "w:gz"):
             return
-    prtree.prefetch(repo, rev, paths)
+    gitops.prefetch(repo, rev, paths)
     # --worktree-attributes: the attributes of the clone's work tree, which has none (no checkout); without it, git
     # takes the tree's own .gitattributes, and their export-ignore and export-subst would change the files sent.
     with open(dest, "wb") as fh:

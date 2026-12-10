@@ -1336,7 +1336,7 @@ class TestReadyEarly(unittest.TestCase):
         ), mock.patch.object(
             queue, "pr_hotspots", lambda cfg, r: r["files_cache"]
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(
@@ -1730,7 +1730,7 @@ class TestQueue(unittest.TestCase):
         ), mock.patch.object(
             queue, "ensure_pr_ref", lambda cfg, r: f"refs/remotes/origin/pr{r['n']}"
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(
@@ -1783,7 +1783,7 @@ class TestQueue(unittest.TestCase):
         ), mock.patch.object(
             queue, "pr_hotspots", lambda cfg, r: r["files_cache"]
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(
@@ -1840,7 +1840,7 @@ class TestQueue(unittest.TestCase):
         ), mock.patch.object(
             queue, "ensure_pr_ref", lambda cfg, r: f"refs/remotes/origin/pr{r['n']}"
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(
@@ -1925,7 +1925,7 @@ class TestQueue(unittest.TestCase):
         ), mock.patch.object(
             queue, "ensure_pr_ref", lambda cfg, r: f"refs/remotes/origin/pr{r['n']}"
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(
@@ -1963,7 +1963,7 @@ class TestQueue(unittest.TestCase):
         ), mock.patch.object(
             queue, "pr_hotspots", lambda cfg, r: r["files_cache"]
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(

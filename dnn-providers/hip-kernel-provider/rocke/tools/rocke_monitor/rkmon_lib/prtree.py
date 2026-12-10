@@ -183,29 +183,6 @@ def present(repo: str, rev: str, paths: list[str]) -> list[str]:
     return [p for p in paths if p.rstrip("/") in have]
 
 
-def blobs(repo: str, rev: str, paths: list[str]) -> list[str]:
-    """The ids of the blobs under `paths` (files or directories) at `rev`, read from its trees alone: no blob is
-    fetched. No path, no blob."""
-    if not paths:
-        return []
-    listing = gitops.git(
-        repo,
-        "ls-tree",
-        "-r",
-        "-z",
-        rev,
-        "--",
-        *paths,
-        lazy=False,
-        errors="surrogateescape",  # file names need not be UTF-8
-    )
-    return [
-        e.split("\t", 1)[0].split()[2]
-        for e in listing.split("\0")
-        if e and e.split()[1:2] == ["blob"]
-    ]
-
-
 def diff_blobs(repo: str, a: str, b: str, paths: list[str] | None = None) -> list[str]:
     """The ids of the blobs on both sides of each file `b` adds, changes or deletes against `a` (under `paths`, else in
     the whole tree), read from the trees alone: what a diff of the two reads, its rename detection included.
@@ -236,79 +213,6 @@ def diff_blobs(repo: str, a: str, b: str, paths: list[str] | None = None) -> lis
     return ids
 
 
-def missing(repo: str, ids) -> list[str]:
-    """The blobs of `ids` the partial clone lacks, read without fetching anything. GitError when git cannot tell."""
-    want = sorted(set(ids))
-    if not want:
-        return []
-    p = subprocess.run(
-        ["git", "-C", repo, "cat-file", "--batch-check"],
-        input="\n".join(want) + "\n",
-        capture_output=True,
-        text=True,
-        env={**os.environ, **gitops.NO_LAZY_FETCH},
-        timeout=120,
-    )
-    if p.returncode:
-        raise gitops.GitError(f"git cat-file --batch-check: {p.stderr.strip()[:300]}")
-    return [ln.split()[0] for ln in p.stdout.splitlines() if ln.endswith(" missing")]
-
-
-def missing_blobs(repo: str, rev: str, paths: list[str]) -> list[str]:
-    """The blobs of `paths` at `rev` the partial clone lacks (read without fetching anything)."""
-    return missing(repo, blobs(repo, rev, paths))
-
-
-def fetch(repo: str, ids, timeout: float = 600) -> list[str]:
-    """Fetch the blobs of `ids` the partial clone lacks, in one request, holding the clone's lock; the ones still
-    missing after it. Where lazy fetches are off (gitops.lazy_fetch_off: a PR runner's slot) nothing is fetched: all
-    the missing ones. GitError when git cannot fetch."""
-    want = missing(repo, ids)
-    if not want or gitops.lazy_fetch_off():
-        return want
-    with gitops.clone_lock(repo):
-        p = subprocess.run(
-            [
-                "git",
-                "-C",
-                repo,
-                "-c",
-                "fetch.negotiationAlgorithm=noop",
-                "fetch",
-                "-q",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--recurse-submodules=no",
-                "--filter=blob:none",
-                "--stdin",
-                "origin",
-            ],
-            input="\n".join(want) + "\n",
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    if p.returncode:
-        raise gitops.GitError(
-            f"git fetch of {len(want)} blob(s): {p.stderr.strip()[:300]}"
-        )
-    return missing(repo, want)
-
-
-def prefetch(repo: str, rev: str, paths: list[str], timeout: float = 600) -> int:
-    """Fetch the blobs of `paths` at `rev` the partial clone lacks in one request (`fetch`), so `git archive` reads
-    them locally instead of asking GitHub for one blob after another (slow under load). Best effort: on any failure
-    the archive fetches what it needs itself, where lazy fetches are on. How many were missing.
-    """
-    try:
-        want = missing_blobs(repo, rev, paths)
-        if want:
-            fetch(repo, want, timeout)
-        return len(want)
-    except (gitops.GitError, OSError, subprocess.SubprocessError, IndexError):
-        return 0
-
-
 FETCH_HELP = (
     "fetch the blobs of the clone the check reads, then stop: the monitor runs it before the check's job runs in a PR "
     "runner's slot, where git fetches nothing"
@@ -319,7 +223,7 @@ def fetch_main(repo: str, need) -> int:
     """A check's `--fetch`: the blobs `need()` lists fetched into the clone (`fetch`). Prints nothing and exits 0 when
     the clone has them all; else a line that says what it lacks, and exit 1."""
     try:
-        left = fetch(repo, need())
+        left = gitops.fetch_blobs(repo, need())
     except (
         NotRun,
         RuntimeError,
@@ -354,7 +258,7 @@ def extract(
 
     into.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    prefetch(repo, rev, paths, timeout=max(10.0, timeout * 0.6))
+    gitops.prefetch(repo, rev, paths, timeout=max(10.0, timeout * 0.6))
     timeout = max(10.0, timeout - (time.monotonic() - t0))
     tar = into / ".rkmon_archive.tar"
     try:

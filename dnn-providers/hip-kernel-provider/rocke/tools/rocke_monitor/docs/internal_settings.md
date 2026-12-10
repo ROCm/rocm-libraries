@@ -82,7 +82,7 @@ Values every deployment shares and no person sets, each in `config.defaults.json
 | `claude.effort` | Claude's base effort: low, medium, high, xhigh or max. A Claude role with no key of its own in effort takes it. Default: "high". |
 | `claude.auto_compact_window` | The tokens of context at which the orchestrator's session compacts itself (Claude Code's autoCompactWindow setting; the session runs on a 1M-context model): a whole number within config.COMPACT_RANGE. In the container, rk orchestrate writes it into the Claude workspace's .claude/settings.json as the session starts, the settings the session loads; the review agents keep their own window (their agent files). Default: 300000. |
 | `claude.prompt_cache_ttl` | How long the orchestrator's session keeps its prompt cache: 5m or 1h (Claude Code's promptCacheTtl setting). An hour lets the cache last through the minutes between ticks. In the container, rk orchestrate writes it into the session's .claude/settings.json beside autoCompactWindow. Default: "1h". |
-| `claude.subagent_prompt_cache_ttl` | How long the session's subagents (the verifier, the code quality reviewer) keep their prompt cache: 5m or 1h (Claude Code's subagentPromptCacheTtl setting). A subagent's turns run back to back; the hour-long cache is the orchestrator session's. Written beside promptCacheTtl. Default: "5m". |
+| `claude.subagent_prompt_cache_ttl` | How long the session's subagents (the verifier, the code quality reviewer) keep their prompt cache: 5m or 1h (Claude Code's subagentPromptCacheTtl setting). Their instructions are a long text that is the same for every review, and reviews come more often than once an hour: an hour-long cache costs more to write once and is read by the reviews that follow, where 5m writes it again for most reviews. Written beside promptCacheTtl. Default: "1h". |
 | `weekly_report.weekday` | The weekday (0 = Monday) after which last week's report is written. Default: 0. |
 | `weekly_report.hour_utc` | The hour (UTC) on that weekday after which the report is written. Default: 14. |
 | `weekly_report.friction_window_h` | Hours around an event the report looks at for friction. Default: 6. |
@@ -161,8 +161,15 @@ Values every deployment shares and no person sets, each in `config.defaults.json
 | `ramdisk.build_estimate_gib` | How much of the RAM disk a build takes, in GiB, before the monitor has measured one; the sizes it measures then replace it (rkmon_lib/ramdisk.py, SEED_GB). Default: 2. |
 | `gh.probe_issue` | The issue or PR of \<ROCKE_REPO> the logins' check comments on with an empty body, which GitHub refuses either way (nothing is made): 422 when the login may comment, 403 when it may not. Its other probe, a branch on a commit that does not exist, asks the same of a push and needs no issue. Default: 1. |
 | `retention.log_max_mb` | The size past which each full tick moves an append-only state log (the journal, the .jsonl logs and web.log: rkmon_lib/retention.py, LOGS) to \<name>.1; the readers read both. Default: 20. |
-| `retention.job_days` | Days after which a job folder goes: a finished job's, and one with no exit code that nothing names and whose process is gone. Default: 7. |
+| `retention.job_days` | Days after which a job folder goes: a finished job's, and one with no exit code that nothing names and whose process is gone; a develop sanity run's outputs too. Default: 7. |
 | `retention.kept_reviews_h` | Hours the disk copy of a finished review's directory (\<WORKING_DIR>/kept_reviews, rkmon_lib/review_keep.py) stays once nothing in it changed; a review in flight is always kept. Default: 24. |
+| `retention.job_logs_days` | Days a finished CI job's log stays in \<WORKING_DIR>/cache/job_logs (rkmon_lib/job_logs.py), where every reader of it reads it instead of downloading it again. Default: 14. |
+| `retention.job_logs_max_mb` | The most megabytes the kept CI job logs (\<WORKING_DIR>/cache/job_logs, gzip) take; past it the oldest go. Default: 4000. |
+| `upkeep.time` | The time of day, HH:MM in the monitor's time zone (monitor.time_zone), the clone upkeep runs each day. Default: "03:00". |
+| `upkeep.budget_min` | The most minutes a scheduled clone upkeep runs; a step still running then is stopped, and the next run goes on from there. Default: 60. |
+| `upkeep.deep_days` | Days between the deep runs of the clone upkeep, which pack the clone's unreachable objects apart and drop them once older than upkeep.grace_h; the other days' runs are light. Default: 7. |
+| `upkeep.grace_h` | Hours an object nothing reaches stays in the clone before the upkeep drops it, so a command that is writing it keeps it. Default: 24. |
+| `upkeep.min_free_gb` | The free disk, in GB, under which the upkeep removes the oldest entries of the kept folders until there is this much (never one under an hour old), short of which plus the clone's packs and a tenth more it skips a deep run, and short of which plus the packs a light run would rewrite it skips that run's repack. Default: 20. |
 | `update.drain_timeout_min` | The most minutes a drain waits for the work in flight to finish, unless its --timeout-minutes sets the wait: rk drain's, which an apply and a rollback run, as the host's stop --drain does, and rk stop --drain's. Default: 60. |
 | `update.poll_s` | Seconds between two looks at the work in flight while a drain waits for it: rk drain's, which an apply and a rollback run, as the host's stop --drain does, and rk stop --drain's. Default: 20. |
 
@@ -295,7 +302,7 @@ The parts of the configuration the keys above are in.
 | `ramdisk` | Optional: a tmpfs for the reviews' short-lived files (rkmon_lib/ramdisk.py): each PR's worktrees and builds, and paths.tmp (the review directories, the checks' and the review tools' TMPDIR). Never the clone, state/, the logs, the saved probes, the posts or the caches. A finished review's worktrees and builds leave it at once. |
 | `remote_gpu_tests` | Remote GPU tests: what the monitor records for the GPU cluster. |
 | `resources` | The container's share of this machine: its CPUs and its memory limit, from host.resources in the deploy settings file, and the memory the work needs beside the RAM disk. |
-| `retention` | How the state folder stays bounded (rkmon_lib/retention.py): log rotation, job folder pruning and the kept review copies. The ledger, actions.jsonl, is never rotated. |
+| `retention` | How the monitor's logs and the folders it keeps stay bounded (rkmon_lib/retention.py): log rotation and the kept folders' trims. The ledger, actions.jsonl, is never rotated. |
 | `reviews` | Reviews: what the monitor records about the reviews it posts. |
 | `scoreboard` | The admin dashboard's scoreboard (rk scoreboard): how far back each tick looks, how its rules attribute a conflict or an alert to a landing, and the git time a tick may spend. |
 | `standby` | Standby: the whole monitor sending nothing, each feature in prototype or live mode alike. |
@@ -303,5 +310,6 @@ The parts of the configuration the keys above are in.
 | `teams` | Optional: a team chat channel, told about CI-red develop breaks with no fix planned while features.alerts.develop_breaks is true, and about the Needs-you decisions while features.alerts.needs_you is true, both only while features.alerts.enabled is true. Its webhook (a secret) decides the channel; channel is the text each message starts with, blank for none. |
 | `tree_checks` | The repository's data the tree checks read (rkmon_lib/tree_checks.py): rules for classes of bug a review's checks apply to the PR's whole trees. |
 | `update` | The drain's limits (rk drain, which an apply and a rollback run; rkmon_lib/drain.py), and the repository and branch of the updates section of your settings file. |
+| `upkeep` | The clone's daily upkeep and the free-disk floor (rkmon_lib/upkeep.py). |
 | `weekly_report` | The weekly statistics report and lessons review. |
 | `worker` | The local review loop (reviewer worker): the first-pass model that drafts each review (first rounds and follow-ups) on a machine you choose (a local Ollama, or an OpenAI-compatible server such as vLLM, TGI, LiteLLM or an on-prem gateway). The orchestrator (Claude) then verifies every claim before anything is posted. The tick triage, the planner and the analyst may use it too (models.tick, models.analytics). |

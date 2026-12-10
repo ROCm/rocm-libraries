@@ -366,6 +366,7 @@ class TestTheFixture(_Translation):
                     "tick_interval_minutes": 10,
                     "full_tick_max_interval_minutes": 60,
                     "parallel_builds": 2,
+                    "time_zone": "",
                 },
                 f"{RA}.enabled": True,
                 f"{RA}.mode": "live",
@@ -562,13 +563,19 @@ class TestTheFixture(_Translation):
 
     def test_the_other_keys(self):
         s = self.s
-        self.assertEqual(s[tp.PACKAGE], ["70 package keys at the package's own value"])
+        self.assertEqual(
+            s[tp.PACKAGE],
+            [
+                'claude.subagent_prompt_cache_ttl: production\'s "5m", the package\'s "1h"',
+                "69 other package keys at the package's own value",
+            ],
+        )
         self.assertEqual(
             s[tp.REMOVED],
             [
                 CLANG,
                 TEST_TIMEOUT,
-                "58 other removed keys blank, off or at the package's value",
+                "59 other removed keys blank, off or at the package's value",
             ],
         )
         self.assertEqual(
@@ -2370,7 +2377,7 @@ class TestValues(_Translation):
                 f"prices.claude-opus-5-5.out_long_context 37.5: {why}",
                 CLANG,
                 TEST_TIMEOUT,
-                "58 other removed keys blank, off or at the package's value",
+                "59 other removed keys blank, off or at the package's value",
             ],
         )
         self.assertEqual(s[tp.UNKNOWN], ["none"])
@@ -3386,7 +3393,8 @@ class TestOtherKeys(_Translation):
             s[tp.PACKAGE],
             [
                 "huge_pr_lines: production's 9000, the package's 8000",
-                "69 other package keys at the package's own value",
+                'claude.subagent_prompt_cache_ttl: production\'s "5m", the package\'s "1h"',
+                "68 other package keys at the package's own value",
             ],
         )
         self.assertEqual(
@@ -3395,7 +3403,7 @@ class TestOtherKeys(_Translation):
                 "mirror.enabled true: an unused feature",
                 CLANG,
                 TEST_TIMEOUT,
-                "57 other removed keys blank, off or at the package's value",
+                "58 other removed keys blank, off or at the package's value",
             ],
         )
         self.assertEqual(s[tp.UNKNOWN], ["invented_key"])

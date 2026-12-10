@@ -85,10 +85,23 @@ def capture(argv: list, **kw) -> tuple[int, str]:
 
 
 # The review clone is shared: two stagings that fetch into its shallow history at once fail ("shallow file has changed
-# since we read it"). Every fetch into it, and every staging of worktrees from it, holds this lock (an exclusive flock
-# in the clone's git folder; rkmon_lib/gitops.py takes the same file for the toolkit's fetches).
+# since we read it"). Every fetch into it, and every staging of worktrees from it, holds the clone's lock, an exclusive
+# flock on CLONE_LOCK in the clone's git folder. This is its one home: rkmon_lib/gitops.py takes it through
+# `clone_lock` for the toolkit's fetches and the clone's upkeep. Past its wait a taker goes on without the lock, unless
+# a sole holder is there: a holder that runs a step no fetch may run beside (the upkeep's `git prune`, which rewrites
+# the shallow file) holds a flock on SOLE_LOCK beside it from its first try until it lets go, and while it does every
+# taker waits for the lock. The kernel lets a flock go when its holder ends, however it ends (a stop, a time limit, a
+# container's restart), so a sole holder that is gone holds up no one. Both files are made at CLONE_LOCK_MODE, as the
+# monitor and the writer take them both, and are opened read-only, which a flock needs no more than, so either opens
+# a file the other made.
 CLONE_LOCK = "rkmon-clone.lock"
+SOLE_LOCK = "rkmon-clone.sole.lock"
+CLONE_LOCK_MODE = 0o664
 CLONE_LOCK_WAIT_S = 1800
+
+
+class LockFileError(OSError):
+    """A lock file of the clone that cannot be opened; its words say which and why."""
 
 
 def clone_lock_path(repo) -> str | None:
@@ -102,37 +115,106 @@ def clone_lock_path(repo) -> str | None:
     return None
 
 
+def _lock_file(path: str) -> int:
+    """PATH opened for a flock, made at CLONE_LOCK_MODE when it is missing; LockFileError when it cannot be."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, CLONE_LOCK_MODE)
+    except OSError as exc:
+        raise LockFileError(
+            f"the clone's lock file {path} cannot be opened: {exc.strerror}"
+        ) from None
+    with contextlib.suppress(OSError):
+        if os.fstat(fd).st_uid == os.getuid():
+            os.fchmod(fd, CLONE_LOCK_MODE)  # the umask may have taken a bit away
+    return fd
+
+
+def lock_problem(repo) -> str:
+    """Why the clone's lock files cannot be opened ("" when they can, or REPO is no git repository)."""
+    path = clone_lock_path(repo)
+    if path is None:
+        return ""
+    for p in (path, os.path.join(os.path.dirname(path), SOLE_LOCK)):
+        try:
+            os.close(_lock_file(p))
+        except LockFileError as exc:
+            return str(exc)
+    return ""
+
+
+def sole_held(path: str) -> bool:
+    """A sole holder of the clone's lock file PATH is there: SOLE_LOCK beside it is flocked."""
+    import fcntl
+
+    try:
+        fd = os.open(
+            os.path.join(os.path.dirname(path), SOLE_LOCK), os.O_RDONLY | os.O_CLOEXEC
+        )
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
-def clone_lock(repo, wait_s: float = CLONE_LOCK_WAIT_S):
-    """Hold the clone's lock (waiting at most `wait_s` seconds; past it, go on without it, saying so)."""
+def clone_lock(repo, wait_s: float = CLONE_LOCK_WAIT_S, sole: bool = False, say=echo):
+    """Hold the clone's lock (the comment above): wait at most WAIT_S, then go on without it (held False, said with
+    SAY unless it is None), unless a sole holder is there. SOLE: be one, from the first try until it lets go; past
+    the wait it gives up (held False). A lock file that cannot be opened (`lock_problem`): LockFileError with SOLE,
+    else it is said and the block runs without the lock. No git repository at REPO: held False.
+    """
     import fcntl
     import time
 
     path = clone_lock_path(repo)
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644) if path else None
-    except OSError:
-        fd = None
-    if fd is None:  # no repository there, or its git folder is not writable
+    if path is None:
         yield False
         return
-    held, end = False, time.monotonic() + wait_s
+    fds = []
     try:
+        try:
+            fds.append(_lock_file(path))
+            if sole:
+                fds.append(_lock_file(os.path.join(os.path.dirname(path), SOLE_LOCK)))
+            failed = None
+        except LockFileError as exc:
+            if sole:
+                raise
+            failed = exc
+        if failed is not None:
+            if say:
+                say(f"({failed}: going on without the lock)")
+            yield False
+            return
+        held, announced, end = False, not sole, time.monotonic() + wait_s
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not announced:
+                    fcntl.flock(fds[1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    announced = True
+                fcntl.flock(fds[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
                 held = True
                 break
             except BlockingIOError:
-                if time.monotonic() >= end:
-                    echo(
+                pass
+            if time.monotonic() >= end and (sole or not sole_held(path)):
+                if say and not sole:
+                    say(
                         f"(the clone's lock was still held after {wait_s:.0f} s: going on without it)"
                     )
-                    break
-                time.sleep(0.5)
+                break
+            time.sleep(0.5)
         yield held
     finally:
-        os.close(fd)
+        for fd in fds:
+            os.close(fd)  # which lets its flock go
 
 
 SHALLOW_RACE = "shallow file has changed since we read it"

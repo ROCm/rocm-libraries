@@ -126,7 +126,7 @@
     "effort": "high",
     "auto_compact_window": 300000,
     "prompt_cache_ttl": "1h",
-    "subagent_prompt_cache_ttl": "5m"
+    "subagent_prompt_cache_ttl": "1h"
   },
   "weekly_report": {
     "weekday": 0,
@@ -313,7 +313,16 @@
   "retention": {
     "log_max_mb": 20,
     "job_days": 7,
-    "kept_reviews_h": 24
+    "kept_reviews_h": 24,
+    "job_logs_days": 14,
+    "job_logs_max_mb": 4000
+  },
+  "upkeep": {
+    "time": "03:00",
+    "budget_min": 60,
+    "deep_days": 7,
+    "grace_h": 24,
+    "min_free_gb": 20
   },
   "update": {
     "drain_timeout_min": 60,

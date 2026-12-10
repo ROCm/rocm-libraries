@@ -4,7 +4,7 @@
 whole error where net reads it, so a read that failed on the network runs once more: tools/ci_head.py (the check runs
 at the head or at a develop commit, a job's log), tools/ci_sha.py (the runs, a run's job list, a job's details or log),
 tools/ci_attempts.py (the runs, a run's jobs: its lines and exit codes in tests/test_ci_attempts.py) and
-tools/prthreads.py (the three lists). A read that works exits 0. gh is faked; no network.
+tools/prthreads.py (the three lists). A read that works exits 0. GitHub's answers are faked; no network.
 """
 
 import contextlib
@@ -12,7 +12,6 @@ import io
 import os
 import pathlib
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -39,12 +38,6 @@ URL_FIRST = {
 }
 # What net looks for in the output and the errors of a command that failed (grep -iE).
 NET = re.compile(review.NET_ERRORS, re.I)
-# gh that fails as it does when the network is down: its error on stderr, exit 1.
-GH_DOWN = [
-    sys.executable,
-    "-c",
-    f"import sys; sys.stderr.write({NETWORK!r} + '\\n'); sys.exit(1)",
-]
 
 
 def gh_error(err: str, path: str) -> gh.GhError:
@@ -153,14 +146,59 @@ class TestCiHead(unittest.TestCase):
         )
 
 
-RUNS = b"11\tBuild and test\tcompleted\tfailure\t2026-11-01T00:00:00Z"
-JOBS = b"101\tLinux / unit tests (shard 1)"
+RUNS_AT = f"repos/o/r/actions/runs?head_sha={HEAD}&per_page=100"
+JOBS_OF = "repos/o/r/actions/runs/11/jobs?filter=all&per_page=50"
+RUNS = {
+    "workflow_runs": [
+        {
+            "id": 11,
+            "name": "Build and test",
+            "status": "completed",
+            "conclusion": "failure",
+            "created_at": "2026-11-01T00:00:00Z",
+        }
+    ]
+}
+JOBS = [
+    {
+        "jobs": [
+            {
+                "id": 101,
+                "status": "completed",
+                "conclusion": "failure",
+                "run_attempt": 1,
+                "name": "unit",
+            }
+        ]
+    }
+]
+
+
+class Reads:
+    """GitHub's answers by path (an exception for a read that fails); a path it does not hold fails the test."""
+
+    def __init__(self, test, answers: dict):
+        self.test, self.answers = test, answers
+
+    def get(self, path):
+        if path not in self.answers:
+            self.test.fail(f"read: {path}")
+        return answer(self.answers[path])
+
+    def rest(self, path, jq=None, paginate=False, timeout=120):
+        return self.get(path)
+
+    def raw(self, path, timeout=120):
+        return self.get(path)
+
+    def patch(self):
+        return mock.patch.multiple(gh, rest=self.rest, raw=self.raw)
 
 
 class TestCiSha(unittest.TestCase):
-    def run_tool(self, ghget=None, gh_cmd=GH_DOWN) -> tuple[int, list, str]:
-        """The tool at HEAD, gh being GH_CMD and its reads with retry GHGET (the tool's own when None): (its exit code,
-        the lines it said, what it wrote on stderr)."""
+    def run_tool(self, answers: dict) -> tuple[int, list, str]:
+        """The tool at HEAD with GitHub's answers ANSWERS (Reads): (its exit code, the lines it said, what it wrote on
+        stderr)."""
         said, err = [], io.StringIO()
         with tempfile.TemporaryDirectory() as d:
             cfg = {
@@ -171,11 +209,9 @@ class TestCiSha(unittest.TestCase):
             }
             with mock.patch.object(
                 ci_sha.store, "load_config", return_value=cfg
-            ), mock.patch.object(ci_sha, "gh", return_value=gh_cmd), mock.patch.object(
-                ci_sha, "ghget", ghget or ci_sha.ghget
-            ), mock.patch.object(
-                ci_sha.time, "sleep"
-            ), mock.patch.object(
+            ), mock.patch.object(ci_sha.gh, "configure"), Reads(
+                self, answers
+            ).patch(), mock.patch.object(
                 ci_sha, "say", said.append
             ), contextlib.redirect_stderr(
                 err
@@ -184,7 +220,7 @@ class TestCiSha(unittest.TestCase):
         return code, said, err.getvalue()
 
     def test_runs_not_read_exit_1_with_gh_s_error_on_stderr(self):
-        code, said, err = self.run_tool()
+        code, said, err = self.run_tool({RUNS_AT: gh_error(NETWORK, RUNS_AT)})
         self.assertEqual(code, 1)
         self.assertEqual(
             said, [f"-- CI runs for {HEAD}: not read (GitHub API error)".encode()]
@@ -192,22 +228,18 @@ class TestCiSha(unittest.TestCase):
         self.assertIn(NETWORK, err)
 
     def test_a_job_list_not_read_exit_1(self):
-        def ghget(*args):
-            return RUNS if "/actions/runs?" in args[0] else None
-
-        code, said, _ = self.run_tool(ghget)
+        code, said, err = self.run_tool(
+            {RUNS_AT: RUNS, JOBS_OF: gh_error(NETWORK, JOBS_OF)}
+        )
         self.assertEqual(code, 1)
         self.assertIn(b"-- run 11: job list not read (GitHub API error)", said)
+        self.assertIn(NETWORK, err)
 
     def test_a_log_not_read_exit_1(self):
-        def ghget(*args):
-            if "/actions/runs?" in args[0]:
-                return RUNS
-            if "/jobs?" in args[0]:
-                return JOBS
-            return b"unit [failure, attempt 1]"
-
-        code, said, err = self.run_tool(ghget)
+        log = "repos/o/r/actions/jobs/101/logs"
+        code, said, err = self.run_tool(
+            {RUNS_AT: RUNS, JOBS_OF: JOBS, log: gh_error(NETWORK, log)}
+        )
         self.assertEqual(code, 1)
         self.assertIn(
             b"-- job 101: unit [failure, attempt 1] (log not available)", said
@@ -215,52 +247,58 @@ class TestCiSha(unittest.TestCase):
         self.assertIn(NETWORK, err)
 
     def test_every_read_works_exit_0(self):
-        def ghget(*args):
-            if "/actions/runs?" in args[0]:
-                return RUNS
-            if "/jobs?" in args[0]:
-                return JOBS
-            return b"unit [failure, attempt 1]"
-
-        log = [sys.executable, "-c", "print('FAILED tests/test_a.py::test_x')"]
-        code, said, _ = self.run_tool(ghget, log)
-        self.assertEqual(code, 0)
+        code, said, err = self.run_tool(
+            {
+                RUNS_AT: RUNS,
+                JOBS_OF: JOBS,
+                "repos/o/r/actions/jobs/101/logs": "FAILED tests/test_a.py::test_x\n",
+            }
+        )
+        self.assertEqual((code, err), (0, ""))
         self.assertIn(b"     FAILED tests/test_a.py::test_x", said)
 
 
 class TestPrthreads(unittest.TestCase):
-    def run_tool(self, ghr) -> tuple[int, list[str]]:
-        out = io.StringIO()
+    LISTS = {
+        "review comments (threads)": "repos/o/r/pulls/7/comments?per_page=100",
+        "issue comments": "repos/o/r/issues/7/comments?per_page=100",
+        "reviews": "repos/o/r/pulls/7/reviews?per_page=100",
+    }
+
+    def run_tool(self, each) -> tuple[int, list[str], str]:
+        """The tool with each list's answer EACH (an exception for a read that fails): its exit code, its lines and
+        its stderr."""
+        out, err = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(
             os.environ, {"RKMON_REPO": "o/r", "RKMON_SCRATCH": d}
-        ), mock.patch.object(prthreads, "GHR", ghr), contextlib.redirect_stdout(out):
+        ), Reads(
+            self, {path: each for path in self.LISTS.values()}
+        ).patch(), contextlib.redirect_stdout(
+            out
+        ), contextlib.redirect_stderr(
+            err
+        ):
             code = prthreads.main(["prthreads.py", "7", "2026-11-01T00:00:00Z"])
-        return code, out.getvalue().splitlines()
+        return code, out.getvalue().splitlines(), err.getvalue()
 
     def test_lists_not_read_exit_1_and_each_is_named(self):
-        code, lines = self.run_tool([sys.executable, "-c", "import sys; sys.exit(1)"])
+        code, lines, err = self.run_tool(gh_error(NETWORK, "repos/o/r/pulls/7"))
         self.assertEqual(code, 1)
         self.assertEqual(
-            lines,
-            [
-                "== review comments (threads): not read (GitHub API error)",
-                "== issue comments: not read (GitHub API error)",
-                "== reviews: not read (GitHub API error)",
-            ],
+            lines, [f"== {name}: not read (GitHub API error)" for name in self.LISTS]
         )
+        self.assertEqual(err.count(NETWORK), 3)
 
     def test_lists_not_kept_or_gh_not_run_say_so_exit_1(self):
-        # The scratch folder is a file: no list can be kept, and gh is never run.
-        names = ["review comments (threads)", "issue comments", "reviews"]
+        # The scratch folder is a file: no list can be kept, and GitHub is never read.
+        names = list(self.LISTS)
         with tempfile.TemporaryDirectory() as d:
             scratch = pathlib.Path(d, "scratch")
             scratch.write_text("")
             out = io.StringIO()
             with mock.patch.dict(
                 os.environ, {"RKMON_REPO": "o/r", "RKMON_SCRATCH": str(scratch)}
-            ), mock.patch.object(
-                prthreads.subprocess, "run"
-            ) as run, contextlib.redirect_stdout(
+            ), mock.patch.object(gh, "rest") as rest, contextlib.redirect_stdout(
                 out
             ), contextlib.redirect_stderr(
                 io.StringIO()
@@ -274,8 +312,10 @@ class TestPrthreads(unittest.TestCase):
                     for name, f in zip(names, ["rc.json", "ic.json", "rv.json"])
                 ],
             )
-            run.assert_not_called()
-        code, lines = self.run_tool([os.path.join(TOOLS, "no-such-gh")])
+            rest.assert_not_called()
+        code, lines, _ = self.run_tool(
+            FileNotFoundError(2, "No such file or directory")
+        )
         self.assertEqual(code, 1)
         self.assertEqual(
             lines,
@@ -286,9 +326,9 @@ class TestPrthreads(unittest.TestCase):
         )
 
     def test_lists_read_exit_0(self):
-        code, lines = self.run_tool([sys.executable, "-c", "print('[]')"])
+        code, lines, err = self.run_tool([])
         self.assertEqual(
-            (code, lines),
+            (code, lines, err),
             (
                 0,
                 [
@@ -296,51 +336,32 @@ class TestPrthreads(unittest.TestCase):
                     "== issue comments",
                     "== reviews with bodies",
                 ],
+                "",
             ),
         )
 
 
 class TestCiAttempts(unittest.TestCase):
-    def fetch(self, done) -> tuple[dict | None, str]:
-        """ci_attempts.fetch with gh's run DONE (a CompletedProcess, or an exception it raises): what it returns, and
-        what it wrote on stderr."""
+    def run_tool(self, runs) -> tuple[int, str]:
+        """The tool with the runs' answer RUNS (an exception for a read that fails): its exit code and its stderr."""
         err = io.StringIO()
-        with mock.patch.object(
-            ci_attempts.subprocess,
-            "run",
-            (
-                mock.Mock(side_effect=done)
-                if isinstance(done, Exception)
-                else mock.Mock(return_value=done)
-            ),
-        ), mock.patch.object(ci_attempts.time, "sleep"), contextlib.redirect_stderr(
-            err
-        ):
-            got = ci_attempts.fetch("repos/o/r/actions/runs?head_sha=a")
-        return got, err.getvalue()
+        path = "repos/o/r/actions/runs?head_sha=a&per_page=100"
+        with Reads(self, {path: runs}).patch(), contextlib.redirect_stdout(
+            io.StringIO()
+        ), contextlib.redirect_stderr(err):
+            code = ci_attempts.main(["ci_attempts.py", "a", "o/r"])
+        return code, err.getvalue()
 
-    def test_a_read_that_fails_writes_gh_s_whole_error_on_stderr_each_time(self):
+    def test_a_read_that_fails_writes_gh_s_whole_error_on_stderr(self):
         for name, text in {"DNS": NETWORK, **URL_FIRST}.items():
             with self.subTest(name):
-                got, err = self.fetch(
-                    subprocess.CompletedProcess([], 1, "", text + "\n")
-                )
-                self.assertIsNone(got)
-                self.assertEqual(err, f"{text}\n{text}\n")
+                exc = gh_error(text, "repos/o/r/actions/runs")
+                code, err = self.run_tool(exc)
+                self.assertEqual((code, err), (1, f"{exc}\n"))
                 self.assertRegex(err, NET)
 
-    def test_gh_that_does_not_run_or_answers_no_json_says_so_on_stderr(self):
-        got, err = self.fetch(FileNotFoundError(2, "No such file or directory"))
-        self.assertEqual((got, err.count("No such file or directory")), (None, 2))
-        got, err = self.fetch(subprocess.CompletedProcess([], 0, "Server Error", ""))
-        self.assertIsNone(got)
-        self.assertIn("repos/o/r/actions/runs?head_sha=a: the answer is not JSON", err)
-
     def test_a_read_that_works_writes_nothing_on_stderr(self):
-        self.assertEqual(
-            self.fetch(subprocess.CompletedProcess([], 0, '{"workflow_runs": []}', "")),
-            ({"workflow_runs": []}, ""),
-        )
+        self.assertEqual(self.run_tool({"workflow_runs": []}), (0, ""))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,9 @@ package's own files, in agentic/, changed there: templates in which every site-s
 Two steps:
 - `render`: fills the placeholders with this machine's configuration into
   <WORKING_DIR>/agentic (outside the checkout). A blank value reads "(not set up)"; no placeholder is left. A blank
-  `operator.github_login` is refused: `<user_login>` is the one value the skill cannot do without.
+  `operator.github_login` is refused: `<user_login>` is the one value the skill cannot do without. Then it puts each
+  review agent's team member file and lessons extract into the agent's file (EMBED), so the agent's instructions are
+  one fixed text, the same for every review.
 - `install`: copies the rendered skill, team members and agent types into <CLAUDE_WORKSPACE>/.claude (a changed file is
   backed up first as <name>.bak-<stamp>; shared policies already there are kept), removes the ones an earlier install
   wrote that the render no longer has (backed up first the same way when edited since; shared policies stay), and puts
@@ -34,6 +36,8 @@ import os
 import pathlib
 import re
 import shutil
+import subprocess
+import sys
 
 from . import (
     config,
@@ -574,11 +578,26 @@ def render(
         if left(text):
             bad.append(f"{rel}: {', '.join(left(text))}")
         dest.write_text(text, encoding="utf-8")
-        shutil.copymode(src, dest)
         done.append(out / rel)
+    made = {}
+    try:
+        for rel, _src in sources(bundle, team):
+            text = (tmp / rel).read_text(encoding="utf-8")
+            if EMBED.search(text):
+                text = embed(tmp, text, made)
+                if left(text):
+                    bad.append(f"{rel}: {', '.join(left(text))}")
+                (tmp / rel).write_text(text, encoding="utf-8")
+    except ValueError:
+        shutil.rmtree(tmp)
+        raise
     if bad:
         shutil.rmtree(tmp)
         raise ValueError("placeholders left after rendering: " + "; ".join(bad))
+    # Each file takes its source's mode only now, once no pass writes it again: a read-only source (the image's
+    # package) would otherwise refuse the embed pass's write.
+    for rel, src in sources(bundle, team):
+        shutil.copymode(src, tmp / rel)
     (tmp / RENDER_STAMP).write_text(
         json.dumps({"digest": render_digest(bundle, cfg, team)}), encoding="utf-8"
     )
@@ -586,6 +605,51 @@ def render(
         shutil.rmtree(out)
     os.replace(tmp, out)
     return done
+
+
+# A whole line of a rendered file that the render replaces (embed): `<!-- team member: NAME -->` with team_members/NAME
+# without its front matter, `<!-- lessons: ROLE -->` with all the rendered lessons_for.py prints for ROLE. Both texts
+# are the same for every review, so a review agent's file is one fixed prefix that its prompt cache keeps
+# (claude.subagent_prompt_cache_ttl); a lessons edit reaches the agents at the next render (render_digest).
+EMBED = re.compile(r"^<!-- (team member|lessons): ([\w.-]+) -->$", re.M)
+FRONT_MATTER = re.compile(r"\A---\n.*?\n---\n+", re.S)
+
+
+def embed(root: pathlib.Path, text: str, made: dict) -> str:
+    """TEXT with each EMBED line replaced by its text, made from the rendered folder ROOT (MADE keeps each text made
+    once). Raises ValueError naming an embed that cannot be made: a team member file that is not there, or a lessons
+    extract that fails."""
+
+    def one(m: re.Match) -> str:
+        key = (m[1], m[2])
+        if key not in made:
+            made[key] = _embedded(root, *key)
+        return made[key]
+
+    return EMBED.sub(one, text)
+
+
+def _embedded(root: pathlib.Path, kind: str, name: str) -> str:
+    if kind == "team member":
+        f = root / "team_members" / name
+        if not f.is_file():
+            raise ValueError(f"no team member file {name} to put into an agent's file")
+        return FRONT_MATTER.sub("", f.read_text(encoding="utf-8"), count=1).rstrip("\n")
+    script = root / "skills" / SKILL / "lessons_for.py"
+    try:
+        run = subprocess.run(
+            [sys.executable, "-B", "-I", str(script), name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"the lessons extract for {name} did not run: {e}") from e
+    if run.returncode:
+        why = (run.stderr or run.stdout).strip()[-400:]
+        raise ValueError(f"the lessons extract for {name} failed: {why}")
+    return run.stdout.rstrip("\n")
 
 
 # In a rendered folder: what it was rendered from (the bundle, the team's files and this configuration's values), by
@@ -596,12 +660,26 @@ RENDER_STAMP = ".rendered.json"
 def render_digest(
     bundle: pathlib.Path, cfg: dict, team: pathlib.Path | None = None
 ) -> str:
-    """The digest of a render's inputs: every file it takes (sources: the bundle's, with TEAM's laid over them), and
-    every placeholder's value for this configuration."""
-    h = hashlib.sha256(json.dumps(values(cfg), sort_keys=True).encode("utf-8"))
-    for rel, src in sources(bundle, team):
+    """The digest of a render's inputs: every file it takes (sources: the bundle's, with TEAM's laid over them), every
+    placeholder's value for this configuration, and the lessons the embedded extracts read (EMBED): the editable
+    copy (<LESSONS_FILE>), else the shipped lessons.md as rendered, which install copies there unchanged, and the
+    site lessons (<SITE_LESSONS_FILE>)."""
+    vals = values(cfg)
+    h = hashlib.sha256(json.dumps(vals, sort_keys=True).encode("utf-8"))
+    files = sources(bundle, team)
+    for rel, src in files:
         h.update(rel.encode("utf-8") + b"\0")
         h.update(src.read_bytes())
+    shipped = dict(files).get(f"skills/{SKILL}/lessons.md")
+    for name in ("<LESSONS_FILE>", "<SITE_LESSONS_FILE>"):
+        f = pathlib.Path(vals[name])
+        if f.is_file():
+            read = f.read_bytes()
+        elif name == "<LESSONS_FILE>" and shipped:
+            read = fill(shipped.read_text(encoding="utf-8"), vals).encode("utf-8")
+        else:
+            read = b""
+        h.update(name.encode("utf-8") + b"\0" + read)
     return h.hexdigest()
 
 
@@ -624,7 +702,8 @@ def refresh(
     team: pathlib.Path | None = None,
 ) -> list[str]:
     """Render and install again when the skill is installed and its render is older than this configuration, the
-    bundle or the team's files laid over it (rk provision, `rk orchestrate`'s start, an update's restart): the
+    bundle, the team's files laid over it or the lessons (render_digest; rk provision, `rk orchestrate`'s start, an
+    update's restart, and `rk dispatch-pack` before each review's agents): the
     installed skill always names the configuration's operator, and runs the team's skills as delivered. BUNDLE and
     TEAM: the folder rendered and the team's laid over it; with no BUNDLE, the package's agentic folder and, unless
     TEAM is given, the team's skills delivered here (team_skills). With FIRST (rk provision, which each start runs), a

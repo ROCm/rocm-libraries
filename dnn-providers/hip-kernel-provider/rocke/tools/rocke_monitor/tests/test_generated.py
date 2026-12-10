@@ -1124,6 +1124,7 @@ class TestRenderers(unittest.TestCase):
         # the keys read at their next use, in the schema's order: a section whose keys all are, by its name
         no_restart = [
             "monitor.full_tick_max_interval_minutes",
+            "monitor.time_zone",
             "features.review_automation.schedule",
             "features.review_automation.parallel_reviews",
             "features.review_automation.large_prs",

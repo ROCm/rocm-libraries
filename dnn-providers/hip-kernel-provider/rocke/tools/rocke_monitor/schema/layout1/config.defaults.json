@@ -103,7 +103,6 @@
     "time_limit": "01:00:00",
     "remote_dir": "rkmon-gpu",
     "remote_python": "",
-    "clone_url": "",
     "setup": "",
     "env": {
       "ROCKE_BACKEND": "python"

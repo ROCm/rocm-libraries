@@ -42,11 +42,11 @@ interruption, run `resume`.
 2. `../shared/temporary_file_policy.md`. Scratch goes in the approved review scratch (below). The toolkit owns
    `state/`.
 3. `<LESSONS_FILE>` (the editable copy of this skill's `lessons.md`): what the pipeline has learned, one section per
-   role. Read it at session start and on `resume`, and check its Domain facts before writing a verifier brief. Verifiers
-   read it through their team member file; the reviewer model in the local review loop gets its section through the
-   review book's §11. Change the Worker section and the book's §11 together, with the same IDs. Host, CI and repo facts
-   go into lessons.md the day they are learned, not into memory (L-222). Retired lesson texts:
-   `<WORKING_DIR>/lessons/archive/`.
+   role. Read it at session start and on `resume`, and check its Domain facts before writing a verifier brief. The
+   review agents get their sections in their instructions (each render of this skill puts them there); the reviewer
+   model in the local review loop gets its section through the review book's §11. Change the Worker section and the
+   book's §11 together, with the same IDs. Host, CI and repo facts go into lessons.md the day they are learned, not into
+   memory (L-222). Retired lesson texts: `<WORKING_DIR>/lessons/archive/`.
 4. `rules.md` (this directory): the standing rules and who merges, in full. The card below keeps their short
    form. Read it at session start, on `resume`, after every compaction, and before an outward
    action you have not taken since then (a post, hold, change request, develop issue, ticket, auto-merge change, fix

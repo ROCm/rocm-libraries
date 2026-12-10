@@ -106,6 +106,30 @@ class TestMerges(unittest.TestCase):
         self.assertIn("is:merged base:develop merged:>=", calls[0])
         self.assertEqual(self.st["merges_daily"]["prs"], {"7": day(2)})
 
+    def test_between_full_reads_only_the_days_since_the_last_read_are_read(self):
+        """The hourly read takes the days from the day before the last read on, and keeps the days read before; once
+        a day the last 14 days are read in full, which drops a PR that has left the scope.
+        """
+        calls, found = [], [{"number": 7, "mergedAt": f"{day(5)}T10:00:00Z"}]
+
+        def scoped(cfg, st, q):
+            calls.append(q.rsplit(">=", 1)[1])
+            return list(found)
+
+        with mock.patch.object(stats, "_scoped", scoped):
+            merges.refresh(self.cfg, self.st)  # nothing on record: in full
+            self.st["merges_daily"]["at"] = f"{day(3)}T12:00:00Z"
+            found[:] = [{"number": 8, "mergedAt": f"{day(0)}T10:00:00Z"}]
+            merges.refresh(self.cfg, self.st)
+            self.assertEqual(calls, [day(13), day(4)])
+            self.assertEqual(self.st["merges_daily"]["prs"], {"7": day(5), "8": day(0)})
+            # a day after the last full read: in full again, and #7 (no longer found) goes
+            self.st["merges_daily"]["at"] = ago(61)
+            self.st["merges_daily"]["full_at"] = ago(merges.FULL_EVERY_H * 60 + 1)
+            merges.refresh(self.cfg, self.st)
+        self.assertEqual(calls[-1], day(13))
+        self.assertEqual(self.st["merges_daily"]["prs"], {"8": day(0)})
+
 
 if __name__ == "__main__":
     unittest.main()

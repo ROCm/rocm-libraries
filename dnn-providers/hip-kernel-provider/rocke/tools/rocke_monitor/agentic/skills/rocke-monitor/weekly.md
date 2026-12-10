@@ -65,7 +65,7 @@ SPDX-License-Identifier: MIT
    commands card (`lane_commands.md`, kept in step with `rk --help`), run `python -B lessons_for.py --check`. It prints
    each role's extract size and fails on a part over 29,000 bytes (Bash shows an agent at most 30,000 characters at
    once), a cited lesson missing from `lessons.md` and the site lessons, a missing card, or site lessons it cannot read.
-   Keep the verifier's extract to two parts, three with the site lessons: its team file prints `--part 1` and
-   `--part 2` and follows a next-part line, and every part stays in each verifier's context for its whole run.
-   Site-specific lessons (hosts, people, tickets, pools) go to the site lessons, `<SITE_LESSONS_FILE>`, never
-   `lessons.md`.
+   The verifier's and the code quality reviewer's extracts are part of their instructions (after a lessons edit the
+   next `rk dispatch-pack` renders them again), so every byte of them is in each review agent's context for its whole
+   run: keep them lean. Site-specific lessons (hosts, people, tickets, pools) go to the site lessons,
+   `<SITE_LESSONS_FILE>`, never `lessons.md`.

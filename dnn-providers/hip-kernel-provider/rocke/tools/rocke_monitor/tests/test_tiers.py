@@ -238,7 +238,7 @@ class TestStages(unittest.TestCase):
         with mock.patch.object(
             queue, "pr_hotspots", lambda cfg, r: r["files_cache"]
         ), mock.patch.object(
-            queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+            queue, "gate_fresh_merge", lambda cfg, r, local, st: (queue.PASS, "clean")
         ), mock.patch.object(
             queue, "rocke_tree", lambda cfg, sha: None
         ), mock.patch.object(
@@ -1128,11 +1128,11 @@ class TestApprovals(unittest.TestCase):
         self.assertIn("conflict", kinds["1"])
         self.assertNotIn("conflict", kinds["2"])
         self.assertEqual(
-            queue.gate_fresh_merge(CFG, st["prs"]["1"], local=False),
+            queue.gate_fresh_merge(CFG, st["prs"]["1"], False, st),
             (queue.FAIL, "conflicts with develop (GitHub)"),
         )
         self.assertEqual(
-            queue.gate_fresh_merge(CFG, st["prs"]["2"], local=False)[0], queue.PENDING
+            queue.gate_fresh_merge(CFG, st["prs"]["2"], False, st)[0], queue.PENDING
         )
 
     def test_final_review_goes_first(self):
@@ -2035,7 +2035,9 @@ class TestHoldReviews(unittest.TestCase):
             with mock.patch.object(
                 queue, "pr_hotspots", lambda cfg, r: r["files_cache"]
             ), mock.patch.object(
-                queue, "gate_fresh_merge", lambda cfg, r, local: (queue.PASS, "clean")
+                queue,
+                "gate_fresh_merge",
+                lambda cfg, r, local, st: (queue.PASS, "clean"),
             ), mock.patch.object(
                 queue, "rocke_tree", lambda cfg, sha: None
             ), mock.patch.object(

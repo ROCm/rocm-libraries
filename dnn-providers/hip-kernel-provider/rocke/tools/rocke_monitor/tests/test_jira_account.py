@@ -26,6 +26,7 @@ from rkmon_lib import (  # noqa: E402
     checks,
     container_layout,
     doctor,
+    gh,
     settings_file,
     state_store,
 )
@@ -40,8 +41,8 @@ CONFIG = {
 }
 # The fix of a refused pair: the command again, with a pair the internal state's schema takes.
 AGAIN = (
-    "rkmon rk jira-account add LOGIN ACCOUNT again, with LOGIN a GitHub login (letters, digits and hyphens) and "
-    "ACCOUNT the JIRA account (no spaces)"
+    f"rkmon rk jira-account add LOGIN ACCOUNT again, with LOGIN a GitHub login ({gh.LOGIN_WORDS}) and ACCOUNT the "
+    "JIRA account (no spaces)"
 )
 
 
@@ -96,8 +97,25 @@ class TestJiraAccount(unittest.TestCase):
             dict(both, **{"dev-a": "invented-account-id"}),
         )
 
+    def test_an_enterprise_managed_user_s_login_is_recorded(self):
+        """An Enterprise Managed User's login ends in an underscore and the enterprise's short code: it is a GitHub
+        login, and its pair is recorded whole."""
+        self.assertEqual(
+            self.rk("add", "dev-a_corp", "dev-a@example.com"),
+            (0, "dev-a_corp: JIRA account dev-a@example.com recorded\n"),
+        )
+        self.assertEqual(
+            state_store.read(self.home)["jira"]["accounts"]["dev-a_corp"],
+            "dev-a@example.com",
+        )
+
     def test_a_login_github_does_not_take_is_refused_and_nothing_is_written(self):
-        for login, account in (("dev.a", "dev-a@example.com"), ("dev-a", "two words")):
+        for login, account in (
+            ("dev.a", "dev-a@example.com"),
+            ("_corp", "dev-a@example.com"),
+            ("dev-a_", "dev-a@example.com"),
+            ("dev-a", "two words"),
+        ):
             code, out = self.rk("add", login, account)
             self.assertEqual(code, 4, out)
             self.assertTrue(out.startswith("REFUSED: jira.accounts is not set: "), out)

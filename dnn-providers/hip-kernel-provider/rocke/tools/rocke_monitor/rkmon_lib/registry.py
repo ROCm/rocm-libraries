@@ -336,8 +336,10 @@ PACKAGE_KEYS = {
     ),
     "claude.subagent_prompt_cache_ttl": (
         "How long the session's subagents (the verifier, the code quality reviewer) keep their prompt cache: 5m or "
-        "1h (Claude Code's subagentPromptCacheTtl setting). A subagent's turns run back to back; the hour-long cache "
-        'is the orchestrator session\'s. Written beside promptCacheTtl. Default: "5m".'
+        "1h (Claude Code's subagentPromptCacheTtl setting). Their instructions are a long text that is the same for "
+        "every review, and reviews come more often than once an hour: an hour-long cache costs more to write once and "
+        "is read by the reviews that follow, where 5m writes it again for most reviews. Written beside "
+        'promptCacheTtl. Default: "1h".'
     ),
     "weekly_report.weekday": "The weekday (0 = Monday) after which last week's report is written. Default: 0.",
     "weekly_report.hour_utc": "The hour (UTC) on that weekday after which the report is written. Default: 14.",
@@ -666,11 +668,41 @@ PACKAGE_KEYS = {
     ),
     "retention.job_days": (
         "Days after which a job folder goes: a finished job's, and one with no exit code that nothing names and whose "
-        "process is gone. Default: 7."
+        "process is gone; a develop sanity run's outputs too. Default: 7."
     ),
     "retention.kept_reviews_h": (
         "Hours the disk copy of a finished review's directory (<WORKING_DIR>/kept_reviews, rkmon_lib/review_keep.py) "
         "stays once nothing in it changed; a review in flight is always kept. Default: 24."
+    ),
+    "retention.job_logs_days": (
+        "Days a finished CI job's log stays in <WORKING_DIR>/cache/job_logs (rkmon_lib/job_logs.py), where every "
+        "reader of it reads it instead of downloading it again. Default: 14."
+    ),
+    "retention.job_logs_max_mb": (
+        "The most megabytes the kept CI job logs (<WORKING_DIR>/cache/job_logs, gzip) take; past it the oldest go. "
+        "Default: 4000."
+    ),
+    "upkeep.time": (
+        "The time of day, HH:MM in the monitor's time zone (monitor.time_zone), the clone upkeep runs each day. "
+        'Default: "03:00".'
+    ),
+    "upkeep.budget_min": (
+        "The most minutes a scheduled clone upkeep runs; a step still running then is stopped, and the next run goes "
+        "on from there. Default: 60."
+    ),
+    "upkeep.deep_days": (
+        "Days between the deep runs of the clone upkeep, which pack the clone's unreachable objects apart and drop "
+        "them once older than upkeep.grace_h; the other days' runs are light. Default: 7."
+    ),
+    "upkeep.grace_h": (
+        "Hours an object nothing reaches stays in the clone before the upkeep drops it, so a command that is writing "
+        "it keeps it. Default: 24."
+    ),
+    "upkeep.min_free_gb": (
+        "The free disk, in GB, under which the upkeep removes the oldest entries of the kept folders until there is "
+        "this much (never one under an hour old), short of which plus the clone's packs and a tenth more it skips "
+        "a deep run, and short of which plus the packs a light run would rewrite it skips that run's repack. "
+        "Default: 20."
     ),
     "update.drain_timeout_min": (
         "The most minutes a drain waits for the work in flight to finish, unless its --timeout-minutes sets the wait: "
@@ -1062,9 +1094,10 @@ PARTS = {
     ),
     "paths": "Folders and files. Only working_dir is required; a blank key means its default.",
     "retention": (
-        "How the state folder stays bounded (rkmon_lib/retention.py): log rotation, job folder pruning and the kept "
-        "review copies. The ledger, actions.jsonl, is never rotated."
+        "How the monitor's logs and the folders it keeps stay bounded (rkmon_lib/retention.py): log rotation and the "
+        "kept folders' trims. The ledger, actions.jsonl, is never rotated."
     ),
+    "upkeep": "The clone's daily upkeep and the free-disk floor (rkmon_lib/upkeep.py).",
     "update": (
         "The drain's limits (rk drain, which an apply and a rollback run; rkmon_lib/drain.py), and the repository and "
         "branch of the updates section of your settings file."

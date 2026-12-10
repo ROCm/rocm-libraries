@@ -4,7 +4,6 @@
 section; git reads and GETs only.
 
 Usage: python -I ci_scope.py --repo R --head SHA [--base REV] [--rocke-path K] [--reviewed SHA] [--json FILE]
-       [--cache DIR]
 
 Prints the watched folder's test jobs that ran (config develop_rocke_job_pattern; those on a GPU when a job names an
 arch), the test jobs and the required checks (develop's rules) still running, whether the logs read ran the watched
@@ -14,8 +13,8 @@ on, then each coverage item (rkmon_lib/ci_scope.py: NO_TESTS and BASE, then ARCH
 and "CIARCH pass|fail|skip <detail>" for ARCH, a lead; each fails only for an item that is new since --reviewed, and
 both pass while the CI jobs the coverage rules read still run (nothing is decided yet) or when the PR changes nothing in the watched
 folder's project. --json writes the facts the post gate's CI premise and the tick read (ci_scope.read_facts): {"head",
-"in_scope", "ci_change", "registered", "reach", "items", "pending"}. --cache: the folder for the job logs' CTest
-entries (ci_scope.LogNames). Exit 1 when a GitHub read failed (the check runs, or a job's log), so the checks run it
+"in_scope", "ci_change", "registered", "reach", "items", "pending"}. The job logs are kept in the cache folder
+(rkmon_lib/job_logs.py). Exit 1 when a GitHub read failed (the check runs, or a job's log), so the checks run it
 once more when it failed on the network (rkmon_lib/review.py, NET_FN); else 0.
 """
 import argparse
@@ -76,7 +75,7 @@ def tree_facts(repo: str, head: str, base: str, K: str) -> dict:
     incl = {}
     if shared:
         listing = trees.files(head, scope)
-        prtree.prefetch(
+        gitops.prefetch(
             repo,
             head,
             [p for p in listing if p.rsplit(".", 1)[-1] in ci_scope.CODE_EXT],
@@ -225,14 +224,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rocke-path", default="", type=prtree.folder_argument)
     ap.add_argument("--reviewed", default="")
     ap.add_argument("--json", default="")
-    ap.add_argument("--cache", default="")
     a = ap.parse_args(argv)
     try:  # the monitor home's configuration (RKMON_HOME), as rk reads it
         cfg = store.load_config()
     except config.ConfigError as exc:
         return applied.refuse(exc)
     gh.configure(cfg)  # the gh binary and its login's folder, as rk sets them
-    names = ci_scope.LogNames(cfg, a.cache or None)
+    names = ci_scope.LogNames(cfg)
     out, facts, failed = report(cfg, a, names)
     print("\n".join(out))
     if a.json and facts is not None:

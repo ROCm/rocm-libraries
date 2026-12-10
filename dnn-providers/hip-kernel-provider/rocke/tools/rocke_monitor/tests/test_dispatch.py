@@ -338,6 +338,56 @@ class TestPack(unittest.TestCase):
             "read-only and build only a mutant or another tree",
         )
 
+    def pack_with_refresh(self, refresh):
+        """The pack of a PR with no review on record, agentic.refresh stubbed by REFRESH; its lines."""
+        st = empty_state()
+        st["prs"] = {"7": {"n": 7, "head": self.new, "status": "open"}}
+
+        def prepare(cfg, st_, store, n, folder):
+            folder.mkdir(parents=True, exist_ok=True)
+            return [f"review dir {folder}", "facts exit 0", "1"], True
+
+        with mock.patch.object(dispatch.prep, "prepare", prepare), mock.patch.object(
+            dispatch.ci_runs, "fails", return_value=([], True)
+        ), mock.patch.object(dispatch.agentic, "refresh", refresh):
+            lines, ok = dispatch.pack(
+                self.cfg, st, self.store, 7, "r1", self.d / "tmp" / "v7r1"
+            )
+        self.assertTrue(ok)
+        return lines
+
+    def test_the_pack_renders_the_agents_again_when_their_inputs_changed(self):
+        """Before the briefs, the installed skill is rendered again when its inputs changed (agentic.refresh says what
+        it did; it renders nothing when they did not); a render that fails is said and does not stop the pack.
+        """
+        calls = []
+
+        def refresh(cfg):
+            calls.append(cfg)
+            return [
+                "the installed skill was older than this configuration: rendered again into /x"
+            ]
+
+        lines = self.pack_with_refresh(refresh)
+        self.assertEqual(calls, [self.cfg])
+        self.assertIn(
+            "agents: the installed skill was older than this configuration: rendered again into /x",
+            lines,
+        )
+        self.assertFalse(
+            any(
+                x.startswith("agents: ") for x in self.pack_with_refresh(lambda cfg: [])
+            )
+        )
+
+        def fails(cfg):
+            raise ValueError("no login")
+
+        self.assertIn(
+            "agents: (the installed skill was not rendered again: no login)",
+            self.pack_with_refresh(fails),
+        )
+
     def test_the_pack(self):
         st = empty_state()
         st["prs"] = {
@@ -568,6 +618,35 @@ class TestSpecPost(unittest.TestCase):
             lines[-1],
             "devbase-recheck: the stop is not develop's change to the PR's files: nothing to "
             "re-check",
+        )
+
+    def test_a_devbase_recheck_renders_the_agents_again_before_a_fresh_verifier(self):
+        """A narrow fresh verifier may start after the recheck's stop, with no `rk dispatch-pack`: the recheck runs
+        the same refresh, and says what it did."""
+        stop = [
+            "develop: bbbbbbbbbb",
+            "PR files: 3",
+            "rk/a.py",
+            "premise: develop changed 1 of this PR's own files since DEVBASE aaaaaaaaaa (above): re-check them at "
+            "bbbbbbbbbb (review_procedure step 4), then set DEVBASE: stop",
+        ]
+        held = (["develop: bbbbbbbbbb", "conflicts: [] "], {"copy": "c"})
+        calls = []
+
+        def refresh(cfg):
+            calls.append(cfg)
+            return [
+                "the installed skill was older than this configuration: rendered again into /x"
+            ]
+
+        with mock.patch.object(dispatch.agentic, "refresh", refresh):
+            lines, code, _ = self.run_it(
+                ["wrote s"], 0, check=[(stop, None), held], devbase=True
+            )
+        self.assertEqual((code, calls), (4, [self.CFG]))
+        self.assertIn(
+            "agents: the installed skill was older than this configuration: rendered again into /x",
+            lines,
         )
 
     def test_devbase_recheck_where_the_base_branch_is_main(self):

@@ -48,7 +48,7 @@ CACHE_PROBE = [gh.PROBE_REF, gh.PROBE_SHA, "private", "reads"]
 def may_write(r: dict) -> bool:
     """Whether the read login of probe R (gh.probe) may be one that can write: only while the repository is private,
     where no fine-grained token reads what the monitor reads (secrets_registry.PRIVATE_READ); the monitor still only
-    reads with it."""
+    reads with it (private_writer says so in plain words)."""
     return r.get("private") is True
 
 
@@ -238,9 +238,9 @@ def summary(c: dict) -> str:
 
 def alarms(cfg: dict, c: dict) -> list[str]:
     """The `!! GH_LOGIN` lines, each with its fix as the operator types it here: the read or the session login can
-    write; the write login may not do what it is judged by (write_lacks) while something that is on writes to GitHub
-    (secrets_registry.needed_by: in prototype nothing does). Stable text (no time), so the tick filter
-    wakes the orchestrator once while one holds."""
+    write to a public repository (may_write); the write login may not do what it is judged by (write_lacks) while
+    something that is on writes to GitHub (secrets_registry.needed_by: in prototype nothing does). Stable text (no
+    time), so the tick filter wakes the orchestrator once while one holds."""
     from . import doctor, secrets_registry as sr
 
     s, out = c["sides"], []
@@ -440,10 +440,14 @@ def read_login_command(sign_in: bool, environ=os.environ):
     return sr.typed_set_command(sr.entry({}, name), environ)
 
 
-def private_writer(who: str, repo: str) -> str:
-    """How the read login's status and its setting name a read login that can write, let through on the private
-    repository REPO (may_write)."""
-    return f"{who} can write too, but {repo} is private: the monitor only reads with it"
+def private_writer(who: str, repo: str = "the repository") -> str:
+    """A read login WHO that can write, let through on the private repository REPO (may_write), in plain words: what
+    it may do, and what then guards GitHub's writes."""
+    return (
+        f"{who} can write too, but {repo} is private, and on a private repository no read-only login can read check "
+        "runs: the monitor only reads with it, and GitHub writes are guarded only by rk's guarded commands and the "
+        "session's permission rules"
+    )
 
 
 def probe_not_found_fix(repo: str, environ=os.environ, issue: bool = True):

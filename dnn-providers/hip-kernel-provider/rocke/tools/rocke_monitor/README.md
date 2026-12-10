@@ -1497,22 +1497,27 @@ at it. For the enforced split, run the monitor in the container.
 `rk gh-logins` probes each login with two writes GitHub refuses either way, so nothing is made: a comment with no body
 on an issue of the repository, and a branch on a commit that does not exist. GitHub answers 422 when the login may make
 it and 403 when it may not. The read login, and gh's default login for the session when it is another folder, must make
-neither. The write login must be able to comment while a feature that is on writes to GitHub, and to push while
+neither while the repository is public. On a private repository they may: no read-only login can read its check runs,
+so GitHub writes are guarded only by rk's guarded commands and the session's permission rules, and `rk doctor` shows
+that as a WARN. The write login must be able to comment while a feature that is on writes to GitHub, and to push while
 auto-merge is on or the merge queue is live (the auto-merge guard then turns auto-merge off), since GitHub turns
 auto-merge on or off only for a login that may push. One that may comment but not push still posts reviews, but cannot
 turn auto-merge on or off. In the container the write login is probed through the broker. Every tick runs the check at
 most once an hour, or at once when a login file changes, and prints `GH_LOGINS`; a broken split is a standing
-`!! GH_LOGIN` line. `rk doctor` runs the same probes. While the read login is missing, or can write, the deployment is
-in state 7, Logins missing ([The deployment's states](#the-deployments-states)), whose next line is `rkmon login`.
+`!! GH_LOGIN` line. `rk doctor` runs the same probes. While the read login is missing, or can write to a public
+repository, the deployment is in state 7, Logins missing ([The deployment's states](#the-deployments-states)), whose
+next line is `rkmon login`.
 
 On a host, `tools/gh_split_apply.py` gives gh's own folder (`~/.config/gh`, or `$XDG_CONFIG_HOME/gh`) a copy of the
-read login, so a gh that names no folder (a Claude session started by hand, its agents, a shell) only reads. It moves
-the write login from gh's own folder to the write login's folder, where rk's guarded writes look, and leaves the read
-login in its own folder (`rk gh-logins` shows both folders). It refuses while there is no read login
+read login, so a gh that names no folder (a Claude session started by hand, its agents, a shell) runs with the read
+login. It moves the write login from gh's own folder to the write login's folder, where rk's guarded writes look, and
+leaves the read login in its own folder (`rk gh-logins` shows both folders). It refuses while there is no read login
 (`rk read-login` sets it) or while an rk command runs (`--force` skips that check), and probes each login before and
 after: a check that fails before the move changes nothing, and one that fails after it puts the old layout back.
-`tools/gh_split_rollback.py` undoes it: the copy goes, and gh's own folder has the write login again. A read login
-set later reaches gh's own folder by a rollback, then an apply.
+`tools/gh_split_rollback.py` undoes it: the copy goes, and gh's own folder has the write login again. It removes gh's
+own folder only when it has the read login's copy (the same login file as the read login's folder, or the same
+login, one that passes as the read login), and otherwise changes nothing. A read login set later reaches gh's own
+folder by a rollback, then an apply.
 
 In the container, each start moves a write login it finds in `/secrets/gh` to `/secrets-write/gh`, owned by the
 writer, by itself: the start's root step (`docker/rk_root.py`), which the entry point runs as root before the monitor
@@ -1711,9 +1716,10 @@ container those run as the write user, through the broker (docker/rk_write.py).
   gh-logins [--side read|write|session] [--json]   which GitHub login each side uses and whether the split is right,
                        probed now (a comment with no body and a branch on a commit that does not exist, each refused
                        either way: 422 may, 403 may not; rkmon_lib/ghlogins.py): exit 1 when the read or the session
-                       login can write, or the write login cannot comment while something that is on writes to GitHub,
-                       or push while something that is on turns auto-merge on or off. --side: that side only (--json:
-                       its probe as JSON; the container's broker runs `--side write` as the write user)
+                       login can write to a public repository, or the write login cannot comment while something that
+                       is on writes to GitHub, or push while something that is on turns auto-merge on or off. --side:
+                       that side only (--json: its probe as JSON; the container's broker runs `--side write` as the
+                       write user)
   pause | resume       pause the monitor and resume it: while paused (OFF) the tick decides nothing and starts nothing
                        new; running jobs finish (the Claude loop checks this every tick)
   stop [--drain [--timeout-minutes N]]   stop the running pieces now: the review driver, the work in flight (the
@@ -2088,8 +2094,13 @@ container those run as the write user, through the broker (docker/rk_write.py).
   jobs [ID]            list recent jobs, or show one job's log tail
   cleanup [--dry-run] [--all]   what reviews of merged or closed PRs left on disk removed, as each tick does
                        (rkmon_lib/cleanup.py): their worktrees, builds and workers/pr<N> folders, for as many PRs as a
-                       tick takes (cleanup.PER_TICK) unless --all, then the finished jobs and sanity runs older than
-                       the jobs' retention; --dry-run: what it would remove, with nothing removed
+                       tick takes (cleanup.PER_TICK) unless --all, then the kept folders' trims (rkmon_lib/retention.py,
+                       KEPT); --dry-run: what it would remove, with nothing removed
+  upkeep [--deep] [--budget-min N] [--dry-run] [--scheduled]   the clone's upkeep now, as each day's run does
+                       (rkmon_lib/upkeep.py), waiting for the clone's lock: the free-disk floor, then prune and repack;
+                       --deep: the deep run; --budget-min: its limit in minutes (0: none); --dry-run: what it would
+                       remove and run; --scheduled: as the tick's daily job runs it, waiting at most a minute for the
+                       lock
   mirror-report --live-state DIR --mirror DIR [--live-claude DIR] [--json] [--out FILE]   the A/B comparison of a
                        live monitor and its mirror (a monitor beside the live one that sends nothing): each PR reviewed
                        at one head on both sides, its findings, priors, hygiene, Claude's dollars per pass and session
@@ -2409,6 +2420,7 @@ Every key of the deploy settings file but the model bindings, in the file's orde
 | `monitor.tick_interval_minutes` | Minutes between ticks. Default: 10. |
 | `monitor.full_tick_max_interval_minutes` | Most ticks read only what changed on GitHub. At least this often, in minutes, a tick reads everything again. 0: every tick reads everything. Default: 60. |
 | `monitor.parallel_builds` | How many local builds, each with its tests, may run at the same time at first, from 1 to 8. Reviews, the merge queue and the develop guard all use these builds. The monitor then adjusts the number, within 1 to 8, to how busy this host is. Default: 1. |
+| `monitor.time_zone` | The monitor's time zone, as an IANA name such as "Europe/Berlin". The monitor's daily work, such as its nightly upkeep of the repository clone, runs at its time of day in this zone, daylight saving time included. Leave blank to use UTC. |
 | **`features`** | Features: what the monitor does. Each feature that posts or sends runs in prototype mode or live mode:<br>  "prototype": it does its work and shows you the result on the admin dashboard, but posts and sends nothing.<br>  "live": it posts and sends. |
 | **`features.review_automation`** | Review automation: Claude reviews every new or updated pull request in scope. |
 | `features.review_automation.enabled` | true: review pull requests. false: no reviews and no Claude; decisions that need judgement wait for you on the admin dashboard. Required. |
@@ -2464,7 +2476,6 @@ Every key of the deploy settings file but the model bindings, in the file's orde
 | `features.review_automation.remote_gpu_tests.node.python` | The Python on the GPU nodes that has the tests' packages, pytest included, on one line; usually a virtual environment's bin/python. Example: "\~/venvs/tests/bin/python". Required when remote GPU tests are on. |
 | `features.review_automation.remote_gpu_tests.node.setup_command` | A shell command each job runs first, on one line, such as one that loads the cluster's modules. Example: "module load rocm". Leave blank for none. |
 | `features.review_automation.remote_gpu_tests.node.environment` | Environment variables each job sets, as NAME: "value": each NAME letters, digits and '\_', starting with a letter or '\_', and each value on one line. Example: {"HIP_VISIBLE_DEVICES": "0"}. Default: none. |
-| `features.review_automation.remote_gpu_tests.node.clone_url` | Not read: the cluster clones nothing, as the GPU jobs get their trees from the monitor's own clone over ssh. A value here, an address with no spaces, changes nothing. Leave blank as nothing reads it. |
 | `features.review_automation.remote_gpu_tests.jobs_per_review` | The most GPU targets one review runs tests on, one job each. The cluster's own limits decide how many jobs run at the same time. Default: 2. |
 | `features.review_automation.remote_gpu_tests.wait_report_after_minutes` | If a job is still waiting for a GPU node after this many minutes, the monitor tells you, once. The job keeps waiting. 0: never tell you. Default: 240. |
 | `features.review_automation.remote_gpu_tests.bad_node_resubmits` | How many times to resubmit a job on another node when its node fails the GPU check. Default: 1. |

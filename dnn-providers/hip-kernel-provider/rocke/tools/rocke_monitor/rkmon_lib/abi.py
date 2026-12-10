@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import subprocess
 
 from . import config, gitops, paths
 
@@ -76,8 +75,16 @@ def parse_mirrors(text: str) -> dict:
     return out
 
 
+def _texts(repo: str, pairs) -> dict:
+    """The text of each (ref, path) of PAIRS, "" for no such file, in one batch (gitops.cat_blobs: the blobs the clone
+    lacks fetched first, in one request)."""
+    pairs = list(dict.fromkeys(pairs))
+    got = gitops.cat_blobs(repo, [f"{r}:{p}" for r, p in pairs])
+    return {(r, p): got.get(f"{r}:{p}") or "" for r, p in pairs}
+
+
 def _show(repo: str, ref: str, path: str) -> str:
-    return gitops.git(repo, "show", f"{ref}:{path}", check=False)
+    return _texts(repo, [(ref, path)])[(ref, path)]
 
 
 # The binary counter's layout canaries: `static_assert(sizeof(T) == S && ROCKE_ABI_VERSION >= N, ...)` in C/C++ files
@@ -101,12 +108,16 @@ def homes(repo: str, K: str, ref: str) -> dict:
     newest history line, abi.py's mirror and, for the binary counter, the highest layout canary. {lane: {"define",
     "history", "mirror", "canary", "dups", "problems"}}; `problems` empty when the homes agree.
     """
-    h_text = _show(repo, ref, f"{K}/{ABI_H}")
+    t = _texts(repo, [(ref, f"{K}/{ABI_H}"), (ref, f"{K}/{ABI_PY}")])
+    h_text = t[(ref, f"{K}/{ABI_H}")]
     if not h_text.strip():
         return {}  # no abi.h in that tree: nothing to agree
-    mir = parse_mirrors(_show(repo, ref, f"{K}/{ABI_PY}"))
+    mir = parse_mirrors(t[(ref, f"{K}/{ABI_PY}")])
     hdr = parse_header(h_text)
     canaries: list[tuple[int, str]] = []
+    gitops.prefetch(
+        repo, ref, [K]
+    )  # the grep reads each file of the tree: the blobs it lacks in one request
     for ln in gitops.git(
         repo, "grep", "-n", "-E", CANARY_GREP, ref, "--", K, check=False
     ).splitlines():
@@ -334,8 +345,9 @@ def surface_changes(repo: str, K: str, mb: str, ref: str, files: set[str]) -> di
     hdrs = sorted(f for f in files if header_kind(f, K))
     if not hdrs:
         return out
-    before = {f: _show(repo, mb, f) for f in hdrs}
-    after = {f: _show(repo, ref, f) for f in hdrs}
+    t = _texts(repo, [(r, f) for r in (mb, ref) for f in hdrs])
+    before = {f: t[(mb, f)] for f in hdrs}
+    after = {f: t[(ref, f)] for f in hdrs}
     b_st = {f: struct_layouts(t) for f, t in before.items()}
     b_fn = {f: exported_functions(t) for f, t in before.items()}
     a_st: dict = {}
@@ -350,30 +362,15 @@ def surface_changes(repo: str, K: str, mb: str, ref: str, files: set[str]) -> di
     if (
         gone
     ):  # moved to another header (any, _internal.h too) or kept in a source: the symbol is still exported
-        p = subprocess.run(
-            [
-                "git",
-                "-C",
-                repo,
-                "grep",
-                "-l",
-                "-w",
-                "-F",
-                *[x for n in gone for x in ("-e", n)],
-                ref,
-                "--",
-                f"{K}/{CPP_TREE}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-        for hit in p.stdout.split():
-            path = hit.split(":", 1)[1] if ":" in hit else hit
-            if re.search(r"\.(h|hpp|c|cc|cpp)$", path) and path not in after:
-                text = _show(repo, ref, path)
-                a_st.update(struct_layouts(text))
-                a_fn.update(exported_functions(text))
+        hits = gitops.grep_lines(repo, ref, gone, [f"{K}/{CPP_TREE}"], words=True)
+        more = [
+            p
+            for p in sorted(hits)
+            if re.search(r"\.(h|hpp|c|cc|cpp)$", p) and p not in after
+        ]
+        for text in _texts(repo, [(ref, p) for p in more]).values():
+            a_st.update(struct_layouts(text))
+            a_fn.update(exported_functions(text))
     for f in hdrs:
         kind = header_kind(f, K)
         out[kind] += [n for n, v in b_st[f].items() if a_st.get(n) != v]
@@ -450,10 +447,11 @@ def scan(repo: str, K: str, mb: str, ref: str, develop_ref: str | None = None) -
     claim = {"lanes": {}, "families": [], "notes": [], "info": []}
     h = f"{K}/{ABI_H}"
     if h in files:
-        before, after = parse_header(_show(repo, mb, h)), parse_header(
-            _show(repo, ref, h)
+        t = _texts(
+            repo, [(mb, h), (ref, h)] + ([(develop_ref, h)] if develop_ref else [])
         )
-        dev = parse_header(_show(repo, develop_ref, h)) if develop_ref else None
+        before, after = parse_header(t[(mb, h)]), parse_header(t[(ref, h)])
+        dev = parse_header(t[(develop_ref, h)]) if develop_ref else None
         for lane in DEFINES:
             b, a = before[lane], after[lane]
             if a is None or b is None or a == b:
@@ -539,9 +537,8 @@ def scan(repo: str, K: str, mb: str, ref: str, develop_ref: str | None = None) -
             "wire ABI bump without registering the construct in portable_ir/src/abi.py"
         )
     if h in files or f"{K}/{ABI_PY}" in files:
-        hdr, mir = parse_header(_show(repo, ref, h)), parse_mirrors(
-            _show(repo, ref, f"{K}/{ABI_PY}")
-        )
+        t = _texts(repo, [(ref, h), (ref, f"{K}/{ABI_PY}")])
+        hdr, mir = parse_header(t[(ref, h)]), parse_mirrors(t[(ref, f"{K}/{ABI_PY}")])
         for lane, name in MIRRORS.items():
             if None not in (hdr[lane], mir[lane]) and hdr[lane] != mir[lane]:
                 claim["notes"].append(

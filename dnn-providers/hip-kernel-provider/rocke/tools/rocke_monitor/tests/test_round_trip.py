@@ -1228,6 +1228,7 @@ class TestTheList(unittest.TestCase):
             "jira.mcp_url": "https://jira.example.com/mcp",
             "rocm.mode": "host",
             "rocm.host_dir": "/opt/rocm",
+            "gpu.clone_url": "https://git.example.com/my-org/my-repo.git",
         }
         self.assertEqual(set(set_), set(dropped))
         for name, cfg in (("blank", self.cfg), ("set", changed(self.cfg, set_))):

@@ -129,7 +129,7 @@
           "description": "Each author's JIRA account, by GitHub username, as rkmon rk jira-account add LOGIN ACCOUNT records it. Default: none.",
           "type": "object",
           "propertyNames": {
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$"
+            "pattern": "^(?:(?=[A-Za-z0-9_-]{3,48}(?![A-Za-z0-9_-]))[A-Za-z0-9][A-Za-z0-9-]*_[A-Za-z0-9]+|[A-Za-z0-9][A-Za-z0-9-]{0,38})$"
           },
           "additionalProperties": {
             "type": "string",

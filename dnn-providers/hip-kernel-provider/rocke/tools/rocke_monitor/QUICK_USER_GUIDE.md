@@ -77,7 +77,7 @@ Edit your deploy settings file; never `docker/.env`, `docker/compose.override.ya
 
 | You change | It applies |
 |---|---|
-| `monitor.full_tick_max_interval_minutes`, `features.review_automation.schedule`, `features.review_automation.parallel_reviews`, `features.review_automation.large_prs`, `features.review_automation.spend.enabled`, `features.merge_queue.develop_guard.issue_repository`, `features.merge_queue.develop_guard.ci_red_label`, `features.merge_queue.develop_guard.ci_red_extra_labels`, `features.merge_queue.develop_guard.stability_label`, `features.weekly_report`, `integrations.github_cli.max_requests_per_hour` | at its next use; no restart |
+| `monitor.full_tick_max_interval_minutes`, `monitor.time_zone`, `features.review_automation.schedule`, `features.review_automation.parallel_reviews`, `features.review_automation.large_prs`, `features.review_automation.spend.enabled`, `features.merge_queue.develop_guard.issue_repository`, `features.merge_queue.develop_guard.ci_red_label`, `features.merge_queue.develop_guard.ci_red_extra_labels`, `features.merge_queue.develop_guard.stability_label`, `features.weekly_report`, `integrations.github_cli.max_requests_per_hour` | at its next use; no restart |
 | anything else | at a restart: rkmon apply lets the work in flight finish, then makes the container again |
 | `container.name` | never on a deployment that exists: rkmon confirm refuses it |
 | `updates` | when you run rkmon package update, which reads your file as it is then |
@@ -222,7 +222,7 @@ log, and `./rkmon logs --since 1h` its last hour; `./rkmon shell` opens a shell 
 
 | Symptom | Fix |
 |---|---|
-| `./rkmon doctor` fails a login: not set, expired, or a read login that can write | The row's `fix:` line. Each login, and the token it needs: [README.md, "Logins and secrets"](README.md#logins-and-secrets) |
+| `./rkmon doctor` fails a login: not set, expired, or a read login that can write to a public repository | The row's `fix:` line. Each login, and the token it needs: [README.md, "Logins and secrets"](README.md#logins-and-secrets) |
 | Nothing is reviewed, or Needs you (and `./rkmon status`) says reviews have waited on verification for over 4 hours | `features.review_automation.enabled` is false, or `./rkmon rk orchestrate --check` names what the Claude session lacks, or the day's log names a refused tool; `./rkmon doctor` checks its login |
 | Verified reviews are not posted | Each is kept as `PR_UNPOSTED_<N>.md` ("Your first day"), and its line `UNPOSTED: …` says why: review automation is in prototype ("Go live") or the monitor in standby; review posting is off, as it runs only while `features.review_automation.enabled` is true and its `mode` is "live"; or review posting is not set up, and the line names what it needs and the fix, as `./rkmon rk features` does. A kept review is never posted later |
 | `rk post` refuses a verified review (exit 4): `REFUSED: #N is in review_skip: run rk review-unskip N first`, `REFUSED: already posted on #N at head …`, or a line that ends in `: stop` | A pull request you skipped (`./rkmon rk review-skip N`): `./rkmon rk review-unskip N` takes it back. One with our review at that head already: `--again` posts another, when that is meant. A line that ends in `: stop` names what the review was verified on and has changed since, such as its head, its base, its CI, its threads or a newer comment, and what to do, as in `premise: threads changed: …: stop` |

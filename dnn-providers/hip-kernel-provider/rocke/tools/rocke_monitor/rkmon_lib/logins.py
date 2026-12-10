@@ -7,12 +7,13 @@ the command that sets it (`set_command`). `docker/rkmon login` reads it for the 
 one in turn, and ends with a doctor run.
 
 States: SET (in place and right, or, until the one-time move ends, under an older name the move copies to its place:
-`older_copy`), MISSING, WRONG (set, but it fails its check: the read login can write, the write login may not do what
-it is judged by, comment, and push while something that is on turns auto-merge on or off (ghlogins.write_lacks), an
-atlassian site the login does not reach, the ssh key of a host whose own key the state does not record:
-host_keys.recorded, its fix `login`, which shows that key and records it once you accept it), NOT NEEDED (nothing that
-is on uses it), UNKNOWN (NOT_KNOWN: it could not be checked here, or its check could not tell, as when GitHub's answer
-says neither whether a GitHub login may push). Never a secret's value: only whether it is set, and where.
+`older_copy`), MISSING, WRONG (set, but it fails its check: the read login can write to a public repository
+(ghlogins.may_write), the write login may not do what it is judged by, comment, and push while something that is on
+turns auto-merge on or off (ghlogins.write_lacks), an atlassian site the login does not reach, the ssh key of a host
+whose own key the state does not record: host_keys.recorded, its fix `login`, which shows that key and records it once
+you accept it), NOT NEEDED (nothing that is on uses it), UNKNOWN (NOT_KNOWN: it could not be checked here, or its
+check could not tell, as when GitHub's answer says neither whether a GitHub login may push). Never a secret's value:
+only whether it is set, and where.
 
 UNSET: the states of one that something that is on needs and that is not set as it must be, MISSING and WRONG, its fix
 the command that sets it. TO_DO: those and NOT_KNOWN, each a to-do, which `text` counts and `main` exits 1 on; the fix
@@ -196,7 +197,7 @@ def _state(cfg: dict, entry, gh_sides: dict | None = None) -> tuple[str, str]:
             if can is False:
                 return "SET", f"{login} reads only"
             if can is True and ghlogins.may_write(side):
-                return "SET", ghlogins.private_writer(login, "the repository")
+                return "SET", ghlogins.private_writer(login)
             if can is True:
                 why = f" ({side['why']})" if side.get("why") else ""
                 return (

@@ -124,7 +124,8 @@ class FakeGitHub:
     def rest(self, path, jq=None, paginate=False, timeout=120):
         self.rest_paths.append(path)
         if "/actions/runs?" in path:
-            return self.runs.get(path.split("head_sha=")[1].split("&")[0], [])
+            sha = path.split("head_sha=")[1].split("&")[0]
+            return {"workflow_runs": self.runs.get(sha, [])}
         raise AssertionError(path)
 
 

@@ -63,6 +63,18 @@
     },
     {
       "comparisons": {
+        "full": {
+          "old": {
+            "gpu.clone_url": "https://git.example.com/example-org/example-repo.git"
+          },
+          "new": {}
+        }
+      },
+      "why": "The remote GPU tests clone nothing: their jobs get their trees from the monitor's own clone, over ssh. So the file has no key for the cluster's clone address, and migrate drops it with a note: nothing that runs changes.",
+      "files": "schema/deploy_settings.schema.json (x-retired), rkmon_lib/from_layout1.py (RETIRED)"
+    },
+    {
+      "comparisons": {
         "defaults": {
           "old": {
             "container.mounts": []
@@ -736,6 +748,36 @@
       },
       "why": "The base branch, the one the repository's pull requests merge into, is a deploy setting, repository.base_branch, whose default is develop. A file in layout 1 has no such key, so it takes that default. Set it when your repository's pull requests merge into another branch, such as main.",
       "files": "schema/deploy_settings.schema.json, rkmon_lib/config.py"
+    },
+    {
+      "comparisons": {
+        "defaults": {
+          "old": {},
+          "new": {
+            "time_zone": ""
+          }
+        },
+        "full": {
+          "old": {},
+          "new": {
+            "time_zone": ""
+          }
+        },
+        "minimal": {
+          "old": {},
+          "new": {
+            "time_zone": ""
+          }
+        },
+        "prototype": {
+          "old": {},
+          "new": {
+            "time_zone": ""
+          }
+        }
+      },
+      "why": "Layout 2 has a time zone for the monitor's daily work (monitor.time_zone); layout 1 had none. Blank means UTC.",
+      "files": "schema/deploy_settings.schema.json, rkmon_lib/schedule.py"
     }
   ]
 }

@@ -8,7 +8,13 @@ Each job has a directory `state/jobs/<id>/` containing:
 - `log`: combined output;
 - `pid`;
 - `rc`: the exit code, written when the script ends;
-- `meta.json`.
+- `meta.json`: with `writes`, the folders outside its own that it writes its results into (start's WRITES).
+
+`in_use(st, store, cfg=None)`: the folders no trim removes (rkmon_lib/retention.py): those of each job not yet done
+with, and the folders it writes. A job is not done with while the state names it (its reader has not taken its result
+yet, whatever its rc) or while it runs (no rc, and its leader alive). With CFG, also the folders the guard state names
+for its running sanity run and bisect (guard.named_outputs), so a job started before its meta kept `writes` holds them
+too.
 
 A job gets gh.job_env: no GitHub login but the read one, no token and no atlassian CLI settings; one that asks no
 model (every kind but MODEL_KINDS) no model or Claude credential either. In the container the PR-code commands of a job
@@ -22,6 +28,7 @@ container's stop.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -55,7 +62,13 @@ def _dir(store, job_id: str) -> pathlib.Path:
 
 
 def start(
-    store, kind: str, name: str, script: str, timeout_min: int, env: dict | None = None
+    store,
+    kind: str,
+    name: str,
+    script: str,
+    timeout_min: int,
+    env: dict | None = None,
+    writes: list | tuple = (),
 ) -> dict:
     base = f"{kind}-{name}-{dt.datetime.now(dt.timezone.utc):%Y%m%d%H%M%S}"
     # A second start of the same kind and name in the same second gets a folder of its own (-2, -3, ...): two jobs
@@ -105,6 +118,8 @@ def start(
         "timeout_min": timeout_min,
         "dir": str(d),
     }
+    if writes:
+        meta["writes"] = [str(w) for w in writes]
     (d / "meta.json").write_text(json.dumps(meta, indent=1))
     store.journal("job", f"start {job_id} (pid {p.pid})")
     return meta
@@ -408,6 +423,35 @@ def referenced(st: dict) -> dict[str, dict]:
             todo.extend(o.values())
         elif isinstance(o, list):
             todo.extend(o)
+    return out
+
+
+def in_use(st: dict, store, cfg: dict | None = None) -> set[pathlib.Path]:
+    """The folders no trim removes: the folder of each job the state names (referenced) or that runs (no rc, its
+    leader alive), and the folders it writes (meta `writes`); with CFG, the guard state's (guard.named_outputs); as
+    absolute paths."""
+    metas = dict(referenced(st))
+    with contextlib.suppress(OSError):
+        for d in (store.dir / "jobs").iterdir():
+            if d.name in metas or not d.is_dir() or (d / "rc").exists():
+                continue
+            try:
+                meta = json.loads((d / "meta.json").read_text())
+                if _leader(meta):
+                    metas[d.name] = meta
+            except (OSError, ValueError, KeyError, TypeError):
+                continue  # no job to speak of: a folder a start never finished
+    out = set()
+    for job_id, meta in metas.items():
+        out.add(pathlib.Path(os.path.abspath(_dir(store, job_id))))
+        out.update(pathlib.Path(os.path.abspath(w)) for w in (meta.get("writes") or ()))
+    if cfg is not None:
+        from . import guard, paths  # call-time imports: guard imports this module
+
+        with contextlib.suppress(paths.PathsError):
+            out.update(
+                pathlib.Path(os.path.abspath(w)) for w in guard.named_outputs(cfg, st)
+            )
     return out
 
 

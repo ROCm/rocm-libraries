@@ -174,6 +174,16 @@ def _minutes(label: str, since: Callable) -> Callable:
     return show
 
 
+def _due_utc(label: str) -> Callable:
+    """The UTC time of day, HH:MM, of the time the last full tick recorded for the timer LABEL."""
+
+    def show(seen: dict):
+        due = (_last_full(seen).get("due") or {}).get(label)
+        return str(due)[11:16] if due else None
+
+    return show
+
+
 def _pushed(seen: dict):
     """When the pushed PR's head was pushed, as the push cool-down counts it (rkmon_lib/store.py head_age_min): the
     earlier of its commit's time and the time a tick first saw it."""
@@ -242,6 +252,14 @@ CHECKS = {
         "reads",
         True,
         _value("cap"),
+    ),
+    "monitor.time_zone": Check(
+        ("", "Asia/Kolkata"),
+        ("03:00", "21:30"),
+        "the clone upkeep's timer (rkmon_lib/upkeep.py due_at), at each full tick: its time of day, 03:00 in the zone "
+        "(UTC, then UTC+05:30), in UTC",
+        True,
+        _due_utc("clone upkeep"),
     ),
     f"{RA}.parallel_reviews": Check(
         (3, 2),

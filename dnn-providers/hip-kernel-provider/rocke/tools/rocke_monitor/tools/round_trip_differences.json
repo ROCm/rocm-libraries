@@ -117,7 +117,8 @@
         "features.ticket_creation.follow_up_sources.other_reviewers",
         "split_part_lines",
         "effort.first_pass",
-        "jira.default_epic"
+        "jira.default_epic",
+        "time_zone"
       ],
       "kind": "value",
       "blank": ["production"],
@@ -318,6 +319,27 @@
       "blank": ["production"],
       "default": ["after"],
       "why": "a package key of the sizing or the settle at its default, which is what its readers take without it"
+    },
+    {
+      "keys": ["upkeep.*"],
+      "kind": "internal value",
+      "blank": ["production"],
+      "default": ["after"],
+      "why": "a package key of the clone upkeep at its default, which is what its readers take without it"
+    },
+    {
+      "keys": ["retention.job_logs_days", "retention.job_logs_max_mb"],
+      "kind": "internal value",
+      "blank": ["production"],
+      "default": ["after"],
+      "why": "a package key of the kept CI job logs at its default, which is what its readers take without it"
+    },
+    {
+      "keys": ["claude.subagent_prompt_cache_ttl"],
+      "kind": "internal value",
+      "production": "5m",
+      "default": ["after"],
+      "why": "the review agents' prompt cache lasts an hour: their instructions are the same for every review, and reviews come more often than once an hour"
     }
   ]
 }

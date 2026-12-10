@@ -34,6 +34,9 @@
     }
   },
   "x-turn-on": "To turn it on, see QUICK_USER_GUIDE.md, \"Turn on a feature\".",
+  "x-retired": {
+    "features.review_automation.remote_gpu_tests.node.clone_url": "the cluster clones nothing: the GPU jobs get their trees from the monitor's own clone, over ssh"
+  },
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -364,6 +367,18 @@
           "x-used-by": [],
           "x-applies": "new_container",
           "x-internal": "checks.limit"
+        },
+        "time_zone": {
+          "description": "The monitor's time zone, as an IANA name such as \"Europe/Berlin\". The monitor's daily work, such as its nightly upkeep of the repository clone, runs at its time of day in this zone, daylight saving time included. Leave blank to use UTC.",
+          "type": "string",
+          "pattern": "^$|^(?![Ll][Oo][Cc][Aa][Ll][Tt][Ii][Mm][Ee]$)[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$",
+          "x-blank": "to use UTC",
+          "default": "",
+          "x-source": "an IANA time zone name, such as \"Europe/Berlin\"",
+          "x-class": "public",
+          "x-used-by": [],
+          "x-applies": "no_restart",
+          "x-internal": "time_zone"
         }
       }
     },
@@ -1076,19 +1091,6 @@
                       ],
                       "x-applies": "new_container",
                       "x-internal": "gpu.env"
-                    },
-                    "clone_url": {
-                      "description": "Not read: the cluster clones nothing, as the GPU jobs get their trees from the monitor's own clone over ssh. A value here, an address with no spaces, changes nothing. Leave blank as nothing reads it.",
-                      "type": "string",
-                      "pattern": "^[^\\s\\x00]*$",
-                      "x-blank": "as nothing reads it",
-                      "default": "",
-                      "x-class": "private",
-                      "x-used-by": [
-                        "features.review_automation.remote_gpu_tests"
-                      ],
-                      "x-applies": "new_container",
-                      "x-internal": "gpu.clone_url"
                     }
                   }
                 },

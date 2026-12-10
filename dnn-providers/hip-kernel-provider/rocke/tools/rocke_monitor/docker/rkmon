@@ -2469,11 +2469,12 @@ class Wrapper:
 
     def deploy_checks(self, file: str, retry) -> list:
         """The deploy path's check rows of FILE, a deploy settings file's full path ("": none named), asked read-only:
-        the file and its settings, the team's skills folder they name once the file's own rows pass (skills_rows), the
-        package folder, this host (deployment.preflight), with the container's share of it once the file's own rows
-        pass (resources_rows), and the logins while this folder's container exists (deployed) and its image is here;
-        once the file's own rows pass and docker answers, check 6's read (ticket_rows) and the team dashboard's web
-        host (web_host_rows), each through the writer. RETRY names another file in a fix.
+        the file and its settings, the team's skills folder they name and the time zone once the file's own rows pass
+        (skills_rows, time_zone_rows), the package folder, this host (deployment.preflight), with the container's
+        share of it once the file's own rows pass (resources_rows), and the logins while this folder's container
+        exists (deployed) and its image is here; once the file's own rows pass and docker answers, check 6's read
+        (ticket_rows) and the team dashboard's web host (web_host_rows), each through the writer. RETRY names another
+        file in a fix.
         """
         d, ck, st = self.lib("deployment"), self.lib("checks"), self.lib("steps")
         cfg, checks = None, []
@@ -2500,6 +2501,7 @@ class Wrapper:
                 checks += self.problems
                 if cfg is not None and not ck.failed(self.problems):
                     checks += self.skills_rows(file)
+                    checks += self.time_zone_rows(file)
         checks += d.stray_rows(self.pkg, self.again_command())
         # the ports the file makes are known once its own rows pass, and so is the container's share of this host
         known = cfg is not None and not ck.failed(self.problems)
@@ -2543,6 +2545,15 @@ class Wrapper:
         """
         doc = self.lib("settings_file").read(file, self.lib("file_types").DEPLOY)
         return self.lib("coherence").skills(doc, self.pkg)
+
+    def time_zone_rows(self, file: str) -> list:
+        """Check 21 of FILE, the full path of a deploy settings file the reader takes: the monitor's time zone,
+        against this host's (coherence.time_zone). Read-only.
+        """
+        doc = self.lib("settings_file").read(file, self.lib("file_types").DEPLOY)
+        return self.lib("coherence").time_zone(
+            doc, self.lib("schedule").host_zone_name()
+        )
 
     def resources_rows(self, file: str, host_gb: float, host_cpus: int) -> list:
         """Checks 8 and 9 of FILE, the full path of a deploy settings file the reader takes: the container's share

@@ -10,70 +10,15 @@ Usage: python -I ci_attempts.py SHA OWNER/REPO. One line per earlier-attempt fai
 latest attempt; a job that failed earlier and passed only in a later attempt is tagged `FLAKE` (it passed on a
 re-run: record it, never read it as the PR's pass or failure). Nothing when no run at this head was re-run. Exit 1
 when a GitHub read failed (its line says "not read", gh's error is on stderr), so the checks run it once more when it
-failed on the network (rkmon_lib/review.py, NET_FN); else 0.
+failed on the network (rkmon_lib/review.py, NET_FN); else 0. The runs and the jobs are read as ci_sha.py reads them
+(ci_runs.head_runs, ci_runs.run_jobs), so a checks job reads them once.
 """
-import json
-import os
-import subprocess
+import pathlib
 import sys
-import time
 
-# gh under the read login, reads only (tools/ghr.py).
-GHR = [
-    sys.executable,
-    "-I",
-    "-B",
-    os.path.join(os.path.dirname(os.path.realpath(__file__)), "ghr.py"),
-]
-
-PAGE = 50  # GitHub answers 502 for the first 100 jobs of some TheRock runs (ci_sha.py)
-
-
-def fetch(path: str) -> dict | None:
-    """One GET through gh, retried once after 5 s. None when both fail, each one's error then on stderr (gh's whole
-    error, where the checks' `net` reads a network failure). On an HTTP error gh prints the error body on stdout and
-    exits 1."""
-    for attempt in range(2):
-        try:
-            done = subprocess.run(
-                [*GHR, "api", path],
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            err = str(exc)
-        else:
-            if done.returncode == 0:
-                try:
-                    return json.loads(done.stdout)
-                except ValueError:
-                    err = f"gh api {path}: the answer is not JSON"
-            else:
-                err = (
-                    done.stderr.strip()
-                    or f"gh exited {done.returncode} with no message"
-                )
-        sys.stderr.write(err + "\n")
-        if attempt == 0:
-            time.sleep(5)
-    return None
-
-
-def all_jobs(repo: str, run_id: int, get=fetch) -> list[dict] | None:
-    """Every job of every attempt of one run, or None when a page could not be read."""
-    jobs, page = [], 1
-    while True:
-        d = get(
-            f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all&per_page={PAGE}&page={page}"
-        )
-        if d is None:
-            return None
-        batch = d.get("jobs") or []
-        jobs += batch
-        if len(batch) < PAGE or len(jobs) >= (d.get("total_count") or 0):
-            return jobs
-        page += 1
+sys.dont_write_bytecode = True  # the toolkit's folder is read-only at run time
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from rkmon_lib import ci_runs, gh  # noqa: E402
 
 
 def earlier_failures(run: dict, jobs: list[dict]) -> list[str]:
@@ -99,27 +44,33 @@ def earlier_failures(run: dict, jobs: list[dict]) -> list[str]:
     return out
 
 
-def main(argv: list[str], get=fetch) -> int:
+def main(argv: list[str], runs=None, jobs=None) -> int:
+    """RUNS(repo, sha) and JOBS(repo, run id): the reads (ci_runs.head_runs, ci_runs.run_jobs; tests replace them)."""
+    runs, jobs = runs or ci_runs.head_runs, jobs or ci_runs.run_jobs
     if len(argv) < 3:
         print("usage: python -I ci_attempts.py SHA OWNER/REPO")
         return 2
     sha, repo = argv[1], argv[2]
-    runs = get(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100")
-    if runs is None:
+    try:
+        listed = runs(repo, sha)
+    except gh.GhError as exc:
+        sys.stderr.write(f"{exc}\n")
         print("-- earlier attempts: not read (GitHub API error)")
         return 1
     failed = False  # a GitHub read that failed: exit 1
-    for run in runs.get("workflow_runs") or []:
+    for run in listed:
         if (run.get("run_attempt") or 1) < 2:
             continue
-        jobs = all_jobs(repo, run["id"], get)
-        if jobs is None:
+        try:
+            got = jobs(repo, run["id"])
+        except gh.GhError as exc:
+            sys.stderr.write(f"{exc}\n")
             print(
                 f"-- run {run['id']} ({run.get('name')}): earlier attempts not read (GitHub API error)"
             )
             failed = True
             continue
-        for line in earlier_failures(run, jobs):
+        for line in earlier_failures(run, got):
             print(line)
     return 1 if failed else 0
 

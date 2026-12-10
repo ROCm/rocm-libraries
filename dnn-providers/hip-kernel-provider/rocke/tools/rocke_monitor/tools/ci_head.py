@@ -18,15 +18,17 @@ Then the failing tests by name: each test the failing jobs' logs name, with the 
 first (at most TESTS_BY_NAME). A job re-run at the head and not failing at it is listed too ("re-run: JOB (attempt k
 of k): STATE"). GETs only; a read that fails says so on its line.
 
-Usage: python -I ci_head.py SHA [--develop SHA ...]
-Prints the lines, then one last line: "CIHEAD F failing, K known infrastructure, R re-run", F, K and R the counts of
-the failing jobs, of those labelled known infrastructure, and of the jobs re-run. When the check runs at SHA are not
-read, the first line says why (the start of gh's error) and the last is "CIHEAD not read" (NOT_READ). Exit 1 when a
-GitHub read failed (the check runs at SHA or at a develop commit, or a job's log: its line says "not read", and gh's
-whole error is on stderr), so the checks run it once more when it failed on the network (rkmon_lib/review.py,
-NET_FN); else 0.
+Usage: python -I ci_head.py SHA [--counts] [--develop SHA ...]
+With --counts, the first line counts the check runs at SHA by conclusion (by status while one has none), every attempt:
+"failure 2, success 40". Prints the lines, then one last line: "CIHEAD F failing, K known infrastructure, R re-run",
+F, K and R the counts of the failing jobs, of those labelled known infrastructure, and of the jobs re-run. When the
+check runs at SHA are not read, the first line says why (the start of gh's error) and the last is "CIHEAD not read"
+(NOT_READ). Exit 1 when a GitHub read failed (the check runs at SHA or at a develop commit, or a job's log: its line
+says "not read", and gh's whole error is on stderr), so the checks run it once more when it failed on the network
+(rkmon_lib/review.py, NET_FN); else 0.
 """
 import argparse
+import collections
 import pathlib
 import re
 import sys
@@ -34,7 +36,15 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True  # the toolkit's folder is read-only at run time
 sys.path.insert(0, str(ROOT))
-from rkmon_lib import applied, ci_runs, config, gh, known_infra, store  # noqa: E402
+from rkmon_lib import (
+    applied,
+    ci_runs,
+    config,
+    gh,
+    job_logs,
+    known_infra,
+    store,
+)  # noqa: E402
 
 JOBS_SHOWN, TESTS_SHOWN, TESTS_BY_NAME = 12, 6, 20
 # The last line when the check runs at the head were not read.
@@ -98,7 +108,7 @@ class Reader:
             return None
         if job not in self._logs:
             try:
-                self._logs[job] = ci_runs.job_text(self.cfg, job)
+                self._logs[job] = job_logs.read(self.cfg, job, job_logs.finished(run))
             except gh.GhError as exc:
                 self._not_read(exc)
                 self._logs[job] = None
@@ -159,6 +169,14 @@ def by_test_lines(by_test: dict[str, list[str]]) -> list[str]:
     if len(order) > TESTS_BY_NAME:
         out.append(f"   (+{len(order) - TESTS_BY_NAME} more failing tests)")
     return out
+
+
+def counts(runs: list[dict]) -> str:
+    """The check runs counted by conclusion, or by status while one has none: "failure 2, success 40"."""
+    c = collections.Counter(
+        r["conclusion"] if r["conclusion"] != "-" else r["status"] for r in runs
+    )
+    return ", ".join(f"{k} {v}" for k, v in sorted(c.items()))
 
 
 def report(
@@ -248,6 +266,11 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="develop's newest commits, newest first",
     )
+    ap.add_argument(
+        "--counts",
+        action="store_true",
+        help="first, the check runs at SHA counted by conclusion",
+    )
     a = ap.parse_args(argv)
     try:  # the monitor home's configuration (RKMON_HOME), as rk reads it
         cfg = store.load_config()
@@ -255,6 +278,11 @@ def main(argv: list[str] | None = None) -> int:
         return applied.refuse(exc)
     gh.configure(cfg)  # the gh binary and its login's folder, as rk sets them
     reader = Reader(cfg)
+    if a.counts:
+        try:
+            print(counts(reader.runs(a.sha)))
+        except gh.GhError:
+            pass  # the report says so
     print("\n".join(report(cfg, a.sha, a.develop, reader)))
     return 1 if reader.failed else 0
 

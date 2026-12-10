@@ -453,7 +453,7 @@ class TestSettings(Base):
                 for k, v in orchestrator.session_settings(self.cfg).items()
                 if "Cache" in k
             },
-            {"promptCacheTtl": "1h", "subagentPromptCacheTtl": "5m"},
+            {"promptCacheTtl": "1h", "subagentPromptCacheTtl": "1h"},
         )
         older = self.secrets / "claude_env"
         older.write_text(

@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -425,6 +426,28 @@ class TestRender(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = pathlib.Path(self.tmp.name)
 
+    def test_a_read_only_bundle_renders_with_its_modes(self):
+        """The image's package is read-only: the render fills in and embeds every file all the same, and each
+        rendered file then has its source's mode."""
+        bundle = self.base / "bundle"
+        shutil.copytree(BUNDLE, bundle)
+        embedded = [
+            p
+            for p in bundle.rglob("*")
+            if p.is_file() and agentic.EMBED.search(p.read_text(encoding="utf-8"))
+        ]
+        self.assertTrue(embedded)
+        for p in bundle.rglob("*"):
+            if p.is_file():
+                p.chmod(0o444)
+        out = self.base / "work" / "agentic"
+        agentic.render(bundle, a_config(self.base), out)
+        for p in embedded:
+            got = out / p.relative_to(bundle)
+            with self.subTest(file=got.name):
+                self.assertIsNone(agentic.EMBED.search(got.read_text(encoding="utf-8")))
+                self.assertEqual(got.stat().st_mode & 0o777, 0o444)
+
     def test_the_container_note_and_the_editable_lessons_file(self):
         cfg = a_config(self.base)
         out = self.base / "work" / "agentic"
@@ -637,6 +660,147 @@ class TestRender(unittest.TestCase):
             " ".join(offload_md.split()),
         )
         self.assertEqual(agentic.left(offload_md), [])
+
+    @staticmethod
+    def extract(out: pathlib.Path, role: str) -> str:
+        """What the rendered lessons_for.py prints for ROLE: the whole extract."""
+        script = out / "skills" / "rocke-monitor" / "lessons_for.py"
+        return subprocess.run(
+            [sys.executable, "-B", "-I", str(script), role],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            check=True,
+        ).stdout.rstrip("\n")
+
+    def test_each_review_agent_s_file_holds_its_team_file_and_lessons_extract(self):
+        """The render puts each review agent's team member file (without its front matter) and its role's whole
+        lessons extract into the agent's file, after the standing rules: the agent prints nothing first, and its file
+        is one fixed text, the same for every review (the same render again gives the same bytes).
+        """
+        cfg = a_config(self.base)
+        out, again = self.base / "work" / "agentic", self.base / "again" / "agentic"
+        agentic.render(BUNDLE, cfg, out)
+        agentic.render(BUNDLE, cfg, again)
+        for agent, team, role in (
+            ("rocke-review-verifier.md", "rocke_review_verifier.md", "verifier"),
+            (
+                "rocke-code-quality-reviewer.md",
+                "rocke_code_quality_reviewer.md",
+                "quality",
+            ),
+        ):
+            body = (out / "agents" / agent).read_text(encoding="utf-8")
+            own = (out / "team_members" / team).read_text(encoding="utf-8")
+            front, text = own.split("\n---\n", 1)
+            self.assertTrue(front.startswith("---\nrole: "), team)
+            self.assertIn(text.strip("\n"), body)
+            self.assertNotIn(front, body)  # its front matter is the dispatch table's
+            extract = self.extract(out, role)
+            self.assertIn(
+                f"(lessons_for {role}: left out", extract
+            )  # the whole extract
+            self.assertIn(extract, body)
+            self.assertLess(
+                body.index("Standing rules carried here"),
+                body.index(text.strip("\n")),
+            )
+            self.assertLess(body.index(text.strip("\n")), body.index(extract))
+            self.assertNotIn("print your team member file", body)
+            self.assertNotIn(f"lessons_for.py {role} --part", body)
+            self.assertIsNone(agentic.EMBED.search(body))
+            self.assertEqual(agentic.left(body), [])
+            self.assertEqual(
+                body, (again / "agents" / agent).read_text(encoding="utf-8")
+            )
+
+    def test_a_lessons_edit_makes_the_render_stale_and_reaches_the_agents(self):
+        """The render's inputs include the lessons the extracts read: install's copy of the shipped lessons leaves the
+        render current, an edit of the editable copy or of the site lessons makes it stale (so `refresh` renders
+        again), and the next render gives the agents the new lessons."""
+        cfg = a_config(self.base)
+        vals = agentic.values(cfg)
+        editable = pathlib.Path(vals["<LESSONS_FILE>"])
+        site = pathlib.Path(vals["<SITE_LESSONS_FILE>"])
+        self.assertNotIn(agentic.NOT_SET, (str(editable), str(site)))
+        out = self.base / "work" / "agentic"
+        agentic.render(BUNDLE, cfg, out)
+        first = agentic.render_digest(BUNDLE, cfg)
+        editable.parent.mkdir(parents=True, exist_ok=True)
+        editable.write_bytes(
+            (out / "skills" / "rocke-monitor" / "lessons.md").read_bytes()
+        )  # as install copies it
+        self.assertEqual(agentic.render_digest(BUNDLE, cfg), first)
+        editable.write_text(
+            editable.read_text(encoding="utf-8").replace(
+                "## Verifiers\n",
+                "## Verifiers\n\n- L-998 · a lesson learned this week\n",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        edited = agentic.render_digest(BUNDLE, cfg)
+        self.assertNotEqual(edited, first)
+        site.parent.mkdir(parents=True, exist_ok=True)
+        site.write_text(
+            "# Site lessons\n\n## Verifiers\n\n- L-997 · a fact of this site\n",
+            encoding="utf-8",
+        )
+        self.assertNotEqual(agentic.render_digest(BUNDLE, cfg), edited)
+        agentic.render(BUNDLE, cfg, out)
+        body = (out / "agents" / "rocke-review-verifier.md").read_text(encoding="utf-8")
+        self.assertIn("- L-998 · a lesson learned this week\n", body)
+        self.assertIn("- L-997 · a fact of this site\n", body)
+
+    def test_refresh_installs_a_lessons_edit_and_nothing_when_unchanged(self):
+        """`refresh` (each `rk dispatch-pack`) leaves a current install alone, and installs a render with the new
+        lesson once the lessons are edited."""
+        target = self.base / "target"
+        cfg = a_config(self.base, claude_workspace=str(target))
+        out = pathlib.Path(paths.get(cfg, "agentic"))
+        agentic.render(BUNDLE, cfg, out)
+        agentic.install(out, target)
+        editable = pathlib.Path(agentic.values(cfg)["<LESSONS_FILE>"])
+        editable.parent.mkdir(parents=True, exist_ok=True)
+        editable.write_bytes(
+            (out / "skills" / "rocke-monitor" / "lessons.md").read_bytes()
+        )  # as install copies it
+        self.assertEqual(agentic.refresh(cfg, BUNDLE), [])
+        editable.write_text(
+            editable.read_text(encoding="utf-8").replace(
+                "## Verifiers\n",
+                "## Verifiers\n\n- L-998 · a lesson learned this week\n",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        lines = agentic.refresh(cfg, BUNDLE)
+        self.assertTrue(lines and "rendered again" in lines[0], lines)
+        body = (target / ".claude/agents/rocke-review-verifier.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("- L-998 · a lesson learned this week\n", body)
+        self.assertEqual(agentic.refresh(cfg, BUNDLE), [])
+
+    def test_an_embed_that_cannot_be_made_stops_the_render(self):
+        """A team member file that is not there, or a lessons extract that fails, stops the render with a ValueError
+        that names it, and leaves no rendered folder behind."""
+        cfg = a_config(self.base)
+        team = self.base / "team"
+        (team / "agents").mkdir(parents=True)
+        out = self.base / "work" / "agentic"
+        for line, says in (
+            ("<!-- team member: nobody.md -->", "no team member file nobody.md"),
+            ("<!-- lessons: nobody -->", "the lessons extract for nobody failed"),
+        ):
+            (team / "agents" / "extra.md").write_text(
+                f"An agent.\n\n{line}\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, says):
+                agentic.render(BUNDLE, cfg, out, team)
+            self.assertFalse(out.exists())
+            self.assertFalse(out.with_name(out.name + ".new").exists())
 
     def test_install_backs_up_keeps_shared_policies_and_merges_rows(self):
         out = self.base / "work" / "agentic"

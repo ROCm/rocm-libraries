@@ -741,7 +741,7 @@ class TestRegistered(unittest.TestCase):
         for check in ("ciskips", "citimes"):
             with self.subTest(check=check):
                 self.assertIn(check, pc.LINE_CHECKS)
-                self.assertEqual(pc.NEEDS[check], ("slug",))
+                self.assertEqual(pc.NEEDS[check], ("slug", "job_logs"))
                 self.assertIn(check, pc.VALUES_ONLY)
                 self.assertTrue(pc.CHECKS[check][3])
                 self.assertTrue(pc.CHECKS[check][2].startswith("Lead, never a flag: "))

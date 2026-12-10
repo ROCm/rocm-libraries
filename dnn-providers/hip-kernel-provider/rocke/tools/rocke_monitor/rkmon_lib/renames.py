@@ -62,6 +62,7 @@ DROPPED = {
     "jira.mcp_enabled": _JIRA_MCP,
     "jira.mcp_server": _JIRA_MCP,
     "jira.mcp_url": _JIRA_MCP,
+    "gpu.clone_url": "no feature reads it",
 }
 
 # The older feature switches (SWITCHES): where each one's meaning went. A key here is read, turned into the features'

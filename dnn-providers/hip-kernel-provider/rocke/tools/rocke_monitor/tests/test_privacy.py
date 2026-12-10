@@ -598,6 +598,12 @@ class TestBots(unittest.TestCase):
         }
         self.assertEqual(privacy.state_logins(st), {"dev-a"})
 
+    def test_an_enterprise_managed_user_s_login_is_a_login(self):
+        """An Enterprise Managed User's login ends in an underscore and its enterprise's short code (gh.LOGIN): the
+        live state's logins hold it whole, so the check looks for it."""
+        st = {"prs": {"1": {"author": "dev-a_corp", "reviews": [{"login": "dev-b"}]}}}
+        self.assertEqual(privacy.state_logins(st), {"dev-a_corp", "dev-b"})
+
 
 class TestDenyList(unittest.TestCase):
     """The deny list: values, PR numbers and company domains, a line that starts with `#` a comment; the two other

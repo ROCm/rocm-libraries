@@ -24,7 +24,8 @@ which counts each call (rkmon_lib/gh_cap.py); both wait first while the cap leav
 writes GitHub refuses either way, a comment with no body and a branch on a commit that does not exist, each answered
 422 for a login that may make it and 403 for one that may not; a login that may make either can write. It also reads
 whether the repository is private. `login_with_token` logs a token in to a folder, and `sign_in` logs in by gh's own
-sign-in (`rk read-login`: ghlogins.set_read).
+sign-in (`rk read-login`: ghlogins.set_read). `LOGIN` is what a GitHub login is, and `LOGIN_WORDS` says it in plain
+words.
 """
 
 from __future__ import annotations
@@ -502,12 +503,28 @@ def sign_in(folder: str, timeout: float = SIGN_IN_WAIT) -> str:
 
 # --- which login a folder has -----------------------------------------------------------------------------------------
 
-LOGGED_IN = re.compile(r"Logged in to (\S+) (?:account|as) ([A-Za-z0-9-]+)")
+# A GitHub login: a letter or a digit, then letters, digits and hyphens, up to MAX_LOGIN in all; an Enterprise Managed
+# User's login ends in an underscore and its enterprise's short code (dev-a_corp), up to MAX_MANAGED_LOGIN in all. A
+# match of LOGIN alone may be a longer login's start: read it as a whole match, or with nothing of a login after it
+# (LOGGED_IN). The internal state's schema writes the same rule for jira.accounts as a whole match
+# (tests/test_state_store.py holds the two the same). LOGIN_WORDS says it in plain words.
+MAX_LOGIN, MAX_MANAGED_LOGIN = 39, 48
+_PLAIN_LOGIN = rf"[A-Za-z0-9][A-Za-z0-9-]{{0,{MAX_LOGIN - 1}}}"
+_MANAGED_LOGIN = (
+    rf"(?=[A-Za-z0-9_-]{{3,{MAX_MANAGED_LOGIN}}}(?![A-Za-z0-9_-]))"
+    r"[A-Za-z0-9][A-Za-z0-9-]*_[A-Za-z0-9]+"
+)
+LOGIN = re.compile(rf"(?:{_MANAGED_LOGIN}|{_PLAIN_LOGIN})")
+LOGIN_WORDS = (
+    f"letters, digits and hyphens, up to {MAX_LOGIN} characters; for an Enterprise Managed User, then an underscore "
+    f"and the enterprise's short code, up to {MAX_MANAGED_LOGIN} characters in all"
+)
+LOGGED_IN = re.compile(rf"Logged in to (\S+) (?:account|as) ({LOGIN.pattern})(?![\w-])")
 
 
 def logged_in_as(status: str) -> tuple[str, str]:
     """(server, login) that `gh auth status`'s answer STATUS says gh is logged in to, the first it names; ("", "")
-    when it names none. The one reader of that answer (rk doctor's rows)."""
+    when it names none, or names a login that breaks the login rule (LOGIN)."""
     m = LOGGED_IN.search(status or "")
     return (m.group(1), m.group(2)) if m else ("", "")
 
@@ -770,8 +787,19 @@ CALLS = (
     ),
     (
         (READ,),
+        "graphql snapshot._BY_NUMBER",
+        "the PRs that changed, read in full by number: as the PR search",
+        (
+            ("Commit statuses", "read"),
+            ("Issues", "read"),
+            ("Members", "read"),
+            ("Pull requests", "read"),
+        ),
+    ),
+    (
+        (READ,),
         "graphql snapshot._SLIM",
-        "the short PR search: PRs, their labels and checks",
+        "the short PR search: PRs, their labels, checks, merge state and review decision",
         (("Commit statuses", "read"), ("Pull requests", "read")),
     ),
     (

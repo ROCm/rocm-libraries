@@ -5,8 +5,9 @@
 Per PR N, the artifacts are the worktrees `wt<N>` / `wt<N>m`, the builds `build/wt<N>` / `build/wt<N>m`, and the worker
 outputs `workers/pr<N>`. They are removed only when the PR is merged or closed (from the monitor's records, or a GitHub
 read for PRs it does not track) and no job or pipeline uses it. The shared trees (`wtbase`, `wtsanity`, `wtbatch`,
-`wtdev`) and the repository itself are never touched. Finished job directories and develop-sanity outputs older than a
-week go too. Everything removed can be regenerated from git.
+`wtdev`) and the repository itself are never touched. Everything removed can be regenerated from git. These are no kept
+folders (rkmon_lib/retention.py, KEPT): they go by the PR's state, not by age; the job folders and the develop sanity
+outputs are kept folders.
 
 With the RAM disk on (rkmon_lib/ramdisk.py), a PR's worktrees and builds live there, behind links of the same names, and
 leave it as soon as its review is over (`ramdisk.sweep`, at every review advance), whatever the PR's state; the sweep
@@ -19,9 +20,8 @@ import pathlib
 import re
 import shutil
 import subprocess
-import time
 
-from . import jobs, paths, ramdisk, retention
+from . import paths, ramdisk
 
 PER_TICK = 8
 LOOKUPS_PER_TICK = 10
@@ -116,17 +116,6 @@ def _mb(dirs: list[pathlib.Path]) -> int:
     )
 
 
-def _old(base: pathlib.Path, days: int, keep=lambda p: False) -> list[pathlib.Path]:
-    if not base.is_dir():
-        return []
-    cutoff = time.time() - days * 86400
-    return [
-        p
-        for p in base.iterdir()
-        if p.is_dir() and p.stat().st_mtime < cutoff and not keep(p)
-    ]
-
-
 def sweep(
     cfg: dict,
     st: dict,
@@ -182,40 +171,4 @@ def sweep(
         subprocess.run(
             ["git", "-C", str(repo), "worktree", "prune"], capture_output=True
         )
-    days = int(retention.settings(cfg)["job_days"])
-    known = jobs.referenced(st)
-    old = _old(store.dir / "jobs", days, keep=lambda p: not job_done(p, known)) + _old(
-        pathlib.Path(where["scratch"]) / "sanity", days
-    )
-    if old:
-        mb = _mb(old)
-        if dry:
-            lines.append(
-                f"would remove {len(old)} finished job / sanity dirs older than {days} days ({mb} MB)"
-            )
-        else:
-            for p in old:
-                shutil.rmtree(p, ignore_errors=True)
-            lines.append(
-                f"CLEANUP old runs: {len(old)} job / sanity dirs older than {days} days, {mb} MB"
-            )
     return lines
-
-
-def job_done(d: pathlib.Path, known: dict) -> bool:
-    """A job folder that may go once old: its job ended (an rc), or nothing names it and its leader is gone (a job
-    killed or lost never writes its rc)."""
-    import json
-
-    if (d / "rc").exists():
-        return True
-    if d.name in known:
-        return False
-    try:
-        meta = json.loads((d / "meta.json").read_text())
-    except (OSError, ValueError):
-        return True  # no job to speak of: a folder a start never finished
-    try:
-        return not jobs._leader(meta)
-    except (KeyError, TypeError, ValueError):
-        return True

@@ -499,6 +499,16 @@ def image_rocm_check(rec: dict | None = None) -> Check:
     )
 
 
+def zone_data_check() -> Check:
+    """This machine's time zone data: Python resolves schedule.EXAMPLE (an image whose base drops tzdata fails it)."""
+    from . import schedule  # a call-time import, as config's
+
+    why = schedule.zone_why(schedule.EXAMPLE)
+    return _pre(
+        "tzdata", not why, f"{schedule.EXAMPLE} is {why or 'known'}", image_fix()
+    )
+
+
 def worker_running(cfg: dict) -> bool:
     """A review worker is running now: no model call of any kind, not even a presence check."""
     try:
@@ -855,6 +865,7 @@ def prerequisites(cfg: dict | None) -> list[Check]:
                 review,
             )
         )
+    out.append(zone_data_check())
     rec = rocm_image()
     if rec or deployment_image():
         out.append(image_rocm_check(rec))
@@ -2033,11 +2044,13 @@ def _split_found(r: dict, side: str = "") -> str:
 def gh_split_checks(cfg: dict, check=None) -> list[Check]:
     """The GitHub read/write split, probed now on both sides (gh.probe: a comment with no body and a branch on a commit
     that does not exist, each refused either way, so nothing is made; ghlogins.py): the read login (and the session's,
-    when it is another folder) must be refused both (403); the write login is judged by need (ghlogins.write_lacks): it
-    must be able to comment, and to push while something that is on turns auto-merge on or off, and one that may
-    comment but not push says what that leaves. A side with no login is never a PASS: the read side's and the session's
-    reads, and the write side's writes when something that is on writes, need one. In the container the write login is
-    probed through the broker, as the write user. `check`: ghlogins.check, for a test.
+    when it is another folder) must be refused both (403), a FAIL when it is not; on a private repository it may make
+    them (ghlogins.may_write), a WARN that says what that leaves (ghlogins.private_writer); the write login is judged
+    by need (ghlogins.write_lacks): it must be able to comment, and to push while something that is on turns
+    auto-merge on or off, and one that may comment but not push says what that leaves. A side with no login is never
+    a PASS: the read side's and the session's reads, and the write side's writes when something that is on writes,
+    need one. In the container the write login is probed through the broker, as the write user. `check`:
+    ghlogins.check, for a test.
     """
     from . import ghlogins
 
@@ -2118,10 +2131,14 @@ def gh_split_checks(cfg: dict, check=None) -> list[Check]:
                 )
             )
             continue
+        # A read or session login that can write, let through on a private repository (ghlogins.may_write)
+        let_write = (
+            side != "write" and r.get("can_write") is True and ghlogins.may_write(r)
+        )
         if side == "write":
             refused, unknown = ghlogins.write_lacks(cfg, r)
-        else:  # the read and the session login must make neither write
-            refused = ["can_write"] if r.get("can_write") else []
+        else:  # the read and the session login must make neither write, unless the repository is private
+            refused = ["can_write"] if r.get("can_write") and not let_write else []
             unknown = ["can_write"] if r.get("can_write") is None else []
         if refused:
             # A write login that may comment but not push says what that leaves in its own words (ghlogins.may).
@@ -2145,6 +2162,22 @@ def gh_split_checks(cfg: dict, check=None) -> list[Check]:
                     "WARN",
                     found,
                     Steps((rk_command("gh-logins"), "checks it once GitHub answers")),
+                )
+            )
+        elif let_write:
+            said = ghlogins.private_writer(r["login"], cfg["repo"])
+            out.append(
+                Check(
+                    name,
+                    "WARN",
+                    f"{found}; {said}",
+                    Steps(
+                        (
+                            "nothing to change while the repository is private;",
+                            rk_command("gh-logins"),
+                            "shows what each GitHub login may do",
+                        )
+                    ),
                 )
             )
         else:

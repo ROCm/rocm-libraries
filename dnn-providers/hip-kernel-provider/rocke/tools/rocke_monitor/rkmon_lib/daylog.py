@@ -147,7 +147,7 @@ LINES = [
     (r"^(?:!! CRITICAL )?INCIDENT_(?:OPEN|CLOSED) ()(.*)", "incident"),
     (r"^(?:!! CRITICAL )?CULPRIT ()(.*)", "incident"),
     (r"^CLEANUP #(\d+)(.*)", "cleanup"),
-    (r"^CLEANUP ()(old runs.*)", "cleanup"),
+    (r"^RETENTION ()(.*)", "cleanup"),  # a kept folder trimmed (retention.trim)
     (r"^ANALYSIS_START #(\d+)(.*)", "gate"),
     (r"^AUTOMERGE_RISK #(\d+)(.*)", "hold"),
     (r"^BREAKAGE_(?:OPEN|CLOSED) ()(.*)", "develop"),

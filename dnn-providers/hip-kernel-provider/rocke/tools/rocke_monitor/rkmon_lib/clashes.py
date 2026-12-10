@@ -106,6 +106,11 @@ BUILD_MOST, TESTS_MOST = (
 CACHE_VERSION = (
     3  # bump when the facts change shape or meaning, so every cached PR is read again
 )
+# The facts cache the checks keep in the cache folder (paths.cache), a kept folder (rkmon_lib/retention.py, "clash
+# facts"): a file not used for CACHE_DAYS goes (a develop's merges are stale once develop moves; a head's facts once the
+# PR moves on), as does a write's temporary file an interrupted run left.
+CACHE_FOLDER = "clash"
+CACHE_DAYS = 3
 GIT_ERRORS = (gitops.GitError, OSError, subprocess.SubprocessError, ValueError)
 NO_LAZY = {"GIT_NO_LAZY_FETCH": "1"}
 # A landing's temporary commit: a fixed identity and date, so the same landing is the same object on every run.
@@ -1107,7 +1112,7 @@ def facts(
     if path and path.exists():
         try:
             got = json.loads(path.read_text())
-            os.utime(path)  # in use: prune_cache keeps it
+            os.utime(path)  # in use: the kept folder keeps it (CACHE_DAYS)
             return got
         except (OSError, ValueError):
             pass
@@ -1435,20 +1440,6 @@ class DevCache:
     def save(self) -> None:
         if self.path and self.dirty:
             _write_json(self.path, self.data)
-
-
-def prune_cache(cache: str | None, days: float = 3.0) -> None:
-    """Drop cache files not used for `days` (a develop's merges are stale once develop moves; a head's facts once the
-    PR moves on), and a write's temp file an interrupted run left."""
-    if not cache or not pathlib.Path(cache).is_dir():
-        return
-    cutoff = time.time() - days * 86400
-    for f in pathlib.Path(cache).glob("*"):
-        try:
-            if f.stat().st_mtime < cutoff:
-                f.unlink()
-        except OSError:
-            pass
 
 
 def land(
@@ -2176,7 +2167,6 @@ def scan(
         "secs": 0.0,
         "fetched": 0,
     }
-    prune_cache(cache)
     try:
         nf = facts(repo, me["head"], own_base(repo, me, develop), fetch, cache)
     except (NotRun, *GIT_ERRORS) as exc:

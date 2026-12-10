@@ -7,14 +7,14 @@ hot spot alone (platform/CMakeLists.txt, for example) is no conflict, and most P
 **Scope.** The near-merge PRs, about 30: non-draft PRs into develop without a hold label, with our 🟢/🟡 (at head or
 before a later push) or at least one approval; develop fixes and the user's priorities always.
 
-**Conflicts, on today's develop.** Each PR is merged with develop once (`git merge-tree --write-tree develop head`),
-cached by (head, develop). Two PRs whose changed files do not overlap cannot conflict; for the others the two merge
-trees are merged on develop (`--merge-base=develop T_A T_B`), cached by (heads, develop's blobs of the shared files),
-so a develop move elsewhere costs no pair merge. A PR that conflicts with develop gets no pairs: it rebases first, and
-the plan names the PRs it shares the most files with. A tick runs at most `max_merges` merges in `budget_s` seconds
-(`merge_plan` in config.json), the readiest PRs first; a pair not checked yet counts as a conflict and marks the plan
-partial. No GitHub call. The pairs land in st["pair_cache"], which batches and the hold rule read: only textual
-conflicts on develop batch or hold anything.
+**Conflicts, on today's develop.** Each PR is merged with develop once (`git merge-tree --write-tree develop head`,
+kept by rkmon_lib/merge_cache.py, which G4 shares). Two PRs whose changed files do not overlap cannot conflict; for the
+others the two merge trees are merged on develop (`--merge-base=develop T_A T_B`), cached by (heads, develop's blobs of
+the shared files), so a develop move elsewhere costs no pair merge. A PR that conflicts with develop gets no pairs: it
+rebases first, and the plan names the PRs it shares the most files with. A tick runs at most `max_merges` merges in
+`budget_s` seconds (`merge_plan` in config.json), the readiest PRs first; a pair not checked yet counts as a conflict
+and marks the plan partial. No GitHub call. The pairs land in st["pair_cache"], which batches and the hold rule read:
+only textual conflicts on develop batch or hold anything.
 
 **ABI conflicts** (the ABI differences help determine the merge order). Two PRs with claims on one ABI counter (the binary lane,
 ROCKE_ABI_VERSION, or the wire lane, ROCKE_RECIPE_ABI; a stack or PRs with an identical bump hunk are one claim, as
@@ -93,7 +93,7 @@ import re
 import subprocess
 import time
 
-from . import abi, breakage, config, gitops, idle, paths, registry, roles
+from . import abi, breakage, config, gitops, idle, merge_cache, paths, registry, roles
 from .conflicts import short, within
 from .queue import (
     FAIL,
@@ -225,8 +225,8 @@ def matrix(cfg: dict, st: dict, rows: list[dict], develop: str) -> dict | None:
     to the waves' union chains (build)."""
     nodes = scope(cfg, st, rows)
     cache = st.setdefault(CACHE, {})
-    old_trees, old_pairs = cache.get("trees") or {}, cache.get("pairs") or {}
-    trees, kept = {}, {}
+    cache.pop("trees", None)  # the develop merges are rkmon_lib/merge_cache.py's
+    old_pairs, kept = cache.get("pairs") or {}, {}
     merge, budget = merger(cfg)
     prio = {r["n"]: WEIGHT[readiness(st, r)] for r in nodes}
     heads, files, clean, devc, unknown = {}, {}, {}, {}, []
@@ -241,19 +241,14 @@ def matrix(cfg: dict, st: dict, rows: list[dict], develop: str) -> dict | None:
             unknown.append(n)
             continue
         files[n] = set(changed)
-        key = f"{rec['head'][:12]}:{develop[:12]}"
-        t = old_trees.get(key)
-        if t is None:
-            got = merge(develop, rec["head"])
-            if not got or got[1] is None:
-                unknown.append(n)
-                continue
-            t = {"tree": got[0], "conflicts": got[1]}
-        trees[key] = t
-        if t["conflicts"]:
-            devc[n] = t["conflicts"]
+        got = merge_cache.merged(cfg, st, develop, rec["head"], merge=merge)
+        if not got or got[1] is None:
+            unknown.append(n)
+            continue
+        if got[1]:
+            devc[n] = got[1]
         else:
-            clean[n] = t["tree"]
+            clean[n] = got[0]
     if nodes and not clean and not devc:
         return None
     ns = sorted(clean, key=lambda n: (-prio[n], n))
@@ -282,7 +277,7 @@ def matrix(cfg: dict, st: dict, rows: list[dict], develop: str) -> dict | None:
         if res is not None:
             kept[key] = res
         pairs[(min(a, b), max(a, b))] = None if res is None else res["x"]
-    cache["trees"], cache["pairs"] = trees, kept
+    cache["pairs"] = kept
     return {
         "develop": develop,
         "scope": [r["n"] for r in nodes],

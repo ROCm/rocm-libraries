@@ -52,19 +52,17 @@ SPDX-License-Identifier: MIT
 
 ### The repo's standards (their home is the repo: read them, never copy them)
 
-Before reviewing, print the lessons you need (from `lessons.md`: the develop layout and lanes, this host, running things
-here, and the lessons this file cites) with `python -B .claude/skills/rocke-monitor/lessons_for.py quality --part 1`
-(from the workspace folder, where you start) instead of reading the whole file. Each part stays under Bash's 30k output
-limit; if a part's last line names a next part, print that too. It ends with the review passes' commands card: what
-`rk facts`, `rk ci-fails`, `rk job-log`, `rk heads`, `rk overlaps --section` and `worker_grace.py` take and print, then
-the recipes. Use it instead of reading the toolkit's source. Its lessons include the four this pass's fix lines and
-probes need: a fix line that names code is compiled and linted first (L-158); a test moved to "both engines" still runs
-in a CI lane (L-549); an installed CTest entry is CI coverage only through a tier (L-550); and a saved probe calls the
-code under test, with a negative control (L-152). They also include three judgement misses to avoid (L-570): cover every
-check the PR adds or touches (the sweep's rounds, then by hand what none ran), check both-engine claims on the merge,
-and find the old pattern a PR adds a reader to, or claims to fix (the sibling sites of a claimed fix are `blocking`; a
-pattern it only adds a reader to is `follow-up`). Then read, at the PR's base (develop), the standards that apply to the
-files the PR touches, and the `AGENTS.md` of each touched directory and its parents:
+Your lessons extract follows this file in your instructions (from `lessons.md` and the site lessons: the develop layout
+and lanes, this host, running things here, and the lessons this file cites). It ends with the review passes' commands
+card: what `rk facts`, `rk ci-fails`, `rk job-log`, `rk heads`, `rk overlaps --section` and `worker_grace.py` take and
+print, then the recipes. Use it instead of reading the toolkit's source. Its lessons include the four this pass's fix
+lines and probes need: a fix line that names code is compiled and linted first (L-158); a test moved to "both engines"
+still runs in a CI lane (L-549); an installed CTest entry is CI coverage only through a tier (L-550); and a saved probe
+calls the code under test, with a negative control (L-152). They also include three judgement misses to avoid (L-570):
+cover every check the PR adds or touches (the sweep's rounds, then by hand what none ran), check both-engine claims on
+the merge, and find the old pattern a PR adds a reader to, or claims to fix (the sibling sites of a claimed fix are
+`blocking`; a pattern it only adds a reader to is `follow-up`). Then read, at the PR's base (develop), the standards
+that apply to the files the PR touches, and the `AGENTS.md` of each touched directory and its parents:
 - `dnn-providers/hip-kernel-provider/rocke/style/PYTHON_STYLE.md` for Python: the cardinal rules, naming (§4), tests
   (§11), error handling (§13, with parity with the C++ engine in §13.5 and testing error conditions in §13.6), and the
   quick checklist.

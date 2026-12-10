@@ -47,6 +47,7 @@ OLD = {
         "uid": 4242,
     },
     "rocm": {"mode": "host", "host_dir": "/opt/rocm/core-9.9"},
+    "gpu": {"clone_url": "https://git.example.com/my-org/my-repo.git"},
 }
 # The line of a feature that is on with no mode set (renames.SENT_WHENEVER_ON), by its section.
 SENT = (

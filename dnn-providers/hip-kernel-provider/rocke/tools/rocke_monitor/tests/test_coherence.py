@@ -1433,14 +1433,6 @@ class TestRemoteGpuTests(Checks):
                 '"a\\nb"',
                 "each value on one line",
             ),
-            (
-                "node",
-                "clone_url",
-                "https://git.example.com/my repo.git",
-                "clone_url",
-                '"https://git.example.com/my repo.git"',
-                "an address with no spaces",
-            ),
         ):
             with self.subTest(key=name):
                 key = f"{GPU_KEY}.{section}.{at}"
@@ -1504,7 +1496,6 @@ class TestRemoteGpuTests(Checks):
             ("node", "python", str, "python"),
             ("node", "setup_command", str, "setup_command"),
             ("node", "environment", lambda v: {"EXTRA": v}, "environment.EXTRA"),
-            ("node", "clone_url", str, "clone_url"),
         ):
             for value, shown in (
                 ("module\rload", '"module\\rload"'),
@@ -1541,7 +1532,6 @@ class TestRemoteGpuTests(Checks):
             "work_folder": "/shared/rkmon gpu",
             "setup_command": "module load rocm; export X=1",
             "environment": {"HIP_VISIBLE_DEVICES": "0", "_X1": "a b"},
-            "clone_url": "https://git.example.com/my-org/my-repo.git",
         }
         for time_limit in ("1-02:00:00", "01:00:00", "90"):
             with self.subTest(time_limit=time_limit):
@@ -2552,6 +2542,112 @@ class TestSkillsFolder(Checks):
                     f"{SKILLS_KEY} {settings_file.shown(inside)}: inside the package folder, which a package update "
                     "replaces",
                     f"move it out of {settings_file.shown(package)}, then set {SKILLS_KEY} in {W} to its new place",
+                )
+            ],
+        )
+
+
+class TestTimeZone(Checks):
+    """Check 21: the monitor's time zone, against this host's."""
+
+    WHEN = __import__("datetime").datetime(
+        2026, 12, 9, 12, tzinfo=__import__("datetime").timezone.utc
+    )
+
+    def rows(self, zone, host_zone):
+        values = changed({"monitor.time_zone": zone})
+        return as_shown(coherence.time_zone(document(values), host_zone, self.WHEN))
+
+    def test_a_known_zone(self):
+        self.assertEqual(
+            self.rows("America/Toronto", "Europe/Paris"),
+            [
+                (
+                    "time zone",
+                    Status.PASS,
+                    "the monitor's daily work runs on America/Toronto time; the next clone upkeep: 2026-12-10 "
+                    "03:00 EST",
+                    None,
+                )
+            ],
+        )
+
+    def test_blank_is_utc_and_a_host_in_another_zone_is_offered_its_own(self):
+        self.assertEqual(
+            self.rows("", "America/Toronto"),
+            [
+                (
+                    "time zone",
+                    Status.WARN,
+                    "monitor.time_zone is blank, so the monitor's daily work runs on UTC time; this host's zone is "
+                    '"America/Toronto"; the next clone upkeep: 2026-12-10 03:00 UTC',
+                    f'set monitor.time_zone in {W} to "America/Toronto"',
+                )
+            ],
+        )
+        for host in ("", "UTC", "Etc/UTC"):
+            self.assertEqual(
+                self.rows("", host),
+                [
+                    (
+                        "time zone",
+                        Status.PASS,
+                        "the monitor's daily work runs on UTC time (monitor.time_zone is blank); the next clone "
+                        "upkeep: 2026-12-10 03:00 UTC",
+                        None,
+                    )
+                ],
+            )
+
+    def test_an_unknown_zone_fails_with_the_hosts_zone_or_a_described_one(self):
+        found = (
+            'monitor.time_zone is "America/Torronto": no time zone this machine knows'
+        )
+        self.assertEqual(
+            self.rows("America/Torronto", "America/Toronto"),
+            [
+                (
+                    "time zone",
+                    Status.FAIL,
+                    found,
+                    f'set monitor.time_zone in {W} to "America/Toronto"',
+                )
+            ],
+        )
+        self.assertEqual(
+            self.rows("America/Torronto", ""),
+            [
+                (
+                    "time zone",
+                    Status.FAIL,
+                    found,
+                    f'set monitor.time_zone in {W} to an IANA time zone name, such as "Europe/Berlin"',
+                )
+            ],
+        )
+
+    def test_the_schema_refuses_what_is_no_zone_name(self):
+        for zone in ("not a zone", "localtime", "LocalTime"):
+            with self.subTest(zone=zone):
+                rows = settings_file.validate(
+                    document(changed({"monitor.time_zone": zone}))
+                )
+                self.assertEqual(rows[0].status, Status.FAIL)
+        rows = settings_file.validate(
+            document(changed({"monitor.time_zone": "Asia/Tokyo"}))
+        )
+        self.assertNotEqual(rows[0].status, Status.FAIL)
+
+    def test_localtime_is_no_zone(self):
+        self.assertEqual(
+            self.rows("localtime", ""),
+            [
+                (
+                    "time zone",
+                    Status.FAIL,
+                    'monitor.time_zone is "localtime": the zone of the machine that reads it (in the container, the '
+                    "container's), not one zone",
+                    f'set monitor.time_zone in {W} to an IANA time zone name, such as "Europe/Berlin"',
                 )
             ],
         )

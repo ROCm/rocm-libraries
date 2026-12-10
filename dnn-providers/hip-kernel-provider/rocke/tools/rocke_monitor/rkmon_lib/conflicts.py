@@ -4,9 +4,9 @@
 
 Every tick (`collect`) records into `state/conflicts.jsonl`, from two sources, since the module shipped:
 - live: each open, non-draft PR into develop that GitHub reports CONFLICTING, merged with develop in the mirror as G4
-  merges (`git merge-tree`): the paths that conflict. A row when a PR head first conflicts, when its paths change as
-  develop moves, and every `refresh_h` hours while it keeps conflicting, so the PR shows in every window; a row per
-  develop move would be about 20 a day per PR with nothing new in them;
+  merges (rkmon_lib/merge_cache.py): the paths that conflict. A row when a PR head first conflicts, when its paths
+  change as develop moves, and every `refresh_h` hours while it keeps conflicting, so the PR shows in every window; a
+  row per develop move would be about 20 a day per PR with nothing new in them;
 - resolved: a conflict the author has already resolved never shows live. Each develop merge on a tracked PR's branch (a
   merge commit with a parent on develop and one off it, committed in the last `scan_days` days) is merged again from
   its parents: the paths its automatic merge conflicts on, the "remerge CONFLICT" paths of `git show --remerge-diff`
@@ -29,7 +29,7 @@ import re
 import subprocess
 import time
 
-from . import config, gitops, idle, paths, registry
+from . import config, gitops, idle, merge_cache, paths, registry
 from .store import minutes_since, now
 
 FILE = "conflicts.jsonl"
@@ -135,7 +135,7 @@ def collect(cfg: dict, st: dict, store) -> dict:
     def check(a: str, b: str) -> list[str] | None:
         left["checks"] -= 1
         out["checks"] += 1
-        files = gitops.merge_conflicts(repo, a, b, timeout=c["timeout_s"])
+        files = merge_cache.merged(cfg, st, a, b, tree=False, timeout=c["timeout_s"])[1]
         return None if files is None else sorted(set(files))
 
     # Live: the PRs GitHub reports conflicting, once per (PR, head, develop).
