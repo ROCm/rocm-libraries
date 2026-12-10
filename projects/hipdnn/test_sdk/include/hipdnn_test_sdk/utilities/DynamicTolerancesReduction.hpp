@@ -27,15 +27,15 @@ using ReductionToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCo
  */
 enum class ReductionToleranceMode : uint8_t
 {
-    ADD,
-    AVG,
-    AMAX,
-    NORM1,
-    NORM2,
-    MUL,
-    MUL_NO_ZEROS,
-    MIN_OP,
-    MAX_OP
+    ADD, ///< Sum reduction
+    AVG, ///< Arithmetic mean reduction
+    AMAX, ///< Maximum absolute value reduction
+    NORM1, ///< L1 norm (sum of absolute values) reduction
+    NORM2, ///< L2 norm (square root of sum of squares) reduction
+    MUL, ///< Product reduction over all elements (including zeros)
+    MUL_NO_ZEROS, ///< Product reduction excluding zero-valued elements
+    MIN_OP, ///< Minimum value reduction
+    MAX_OP ///< Maximum value reduction
 };
 
 /**
@@ -71,7 +71,7 @@ AbsRelTolerance calculateReductionOutputTolerance(ReductionToleranceMode mode,
     hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateReductionOutputTolerance");
 
-    if(k == 0 || !std::isfinite(rmsX) || rmsX < 0.0)
+    if(k == 0 || !hipdnn_test_sdk::utilities::dynamic_tolerance_detail::isFiniteNonNegative(rmsX))
     {
         throw std::invalid_argument(
             "calculateReductionOutputTolerance: k must be positive and rmsX must be finite and "
@@ -139,14 +139,8 @@ AbsRelTolerance calculateReductionOutputTolerance(ReductionToleranceMode mode,
             "calculateReductionOutputTolerance: unsupported ReductionToleranceMode.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateReductionOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateAbsRelTolerance<OutputType>(
+        tol, "calculateReductionOutputTolerance");
     return tol;
 }
 

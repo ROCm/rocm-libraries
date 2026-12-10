@@ -153,7 +153,7 @@ AbsRelTolerance calculatePointwiseOutputTolerance(PointwiseErrorClass errorClass
     hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculatePointwiseOutputTolerance");
 
-    if(!std::isfinite(outputScale) || outputScale < 0.0)
+    if(!hipdnn_test_sdk::utilities::dynamic_tolerance_detail::isFiniteNonNegative(outputScale))
     {
         throw std::invalid_argument(
             "calculatePointwiseOutputTolerance: outputScale must be finite and not negative.");
@@ -199,14 +199,8 @@ AbsRelTolerance calculatePointwiseOutputTolerance(PointwiseErrorClass errorClass
     tol.rtol = 2.0 * eps + kC * uC;
     tol.atol = (kC * uC + lamTerm) * outputScale + minNormal;
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculatePointwiseOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateAbsRelTolerance<OutputType>(
+        tol, "calculatePointwiseOutputTolerance");
     return tol;
 }
 

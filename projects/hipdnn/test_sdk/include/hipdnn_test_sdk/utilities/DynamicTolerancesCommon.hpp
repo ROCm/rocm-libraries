@@ -267,8 +267,11 @@ inline constexpr double DEFAULT_FLOAT_SUMMATION_ORDER = 4.0;
  */
 struct OpToleranceCoefficients
 {
-    /// Multiplies sqrt(K) * u32 in the summation-order term. Default: 1 for half and bfloat16,
-    /// DEFAULT_FLOAT_SUMMATION_ORDER for float. Finite and positive.
+    /// Multiplies sqrt(K) * u32 in the summation-order term. Unset default depends on the
+    /// operation's accumulation model: 1 for half and bfloat16 output-type dot, reduction, and
+    /// resample models, DEFAULT_FLOAT_SUMMATION_ORDER for float outputs and float-accumulated
+    /// normalization models, and unused by non-accumulating models (BatchNorm inference,
+    /// Pointwise). Finite and positive when set.
     std::optional<double> summationOrder;
     /// The allowance of the intermediates and partial results, in units of eps * sigma0. When set
     /// it replaces the SDK's allowance of the operation and output type. Finite and not negative.
@@ -358,6 +361,44 @@ inline double
         lambda = std::min(lambda, *coeffs.lambdaMax);
     }
     return lambda;
+}
+
+/// Returns true if value is finite and not negative.
+inline bool isFiniteNonNegative(double value)
+{
+    return std::isfinite(value) && value >= 0.0;
+}
+
+/// Validates that every RoundingPoint field is finite and not negative, and returns the sum of
+/// their tolerance contributions (slope * epsilon * magnitude).
+inline double validateAndSumRoundingPoints(const std::vector<RoundingPoint>& roundingPoints,
+                                           const char* caller)
+{
+    double roundingPointError = 0.0;
+    for(const auto& point : roundingPoints)
+    {
+        if(!isFiniteNonNegative(point.epsilon) || !isFiniteNonNegative(point.magnitude)
+           || !isFiniteNonNegative(point.slope))
+        {
+            throw std::invalid_argument(
+                std::string(caller) + ": roundingPoints fields must be finite and not negative.");
+        }
+        roundingPointError += point.slope * point.epsilon * point.magnitude;
+    }
+    return roundingPointError;
+}
+
+/// Validates that tol.atol is not NaN, tol.rtol is finite, and tol.atol does not exceed
+/// OutputType::max().
+template <typename OutputType>
+inline void validateAbsRelTolerance(const AbsRelTolerance& tol, const char* caller)
+{
+    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
+    {
+        throw std::overflow_error(std::string(caller)
+                                  + ": the computed tolerance overflowed or is not a number.");
+    }
+    validateToleranceRange<OutputType>(tol.atol);
 }
 
 } // namespace dynamic_tolerance_detail

@@ -27,9 +27,9 @@ using ResampleToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoe
  */
 enum class ResampleToleranceMode : uint8_t
 {
-    MAXPOOL,
-    AVGPOOL_EXCLUDE_PADDING,
-    AVGPOOL_INCLUDE_PADDING
+    MAXPOOL, ///< Maximum pooling over each window
+    AVGPOOL_EXCLUDE_PADDING, ///< Average pooling dividing by valid (non-padded) window elements
+    AVGPOOL_INCLUDE_PADDING ///< Average pooling dividing by total window size including padding
 };
 
 /**
@@ -64,7 +64,8 @@ AbsRelTolerance calculateResampleFwdOutputTolerance(ResampleToleranceMode mode,
     hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateResampleFwdOutputTolerance");
 
-    if(windowSize == 0 || wMin == 0 || wMin > windowSize || !std::isfinite(rmsIn) || rmsIn < 0.0)
+    if(windowSize == 0 || wMin == 0 || wMin > windowSize
+       || !hipdnn_test_sdk::utilities::dynamic_tolerance_detail::isFiniteNonNegative(rmsIn))
     {
         throw std::invalid_argument(
             "calculateResampleFwdOutputTolerance: windowSize and wMin must be positive with "
@@ -100,14 +101,8 @@ AbsRelTolerance calculateResampleFwdOutputTolerance(ResampleToleranceMode mode,
             "calculateResampleFwdOutputTolerance: unsupported ResampleToleranceMode.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateResampleFwdOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateAbsRelTolerance<OutputType>(
+        tol, "calculateResampleFwdOutputTolerance");
     return tol;
 }
 
@@ -145,8 +140,8 @@ AbsRelTolerance calculateResampleBwdOutputTolerance(ResampleToleranceMode mode,
     hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateResampleBwdOutputTolerance");
 
-    if(windowSize == 0 || overlap == 0 || wMin == 0 || wMin > windowSize || !std::isfinite(rmsDy)
-       || rmsDy < 0.0)
+    if(windowSize == 0 || overlap == 0 || wMin == 0 || wMin > windowSize
+       || !hipdnn_test_sdk::utilities::dynamic_tolerance_detail::isFiniteNonNegative(rmsDy))
     {
         throw std::invalid_argument(
             "calculateResampleBwdOutputTolerance: windowSize, overlap, and wMin must be positive "
@@ -194,14 +189,8 @@ AbsRelTolerance calculateResampleBwdOutputTolerance(ResampleToleranceMode mode,
             "calculateResampleBwdOutputTolerance: unsupported ResampleToleranceMode.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateResampleBwdOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateAbsRelTolerance<OutputType>(
+        tol, "calculateResampleBwdOutputTolerance");
     return tol;
 }
 

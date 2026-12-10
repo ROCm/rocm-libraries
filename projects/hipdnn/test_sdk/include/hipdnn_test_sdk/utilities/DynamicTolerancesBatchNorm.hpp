@@ -723,14 +723,14 @@ using BatchnormToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCo
  */
 enum class BatchnormOutputKind : uint8_t
 {
-    Y,
-    MEAN,
-    INV_VARIANCE,
-    NEXT_RUNNING_MEAN,
-    NEXT_RUNNING_VARIANCE,
-    DX,
-    DSCALE,
-    DBIAS
+    Y, ///< Normalized and affine-transformed forward output tensor
+    MEAN, ///< Saved per-channel batch mean
+    INV_VARIANCE, ///< Saved per-channel inverse standard deviation 1 / sqrt(var + eps)
+    NEXT_RUNNING_MEAN, ///< Updated exponential moving average of channel mean
+    NEXT_RUNNING_VARIANCE, ///< Updated exponential moving average of Bessel-corrected variance
+    DX, ///< Backward input gradient tensor
+    DSCALE, ///< Backward scale parameter gradient
+    DBIAS ///< Backward bias parameter gradient
 };
 
 /**
@@ -738,14 +738,23 @@ enum class BatchnormOutputKind : uint8_t
  */
 struct BatchnormInferenceToleranceParams
 {
+    /// Root mean square of input tensor x (input units; finite and >= 0).
     double rmsX = 0.0;
+    /// Root mean square of saved mean tensor (input units; finite and >= 0).
     double rmsMean = 0.0;
+    /// Root mean square of inverse standard deviation (inverse input units; finite and >= 0).
     double rmsInvVar = 1.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
     double rmsScale = 1.0;
+    /// Root mean square of bias tensor (output units; finite and >= 0).
     double rmsBias = 0.0;
+    /// Product of fused post-normalization multiplicative scales (dimensionless; finite and >= 0).
     double outputScale = 1.0;
+    /// True if invVariance is computed internally from raw variance and epsilon (VarianceExt).
     bool withVariance = false;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
     bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise epilogues.
     std::vector<RoundingPoint> roundingPoints;
 };
 
@@ -754,15 +763,31 @@ struct BatchnormInferenceToleranceParams
  */
 struct BatchnormTrainingToleranceParams
 {
+    /// Training output tensor category to model.
     BatchnormOutputKind kind = BatchnormOutputKind::Y;
+    /// Number of elements reduced per channel N * H * W (element count; >= 1).
     uint64_t nhw = 1;
+    /// Root mean square of input tensor x (input units; finite and >= 0).
     double rmsX = 0.0;
+    /// Population variance of input tensor x (squared input units; finite and >= 0).
     double varX = 0.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
     double rmsScale = 1.0;
+    /// Root mean square of bias tensor (output units; finite and >= 0).
     double rmsBias = 0.0;
+    /// Batch normalization variance stabilization constant (squared input units; finite and > 0).
     double epsilonBn = 1e-5;
+    /// Root mean square of prior prev_running_mean tensor (input units; finite and >= 0).
+    double rmsPrevRunningMean = 0.0;
+    /// Root mean square of prior prev_running_variance tensor (squared input units; finite and >= 0).
+    double rmsPrevRunningVariance = 0.0;
+    /// Exponential moving average update factor m (dimensionless; finite and in [0, 1]).
+    double momentum = 0.1;
+    /// Product of fused post-normalization multiplicative scales (dimensionless; finite and >= 0).
     double outputScale = 1.0;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
     bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise epilogues.
     std::vector<RoundingPoint> roundingPoints;
 };
 
@@ -771,42 +796,23 @@ struct BatchnormTrainingToleranceParams
  */
 struct BatchnormBackwardToleranceParams
 {
+    /// Backward output tensor category to model.
     BatchnormOutputKind kind = BatchnormOutputKind::DX;
+    /// Number of elements reduced per channel N * H * W (element count; >= 1).
     uint64_t nhw = 1;
+    /// Root mean square of output gradient dy (gradient units; finite and >= 0).
     double rmsDy = 0.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
     double rmsScale = 1.0;
+    /// Root mean square of saved or recomputed inverse standard deviation (inverse input units; finite and >= 0).
     double rmsInvVar = 1.0;
+    /// Root mean square of normalized activation (x - mean) * invVar (dimensionless; finite and >= 0).
     double rmsXhat = 1.0;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
     bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise prologues/epilogues.
     std::vector<RoundingPoint> roundingPoints;
 };
-
-namespace detail
-{
-
-inline bool isFiniteNonNegative(double value)
-{
-    return std::isfinite(value) && value >= 0.0;
-}
-
-inline double validateAndSumRoundingPoints(const std::vector<RoundingPoint>& roundingPoints,
-                                           const char* caller)
-{
-    double roundingPointError = 0.0;
-    for(const auto& point : roundingPoints)
-    {
-        if(!isFiniteNonNegative(point.epsilon) || !isFiniteNonNegative(point.magnitude)
-           || !isFiniteNonNegative(point.slope))
-        {
-            throw std::invalid_argument(
-                std::string(caller) + ": roundingPoints fields must be finite and not negative.");
-        }
-        roundingPointError += point.slope * point.epsilon * point.magnitude;
-    }
-    return roundingPointError;
-}
-
-} // namespace detail
 
 /**
  * @brief Per-element tolerance for a batch normalization inference output stored as half, bfloat16,
@@ -826,22 +832,24 @@ AbsRelTolerance
     calculateBatchnormInferenceOutputTolerance(const BatchnormInferenceToleranceParams& params,
                                                const BatchnormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
-        coeffs, "calculateBatchnormInferenceOutputTolerance");
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs,
+                                                "calculateBatchnormInferenceOutputTolerance");
 
-    if(!detail::isFiniteNonNegative(params.rmsX) || !detail::isFiniteNonNegative(params.rmsMean)
-       || !detail::isFiniteNonNegative(params.rmsInvVar)
-       || !detail::isFiniteNonNegative(params.rmsScale)
-       || !detail::isFiniteNonNegative(params.rmsBias)
-       || !detail::isFiniteNonNegative(params.outputScale))
+    if(!detail_tol::isFiniteNonNegative(params.rmsX)
+       || !detail_tol::isFiniteNonNegative(params.rmsMean)
+       || !detail_tol::isFiniteNonNegative(params.rmsInvVar)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsBias)
+       || !detail_tol::isFiniteNonNegative(params.outputScale))
     {
         throw std::invalid_argument(
             "calculateBatchnormInferenceOutputTolerance: moments and outputScale must be finite "
             "and not negative.");
     }
 
-    const double roundingPointError = detail::validateAndSumRoundingPoints(
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
         params.roundingPoints, "calculateBatchnormInferenceOutputTolerance");
 
     const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
@@ -851,22 +859,15 @@ AbsRelTolerance
     const double rmsXm = std::hypot(params.rmsX, params.rmsMean);
     const double sigY
         = (params.rmsScale * params.rmsInvVar * rmsXm + params.rmsBias) * params.outputScale;
-    const double lam
-        = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(0.0, 1.0, coeffs);
+    const double lam = detail_tol::resolveOpLambda(0.0, 1.0, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
     tol.rtol = 2.0 * eps + kInf * uC;
     tol.atol = (kInf * uC + lamEps) * sigY + roundingPointError + minNormal;
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateBatchnormInferenceOutputTolerance: the computed tolerance overflowed or is "
-            "not a number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    detail_tol::validateAbsRelTolerance<OutputType>(tol,
+                                                    "calculateBatchnormInferenceOutputTolerance");
     return tol;
 }
 
@@ -878,8 +879,9 @@ AbsRelTolerance
  * @param params Physical parameters describing the training output and input moments.
  * @param coeffs Engine-set tolerance coefficients.
  * @return atol and rtol for an allclose comparison.
- * @throws std::invalid_argument if nhw == 0, epsilonBn <= 0 or non-finite, moments/rounding points
- *         are negative/non-finite, kind is unsupported for training, or coeffs are invalid.
+ * @throws std::invalid_argument if nhw == 0, epsilonBn <= 0 or non-finite, momentum is outside
+ *         [0, 1] or non-finite, moments/running-stat RMS values/rounding points are
+ *         negative/non-finite, kind is unsupported for training, or coeffs are invalid.
  * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
  *         non-finite.
  */
@@ -888,22 +890,28 @@ AbsRelTolerance
     calculateBatchnormTrainingOutputTolerance(const BatchnormTrainingToleranceParams& params,
                                               const BatchnormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
-        coeffs, "calculateBatchnormTrainingOutputTolerance");
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs,
+                                                "calculateBatchnormTrainingOutputTolerance");
 
     if(params.nhw == 0 || !std::isfinite(params.epsilonBn) || params.epsilonBn <= 0.0
-       || !detail::isFiniteNonNegative(params.rmsX) || !detail::isFiniteNonNegative(params.varX)
-       || !detail::isFiniteNonNegative(params.rmsScale)
-       || !detail::isFiniteNonNegative(params.rmsBias)
-       || !detail::isFiniteNonNegative(params.outputScale))
+       || !detail_tol::isFiniteNonNegative(params.rmsX)
+       || !detail_tol::isFiniteNonNegative(params.varX)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsBias)
+       || !detail_tol::isFiniteNonNegative(params.rmsPrevRunningMean)
+       || !detail_tol::isFiniteNonNegative(params.rmsPrevRunningVariance)
+       || !std::isfinite(params.momentum) || params.momentum < 0.0 || params.momentum > 1.0
+       || !detail_tol::isFiniteNonNegative(params.outputScale))
     {
         throw std::invalid_argument(
             "calculateBatchnormTrainingOutputTolerance: nhw must be >= 1, epsilonBn must be "
-            "finite and > 0, and moments and outputScale must be finite and not negative.");
+            "finite and > 0, momentum must be finite and in [0, 1], and moments, running-stat "
+            "RMS values, and outputScale must be finite and not negative.");
     }
 
-    const double roundingPointError = detail::validateAndSumRoundingPoints(
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
         params.roundingPoints, "calculateBatchnormTrainingOutputTolerance");
 
     const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
@@ -915,15 +923,13 @@ AbsRelTolerance
     const double sk = sqrtNhw * uC;
     const double kappa = std::sqrt(std::max(params.rmsX * params.rmsX, 1e-12)
                                    / std::max(params.varX + params.epsilonBn, 1e-12));
-    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
-        0.0, nhwDouble, coeffs);
+    const double lam = detail_tol::resolveOpLambda(0.0, nhwDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
     switch(params.kind)
     {
     case BatchnormOutputKind::MEAN:
-    case BatchnormOutputKind::NEXT_RUNNING_MEAN:
     {
         tol.rtol = 2.0 * eps;
         if constexpr(std::is_same_v<OutputType, float>)
@@ -933,8 +939,23 @@ AbsRelTolerance
         tol.atol = (cAccum * sk + lamEps) * (params.rmsX / sqrtNhw) + minNormal;
         break;
     }
+    case BatchnormOutputKind::NEXT_RUNNING_MEAN:
+    {
+        const double m = params.momentum;
+        const double oneMinusM = 1.0 - m;
+        const double meanScale
+            = oneMinusM * params.rmsPrevRunningMean + m * (params.rmsX / sqrtNhw);
+        const double blendScale = oneMinusM * params.rmsPrevRunningMean + m * params.rmsX;
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk + 3.0 * uC;
+        }
+        tol.atol = m * cAccum * sk * (params.rmsX / sqrtNhw) + 3.0 * uC * blendScale
+                   + lamEps * meanScale + minNormal;
+        break;
+    }
     case BatchnormOutputKind::INV_VARIANCE:
-    case BatchnormOutputKind::NEXT_RUNNING_VARIANCE:
     {
         const double invVarTyp = 1.0 / std::sqrt(params.varX + params.epsilonBn);
         tol.rtol = 2.0 * eps;
@@ -943,6 +964,23 @@ AbsRelTolerance
             tol.rtol += cAccum * sk * kappa + 4.0 * uC;
         }
         tol.atol = (cAccum * sk * kappa + 4.0 * uC + lamEps) * invVarTyp + minNormal;
+        break;
+    }
+    case BatchnormOutputKind::NEXT_RUNNING_VARIANCE:
+    {
+        const double m = params.momentum;
+        const double oneMinusM = 1.0 - m;
+        const double bessel
+            = (params.nhw > 1) ? (nhwDouble / static_cast<double>(params.nhw - 1)) : 1.0;
+        const double adjustedVar = bessel * params.varX;
+        const double varScale = oneMinusM * params.rmsPrevRunningVariance + m * adjustedVar;
+        tol.rtol = 2.0 * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += cAccum * sk * kappa + 4.0 * uC;
+        }
+        tol.atol = m * bessel * cAccum * sk * kappa * params.varX + (4.0 * uC + lamEps) * varScale
+                   + minNormal;
         break;
     }
     case BatchnormOutputKind::Y:
@@ -962,14 +1000,8 @@ AbsRelTolerance
             "calculateBatchnormTrainingOutputTolerance: unsupported BatchnormOutputKind.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateBatchnormTrainingOutputTolerance: the computed tolerance overflowed or is "
-            "not a number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    detail_tol::validateAbsRelTolerance<OutputType>(tol,
+                                                    "calculateBatchnormTrainingOutputTolerance");
     return tol;
 }
 
@@ -991,21 +1023,22 @@ AbsRelTolerance
     calculateBatchnormBackwardOutputTolerance(const BatchnormBackwardToleranceParams& params,
                                               const BatchnormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
-        coeffs, "calculateBatchnormBackwardOutputTolerance");
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs,
+                                                "calculateBatchnormBackwardOutputTolerance");
 
-    if(params.nhw == 0 || !detail::isFiniteNonNegative(params.rmsDy)
-       || !detail::isFiniteNonNegative(params.rmsScale)
-       || !detail::isFiniteNonNegative(params.rmsInvVar)
-       || !detail::isFiniteNonNegative(params.rmsXhat))
+    if(params.nhw == 0 || !detail_tol::isFiniteNonNegative(params.rmsDy)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsInvVar)
+       || !detail_tol::isFiniteNonNegative(params.rmsXhat))
     {
         throw std::invalid_argument(
             "calculateBatchnormBackwardOutputTolerance: nhw must be >= 1 and moments must be "
             "finite and not negative.");
     }
 
-    const double roundingPointError = detail::validateAndSumRoundingPoints(
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
         params.roundingPoints, "calculateBatchnormBackwardOutputTolerance");
 
     const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
@@ -1015,8 +1048,7 @@ AbsRelTolerance
     const auto nhwDouble = static_cast<double>(params.nhw);
     const double sqrtNhw = std::sqrt(nhwDouble);
     const double sk = sqrtNhw * uC;
-    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
-        0.0, nhwDouble, coeffs);
+    const double lam = detail_tol::resolveOpLambda(0.0, nhwDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
@@ -1061,14 +1093,8 @@ AbsRelTolerance
             "calculateBatchnormBackwardOutputTolerance: unsupported BatchnormOutputKind.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateBatchnormBackwardOutputTolerance: the computed tolerance overflowed or is "
-            "not a number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    detail_tol::validateAbsRelTolerance<OutputType>(tol,
+                                                    "calculateBatchnormBackwardOutputTolerance");
     return tol;
 }
 

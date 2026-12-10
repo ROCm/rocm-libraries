@@ -2996,34 +2996,58 @@ TYPED_TEST(BatchnormOutputToleranceFixture, TrainingClosedFormExactForAllOutputK
         auto pMean = baseParams;
         pMean.kind = BatchnormOutputKind::MEAN;
         const auto tolMean = calculateBatchnormTrainingOutputTolerance<T>(pMean);
-        auto pRunMean = baseParams;
-        pRunMean.kind = BatchnormOutputKind::NEXT_RUNNING_MEAN;
-        const auto tolRunMean = calculateBatchnormTrainingOutputTolerance<T>(pRunMean);
 
         const double expectedRtol
             = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 2.0 * u32) : 0.0);
         const double expectedAtol = cAccum * sk * (baseParams.rmsX / sqrtNhw) + minNormal;
         EXPECT_NEAR(tolMean.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tolMean.atol, expectedAtol, 1e-12);
-        EXPECT_DOUBLE_EQ(tolRunMean.rtol, tolMean.rtol);
-        EXPECT_DOUBLE_EQ(tolRunMean.atol, tolMean.atol);
+    }
+
+    {
+        auto pRunMean = baseParams;
+        pRunMean.kind = BatchnormOutputKind::NEXT_RUNNING_MEAN;
+        pRunMean.rmsPrevRunningMean = 2.5;
+        pRunMean.momentum = 0.2;
+        const auto tolRunMean = calculateBatchnormTrainingOutputTolerance<T>(pRunMean);
+
+        const double blendScale = 0.8 * pRunMean.rmsPrevRunningMean + 0.2 * pRunMean.rmsX;
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 3.0 * u32) : 0.0);
+        const double expectedAtol
+            = 0.2 * cAccum * sk * (pRunMean.rmsX / sqrtNhw) + 3.0 * u32 * blendScale + minNormal;
+        EXPECT_NEAR(tolRunMean.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tolRunMean.atol, expectedAtol, 1e-12);
     }
 
     {
         auto pInvVar = baseParams;
         pInvVar.kind = BatchnormOutputKind::INV_VARIANCE;
         const auto tolInvVar = calculateBatchnormTrainingOutputTolerance<T>(pInvVar);
-        auto pRunVar = baseParams;
-        pRunVar.kind = BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
-        const auto tolRunVar = calculateBatchnormTrainingOutputTolerance<T>(pRunVar);
 
         const double expectedRtol
             = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 4.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * sk * kappa + 4.0 * u32) * invVarTyp + minNormal;
         EXPECT_NEAR(tolInvVar.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tolInvVar.atol, expectedAtol, 1e-12);
-        EXPECT_DOUBLE_EQ(tolRunVar.rtol, tolInvVar.rtol);
-        EXPECT_DOUBLE_EQ(tolRunVar.atol, tolInvVar.atol);
+    }
+
+    {
+        auto pRunVar = baseParams;
+        pRunVar.kind = BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
+        pRunVar.rmsPrevRunningVariance = 1.75;
+        pRunVar.momentum = 0.2;
+        const auto tolRunVar = calculateBatchnormTrainingOutputTolerance<T>(pRunVar);
+
+        const double bessel = 64.0 / 63.0;
+        const double varScale
+            = 0.8 * pRunVar.rmsPrevRunningVariance + 0.2 * (bessel * pRunVar.varX);
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 4.0 * u32) : 0.0);
+        const double expectedAtol
+            = 0.2 * bessel * cAccum * sk * kappa * pRunVar.varX + 4.0 * u32 * varScale + minNormal;
+        EXPECT_NEAR(tolRunVar.rtol, expectedRtol, 1e-15);
+        EXPECT_NEAR(tolRunVar.atol, expectedAtol, 1e-12);
     }
 
     {
@@ -3039,6 +3063,120 @@ TYPED_TEST(BatchnormOutputToleranceFixture, TrainingClosedFormExactForAllOutputK
         EXPECT_NEAR(tolY.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tolY.atol, expectedAtol, 1e-12);
     }
+}
+
+TYPED_TEST(BatchnormOutputToleranceFixture,
+           RunningVarianceScalesQuadraticallyWithInputAndHonorsBesselAndMomentum)
+{
+    using T = TypeParam;
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+
+    // 1. Quadratic scaling with input magnitude S^2 (100x X -> ~10000x atol, unlike INV_VARIANCE)
+    BatchnormTrainingToleranceParams pBase;
+    pBase.kind = BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
+    pBase.nhw = 64;
+    pBase.rmsX = 50.0;
+    pBase.varX = 1250.0;
+    pBase.rmsPrevRunningVariance = 0.0;
+    pBase.momentum = 0.1;
+    const auto tolBase = calculateBatchnormTrainingOutputTolerance<T>(pBase);
+
+    auto pScaled = pBase;
+    pScaled.rmsX = 5000.0;
+    pScaled.varX = 12500000.0;
+    const auto tolScaled = calculateBatchnormTrainingOutputTolerance<T>(pScaled);
+    EXPECT_NEAR((tolScaled.atol - minNormal) / (tolBase.atol - minNormal), 10000.0, 1.0);
+
+    pBase.kind = BatchnormOutputKind::INV_VARIANCE;
+    pScaled.kind = BatchnormOutputKind::INV_VARIANCE;
+    const auto tolInvBase = calculateBatchnormTrainingOutputTolerance<T>(pBase);
+    const auto tolInvScaled = calculateBatchnormTrainingOutputTolerance<T>(pScaled);
+    EXPECT_LT(tolInvScaled.atol, tolInvBase.atol);
+
+    // 2. Bessel correction: nhw = 1 does not divide by zero; nhw = 2 applies 2/(2-1) = 2x Bessel
+    BatchnormTrainingToleranceParams pNhw1;
+    pNhw1.kind = BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
+    pNhw1.nhw = 1;
+    pNhw1.rmsX = 2.0;
+    pNhw1.varX = 1.0;
+    pNhw1.rmsPrevRunningVariance = 0.0;
+    pNhw1.momentum = 0.1;
+    const auto tolNhw1 = calculateBatchnormTrainingOutputTolerance<T>(pNhw1);
+    EXPECT_TRUE(std::isfinite(tolNhw1.atol));
+    EXPECT_TRUE(std::isfinite(tolNhw1.rtol));
+
+    auto pNhw2 = pNhw1;
+    pNhw2.nhw = 2;
+    const auto tolNhw2 = calculateBatchnormTrainingOutputTolerance<T>(pNhw2);
+    EXPECT_GT(tolNhw2.atol, tolNhw1.atol);
+    const double kappa = std::sqrt(4.0 / (1.0 + pNhw2.epsilonBn));
+    const double expectedNhw2Atol
+        = 0.1 * 2.0 * DEFAULT_FLOAT_SUMMATION_ORDER * std::sqrt(2.0) * u32 * kappa * 1.0
+          + 4.0 * u32 * (0.1 * 2.0 * 1.0) + minNormal;
+    EXPECT_NEAR(tolNhw2.atol, expectedNhw2Atol, 1e-12);
+
+    // 3. Momentum and rmsPrevRunningVariance scaling (m = 0.0, 0.1, 1.0)
+    BatchnormTrainingToleranceParams pMom;
+    pMom.kind = BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
+    pMom.nhw = 64;
+    pMom.rmsX = 2.0;
+    pMom.varX = 1.0;
+    pMom.rmsPrevRunningVariance = 0.0;
+    pMom.momentum = 0.0;
+    const auto tolM0ZeroPrev = calculateBatchnormTrainingOutputTolerance<T>(pMom);
+    EXPECT_DOUBLE_EQ(tolM0ZeroPrev.atol, minNormal);
+
+    pMom.rmsPrevRunningVariance = 10.0;
+    const auto tolM0LargePrev = calculateBatchnormTrainingOutputTolerance<T>(pMom);
+    EXPECT_NEAR(tolM0LargePrev.atol, 4.0 * u32 * 10.0 + minNormal, 1e-12);
+
+    pMom.momentum = 0.1;
+    const auto tolM01LargePrev = calculateBatchnormTrainingOutputTolerance<T>(pMom);
+    pMom.rmsPrevRunningVariance = 0.0;
+    const auto tolM01ZeroPrev = calculateBatchnormTrainingOutputTolerance<T>(pMom);
+    EXPECT_GT(tolM01LargePrev.atol, tolM01ZeroPrev.atol);
+
+    pMom.momentum = 1.0;
+    pMom.rmsPrevRunningVariance = 0.0;
+    const auto tolM1ZeroPrev = calculateBatchnormTrainingOutputTolerance<T>(pMom);
+    pMom.rmsPrevRunningVariance = 100.0;
+    const auto tolM1LargePrev = calculateBatchnormTrainingOutputTolerance<T>(pMom);
+    EXPECT_DOUBLE_EQ(tolM1ZeroPrev.atol, tolM1LargePrev.atol);
+}
+
+TYPED_TEST(BatchnormOutputToleranceFixture, RunningMeanScalesWithPreviousMeanAndMomentum)
+{
+    using T = TypeParam;
+    const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
+    const double u32 = std::ldexp(1.0, -24);
+
+    BatchnormTrainingToleranceParams p;
+    p.kind = BatchnormOutputKind::NEXT_RUNNING_MEAN;
+    p.nhw = 64;
+    p.rmsX = 2.0;
+    p.varX = 1.0;
+    p.rmsPrevRunningMean = 0.0;
+    p.momentum = 0.0;
+    const auto tolM0ZeroPrev = calculateBatchnormTrainingOutputTolerance<T>(p);
+    EXPECT_DOUBLE_EQ(tolM0ZeroPrev.atol, minNormal);
+
+    p.rmsPrevRunningMean = 10.0;
+    const auto tolM0LargePrev = calculateBatchnormTrainingOutputTolerance<T>(p);
+    EXPECT_NEAR(tolM0LargePrev.atol, 3.0 * u32 * 10.0 + minNormal, 1e-12);
+
+    p.momentum = 0.1;
+    const auto tolM01LargePrev = calculateBatchnormTrainingOutputTolerance<T>(p);
+    p.rmsPrevRunningMean = 0.0;
+    const auto tolM01ZeroPrev = calculateBatchnormTrainingOutputTolerance<T>(p);
+    EXPECT_GT(tolM01LargePrev.atol, tolM01ZeroPrev.atol);
+
+    p.momentum = 1.0;
+    p.rmsPrevRunningMean = 0.0;
+    const auto tolM1ZeroPrev = calculateBatchnormTrainingOutputTolerance<T>(p);
+    p.rmsPrevRunningMean = 100.0;
+    const auto tolM1LargePrev = calculateBatchnormTrainingOutputTolerance<T>(p);
+    EXPECT_DOUBLE_EQ(tolM1ZeroPrev.atol, tolM1LargePrev.atol);
 }
 
 TYPED_TEST(BatchnormOutputToleranceFixture, BackwardClosedFormExactForAllOutputKinds)
@@ -3481,6 +3619,20 @@ TEST(TestBatchnormOutputToleranceValidation, RejectsInvalidTrainingParams)
 
         p = {};
         p.roundingPoints = {{badVal, 1.0, 1.0}};
+        EXPECT_THROW(calculateBatchnormTrainingOutputTolerance<float>(p), std::invalid_argument);
+        p = {};
+        p.rmsPrevRunningMean = badVal;
+        EXPECT_THROW(calculateBatchnormTrainingOutputTolerance<float>(p), std::invalid_argument);
+
+        p = {};
+        p.rmsPrevRunningVariance = badVal;
+        EXPECT_THROW(calculateBatchnormTrainingOutputTolerance<float>(p), std::invalid_argument);
+    }
+
+    for(const double badMomentum : {-0.01, 1.01, nan, inf, -inf})
+    {
+        BatchnormTrainingToleranceParams p;
+        p.momentum = badMomentum;
         EXPECT_THROW(calculateBatchnormTrainingOutputTolerance<float>(p), std::invalid_argument);
     }
 

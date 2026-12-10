@@ -477,9 +477,7 @@ struct ConvToleranceAllowances
 template <ConvDirection Direction, typename OutputType>
 constexpr ConvToleranceAllowances convToleranceAllowances()
 {
-    static_assert(std::is_same_v<OutputType, half> || std::is_same_v<OutputType, bfloat16>
-                      || std::is_same_v<OutputType, float>,
-                  "the convolution output tolerance models half, bfloat16 and float outputs only");
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
     if constexpr(std::is_same_v<OutputType, float>)
     {
         return {Direction == ConvDirection::DGRAD ? 1.0 : 0.0, DEFAULT_FLOAT_SUMMATION_ORDER};
@@ -508,48 +506,21 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
                                     const char* caller)
 {
     constexpr auto ALLOWANCES = convToleranceAllowances<Direction, OutputType>();
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coefficients, caller);
 
-    const auto validMoment = [](double v) { return std::isfinite(v) && v >= 0.0; };
-    const auto validAllowance
-        = [&](const std::optional<double>& v) { return !v.has_value() || validMoment(*v); };
-    const bool validPoints = std::all_of(
-        s.roundingPoints->begin(), s.roundingPoints->end(), [&](const RoundingPoint& p) {
-            return validMoment(p.epsilon) && validMoment(p.magnitude) && validMoment(p.slope);
-        });
-    if(coefficients.summationOrder.has_value()
-       && (!std::isfinite(*coefficients.summationOrder) || !(*coefficients.summationOrder > 0.0)))
-    {
-        throw std::invalid_argument(std::string(caller)
-                                    + ": the summation-order coefficient must be finite and "
-                                      "positive.");
-    }
-    if(!validAllowance(coefficients.lambda) || !validAllowance(coefficients.lambdaPerQuarticRootK)
-       || !validAllowance(coefficients.lambdaMax))
-    {
-        throw std::invalid_argument(std::string(caller)
-                                    + ": the lambda coefficients must be finite and not "
-                                      "negative.");
-    }
-    if((coefficients.lambdaPerQuarticRootK.has_value() || coefficients.lambdaMax.has_value())
-       && !coefficients.lambda.has_value())
-    {
-        throw std::invalid_argument(std::string(caller)
-                                    + ": lambdaPerQuarticRootK and lambdaMax need lambda: they "
-                                      "adjust it.");
-    }
-    if(coefficients.lambdaMax.has_value() && coefficients.lambda.has_value()
-       && *coefficients.lambdaMax < *coefficients.lambda)
-    {
-        throw std::invalid_argument(std::string(caller) + ": lambdaMax must not be below lambda.");
-    }
-    if(s.accumulationLength == 0 || !validMoment(s.firstMeanSquare)
-       || !validMoment(s.secondMeanSquare) || !std::isfinite(s.outputScale) || !validPoints)
+    if(s.accumulationLength == 0 || !detail_tol::isFiniteNonNegative(s.firstMeanSquare)
+       || !detail_tol::isFiniteNonNegative(s.secondMeanSquare) || !std::isfinite(s.outputScale))
     {
         throw std::invalid_argument(std::string(caller)
                                     + ": the error scale needs a nonzero accumulationLength, "
-                                      "finite non-negative mean squares, a finite outputScale "
-                                      "and finite non-negative rounding points.");
+                                      "finite non-negative mean squares, and a finite "
+                                      "outputScale.");
     }
+
+    const double roundingPointError
+        = detail_tol::validateAndSumRoundingPoints(*s.roundingPoints, caller);
 
     constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
     constexpr double ROUNDING_POINT_MARGIN = 1.0;
@@ -573,12 +544,6 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
                                     "factor).");
     }
 
-    double roundingPointError = 0.0;
-    for(const auto& point : *s.roundingPoints)
-    {
-        roundingPointError += point.slope * point.epsilon * point.magnitude;
-    }
-
     // The summation-order error of a float output is relative to the partial sums, which are
     // about the size of the output or larger: the same coefficient on |ref| as on sigma0. For
     // half and bfloat16 that term is below 1 % of the rounding of the output and is left out.
@@ -587,17 +552,8 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
 
     // The allowance of the intermediates and partial results, in units of eps * sigma0. An
     // engine's replaces the SDK's whole.
-    double lambda = ALLOWANCES.intermediateLambda;
-    if(coefficients.lambda.has_value())
-    {
-        const double quarticRootK = std::sqrt(std::sqrt(k));
-        lambda = *coefficients.lambda
-                 + coefficients.lambdaPerQuarticRootK.value_or(0.0) * quarticRootK;
-        if(coefficients.lambdaMax.has_value())
-        {
-            lambda = std::min(lambda, *coefficients.lambdaMax);
-        }
-    }
+    const double lambda
+        = detail_tol::resolveOpLambda(ALLOWANCES.intermediateLambda, k, coefficients);
 
     AbsRelTolerance tolerance;
     tolerance.rtol = OUTPUT_ROUNDING_MARGIN * eps;
@@ -610,12 +566,7 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
     const double partialResultError = lambda == 0.0 ? 0.0 : lambda * eps * sigma0;
     tolerance.atol = summationError * sigma0 + partialResultError
                      + ROUNDING_POINT_MARGIN * roundingPointError + minNormal;
-    if(std::isnan(tolerance.atol) || !std::isfinite(tolerance.rtol))
-    {
-        throw std::overflow_error(std::string(caller)
-                                  + ": the computed tolerance overflowed or is not a number.");
-    }
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tolerance.atol);
+    detail_tol::validateAbsRelTolerance<OutputType>(tolerance, caller);
     return tolerance;
 }
 

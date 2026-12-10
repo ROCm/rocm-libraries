@@ -152,17 +152,16 @@ AbsRelTolerance calculateMatmulOutputTolerance(uint64_t k,
     hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateMatmulOutputTolerance");
 
-    const auto validMoment = [](double v) { return std::isfinite(v) && v >= 0.0; };
-    const bool validPoints
-        = std::all_of(roundingPoints.begin(), roundingPoints.end(), [&](const RoundingPoint& p) {
-              return validMoment(p.epsilon) && validMoment(p.magnitude) && validMoment(p.slope);
-          });
-    if(k == 0 || !validMoment(sigma0) || !validPoints)
+    if(k == 0 || !hipdnn_test_sdk::utilities::dynamic_tolerance_detail::isFiniteNonNegative(sigma0))
     {
         throw std::invalid_argument(
-            "calculateMatmulOutputTolerance: k must be positive, sigma0 must be finite and not "
-            "negative, and rounding points must have finite non-negative fields.");
+            "calculateMatmulOutputTolerance: k must be positive and sigma0 must be finite and not "
+            "negative.");
     }
+
+    const double roundingPointError
+        = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateAndSumRoundingPoints(
+            roundingPoints, "calculateMatmulOutputTolerance");
 
     constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
     const double u32 = std::ldexp(1.0, -24);
@@ -175,12 +174,6 @@ AbsRelTolerance calculateMatmulOutputTolerance(uint64_t k,
     const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
         0.0, kDouble, coeffs);
 
-    double roundingPointError = 0.0;
-    for(const auto& point : roundingPoints)
-    {
-        roundingPointError += point.slope * point.epsilon * point.magnitude;
-    }
-
     AbsRelTolerance tol;
     tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
     if constexpr(std::is_same_v<OutputType, float>)
@@ -190,14 +183,8 @@ AbsRelTolerance calculateMatmulOutputTolerance(uint64_t k,
 
     const double partialResultError = (lambda == 0.0) ? 0.0 : lambda * eps * sigma0;
     tol.atol = summationError * sigma0 + partialResultError + roundingPointError + minNormal;
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateMatmulOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateAbsRelTolerance<OutputType>(
+        tol, "calculateMatmulOutputTolerance");
     return tol;
 }
 

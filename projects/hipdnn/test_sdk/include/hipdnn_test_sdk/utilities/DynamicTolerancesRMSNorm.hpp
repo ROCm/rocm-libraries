@@ -158,11 +158,11 @@ using RMSNormToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoef
  */
 enum class RMSNormOutputKind : uint8_t
 {
-    Y,
-    INV_RMS,
-    DX,
-    DSCALE,
-    DBIAS
+    Y, ///< Normalized and affine-transformed forward output tensor
+    INV_RMS, ///< Saved per-instance inverse root mean square 1 / sqrt(mean(x^2) + eps)
+    DX, ///< Backward input gradient tensor
+    DSCALE, ///< Backward scale parameter gradient
+    DBIAS ///< Backward bias parameter gradient
 };
 
 /**
@@ -170,14 +170,23 @@ enum class RMSNormOutputKind : uint8_t
  */
 struct RMSNormFwdToleranceParams
 {
+    /// Forward output tensor category to model.
     RMSNormOutputKind kind = RMSNormOutputKind::Y;
+    /// Number of elements in the normalized channel dimension C (element count; >= 1).
     uint64_t normalizedSize = 1;
+    /// Root mean square of input tensor x (input units; finite and >= 0).
     double rmsX = 0.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
     double rmsScale = 1.0;
+    /// Root mean square of bias tensor (output units; finite and >= 0).
     double rmsBias = 0.0;
+    /// RMS normalization variance stabilization constant (squared input units; finite and > 0).
     double epsilonRms = 1e-5;
+    /// Product of fused post-normalization multiplicative scales (dimensionless; finite and >= 0).
     double outputScale = 1.0;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
     bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise epilogues.
     std::vector<RoundingPoint> roundingPoints;
 };
 
@@ -186,43 +195,25 @@ struct RMSNormFwdToleranceParams
  */
 struct RMSNormBwdToleranceParams
 {
+    /// Backward output tensor category to model.
     RMSNormOutputKind kind = RMSNormOutputKind::DX;
+    /// Number of elements in the normalized channel dimension C (element count; >= 1).
     uint64_t normalizedSize = 1;
+    /// Number of outer elements reduced for DSCALE/DBIAS (total_elems / C; element count; >= 1).
     uint64_t outerSize = 1;
+    /// Root mean square of output gradient dy (gradient units; finite and >= 0).
     double rmsDy = 0.0;
+    /// Root mean square of scale tensor (scale units; finite and >= 0).
     double rmsScale = 1.0;
+    /// Root mean square of saved inverse RMS (inverse input units; finite and >= 0).
     double rmsInvRms = 1.0;
+    /// Root mean square of normalized activation x * invRms (dimensionless; finite and >= 0).
     double rmsXhat = 1.0;
+    /// True if intermediate computation uses double (u = 2^-53), false for float (u = 2^-24).
     bool computeInDouble = false;
+    /// Intermediate narrow-type rounding points along fused pointwise prologues/epilogues.
     std::vector<RoundingPoint> roundingPoints;
 };
-
-namespace detail
-{
-
-inline bool isFiniteNonNegative(double value)
-{
-    return std::isfinite(value) && value >= 0.0;
-}
-
-inline double validateAndSumRoundingPoints(const std::vector<RoundingPoint>& roundingPoints,
-                                           const char* caller)
-{
-    double roundingPointError = 0.0;
-    for(const auto& point : roundingPoints)
-    {
-        if(!isFiniteNonNegative(point.epsilon) || !isFiniteNonNegative(point.magnitude)
-           || !isFiniteNonNegative(point.slope))
-        {
-            throw std::invalid_argument(
-                std::string(caller) + ": roundingPoints fields must be finite and not negative.");
-        }
-        roundingPointError += point.slope * point.epsilon * point.magnitude;
-    }
-    return roundingPointError;
-}
-
-} // namespace detail
 
 /**
  * @brief Per-element tolerance for an RMS normalization forward output (Y, INV_RMS) stored as
@@ -242,21 +233,22 @@ template <typename OutputType>
 AbsRelTolerance calculateRMSNormFwdOutputTolerance(const RMSNormFwdToleranceParams& params,
                                                    const RMSNormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
-        coeffs, "calculateRMSNormFwdOutputTolerance");
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs, "calculateRMSNormFwdOutputTolerance");
 
     if(params.normalizedSize == 0 || !std::isfinite(params.epsilonRms) || params.epsilonRms <= 0.0
-       || !detail::isFiniteNonNegative(params.rmsX) || !detail::isFiniteNonNegative(params.rmsScale)
-       || !detail::isFiniteNonNegative(params.rmsBias)
-       || !detail::isFiniteNonNegative(params.outputScale))
+       || !detail_tol::isFiniteNonNegative(params.rmsX)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsBias)
+       || !detail_tol::isFiniteNonNegative(params.outputScale))
     {
         throw std::invalid_argument(
             "calculateRMSNormFwdOutputTolerance: normalizedSize must be >= 1, epsilonRms must be "
             "finite and > 0, and moments and outputScale must be finite and not negative.");
     }
 
-    const double roundingPointError = detail::validateAndSumRoundingPoints(
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
         params.roundingPoints, "calculateRMSNormFwdOutputTolerance");
 
     const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
@@ -265,8 +257,7 @@ AbsRelTolerance calculateRMSNormFwdOutputTolerance(const RMSNormFwdTolerancePara
     const double cAccum = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
     const auto cDouble = static_cast<double>(params.normalizedSize);
     const double sk = std::sqrt(cDouble) * uC;
-    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
-        0.0, cDouble, coeffs);
+    const double lam = detail_tol::resolveOpLambda(0.0, cDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
@@ -301,14 +292,7 @@ AbsRelTolerance calculateRMSNormFwdOutputTolerance(const RMSNormFwdTolerancePara
             "calculateRMSNormFwdOutputTolerance: unsupported RMSNormOutputKind.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateRMSNormFwdOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    detail_tol::validateAbsRelTolerance<OutputType>(tol, "calculateRMSNormFwdOutputTolerance");
     return tol;
 }
 
@@ -329,22 +313,22 @@ template <typename OutputType>
 AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdToleranceParams& params,
                                                    const RMSNormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
-        coeffs, "calculateRMSNormBwdOutputTolerance");
+    namespace detail_tol = hipdnn_test_sdk::utilities::dynamic_tolerance_detail;
+    detail_tol::validateModeledOutputType<OutputType>();
+    detail_tol::validateOpToleranceCoefficients(coeffs, "calculateRMSNormBwdOutputTolerance");
 
     if(params.normalizedSize == 0 || params.outerSize == 0
-       || !detail::isFiniteNonNegative(params.rmsDy)
-       || !detail::isFiniteNonNegative(params.rmsScale)
-       || !detail::isFiniteNonNegative(params.rmsInvRms)
-       || !detail::isFiniteNonNegative(params.rmsXhat))
+       || !detail_tol::isFiniteNonNegative(params.rmsDy)
+       || !detail_tol::isFiniteNonNegative(params.rmsScale)
+       || !detail_tol::isFiniteNonNegative(params.rmsInvRms)
+       || !detail_tol::isFiniteNonNegative(params.rmsXhat))
     {
         throw std::invalid_argument(
             "calculateRMSNormBwdOutputTolerance: normalizedSize and outerSize must be >= 1 and "
             "moments must be finite and not negative.");
     }
 
-    const double roundingPointError = detail::validateAndSumRoundingPoints(
+    const double roundingPointError = detail_tol::validateAndSumRoundingPoints(
         params.roundingPoints, "calculateRMSNormBwdOutputTolerance");
 
     const double uC = params.computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
@@ -361,8 +345,7 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
     {
         const double sqrtO = std::sqrt(oDouble);
         const double sk = sqrtO * uC;
-        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
-            0.0, oDouble, coeffs);
+        const double lam = detail_tol::resolveOpLambda(0.0, oDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double s0 = sqrtO * params.rmsDy;
         tol.rtol = 2.0 * eps;
@@ -377,8 +360,7 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
     {
         const double sqrtO = std::sqrt(oDouble);
         const double sk = sqrtO * uC;
-        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
-            0.0, oDouble, coeffs);
+        const double lam = detail_tol::resolveOpLambda(0.0, oDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double s0 = sqrtO * params.rmsXhat * params.rmsDy;
         tol.rtol = 2.0 * eps;
@@ -392,8 +374,7 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
     case RMSNormOutputKind::DX:
     {
         const double sk = std::sqrt(cDouble) * uC;
-        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
-            0.0, cDouble, coeffs);
+        const double lam = detail_tol::resolveOpLambda(0.0, cDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double sigDx
             = params.rmsScale * params.rmsInvRms * params.rmsDy * (1.0 + params.rmsXhat);
@@ -410,14 +391,7 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
             "calculateRMSNormBwdOutputTolerance: unsupported RMSNormOutputKind.");
     }
 
-    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
-    {
-        throw std::overflow_error(
-            "calculateRMSNormBwdOutputTolerance: the computed tolerance overflowed or is not a "
-            "number.");
-    }
-
-    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    detail_tol::validateAbsRelTolerance<OutputType>(tol, "calculateRMSNormBwdOutputTolerance");
     return tol;
 }
 
