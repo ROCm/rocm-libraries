@@ -9,33 +9,12 @@ preprocessor has run. It uses only the standard library and never imports hipbla
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from typing import Callable
 
 __all__ = [
     "ALLOWED_MISSING",
-    "EnumDef",
-    "EnumValue",
     "parse_enums",
 ]
-
-
-@dataclass(frozen=True)
-class EnumValue:
-    name: str
-    value: int
-    # The `#if` condition the value sits under, when it's an opt-in feature guard
-    # (HIPBLASLT_HAS_...), else None.
-    guard: str | None = None
-
-
-@dataclass
-class EnumDef:
-    name: str
-    values: list[EnumValue] = field(default_factory=list)
-
-    def by_name(self) -> dict[str, EnumValue]:
-        return {v.name: v for v in self.values}
 
 
 # Values the bindings deliberately don't bind, keyed by the C enum's name. Only two kinds belong
@@ -109,135 +88,38 @@ ALLOWED_MISSING: dict[str, dict[str, str]] = {
     },
 }
 
-_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
-_LINE_COMMENT = re.compile(r"//[^\n]*")
 _ENUM = re.compile(
-    r"(?:typedef\s+enum(?:\s+(?P<tag>\w+))?\s*\{(?P<body>[^{}]*)\}\s*(?P<name>\w+)\s*;)"
-    r"|(?:enum\s+class\s+(?P<cname>\w+)(?:\s*:\s*[\w:]+)?\s*\{(?P<cbody>[^{}]*)\}\s*;)",
-    re.S,
+    r"typedef\s+enum(?:\s+\w+)?\s*\{(?P<body>[^{}]*)\}\s*(?P<name>\w+)\s*;"
+    r"|enum\s+class\s+(?P<cname>\w+)(?:\s*:\s*[\w:]+)?\s*\{(?P<cbody>[^{}]*)\}\s*;"
 )
-_ENTRY = re.compile(r"^\s*(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<expr>.+?))?\s*$", re.S)
-_GUARD = re.compile(r"\bHIPBLASLT_HAS_\w+")
-
-
-def _strip_comments(text: str) -> str:
-    """Remove comments but keep every newline, so offsets still map to lines."""
-    text = _BLOCK_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n") + " ", text)
-    return _LINE_COMMENT.sub("", text)
-
-
-def _line_guards(text: str) -> list[str | None]:
-    """For each line, the innermost HIPBLASLT_HAS_... condition it sits under, or None."""
-    stack: list[str | None] = []
-    out: list[str | None] = []
-    for line in text.split("\n"):
-        s = line.strip()
-        directive = s[1:].strip() if s.startswith("#") else ""
-        word = directive.split(None, 1)[0] if directive else ""
-        current = next((g for g in reversed(stack) if g), None)
-        if word in ("if", "ifdef", "ifndef"):
-            m = _GUARD.search(directive)
-            stack.append(directive if m else None)
-        elif word in ("elif", "else") and stack:
-            top = stack.pop()
-            stack.append(
-                f"!({top})"
-                if top and word == "else"
-                else (directive if _GUARD.search(directive) else None)
-            )
-        elif word == "endif" and stack:
-            stack.pop()
-        out.append(current)
-    return out
-
-
-def _eval(expr: str, known: dict[str, int]) -> int:
-    """Evaluate an enumerator's value: integer literals, earlier members, | & << >> + - ~ ( )."""
-    expr = re.sub(
-        r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]*\b", lambda m: str(int(m.group(1), 0)), expr
-    )
-    expr = re.sub(r"\(\s*(?:int|unsigned|uint\d+_t|int\d+_t)\s*\)", "", expr)
-
-    def name(m: re.Match[str]) -> str:
-        ident = m.group(0).split("::")[-1]
-        if ident not in known:
-            raise ValueError(f"unknown name {ident!r} in enumerator value {expr!r}")
-        return str(known[ident])
-
-    expr = re.sub(r"[A-Za-z_][\w:]*", name, expr)
-    if not re.fullmatch(r"[\d\s|&^<>+\-~()*]+", expr):
-        raise ValueError(f"can't evaluate enumerator value {expr!r}")
-    return int(
-        eval(expr, {"__builtins__": {}})
-    )  # noqa: S307 - digits and operators only
+_ENTRY = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*(?:=.*)?", re.S)
 
 
 def parse_enums(
     text: str, select: Callable[[str], bool] | None = None
-) -> dict[str, EnumDef]:
-    """Every `typedef enum` and `enum class` in a C or C++ header, by type name.
+) -> dict[str, list[str]]:
+    """The enumerator names of every `typedef enum` and `enum class`, by type name.
 
-    Handles comments that contain braces, explicit, implicit and hex values, trailing commas,
-    CRLF line endings, and values inside `#if HIPBLASLT_HAS_...` blocks (each value records its
-    guard). Other preprocessor conditions are ignored, so run this on preprocessed text when the
-    build configuration matters.
+    `text` is preprocessed C or C++, so it has no comments or preprocessor conditions. Values
+    aren't read: the bindings take theirs from the compiled enumerators.
 
     `select` limits the result to the enums it accepts by name. Preprocessed text includes the
-    C++ standard library's enums, which can use values this parser doesn't evaluate; an enum
-    that `select` accepts must parse, or this raises.
+    C++ standard library's enums, which this parser may not read; an enum that `select` accepts
+    must parse, or this raises.
     """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    clean = _strip_comments(text)
-    guards = _line_guards(clean)
-    line_starts = [0]
-    for i, ch in enumerate(clean):
-        if ch == "\n":
-            line_starts.append(i + 1)
-
-    def guard_at(offset: int) -> str | None:
-        lo, hi = 0, len(line_starts) - 1
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if line_starts[mid] <= offset:
-                lo = mid
-            else:
-                hi = mid - 1
-        return guards[lo]
-
-    enums: dict[str, EnumDef] = {}
-    for m in _ENUM.finditer(clean):
+    enums: dict[str, list[str]] = {}
+    for m in _ENUM.finditer(text):
         name = m.group("name") or m.group("cname")
         if select is not None and not select(name):
             continue
-        body_key = "body" if m.group("name") else "cbody"
-        body = m.group(body_key)
-        start = m.start(body_key)
-        enum = EnumDef(name)
-        known: dict[str, int] = {}
-        nxt = 0
-        pos = 0
-        for raw in body.split(","):
-            entry_offset = start + pos + (len(raw) - len(raw.lstrip()))
-            pos += len(raw) + 1
-            # Drop preprocessor lines inside the body; their effect is in the guards.
-            entry = "\n".join(
-                l for l in raw.split("\n") if not l.strip().startswith("#")
-            ).strip()
-            if not entry:
+        body = m.group("body") if m.group("name") else m.group("cbody")
+        names = []
+        for entry in body.split(","):
+            if not entry.strip():
                 continue
-            em = _ENTRY.match(entry)
+            em = _ENTRY.fullmatch(entry)
             if not em:
-                raise ValueError(f"can't read enumerator {entry!r} in {name}")
-            value = _eval(em.group("expr"), known) if em.group("expr") else nxt
-            ident = em.group("name")
-            # The guard is taken where the enumerator's name is, not where the raw chunk starts.
-            ident_offset = (
-                entry_offset + raw.lstrip().find(ident)
-                if ident in raw
-                else entry_offset
-            )
-            known[ident] = value
-            enum.values.append(EnumValue(ident, value, guard_at(ident_offset)))
-            nxt = value + 1
-        enums[name] = enum
+                raise ValueError(f"can't read enumerator {entry.strip()!r} in {name}")
+            names.append(em.group("name"))
+        enums[name] = names
     return enums

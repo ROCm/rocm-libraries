@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Every public enum value is bound, with the header's number.
+"""Every public enum value is bound.
 
 The headers are the ones the bindings were built against (in CI, the pinned nightly's), read after
 the real preprocessor has run. A nightly that adds a value fails here until it's bound, on the PR
@@ -64,18 +64,18 @@ def test_headers_were_found_and_parsed():
         "hipDataType",
         "GemmType",
     ):
-        assert len(HEADER_ENUMS[name].values) >= 2, f"{name} in {_SOURCE}"
+        assert len(HEADER_ENUMS[name]) >= 2, f"{name} in {_SOURCE}"
     assert len(_OURS) >= 17
 
 
 @pytest.mark.parametrize("c_enum", _OURS)
 def test_every_value_is_bound_or_allowed(c_enum):
-    bound = REGISTRY.get(c_enum, {})
+    bound = REGISTRY.get(c_enum, [])
     allowed = ALLOWED_MISSING.get(c_enum, {})
     missing = [
-        v.name
-        for v in HEADER_ENUMS[c_enum].values
-        if v.name not in bound and v.name not in allowed
+        name
+        for name in HEADER_ENUMS[c_enum]
+        if name not in bound and name not in allowed
     ]
     assert not missing, (
         f"{c_enum} in {_SOURCE} has values the bindings don't bind: {missing}. Add an ENUM_VALUE(...) line for each to "
@@ -85,23 +85,11 @@ def test_every_value_is_bound_or_allowed(c_enum):
 
 
 @pytest.mark.parametrize("c_enum", sorted(REGISTRY))
-def test_bound_values_match_the_header(c_enum):
-    header = HEADER_ENUMS[c_enum].by_name()
-    wrong = {
-        name: (
-            py_value,
-            header[name].value if name in header else "missing from the header",
-        )
-        for name, (_, _, py_value) in REGISTRY[c_enum].items()
-        if name not in header or header[name].value != py_value
-    }
-    assert not wrong, f"{c_enum}: bound value vs header value: {wrong}"
-
-
-@pytest.mark.parametrize("c_enum", sorted(REGISTRY))
-def test_python_enum_matches_the_registry(c_enum):
-    for _, (py_enum, py_name, value) in REGISTRY[c_enum].items():
-        assert int(getattr(getattr(hipblaslt._core, py_enum), py_name)) == value
+def test_bound_values_are_in_their_header_enum(c_enum):
+    # The compiler checks each value's number and type; this checks the C enum name each binding
+    # is registered under.
+    stray = set(REGISTRY[c_enum]) - set(HEADER_ENUMS[c_enum])
+    assert not stray, f"{c_enum} in {_SOURCE} has no values {sorted(stray)}"
 
 
 def test_allow_list_entries_have_reasons_and_exist():
@@ -110,8 +98,8 @@ def test_allow_list_entries_have_reasons_and_exist():
             assert reason.strip(), f"{c_enum}.{name} has no reason"
             if c_enum in HEADER_ENUMS:
                 assert (
-                    name in HEADER_ENUMS[c_enum].by_name()
+                    name in HEADER_ENUMS[c_enum]
                 ), f"{c_enum}.{name} isn't in the header"
             assert name not in REGISTRY.get(
-                c_enum, {}
+                c_enum, []
             ), f"{c_enum}.{name} is allow-listed and bound"

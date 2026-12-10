@@ -96,4 +96,4 @@ The bindings' Component CI lanes build them against an installed ROCm, the way a
   - sentinels such as `..._MAX`, which grow whenever a value is added;
   - values the header marks "Not supported yet";
   - the HIP data types and hipBLAS compute types hipBLASLt doesn't accept.
-- **The coverage check.** `src/hipblaslt/_coverage.py` reads enums from C and C++ headers: comments containing braces, implicit, hex and expression values, `typedef enum` with or without a tag, `enum class`, CRLF line endings, and values under `#if HIPBLASLT_HAS_...`. It uses only the standard library. The coverage tests run it on the headers the bindings were built against, after the real preprocessor has run, so the build configuration decides which opt-in values count.
+- **The coverage check.** The coverage tests run the headers the bindings were built against through the build's own preprocessor, which removes comments and resolves every `#if`. `src/hipblaslt/_coverage.py` then reads each enum's value names from that text, using only the standard library. It doesn't read values: each binding takes its value from the compiled enumerator, so the compiler already checks it.
