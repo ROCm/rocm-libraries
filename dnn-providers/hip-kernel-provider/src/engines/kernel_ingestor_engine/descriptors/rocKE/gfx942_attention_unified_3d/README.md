@@ -52,7 +52,7 @@ the selection's `authored_subpath`.
 
 ## Models
 
-One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker `ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8`
+One trained model (UHD), the L2 `sort_kernel_catalog` kernel ranker `43ea9f88-7a37-453c-9f44-1c7ef41000b0`
 (ranks this catalog's kernels), is bound in the UED for gfx942. It is tracked at
 `heuristics/4208dcf6-3128-4146-ab2a-affa5b6ab4eb/sort_kernel_catalog/gfx942/tflops/` (the UED id,
 role, arch and metric): `heuristic.uhd.json`, `model.bin.dvc` and `.gitignore` in git, `model.bin`

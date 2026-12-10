@@ -66,9 +66,9 @@ engine:
   # retrained whenever the L2 or the catalog changes, and its selector revision must match the build's.
   heuristics:
     sort_kernel_catalog:
-      gfx942: [ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8]
+      gfx942: [43ea9f88-7a37-453c-9f44-1c7ef41000b0]
   trained_catalog_sha256:
-    gfx942: 25a902ef1972c4d78ce9f7c19248d655d1598820693ee5b0e95a657f2e5145a0
+    gfx942: 01d2dff5494b673e4dd7416e3748bad144c3b8b8b2d3fe931b1faf57901b4191
 kmd_fields:
 - name: dtype
   type: string
