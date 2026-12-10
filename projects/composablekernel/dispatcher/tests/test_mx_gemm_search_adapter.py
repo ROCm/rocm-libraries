@@ -776,6 +776,27 @@ def test_build_function_passes_the_timeout_and_records_errors(tmp_path, monkeypa
 # ------------------------------------------------------------- worker
 
 
+@pytest.mark.parametrize("last", [4.5, 5.0, np.inf, np.nan])
+def test_search_verification_matches_plain_mx(monkeypatch, capsys, last):
+    ref = np.full((5, 4), 4, dtype=np.float16)
+    got = ref.copy()
+    got[-1, -1] = last
+    runner = _Runner(A)
+    monkeypatch.setattr(runner, "reference", lambda *args: ref)
+    monkeypatch.setattr(runner, "run", lambda *args: mx.MxGemmResult(got, 1.0, A))
+    monkeypatch.setattr(W, "GpuMxGemmRunner", lambda *args, **kw: runner)
+    monkeypatch.setattr(W, "ROWS_BLOCK", 8)  # two rows per block; error in the last
+    item = {"problem": {"M": 5, "N": 4, "K": 32}, "so_path": "fake", "kernel_name": A}
+    tol = 0.125
+    expected = abs(last - 4.0) / 4.0
+    for search in (False, True):
+        W._run_one(0, item, "fp4", "gfx1250", True, tol, search=search)
+        out = json.loads(capsys.readouterr().out)
+        assert out["ok"]
+        np.testing.assert_equal(out["max_rel"], expected)  # includes NaN
+        assert out["verified"] == (expected <= tol)
+
+
 def test_worker_refuses_a_library_of_another_kernel(monkeypatch, tmp_path, capsys):
     lib = tmp_path / "lib.so"
     lib.write_text(B)

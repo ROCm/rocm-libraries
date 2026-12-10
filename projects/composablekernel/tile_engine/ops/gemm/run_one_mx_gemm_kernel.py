@@ -202,21 +202,18 @@ def _first_to_go():
         pass
 
 
-def _max_rel(got, ref, denom):
-    """max |got - ref| / denom, a block of rows at a time."""
-    rows = max(1, ROWS_BLOCK // max(1, ref.shape[1]))
-    diff = max(
-        float(
-            np.max(
-                np.abs(
-                    got[i : i + rows].astype(np.float32)
-                    - ref[i : i + rows].astype(np.float32)
-                )
-            )
+def _max_rel(got, ref, denom, rows=None):
+    """Global max |got - ref| / denom, optionally comparing blocks of rows."""
+    got = np.asarray(got)
+    rows = rows or max(1, len(ref))
+    maxima = [
+        np.max(
+            np.abs(got[i : i + rows].astype(np.float32, copy=False) - ref[i : i + rows])
         )
         for i in range(0, len(ref), rows)
-    )
-    return diff / denom
+    ]
+    # np.max propagates a NaN in any block, just as it does on the full array.
+    return float(np.max(maxima) / denom)
 
 
 def _run_one(
@@ -267,16 +264,16 @@ def _run_one(
             non_zero=int(np.count_nonzero(got)),
         )
         if verify:
+            rows = None
             if search:
-                max_rel = _max_rel(got, host["ref"], float(host["denom"]))
+                ref, denom = host["ref"], float(host["denom"])
+                rows = max(1, ROWS_BLOCK // max(1, ref.shape[1]))
             else:
                 if cached[6] is None:
                     r = _reference(runner, prob, cached).astype(np.float32)
                     cached[6] = (r, float(np.max(np.abs(r))) or 1.0)
-                ref = cached[6]
-                max_rel = float(
-                    np.max(np.abs(np.asarray(got, dtype=np.float32) - ref[0])) / ref[1]
-                )
+                ref, denom = cached[6]
+            max_rel = _max_rel(got, ref, denom, rows)
             out.update(max_rel=max_rel, verified=bool(max_rel <= verify_tol))
     except Exception as e:
         error = str(e)
