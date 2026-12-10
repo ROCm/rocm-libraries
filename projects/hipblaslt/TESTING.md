@@ -794,7 +794,7 @@ The opt-in Python bindings (`projects/hipblaslt/python/`) bind every value of ev
 
 The PR that bumps the pin does the upkeep. Its coverage tests fail for each value the new nightly adds, and the message says how to fix it:
 
-- add an `ENUM_VALUE(e, <C value>);` line to `projects/hipblaslt/python/csrc/enums.cpp`, under the same `#if HIPBLASLT_HAS_...` guard if the value has one;
+- add an `ENUM_VALUE(e, <C value>);` line to `projects/hipblaslt/python/csrc/enums.cpp`;
 - map a new status in `projects/hipblaslt/python/csrc/status.hpp`;
 - or, for a sentinel or a value the header marks "Not supported yet", add it to `ALLOWED_MISSING` in `projects/hipblaslt/python/src/hipblaslt/_coverage.py` with a one-line reason.
 
