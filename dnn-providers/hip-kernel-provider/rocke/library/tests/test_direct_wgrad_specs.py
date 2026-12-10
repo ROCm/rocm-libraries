@@ -207,6 +207,70 @@ def test_lds_dma_kernels_need_wave64_and_16_byte_dma(spec, valid, arch):
     assert not ok and arch in why
 
 
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201", "gfx12-generic"])
+def test_dw_lds_wave32_stages_through_registers(arch):
+    """Without the LDS DMA the RDNA targets fill the same rings through
+    registers (16-byte buffer loads + 16-byte LDS stores), at wave_size 32."""
+    spec = DwWgradLdsSpec(problem=_dw(64), lanes_w=16, wave_size=32)
+    assert spec.kernel_name().endswith("_w32")
+    assert is_valid_dw_wgrad_lds_spec(spec, arch)[0]
+    names = [op.name for op in _walk(build_dw_wgrad_lds(spec, arch).body.ops)]
+    assert not any("async" in n for n in names)
+    assert any(n.startswith("tile.smem_store") for n in names)
+
+
+@pytest.mark.parametrize(
+    "arch", ["gfx950", "gfx942", "gfx1100", "gfx1151", "gfx11-generic", "gfx1250"]
+)
+def test_dw_lds_wave32_is_gfx12_rdna_only(arch):
+    ok, why = is_valid_dw_wgrad_lds_spec(
+        DwWgradLdsSpec(problem=_dw(64), wave_size=32), arch
+    )
+    assert not ok and arch in why
+
+
+@pytest.mark.parametrize(
+    "over,split,groups",
+    [
+        (dict(KH=7, KW=7, PAD=3), (2, 7), (4, 1)),
+        (dict(KH=5, KW=5, PAD=2, stride=2), (3, 5), (2, 1)),
+        (dict(KH=1, KW=31, PAD=0, pad_w=15, W=64), (1, 16), (1, 2)),
+    ],
+)
+def test_dw_lds_large_filters_split_into_windows(over, split, groups):
+    """Large filters run as tap_rows x tap_cols windows, one per blockIdx.z,
+    so the accumulators fit; whole they are rejected."""
+    whole = DwWgradLdsSpec(problem=_dw(64, **over), lanes_w=16, wave_size=32)
+    assert not is_valid_dw_wgrad_lds_spec(whole, "gfx1201")[0]
+    spec = DwWgradLdsSpec(
+        problem=_dw(64, **over),
+        lanes_w=16,
+        wave_size=32,
+        tap_rows=split[0],
+        tap_cols=split[1],
+    )
+    assert is_valid_dw_wgrad_lds_spec(spec, "gfx1201")[0]
+    assert spec.tap_groups() == groups
+    assert spec.launch_geometry()[0][2] == groups[0] * groups[1]
+    assert f"tr{split[0]}tc{split[1]}" in spec.kernel_name()
+    if "pad_w" in over:
+        assert "_pw15_" in spec.kernel_name()
+    build_dw_wgrad_lds(spec, "gfx1201")
+
+
+def test_dw_lds_unsplit_name_and_grid_unchanged():
+    spec = DwWgradLdsSpec(problem=_dw(64), wave_size=32)
+    assert spec.launch_geometry()[0][2] == 1
+    assert "tr" not in spec.kernel_name().split("_tb")[-1]
+
+
+def test_dw_lds_wave32_fits_the_target_lds():
+    # Stride-2, 32 lanes along columns: a 65-column X row in 8 ring slots.
+    spec = DwWgradLdsSpec(problem=_dw(64, stride=2), wave_size=32)
+    ok, why = is_valid_dw_wgrad_lds_spec(spec, "gfx1201")
+    assert not ok and "65536" in why
+
+
 @pytest.mark.parametrize("spec,valid", _LDS_DMA_SPECS)
 def test_unknown_target_is_rejected(spec, valid):
     ok, why = valid(spec, "gfx000")

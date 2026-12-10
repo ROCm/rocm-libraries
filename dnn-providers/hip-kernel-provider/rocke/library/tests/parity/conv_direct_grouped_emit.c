@@ -173,6 +173,9 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_STEM_CFG_BASE 356
 #define WGRAD_AUTO_CFG_BASE 359
 #define WGRAD_PP_CFG_BASE 364
+/* The register-staged DwWgradLdsSpec (gfx12 RDNA) and the filter-window
+ * split follow the 7 ping-pong ones. */
+#define DW_WGRAD_STAGED_CFG_BASE 371
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -3083,6 +3086,105 @@ static int make_wgrad_pp_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
     }
 }
 
+/* Register-staged DwWgradLdsSpec configs, emitted as DW_WGRAD_STAGED_CFG_BASE +
+ * idx (see _dw_wgrad_staged_spec in the Python emitter). Returns 0 on success,
+ * -1 if unknown. */
+static int make_dw_wgrad_staged_cfg(int idx, rocke_dw_wgrad_lds_spec_t* ls, const char** arch)
+{
+    *ls = rocke_dw_wgrad_lds_spec_default();
+    ls->problem = mk_dwp(64);
+    ls->wave_size = 32;
+    *arch = "gfx1201";
+    switch(idx)
+    {
+    case 0: /* 3x3, stride 1 */
+        ls->lanes_w = 16;
+        return 0;
+    case 1: /* 3x3, stride 2 */
+        ls->problem.stride = 2;
+        ls->problem.H = 30;
+        ls->problem.W = 40;
+        ls->problem.dtype = "fp16";
+        ls->lanes_w = 8;
+        ls->prefetch = 1;
+        ls->rows_per_seg = 16;
+        ls->target_blocks = 2048;
+        return 0;
+    case 2: /* a partial channel tile */
+        ls->problem = mk_dwp(24);
+        ls->problem.H = 10;
+        ls->problem.W = 20;
+        ls->problem.dtype = "fp16";
+        ls->lanes_w = 8;
+        *arch = "gfx12-generic";
+        return 0;
+    case 3: /* 5x5 stride 2 in ragged two-row windows */
+        ls->problem = mk_dwp(32);
+        mk_filter(&ls->problem, 5, 5, 2, 2);
+        ls->problem.H = 20;
+        ls->problem.W = 24;
+        ls->problem.dtype = "fp16";
+        ls->lanes_w = 8;
+        ls->prefetch = 1;
+        ls->rows_per_seg = 16;
+        ls->tap_rows = 2;
+        ls->tap_cols = 5;
+        return 0;
+    case 4: /* 7x7 in one-row windows, deeper prefetch */
+        mk_filter(&ls->problem, 7, 7, 3, 1);
+        ls->problem.H = 14;
+        ls->problem.W = 14;
+        ls->lanes_w = 16;
+        ls->prefetch = 2;
+        ls->rows_per_seg = 16;
+        ls->tap_rows = 1;
+        ls->tap_cols = 7;
+        *arch = "gfx1200";
+        return 0;
+    case 5: /* the conformer 1x31 (column padding 15) in ragged 8-column windows */
+        ls->problem = mk_dwp(80);
+        mk_filter(&ls->problem, 1, 31, 0, 1);
+        ls->problem.pad_w = 15;
+        ls->problem.H = 1;
+        ls->problem.W = 64;
+        ls->lanes_w = 8;
+        ls->prefetch = 1;
+        ls->rows_per_seg = 16;
+        ls->tap_rows = 1;
+        ls->tap_cols = 8;
+        return 0;
+    case 6: /* must reject: the staged build on gfx950 */
+    case 7: /* must reject: the staged build on gfx11 */
+        ls->lanes_w = 16;
+        *arch = idx == 6 ? "gfx950" : "gfx11-generic";
+        return 0;
+    case 8: /* must reject: a stride-2 ring over the 64 KiB LDS */
+        ls->problem.stride = 2;
+        return 0;
+    case 9: /* must reject: a window taller than the filter */
+        mk_filter(&ls->problem, 5, 5, 2, 1);
+        ls->lanes_w = 16;
+        ls->tap_rows = 6;
+        ls->tap_cols = 5;
+        return 0;
+    case 10: /* must reject: a whole 7x7 filter */
+        mk_filter(&ls->problem, 7, 7, 3, 1);
+        ls->lanes_w = 16;
+        return 0;
+    case 11: /* a window split on the LDS-DMA build */
+        mk_filter(&ls->problem, 5, 5, 2, 1);
+        ls->problem.H = 20;
+        ls->wave_size = 64;
+        ls->lanes_w = 8;
+        ls->tap_rows = 2;
+        ls->tap_cols = 5;
+        *arch = "gfx950";
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* The spec slots make_f32_cfg may fill (one per kernel kind it covers). */
 typedef struct f32_specs
 {
@@ -3492,7 +3594,16 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= WGRAD_PP_CFG_BASE)
+    if(idx >= DW_WGRAD_STAGED_CFG_BASE)
+    {
+        if(make_dw_wgrad_staged_cfg(idx - DW_WGRAD_STAGED_CFG_BASE, &swd.lds, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_LDS;
+    }
+    else if(idx >= WGRAD_PP_CFG_BASE)
     {
         if(make_wgrad_pp_cfg(idx - WGRAD_PP_CFG_BASE, &swd.tiled) != 0)
         {

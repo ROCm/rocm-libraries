@@ -4732,6 +4732,63 @@ def cases():
             ),
         )
 
+    # The gfx12 RDNA (gfx1201) register-staged depthwise wgrad rings
+    # (wave_size 32) with and without the filter-window split. Mirrors
+    # library/tests/parity/conv_direct_grouped_emit.* (indices 371+).
+    for _case_id, _kind, _prob, _over in (
+        (
+            "dw_lds_w32_c64",
+            "dw_lds",
+            dict(groups=64, cpg=1, kpg=1),
+            dict(lanes_w=16, wave_size=32),
+        ),
+        (
+            "dw_lds_w32_5x5_s2_win2_fp16",
+            "dw_lds",
+            dict(
+                groups=32,
+                cpg=1,
+                kpg=1,
+                KH=5,
+                KW=5,
+                PAD=2,
+                stride=2,
+                H=20,
+                W=24,
+                dtype="fp16",
+            ),
+            dict(
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=2,
+                tap_cols=5,
+            ),
+        ),
+        (
+            "dw_lds_w32_1x31_pw15",
+            "dw_lds",
+            dict(groups=80, cpg=1, kpg=1, KH=1, KW=31, PAD=0, pad_w=15, H=1, W=64),
+            dict(
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=1,
+                tap_cols=8,
+            ),
+        ),
+    ):
+        add(
+            "conv_direct_wgrad",
+            f"conv_direct_wgrad/gfx1201/{_case_id}",
+            "gfx1201",
+            build_direct_wgrad(
+                f"irhash_direct_wgrad_1201_{_case_id}", "gfx1201", _kind, _prob, **_over
+            ),
+        )
+
     # --- conv_direct_depthwise_tiled: output-stationary depthwise direct conv ---
     # Runtime filter-row loop, sliding input-row window, one weight row in
     # registers. Mirrors library/tests/parity/conv_direct_grouped_emit.*

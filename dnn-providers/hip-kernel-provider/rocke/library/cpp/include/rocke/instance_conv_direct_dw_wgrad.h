@@ -140,6 +140,9 @@ rocke_status_t rocke_dw_wgrad_cols_lower_to_llvm(const rocke_dw_wgrad_cols_spec_
  *      prefetch: int = 2
  *      rows_per_seg: int = 32
  *      target_blocks: int = 1024
+ *      wave_size: int = 64   # 32: register-staged ring fills (RDNA)
+ *      tap_rows: int = 0     # filter window per block (0: KH)
+ *      tap_cols: int = 0     # (0: KW); the window index rides blockIdx.z
  * ===================================================================== */
 typedef struct rocke_dw_wgrad_lds_spec
 {
@@ -151,6 +154,13 @@ typedef struct rocke_dw_wgrad_lds_spec
     int prefetch; /* default 2 */
     int rows_per_seg; /* default 32 */
     int target_blocks; /* default 1024 */
+    /* 64: LDS DMA (buffer_load_lds); 32: the rings are filled through registers
+     * (16-byte buffer load + ds_store_b128) on DW_WGRAD_STAGED_FAMILIES (gfx12_rdna). */
+    int wave_size; /* default 64 */
+    /* Filter window a block covers (0: the whole KH / KW): large filters split
+     * into tap_rows x tap_cols windows, one per blockIdx.z. */
+    int tap_rows; /* default 0 */
+    int tap_cols; /* default 0 */
 } rocke_dw_wgrad_lds_spec_t;
 
 rocke_dw_wgrad_lds_spec_t rocke_dw_wgrad_lds_spec_default(void);
@@ -162,8 +172,8 @@ long rocke_dw_wgrad_lds_workspace_bytes(const rocke_dw_wgrad_lds_spec_t* spec);
 void rocke_dw_wgrad_lds_launch_geometry(const rocke_dw_wgrad_lds_spec_t* spec,
                                         int grid[3],
                                         int block[3]);
-/* kernel_name_join(name, f{KH}x{KW}p{PAD}s{stride}, lc{n}, lw{n}, cpl{n},
- * pf{n}, rps{n}, tb{n}, flags [bf16]). */
+/* kernel_name_join(name, f{KH}x{KW}p{PAD}s{stride}, [pw{PAD_W}], lc{n}, lw{n},
+ * cpl{n}, pf{n}, rps{n}, tb{n}, [tr{n}tc{n}], flags [bf16, w32]). */
 rocke_status_t rocke_dw_wgrad_lds_kernel_name(const rocke_dw_wgrad_lds_spec_t* spec,
                                               char* out,
                                               size_t out_cap);

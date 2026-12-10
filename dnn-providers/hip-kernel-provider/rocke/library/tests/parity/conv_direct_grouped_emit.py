@@ -2520,8 +2520,115 @@ def _wgrad_pp_spec(idx: int):
     return ("wgrad_tiled", sel, "gfx950")
 
 
+# ---------------------------------------------------------------------------
+# The register-staged DwWgradLdsSpec (wave_size 32, gfx12 RDNA) and the
+# filter-window split, indices 371..382: 3x3 at stride 1 and 2, a partial
+# channel tile, 5x5 in ragged two-row windows, 7x7 in one-row windows with a
+# deeper prefetch, the conformer 1x31 (column padding 15) in ragged 8-column
+# windows, then specs both engines must reject (the staged build on gfx950
+# and on gfx11, a stride-2 ring over the 64 KiB LDS, a window taller than the
+# filter, a whole 7x7 filter); last, a window split on the LDS-DMA build.
+# ---------------------------------------------------------------------------
+_DW_WGRAD_STAGED_CFG_BASE = 371
+
+
+def _dw_wgrad_staged_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_DW_WGRAD_STAGED_CFG_BASE + idx``,
+    or None."""
+    ls = DwWgradLdsSpec
+    table = {
+        0: (ls(problem=_dwp(64), lanes_w=16, wave_size=32), "gfx1201"),
+        1: (
+            ls(
+                problem=_dwp(64, stride=2, H=30, W=40, dtype="fp16"),
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                target_blocks=2048,
+                wave_size=32,
+            ),
+            "gfx1201",
+        ),
+        2: (
+            ls(problem=_dwp(24, H=10, W=20, dtype="fp16"), lanes_w=8, wave_size=32),
+            "gfx12-generic",
+        ),
+        3: (
+            ls(
+                problem=_dwp(32, KH=5, KW=5, PAD=2, stride=2, H=20, W=24, dtype="fp16"),
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=2,
+                tap_cols=5,
+            ),
+            "gfx1201",
+        ),
+        4: (
+            ls(
+                problem=_dwp(64, KH=7, KW=7, PAD=3, H=14, W=14),
+                lanes_w=16,
+                prefetch=2,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=1,
+                tap_cols=7,
+            ),
+            "gfx1200",
+        ),
+        5: (
+            ls(
+                problem=_dwp(80, KH=1, KW=31, PAD=0, pad_w=15, H=1, W=64),
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=1,
+                tap_cols=8,
+            ),
+            "gfx1201",
+        ),
+        6: (ls(problem=_dwp(64), lanes_w=16, wave_size=32), "gfx950"),
+        7: (ls(problem=_dwp(64), lanes_w=16, wave_size=32), "gfx11-generic"),
+        8: (ls(problem=_dwp(64, stride=2), wave_size=32), "gfx1201"),
+        9: (
+            ls(
+                problem=_dwp(64, KH=5, KW=5, PAD=2),
+                lanes_w=16,
+                wave_size=32,
+                tap_rows=6,
+                tap_cols=5,
+            ),
+            "gfx1201",
+        ),
+        10: (
+            ls(problem=_dwp(64, KH=7, KW=7, PAD=3), lanes_w=16, wave_size=32),
+            "gfx1201",
+        ),
+        11: (
+            ls(
+                problem=_dwp(64, KH=5, KW=5, PAD=2, H=20),
+                lanes_w=8,
+                tap_rows=2,
+                tap_cols=5,
+            ),
+            "gfx950",
+        ),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("dw_wgrad_lds", *sel)
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _DW_WGRAD_STAGED_CFG_BASE:
+        sel = _dw_wgrad_staged_spec(idx - _DW_WGRAD_STAGED_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _WGRAD_PP_CFG_BASE:
         sel = _wgrad_pp_spec(idx - _WGRAD_PP_CFG_BASE)
         if sel is not None:
