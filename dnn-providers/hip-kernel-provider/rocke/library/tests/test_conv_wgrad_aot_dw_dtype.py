@@ -74,11 +74,32 @@ def test_dw16_tiled_instance_is_sized_at_native_width_and_never_zeroed():
     plan, why = _direct_plan(_tiled_spec(dw16=1), _PROBLEM)
     assert why == "ok"
     assert plan.zero_dw is False
-    expected = _PROBLEM.tensor_bytes(dw_bytes=2)
-    # The dY/X strides a dw16=2-byte-dW plan derives must match the native-
-    # width tensor_bytes, not the fp32 one -- same N/Hi/Wi/Ho/Wo either way,
-    # but this pins the call site to dw_bytes=2 for this instance.
-    assert expected != _PROBLEM.tensor_bytes(dw_bytes=4)
+
+
+# dW is 9.4e8 elements: 1.89e9 bytes at its native 2-byte width, which the direct
+# kernels' 2^31-byte operand addressing admits, and 3.77e9 at fp32, which it does not.
+_WIDE_DW_PROBLEM = Gfx950ConvWgradProblem(
+    N=1, Hi=8, Wi=8, C=6144, K=6144, Y=5, X=5, dtype="bf16"
+)
+
+
+def _wide_dw_spec(dw16: int, one_split: int):
+    return dataclasses.replace(
+        _tiled_spec(dw16=dw16, one_split=one_split), filter_h=5, filter_w=5
+    )
+
+
+def test_dw16_tiled_instance_is_sized_at_native_width():
+    """The dW byte count a plan is checked and told with is the width the kernel
+    stores: native for dw16, fp32 for the atomic-add kernel. Only the byte-count
+    limit observes it, so a problem whose dW fits in 2 bytes per element and not
+    in 4 tells the two apart."""
+    plan, why = _direct_plan(_wide_dw_spec(dw16=1, one_split=1), _WIDE_DW_PROBLEM)
+    assert why == "ok"
+    assert plan is not None
+    plan, why = _direct_plan(_wide_dw_spec(dw16=0, one_split=0), _WIDE_DW_PROBLEM)
+    assert plan is None
+    assert "2^31" in why
 
 
 def test_non_dw16_tiled_instance_is_sized_at_fp32_width_and_zeroed():

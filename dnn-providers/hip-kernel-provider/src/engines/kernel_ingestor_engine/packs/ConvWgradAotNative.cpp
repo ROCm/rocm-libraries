@@ -461,32 +461,6 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-/// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
-/// not folded / not two-stage -- those steps never occur then). The per-channel families'
-/// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
-/// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
-/// matcher and prepare must both read it here: a fold helper of the wrong tap count (the
-/// pack also carries the depthwise KH*KW one) launches and sums the partitions misaligned.
-std::pair<int64_t, int64_t> helperExtras(const wgrad::Problem& problem,
-                                         const wgrad::AotInstance& instance)
-{
-    int64_t taps = 0;
-    if(instance.direct && instance.isFolded())
-    {
-        taps = instance.direct->filterH * instance.direct->filterW;
-        if(wgrad::isPerChannelFold(instance.direct->variant))
-        {
-            const auto geometry = wgrad::deriveGeometry(problem);
-            taps = geometry ? taps * geometry->cpg : 0;
-        }
-    }
-    const auto reduceWsReplicas
-        = instance.implicit ? (instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
-                                                                  : wgrad::DEFAULT_WS_REPLICAS)
-                            : 0;
-    return {taps, reduceWsReplicas};
-}
-
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it, with every helper its steps need present in its pack.
 std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
@@ -503,7 +477,7 @@ std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    const auto [taps, reduceWsReplicas] = helperExtras(matched.problem, *prepared.instance);
+    const auto [taps, reduceWsReplicas] = wgrad::helperExtras(matched.problem, *prepared.instance);
     for(const auto& step : plan->steps)
     {
         if(step.kernel != wgrad::PlanKernel::SELF
@@ -789,7 +763,8 @@ public:
         requireBindings(bound, matched->binding);
         AotPrepared scratch;
         const auto& prepared = preparedOf(kernel, scratch);
-        const auto [taps, reduceWsReplicas] = helperExtras(matched->problem, *prepared.instance);
+        const auto [taps, reduceWsReplicas]
+            = wgrad::helperExtras(matched->problem, *prepared.instance);
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {

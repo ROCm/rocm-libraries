@@ -241,4 +241,42 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
     }
 }
 
+// The per-channel folds (gather, grouped MFMA) sum KH*KW*cpg taps, the per-group ones KH*KW:
+// a fold helper looked up with the wrong tap count sums the partitions misaligned.
+TEST(TestGfx950ConvWgradGeometry, PerChannelFoldHelpersSumFilterTapsTimesChannelsPerGroup)
+{
+    // 4 groups of 8 channels each.
+    const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 5, 1, 1, 1, 2, 1, 1, 4};
+    const auto geometry = wgrad::deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    ASSERT_EQ(geometry->cpg, 8);
+
+    const auto taps = [&](wgrad::DirectVariant variant) {
+        wgrad::AotInstance instance;
+        instance.family = wgrad::KernelFamily::DIRECT;
+        instance.dtype = "fp16";
+        instance.direct = wgrad::DirectInstance{};
+        instance.direct->variant = variant;
+        instance.direct->filterH = problem.y;
+        instance.direct->filterW = problem.x;
+        return wgrad::helperExtras(problem, instance).first;
+    };
+    EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_GATHER), 3 * 5 * 8);
+    EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_GROUPED_MFMA), 3 * 5 * 8);
+    EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_DW), 3 * 5);
+    EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_DW_COLS), 3 * 5);
+    // Not folded: no helper step, so no tap count.
+    EXPECT_EQ(taps(wgrad::DirectVariant::DIRECT_WGRAD_TILED), 0);
+
+    // Ungrouped, one channel per group: the same count either way.
+    const wgrad::Problem depthwise{2, 14, 14, 32, 32, 3, 5, 1, 1, 1, 2, 1, 1, 32};
+    wgrad::AotInstance gather;
+    gather.family = wgrad::KernelFamily::DIRECT;
+    gather.direct = wgrad::DirectInstance{};
+    gather.direct->variant = wgrad::DirectVariant::DIRECT_WGRAD_GATHER;
+    gather.direct->filterH = 3;
+    gather.direct->filterW = 5;
+    EXPECT_EQ(wgrad::helperExtras(depthwise, gather).first, 3 * 5);
+}
+
 } // namespace
