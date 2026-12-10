@@ -212,6 +212,12 @@ class _HeadCount(enum.IntEnum):
             "num_v_heads": _HeadCount.EIGHT,
             "lower_bound": fractions.Fraction(-10, 2),
         },
+        {"gate_kind": "gdn", "lower_bound": fractions.Fraction(10**400, 1)},
+        {
+            "gate_kind": "kda",
+            "fuse_gate": False,
+            "lower_bound": fractions.Fraction(10**400, 1),
+        },
     ],
     ids=[
         "np_int64_int32",
@@ -219,6 +225,8 @@ class _HeadCount(enum.IntEnum):
         "fraction_lower_bound",
         "np_float64_lower_bound",
         "mixed_integral_real",
+        "gdn_huge_fraction_lower_bound",
+        "kda_nofg_huge_fraction_lower_bound",
     ],
 )
 def test_numbers_integral_and_real_positive_parity(overrides):
@@ -249,6 +257,23 @@ def test_binding_strict_real_str_and_unexpected_fields():
         with pytest.raises(ValueError) as cpp_exc:
             native.gfx950_gdn_decode_lower_llvm(gdn_decode_spec_to_dict(spec), "gfx950")
         assert str(cpp_exc.value) == str(py_exc.value)
+
+    # Active KDA fuse_gate=True with overflowing Fraction matches Python OverflowError
+    kda_overflow = GdnDecodeSpec(
+        gate_kind="kda", fuse_gate=True, lower_bound=fractions.Fraction(10**400, 1)
+    )
+    with pytest.raises(OverflowError) as py_ovf:
+        build_gdn_decode(kda_overflow, arch="gfx950")
+    with pytest.raises(OverflowError) as cpp_ovf:
+        native.gfx950_gdn_decode_lower_llvm(
+            gdn_decode_spec_to_dict(kda_overflow), "gfx950"
+        )
+    assert str(cpp_ovf.value) == str(py_ovf.value)
+    with pytest.raises(OverflowError) as cpp_ir_ovf:
+        native.gfx950_gdn_decode_serialize_ir(
+            gdn_decode_spec_to_dict(kda_overflow), "gfx950"
+        )
+    assert str(cpp_ir_ovf.value) == str(py_ovf.value)
 
     # str subclass for row_loads (type(v) is str -> PyUnicode_CheckExact)
     sub_spec = GdnDecodeSpec(row_loads=_Str("late"))
