@@ -109,4 +109,13 @@ void applyMXScaleLayoutInPlace(uint8_t*      scale,
                                size_t        fastDim,
                                size_t        mxBlock);
 
+// Permute the compact scale emitted by generateMXInput with MXScaleLayout::None.
+// rows and cols describe the logical data matrix. kIsRows is true for transposed A
+// and non-transposed B.
+std::vector<uint8_t> swizzleScaleGFX950(std::vector<uint8_t> const& scaleBytes,
+                                       size_t                     rows,
+                                       size_t                     cols,
+                                       bool                       kIsRows,
+                                       size_t                     mxBlock);
+
 #endif

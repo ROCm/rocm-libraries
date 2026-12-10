@@ -35,7 +35,7 @@ namespace
     {
         solution.kernelName = "prebuilt_data_parallel_symbol";
         solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-        solution.sizeMapping.workAssignment = WorkAssignment::StaticGrid;
+        solution.sizeMapping.workAssignment = StreamK::WorkAssignment::StaticGrid;
         solution.sizeMapping.macroTile = TensileLite::dim3(128, 128, 1);
         solution.sizeMapping.depthU = 64;
         solution.sizeMapping.workGroupSize = TensileLite::dim3(256, 1, 1);
@@ -1215,13 +1215,13 @@ TEST(PersistentArgumentLayout, UniformOrderDataParallelPredicateScope)
 
     ContractionSolution hybrid;
     configureStaticStreamK(hybrid);
-    hybrid.sizeMapping.workAssignment = WorkAssignment::Hybrid;
+    hybrid.sizeMapping.workAssignment = StreamK::WorkAssignment::Hybrid;
     EXPECT_TRUE(hybrid.streamKUniformOrderDataParallel(problem, device, 36, 7, &staticSubMode));
     EXPECT_FALSE(hybrid.streamKUniformOrderDataParallel(problem, device, 36, 7, &dynamic));
 
     ContractionSolution queue;
     configureStaticStreamK(queue);
-    queue.sizeMapping.workAssignment = WorkAssignment::DynamicWorkQueue;
+    queue.sizeMapping.workAssignment = StreamK::WorkAssignment::DynamicWorkQueue;
     EXPECT_FALSE(queue.streamKUniformOrderDataParallel(problem, device, 36, 7, nullptr));
 
     ContractionSolution atomic;

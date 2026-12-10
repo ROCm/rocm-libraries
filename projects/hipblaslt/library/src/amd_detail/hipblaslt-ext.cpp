@@ -324,6 +324,18 @@ namespace hipblaslt_ext
     GemmEpilogue::GemmEpilogue()
         : pimpl(std::make_unique<GemmEpilogueImpl>())
     {
+        // Gemm::setProblem and detail::GemmEpilogueAccess read it as RocGemmEpilogueV2.
+        using Roc = rocblaslt::RocGemmEpilogueV2;
+        static_assert(sizeof(GemmEpilogueImpl) == sizeof(Roc));
+        static_assert(sizeof(hipblasLtEpilogue_t) == sizeof(rocblaslt_epilogue));
+        static_assert(offsetof(GemmEpilogueImpl, bias_data_type) == offsetof(Roc, bias_data_type));
+        static_assert(offsetof(GemmEpilogueImpl, aux_data_type) == offsetof(Roc, aux_data_type));
+        static_assert(offsetof(GemmEpilogueImpl, aux_ld) == offsetof(Roc, aux_ld));
+        static_assert(offsetof(GemmEpilogueImpl, aux_stride) == offsetof(Roc, aux_stride));
+        static_assert(offsetof(GemmEpilogueImpl, scaling_a_type) == offsetof(Roc, scaling_a_type));
+        static_assert(offsetof(GemmEpilogueImpl, scaling_b_type) == offsetof(Roc, scaling_b_type));
+        static_assert(offsetof(GemmEpilogueImpl, act0) == offsetof(Roc, act0));
+        static_assert(offsetof(GemmEpilogueImpl, act1) == offsetof(Roc, act1));
     }
 
     GemmEpilogue::~GemmEpilogue() = default;
