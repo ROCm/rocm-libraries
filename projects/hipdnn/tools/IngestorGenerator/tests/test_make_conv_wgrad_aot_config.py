@@ -5,8 +5,9 @@
 tools/make_conv_wgrad_aot_config.py) and the hipkernel:Gfx950ConvWgradAot bundle
 they wrote.
 
-The bundle checks read the committed KDPs alone. The round trips read the
-DVC-tracked instance lists and skip when they are not pulled."""
+The bundle checks read the committed KDPs alone. The round trip enumerates the
+instance lists from rocKE's catalog itself, so it does not depend on the
+DVC-tracked copies."""
 
 import collections
 import json
@@ -29,7 +30,6 @@ import make_conv_wgrad_aot_config as tool  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
-_CONFIGS = _HERE.parent / "configs"
 _BUNDLE = (
     _REPO / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
     "/descriptors/rocKE/gfx950_conv_wgrad_aot"
@@ -74,16 +74,13 @@ def _kmd_defaults() -> dict:
     return {f["name"]: f.get("default_value") for f in kmd["fields"]}
 
 
-def _instance_lists() -> list:
-    paths = [_CONFIGS / tool_name for tool_name in _list_names()]
-    missing = [str(p) for p in paths if not p.exists()]
-    if missing:
-        pytest.skip(f"DVC-tracked instance list(s) not pulled: {missing}")
-    return paths
-
-
-def _list_names() -> list:
-    return [enumerate_tool.INSTANCE_LIST.format(dtype=dtype) for dtype in _DTYPES]
+def _instance_lists(tmp_path) -> list:
+    """The instance lists, as the enumerate tool writes them from rocKE's
+    catalog (never the DVC copies, which may lag)."""
+    assert enumerate_tool.main(["--output-dir", str(tmp_path)]) == 0
+    return [
+        tmp_path / enumerate_tool.INSTANCE_LIST.format(dtype=dtype) for dtype in _DTYPES
+    ]
 
 
 def test_every_kernel_id_is_the_uuid5_of_its_instance_id():
@@ -176,20 +173,10 @@ def test_the_packaged_fold_states_its_native_out():
         )
 
 
-def test_enumerate_writes_the_committed_instance_lists(tmp_path):
-    committed = _instance_lists()
-    assert enumerate_tool.main(["--output-dir", str(tmp_path)]) == 0
-    for path in committed:
-        assert (tmp_path / path.name).read_text() == path.read_text(), (
-            f"{path.name} is stale: rerun tools/enumerate_conv_wgrad_aot_instances.py "
-            "and `dvc add` it"
-        )
-
-
 def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     """make_conv_wgrad_aot_config -> generate.py -> --stabilize-ids writes the
     committed KDPs byte for byte."""
-    instances = _instance_lists()
+    instances = _instance_lists(tmp_path / "lists")
     config = tmp_path / "wgrad_aot.yaml"
     argv = ["--output", str(config), "--jobs", str(_JOBS), "--instances"]
     assert tool.main(argv + [str(p) for p in instances]) == 0
