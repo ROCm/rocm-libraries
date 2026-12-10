@@ -149,6 +149,27 @@ def test_shared_gr_rule_is_for_odd_miwavetile_only(gp_gfx950, gfx950_iim, assemb
     assert sol.get("Valid") is True, out[-400:]
 
 
+@pytest.mark.parametrize("dataTypes,mxBlocks,admitted", [
+    (("F8", "F8"), (32, 32), (True, True)),       # mxfp8: both scale dimensions
+    (("F8", "F8"), (32, 0), (True, False)),       # one-sided MX: not the side without scales
+    (("F8", "F8"), (0, 32), (False, True)),
+    (("F4", "F4"), (32, 32), (False, False)),     # fp4 stays even
+    (("F4", "F8"), (32, 32), (False, False)),     # and so does a mixed problem
+    (("F8", "F4"), (32, 32), (False, False)),
+])
+def test_odd_miwavetile_is_admitted_on_mxfp8_scale_dimensions_only(dataTypes, mxBlocks, admitted):
+    """The even rule is relaxed where the odd scale schemes apply (and where oddScaleSchemeRefusal is asked), nowhere else."""
+    from tensilelite.Common.DataType import DataType
+    from tensilelite.Components.Subtile.SubtileScaleEmit import isOddScaleDim
+    from tensilelite.SolutionStructs.Solution import mxOddWaveTileAdmitted
+    state = {"UseSubtileImpl": True, "MIWaveTile": [3, 3],
+             "ProblemType": {"DataTypeA": DataType(dataTypes[0]), "DataTypeB": DataType(dataTypes[1]),
+                             "MXBlockA": mxBlocks[0], "MXBlockB": mxBlocks[1]}}
+    assert tuple(mxOddWaveTileAdmitted(state, d) for d in (0, 1)) == admitted
+    # an admitted odd dimension is one the scheme predicate is asked about
+    assert all(isOddScaleDim(state, d) for d in (0, 1) if admitted[d])
+
+
 def test_shared_gr_rejected_off_dual_period(gp_gfx950, gfx950_iim, assembler):
     # The data-GR shared-strip limit is independent of the scale path, so the
     # shared-GR tile stays rejected at DU256 as well.
