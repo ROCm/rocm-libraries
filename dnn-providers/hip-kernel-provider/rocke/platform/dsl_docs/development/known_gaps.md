@@ -13,9 +13,9 @@ versus the Python engine across every kernel family (see
 
 - Full fresh `-Werror` build of `librocke_core.a`: **passes**.
 - Byte-identity gate: the compiler lanes are the flavors of `LLVM_FLAVORS`
-  (`llvm20`, `llvm22`, `llvm23`, `llvm24`). The last recorded result, at `llvm20`
-  and `llvm22`: **GREEN for all 65 families**, `bad=0`, `canon=0`; not re-run at
-  `llvm23` / `llvm24` for this note.
+  (`llvm20`, `llvm22`, `llvm23`, `llvm24`). The last recorded result, at every
+  flavor: **GREEN for every family**, `bad=0`, `canon=0`; a family whose emitter
+  refuses a mode is reported as not compared in that mode.
 - Random-spec differential fuzz (gemm / elementwise / reduce): **all IDENTICAL,
   0 mismatch**.
 
