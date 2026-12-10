@@ -160,6 +160,9 @@ struct CDNA5ReadyQueueTestPeer {
     static void setQueueDepth(CDNA5ReadyQueue& q, const HwInstDesc& desc) {
         q.hardwareWmmaQueueDepth_ = std::max(1, static_cast<int>(desc.wmmaQueueDepth));
     }
+    static int dsReadCreditLifetime(const CDNA5ReadyQueue& q, const StinkyInstruction& inst) {
+        return q.dsReadCreditLifetime(inst);
+    }
     static constexpr uint8_t kBlocked = CDNA5ReadyQueue::kBlockedSlot;
 };
 
@@ -181,6 +184,18 @@ DsLoadDrainEntry entryFromOpcode(const HWModel& hw, GFX opcode, int latency) {
 }
 
 }  // namespace
+
+TEST_F(CDNA5ReadyQueueTest, DsReadCreditLifetimeHalvesForB32AndB64Destinations) {
+    PassContext ctx = makeQueueCtx(/*cover=*/0);
+    CDNA5ReadyQueue queue(ctx);
+    AsmIRBuilder builder(*bb, GfxArchID::Gfx1250);
+    auto make = [&](GFX op) { return builder.create(getMCIDByUOp(op, GfxArchID::Gfx1250)); };
+
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b32)), 36);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b64)), 36);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b96)), 72);
+    EXPECT_EQ(CDNA5ReadyQueueTestPeer::dsReadCreditLifetime(queue, *make(GFX::ds_load_b128)), 72);
+}
 
 TEST_F(CDNA5ReadyQueueTest, OpenSccChainWithOnlyBarriersReadyAborts) {
     EXPECT_DEATH(

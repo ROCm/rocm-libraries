@@ -480,10 +480,30 @@ class CDNA5ReadyQueue : public ReadyQueue {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadDrainLatency;
         return cfg > 0 ? cfg : hw_.lds.readDrainLatency;
     }
-    // Lifetime of one in-flight ds_read credit.
+    // Shared lifetime of one in-flight ds_read credit.
     int dsReadCreditLifetime() const {
         if (hw_.lds.readCreditLifetime > 0) return hw_.lds.readCreditLifetime;
         return 4 * dsReadQueueDepth();
+    }
+    // Destination payload width from the instruction descriptor. Pseudo LDS
+    // token operands are not part of operandFields and therefore cannot make a
+    // narrow load look wide.
+    static int dsReadDestWidthBits(const StinkyInstruction& inst) {
+        const HwInstDesc* desc = inst.getHwInstDesc();
+        if (desc == nullptr) return 0;
+        int width = 0;
+        for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields)
+            if (field.isDest) width = std::max(width, static_cast<int>(field.fieldSizeBits));
+        return width;
+    }
+    // Per-instruction credit lifetime. A ds_read whose destination payload is 32 or
+    // 64 bits (ds_load_b32, including the MX scale loads, and ds_load_b64) holds its
+    // credit for half the shared lifetime; every other width keeps the shared one.
+    int dsReadCreditLifetime(const StinkyInstruction& inst) const {
+        const int widthBits = dsReadDestWidthBits(inst);
+        const int shared = dsReadCreditLifetime();
+        if (widthBits == 32 || widthBits == 64) return (shared + 1) / 2;
+        return shared;
     }
     // Effective ds issue cost for one wave. The ISA number is single-wave; the
     // ds issue pipe is shared, so resident waves round-robin it and one wave's
@@ -1331,7 +1351,7 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     } else if (pickKind == kLocalRead) {
         localReadQueue.erase(node);
         ++dsIssuedThisRegion_;
-        dsReadInflight_.push(dsReadCreditLifetime());
+        dsReadInflight_.push(dsReadCreditLifetime(*node->inst));
         dsSpread_.noteIssue(node->id, wmmaIssuedCountThisRegion_);
     } else if (pickKind == kOther) {
         otherQueue.erase(node);
@@ -2417,9 +2437,17 @@ CDNA5ReadyQueue::computeBarrierAfterThresholds(IRList::iterator regionStart,
         } else if (latencyForAfterThreshold <= 0) {
             const int burstDrainLatency =
                 computeDynamicDrainLatencyForLoads(hw_, matchingDsLoads, numWaves);
+            long long totalCreditLifetime = 0;
+            for (const StinkyInstruction* load : matchingDsLoadInsts)
+                totalCreditLifetime += dsReadCreditLifetime(*load);
+            const int averageCreditLifetime =
+                matchingDsLoadCount > 0
+                    ? static_cast<int>((totalCreditLifetime + matchingDsLoadCount - 1) /
+                                       matchingDsLoadCount)
+                    : dsReadCreditLifetime();
             latencyForAfterThreshold = drainLatencyAfterIssueOffsets(
                 burstDrainLatency, matchingDsLoads.back().latency, matchingDsLoadCount,
-                dsReadQueueDepth(), dsReadCreditLifetime());
+                dsReadQueueDepth(), averageCreditLifetime);
         }
         int latencyWmmaBudget = latencyBudget(latencyForAfterThreshold);
         int overlapOrWindowBase = std::max(lastOverlap, wmmaWindowsNeeded);
