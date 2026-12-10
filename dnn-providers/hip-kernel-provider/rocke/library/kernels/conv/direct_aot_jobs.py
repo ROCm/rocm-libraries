@@ -5907,6 +5907,25 @@ def _helper_identity(
     caps: DirectCaps,
     knobs: dict,
     dtype: str = DIRECT_DTYPE,
+    *,
+    llvm_flavor: str | None = None,
+) -> KernelIdentity:
+    """The cached helper binary ``variant`` of a pipeline. ``llvm_flavor``:
+    the flavor of the pipeline that launches it (a helper is built alongside
+    it), else :class:`KernelIdentity`'s default."""
+    ident = _helper_identity_at_default_flavor(
+        arch, wave_size, variant, caps, knobs, dtype
+    )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
+
+
+def _helper_identity_at_default_flavor(
+    arch: str,
+    wave_size: int,
+    variant: str,
+    caps: DirectCaps,
+    knobs: dict,
+    dtype: str,
 ) -> KernelIdentity:
     # The weight transforms depend on the filter and channel counts only;
     # stride and padding are zeroed so every pipeline entry that shares a
@@ -5966,6 +5985,8 @@ def wgrad_reduce_identity(
     ws_replicas: int,
     dtype: str = DIRECT_DTYPE,
     dtype_d: str = "fp32",
+    *,
+    llvm_flavor: str | None = None,
 ) -> KernelIdentity:
     """The cached Stage 2 fold of a two-stage wgrad kernel with ``ws_replicas``,
     folding into ``dtype_d``.
@@ -5976,11 +5997,13 @@ def wgrad_reduce_identity(
     native fp16/bf16 dtype and must pass it here too -- it is stated as the
     identity's ``dtype_d`` knob only where it leaves the fp32 default, so an
     existing fp32 reduce identity's label and cache key are unchanged.
+    ``llvm_flavor``: that of the two-stage instance launching it, else
+    :class:`KernelIdentity`'s default.
     """
     knobs = {"ws_replicas": ws_replicas}
     if dtype_d != "fp32":
         knobs["dtype_d"] = dtype_d
-    return _identity(
+    ident = _identity(
         arch,
         wave_size,
         DIRECT_WGRAD_REDUCE,
@@ -5989,6 +6012,7 @@ def wgrad_reduce_identity(
         knobs,
         dtype,
     )
+    return ident if llvm_flavor is None else replace(ident, llvm_flavor=llvm_flavor)
 
 
 # WIP: slice counts of the slab fold (few slabs: 2; many: 8)

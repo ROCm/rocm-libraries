@@ -91,8 +91,6 @@ def helper_identities(identity: dict) -> list:
     """The helper identities a wgrad identity's pipeline launches: the fold
     helper of a folded direct family, or the reduce helper of a two-stage
     implicit-GEMM instance; ``[]`` for anything else."""
-    from dataclasses import replace
-
     from benchmarks.common.kernel_cache import KernelIdentity
     from kernels.conv.direct_aot_jobs import _caps_of, wgrad_reduce_identity
     from kernels.conv.direct_variants import (
@@ -111,8 +109,9 @@ def helper_identities(identity: dict) -> list:
             ident.ws_replicas or _DEFAULT_WS_REPLICAS,
             ident.dtype_d,
             dtype_d=ident.dtype_d,
+            llvm_flavor=ident.llvm_flavor,
         )
-        return [replace(helper, llvm_flavor=ident.llvm_flavor).to_dict()]
+        return [helper.to_dict()]
     if ident.algorithm in DIRECT_WGRAD_FOLDED:
         caps = _caps_of(ident)
         # The packaged fold casts its fp32 partial sums down to dW's native
@@ -132,8 +131,9 @@ def helper_identities(identity: dict) -> list:
             caps,
             fold_knobs,
             ident.dtype_a,
+            llvm_flavor=ident.llvm_flavor,
         )
-        return [replace(helper, llvm_flavor=ident.llvm_flavor).to_dict()]
+        return [helper.to_dict()]
     return []
 
 
