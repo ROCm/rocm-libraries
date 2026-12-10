@@ -93,6 +93,7 @@ class _ClassicPapWriter:
             memTokenLdsBuffer1=1,
             numItersPLR=0,
             numLDSBlk=2,
+            papDeferredIssue=None,
             staggerUCode=False,
             unrollIdx=0,
             use64bShadowLimit=use64b_shadow,
