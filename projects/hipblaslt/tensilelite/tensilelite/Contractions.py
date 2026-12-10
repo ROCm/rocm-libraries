@@ -585,7 +585,13 @@ class TaskPredicate(Properties.Predicate):
     @classmethod
     def FromOriginalState(cls, d, problemType, morePreds=[]):
         extraPredicates = cls.ExtraPredicates(d)
-        predicates = [p for p in map(cls.FromOriginalKeyPair, d.items()) if p is not None] + extraPredicates
+        if cls.FromOriginalKeyPair.__func__ is TaskPredicate.FromOriginalKeyPair.__func__:
+            if "_WorkspaceSizePerElemC" in d and d["_WorkspaceSizePerElemC"] > 0:
+                predicates = [cls("WorkspaceCheck")] + extraPredicates
+            else:
+                predicates = extraPredicates
+        else:
+            predicates = [p for p in map(cls.FromOriginalKeyPair, d.items()) if p is not None] + extraPredicates
         return cls.And(predicates)
 
 class ProblemPredicate(Properties.Predicate):
@@ -933,7 +939,22 @@ class ProblemPredicate(Properties.Predicate):
         compoundPreds = cls.CompoundPredicates(d, problemType)
         extraPreds = problemTypePreds + compoundPreds + morePreds
 
-        predicates = [p for p in map(cls.FromOriginalKeyPair, d.items()) if p is not None] + extraPreds
+        if cls.FromOriginalKeyPair.__func__ is ProblemPredicate.FromOriginalKeyPair.__func__:
+            predicates = []
+            fromPair = cls.FromOriginalKeyPair
+            for pair in d.items():
+                k = pair[0]
+                if type(k) is str:
+                    if (k[:1] != "A" or not k.startswith("Assert")) and (
+                        k[-1:] != "e" or not k.endswith("Multiple")
+                    ):
+                        continue
+                p = fromPair(pair)
+                if p is not None:
+                    predicates.append(p)
+            predicates.extend(extraPreds)
+        else:
+            predicates = [p for p in map(cls.FromOriginalKeyPair, d.items()) if p is not None] + extraPreds
         return cls.And(predicates)
 
 class CustomKernel:

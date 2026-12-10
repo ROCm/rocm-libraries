@@ -508,6 +508,30 @@ def test_record_from_original_state_solution_index_conversion():
             Contractions.Solution.RecordFromOriginalState(dict(derived, SolutionIndex=bad))
 
 
+def test_predicate_fast_dispatch_preserves_dynamic_errors_and_order():
+    from tensilelite import Contractions
+
+    derived = derived_state("gfx950-plain")
+    pt = Contractions.ProblemType.FromOriginalState(derived["ProblemType"])
+
+    # Dynamic ProblemPredicate error branches must still raise RuntimeError.
+    with pytest.raises(RuntimeError, match="Unknown assertion key"):
+        Contractions.ProblemPredicate.FromOriginalState(dict(derived, AssertBogusKey=1), pt)
+    with pytest.raises(RuntimeError, match="Unknown Multiple Value"):
+        Contractions.ProblemPredicate.FromOriginalState(dict(derived, CustomFooMultiple=2), pt)
+    # Value 1 on an unrecognized *Multiple key is still ignored.
+    p_ok = Contractions.ProblemPredicate.FromOriginalState(dict(derived, CustomFooMultiple=1), pt)
+    assert p_ok == Contractions.ProblemPredicate.FromOriginalState(derived, pt)
+
+    # TaskPredicate emits WorkspaceCheck before LaunchLimits and raises on bad value.
+    tp = Contractions.TaskPredicate.FromOriginalState(dict(derived, _WorkspaceSizePerElemC=4), pt)
+    assert tp.tag == "And"
+    assert tp.value[0].tag == "WorkspaceCheck"
+    assert tp.value[1].tag == "LaunchLimits"
+    with pytest.raises(TypeError):
+        Contractions.TaskPredicate.FromOriginalState(dict(derived, _WorkspaceSizePerElemC=None), pt)
+
+
 def write_fixture(name):
     """The golden files of one case. Each C++ comparison reads them back."""
     derived = derived_state(name)
