@@ -49,6 +49,7 @@ add_subdirectory(61_megakernel_router)
 add_subdirectory(62_megakernel_moe)
 add_subdirectory(63_megakernel_head)
 add_subdirectory(64_megakernel_icache)
+add_subdirectory(65_megakernel_xgpu)
 add_subdirectory(66_megakernel_small_m_gemm)
 
 # Collect the tile_example_* executables configured above. Each example
