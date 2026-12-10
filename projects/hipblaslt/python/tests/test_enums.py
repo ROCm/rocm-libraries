@@ -3,9 +3,8 @@
 """Every public enum value is bound, with the header's number.
 
 The headers are the ones the bindings were built against (in CI, the pinned nightly's), read after
-the real preprocessor has run, so the build configuration decides which opt-in values exist: a
-value inside `#if HIPBLASLT_HAS_...` counts only when hipblaslt-opt-in-features.h turns it on. A
-nightly that adds a value fails here until it's bound, on the PR that bumps the pin.
+the real preprocessor has run. A nightly that adds a value fails here until it's bound, on the PR
+that bumps the pin.
 """
 
 import os

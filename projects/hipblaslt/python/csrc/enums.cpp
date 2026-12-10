@@ -195,10 +195,6 @@ void init_enums(nb::module_& m)
         ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT);
         ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT);
         ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT);
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE);
-        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE);
-#endif
         ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT);
         ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR);
     }
@@ -334,40 +330,6 @@ void init_enums(nb::module_& m)
         ENUM_VALUE(e, hipblaslt_ext::GemmType::HIPBLASLT_GEMM);
         ENUM_VALUE(e, hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM);
     }
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    {
-        Enum<hipblasLtFuseableEpilogue_t> e(
-            m, "FuseableEpilogue", "hipblasLtFuseableEpilogue_t", {"HIPBLASLT_FUSEABLE_EPILOGUE_"});
-        ENUM_VALUE(e, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX);
-    }
-#endif
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    {
-        Enum<hipblasLtFuseablePrologue_t> e(
-            m, "FuseablePrologue", "hipblasLtFuseablePrologue_t", {"HIPBLASLT_FUSEABLE_PROLOGUE_"});
-        ENUM_VALUE(e, HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX);
-    }
-#endif
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    {
-        Enum<hipblasLtFusionAttribute_t> e(
-            m, "FusionAttr", "hipblasLtFusionAttribute_t", {"HIPBLASLT_FUSION_"});
-        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_SDMA_QUEUES);
-        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_RECV_PTRS);
-        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_EXTENT);
-        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_COMPLETION_MODE);
-        ENUM_VALUE(e, HIPBLASLT_FUSION_COMM_CHANNEL);
-        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_PEER_B_PTRS);
-        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_GATHER_BUFFER);
-    }
-#endif
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
-    {
-        Enum<hipblasLtA2ACompletionMode_t> e(
-            m, "A2ACompletionMode", "hipblasLtA2ACompletionMode_t", {"HIPBLASLT_A2A_COMPLETION_"});
-        ENUM_VALUE(e, HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL);
-    }
-#endif
 
     m.def(
         "_enum_registry",
