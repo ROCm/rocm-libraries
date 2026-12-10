@@ -642,8 +642,18 @@ channels-last fp16 and bf16 graphs.
 The model is `models/sdpa-bwd/`. It has one `SdpaBackwardAttributes` node. Its settings are
 the data type, the sizes, the head sharing, the head sizes, the dimension orders and strides of
 the inputs and the gradients, the diagonal band, the bias and its gradient, ALiBi, the scale,
-padding with per-batch sequence lengths, dropout with a caller mask, and the value range of V.
+padding with per-batch sequence lengths, dropout with a caller mask, the value range of V, and
+the value range of the filled inputs (`fill_range`).
 The model holds only graphs that both references support.
+
+`fill_range` is a setting for the value range of the filled inputs. `unit` is the base value and
+supplies no recipe, so the default fill applies. The other six values are named fill profiles
+(see [Fill profiles](#fill-profiles)): `qk_wide3` (Q and K from -3 to 3), `qk_wide4` (Q and K
+from -4 to 4), `do_small` (dO from -0.25 to 0.25), `qk_wide3_do_small` (Q and K from -3 to 3 and
+dO from -0.25 to 0.25), `do_wide2` (dO from -2 to 2) and `bias_neg` (Bias from -4 to 0).
+Selecting `bias_neg` does not turn the bias on: the rule `MR-FILL-BIAS-NEEDS-BIAS` forbids it
+with `bias: absent`, so a pin that sets it also sets `bias: present`. The `shapes_at_base`
+generator keeps `fill_range` at `unit`.
 
 O and Stats are not filled. The input fill runs the SDPA forward of the filled Q, K and V
 through a reference executor and writes its O and Stats. The pack uses the hooks of the SDPA

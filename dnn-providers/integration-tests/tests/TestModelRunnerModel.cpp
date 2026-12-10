@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <nlohmann/json.hpp>
 
+#include "harness/input-init/InputFillRecipes.hpp"
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/Envelope.hpp"
@@ -1928,6 +1930,202 @@ TEST(TestModelRunnerInstalledModels, SdpaBwdJoinsItsDataTypesInEveryTier)
         EXPECT_EQ(tierModel.settingOfAxis[dtypeIo], tierModel.settingOfAxis[biasDtype])
             << mr::TIER_NAMES[t];
     }
+}
+
+TEST(TestModelRunnerInstalledModels, SdpaBwdFillRangeRecipesReachTheHarnessFillTable)
+{
+    using hipdnn_integration_tests::FillRecipe;
+    using hipdnn_integration_tests::InputFillRecipes;
+    using Recipes = std::map<std::int64_t, FillRecipe>;
+
+    constexpr std::int64_t K_UID = 0;
+    constexpr std::int64_t Q_UID = 2;
+    constexpr std::int64_t DO_UID = 7;
+    constexpr std::int64_t BIAS_UID = 9;
+    const std::map<std::string, Recipes> expected = {
+        {"unit", {}},
+        {"qk_wide3", {{Q_UID, FillRecipe::free(-3, 3)}, {K_UID, FillRecipe::free(-3, 3)}}},
+        {"qk_wide4", {{Q_UID, FillRecipe::free(-4, 4)}, {K_UID, FillRecipe::free(-4, 4)}}},
+        {"do_small", {{DO_UID, FillRecipe::free(-0.25F, 0.25F)}}},
+        {"qk_wide3_do_small",
+         {{Q_UID, FillRecipe::free(-3, 3)},
+          {K_UID, FillRecipe::free(-3, 3)},
+          {DO_UID, FillRecipe::free(-0.25F, 0.25F)}}},
+        {"do_wide2", {{DO_UID, FillRecipe::free(-2, 2)}}},
+        {"bias_neg", {{BIAS_UID, FillRecipe::free(-4, 0)}}},
+    };
+
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto fillRange = static_cast<std::size_t>(model.axisIndex("fill_range"));
+    const auto bias = static_cast<std::size_t>(model.axisIndex("bias"));
+    const mr::Axis& axis = model.axes[fillRange];
+    ASSERT_EQ(axis.values.size(), expected.size());
+    for(const mr::AxisValue& value : axis.values)
+    {
+        ASSERT_EQ(expected.count(value.id), 1u) << value.id;
+    }
+
+    for(std::size_t v = 0; v < axis.values.size(); ++v)
+    {
+        for(const char* biasValue : {"absent", "present"})
+        {
+            const std::string& id = axis.values[v].id;
+            SCOPED_TRACE("fill_range=" + id + " bias=" + biasValue);
+            const bool hasBias = std::string(biasValue) == "present";
+            if(id == "bias_neg" && !hasBias)
+            {
+                continue;
+            }
+            mr::Case partial(model.axes.size(), mr::INACTIVE);
+            partial[fillRange] = static_cast<int>(v);
+            partial[bias] = valueOf(model, "bias", biasValue);
+            const mr::Case c = mr::completeFromPlainBase(model, partial, "case");
+            ASSERT_LT(mr::firstViolatedRule(model, c), 0);
+
+            std::unordered_map<std::int64_t, nlohmann::json> inputs;
+            for(const auto& [uid, text] : mr::fillRecipesOf(model, c, {}))
+            {
+                inputs[uid] = nlohmann::json::parse(*text);
+            }
+            InputFillRecipes table;
+            ASSERT_NO_THROW(table.loadFromJson(inputs));
+
+            Recipes want = expected.at(id);
+            if(!hasBias)
+            {
+                want.erase(BIAS_UID);
+            }
+            const auto got = table.fills();
+            EXPECT_EQ(got.size(), want.size());
+            for(const auto& [uid, recipe] : want)
+            {
+                ASSERT_EQ(got.count(uid), 1u) << "tensor uid " << uid;
+                EXPECT_EQ(table.fill(uid), recipe) << "tensor uid " << uid;
+            }
+        }
+    }
+}
+
+TEST(TestModelRunnerInstalledModels, SdpaBwdBiasFillRangeNeedsABias)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto fillRange = static_cast<std::size_t>(model.axisIndex("fill_range"));
+    const auto bias = static_cast<std::size_t>(model.axisIndex("bias"));
+    const int biasNeg = valueOf(model, "fill_range", "bias_neg");
+    const int biasPresent = valueOf(model, "bias", "present");
+    ASSERT_GE(biasNeg, 0);
+
+    mr::Case withoutBias = model.baseCase();
+    withoutBias[fillRange] = biasNeg;
+    const int broken = mr::firstViolatedRule(model, withoutBias);
+    ASSERT_GE(broken, 0);
+    EXPECT_EQ(mr::violatedRuleId(model, broken), "MR-FILL-BIAS-NEEDS-BIAS");
+
+    mr::Case partial(model.axes.size(), mr::INACTIVE);
+    partial[fillRange] = biasNeg;
+    partial[bias] = biasPresent;
+    const mr::Case withBias = mr::completeFromPlainBase(model, partial, "case");
+    EXPECT_LT(mr::firstViolatedRule(model, withBias), 0);
+
+    const std::vector<mr::Case> cases = settingsCases(model, std::nullopt, model.tierCounts[3]);
+    ASSERT_EQ(cases.size(), model.tierCounts[3]);
+    std::size_t biasNegCases = 0;
+    for(const mr::Case& c : cases)
+    {
+        if(c[fillRange] == biasNeg)
+        {
+            ++biasNegCases;
+            EXPECT_EQ(c[bias], biasPresent) << mr::caseValues(model, c);
+        }
+    }
+    EXPECT_GT(biasNegCases, 0u);
+}
+
+TEST(TestModelRunnerInstalledModels, SdpaBwdFillRangeValuesAppearInTheTiersTheirUsageAllows)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto fillRange = static_cast<std::size_t>(model.axisIndex("fill_range"));
+    const mr::Axis& axis = model.axes[fillRange];
+    const std::vector<mr::Case> cases = settingsCases(model, std::nullopt, model.tierCounts[3]);
+    ASSERT_EQ(cases.size(), model.tierCounts[3]);
+    const auto valuesWithin = [&](std::uint64_t count) {
+        std::set<std::string> ids;
+        for(std::size_t i = 0; i < count; ++i)
+        {
+            ids.insert(axis.values[static_cast<std::size_t>(cases[i][fillRange])].id);
+        }
+        return ids;
+    };
+    EXPECT_EQ(valuesWithin(model.tierCounts[0]), (std::set<std::string>{"unit", "qk_wide3"}));
+    EXPECT_EQ(valuesWithin(model.tierCounts[1]),
+              (std::set<std::string>{
+                  "unit", "qk_wide3", "qk_wide4", "do_small", "qk_wide3_do_small", "bias_neg"}));
+    EXPECT_EQ(valuesWithin(model.tierCounts[3]),
+              (std::set<std::string>{"unit",
+                                     "qk_wide3",
+                                     "qk_wide4",
+                                     "do_small",
+                                     "qk_wide3_do_small",
+                                     "do_wide2",
+                                     "bias_neg"}));
+}
+
+TEST(TestModelRunnerInstalledModels, SdpaBwdPinsCanNameOrGiveFillRanges)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto fillRange = static_cast<std::size_t>(model.axisIndex("fill_range"));
+    const auto load = [&](const std::string& pin) {
+        return mr::parsePins(model, "pins: [{id: P, tier: quick, reason: r, " + pin + "}]", "unit");
+    };
+    const std::string wide3 = R"({"kind": "free", "lo": -3, "hi": 3})";
+
+    const std::vector<mr::Pin> named = load("fill: qk_wide3");
+    const std::vector<mr::Pin> valued = load("values: {fill_range: qk_wide3}");
+    ASSERT_EQ(named.size(), 1u);
+    ASSERT_EQ(valued.size(), 1u);
+    EXPECT_EQ(named[0].values, valued[0].values);
+    EXPECT_EQ(named[0].values[fillRange], valueOf(model, "fill_range", "qk_wide3"));
+    EXPECT_TRUE(named[0].fill.empty());
+    EXPECT_EQ(mr::caseKeyOf(model, named[0].values, named[0].fill),
+              mr::caseKeyOf(model, valued[0].values, valued[0].fill));
+    std::map<std::int64_t, nlohmann::json> namedRecipes;
+    for(const auto& [uid, text] : recipeTexts(model, named[0].values, named[0].fill))
+    {
+        namedRecipes[uid] = nlohmann::json::parse(text);
+    }
+    EXPECT_EQ(namedRecipes,
+              (std::map<std::int64_t, nlohmann::json>{{0, nlohmann::json::parse(wide3)},
+                                                      {2, nlohmann::json::parse(wide3)}}));
+
+    const std::vector<mr::Pin> plain = load("values: {}");
+    const std::vector<mr::Pin> inlined = load(R"(fill: {Q: '{"kind": "free", "lo": -3, "hi": 3}', )"
+                                              R"(K: '{"kind": "free", "lo": -3, "hi": 3}', )"
+                                              R"(dO: '{"kind": "free", "lo": -0.5, "hi": 0.5}'})");
+    ASSERT_EQ(plain.size(), 1u);
+    ASSERT_EQ(inlined.size(), 1u);
+    EXPECT_EQ(inlined[0].values, plain[0].values);
+    EXPECT_EQ(inlined[0].values[fillRange], valueOf(model, "fill_range", "unit"));
+    EXPECT_NE(mr::caseKeyOf(model, inlined[0].values, inlined[0].fill),
+              mr::caseKeyOf(model, plain[0].values, plain[0].fill));
+    EXPECT_EQ(recipeTexts(model, inlined[0].values, inlined[0].fill),
+              (RecipeTexts{{0, R"({"hi":3,"kind":"free","lo":-3})"},
+                           {2, R"({"hi":3,"kind":"free","lo":-3})"},
+                           {7, R"({"hi":0.5,"kind":"free","lo":-0.5})"}}));
+
+    EXPECT_THAT(errorOf([&] { load("fill: bias_neg, values: {bias: absent}"); }),
+                HasSubstr("breaks rule MR-FILL-BIAS-NEEDS-BIAS"));
+    EXPECT_THAT(errorOf([&] {
+                    load(R"(values: {bias: absent}, fill: {Bias: '{"kind": "free", "lo": -4, )"
+                         R"("hi": 0}'})");
+                }),
+                HasSubstr("tensor Bias is not in this case"));
+    EXPECT_THAT(errorOf([&] {
+                    load(R"(values: {fill_range: qk_wide3}, fill: {Q: '{"kind": "free", )"
+                         R"("lo": -1, "hi": 1}'})");
+                }),
+                HasSubstr("tensor Q is already filled by fill_range=qk_wide3"));
+    EXPECT_THAT(errorOf([&] { load("fill: qk_wide3, fill: {Q: '{}'}"); }),
+                HasSubstr("duplicate key 'fill'"));
 }
 
 TEST(TestModelRunnerInstalledModels, ShippedFillProfilesKeepTheirRecipes)
@@ -3833,6 +4031,21 @@ TEST(TestModelRunnerShapesGenerator, InstalledSdpaBwdQuickCasesFitTheQuickCostLi
         }
     }
     EXPECT_GT(quick, 0u);
+}
+
+TEST(TestModelRunnerShapesGenerator, SdpaBwdShapesListsKeepFillRangeAtBase)
+{
+    const mr::Model model = mr::loadModel(mr::modelDirectory("sdpa_bwd"));
+    const auto fillRange = static_cast<std::size_t>(model.axisIndex("fill_range"));
+    const int unit = valueOf(model, "fill_range", "unit");
+    ASSERT_GE(unit, 0);
+    auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, model.baseCase());
+    mr::Case c;
+    for(std::uint64_t i = 0; i < model.tierCounts[1]; ++i)
+    {
+        ASSERT_TRUE(generator->next(c));
+        EXPECT_EQ(c[fillRange], unit) << mr::caseValues(model, c);
+    }
 }
 
 TEST(TestModelRunnerShapesGenerator, NarrowRuleThatKillsAGroupValueSkipsTheGroup)

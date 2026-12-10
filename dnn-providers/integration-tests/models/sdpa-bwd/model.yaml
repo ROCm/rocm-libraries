@@ -309,6 +309,18 @@ axes:
       - {id: signed, usage: common}
       - {id: positive, usage: common}
 
+  # Value range of the filled inputs. unit keeps the default fill.
+  - id: fill_range
+    base: unit
+    values:
+      - {id: unit, usage: common}
+      - {id: qk_wide3, usage: common}
+      - {id: qk_wide4, usage: rare}
+      - {id: do_small, usage: rare}
+      - {id: qk_wide3_do_small, usage: rare}
+      - {id: do_wide2, usage: fringe}
+      - {id: bias_neg, usage: rare}
+
 # Concrete sizes. The size class is an axis: small is common, medium rare, large fringe.
 size_classes:
   base: small
@@ -418,6 +430,8 @@ groups:
   - {id: dtype_combination, axes: [dtype_io, bias_dtype]}
 
 rules:
+  - id: MR-FILL-BIAS-NEEDS-BIAS
+    forbid: {fill_range: bias_neg, bias: absent}
   # Rules say what a graph can hold. What a reference cannot check is declared under exclusions:.
   - id: D-REL-SEQ
     forbid:
@@ -622,6 +636,23 @@ bindings:
 fill_profiles:
   v_values:
     positive: {V: '{"kind": "free", "lo": 0, "hi": 1}'}
+  fill_range:
+    qk_wide3:
+      Q: &qk_wide3 '{"kind": "free", "lo": -3, "hi": 3}'
+      K: *qk_wide3
+    qk_wide4:
+      Q: &qk_wide4 '{"kind": "free", "lo": -4, "hi": 4}'
+      K: *qk_wide4
+    do_small:
+      dO: &do_small '{"kind": "free", "lo": -0.25, "hi": 0.25}'
+    qk_wide3_do_small:
+      Q: *qk_wide3
+      K: *qk_wide3
+      dO: *do_small
+    do_wide2:
+      dO: '{"kind": "free", "lo": -2, "hi": 2}'
+    bias_neg:
+      Bias: '{"kind": "free", "lo": -4, "hi": 0}'
 
 # The order of the rules in `rules:` affects which test cases are generated: when a case
 # breaks a rule, the generator repairs it starting from the first rule that it breaks. An
