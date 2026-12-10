@@ -35,12 +35,6 @@
 extern "C" {
 #endif
 
-/* softplus(x) = log1p(exp(x)). Above this x the two agree to f32 precision, so
- * the branch returns x directly. Mirrors rocke.helpers.activations constants. */
-#define ROCKE_SOFTPLUS_THRESHOLD 20.0
-#define ROCKE_LN2 0.6931471805599453
-#define ROCKE_LOG2E 1.4426950408889634
-
 /* 1 / (1 + e^-x), implemented via exp2.
  *
  * ``exp(-x) = exp2(-x * log2(e))``. Avoids ``math.exp`` (which the AMDGPU

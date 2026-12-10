@@ -259,6 +259,14 @@ def _fused_lds_layout(head_k: int, head_v: int, tile: "KdaTileSpec") -> dict:
     return lay
 
 
+def _require_int_fields(obj: object, *field_names: str) -> None:
+    """Reject booleans and non-ints on int-typed spec fields (matches C++ PyLong_CheckExact)."""
+    for name in field_names:
+        val = getattr(obj, name)
+        if type(val) is not int:
+            raise TypeError(f"{name} must be an int, got {type(val).__name__}")
+
+
 @dataclass(frozen=True)
 class KdaTileSpec:
     """Tiling and LDS-layout knobs for the chunkwise KDA kernels.
@@ -311,6 +319,20 @@ class KdaTileSpec:
     # needs. 0 = reuse the chunk-wide atom.
     scan_atom_m: int = 0
     waves_per_eu: int = 0  # 0 = leave the occupancy hint off
+
+    def __post_init__(self) -> None:
+        _require_int_fields(
+            self,
+            "chunk",
+            "block_size",
+            "pad_dk",
+            "pad_c",
+            "pad_cb",
+            "tile_atom_m",
+            "solve_block",
+            "scan_atom_m",
+            "waves_per_eu",
+        )
 
     @property
     def wave_size(self) -> int:
@@ -367,6 +389,7 @@ class KdaChunkPrepSpec:
 
     def __post_init__(self) -> None:
         require_annotated_bool_fields(self)
+        _require_int_fields(self, "head_k", "head_v", "kv_group")
 
     @property
     def atom(self) -> MfmaAtom:
@@ -1876,6 +1899,7 @@ class KdaChunkFusedSpec:
 
     def __post_init__(self) -> None:
         require_annotated_bool_fields(self)
+        _require_int_fields(self, "head_k", "head_v")
 
     @property
     def prep(self) -> KdaChunkPrepSpec:
@@ -2668,6 +2692,7 @@ class KdaChunkScanSpec:
 
     def __post_init__(self) -> None:
         require_annotated_bool_fields(self)
+        _require_int_fields(self, "head_k", "head_v", "min_occupancy", "value_splits")
 
     @property
     def prep(self) -> KdaChunkPrepSpec:

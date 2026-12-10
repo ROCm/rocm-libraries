@@ -460,6 +460,19 @@ _CONFIGS = (
         ),
         _ARCH,
     ),
+    # ---- 78..81: additional valid parity reach (custom name, head_k=64, single fusion, no-prefetch/no-overlay) ----
+    # 78: prep with custom kernel name
+    ("prep", KdaChunkPrepSpec(name="custom_kda_prep"), _ARCH),
+    # 79: prep with valid non-D128 geometry (head_k=64)
+    ("prep", KdaChunkPrepSpec(head_k=64), _ARCH),
+    # 80: raw prep with single-fusion-only (fuse_qk_l2norm=True alone)
+    ("prep", KdaChunkPrepSpec(raw_inputs=True, fuse_qk_l2norm=True), _ARCH),
+    # 81: fused with prefetch_inputs=False and overlay_lds=False
+    (
+        "fused",
+        KdaChunkFusedSpec(prefetch_inputs=False, overlay_lds=False),
+        _ARCH,
+    ),
 )
 
 

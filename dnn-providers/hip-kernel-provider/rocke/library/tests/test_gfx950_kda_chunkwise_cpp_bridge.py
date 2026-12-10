@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import asdict
 
 import pytest
@@ -51,8 +52,8 @@ _LOWERERS = {
     "scan": lower_kda_chunk_scan,
 }
 
-_VALID_INDICES = list(range(26))
-_INVALID_INDICES = list(range(26, len(_CONFIGS)))
+_VALID_INDICES = list(range(26)) + list(range(78, len(_CONFIGS)))
+_INVALID_INDICES = list(range(26, 78))
 
 
 def test_required_binding_symbols_present():
@@ -184,3 +185,68 @@ def test_active_env_backend_not_python_when_requested():
     if env_backend in ("cpp", "both"):
         res = lower_kda_chunk_prep(KdaChunkPrepSpec(), arch="gfx950", want_ir=True)
         assert res.backend == env_backend
+
+
+@pytest.mark.parametrize(
+    "kind,cls,field_name,is_tile",
+    [
+        ("scan", KdaChunkScanSpec, "value_splits", False),
+        ("scan", KdaChunkScanSpec, "min_occupancy", False),
+        ("prep", KdaChunkPrepSpec, "head_k", False),
+        ("prep", KdaChunkPrepSpec, "chunk", True),
+    ],
+)
+def test_strict_int_field_rejects_bool_across_python_cpp_and_both(
+    kind, cls, field_name, is_tile
+):
+    """Bool values for int fields must be rejected symmetrically by Python, C++, and routed both."""
+    with pytest.raises(TypeError, match=f"{field_name} must be an int"):
+        if is_tile:
+            cls(tile=KdaTileSpec(**{field_name: True}))
+        else:
+            cls(**{field_name: True})
+
+    fields = asdict(cls())
+    if is_tile:
+        fields["tile"][field_name] = True
+    else:
+        fields[field_name] = True
+    with pytest.raises(TypeError, match=f"{field_name} must be an int"):
+        getattr(native, f"gfx950_kda_chunk_{kind}_serialize_ir")(fields, "gfx950")
+
+    with pytest.raises(TypeError, match=f"{field_name} must be an int"):
+        spec = (
+            cls(tile=KdaTileSpec(**{field_name: True}))
+            if is_tile
+            else cls(**{field_name: True})
+        )
+        _LOWERERS[kind](spec, arch="gfx950", backend="both", want_ir=True)
+
+
+def test_concurrent_python_backend_override_does_not_mutate_env(monkeypatch):
+    """Concurrent backend='python' calls under ROCKE_BACKEND=cpp must never mutate os.environ."""
+    monkeypatch.setenv("ROCKE_BACKEND", "cpp")
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+    spec = KdaChunkPrepSpec()
+
+    def _worker() -> None:
+        try:
+            barrier.wait()
+            for _ in range(4):
+                assert os.environ["ROCKE_BACKEND"] == "cpp"
+                res = lower_kda_chunk_prep(
+                    spec, arch="gfx950", backend="python", want_ir=True
+                )
+                assert res.backend == "python"
+                assert os.environ["ROCKE_BACKEND"] == "cpp"
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors, f"concurrent backend override errors: {errors!r}"
+    assert os.environ["ROCKE_BACKEND"] == "cpp"

@@ -128,6 +128,14 @@ class TestScanSpec:
         assert not ok
         assert "8" in why
 
+    @pytest.mark.parametrize("min_occupancy", [0, -1])
+    def test_non_positive_min_occupancy_rejected(self, min_occupancy):
+        ok, why = is_valid_scan_spec(
+            KdaChunkScanSpec(min_occupancy=min_occupancy), arch=ARCH
+        )
+        assert not ok
+        assert "must be positive" in why
+
 
 @pytest.mark.parametrize(
     "builder,spec",
