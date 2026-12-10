@@ -7,7 +7,7 @@ the module's C header (`platform/cpp/include/rocke/`). Other packages, such
 as the platform's kernel instances, live elsewhere (Packages, below). It translates every
 function it has a rule for, uses a hand-written fill for the rest, and refuses
 to write output while any function is still a hole. The byte-identity gate
-then proves the C++ emits the same IR as the Python on every parity config.
+then verifies Python-to-C++ IR parity on every parity config.
 
 What the translator writes is a first draft. Its first lines say so
 (`first draft from library/kernels/common/<module>.py:<sha> by tr/translate.py;
@@ -17,7 +17,8 @@ writes over an existing file unless it is given `--overwrite`, and nothing
 checks that a file still matches the translator's output. `--overwrite`
 replaces only the named modules' sources and headers, never the shared
 support headers (`--overwrite-support` does that). The byte-identity
-gate is the correctness guard, as for every twin.
+gate is the IR parity guard, as for every twin; numeric correctness is verified
+separately by on-silicon and oracle tests.
 
 The translator is an experimental porting assistant. It owns no file outside
 this directory, and nothing in the build or CI runs it: it can be ignored or
@@ -57,7 +58,7 @@ listed in the RFC
   Python modules are read and imported from. The self-test sets all three.
 - Code maps (`sigmap.json`, `twin_map.json`): `TR_MAPS`, else `data/maps`.
   Neither is checked in here, so `tr.regen` mines them from the tree first
-  (`tools/mine_maps.py`, a few seconds).
+  (`tools/mine_maps.py`, mined on demand).
 - Package: `TR_PACKAGE` (or `tr.regen --package`) picks the package in
   `tr/package.py`: its C naming and where its files live (next section). The
   default, `attention_bwd`, gives `rocke_attn_bwd_*` and `ROCKE_ATTN_BWD_*`.
@@ -229,8 +230,8 @@ It translates pinned copies of the attention backward `valu` and `counted`
 modules (with `addr`'s header) from `tests/fixtures/` and compares the
 headers and sources with `tests/fixtures/golden/`, checks that two runs are
 byte-identical, and checks the facts keys and stale warnings. It needs the
-pinned clang-format (it skips without it), no GPU and no build, and takes
-about 40 seconds. It also records the `transpose` platform instance from the
+pinned clang-format (it skips without it), and runs quickly on CPU with no GPU
+or engine build required. It also records the `transpose` platform instance from the
 real tree, to check the platform paths. No CMake target or CI lane runs it. A change that is meant
 to alter the output updates the goldens explicitly:
 
@@ -245,8 +246,10 @@ then review the golden diff with the change.
 From `platform/`, at each LLVM flavor:
 
 ```
-ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py --only attention
 ROCKE_LLVM_FLAVOR=llvm20 python tools/check_byte_identity.py --only attention
+ROCKE_LLVM_FLAVOR=llvm22 python tools/check_byte_identity.py --only attention
+ROCKE_LLVM_FLAVOR=llvm23 python tools/check_byte_identity.py --only attention
+ROCKE_LLVM_FLAVOR=llvm24 python tools/check_byte_identity.py --only attention
 ```
 
 The translated modules are shared by every attention backward family, so gate

@@ -1,5 +1,9 @@
 # Generated C ABI
 
+> Note: The attention-backward and transpose module/function names below are
+> reference/fixture examples from porting work; they do not imply those modules
+> already live on `develop`.
+
 Decided 2026-10-25 after translating valu, counted and aux against their
 hand headers: every hole there was a C ABI shape the hand port invented
 (count companions, a dict passed as a bare array, a C-only stage

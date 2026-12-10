@@ -1,5 +1,8 @@
 # Tagged values: class families and duck-typed peers
 
+> Note: The attention-backward class and struct names below are reference/fixture
+> examples from porting work; they do not imply those modules already live on `develop`.
+
 A value that can be one of
 several classes becomes one tagged struct in the generated C ABI, a kind tag
 plus the members, with the dispatch generated from it. This is the shape the

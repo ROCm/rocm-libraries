@@ -94,7 +94,7 @@ footer span:last-child{margin-left:auto}
   <div class="kpis">
     <div class="kpi"><b>77.0%</b><span>of Python lines translate mechanically</span></div>
     <div class="kpi"><b>4 / 4</b><span>generated modules byte-identical</span></div>
-    <div class="kpi"><b>&lt; 2 s</b><span>to translate one module</span></div>
+    <div class="kpi"><b>CPU-only</b><span>interactive per-module translation</span></div>
   </div>
 </header>
 
@@ -106,7 +106,7 @@ footer span:last-child{margin-left:auto}
         <span><i style="background:#9aa3b2"></i>input</span>
         <span><i style="background:var(--accent2)"></i>mechanical</span>
         <span><i style="background:var(--warn)"></i>person</span>
-        <span><i style="background:var(--ok)"></i>proof</span>
+        <span><i style="background:var(--ok)"></i>parity</span>
       </div>
       <button class="btn primary" id="play" aria-label="Play the flow">&#9654; Play</button>
     </div>
@@ -131,7 +131,7 @@ footer span:last-child{margin-left:auto}
     <div class="claims">
       <div class="claim"><b>Rule or hole</b>No rule fits: <span class="mono">#error</span>, and a person writes the fill once.</div>
       <div class="claim"><b>Types from runs</b>Recorded from every parity config. Unreached code is a hole.</div>
-      <div class="claim"><b>Gate decides</b>Same IR bytes on every config: llvm22 + llvm20, gcc + clang.</div>
+      <div class="claim"><b>Gate decides parity</b>Same IR bytes on every config: llvm20, llvm22, llvm23, llvm24; gcc + clang.</div>
     </div>
   </section>
 </main>
@@ -140,17 +140,17 @@ footer span:last-child{margin-left:auto}
 
 <script>
 const C={blue:"#1f5fbf",warn:"#b26a00",ok:"#1b8a4b",gray:"#9aa3b2"};
-const KIND={input:["INPUT","#eef1f6","#5d6678",C.gray],mech:["MECHANICAL","#eef4fd","#1f5fbf",C.blue],person:["PERSON","#fff8ec","#b26a00",C.warn],proof:["PROOF","#ecf7f0","#1b8a4b",C.ok]};
+const KIND={input:["INPUT","#eef1f6","#5d6678",C.gray],mech:["MECHANICAL","#eef4fd","#1f5fbf",C.blue],person:["PERSON","#fff8ec","#b26a00",C.warn],proof:["PARITY","#ecf7f0","#1b8a4b",C.ok]};
 const N=[
  {id:"py",x:20,y:30,t:"Python module",f:"library/kernels/common/",k:"input",
   h:"The authoring surface",d:"The Python kernel builder stays the source of truth. Builders are mostly unannotated and call the IR builder <code>b</code> directly.",
   io:[["In","<code>&lt;module&gt;.py</code>"],["Out","its AST, read by Lower"]]},
  {id:"cfg",x:20,y:150,t:"Parity configs",f:"<module>_emit.py",k:"input",
-  h:"The configs the gate already runs",d:"Each module has a parity driver with its list of builder arguments. The same list types the code and proves it.",
+  h:"The configs the gate already runs",d:"Each module has a parity driver with its list of builder arguments. The same list types the code and checks IR parity.",
   io:[["In","<code>library/tests/parity/&lt;module&gt;_emit.py</code>"],["Out","every config, run in-process by Record"]]},
  {id:"hdr",x:20,y:270,t:"C headers",f:"platform/cpp/include/",k:"input",
   h:"What the callees look like in C",d:"Calls into modules that are not regenerated use their existing headers. A scanner reads them and pairs each Python function with its C twin.",
-  io:[["Tools","<code>tools/cscan.py</code>, <code>tools/mine_maps.py</code>"],["Out","<code>sigmap.json</code>, <code>twin_map.json</code> (mined in seconds)"]]},
+  io:[["Tools","<code>tools/cscan.py</code>, <code>tools/mine_maps.py</code>"],["Out","<code>sigmap.json</code>, <code>twin_map.json</code> (mined on demand)"]]},
  {id:"rec",x:240,y:90,t:"Record",f:"tr/record.py",k:"mech",
   h:"Types from real runs, not inference",d:"Runs every parity config with a profile hook at function boundaries and records the types each argument and result took.",
   ul:["<code>int</code> in some configs and <code>Value</code> in others becomes <code>int | Value</code>","A function no config reaches gets no types: it is a hole, not a guess"],
@@ -172,8 +172,8 @@ const N=[
   ul:["First line: <code>first draft from &lt;py&gt;:&lt;sha&gt; by tr/translate.py; hand-maintained from here</code>","Written only where no file exists yet; <code>--overwrite</code> to replace"],
   io:[["Out","<code>instances/common/&lt;module&gt;.cpp</code> + its header"]]},
  {id:"gate",x:890,y:150,t:"Gate",f:"check_byte_identity.py",k:"proof",
-  h:"The only acceptance test",d:"Builds the engine and compares the <code>.ll</code> text of Python and C++ on every parity config. The translator never claims a translation is right; the gate does.",
-  ul:["Both LLVM flavors: <code>llvm22</code> and <code>llvm20</code>","Engine built by gcc and clang, warnings as errors","Measured: 31 of 31 attention families, 3,083 configs per flavor"],
+  h:"IR parity gate",d:"Builds the engine and compares the <code>.ll</code> text of Python and C++ on every parity config to verify Python&harr;C++ IR parity (numeric correctness is verified separately by on-silicon/oracle tests). The translator never claims a translation is right; the gate checks parity.",
+  ul:["All four LLVM flavors: <code>llvm20</code>, <code>llvm22</code>, <code>llvm23</code>, and <code>llvm24</code>","Engine built by gcc and clang, warnings as errors","Measured: 31 of 31 attention families, 3,083 configs per flavor"],
   io:[["Pass","byte-identical, every config"]]},
  {id:"ci",x:890,y:270,t:"Hand code",f:"after the first commit",k:"person",
   h:"The draft becomes an ordinary twin",d:"Checked-in C++ is edited by hand or by agents like every twin. <code>tr.regen</code> never writes over an existing file, and nothing checks that a file still matches the translator. The gate guards every edit.",
@@ -194,7 +194,7 @@ const pt=(n,side)=>{const w=W;return side==="r"?[n.x+w,n.y+H/2]:side==="l"?[n.x,
 // lanes
 el("text",{x:20,y:20,class:"lane"}).textContent="INPUTS";
 el("text",{x:240,y:20,class:"lane"}).textContent="TRANSLATOR (tr/)";
-el("text",{x:890,y:20,class:"lane"}).textContent="PROOF";
+el("text",{x:890,y:20,class:"lane"}).textContent="PARITY";
 el("line",{x1:222,y1:28,x2:222,y2:345,stroke:"#e6e9ee"});
 el("line",{x1:860,y1:28,x2:860,y2:345,stroke:"#e6e9ee"});
 const edges={};

@@ -2,8 +2,8 @@
 
 - Contributors: John Afaganis
 - **Status**: Planned
-- **Status notes**: Experimental. The translator is a porting assistant on a branch (`platform/tools/translator/`) and is not merged. It writes the first draft of a C++ twin; the checked-in C++ is hand code from its first commit. It adds no file under `platform/cpp`, no CMake target and no CI step. It was built and checked on the attention backward C++ port (#14365, open); the first drafts of four backward modules can land after that port.
-- **Last verified**: 2026-10-27 against `develop` (6ca11545199)
+- **Status notes**: Experimental. The translator is a porting assistant on a branch (`platform/tools/translator/`) and is not merged. It writes the first draft of a C++ twin; the checked-in C++ is hand code from its first commit. It adds no file under `platform/cpp`, no CMake target and no CI step. It was built and checked on the attention backward C++ port; the first drafts of four backward modules can land after that port.
+- **Last verified**: 2026-12-10 against `origin/develop` (`c53101de1`)
 
 ## Table of Contents
 
@@ -19,15 +19,14 @@
 10. [Testing Plan](#10-testing-plan)
 11. [Future Considerations](#11-future-considerations)
 12. [Glossary](#12-glossary)
-13. [Appendix A: Changes from Version 1.0](#appendix-a-changes-from-version-10)
 
 ## 1. Executive Summary
 
 This RFC defines an experimental porting assistant: a translator that writes the first draft of the C++ twin of a rocKE Python kernel-builder module from the Python itself. rocKE keeps each kernel builder twice: the Python module under `library/kernels/common/` is the authoring surface, and its C++ twin under `platform/cpp/instances/common/` is what the C++ engine and the hipDNN provider link. Today every twin is written by hand.
 
-The translator reads a Python module, the types recorded from its parity configs, and the C headers of the modules it calls. It writes the module's `.cpp` and, for a new port, its C header. Every function either translates by a fixed rule or becomes a hole that a person fills by hand. The translator refuses to write output while any hole is open. The existing byte-identity gate then proves that the C++ emits the same IR as the Python on every parity config.
+The translator reads a Python module, the types recorded from its parity configs, and the C headers of the modules it calls. It writes the module's `.cpp` and, for a new port, its C header. Every function either translates by a fixed rule or becomes a hole that a person fills by hand. The existing byte-identity gate then verifies Python-to-C++ IR parity on every parity config.
 
-The output is a first draft. Once it is checked in, the C++ is ordinary hand code: people and agents edit it as they edit every twin today, and the translator never writes over it. The byte-identity gate is the correctness guard, as it is for every hand twin.
+The output is a first draft. Once it is checked in, the C++ is ordinary hand code: people and agents edit it as they edit every twin today, and the translator never writes over it. The byte-identity gate is the IR parity guard, as it is for every hand twin; numeric correctness is verified separately by on-silicon and oracle tests.
 
 The one command is:
 
@@ -42,12 +41,12 @@ This RFC does not change the Python modules, the IR, the byte-identity gate, the
 
 The Python builder and its C++ twin must emit byte-identical LLVM IR. The C++ is a line-by-line port with one hard rule: every call that emits IR must run in the same order as in Python. Porting by hand is slow and error-prone:
 
-1. The attention backward port (#14365) cost about 9.5M agent tokens and about 12.5 hours of agent runs for about 17k lines of C++.
+1. The attention backward C++ port cost about 9.5M agent tokens and about 12.5 hours of agent runs for about 17k lines of C++.
 2. 61% of porter time was model inference, mostly re-deriving the same order rule and the same C encodings in every file. The most-read files were read 150-190 times.
 3. Most review findings were mechanical: stale comments, duplicate symbols, name prefixes, an unused constant that only clang flagged.
 4. Every later change to a Python module needs the same change by hand in its twin, and the two drift between gates.
 
-The order rule, the type encodings and the naming are fixed policy. A program can apply fixed policy the same way every time, in seconds. People are needed only for the code the policy does not cover. This RFC addresses the first port of a module (points 1-3). Point 4, keeping a twin in step after the first port, stays with the people and agents who edit the twin, guarded by the gate.
+The order rule, the type encodings and the naming are fixed policy. A program can apply fixed policy the same way every time, deterministically. People are needed only for the code the policy does not cover. This RFC addresses the first port of a module (points 1-3). Point 4, keeping a twin in step after the first port, stays with the people and agents who edit the twin, guarded by the gate.
 
 ## 3. Current System Overview
 
@@ -56,7 +55,7 @@ The pieces the translator builds on are on `develop` today:
 1. **Python builders**: `library/kernels/common/<module>.py` build a kernel through `rocke.core.ir.IRBuilder`.
 2. **C++ twins**: `platform/cpp/instances/common/<module>.cpp` build the same kernel through the C IR builder (`platform/cpp/include/rocke/ir.h`). Their C headers are `platform/cpp/include/rocke/helper_rocke.instances.common.<module>.h`.
 3. **Parity drivers**: `library/tests/parity/<module>_emit.py` and `<module>_emit.c` run one module over its list of configs, in Python and in C.
-4. **Byte-identity gate**: `platform/tools/check_byte_identity.py` builds the engine and compares the `.ll` text of both sides, per family and per LLVM flavor (`ROCKE_LLVM_FLAVOR=llvm22` and `llvm20`).
+4. **Byte-identity gate**: `platform/tools/check_byte_identity.py` builds the engine and compares the `.ll` text of both sides, per family and per LLVM flavor (`ROCKE_LLVM_FLAVOR=llvm20`, `llvm22`, `llvm23`, and `llvm24`).
 
 The dual-backend design ([dual_backend_unification_rfc.md](./dual_backend_unification_rfc.md)) keeps both implementations on purpose and uses the gate as the permanent guarantee. This RFC keeps that model. It changes only who writes the C++.
 
@@ -76,7 +75,7 @@ The dual-backend design ([dual_backend_unification_rfc.md](./dual_backend_unific
 
 | Stage | Module | What it does |
 |---|---|---|
-| Read the tree | `tr/env.py`, `tools/cscan.py`, `tools/mine_maps.py` | Index the C headers and pair each Python function with its C twin (`sigmap.json`, `twin_map.json`, mined from the tree in a few seconds) |
+| Read the tree | `tr/env.py`, `tools/cscan.py`, `tools/mine_maps.py` | Index the C headers and pair each Python function with its C twin (`sigmap.json`, `twin_map.json`, mined from the tree on demand) |
 | Record | `tr/record.py` | Run every parity config in-process and record the types each function's arguments and results took (`data/facts/<module>.json`) |
 | Type | `tr/ctypes.py`, `tr/kernel.py` | Map each recorded type to a C type from fixed tables. No inference |
 | Lower | `tr/lower.py` | Rewrite each function body to C++ in A-normal form: every call that can emit IR is bound to its own local, inner calls first, left to right. Rule dispatch for the dynamic Python features. Anything no rule matches is a refusal |
@@ -132,7 +131,7 @@ The translator writes a first draft. The `.cpp` and `.h` files are checked in, a
 
 - They are hand code, maintained with the module like every other twin, and edited by hand or by agents as today.
 - `tr.regen` never writes over an existing source, header or support header unless it is given `--overwrite`.
-- The byte-identity gate is the correctness guard, as for every twin.
+- The byte-identity gate is the IR parity guard, as for every twin.
 - There is no check that a file still matches the translator's output and no generator-owned mode. A hand edit is never an error.
 
 ### 4.8 What a First Port Adds to the Tree
@@ -143,7 +142,7 @@ A first port of a module with the translator adds:
 
 - one `.cpp` in `platform/cpp/instances/common/`;
 - the private prelude copy (and the package adapters header, if used) in the same directory, if not already there;
-- with a generated header, one `helper_rocke.instances.common.<module>.h` in `platform/cpp/include/rocke/`, which is installed. This is the same per-module header a hand port adds (14 such headers are on `develop`), and callers outside `instances/common` include it by its `rocke/` path. It is no new kind of installed header;
+- with a generated header, one `helper_rocke.instances.common.<module>.h` in `platform/cpp/include/rocke/`, which is installed. This is the same per-module header a hand port adds (13 such headers are on `develop`), and callers outside `instances/common` include it by its `rocke/` path. It is no new kind of installed header;
 - under `platform/tools/translator/`: `data/facts/<module>.json`, `data/abi/<module>.names.json` and, if needed, `holes/<module>/`.
 
 A hand port of the same module adds the same `.cpp` and header.
@@ -159,16 +158,16 @@ A hand port of the same module adds the same `.cpp` and header.
 - On success the `.cpp` files go to `platform/cpp/instances/common/` and the headers to `platform/cpp/include/rocke/`.
 - A target that already exists is skipped (`skip <path> (exists)`, exit 0). Running it twice changes nothing. `--overwrite` writes over existing files; `--pretend` writes nothing and lists what would be written or skipped.
 - When every module named already has its header in the tree, the sources are translated against those headers and none is generated; `--generated-abi` overrides that. When only some have one, the command stops and asks for `--hand-abi` or `--generated-abi`.
-- The translator does not decide correctness. The byte-identity gate does, at both LLVM flavors, with the engine built by gcc and clang with warnings as errors.
+- The translator does not decide parity or correctness. The byte-identity gate verifies Python-to-C++ IR parity across all four LLVM flavors (`llvm20`, `llvm22`, `llvm23`, `llvm24`), with the engine built by gcc and clang with warnings as errors; numeric correctness is verified separately by on-silicon and oracle tests.
 
 ## 6. Key Design Decisions
 
-- **The gate is the only acceptance test.** The translator never claims a translation is right. Byte-identical `.ll` over every parity config, at both LLVM flavors, is the proof. This is the test the hand port already used.
+- **The gate is the IR parity check.** The translator never claims a translation is right. Byte-identical `.ll` over every parity config across all four LLVM flavors (`llvm20`, `llvm22`, `llvm23`, `llvm24`) establishes Python-to-C++ IR parity; numeric correctness is verified separately by on-silicon and oracle tests. This is the parity gate the hand port already used.
 - **Fixed rules or a hole, never a guess.** A rule either emits its fixed C++ template or refuses. A refusal is visible (`--analyze`, `#error`) and is filled once by a person.
 - **Types come from running the configs, not from inference.** The recorder sees the types that actually occur. Code no config reaches is a hole.
 - **Call order is structural.** A-normal form binds every emitting call to its own local in Python order, so the C argument-evaluation order cannot reorder IR.
 - **A new port's header is generated.** Matching hand headers made every invented C shape a hole. Deriving the header from the Python removes those holes, and a new port has no hand header anyway. When a header exists, its ABI is used, so a new draft fits the callers.
-- **The translated C++ is a first draft, checked in as hand code.** Readers, the build and CI see normal C++. The translator never writes over it; the byte-identity gate keeps it correct, as for every twin.
+- **The translated C++ is a first draft, checked in as hand code.** Readers, the build and CI see normal C++. The translator never writes over it; the byte-identity gate guards IR parity, as for every twin.
 - **Hand and agent edits are normal.** In about four months the existing C++ twins took 48 edits after their first port: 42 commits that changed Python and C++ together and 6 C++-only commits. 35 of the 65 commits that touched C++ (54%) carry an agent co-author trailer, and 15 authors edited C++ twins. After the attention backward port, its C++ took 22 C++-only edits, none of them following a Python change. No generator existed, so every one of these edits was manual by construction; the figures show that edits are the normal way twins are kept, not that generation could not do it. A tool that owns its output would turn each of them into a conflict, so the translator owns none.
 - **The translator owns no file outside its directory.** Nothing in the build or CI runs it, so a broken or removed translator breaks no build and blocks no change.
 - **Policy is data.** Naming, adapters, fills and recorded types are tables keyed by package, module and function name, not code paths.
@@ -179,7 +178,7 @@ On the attention backward package:
 
 - `_attention_bwd_valu`, `_attention_bwd_counted`, `attention_bwd_aux` and `_attention_bwd_addr` regenerate byte-identical on all 31 attention families, 3,083 configs per LLVM flavor, with gcc and clang.
 - Over the eight larger backward modules (addr, band, sinks, ring, frag, gemm, sched, lds), 77.0% of Python lines (3,945 of 5,122) and 393 of 447 functions translate mechanically. Hand fills count as not mechanical.
-- Each module translates in under 2 seconds.
+- Each module translates interactively on CPU with no GPU or engine build required.
 
 ## 7. Alternatives Considered
 
@@ -196,7 +195,7 @@ On the attention backward package:
 3. **Stale twins**: Someone edits the Python and not the C++. This already happens with hand twins. Mitigation: the byte-identity gate, as for every twin; it catches IR differences for the configs it covers. The translator adds no currency check of its own.
 4. **Hand edits to translated files**: These are the normal case. Translated files are hand code from the first commit, and `tr.regen` never writes over an existing file without `--overwrite`. Residual: a hand-shaped file drifts from the translator's shape, so a later draft of the same module is a starting point to compare, not a drop-in replacement.
 5. **Generated code is harder to read than hand code**: A-normal form adds locals. Mitigation: clang-format, Python names kept, and the `.cpp` keeps the module's structure function by function.
-6. **Translator maintenance**: The translator is about 14k lines of Python in `tr/`, about 2.8k in `tools/`, and a 937-line prelude. Per-module data (facts, names, fills) goes stale with the Python and is re-recorded by whoever ports with it. Mitigation: the translator owns no file outside `platform/tools/translator/`, and nothing in the build or CI depends on it, so a broken translator breaks no build and blocks no change; it can be ignored or removed. Rules are data-driven and keyed by shape; a new hole kind is one rule or one fill. The self-test (section 10) and the gate check every change to it.
+6. **Translator maintenance**: The translator is about 17.9k lines of Python in `tr/`, about 2.8k in `tools/`, and a 1,045-line prelude. Per-module data (facts, names, fills) goes stale with the Python and is re-recorded by whoever ports with it. Mitigation: the translator owns no file outside `platform/tools/translator/`, and nothing in the build or CI depends on it, so a broken translator breaks no build and blocks no change; it can be ignored or removed. Rules are data-driven and keyed by shape; a new hole kind is one rule or one fill. The self-test (section 10) and the gate check every change to it.
 7. **Narrow audience**: New library attention work is moving to Python only, so the remaining hand-twin ports are mainly convolution, GEMM and MoE. The translator only pays for itself if those ports use it; until then its cost is the directory itself.
 
 ## 9. Execution Plan
@@ -227,7 +226,7 @@ Per translated module, added with that module (section 4.8):
 ### 9.2 Implementation Order
 
 1. Land the translator alone: `platform/tools/translator/`, prelude included. No module is translated and no existing file changes.
-2. After #14365 lands: optionally compare first drafts of the four attention backward modules with the hand port, and add their data and fills to the translator. The checked-in C++ stays hand code.
+2. After the attention backward C++ port lands: optionally compare first drafts of the four attention backward modules with the hand port, and add their data and fills to the translator. The checked-in C++ stays hand code.
 3. Add a package entry for one forward module on `develop` and regenerate it. Not yet built.
 4. Use the translator for the next port, and measure its cost against the hand port. Not yet built.
 5. Per-function updates and a drift report (section 11) start only when a second module family is ported with the translator, and only after one maintenance change has been measured with and without them.
@@ -236,8 +235,8 @@ Per translated module, added with that module (section 4.8):
 
 Translator change (any edit under `platform/tools/translator/`):
 
-- The self-test (`python -m pytest tools/translator/tests`, from `platform/`) passes. It is run by whoever changes the translator; no CMake target and no CI lane runs it. It needs no GPU and no build. It translates pinned copies of two attention backward modules from its own fixture root and compares them with goldens, checks determinism, the facts keys and stale warnings, the never-overwrite rule of `tr.regen`, and that the prelude compiles alone. Goldens change only with `--update-goldens`.
-- Byte-identity gate over all families the translated modules serve, at `llvm22` and `llvm20`, with the expected config count.
+- The self-test (`python -m pytest tools/translator/tests`, 181 tests, from `platform/`) passes. It is run by whoever changes the translator; no CMake target and no CI lane runs it. It runs quickly on CPU with no GPU or engine build required. It translates pinned copies of two attention backward modules from its own fixture root and compares them with goldens, checks determinism, the facts keys and stale warnings, the never-overwrite rule of `tr.regen`, and that the prelude compiles alone. Goldens change only with `--update-goldens`.
+- Byte-identity gate over all families the translated modules serve, at `llvm20`, `llvm22`, `llvm23`, and `llvm24`, with the expected config count.
 - Engine build with gcc and clang, `-Wall -Wextra -Werror`.
 - `tr/prelude/rocke_py.hpp` compiles alone with both compilers (part of the self-test).
 
@@ -269,54 +268,3 @@ Not yet built: unit tests for individual rules, with each rule's counterexamples
 - **First draft**: The translator's output for a module. Once checked in it is hand code.
 - **Package**: A set of modules that share a C naming scheme and a location in the tree (`tr/package.py`).
 - **Mechanical share**: The share of Python lines whose C++ the translator writes with no fill.
-
-## Appendix A: Changes from Version 1.0
-
-This appendix records how this design differs from version 1.0 of this RFC and tool (#14447 at d690ff4f662), for the review only. Version 2.0 is an experiment: both versions are open so they can be compared, and which one goes forward, if either, is for the review to decide. Remove this appendix before merge; git history keeps the rest.
-
-Version 1.0 treated the translator as the **owner** of the C++: translated files said not to edit them, `tr.regen` rewrote them on every change, and a CI check failed when they differed. Version 2.0 treats it as a **porting assistant**: it writes a first draft, and from then on the C++ is hand code like every other twin.
-
-### A.1 Design Changes
-
-| Topic | Version 1.0 | Version 2.0 |
-|---|---|---|
-| Who owns the translated C++ | The translator. Files say "generated ... never edit by hand" | People and agents. Files say "first draft ...; hand-maintained from here" |
-| Existing files | `tr.regen` writes over them | `tr.regen` skips them (`skip <path> (exists)`, exit 0); `--overwrite` to replace, `--pretend` to preview |
-| Keeping C++ in step with Python | `tr.regen --check` in CI fails on any difference | No currency check. The byte-identity gate is the guard, as for every twin |
-| Prelude `rocke_py.hpp` | In `platform/cpp/include/rocke/`, which is installed | Inside the tool (`tr/prelude/`); copied next to a translated `.cpp` only when a port needs it; never installed |
-| Package adapters header | Shipped with the backward modules | Package data of the tool (`tr/packages/attention_bwd/`) |
-| Files the tool change adds under `platform/cpp` | 1 header | None |
-| Header for an existing module | Always generated | The existing header's ABI is used, so a draft fits its callers |
-| Recorded types | Keyed by function name and line number | Keyed by qualified name; a "facts stale" warning when the Python changed |
-| Self-test | None | `tools/translator/tests` (pytest, 37 tests, about a minute, run by hand; no CMake or CI entry) |
-| Build, CMake, install, CI | Planned CI step (`--check`) | No change and no dependency |
-| Size of the change | About 18.4k added lines | About 41.6k added lines; about 22.2k of them are frozen test fixtures |
-
-### A.2 Risks Compared
-
-| Version 1.0 risk | Version 1.0 mitigation | Version 2.0 | Why |
-|---|---|---|---|
-| 1. Code unlike the attention backward package | `--analyze` before any work; holes filled by hand | **Same** (risk 1) | Nothing in version 2.0 widens the rules |
-| 2. Recorded types miss a case | Unreached code is a hole; add a parity config | **Same** (risk 2), plus a stale-facts warning | Types keyed by qualified name no longer go missing when lines move |
-| 3. Stale generated files | `tr.regen --check` in CI | **Changed** (risk 3, "stale twins"): no tool check; the gate catches IR differences for the configs it covers | A CI check would fail on every legitimate hand edit. Stale twins already happen with hand ports and are caught the same way |
-| 4. Hand edits to generated files | Banner and `--check` | **Changed** (risk 4): hand edits are the normal case and are never overwritten | Version 1.0 assumed edits were rare. On `develop` the twins took 48 edits in about four months, 15 authors, many with an agent co-author. In version 1.0 each edit would have been lost on the next regeneration or failed CI |
-| 5. Generated code is harder to read | clang-format, Python names, module structure kept | **Same** (risk 5) | No change to the emitted shape beyond the banner and include lines |
-| 6. Translator maintenance | Rules are data-driven; the gate checks changes | **Changed** (risk 6): the tool owns no file outside its directory and nothing in the build or CI depends on it | With version 1.0's planned CI check, a broken translator would have blocked every change to a translated module. In version 2.0 it can be ignored or removed with no effect on the tree |
-
-Risks version 1.0 did not list, and how version 2.0 handles them:
-
-| Risk | Version 1.0 | Version 2.0 |
-|---|---|---|
-| A new installed C++ header | `rocke_py.hpp` installed with `platform/cpp/include/` | Removed: the tool change adds nothing under `platform/cpp` |
-| Recorded types silently stop matching after a line shift | Present: types keyed by line number, so any edit above a function dropped its types and the translation degraded without an error | Removed: keyed by qualified name, with a warning when the Python changed |
-| The prelude was never copied by `tr.regen` | Present: it searched a directory the change did not have | Fixed: the prelude ships with the tool and is copied on first use |
-| The translator's own breakage goes unnoticed | Present: no tests shipped with the tool | Reduced: self-test with golden translations; not run in CI, so it can still go stale (see below) |
-
-Risks version 2.0 adds or keeps on purpose:
-
-| Risk | Mitigation |
-|---|---|
-| **No automatic sync.** Nothing makes the C++ follow a Python change; that is the cost of letting people edit it. | The byte-identity gate, as for hand twins. Re-drafting a changed module is a manual `--overwrite` into a scratch tree and a compare |
-| **The self-test can go stale.** It is not in CI, and its goldens depend on the live `cpp/include/rocke/` headers. | It is run by hand when the translator changes; goldens change only through `--update-goldens` |
-| **A larger change to review.** About 22.2k lines of frozen test fixtures (pinned Python modules, recorded types, cut-down code maps, goldens). | They are test data, not code to keep in step with the library; they can be trimmed if reviewers prefer fewer, smaller fixtures |
-| **Narrow audience** (risk 7). | The tool only pays for itself if the remaining hand-twin ports (convolution, GEMM, MoE) use it; until then its cost is its directory |
