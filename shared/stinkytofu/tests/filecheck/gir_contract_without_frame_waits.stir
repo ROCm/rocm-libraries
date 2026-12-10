@@ -2,7 +2,7 @@
 #
 # The contract half of the same rule as gir_war_dscnt_without_frame_waits.stir: a loaded
 # `GirFrameContract` only means the frame MAP was imported. The backend imports it on
-# EnableGirFramePipeline alone, while deriving waits from it also needs
+# GirFrameMode Own alone, while deriving waits from it also needs
 # EnableGirFrameWaitCntInsertion, so `girOwnsOrdering` must ask for both.
 #
 # The `tensor_load_to_lds` here is UNTAGGED -- no memtoken, no gir_action -- so neither the token

@@ -209,15 +209,19 @@ def test_localread_emit_lds_read():
 
     module = types.SimpleNamespace(add=added.append)
     fake_self = types.SimpleNamespace(
-        _getLdsReadMemToken=lambda w, k, t, u, v: ("TOKEN", 5)
+        _getLdsReadMemToken=lambda w, k, t, u, v: ([5], 5)
     )
+    # The recorder tags the read, and with the storage check on asks the read cursor for it.
+    writer = types.SimpleNamespace(states=types.SimpleNamespace(
+        ldsReadTokenIdx=5, memTokenLdsSplit=[[0, 2], [1, 6]], dcpTokenGate=False))
+    tP = {"tensorChar": "A"}
     # comment set -> the "%s sync LDS%u" branch.
-    LocalRead._emitLdsRead(fake_self, None, None, None, _Inst, "dst", "src", "ds",
+    LocalRead._emitLdsRead(fake_self, writer, None, tP, _Inst, "dst", "src", "ds",
                            module, comment="cmt")
     # comment empty -> the "sync LDS%u" branch.
-    LocalRead._emitLdsRead(fake_self, None, None, None, _Inst, "dst", "src", "ds", module)
+    LocalRead._emitLdsRead(fake_self, writer, None, tP, _Inst, "dst", "src", "ds", module)
     assert len(added) == 2
-    assert added[0].tok == "TOKEN" and added[0].kw["comment"] == "cmt sync LDS5"
+    assert list(added[0].tok.tokens) == [5] and added[0].kw["comment"] == "cmt sync LDS5"
     assert added[1].kw["comment"] == "sync LDS5"
 
 

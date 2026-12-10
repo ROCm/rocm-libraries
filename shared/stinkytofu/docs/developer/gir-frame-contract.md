@@ -57,6 +57,8 @@ The module-scoped portion contains:
 - `generations`: ring size and entry phase for each generation
 - `incomings`: phase assignment or relative advance on a CFG edge
 - `requires_`: phase constraints that make CFG edges feasible or infeasible
+- `cfgEdges`: optional; when present, every CFG edge between two anchors, so
+  that an undeclared physical transition is fatal
 
 The instruction-scoped portion contains:
 
@@ -193,8 +195,12 @@ module.setGirFrameContract(
 ```
 
 The structured module contract normally supplies `loaded`, `generations`,
-`incomings`, and `requires_`. Instruction modifiers supply the action and access
-facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+`incomings`, `requires_` and `cfgEdges`. Instruction modifiers supply the action
+and access facts that `GirFrameAnalysis` assembles into `actions` and `accesses`.
+
+Handing a contract over from Python (`setGirFrameContract`, through
+`declareGirFrameContract`) declares it even when it has no record at all: a
+region whose accesses are all absolute needs no generation and no `incoming`.
 
 ### Textual representation
 
@@ -216,13 +222,14 @@ The first non-comment record must be the exact marker
 `gir-frame-contract`. Empty lines and lines whose first non-space character is
 `#` are ignored. Do not use trailing comments on records.
 
-Only three record tags are accepted:
+Only four record tags are accepted:
 
 | Record | Required spelling | Meaning |
 | --- | --- | --- |
 | Generation | `gen ID ring=R entry=E` | Declare generation `ID`, its rotation period, and its phase on a non-backedge entry into the mapped loop. |
 | Edge assignment | `incoming dst=DST src=SRC gen=G value=V [relative=1]` | On edge `SRC -> DST`, assign phase `V`, or add `V` modulo the ring when relative. |
 | Edge guard | `requires dst=DST src=SRC gen=G values=V0,V1,...` | Permit edge `SRC -> DST` only for the listed phases. |
+| CFG edge | `edge src=SRC dst=DST back=0\|1` | Anchor `DST` is entered from anchor `SRC`, across a back edge when `back=1`. |
 
 `ring` must be positive. `incoming` values are normalized modulo the generation
 ring. Write `requires` values in canonical range `0 <= value < ring`; its parser
@@ -320,6 +327,23 @@ comma-separated list without spaces: `values=0,1`.
 If no matching `requires` exists, the edge is unconstrained. Add these records
 only for real control-flow correlation; unnecessary guards can remove valid
 paths from the frame graph.
+
+### Edge records
+
+`edge` records state every CFG edge between two anchors, walking through blocks
+that carry no anchor, as the producer knows them:
+
+```text
+edge src=10 dst=20 back=0
+edge src=20 dst=20 back=1
+```
+
+A physical edge with no `incoming` forwards the frame unchanged, so a branch the
+producer has no edge for would silently give that path wrong slots. When a
+contract carries any `edge` record, `GirFrameEdgeCheckPass` therefore makes every
+physical anchor-to-anchor transition that is not declared fatal, and names it. A
+contract without `edge` records is not checked. UseLoopModel kernels state their
+edges; a declared edge with no physical transition is not an error.
 
 ---
 
@@ -587,6 +611,68 @@ instructions with `CHECK-NEXT`. See
 - Reusing ids accidentally in another function covered by the same metadata.
 - Omitting `.stir` `Successors:` lists, so the frame graph does not match the
   intended CFG.
+
+## 2.8 Contracts from the TensileLite recorder
+
+TensileLite writes a UseLoopModel kernel's contract from its loop model. For a
+kernel written without the loop model, its GIR frame recorder
+(`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
+emits. It does so for the `tdm2_pgr2`, `tdm2_pgr1`, `tdm3` and `tdm2_eps`
+families, and only when `StinkyTofuGirFrameMode` is `observe`, so StinkyTofu
+imports, dumps, checks and drops the contract and the kernel comes out as with
+Off, except that a forced Observe keeps TDMPlusLdsBuf's third LDS buffer (see
+[Enabling](gir-frame-passes.md#enabling)).
+
+**Actions and anchors.** The span StinkyTofu analyses runs from the first
+prefetch load through the last no-load loop body. In it, each recorder entry
+point stamps the instructions of one LDS access as one action. `nameActions`
+(`Finalize.py`) splits the span into the blocks `CFGBuilderPass` makes, a block
+starting at every label and after every branch, numbers the actions densely in
+program order, and anchors each at its block's first action. Code the writer
+emits twice from one snapshot gives two actions.
+
+**Swap marks.** The writer's helpers that move an LDS address mark the
+instructions they emit as one `other` action, recording the stream and the
+operands it moves: `tdmSwapLdsOffset` moves the tensor stream, the TDM LDS write
+address, and `localReadSwapOffsets` the read stream. A TDM descriptor rebuild
+marks its LDS-address writes as a rebuild that keeps their buffer, or as a reset
+to buffer 0, after which no access of that stream may follow.
+
+**Generations.** Each stream of each operand is one generation, so the TDM fills
+and the reads of one operand rotate independently. Generation ids follow the
+operands (A, B, MXSA, MXSB, Metadata), then the streams (read, tensor, write); the
+ring is `numLDSBlk`. The phase of a generation on entering a block is the number
+of its swaps control has run through, which is what the hardware address says on
+every path.
+
+**Reference path and `gdelta`.** The recorder chose each access's token, an
+absolute buffer, along program order. A block's reference path comes from the
+predecessor latest in program order that control reaches and that does not reach
+it by a back edge, so it runs every loop once. The swaps on that path before the
+block are its text frame, and an access is written as
+`gdelta = (token - text frame) mod ring` of its generation.
+
+**Relative incomings and edges.** Every anchor transition is an `edge` record and
+carries a `relative=1` incoming of the swaps made in the block it leaves. One
+that moves no phase is left out, except into the rotating loop, where it maps the
+generation to that loop. A generation's `entry` is its phase at that loop's header
+on the reference path.
+
+**Checks before the hand-off.** `nameActions` refuses the kernel with
+`GirFrameCheckError` when:
+
+- an LDS instruction of the span carries no action data (K1);
+- an instruction not marked as a swap or rebuild writes an LDS address the frame
+  already follows, or an access follows its stream's reset (K5);
+- a TDM fill's token is not the buffer its descriptor points at: the block-entry
+  phase moved on by the swaps the block makes before the fill (K6);
+- an action lies outside the span, or where control never reaches;
+- the swaps lie in more than one loop, the loop's header holds no action, or a
+  generation's accesses do not tie it to that loop.
+
+`StinkyTofuGirFrameDumpDir` writes the frontend's view, `<kernel>.frontend.gfd`,
+next to StinkyTofu's `<kernel>.backend.gfd`, and
+`python -m tensilelite.Components.GirFrame.FrameDiff DIR` compares the two.
 
 ---
 

@@ -17,6 +17,7 @@ from rocisa.instruction import SAddCU32, SAddU32, SAddU64, SCSelectB32, SCmpEQU3
 
 from .. import TDMSplit as _tdm_split
 from ...ExecutionPolicy import isPersistent, isStreamK
+from ..GirFrame.Recorder import operand, recorderOf
 from ..TensorDataMover import TensorDataMoverLoad
 from ..TDMFuse import TDM_SCALE_TENSORS, tdmKDimField, tdmSetIncsSgpr, tdmSetOwner, \
     tdmTailFoldKDimField, tdmTailFoldKDimInRows
@@ -276,7 +277,7 @@ def tdmSplitDim1ForRegion(writer, mod, kernel, tP, hrIdx, h0Idx, h1Idx, wave_tmp
   return group1
 
 
-def tdm_load_region_open(writer, kernel, tP, memToken, in_tail_loop):
+def tdm_load_region_open(writer, kernel, tP, girTokens, in_tail_loop):
   """Checks and the memory token. Returns the load component and the iterate groups.
 
   The persistent/Stream-K tail LDS bank select and the `enableTDM{A,B}` guard raise rather than
@@ -295,7 +296,8 @@ def tdm_load_region_open(writer, kernel, tP, memToken, in_tail_loop):
         f"tile (PAP bank select), which GIR does not model, and both are rejected under "
         f"UseLoopModel (#236).  The ordinary tail rebinds both pointers itself.")
   comp: TensorDataMoverLoad = TensorDataMoverLoad.find(writer)
-  comp.setMemToken([int(t) for t in memToken])
+  recorderOf(writer).tdmIssue(comp, operand(tc), [writer.states.ldsTensorTokenIdx],
+                              girTokens=girTokens)
   is_iter = tdmGirIsIter(writer, kernel, tc)
   g2 = f"tdm{tc}Group2" if is_iter else None
   g3 = f"tdm{tc}Group3" if is_iter else None
@@ -309,20 +311,20 @@ def tdm_load_region_issue(comp, mod, writer, tc, g2, g3, group1, h0, h1) -> None
   mod.add(comp.setTensorDim1(group1, h0, writer))
 
 
-def tdmLoadRegionGir(writer, kernel, tP, memToken, region: int = 0, split_tmp=None, *,
+def tdmLoadRegionGir(writer, kernel, tP, girTokens, region: int = 0, split_tmp=None, *,
                      in_tail_loop) -> Module:
   """One `tensor_load_to_lds` for one region, carrying the token GIR assigned to it.
 
   No region loop and no descriptor mutation: the caller has already placed the descriptor via
   `tdmRegionIncrementGir`, and `globalReadDo`'s internal load-advance-load would double-walk.
-  `memToken` is this region's buffer, so each region gets its own token. A multi-wave load of
+  `girTokens` is this region's buffer, so each region gets its own token. A multi-wave load of
   region > 0 narrows dim1 with three SGPRs the caller allocated (`split_tmp`).
 
   When the dim1 spans differ and the wave index is dead, the writer method brackets the parity
   SGPR around the narrow and releases it before this issue. This function does not allocate.
   """
   tc = tP["tensorChar"]
-  comp, g2, g3 = tdm_load_region_open(writer, kernel, tP, memToken, in_tail_loop)
+  comp, g2, g3 = tdm_load_region_open(writer, kernel, tP, girTokens, in_tail_loop)
   if kernel["NumWaves"] > 1 and region:
     # A non-zero region has its own dim1 under multi-wave, so the load is bracketed: narrow to
     # H1, issue, restore H0.  The descriptor is loop-carried, so leaving it narrowed would

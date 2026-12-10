@@ -1,0 +1,374 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The one writer of LDS memory tokens: its tables, its cursors, its entry points and the storage
+check."""
+
+import copy
+import types
+
+import pytest
+from rocisa.code import Module, TextBlock
+from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
+from rocisa.instruction import DSBPermuteB32, DSLoadB64, DSStoreB32, SAddU32, SBarrier, SMovB32, SNop
+
+from tensilelite.Common.GlobalParameters import globalParameters
+from tensilelite.Components.GirFrame import Recorder
+
+pytestmark = pytest.mark.unit
+
+
+def kernel(**overrides):
+    base = {"1LDSBuffer": 0, "TDMPlusLdsBuf": 0, "TDMSplitA": 0, "TDMSplitB": 0}
+    base.update(overrides)
+    return base
+
+
+def installed(numLDSBlk=2, **overrides):
+    k = kernel(**overrides)
+    states = types.SimpleNamespace(kernel=k, numLDSBlk=numLDSBlk, memTokenLdsSplitBase=8,
+                                   dcpTokenGate=False, unrollLoopCopies=1, kernelName="k")
+    Recorder.LdsStorageMap.install(states, k)
+    return states
+
+
+@pytest.fixture
+def dcp(monkeypatch):
+    """The DCP token gate: A double-buffered, B single-buffered, so the buffer tokens collapse."""
+    monkeypatch.setattr(Recorder, "decoupledSingleBuffered", lambda k: True)
+    monkeypatch.setattr(Recorder, "decoupledThickGateRelaxation",
+                        lambda k: types.SimpleNamespace(mechanism=Recorder.DCP_THICK_GATE_TOKENS))
+    monkeypatch.setattr(Recorder, "decouplePGRBlocks", lambda k: (None, 2, 1))
+
+
+@pytest.fixture
+def check(monkeypatch):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameCheck", True)
+
+
+def tables(states):
+    return (states.memTokenLdsBuffer0, states.memTokenLdsBuffer1, states.memTokenLdsSplit,
+            states.memTokenEpilogue)
+
+
+@pytest.mark.parametrize("overrides, numLDSBlk, expected", [
+    ({}, 2, (0, 1, [[0, 2], [1, 6]], 0)),
+    ({"_SeparateEpilogueLds": True}, 2, (0, 1, [[0, 2], [1, 6]], 7)),
+    ({"1LDSBuffer": 1}, 2, (0, 0, [[1, 2], [1, 2]], 0)),
+    ({"1LDSBuffer": 1, "_SeparateEpilogueLds": True}, 2, (0, 0, [[1, 2], [1, 2]], 5)),
+    ({"TDMPlusLdsBuf": 1}, 3, (0, 1, [[0, 8], [1, 9], [2, 10]], 0)),
+    ({"TDMPlusLdsBuf": 1, "_SeparateEpilogueLds": True}, 3, (0, 1, [[0, 8], [1, 9], [2, 10]], 11)),
+])
+def test_the_tables_name_each_storage_as_before(overrides, numLDSBlk, expected):
+    states = installed(numLDSBlk, **overrides)
+    assert tables(states) == expected
+    assert states.memTokenLdsBufferMeta == 4 and not states.dcpTokenGate
+    assert (states.ldsReadTokenIdx, states.ldsTensorTokenIdx, states.ldsWriteTokenIdx,
+            states.ldsDirectToLDSTokenIdx, states.lockLdsReadTokenSwap) == (0, 0, 0, 0, False)
+
+
+def test_the_dcp_gate_collapses_the_buffers_and_keeps_one_cursor_pair_per_side(dcp):
+    states = installed(_SeparateEpilogueLds=True)
+    assert tables(states) == (0, 0, [[1, 2], [1, 2]], 5)
+    assert states.dcpTokenGate and states.memTokenLdsDcp == {"A": [0, 1], "B": [2, 2]}
+    assert (states.ldsReadTokenIdxA, states.ldsReadTokenIdxB,
+            states.ldsTensorTokenIdxA, states.ldsTensorTokenIdxB) == (0, 2, 0, 2)
+
+
+def test_two_buffers_toggle_and_three_rotate():
+    two = Recorder.LdsCursor(installed())
+    assert [two.next(0), two.next(1)] == [1, 0]
+    three = Recorder.LdsCursor(installed(3, TDMPlusLdsBuf=1))
+    assert [three.next(0), three.next(1), three.next(2)] == [1, 2, 0]
+
+
+def test_a_read_or_tensor_swap_moves_the_side_cursors_and_a_write_swap_does_not(dcp):
+    states = installed()
+    cursor = Recorder.LdsCursor(states)
+    cursor.swap("tensor")
+    assert (states.ldsTensorTokenIdx, states.ldsTensorTokenIdxA, states.ldsTensorTokenIdxB) \
+        == (0, 1, 2)
+    cursor.swap("read")
+    assert (states.ldsReadTokenIdxA, states.ldsReadTokenIdxB) == (1, 2)
+    cursor.swap("write")
+    cursor.swap("dtl")
+    assert (states.ldsWriteTokenIdx, states.ldsDirectToLDSTokenIdx) == (0, 0)
+    assert (states.ldsTensorTokenIdxA, states.ldsReadTokenIdxA) == (1, 1)
+
+
+def test_the_even_exit_toggles_two_buffers_even_when_three_rotate():
+    states = installed(3, TDMPlusLdsBuf=1)
+    cursor = Recorder.LdsCursor(states)
+    cursor.swap("write")
+    cursor.swap("write")
+    assert states.ldsWriteTokenIdx == 2
+    cursor.toggleWrite()
+    assert states.ldsWriteTokenIdx == 0
+
+
+def test_the_tail_loop_starts_every_cursor_at_buffer_zero(dcp):
+    states = installed()
+    cursor = Recorder.LdsCursor(states)
+    for role in ("read", "tensor", "write", "dtl"):
+        cursor.swap(role)
+    cursor.lockRead()
+    cursor.resetForTailLoop()
+    assert (states.ldsReadTokenIdx, states.ldsTensorTokenIdx, states.ldsWriteTokenIdx,
+            states.ldsDirectToLDSTokenIdx) == (0, 0, 0, 0)
+    assert (states.ldsReadTokenIdxA, states.ldsTensorTokenIdxA) == (0, 0)
+    assert states.lockLdsReadTokenSwap
+    assert cursor.tailBarrierTokens(kernel()) == [0, 1, 2]
+
+
+def test_the_back_edge_advances_three_buffers_by_the_loop_copies():
+    states = installed(3, TDMPlusLdsBuf=1)
+    cursor = Recorder.LdsCursor(states)
+    assert cursor.backEdgeMap() == {0: 1, 8: 9, 1: 2, 9: 10, 2: 0, 10: 8}
+    states.unrollLoopCopies = 2
+    assert cursor.backEdgeMap()[0] == 2
+    assert Recorder.LdsCursor(installed()).backEdgeMap() == {}
+
+
+def _ds_read():
+    return DSLoadB64(dst=vgpr(0, 2), src=vgpr(2), ds=DSModifiers(offset=0), comment="")
+
+
+def test_entry_points_tag_the_lds_instructions_and_barriers_they_are_given():
+    states = installed()
+    recorder = Recorder.GirFrameRecorder(states)
+    module = Module("epilogue")
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    module.add(store)
+    module.add(SNop(0, ""))
+    assert recorder.ldsAccess(module, Recorder.EPILOGUE_LDS, Recorder.WRITE, [0]) is module
+    assert list(store.getMemToken().tokens) == [0]
+    barrier = SBarrier(comment="")
+    recorder.barrier(barrier, [0, 1])
+    assert list(barrier.getMemToken().tokens) == [0, 1]
+    comp = types.SimpleNamespace(mem_token=None)
+    assert recorder.tdmIssue(comp, Recorder.operand("A"), [0]) == [0]
+    assert recorder.tdmIssue(comp, Recorder.operand("A"), [0], girTokens=(5,)) == [5]
+
+
+def test_a_storage_whose_cursors_leave_no_choice_takes_its_one_token():
+    states = installed(_SeparateEpilogueLds=True)
+    recorder = Recorder.GirFrameRecorder(states)
+    Recorder.LdsCursor(states).swap("write")
+    assert recorder.storages.only(Recorder.LOCAL_WRITES, Recorder.WRITE) == [1]
+    assert [recorder.storages.only(storage, Recorder.READ)
+            for storage in (Recorder.EPILOGUE_LDS, Recorder.MAILBOX_LDS, Recorder.STAGED_TILE_LDS,
+                            Recorder.STORE_REMAP_LDS)] == [[7], [0], [0], [0]]
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(store, Recorder.operand("A"), Recorder.WRITE)
+    assert list(store.getMemToken().tokens) == [1]
+    barrier = SBarrier(comment="")
+    recorder.barrier(barrier, storage=Recorder.EPILOGUE_LDS)
+    assert list(barrier.getMemToken().tokens) == [7]
+    assert recorder.tdmStore(types.SimpleNamespace(mem_token=None)).mem_token == [0]
+
+
+def test_a_read_of_an_operand_or_a_barrier_of_no_storage_names_its_tokens():
+    recorder = Recorder.GirFrameRecorder(installed())
+    with pytest.raises(Recorder.GirFrameCheckError, match="names its tokens"):
+        recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ)
+    with pytest.raises(Recorder.GirFrameCheckError, match="must name its tokens"):
+        recorder.barrier(SBarrier(comment=""))
+
+
+def test_the_storage_check_refuses_a_token_its_storage_cannot_carry(check):
+    states = installed(_SeparateEpilogueLds=True)
+    recorder = Recorder.GirFrameRecorder(states)
+    recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    recorder.ldsAccess(_ds_read(), Recorder.EPILOGUE_LDS, Recorder.READ, [7])
+    with pytest.raises(Recorder.GirFrameCheckError, match="epilogue"):
+        recorder.ldsAccess(_ds_read(), Recorder.EPILOGUE_LDS, Recorder.READ, [0])
+    Recorder.LdsCursor(states).swap("read")
+    with pytest.raises(Recorder.GirFrameCheckError, match="read"):
+        recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    with pytest.raises(Recorder.GirFrameCheckError, match="name no LDS storage"):
+        recorder.barrier(SBarrier(comment=""), [12])
+
+
+def test_the_check_accepts_a_fill_of_the_collapsed_buffer_under_the_dcp_gate(check, dcp):
+    states = installed()
+    recorder = Recorder.GirFrameRecorder(states)
+    comp = types.SimpleNamespace(mem_token=None)
+    for tc in ("A", "MXSA", "B"):
+        recorder.tdmIssue(comp, Recorder.operand(tc), [0])
+    recorder.tdmIssue(comp, Recorder.operand("A"), [0, 2])
+    recorder.ldsAccess(_ds_read(), Recorder.operand("B"), Recorder.READ, [2])
+    with pytest.raises(Recorder.GirFrameCheckError):
+        recorder.ldsAccess(_ds_read(), Recorder.operand("B"), Recorder.READ, [3])
+
+
+def recorded(**overrides):
+    """A recorder whose kernel is described to StinkyTofu, inside the analysed region."""
+    states = installed(**overrides)
+    states.kernel.update(NumThreads=256, WavefrontSize=32, ProblemType={})
+    states.girRecording = True
+    recorder = Recorder.GirFrameRecorder(states)
+    recorder.beginRegion()
+    return states, recorder
+
+
+def test_an_access_that_names_no_storage_is_refused_inside_the_region():
+    """The LDS no-op atomics name no storage. Each is emitted before the persistent loop, in the
+    tile handoff, in the work-item mailbox or in the epilogue, all outside the region StinkyTofu
+    analyses; one inside it could not be described."""
+    _, recorder = recorded()
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    with pytest.raises(Recorder.GirFrameCheckError, match="names no storage"):
+        recorder.ldsAccess(store, None, Recorder.WRITE, [0])
+    recorder.endRegion()
+    assert recorder.ldsAccess(store, None, Recorder.WRITE, [0]).getGirActionData() is None
+
+
+def test_a_kernel_outside_observe_or_the_recorded_families_gets_no_action_data():
+    states = installed()
+    assert not states.girRecording and states.girActions == {}
+    recorder = Recorder.GirFrameRecorder(states)
+    recorder.beginRegion()
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    assert read.getGirActionData() is None and states.girActions == {}
+
+
+def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_operand():
+    states, recorder = recorded()
+    Recorder.LdsCursor(states).swap("read")
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("B"), Recorder.READ, [1])
+    data = read.getGirActionData()
+    assert (data["action_id"], data["anchor_action"], data["kind"]) == (0, 0, 1)
+    assert [(a["operand"], a["absolute"], a["is_write"], a["ring"], a["cross_agent"])
+            for a in data["accesses"]] == [(1, 1, False, 2, True)]
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(store, Recorder.EPILOGUE_LDS, Recorder.WRITE)
+    assert [(a["operand"], a["absolute"], a["is_write"]) for a in store.getGirActionData()["accesses"]] \
+        == [(0, 0, True), (1, 0, True)]
+    assert states.girActions == {0: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
+                                 1: Recorder.ActionRecord(Recorder.ACCESS, "write", False)}
+
+
+def test_only_the_reads_of_a_storage_that_does_not_rotate_reach_across_waves():
+    """Each wave writes its own part of the epilogue scratch, so two writes never conflict across
+    waves; a read may take another wave's part. An operand's buffers rotate whole."""
+    _, recorder = recorded()
+    cross = {}
+    for role, inst in ((Recorder.WRITE, DSStoreB32(dstAddr=vgpr(4), src=vgpr(5),
+                                                    ds=DSModifiers(offset=0), comment="")),
+                       (Recorder.READ, _ds_read())):
+        recorder.ldsAccess(inst, Recorder.EPILOGUE_LDS, role)
+        cross[role] = {a["cross_agent"] for a in inst.getGirActionData()["accesses"]}
+    write = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(write, Recorder.operand("A"), Recorder.WRITE)
+    assert cross == {Recorder.WRITE: {False}, Recorder.READ: {True}}
+    assert {a["cross_agent"] for a in write.getGirActionData()["accesses"]} == {True}
+
+
+def test_an_access_naming_no_tokens_keeps_none_and_a_permute_describes_no_access():
+    states, recorder = recorded()
+    read, permute = _ds_read(), DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2))
+    unnamed = Module("unnamed")
+    unnamed.add(read)
+    unnamed.add(permute)
+    recorder.ldsAccess(unnamed, Recorder.EPILOGUE_LDS, Recorder.READ, ())
+    assert read.getMemToken() is None and read.getGirActionData()["accesses"] == []
+    assert permute.getMemToken() is None and permute.getGirActionData() is None
+    permute = DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2))
+    recorder.ldsAccess(permute, Recorder.EPILOGUE_LDS, Recorder.READ)
+    assert list(permute.getMemToken().tokens) == [0] and permute.getGirActionData() is None
+
+
+def test_the_tdm_components_carry_the_action_data_of_their_next_issue():
+    states, recorder = recorded()
+    comp = types.SimpleNamespace(mem_token=None, gir_action=None)
+    recorder.tdmIssue(comp, Recorder.operand("A"), [0])
+    assert comp.gir_action.kind == "Tensor"
+    assert [(a["operand"], a["absolute"], a["is_write"]) for a in comp.gir_action.accesses] \
+        == [(0, 0, True)]
+    recorder.tdmIssue(comp, Recorder.operand("A"), [0], girTokens=(3,))
+    assert comp.gir_action is None
+    store = recorder.tdmStore(types.SimpleNamespace(mem_token=None))
+    assert store.gir_load.kind == "Tensor" and store.gir_store.kind == "Other"
+    assert states.girActions[store.gir_store.action] == Recorder.ActionRecord(Recorder.OTHER)
+
+
+def test_a_swap_marks_its_instructions_and_names_the_operands_it_moves(monkeypatch):
+    states, recorder = recorded()
+    module = Module("swap")
+    module.add(SNop(0, ""))
+    module.add(SNop(0, ""))
+    recorder.swap(module, "B", Recorder.READ_STREAM)
+    assert {inst.getGirActionData()["action_id"] for inst in module.flatitems()} == {0}
+    assert states.girActions[0] == Recorder.ActionRecord(Recorder.SWAP, "read", True, ("B",))
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda k: (("A", "MXSA"),))
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda k: ("MXSB",))
+    assert Recorder.setMembers(states.kernel, "A") == ("A", "MXSA")
+    assert Recorder.setMembers(states.kernel, "MXSB") == ("MXSB",)
+    recorder.swap(Module("internal swap"), "A", Recorder.TENSOR_STREAM)
+    assert list(states.girActions) == [0]
+
+
+def test_a_rebuild_marks_its_tdm_address_writes_and_keeps_a_buffer_of_two_only(monkeypatch):
+    """A PAP descriptor refresh writes the base address of each set and adds the buffer it was in
+    back; the reset that follows the prefetch writes the base alone."""
+    states, recorder = recorded()
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda k: (("A", "B"),))
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda k: ())
+    base = SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment="")
+    pitch = SMovB32(dst=sgpr("tdmAGroup1+2"), src=0, comment="")
+    bank = SAddU32(dst=sgpr("tdmAGroup0+1"), src0=sgpr("tdmAGroup0+1"), src1=sgpr(9), comment="")
+    refresh = Module("refresh")
+    for inst in (base, pitch, bank):
+        refresh.add(inst)
+    recorder.rebuild(refresh, keeps=True)
+    assert [None if inst.getGirActionData() is None else inst.getGirActionData()["action_id"]
+            for inst in (base, pitch, bank)] == [0, None, 0]
+    assert states.girActions[0] == Recorder.ActionRecord(Recorder.REBUILD, "tensor", members=("A", "B"))
+    recorder.rebuild(SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment=""), keeps=False)
+    assert states.girActions[1].kind == Recorder.RESET
+    states.numLDSBlk = 3
+    with pytest.raises(Recorder.GirFrameCheckError, match="one of two LDS buffers"):
+        recorder.rebuild(SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment=""), keeps=True)
+
+
+def test_nothing_is_described_outside_the_region_and_a_snapshot_restores_the_records():
+    states, recorder = recorded()
+    recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    snapshot = copy.deepcopy(states.__dict__)
+    recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    states.__dict__.clear()
+    states.__dict__.update(copy.deepcopy(snapshot))
+    assert states.girNextAction == 1 and list(states.girActions) == [0]
+    recorder.endRegion()
+    assert recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0]) \
+        .getGirActionData() is None
+
+
+def test_the_check_is_off_unless_asked_for(monkeypatch):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameCheck", False)
+    monkeypatch.delenv("TENSILELITE_GIR_FRAME_CHECK", raising=False)
+    recorder = Recorder.GirFrameRecorder(installed())
+    recorder.ldsAccess(_ds_read(), Recorder.EPILOGUE_LDS, Recorder.READ, [3])
+    monkeypatch.setenv("TENSILELITE_GIR_FRAME_CHECK", "1")
+    with pytest.raises(Recorder.GirFrameCheckError):
+        recorder.ldsAccess(_ds_read(), Recorder.EPILOGUE_LDS, Recorder.READ, [3])
+
+
+def test_the_token_strip_clears_every_instruction_of_nested_modules():
+    inner = Module("inner")
+    insts = [SNop(0, ""), SNop(1, ""), SNop(2, "")]
+    for inst in insts:
+        inst.setMemToken(MemTokenData([1]))
+    inner.add(insts[1])
+    inner.add(TextBlock("// comment\n"))
+    outer = Module("outer")
+    outer.add(insts[0])
+    outer.add(inner)
+    outer.add(insts[2])
+    assert Recorder.dropTokens(outer) == 3
+    assert [inst.getMemToken() for inst in insts] == [None] * 3
+
+
+def test_a_token_the_strip_cannot_clear_is_refused():
+    holder = types.SimpleNamespace(getMemToken=lambda: MemTokenData([0]))
+    with pytest.raises(Recorder.GirFrameCheckError, match="cannot clear"):
+        Recorder.dropTokens(types.SimpleNamespace(flatitems=lambda: [holder]))

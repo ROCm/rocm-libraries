@@ -367,7 +367,7 @@ def test_tdm_descriptor_refuses_a_tile_the_16_bit_field_cannot_hold():
   """tile_dim0 and tile_dim1 are 16-bit and a tile_dim0 of 0 makes the transfer a NOP, so the descriptor builder
   refuses such a tile instead of masking it into another one."""
   from tensilelite.Components.TensorDataMover import TensorDataMoverStore
-  tdm = TensorDataMoverStore([0])
+  tdm = TensorDataMoverStore()
   for setter in (tdm.setTensorTile0, tdm.setTensorTile1):
     for tile in (0, TDM_TILE_DIM_MAX + 1):
       with pytest.raises(AssertionError):
@@ -1336,10 +1336,9 @@ def _nextLine(lines, start, prefixes):
 def test_staged_tile_token():
   """The staged tile's LDS accesses carry the token of the main-loop buffer it lies over, not the epilogue's."""
   from types import SimpleNamespace
-  from tensilelite.Components.TDMStoreInst import _stagedTileToken
-  states = SimpleNamespace(memTokenLdsBuffer0=0, memTokenEpilogue=7)
-  gwb = SimpleNamespace(kernel={}, parentWriter=SimpleNamespace(states=states))
-  assert _stagedTileToken(gwb) == 0
+  from tensilelite.Components.GirFrame.Recorder import DRAIN, READ, STAGED_TILE_LDS, WRITE, LdsStorageMap
+  storages = LdsStorageMap(SimpleNamespace(memTokenLdsBuffer0=0, memTokenEpilogue=7))
+  assert [storages.only(STAGED_TILE_LDS, role) for role in (READ, WRITE, DRAIN)] == [[0], [0], [0]]
 
 
 _DATA_PARALLEL = {"StreamK": 3, "StreamKForceDPOnly": 1}
@@ -2179,7 +2178,7 @@ def test_store_descriptor_writes_only_its_live_words(gp_gfx1250, gfx1250_iim, nu
   dim0, dim1, stride, tile0, tile1 = 0x12345, 0x6789A, 0xBCDEF, 256, 64
   words = {i: 0xFFFFFFFF for i in [*range(g0, g0 + 4), *range(g1, g1 + 8), tmp]}
   words.update({sDim0: dim0, sDim1: dim1, sStride: stride})
-  tdm = TensorDataMoverStore([0])
+  tdm = TensorDataMoverStore()
   init = tdm.initOperands(g0, g1)
   cleared = {g1 + i for i in (0, 1, 2, 3, 4, 7)}
   assert _sgprWrites(init, words) == {g0} | cleared and len(_instructions(init)) == 1 + len(cleared)
@@ -2555,7 +2554,7 @@ def test_noop_atomic_fences_only_where_stinkytofu_schedules(gfx1250_iim):
   # The exec register is spelled for rocisa's active kernel, which an earlier test may have left at any target.
   with preserve_rocisa_kernel_state():
     rocIsa.getInstance().setKernel((12, 5, 0), 32)
-    text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, [0], "test", fences)) for fences in (False, True)}
+    text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, "test", fences)) for fences in (False, True)}
   assert text[True].count("scheduling_fence") == 4 and "scheduling_fence" not in text[False]
   for fences in (False, True):
     lines = [_code(line) for line in text[fences].splitlines() if _code(line) and _code(line) != "scheduling_fence"]

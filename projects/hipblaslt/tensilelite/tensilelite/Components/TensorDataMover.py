@@ -2,12 +2,13 @@ from ..Component import TensorDataMover
 from ..Common.DataType import DataType
 from ..Common import INDEX_CHARS
 from .TDMFuse import tdmWaveComponents
+from .GirFrame.Recorder import attachTokens
 from typing import Mapping, Optional
 from rocisa.code import Module, Label
 from rocisa.instruction import SMovB32, SMovB64, SOrB32, SAndB32, SLShiftLeftB32, \
     SLShiftRightB32, SAddU32, SAddCU32, SMulI32, SBranch, SCBranchSCC1, SCSelectB32, TensorLoadToLds, \
     TensorStoreFromLds, VReadfirstlaneB32, SSubU32
-from rocisa.container import sgpr, vgpr, RegisterContainer, ContinuousRegister, MemTokenData, TENSORModifiers
+from rocisa.container import sgpr, vgpr, RegisterContainer, ContinuousRegister, TENSORModifiers
 from rocisa.functions import scalarMultiply64Bpe
 from math import log2, ceil, prod
 from ..Common.MxScaleLayout import mxFreeTile, mulScaleRows, mxTdmMSplitStride, mxTdmTileM, mxSegmentSplit
@@ -22,10 +23,10 @@ class TensorDataMoverLoad(TensorDataMover):
     GROUP1_NUM_SGPR = 8
     GROUP2_NUM_SGPR = 4
     GROUP3_NUM_SGPR = 4
+    #: The tokens the next load carries, and the GIR action data when the recorder describes it;
+    #: only the GIR frame recorder (`tdmIssue`) names them.
     mem_token = None
-
-    def setMemToken(self, mem_token: list[int]):
-        self.mem_token = mem_token
+    gir_action = None
 
     def __call__(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping):
         pass
@@ -409,7 +410,7 @@ class TensorDataMoverLoad(TensorDataMover):
                                               None, None, comment=comment, tensor=tensor)
 
         if self.mem_token is not None:
-            tensorLoadToLds.setMemToken(MemTokenData(self.mem_token))
+            attachTokens(tensorLoadToLds, self.mem_token, self.gir_action)
 
         mod.add(tensorLoadToLds)
         return mod
@@ -741,13 +742,14 @@ class TensorDataMoverStore:
     units: elements, except complex double, whose element is two 8-byte units.
     A store drops the elements outside tensor_dim0/tensor_dim1 and a load writes zeros for them, which is what clamps
     an edge tile and keeps the pad rows of _TDMStoreLdsPad out of D.
-    mem_token is the LDS memory token of the tile the instruction reads or writes.
+    mem_token is the LDS memory token of the tile the instruction reads or writes, and gir_load and gir_store the GIR
+    action data of its loads and stores; the GIR frame recorder (`tdmStore`) names them.
     """
     GROUP0_NUM_SGPR = 4
     GROUP1_NUM_SGPR = 8
-
-    def __init__(self, mem_token: list[int]):
-        self.mem_token = mem_token
+    mem_token = None
+    gir_load = None
+    gir_store = None
 
     @staticmethod
     def _sg(base: int | str, off: int = 0):
@@ -834,7 +836,7 @@ class TensorDataMoverStore:
         mod = Module("tensor store")
         tensorStore = TensorStoreFromLds(sgpr(group0, self.GROUP0_NUM_SGPR), sgpr(group1, self.GROUP1_NUM_SGPR),
                                          None, None, comment=self._syncComment(), tensor=tensor)
-        tensorStore.setMemToken(MemTokenData(self.mem_token))
+        attachTokens(tensorStore, self.mem_token, self.gir_store)
         mod.add(tensorStore)
         return mod
 
@@ -843,6 +845,6 @@ class TensorDataMoverStore:
         mod = Module("tensor load")
         tensorLoad = TensorLoadToLds(sgpr(group0, self.GROUP0_NUM_SGPR), sgpr(group1, self.GROUP1_NUM_SGPR),
                                      None, None, comment=self._syncComment(), tensor=tensor)
-        tensorLoad.setMemToken(MemTokenData(self.mem_token))
+        attachTokens(tensorLoad, self.mem_token, self.gir_load)
         mod.add(tensorLoad)
         return mod

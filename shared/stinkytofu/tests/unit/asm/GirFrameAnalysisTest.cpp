@@ -5,12 +5,19 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+
 #include "TestHelpers.hpp"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/transforms/asm/GirFencePlacementPass.hpp"
 #include "stinkytofu/transforms/asm/GirFrameContractImportPass.hpp"
+#include "stinkytofu/transforms/asm/GirFrameCoverageDumpPass.hpp"
+#include "stinkytofu/transforms/asm/GirFrameEdgeCheckPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyBuildImplicitDependencyPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyDAGSchedulerPass.hpp"
 #include "stinkytofu/transforms/asm/StinkyWaitCntInsertionPass.hpp"
@@ -2206,6 +2213,104 @@ TEST(GirFrameAnalysisTest, ContractImportPassPutsTheModuleContractOnTheFunction)
     EXPECT_EQ(imported->generations.at(0).ring, 2);
 }
 
+// Observe runs on kernels whose producer may not author a contract yet: a missing contract and a
+// contract no instruction is tagged for are warnings, and only a handed-over contract is installed.
+TEST(GirFrameAnalysisTest, ObserveImportWarnsInsteadOfAborting) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Observe);
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+
+    StinkyAsmModule without("observe_without", {12, 5, 0}, options);
+    Function bare("bare");
+    setFunctionArch(bare, GfxArchID::Gfx1250);
+    bare.createBasicBlock("entry");
+    createGirFrameContractImportPass(without)->run(bare, context, analyses);
+    EXPECT_FALSE(hasGirFrameContract(bare));
+
+    StinkyAsmModule untagged("observe_untagged", {12, 5, 0}, options);
+    untagged.setGirFrameContract(declareGirFrameContract(GirFrameContract{}));
+    Function function("untagged");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    function.createBasicBlock("entry");
+    createGirFrameContractImportPass(untagged)->run(function, context, analyses);
+    EXPECT_TRUE(hasGirFrameContract(function));
+}
+
+TEST(GirFrameAnalysisDeathTest, OwnImportWithoutAContractIsFatal) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = static_cast<int>(GirFrameMode::Own);
+    StinkyAsmModule module("own_without", {12, 5, 0}, options);
+    Function function("bare");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    function.createBasicBlock("entry");
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH(createGirFrameContractImportPass(module)->run(function, context, analyses),
+                 "carries no frame contract");
+}
+
+TEST(GirFrameAnalysisDeathTest, AModeOutsideTheEnumIsFatal) {
+    StinkyAsmModule::ModuleOptions options{};
+    options.GirFrameMode = 3;
+    EXPECT_DEATH((void)options.girFrameMode(), "GirFrameMode must be 0");
+}
+
+// A handed-over contract with no record at all is still a contract: accesses that are all absolute
+// need no generation, and their hazards are found without one.
+TEST(GirFrameAnalysisTest, AContractWithoutRecordsOrdersAbsoluteAccesses) {
+    const auto declared = declareGirFrameContract(GirFrameContract{});
+    EXPECT_TRUE(declared->loaded);
+
+    Function function("absolute");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    StinkyInstruction* copy = createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8);
+    copy->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 1, -1, 0, 0, false}}});
+    StinkyInstruction* read = createDsReadB128InBlock(entry, GfxArchID::Gfx1250, 0, 20);
+    read->addModifier<GirActionData>(
+        GirActionData{1, 0, GirActionKind::Ds, {GirAccessData{false, 0, 1, -1, 0, 0, false}}});
+    function.setStructMetaData<GirFrameContract>(kGirFrameContractKey, declared);
+
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_FALSE(analyses.getResult<GirFrameAnalysis>(function).empty());
+    const auto& hazards = analyses.getResult<GirFrameHazardAnalysis>(function);
+    EXPECT_TRUE(std::any_of(hazards.hazards.begin(), hazards.hazards.end(),
+                            [&](const GirFrameHazard& hazard) {
+                                return hazard.kind == GirHazardKind::RAW &&
+                                       hazard.producer == copy && hazard.consumer == read;
+                            }));
+}
+
+// Observe removes the contract before anything that reads one runs: afterwards the function reads
+// as one that never had a contract, whichever way it carried it.
+TEST(GirFrameAnalysisTest, DropPassLeavesAFunctionWithoutAContract) {
+    Function function("dropped");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(loop, loop);
+    StinkyInstruction* read = createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20);
+    read->addModifier<GirActionData>(
+        GirActionData{0, 0, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, false}}});
+    function.setStringMetaData(kGirFrameContractKey, kRingTwoContract);
+
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_FALSE(analyses.getResult<GirFrameAnalysis>(function).empty());
+
+    function.setStructMetaData<GirFrameContract>(kGirFrameContractKey,
+                                                 declareGirFrameContract(GirFrameContract{}));
+    analyses.invalidate(function,
+                        createGirFrameContractDropPass()->run(function, context, analyses));
+    EXPECT_FALSE(hasGirFrameContract(function));
+    EXPECT_TRUE(analyses.getResult<GirFrameAnalysis>(function).empty());
+}
+
 // The contract is machine-written, so anything it does not say exactly is an authoring mistake.
 // Each of these used to parse into a contract that quietly said something else.
 TEST(GirFrameAnalysisTest, ContractParserRejectsWhatItCannotMeanExactly) {
@@ -2245,6 +2350,113 @@ TEST(GirFrameAnalysisTest, ContractParserRejectsWhatItCannotMeanExactly) {
         rejected("gir-frame-contract\ngen 0  ring=2 entry=0\n"
                  "incoming  dst=1 src=1 gen=0 value=1 relative\n"));
     EXPECT_TRUE(rejected("gir-frame-contract\ngen 0 7  ring=2 entry=0\n"));
+
+    // An edge states both anchors and whether it crosses a back edge, nothing else.
+    EXPECT_TRUE(accepted("gir-frame-contract\nedge src=0 dst=1 back=0\nedge src=1 dst=1 back=1\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1 back=2\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge src=0 dst=1 back=0 gen=0\n"));
+    EXPECT_TRUE(rejected("gir-frame-contract\nedge 3 src=0 dst=1 back=0\n"));
+}
+
+namespace {
+// entry (action 0) enters a ring-2 loop (anchor 1) that branches back to itself.
+Function& buildEnteredLoop(Function& function, const char* contract) {
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(entry, loop);
+    function.addEdge(loop, loop);
+    createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, false}}});
+    createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, false}}});
+    function.setStringMetaData(kGirFrameContractKey, contract);
+    return function;
+}
+
+constexpr const char* kEnteredLoopFrames =
+    "gir-frame-contract\n"
+    "gen 0  ring=2 entry=0\n"
+    "incoming  dst=1 src=0 gen=0 value=0\n"
+    "incoming  dst=1 src=1 gen=0 value=1 relative=1\n";
+}  // namespace
+
+// The transitions are the physical CFG's anchor pairs; with every one declared, the check passes,
+// and a contract that states no edge at all is not checked.
+TEST(GirFrameAnalysisTest, EdgeCheckAcceptsDeclaredTransitions) {
+    const std::string declared = std::string(kEnteredLoopFrames) +
+                                 "edge src=0 dst=1 back=0\n"
+                                 "edge src=1 dst=1 back=1\n";
+    for (const std::string& contract : {declared, std::string(kEnteredLoopFrames)}) {
+        Function function("entered_loop");
+        buildEnteredLoop(function, contract.c_str());
+        PassContext context;
+        AnalysisManager analyses;
+        registerAllAnalyses(analyses);
+        const auto transitions =
+            girAnchorTransitions(function, analyses.getResult<GirFrameAnalysis>(function));
+        EXPECT_EQ(transitions, (std::set<GirAnchorTransition>{
+                                   {girInternalActionId(0), girInternalActionId(1), false},
+                                   {girInternalActionId(1), girInternalActionId(1), true}}));
+        createGirFrameEdgeCheckPass()->run(function, context, analyses);
+    }
+}
+
+TEST(GirFrameAnalysisDeathTest, AnUndeclaredAnchorTransitionIsFatal) {
+    const std::string contract = std::string(kEnteredLoopFrames) + "edge src=0 dst=1 back=0\n";
+    Function function("missing_back_edge");
+    buildEnteredLoop(function, contract.c_str());
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    EXPECT_DEATH(createGirFrameEdgeCheckPass()->run(function, context, analyses),
+                 "does not declare: 1->1 \\(back edge\\)");
+}
+
+// The coverage dump only reads the frame analysis: it writes an uncovered cross-agent hazard
+// down, keeps every instruction, and records no fence coverage for a later pass to trust.
+TEST(GirFrameAnalysisTest, CoverageDumpStatesAnUncoveredHazardAndChangesNothing) {
+    Function function("coverage");
+    setFunctionArch(function, GfxArchID::Gfx1250);
+    setFunctionNumWaves(function, 2);
+    BasicBlock* entry = function.createBasicBlock("entry");
+    BasicBlock* loop = function.createBasicBlock("loop");
+    function.addEdge(entry, loop);
+    function.addEdge(loop, loop);
+    createTensorLoadInBlock(entry, GfxArchID::Gfx1250, 0, 8)
+        ->addModifier<GirActionData>(GirActionData{
+            0, 0, GirActionKind::Tensor, {GirAccessData{true, 0, 2, -1, 0, 0, true}}});
+    createDsReadB128InBlock(loop, GfxArchID::Gfx1250, 0, 20)
+        ->addModifier<GirActionData>(
+            GirActionData{1, 1, GirActionKind::Ds, {GirAccessData{false, 0, 2, 0, 0, -1, true}}});
+    function.setStringMetaData(kGirFrameContractKey, kEnteredLoopFrames);
+    const auto instructions = [&function] {
+        size_t count = 0;
+        for (BasicBlock& block : function) count += block.size();
+        return count;
+    };
+    const size_t before = instructions();
+
+    const std::string path = ::testing::TempDir() + "gir_frame_coverage_dump.gfd";
+    std::remove(path.c_str());
+    PassContext context;
+    AnalysisManager analyses;
+    registerAllAnalyses(analyses);
+    createGirFrameCoverageDumpPass(path)->run(function, context, analyses);
+
+    std::ifstream dump(path);
+    const std::string text((std::istreambuf_iterator<char>(dump)),
+                           std::istreambuf_iterator<char>());
+    EXPECT_NE(text.find("coverage kind=RAW prod=0 cons=1 gap=1 storage=0 paths=1 unfenced=1 "
+                        "fences=-"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("raw-fence at=loop:0 tensor=1 action=1"), std::string::npos) << text;
+    EXPECT_EQ(instructions(), before);
+    EXPECT_EQ(function.getStructMetaData<GirFenceCoverage>(kGirFenceCoverageKey), nullptr);
 }
 
 // Lowering may split ONE GIR block across several asm blocks -- a conditionally-issued movement

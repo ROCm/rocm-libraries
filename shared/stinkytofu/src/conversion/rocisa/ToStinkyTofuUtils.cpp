@@ -2151,7 +2151,7 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             return module_->getPluginDataI64(key, defaultVal);
         }
         void setGirFrameContract(const GirFrameContract& contract) {
-            module_->setGirFrameContract(std::make_shared<const GirFrameContract>(contract));
+            module_->setGirFrameContract(declareGirFrameContract(contract));
         }
 
         void setPluginDataStr(const std::string& key, const std::string& value) {
@@ -2203,7 +2203,14 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
                 c.requires_.push_back(GirFrameRequiresSpec{dst, src, gen, values});
                 c.loaded = true;
             },
-            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"));
+            nb::arg("dst"), nb::arg("src"), nb::arg("gen"), nb::arg("values"))
+        .def(
+            "addEdge",
+            [](GirFrameContract& c, uint64_t src, uint64_t dst, bool back) {
+                c.cfgEdges.push_back(GirFrameEdgeSpec{src, dst, back});
+                c.loaded = true;
+            },
+            nb::arg("src"), nb::arg("dst"), nb::arg("back"));
 
     // Bind CloneSpec so Python can construct entries for ModuleOptions::CloneList.
     // Used by Tensile to declare per-kernel region-clone jobs (e.g. InitCIterWmma).

@@ -31,7 +31,7 @@ from rocisa.code import KernelBody, Label, Macro, Module, RegSet, SrdUpperValue,
 from rocisa.container import DSModifiers, SDWAModifiers, VOP3PModifiers, \
                       MUBUFModifiers, SMEMModifiers, EXEC, EXECLO, EXECHI, VCC, RegisterContainer, \
                       DPPModifiers, vgpr, sgpr, accvgpr, mgpr, ContinuousRegister, \
-                      HWRegContainer, GLOBALModifiers, MemTokenData
+                      HWRegContainer, GLOBALModifiers
 from .ir import SGetPositivePCOffset, SLongBranch, SLongBranchPositive, SCLongBranchScc0, SCLongBranchScc1, SCLongBranchVccnz, \
                         SMulInt64to32, VCvtBF16toFP32, SBfeU32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUInt32CeilDivideAndRemainder, \
@@ -91,6 +91,8 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
+from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
+                                           TENSOR_STREAM, WRITE, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
@@ -11560,7 +11562,8 @@ class KernelWriterAssembly(KernelWriter):
             module.add(self._wait(
                 kernel, tPA, tPB, 0, -1, -1,
                 "wait for single-loop PGR TDM loads"))
-            module.add(self._pgrEscapeBarrier(kernel, "single-loop PGR bypass sync"))
+            module.add(self._scaffoldOwnedSync(
+                kernel, "single-loop PGR bypass sync", skipForceWaitcnt0=True))
             module.add(SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1"))
             module.add(continueLabel)
           else:
@@ -11609,7 +11612,7 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SCBranchSCC0(labelName=continueLabel.getLabelName(), \
                     comment="enter Loop%s, skip loop-skip PGR synchronization"%loopChar))
           module.add(self._wait(kernel, tPA, tPB, 0, -1, -1, "wait for prefetched PGR TDM loads"))
-          module.add(self._pgrEscapeBarrier(kernel, "loop-skip PGR bypass sync"))
+          module.add(self._scaffoldOwnedSync(kernel, "loop-skip PGR bypass sync", skipForceWaitcnt0=True))
           module.add(SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar))
           module.add(continueLabel)
         else:
@@ -11933,8 +11936,7 @@ class KernelWriterAssembly(KernelWriter):
               evenIterCode.add(self.localWriteSwapOffsets(kernel, True, tPB["MX"]))
             evenIterCode.add(self.localWriteSwapOffsets(kernel, True, tPB))
             #swap local write memory token
-            self.states.ldsWriteTokenIdx = \
-              self.states.memTokenLdsBuffer1 if self.states.ldsWriteTokenIdx == self.states.memTokenLdsBuffer0 else self.states.memTokenLdsBuffer0
+            recorderOf(self).cursor.toggleWrite()
 
         # generate even, odd exit code
         # not oddLabel case, order is even -> odd
@@ -15645,8 +15647,9 @@ class KernelWriterAssembly(KernelWriter):
   # Global Read: Do It A/B
   ##############################################################################
   def globalReadDo(self, kernel, mode, tP, unrollLoopIdx=-1, g2lBufIdx=0, \
-                   doTailOpt = 0, optParams = None, tPM = None, girMemToken = None):
+                   doTailOpt = 0, optParams = None, tPM = None, girTokens = None):
     tc = tP["tensorChar"]
+    recorder = recorderOf(self)
     problemType = self.states.kernel["ProblemType"]
     numWaves: int = kernel["NumWaves"]
     imod = StructuredModule("globalReadDo%s_%u"%(tc,mode))
@@ -15678,14 +15681,13 @@ class KernelWriterAssembly(KernelWriter):
       # The scaffold's own choice below reads a mutable parity field and a split table, which
       # cannot express a ring deeper than two or say which half a fused movement lands in; GIR
       # names the buffer `(unit, region, generation)` and hands the ids in.
-      if girMemToken is not None:
-        comp.setMemToken([int(t) for t in girMemToken])
-      elif self.states.dcpTokenGate:
-        comp.setMemToken(self._dcpTdmIssueTokens(kernel, "A"))
+      if self.states.dcpTokenGate:
+        tokens = self._dcpTdmIssueTokens(kernel, "A")
       elif useSplitTokens:
-        comp.setMemToken([self.states.memTokenLdsSplit[tdmParity][0]])
+        tokens = [self.states.memTokenLdsSplit[tdmParity][0]]
       else:
-        comp.setMemToken([self.states.ldsTensorTokenIdx])
+        tokens = [self.states.ldsTensorTokenIdx]
+      recorder.tdmIssue(comp, operand("A"), tokens, girTokens=girTokens)
       if self.states.inTailLoop and not kernel["1LDSBuffer"] and isPersistent(kernel):
         ldsAddrSgprName = comp.getLdsAddrSgprName("tdmAGroup0")
         if self.isPrefetchAcrossPersistentEnabled(kernel):
@@ -15755,8 +15757,8 @@ class KernelWriterAssembly(KernelWriter):
             if needIterCount:
               self._emitTdmSplitIterCount(imod.middle, kernel, splitIterConsts, group2,
                                           h1, sIter)
-            comp.setMemToken([int(t) for t in girMemToken] if girMemToken is not None
-                             else [self.states.memTokenLdsSplit[tdmParity][1]])
+            recorder.tdmIssue(comp, operand("A"), [self.states.memTokenLdsSplit[tdmParity][1]],
+                              girTokens=girTokens)
             tdmMaskShortMembers(self, imod.middle, kernel, tc, 1, False)
             if self.tdmIssuesOwnLoad(kernel, "A") and not rapTdmDead:
               imod.middle.add(comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
@@ -15767,8 +15769,8 @@ class KernelWriterAssembly(KernelWriter):
               self._emitTdmSplitIterCount(imod.middle, kernel, splitIterConsts, group2,
                                           h0, sIter)
         else:
-          comp.setMemToken([int(t) for t in girMemToken] if girMemToken is not None
-                           else [self.states.memTokenLdsSplit[tdmParity][1]])
+          recorder.tdmIssue(comp, operand("A"), [self.states.memTokenLdsSplit[tdmParity][1]],
+                            girTokens=girTokens)
           imod.middle.add(self.tdmSetTailRegionDim(kernel, tP, 1))
           tdmMaskShortMembers(self, imod.middle, kernel, tc, 1, False)
           if self.tdmIssuesOwnLoad(kernel, "A") and not rapTdmDead:
@@ -15782,7 +15784,7 @@ class KernelWriterAssembly(KernelWriter):
       if self.tdmDescriptorSetOwner(kernel, "MXSA") != "MXSA":
         return imod
       comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
-      comp.setMemToken([int(t) for t in girMemToken] if girMemToken is not None else [self.states.ldsTensorTokenIdx])
+      recorder.tdmIssue(comp, operand("MXSA"), [self.states.ldsTensorTokenIdx], girTokens=girTokens)
       if kernel["ProblemType"]["MXBlockA"]:
         if self.states.inTailLoop and not kernel["1LDSBuffer"] and isPersistent(kernel):
           ldsAddrSgprName = comp.getLdsAddrSgprName("tdmMXSAGroup0")
@@ -15802,8 +15804,8 @@ class KernelWriterAssembly(KernelWriter):
 
     if tc == "Metadata" and kernel["enableTDMMetadata"]:
       comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
-      comp.setMemToken([int(t) for t in girMemToken] if girMemToken is not None
-                       else [self.states.ldsTensorTokenIdx])
+      recorder.tdmIssue(comp, operand("Metadata"), [self.states.ldsTensorTokenIdx],
+                        girTokens=girTokens)
       # Wave-separated: odd waves hold a NULL descriptor (initTDMDescriptor), so the load
       # is issued unconditionally on every wave and moves nothing on the odd ones.
       imod.add(comp.issueLoad("tdmMetadataGroup0", "tdmMetadataGroup1", None, None,
@@ -15815,10 +15817,9 @@ class KernelWriterAssembly(KernelWriter):
       # after the load dropped the walk for every row that seats A and B apart.
       if self.tdmSeparateABDescriptors(kernel) and _tdm_split.set_regions(kernel, tc) <= 1:
         comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
-        if self.states.dcpTokenGate:
-          comp.setMemToken(self._dcpTdmIssueTokens(kernel, "B"))
-        else:
-          comp.setMemToken([self.states.ldsTensorTokenIdx])
+        recorder.tdmIssue(comp, operand("B"),
+                          self._dcpTdmIssueTokens(kernel, "B") if self.states.dcpTokenGate
+                          else [self.states.ldsTensorTokenIdx])
         isIterB = kernel.get("_TDMIterateModeB", False)
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
@@ -15836,12 +15837,9 @@ class KernelWriterAssembly(KernelWriter):
         # GIR-OWNED TOKENS -- see the A arm above.  Nothing else updates `ldsTensorTokenIdx`, so
         # without this arm B's loads sit on a stale token while B's reads carry GIR's ids, and B
         # never waits on its own loads.
-        if girMemToken is not None:
-          comp.setMemToken([int(t) for t in girMemToken])
-        elif useSplitTokens:
-          comp.setMemToken([self.states.memTokenLdsSplit[tdmParity][0]])
-        else:
-          comp.setMemToken([self.states.ldsTensorTokenIdx])
+        recorder.tdmIssue(comp, operand("B"),
+                          [self.states.memTokenLdsSplit[tdmParity][0]] if useSplitTokens
+                          else [self.states.ldsTensorTokenIdx], girTokens=girTokens)
         if self.states.inTailLoop and not kernel["1LDSBuffer"] and isPersistent(kernel):
           ldsAddrSgprName = comp.getLdsAddrSgprName("tdmBGroup0")
           if self.isPrefetchAcrossPersistentEnabled(kernel):
@@ -15882,8 +15880,8 @@ class KernelWriterAssembly(KernelWriter):
             imod.middle.add(SAddU32(sgpr(f"tdm{tc}Group0+1"), sgpr(f"tdm{tc}Group0+1"), sgpr(ldsIncSgprName)))
             imod.middle.add(SAddU32(sgpr(f"tdm{tc}Group0+2"), sgpr(f"tdm{tc}Group0+2"), sgpr(globalIncSgprName)))
             imod.middle.add(SAddCU32(sgpr(f"tdm{tc}Group0+3"), sgpr(f"tdm{tc}Group0+3"), 0, f"tdm{tc} split carry"))
-          comp.setMemToken(([int(t) for t in girMemToken] if girMemToken is not None
-                            else [self.states.memTokenLdsSplit[tdmParity][1]]))
+          recorder.tdmIssue(comp, operand("B"), [self.states.memTokenLdsSplit[tdmParity][1]],
+                            girTokens=girTokens)
           # REGION 1 HAS ITS OWN dim1, exactly as on A's arm: `H1 = H0 - halfRows`, clamped.
           # Without it B's second region reloads region 0's full extent.
           if numWaves > 1:
@@ -15925,8 +15923,7 @@ class KernelWriterAssembly(KernelWriter):
         return imod
       if self.tdmIssuesOwnLoad(kernel, "MXSB"):
         comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
-        comp.setMemToken(([int(t) for t in girMemToken] if girMemToken is not None
-                          else [self.states.ldsTensorTokenIdx]))
+        recorder.tdmIssue(comp, operand("MXSB"), [self.states.ldsTensorTokenIdx], girTokens=girTokens)
         if self.states.inTailLoop and not kernel["1LDSBuffer"] and isPersistent(kernel):
           ldsAddrSgprName = comp.getLdsAddrSgprName("tdmMXSBGroup0")
           if self.isPrefetchAcrossPersistentEnabled(kernel):
@@ -16347,13 +16344,14 @@ class KernelWriterAssembly(KernelWriter):
 
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     ldsAddrSgprName: str = comp.getLdsAddrSgprName(f"tdm{tc}Group0")
+    recorder = recorderOf(self)
 
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       module = Module("TDM LDS swap (paired buffers)")
       swapMask = tdmPairedSwapMask(kernel, tc)
       module.add(SXorB32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(swapMask),
                          "Swap the owning wave's paired TDM buffers"))
-      return module
+      return recorder.swap(module, tc, TENSOR_STREAM)
 
     if self._dcpDivergent(kernel):
       return self._tdmSwapLdsOffsetDecoupled(kernel, tP, ldsAddrSgprName)
@@ -16386,7 +16384,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(sgpr(tmpSgprIdx), blkSize, "delta = +1 LDS block"))
         module.add(SCMovB32(sgpr(tmpSgprIdx), wrapDelta, "wrap: delta = -(numLDSBlk-1) blocks"))
         module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "rotate TDM LDS buffer"))
-      return module
+      return recorder.swap(module, tc, TENSOR_STREAM)
 
     if not kernel["StoreSwapAddr"]:
       swapMask: int = kernel[f"LdsOffsetA_Blk"]
@@ -16398,7 +16396,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(sgpr(tmpSgprIdx), -kernel["LdsOffsetA_Blk"], "Init as -blk"))
         module.add(SCSelectB32(sgpr(tmpSgprIdx), kernel["LdsOffsetA_Blk"], sgpr(tmpSgprIdx), "<: +blk, >=: -blk"))
         module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "Do swap"))
-    return module
+    return recorder.swap(module, tc, TENSOR_STREAM)
 
   ##############################################################################
   # Local Write: Swap Offsets A/B
@@ -17469,12 +17467,7 @@ class KernelWriterAssembly(KernelWriter):
                 printExit("Unsupported combination DataType%s (%s) -> DataType (%s)"%(tc, kernel["ProblemType"]["DataType%s"%tc].toChar(), kernel["ProblemType"]["MacDataType%s"%tc].toChar()))
 
             LocalWriteX = tP["localWriteInstruction"].getInst(isHigh16Bits)
-            localWriteMemToken = [self.states.ldsWriteTokenIdx]
-            if len(localWriteMemToken) == 1:
-              memTokenComment = "sync LDS%u"%(localWriteMemToken[0])
-            else:
-              memTokenComment = "sync LDS %s"%(localWriteMemToken)
-            commentWithMemToken = "%s %s"%(comment, memTokenComment)
+            commentWithMemToken = "%s sync LDS%u"%(comment, self.states.ldsWriteTokenIdx)
             if numBlocks == 1:
               addrIdx = paramList[1] // 65536
               olwa = "LocalWriteAddr%s+%u"%(tc, addrIdx)
@@ -17486,7 +17479,7 @@ class KernelWriterAssembly(KernelWriter):
               writeInst = LocalWriteX(dstAddr=vgpr(lwa), src0=paramList[0], src1=paramList[1], ds=ds, comment=commentWithMemToken)
             # Attach LDS memory token to local write instructions so downstream
             # StinkyTofu passes can track local write dependencies.
-            writeInst.setMemToken(MemTokenData(localWriteMemToken))
+            recorderOf(self).ldsAccess(writeInst, operand(tc), WRITE)
             if self.do["LocalWriteCVT"]:
               localWriteCode.add(localWriteCVTCode)
             if self.do["LocalWrite%s"%tc]:
@@ -17631,7 +17624,7 @@ class KernelWriterAssembly(KernelWriter):
           comment="swap Red Blk"))
 
     module.add(self._lraFanOut(kernel, tc, numLra))
-    return module
+    return recorderOf(self).swap(module, tc, READ_STREAM)
 
   ##############################################################################
   # Local Read: Reset Offsets A/B
@@ -19942,9 +19935,9 @@ class KernelWriterAssembly(KernelWriter):
     # Attach LDS mem token (same bucket as bias/SAV loads + GSU ds_store in this
     # epilogue store BB) so the rocisa MemTokenConsistencyCheck pass doesn't abort
     # on a BB that mixes tokened and un-tokened LDS ops when SRVW != 0.
-    module.add(dsStore(bps, dstAddr=addr0, src=vgpr(srcVgpr, numRegs), \
-              ds=ds, comment="storeRemap lw",
-              memToken=MemTokenData([self.states.memTokenLdsBuffer0])))
+    module.add(recorderOf(self).ldsAccess(
+      dsStore(bps, dstAddr=addr0, src=vgpr(srcVgpr, numRegs), ds=ds, comment="storeRemap lw"),
+      STORE_REMAP_LDS, WRITE))
 
     return module
 
@@ -19981,8 +19974,9 @@ class KernelWriterAssembly(KernelWriter):
       dst = vgpr(storeRegs[rIdx], rpv)
       # Match the storeRemap lw token so the whole epilogue store BB is consistent
       # for the rocisa MemTokenConsistencyCheck pass (avoids abort when SRVW != 0).
-      module.add(dsLoad(bps, dst=dst, src=src, ds=ds, comment="storeRemap lr",
-                memToken=MemTokenData([self.states.memTokenLdsBuffer0])))
+      module.add(recorderOf(self).ldsAccess(
+        dsLoad(bps, dst=dst, src=src, ds=ds, comment="storeRemap lr"),
+        STORE_REMAP_LDS, READ))
 
     module.addSpaceLine()
 
@@ -23724,25 +23718,23 @@ class KernelWriterAssembly(KernelWriter):
       src = vgpr(srcAddrVgpr)
       ds = DSModifiers(offset=dsOffset)
       bpl = dataType.numBytes() * gwvw
-      memToken = MemTokenData([self.states.memTokenEpilogue])
+      recorder = recorderOf(self)
       if bpl <= 16:
         numRegs = max(1, bpl // 4)
         dst = vgpr(dstVgpr, numRegs) if numRegs > 1 else vgpr(dstVgpr)
-        module.add(dsLoad(bpl, dst=dst, src=src, ds=ds, comment=comment, memToken=memToken))
+        module.add(recorder.ldsAccess(dsLoad(bpl, dst=dst, src=src, ds=ds, comment=comment),
+                                      EPILOGUE_LDS, READ))
       elif bpl==32:
         inst = DSLoadB128(dst=vgpr(dstVgpr, 4), src=src, ds=ds, comment=comment)
-        inst.setMemToken(memToken)
-        module.add(inst)
+        module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ))
         ds = DSModifiers(offset=int(dsOffset+bpl/2))
         inst = DSLoadB128(dst=vgpr(dstVgpr+4, 4), src=src, ds=ds, comment=comment)
-        inst.setMemToken(memToken)
-        module.add(inst)
+        module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ))
       elif bpl==64:
         for chunk in range(4):
           inst = DSLoadB128(dst=vgpr(dstVgpr + chunk*4, 4), src=src,
                      ds=DSModifiers(offset=int(dsOffset + chunk*16)), comment=comment)
-          inst.setMemToken(memToken)
-          module.add(inst)
+          module.add(recorder.ldsAccess(inst, EPILOGUE_LDS, READ))
       else:
         assert 0, "bad bpl"
       return module
@@ -24406,7 +24398,7 @@ class KernelWriterAssembly(KernelWriter):
       # before overwriting it; do not wait for tensor loads issued by PAP.
       module.add(SWaitCnt(dscnt=0, comment="finish previous vector epilogue LDS reads"))
       barrier = SBarrier(comment="reuse vector epilogue LDS scratch")
-      barrier.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
+      recorderOf(self).barrier(barrier, storage=EPILOGUE_LDS)
       module.add(barrier)
     elif kernel["LdsOffsetBias"] == 0 or (kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] \
          and kernel["ProblemType"]["BiasSrc"] in ("A", "B")):
@@ -24420,7 +24412,7 @@ class KernelWriterAssembly(KernelWriter):
       if isinstance(storeModule, Module):
         for item in storeModule.items():
           if isinstance(item, DSStoreInstruction):
-            item.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
+            recorderOf(self).ldsAccess(item, EPILOGUE_LDS, WRITE)
           if (not isAdded) and isinstance(item, (VCvtInstruction, DSStoreInstruction, VCndMaskB32, VLShiftLeftB32, VAndB32)):
             if not (scaleAlphaDataType and supportDeviceScalarAlpha and not kernel["BufferLoad"]):
               vlcnt = vlcnt - 1
@@ -24434,7 +24426,7 @@ class KernelWriterAssembly(KernelWriter):
             isAdded = False
       else:
         if isinstance(storeModule, DSStoreInstruction):
-          storeModule.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
+          recorderOf(self).ldsAccess(storeModule, EPILOGUE_LDS, WRITE)
         module.add(storeModule)
 
     # Emit the epilogue vector-LDS drain barrier for multi-DU kernels only
@@ -24485,7 +24477,8 @@ class KernelWriterAssembly(KernelWriter):
           outVgprN += numRegs
           idx += gwvwK
           dsOffset += bps
-    return module, outVgprN
+    # These loads have never carried tokens; naming some would change the token stream.
+    return recorderOf(self).ldsAccess(module, EPILOGUE_LDS, READ, ()), outVgprN
 
   '''
   This is a tiny version of globalWriteElements for Bias reduction.
@@ -27435,7 +27428,7 @@ class KernelWriterAssembly(KernelWriter):
       if self.tdmDescriptorSetOwner(kernel, tdmWaveResident(kernel, tc)) != owner:
         continue
       tP = self._tdmTp(tc)
-      comp.setMemToken([self.states.ldsTensorTokenIdx])
+      recorderOf(self).tdmIssue(comp, operand(tc), [self.states.ldsTensorTokenIdx])
       if self.states.inTailLoop and not kernel["1LDSBuffer"] and isPersistent(kernel):
         ldsAddrSgprName = comp.getLdsAddrSgprName(f"tdm{tc}Group0")
         if self.isPrefetchAcrossPersistentEnabled(kernel):
@@ -28060,7 +28053,7 @@ class KernelWriterAssembly(KernelWriter):
       if isPersistent(kernel):
         for pairA, pairB in pairs:
           mod.add(self.tdmApplyTileKOffsetWaveSeparated(kernel, pairA, pairB))
-    return mod
+    return recorderOf(self).rebuild(mod, keeps=preservePapBank and blkOffset != 0)
 
   def papTdmSaveLdsBank(self, kernel: Mapping) -> Module:
     # Bit 0 marks primed; bit 1 records the high LDS bank. LdsOffsetA_Blk is
@@ -28320,15 +28313,13 @@ class KernelWriterAssembly(KernelWriter):
     tdm_increment_after(self, mod, kernel, tP, tPFused, plan, wrapLead, unroll_idx)
     return mod
 
-  def tdmLoadRegionGir(self, kernel, tP, memToken, region: int = 0) -> Module:
+  def tdmLoadRegionGir(self, kernel, tP, girTokens, region: int = 0) -> Module:
     # The 3 split SGPRs live for the narrow-issue-restore bracket. The parity
     # SGPR ends before the load, so it does not overlap the load's temp.
-    token = ([int(t) for t in memToken] if memToken is not None
-             else [self.states.ldsTensorTokenIdx])
     in_tail = self.states.inTailLoop
     if kernel["NumWaves"] > 1 and region:
       tc = tP["tensorChar"]
-      comp, g2, g3 = tdm_load_region_open(self, kernel, tP, token, in_tail)
+      comp, g2, g3 = tdm_load_region_open(self, kernel, tP, girTokens, in_tail)
       mod = Module(f"GIR region {region} load {tc}")
       with self.allocTmpSgpr(3, tag="tdmSplitDim1Gir") as splitTmp:
         h0, h1, hr = splitTmp.idx, splitTmp.idx + 1, splitTmp.idx + 2
@@ -28340,7 +28331,7 @@ class KernelWriterAssembly(KernelWriter):
           group1 = tdmSplitDim1ForRegion(self, mod, kernel, tP, hr, h0, h1)
         tdm_load_region_issue(comp, mod, self, tc, g2, g3, group1, h0, h1)
       return mod
-    return tdmLoadRegionGir(self, kernel, tP, token, region, in_tail_loop=in_tail)
+    return tdmLoadRegionGir(self, kernel, tP, girTokens, region, in_tail_loop=in_tail)
 
   def tdmDescriptorEnableGir(self, kernel, tP, enabled: bool) -> Module:
     if tdm_descriptor_enable_needs_tmp(self, kernel, tP):

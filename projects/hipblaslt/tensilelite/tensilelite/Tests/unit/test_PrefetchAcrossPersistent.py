@@ -161,7 +161,6 @@ class _ClassicPapWriter:
 
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
-_ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
@@ -290,9 +289,6 @@ class _SetupNewTilePapTdmWriter:
     def isPrefetchAcrossPersistentEnabled(self, kernel):
         return KernelWriter.isPrefetchAcrossPersistentEnabled(self, kernel)
 
-    def _nextLdsToken(self, idx):
-        return KernelWriter._nextLdsToken(self, idx)
-
     def papTdmRestoreLdsBank(self, kernel, tpa, tpb):
         return self._module("papTdmRestoreLdsBank")
 
@@ -324,6 +320,7 @@ class _StubTdmComp:
 
 class _PapTdmDescriptorRefreshWriter:
     def __init__(self):
+        self.states = SimpleNamespace()
         self._next_tmp_sgpr = 300
         self.recomputed_waveidx = []
         self.init_waveidx = []
@@ -1972,6 +1969,7 @@ class _PapSetRefreshWriter:
     """Records the pairs the PAP refresh and the PAP tail reset program, in order."""
 
     def __init__(self):
+        self.states = SimpleNamespace()
         self.calls = []
         self.labels = _StubLabels()
         self._next_tmp_sgpr = 300

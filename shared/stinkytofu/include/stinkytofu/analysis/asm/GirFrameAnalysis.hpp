@@ -77,6 +77,15 @@ struct GirFrameRequiresSpec {
     std::vector<int> values;
 };
 
+/// A GIR CFG edge between two anchors, as the `edge` record states it: `destinationAction` is
+/// entered from `sourceAction`, crossing a back edge when `back`. A contract that states any edge
+/// states all of them, and a physical transition it does not name is fatal (GirFrameEdgeCheckPass).
+struct GirFrameEdgeSpec {
+    uint64_t sourceAction = 0;
+    uint64_t destinationAction = 0;
+    bool back = false;
+};
+
 struct GirFrameContract {
     //: Whether a contract was supplied at all, as opposed to one that supplied no facts.
     bool loaded = false;
@@ -85,6 +94,7 @@ struct GirFrameContract {
     std::vector<GirAccessSpec> accesses;
     std::vector<GirFrameIncomingSpec> incomings;
     std::vector<GirFrameRequiresSpec> requires_;
+    std::vector<GirFrameEdgeSpec> cfgEdges;
 };
 
 /// A `gir.frame_contract` metadata blob, for hand-written `.stir` tests. `text` is the body
@@ -92,6 +102,11 @@ struct GirFrameContract {
 /// says less than its author wrote.
 STINKYTOFU_EXPORT std::shared_ptr<const GirFrameContract> parseGirFrameContract(
     std::string_view text, std::string* error = nullptr);
+
+/// A producer's contract as the module holds it. Handing one over declares it, even with no
+/// record at all: a region whose accesses are all absolute needs no generation and no `incoming`.
+STINKYTOFU_EXPORT std::shared_ptr<const GirFrameContract> declareGirFrameContract(
+    GirFrameContract contract);
 
 struct GirFrame {
     std::vector<std::pair<int, int>> phases;
@@ -210,6 +225,16 @@ struct GirFrameAnalysis {
     // dllexport, which MSVC rejects inside an exported class.
     STINKYTOFU_EXPORT static Result run(Function& function, AnalysisManager& AM);
 };
+
+/// `(source anchor, destination anchor, crosses a back edge)`, in the internal action numbering.
+using GirAnchorTransition = std::tuple<uint64_t, uint64_t, bool>;
+
+/// Every anchor-to-anchor transition of \p function's physical CFG, walking through blocks that
+/// carry no anchor. Staying in one anchor without a back edge continues the same GIR block, unless
+/// the block entered realizes the anchor action itself: then the GIR block starts over, which is a
+/// second physical copy of it.
+STINKYTOFU_EXPORT std::set<GirAnchorTransition> girAnchorTransitions(
+    Function& function, const GirFrameAnalysis::Result& frames);
 
 struct GirFrameHazard {
     GirHazardKind kind = GirHazardKind::RAW;

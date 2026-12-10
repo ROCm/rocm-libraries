@@ -1,0 +1,290 @@
+# gfx1250 kernels written without the loop model that the shipped test configs do not reach in
+# their first fork permutations: the production shape (persistent StreamK, PGR2), its
+# PrefetchAcrossPersistent variant, three LDS buffers, decoupled PGR, ExpandPointerSwap, a kernel
+# without TDM, three LDS buffers with MX scales, PrefetchAcrossPersistent at PrefetchLocalRead 0
+# with PrefetchGL2, ExpandPointerSwap with the StreamK tile loop, and three LDS buffers at
+# PrefetchLocalRead 2. One problem each, a bf16 TN GEMM (MXF8 for the three LDS buffers with MX
+# scales) with the production defaults otherwise (TDM on A and B, four waves, ScheduleIterAlg 4).
+# Read by legacy_gir_corpus.py.
+GlobalParameters:
+  PrintSolutionRejectionReason: True
+  PrintLevel: 0
+  Architecture: gfx1250
+
+BenchmarkProblems:
+  # tdm2_pgr2 with the StreamK tile loop: 93% of the gfx1250 production logic.
+  -
+    - &problemType
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SupportUserArgs: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - TileProcessingStrategy: ["StreamK"]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm2_pap: StreamK with PrefetchAcrossPersistent, which TDM supports only without StaggerU.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - StaggerU: [0]
+        - TileProcessingStrategy: ["StreamK"]
+        - PrefetchAcrossPersistent: [1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm3: TDMPlusLdsBuf, three LDS buffers at PGR2, with the StreamK tile loop as in
+  # gfx1250-strict production.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - TDMPlusLdsBuf: [1]
+        - TileProcessingStrategy: ["StreamK"]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # dcp: A prefetched two tiles deep, B one.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - PrefetchGlobalReadA: [2]
+        - PrefetchGlobalReadB: [1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm2_eps: PGR1 with ExpandPointerSwap, two physical loop copies.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [1]
+        - ExpandPointerSwap: [True]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # No TDM: global reads through VGPRs and local writes, PGR2. Out of the TDM families, but its
+  # token writes move to the recorder too: 1% of the gfx1250 and 10% of the gfx1250-strict
+  # production logic.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [0]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm3 with MX: three LDS buffers holding the MXF8 operands and their block-32 scales.
+  -
+    - OperationType: GEMM
+      DataType: F8
+      DestDataType: s
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SupportUserArgs: True
+      MXBlockA: 32
+      MXBlockB: 32
+      DataTypeMXSA: e8
+      DataTypeMXSB: e8
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 4, 4, 2, 2]
+        - DepthU: [128]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [2]
+        - TDMPlusLdsBuf: [1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm2_pap at PrefetchLocalRead 0 and with PrefetchGL2, as in the Origami production logic.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [0]
+        - PrefetchGlobalRead: [2]
+        - StaggerU: [0]
+        - TileProcessingStrategy: ["StreamK"]
+        - PrefetchAcrossPersistent: [1]
+        - PrefetchGL2: [1]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm2_eps with the StreamK tile loop.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [1]
+        - ExpandPointerSwap: [True]
+        - TileProcessingStrategy: ["StreamK"]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1024, 1024, 1, 1024]
+
+  # tdm3 at PrefetchLocalRead 2, which a kernel written without the loop model writes as 0 at
+  # DepthU 64: each trip reads the buffer filled two trips before, and a short trip skips the
+  # second prefetch.
+  -
+    - *problemType
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - DepthU: [64]
+        - ScheduleIterAlg: [4]
+        - TDMInst: [3]
+        - PrefetchLocalRead: [2]
+        - PrefetchGlobalRead: [2]
+        - TDMPlusLdsBuf: [1]
+        - StaggerU: [0]
+        - 1LDSBuffer: [0]
+        - WorkGroupMapping: [1]
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 1024]

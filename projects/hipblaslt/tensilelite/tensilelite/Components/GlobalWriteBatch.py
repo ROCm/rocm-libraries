@@ -21,9 +21,10 @@
 ################################################################################
 
 from ..ExecutionPolicy import isPersistent
+from .GirFrame.Recorder import EPILOGUE_LDS, recorderOf
 from rocisa.code import Label, Module, RegSet, TextBlock
 from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOBALModifiers, \
-  DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr, MemTokenData
+  DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr
 from rocisa.enum import CvtType, HighBitSel, RoundType, SaturateCastType, SelectBit, CacheScope
 from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
   BufferAtomicPkAddBF16, GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
@@ -982,7 +983,7 @@ class GlobalWriteBatchWriter:
       targetModule.add(SWaitCnt(dscnt=0, comment="Wait for LDS write"))
       barrier = SBarrier(comment="LDS write barrier")
       if self.kernel.get("_SeparateEpilogueLds", False):
-        barrier.setMemToken(MemTokenData([self.parentWriter.states.memTokenEpilogue]))
+        recorderOf(self.parentWriter).barrier(barrier, storage=EPILOGUE_LDS)
       targetModule.add(barrier)
       self.isLocalBarrierInit = True
 

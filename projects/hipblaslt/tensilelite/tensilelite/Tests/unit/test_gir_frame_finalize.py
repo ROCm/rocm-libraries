@@ -1,0 +1,466 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Naming a recorded kernel's actions: the span StinkyTofu analyses, its blocks and their edges, the
+actions and anchors in program order, and the frame the marked swaps give them."""
+
+import pathlib
+import re
+import types
+
+import pytest
+from rocisa.code import Label, Module
+from rocisa.container import DSModifiers, sgpr, vgpr
+from rocisa.instruction import (DSBPermuteB32, DSLoadB64, Instruction, SBarrier, SBranch,
+                                SCBranchSCC0, SCBranchSCC1, SEndpgm, SMovB32, SNop, SSetPCB64,
+                                SSwapPCB64, TensorLoadToLds, VMovB32)
+
+from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from toolchain_test_helpers import use_isa
+
+pytestmark = pytest.mark.unit
+
+A = Recorder.OPERANDS.index("A")
+
+
+def _read(comment=""):
+    return DSLoadB64(dst=vgpr(0, 2), src=vgpr(2), ds=DSModifiers(offset=0), comment=comment)
+
+
+def _load():
+    return TensorLoadToLds(sgpr(0, 4), sgpr(4, 8), None, None, comment="")
+
+
+def _tdmAddressWrite():
+    return SMovB32(dst=sgpr("tdmAGroup0+1"), src=0, comment="")
+
+
+def _module(name, *items):
+    module = Module(name)
+    for item in items:
+        module.add(item)
+    return module
+
+
+def _stamp(inst, provisional):
+    return Recorder.stamp(inst, Recorder.Stamp(provisional, "Ds", ()))
+
+
+def _writer(records):
+    return types.SimpleNamespace(states=types.SimpleNamespace(kernelName="k", girActions=records,
+                                                              numLDSBlk=2, kernel={}))
+
+
+class _Recording:
+    """Stamps and records, as the recorder makes them, for a hand-written body."""
+
+    def __init__(self):
+        self.records = {}
+
+    def _new(self, record):
+        self.records[len(self.records)] = record
+        return len(self.records) - 1
+
+    def read(self, token, inst=None):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, True))
+        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+                  "absolute": token, "cross_agent": True}
+        return Recorder.attachTokens(inst or _read(), [token],
+                                     Recorder.Stamp(action, "Ds", (access,)))
+
+    def fill(self, token):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.TENSOR_STREAM, True))
+        access = {"is_write": True, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+                  "absolute": token, "cross_agent": True}
+        return Recorder.attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
+
+    def swap(self, stream):
+        action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",)))
+        return Recorder.stamp(SNop(0, "swap"), Recorder.Stamp(action, "Other"))
+
+    def rebuild(self, keeps):
+        kind = Recorder.REBUILD if keeps else Recorder.RESET
+        action = self._new(Recorder.ActionRecord(kind, Recorder.TENSOR_STREAM, members=("A",)))
+        return Recorder.stamp(_tdmAddressWrite(), Recorder.Stamp(action, "Other"))
+
+    def epilogueRead(self):
+        action = self._new(Recorder.ActionRecord(Recorder.ACCESS, Recorder.READ_STREAM, False))
+        access = {"is_write": False, "operand": A, "ring": 2, "gen": -1, "gdelta": 0,
+                  "absolute": 0, "cross_agent": True}
+        return Recorder.stamp(_read(), Recorder.Stamp(action, "Ds", (access,)))
+
+
+def _named(inst):
+    data = inst.getGirActionData()
+    return data["action_id"], data["anchor_action"], [
+        {key: access[key] for key in ("gen", "gdelta", "absolute")} for access in data["accesses"]]
+
+
+def test_the_span_runs_from_the_first_load_through_the_last_no_load_loop_body():
+    setup, loop, nll, tail = _read("setup"), _read("loop"), _read("nll"), _read("tail")
+    body = _module("body",
+                   _module("prologue", SNop(0, "")),
+                   _module("setupNewTile", _load(), setup),
+                   _module("loopBody", loop),
+                   _module("noLoadLoop", _module("noLoadLoopBody", nll), Label("toPGR1end", "")),
+                   _module("tailLoop", tail))
+    span = Finalize.analysedSpan(body)
+    assert [item.comment for item in span if isinstance(item, DSLoadB64)] == ["setup", "loop", "nll"]
+    assert not any(isinstance(item, Label) for item in span)
+    assert Finalize.analysedSpan(_module("body", _module("loopBody", loop))) == []
+
+
+def test_a_block_starts_at_every_label_and_after_every_branch():
+    far = SSetPCB64(sgpr(0, 2))
+    far.longBranchLabel = "label_Far"
+    span = [Label("A", ""), _read(), SCBranchSCC1(labelName="label_B", comment=""), _read(),
+            Label("B", ""), Label("C", ""), far, _read(), SBranch(labelName="label_A", comment="")]
+    blocks = Finalize.splitBlocks(span)
+    assert [(block.label, len(block.instructions)) for block in blocks] \
+        == [("label_A", 2), ("", 1), ("label_B", 0), ("label_C", 1), ("", 2)]
+    assert [Finalize.branchTarget(inst) for inst in (span[2], far)] == ["label_B", "label_Far"]
+
+
+def _successors(blocks):
+    return [[successor.index for successor in block.successors] for block in blocks]
+
+
+def test_successors_are_the_branch_target_then_the_next_block_when_control_falls_through():
+    span = [_read(), SSwapPCB64(dst=sgpr(0, 2), src=sgpr(2, 2)), _read(),
+            SCBranchSCC1(labelName="label_Out", comment=""),
+            Label("L", ""), _read(), SCBranchSCC0(labelName="label_L", comment=""),
+            _read(), SBranch(labelName="label_E", comment=""),
+            Label("E", ""), SEndpgm(), Label("Dead", "")]
+    blocks = Finalize.splitBlocks(span)
+    assert [(block.label, len(block.instructions)) for block in blocks] \
+        == [("", 4), ("label_L", 2), ("", 2), ("label_E", 1), ("label_Dead", 0)]
+    assert _successors(blocks) == [[1], [1, 2], [3], [], []]
+
+
+def test_the_walk_finds_the_back_edges_and_every_transition_between_anchors():
+    span = [Label("E", ""), _read(), SCBranchSCC1(labelName="label_X", comment=""),
+            Label("H", ""), _read(), SCBranchSCC0(labelName="label_H", comment=""),
+            Label("M", ""), SNop(0, ""), Label("X", ""), _read()]
+    blocks = Finalize.splitBlocks(span)
+    for index, anchor in ((0, 0), (1, 1), (3, 2)):
+        blocks[index].actions.append((anchor, anchor))
+    back = Finalize.backEdges(blocks)
+    assert _successors(blocks) == [[3, 1], [1, 2], [3], []]
+    assert back == {(1, 1)}
+    assert Finalize.loops(blocks, back) == [(1, frozenset({1}))]
+    assert Finalize.anchorTransitions(blocks, back) \
+        == {(0, 2, False), (0, 1, False), (1, 1, True), (1, 2, False)}
+
+
+def _rotatingKernel():
+    """A fill, a swap and a fill before the loop; a loop trip reading one buffer and filling it
+    again, swapping both streams, the TDM address before the fill as at PrefetchGlobalRead 2; a
+    drain read after it. Returns its stamped instructions."""
+    rec = _Recording()
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    fill0, swap0, fill1 = rec.fill(0), rec.swap(tensor), rec.fill(1)
+    read0, swap1, swap2, refill = rec.read(0), rec.swap(read), rec.swap(tensor), rec.fill(0)
+    drain, swap3 = rec.read(1), rec.swap(read)
+    body = _module("body",
+                   _module("setupNewTile", fill0, swap0, fill1),
+                   _module("loopBody", Label("LoopBeginL", ""), read0, swap1, swap2, refill,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", drain, swap3)))
+    return rec, body, (fill0, fill1, read0, refill, drain)
+
+
+def test_a_region_without_a_swap_runs_every_generation_under_the_entry_frame():
+    """A PGR0 kernel's region is its loop body alone: it fills a buffer and reads it, and the swaps
+    lie outside it."""
+    rec = _Recording()
+    body = _module("body", _module("loopBody", rec.fill(0), rec.read(0)))
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    assert [(g.operand, g.stream, g.entry) for g in sorted(frame.generations.values())] == [
+        ("A", Recorder.READ_STREAM, 0), ("A", Recorder.TENSOR_STREAM, 0)]
+    assert frame.swaps == {} and frame.incomings == []
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, "k", 1))
+    assert {record["phases"] for record in front.of("frame")} == {"0:0,1:0"}
+    assert not [words for words in front.contract if words[0] == "incoming"]
+
+
+def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_block():
+    rec, body, (fill0, fill1, read0, refill, drain) = _rotatingKernel()
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    readGen, tensorGen = 0, 1
+    assert [_named(inst) for inst in (fill0, fill1, read0, refill, drain)] == [
+        (0, 0, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
+        (2, 0, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (3, 3, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
+        (6, 3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (7, 7, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
+    assert frame.generations == {("A", read): Finalize.Generation(readGen, "A", read, 2, 0),
+                                 ("A", tensor): Finalize.Generation(tensorGen, "A", tensor, 2, 1)}
+    assert frame.edges == [(0, 3, False), (3, 3, True), (3, 7, False)]
+    assert frame.incomings == [(3, 0, readGen, 0), (3, 0, tensorGen, 1), (3, 3, readGen, 1),
+                               (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
+
+
+def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():
+    rec, body, _ = _rotatingKernel()
+    frame = Finalize.nameActions(_writer(rec.records), body)
+    (front,) = FrameDiff.parse(LegacyDump.frontendDump(frame, "k", 2))
+    assert front.header == {"side": "frontend", "mode": "legacy"}
+    assert [(b["label"], b["anchor"], b["succ"]) for b in front.of("block")] == [
+        ("entry", "0", "label_LoopBeginL"),
+        ("label_LoopBeginL", "3", "label_LoopBeginL,label_LoopBeginL_1"),
+        ("label_LoopBeginL_1", "7", "-")]
+    assert [(a["id"], a["tokens"]) for a in front.of("action")
+            if not a["kind"].startswith("swap")] == [("0", "0"), ("2", "1"), ("3", "0"),
+                                                     ("6", "0"), ("7", "1")]
+    assert sorted((f["block"], f["phases"]) for f in front.of("frame")) == [
+        ("entry", "0:0,1:0"), ("label_LoopBeginL", "0:0,1:1"), ("label_LoopBeginL", "0:1,1:0"),
+        ("label_LoopBeginL_1", "0:0,1:1"), ("label_LoopBeginL_1", "0:1,1:0")]
+    assert front.of("stat") == [{"tagged": "9", "untagged_lds": "0"}]
+    assert ["gen", "0", "ring=2", "entry=0"] in front.contract
+    assert ["incoming", "dst=3", "src=3", "gen=1", "value=1", "relative=1"] in front.contract
+
+
+def test_an_arm_that_leaves_the_region_is_not_on_the_reference_path_to_a_later_block():
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+    optimized, regular = rec.read(1), rec.read(1)
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.swap(read),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", SCBranchSCC1(labelName="label_Regular", comment=""),
+                           _module("noLoadLoopBody", optimized, rec.swap(read),
+                                   SBranch(labelName="label_GW_End", comment="")),
+                           Label("Regular", ""),
+                           _module("noLoadLoopBody", regular, rec.swap(read))))
+    Finalize.nameActions(_writer(rec.records), body)
+    assert [_named(inst)[2] for inst in (optimized, regular)] \
+        == [[{"gen": 0, "gdelta": 0, "absolute": -1}]] * 2
+
+
+def test_code_control_never_reaches_is_not_on_the_reference_path_to_the_label_it_falls_into():
+    """The cluster PAP handoff branches over tile-mapping code, which falls through into the label
+    the branch jumps to. The read after that label comes from the loop's last trip."""
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+    after = rec.read(1)
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.swap(read),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", SBranch(labelName="label_Join", comment=""),
+                           SNop(0, "never run"), Label("Join", ""),
+                           _module("noLoadLoopBody", after, rec.swap(read))))
+    Finalize.nameActions(_writer(rec.records), body)
+    assert _named(after)[2] == [{"gen": 0, "gdelta": 0, "absolute": -1}]
+
+
+def _loopBody(rec, *items):
+    return _module("body", _module("setupNewTile", rec.fill(0)), _module("loopBody", *items))
+
+
+def test_swaps_in_two_loops_or_under_a_header_without_an_action_are_refused():
+    rec = _Recording()
+    read = Recorder.READ_STREAM
+    twoLoops = _loopBody(rec, Label("L1", ""), rec.read(0), rec.swap(read),
+                         SCBranchSCC0(labelName="label_L1", comment=""),
+                         Label("L2", ""), rec.read(0), rec.swap(read),
+                         SCBranchSCC0(labelName="label_L2", comment=""))
+    with pytest.raises(Recorder.GirFrameCheckError, match="swaps lie in 2 loops"):
+        Finalize.nameActions(_writer(rec.records), twoLoops)
+    rec = _Recording()
+    emptyHeader = _loopBody(rec, Label("LoopBeginL", ""), SNop(0, ""), Label("Inner", ""),
+                            rec.read(0), rec.swap(read),
+                            SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
+    with pytest.raises(Recorder.GirFrameCheckError, match="header holds no action"):
+        Finalize.nameActions(_writer(rec.records), emptyHeader)
+
+
+def _withStoreLoop(rec, *loopItems):
+    return _module("body",
+                   _module("setupNewTile", rec.fill(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), *loopItems,
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop",
+                           _module("noLoadLoopBody", Label("CLS", ""), rec.epilogueRead(),
+                                   SCBranchSCC1(labelName="label_CLS", comment=""))))
+
+
+def test_a_loop_the_swaps_do_not_run_in_needs_no_generation():
+    rec = _Recording()
+    frame = Finalize.nameActions(_writer(rec.records), _withStoreLoop(
+        rec, rec.read(0), rec.swap(Recorder.READ_STREAM)))
+    assert frame.edges == [(0, 1, False), (1, 1, True), (1, 3, False), (3, 3, True)]
+    assert frame.incomings == [(1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 0, 1), (1, 1, 1, 0),
+                               (3, 1, 0, 1)]
+
+
+def test_a_generation_its_accesses_do_not_tie_to_the_rotating_loop_is_refused():
+    rec = _Recording()
+    body = _withStoreLoop(rec, rec.read(0), rec.swap(Recorder.READ_STREAM),
+                          rec.swap(Recorder.TENSOR_STREAM))
+    with pytest.raises(Recorder.GirFrameCheckError, match="A.tensor lands in 2 loops"):
+        Finalize.nameActions(_writer(rec.records), body)
+
+
+def test_an_action_control_never_reaches_is_refused():
+    rec = _Recording()
+    body = _module("body",
+                   _module("setupNewTile", rec.fill(0),
+                           SBranch(labelName="label_LoopBeginL", comment=""), rec.read(0)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")))
+    with pytest.raises(Recorder.GirFrameCheckError, match="never reaches"):
+        Finalize.nameActions(_writer(rec.records), body)
+
+
+def test_actions_are_numbered_in_program_order_and_anchored_at_their_block():
+    load, first, second, copy = _load(), _read(), _read(), _read()
+    for inst, provisional in ((load, 9), (first, 7), (second, 3), (copy, 7)):
+        _stamp(inst, provisional)
+    body = _module("body", _module("setupNewTile", load, first, second),
+                   _module("loopBody", Label("LoopBeginL", ""), copy))
+    records = {3: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
+               7: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
+               9: Recorder.ActionRecord(Recorder.ACCESS, "tensor", True)}
+    frame = Finalize.nameActions(_writer(records), body)
+    named = [(inst.getGirActionData()["action_id"], inst.getGirActionData()["anchor_action"])
+             for inst in (first, second, copy)]
+    assert named == [(1, 0), (2, 0), (3, 3)]
+    assert [frame.actions[action][0] for action in (1, 3)] == [records[7], records[7]]
+    assert [block.anchor for block in frame.blocks] == [0, 3]
+
+
+def test_every_lds_instruction_of_the_region_carries_action_data_but_a_permute():
+    rec = _Recording()
+    permute = DSBPermuteB32(dst=vgpr(0), src0=vgpr(1), src1=vgpr(2), ds=DSModifiers(offset=0))
+    covered = _loopBody(rec, Label("LoopBeginL", ""), rec.read(0), rec.swap(Recorder.READ_STREAM),
+                        permute, SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
+    Finalize.nameActions(_writer(rec.records), covered)
+    rec = _Recording()
+    missed = _loopBody(rec, Label("LoopBeginL", ""), rec.read(0), _read(),
+                       rec.swap(Recorder.READ_STREAM),
+                       SCBranchSCC0(labelName="label_LoopBeginL", comment=""))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 of the 3 LDS instructions"):
+        Finalize.nameActions(_writer(rec.records), missed)
+
+
+def test_only_a_marked_swap_moves_an_lds_address_the_frame_follows():
+    def body(rec, before, after):
+        return _module("body", _module("setupNewTile", rec.fill(0), *before),
+                       _module("loopBody", Label("LoopBeginL", ""), rec.read(0), *after,
+                               rec.swap(Recorder.READ_STREAM),
+                               SCBranchSCC0(labelName="label_LoopBeginL", comment="")))
+
+    def write():
+        return VMovB32(dst=vgpr("LocalReadAddrA"), src=0)
+
+    rec = _Recording()
+    Finalize.nameActions(_writer(rec.records), body(rec, [write()], []))
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
+        Finalize.nameActions(_writer(rec.records), body(rec, [], [write()]))
+
+
+def _prefetchKernel(rec, refresh, *after):
+    """A loop trip filling and reading A, then a next-tile fill in the no-load loop after the
+    descriptor `refresh`, and `after` that."""
+    tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
+    return _module("body", _module("setupNewTile", rec.fill(0), rec.swap(tensor)),
+                   _module("loopBody", Label("LoopBeginL", ""), rec.read(0), rec.fill(1),
+                           rec.swap(read), rec.swap(tensor),
+                           SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
+                   _module("noLoadLoop", _module("noLoadLoopBody", *refresh, *after)))
+
+
+def test_a_marked_rebuild_writes_a_followed_lds_address_and_moves_no_stream(monkeypatch):
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda kernel: ())
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda kernel: ())
+
+    def named(refresh):
+        rec = _Recording()
+        fill = rec.fill(0)
+        frame = Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh(rec), fill))
+        return frame, _named(fill)[2]
+
+    plain, plainFill = named(lambda rec: [])
+    rebuilt, rebuiltFill = named(lambda rec: [rec.rebuild(True)])
+    assert rebuiltFill == plainFill
+    assert (rebuilt.generations, rebuilt.swaps) == (plain.generations, plain.swaps)
+    assert sorted(record.kind for record, _ in rebuilt.actions.values()).count(Recorder.REBUILD) == 1
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
+        named(lambda rec: [_tdmAddressWrite()])
+
+
+def test_no_access_of_a_stream_follows_its_reset():
+    rec = _Recording()
+    Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.fill(0), rec.rebuild(False)],
+                                                               rec.read(1)))
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError, match="put back at buffer 0"):
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.rebuild(False)],
+                                                                   rec.fill(0)))
+
+
+def test_a_fill_carries_the_token_of_the_buffer_its_descriptor_points_at():
+    """K6: the loop leaves the descriptor at buffer 0, and a swap in the no-load loop moves it on
+    to buffer 1 before the fill there. A fill whose token stayed one swap behind is refused."""
+    tensor = Recorder.TENSOR_STREAM
+    for swaps, points in ((0, 0), (1, 1)):
+        rec = _Recording()
+        refresh = [rec.swap(tensor) for _ in range(swaps)]
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh, rec.fill(points)))
+        rec = _Recording()
+        refresh = [rec.swap(tensor) for _ in range(swaps)]
+        with pytest.raises(Recorder.GirFrameCheckError,
+                           match="fills buffer %d of A, its descriptor buffer %d"
+                                 % (1 - points, points)):
+            Finalize.nameActions(_writer(rec.records),
+                                 _prefetchKernel(rec, refresh, rec.fill(1 - points)))
+
+
+def _withLoopBarrier(barrier):
+    """`_rotatingKernel` with `barrier` between the loop's read and its refill, its actions named."""
+    rec, body, insts = _rotatingKernel()
+    loop = next(item for item in body.items() if item.name == "loopBody")
+    items = loop.items()
+    loop.setItems(items[:2] + [barrier] + items[2:])
+    Finalize.nameActions(_writer(rec.records), body)
+    return body, insts
+
+
+def test_handing_the_region_over_to_gir_strips_its_tokens():
+    rec, body, insts = _rotatingKernel()
+    Finalize.nameActions(_writer(rec.records), body)
+    assert all(inst.getMemToken() is not None for inst in insts)
+    span = Finalize.analysedSpan(body)
+    assert Finalize.handOver(body, "k") == sum(isinstance(item, Instruction) for item in span)
+    assert all(inst.getMemToken() is None for inst in insts)
+    assert all(inst.getGirActionData() is not None for inst in insts)
+
+
+def test_a_workgroup_barrier_left_between_gir_s_actions_refuses_the_hand_over():
+    """GIR's fence placement would take it for a fence it did not place."""
+    use_isa("gfx1250", 32)
+    body, _ = _withLoopBarrier(SBarrier(comment="planner barrier"))
+    with pytest.raises(Recorder.GirFrameCheckError, match="1 workgroup barrier"):
+        Finalize.handOver(body, "k")
+    body, insts = _withLoopBarrier(SBarrier(True, True, True, "cluster wait"))
+    Finalize.handOver(body, "k")
+    assert all(inst.getMemToken() is None for inst in insts)
+
+
+def test_an_action_outside_the_analysed_span_is_refused():
+    stray = _stamp(_read(), 0)
+    body = _module("body", _module("setupNewTile", _load()), _module("loopBody", _read()),
+                   _module("epilogue", stray))
+    with pytest.raises(Recorder.GirFrameCheckError, match="outside the region"):
+        Finalize.nameActions(_writer({0: Recorder.ActionRecord(Recorder.ACCESS)}), body)
+
+
+def test_only_the_finalizer_and_the_loop_model_install_a_frame_contract():
+    package = pathlib.Path(Finalize.__file__).resolve().parents[2]
+    callers = sorted(str(path.relative_to(package)) for path in package.rglob("*.py")
+                     if "Tests" not in path.relative_to(package).parts
+                     and re.search(r"\.setGirFrameContract\(", path.read_text(encoding="utf-8")))
+    assert callers == ["Components/GirFrame/Finalize.py", "Lowering/gir/frame_contract.py"]

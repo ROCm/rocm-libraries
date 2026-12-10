@@ -346,6 +346,7 @@ std::string_view unknownKey(const Record& record) {
         {"gen", {"ring", "entry"}},
         {"incoming", {"dst", "src", "gen", "value", "relative"}},
         {"requires", {"dst", "src", "gen", "values"}},
+        {"edge", {"src", "dst", "back"}},
     };
     const auto tag = allowed.find(record.tag);
     if (tag == allowed.end()) return {};  // an unknown TAG is reported by the dispatch
@@ -439,6 +440,15 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
                 rest = rest.substr(comma + 1);
             }
             contract->requires_.push_back(need);
+        } else if (record.tag == "edge") {
+            GirFrameEdgeSpec edge;
+            int back = -1;
+            if (!readAction(record, "src", edge.sourceAction) ||
+                !readAction(record, "dst", edge.destinationAction) ||
+                !readField(record, "back", back) || (back != 0 && back != 1))
+                return fail("edge needs src=, dst= and back=0 or back=1");
+            edge.back = back == 1;
+            contract->cfgEdges.push_back(edge);
         } else {
             return fail("unknown record '" + std::string(record.tag) + "'");
         }
@@ -447,6 +457,48 @@ std::shared_ptr<const GirFrameContract> parseGirFrameContract(std::string_view t
     if (!marked) return fail("missing the marker line");
     contract->loaded = true;
     return contract;
+}
+
+std::shared_ptr<const GirFrameContract> declareGirFrameContract(GirFrameContract contract) {
+    contract.loaded = true;
+    return std::make_shared<const GirFrameContract>(std::move(contract));
+}
+
+std::set<GirAnchorTransition> girAnchorTransitions(Function& function,
+                                                   const GirFrameAnalysis::Result& frames) {
+    std::unordered_map<const BasicBlock*, std::unordered_set<uint64_t>> realized;
+    for (BasicBlock& block : function)
+        for (IRBase& node : block)
+            if (const auto* inst = dyn_cast<StinkyInstruction>(&node))
+                if (const auto* action = inst->getModifier<GirActionData>())
+                    realized[&block].insert(action->actionId);
+
+    std::set<GirAnchorTransition> transitions;
+    for (BasicBlock& block : function) {
+        const auto owner = frames.girBlockOf.find(&block);
+        if (owner == frames.girBlockOf.end()) continue;
+        std::vector<std::pair<BasicBlock*, bool>> work;
+        for (BasicBlock* successor : block.getSuccessors())
+            work.emplace_back(successor, frames.isBackEdge(&block, successor));
+        std::set<std::pair<const BasicBlock*, bool>> seen;
+        while (!work.empty()) {
+            const auto [here, crossed] = work.back();
+            work.pop_back();
+            if (!seen.insert({here, crossed}).second) continue;
+            const auto target = frames.girBlockOf.find(here);
+            if (target == frames.girBlockOf.end()) {
+                for (BasicBlock* successor : here->getSuccessors())
+                    work.emplace_back(successor, crossed || frames.isBackEdge(here, successor));
+                continue;
+            }
+            const auto entered = realized.find(here);
+            const bool restarts =
+                entered != realized.end() && entered->second.contains(target->second);
+            if (target->second != owner->second || crossed || restarts)
+                transitions.insert({owner->second, target->second, crossed});
+        }
+    }
+    return transitions;
 }
 
 int GirFrame::phaseOf(int genId) const {
@@ -590,6 +642,10 @@ GirFrameAnalysis::Result GirFrameAnalysis::run(Function& function, AnalysisManag
     for (GirFrameRequiresSpec& need : result.contract.requires_) {
         need.destinationAction = girInternalActionId(need.destinationAction);
         need.sourceAction = girInternalActionId(need.sourceAction);
+    }
+    for (GirFrameEdgeSpec& edge : result.contract.cfgEdges) {
+        edge.sourceAction = girInternalActionId(edge.sourceAction);
+        edge.destinationAction = girInternalActionId(edge.destinationAction);
     }
 
     std::unordered_map<StinkyInstruction*, size_t> instructionIndex;

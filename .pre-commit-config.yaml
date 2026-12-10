@@ -272,6 +272,16 @@ repos:
         files: ^projects/hipblaslt/tensilelite/tensilelite/.*\.py$
         exclude: ^projects/hipblaslt/tensilelite/tensilelite/Tests/
 
+      # Memory tokens are being replaced by the GIR frame contract, so only the
+      # GIR frame recorder (Components/GirFrame/Recorder.py) writes them. Each
+      # selected file is checked whole.
+      - id: tensilelite-memtoken-writes-recorder-only
+        name: TensileLite - memory-token writes only in the GIR frame recorder
+        entry: python projects/hipblaslt/tensilelite/scripts/check_memtoken_writes.py
+        language: python
+        files: ^projects/hipblaslt/tensilelite/tensilelite/.*\.py$
+        exclude: ^projects/hipblaslt/tensilelite/tensilelite/Tests/
+
       # pytest 9 rejects these py.path hook arguments outright, so a conftest
       # carrying one aborts collection before any test runs.
       - id: tensilelite-no-legacy-pytest-hook-args

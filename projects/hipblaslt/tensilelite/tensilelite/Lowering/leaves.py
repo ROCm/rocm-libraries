@@ -855,13 +855,13 @@ class LeafEmitters:
                 f"that previously did.")
 
     def emitLdsReadTile(self, kernel, tP, ctx: LdsReadTileContext, tileIdx: int,
-                        kIdx: int, bufferIdx: int, iui: int = 0, memToken=None,
+                        kIdx: int, bufferIdx: int, iui: int = 0, girTokens=None,
                         girComment=None,
                         region: int = 0, regTileIdx: int = None, regUnitIdx: int = None,
                         regBase: int = None, kFlat: int = None,
                         merge=None, gen: int = None) -> Module:
         """Emit the ds_read(s) for ONE operand M/N-tile `tileIdx` at K-substep `kIdx`.
- `memToken` -- the LDS memory-token id(s) this read CONSUMES, from GIR. Passed down
+ `girTokens` -- the LDS memory-token id(s) this read CONSUMES, from GIR. Passed down
  verbatim; `None` leaves the scaffold's own derivation in place.
  `gen` -- the LDS generation GIR says this read sources, tagged for comparison with the copy's.
  """
@@ -959,10 +959,10 @@ class LeafEmitters:
                    vgpr("Valu%s_X%u_I%u+%u" % (tc, bufferIdx, iui, int(regOff)),
                         ctx.blockWidth))
             facts.emit_lds_read(kernel, tP, ctx.LocalReadX, dst=dst, src=srcAddr, ds=ds,
-                                module=imod, comment=_cmt, memToken=memToken)
+                                module=imod, comment=_cmt, girTokens=girTokens)
         return imod
 
-    def emitCopyTile(self, kernel, tP, bufIdx: int = 0, tPM=None, memToken=None,
+    def emitCopyTile(self, kernel, tP, bufIdx: int = 0, tPM=None, girTokens=None,
                      regions: int = 1, region: int = 0) -> Module:
         """Emit the global->shared copy (tensor_load / buffer_load) for ONE operand, into staging
         buffer `bufIdx`.
@@ -970,6 +970,6 @@ class LeafEmitters:
         if regions > 1:
             # `region` matters beyond the descriptor position at NumWaves>1, where each region has
             # its own dim1 extent -- see `tdmLoadRegionGir`.
-            return self.facts.load_region(kernel, tP, memToken, region=region)
+            return self.facts.load_region(kernel, tP, girTokens, region=region)
         return self.facts.global_read(kernel, 0, tP, g2lBufIdx=bufIdx, tPM=tPM,
-                                      girMemToken=memToken)
+                                      girTokens=girTokens)

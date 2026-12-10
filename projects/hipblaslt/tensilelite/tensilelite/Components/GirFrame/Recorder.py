@@ -1,0 +1,650 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The one writer of the LDS memory tokens of a kernel written without the loop model.
+
+Nothing else writes a token; `scripts/check_memtoken_writes.py` enforces it.
+
+- `LdsStorageMap.install` builds a kernel's token tables.
+- `LdsCursor` moves the text phase of each LDS role where the writer emits a buffer swap.
+- The `GirFrameRecorder` entry points put tokens on instructions (`ldsAccess`, `barrier`) and on
+  the TDM components that issue them (`tdmIssue`, `tdmStore`); `attachTokens` is what those
+  components call when they issue.
+
+The state is plain fields of `writer.states`. AdaptiveGemmNTAB and RAP snapshot and restore
+`states` around code they emit twice, and a cursor kept anywhere else would not come back with it.
+The recorder is a view over those fields with no state of its own, so `recorderOf(writer)` builds
+one whenever it is needed, for a unit test's stub writer as for the real one.
+
+Each entry point names the storage the access touches and its role, and attaches the token the
+legacy code computed for it, so the token stream does not change. A storage whose cursors leave no
+choice (a local write; the epilogue, mailbox, staged-tile and store-remap storages) needs no token
+from its call site: the entry point takes the one it can carry. With the storage check on
+(`StinkyTofuGirFrameCheck`, or `TENSILELITE_GIR_FRAME_CHECK=1` in the environment), it also asks
+`LdsStorageMap.candidates` which token lists that storage can carry in that role at the current
+cursors, and raises `GirFrameCheckError` for any other.
+
+In GIR frame mode Observe, a kernel of a family in RECORDED_FAMILIES is also described to
+StinkyTofu. Between `beginRegion` and `endRegion` -- the region StinkyTofu analyses -- each entry
+point puts provisional GIR action data on its instructions: one action per call, naming the slot
+each token names as an absolute phase, and an `ActionRecord` in `states.girActions`. The swap
+helpers mark the instructions of each LDS-address swap with `swap`, and a TDM descriptor rebuild
+marks its LDS-address writes with `rebuild`. `Finalize` then names the actions and their anchors in
+program order and derives the frame contract from the marked swaps.
+
+Some legacy tokens name the buffer the DCP token gate collapses to rather than their storage's
+phase. Under that gate the MXSA, MXSB, Metadata, B-owner and stash TDM arms carry the plain tensor
+cursor, which the gate pins to buffer 0, while the reads of those operands carry the per-side
+cursor. They are kept; the plain cursor is a fill candidate for this reason.
+"""
+
+import os
+from typing import NamedTuple
+
+from ...Common.GlobalParameters import globalParameters
+from .. import TDMSplit as _tdm_split
+from ..DecouplePGR import (DCP_THICK_GATE_TOKENS, dcpLdsSide, decoupledSingleBuffered,
+                           decoupledThickGateRelaxation, decouplePGRBlocks)
+from ..TDMFuse import tdmFusedGroups, tdmMemberIsLive, tdmStashedMembers
+from . import Families
+from . import Mode as GirFrameMode
+
+#: Storage kinds.
+OPERAND = "operand"          # one operand's main-loop LDS buffers: A, B, MXSA, MXSB, Metadata
+EPILOGUE = "epilogue"        # the epilogue vector scratch: bias, scaleAlpha, scaleA, scaleB
+MAILBOX = "mailbox"          # the persistent work-item mailbox, over main-loop buffer 0
+STAGED_TILE = "staged_tile"  # TDMStoreInst's staged C/D tile, over main-loop buffer 0
+STORE_REMAP = "store_remap"  # storeRemap's staging, over main-loop buffer 0
+
+#: Roles.
+READ = "read"    # a ds_read
+WRITE = "write"  # a ds_write
+FILL = "fill"    # a tensor_load_to_lds
+DRAIN = "drain"  # a tensor_store_from_lds
+
+
+class Storage(NamedTuple):
+    """An LDS storage an access touches: its kind, and for an operand its tensor."""
+    kind: str
+    tc: str = ""
+
+
+def operand(tc):
+    return Storage(OPERAND, tc)
+
+
+EPILOGUE_LDS = Storage(EPILOGUE)
+MAILBOX_LDS = Storage(MAILBOX)
+STAGED_TILE_LDS = Storage(STAGED_TILE)
+STORE_REMAP_LDS = Storage(STORE_REMAP)
+#: What a barrier ordering the local writes guards: the write cursor of every operand.
+LOCAL_WRITES = Storage(OPERAND)
+
+#: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
+RECORDED_FAMILIES = frozenset({Families.TDM2_PGR2, Families.TDM2_PGR1, Families.TDM3,
+                               Families.TDM2_EPS})
+
+#: Streams: each moves one kind of LDS address through an operand's buffers.
+READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
+TENSOR_STREAM = "tensor"  # the TDM LDS write address (tdmSwapLdsOffset)
+WRITE_STREAM = "write"    # the local-write address (localWriteSwapOffsets)
+_ROLE_STREAMS = {READ: READ_STREAM, WRITE: WRITE_STREAM, FILL: TENSOR_STREAM}
+
+#: The main-loop operands, in storage-id order.
+OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
+
+#: Action record kinds.
+ACCESS = "access"    # an LDS access through ldsAccess, tdmIssue or tdmStore
+SWAP = "swap"        # the instructions of one LDS-address swap
+REBUILD = "rebuild"  # the LDS-address writes of a TDM descriptor rebuild that keeps their buffer
+RESET = "reset"      # the LDS-address writes of a TDM descriptor rebuild back to buffer 0
+OTHER = "other"      # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
+
+
+class ActionRecord(NamedTuple):
+    """What the recorder notes about one action, by its provisional id: the stream an access
+    belongs to and whether its storage rotates, or the stream and operands a swap moves."""
+    kind: str
+    stream: str = ""
+    rotating: bool = False
+    members: tuple = ()
+
+
+class Stamp(NamedTuple):
+    """The provisional GIR action data of one action: what `attachTokens` puts on its
+    instructions until `Finalize` names the action and its anchor."""
+    action: int
+    kind: str  # a rocisa GirActionKind name
+    accesses: tuple = ()
+
+
+class GirFrameCheckError(RuntimeError):
+    """A token that the storage its call site names cannot carry."""
+
+
+def checking():
+    """Whether the storage check runs."""
+    return bool(globalParameters.get("StinkyTofuGirFrameCheck")) \
+        or os.environ.get("TENSILELITE_GIR_FRAME_CHECK") == "1"
+
+
+def recordsKernel(kernel):
+    """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
+    Observe or Own, for the families in RECORDED_FAMILIES."""
+    return GirFrameMode.girFrameMode(kernel) in (GirFrameMode.OBSERVE, GirFrameMode.OWN) \
+        and Families.classify(kernel) in RECORDED_FAMILIES
+
+
+def stamp(inst, data):
+    """Put the provisional GIR action data `data` on `inst`."""
+    from rocisa.instruction import GirActionKind
+    inst.setGirActionData(data.action, data.action, getattr(GirActionKind, data.kind),
+                          [dict(access) for access in data.accesses])
+    return inst
+
+
+def attachTokens(inst, tokens, data=None):
+    """Put `tokens` on `inst`, and the provisional GIR action data `data` when there is one."""
+    from rocisa.container import MemTokenData
+    inst.setMemToken(MemTokenData(list(tokens)))
+    if data is not None:
+        stamp(inst, data)
+    return inst
+
+
+def liveOperands(kernel):
+    """The main-loop operands `kernel` carries."""
+    operands = ["A", "B"] + [tc for tc in ("MXSA", "MXSB") if tdmMemberIsLive(kernel, tc)]
+    if (kernel.get("ProblemType") or {}).get("Sparse"):
+        operands.append("Metadata")
+    return tuple(operands)
+
+
+def setMembers(kernel, tc):
+    """The operands one TDM load or LDS-address swap issued for `tc` moves: the members of the
+    fused set it owns, but a stashed member moves alone."""
+    stashed = tdmStashedMembers(kernel)
+    if tc not in stashed:
+        for group in tdmFusedGroups(kernel):
+            if tc in group:
+                return tuple(member for member in group if member not in stashed)
+    return (tc,)
+
+
+def addressStreams(inst, kernel):
+    """The (operand, stream) pairs whose LDS address `inst` writes."""
+    regName = getattr(getattr(inst, "dst", None), "regName", None)
+    if regName is None:
+        return ()
+    for tc in OPERANDS:
+        if regName.name == "LocalReadAddr%s" % tc:
+            return ((tc, READ_STREAM),)
+        if regName.name == "LocalWriteAddr%s" % tc:
+            return ((tc, WRITE_STREAM),)
+        if str(regName) == "tdm%sGroup0+1" % tc:
+            return tuple((member, TENSOR_STREAM) for member in setMembers(kernel, tc))
+    if regName.name == "LDSBufferReadInc":
+        return tuple((tc, READ_STREAM) for tc in OPERANDS)
+    if regName.name == "LDSBufferWriteInc":
+        return tuple((tc, stream) for tc in OPERANDS for stream in (TENSOR_STREAM, WRITE_STREAM))
+    return ()
+
+
+def dropTokens(code):
+    """Strip every token from `code`, a module or a list of items: under GIR frame mode Own, the
+    GIR action data names the storage instead. Returns how many instructions it stripped; only an
+    instruction holds a token, and anything else holding one would keep it past the strip."""
+    from rocisa.instruction import Instruction
+    stripped = 0
+    for item in (code.flatitems() if hasattr(code, "flatitems") else code):
+        if isinstance(item, Instruction):
+            item.setMemToken(None)
+            stripped += 1
+        elif getattr(item, "getMemToken", None) is not None and item.getMemToken() is not None:
+            raise GirFrameCheckError("a %s holds a memory token the GIR token strip cannot clear"
+                                     % type(item).__name__)
+    return stripped
+
+
+def _instructions(item, kinds):
+    """`item` itself, or when it is a module every one of `kinds` inside it."""
+    flatitems = getattr(item, "flatitems", None)
+    if flatitems is None:
+        return [item]
+    return [inner for inner in flatitems() if isinstance(inner, kinds)]
+
+
+class LdsStorageMap:
+    """Which token names which LDS storage, in the tables `install` wrote into `states`."""
+
+    def __init__(self, states):
+        self.states = states
+
+    @staticmethod
+    def install(states, kernel):
+        """Write `kernel`'s token tables and its starting cursors into `states`."""
+        states.memTokenLdsBufferMeta = 4
+        # Collapse legacy stages for 1LDSBuffer or a per-tensor single-buffered side;
+        # per-tensor DCP tokens are installed below.
+        if kernel["1LDSBuffer"] or decoupledSingleBuffered(kernel):
+            states.memTokenLdsBuffer0 = 0
+            states.memTokenLdsBuffer1 = 0
+            states.memTokenLdsSplit = [[1, 2], [1, 2]]
+        else:
+            states.memTokenLdsBuffer0 = 0
+            states.memTokenLdsBuffer1 = 1
+            # [bufferParity][half]; half-0 reuses buffer token so MXSA/MXSB share it
+            states.memTokenLdsSplit = [[states.memTokenLdsBuffer0, 2], [states.memTokenLdsBuffer1, 6]]
+        if kernel["TDMPlusLdsBuf"] == 1:
+            # Rotating tokens (see LdsCursor.next) reach numLDSBlk-1, so memTokenLdsSplit needs one
+            # row per physical buffer (indexing row 2 of the 2-row table above is out of range),
+            # and buffer token 2 would otherwise collide with that table's half-1 token for
+            # buffer 0 -- the barrier pass would then treat writes to buffer 2 and reads of buffer
+            # 0's second half as the same resource. Renumber the half-1 tokens into a block
+            # disjoint from the buffer tokens (0..numLDSBlk-1) and from memTokenLdsBufferMeta, so
+            # every token names exactly one LDS region. The 2-buffer numbering above is left
+            # untouched so existing TDMSplit kernels keep their token stream byte-for-byte.
+            splitBase = states.memTokenLdsSplitBase
+            half1Tokens = [splitBase + blk for blk in range(states.numLDSBlk)]
+            reserved = set(range(states.numLDSBlk)) | {states.memTokenLdsBufferMeta}
+            assert not (set(half1Tokens) & reserved), \
+                "TDMSplit half-1 tokens %s alias the buffer/metadata tokens %s; raise " \
+                "memTokenLdsSplitBase(%u)" % (half1Tokens, sorted(reserved), splitBase)
+            states.memTokenLdsSplit = [[blk, half1Tokens[blk]] for blk in range(states.numLDSBlk)]
+        # Separate A/B tokens let wait-count insertion relax the thick gate independently.
+        gate = decoupledThickGateRelaxation(kernel)
+        if gate is not None and gate.mechanism == DCP_THICK_GATE_TOKENS:
+            _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
+            states.memTokenLdsDcp = {
+                "A": [0, 1 if numLdsBlkA > 1 else 0],
+                "B": [2, 3 if numLdsBlkB > 1 else 2],
+            }
+            states.dcpTokenGate = True
+            states.ldsReadTokenIdxA = states.memTokenLdsDcp["A"][0]
+            states.ldsReadTokenIdxB = states.memTokenLdsDcp["B"][0]
+            states.ldsTensorTokenIdxA = states.memTokenLdsDcp["A"][0]
+            states.ldsTensorTokenIdxB = states.memTokenLdsDcp["B"][0]
+        # Epilogue scratch must not alias a TDM/PAP token: otherwise scheduling
+        # its LDS stores drains unrelated prefetched tensor loads.
+        states.memTokenEpilogue = states.memTokenLdsBuffer0
+        if kernel.get("_SeparateEpilogueLds", False):
+            usedTokens = set(range(states.numLDSBlk)) | {states.memTokenLdsBufferMeta}
+            usedTokens.update(token for row in states.memTokenLdsSplit for token in row)
+            if states.dcpTokenGate:
+                usedTokens.update(token for row in states.memTokenLdsDcp.values() for token in row)
+            states.memTokenEpilogue = max(usedTokens) + 1
+        states.ldsReadTokenIdx = states.memTokenLdsBuffer0
+        states.ldsTensorTokenIdx = states.memTokenLdsBuffer0
+        states.ldsDirectToLDSTokenIdx = states.memTokenLdsBuffer0
+        states.ldsWriteTokenIdx = states.memTokenLdsBuffer0
+        states.lockLdsReadTokenSwap = False
+        # The action records live in `states` too: AdaptiveGemmNTAB and RAP emit code twice from
+        # one snapshot, and the second emission must reuse the first one's provisional ids.
+        states.girRecording = recordsKernel(kernel)
+        states.girRegionOpen = False
+        states.girNextAction = 0
+        states.girActions = {}
+
+    def slotOf(self, token):
+        """The main-loop buffer `token` names. The recorded families name buffers by their index."""
+        if not 0 <= token < self.states.numLDSBlk:
+            raise GirFrameCheckError("token %d names no main-loop buffer of %d"
+                                     % (token, self.states.numLDSBlk))
+        return token
+
+    def allTokens(self):
+        """Every token the tables name."""
+        s = self.states
+        tokens = {s.memTokenLdsBuffer0, s.memTokenLdsBuffer1, s.memTokenLdsBufferMeta,
+                  s.memTokenEpilogue}
+        tokens.update(range(s.numLDSBlk))
+        tokens.update(token for row in s.memTokenLdsSplit for token in row)
+        if s.dcpTokenGate:
+            tokens.update(token for row in s.memTokenLdsDcp.values() for token in row)
+        return tokens
+
+    def candidates(self, storage, role):
+        """The token lists `storage` can carry in `role` at the current cursors."""
+        s = self.states
+        if storage.kind == EPILOGUE:
+            return [[s.memTokenEpilogue]]
+        # These lie over main-loop buffer 0. TDMStoreInst rejects PrefetchAcrossPersistent, whose
+        # next tile's loads would write that buffer under the staged tile (tdmStoreRejectReason).
+        if storage.kind in (MAILBOX, STAGED_TILE, STORE_REMAP):
+            return [[s.memTokenLdsBuffer0]]
+        if role == WRITE:
+            return [[s.ldsWriteTokenIdx]]
+        cursor = s.ldsReadTokenIdx if role == READ else s.ldsTensorTokenIdx
+        out = [[cursor]]
+        if 0 <= cursor < len(s.memTokenLdsSplit):
+            row = list(s.memTokenLdsSplit[cursor])
+            out += [[token] for token in row] + [row]
+        if s.dcpTokenGate:
+            kind = "Read" if role == READ else "Tensor"
+            sides = {side: getattr(s, "lds%sTokenIdx%s" % (kind, side)) for side in ("A", "B")}
+            if role == READ:
+                out.append([sides[dcpLdsSide(storage.tc)]])
+            else:
+                out += [[sides["A"]], [sides["B"]], sorted(set(sides.values()))]
+        return out
+
+    def only(self, storage, role):
+        """The token list `storage` carries in `role` when its cursors leave no choice: a local
+        write, and the epilogue, mailbox, staged-tile and store-remap storages."""
+        candidates = self.candidates(storage, role)
+        if len({tuple(tokens) for tokens in candidates}) != 1:
+            raise GirFrameCheckError("a %s of %s can carry any of %s; the call site names its tokens"
+                                     % (role, storage, candidates))
+        return list(candidates[0])
+
+
+class LdsCursor:
+    """The text phase of each LDS role: the buffer the next read (`ldsReadTokenIdx`), tensor load
+    (`ldsTensorTokenIdx`), local write (`ldsWriteTokenIdx`) or direct-to-LDS load
+    (`ldsDirectToLDSTokenIdx`) touches, and under the DCP token gate the per-side read and tensor
+    cursors. It advances where the writer emits a buffer swap."""
+
+    _FIELDS = {"read": "ldsReadTokenIdx", "tensor": "ldsTensorTokenIdx",
+               "write": "ldsWriteTokenIdx", "dtl": "ldsDirectToLDSTokenIdx"}
+    _SIDES = {"read": "Read", "tensor": "Tensor"}
+
+    def __init__(self, states):
+        self.states = states
+
+    def next(self, idx):
+        """The buffer after `idx`.
+
+        For the 3-buffer non-DTL TDM TDMPlusLdsBuf path the tokens rotate 0->1->2->0 (mod
+        `numLDSBlk`) so each token names exactly one physical LDS buffer and stays in lockstep with
+        the modulo-N address rotation in `tdmSwapLdsOffset` / `localReadSwapOffsets`. That keeps
+        the auto barrier pass from either missing a write/read hazard or over-syncing the prefetch
+        the 3rd buffer exists to hide. Every other configuration (2 buffers, DTL, PGR>=3) keeps the
+        binary 0<->1 toggle.
+
+        `TDMPlusLdsBuf == 1` alone names this path: assignDerivedParameters clears the parameter
+        unless TDM A+B + PGR2, and pins NumLdsBlk to 3 wherever it stays set, so numLDSBlk needs no
+        separate check. It is compared against 1 because the unresolved auto value -1 is truthy.
+        """
+        if self.states.kernel.get("TDMPlusLdsBuf", 0) == 1:
+            return (idx + 1) % self.states.numLDSBlk
+        return self.states.memTokenLdsBuffer1 if idx == self.states.memTokenLdsBuffer0 \
+            else self.states.memTokenLdsBuffer0
+
+    def swap(self, role):
+        """Advance `role`'s cursor ("read", "tensor", "write" or "dtl") to the next buffer. A read
+        or tensor swap moves the DCP per-side cursors with it."""
+        field = self._FIELDS[role]
+        setattr(self.states, field, self.next(getattr(self.states, field)))
+        if role in self._SIDES and self.states.dcpTokenGate:
+            kind = self._SIDES[role]
+            for side in ("A", "B"):
+                attr = "lds%sTokenIdx%s" % (kind, side)
+                stages = self.states.memTokenLdsDcp[side]
+                current = getattr(self.states, attr)
+                setattr(self.states, attr, stages[1] if current == stages[0] else stages[0])
+
+    def toggleWrite(self):
+        """The ExpandPointerSwap even exit's write swap: the two-buffer toggle, also when tokens
+        rotate over three buffers."""
+        s = self.states
+        s.ldsWriteTokenIdx = s.memTokenLdsBuffer1 if s.ldsWriteTokenIdx == s.memTokenLdsBuffer0 \
+            else s.memTokenLdsBuffer0
+
+    def lockRead(self):
+        """Freeze the read cursor: from the OptNLL body on, every read stays on one buffer."""
+        self.states.lockLdsReadTokenSwap = True
+
+    def resetForTailLoop(self):
+        """Point every cursor at buffer 0 before tail-loop codegen."""
+        t0 = self.states.memTokenLdsBuffer0
+        self.states.ldsWriteTokenIdx = t0
+        self.states.ldsReadTokenIdx = t0
+        self.states.ldsTensorTokenIdx = t0
+        self.states.ldsDirectToLDSTokenIdx = t0
+        if self.states.dcpTokenGate:
+            for side in ("A", "B"):
+                token = self.states.memTokenLdsDcp[side][0]
+                setattr(self.states, "ldsReadTokenIdx%s" % side, token)
+                setattr(self.states, "ldsTensorTokenIdx%s" % side, token)
+
+    def backEdgeMap(self):
+        """Map each LDS token to the token naming the same LDS region one iteration later.
+
+        A token names a physical buffer only for the iteration it was emitted from: the runtime LDS
+        addresses advance one block per loop body, so on trip `k+1` the instruction tagged `t`
+        touches whatever the instruction tagged `map[t]` touched on trip `k`.
+        postMainLoopBarrierCheckAndReset uses that to carry loop-tail phases onto the right token
+        across the back edge. Empty when the tokens do not rotate, which leaves the carry an
+        identity, what the binary 0<->1 toggle already amounts to once ExpandPointerSwap's two loop
+        copies have each taken it.
+
+        A token is not an LDS buffer index, so the advance cannot be arithmetic on the token: the
+        read path builds it as `memTokenLdsSplit[buffer][half]`, which for TDMSplit puts the half-1
+        tokens in a numbering disjoint from the buffer tokens. Rotate the buffer row with `next`,
+        the same primitive codegen swaps with, then read the token back out of the same table so
+        each LDS region stays in its own ring. Tokens outside the table (the metadata token) name
+        no rotating buffer and are left out, so the caller's lookup falls back to identity.
+        """
+        if self.states.kernel.get("TDMPlusLdsBuf", 0) != 1:
+            return {}
+        splitTable = self.states.memTokenLdsSplit
+        backEdgeMap = {}
+        for buf, row in enumerate(splitTable):
+            # One swap per loop body is what the body itself does to the read and tensor tokens,
+            # so a whole iteration advances the buffer loopCopies times.
+            nextBuf = buf
+            for _ in range(self.states.unrollLoopCopies):
+                nextBuf = self.next(nextBuf)
+            for half, token in enumerate(row):
+                backEdgeMap[token] = splitTable[nextBuf][half]
+        return backEdgeMap
+
+    def tailBarrierTokens(self, kernel):
+        """Every token an explicit tail-loop barrier must list; the auto-barrier pass does not cover
+        them."""
+        tokens = [self.states.memTokenLdsBuffer0]
+        if self.states.dcpTokenGate:
+            for stages in self.states.memTokenLdsDcp.values():
+                tokens.extend(stages)
+        if _tdm_split.any_split(kernel):
+            for row in self.states.memTokenLdsSplit:
+                tokens.extend(row)
+        return sorted(set(tokens))
+
+
+class GirFrameRecorder:
+    """The token entry points, over `states`: see the module docstring."""
+
+    def __init__(self, states):
+        self.states = states
+        self.storages = LdsStorageMap(states)
+        self.cursor = LdsCursor(states)
+
+    def _check(self, storage, role, tokens):
+        if not checking():
+            return
+        tokens = [int(token) for token in tokens]
+        if storage is None:
+            unknown = set(tokens) - self.storages.allTokens()
+            if unknown:
+                raise GirFrameCheckError("token(s) %s name no LDS storage of this kernel"
+                                         % sorted(unknown))
+            return
+        candidates = self.storages.candidates(storage, role)
+        if tokens not in candidates:
+            raise GirFrameCheckError("%s: a %s of %s carries tokens %s; that storage carries one of %s"
+                                     % (getattr(self.states, "kernelName", "") or "kernel", role,
+                                        storage, tokens, candidates))
+
+    def recording(self):
+        """Whether an access emitted now is described to StinkyTofu: the kernel is recorded and
+        its code lies in the region StinkyTofu analyses."""
+        return bool(getattr(self.states, "girRegionOpen", False))
+
+    def beginRegion(self):
+        """Code from here on lies in the region StinkyTofu analyses, from the new tile's setup
+        through the last no-load loop."""
+        self.states.girRegionOpen = bool(getattr(self.states, "girRecording", False))
+
+    def endRegion(self):
+        self.states.girRegionOpen = False
+
+    def _newAction(self, record):
+        action = self.states.girNextAction
+        self.states.girNextAction = action + 1
+        self.states.girActions[action] = record
+        return action
+
+    def _accessStamp(self, storage, role, tokens):
+        """The provisional action data of a `role` access of `storage` carrying `tokens`, or None.
+
+        It states the slot each token names as an absolute phase; `Finalize` turns that into a
+        generation and delta. A storage that does not rotate lies over main-loop buffer 0, as its
+        token says, so it is named as that slot of every operand. A local write of no particular
+        operand (the NGLL retag) is not described. An access that names no storage, which only the
+        LDS no-op atomics do, is emitted outside the region and refused inside it."""
+        if not self.recording():
+            return None
+        if storage is None:
+            raise GirFrameCheckError("an LDS access that names no storage lies in the region "
+                                     "StinkyTofu analyses, which cannot describe it")
+        if storage.kind == OPERAND and not storage.tc:
+            return None
+        kernel = self.states.kernel
+        rotating = storage.kind == OPERAND
+        if not rotating:
+            members = liveOperands(kernel)
+        elif role == FILL:
+            members = setMembers(kernel, storage.tc)
+        else:
+            members = (storage.tc,)
+        # The storage names a whole buffer, but a wave writes only its own part of one that does
+        # not rotate: two of its writes never conflict across waves, while a read of it still may.
+        crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1 \
+            and (rotating or role not in (WRITE, FILL))
+        accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
+                          "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
+                          "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
+                         for member in members for token in tokens)
+        action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating))
+        return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
+
+    def _otherStamp(self):
+        if not self.recording():
+            return None
+        return Stamp(self._newAction(ActionRecord(OTHER)), "Other")
+
+    def ldsAccess(self, item, storage, role, tokens=None, gir=False):
+        """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
+        a `role` access of `storage`. Without `tokens`, the one list the storage can carry
+        (`LdsStorageMap.only`). `tokens=()` names none: the access keeps no token, and when it is
+        recorded StinkyTofu learns of it without the storage it touches. `gir` says GIR chose the
+        tokens, in its own numbering, so the storage check does not apply. A ds_bpermute moves
+        data between lanes without touching LDS memory, so it carries the tokens but describes no
+        access. Returns `item`."""
+        from rocisa.instruction import DSBPermuteB32, DSLoadInstruction, DSStoreInstruction
+        unnamed = tokens is not None and len(tokens) == 0
+        if tokens is None:
+            tokens = self.storages.only(storage, role)
+        elif not (gir or unnamed):
+            self._check(storage, role, tokens)
+        data = None if gir else self._accessStamp(storage, role, tokens)
+        for inst in _instructions(item, (DSLoadInstruction, DSStoreInstruction)):
+            permute = isinstance(inst, DSBPermuteB32)
+            if unnamed:
+                if data is not None and not permute:
+                    stamp(inst, data)
+            else:
+                attachTokens(inst, tokens, None if permute else data)
+        return item
+
+    def tdmIssue(self, comp, storage, tokens, girTokens=None):
+        """Name the tokens the next load `comp` issues carries: GIR's when it states them, else
+        `tokens`, a fill of `storage`. Returns them."""
+        if girTokens is not None:
+            comp.mem_token = [int(token) for token in girTokens]
+            comp.gir_action = None
+        else:
+            self._check(storage, FILL, tokens)
+            comp.mem_token = list(tokens)
+            comp.gir_action = self._accessStamp(storage, FILL, tokens)
+        return comp.mem_token
+
+    def tdmStore(self, store, tokens=None):
+        """Name the tokens the staged-tile transfers of `store` carry: by default the one list the
+        staged tile can carry. Its loads fill the staged tile; StinkyTofu realizes no access for a
+        tensor_store_from_lds, so its stores are described without one."""
+        if tokens is None:
+            tokens = self.storages.only(STAGED_TILE_LDS, DRAIN)
+        else:
+            self._check(STAGED_TILE_LDS, DRAIN, tokens)
+        store.mem_token = list(tokens)
+        store.gir_load = self._accessStamp(STAGED_TILE_LDS, FILL, tokens)
+        store.gir_store = self._otherStamp()
+        return store
+
+    def swap(self, item, tc, stream):
+        """Mark the instructions of `item`, the swap of `tc`'s `stream` LDS address, as one action:
+        it moves that stream of every operand it names on by one buffer. `Finalize` counts these
+        on every path. An internal swap emits no instruction and moves no runtime address.
+        Returns `item`."""
+        from rocisa.instruction import Instruction
+        if not self.recording():
+            return item
+        instructions = [inst for inst in _instructions(item, (Instruction,))
+                        if isinstance(inst, Instruction)]
+        if not instructions:
+            return item
+        members = setMembers(self.states.kernel, tc) if stream == TENSOR_STREAM else (tc,)
+        data = Stamp(self._newAction(ActionRecord(SWAP, stream, True, members)), "Other")
+        for inst in instructions:
+            stamp(inst, data)
+        return item
+
+    def rebuild(self, item, keeps):
+        """Mark the TDM LDS-address writes of `item`, one rebuild of TDM descriptors, as one action
+        that moves no stream. With `keeps` the rebuild puts each set back in the buffer it was in;
+        it tells the buffers apart by one block offset, so it can keep one of two buffers only.
+        Without, it leaves every set at buffer 0, and `Finalize` refuses an access of those streams
+        after it. Returns `item`."""
+        from rocisa.instruction import Instruction
+        if not self.recording():
+            return item
+        writes, members = [], set()
+        for inst in _instructions(item, (Instruction,)):
+            moved = [member for member, stream in addressStreams(inst, self.states.kernel)
+                     if stream == TENSOR_STREAM] if isinstance(inst, Instruction) else []
+            if moved:
+                writes.append(inst)
+                members.update(moved)
+        if not writes:
+            return item
+        if keeps and self.states.numLDSBlk != 2:
+            raise GirFrameCheckError("%s: a TDM descriptor rebuild keeps one of two LDS buffers, but "
+                                     "the kernel rotates %d" % (self.states.kernelName,
+                                                                self.states.numLDSBlk))
+        members = tuple(member for member in OPERANDS if member in members)
+        data = Stamp(self._newAction(ActionRecord(REBUILD if keeps else RESET, TENSOR_STREAM,
+                                                  members=members)), "Other")
+        for inst in writes:
+            stamp(inst, data)
+        return item
+
+    def barrier(self, item, tokens=None, storage=None):
+        """Put `tokens` on the barrier `item`, or on every barrier in it, which orders `storage`'s
+        accesses, or for no storage in particular any the tables name. Without `tokens`, the one
+        list `storage`'s writes carry. Returns `item`."""
+        from rocisa.instruction import SBarrier
+        if tokens is None:
+            if storage is None:
+                raise GirFrameCheckError("a barrier that names no storage must name its tokens")
+            tokens = self.storages.only(storage, WRITE)
+        else:
+            self._check(storage, WRITE, tokens)
+        for inst in _instructions(item, (SBarrier,)):
+            attachTokens(inst, tokens)
+        return item
+
+
+def recorderOf(writer):
+    """The recorder over `writer`'s current states."""
+    return GirFrameRecorder(writer.states)

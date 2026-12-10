@@ -261,7 +261,7 @@ def solutions_from_config(
 def emit_kernels_from_config(config_path, limit=8, arch=_DEFAULT_ARCH, canonical=True,
                              splitGSU=False, cluster_dim=None, problem_index=0,
                              problem_fingerprint=None, expected_fork_count=None,
-                             size_group_index=0):
+                             size_group_index=0, global_overrides=None, with_kernels=False):
     """Emit assembly for the kernels of a ``BenchmarkProblems`` config.
 
     Drives ``config -> BenchmarkProcess -> constructForkPermutations ->
@@ -284,15 +284,23 @@ def emit_kernels_from_config(config_path, limit=8, arch=_DEFAULT_ARCH, canonical
     ``problem_fingerprint`` selects a stable problem-group identity and takes
     precedence over the positional ``problem_index``. ``size_group_index``
     selects the ProblemSizeGroup within that entry.
+
+    ``global_overrides`` sets ``globalParameters`` entries for this emit only,
+    such as a debug dump directory; they are restored afterwards with the rest.
+
+    ``with_kernels`` appends each emitted kernel object to its tuple, for a
+    caller that classifies kernels by their derived state.
     """
     from tensilelite.create_library.run import generateKernelObjectsFromSolutions
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.Common.GlobalParameters import globalParameters
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
 
     assembler, iim = _toolchain_for(arch)
 
     with _isolated_globals_with_isa(iim):
+        globalParameters.update(global_overrides or {})
         sols = _solutions_from_config_unguarded(
             config_path,
             assembler,
@@ -314,6 +322,8 @@ def emit_kernels_from_config(config_path, limit=8, arch=_DEFAULT_ARCH, canonical
         results = _ch.emit_prepared_kernels(
             kwa, kernels, splitGSU=splitGSU, canonical=canonical
         )
+        if with_kernels:
+            results = [result + (kernel,) for result, kernel in zip(results, kernels)]
 
     results.sort(key=lambda t: t[0])
     return results
