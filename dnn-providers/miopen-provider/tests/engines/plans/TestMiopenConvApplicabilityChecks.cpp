@@ -61,6 +61,9 @@ constexpr const char* LAYOUT_REASON = "channels-first or all channels-last";
 constexpr const char* PACKED_REASON = "is not packed";
 constexpr const char* GROUPED_REASON
     = "is not packed; a grouped convolution needs x, w and y packed";
+constexpr const char* NON_CANONICAL_REASON
+    = "has strides that are not canonical; a grouped convolution needs x, w and y packed with "
+      "canonical strides";
 constexpr const char* CHANNELS_LAST_3D_REASON
     = "is not packed; a 3D channels-last convolution needs x, w and y packed";
 constexpr const char* SHARED_ADDRESS_REASON = "may have elements that share an address";
@@ -678,6 +681,16 @@ TEST(TestMiopenConvApplicabilityChecks, AcceptsSingleBatchOutputWithCanonicalStr
         {1, 4, 4, 4}, {64, 1, 16, 4}, {4, 4, 1, 1}, {4, 1, 4, 4}, {1, 4, 4, 4}, {64, 1, 16, 4})));
 }
 
+TEST(TestMiopenConvApplicabilityChecks, AcceptsGroupedAndDepthwiseConvolution)
+{
+    // MIOpen's grouped CK fused solvers serve these graphs, so the provider must not decline them
+    // (the support matrix lists them), and leaves a solver that cannot to MIOpen's own checks.
+    EXPECT_TRUE(layoutsSupported(createValidConvFwdBiasActivGraph(
+        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 2, 1, 1}, {2, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1})));
+    EXPECT_TRUE(layoutsSupported(createValidConvFwdBiasActivGraph(
+        {2, 4, 6, 6}, {144, 36, 6, 1}, {4, 1, 1, 1}, {1, 1, 1, 1}, {2, 4, 6, 6}, {144, 36, 6, 1})));
+}
+
 TEST(TestMiopenConvApplicabilityChecks,
      DeclinesChannelsLastSingleOutputChannelOverChannelsFirstInput)
 {
@@ -1232,13 +1245,15 @@ TEST(TestMiopenConvApplicabilityChecks, AcceptsEmptyTensorsWithoutAZeroStrideAxi
 // An empty tensor counts as packed when its strides are canonical on every dim of extent other
 // than 1, as isTensorPacked ignores the strides of extent-1 dims. Framework strides give such a
 // dim outer to the zero dim a non-zero stride: PyTorch's contiguous {1, 0, 8, 8} has
-// {64, 64, 8, 1} (canonical {0, 64, 8, 1}) and its channels-last {1, 4, 0, 4, 4} has
-// {64, 1, 64, 16, 4} (canonical {0, 1, 64, 16, 4}). The layout class compares every stride, so
-// the tensor has none: forward accepts it in each role through the strict layout of three packed
-// tensors, and backward declines it by the layout rule. Were it not packed, forward would decline
-// it in the x and w roles of the 4D case, where its channel count of 0 differs from that of the
-// other of x and w so forward sees a grouped convolution, and in every role of the 3D
-// channels-last case.
+// {64, 64, 8, 1} (canonical {0, 64, 8, 1}) and its channels-last {1, 8, 0, 4, 4} has
+// {128, 1, 128, 32, 8} (canonical {0, 1, 128, 32, 8}). The layout class compares every stride, so
+// the tensor has none: backward declines it by the layout rule, and forward accepts it through the
+// strict layout of three packed tensors when the convolution is ungrouped (the 3D channels-last
+// case in every role, and the 4D y role). In the 4D x and w roles, the tensor's channel count of 0
+// differs from the other tensor's so forward sees a grouped convolution and declines the
+// non-canonical extent-1 stride (NON_CANONICAL_REASON, not GROUPED_REASON because the tensor
+// counts as packed). Were it not packed, forward would decline those roles with GROUPED_REASON and
+// every role of the 3D channels-last case by the 3D channels-last packing rule.
 TEST(TestMiopenConvApplicabilityChecks, EmptyTensorsIgnoreTheStridesOfExtentOneDims)
 {
     struct FrameworkStridesCase
@@ -1250,7 +1265,7 @@ TEST(TestMiopenConvApplicabilityChecks, EmptyTensorsIgnoreTheStridesOfExtentOneD
     };
     const std::vector<FrameworkStridesCase> cases
         = {{convShapes(), false, {1, 0, 8, 8}, {64, 64, 8, 1}},
-           {rankShapes().back(), true, {1, 4, 0, 4, 4}, {64, 1, 64, 16, 4}}};
+           {rankShapes().back(), true, {1, 8, 0, 4, 4}, {128, 1, 128, 32, 8}}};
 
     for(const auto& frameworkCase : cases)
     {
@@ -1263,8 +1278,18 @@ TEST(TestMiopenConvApplicabilityChecks, EmptyTensorsIgnoreTheStridesOfExtentOneD
         {
             SCOPED_TRACE(std::string(layoutLabel(frameworkCase.channelsLastLayout)) + " "
                          + vecToString(frameworkCase.dims) + ", " + roleTrace(role));
-            expectAccepted(withTensorAt(base, role, empty), FORWARD_OPS);
-            expectDeclined(withTensorAt(base, role, empty), LAYOUT_REASON, BACKWARD_OPS);
+            const ConvCase tensors = withTensorAt(base, role, empty);
+            const bool grouped = tensors.dx.dims[1] != tensors.w.dims[1];
+            if(grouped)
+            {
+                expectDeclinedAtRole(
+                    tensors, role, packedRuleReason(NON_CANONICAL_REASON), FORWARD_OPS);
+            }
+            else
+            {
+                expectAccepted(tensors, FORWARD_OPS);
+            }
+            expectDeclined(tensors, LAYOUT_REASON, BACKWARD_OPS);
         }
     }
 }
@@ -1561,6 +1586,67 @@ TEST(TestMiopenConvApplicabilityChecks, BackwardDeclinesNonPackedChannelsLast)
     }
 }
 
+// The cases of a grouped convolution in which MIOpen gets a non-packed tensor wrong, at every
+// rank and in both layouts, whichever tensor is padded and wherever. The packed grouped
+// convolution stays accepted by `ops`, and so does a depthwise one; the depthwise one with a
+// padded input is a decline case too. `expectDeclined` checks each decline case.
+static void
+    forEachNonPackedGroupedCase(const std::vector<ConvOp>& ops,
+                                const std::function<void(const ConvCase&, Role)>& expectDeclined)
+{
+    for(const auto& shapes : rankShapes())
+    {
+        for(const bool channelsLastLayout : {false, true})
+        {
+            const ConvCase base = uniformCase(groupedShapes(shapes), channelsLastLayout);
+            SCOPED_TRACE("rank " + std::to_string(shapes.x.size()) + ", "
+                         + layoutLabel(channelsLastLayout));
+            expectAccepted(base, ops);
+
+            for(const Role role : ROLES)
+            {
+                const auto& dims = tensorAt(base, role).dims;
+
+                for(size_t level = 0; level + 1 < dims.size(); ++level)
+                {
+                    SCOPED_TRACE(roleTrace(role) + ", padded level " + std::to_string(level));
+                    const TensorSpec padded = paddedTensor(dims, channelsLastLayout, level);
+                    ASSERT_FALSE(isTensorPacked(padded.dims, padded.strides));
+
+                    expectDeclined(withTensorAt(base, role, padded), role);
+                }
+            }
+
+            // One channel per group, and as many output channels as input channels.
+            RankShapes depthwiseShapes = shapes;
+            depthwiseShapes.w[0] = shapes.x[1];
+            depthwiseShapes.w[1] = 1;
+            depthwiseShapes.y[1] = shapes.x[1];
+            const ConvCase depthwise = uniformCase(depthwiseShapes, channelsLastLayout);
+            expectAccepted(depthwise, ops);
+            const TensorSpec paddedInput = paddedTensor(depthwiseShapes.x, channelsLastLayout, 0);
+            expectDeclined(withTensorAt(depthwise, Role::DX, paddedInput), Role::DX);
+        }
+    }
+}
+
+// A non-packed tensor of a grouped backward convolution is declined: MIOpen's naive solvers get
+// the group stride wrong for it.
+TEST(TestMiopenConvApplicabilityChecks, BackwardDeclinesNonPackedTensorsOfGroupedConvolutions)
+{
+    forEachNonPackedGroupedCase(BACKWARD_OPS, [](const ConvCase& tensors, Role offender) {
+        for(const ConvOp op : BACKWARD_OPS)
+        {
+            const std::string names = op == ConvOp::BACKWARD_DATA ? "dy, w and dx" : "x, dy and dw";
+            SCOPED_TRACE(operationName(op));
+            EXPECT_THAT(declineReason(op, tensors),
+                        ::testing::HasSubstr(
+                            std::string(operationName(op)) + ": tensor " + roleName(op, offender)
+                            + " is not packed; a grouped convolution needs " + names + " packed"));
+        }
+    });
+}
+
 // A tensor with a broadcast axis (an extent above 1 with stride 0) is never packed
 // (isTensorPacked). Its stride order is channels-first, so the layout rule accepts it next to
 // packed channels-first tensors, and every operation declines it because two of its elements share
@@ -1644,50 +1730,93 @@ TEST(TestMiopenConvApplicabilityChecks, ForwardDeclinesNonPacked3dChannelsLast)
     }
 }
 
-// A non-packed tensor of a grouped forward convolution is declined at every rank and in both
-// layouts, whichever tensor is padded and wherever (ALMIOPEN-3013): MIOpen gets it wrong even run
-// alone. The packed grouped convolution stays accepted, and so does a depthwise one; a depthwise
-// one with a padded input is declined.
+// A non-packed tensor of a grouped forward convolution is declined (ALMIOPEN-3013): MIOpen gets
+// it wrong even run alone.
 TEST(TestMiopenConvApplicabilityChecks, ForwardDeclinesNonPackedTensorsOfGroupedConvolutions)
 {
-    for(const auto& shapes : rankShapes())
+    forEachNonPackedGroupedCase(FORWARD_OPS, [](const ConvCase& tensors, Role offender) {
+        expectDeclinedAtRole(tensors, offender, packedRuleReason(GROUPED_REASON), FORWARD_OPS);
+    });
+}
+
+// The same shapes with a batch of 1.
+static RankShapes singleBatch(RankShapes shapes)
+{
+    shapes.x[0] = 1;
+    shapes.y[0] = 1;
+    return shapes;
+}
+
+// `spec` with the batch stride of a batch-1 slice of a tensor with twice the channels. A size-1
+// axis adds nothing to the span, so isTensorPacked still takes the tensor for packed.
+static TensorSpec withWiderBatchStride(const TensorSpec& spec)
+{
+    TensorSpec wider = spec;
+    wider.strides[0] *= 2;
+    return wider;
+}
+
+// A batch-1 x or y whose batch stride is that of a wider parent counts as packed, and forward
+// accepts it on purpose when the convolution is ungrouped. In a grouped convolution MIOpen's naive
+// solvers read the batch stride as the group stride, so the strides must be the canonical ones.
+TEST(TestMiopenConvApplicabilityChecks,
+     ForwardDeclinesGroupedTensorsWithNonCanonicalUnitBatchStride)
+{
+    for(const RankShapes& shapes : rankShapes())
     {
         for(const bool channelsLastLayout : {false, true})
         {
-            const ConvCase base = uniformCase(groupedShapes(shapes), channelsLastLayout);
             SCOPED_TRACE("rank " + std::to_string(shapes.x.size()) + ", "
                          + layoutLabel(channelsLastLayout));
-            expectAccepted(base, FORWARD_OPS);
+            const ConvCase grouped
+                = uniformCase(groupedShapes(singleBatch(shapes)), channelsLastLayout);
+            const ConvCase ungrouped = uniformCase(singleBatch(shapes), channelsLastLayout);
+            expectAccepted(grouped, FORWARD_OPS);
 
-            for(const Role role : ROLES)
+            for(const Role role : {Role::DY, Role::DX})
             {
-                const auto& dims = tensorAt(base, role).dims;
+                SCOPED_TRACE(roleTrace(role));
+                const TensorSpec wider = withWiderBatchStride(tensorAt(grouped, role));
+                ASSERT_TRUE(isTensorPacked(wider.dims, wider.strides));
 
-                for(size_t level = 0; level + 1 < dims.size(); ++level)
+                expectDeclinedAtRole(withTensorAt(grouped, role, wider),
+                                     role,
+                                     packedRuleReason(NON_CANONICAL_REASON),
+                                     FORWARD_OPS);
+                expectAccepted(
+                    withTensorAt(ungrouped, role, withWiderBatchStride(tensorAt(ungrouped, role))),
+                    FORWARD_OPS);
+            }
+        }
+    }
+}
+
+// Backward already declines the same tensors: its layout check is strict, so a batch-1 tensor with
+// a wider batch stride has no layout class and fails it.
+TEST(TestMiopenConvApplicabilityChecks,
+     BackwardDeclinesGroupedTensorsWithNonCanonicalUnitBatchStride)
+{
+    for(const RankShapes& shapes : rankShapes())
+    {
+        for(const bool channelsLastLayout : {false, true})
+        {
+            SCOPED_TRACE("rank " + std::to_string(shapes.x.size()) + ", "
+                         + layoutLabel(channelsLastLayout));
+            const ConvCase grouped
+                = uniformCase(groupedShapes(singleBatch(shapes)), channelsLastLayout);
+            expectAccepted(grouped, BACKWARD_OPS);
+
+            for(const Role role : {Role::DY, Role::DX})
+            {
+                SCOPED_TRACE(roleTrace(role));
+                const ConvCase wider
+                    = withTensorAt(grouped, role, withWiderBatchStride(tensorAt(grouped, role)));
+                for(const ConvOp op : BACKWARD_OPS)
                 {
-                    SCOPED_TRACE(roleTrace(role) + ", padded level " + std::to_string(level));
-                    const TensorSpec padded = paddedTensor(dims, channelsLastLayout, level);
-                    ASSERT_FALSE(isTensorPacked(padded.dims, padded.strides));
-
-                    expectDeclinedAtRole(withTensorAt(base, role, padded),
-                                         role,
-                                         packedRuleReason(GROUPED_REASON),
-                                         FORWARD_OPS);
+                    SCOPED_TRACE(operationName(op));
+                    EXPECT_NE(declineReason(op, wider), "");
                 }
             }
-
-            // One channel per group, and as many output channels as input channels.
-            RankShapes depthwiseShapes = shapes;
-            depthwiseShapes.w[0] = shapes.x[1];
-            depthwiseShapes.w[1] = 1;
-            depthwiseShapes.y[1] = shapes.x[1];
-            const ConvCase depthwise = uniformCase(depthwiseShapes, channelsLastLayout);
-            expectAccepted(depthwise, FORWARD_OPS);
-            const TensorSpec paddedInput = paddedTensor(depthwiseShapes.x, channelsLastLayout, 0);
-            expectDeclinedAtRole(withTensorAt(depthwise, Role::DX, paddedInput),
-                                 Role::DX,
-                                 packedRuleReason(GROUPED_REASON),
-                                 FORWARD_OPS);
         }
     }
 }
@@ -2141,11 +2270,11 @@ TEST(TestMiopenConvApplicabilityChecks, StridesThatDoNotOverflowAreJudgedByLayou
 // Strides on the last values the packing arithmetic can represent are not declined for overflow:
 // the validators judge them by layout and packing, after the overflow bound. Each sits one step
 // from a declined row of overflowingStrides. The other tensors are those of a grouped
-// convolution, where forward needs every tensor packed.
+// convolution, where every tensor must be packed.
 // - [2, 1, 1] with [INT64_MAX - 1, 1, 1]: the factor (2 - 1) is exactly INT64_MAX / (INT64_MAX - 1)
 //   and the final sum (INT64_MAX - 1) + 1 is exactly INT64_MAX. The strides are not dense, so the
-//   tensor is not packed; its stride order is channels-first, so forward declines it as not packed
-//   and backward accepts it.
+//   tensor is not packed; its stride order is channels-first, so every operation declines it as
+//   not packed in a grouped convolution.
 // - [2, 1, 1] with [INT64_MIN, 1, 1]: the term (2 - 1) * INT64_MIN is exactly INT64_MIN, as is
 //   the sum 0 + INT64_MIN. The tensor is not packed and its stride order (the two unit strides
 //   before INT64_MIN) is neither layout, so every operation declines it by the layout rule, not
@@ -2166,7 +2295,7 @@ TEST(TestMiopenConvApplicabilityChecks, StridesOnTheRepresentableLimitAreJudgedB
         SCOPED_TRACE(roleTrace(role));
 
         expectDeclined(withTensorAt(base, role, spanReachesMax), GROUPED_REASON, FORWARD_OPS);
-        expectAccepted(withTensorAt(base, role, spanReachesMax), BACKWARD_OPS);
+        expectDeclined(withTensorAt(base, role, spanReachesMax), PACKED_REASON, BACKWARD_OPS);
 
         expectDeclined(withTensorAt(base, role, termIsMin), LAYOUT_REASON);
     }
