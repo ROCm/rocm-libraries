@@ -1686,7 +1686,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, Fp16TransposeRequiresDenseAlignedBshd)
             EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
             EXPECT_EQ(matchesKernel(pack, fixture.context(), tuned, *bound), spec != &padded);
             EXPECT_EQ(matchesKernel(pack, fixture.context(), ring, *bound),
-                      slot == Slot::DKDV && spec == &packed);
+                      slot == Slot::DKDV && spec != &padded);
             EXPECT_FALSE(matchesKernel(pack, fixture.context(), lowVgprRing, *bound));
         }
         for(const auto* spec :
@@ -1929,12 +1929,10 @@ TEST(TestFlydslSdpaBwdSplitKernel, D64DqTdmRequiresPackedDenseLayout)
         const auto bound = matchesGraph(pack, fixture.context());
         ASSERT_TRUE(bound);
         EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
-        const bool expected = spec == &packed || spec == &mha;
         EXPECT_TRUE(matchesKernel(pack, fixture.context(), tdm, *bound));
         const auto producerBound = matchesGraph(producerPack, fixture.context());
         ASSERT_TRUE(producerBound);
-        EXPECT_EQ(matchesKernel(producerPack, fixture.context(), shortProducer, *producerBound),
-                  expected);
+        EXPECT_TRUE(matchesKernel(producerPack, fixture.context(), shortProducer, *producerBound));
         EXPECT_FALSE(matchesKernel(producerPack, fixture.context(), longProducer, *producerBound));
     }
 }
@@ -2491,8 +2489,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, Fp16D256PairedRelayKeepsUnqualifiedGraphsOnFa
         auto relay = fallback;
         relay.metadata["gfx1250_long_causal_bshd"] = int64_t{30};
         EXPECT_TRUE(matchesKernel(pack, fixture.context(), fallback, *bound));
-        EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound),
-                  spec == &plain || spec == &causal || spec == &gqa);
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), relay, *bound));
     }
 }
 
@@ -2631,22 +2628,22 @@ TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
         rectangle.seqQ = 985;
         check(rectangle, false, false, true);
         rectangle.seqQ = 984;
-        check(rectangle, false);
+        check(rectangle, false, false, false, true, true);
         rectangle.seqQ = 1024;
         check(rectangle, false, false, true, false, true);
         check(packed(64, 16384, 2, 8), true, false, false, true, true);
         check(packed(64, 32768, 2, 8), true, false, true, true, true);
         check(packed(64, 8192, 16, 8), true, false, false, true, true);
-        check(packed(40, 13376), false);
-        check(packed(40, 75601), false);
-        check(layoutMismatch, false);
-        check(grouped, false);
+        check(packed(40, 13376), false, false, false, true, true);
+        check(packed(40, 75601), false, false, false, true, true);
+        check(layoutMismatch, false, false, false, true, true);
+        check(grouped, false, false, false, true, true);
         check(packed(64, 8192, 2, 8), false, false, true);
-        check(packed(64, 16384, 2, 4), false);
+        check(packed(64, 16384, 2, 4), false, false, false, true, true);
         const auto wrongBatchPitch = packed(64, 32768, 2, 8).withEdit([](SdpaBwdGraph& graph) {
             graph.tensor("dq").strides[0] += 128;
         });
-        check(wrongBatchPitch, false);
+        check(wrongBatchPitch, false, false, false, true, true);
         check(withCausal(packed(64, 8192, 2, 8)), true, true, false, true, true);
         check(withCausal(packed(64, 16384, 2, 8)), true, true, false, true, true);
         check(withCausal(packed(64, 32768, 2, 8)), true, true, true, true, true);
@@ -2687,16 +2684,19 @@ TEST(TestFlydslSdpaBwdSplitKernel,
         int64_t dqThreads;
     };
 
-    constexpr std::array<PolicyCase, 9> cases{{
+    constexpr std::array<PolicyCase, 12> cases{{
         {"bf16_d128_causal", DataType::BFLOAT16, "bf16", 128, true, 56, 32, 64, 256, 56, 64, 32, 128},
-        {"bf16_d128_plain", DataType::BFLOAT16, "bf16", 128, false, 35, 32, 64, 256, 62, 64, 32, 128},
-        {"bf16_d64_plain", DataType::BFLOAT16, "bf16", 64, false, 32, 32, 64, 128, 21, 64, 32, 128},
-        {"bf16_d64_causal", DataType::BFLOAT16, "bf16", 64, true, 32, 32, 64, 128, 21, 64, 32, 128},
+        {"bf16_d128_plain_ring", DataType::BFLOAT16, "bf16", 128, false, 56, 32, 64, 256, 56, 64, 32, 128},
+        {"bf16_d128_plain_split", DataType::BFLOAT16, "bf16", 128, false, 35, 32, 64, 256, 62, 64, 32, 128},
+        {"bf16_d64_plain_low_occ", DataType::BFLOAT16, "bf16", 64, false, 22, 64, 32, 64, 21, 64, 32, 128},
+        {"bf16_d64_causal_low_occ", DataType::BFLOAT16, "bf16", 64, true, 22, 64, 32, 64, 21, 64, 32, 128},
         {"bf16_d256_causal", DataType::BFLOAT16, "bf16", 256, true, 8, 32, 16, 128, 16, 32, 16, 128},
         {"f16_d128_plain", DataType::HALF, "f16", 128, false, 20, 32, 64, 256, 20, 64, 32, 256},
-        {"f16_d128_causal", DataType::HALF, "f16", 128, true, 20, 32, 64, 256, 20, 64, 32, 256},
+        {"f16_d128_causal_ring", DataType::HALF, "f16", 128, true, 58, 32, 64, 256, 20, 64, 32, 256},
         {"f16_d64_plain", DataType::HALF, "f16", 64, false, 31, 32, 64, 256, 31, 64, 32, 128},
         {"f16_d64_causal", DataType::HALF, "f16", 64, true, 31, 32, 64, 256, 31, 64, 32, 128},
+        {"f16_d256_plain", DataType::HALF, "f16", 256, false, 30, 32, 16, 128, 0, 0, 0, 0},
+        {"f16_d256_causal", DataType::HALF, "f16", 256, true, 30, 32, 16, 128, 0, 0, 0, 0},
     }};
 
     const auto toBshd = [](SdpaBwdGraph& graph) {
@@ -2724,6 +2724,10 @@ TEST(TestFlydslSdpaBwdSplitKernel,
 
         for(const auto slot : {Slot::DKDV, Slot::DQ})
         {
+            if(slot == Slot::DQ && c.dqPolicy == 0)
+            {
+                continue;
+            }
             auto rowSpec = c.causal ? causalRow(c.tile) : plainRow(c.tile);
             rowSpec.dtype = c.rowDtype;
             rowSpec.blockQ = c.dkdvBlockQ;
@@ -2769,6 +2773,66 @@ TEST(TestFlydslSdpaBwdSplitKernel,
             EXPECT_FALSE(matches(withPaddedVarlen(positiveBase)));
             EXPECT_FALSE(matches(withScale(positiveBase)));
         }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D64OccupancyCrossoverYieldsPolicy32ToPolicy22)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+
+    const auto& pack = splitSymbols(Slot::DKDV);
+    const auto check = [&](int64_t batch,
+                           int64_t heads,
+                           int64_t kvHeads,
+                           int64_t seqQ,
+                           int64_t seqKv,
+                           bool causal,
+                           bool expectPolicy32) {
+        SCOPED_TRACE(::testing::Message()
+                     << "B=" << batch << " H=" << heads << " Hkv=" << kvHeads << " Sq=" << seqQ
+                     << " Skv=" << seqKv << " causal=" << causal);
+        auto spec = dimsSpec(batch, heads, seqQ, seqKv, 64);
+        spec.dtype = DataType::BFLOAT16;
+        spec.kvHeads = kvHeads;
+        if(causal)
+        {
+            spec = withCausal(spec);
+        }
+        auto rowSpec = causal ? causalRow(64) : plainRow(64);
+        rowSpec.dtype = "bf16";
+        rowSpec.blockQ = 32;
+        rowSpec.blockKv = 64;
+        rowSpec.blockThreads = 128;
+        auto pol32 = makeRow(Slot::DKDV, rowSpec);
+        pol32.metadata["gfx1250_long_causal_bshd"] = int64_t{32};
+
+        auto pol22Spec = rowSpec;
+        pol22Spec.blockQ = 64;
+        pol22Spec.blockKv = 32;
+        pol22Spec.blockThreads = 64;
+        auto pol22 = makeRow(Slot::DKDV, pol22Spec);
+        pol22.metadata["gfx1250_long_causal_bshd"] = int64_t{22};
+
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_EQ(matchesKernel(pack, fixture.context(), pol32, *bound), expectPolicy32);
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), pol22, *bound));
+    };
+
+    for(const bool causal : {false, true})
+    {
+        // Low KV-owner CTAs (< 128 for MHA, < 256 for GQA >= 4x): policy 32 yields to policy 22.
+        check(1, 8, 8, 512, 512, causal, false);     // MHA: 1 * 8 * 8 = 64 CTAs < 128
+        check(1, 16, 2, 1024, 4096, causal, false);  // GQA 8x: 1 * 2 * 64 = 128 CTAs < 256
+        check(2, 8, 1, 97, 193, causal, false);      // MQA 8x: 2 * 1 * 4 = 8 CTAs < 256
+
+        // Sufficient KV-owner CTAs (>= 128 for MHA, >= 256 for GQA >= 4x): policy 32 wins.
+        check(2, 8, 8, 512, 512, causal, true);      // MHA: 2 * 8 * 8 = 128 CTAs >= 128
+        check(2, 16, 2, 1024, 4096, causal, true);   // GQA 8x: 2 * 2 * 64 = 256 CTAs >= 256
+        check(4, 32, 8, 1024, 1024, causal, true);   // GQA 4x: 4 * 8 * 16 = 512 CTAs >= 256
     }
 }
 

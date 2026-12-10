@@ -2725,6 +2725,18 @@ bool matchesGeneralExact16Bit(const MatchContext& context,
     return true;
 }
 
+bool isLowKvOccupancyD64(const GraphFacts& facts)
+{
+    const int64_t kvBlocks = (facts.seqLenKv + 63) / 64;
+    const int64_t threshold = facts.numHeads >= 4 * facts.numKvHeads ? 256 : 128;
+    if(facts.batch <= 0 || facts.numKvHeads <= 0 || kvBlocks <= 0)
+    {
+        return false;
+    }
+    return facts.batch < threshold && facts.numKvHeads < threshold && kvBlocks < threshold
+           && facts.batch * facts.numKvHeads * kvBlocks < threshold;
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -2891,8 +2903,13 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                 && !matchesD128CausalIntervals(context, *facts)
                                 && !isD128ShortVisiblePrefix(*facts)
                           : !matchesRecoveredD128(context, *facts, true, Slot::DQ));
+            const bool generalPlain
+                = !causal && matchesGeneralExact16Bit(context, *facts, "bf16", 128, false)
+                  && !matchesRelayBshd(context, *facts, false)
+                  && !matchesRecoveredD128(context, *facts, false, SLOT)
+                  && !matchesBf16PlainTranspose(context, *facts);
             if(SLOT == Slot::PREP || row->tile != 128 || row->padded != 0
-               || !(intervalRing || recoveredRing || plainPrefix || generalCausal
+               || !(intervalRing || recoveredRing || plainPrefix || generalCausal || generalPlain
                     || (causal && matchesAdditionalD128CausalRing(context, *facts))
                     || ((alignedGqa || plainTail || plainMha)
                         && matchesRelayBshd(context, *facts, causal)))
@@ -3006,7 +3023,8 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case FP16_D256_PAIRED_RELAY_POLICY:
             if(SLOT != Slot::DKDV || row->tile != 256 || row->padded != 0 || row->blockQ != 32
                || row->blockKv != 16 || blockThreadsOf(SLOT, *row) != 128
-               || !matchesFp16D256PairedRelay(context, *facts))
+               || !(matchesFp16D256PairedRelay(context, *facts)
+                    || matchesGeneralExact16Bit(context, *facts, "f16", 256, row->causal != 0)))
             {
                 return false;
             }
@@ -3109,11 +3127,16 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case FP16_D128_LOW_VGPR_RING_POLICY:
         {
             const bool lowVgpr = *policy == FP16_D128_LOW_VGPR_RING_POLICY;
+            const bool measuredRing
+                = facts->numHeads > facts->numKvHeads
+                  && matchesFp16Transpose(context, *facts, lowVgpr)
+                  && (lowVgpr || !matchesFp16Transpose(context, *facts, true));
+            const bool generalRing
+                = !lowVgpr && matchesGeneralExact16Bit(context, *facts, "f16", 128, true)
+                  && !matchesFp16Transpose(context, *facts, false);
             if(SLOT != Slot::DKDV || row->tile != 128 || row->padded != 0 || row->causal != 1
-               || facts->graphClass != CLASS_CAUSAL || facts->numHeads <= facts->numKvHeads
-               || row->blockQ != 32 || row->blockKv != 64 || blockThreadsOf(SLOT, *row) != 256
-               || !matchesFp16Transpose(context, *facts, lowVgpr)
-               || (!lowVgpr && matchesFp16Transpose(context, *facts, true)))
+               || facts->graphClass != CLASS_CAUSAL || row->blockQ != 32 || row->blockKv != 64
+               || blockThreadsOf(SLOT, *row) != 256 || !(measuredRing || generalRing))
             {
                 return false;
             }
@@ -3138,7 +3161,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                || blockThreadsOf(SLOT, *row) != (shortTile ? 64 : 128)
                || row->blockQ != (shortTile ? 64 : 32) || row->blockKv != (shortTile ? 32 : 64)
                || !(matchesD64Tdm(context, *facts, *policy)
-                    || matchesLengthMaskSchedule(SLOT, context, *facts, *policy)))
+                    || matchesLengthMaskSchedule(SLOT, context, *facts, *policy)
+                    || (shortTile
+                        && matchesGeneralExact16Bit(context, *facts, "bf16", 64, row->causal != 0)
+                        && !matchesD64Tdm(context, *facts, D64_DKDV_TDM_LONG_POLICY))))
             {
                 return false;
             }
@@ -3151,7 +3177,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             const bool generalD64
                 = *policy == FP16_D64_RELAY_POLICY
                       ? matchesGeneralExact16Bit(context, *facts, "f16", 64, row->causal != 0)
-                      : (*policy == BF16_D64_TDM_POLICY
+                      : (*policy == BF16_D64_TDM_POLICY && !isLowKvOccupancyD64(*facts)
                          && matchesGeneralExact16Bit(context, *facts, "bf16", 64, row->causal != 0)
                          && !matchesD64Tdm(context, *facts, D64_DKDV_TDM_SHORT_POLICY)
                          && !matchesD64Tdm(context, *facts, D64_DKDV_TDM_LONG_POLICY));
