@@ -36,6 +36,15 @@
 #  rejected by both engines:
 #  20  gfx1201, stride 2 phase_split
 #  21  gfx1201, 3 stages
+#  register-staged path on gfx11 RDNA (one 16-wide WMMA per k-step: one tap,
+#  16 channels; the accumulator rows swapped across the lane halves before
+#  the stores):
+#  22  bf16, cpg 8 (two groups block-diagonal per k-step), gfx1100, as 14
+#  23  bf16, cpg 32 (two 16-channel k-steps per tap), gfx11-generic, as 16
+#  24  fp16, cpg 16, stride 2, one LDS slot, 2/2/1/1/16/8/1, gfx1151
+#  25  bf16, cpg 16, pf_depth 2, 2/2/1/1/16/8/2, gfx1100
+#  26  bf16, cpg 8, stride 2, one LDS slot, pf_depth 2, 2/1/1/2/8/2/1,
+#      gfx11-generic
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_gstream_wmma import (
     FwdGstreamWmmaSpec,
@@ -122,6 +131,11 @@ def _spec(idx: int):
         19: (S(problem=_p(16, 8), **_k(2, 2, 2, 1, 16, 8, 2, pd=2)), "gfx1201"),
         20: (S(problem=_p(16, 8, 2), **_k(2, 2, 2, 2, 16, 4, 2, True)), "gfx1201"),
         21: (S(problem=_p(16, 8), **_k(2, 2, 1, 2, 16, 4, 3)), "gfx1201"),
+        22: (S(problem=_p(8, 8), **_k(2, 2, 1, 2, 8, 4, 2)), "gfx1100"),
+        23: (S(problem=_p(32, 8), **_k(2, 4, 1, 1, 16, 8, 2)), "gfx11-generic"),
+        24: (S(problem=_p(16, 8, 2, "fp16"), **_k(2, 2, 1, 1, 16, 8, 1)), "gfx1151"),
+        25: (S(problem=_p(16, 8), **_k(2, 2, 1, 1, 16, 8, 2, pd=2)), "gfx1100"),
+        26: (S(problem=_p(8, 8, 2), **_k(2, 1, 1, 2, 8, 2, 1, pd=2)), "gfx11-generic"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

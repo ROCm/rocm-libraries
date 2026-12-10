@@ -102,9 +102,10 @@ class TestFwdGstreamSpec(unittest.TestCase):
             self.assertIn(needle, why)
 
     def test_register_staged_without_tdm(self):
-        """gfx12 RDNA stages the halo through registers and splits each
-        32-wide k-step into two 16x16x16 WMMAs; gfx11 keeps refusing the
-        family."""
+        """RDNA stages the halo through registers; gfx12 splits each 32-wide
+        k-step into two 16x16x16 WMMAs, gfx11 issues one 16-wide WMMA per
+        k-step (one tap, 16 channels), whose weights fit 8 to 32-channel
+        groups."""
         for pkw, knobs in (
             (dict(c=8, g=8), _k(2, 2, 1, 2, 16, 4)),
             (dict(c=16, g=8, S=2), _k(2, 4, 2, 1, 16, 4, st=1)),
@@ -115,9 +116,27 @@ class TestFwdGstreamSpec(unittest.TestCase):
             spec = FwdGstreamWmmaSpec(problem=_problem(**pkw), **knobs)
             for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
                 self.assertIsNone(fwd_gstream_reason(spec, arch), (pkw, arch))
-            self.assertEqual(
-                fwd_gstream_reason(spec, "gfx11-generic"), "no TDM on gfx11-generic"
-            )
+        for pkw, knobs in (
+            (dict(c=8, g=8), _k(2, 2, 1, 2, 16, 4)),
+            (dict(c=16, g=8, S=2), _k(2, 2, 1, 1, 16, 8, pf_depth=2)),
+            (dict(c=32, g=4), _k(2, 4, 1, 1, 16, 8)),
+        ):
+            spec = FwdGstreamWmmaSpec(problem=_problem(**pkw), **knobs)
+            for arch in ("gfx1100", "gfx1151", "gfx11-generic"):
+                self.assertIsNone(fwd_gstream_reason(spec, arch), (pkw, arch))
+        # gfx11 k-steps: one tap and 16 channels each.
+        spec = FwdGstreamWmmaSpec(problem=_problem(c=32, g=4), **_k(2, 4, 1, 1, 16, 8))
+        self.assertEqual(len(spec.k_steps(16)), 9 * 2)
+        self.assertEqual(len(spec.k_steps()), 9)
+        self.assertIn(
+            "VGPRs",
+            fwd_gstream_reason(
+                FwdGstreamWmmaSpec(
+                    problem=_problem(c=64, g=4), **_k(4, 2, 1, 1, 16, 4)
+                ),
+                "gfx1100",
+            ),
+        )
         for pkw, knobs, needle in (
             (
                 dict(c=16, g=8, S=2),
@@ -140,20 +159,35 @@ class TestFwdGstreamSpec(unittest.TestCase):
     def test_rdna_aot_grid(self):
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,
+            FWD_GSTREAM_RDNA3_KNOBS,
             FWD_GSTREAM_RDNA_KNOBS,
             _caps_jobs,
             _knob_grid,
         )
 
         _, caps_list = DIRECT_CAPABILITIES["direct_fwd_gstream_wmma"]
-        for caps in caps_list:
-            knobs = list(_knob_grid("direct_fwd_gstream_wmma", "gfx1201", "bf16", caps))
-            self.assertEqual(len(knobs), len(FWD_GSTREAM_RDNA_KNOBS), caps)
-            self.assertFalse(any(k.get("phase_split") for k in knobs))
-            _, jobs = _caps_jobs(
-                "gfx11-generic", 32, "direct_fwd_gstream_wmma", "fwd", caps, "bf16"
+        for arch, table in (
+            ("gfx1201", FWD_GSTREAM_RDNA_KNOBS),
+            ("gfx11-generic", FWD_GSTREAM_RDNA3_KNOBS),
+        ):
+            for caps in caps_list:
+                knobs = list(_knob_grid("direct_fwd_gstream_wmma", arch, "bf16", caps))
+                self.assertEqual(len(knobs), len(table), (arch, caps))
+                self.assertFalse(any(k.get("phase_split") for k in knobs))
+        # gfx11 builds the 8 / 16 / 32-channel groups (the weights of wider
+        # groups do not fit its 16-half fragments).
+        n = {
+            caps.cpg: len(
+                _caps_jobs(
+                    "gfx11-generic", 32, "direct_fwd_gstream_wmma", "fwd", caps, "bf16"
+                )[1]
             )
-            self.assertEqual(jobs, [], caps)
+            for caps in caps_list
+            if caps.stride == 1
+        }
+        self.assertGreater(n[8], 0)
+        self.assertGreater(n[16], 0)
+        self.assertGreater(n[32], 0)
 
     def test_aot_grid(self):
         from kernels.conv.direct_aot_jobs import (

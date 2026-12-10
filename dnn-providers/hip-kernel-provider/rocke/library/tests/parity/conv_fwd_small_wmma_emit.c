@@ -351,8 +351,91 @@ static int make_cfg(int idx,
         return 1;
     case 33:
         c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
+        *arch = "gfx942";
+        return 0;
+    /* The register-staged path on gfx11 RDNA. */
+    case 34:
+        c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
+        c->waves_k = 1;
+        c->waves_p = 1;
+        c->tiles_k = 2;
+        c->tiles_p = 4;
+        c->out_h = 4;
+        c->out_w = 16;
+        c->tiles_per_block = 2;
+        c->k_fast = true;
         *arch = "gfx1100";
         return 0;
+    case 35:
+        c->problem = make_problem(3, 1, 2, 4, 64, "fp16", 32, 40);
+        c->waves_k = 2;
+        c->waves_p = 2;
+        c->tiles_k = 2;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 16;
+        *arch = "gfx11-generic";
+        return 0;
+    case 36:
+        c->problem = make_problem(3, 1, 1, 16, 64, "bf16", 32, 40);
+        c->waves_k = 2;
+        c->waves_p = 2;
+        c->tiles_k = 2;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 16;
+        c->tiles_per_block = 4;
+        c->k_fast = true;
+        *arch = "gfx1151";
+        return 0;
+    case 37:
+        c->problem = make_problem(3, 1, 1, 24, 40, "fp16", 32, 40);
+        c->waves_k = 1;
+        c->waves_p = 2;
+        c->tiles_k = 1;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 16;
+        *arch = "gfx1100";
+        return 0;
+    case 38:
+        k->problem = make_problem(3, 1, 1, 64, 3, "bf16", 32, 40);
+        k->waves_c = 1;
+        k->waves_p = 3;
+        k->tiles_c = 2;
+        k->tiles_p = 3;
+        k->out_h = 6;
+        k->out_w = 16;
+        k->ck = 64;
+        k->prefetch = true;
+        *arch = "gfx1100";
+        return 1;
+    case 39:
+        k->problem = make_problem(3, 1, 1, 200, 4, "fp16", 32, 40);
+        k->waves_c = 1;
+        k->waves_p = 4;
+        k->tiles_c = 3;
+        k->tiles_p = 3;
+        k->out_h = 6;
+        k->out_w = 16;
+        k->ck = 32;
+        k->stages = 1;
+        *arch = "gfx11-generic";
+        return 1;
+    case 40:
+        k->problem = make_problem(1, 0, 1, 32, 1, "bf16", 1, 300);
+        k->problem.KW = 7;
+        k->problem.pad_w = 3;
+        k->waves_c = 1;
+        k->waves_p = 2;
+        k->tiles_c = 1;
+        k->tiles_p = 4;
+        k->out_h = 1;
+        k->out_w = 122;
+        k->ck = 32;
+        k->prefetch = true;
+        *arch = "gfx1151";
+        return 1;
     default:
         return -1;
     }

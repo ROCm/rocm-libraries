@@ -87,9 +87,9 @@ class TestFwdWmmaSpec(unittest.TestCase):
         self.assertIn("wave32", fwd_wmma_reason(spec, "gfx950"))
 
     def test_register_staged_without_tdm(self):
-        """gfx12 RDNA (no TDM, 16x16x16 WMMA, 64 KB LDS) takes the
-        register-staged path: 16-channel chunks, one or two LDS slots, the
-        plain chunk ring. gfx11 keeps refusing the family."""
+        """RDNA (no TDM, 16x16x16 WMMA, 64 KB LDS) takes the register-staged
+        path: 16-channel chunks, one or two LDS slots, the plain chunk ring;
+        gfx11's 16-half fragments double the operand VGPRs."""
         rdna = dict(waves_k=1, waves_p=8, tiles_k=4, tiles_p=4, ck=16, stages=1)
         for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
             spec = DirectFwdWmmaSpec(problem=_problem(), **dict(rdna, tiles_p=2))
@@ -97,9 +97,11 @@ class TestFwdWmmaSpec(unittest.TestCase):
         self.assertIsNone(
             fwd_wmma_reason(DirectFwdWmmaSpec(problem=_problem(), **rdna), "gfx1201")
         )
-        for arch in ("gfx11-generic", "gfx1100"):
+        for arch in ("gfx11-generic", "gfx1100", "gfx1151"):
+            spec = DirectFwdWmmaSpec(problem=_problem(), **dict(rdna, tiles_p=2))
+            self.assertIsNone(fwd_wmma_reason(spec, arch), arch)
             why = fwd_wmma_reason(DirectFwdWmmaSpec(problem=_problem(), **rdna), arch)
-            self.assertEqual(why, f"no TDM on {arch}")
+            self.assertIn("VGPRs", why)
         for knobs, needle in (
             (dict(rdna, stages=3), "stages"),
             (dict(rdna, ck=24), "ck 24"),
@@ -158,12 +160,12 @@ class TestFwdWmmaSpec(unittest.TestCase):
         )
 
         _, caps_list = DIRECT_CAPABILITIES["direct_fwd_wmma"]
-        for arch, expect in (("gfx1201", True), ("gfx11-generic", False)):
+        for arch in ("gfx1201", "gfx11-generic"):
             n_jobs = sum(
                 len(_caps_jobs(arch, 32, "direct_fwd_wmma", "fwd", caps, "fp16")[1])
                 for caps in caps_list
             )
-            self.assertEqual(n_jobs > 0, expect, arch)
+            self.assertGreater(n_jobs, 0, arch)
         # 1 x R stride-1 caps get the one-row staged rows (tile_w = block_p);
         # the other rectangular caps get none on RDNA.
         rect = [c for c in caps_list if c.KH != c.KW]

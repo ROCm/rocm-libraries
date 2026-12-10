@@ -84,8 +84,17 @@
 #  rejected by both engines:
 #  59  gfx1201, 3 stages
 #  60  gfx1201, split_barrier
-#  61  gfx1100 (no TDM and no register-staged layout)
+#  61  gfx1100, two LDS slots of 4x4 tiles (over its 64 KB of LDS)
 #  62  gfx1250, ck 16
+#  register-staged path on gfx11 RDNA (16 K-repeated halves per lane,
+#  interleaved accumulator rows): the specs of 52..58 on
+#  63  gfx1100 (52)
+#  64  gfx11-generic (53)
+#  65  gfx1151 (54, pack_groups 8)
+#  66  gfx11-generic (55, 1x11 dilation 5)
+#  67  gfx1100 (56, stride 2)
+#  68  gfx1100 (57, prefetch)
+#  69  gfx11-generic (58, dilation 1x2)
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_wmma import (
     DirectFwdWmmaSpec,
@@ -515,6 +524,32 @@ def _spec(idx: int):
         ),
         61: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2)), "gfx1100"),
         62: (S(problem=_p(), **_k(1, 8, 4, 4, 16, 1, 16, 2)), "gfx1250"),
+        63: (S(problem=_p(dtype="fp16"), **_k(1, 8, 2, 4, 16, 1, 16, 2)), "gfx1100"),
+        64: (S(problem=_p(), **_k(1, 8, 2, 2, 8, 4, 16, 2)), "gfx11-generic"),
+        65: (
+            S(
+                problem=_p(groups=8, cpg=4, kpg=4),
+                **_k(1, 8, 2, 2, 16, 2, 32, 1),
+                pack_groups=8,
+            ),
+            "gfx1151",
+        ),
+        66: (
+            S(
+                problem=_p1d(11, 5, 25, dtype="fp16"),
+                **_k(1, 4, 2, 4, 256, 1, 16, 2),
+            ),
+            "gfx11-generic",
+        ),
+        67: (S(problem=_p(stride=2), **_k(1, 8, 4, 2, 16, 1, 16, 1)), "gfx1100"),
+        68: (
+            S(problem=_p(dtype="fp16"), **_k(1, 7, 4, 2, 28, 1, 16, 1), **PF),
+            "gfx1100",
+        ),
+        69: (
+            S(problem=_p(PAD=2, dil_w=2), **_k(1, 8, 2, 4, 16, 1, 16, 2)),
+            "gfx11-generic",
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

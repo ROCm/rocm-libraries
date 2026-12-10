@@ -39,7 +39,7 @@ from kernels.common.conv_direct_grouped import (
 _WAVE = 64
 # Wave32 target families that fill DwWgradLdsSpec's rings through registers
 # (16-byte buffer load + ds_store_b128) because they have no 16-byte LDS DMA.
-DW_WGRAD_STAGED_FAMILIES = ("gfx12_rdna",)
+DW_WGRAD_STAGED_FAMILIES = ("gfx12_rdna", "gfx11_rdna")
 
 
 def dw_wgrad_staged_target(target) -> bool:

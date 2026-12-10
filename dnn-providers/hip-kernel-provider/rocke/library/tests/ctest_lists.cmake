@@ -84,6 +84,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_direct_wgrad_rdna_gpu.py::TestCasesAreValid"
     "tests/library/tests/test_conv_dgrad_direct_rdna.py"
     "tests/library/tests/test_conv_dgrad_direct_rdna_gpu.py::TestCasesAreValid"
+    "tests/library/tests/test_conv_direct_rdna3.py"
     "tests/library/tests/test_conv_gradient_contract.py"
     "tests/library/tests/test_builder_signature_contract.py"
     "tests/library/tests/test_library_layering.py"

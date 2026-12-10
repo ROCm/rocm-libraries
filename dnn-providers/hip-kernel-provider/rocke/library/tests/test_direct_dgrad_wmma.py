@@ -83,17 +83,19 @@ class TestDgradWmmaSpec(unittest.TestCase):
         self.assertIn("wave32", dgrad_wmma_reason(spec, "gfx950"))
 
     def test_register_staged_without_tdm(self):
-        """gfx12 RDNA (no TDM, 16x16x16 WMMA, 64 KB LDS) takes the
-        register-staged path: 16-channel chunks, one or two LDS slots, no
-        split barrier or per-wave TDM epilogue. gfx11 RDNA (no register-staged
-        layout) keeps its "no TDM" refusal."""
+        """RDNA (no TDM, 16x16x16 WMMA, 64 KB LDS) takes the register-staged
+        path: 16-channel chunks, one or two LDS slots, no split barrier or
+        per-wave TDM epilogue. gfx11's 16-half fragments double the operand
+        VGPRs, so it fits fewer tiles."""
         rdna = dict(waves_c=1, waves_p=8, tiles_c=4, tiles_p=4, ck=16, stages=1)
         for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
             spec = DirectDgradWmmaSpec(problem=_problem(), **rdna)
             self.assertIsNone(dgrad_wmma_reason(spec, arch), arch)
-        for arch in ("gfx1100", "gfx11-generic"):
+        for arch in ("gfx1100", "gfx1151", "gfx11-generic"):
+            spec = DirectDgradWmmaSpec(problem=_problem(), **dict(rdna, tiles_p=2))
+            self.assertIsNone(dgrad_wmma_reason(spec, arch), arch)
             spec = DirectDgradWmmaSpec(problem=_problem(), **rdna)
-            self.assertEqual(dgrad_wmma_reason(spec, arch), f"no TDM on {arch}")
+            self.assertIn("VGPRs", dgrad_wmma_reason(spec, arch))
         for knobs, needle in (
             (dict(rdna, stages=3), "stages"),
             (dict(rdna, ck=24), "ck 24"),

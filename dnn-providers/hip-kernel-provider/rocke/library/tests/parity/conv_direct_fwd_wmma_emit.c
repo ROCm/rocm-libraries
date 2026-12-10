@@ -434,6 +434,43 @@ static int make_cfg(int idx, rocke_direct_fwd_wmma_spec_t* s, const char** arch)
         s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
         knobs(s, 1, 8, 4, 4, 16, 1, 16, 2);
         return 0;
+    case 63:
+        s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "fp16");
+        knobs(s, 1, 8, 2, 4, 16, 1, 16, 2);
+        *arch = "gfx1100";
+        return 0;
+    case 64:
+        s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "bf16");
+        knobs(s, 1, 8, 2, 2, 8, 4, 16, 2);
+        *arch = "gfx11-generic";
+        return 0;
+    case 65:
+        s->problem = make_problem(3, 1, 1, 8, 4, 4, 1, 1, "bf16");
+        knobs(s, 1, 8, 2, 2, 16, 2, 32, 1);
+        s->pack_groups = 8;
+        *arch = "gfx1151";
+        return 0;
+    case 66:
+        s->problem = make_problem_1d(11, 5, 25, 1, 64, 96, "fp16");
+        knobs(s, 1, 4, 2, 4, 256, 1, 16, 2);
+        *arch = "gfx11-generic";
+        return 0;
+    case 67:
+        s->problem = make_problem(3, 1, 2, 1, 64, 96, 1, 1, "bf16");
+        knobs(s, 1, 8, 4, 2, 16, 1, 16, 1);
+        *arch = "gfx1100";
+        return 0;
+    case 68:
+        s->problem = make_problem(3, 1, 1, 1, 64, 96, 1, 1, "fp16");
+        knobs(s, 1, 7, 4, 2, 28, 1, 16, 1);
+        pf(s);
+        *arch = "gfx1100";
+        return 0;
+    case 69:
+        s->problem = make_problem(3, 2, 1, 1, 64, 96, 1, 2, "bf16");
+        knobs(s, 1, 8, 2, 4, 16, 1, 16, 2);
+        *arch = "gfx11-generic";
+        return 0;
     default:
         return -1;
     }

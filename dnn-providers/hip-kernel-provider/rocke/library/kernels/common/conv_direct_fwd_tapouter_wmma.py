@@ -237,7 +237,7 @@ def tapouter_reason(spec: DirectFwdTapOuterSpec, arch: str = "gfx1250") -> str |
         return why
     tdm = target.memory.has_tdm
     if not tdm:
-        # gfx12 RDNA: register-staged steps (_build_tapouter_rdna).
+        # RDNA: register-staged steps (_build_tapouter_rdna).
         if spec.stages not in (1, 2):
             return "stages must be 1 or 2 without TDM (register-staged steps)"
         if spec.tdm_split != 1:
@@ -629,7 +629,7 @@ def build_direct_fwd_tapouter_wmma(
 
 
 def _build_tapouter_rdna(spec: DirectFwdTapOuterSpec, arch: str) -> KernelDef:
-    """:func:`build_direct_fwd_tapouter_wmma` without TDM (gfx12 RDNA). The steps
+    """:func:`build_direct_fwd_tapouter_wmma` without TDM (RDNA). The steps
     and the skipped taps are gfx1250's; each step's window (the tile's pixels
     shifted by the tap) and weight rows move through registers: 16-byte
     buffer loads, zeros past the image and the channels (a masked lane reads
@@ -813,7 +813,8 @@ def _build_tapouter_rdna(spec: DirectFwdTapOuterSpec, arch: str) -> KernelDef:
         for (*_, loff), x in zip(x_tasks + w_tasks, vals):
             b.smem_store_vN(lds, [c0, b.add(base, loff)], x, n=8)
 
-    lane_k = b.mul(lhalf, c8)
+    # gfx12: the lane halves hold channels 0..7 / 8..15; gfx11: both all 16.
+    lane_k = b.mul(lhalf, c8) if atom.split_k else c0
     px_off = []
     for tn in range(TN):
         px = b.add(
@@ -831,7 +832,7 @@ def _build_tapouter_rdna(spec: DirectFwdTapOuterSpec, arch: str) -> KernelDef:
 
     def _read(base, off, k_off: int):
         addr = b.add(base, b.add(off, b.const_i32(k_off)))
-        return read_frag(b, lds, c0, addr, io_type)
+        return read_frag(b, lds, c0, addr, io_type, atom.frag)
 
     def _frags(base, ks: int):
         af = [_read(base, wei_off[m], ks * RDNA_WMMA_K) for m in range(TM)]
@@ -886,7 +887,8 @@ def _build_tapouter_rdna(spec: DirectFwdTapOuterSpec, arch: str) -> KernelDef:
                 b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
             )
             val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
-            stage_acc(b, lds, c0, b.mul(px, b.const_i32(EPITCH)), col0, lhalf, val)
+            row = b.mul(px, b.const_i32(EPITCH))
+            stage_acc(b, lds, c0, row, col0, lhalf, val, atom.rows_interleaved)
     b.sync_lds_only()
     K8 = BK // 8
     total = BP * K8

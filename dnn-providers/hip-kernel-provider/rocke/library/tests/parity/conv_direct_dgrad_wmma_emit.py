@@ -65,8 +65,20 @@
 #  49  gfx1201, split_barrier
 #  50  gfx1201, 1x4 waves of 8x4 tiles (accumulators, fragments and staged
 #      loads exceed the VGPR budget)
-#  51  gfx11-generic (no TDM and no register-staged layout)
+#  51  gfx11-generic, 1x8 waves of 4x4 tiles (16-half fragments: over the
+#      VGPR budget)
 #  52  gfx1250, ck 16
+#  register-staged path on gfx11 RDNA (16 K-repeated halves per lane,
+#  interleaved accumulator rows):
+#  53  as 39 (two slots), gfx1100
+#  54  as 40 (four images), gfx11-generic
+#  55  as 41 (stride 2), gfx1151
+#  56  as 42 (2x2 stride 2), gfx1100
+#  57  bf16, dilation 2x2 PAD 2, 32-wide 4x2 tiles, one slot, gfx11-generic
+#  58  as 44 (pack_groups 4), gfx11-generic
+#  59  as 45 (prefetch), gfx1100
+#  60  as 46 (PAD 0), gfx11-generic
+#  61  as 47, gfx1151
 from dataclasses import replace
 
 from _emit_common import run_emit
@@ -539,7 +551,8 @@ def _spec(idx: int):
 
 
 def _rdna_cfgs():
-    """Configs 38..52: the register-staged path (gfx12 RDNA)."""
+    """Configs 38..52: the register-staged path (gfx12 RDNA); 53..61: the same
+    path on gfx11 RDNA."""
     S = DirectDgradWmmaSpec
 
     def k(wc, wp, tc, tp, tw, tn, ck, st, **kw):
@@ -593,6 +606,33 @@ def _rdna_cfgs():
         50: (S(problem=_p(), **k(1, 4, 8, 4, 16, 1, 16, 1)), "gfx1201"),
         51: (S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx11-generic"),
         52: (S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx1250"),
+        53: (S(problem=_p(dtype="fp16"), **k(1, 8, 2, 4, 16, 1, 16, 2)), "gfx1100"),
+        54: (S(problem=_p(), **k(1, 8, 2, 2, 8, 4, 16, 2)), "gfx11-generic"),
+        55: (S(problem=_p(stride=2), **k(1, 8, 2, 2, 8, 2, 16, 2)), "gfx1151"),
+        56: (
+            S(
+                problem=_p(KH=2, PAD=0, stride=2, dtype="fp16"),
+                **k(1, 7, 2, 2, 14, 1, 16, 2),
+            ),
+            "gfx1100",
+        ),
+        57: (
+            S(problem=_p(PAD=2, dil_h=2, dil_w=2), **k(1, 8, 4, 2, 32, 1, 16, 1)),
+            "gfx11-generic",
+        ),
+        58: (
+            S(
+                problem=_p(groups=8, cpg=8, kpg=8),
+                **k(1, 8, 2, 2, 16, 2, 32, 1, pack_groups=4),
+            ),
+            "gfx11-generic",
+        ),
+        59: (
+            S(problem=_p(dtype="fp16"), **k(1, 7, 4, 2, 28, 1, 16, 1, **pf)),
+            "gfx1100",
+        ),
+        60: (S(problem=_p(PAD=0), **k(2, 4, 2, 4, 16, 1, 16, 2)), "gfx11-generic"),
+        61: (S(problem=_p(dtype="fp16"), **k(1, 4, 2, 2, 8, 1, 16, 2)), "gfx1151"),
     }
 
 

@@ -73,7 +73,7 @@ from kernels.common.conv_wmma_rdna import (
 )
 
 PATCH_WMMA_VGPR_BUDGET = 448
-# Without TDM: the 256 architectural VGPRs of a gfx12 RDNA lane, less the
+# Without TDM: the 256 architectural VGPRs of an RDNA lane, less the
 # addresses and loop state the estimate leaves out.
 PATCH_WMMA_RDNA_VGPR_BUDGET = 224
 
@@ -233,7 +233,7 @@ def dgrad_patch_reason(spec: DgradPatchWmmaSpec, arch: str = "gfx1250") -> str |
     if target.wave_size != 32 or spec.wave_size != 32:
         return "dgrad_patch_wmma is a wave32 kernel"
     # Without TDM: the register-staged path (_main_rdna) where the target
-    # family has a register-staged layout (gfx12 RDNA).
+    # family has a register-staged layout (RDNA).
     tdm = target.memory.has_tdm
     if not tdm and target.target_family not in RDNA_STAGED_FAMILIES:
         return f"no TDM on {arch}"
@@ -818,7 +818,8 @@ def _main_rdna(
             else:
                 b.smem_store_vN(lds, [c0, b.add(w_off, loff)], x, n=1)
 
-    lane_k = b.mul(lhalf, c8)  # the lane halves hold k 0..7 / 8..15
+    # gfx12: the lane halves hold k 0..7 / 8..15; gfx11: both all 16.
+    lane_k = b.mul(lhalf, c8) if atom.split_k else c0
     px_off = []
     for tn in range(TN):
         flat = b.add(
@@ -836,7 +837,7 @@ def _main_rdna(
 
     def _read(base, off, k_off):
         addr = b.add(base, b.add(off, b.const_i32(k_off)))
-        return read_frag(b, lds, c0, addr, io_type)
+        return read_frag(b, lds, c0, addr, io_type, atom.frag)
 
     steps = list(range(CK // RDNA_WMMA_K))
 
@@ -889,7 +890,7 @@ def _main_rdna(
 
     # ---- epilogue: stage as [i][r][j][s, c], then element-wise stores.
     b.sync_lds_only()
-    vec_ok = RUN % 8 == 0
+    vec_ok = RUN % 8 == 0 and atom.split_k  # gfx11 rows interleave
     for m in range(TM):
         col0 = b.mul(b.add(b.mul(wave_c, b.const_i32(TM)), b.const_i32(m)), c16)
         for tn in range(TN):
@@ -922,7 +923,10 @@ def _main_rdna(
                     b.smem_store_vN(lds, [c0, _addr(col)], val, n=8)
                 continue
             for e in range(8):
-                n_col = b.add(col0, b.add(b.mul(lhalf, c8), b.const_i32(e)))
+                if atom.split_k:
+                    n_col = b.add(col0, b.add(b.mul(lhalf, c8), b.const_i32(e)))
+                else:  # gfx11: row 2 * e + lane half
+                    n_col = b.add(col0, b.add(lhalf, b.const_i32(2 * e)))
                 with b.scf_if(b.cmp_lt(n_col, b.const_i32(BCR))):
                     b.smem_store_vN(lds, [c0, _addr(n_col)], b.vec_extract(val, e), n=1)
     b.sync_lds_only()

@@ -2526,8 +2526,10 @@ def _wgrad_pp_spec(idx: int):
 # channel tile, 5x5 in ragged two-row windows, 7x7 in one-row windows with a
 # deeper prefetch, the conformer 1x31 (column padding 15) in ragged 8-column
 # windows, then specs both engines must reject (the staged build on gfx950
-# and on gfx11, a stride-2 ring over the 64 KiB LDS, a window taller than the
-# filter, a whole 7x7 filter); last, a window split on the LDS-DMA build.
+# and on gfx942, a stride-2 ring over the 64 KiB LDS, a window taller than
+# the filter, a whole 7x7 filter); a window split on the LDS-DMA build; then
+# 383..388: the six staged specs of 371..376 on gfx11 RDNA (gfx1100,
+# gfx11-generic, gfx1151).
 # ---------------------------------------------------------------------------
 _DW_WGRAD_STAGED_CFG_BASE = 371
 
@@ -2590,7 +2592,7 @@ def _dw_wgrad_staged_spec(idx: int):
             "gfx1201",
         ),
         6: (ls(problem=_dwp(64), lanes_w=16, wave_size=32), "gfx950"),
-        7: (ls(problem=_dwp(64), lanes_w=16, wave_size=32), "gfx11-generic"),
+        7: (ls(problem=_dwp(64), lanes_w=16, wave_size=32), "gfx942"),
         8: (ls(problem=_dwp(64, stride=2), wave_size=32), "gfx1201"),
         9: (
             ls(
@@ -2616,6 +2618,17 @@ def _dw_wgrad_staged_spec(idx: int):
             "gfx950",
         ),
     }
+    # 12..17: the staged specs 0..5 on gfx11 RDNA.
+    gfx11 = (
+        "gfx1100",
+        "gfx11-generic",
+        "gfx1151",
+        "gfx1100",
+        "gfx11-generic",
+        "gfx1151",
+    )
+    for i, arch in enumerate(gfx11):
+        table[12 + i] = (table[i][0], arch)
     sel = table.get(idx)
     if sel is None:
         return None

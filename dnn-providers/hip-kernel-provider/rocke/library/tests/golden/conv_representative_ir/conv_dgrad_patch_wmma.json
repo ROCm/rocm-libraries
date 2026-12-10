@@ -3,6 +3,14 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_dgrad_patch_wmma/gfx1100/bf16_p16_rb2_st1": {
+          "arch": "gfx1100",
+          "bytes": 175369,
+          "family": "conv_dgrad_patch_wmma",
+          "kernel_name": "dgrad_patch_wmma_p16_c3_wc2_wp4_tc3_tp2_tw16_rb2_ck32_st1_bf16",
+          "sha256": "88f01af6aabf426b89ab41aee11a4293fa8594477f60169e57c1ea5f8d429811",
+          "status": "ok"
+        },
         "conv_dgrad_patch_wmma/gfx1201/bf16_p16_rb2_st1": {
           "arch": "gfx1201",
           "bytes": 115525,
@@ -25,6 +33,14 @@
     },
     "llvm22": {
       "cases": {
+        "conv_dgrad_patch_wmma/gfx1100/bf16_p16_rb2_st1": {
+          "arch": "gfx1100",
+          "bytes": 175508,
+          "family": "conv_dgrad_patch_wmma",
+          "kernel_name": "dgrad_patch_wmma_p16_c3_wc2_wp4_tc3_tp2_tw16_rb2_ck32_st1_bf16",
+          "sha256": "894b3746bab81ef780d8094a70f2166b790de70194983f766aaec86f711645a7",
+          "status": "ok"
+        },
         "conv_dgrad_patch_wmma/gfx1201/bf16_p16_rb2_st1": {
           "arch": "gfx1201",
           "bytes": 115664,
@@ -47,6 +63,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_dgrad_patch_wmma/gfx1100/bf16_p16_rb2_st1": {
+          "arch": "gfx1100",
+          "bytes": 175572,
+          "family": "conv_dgrad_patch_wmma",
+          "kernel_name": "dgrad_patch_wmma_p16_c3_wc2_wp4_tc3_tp2_tw16_rb2_ck32_st1_bf16",
+          "sha256": "104809d7b43e8cec1bd34de8c8329855c872f1b97995d82f19d118b884779952",
+          "status": "ok"
+        },
         "conv_dgrad_patch_wmma/gfx1201/bf16_p16_rb2_st1": {
           "arch": "gfx1201",
           "bytes": 115728,
@@ -76,6 +100,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_dgrad_patch_wmma/gfx1100/bf16_p16_rb2_st1": {
+          "arch": "gfx1100",
+          "bytes": 175572,
+          "family": "conv_dgrad_patch_wmma",
+          "kernel_name": "dgrad_patch_wmma_p16_c3_wc2_wp4_tc3_tp2_tw16_rb2_ck32_st1_bf16",
+          "sha256": "104809d7b43e8cec1bd34de8c8329855c872f1b97995d82f19d118b884779952",
+          "status": "ok"
+        },
         "conv_dgrad_patch_wmma/gfx1201/bf16_p16_rb2_st1": {
           "arch": "gfx1201",
           "bytes": 115728,

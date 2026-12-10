@@ -16,14 +16,15 @@ Each target family with a register-staged path has one layout row here:
 family      A / B halves per lane    lane ``l`` holds
 ==========  =======================  ======================================
 gfx12_rdna  8 (K = 16)               K ``(l // 16) * 8 + i``
+gfx11_rdna  16 (K = 16)              K ``i``; lanes 16..31 repeat 0..15
 ==========  =======================  ======================================
 
 K is a reduction, so a kernel may permute it freely as long as A and B agree:
 each lane reads ``frag`` consecutive K elements at ``lane_k0``. The
-accumulator holds column ``l % 16`` of the 16x16 tile and its row ``i`` is
-``(l // 16) * 8 + i``, as on gfx1250. A target family without a row here
-(gfx11 RDNA, whose lane halves repeat K and interleave the accumulator rows)
-keeps refusing the register-staged path.
+accumulator holds column ``l % 16`` of the 16x16 tile; its row ``i`` is
+``(l // 16) * 8 + i`` on gfx12 RDNA (as on gfx1250) and ``2 * i + l // 16``
+on gfx11 RDNA (the rows interleave across the lane halves). A target family
+without a row here keeps refusing the register-staged path.
 
 A weight block read along the wrong axis is transposed in registers
 (:func:`transpose8`) before it is stored, so every fragment read stays one
@@ -64,7 +65,7 @@ RDNA_WMMA_K = 16
 RDNA_LDS_BYTES = 65536
 # Target families with a register-staged layout row (see the module table):
 # A / B halves per lane of the 16x16x16 atom.
-RDNA_STAGED_FAMILIES = {"gfx12_rdna": 8}
+RDNA_STAGED_FAMILIES = {"gfx12_rdna": 8, "gfx11_rdna": 16}
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,17 @@ class RdnaWmmaAtom:
     """The 16x16x16 fp32-accumulating WMMA of an RDNA target."""
 
     op: object  # rocke.core.arch.MmaOp
-    frag: int  # A / B halves per lane (8: the lane halves split K)
+    frag: int  # A / B halves per lane: 8 (gfx12 RDNA) or 16 (gfx11 RDNA)
+
+    @property
+    def split_k(self) -> bool:
+        """The two lane halves hold disjoint K halves (gfx12 RDNA)."""
+        return self.frag * 2 == RDNA_WMMA_K
+
+    @property
+    def rows_interleaved(self) -> bool:
+        """Accumulator row ``i`` is ``2 * i + l // 16`` (gfx11 RDNA)."""
+        return not self.split_k
 
 
 def _ab(dtype: str) -> str:
@@ -106,11 +117,20 @@ def rdna_wmma_atom(arch: str, dtype: str) -> RdnaWmmaAtom:
 
 
 def read_frag(
-    b: IRBuilder, smem: Value, c0: Value, addr: Value, io_type: Type
+    b: IRBuilder,
+    smem: Value,
+    c0: Value,
+    addr: Value,
+    io_type: Type,
+    frag: int = 8,
 ) -> Value:
-    """One lane's A / B fragment: the 8 consecutive halves at LDS element
-    ``addr`` (one 16-byte read)."""
-    return b.smem_load_vN(smem, c0, addr, dtype=io_type, n=8)
+    """One lane's A / B fragment: the ``frag`` consecutive halves at LDS
+    element ``addr`` (one 16-byte read for 8, two concatenated for 16)."""
+    lo = b.smem_load_vN(smem, c0, addr, dtype=io_type, n=8)
+    if frag == 8:
+        return lo
+    hi = b.smem_load_vN(smem, c0, b.add(addr, b.const_i32(8)), dtype=io_type, n=8)
+    return b.vec_concat(lo, hi)
 
 
 def stage_acc(
@@ -121,12 +141,22 @@ def stage_acc(
     col0: Value,
     lhalf: Value,
     val: Value,
+    interleaved: bool = False,
 ) -> None:
     """Store one lane's 8 accumulator rows (already cast to the I/O type) of a
     16-row tile whose row 0 is LDS element ``row_base + col0``: rows
-    ``8 * lhalf .. + 7`` are contiguous, one 16-byte store."""
-    col = b.add(col0, b.mul(lhalf, b.const_i32(8)))
-    b.smem_store_vN(smem, [c0, b.add(row_base, col)], val, n=8)
+    ``8 * lhalf .. + 7`` are contiguous, one 16-byte store; with
+    ``interleaved`` (gfx11 RDNA) the rows are ``2 * i + lhalf``, eight 2-byte
+    stores."""
+    if not interleaved:
+        col = b.add(col0, b.mul(lhalf, b.const_i32(8)))
+        b.smem_store_vN(smem, [c0, b.add(row_base, col)], val, n=8)
+        return
+    base = b.add(row_base, b.add(col0, lhalf))
+    for i in range(8):
+        b.smem_store_vN(
+            smem, [c0, b.add(base, b.const_i32(2 * i))], b.vec_extract(val, i), n=1
+        )
 
 
 def transpose8(b: IRBuilder, rows: Sequence[Value], elem: Type) -> list[Value]:

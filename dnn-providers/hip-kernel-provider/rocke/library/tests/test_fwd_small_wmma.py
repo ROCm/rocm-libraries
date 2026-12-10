@@ -141,14 +141,13 @@ class TestSmallSpecs(unittest.TestCase):
     def test_rdna_k_fast_and_tap_major(self):
         """k_fast (the RDNA raster) swaps the grid axes and names the kernel
         "kf"; C a multiple of 8 up to 32 is the tap-major register-staged
-        path. gfx11 keeps refusing both families (no TDM, no register-staged
-        layout)."""
+        path, on gfx12 and gfx11 RDNA."""
         knobs = dict(waves_k=2, waves_p=1, tiles_k=2, tiles_p=4, out_h=4, out_w=16)
         base = FwdSmallcWmmaSpec(problem=_problem(C=4, K=512), **knobs)
         kf = FwdSmallcWmmaSpec(problem=_problem(C=4, K=512), k_fast=True, **knobs)
         self.assertIsNone(fwd_smallc_reason(kf, "gfx1201"))
         self.assertIsNone(fwd_smallc_reason(kf, "gfx1200"))
-        self.assertIn("no TDM", fwd_smallc_reason(kf, "gfx11-generic"))
+        self.assertIsNone(fwd_smallc_reason(kf, "gfx11-generic"))
         self.assertIn("RDNA raster", fwd_smallc_reason(kf, "gfx1250"))
         self.assertIn(
             "tdm_store needs TDM",

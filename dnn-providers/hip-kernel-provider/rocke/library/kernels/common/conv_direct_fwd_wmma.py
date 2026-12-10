@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Direct forward convolution on wave32 WMMA (gfx1250; gfx12 RDNA register-staged).
+"""Direct forward convolution on wave32 WMMA (gfx1250; RDNA register-staged).
 
 Why a separate family
 ---------------------
@@ -65,9 +65,9 @@ weights are staged once, before the loop, as a block-diagonal matrix (zeros
 off the diagonal): the layers this serves are memory-bound, so the zero
 products cost less than the per-group blocks they replace.
 
-Without TDM (gfx12 RDNA)
-------------------------
-gfx12 RDNA has no TDM, the 16x16x16 WMMA atom instead of
+Without TDM (RDNA)
+------------------
+RDNA (gfx11 / gfx12) has no TDM, the 16x16x16 WMMA atom instead of
 16x16x32, 64 KB of LDS and 256 VGPRs. There the chunk moves through
 registers (:mod:`kernels.common.conv_wmma_rdna`): every lane holds a fixed
 share of the halo cells and weight rows (16-byte buffer loads of 8 channels;
@@ -77,7 +77,9 @@ returns zeros, which zero-fills the padding, the image and batch edges and
 the channel tail. Chunk ``kc + 1`` is loaded before chunk ``kc`` is
 multiplied and stored after it, to the other LDS slot (``stages=2``) or, past
 a barrier, over the only one (``stages=1``); each K step is one 16x16x16
-WMMA, so ``ck`` is a multiple of 16 (a 16-channel row needs no skew). The
+WMMA, so ``ck`` is a multiple of 16 (a 16-channel row needs no skew); on
+gfx11, whose lane halves repeat K, every lane reads all 16 channels of a step
+and stages its accumulator rows interleaved. The
 epilogue stages the Y tile as on gfx1250, in passes of ``rdna_epi_tiles``
 channel tiles when it does not fit, and every lane stores 16-byte runs of it.
 The split barrier, the per-wave epilogue, ping-pong, the ring variants,
@@ -504,7 +506,7 @@ def fwd_wmma_reason(spec: DirectFwdWmmaSpec, arch: str = "gfx1250") -> str | Non
         return why
     tdm = target.memory.has_tdm
     if not tdm:
-        # Without TDM (gfx12 RDNA): the plain chunk ring over a dense halo, staged
+        # Without TDM (RDNA): the plain chunk ring over a dense halo, staged
         # through registers (see build_direct_fwd_wmma).
         if (
             spec.split_barrier
@@ -808,14 +810,15 @@ def build_direct_fwd_wmma(spec: DirectFwdWmmaSpec, arch: str = "gfx1250") -> Ker
     PAD_W = p.PAD_W
     G = spec.pack_groups
     io_type = _io_type(p.dtype)
-    # Without TDM (gfx12 RDNA): register-staged chunks and the 16x16x16 atom
-    # (see kernels.common.conv_wmma_rdna); the TDM path is unchanged.
+    # Without TDM (RDNA): register-staged chunks and the 16x16x16 atom (see
+    # kernels.common.conv_wmma_rdna); the TDM path is unchanged.
     TDM = ArchTarget.from_gfx(arch).memory.has_tdm
     if TDM:
         wmma_op = wmma_fwd_op(p.dtype, arch)
         KSTEP = WMMA_K
     else:
-        wmma_op = rdna_wmma_atom(arch, p.dtype).op
+        atom = rdna_wmma_atom(arch, p.dtype)
+        wmma_op = atom.op
         KSTEP = RDNA_WMMA_K
 
     WAVE = spec.wave_size
@@ -1190,8 +1193,9 @@ def build_direct_fwd_wmma(spec: DirectFwdWmmaSpec, arch: str = "gfx1250") -> Ker
     # B (X): lane l reads pixel l % 16 of its tile, c (l // 16) * 16 .. +15.
     px_off: list[Value] = []
     if not TDM:
-        # The lane halves hold channels 0..7 / 8..15 of a 16-channel step.
-        lane_k = b.mul(lhalf, c8)
+        # gfx12: the lane halves hold channels 0..7 / 8..15 of a 16-channel
+        # step; gfx11: both hold all 16.
+        lane_k = b.mul(lhalf, c8) if atom.split_k else c0
     for tn in range(TN):
         flat = b.add(
             b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
@@ -1230,7 +1234,7 @@ def build_direct_fwd_wmma(spec: DirectFwdWmmaSpec, arch: str = "gfx1250") -> Ker
     def _read16(stage_base: Value, off: Value, const_off: int) -> Value:
         if not TDM:
             addr = b.add(stage_base, b.add(off, b.const_i32(const_off)))
-            return read_frag(b, lds, c0, addr, io_type)
+            return read_frag(b, lds, c0, addr, io_type, atom.frag)
         return _lds_frag16(
             b, lds, stage_base, off, const_off, c0=c0, c8=c8, io_type=io_type
         )
@@ -1558,7 +1562,7 @@ def build_direct_fwd_wmma(spec: DirectFwdWmmaSpec, arch: str = "gfx1250") -> Ker
                     )
                     val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
                     row = b.mul(px, b.const_i32(EPW))
-                    stage_acc(b, lds, c0, row, col0, lhalf, val)
+                    stage_acc(b, lds, c0, row, col0, lhalf, val, atom.rows_interleaved)
             b.sync_lds_only()
             for j in range(0, total, THREADS):
                 v = b.add(tid, b.const_i32(j))

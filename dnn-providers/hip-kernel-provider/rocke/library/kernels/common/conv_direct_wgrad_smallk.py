@@ -48,7 +48,7 @@ from kernels.common.conv_direct_grouped import (
 
 _WAVE = 32
 # Wave32 RDNA target families the kernel is offered on.
-WGRAD_SMALLK_FAMILIES = ("gfx12_rdna",)
+WGRAD_SMALLK_FAMILIES = ("gfx12_rdna", "gfx11_rdna")
 # fp32 accumulators per lane the validator admits (K * KH * KW * cpl): fp16
 # unpacks X and dY with more registers than bf16 (a shift), and spills above
 # 108 on gfx1201.

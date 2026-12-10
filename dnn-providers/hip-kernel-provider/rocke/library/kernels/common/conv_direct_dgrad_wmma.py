@@ -77,9 +77,10 @@ are staged once, before the loop, as a block-diagonal matrix (zeros off the
 diagonal): the layers this serves are memory-bound, so the zero products cost
 less than the per-group blocks they replace.
 
-Without TDM (gfx12 RDNA)
-------------------------
-gfx12 RDNA (gfx1200 / gfx1201 / gfx12-generic) has no TDM, the 16x16x16 WMMA
+Without TDM (RDNA)
+------------------
+RDNA (gfx12: gfx1200 / gfx1201 / gfx12-generic; gfx11: gfx1100 / gfx1151 /
+gfx11-generic) has no TDM, the 16x16x16 WMMA
 atom instead of 16x16x32, 64 KB of LDS and 256 VGPRs. There the chunk moves through
 registers (:mod:`kernels.common.conv_wmma_rdna`): every lane holds a fixed
 share of the halo cells (16-byte buffer loads of 8 dY channels) and of the
@@ -91,11 +92,12 @@ and batch edges and the channel tail. Chunk ``kc + 1`` is loaded before
 chunk ``kc`` is multiplied and stored after it, to the other LDS slot
 (``stages=2``) or, past a barrier, over the only one (``stages=1``); each
 K step is one 16x16x16 WMMA, so ``ck`` is a multiple of 16 (a 16-channel row
-needs no skew). The epilogue stages the dX tile as on gfx1250, in passes of
+needs no skew); on gfx11, whose lane halves repeat K, every lane reads all 16
+channels of a step and stages its accumulator rows interleaved. The epilogue stages the dX tile as on gfx1250, in passes of
 ``rdna_epi_tiles`` channel tiles when it does not fit, and every lane stores
 16-byte runs of it. Split barriers and the per-wave TDM epilogue stay
 gfx1250-only. A target without TDM whose family has no register-staged
-layout in :mod:`kernels.common.conv_wmma_rdna` (gfx11 RDNA) is refused.
+layout in :mod:`kernels.common.conv_wmma_rdna` is refused.
 
 AOT
 ---
@@ -413,7 +415,7 @@ def dgrad_wmma_reason(spec: DirectDgradWmmaSpec, arch: str = "gfx1250") -> str |
     if target.wave_size != 32 or spec.wave_size != 32:
         return "direct_dgrad_wmma is a wave32 kernel"
     # TDM targets (gfx1250) move tiles with TDM and issue the 16x16x32 atom;
-    # a target with a register-staged layout (gfx12 RDNA) stages them
+    # a target with a register-staged layout (RDNA) stages them
     # through registers and issues 16x16x16.
     tdm = target.memory.has_tdm
     if not tdm and target.target_family not in RDNA_STAGED_FAMILIES:
@@ -593,7 +595,7 @@ def build_direct_dgrad_wmma(
     taps_h, _, PADD_H = spec.plan_h  # PADD: padding of the equivalent forward pass
     taps_w, _, PADD_W = spec.plan_w
     io_type = _io_type(p.dtype)
-    # Without TDM (gfx12 RDNA): register-staged chunks and the 16x16x16 atom
+    # Without TDM (RDNA): register-staged chunks and the 16x16x16 atom
     # (see kernels.common.conv_wmma_rdna); the TDM path below is unchanged.
     TDM = ArchTarget.from_gfx(arch).memory.has_tdm
     if TDM:
@@ -888,8 +890,8 @@ def build_direct_dgrad_wmma(
     # B (dY): lane l reads pixel l % 16 of its tile, k (l // 16) * 16 .. +15.
     px_off: list[Value] = []
     if not TDM:
-        # The lane halves hold k 0..7 / 8..15.
-        lane_k = b.mul(lhalf, b.const_i32(8))
+        # gfx12: the lane halves hold k 0..7 / 8..15; gfx11: both all 16.
+        lane_k = b.mul(lhalf, b.const_i32(8)) if atom.split_k else c0
     for tn in range(TN):
         flat = b.add(
             b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
@@ -935,7 +937,7 @@ def build_direct_dgrad_wmma(
     def _read_b(stage_base: Value, tn: int, tap_off: int) -> Value:
         addr = b.add(stage_base, b.add(px_off[tn], b.const_i32(tap_off)))
         if not TDM:
-            return read_frag(b, halo_lds, c0, addr, io_type)
+            return read_frag(b, halo_lds, c0, addr, io_type, atom.frag)
         lo = b.smem_load_vN(halo_lds, c0, addr, dtype=io_type, n=8)
         hi = b.smem_load_vN(halo_lds, c0, b.add(addr, c8), dtype=io_type, n=8)
         return b.vec_concat(lo, hi)
@@ -943,7 +945,7 @@ def build_direct_dgrad_wmma(
     def _read_a(stage_base: Value, m: int, row_off: int) -> Value:
         addr = b.add(stage_base, b.add(wei_off[m], b.const_i32(row_off)))
         if not TDM:
-            return read_frag(b, wei_lds, c0, addr, io_type)
+            return read_frag(b, wei_lds, c0, addr, io_type, atom.frag)
         lo = b.ds_read_tr16_b128(wei_lds, c0, addr, dtype=io_type)
         hi = b.ds_read_tr16_b128(
             wei_lds, c0, b.add(addr, b.const_i32(8 * WPITCH)), dtype=io_type
@@ -1162,7 +1164,9 @@ def build_direct_dgrad_wmma(
                         px = _tile_px(ph, tn)
                         val = b.vec_cast_f32_to(accs[(ph * TM + m) * TN + tn], io_type)
                         row = b.mul(px, b.const_i32(EPW))
-                        stage_acc(b, lds, c0, row, col0, lhalf, val)
+                        stage_acc(
+                            b, lds, c0, row, col0, lhalf, val, atom.rows_interleaved
+                        )
             b.sync_lds_only()
             for j in range(0, total, THREADS):
                 v = b.add(tid, b.const_i32(j))

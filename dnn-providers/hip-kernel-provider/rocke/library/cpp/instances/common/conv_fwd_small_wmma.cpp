@@ -1123,6 +1123,8 @@ struct scr_ctx
     const rocke_dconv_params_t* params;
     const rocke_type_t* io_type;
     const char* wmma_op;
+    /* rdna_wmma_atom(...).frag: 8 (gfx12, atom.split_k) or 16 (gfx11). */
+    int frag;
     rocke_value_t *lds, *x_rsrc, *y_rsrc, *tid, *lhalf, *l16, *wave_k, *wave_p;
     rocke_value_t *n_ht, *n_wt, *n_tiles, *k_blk;
 };
@@ -1227,24 +1229,54 @@ void scr_epilogue(scr_ctx& r,
                 k0 = rocke_b_add(b, r.k_blk, z);
             }
             rocke_value_t* val = rocke_b_vec_cast_f32_to(b, accs[m * TN + tn], r.io_type);
-            /* Lane half h holds output channels 8h .. 8h + 7. */
-            rocke_value_t* k;
+            if(r.frag == 8)
             {
-                rocke_value_t* x = rocke_b_mul(b, r.lhalf, c8);
-                k = rocke_b_add(b, k0, x);
+                /* Lane half h holds output channels 8h .. 8h + 7. */
+                rocke_value_t* k;
+                {
+                    rocke_value_t* x = rocke_b_mul(b, r.lhalf, c8);
+                    k = rocke_b_add(b, k0, x);
+                }
+                rocke_value_t* ok;
+                {
+                    rocke_value_t* x = rocke_b_cmp_lt(b, k, params->p_total_k);
+                    ok = rocke_b_land(b, px_ok, x);
+                }
+                rocke_value_t* voff;
+                {
+                    rocke_value_t* x = rocke_b_add(b, px_off, k);
+                    rocke_value_t* y = rocke_b_mul(b, x, c2);
+                    voff = rocke_b_select(b, ok, y, oob);
+                }
+                rocke_b_buffer_store_vN(b, r.y_rsrc, voff, c0, val);
+                continue;
             }
-            rocke_value_t* ok;
+            for(int e = 0; e < 8; ++e) /* gfx11: channel 2 * e + lane half */
             {
-                rocke_value_t* x = rocke_b_cmp_lt(b, k, params->p_total_k);
-                ok = rocke_b_land(b, px_ok, x);
+                rocke_value_t* k;
+                {
+                    rocke_value_t* x = ci(b, 2 * e);
+                    rocke_value_t* y = rocke_b_add(b, x, r.lhalf);
+                    k = rocke_b_add(b, k0, y);
+                }
+                rocke_value_t* ok;
+                {
+                    rocke_value_t* x = rocke_b_cmp_lt(b, k, params->p_total_k);
+                    ok = rocke_b_land(b, px_ok, x);
+                }
+                rocke_value_t* voff;
+                {
+                    rocke_value_t* x = rocke_b_add(b, px_off, k);
+                    rocke_value_t* y = rocke_b_mul(b, x, c2);
+                    voff = rocke_b_select(b, ok, y, oob);
+                }
+                rocke_value_t* one;
+                {
+                    rocke_value_t* x = rocke_b_vec_extract(b, val, e);
+                    one = rocke_b_vec_pack(b, &x, 1, r.io_type);
+                }
+                rocke_b_buffer_store_vN(b, r.y_rsrc, voff, c0, one);
             }
-            rocke_value_t* voff;
-            {
-                rocke_value_t* x = rocke_b_add(b, px_off, k);
-                rocke_value_t* y = rocke_b_mul(b, x, c2);
-                voff = rocke_b_select(b, ok, y, oob);
-            }
-            rocke_b_buffer_store_vN(b, r.y_rsrc, voff, c0, val);
         }
     }
 }
@@ -1315,6 +1347,10 @@ rocke_kernel_def_t* smallc_rdna_tap_major(scr_ctx& r)
     const int RV = sc_win_w(spec) * C / 8; /* 8-element runs of one window row */
     const int WP = sc_row_pitch(spec);
     const long BUF = sc_buf_elems(spec);
+    /* 8-slot runs a lane reads per step: gfx12 one (its lane half's), gfx11
+     * both (the lane halves repeat each other). */
+    const bool split_k = r.frag == 8;
+    const int RUNS = split_k ? 1 : 2;
 
     rocke_value_t* c0 = ci(b, 0);
     rocke_value_t* c1 = ci(b, 1);
@@ -1328,10 +1364,10 @@ rocke_kernel_def_t* smallc_rdna_tap_major(scr_ctx& r)
     rocke_value_t* w_rsrc = rocke_b_buffer_rsrc(b, params->Bp, params->B_bytes);
     rocke_value_t* hi_half = rocke_b_cmp_eq(b, r.lhalf, c1);
 
-    /* _j(t, half): first reduction slot of step t for lane half `half`, or -1
-     * past the reduction. */
-    auto jslot = [&](int t, int half) -> int {
-        const int j = t * 16 + half * 8;
+    /* _j(t, q, half): first reduction slot of run q of step t (gfx12: of lane
+     * half `half`, one run each), or -1 past the reduction. */
+    auto jslot = [&](int t, int q, int half) -> int {
+        const int j = t * 16 + (split_k ? half * 8 : q * 8);
         return j < NC ? j : -1;
     };
 
@@ -1349,25 +1385,40 @@ rocke_kernel_def_t* smallc_rdna_tap_major(scr_ctx& r)
         std::vector<rocke_value_t*> per_step;
         for(int t = 0; t < STEPS; ++t)
         {
-            rocke_value_t* j;
+            std::vector<rocke_value_t*> parts;
+            for(int q = 0; q < RUNS; ++q)
             {
-                rocke_value_t* x = ci(b, t * 16);
-                rocke_value_t* y = rocke_b_mul(b, r.lhalf, c8);
-                j = rocke_b_add(b, x, y);
+                rocke_value_t* j;
+                rocke_value_t* ok = k_ok;
+                if(split_k)
+                {
+                    rocke_value_t* x = ci(b, t * 16);
+                    rocke_value_t* y = rocke_b_mul(b, r.lhalf, c8);
+                    j = rocke_b_add(b, x, y);
+                    if(jslot(t, q, 1) < 0) /* the upper half is past the reduction */
+                    {
+                        rocke_value_t* z = rocke_b_cmp_eq(b, r.lhalf, c0);
+                        ok = rocke_b_land(b, k_ok, z);
+                    }
+                }
+                else
+                {
+                    if(jslot(t, q, 0) < 0) /* past the reduction: zero weights */
+                    {
+                        parts.push_back(rocke_b_zero_vec(b, r.io_type, 8));
+                        continue;
+                    }
+                    j = ci(b, jslot(t, q, 0));
+                }
+                rocke_value_t* voff;
+                {
+                    rocke_value_t* x = rocke_b_add(b, k_row, j);
+                    rocke_value_t* y = rocke_b_mul(b, x, c2);
+                    voff = rocke_b_select(b, ok, y, oob);
+                }
+                parts.push_back(rocke_b_buffer_load_vN(b, w_rsrc, voff, c0, r.io_type, 8));
             }
-            rocke_value_t* ok = k_ok;
-            if(jslot(t, 1) < 0) /* the upper half is past the reduction */
-            {
-                rocke_value_t* x = rocke_b_cmp_eq(b, r.lhalf, c0);
-                ok = rocke_b_land(b, k_ok, x);
-            }
-            rocke_value_t* voff;
-            {
-                rocke_value_t* x = rocke_b_add(b, k_row, j);
-                rocke_value_t* y = rocke_b_mul(b, x, c2);
-                voff = rocke_b_select(b, ok, y, oob);
-            }
-            per_step.push_back(rocke_b_buffer_load_vN(b, w_rsrc, voff, c0, r.io_type, 8));
+            per_step.push_back(RUNS == 1 ? parts[0] : rocke_b_vec_concat(b, parts[0], parts[1]));
         }
         a_frags.push_back(per_step);
     }
@@ -1379,15 +1430,30 @@ rocke_kernel_def_t* smallc_rdna_tap_major(scr_ctx& r)
         const int rr = tap / KW, s = tap % KW;
         return rr * WP + s * C + c;
     };
-    /* Per-step window offset of a lane's run, picked by its lane half. */
-    std::vector<rocke_value_t*> run_off;
+    /* Per-step window offsets of a lane's runs (gfx12: picked by its lane
+     * half; gfx11: both runs, a run past the reduction reading run 0's
+     * cells). */
+    std::vector<std::vector<rocke_value_t*>> run_off;
     for(int t = 0; t < STEPS; ++t)
     {
-        const int lo = tap_off(jslot(t, 0));
-        const int hi = jslot(t, 1) >= 0 ? tap_off(jslot(t, 1)) : lo;
-        rocke_value_t* x = ci(b, hi);
-        rocke_value_t* y = ci(b, lo);
-        run_off.push_back(rocke_b_select(b, hi_half, x, y));
+        std::vector<rocke_value_t*> offs;
+        for(int q = 0; q < RUNS; ++q)
+        {
+            if(split_k)
+            {
+                const int lo = tap_off(jslot(t, q, 0));
+                const int hi = jslot(t, q, 1) >= 0 ? tap_off(jslot(t, q, 1)) : lo;
+                rocke_value_t* x = ci(b, hi);
+                rocke_value_t* y = ci(b, lo);
+                offs.push_back(rocke_b_select(b, hi_half, x, y));
+            }
+            else
+            {
+                const int j = jslot(t, q, 0);
+                offs.push_back(ci(b, tap_off(j >= 0 ? j : jslot(t, 0, 0))));
+            }
+        }
+        run_off.push_back(offs);
     }
 
     /* ---- per-lane pixel geometry (tile independent). */
@@ -1468,12 +1534,15 @@ rocke_kernel_def_t* smallc_rdna_tap_major(scr_ctx& r)
             rocke_value_t* lb = rocke_b_add(b, lane_off[tn], ci(b, buf * BUF));
             for(int t = 0; t < STEPS; ++t)
             {
-                rocke_value_t* bf;
+                std::vector<rocke_value_t*> parts;
+                for(rocke_value_t* o : run_off[t])
                 {
-                    rocke_value_t* a = rocke_b_add(b, lb, run_off[t]);
+                    rocke_value_t* a = rocke_b_add(b, lb, o);
                     rocke_value_t* idx[2] = {c0, a};
-                    bf = rocke_b_smem_load_vN(b, r.lds, idx, 2, r.io_type, 8);
+                    parts.push_back(rocke_b_smem_load_vN(b, r.lds, idx, 2, r.io_type, 8));
                 }
+                rocke_value_t* bf
+                    = RUNS == 1 ? parts[0] : rocke_b_vec_concat(b, parts[0], parts[1]);
                 for(int m = 0; m < TM; ++m)
                 {
                     const int i = m * TN + tn;
@@ -1517,6 +1586,8 @@ rocke_kernel_def_t* build_smallc_rdna(rocke_ir_builder_t* b,
         b, rocke_direct_conv_problem_dtype(p), arch, "build_fwd_smallc_wmma");
     if(r.wmma_op == NULL)
         return NULL;
+    r.frag = rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
+    const bool split_k = r.frag == 8;
 
     const int WAVE = spec->wave_size;
     const int WK = spec->waves_k;
@@ -1581,10 +1652,13 @@ rocke_kernel_def_t* build_smallc_rdna(rocke_ir_builder_t* b,
     if(sc_tap_major(spec))
         return smallc_rdna_tap_major(r);
 
-    /* The two WMMAs of a step take reduction slots 0..7 and 8..15; lane half
-     * h reads them shifted by h * E0 window elements. _slot(t, i): (filter
-     * row, window element) of reduction slot i of step t, or none when no
-     * lane half holds a real tap there. */
+    /* The two WMMAs of a step (pieces): gfx12 takes reduction slots 0..7 and
+     * 8..15, each lane half shifted by its own h * E0 window elements; gfx11
+     * takes all 16 slots twice, every lane at shift 0 then E0 (a fixed h).
+     * _slot(t, i): (filter row, window element) of reduction slot i of step t,
+     * or none when no lane half holds a real tap there. */
+    auto piece_lo = [&](int pi) { return split_k ? pi * 8 : 0; };
+    auto piece_hi = [&](int pi) { return split_k ? pi * 8 + 8 : 16; };
     auto slot = [&](int t, int i, int* rr, int* e) -> bool {
         const int g = t * 16 + i;
         if(g >= KH * E0)
@@ -1617,7 +1691,7 @@ rocke_kernel_def_t* build_smallc_rdna(rocke_ir_builder_t* b,
             for(int pi = 0; pi < 2; ++pi)
             {
                 std::vector<rocke_value_t*> elems;
-                for(int i = pi * 8; i < pi * 8 + 8; ++i)
+                for(int i = piece_lo(pi); i < piece_hi(pi); ++i)
                 {
                     int rr, e;
                     if(!slot(t, i, &rr, &e))
@@ -1627,16 +1701,26 @@ rocke_kernel_def_t* build_smallc_rdna(rocke_ir_builder_t* b,
                     }
                     const bool ok1 = e + E0 < RUN; /* half 1 is a real tap too */
                     rocke_value_t* j;
+                    rocke_value_t* ok = k_ok;
+                    if(!split_k) /* gfx11: a fixed shift pi * E0 */
+                    {
+                        if(pi && !ok1)
+                        {
+                            elems.push_back(zero_e);
+                            continue;
+                        }
+                        j = ci(b, rr * RUN + e + pi * E0);
+                    }
+                    else
                     {
                         rocke_value_t* x = ci(b, rr * RUN + e);
                         rocke_value_t* y = rocke_b_mul(b, r.lhalf, ci(b, E0));
                         j = rocke_b_add(b, x, y);
-                    }
-                    rocke_value_t* ok = k_ok;
-                    if(!ok1)
-                    {
-                        rocke_value_t* x = rocke_b_cmp_eq(b, r.lhalf, c0);
-                        ok = rocke_b_land(b, k_ok, x);
+                        if(!ok1)
+                        {
+                            rocke_value_t* z = rocke_b_cmp_eq(b, r.lhalf, c0);
+                            ok = rocke_b_land(b, k_ok, z);
+                        }
                     }
                     rocke_value_t* idx = rocke_b_add(b, k_row, j);
                     elems.push_back(
@@ -1725,12 +1809,17 @@ rocke_kernel_def_t* build_smallc_rdna(rocke_ir_builder_t* b,
                 for(int pi = 0; pi < 2; ++pi)
                 {
                     rocke_value_t* lbh;
+                    if(split_k)
                     {
                         rocke_value_t* x = rocke_b_mul(b, r.lhalf, ci(b, E0));
                         lbh = rocke_b_add(b, lb, x);
                     }
+                    else
+                    {
+                        lbh = rocke_b_add(b, lb, ci(b, (int64_t)pi * E0));
+                    }
                     std::vector<rocke_value_t*> elems;
-                    for(int i = pi * 8; i < pi * 8 + 8; ++i)
+                    for(int i = piece_lo(pi); i < piece_hi(pi); ++i)
                     {
                         int rr, e;
                         if(!slot(t, i, &rr, &e))
@@ -2325,6 +2414,8 @@ rocke_kernel_def_t* build_smallk_rdna(rocke_ir_builder_t* b,
         b, rocke_direct_conv_problem_dtype(p), arch, "build_fwd_smallk_wmma");
     if(c.wmma_op == NULL)
         return NULL;
+    /* rdna_wmma_atom(...).frag: 8 (gfx12, atom.split_k) or 16 (gfx11). */
+    const int FRAG = rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
     const int WAVE = spec->wave_size;
     const int WC = spec->waves_c;
     c.TM = spec->tiles_c;
@@ -2538,7 +2629,8 @@ rocke_kernel_def_t* build_smallk_rdna(rocke_ir_builder_t* b,
         }
     };
 
-    rocke_value_t* lane_k = rocke_b_mul(b, lhalf, c8);
+    /* gfx12: the lane halves hold channels 0..7 / 8..15; gfx11: both all 16. */
+    rocke_value_t* lane_k = FRAG == 8 ? rocke_b_mul(b, lhalf, c8) : c0;
     c.px_off.assign(TN, NULL);
     for(int tn = 0; tn < TN; ++tn)
     {
@@ -2558,7 +2650,7 @@ rocke_kernel_def_t* build_smallk_rdna(rocke_ir_builder_t* b,
     auto read = [&](rocke_value_t* base, rocke_value_t* off, int k_off) -> rocke_value_t* {
         rocke_value_t* x = rocke_b_add(b, off, ci(b, k_off));
         rocke_value_t* addr = rocke_b_add(b, base, x);
-        return rocke_rdna_read_frag(b, c.lds, c0, addr, c.io_type);
+        return rocke_rdna_read_frag(b, c.lds, c0, addr, c.io_type, FRAG);
     };
     const int KSTEPS = CK / ROCKE_RDNA_WMMA_K;
     auto multiply = [&](rocke_value_t* xb, rocke_value_t* wb, std::vector<rocke_value_t*>& accs) {
@@ -2661,16 +2753,34 @@ rocke_kernel_def_t* build_smallk_rdna(rocke_ir_builder_t* b,
         {
             rocke_value_t* px = tile_lane(b, wave_p, TN, tn, c16, l16);
             /* f32 element i of the shared 2-byte allocation sits at index 2*i. */
-            rocke_value_t* zi;
+            rocke_value_t* acc = accs[m * TN + tn];
+            if(FRAG == 8)
+            {
+                rocke_value_t* zi;
+                {
+                    rocke_value_t* x = rocke_b_mul(b, px, ci(b, ZP));
+                    rocke_value_t* y = rocke_b_mul(b, lhalf, c8);
+                    rocke_value_t* z = rocke_b_add(b, col0, y);
+                    zi = rocke_b_add(b, x, z);
+                }
+                rocke_value_t* z2 = rocke_b_mul(b, zi, c2);
+                rocke_value_t* idx[2] = {c0, z2};
+                rocke_b_smem_store_vN(b, c.lds, idx, 2, acc, 8);
+                continue;
+            }
+            rocke_value_t* zb;
             {
                 rocke_value_t* x = rocke_b_mul(b, px, ci(b, ZP));
-                rocke_value_t* y = rocke_b_mul(b, lhalf, c8);
-                rocke_value_t* z = rocke_b_add(b, col0, y);
-                zi = rocke_b_add(b, x, z);
+                rocke_value_t* y = rocke_b_add(b, col0, lhalf);
+                zb = rocke_b_add(b, x, y);
             }
-            rocke_value_t* z2 = rocke_b_mul(b, zi, c2);
-            rocke_value_t* idx[2] = {c0, z2};
-            rocke_b_smem_store_vN(b, c.lds, idx, 2, accs[m * TN + tn], 8);
+            for(int e = 0; e < 8; ++e) /* gfx11: row 2 * e + lane half */
+            {
+                rocke_value_t* zi = rocke_b_add(b, zb, ci(b, 2 * e));
+                rocke_value_t* z2 = rocke_b_mul(b, zi, c2);
+                rocke_value_t* idx[2] = {c0, z2};
+                rocke_b_smem_store_vN(b, c.lds, idx, 2, rocke_b_vec_extract(b, acc, e), 1);
+            }
         }
     }
     rocke_b_sync_lds_only(b);

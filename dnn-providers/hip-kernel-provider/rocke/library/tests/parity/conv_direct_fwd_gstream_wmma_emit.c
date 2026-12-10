@@ -166,6 +166,33 @@ static int make_cfg(int idx, rocke_fwd_gstream_wmma_spec_t* s, const char** arch
         knobs(s, 2, 2, 1, 2, 16, 4, 3);
         *arch = "gfx1201";
         return 0;
+    case 22:
+        s->problem = make_problem(8, 8, 1, "bf16", 28, 28, 8, -1);
+        knobs(s, 2, 2, 1, 2, 8, 4, 2);
+        *arch = "gfx1100";
+        return 0;
+    case 23:
+        s->problem = make_problem(32, 8, 1, "bf16", 28, 28, 32, -1);
+        knobs(s, 2, 4, 1, 1, 16, 8, 2);
+        *arch = "gfx11-generic";
+        return 0;
+    case 24:
+        s->problem = make_problem(16, 8, 2, "fp16", 28, 28, 16, -1);
+        knobs(s, 2, 2, 1, 1, 16, 8, 1);
+        *arch = "gfx1151";
+        return 0;
+    case 25:
+        s->problem = make_problem(16, 8, 1, "bf16", 28, 28, 16, -1);
+        knobs(s, 2, 2, 1, 1, 16, 8, 2);
+        s->pf_depth = 2;
+        *arch = "gfx1100";
+        return 0;
+    case 26:
+        s->problem = make_problem(8, 8, 2, "bf16", 28, 28, 8, -1);
+        knobs(s, 2, 1, 1, 2, 8, 2, 1);
+        s->pf_depth = 2;
+        *arch = "gfx11-generic";
+        return 0;
     default:
         return -1;
     }

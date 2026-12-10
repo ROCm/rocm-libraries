@@ -62,7 +62,7 @@ from kernels.common.conv_wmma_rdna import (
 
 SMALLC_WMMA_VGPR_BUDGET = 448
 SMALLC_MAX_C = 4
-# Without TDM: the 256 architectural VGPRs of a gfx12 RDNA lane, less the
+# Without TDM: the 256 architectural VGPRs of an RDNA lane, less the
 # addresses and loop state the estimate leaves out.
 SMALLC_WMMA_RDNA_VGPR_BUDGET = 224
 
@@ -223,7 +223,7 @@ def dgrad_smallc_reason(spec: DgradSmallcWmmaSpec, arch: str = "gfx1250") -> str
     if target.wave_size != 32 or spec.wave_size != 32:
         return "dgrad_smallc_wmma is a wave32 kernel"
     # Without TDM: the register-staged path (_build_dgrad_smallc_rdna) where
-    # the target family has a register-staged layout (gfx12 RDNA).
+    # the target family has a register-staged layout (RDNA).
     tdm = target.memory.has_tdm
     if not tdm and target.target_family not in RDNA_STAGED_FAMILIES:
         return f"no TDM on {arch}"
@@ -760,7 +760,8 @@ def _build_dgrad_smallc_rdna(spec: DgradSmallcWmmaSpec, arch: str) -> KernelDef:
             else:
                 b.smem_store_vN(lds, [c0, b.add(w_off, loff)], x, n=1)
 
-    lane_k = b.mul(lhalf, c8)  # the lane halves hold k 0..7 / 8..15
+    # gfx12: the lane halves hold k 0..7 / 8..15; gfx11: both all 16.
+    lane_k = b.mul(lhalf, c8) if atom.split_k else c0
     px_off = []
     for tn in range(TN):
         flat = b.add(
@@ -778,7 +779,7 @@ def _build_dgrad_smallc_rdna(spec: DgradSmallcWmmaSpec, arch: str) -> KernelDef:
 
     def _read(base: Value, off: Value, k_off: int) -> Value:
         addr = b.add(base, b.add(off, b.const_i32(k_off)))
-        return read_frag(b, lds, c0, addr, io_type)
+        return read_frag(b, lds, c0, addr, io_type, atom.frag)
 
     steps = list(range(CK // RDNA_WMMA_K))
 
@@ -838,10 +839,17 @@ def _build_dgrad_smallc_rdna(spec: DgradSmallcWmmaSpec, arch: str) -> KernelDef:
                 b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
             )
             # f32 element i of the shared 2-byte allocation sits at index 2*i;
-            # the lane's 8 rows are contiguous.
+            # gfx12: the lane's 8 rows are contiguous; gfx11: row 2 * e + lane
+            # half, stored one by one.
             acc = accs[m * TN + tn]
-            zi = b.add(b.mul(px, b.const_i32(ZP)), b.add(col0, b.mul(lhalf, c8)))
-            b.smem_store_vN(lds, [c0, b.mul(zi, c2)], acc, n=8)
+            if atom.split_k:
+                zi = b.add(b.mul(px, b.const_i32(ZP)), b.add(col0, b.mul(lhalf, c8)))
+                b.smem_store_vN(lds, [c0, b.mul(zi, c2)], acc, n=8)
+                continue
+            zb = b.add(b.mul(px, b.const_i32(ZP)), b.add(col0, lhalf))
+            for e in range(8):
+                zi = b.add(zb, b.const_i32(2 * e))
+                b.smem_store_vN(lds, [c0, b.mul(zi, c2)], b.vec_extract(acc, e), n=1)
     b.sync_lds_only()
 
     # ---- epilogue 2: overlap-add, phase by phase, into the dX tile.

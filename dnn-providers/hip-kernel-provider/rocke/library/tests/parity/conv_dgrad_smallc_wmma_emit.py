@@ -29,8 +29,15 @@
 #  13  bf16, 3x3 s1 p1 C1, ck 16, prefetch + iterative-ilp
 #  rejected by both engines:
 #  14  gfx1201, a 3-deep ring
-#  15  gfx11-generic (no TDM and no register-staged layout)
+#  15  gfx942 (wave64)
 #  16  gfx1250, ck 16
+#  register-staged path on gfx11 RDNA (16 K-repeated halves per lane; Z
+#  staged one interleaved accumulator row at a time):
+#  17  as 9, gfx1100
+#  18  as 10 (one LDS slot), gfx11-generic
+#  19  as 11 (3x3 s2), gfx1151
+#  20  as 12 (7x7 s2), gfx11-generic
+#  21  as 13 (C1, ck 16, prefetch), gfx1100
 from _emit_common import run_emit
 from kernels.common.conv_dgrad_smallc_wmma import (
     DgradSmallcWmmaSpec,
@@ -126,9 +133,23 @@ def _spec(idx: int):
         ),
         15: (
             S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 32, False)),
-            "gfx11-generic",
+            "gfx942",
         ),
         16: (S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 16, False)), "gfx1250"),
+        17: (S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 32, False)), "gfx1100"),
+        18: (
+            S(
+                problem=_p(3, 1, 1, 4, "fp16"),
+                **_k(3, 4, 1, 3, 8, 16, 32, False, stages=1),
+            ),
+            "gfx11-generic",
+        ),
+        19: (S(problem=_p(3, 2, 1, 3), **_k(1, 5, 2, 2, 16, 32, 32, False)), "gfx1151"),
+        20: (
+            S(problem=_p(7, 2, 3, 3, "fp16"), **_k(2, 6, 5, 1, 8, 16, 32, False)),
+            "gfx11-generic",
+        ),
+        21: (S(problem=_p(3, 1, 1, 1), **_k(1, 4, 1, 3, 8, 16, 16, True)), "gfx1100"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

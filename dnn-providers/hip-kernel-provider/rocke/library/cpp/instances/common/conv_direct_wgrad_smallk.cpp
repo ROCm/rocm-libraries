@@ -3,7 +3,7 @@
 /*
  * conv_direct_wgrad_smallk.cpp -- C++ engine port of build_wgrad_smallk
  * (library/kernels/common/conv_direct_wgrad_smallk.py): the dense small-K
- * direct wgrad on the wave32 VALU (gfx12 RDNA).
+ * direct wgrad on the wave32 VALU (gfx12 and gfx11 RDNA).
  *
  * Every IR op (including each arith.constant) is emitted in the order the
  * Python builder emits it; see the contract in
@@ -196,9 +196,11 @@ extern "C" bool rocke_direct_wgrad_smallk_is_valid_spec(const rocke_direct_wgrad
         return false;
     }
     /* Python WGRAD_SMALLK_FAMILIES. */
-    if(target->target_family == NULL || strcmp(target->target_family, "gfx12_rdna") != 0)
+    if(target->target_family == NULL
+       || (strcmp(target->target_family, "gfx12_rdna") != 0
+           && strcmp(target->target_family, "gfx11_rdna") != 0))
     {
-        rocke_spec_set_reason(reason, reason_cap, "wave32 RDNA only (gfx12_rdna)");
+        rocke_spec_set_reason(reason, reason_cap, "wave32 RDNA only (gfx12_rdna, gfx11_rdna)");
         return false;
     }
     if(target->wave_size != kWave32)

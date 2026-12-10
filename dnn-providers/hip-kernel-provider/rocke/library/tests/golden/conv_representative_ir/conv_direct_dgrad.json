@@ -3,6 +3,14 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_direct_dgrad/gfx1100/dw_dgrad_win_dot2_k5": {
+          "arch": "gfx1100",
+          "bytes": 189447,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1100_dot2_k5_r5s5p2_bw8_wv4_cpl1_bh7_dot2",
+          "sha256": "46901986b1ad9d48e8b095533cdba7cbdbb0e1a53eccc7c4aedf0a2547fc4569",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
           "arch": "gfx1201",
           "bytes": 522206,
@@ -152,6 +160,14 @@
     },
     "llvm22": {
       "cases": {
+        "conv_direct_dgrad/gfx1100/dw_dgrad_win_dot2_k5": {
+          "arch": "gfx1100",
+          "bytes": 189586,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1100_dot2_k5_r5s5p2_bw8_wv4_cpl1_bh7_dot2",
+          "sha256": "e9514d1642100ca3441f2afe9cf79d436c1fc2e829d1753f8b268cf759fe8e10",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
           "arch": "gfx1201",
           "bytes": 522345,
@@ -301,6 +317,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_dgrad/gfx1100/dw_dgrad_win_dot2_k5": {
+          "arch": "gfx1100",
+          "bytes": 189650,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1100_dot2_k5_r5s5p2_bw8_wv4_cpl1_bh7_dot2",
+          "sha256": "df56ac0fb9c5cdf520621a5e4dc190bc40437c4bcedba3171f8c440dc9aeed5f",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
           "arch": "gfx1201",
           "bytes": 522409,
@@ -450,6 +474,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_dgrad/gfx1100/dw_dgrad_win_dot2_k5": {
+          "arch": "gfx1100",
+          "bytes": 189650,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1100_dot2_k5_r5s5p2_bw8_wv4_cpl1_bh7_dot2",
+          "sha256": "df56ac0fb9c5cdf520621a5e4dc190bc40437c4bcedba3171f8c440dc9aeed5f",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
           "arch": "gfx1201",
           "bytes": 522409,

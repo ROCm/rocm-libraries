@@ -446,7 +446,9 @@ struct dpw_ctx
     int P, C, RB, WAVE, WC, THREADS, TH, TW;
     V tid, wave_id, wave_c, wave_p, lane, l16, lhalf;
     V n_ht, n_wt, bid, lds, lds_addr;
-    bool TDM; /* false: the register-staged gfx12 RDNA path */
+    bool TDM; /* false: the register-staged RDNA path */
+    /* rdna_wmma_atom(...).frag without TDM: 8 (gfx12) or 16 (gfx11). */
+    int FRAG;
 };
 
 /* _main(...): the GEMM blocks. */
@@ -934,6 +936,7 @@ bool dpw_main_rdna(dpw_ctx& c)
     g.b = b;
     g.io_type = c.io_type;
     g.wmma_op_id = c.wmma_op_id;
+    g.FRAG = c.FRAG;
     g.prefetch = spec->prefetch;
     g.TM = TM;
     g.TN = TN;
@@ -966,7 +969,7 @@ bool dpw_main_rdna(dpw_ctx& c)
 
     /* ---- epilogue: stage as [i][r][j][s, c], then element-wise stores. */
     rocke_b_sync_lds_only(b);
-    const bool vec_ok = RUN % 8 == 0;
+    const bool vec_ok = RUN % 8 == 0 && c.FRAG == 8; /* gfx11 rows interleave */
     for(int m = 0; m < TM; ++m)
     {
         V col0;
@@ -1026,10 +1029,20 @@ bool dpw_main_rdna(dpw_ctx& c)
             }
             for(int e = 0; e < 8; ++e)
             {
-                V x = rocke_b_mul(b, c.lhalf, c8);
-                V ce = ci(b, e);
-                V y = rocke_b_add(b, x, ce);
-                V n_col = rocke_b_add(b, col0, y);
+                V n_col;
+                if(c.FRAG == 8)
+                {
+                    V x = rocke_b_mul(b, c.lhalf, c8);
+                    V ce = ci(b, e);
+                    V y = rocke_b_add(b, x, ce);
+                    n_col = rocke_b_add(b, col0, y);
+                }
+                else /* gfx11: row 2 * e + lane half */
+                {
+                    V ce = ci(b, 2 * e);
+                    V y = rocke_b_add(b, c.lhalf, ce);
+                    n_col = rocke_b_add(b, col0, y);
+                }
                 V z = ci(b, BCR);
                 V cond = rocke_b_cmp_lt(b, n_col, z);
                 rocke_if_t gate = rocke_b_scf_if(b, cond);
@@ -1239,6 +1252,7 @@ rocke_kernel_def_t* rocke_build_dgrad_patch_wmma(rocke_ir_builder_t* b,
                        : rocke_rdna_wmma_op_id(b, dpw_dtype(spec), arch, "build_dgrad_patch_wmma");
     if(c.wmma_op_id == NULL)
         return NULL;
+    c.FRAG = c.TDM ? 8 : rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
     c.WAVE = spec->wave_size;
     c.WC = spec->waves_c;
     c.THREADS = rocke_dgrad_patch_wmma_threads_per_block(spec);
