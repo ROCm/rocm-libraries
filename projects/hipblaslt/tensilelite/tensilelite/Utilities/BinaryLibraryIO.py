@@ -9,7 +9,6 @@ by binary operations, so YAML-only users of the main LibraryIO need not load it.
 import struct
 import zlib
 from collections.abc import Collection, Iterator
-from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +89,70 @@ def _packMeshTables(d):
                     _packMeshTables(item)
 
 
+def _packMeshTableBlob(table: list) -> tuple[bytes, int]:
+    n = len(table)
+    buf = bytearray(n * 20)
+    for i, entry in enumerate(table):
+        key = entry["key"]
+        idx = entry["index"]
+        struct.pack_into(
+            "<5i",
+            buf,
+            i * 20,
+            int(key[0]),
+            int(key[1]),
+            int(key[2]),
+            int(key[3]),
+            int(idx),
+        )
+    return bytes(buf), n
+
+
+def _packMeshTablesCow(d):
+    """Copy-on-write version of ``_packMeshTables``.
+
+    Returns ``(result, changed)``. Allocates copies only along paths that
+    actually contain a rewritten MeshBased table, leaving the caller's object
+    graph untouched even if packing raises partway through.
+    """
+    if not isinstance(d, dict):
+        return d, False
+    if d.get("type") == "Matching" and d.get("distance") == "MeshBased":
+        table = d.get("table")
+        if isinstance(table, list):
+            blob, n = _packMeshTableBlob(table)
+            rewritten = {k: v for k, v in d.items() if k != "table"}
+            rewritten["table_bin"] = blob
+            rewritten["table_count"] = n
+            return rewritten, True
+        return d, False
+
+    newDict = None
+    for k, val in d.items():
+        if isinstance(val, dict):
+            newVal, changed = _packMeshTablesCow(val)
+            if changed:
+                if newDict is None:
+                    newDict = dict(d)
+                newDict[k] = newVal
+        elif isinstance(val, list):
+            newList = None
+            for idx, item in enumerate(val):
+                if isinstance(item, dict):
+                    newItem, changed = _packMeshTablesCow(item)
+                    if changed:
+                        if newList is None:
+                            newList = list(val)
+                        newList[idx] = newItem
+            if newList is not None:
+                if newDict is None:
+                    newDict = dict(d)
+                newDict[k] = newList
+    if newDict is not None:
+        return newDict, True
+    return d, False
+
+
 def writeMessagePack(filename: str | Path, data: Any, *, indexed: bool = False) -> None:
     """Write ``filename + '.zlib'`` and remove any stale uncompressed sibling.
 
@@ -99,7 +162,6 @@ def writeMessagePack(filename: str | Path, data: Any, *, indexed: bool = False) 
     """
     import msgpack
 
-    data = deepcopy(data)
     if indexed:
         if not isinstance(data, dict) or "solutions" not in data or "library" not in data:
             raise ValueError("Indexed MessagePack requires a master-library state")
@@ -115,14 +177,26 @@ def writeMessagePack(filename: str | Path, data: Any, *, indexed: bool = False) 
             payload["version"] = data["version"]
         payload["solutions_index"] = table
         payload["solutions_blob"] = b"".join(chunks)
-        _packMeshTables(data["library"])
-        payload["library"] = data["library"]
-        data = payload
+        packedLib, _ = _packMeshTablesCow(data["library"])
+        payload["library"] = packedLib
+        outData = payload
     else:
-        _packMeshTables(data)
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("library"), dict)
+            and isinstance(data.get("solutions"), list)
+        ):
+            packedLib, changed = _packMeshTablesCow(data["library"])
+            if changed:
+                outData = dict(data)
+                outData["library"] = packedLib
+            else:
+                outData = data
+        else:
+            outData, _ = _packMeshTablesCow(data)
 
     path = Path(filename)
-    compressed = zlib.compress(msgpack.packb(data, use_bin_type=True), 9)
+    compressed = zlib.compress(msgpack.packb(outData, use_bin_type=True), 9)
     Path(str(path) + ".zlib").write_bytes(compressed)
     path.unlink(missing_ok=True)
 

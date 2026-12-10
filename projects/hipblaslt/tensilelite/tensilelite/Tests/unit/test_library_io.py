@@ -715,3 +715,52 @@ def test_writeMsgPackIndexed_packs_meshbased_as_binary(tmp_path):
     assert "table" not in lib
     assert isinstance(lib["table_bin"], bytes)
     assert lib["table_count"] == count
+
+
+def test_write_message_pack_meshbased_leaves_caller_state_unchanged_and_repeatable(tmp_path):
+    """writeMessagePack rewrites MeshBased tables copy-on-write without mutating caller data."""
+    from tensilelite.Utilities import BinaryLibraryIO
+
+    entries = [([16, 32, 1, 64], 0), ([64, 128, 1, 256], 1)]
+    master = {
+        "solutions": [{"index": 0, "name": "s0"}, {"index": 1, "name": "s1"}],
+        "library": {
+            "type": "Problem",
+            "rows": [{"predicate": {"type": "TruePred"}, "library": _meshBased_library(entries)}],
+        },
+    }
+    snapshot = copy.deepcopy(master)
+
+    for indexed in (False, True):
+        p1 = tmp_path / f"lib_{indexed}_1.dat"
+        p2 = tmp_path / f"lib_{indexed}_2.dat"
+        BinaryLibraryIO.writeMessagePack(p1, master, indexed=indexed)
+        assert master == snapshot
+        BinaryLibraryIO.writeMessagePack(p2, master, indexed=indexed)
+        assert master == snapshot
+        assert Path(str(p1) + ".zlib").read_bytes() == Path(str(p2) + ".zlib").read_bytes()
+        loaded = BinaryLibraryIO.readMessagePack(str(p1) + ".zlib")
+        mesh_node = loaded["library"]["rows"][0]["library"]
+        assert "table" not in mesh_node
+        assert mesh_node["table_count"] == 2
+        assert len(mesh_node["table_bin"]) == 40
+
+
+def test_write_message_pack_meshbased_error_leaves_caller_state_unchanged(tmp_path):
+    """A malformed MeshBased entry fails cleanly without partially mutating caller data."""
+    from tensilelite.Utilities import BinaryLibraryIO
+
+    master = {
+        "solutions": [{"index": 0}],
+        "library": {
+            "type": "Problem",
+            "rows": [
+                {"library": _meshBased_library([([1, 2, 3, 4], 0)])},
+                {"library": _meshBased_library([([1, 2], 0)])},
+            ],
+        },
+    }
+    snapshot = copy.deepcopy(master)
+    with pytest.raises(IndexError):
+        BinaryLibraryIO.writeMessagePack(tmp_path / "bad.dat", master)
+    assert master == snapshot
