@@ -114,14 +114,16 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
   `generated` runs the cases of the generator. `pins` runs the pins of `pins.yaml`: the pins of
   the tier and of the tiers below it, or with `--increment` only the pins of the tier itself;
   position 0 is the first of them. With `--cases pins` the options `--generator`, `--shapes`,
-  `--seed`, `--max-changes` and `--narrow` are refused. On tier runs, these options apply only to
-  generated cases. The benchmark (`--generator` without `--tier`) needs `--cases generated`.
+  `--seed`, `--max-changes`, `--narrow` and `--positions` are refused. On tier runs, these
+  options apply only to generated cases. The benchmark (`--generator` without `--tier`) needs
+  `--cases generated`.
   `model-reference-gaps` holds cases of the gaps that the model declares on purpose: the rule
   records of `exclusions:` whose category is `reference_unsupported`, which the model never
   generates because the GPU reference cannot check them. It has no tier, so `--tier` (given in
   any form, also with an empty value) and `--increment` are refused as well as `--generator`,
-  `--shapes`, `--max-changes` and `--narrow`, and so is `--probe`. Each of these refusals stops
-  the run before any case runs and prints a line that names the refused option and `--cases`.
+  `--shapes`, `--max-changes`, `--narrow` and `--positions`, and so is `--probe`. Each of these
+  refusals stops the run before any case runs and prints a line that names the refused option
+  and `--cases`.
   `--seed` prints the line that says `--seed` needs `--fuzz`, which does not name `--cases`.
   The cases of one record are built as follows. A record that names one axis gives one case per
   value it marks. A record that names several axes gives first the base case (every axis at its
@@ -209,6 +211,49 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
   not act on pins: a pin runs whatever `real_model` says.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
+- `--positions <list>` runs only the listed positions of a `--cases generated --tier` run, in one
+  process. The list is comma-separated positions and ranges `a-b` (both ends included), for
+  example `3,7-9,42`; the largest position is 2^64-2 (18446744073709551614). The entries must
+  ascend, and each position may appear once: a list that repeats or reorders a position is
+  refused, not sorted. A listed position is run as `--start P --count 1` runs it: the same case,
+  record (`i` is the position), data seed and exit-status rule, and `--list` prints the same row.
+  The runs differ in what they print on stderr: the `shortfall:` and `shape walk:` lines name the
+  end of the whole list, one line per early-ended tier, and a listed walk index with no case
+  prints one line of its own. A position past the end of the generator's list selects no case,
+  as with `--start`. A position of a tier above `--tier` that lies below the count of `--tier`
+  (the tier ended early and the next tier started before the count) is not run, as `--start P
+  --count 1` does not run it; a `--start S --count N` slice whose end passes the nominal count
+  of `--tier` still runs them, and a slice keeps every other behaviour it had (the walk of a
+  slice also stops at an index with no case, and its end wraps modulo 2^64).
+  With `--increment`, a listed position P whose absolute end (the start of the tier + P + 1)
+  would pass 2^64-1 selects no case and does not extend the run, and the run stops at the last
+  listed position below that limit. For every position that the tier can reach, a listed
+  position gives exactly what `--start P --count 1` gives. For such extreme positions (near
+  2^64) the work done, the `shortfall:` diagnostic and the result for some models can differ
+  from the run of that one position: an unreachable tail inside the nominal tier still extends
+  the traversal up to the nominal end of the tier; a list of only unreachable positions prints no
+  `shortfall:` line where the run of one such position prints one; and for a model whose tiers
+  have equal counts, the run of one such position can keep walking where the list returns.
+  Positions are counted as for `--start`: with `--increment`, position 0 is the first case of
+  the increment, and with `GTEST_TOTAL_SHARDS` the run keeps the listed positions P with
+  P mod total = index.
+  Cost: the finite list of the generator is sequential, so the run walks it once from position 0
+  to the last listed position and builds every case on the way, listed or not, as `--start 0
+  --count <last + 1>` does; `--increment` first finds the start of the tier with one more walk of
+  the list. The hole between the end of the list and the start of the walk holds no case. The
+  `shapes_at_base` walk is indexed (walk case k comes from the seed and k alone), so the run
+  builds only the walk cases at listed positions (with a shard, only those of the shard); a
+  listed walk position with no case prints `shape walk: no case at walk index <k>` and the run
+  goes on with the next listed position.
+  The list is one command-line argument, so the system's argument length limits it.
+  `--positions` is refused with exit status 2 and one stderr line that names it: with `--start`
+  or `--count` (also with an empty value), with `--fuzz`, with `--cases pins` or `--cases
+  model-reference-gaps`, without `--tier`, with an empty list, with a malformed or out-of-order
+  list, or with a list text that starts with `-` and is not an option of the runner (the line
+  names the first entry). A `--positions` with no operand, or one followed by an option such as
+  `--tier`, prints argparse's own `Too few arguments for '--positions'.` and the usage text. When
+  `--positions` is named, `--start` and `--count` are converted only where they are used, so the
+  refusal above comes before a bad number; otherwise they report a bad number as before.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.
 - `--oracle gpu|cpu` selects the reference that gives the expected values. The default is gpu.
   With cpu, a case with more tensor elements than `--cpu-oracle-max-elements` is not checked.

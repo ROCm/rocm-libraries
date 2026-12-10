@@ -80,7 +80,8 @@ public:
     // Generated positions of the tier (with `increment`, only those from `start`, the position
     // where the tier starts at run time). Without `start`, the tier starts at the count of the
     // tier below. When `selection` reaches past the tier, the range is long enough for the
-    // selection.
+    // selection. A list of positions ends at its last position that the run can reach; a start
+    // and a count wrap modulo 2^64.
     RunSequence(const Model& model,
                 std::string_view tier,
                 bool increment,

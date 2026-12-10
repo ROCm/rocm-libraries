@@ -4,6 +4,7 @@
 #include "model-runner/Tiers.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 #include "model-runner/CaseKey.hpp"
@@ -350,6 +351,33 @@ void checkFingerprint(const Model& model, const std::filesystem::path& dir)
     }
 }
 
+namespace
+{
+
+// The last position of `ranges` that a run of that one position can reach when the run starts at
+// absolute position `begin`: the absolute end begin + position + 1 must not pass 2^64 - 1, since
+// a larger end wraps and the run then stops at the end of the tier.
+std::optional<std::uint64_t> lastReachable(const std::vector<PositionRange>& ranges,
+                                           std::uint64_t begin)
+{
+    constexpr std::uint64_t MAX = std::numeric_limits<std::uint64_t>::max();
+    if(begin >= MAX)
+    {
+        return std::nullopt;
+    }
+    const std::uint64_t limit = MAX - begin - 1;
+    for(auto range = ranges.rbegin(); range != ranges.rend(); ++range)
+    {
+        if(range->begin <= limit)
+        {
+            return std::min(range->end - 1, limit);
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 RunSequence::RunSequence(const Model& model,
                          std::string_view tier,
                          bool increment,
@@ -359,7 +387,15 @@ RunSequence::RunSequence(const Model& model,
                        : tierRange(model.tierCounts, tier, increment))
 {
     const std::uint64_t generatedCount = _generated.end - _generated.begin;
-    if(selection.count && selection.start + *selection.count > generatedCount)
+    if(!selection.ranges.empty())
+    {
+        const std::optional<std::uint64_t> last = lastReachable(selection.ranges, _generated.begin);
+        if(last && *last + 1 > generatedCount)
+        {
+            _generated.end = _generated.begin + *last + 1;
+        }
+    }
+    else if(selection.count && selection.start + *selection.count > generatedCount)
     {
         _generated.end = _generated.begin + selection.start + *selection.count;
     }

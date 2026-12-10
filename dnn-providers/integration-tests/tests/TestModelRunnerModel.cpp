@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -963,6 +964,56 @@ TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
     past.count = 5;
     const mr::RunSequence longer(model, "full", false, past);
     EXPECT_EQ(longer.generated().end, 43u);
+}
+
+TEST(TestModelRunnerGenerators, PositionsPickScatteredCasesOfTheListInOneRange)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const mr::Selection scattered = mr::selectionOfPositions("3,7-9,38");
+    const mr::RunSequence sequence(model, "full", false, scattered);
+    const std::vector<std::uint64_t> full = generate(model, "random", 40);
+    ASSERT_EQ(full.size(), 40u);
+    std::vector<std::uint64_t> picked;
+    const mr::PositionRange range = sequence.generated();
+    EXPECT_EQ(range.end, 40u);
+    for(std::uint64_t j = 0; j < range.end - range.begin; ++j)
+    {
+        if(scattered.selects(j))
+        {
+            picked.push_back(full[static_cast<std::size_t>(range.begin + j)]);
+        }
+    }
+    EXPECT_EQ(picked, (std::vector<std::uint64_t>{full[3], full[7], full[8], full[9], full[38]}));
+
+    const mr::RunSequence longer(model, "full", false, mr::selectionOfPositions("38,41"));
+    EXPECT_EQ(longer.generated().end, 42u);
+}
+
+TEST(TestModelRunnerGenerators, TheEndOfAListStopsAtItsLastReachablePosition)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    constexpr std::uint64_t MAX = std::numeric_limits<std::uint64_t>::max();
+    const auto endOf = [&](const std::string& list) {
+        const mr::RunSequence sequence(model, "standard", true, mr::selectionOfPositions(list));
+        EXPECT_EQ(sequence.generated().begin, 10u);
+        return sequence.generated().end;
+    };
+    EXPECT_EQ(endOf("1200,18446744073709551614"), 1211u);
+    EXPECT_EQ(endOf("1200,18446744073709551605"), 1211u);
+    EXPECT_EQ(endOf("1200,18446744073709551604"), MAX);
+    EXPECT_EQ(endOf("1200,18446744073709551600-18446744073709551614"), MAX);
+    EXPECT_EQ(endOf("18446744073709551614"), 20u);
+}
+
+TEST(TestModelRunnerGenerators, ASliceKeepsTheWrappedEndOfItsOwnArithmetic)
+{
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    mr::Selection slice;
+    slice.start = 1200;
+    slice.count = std::numeric_limits<std::uint64_t>::max() - 1100;
+    const mr::RunSequence sequence(model, "standard", true, slice);
+    EXPECT_EQ(sequence.generated().begin, 10u);
+    EXPECT_EQ(sequence.generated().end, 109u);
 }
 
 TEST(TestModelRunnerGenerators, NamedBaseChangesTheListBase)
@@ -3119,6 +3170,8 @@ WalkRun walkRun(const mr::Model& model,
     std::ostringstream err;
     ::testing::internal::CaptureStderr();
     const auto generator = mr::makeGenerator(mr::SHAPES_AT_BASE, model, base, 3, seed);
+    mr::Selection selection;
+    selection.start = firstSelected;
     mr::forEachGenerated(
         *generator,
         "unit",
@@ -3135,7 +3188,7 @@ WalkRun walkRun(const mr::Model& model,
             }
             return true;
         },
-        firstSelected);
+        selection);
     run.err = ::testing::internal::GetCapturedStderr() + err.str();
     return run;
 }
@@ -4294,6 +4347,213 @@ TEST(TestModelRunnerGeneratedRun, RunsFollowTheTierEndsOfTheGenerator)
         TierEndingGenerator noLines(counts, {}, 100);
         runPositions(noLines, counts, 0, false, 0, 0, scratch.path() / "none");
         EXPECT_FALSE(std::filesystem::exists(scratch.path() / "none" / "shapes-never-fit.txt"));
+    }
+}
+
+namespace
+{
+
+// Gives position p as the case {p} for `total` positions, then a walk: walk case k is {1000 + k}.
+// `asked` holds the indices that walkCase was called with; the indices in `failing` have no case.
+class WalkingGenerator final : public mr::CaseGenerator
+{
+public:
+    explicit WalkingGenerator(std::uint64_t total, std::set<std::uint64_t> failing = {})
+        : _total(total)
+        , _failing(std::move(failing))
+    {
+    }
+
+    bool next(mr::Case& out) override
+    {
+        if(_emitted == _total)
+        {
+            return false;
+        }
+        out = {static_cast<int>(_emitted++)};
+        return true;
+    }
+
+    bool walks() const override
+    {
+        return true;
+    }
+
+    bool walkCase(std::uint64_t k, mr::Case& out) override
+    {
+        asked.push_back(k);
+        if(_failing.count(k) != 0)
+        {
+            return false;
+        }
+        out = {static_cast<int>(1000 + k)};
+        return true;
+    }
+
+    std::vector<std::uint64_t> asked;
+
+private:
+    std::uint64_t _total;
+    std::set<std::uint64_t> _failing;
+    std::uint64_t _emitted = 0;
+};
+
+// The run positions that the runner visits for `selection`: the range of RunSequence, then
+// forEachGenerated with the visitor of the runner.
+std::vector<std::uint64_t> runSelection(mr::CaseGenerator& generator,
+                                        const mr::Model& model,
+                                        std::size_t tier,
+                                        bool increment,
+                                        const mr::Selection& selection)
+{
+    const mr::RunSequence sequence(model, mr::TIER_NAMES[tier], increment, selection);
+    std::vector<std::uint64_t> visited;
+    std::ostringstream err;
+    mr::forEachGenerated(
+        generator,
+        "unit",
+        model.tierCounts,
+        tier,
+        sequence.generated(),
+        {},
+        err,
+        [&](std::uint64_t j, const mr::Case&) {
+            if(selection.pastEnd(j))
+            {
+                return false;
+            }
+            if(selection.selects(j))
+            {
+                visited.push_back(j);
+            }
+            return true;
+        },
+        selection);
+    return visited;
+}
+
+using PositionList = std::vector<std::uint64_t>;
+
+} // namespace
+
+TEST(TestModelRunnerGeneratedRun, AListedPositionIsVisitedAsItsOwnRunIsAtTheEndOfAnEarlyTier)
+{
+    const mr::Model model
+        = mr::parseModel(modelText("{quick: 3, standard: 6, comprehensive: 10, full: 15}"), "unit");
+    const auto listed = [&](const std::string& list) {
+        TierEndingGenerator generator(model.tierCounts, {{0, 2}}, 100);
+        return runSelection(generator, model, 0, false, mr::selectionOfPositions(list));
+    };
+    EXPECT_EQ(listed("2"), PositionList{});
+    EXPECT_EQ(listed("3"), (PositionList{3}));
+    EXPECT_EQ(listed("2,3"), (PositionList{3}));
+    EXPECT_EQ(listed("0,2-4"), (PositionList{0, 3, 4}));
+    EXPECT_EQ(listed("0,1"), (PositionList{0, 1}));
+    for(int a = 0; a < 8; ++a)
+    {
+        for(int b = a + 1; b < 8; ++b)
+        {
+            PositionList expected = listed(std::to_string(a));
+            const PositionList second = listed(std::to_string(b));
+            expected.insert(expected.end(), second.begin(), second.end());
+            EXPECT_EQ(listed(std::to_string(a) + "," + std::to_string(b)), expected)
+                << a << "," << b;
+        }
+    }
+}
+
+TEST(TestModelRunnerGeneratedRun, ALastPositionTooHighForTheEndOfTheRunDoesNotDropTheOthers)
+{
+    const mr::Model model
+        = mr::parseModel(modelText("{quick: 3, standard: 6, comprehensive: 10, full: 15}"), "unit");
+    TierEndingGenerator generator(model.tierCounts, {}, 100);
+    EXPECT_EQ(runSelection(
+                  generator, model, 1, true, mr::selectionOfPositions("20,18446744073709551614")),
+              (PositionList{20}));
+}
+
+namespace
+{
+
+// Gives position p as the case {p} and ends the list after `limit` calls of next(), so that a run
+// that would walk on without end stops with a count to compare.
+class LimitedGenerator final : public mr::CaseGenerator
+{
+public:
+    explicit LimitedGenerator(std::uint64_t limit)
+        : _limit(limit)
+    {
+    }
+
+    bool next(mr::Case& out) override
+    {
+        if(calls == _limit)
+        {
+            return false;
+        }
+        out = {static_cast<int>(calls++)};
+        return true;
+    }
+
+    std::uint64_t calls = 0;
+
+private:
+    std::uint64_t _limit;
+};
+
+} // namespace
+
+TEST(TestModelRunnerGeneratedRun, AListRunDoesNotWalkPastItsLastReachablePosition)
+{
+    const mr::Model model
+        = mr::parseModel(modelText("{quick: 3, standard: 6, comprehensive: 10, full: 15}"), "unit");
+    LimitedGenerator generator(1000);
+    EXPECT_EQ(
+        runSelection(generator, model, 1, true, mr::selectionOfPositions("0,18446744073709551614")),
+        (PositionList{0}));
+    EXPECT_LT(generator.calls, 100u);
+}
+
+TEST(TestModelRunnerGeneratedRun, TheWalkAsksOnlyForTheSelectedIndices)
+{
+    const mr::Model model
+        = mr::parseModel(modelText("{quick: 3, standard: 6, comprehensive: 10, full: 15}"), "unit");
+    {
+        WalkingGenerator generator(15);
+        EXPECT_EQ(
+            runSelection(generator, model, 3, false, mr::selectionOfPositions("2,16,20-21,4000")),
+            (PositionList{2, 16, 20, 21, 4000}));
+        EXPECT_EQ(generator.asked, (PositionList{1, 5, 6, 3985}));
+    }
+    {
+        mr::Selection shard = mr::selectionOfPositions("16-19");
+        shard.shard = mr::ShardSpec{2, 0};
+        WalkingGenerator generator(15);
+        EXPECT_EQ(runSelection(generator, model, 3, false, shard), (PositionList{16, 18}));
+        EXPECT_EQ(generator.asked, (PositionList{1, 3}));
+    }
+    {
+        WalkingGenerator generator(15, {5});
+        EXPECT_EQ(runSelection(generator, model, 3, false, mr::selectionOfPositions("16,20-21,40")),
+                  (PositionList{16, 21, 40}));
+        EXPECT_EQ(generator.asked, (PositionList{1, 5, 6, 25}));
+    }
+    {
+        mr::Selection slice;
+        slice.start = 16;
+        slice.count = 10;
+        WalkingGenerator generator(15, {5});
+        EXPECT_EQ(runSelection(generator, model, 3, false, slice), (PositionList{16, 17, 18, 19}));
+        EXPECT_EQ(generator.asked, (PositionList{1, 2, 3, 4, 5}));
+    }
+    {
+        mr::Selection slice;
+        slice.start = 16;
+        slice.count = 10;
+        slice.shard = mr::ShardSpec{2, 1};
+        WalkingGenerator generator(15, {5});
+        EXPECT_EQ(runSelection(generator, model, 3, false, slice), (PositionList{17, 19}));
+        EXPECT_EQ(generator.asked, (PositionList{1, 2, 3, 4, 5}));
     }
 }
 

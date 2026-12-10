@@ -1250,10 +1250,11 @@ void forEachGenerated(CaseGenerator& generator,
                       const std::filesystem::path& reportDir,
                       std::ostream& err,
                       const std::function<bool(std::uint64_t, const Case&)>& visit,
-                      std::uint64_t firstSelected)
+                      const Selection& selection)
 {
     const std::uint64_t count = range.end - range.begin;
     const bool pastTier = range.end > counts[tier];
+    const bool listed = !selection.ranges.empty();
     TierCursor cursor(counts);
     Case c;
     for(std::uint64_t p = 0, j = 0; j < count && (pastTier || cursor.tier() <= tier);)
@@ -1277,11 +1278,28 @@ void forEachGenerated(CaseGenerator& generator,
                     << " (robustness fuzzing, not production coverage); the list ends before "
                        "position "
                     << p - range.begin << "\n";
-                for(j = std::max({j, walkStart - range.begin, firstSelected}); j < count; ++j)
+                const std::uint64_t walkFrom
+                    = std::max({j, walkStart - range.begin, selection.start});
+                if(listed)
                 {
-                    if(!generator.walkCase(range.begin + j - walkStart, c) || !visit(j, c))
+                    for(std::optional<std::uint64_t> k = selection.nextSelected(walkFrom);
+                        k && *k < count;
+                        k = selection.nextSelected(*k + 1))
                     {
-                        break;
+                        if(generator.walkCase(range.begin + *k - walkStart, c) && !visit(*k, c))
+                        {
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    for(j = walkFrom; j < count; ++j)
+                    {
+                        if(!generator.walkCase(range.begin + j - walkStart, c) || !visit(j, c))
+                        {
+                            break;
+                        }
                     }
                 }
                 break;
@@ -1295,6 +1313,11 @@ void forEachGenerated(CaseGenerator& generator,
         ++p;
         if(range.begin > 0 && at < tier)
         {
+            continue;
+        }
+        if(listed && at > tier && range.begin < counts[tier] && j < counts[tier] - range.begin)
+        {
+            ++j;
             continue;
         }
         if(!visit(j++, c) || (!pastTier && at == tier && filled))

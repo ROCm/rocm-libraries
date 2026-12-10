@@ -4,8 +4,11 @@
 #include "model-runner/Positions.hpp"
 
 #include <algorithm>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
@@ -30,6 +33,63 @@ std::uint64_t parseCount(const std::string& text, const char* name)
     {
         throw std::invalid_argument(std::string(name) + " is not a non-negative integer: '" + text
                                     + "'");
+    }
+    return value;
+}
+
+// `entry` in single quotes, with each line break written as \n or \r so that a diagnostic that
+// names it stays on one line.
+std::string quoted(std::string_view entry)
+{
+    std::string out = "'";
+    for(const char c : entry)
+    {
+        if(c == '\n')
+        {
+            out += "\\n";
+        }
+        else if(c == '\r')
+        {
+            out += "\\r";
+        }
+        else
+        {
+            out += c;
+        }
+    }
+    return out + "'";
+}
+
+// The first of the ascending, disjoint `ranges` that begins above j.
+std::vector<PositionRange>::const_iterator
+    firstBeginningAbove(const std::vector<PositionRange>& ranges, std::uint64_t j)
+{
+    return std::upper_bound(
+        ranges.begin(), ranges.end(), j, [](std::uint64_t value, const PositionRange& range) {
+            return value < range.begin;
+        });
+}
+
+constexpr std::uint64_t MAX_POSITION = std::numeric_limits<std::uint64_t>::max() - 1;
+
+bool isDigits(std::string_view text)
+{
+    return !text.empty()
+           && std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+std::uint64_t parsePosition(std::string_view digits, std::string_view entry)
+{
+    std::uint64_t value = 0;
+    for(const char c : digits)
+    {
+        const std::uint64_t digit = static_cast<std::uint64_t>(c - '0');
+        if(value > (MAX_POSITION - digit) / 10)
+        {
+            throw std::invalid_argument(quoted(entry) + " is above the largest position, "
+                                        + std::to_string(MAX_POSITION));
+        }
+        value = value * 10 + digit;
     }
     return value;
 }
@@ -131,12 +191,98 @@ bool Selection::selects(std::uint64_t j) const
     {
         return false;
     }
+    if(!ranges.empty())
+    {
+        const auto after = firstBeginningAbove(ranges, j);
+        if(after == ranges.begin() || j >= std::prev(after)->end)
+        {
+            return false;
+        }
+    }
     return j % shard.total == shard.index;
 }
 
 bool Selection::pastEnd(std::uint64_t j) const
 {
     return count.has_value() && j >= start && j - start >= *count;
+}
+
+std::optional<std::uint64_t> Selection::nextSelected(std::uint64_t j) const
+{
+    j = std::max(j, start);
+    while(!pastEnd(j))
+    {
+        if(!ranges.empty())
+        {
+            const auto after = firstBeginningAbove(ranges, j);
+            if(after == ranges.begin() || j >= std::prev(after)->end)
+            {
+                if(after == ranges.end())
+                {
+                    return std::nullopt;
+                }
+                j = after->begin;
+            }
+        }
+        const std::uint64_t remainder = j % shard.total;
+        if(remainder == shard.index)
+        {
+            return j;
+        }
+        const std::uint64_t step = shard.index > remainder
+                                       ? shard.index - remainder
+                                       : shard.total - (remainder - shard.index);
+        if(step > std::numeric_limits<std::uint64_t>::max() - j)
+        {
+            return std::nullopt;
+        }
+        j += step;
+    }
+    return std::nullopt;
+}
+
+Selection selectionOfPositions(const std::string& list)
+{
+    if(list.empty())
+    {
+        throw std::invalid_argument("the list is empty");
+    }
+    Selection selection;
+    for(std::size_t at = 0;;)
+    {
+        const std::size_t comma = list.find(',', at);
+        const std::string_view entry
+            = std::string_view(list).substr(at, comma == std::string::npos ? comma : comma - at);
+        const std::size_t dash = entry.find('-');
+        const std::string_view firstText = entry.substr(0, dash);
+        const std::string_view lastText
+            = dash == std::string_view::npos ? firstText : entry.substr(dash + 1);
+        if(!isDigits(firstText) || !isDigits(lastText))
+        {
+            throw std::invalid_argument(quoted(entry) + " is not a position or a range a-b");
+        }
+        const std::uint64_t first = parsePosition(firstText, entry);
+        const std::uint64_t last = parsePosition(lastText, entry);
+        if(last < first)
+        {
+            throw std::invalid_argument(quoted(entry) + " ends before it starts");
+        }
+        if(!selection.ranges.empty() && first < selection.ranges.back().end)
+        {
+            throw std::invalid_argument(quoted(entry)
+                                        + " does not start above the position before it, "
+                                        + std::to_string(selection.ranges.back().end - 1));
+        }
+        selection.ranges.push_back({first, last + 1});
+        if(comma == std::string::npos)
+        {
+            break;
+        }
+        at = comma + 1;
+    }
+    selection.start = selection.ranges.front().begin;
+    selection.count = selection.ranges.back().end - selection.start;
+    return selection;
 }
 
 } // namespace hipdnn_integration_tests::model_runner

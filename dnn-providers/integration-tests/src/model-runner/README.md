@@ -133,8 +133,8 @@ build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases pins --tier standard \
 `generated`, `pins` or `model-reference-gaps`. `--cases pins`
 runs the hand-written pins of the tier and the tiers below it (with `--increment`, only the
 tier's own pins) and nothing generated. It refuses `--generator`, `--shapes`, `--seed`,
-`--max-changes` and `--narrow`. On tier runs, these options apply only to generated cases; each
-refusal prints a line that names the option and `--cases`.
+`--max-changes`, `--narrow` and `--positions`. On tier runs, these options apply only to
+generated cases; each refusal prints a line that names the option and `--cases`.
 
 ### List the model-reference gap cases
 
@@ -205,6 +205,34 @@ build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier full 
 
 Runs 50 positions starting at position 100 of the generated cases of the tier. `--start` and
 `--count` count positions inside the one kind that `--cases` names.
+
+### Run scattered positions in one process
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier full \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
+    --positions 3,7-9,42
+```
+
+Runs positions 3, 7, 8, 9 and 42 of the generated cases of the tier, in that order. Each position
+gives what `--start P --count 1` gives (same case, data seed, record and `--list` row; only the
+stderr lines about the end of the list name the whole list). The list is comma-separated
+positions and ranges `a-b`, both ends included, up to the largest position 2^64-2, in ascending
+order with no repeat; anything else is refused. The finite list of the generator is sequential:
+the run walks it once from position 0 to the last listed position (`--increment` first walks it
+once more to find the start of the tier) and drops the cases that are not listed. The
+`shapes_at_base` walk is indexed, so the run builds only the walk cases at listed
+positions. A position of a higher tier that lies below the tier's count (the tier ended early) is
+not run, as with `--start P --count 1`. For every position that the tier can reach, a listed
+position gives exactly what `--start P --count 1` gives; with `--increment`, a position beyond
+the reachable limit (the start of the tier + P + 1 above 2^64-1) selects no case and does not
+extend the run. For such extreme positions (near 2^64) the work done, the `shortfall:`
+diagnostic and models whose tier counts are equal can differ from the singleton run: an
+unreachable tail inside the nominal tier still extends the traversal up to the nominal end; a
+list of only unreachable positions prints no `shortfall:` line where the singleton prints one;
+with equal tier counts a singleton can keep walking where the list returns. It needs `--cases
+generated` and `--tier`, and is refused with `--start`, `--count` or `--fuzz`; each refusal
+prints one line that names `--positions`. See `docs/model-runner.md`.
 
 ### Read the report
 

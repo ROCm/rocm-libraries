@@ -114,13 +114,14 @@ std::set<std::uint64_t> parseCheckpoints(const std::string& text)
     return out;
 }
 
-// Check whether the run accepts `--seed` before converting its value.
-std::optional<std::uint64_t> parseSeed(const argparse::ArgumentParser& parser)
+// Converts the value of the unsigned option `name` where the run uses it, so that a refusal of
+// the combination comes before a bad number. The messages are those of argparse's own scan.
+std::optional<std::uint64_t> parseUnsigned(const argparse::ArgumentParser& parser, const char* name)
 {
     try
     {
         return argparse::details::parse_number<std::uint64_t, argparse::details::radix_10>{}(
-            parser.get<std::string>("--seed"));
+            parser.get<std::string>(name));
     }
     catch(const std::exception& e)
     {
@@ -129,8 +130,83 @@ std::optional<std::uint64_t> parseSeed(const argparse::ArgumentParser& parser)
     }
 }
 
+// True when the arguments name --positions. Then --start and --count are read as text and
+// converted where they are used, so that the refusal of --positions with them comes before a bad
+// number; without --positions they keep argparse's own conversion and its error order.
+bool namesPositions(int argc, char** argv)
+{
+    for(int i = 1; i < argc; ++i)
+    {
+        const std::string_view arg = argv[i];
+        if(arg == "--positions" || arg.rfind("--positions=", 0) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when `argument` is an option that `parser` registers, alone or as --name=value (argparse
+// splits a long argument at its first '=' when the name before it is registered), so that it is
+// not list text.
+bool isOptionOf(const argparse::ArgumentParser& parser, std::string_view argument)
+{
+    if(argument.empty())
+    {
+        return false;
+    }
+    const std::string_view name
+        = argument.rfind("--", 0) == 0 ? argument.substr(0, argument.find('=')) : argument;
+    try
+    {
+        static_cast<void>(parser[name]);
+        return true;
+    }
+    catch(const std::logic_error&)
+    {
+        return false;
+    }
+}
+
+// The list text given to the first --positions when it starts with '-', after argparse failed on
+// it. Such a text is read as an option, so argparse reports a missing operand. An operand that
+// is an option of this parser (--positions --tier quick) is not list text; an attached value
+// (--positions=-5,7) always is.
+std::optional<std::string>
+    positionsTextWithDash(const argparse::ArgumentParser& parser, int argc, char** argv)
+{
+    for(int i = 1; i < argc; ++i)
+    {
+        const std::string_view arg = argv[i];
+        std::string_view operand;
+        if(arg.rfind("--positions=", 0) == 0)
+        {
+            operand = arg.substr(std::string_view("--positions=").size());
+        }
+        else if(arg == "--positions" && i + 1 < argc)
+        {
+            operand = argv[i + 1];
+            if(isOptionOf(parser, operand))
+            {
+                return std::nullopt;
+            }
+        }
+        else
+        {
+            continue;
+        }
+        if(operand.rfind('-', 0) == 0)
+        {
+            return std::string(operand);
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 std::optional<Options> parseOptions(int argc, char** argv)
 {
+    const bool listNamed = namesPositions(argc, argv);
     argparse::ArgumentParser parser(
         "hipdnn_model_runner_tests", "", argparse::default_arguments::help);
     parser.add_argument("--op").required().help("operation model to use, for example _selftest");
@@ -157,10 +233,20 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--increment")
         .flag()
         .help("keep only the cases that the tier below does not hold");
-    parser.add_argument("--start").scan<'u', std::uint64_t>().help(
+    argparse::Argument& startOption = parser.add_argument("--start");
+    argparse::Argument& countOption = parser.add_argument("--count");
+    if(!listNamed)
+    {
+        startOption.scan<'u', std::uint64_t>();
+        countOption.scan<'u', std::uint64_t>();
+    }
+    startOption.help(
         "first position of the run, counted in the cases of the --cases kind (0-based)");
-    parser.add_argument("--count").scan<'u', std::uint64_t>().help(
-        "number of positions from --start");
+    countOption.help("number of positions from --start");
+    parser.add_argument("--positions")
+        .help("with --cases generated and --tier: run only these positions, as a comma-separated "
+              "list of positions and ranges a-b in ascending order, for example 3,7-9,42; not "
+              "with --start or --count");
     parser.add_argument("--list").flag().help("print the cases (name, key, values)");
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
@@ -208,6 +294,21 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
     catch(const std::exception& e)
     {
+        if(std::string_view(e.what()) == "Too few arguments for '--positions'.")
+        {
+            if(const auto list = positionsTextWithDash(parser, argc, argv))
+            {
+                try
+                {
+                    mr::selectionOfPositions(*list);
+                }
+                catch(const std::exception& listError)
+                {
+                    std::cerr << "--positions: " << listError.what() << "\n";
+                    return std::nullopt;
+                }
+            }
+        }
         std::cerr << e.what() << "\n" << parser;
         return std::nullopt;
     }
@@ -248,6 +349,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
             std::cerr << "--fuzz does not take --cases\n";
             return std::nullopt;
         }
+        if(parser.is_used("--positions"))
+        {
+            std::cerr << "--fuzz does not take --positions\n";
+            return std::nullopt;
+        }
     }
     else if(!options.cases)
     {
@@ -283,6 +389,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
                 {"--seed", !gaps && parser.is_used("--seed")},
                 {"--max-changes", parser.is_used("--max-changes")},
                 {"--narrow", options.narrow},
+                {"--positions", parser.is_used("--positions")},
             };
             for(const auto& [name, used] : generatedOnly)
             {
@@ -299,6 +406,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
                 return std::nullopt;
             }
         }
+        else if(options.tier.empty() && parser.is_used("--positions"))
+        {
+            std::cerr << "--positions needs --tier\n";
+            return std::nullopt;
+        }
         else if(options.tier.empty()
                 && (!parser.is_used("--generator")
                     || parser.get<std::string>("--generator").empty()))
@@ -313,13 +425,42 @@ std::optional<Options> parseOptions(int argc, char** argv)
     {
         options.listFile = parser.get<std::string>("--list-file");
     }
+    if(parser.is_used("--positions") && (parser.is_used("--start") || parser.is_used("--count")))
+    {
+        std::cerr << "--positions does not take --start or --count\n";
+        return std::nullopt;
+    }
     if(parser.is_used("--start"))
     {
-        options.selection.start = parser.get<std::uint64_t>("--start");
+        const auto start = listNamed ? parseUnsigned(parser, "--start")
+                                     : std::optional(parser.get<std::uint64_t>("--start"));
+        if(!start)
+        {
+            return std::nullopt;
+        }
+        options.selection.start = *start;
     }
     if(parser.is_used("--count"))
     {
-        options.selection.count = parser.get<std::uint64_t>("--count");
+        const auto count = listNamed ? parseUnsigned(parser, "--count")
+                                     : std::optional(parser.get<std::uint64_t>("--count"));
+        if(!count)
+        {
+            return std::nullopt;
+        }
+        options.selection.count = *count;
+    }
+    if(parser.is_used("--positions"))
+    {
+        try
+        {
+            options.selection = mr::selectionOfPositions(parser.get<std::string>("--positions"));
+        }
+        catch(const std::exception& e)
+        {
+            std::cerr << "--positions: " << e.what() << "\n";
+            return std::nullopt;
+        }
     }
 
     if(parser.is_used("--generator"))
@@ -453,7 +594,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
               || options.generator == mr::SHAPES_AT_BASE);
     if(tierSeed)
     {
-        const auto seed = parseSeed(parser);
+        const auto seed = parseUnsigned(parser, "--seed");
         if(!seed)
         {
             return std::nullopt;
@@ -487,7 +628,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
             std::cerr << "--fuzz needs --seed\n";
             return std::nullopt;
         }
-        const auto seed = parseSeed(parser);
+        const auto seed = parseUnsigned(parser, "--seed");
         if(!seed)
         {
             return std::nullopt;
@@ -780,7 +921,7 @@ void forEachSelected(
                 }
                 return true;
             },
-            selection.start);
+            selection);
     }
 }
 

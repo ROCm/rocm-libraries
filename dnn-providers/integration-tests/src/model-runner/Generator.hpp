@@ -133,9 +133,14 @@ std::uint64_t tierStart(CaseGenerator& generator, const TierCounts& counts, std:
 // that ends before the run does, unless the run reaches the walk. The walk continues at position
 // counts[full] when the range reaches it. Positions between the end of the list and the walk hold
 // no case. A run that reaches the walk writes one line to `err` with the run positions where the
-// list ends and the walk starts. The walk does not build the cases before index `firstSelected`.
-// With a non-empty `reportDir`, then writes the generator's never-fit values there
-// (writeNeverFitReport).
+// list ends and the walk starts. The walk starts at index `selection.start` or later and ends at
+// the first index that has no case or that `visit` refuses. When `selection` holds a list of
+// positions (Selection::ranges), the walk instead builds only the cases at the listed indices
+// (Selection::nextSelected, which also applies the shard) and goes on after an index with no
+// case. With a list, a position of a tier above `tier` that lies below counts[tier] is not
+// visited, whether or not the run reaches past the end of the tier; that is what a run of that
+// one position does. With a non-empty `reportDir`, then writes the generator's never-fit values
+// there (writeNeverFitReport).
 void forEachGenerated(CaseGenerator& generator,
                       const std::string& name,
                       const TierCounts& counts,
@@ -144,6 +149,6 @@ void forEachGenerated(CaseGenerator& generator,
                       const std::filesystem::path& reportDir,
                       std::ostream& err,
                       const std::function<bool(std::uint64_t, const Case&)>& visit,
-                      std::uint64_t firstSelected = 0);
+                      const Selection& selection = {});
 
 } // namespace hipdnn_integration_tests::model_runner

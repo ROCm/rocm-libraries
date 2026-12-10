@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace hipdnn_integration_tests::model_runner
 {
@@ -87,11 +89,27 @@ struct Selection
     std::optional<std::uint64_t> count;
     ShardSpec shard;
 
-    // True when j is in [start, start + count) and j mod total equals index.
+    // When not empty, the positions of a --positions list as ascending, disjoint ranges; start
+    // and count span them.
+    std::vector<PositionRange> ranges;
+
+    // True when j is in [start, start + count), in `ranges` when it is not empty, and j mod total
+    // equals index.
     bool selects(std::uint64_t j) const;
 
     // True when no position at or after j can be selected.
     bool pastEnd(std::uint64_t j) const;
+
+    // The smallest position at or after j for which selects() is true; none when there is no such
+    // position. It steps over the gaps between `ranges` and over the positions of other shards
+    // without visiting them one by one.
+    std::optional<std::uint64_t> nextSelected(std::uint64_t j) const;
 };
+
+// The selection of a comma-separated list of positions and ranges a-b (both ends included), for
+// example "3,7-9,42". The entries must ascend: each one starts above the last position of the
+// one before. Throws std::invalid_argument for an empty list, a malformed entry, a range that
+// ends before it starts, an entry out of order, or a position above 2^64 - 2.
+Selection selectionOfPositions(const std::string& list);
 
 } // namespace hipdnn_integration_tests::model_runner
