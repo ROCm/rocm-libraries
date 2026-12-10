@@ -105,3 +105,53 @@ def test_an_unbounded_input_cannot_prove_a_declared_domain():
 
     with pytest.raises(ValueError, match="runtime length"):
         chain_graphs(first, second)
+
+
+# --- F12 step 6: a smaller domain on the first graph's side -----------------------------------
+
+
+def _chain_equals_two_steps(first, second, coords):
+    chained = chain_graphs(first, second)
+    for c in coords:
+        assert chained.evaluate(c) == second.evaluate(first.evaluate(c))
+    return chained
+
+
+def test_a_smaller_domain_feeds_an_embed():
+    """`split` gives `lo` in [0, 8); `join` declares 16 for it. The embed only sees the values."""
+    chained = _chain_equals_two_steps(
+        split(), join(hi=8, lo=16), [(r,) for r in range(64)]
+    )
+    assert graph_injective(chained, ((0, 64),))
+
+
+def test_a_smaller_domain_feeds_the_first_read_of_an_xor():
+    second = make_transform_graph(
+        inputs(a=16, b=8), xor(("a", "b"), ("ax", "bx")), outputs("ax", "bx")
+    )
+    _chain_equals_two_steps(split(), second, [(r,) for r in range(64)])
+
+
+def test_a_smaller_domain_feeds_an_output_directly():
+    second = make_transform_graph(inputs(a=8, b=16), outputs("a", "b"))
+    _chain_equals_two_steps(split(), second, [(r,) for r in range(64)])
+
+
+def test_a_smaller_domain_is_refused_where_the_xor_takes_its_mask():
+    second = make_transform_graph(
+        inputs(a=8, b=16), xor(("a", "b"), ("ax", "bx")), outputs("ax", "bx")
+    )
+    with pytest.raises(
+        ValueError, match="domain 8, smaller than the domain 16 of input 'b'"
+    ):
+        chain_graphs(split(), second)
+
+
+def test_a_smaller_domain_is_refused_where_an_unmerge_restates_it():
+    second = make_transform_graph(
+        inputs(a=8, b=16),
+        unmerge("b", ("b_hi", "b_lo"), (4, 4)),
+        outputs("a", "b_hi", "b_lo"),
+    )
+    with pytest.raises(ValueError, match="smaller than the domain 16 of input 'b'"):
+        chain_graphs(split(), second)

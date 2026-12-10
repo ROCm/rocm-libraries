@@ -62,7 +62,7 @@ modules, not re-exported by the door, so no author imports it.
 | `TensorDesc` (in `tiling/descriptors.py`) | Holds a tensor's lengths, strides and dtype; the sole owner of strides and of every validity length. | (tiling layer) |
 | `TransformGraph` | A frozen value that maps named input coordinates to named output coordinates through typed steps, holding no tensor. | door |
 | `make_transform_graph` + `inputs` / `outputs` + one builder per kind | Assemble and check a `TransformGraph` from declarations written in read -> write order. | door |
-| `chain_graphs` | Join two graphs: the outputs of the first feed the inputs of the second, in order. The result is one graph the emitters read. | door |
+| `chain_graphs` | Join two graphs: the outputs of the first feed the inputs of the second, in order. The result is one graph the emitters read. An output domain may be smaller than the input domain it feeds, unless a step of the second graph uses that domain (`merge`, `unmerge`, the mask read of `xor`). | door |
 | `TransformGraph.evaluate` / `.resolve` / `.edge` | Compute the outputs (or every named coordinate) for integer inputs, in pure Python; inspect one coordinate. | door |
 | `Node`, `Edge`, `TransformType`, `InputsDecl`, `OutputsDecl`, `EmbedParams` ... `BroadcastParams` | The values the builders return and a graph is read back with. | door |
 | `emit_accesses` | The entry: emit, over one shared table, each access's split address and its validity (per element, or for a whole vector with its valid span), every failing side included. | door |

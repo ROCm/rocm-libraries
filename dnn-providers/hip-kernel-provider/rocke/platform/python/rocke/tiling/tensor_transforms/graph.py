@@ -687,6 +687,23 @@ def identity_graph(lengths: tuple[int | Value | None, ...]) -> TransformGraph:
     return TransformGraph(domains, names, ())
 
 
+def _require_domain_unused(
+    second: TransformGraph, sname: str, fname: str, have: int, want: int
+) -> None:
+    """Refuse a smaller linked domain when a step of ``second`` reads the declared one."""
+    for node in second.nodes:
+        uses = (
+            node.kind in (TransformType.UNMERGE, TransformType.MERGE)
+            and sname in node.read
+        ) or (node.kind is TransformType.XOR and node.read[1] == sname)
+        if uses:
+            raise ValueError(
+                f"chain_graphs: output '{fname}' of the first graph has domain {have}, smaller than "
+                f"the domain {want} of input '{sname}' of the second graph, and the second graph's "
+                f"{node} uses that domain -- give '{sname}' domain {have}"
+            )
+
+
 def chain_graphs(first: TransformGraph, second: TransformGraph) -> TransformGraph:
     """The graph that runs ``first``, then feeds its outputs to ``second``'s inputs.
 
@@ -700,10 +717,16 @@ def chain_graphs(first: TransformGraph, second: TransformGraph) -> TransformGrap
     - the counts differ (``first`` has ``n`` outputs, ``second`` has ``m`` inputs);
     - a coordinate that ``second`` writes has a name that ``first`` already uses (rename it in one
       of the two graphs: the names are what error messages show);
-    - a declared input domain of ``second`` is not guaranteed by ``first``. A domain on both sides
-      must be equal. When the output of ``first`` has no domain (it comes from ``embed``,
-      ``offset``, ``slice_window`` or ``freeze``), its range, computed from the domains of
-      ``first``'s inputs, must lie inside the domain of ``second``'s input.
+    - a declared input domain of ``second`` is not guaranteed by ``first``. When the output of
+      ``first`` has no domain (it comes from ``embed``, ``offset``, ``slice_window`` or ``freeze``),
+      its range, computed from the domains of ``first``'s inputs, must lie inside the domain of
+      ``second``'s input. A domain on both sides must not be larger than the declared one;
+    - a smaller domain on ``first``'s side when a step of ``second`` uses the declared domain of
+      that input: an ``unmerge`` or ``merge`` that restates it, or an ``xor`` that takes its mask
+      from it (its second read). The chained coordinate keeps ``first``'s domain, so these steps
+      would compute another function. Every other reader (``embed``, ``offset``, ``slice_window``,
+      the first read of ``xor``) and an output only see the values, which lie in the declared
+      domain.
     """
     if len(first.outputs) != len(second.inputs):
         raise ValueError(
@@ -726,11 +749,13 @@ def chain_graphs(first: TransformGraph, second: TransformGraph) -> TransformGrap
             continue
         have = first.edge(fname).domain
         if have is not None:
-            if have != want:
+            if have > want:
                 raise ValueError(
                     f"chain_graphs: output '{fname}' of the first graph has domain {have}, but "
                     f"input '{sname}' of the second graph declares {want}"
                 )
+            if have < want:
+                _require_domain_unused(second, sname, fname, have, want)
             continue
         if ranges is None:
             if any(d is None for d in first.inputs.values()):
