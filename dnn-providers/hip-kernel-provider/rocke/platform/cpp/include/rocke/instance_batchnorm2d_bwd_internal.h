@@ -56,6 +56,108 @@ rocke_value_t* rocke_bn_channel_shift(rocke_ir_builder_t* b,
                                       rocke_value_t* channel,
                                       rocke_value_t* hw);
 
+/* ------------------------------------------------------------------------
+ * Register-cached single-pass kernels (Python build_batchnorm2d_train_cached
+ * and build_batchnorm2d_bwd_cached). Implemented in batchnorm2d_bwd.cpp. */
+
+/* REG_CHUNKS: the register-cache depths (chunks per thread) both kernels
+ * admit, and the refusal text of any other depth. */
+#define ROCKE_BN_REG_CHUNKS_REASON "reg_chunks must be one of 1/2/3/4/6/8/12/16"
+#define ROCKE_BN_MAX_REG_CHUNKS 16
+static inline int rocke_bn_reg_chunks_ok(int k)
+{
+    return k == 1 || k == 2 || k == 3 || k == 4 || k == 6 || k == 8 || k == 12 || k == 16;
+}
+
+/* Python train_cached_admits / bwd_cached_admits (one body): runtime-shape
+ * admission of a register-cached instance. */
+bool rocke_bn_cached_admits(bool ragged,
+                            int vec,
+                            int reg_chunks,
+                            int block_size,
+                            long long n,
+                            long long c,
+                            long long h,
+                            long long w,
+                            char* reason,
+                            size_t reason_cap);
+
+/* Runtime chunk geometry of a register-cached kernel: `last_start` always;
+ * with `ragged` the per-row chunk count, the channel's chunk count, its last
+ * chunk and the last end-aligned column. */
+typedef struct rocke_bn_cached_geom
+{
+    bool ragged;
+    int vec;
+    int block_size;
+    rocke_value_t *HW, *total, *tid, *channel, *p_c, *last_start;
+    rocke_value_t *chunks_per_row, *total_chunks, *last_chunk, *last_col;
+} rocke_bn_cached_geom_t;
+
+/* Emits last_start = total - vec, then (ragged) chunks_per_row, total_chunks,
+ * last_chunk and last_col, in Python's order. */
+void rocke_bn_cached_geom_init(rocke_ir_builder_t* b,
+                               rocke_bn_cached_geom_t* g,
+                               bool ragged,
+                               int vec,
+                               int block_size,
+                               rocke_value_t* HW,
+                               rocke_value_t* total,
+                               rocke_value_t* tid,
+                               rocke_value_t* channel,
+                               rocke_value_t* p_n,
+                               rocke_value_t* p_c);
+
+/* Chunk j's validity, flat element index and (ragged) per-lane "new element"
+ * masks: lane_ok[i] is NULL where Python's entry is None (lane vec - 1, and
+ * every lane of a non-ragged chunk). */
+void rocke_bn_cached_chunk(rocke_ir_builder_t* b,
+                           const rocke_bn_cached_geom_t* g,
+                           int j,
+                           rocke_value_t** valid,
+                           rocke_value_t** flat,
+                           rocke_value_t* lane_ok[8]);
+
+/* The chunk's `vec` elements of `ptr` (dtype `dtype`) as f32: one scalar load
+ * at vec 1, an element-aligned vector load when ragged, else load_vec_as_f32. */
+void rocke_bn_cached_load(rocke_ir_builder_t* b,
+                          const rocke_bn_cached_geom_t* g,
+                          rocke_value_t* ptr,
+                          rocke_value_t* flat,
+                          const char* dtype,
+                          rocke_value_t** out);
+
+/* The chunk's `vec` f32 values packed to `dtype` and stored at `flat`: one
+ * scalar store at vec 1, an element-aligned vector store when ragged (the
+ * overlapped lanes rewrite the previous chunk's values), else store_vec. */
+void rocke_bn_cached_store(rocke_ir_builder_t* b,
+                           const rocke_bn_cached_geom_t* g,
+                           rocke_value_t* ptr,
+                           rocke_value_t* flat,
+                           const char* dtype,
+                           rocke_value_t* const* vals);
+
+/* ok = valid, or land(valid, lane_ok) where lane_ok is non-NULL (Python's
+ * per-lane mask of the cached kernels). `lane_ok` NULL = no lane masks. */
+rocke_value_t* rocke_bn_lane_valid(rocke_ir_builder_t* b,
+                                   rocke_value_t* valid,
+                                   rocke_value_t* const* lane_ok,
+                                   int i);
+
+/* Block-wide sums of `count` (<= 4) per-thread f32 partials in one round with
+ * the wave butterflies: every value's butterfly, one barrier through `lds`
+ * (one f32[block_size] buffer per value), then every thread adds the per-wave
+ * partials (the fast_reduce branch of Python _train_block_sums2 /
+ * _bwd_block_sums4). */
+void rocke_bn_wave_block_sums(rocke_ir_builder_t* b,
+                              int block_size,
+                              int wave_size,
+                              int count,
+                              rocke_value_t* const* vals,
+                              rocke_value_t* const* lds,
+                              rocke_value_t* tid,
+                              rocke_value_t** out);
+
 /* Python _bwd_coefs(b, s1, s2, scale, mean, invstd, m_f): out = (a, k2, k3)
  * with dx = a * dy - k2 * (x - mean) - k3. */
 void rocke_bn_bwd_coefs(rocke_ir_builder_t* b,

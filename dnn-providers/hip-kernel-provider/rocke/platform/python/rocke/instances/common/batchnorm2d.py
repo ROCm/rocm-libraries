@@ -725,7 +725,8 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             return False, "register-cached forward is the dynamic training kind"
         if spec.channels_per_block != 1 or spec.n_groups != 1:
             return False, "register-cached forward is one channel per CTA, one group"
-        if spec.block_size % spec.wave_size != 0:
+        # A wave_size <= 0 is left to _wave_reason below.
+        if spec.wave_size > 0 and spec.block_size % spec.wave_size != 0:
             return False, "block_size must be a wave multiple"
     elif spec.ragged:
         return False, "ragged applies to the register-cached forward only"
@@ -1974,8 +1975,8 @@ def build_batchnorm2d_train_cached(
         for nm in ("lds_s1", "lds_s2")
     )
     zero = b.const_f32(0.0)
-    in_bytes = {"f16": 2, "bf16": 2, "f32": 4}[spec.dtype]
-    out_bytes = {"f16": 2, "bf16": 2, "f32": 4}[out_dt]
+    in_bytes = {"f16": 2, "fp16": 2, "bf16": 2, "f32": 4}[spec.dtype]
+    out_bytes = {"f16": 2, "fp16": 2, "bf16": 2, "f32": 4}[out_dt]
 
     def load(flat):
         if VEC == 1:

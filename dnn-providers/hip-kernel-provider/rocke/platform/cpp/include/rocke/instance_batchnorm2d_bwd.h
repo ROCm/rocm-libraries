@@ -65,6 +65,9 @@ typedef struct rocke_batchnorm2d_bwd_spec
      * every thread keeps reg_chunks vector chunks of X and dY of the CTA's
      * channel in registers; channels_per_block and n_groups stay 1. */
     int reg_chunks; /* default 0 */
+    /* With reg_chunks: H*W need not be a multiple of vec (end-aligned last
+     * chunk of a row, overlapped lanes masked out of the sums). */
+    bool ragged; /* default false */
     /* Fused no-saved-statistics form: the CTA computes its channel's mean /
      * inverse std from X first (shifted sums), in the same launch; the kernel
      * has no Mean / InvStd params and takes eps after W. */
@@ -87,8 +90,8 @@ bool rocke_batchnorm2d_is_valid_bwd_spec(const rocke_batchnorm2d_bwd_spec_t* spe
                                          size_t reason_cap);
 
 /* bwd_cached_admits(spec, n, c, h, w): runtime-shape admission of a
- * register-cached instance (H*W % vec == 0, N*H*W <= reg_chunks * block_size *
- * vec, element count within i32). */
+ * register-cached instance (H*W % vec == 0, or H*W >= vec with ragged; the
+ * channel's chunks within reg_chunks * block_size; element count within i32). */
 bool rocke_batchnorm2d_bwd_cached_admits(const rocke_batchnorm2d_bwd_spec_t* spec,
                                          long long n,
                                          long long c,

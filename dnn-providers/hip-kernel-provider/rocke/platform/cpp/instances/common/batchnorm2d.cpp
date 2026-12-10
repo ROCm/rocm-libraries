@@ -49,6 +49,8 @@ rocke_batchnorm2d_spec_t rocke_batchnorm2d_spec_default(void)
     s.wave_size = 64;
     s.dynamic = false;
     s.name = "rocke_batchnorm2d_fwd";
+    s.reg_chunks = 0;
+    s.ragged = false;
     return s;
 }
 
@@ -84,8 +86,9 @@ int rocke_batchnorm2d_elems_per_thread(const rocke_batchnorm2d_spec_t* spec)
  *                    f"v{vec}",
  *                    f"cpb{channels_per_block}" if channels_per_block != 1 else "",
  *                    f"ng{n_groups}" if n_groups != 1 else "",
- *                    flags={"train": training, "fr": fast_reduce, "dyn": dynamic,
- *                           **bn_out_name_flag(self)})
+ *                    f"k{reg_chunks}" if reg_chunks else "",
+ *                    flags={"rg": ragged, "train": training, "fr": fast_reduce,
+ *                           "dyn": dynamic, **bn_out_name_flag(self)})
  * kernel_name_join drops empty-string parts, so empty part_cpb/part_ng (the
  * channels_per_block==1 / n_groups==1 defaults) reproduce the pre-lever name
  * exactly. */
@@ -97,9 +100,10 @@ rocke_status_t
     char part_v[32];
     char part_cpb[32];
     char part_ng[32];
-    const char* parts[6];
-    const char* flag_names[4];
-    int flag_on[4];
+    char part_k[32];
+    const char* parts[7];
+    const char* flag_names[5];
+    int flag_on[5];
     char out_flag[16];
 
     if(spec == NULL || out == NULL)
@@ -135,6 +139,14 @@ rocke_status_t
     {
         part_ng[0] = '\0';
     }
+    if(spec->reg_chunks)
+    {
+        snprintf(part_k, sizeof part_k, "k%d", spec->reg_chunks);
+    }
+    else
+    {
+        part_k[0] = '\0';
+    }
 
     parts[0] = spec->dtype;
     parts[1] = part_dims;
@@ -142,18 +154,21 @@ rocke_status_t
     parts[3] = part_v;
     parts[4] = part_cpb;
     parts[5] = part_ng;
+    parts[6] = part_k;
 
-    flag_names[0] = "train";
-    flag_on[0] = spec->training ? 1 : 0;
-    flag_names[1] = "fr";
-    flag_on[1] = spec->fast_reduce ? 1 : 0;
-    flag_names[2] = "dyn";
-    flag_on[2] = spec->dynamic ? 1 : 0;
-    flag_on[3]
+    flag_names[0] = "rg";
+    flag_on[0] = spec->ragged ? 1 : 0;
+    flag_names[1] = "train";
+    flag_on[1] = spec->training ? 1 : 0;
+    flag_names[2] = "fr";
+    flag_on[2] = spec->fast_reduce ? 1 : 0;
+    flag_names[3] = "dyn";
+    flag_on[3] = spec->dynamic ? 1 : 0;
+    flag_on[4]
         = rocke_bn_out_name_flag(spec->dtype, spec->out_dtype, true, out_flag, sizeof out_flag);
-    flag_names[3] = out_flag;
+    flag_names[4] = out_flag;
 
-    return rocke_kernel_name_join(spec->name, parts, 6, flag_names, flag_on, 4, out, out_cap, NULL);
+    return rocke_kernel_name_join(spec->name, parts, 7, flag_names, flag_on, 5, out, out_cap, NULL);
 }
 
 /* ------------------------------------------------------------------ *
@@ -164,6 +179,9 @@ rocke_status_t
 static const char* const k_bn_dtypes[] = {"f16", "fp16", "bf16", "f32"};
 static const int k_bn_vecs_16[] = {2, 4, 8};
 static const int k_bn_vecs_f32[] = {2, 4};
+/* The register-cached forward also admits vec 1. */
+static const int k_bn_vecs_16_cached[] = {1, 2, 4, 8};
+static const int k_bn_vecs_f32_cached[] = {1, 2, 4};
 
 static void bn_set_reason(char* reason, size_t reason_cap, const char* msg)
 {
@@ -290,9 +308,15 @@ static bool bn_wave_ok(int wave_size,
 /* validate_io(IOSpecRule(dtype, block_size, vec)) with no n_per_block rule:
  * the H*W tail is masked, never exact-fit. With `bn_vecs`, the rule takes
  * is_valid_spec's allowed dtypes (f16 / bf16 / f32) and vecs (2/4/8, f32
- * 2/4); otherwise IOSpecRule's defaults. */
-static bool bn_io_ok_vecs(
-    const char* dtype, int block_size, int vec, bool bn_vecs, char* reason, size_t reason_cap)
+ * 2/4; `cached`, the register-cached forward, adds vec 1 in front);
+ * otherwise IOSpecRule's defaults. */
+static bool bn_io_ok_vecs(const char* dtype,
+                          int block_size,
+                          int vec,
+                          bool bn_vecs,
+                          bool cached,
+                          char* reason,
+                          size_t reason_cap)
 {
     rocke_io_spec_rule_t rule;
     rocke_arena_t arena;
@@ -308,13 +332,15 @@ static bool bn_io_ok_vecs(
         rule.num_allowed_dtypes = sizeof k_bn_dtypes / sizeof k_bn_dtypes[0];
         if(dtype != NULL && strcmp(dtype, "f32") == 0)
         {
-            rule.allowed_vecs = k_bn_vecs_f32;
-            rule.num_allowed_vecs = sizeof k_bn_vecs_f32 / sizeof k_bn_vecs_f32[0];
+            rule.allowed_vecs = cached ? k_bn_vecs_f32_cached : k_bn_vecs_f32;
+            rule.num_allowed_vecs = cached ? sizeof k_bn_vecs_f32_cached / sizeof(int)
+                                           : sizeof k_bn_vecs_f32 / sizeof(int);
         }
         else
         {
-            rule.allowed_vecs = k_bn_vecs_16;
-            rule.num_allowed_vecs = sizeof k_bn_vecs_16 / sizeof k_bn_vecs_16[0];
+            rule.allowed_vecs = cached ? k_bn_vecs_16_cached : k_bn_vecs_16;
+            rule.num_allowed_vecs = cached ? sizeof k_bn_vecs_16_cached / sizeof(int)
+                                           : sizeof k_bn_vecs_16 / sizeof(int);
         }
     }
     if(rocke_arena_init(&arena, 4096) != ROCKE_OK)
@@ -333,7 +359,7 @@ static bool bn_io_ok_vecs(
 
 static bool bn_io_ok(const char* dtype, int block_size, int vec, char* reason, size_t reason_cap)
 {
-    return bn_io_ok_vecs(dtype, block_size, vec, false, reason, reason_cap);
+    return bn_io_ok_vecs(dtype, block_size, vec, false, false, reason, reason_cap);
 }
 
 /* block_size within the target's thread limit and, when the kernel reduces,
@@ -467,6 +493,38 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
         return false;
     }
 
+    if(spec->reg_chunks)
+    {
+        if(!rocke_bn_reg_chunks_ok(spec->reg_chunks))
+        {
+            bn_set_reason(reason, reason_cap, ROCKE_BN_REG_CHUNKS_REASON);
+            return false;
+        }
+        if(!(spec->dynamic && spec->training))
+        {
+            bn_set_reason(
+                reason, reason_cap, "register-cached forward is the dynamic training kind");
+            return false;
+        }
+        if(spec->channels_per_block != 1 || spec->n_groups != 1)
+        {
+            bn_set_reason(
+                reason, reason_cap, "register-cached forward is one channel per CTA, one group");
+            return false;
+        }
+        /* A wave_size <= 0 is left to the wave rule below. */
+        if(spec->wave_size > 0 && spec->block_size % spec->wave_size != 0)
+        {
+            bn_set_reason(reason, reason_cap, "block_size must be a wave multiple");
+            return false;
+        }
+    }
+    else if(spec->ragged)
+    {
+        bn_set_reason(reason, reason_cap, "ragged applies to the register-cached forward only");
+        return false;
+    }
+
     if(spec->fast_reduce && !spec->training)
     {
         bn_set_reason(
@@ -486,7 +544,13 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
      * allowed-block-sizes set; both n_groups paths mask their H*W tail.
      * f32 data: 4 or 2 elements per thread (16 B / 8 B accesses); 8 would be
      * a 32 B access per thread and is not a candidate. */
-    if(!bn_io_ok_vecs(spec->dtype, spec->block_size, spec->vec, true, reason, reason_cap))
+    if(!bn_io_ok_vecs(spec->dtype,
+                      spec->block_size,
+                      spec->vec,
+                      true,
+                      spec->reg_chunks != 0,
+                      reason,
+                      reason_cap))
     {
         return false;
     }
@@ -1593,6 +1657,302 @@ static rocke_kernel_def_t* rocke_build_batchnorm2d_dynamic(rocke_ir_builder_t* b
  * build_batchnorm2d
  * ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ *
+ * register-cached training forward
+ * ------------------------------------------------------------------ */
+
+bool rocke_batchnorm2d_train_cached_admits(const rocke_batchnorm2d_spec_t* spec,
+                                           long long n,
+                                           long long c,
+                                           long long h,
+                                           long long w,
+                                           char* reason,
+                                           size_t reason_cap)
+{
+    if(spec == NULL)
+    {
+        bn_set_reason(reason, reason_cap, "null spec");
+        return false;
+    }
+    return rocke_bn_cached_admits(spec->ragged,
+                                  spec->vec,
+                                  spec->reg_chunks,
+                                  spec->block_size,
+                                  n,
+                                  c,
+                                  h,
+                                  w,
+                                  reason,
+                                  reason_cap);
+}
+
+/* Python _train_block_sums2: block-wide sums of two per-thread f32 partials in
+ * one reduction round (result on every lane); fast_reduce = the wave
+ * butterflies, otherwise one paired LDS tree. */
+static void bn_train_block_sums2(rocke_ir_builder_t* b,
+                                 const rocke_batchnorm2d_spec_t* spec,
+                                 rocke_value_t* const vals[2],
+                                 rocke_value_t* const lds[2],
+                                 rocke_value_t* tid,
+                                 rocke_value_t* out[2])
+{
+    if(spec->fast_reduce)
+    {
+        rocke_bn_wave_block_sums(b, spec->block_size, spec->wave_size, 2, vals, lds, tid, out);
+        return;
+    }
+    (void)rocke_block_lds_reduce_pair(b,
+                                      vals[0],
+                                      vals[1],
+                                      lds[0],
+                                      lds[1],
+                                      tid,
+                                      spec->block_size,
+                                      ROCKE_REDUCE_SUM,
+                                      ROCKE_REDUCE_SUM,
+                                      &out[0],
+                                      &out[1]);
+}
+
+/* build_batchnorm2d_train_cached: register-cached single-pass training forward
+ * (dynamic N/H/W), one CTA per channel. Every thread loads its reg_chunks
+ * chunks of X up front; the statistics come from the registers in one
+ * reduction round of the shifted sums sum(x - s), sum((x - s)^2) (s = the
+ * channel's first sample) and Y is written from the same registers. Blocks of
+ * up to 512 threads prefetch the running statistics next to the chunk loads
+ * and write the statistics after the stores; a 1024-thread block keeps the
+ * statistics epilogue ahead of the stores (its extra live values would spill
+ * the deep caches). Same ABI as the dynamic training kernel; a null Y skips
+ * the write pass. */
+static rocke_kernel_def_t* bn_build_train_cached(rocke_ir_builder_t* b,
+                                                 const rocke_batchnorm2d_spec_t* spec,
+                                                 const char* arch)
+{
+    char why[256];
+    const rocke_type_t* io_ty;
+    const rocke_type_t* out_ty;
+    const char* out_dt;
+    int BS, VEC, K, j, i;
+    bool early;
+    rocke_value_t *X, *Gamma, *Beta, *Y;
+    rocke_bn_stat_ptrs_t stat;
+    rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps, *momentum;
+    rocke_value_t *HW, *total, *tid, *channel, *zero, *c;
+    rocke_bn_cached_geom_t geom;
+    rocke_value_t* lds[2];
+    rocke_value_t* valid[ROCKE_BN_MAX_REG_CHUNKS];
+    rocke_value_t* flats[ROCKE_BN_MAX_REG_CHUNKS];
+    rocke_value_t* lane_ok[ROCKE_BN_MAX_REG_CHUNKS][8];
+    rocke_value_t* xs[ROCKE_BN_MAX_REG_CHUNKS][8];
+    rocke_value_t *gamma_v, *beta_v, *shift, *is_t0, *run_nn;
+    rocke_value_t *old_mean = NULL, *old_var = NULL;
+    rocke_value_t *sd, *sq, *m_f, *inv_m, *mean_d, *mean, *var, *inv_std, *scale;
+    rocke_value_t* ds[8];
+    rocke_value_t* tmp[8];
+    rocke_param_opts_t opts;
+
+    if(!rocke_batchnorm2d_is_valid_spec(spec, arch, why, sizeof why) || !spec->reg_chunks)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "invalid batchnorm2d cached training spec: %s",
+                        why[0] != '\0' ? why : "reg_chunks == 0");
+        return NULL;
+    }
+    if(spec->reg_chunks > ROCKE_BN_MAX_REG_CHUNKS || spec->vec > 8)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "invalid batchnorm2d cached training spec");
+        return NULL;
+    }
+    io_ty = rocke_b_io_ir_type(b, spec->dtype);
+    out_dt = rocke_bn_out_dtype(spec->dtype, spec->out_dtype);
+    out_ty = rocke_b_io_ir_type(b, out_dt);
+    if(io_ty == NULL || out_ty == NULL)
+    {
+        return NULL;
+    }
+    BS = spec->block_size;
+    VEC = spec->vec;
+    K = spec->reg_chunks;
+
+    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
+    memset(&opts, 0, sizeof opts);
+    opts.noalias = true;
+    opts.noalias_set = true;
+    opts.readonly = true;
+    opts.readonly_set = true;
+    opts.align = 16;
+    opts.align_set = true;
+    X = rocke_b_param(b, "X", rocke_ptr_type(b, io_ty, "global"), &opts);
+    rocke_bn_gamma_beta_params(b, &Gamma, &Beta);
+    memset(&opts, 0, sizeof opts);
+    opts.noalias = true;
+    opts.noalias_set = true;
+    opts.writeonly = true;
+    opts.writeonly_set = true;
+    opts.align = 16;
+    opts.align_set = true;
+    Y = rocke_b_param(b, "Y", rocke_ptr_type(b, out_ty, "global"), &opts);
+    rocke_bn_stat_ptr_params(b, &stat);
+    p_n = rocke_b_param(b, "N", rocke_i32(), NULL);
+    p_c = rocke_b_param(b, "C", rocke_i32(), NULL);
+    p_h = rocke_b_param(b, "H", rocke_i32(), NULL);
+    p_w = rocke_b_param(b, "W", rocke_i32(), NULL);
+    eps = rocke_b_param(b, "eps", rocke_f32(), NULL);
+    momentum = rocke_b_param(b, "momentum", rocke_f32(), NULL);
+
+    HW = rocke_b_mul(b, p_h, p_w);
+    total = rocke_b_mul(b, p_n, HW);
+    tid = rocke_b_thread_id_x(b);
+    channel = rocke_b_block_id_x(b);
+    rocke_bn_cached_geom_init(b, &geom, spec->ragged, VEC, BS, HW, total, tid, channel, p_n, p_c);
+    {
+        int shape[1] = {BS};
+        rocke_tensor_view_t v1, v2;
+        rocke_make_lds_view(b, &v1, rocke_f32(), shape, 1, "lds_s1", NULL);
+        rocke_make_lds_view(b, &v2, rocke_f32(), shape, 1, "lds_s2", NULL);
+        lds[0] = v1.base;
+        lds[1] = v2.base;
+    }
+    zero = rocke_b_const_f32(b, 0.0);
+
+    /* Phase 1: every chunk's address math and loads (clamped, in bounds). */
+    for(j = 0; j < K; ++j)
+    {
+        rocke_bn_cached_chunk(b, &geom, j, &valid[j], &flats[j], lane_ok[j]);
+        rocke_bn_cached_load(b, &geom, X, flats[j], spec->dtype, xs[j]);
+    }
+    gamma_v = rocke_b_global_load_f32(b, Gamma, channel, 4);
+    beta_v = rocke_b_global_load_f32(b, Beta, channel, 4);
+    shift = rocke_bn_channel_shift(b, spec->dtype, X, channel, HW);
+    /* Blocks of up to 512 threads read the running statistics of the channel
+     * (by the thread that writes them, so In == Out stays ordered) up front;
+     * a 1024-thread block keeps the epilogue ahead of the stores. */
+    early = BS <= 512;
+    c = rocke_b_const_i32(b, 0);
+    is_t0 = rocke_b_cmp_eq(b, tid, c);
+    run_nn = rocke_bn_ptr_nonnull(b, stat.rm_out);
+    if(early)
+    {
+        const rocke_type_t* rtypes[2] = {rocke_f32(), rocke_f32()};
+        rocke_value_t* yields[2];
+        rocke_value_t* cond = rocke_b_land(b, is_t0, run_nn);
+        rocke_if_else_t pf = rocke_b_scf_if_else_results(b, cond, rtypes, 2);
+        if(!rocke_ir_builder_ok(b))
+        {
+            return NULL;
+        }
+        rocke_b_region_enter(b, pf.then_region);
+        yields[0] = rocke_b_global_load_f32(b, stat.rm_in, channel, 4);
+        yields[1] = rocke_b_global_load_f32(b, stat.rv_in, channel, 4);
+        rocke_b_scf_yield(b, yields, 2);
+        rocke_b_region_leave(b);
+        rocke_b_region_enter(b, pf.else_region);
+        yields[0] = rocke_b_const_f32(b, 0.0);
+        yields[1] = rocke_b_const_f32(b, 0.0);
+        rocke_b_scf_yield(b, yields, 2);
+        rocke_b_region_leave(b);
+        old_mean = pf.op->results[0];
+        old_var = pf.op->results[1];
+    }
+
+    sd = zero;
+    sq = zero;
+    for(j = 0; j < K; ++j)
+    {
+        for(i = 0; i < VEC; ++i)
+        {
+            rocke_value_t* ok = rocke_bn_lane_valid(b, valid[j], lane_ok[j], i);
+            rocke_value_t* d = rocke_b_fsub(b, xs[j][i], shift);
+            ds[i] = rocke_b_select(b, ok, d, zero);
+        }
+        sd = rocke_b_fadd(b, sd, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, ds, VEC));
+        for(i = 0; i < VEC; ++i)
+        {
+            tmp[i] = rocke_b_fmul(b, ds[i], ds[i]);
+        }
+        sq = rocke_b_fadd(b, sq, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, tmp, VEC));
+    }
+    {
+        rocke_value_t* vals[2] = {sd, sq};
+        rocke_value_t* red[2] = {NULL, NULL};
+        bn_train_block_sums2(b, spec, vals, lds, tid, red);
+        sd = red[0];
+        sq = red[1];
+    }
+
+    m_f = rocke_b_sitofp_f32(b, total);
+    inv_m = rocke_b_fdiv(b, rocke_b_const_f32(b, 1.0), m_f);
+    mean_d = rocke_b_fmul(b, sd, inv_m);
+    mean = rocke_b_fadd(b, mean_d, shift);
+    {
+        rocke_value_t* a = rocke_b_fmul(b, sq, inv_m);
+        rocke_value_t* m2 = rocke_b_fmul(b, mean_d, mean_d);
+        var = rocke_b_fmax(b, rocke_b_fsub(b, a, m2), zero);
+    }
+    if(!early)
+    {
+        rocke_if_t iff = rocke_b_scf_if(b, is_t0);
+        rocke_b_region_enter(b, iff.then_region);
+        rocke_bn_emit_stat_outputs(b, &stat, channel, mean, var, m_f, eps, momentum);
+        rocke_b_region_leave(b);
+    }
+    inv_std = rocke_b_rsqrt(b, rocke_b_fadd(b, var, eps));
+    scale = rocke_b_fmul(b, inv_std, gamma_v);
+    {
+        rocke_if_t y_if = rocke_b_scf_if(b, rocke_bn_ptr_nonnull(b, Y));
+        rocke_b_region_enter(b, y_if.then_region);
+        for(j = 0; j < K; ++j)
+        {
+            rocke_if_t iff;
+            for(i = 0; i < VEC; ++i)
+            {
+                rocke_value_t* t = rocke_b_fsub(b, xs[j][i], mean);
+                t = rocke_b_fmul(b, t, scale);
+                tmp[i] = rocke_b_fadd(b, t, beta_v);
+            }
+            iff = rocke_b_scf_if(b, valid[j]);
+            rocke_b_region_enter(b, iff.then_region);
+            rocke_bn_cached_store(b, &geom, Y, flats[j], out_dt, tmp);
+            rocke_b_region_leave(b);
+        }
+        rocke_b_region_leave(b);
+    }
+    if(early)
+    {
+        rocke_if_t t0_if = rocke_b_scf_if(b, is_t0);
+        rocke_b_region_enter(b, t0_if.then_region);
+        {
+            rocke_if_t run_if = rocke_b_scf_if(b, run_nn);
+            rocke_value_t *one_minus, *unbias, *m1, *m2, *v1, *v2;
+            rocke_b_region_enter(b, run_if.then_region);
+            one_minus = rocke_b_fsub(b, rocke_b_const_f32(b, 1.0), momentum);
+            unbias = rocke_bn_unbias_factor(b, m_f);
+            m1 = rocke_b_fmul(b, one_minus, old_mean);
+            m2 = rocke_b_fmul(b, momentum, mean);
+            rocke_b_global_store(b, stat.rm_out, channel, rocke_b_fadd(b, m1, m2), 1);
+            v1 = rocke_b_fmul(b, one_minus, old_var);
+            v2 = rocke_b_fmul(b, var, unbias);
+            v2 = rocke_b_fmul(b, momentum, v2);
+            rocke_b_global_store(b, stat.rv_out, channel, rocke_b_fadd(b, v1, v2), 1);
+            rocke_b_region_leave(b);
+        }
+        {
+            rocke_if_t sv_if = rocke_b_scf_if(b, rocke_bn_ptr_nonnull(b, stat.saved_mean));
+            rocke_b_region_enter(b, sv_if.then_region);
+            rocke_bn_save_stats(b, &stat, channel, mean, inv_std);
+            rocke_b_region_leave(b);
+        }
+        rocke_b_region_leave(b);
+    }
+
+    if(!rocke_ir_builder_ok(b))
+    {
+        return NULL;
+    }
+    return b->kernel;
+}
+
 rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
                                             const rocke_batchnorm2d_spec_t* spec,
                                             const char* arch)
@@ -1668,6 +2028,10 @@ rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
 
     if(spec->dynamic)
     {
+        if(spec->reg_chunks)
+        {
+            return bn_build_train_cached(b, spec, arch);
+        }
         return rocke_build_batchnorm2d_dynamic(b, spec);
     }
 

@@ -34,7 +34,10 @@
  *   -----------------------------------    --------------------------------------
  *   class BatchNorm2DSpec                  rocke_batchnorm2d_spec_t
  *   is_valid_spec(spec, arch)              rocke_batchnorm2d_is_valid_spec(...)
+ *   train_cached_admits(spec, n, c, h, w)  rocke_batchnorm2d_train_cached_admits(...)
  *   build_batchnorm2d(spec)                rocke_build_batchnorm2d(b, spec)
+ *   build_batchnorm2d_train_cached(spec)   (dispatched by rocke_build_batchnorm2d
+ *                                           when dynamic and reg_chunks > 0)
  *   batchnorm2d_grid(c, spec)              rocke_batchnorm2d_grid(...)
  *   batchnorm2d_signature(spec)            rocke_batchnorm2d_signature(...)
  *   (+ convenience: build -> lower .ll)    rocke_batchnorm2d_lower_to_llvm(...)
@@ -83,6 +86,16 @@ typedef struct rocke_batchnorm2d_spec
                    * shape instead of a build-time one (see is_valid_spec /
                    * dispatch/families/batchnorm.py)                  */
     const char* name; /* default "rocke_batchnorm2d_fwd"  */
+    /* > 0 (dynamic training): register-cached single-pass form
+     * (build_batchnorm2d_train_cached): every thread keeps reg_chunks vector
+     * chunks of the CTA's channel of X in registers, all loads issued up
+     * front; channels_per_block and n_groups stay 1. Runtime admission:
+     * rocke_batchnorm2d_train_cached_admits. */
+    int reg_chunks; /* default 0 */
+    /* With reg_chunks: H*W need not be a multiple of vec. The last chunk of a
+     * row is loaded end-aligned and its overlapped lanes are masked out of
+     * the sums (their stores rewrite the same values). */
+    bool ragged; /* default false */
 } rocke_batchnorm2d_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). The
@@ -110,6 +123,18 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
                                      const char* arch,
                                      char* reason,
                                      size_t reason_cap);
+
+/* train_cached_admits(spec, n, c, h, w): runtime-shape admission of a
+ * register-cached training instance (H*W % vec == 0, or H*W >= vec with
+ * ragged; the channel's chunks within reg_chunks * block_size; element count
+ * within i32). Same reason contract as rocke_batchnorm2d_is_valid_spec. */
+bool rocke_batchnorm2d_train_cached_admits(const rocke_batchnorm2d_spec_t* spec,
+                                           long long n,
+                                           long long c,
+                                           long long h,
+                                           long long w,
+                                           char* reason,
+                                           size_t reason_cap);
 
 /* build_batchnorm2d(spec, arch). Builds the IR into the supplied (already
  * rocke_ir_builder_init'd with spec.kernel_name()) builder `b`, exactly as the

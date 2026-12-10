@@ -181,8 +181,9 @@ extern "C" {
  *     of name.
  * 25: rocke_batchnorm2d_spec_t lost save_mean_invstd (the saved statistics
  *     are optional kernel arguments, written when non-null) and gained
- *     out_dtype after dtype; rocke_batchnorm2d_split_spec_t gained out_dtype.
- *     Both change their size and field offsets. */
+ *     out_dtype after dtype and reg_chunks / ragged at its end (after name);
+ *     rocke_batchnorm2d_split_spec_t gained out_dtype. Both change their size
+ *     and field offsets. */
 #define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

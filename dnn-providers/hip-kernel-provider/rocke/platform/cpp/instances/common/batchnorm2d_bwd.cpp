@@ -418,6 +418,7 @@ rocke_batchnorm2d_bwd_spec_t rocke_batchnorm2d_bwd_spec_default(void)
     s.dynamic = true;
     s.name = "rocke_batchnorm2d_bwd";
     s.reg_chunks = 0;
+    s.ragged = false;
     s.recompute_stats = false;
     return s;
 }
@@ -429,8 +430,8 @@ rocke_status_t rocke_batchnorm2d_bwd_kernel_name(const rocke_batchnorm2d_bwd_spe
     char part_b[32], part_v[32], part_cpb[32], part_ng[32], part_k[32];
     const char* parts[6];
     char out_flag[16];
-    const char* flag_names[4] = {"fr", "rs", "dyn", out_flag};
-    int flag_on[4];
+    const char* flag_names[5] = {"rg", "fr", "rs", "dyn", out_flag};
+    int flag_on[5];
 
     if(spec == NULL || out == NULL)
     {
@@ -459,12 +460,13 @@ rocke_status_t rocke_batchnorm2d_bwd_kernel_name(const rocke_batchnorm2d_bwd_spe
         snprintf(part_k, sizeof part_k, "k%d", spec->reg_chunks);
     }
     parts[5] = part_k;
-    flag_on[0] = spec->fast_reduce ? 1 : 0;
-    flag_on[1] = spec->recompute_stats ? 1 : 0;
-    flag_on[2] = spec->dynamic ? 1 : 0;
-    flag_on[3]
+    flag_on[0] = spec->ragged ? 1 : 0;
+    flag_on[1] = spec->fast_reduce ? 1 : 0;
+    flag_on[2] = spec->recompute_stats ? 1 : 0;
+    flag_on[3] = spec->dynamic ? 1 : 0;
+    flag_on[4]
         = rocke_bn_out_name_flag(spec->dtype, spec->out_dtype, true, out_flag, sizeof out_flag);
-    return rocke_kernel_name_join(spec->name, parts, 6, flag_names, flag_on, 4, out, out_cap, NULL);
+    return rocke_kernel_name_join(spec->name, parts, 6, flag_names, flag_on, 5, out, out_cap, NULL);
 }
 
 /* validate_io(IOSpecRule(dtype, block_size, vec, allowed_dtypes=(f16, bf16, f32),
@@ -565,12 +567,11 @@ bool rocke_batchnorm2d_is_valid_bwd_spec(const rocke_batchnorm2d_bwd_spec_t* spe
     num_vecs = f32 ? 2 : 3;
     if(spec->reg_chunks)
     {
-        int k = spec->reg_chunks;
         vecs = f32 ? kVecsF32Cached : kVecs16Cached;
         num_vecs = f32 ? 3 : 4;
-        if(k != 1 && k != 2 && k != 3 && k != 4 && k != 6 && k != 8 && k != 12 && k != 16)
+        if(!rocke_bn_reg_chunks_ok(spec->reg_chunks))
         {
-            bwd_set_reason(reason, reason_cap, "reg_chunks must be 1/2/3/4/6/8/12/16");
+            bwd_set_reason(reason, reason_cap, ROCKE_BN_REG_CHUNKS_REASON);
             return false;
         }
         if(spec->channels_per_block != 1 || spec->n_groups != 1)
@@ -584,6 +585,11 @@ bool rocke_batchnorm2d_is_valid_bwd_spec(const rocke_batchnorm2d_bwd_spec_t* spe
             bwd_set_reason(reason, reason_cap, "block_size must be a wave multiple");
             return false;
         }
+    }
+    else if(spec->ragged)
+    {
+        bwd_set_reason(reason, reason_cap, "ragged applies to the register-cached backward only");
+        return false;
     }
     if(!bwd_validate_io(
            spec->dtype, spec->block_size, spec->vec, vecs, num_vecs, reason, reason_cap))
@@ -612,34 +618,21 @@ bool rocke_batchnorm2d_bwd_cached_admits(const rocke_batchnorm2d_bwd_spec_t* spe
                                          char* reason,
                                          size_t reason_cap)
 {
-    long long hw, total;
-    if(reason != NULL && reason_cap > 0)
-    {
-        reason[0] = '\0';
-    }
-    if(spec == NULL || spec->vec <= 0)
+    if(spec == NULL)
     {
         bwd_set_reason(reason, reason_cap, "null spec");
         return false;
     }
-    hw = h * w;
-    total = n * hw;
-    if(hw % spec->vec != 0)
-    {
-        bwd_set_reason(reason, reason_cap, "H*W not a multiple of vec");
-        return false;
-    }
-    if(total > (long long)spec->reg_chunks * spec->block_size * spec->vec)
-    {
-        bwd_set_reason(reason, reason_cap, "channel does not fit the register cache");
-        return false;
-    }
-    if(!rocke_bn_i32_index_fits(n * c * hw, (long long)spec->block_size * spec->vec))
-    {
-        bwd_set_reason(reason, reason_cap, "element count out of i32 range");
-        return false;
-    }
-    return true;
+    return rocke_bn_cached_admits(spec->ragged,
+                                  spec->vec,
+                                  spec->reg_chunks,
+                                  spec->block_size,
+                                  n,
+                                  c,
+                                  h,
+                                  w,
+                                  reason,
+                                  reason_cap);
 }
 
 rocke_status_t
@@ -679,52 +672,9 @@ static void bwd_block_sums4(rocke_ir_builder_t* b,
                             rocke_value_t* tid,
                             rocke_value_t* out[4])
 {
-    int q;
     if(fast_reduce)
     {
-        int warps = block_size / wave_size;
-        int w;
-        rocke_value_t *warp, *lane, *c;
-        rocke_value_t* parts[4];
-        for(q = 0; q < 4; ++q)
-        {
-            parts[q] = rocke_warp_xor_reduce(b, vals[q], ROCKE_REDUCE_SUM, wave_size);
-        }
-        if(warps == 1)
-        {
-            for(q = 0; q < 4; ++q)
-            {
-                out[q] = parts[q];
-            }
-            return;
-        }
-        c = rocke_b_const_i32(b, wave_size);
-        warp = rocke_b_div(b, tid, c);
-        c = rocke_b_const_i32(b, wave_size);
-        lane = rocke_b_mod(b, tid, c);
-        {
-            rocke_value_t* z = rocke_b_const_i32(b, 0);
-            rocke_value_t* cond = rocke_b_cmp_eq(b, lane, z);
-            rocke_if_t iff = rocke_b_scf_if(b, cond);
-            rocke_b_region_enter(b, iff.then_region);
-            for(q = 0; q < 4; ++q)
-            {
-                rocke_b_smem_store_vN_f32(b, lds[q], &warp, 1, parts[q], 1);
-            }
-            rocke_b_region_leave(b);
-        }
-        rocke_b_sync(b);
-        for(q = 0; q < 4; ++q)
-        {
-            rocke_value_t* slots[64];
-            for(w = 0; w < warps && w < 64; ++w)
-            {
-                rocke_value_t* at = rocke_b_const_i32(b, w);
-                rocke_value_t* v = rocke_b_smem_load_vN_f32(b, lds[q], &at, 1, 1);
-                slots[w] = rocke_b_vec_extract(b, v, 0);
-            }
-            out[q] = rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, slots, warps);
-        }
+        rocke_bn_wave_block_sums(b, block_size, wave_size, 4, vals, lds, tid, out);
         return;
     }
     (void)rocke_block_lds_reduce_pair(b,
@@ -950,9 +900,298 @@ static void bwd_lds_named(
     }
 }
 
-/* select(valid, v, zero) over `n` values (Python masked()). */
+/* ------------------------------------------------------------------ *
+ * register-cached kernels (shared with batchnorm2d.cpp's
+ * build_batchnorm2d_train_cached mirror)
+ * ------------------------------------------------------------------ */
+
+void rocke_bn_wave_block_sums(rocke_ir_builder_t* b,
+                              int block_size,
+                              int wave_size,
+                              int count,
+                              rocke_value_t* const* vals,
+                              rocke_value_t* const* lds,
+                              rocke_value_t* tid,
+                              rocke_value_t** out)
+{
+    int warps = block_size / wave_size;
+    int q, w;
+    rocke_value_t *warp, *lane, *c;
+    rocke_value_t* parts[4];
+    if(count < 1 || count > 4)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "rocke_bn_wave_block_sums: count %d", count);
+        return;
+    }
+    for(q = 0; q < count; ++q)
+    {
+        parts[q] = rocke_warp_xor_reduce(b, vals[q], ROCKE_REDUCE_SUM, wave_size);
+    }
+    if(warps == 1)
+    {
+        for(q = 0; q < count; ++q)
+        {
+            out[q] = parts[q];
+        }
+        return;
+    }
+    c = rocke_b_const_i32(b, wave_size);
+    warp = rocke_b_div(b, tid, c);
+    c = rocke_b_const_i32(b, wave_size);
+    lane = rocke_b_mod(b, tid, c);
+    {
+        rocke_value_t* z = rocke_b_const_i32(b, 0);
+        rocke_value_t* cond = rocke_b_cmp_eq(b, lane, z);
+        rocke_if_t iff = rocke_b_scf_if(b, cond);
+        rocke_b_region_enter(b, iff.then_region);
+        for(q = 0; q < count; ++q)
+        {
+            rocke_b_smem_store_vN_f32(b, lds[q], &warp, 1, parts[q], 1);
+        }
+        rocke_b_region_leave(b);
+    }
+    rocke_b_sync(b);
+    for(q = 0; q < count; ++q)
+    {
+        rocke_value_t* slots[64];
+        for(w = 0; w < warps && w < 64; ++w)
+        {
+            rocke_value_t* at = rocke_b_const_i32(b, w);
+            rocke_value_t* v = rocke_b_smem_load_vN_f32(b, lds[q], &at, 1, 1);
+            slots[w] = rocke_b_vec_extract(b, v, 0);
+        }
+        out[q] = rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, slots, warps);
+    }
+}
+
+bool rocke_bn_cached_admits(bool ragged,
+                            int vec,
+                            int reg_chunks,
+                            int block_size,
+                            long long n,
+                            long long c,
+                            long long h,
+                            long long w,
+                            char* reason,
+                            size_t reason_cap)
+{
+    long long hw = h * w;
+    long long chunks;
+    if(reason != NULL && reason_cap > 0)
+    {
+        reason[0] = '\0';
+    }
+    if(vec <= 0)
+    {
+        bwd_set_reason(reason, reason_cap, "vec must be positive");
+        return false;
+    }
+    if(ragged)
+    {
+        if(vec == 1)
+        {
+            bwd_set_reason(reason, reason_cap, "ragged needs vec > 1");
+            return false;
+        }
+        if(hw < vec)
+        {
+            bwd_set_reason(reason, reason_cap, "H*W below vec");
+            return false;
+        }
+        chunks = n * ((hw + vec - 1) / vec);
+    }
+    else
+    {
+        if(hw % vec != 0)
+        {
+            bwd_set_reason(reason, reason_cap, "H*W not a multiple of vec");
+            return false;
+        }
+        chunks = n * hw / vec;
+    }
+    if(chunks > (long long)reg_chunks * block_size)
+    {
+        bwd_set_reason(reason, reason_cap, "channel does not fit the register cache");
+        return false;
+    }
+    if(!rocke_bn_i32_index_fits(n * c * hw, (long long)block_size * vec))
+    {
+        bwd_set_reason(reason, reason_cap, "element count out of i32 range");
+        return false;
+    }
+    return true;
+}
+
+void rocke_bn_cached_geom_init(rocke_ir_builder_t* b,
+                               rocke_bn_cached_geom_t* g,
+                               bool ragged,
+                               int vec,
+                               int block_size,
+                               rocke_value_t* HW,
+                               rocke_value_t* total,
+                               rocke_value_t* tid,
+                               rocke_value_t* channel,
+                               rocke_value_t* p_n,
+                               rocke_value_t* p_c)
+{
+    rocke_value_t* c;
+    memset(g, 0, sizeof *g);
+    g->ragged = ragged;
+    g->vec = vec;
+    g->block_size = block_size;
+    g->HW = HW;
+    g->total = total;
+    g->tid = tid;
+    g->channel = channel;
+    g->p_c = p_c;
+    c = rocke_b_const_i32(b, vec);
+    g->last_start = rocke_b_sub(b, total, c); /* >= 0: HW % VEC == 0 and HW > 0 */
+    if(ragged)
+    {
+        rocke_value_t* t;
+        c = rocke_b_const_i32(b, vec - 1);
+        t = rocke_b_add(b, HW, c);
+        c = rocke_b_const_i32(b, vec);
+        g->chunks_per_row = rocke_b_div(b, t, c);
+        g->total_chunks = rocke_b_mul(b, p_n, g->chunks_per_row);
+        c = rocke_b_const_i32(b, 1);
+        g->last_chunk = rocke_b_sub(b, g->total_chunks, c);
+        c = rocke_b_const_i32(b, vec);
+        g->last_col = rocke_b_sub(b, HW, c); /* >= 0: H*W >= vec */
+    }
+}
+
+void rocke_bn_cached_chunk(rocke_ir_builder_t* b,
+                           const rocke_bn_cached_geom_t* g,
+                           int j,
+                           rocke_value_t** valid,
+                           rocke_value_t** flat,
+                           rocke_value_t* lane_ok[8])
+{
+    rocke_value_t *c, *n_idx, *col, *f;
+    int i;
+    for(i = 0; i < 8; ++i)
+    {
+        lane_ok[i] = NULL;
+    }
+    if(g->ragged)
+    {
+        rocke_value_t *q, *qc, *col0, *t, *lead;
+        c = rocke_b_const_i32(b, j * g->block_size);
+        q = rocke_b_add(b, g->tid, c);
+        *valid = rocke_b_cmp_lt(b, q, g->total_chunks);
+        qc = rocke_b_smin(b, q, g->last_chunk);
+        n_idx = rocke_b_div(b, qc, g->chunks_per_row);
+        t = rocke_b_mul(b, n_idx, g->chunks_per_row);
+        t = rocke_b_sub(b, qc, t);
+        c = rocke_b_const_i32(b, g->vec);
+        col0 = rocke_b_mul(b, t, c);
+        col = rocke_b_smin(b, col0, g->last_col);
+        lead = rocke_b_sub(b, col0, col); /* lanes the previous chunk covered */
+        /* lane vec - 1 is always new (lead <= vec - 1) */
+        for(i = 0; i < g->vec - 1 && i < 8; ++i)
+        {
+            c = rocke_b_const_i32(b, i);
+            lane_ok[i] = rocke_b_cmp_ge(b, c, lead);
+        }
+    }
+    else
+    {
+        rocke_value_t *e0, *e;
+        c = rocke_b_const_i32(b, j * g->block_size);
+        e0 = rocke_b_add(b, g->tid, c);
+        c = rocke_b_const_i32(b, g->vec);
+        e0 = rocke_b_mul(b, e0, c);
+        *valid = rocke_b_cmp_lt(b, e0, g->total);
+        e = rocke_b_smin(b, e0, g->last_start);
+        n_idx = rocke_b_div(b, e, g->HW);
+        col = rocke_b_sub(b, e, rocke_b_mul(b, n_idx, g->HW));
+    }
+    f = rocke_b_mul(b, n_idx, g->p_c);
+    f = rocke_b_add(b, f, g->channel);
+    f = rocke_b_mul(b, f, g->HW);
+    *flat = rocke_b_add(b, f, col);
+}
+
+/* Element width in bytes of a batchnorm I/O dtype (Python's in_bytes /
+ * out_bytes / dy_bytes tables). */
+static int bn_io_bytes(const char* dtype)
+{
+    return (dtype != NULL && strcmp(dtype, "f32") == 0) ? 4 : 2;
+}
+
+void rocke_bn_cached_load(rocke_ir_builder_t* b,
+                          const rocke_bn_cached_geom_t* g,
+                          rocke_value_t* ptr,
+                          rocke_value_t* flat,
+                          const char* dtype,
+                          rocke_value_t** out)
+{
+    int i;
+    if(g->vec == 1)
+    {
+        out[0] = rocke_b_load_scalar_as_f32(b, ptr, flat, dtype);
+        return;
+    }
+    if(g->ragged)
+    {
+        /* an end-aligned chunk starts anywhere in the row: element alignment only */
+        const rocke_type_t* ty = rocke_b_io_ir_type(b, dtype);
+        rocke_value_t* v;
+        if(ty == NULL)
+        {
+            return;
+        }
+        v = rocke_b_global_load_vN(b, ptr, flat, ty, g->vec, bn_io_bytes(dtype));
+        for(i = 0; i < g->vec; ++i)
+        {
+            out[i] = rocke_b_cast_to_f32(b, rocke_b_vec_extract(b, v, i));
+        }
+        return;
+    }
+    (void)rocke_b_load_vec_as_f32(b, ptr, flat, dtype, g->vec, out);
+}
+
+void rocke_bn_cached_store(rocke_ir_builder_t* b,
+                           const rocke_bn_cached_geom_t* g,
+                           rocke_value_t* ptr,
+                           rocke_value_t* flat,
+                           const char* dtype,
+                           rocke_value_t* const* vals)
+{
+    rocke_value_t* packed;
+    if(g->vec == 1)
+    {
+        rocke_b_store_scalar_from_f32(b, ptr, flat, vals[0], dtype);
+        return;
+    }
+    packed = rocke_b_pack_f32_to(b, vals, g->vec, dtype);
+    if(g->ragged)
+    {
+        /* overlapped lanes rewrite the previous chunk's values */
+        rocke_b_global_store_vN(b, ptr, flat, packed, g->vec, bn_io_bytes(dtype));
+        return;
+    }
+    rocke_b_store_vec(b, ptr, flat, packed, g->vec);
+}
+
+rocke_value_t* rocke_bn_lane_valid(rocke_ir_builder_t* b,
+                                   rocke_value_t* valid,
+                                   rocke_value_t* const* lane_ok,
+                                   int i)
+{
+    if(lane_ok == NULL || lane_ok[i] == NULL)
+    {
+        return valid;
+    }
+    return rocke_b_land(b, valid, lane_ok[i]);
+}
+
+/* select(ok_i, v, zero) over `n` values, ok_i = valid and lane i's mask
+ * (Python masked()). */
 static void bwd_masked(rocke_ir_builder_t* b,
                        rocke_value_t* valid,
+                       rocke_value_t* const* lane_ok,
                        rocke_value_t* const* vals,
                        int n,
                        rocke_value_t* zero,
@@ -961,11 +1200,12 @@ static void bwd_masked(rocke_ir_builder_t* b,
     int i;
     for(i = 0; i < n; ++i)
     {
-        out[i] = rocke_b_select(b, valid, vals[i], zero);
+        rocke_value_t* ok = rocke_bn_lane_valid(b, valid, lane_ok, i);
+        out[i] = rocke_b_select(b, ok, vals[i], zero);
     }
 }
 
-#define BWD_MAX_CHUNKS 16
+#define BWD_MAX_CHUNKS ROCKE_BN_MAX_REG_CHUNKS
 
 /* build_batchnorm2d_bwd_cached: register-cached single-pass backward, one CTA
  * per channel; every thread loads its reg_chunks chunks of X and dY up front,
@@ -985,10 +1225,12 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
     bool RS;
     rocke_value_t *X, *dY, *Scale, *Mean = NULL, *InvStd = NULL, *dX, *dScale, *dBias;
     rocke_value_t *p_n, *p_c, *p_h, *p_w, *eps = NULL;
-    rocke_value_t *HW, *total, *tid, *channel, *last_start, *zero, *c;
+    rocke_value_t *HW, *total, *tid, *channel, *zero;
+    rocke_bn_cached_geom_t geom;
     rocke_value_t* lds4[4];
     rocke_value_t* valid[BWD_MAX_CHUNKS];
     rocke_value_t* flats[BWD_MAX_CHUNKS];
+    rocke_value_t* lane_ok[BWD_MAX_CHUNKS][8];
     rocke_value_t* xs[BWD_MAX_CHUNKS][8];
     rocke_value_t* dys[BWD_MAX_CHUNKS][8];
     rocke_value_t *mean_c = NULL, *invstd_c = NULL, *scale_c, *m_f, *t1 = NULL, *t2 = NULL;
@@ -1046,8 +1288,7 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
     total = rocke_b_mul(b, p_n, HW);
     tid = rocke_b_thread_id_x(b);
     channel = rocke_b_block_id_x(b);
-    c = rocke_b_const_i32(b, VEC);
-    last_start = rocke_b_sub(b, total, c); /* >= 0: HW % VEC == 0 and HW > 0 */
+    rocke_bn_cached_geom_init(b, &geom, spec->ragged, VEC, BS, HW, total, tid, channel, p_n, p_c);
     bwd_lds_named(b, BS, kLdsA, 2, &lds4[0]);
     bwd_lds_named(b, BS, kLdsB, 2, &lds4[2]);
     zero = rocke_b_const_f32(b, 0.0);
@@ -1055,30 +1296,9 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
     /* Phase 1: every chunk's address math and loads (clamped, in bounds). */
     for(j = 0; j < K; ++j)
     {
-        rocke_value_t *e0, *e, *n_idx, *col, *flat;
-        c = rocke_b_const_i32(b, j * BS);
-        e0 = rocke_b_add(b, tid, c);
-        c = rocke_b_const_i32(b, VEC);
-        e0 = rocke_b_mul(b, e0, c);
-        valid[j] = rocke_b_cmp_lt(b, e0, total);
-        e = rocke_b_smin(b, e0, last_start);
-        n_idx = rocke_b_div(b, e, HW);
-        col = rocke_b_sub(b, e, rocke_b_mul(b, n_idx, HW));
-        flat = rocke_b_mul(b, n_idx, p_c);
-        flat = rocke_b_add(b, flat, channel);
-        flat = rocke_b_mul(b, flat, HW);
-        flat = rocke_b_add(b, flat, col);
-        flats[j] = flat;
-        if(VEC == 1)
-        {
-            xs[j][0] = rocke_b_load_scalar_as_f32(b, X, flat, spec->dtype);
-            dys[j][0] = rocke_b_load_scalar_as_f32(b, dY, flat, out_dt);
-        }
-        else
-        {
-            (void)rocke_b_load_vec_as_f32(b, X, flat, spec->dtype, VEC, xs[j]);
-            (void)rocke_b_load_vec_as_f32(b, dY, flat, out_dt, VEC, dys[j]);
-        }
+        rocke_bn_cached_chunk(b, &geom, j, &valid[j], &flats[j], lane_ok[j]);
+        rocke_bn_cached_load(b, &geom, X, flats[j], spec->dtype, xs[j]);
+        rocke_bn_cached_load(b, &geom, dY, flats[j], out_dt, dys[j]);
     }
     if(!RS)
     {
@@ -1107,21 +1327,21 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
             {
                 ds[i] = rocke_b_fsub(b, xs[j][i], shift);
             }
-            bwd_masked(b, valid[j], ds, VEC, zero, msk);
+            bwd_masked(b, valid[j], lane_ok[j], ds, VEC, zero, msk);
             sd = rocke_b_fadd(b, sd, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, msk, VEC));
             for(i = 0; i < VEC; ++i)
             {
                 tmp[i] = rocke_b_fmul(b, ds[i], ds[i]);
             }
-            bwd_masked(b, valid[j], tmp, VEC, zero, msk);
+            bwd_masked(b, valid[j], lane_ok[j], tmp, VEC, zero, msk);
             sq = rocke_b_fadd(b, sq, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, msk, VEC));
-            bwd_masked(b, valid[j], dys[j], VEC, zero, msk);
+            bwd_masked(b, valid[j], lane_ok[j], dys[j], VEC, zero, msk);
             sdy = rocke_b_fadd(b, sdy, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, msk, VEC));
             for(i = 0; i < VEC; ++i)
             {
                 tmp[i] = rocke_b_fmul(b, dys[j][i], ds[i]);
             }
-            bwd_masked(b, valid[j], tmp, VEC, zero, msk);
+            bwd_masked(b, valid[j], lane_ok[j], tmp, VEC, zero, msk);
             sdyd = rocke_b_fadd(
                 b, sdyd, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, msk, VEC));
         }
@@ -1150,7 +1370,7 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
         rocke_value_t *s1 = zero, *s2 = zero;
         for(j = 0; j < K; ++j)
         {
-            bwd_masked(b, valid[j], dys[j], VEC, zero, msk);
+            bwd_masked(b, valid[j], lane_ok[j], dys[j], VEC, zero, msk);
             s1 = rocke_b_fadd(b, s1, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, msk, VEC));
             for(i = 0; i < VEC; ++i)
             {
@@ -1158,7 +1378,7 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
                 rocke_value_t* xh = rocke_b_fmul(b, d, invstd_c);
                 tmp[i] = rocke_b_fmul(b, dys[j][i], xh);
             }
-            bwd_masked(b, valid[j], tmp, VEC, zero, msk);
+            bwd_masked(b, valid[j], lane_ok[j], tmp, VEC, zero, msk);
             s2 = rocke_b_fadd(b, s2, rocke_tree_reduce(b, rocke_bn_fadd_combine, NULL, msk, VEC));
         }
         bwd_block_sums(
@@ -1181,15 +1401,7 @@ static rocke_kernel_def_t* bwd_build_cached(rocke_ir_builder_t* b,
         }
         iff = rocke_b_scf_if(b, valid[j]);
         rocke_b_region_enter(b, iff.then_region);
-        if(VEC == 1)
-        {
-            rocke_b_store_scalar_from_f32(b, dX, flats[j], tmp[0], spec->dtype);
-        }
-        else
-        {
-            rocke_value_t* packed = rocke_b_pack_f32_to(b, tmp, VEC, spec->dtype);
-            rocke_b_store_vec(b, dX, flats[j], packed, VEC);
-        }
+        rocke_bn_cached_store(b, &geom, dX, flats[j], spec->dtype, tmp);
         rocke_b_region_leave(b);
     }
 
