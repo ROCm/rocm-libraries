@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "ck_tile/ops/megakernel/gemm/small_m_gemm_phase.hpp"
 #include "ck_tile/ops/megakernel/gemm_phase.hpp"
 #include "ck_tile/ops/megakernel/icache.hpp"
 #include "ck_tile/ops/megakernel/megakernel.hpp"

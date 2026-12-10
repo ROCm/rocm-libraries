@@ -44,6 +44,7 @@ add_subdirectory(56_gemm_comp_tdm_scheduled_mx)
 add_subdirectory(57_gemm_pooler_unpooler)
 add_subdirectory(58_megakernel_gemm_chain)
 add_subdirectory(64_megakernel_icache)
+add_subdirectory(66_megakernel_small_m_gemm)
 
 # Collect the tile_example_* executables configured above. Each example
 # directory decides for itself which targets a given architecture gets, so the
