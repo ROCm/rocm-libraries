@@ -152,7 +152,8 @@ inline std::optional<BatchnormErrorScale> extractInfReluBwdBwdScale(
     {
         return std::nullopt;
     }
-    if(!detail::epsilonOf(pwNode.compute_data_type()).has_value())
+    const auto pwComputeEps = detail::epsilonOf(pwNode.compute_data_type());
+    if(!pwComputeEps.has_value())
     {
         return std::nullopt;
     }
@@ -186,12 +187,16 @@ inline std::optional<BatchnormErrorScale> extractInfReluBwdBwdScale(
     const auto yInfIt = tensorMap.find(bnInf->y_tensor_uid());
     const auto dyVirtIt = tensorMap.find(pw->out_0_tensor_uid());
     if(yInfIt == tensorMap.end() || !detail::epsilonOf(yInfIt->second->data_type()).has_value()
-       || dyVirtIt == tensorMap.end()
-       || !detail::epsilonOf(dyVirtIt->second->data_type()).has_value())
+       || dyVirtIt == tensorMap.end())
     {
         return std::nullopt;
     }
     const auto dyVirtType = dyVirtIt->second->data_type();
+    const auto dyVirtEps = detail::epsilonOf(dyVirtType);
+    if(!dyVirtEps.has_value())
+    {
+        return std::nullopt;
+    }
 
     for(const int64_t uid : {bnInf->x_tensor_uid(),
                              bnInf->mean_tensor_uid(),
@@ -327,14 +332,12 @@ inline std::optional<BatchnormErrorScale> extractInfReluBwdBwdScale(
     std::vector<RoundingPoint> roundingPoints;
     if(detail::isNarrowerThanFloat(dyVirtType))
     {
-        roundingPoints.push_back(
-            RoundingPoint{*detail::epsilonOf(dyVirtType), rmsDy, dyToOutSlope});
+        roundingPoints.push_back(RoundingPoint{*dyVirtEps, rmsDy, dyToOutSlope});
     }
     if(detail::isNarrowerThanFloat(pwNode.compute_data_type())
        && pwNode.compute_data_type() != dyVirtType)
     {
-        roundingPoints.push_back(
-            RoundingPoint{*detail::epsilonOf(pwNode.compute_data_type()), rmsDy, dyToOutSlope});
+        roundingPoints.push_back(RoundingPoint{*pwComputeEps, rmsDy, dyToOutSlope});
     }
 
     sdk::BatchnormBackwardToleranceParams params;

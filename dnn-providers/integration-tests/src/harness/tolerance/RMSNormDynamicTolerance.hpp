@@ -65,10 +65,12 @@ inline std::optional<std::pair<uint64_t, uint64_t>>
     const auto rank = static_cast<size_t>(xDims->size());
     std::vector<bool> isNormAxis(rank, false);
     bool anyMarked = false;
+    bool hasMatchedInvRms = false;
 
     if(invRmsTensor != nullptr && invRmsTensor->dims() != nullptr
        && static_cast<size_t>(invRmsTensor->dims()->size()) == rank)
     {
+        hasMatchedInvRms = true;
         const auto* invRmsDims = invRmsTensor->dims();
         for(size_t i = 0; i < rank; ++i)
         {
@@ -99,7 +101,7 @@ inline std::optional<std::pair<uint64_t, uint64_t>>
         }
     }
 
-    if(!anyMarked)
+    if(!hasMatchedInvRms && !anyMarked)
     {
         isNormAxis[rank >= 2 ? 1 : 0] = true;
     }
@@ -438,18 +440,26 @@ inline std::optional<RMSNormErrorScale>
     }
     else
     {
-        if(pw->out_0_tensor_uid() != attrs->dy_tensor_uid()
-           || !detail::epsilonOf(pwNode->compute_data_type()).has_value())
+        if(pw->out_0_tensor_uid() != attrs->dy_tensor_uid())
+        {
+            return std::nullopt;
+        }
+        const auto pwComputeEps = detail::epsilonOf(pwNode->compute_data_type());
+        if(!pwComputeEps.has_value())
         {
             return std::nullopt;
         }
         const auto dyVirtIt = tensorMap.find(attrs->dy_tensor_uid());
-        if(dyVirtIt == tensorMap.end()
-           || !detail::epsilonOf(dyVirtIt->second->data_type()).has_value())
+        if(dyVirtIt == tensorMap.end())
         {
             return std::nullopt;
         }
         const auto dyVirtType = dyVirtIt->second->data_type();
+        const auto dyVirtEps = detail::epsilonOf(dyVirtType);
+        if(!dyVirtEps.has_value())
+        {
+            return std::nullopt;
+        }
 
         double slopeScale = 1.0;
         if(pw->operation() == data::PointwiseMode::RELU_BWD)
@@ -520,14 +530,12 @@ inline std::optional<RMSNormErrorScale>
 
         if(detail::isNarrowerThanFloat(dyVirtType))
         {
-            roundingPoints.push_back(
-                RoundingPoint{*detail::epsilonOf(dyVirtType), rmsDy, dyToOutSlope});
+            roundingPoints.push_back(RoundingPoint{*dyVirtEps, rmsDy, dyToOutSlope});
         }
         if(detail::isNarrowerThanFloat(pwNode->compute_data_type())
            && pwNode->compute_data_type() != dyVirtType)
         {
-            roundingPoints.push_back(RoundingPoint{
-                *detail::epsilonOf(pwNode->compute_data_type()), rmsDy, dyToOutSlope});
+            roundingPoints.push_back(RoundingPoint{*pwComputeEps, rmsDy, dyToOutSlope});
         }
     }
 

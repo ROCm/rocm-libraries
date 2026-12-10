@@ -913,13 +913,19 @@ lambda = 7.0
 )");
     tol::DynamicToleranceDispatcher fwdBaseDisp(ln2Wrapper, lookup, nullptr, "");
     tol::DynamicToleranceDispatcher fwdOverDisp(ln2Wrapper, lookup, &settings, "");
-    EXPECT_GT(fwdOverDisp.toleranceFor(4, DataType::FLOAT)->atol,
-              fwdBaseDisp.toleranceFor(4, DataType::FLOAT)->atol);
+    const auto fwdBaseTol = fwdBaseDisp.toleranceFor(4, DataType::FLOAT);
+    const auto fwdOverTol = fwdOverDisp.toleranceFor(4, DataType::FLOAT);
+    ASSERT_TRUE(fwdBaseTol.has_value());
+    ASSERT_TRUE(fwdOverTol.has_value());
+    EXPECT_GT(fwdOverTol->atol, fwdBaseTol->atol);
 
     tol::DynamicToleranceDispatcher bwdBaseDisp(bwdSavedWrapper, lookup, nullptr, "");
     tol::DynamicToleranceDispatcher bwdOverDisp(bwdSavedWrapper, lookup, &settings, "");
-    EXPECT_GT(bwdOverDisp.toleranceFor(3, DataType::FLOAT)->atol,
-              bwdBaseDisp.toleranceFor(3, DataType::FLOAT)->atol);
+    const auto bwdBaseTol = bwdBaseDisp.toleranceFor(3, DataType::FLOAT);
+    const auto bwdOverTol = bwdOverDisp.toleranceFor(3, DataType::FLOAT);
+    ASSERT_TRUE(bwdBaseTol.has_value());
+    ASSERT_TRUE(bwdOverTol.has_value());
+    EXPECT_GT(bwdOverTol->atol, bwdBaseTol->atol);
 }
 
 TEST(TestNormDynamicTolerance, RmsNormForwardAndBackwardProloguesAndOverrideRouting)
@@ -1058,11 +1064,27 @@ lambda = 6.0
 )");
     tol::DynamicToleranceDispatcher fwdOverDisp(fwdScaleWrapper, lookup, &settings, "");
     tol::DynamicToleranceDispatcher fwdBaseDisp(fwdScaleWrapper, lookup, nullptr, "");
-    EXPECT_GT(fwdOverDisp.toleranceFor(3, DataType::FLOAT)->atol,
-              fwdBaseDisp.toleranceFor(3, DataType::FLOAT)->atol);
+    const auto fwdOverTol = fwdOverDisp.toleranceFor(3, DataType::FLOAT);
+    const auto fwdBaseTol = fwdBaseDisp.toleranceFor(3, DataType::FLOAT);
+    ASSERT_TRUE(fwdOverTol.has_value());
+    ASSERT_TRUE(fwdBaseTol.has_value());
+    EXPECT_GT(fwdOverTol->atol, fwdBaseTol->atol);
 
     tol::DynamicToleranceDispatcher bwdOverDisp(bwdStandWrapper, lookup, &settings, "");
-    EXPECT_GT(bwdOverDisp.toleranceFor(4, DataType::BFLOAT16)->atol, standDxTol->atol);
+    const auto bwdOverTol = bwdOverDisp.toleranceFor(4, DataType::BFLOAT16);
+    ASSERT_TRUE(bwdOverTol.has_value());
+    EXPECT_GT(bwdOverTol->atol, standDxTol->atol);
+
+    // Unit-sized normalized dims with matched-rank inv_rms yield normalizedSize == 1 and
+    // outerSize == prod(xDims).
+    const auto unitNormBwdBuf
+        = buildRmsBwdGraph({2, 3, 1, 1}, {1, 1, 1, 1}, {2, 3, 1, 1}, DataType::FLOAT, false);
+    const fb::GraphWrapper unitNormBwdWrapper(unitNormBwdBuf.data(), unitNormBwdBuf.size());
+    const auto unitNormBwdScale = tol::rmsnormErrorScale(unitNormBwdWrapper, lookup, 4);
+    ASSERT_TRUE(unitNormBwdScale.has_value());
+    const auto& unitNormBwdParams = std::get<rms_sdk::RMSNormBwdToleranceParams>(*unitNormBwdScale);
+    EXPECT_EQ(unitNormBwdParams.normalizedSize, 1U);
+    EXPECT_EQ(unitNormBwdParams.outerSize, 6U);
 }
 
 TEST(TestNormDynamicTolerance, CompareTensorHostBracketsAllNormalizationFamilies)
