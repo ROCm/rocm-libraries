@@ -169,11 +169,21 @@ namespace
         // ones. ml_dtypes' scalars (bfloat16, the fp8 formats) are real but not registered.
         static nb::handle real = nb::object(nb::module_::import_("numbers").attr("Real")).release();
         PyObject*         o    = value.ptr();
-        bool              index = PyIndex_Check(o);
-        bool              ml    = nb::cast<std::string>(
-                      nb::handle(reinterpret_cast<PyObject*>(Py_TYPE(o))).attr("__module__"))
-                  == "ml_dtypes";
-        if(PyBool_Check(o) || !(index || ml || nb::isinstance(value, real)))
+        bool              index          = PyIndex_Check(o);
+        auto              from_ml_dtypes = [](PyObject* o) {
+            PyObject* mod
+                = PyObject_GetAttrString(reinterpret_cast<PyObject*>(Py_TYPE(o)), "__module__");
+            if(!mod)
+            {
+                PyErr_Clear();
+                return false;
+            }
+            bool yes
+                = PyUnicode_Check(mod) && PyUnicode_CompareWithASCIIString(mod, "ml_dtypes") == 0;
+            Py_DECREF(mod);
+            return yes;
+        };
+        if(PyBool_Check(o) || !(index || nb::isinstance(value, real) || from_ml_dtypes(o)))
             throw nb::type_error((what + " must be a real number").c_str());
         double v;
         if(index)
@@ -188,10 +198,12 @@ namespace
             v = PyFloat_AsDouble(o);
         if(v == -1.0 && PyErr_Occurred())
         {
-            if(!PyErr_ExceptionMatches(PyExc_OverflowError))
-                throw nb::python_error();
-            PyErr_Clear();
-            throw nb::value_error((what + " is too large").c_str());
+            nb::python_error e;
+            if(e.matches(PyExc_OverflowError))
+                throw nb::value_error((what + " is too large").c_str());
+            if(e.matches(PyExc_TypeError))
+                nb::raise_from(e, PyExc_TypeError, "%s must be a real number", what.c_str());
+            throw e;
         }
         return v;
     }
@@ -302,7 +314,9 @@ namespace
         if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent
            && !interleaved)
             throw nb::value_error((where + "has batches that overlap: a batch stride of "
-                                   + std::to_string(stride) + " is smaller than one matrix")
+                                   + std::to_string(stride)
+                                   + " is smaller than one matrix, and the batches don't "
+                                     "interleave within the leading dimension")
                                       .c_str());
         // The last element of the last batch, plus one, in bytes, checked for overflow.
         uint64_t itemsize = host_itemsize(type);
