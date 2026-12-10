@@ -1581,8 +1581,52 @@ _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
 }
 
 
+# Channel tails of the native-NCHW families: per caps row, the knobs built a
+# second time with ``c_tail`` (binaries that serve C % ck != 0 -- dgrad
+# K % ck, wgrad K % tile_m or C % tile_c -- and only those, C and K multiples
+# of 8). As _NCHW_TAIL_KNOBS: the settings that win most often on the row's
+# aligned shapes, the small-channel ones first (the tail rows are C/K 16..80),
+# no persistent or split-C geometries (c_tail takes neither). Rows whose
+# corpus tail shapes also have a W / Wo tail carry ``w_tail`` too.
+_FWD_CTAIL_GEOMS_S1 = (
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+)
+_FWD_CTAIL_GEOMS_S2 = (
+    (2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 8, 0, 8, 1, 0, 0, 0, "cs"),
+    (2, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 4, 0, 8, 1, 64, 5, 4, "cs"),
+    (2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh"),
+)
+_NCHW_CTAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
+    DIRECT_NCHW_FWD: {
+        (3, 3, 1, 1, 1): _FWD_CTAIL_GEOMS_S1,
+        (3, 3, 1, 1, 2): _FWD_CTAIL_GEOMS_S2,
+        (1, 7, 0, 3, 1): _FWD_LEVER_TAIL,
+        (3, 3, 0, 0, 1): tuple(dict(k, w_tail=True) for k in _FWD_LEVER_TAIL),
+        (5, 5, 2, 2, 1): tuple(dict(k, w_tail=True) for k in _FWD_LEVER_TAIL),
+    },
+    DIRECT_NCHW_DGRAD: {
+        (3, 3, 1, 1, 1): (
+            dict(lds_pad=8, stage_group=4),
+            dict(lds_pad=8, stage_group=8),
+        ),
+    },
+    DIRECT_NCHW_WGRAD: {
+        (3, 3, 1, 1, 1): (
+            _WG_TAPS3,
+            dict(lds_pad=8, stage_group=4),
+            dict(prefetch=False),
+        ),
+        (3, 3, 1, 1, 2): (_WG_TAPS3, _WG_2ROW, dict(_WG_TAPS3, w_tail=True)),
+        (3, 3, 0, 0, 1): (dict(_WG_TAPS3, w_tail=True),),
+    },
+}
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
-    """The ``w_tail`` knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS)."""
+    """The ``w_tail`` then the ``c_tail`` knobs of a native-NCHW caps row (see
+    _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS)."""
     if caps is None or caps.cpg or caps.kpg:
         return
     key = (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride)
@@ -1595,6 +1639,13 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
         rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
     for knobs in rows:
         yield dict(knobs, w_tail=True)
+    rows = _NCHW_CTAIL_KNOBS[variant].get(key, ())
+    if rows is _FWD_CTAIL_GEOMS_S1 or rows is _FWD_CTAIL_GEOMS_S2:
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
+    for knobs in rows:
+        yield dict(knobs, c_tail=True)
 
 
 # variant -> (direction, capability list). Forward rows only list "same"
@@ -3535,6 +3586,10 @@ def probe_problem(
         # The non-grouped kernel's split-C rows need a whole chunk per split:
         # 1024 channels cover the deepest split (16 x ck 64).
         channels = 1024 if variant == "direct_nongrouped" else 256
+        if knobs and knobs.get("c_tail"):
+            # A native-NCHW c_tail binary serves channel counts off every
+            # chunk / tile (multiples of 8): 248.
+            channels = 248
         return DirectConvProblem(
             N=1,
             H=64,
@@ -3694,7 +3749,8 @@ def _caps_jobs(
     knob_probe = rtc_dgrad or variant in (
         "direct_wgrad_dw_cols",
         "direct_wgrad_dw_mfma",
-        # The native-NCHW w_tail binaries take a W % 8 != 0 probe.
+        # The native-NCHW w_tail / c_tail binaries take a W % 8 != 0 /
+        # C, K % 32 != 0 probe.
         DIRECT_NCHW_FWD,
         DIRECT_NCHW_DGRAD,
         DIRECT_NCHW_WGRAD,

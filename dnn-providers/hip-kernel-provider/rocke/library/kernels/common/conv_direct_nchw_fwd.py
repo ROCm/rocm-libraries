@@ -55,7 +55,11 @@ Runtime precondition (checked by :func:`is_valid_direct_nchw_fwd_spec` on the
 spec's problem, *not* by the binary): ``W % 8 == 0``. The ``w_tail`` binaries
 serve the other widths instead (and only those): a run that crosses the row
 end is still one vector load, but the commit zeroes its elements past ``W``
-(they would hold the next row's first columns).
+(they would hold the next row's first columns). Likewise ``C % ck == 0``: the
+``c_tail`` binaries serve ``C % ck != 0`` instead (and only those, ``C % 8 ==
+0``): ``ceil(C / ck)`` chunks, the X staging groups and W fragments at or past
+channel ``C`` take the out-of-bounds offset (read zero), so the last chunk is
+zero-filled.
 """
 
 from __future__ import annotations
@@ -155,6 +159,10 @@ class DirectNchwFwdSpec:
     # Rows with W % 8 != 0 (and only those): every staged element at or past
     # column W is zeroed at commit time (a per-unit "columns left" value).
     w_tail: bool = False
+    # Rows with C % ck != 0 (and only those): ceil(C / ck) chunks, the loads
+    # of channels at or past C (X planes and W fragments) are redirected out
+    # of bounds and read zero, so the last chunk is zero-filled.
+    c_tail: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -359,6 +367,7 @@ class DirectNchwFwdSpec:
             f"ps{self.persist}" if self.persist else "",
             f"pe{self.persist_ep}" if self.persist_ep else "",
             "wt" if self.w_tail else "",
+            "ct" if self.c_tail else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -372,8 +381,8 @@ class DirectNchwFwdSpec:
                 raise ValueError(why)
             if p.dtype not in _DTYPES or p.groups != 1 or p.is_dilated:
                 raise ValueError("smallk: fp16/bf16, groups 1, no dilation")
-            if p.cpg % self.ck or p.W % _ALIGN or self.w_tail:
-                raise ValueError("smallk: C % ck, W % 8, no w_tail")
+            if p.cpg % self.ck or p.W % _ALIGN or self.w_tail or self.c_tail:
+                raise ValueError("smallk: C % ck, W % 8, no w_tail / c_tail")
             return
         if p.dtype not in _DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
@@ -410,7 +419,17 @@ class DirectNchwFwdSpec:
             raise ValueError("waves_per_eu must be >= 0")
         if self.commit_skew < 0 or self.load_spread < 0 or self.swizzle_wgm < 1:
             raise ValueError("commit_skew / load_spread >= 0, swizzle_wgm >= 1")
-        if p.cpg % self.ck:
+        if self.c_tail:
+            if not p.cpg % self.ck:
+                raise ValueError(
+                    f"c_tail binaries serve C % ck != 0 only (C {p.cpg}, ck {self.ck})"
+                )
+            if p.cpg % _ALIGN:
+                # Whole W fragments and staging groups per channel tail.
+                raise ValueError(f"c_tail: C {p.cpg} must be a multiple of {_ALIGN}")
+            if self.persist or self.split_c > 1:
+                raise ValueError("c_tail: persist / split_c not supported")
+        elif p.cpg % self.ck:
             raise ValueError(f"C {p.cpg} not divisible by ck {self.ck}")
         if self.persist < 0 or self.num_cus < 1 or self.num_cus % self.num_xcds:
             raise ValueError("persist >= 0, num_cus a multiple of num_xcds")
@@ -576,6 +595,7 @@ def build_direct_conv_nchw_fwd(
     LEAD = 0 if SKEW else spec.wh_lead * CSTRIDE
     RSE = spec.row_stride
     WT = spec.w_tail
+    CT = spec.c_tail
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -680,6 +700,11 @@ def build_direct_conv_nchw_fwd(
     # w_tail: per x unit (in x_units order), W minus its first load column;
     # element e is kept only when e < that (not persist, so one tile).
     x_rem: List[Value] = []
+    # c_tail: channel group of each x unit (in x_units order) and first
+    # chunk-relative channel of each W slot; masked against the chunk's
+    # channels left (C % 8 == 0: whole groups / fragments).
+    x_cg: List[Value] = []
+    w_cin: List[Value] = []
 
     def stage_meta(T):
         """(x units, w meta) of tile ``T``: offsets are tile-dependent,
@@ -741,6 +766,8 @@ def build_direct_conv_nchw_fwd(
                     w0 = b.sub(w0, b.const_i32(_ALIGN))
                 if WT:
                     x_rem.append(b.sub(p_Wi, w0))
+                if CT:
+                    x_cg.append(cg)
                 valid = b.land(ok_h, b.land(b.cmp_ge(w0, c0), b.cmp_lt(w0, p_Wi)))
                 if in_tile is not None:
                     valid = b.land(valid, in_tile)
@@ -760,6 +787,8 @@ def build_direct_conv_nchw_fwd(
             w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
             if WT:
                 x_rem.append(b.sub(p_Wi, w0))
+            if CT:
+                x_cg.append(cg)
             valid = b.land(ok_h, b.cmp_lt(w0, p_Wi))
             if in_tile is not None:
                 valid = b.land(valid, in_tile)
@@ -802,6 +831,8 @@ def build_direct_conv_nchw_fwd(
                     xs_ = [HALO_L + BODY + e for e in elems]
                 if WT:
                     x_rem.append(b.sub(p_Wi, w0))
+                if CT:
+                    x_cg.append(cg)
                 if in_tile is not None:
                     valid = b.land(valid, in_tile)
                 off = b.select(valid, b.mul(b.add(src, w0), c_eb), oob)
@@ -834,6 +865,8 @@ def build_direct_conv_nchw_fwd(
                 b.mul(katom, b.const_i32(AK)),
                 b.mul(b.div(g_lane, b.const_i32(AT)), b.const_i32(FRAG)),
             )
+            if CT:
+                w_cin.append(c_in)
             valid = b.cmp_lt(k_out, K)
             lds_idx = b.mul(g, b.const_i32(FRAG))
             if W_SLOTS % THREADS:
@@ -846,15 +879,28 @@ def build_direct_conv_nchw_fwd(
 
     x_units, w_meta = stage_meta(T0)
     assert not WT or len(x_rem) == len(x_units)
+    assert not CT or (len(x_cg) == len(x_units) and len(w_cin) == len(w_meta))
 
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), x_c_stride), c_eb)
     w_chunk_bytes = b.const_i32(CK * EB)
 
-    def load_thunks(cx: Value, cw: Value, x_offs=None, w_offs=None):
-        """(x loads, w loads) as deferred emitters, in issue order."""
+    def load_thunks(cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
+        """(x loads, w loads) as deferred emitters, in issue order. ``ch``:
+        the chunk index of (cx, cw) (``c_tail`` masks)."""
         if x_offs is None:
             x_offs = [u[0] for u in x_units]
             w_offs = [m[0] for m in w_meta]
+        if CT:
+            # Channels left from this chunk's first one; units / fragments at
+            # or past it read zero (out-of-bounds offset).
+            c_left = b.sub(C, b.mul(ch, b.const_i32(CK)))
+            g_left = b.div(c_left, b.const_i32(G)) if G > 1 else c_left
+            x_offs = [
+                b.select(b.cmp_lt(cg, g_left), o, oob) for o, cg in zip(x_offs, x_cg)
+            ]
+            w_offs = [
+                b.select(b.cmp_lt(ci_, c_left), o, oob) for o, ci_ in zip(w_offs, w_cin)
+            ]
         xs = []
         for off, (_o, _elems, _dsts, width) in zip(x_offs, x_units):
             for e in range(G):
@@ -878,8 +924,8 @@ def build_direct_conv_nchw_fwd(
         ]
         return xs, ws
 
-    def issue_loads(cx: Value, cw: Value, x_offs=None, w_offs=None):
-        xt, wt = load_thunks(cx, cw, x_offs, w_offs)
+    def issue_loads(cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
+        xt, wt = load_thunks(cx, cw, x_offs, w_offs, ch)
         return [f() for f in xt], [f() for f in wt]
 
     def commit(xs, ws):
@@ -1074,13 +1120,13 @@ def build_direct_conv_nchw_fwd(
                                     else:
                                         b.buffer_store_f16(y_rsrc, o, c0, comps[e])
 
-    def chunk_mfmas(accs, cx: Value, cw: Value, x_offs=None, w_offs=None):
+    def chunk_mfmas(accs, cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
         """MFMAs of the staged chunk with the loads of chunk (cx, cw) issued
         among them; returns the loaded (xs, ws)."""
         if spec.load_spread:
             # W loads first (L2 hits), then X; group g goes in before MFMA
             # g * N_MFMA / load_spread, pinned by scheduling barriers.
-            xt, wt = load_thunks(cx, cw, x_offs, w_offs)
+            xt, wt = load_thunks(cx, cw, x_offs, w_offs, ch)
             order = [("w", i, f) for i, f in enumerate(wt)]
             order += [("x", i, f) for i, f in enumerate(xt)]
             LS = min(spec.load_spread, N_MFMA)
@@ -1102,7 +1148,7 @@ def build_direct_conv_nchw_fwd(
             xs_n = [got[("x", i)] for i in range(len(xt))]
             ws_n = [got[("w", i)] for i in range(len(wt))]
         else:
-            xs_n, ws_n = issue_loads(cx, cw, x_offs, w_offs)
+            xs_n, ws_n = issue_loads(cx, cw, x_offs, w_offs, ch)
             if spec.pin_prefetch:
                 b.sched_barrier(0)
             emit_mfmas(accs)
@@ -1202,13 +1248,15 @@ def build_direct_conv_nchw_fwd(
             b.mul(c_start, x_chunk_bytes), b.mul(c_start, w_chunk_bytes)
         )
     else:
-        xs0, ws0 = issue_loads(c0, c0)
+        xs0, ws0 = issue_loads(c0, c0, ch=c0 if CT else None)
     n_x = len(xs0)
     zero = b.zero_vec_f32(ACC)
     iter_args = [(f"acc{i}", zero) for i in range(n_acc)]
     iter_args += [(f"xs{i}", v) for i, v in enumerate(xs0)]
     iter_args += [(f"ws{i}", v) for i, v in enumerate(ws0)]
-    if SC == 1:
+    if CT:
+        n_chunks = b.div(b.add(C, b.const_i32(CK - 1)), b.const_i32(CK))
+    elif SC == 1:
         n_chunks = b.smax(b.div(C, b.const_i32(CK)), c1)
     loop = b.scf_for_iter(
         c0, n_chunks, c1, iter_args, iv_name="c_iter", elide_trailing_barrier=False
@@ -1222,7 +1270,10 @@ def build_direct_conv_nchw_fwd(
         b.sync(fence="workgroup")
         c_next = b.add(b.add(c_start, c_iv), c1) if SC > 1 else b.add(c_iv, c1)
         xs_n, ws_n = chunk_mfmas(
-            accs, b.mul(c_next, x_chunk_bytes), b.mul(c_next, w_chunk_bytes)
+            accs,
+            b.mul(c_next, x_chunk_bytes),
+            b.mul(c_next, w_chunk_bytes),
+            ch=c_next if CT else None,
         )
         b.scf_yield(*accs, *xs_n, *ws_n)
     accs_out = list(loop.results[:n_acc])

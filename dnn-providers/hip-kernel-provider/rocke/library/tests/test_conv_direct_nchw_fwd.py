@@ -292,6 +292,62 @@ class TestFwdNchwWTailHost(unittest.TestCase):
             self.assertNotIn(ir(aligned), irs)
 
 
+class TestFwdNchwCTailHost(unittest.TestCase):
+    """``c_tail``: the binaries for C % ck != 0, and only those."""
+
+    def test_validation_routes_by_channels(self):
+        tail, aligned = _problem(1, 16, 16, 48, 64), _problem(1, 16, 16, 64, 64)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, c_tail=True))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(aligned, c_tail=True))
+        self.assertFalse(ok)
+        self.assertIn("c_tail", why)
+        self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(tail))[0])
+        for C in (16, 24, 80):
+            p = _problem(1, 16, 16, C, 24)
+            self.assertTrue(is_valid_direct_nchw_fwd_spec(_spec(p, c_tail=True))[0])
+        # C % 8 != 0 is P2c's (small channel counts), not a c_tail row.
+        self.assertFalse(
+            is_valid_direct_nchw_fwd_spec(
+                _spec(_problem(1, 16, 16, 20, 64), c_tail=True)
+            )[0]
+        )
+        for kw in (dict(persist=1), dict(split_c=2), dict(smallk=True)):
+            ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, c_tail=True, **kw))
+            self.assertFalse(ok, kw)
+        # Both tails at once (W and C).
+        both = _problem(1, 16, 14, 48, 64)
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(both, c_tail=True, w_tail=True))
+        self.assertTrue(ok, why)
+
+    def test_name_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_fwd(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, kw in (
+            (1, {}),
+            (1, dict(whole_halo=True, load_spread=4)),
+            (2, dict(col_split=True)),
+            (1, dict(w_tail=True)),
+        ):
+            W = 14 if kw.get("w_tail") else 32
+            specs = [
+                _spec(_problem(2, 16, W, c, 64, stride=stride), c_tail=True, **kw)
+                for c in (16, 24, 200)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_ct"))
+            irs = {ir(s) for s in specs}
+            # One binary serves every channel tail; the aligned one differs.
+            self.assertEqual(len(irs), 1, (stride, kw))
+            aligned = _spec(_problem(2, 16, W, 64, 64, stride=stride), **kw)
+            self.assertNotIn(ir(aligned), irs)
+            self.assertNotEqual(aligned.kernel_name(), specs[0].kernel_name())
+
+
 class _FakeCache:
     """The two cache lookups ``plan_for`` makes: every entry present."""
 
@@ -684,6 +740,23 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
         for p, kw in cases:
             with self.subTest(W=p.W, stride=p.stride, P=p.PAD, **kw):
                 self._check(p, w_tail=True, **kw)
+
+    def test_c_tail(self):
+        # C % ck != 0 (the last chunk is part channels, part zero fill): one
+        # partial chunk, two chunks, K tails, stride 2, whole_halo, the
+        # load_spread path, a W tail as well, bf16.
+        cases = []
+        for C in (16, 24, 48, 80):
+            cases.append((_problem(2, 12, 32, C, 64), {}))
+            cases.append((_problem(1, 13, 32, C, 24, stride=2), dict(col_split=True)))
+        cases.append((_problem(1, 12, 32, 48, 192), dict(whole_halo=True)))
+        cases.append((_problem(1, 12, 32, 24, 24), dict(load_spread=4, ck=64)))
+        cases.append((_problem(1, 12, 30, 80, 64, P=0), dict(w_tail=True)))
+        cases.append((_problem(1, 12, 35, 48, 64, F=5, P=2), dict(w_tail=True)))
+        cases.append((_problem(1, 14, 32, 48, 64, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(C=p.cpg, K=p.kpg, stride=p.stride, W=p.W, **kw):
+                self._check(p, c_tail=True, **kw)
 
     def test_knobs(self):
         """Every staging group, both atom sizes, pads and the occupancy levers."""

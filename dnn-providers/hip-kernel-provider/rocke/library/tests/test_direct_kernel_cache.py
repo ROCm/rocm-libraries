@@ -2478,7 +2478,7 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
         if variant == "direct_nchw_wgrad" or c.kpg:
             continue
         grid = _knob_grid(variant, _ARCH, "fp16", c)
-        n = sum(1 for k in grid if not k.get("w_tail"))
+        n = sum(1 for k in grid if not (k.get("w_tail") or k.get("c_tail")))
         same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
         if variant == "direct_nchw_dgrad":
             assert n == 8, (c, n)
@@ -2645,10 +2645,11 @@ def test_native_nchw_w_tail_grid_probe_and_count():
                 rebuilt = daj.direct_job_for_identity(job.identity)
                 assert rebuilt.spec_kwargs == job.spec_kwargs
         counts[variant] = counts.get(variant, 0) + len(tails)
+    # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 2.)
     assert counts == {
-        "direct_nchw_fwd": 21,
+        "direct_nchw_fwd": 25,
         "direct_nchw_dgrad": 18,
-        "direct_nchw_wgrad": 12,
+        "direct_nchw_wgrad": 14,
     }
 
 
@@ -2676,3 +2677,118 @@ def test_native_nchw_w_tail_selection(variant, knobs):
         problem = _problem(N=1, H=24, W=24, groups=1, cpg=64, kpg=64, stride=2)
         assert direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)[0] is None
         assert direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)[0]
+
+
+def _channel_tail(variant, problem, spec_tiles) -> bool:
+    """C / K not whole chunks (fwd C % ck, dgrad K % ck) or tiles (wgrad)."""
+    if variant == "direct_nchw_fwd":
+        return problem.cpg % spec_tiles["ck"] != 0
+    if variant == "direct_nchw_dgrad":
+        return problem.kpg % spec_tiles["ck"] != 0
+    return (
+        problem.kpg % spec_tiles["tile_m"] != 0
+        or problem.cpg % spec_tiles["tile_c"] != 0
+    )
+
+
+def test_native_nchw_c_tail_grid_probe_and_count():
+    """Every c_tail knob is a second build of a small set per caps row (no
+    persist / split-C), on a probe whose channel counts break the aligned
+    rule; the rows are the ones the corpus channel tails need."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv.direct_variants import make_direct_spec
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts, rows = {}, set()
+    for variant, direction, c in _nchw_rows():
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        tails = [k for k in grid if k.get("c_tail")]
+        assert len(tails) <= 4, (variant, c)
+        assert not any(k.get("persist") or k.get("split_c", 1) > 1 for k in tails)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.spec_kwargs.get("c_tail")]
+        assert len(built) == len(tails), (variant, c)
+        for job in built:
+            probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
+            spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
+            tiles = dict(
+                ck=getattr(spec, "ck", 0),
+                tile_m=getattr(spec, "tile_m", 0),
+                tile_c=getattr(spec, "tile_c", 0),
+            )
+            assert _channel_tail(variant, probe, tiles), (variant, c, probe.cpg)
+            assert probe.cpg % 8 == 0 and probe.kpg % 8 == 0
+            rebuilt = daj.direct_job_for_identity(job.identity)
+            assert rebuilt.spec_kwargs == job.spec_kwargs
+        if tails:
+            rows.add((variant, c.KH, c.KW, c.PAD, c.PAD_W, c.stride))
+        counts[variant] = counts.get(variant, 0) + len(tails)
+    assert counts == {
+        "direct_nchw_fwd": 12,
+        "direct_nchw_dgrad": 2,
+        "direct_nchw_wgrad": 7,
+    }
+    assert rows == {
+        ("direct_nchw_fwd", 3, 3, 1, 1, 1),
+        ("direct_nchw_fwd", 3, 3, 1, 1, 2),
+        ("direct_nchw_fwd", 3, 3, 0, 0, 1),
+        ("direct_nchw_fwd", 5, 5, 2, 2, 1),
+        ("direct_nchw_fwd", 1, 7, 0, 3, 1),
+        ("direct_nchw_dgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
+        ("direct_nchw_wgrad", 3, 3, 1, 1, 2),
+        ("direct_nchw_wgrad", 3, 3, 0, 0, 1),
+    }
+
+
+@pytest.mark.parametrize(
+    "variant,knobs",
+    [
+        ("direct_nchw_fwd", {"lds_pad": 8, "waves_per_eu": 0, "pin_prefetch": True}),
+        ("direct_nchw_dgrad", {"lds_pad": 8, "stage_group": 4}),
+        (
+            "direct_nchw_wgrad",
+            dict(
+                tile_m=32,
+                tile_c=32,
+                waves_m=1,
+                waves_c=1,
+                waves_t=3,
+                tile_h=8,
+                tile_w=16,
+            ),
+        ),
+    ],
+)
+def test_native_nchw_c_tail_selection(variant, knobs):
+    """Aligned channel counts keep their binaries, channel-tail rows get only
+    the c_tail ones, small C / K (< 8, not multiples of 8) neither."""
+    tail_knobs = dict(knobs, c_tail=True)
+    for C, K in (
+        (64, 64),
+        (256, 128),
+        (48, 192),
+        (24, 24),
+        (16, 512),
+        (80, 192),
+        (192, 24),
+    ):
+        # The forward chunks C, the dgrad K (ck 32), the wgrad tiles both (32).
+        tail = {
+            "direct_nchw_fwd": C % 32 != 0,
+            "direct_nchw_dgrad": K % 32 != 0,
+            "direct_nchw_wgrad": C % 32 != 0 or K % 32 != 0,
+        }[variant]
+        problem = _problem(N=2, H=32, W=32, groups=1, cpg=C, kpg=K)
+        aligned, why_a = direct_spec_for_problem(variant, problem, knobs, _ARCH, 64)
+        tailed, why_t = direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)
+        assert (aligned is None) == tail, (C, K, why_a)
+        assert (tailed is None) == (not tail), (C, K, why_t)
+        if tailed is not None:
+            assert tailed.c_tail
+    # Channel counts that are not multiples of 8 (P2c) take no c_tail binary.
+    for C, K in ((3, 64), (64, 4), (4, 4)):
+        problem = _problem(N=1, H=32, W=32, groups=1, cpg=C, kpg=K)
+        assert (
+            direct_spec_for_problem(variant, problem, tail_knobs, _ARCH, 64)[0] is None
+        )

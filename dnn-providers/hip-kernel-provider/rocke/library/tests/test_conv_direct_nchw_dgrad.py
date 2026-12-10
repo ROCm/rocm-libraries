@@ -231,6 +231,50 @@ class TestDgradNchwWTailHost(unittest.TestCase):
             self.assertNotIn(ir(aligned), irs)
 
 
+class TestDgradNchwCTailHost(unittest.TestCase):
+    """``c_tail``: the binaries for K % ck != 0, and only those."""
+
+    def test_validation_routes_by_channels(self):
+        tail, aligned = _problem(1, 16, 16, 64, 24), _problem(1, 16, 16, 64, 64)
+        ok, why = is_valid_direct_nchw_dgrad_spec(_spec(tail, c_tail=True), "gfx950")
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(_spec(aligned, c_tail=True), "gfx950")
+        self.assertFalse(ok)
+        self.assertIn("c_tail", why)
+        self.assertFalse(is_valid_direct_nchw_dgrad_spec(_spec(tail), "gfx950")[0])
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_problem(1, 16, 16, 64, 4), c_tail=True), "gfx950"
+        )
+        self.assertFalse(ok)  # K % 8 != 0: P2c
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_problem(1, 16, 14, 64, 24), c_tail=True, w_tail=True), "gfx950"
+        )
+        self.assertTrue(ok, why)
+
+    def test_name_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_dgrad(spec, "gfx950"), arch="gfx950"
+            )
+
+        for stride, g in ((1, 8), (1, 1), (2, 4)):
+            specs = [
+                _spec(
+                    _problem(2, 16, 32, 64, k, stride=stride),
+                    c_tail=True,
+                    stage_group=g,
+                )
+                for k in (16, 24, 200)
+            ]
+            self.assertTrue(specs[0].kernel_name().endswith("_ct"))
+            irs = {ir(s) for s in specs}
+            self.assertEqual(len(irs), 1, (stride, g))
+            aligned = _spec(_problem(2, 16, 32, 64, 64, stride=stride), stage_group=g)
+            self.assertNotIn(ir(aligned), irs)
+
+
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestDgradNchwProtoGpu(unittest.TestCase):
     """On silicon: dX against torch's native-NCHW ``conv2d_input``."""
@@ -283,6 +327,21 @@ class TestDgradNchwProtoGpu(unittest.TestCase):
         for p, kw in cases:
             with self.subTest(W=p.W, stride=p.stride, P=p.PAD, **kw):
                 self._check(p, w_tail=True, **kw)
+
+    def test_c_tail(self):
+        # K % ck != 0: one partial chunk, two chunks, every staging group,
+        # stride 2, a C tail of the tile as well, Wo tail, bf16.
+        cases = []
+        for K in (16, 24, 48, 80):
+            cases.append((_problem(2, 12, 32, 64, K), {}))
+            cases.append((_problem(1, 13, 32, 40, K, stride=2), {}))
+        for g in (1, 2, 4, 8):
+            cases.append((_problem(1, 12, 32, 64, 24), dict(stage_group=g)))
+        cases.append((_problem(1, 12, 30, 64, 24), dict(w_tail=True)))
+        cases.append((_problem(1, 14, 32, 64, 24, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(C=p.cpg, K=p.kpg, stride=p.stride, W=p.W, **kw):
+                self._check(p, c_tail=True, **kw)
 
     def test_knobs(self):
         """Every staging group, both atom sizes, wider tiles."""
