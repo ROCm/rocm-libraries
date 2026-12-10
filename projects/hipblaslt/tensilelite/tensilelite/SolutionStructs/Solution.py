@@ -363,6 +363,18 @@ def mxDepthUFinerThanScaleSwizzleTile(depthU) -> bool:
   return depthU > 0 and MX_SCALE_SWIZZLE_K % depthU == 0 and MX_SCALE_SWIZZLE_K // depthU >= 2
 
 
+def mxOddWaveTileAdmitted(state, dim):
+  """May dimension dim (0 = M/A, 1 = N/B) of an MX subtile solution have an odd MIWaveTile?
+
+  Only an MX scale dimension of an mxfp8 problem (8-bit-float A and B): that
+  is what the odd scale schemes serve and oddScaleSchemeRefusal looks at
+  (SubtileScaleEmit.isOddScaleDim).  The side of a one-sided MX problem that
+  has no scales keeps the even count every MX subtile dimension had.
+  """
+  pt = state["ProblemType"]
+  return bool(pt["MXBlock%s" % "AB"[dim]]) and pt["DataTypeA"].is8bitFloat() and pt["DataTypeB"].is8bitFloat()
+
+
 def mxScaleOverOneLoad(state, scalePeriodK):
   """Name of the first MX scale tensor ("MXSA" / "MXSB") that one subtile scale load cannot bring in, or None.
 
@@ -3543,10 +3555,8 @@ class Solution(collections.abc.Mapping):
         # the parameters they look at are derived (oddScaleSchemeRefusal).
         # fp4/fp6 stay even: the schemes are wired for the 8-bit-float data/GR
         # geometry only and have not been ported to the 4-/6-bit packing.
-        is8bitMX = (state["ProblemType"]["DataTypeA"].is8bitFloat()
-                    and state["ProblemType"]["DataTypeB"].is8bitFloat())
         def _miWaveTileDimOk(d):
-          return state["MIWaveTile"][d] % 2 == 0 or is8bitMX
+          return state["MIWaveTile"][d] % 2 == 0 or mxOddWaveTileAdmitted(state, d)
         if not (_miWaveTileDimOk(0) and _miWaveTileDimOk(1)):
           reject(state, printRejectionReason,
                  "UseSubtileImpl=1 with MX datatype requires even MIWaveTile "
