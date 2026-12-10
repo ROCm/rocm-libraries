@@ -115,9 +115,14 @@ def helper_identities(identity: dict) -> list:
         return [replace(helper, llvm_flavor=ident.llvm_flavor).to_dict()]
     if ident.algorithm in DIRECT_WGRAD_FOLDED:
         caps = _caps_of(ident)
-        fold_knobs = direct_wgrad_fold_knobs(
-            ident.algorithm, caps.KH, caps.KW, caps.cpg
-        )
+        # The packaged fold casts its fp32 partial sums down to dW's native
+        # dtype (the engine allocates dW at that width), so its identity
+        # states ``out`` -- the AOT cache's own fold (fp32 dW, no ``out``) is
+        # another binary and must not share its key.
+        fold_knobs = {
+            **direct_wgrad_fold_knobs(ident.algorithm, caps.KH, caps.KW, caps.cpg),
+            "out": ident.dtype_a,
+        }
         from benchmarks.common.direct_kernel_sweep import _helper_identity
 
         helper = _helper_identity(
