@@ -1483,8 +1483,8 @@ def segment_workspace_bytes(
     """The size of every segment-workspace buffer on the device: the largest buffer
     any arm's runner asked for, as its export recorded it. An export file whose
     runner allocated its own workspace (an export from before ``workspace_allocator``)
-    records no size, so the shape ``allocate_segment_workspace`` gives its largest buffer,
-    ``[B * Sq, Hq, segments, D]`` in FP32, stands in for it."""
+    records no size, so the shape ``allocate_segment_workspace`` gives its largest
+    buffer, ``[B * Sq, Hq, segments, D]`` in FP32, stands in for it."""
     kv_launches = [e for e in exports if e.get("workspace_groups")]
     sizes = [e.get("workspace_bytes") for e in kv_launches]
     if any(size is None for size in sizes):
