@@ -25,7 +25,14 @@ from rocke.tests.gpu import current_device_arch_in
 from ._attention_paged_reference import encode_half, paged_attention_reference
 from ._attention_tiled_launch import launch_unified
 from ._attention_unified_support import random_half
-from ._paged_kv_tail import TOL, own_blocks, poison, result, spawn_selected
+from ._paged_kv_tail import (
+    POISON_MODES,
+    TOL,
+    own_blocks,
+    poison,
+    result,
+    spawn_selected,
+)
 
 pytestmark = pytest.mark.gpu
 
@@ -324,11 +331,10 @@ CASES = [
     for shape in _SHAPES
     for arch in shape["arches"]
 ]
-# Each case runs with the NaN-filled spare block, with a block id far outside the cache, and
-# with the -1 and INT32_MAX tail entries callers leave in a table (``_paged_kv_tail.poison``):
-# no kernel may dereference a table entry past a sequence's own pages, a next-tile prefetch
-# of the page id included.
-POISON_MODES = ("nan", "far", "negative_one", "int32_max")
+# Each case runs under every poisoning ``_paged_kv_tail.POISON_MODES`` lists: the NaN-filled
+# spare block, a block id far outside the cache, and the -1 and INT32_MAX tail entries callers
+# leave in a table. No kernel may dereference a table entry past a sequence's own pages, a
+# next-tile prefetch of the page id included.
 
 
 def _poisoned(case, poison):

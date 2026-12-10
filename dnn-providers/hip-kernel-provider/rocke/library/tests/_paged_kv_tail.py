@@ -6,7 +6,8 @@ A kernel's last KV tile spans keys past the sequence. They are masked to P = 0, 
 so their K/V has to come from the sequence's own blocks. ``poison`` surrounds each sequence with
 hostile data: NaN in the cache slots after its last key, and block-table entries past its own
 blocks (in every row, also of shorter sequences) that point to a NaN block, to a block id far
-outside the cache, or to -1 or INT32_MAX (the tail values callers leave in a table). The modes
+outside the cache, or to -1 or INT32_MAX (the tail values callers leave in a table, which also
+address outside the cache). The modes
 catch different reads. "nan" catches a read that does not fault: the NaN it reads reaches O
 through P @ V. The out-of-cache ids catch a read that faults or hangs, and a non-faulting one
 only if the memory it reads happens to hold a NaN: a finite value read from outside the cache is
@@ -35,9 +36,8 @@ import pytest
 
 TOL = 4e-2  # repo-wide bf16 attention gate
 FAR_BLOCK = 100_000  # outside any cache here
-CASE_TIMEOUT_S = (
-    300  # a case takes seconds; a slower one is likely hung, so its process ends
-)
+# A case takes seconds; a slower one is likely hung, so its process ends.
+CASE_TIMEOUT_S = 300
 # The share of the run's per-test limit (pytest-timeout's --timeout; the GPU entries pass
 # ROCKE_TEST_ITEM_TIMEOUT_GPU) a test waits for its case's result, so a hung case fails the
 # test under its own name before that limit ends the whole session.
@@ -84,9 +84,11 @@ def own_blocks(kv_lens, bs, num_blocks, rng):
     return table
 
 
-# The block id each poisoning other than "nan" pads the table with: the tail values callers
-# leave in a table ("negative_one", "int32_max"), which address far outside any cache.
+# The block id each of these poisonings pads the table with: the tail values callers leave in
+# a table, which address outside the cache (-1 the block just before its base).
 TAIL_BLOCK_IDS = {"negative_one": -1, "int32_max": (1 << 31) - 1}
+# Every poisoning ``poison`` takes, in the order the tests run them.
+POISON_MODES = ("nan", "far", *TAIL_BLOCK_IDS)
 
 
 def poison(k, v, table, kv_lens, bs, mode, storage):
@@ -97,6 +99,10 @@ def poison(k, v, table, kv_lens, bs, mode, storage):
     ``storage`` (a key of :data:`NAN_BITS`), changed in place. The out-of-cache ids detect a
     read that faults or hangs, not one that reads a finite value (times P = 0 it leaves O
     unchanged); "nan" detects the reads that do not fault."""
+    if mode not in POISON_MODES:
+        raise ValueError(
+            f"poison failed - mode={mode!r}, expected one of {POISON_MODES}"
+        )
     spare = k.shape[0] - 1
     if mode == "nan":
         nan = NAN_BITS[storage]
