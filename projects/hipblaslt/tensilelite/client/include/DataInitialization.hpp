@@ -166,7 +166,7 @@ namespace TensileLite
         }
 
         // The MAF modes prescribe the data of every type, non-block-scaled FP8 included (trig,
-        // or N(0, 1)), so those operands always take initArray.
+        // N(0, 1) or U[-1, 1]), so those operands always take initArray.
         static bool IsMaf(InitMode const& mode)
         {
             return mode == InitMode::Maf1_0 || mode == InitMode::Maf2_0
@@ -567,7 +567,8 @@ namespace TensileLite
                                          hipStream_t                    stream);
 
             // tensorIndex (ContractionProblemGemm::TENSOR) picks the Maf1_0 function and seeds
-            // Maf2_0 (initProblemTensor passes tensorIndex + 3 * batch for pointer-array batches).
+            // Maf2_0 and Maf2_1 (initProblemTensor passes tensorIndex + 3 * batch for pointer-array
+            // batches).
             template <typename S>
             void initArray(rocisa::DataType dataType,
                            InitMode         initMode,
@@ -1529,8 +1530,8 @@ namespace TensileLite
 
             void initializeMXData(ContractionProblemGemm const& problem);
 
-            // initArray for tensor i of problem. In pointer-array batch mode Maf2_0 fills A, B and
-            // C one batch at a time with seed index i + 3 * batch, as hipBLASLt does.
+            // initArray for tensor i of problem. In pointer-array batch mode Maf2_0 and Maf2_1 fill
+            // A, B and C one batch at a time with seed index i + 3 * batch, as hipBLASLt does.
             void initProblemTensor(ContractionProblemGemm const& problem,
                                    rocisa::DataType              dataType,
                                    InitMode                      initMode,
