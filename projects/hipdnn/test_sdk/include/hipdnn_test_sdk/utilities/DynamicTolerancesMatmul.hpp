@@ -148,8 +148,8 @@ AbsRelTolerance calculateMatmulOutputTolerance(uint64_t k,
                                                = {},
                                                const MatmulToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateMatmulOutputTolerance");
 
     const auto validMoment = [](double v) { return std::isfinite(v) && v >= 0.0; };
@@ -169,10 +169,11 @@ AbsRelTolerance calculateMatmulOutputTolerance(uint64_t k,
     const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
     const double c = coeffs.summationOrder.value_or(
-        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+        hipdnn_test_sdk::utilities::dynamic_tolerance_detail::defaultSummationOrder<OutputType>());
     const auto kDouble = static_cast<double>(k);
     const double summationError = c * std::sqrt(kDouble) * u32;
-    const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDouble, coeffs);
+    const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, kDouble, coeffs);
 
     double roundingPointError = 0.0;
     for(const auto& point : roundingPoints)

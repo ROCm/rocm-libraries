@@ -67,8 +67,8 @@ AbsRelTolerance calculateReductionOutputTolerance(ReductionToleranceMode mode,
                                                   bool computeInDouble = false,
                                                   const ReductionToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateReductionOutputTolerance");
 
     if(k == 0 || !std::isfinite(rmsX) || rmsX < 0.0)
@@ -82,11 +82,12 @@ AbsRelTolerance calculateReductionOutputTolerance(ReductionToleranceMode mode,
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
     const double uC = computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
     const double c = coeffs.summationOrder.value_or(
-        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+        hipdnn_test_sdk::utilities::dynamic_tolerance_detail::defaultSummationOrder<OutputType>());
     const auto kDouble = static_cast<double>(k);
     const double sqrtK = std::sqrt(kDouble);
     const double sk = sqrtK * uC;
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDouble, coeffs);
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, kDouble, coeffs);
     const double lamTerm = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;

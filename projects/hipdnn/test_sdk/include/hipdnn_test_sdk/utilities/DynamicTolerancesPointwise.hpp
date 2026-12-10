@@ -149,8 +149,8 @@ AbsRelTolerance calculatePointwiseOutputTolerance(PointwiseErrorClass errorClass
                                                   bool computeInDouble = false,
                                                   const PointwiseToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculatePointwiseOutputTolerance");
 
     if(!std::isfinite(outputScale) || outputScale < 0.0)
@@ -162,7 +162,8 @@ AbsRelTolerance calculatePointwiseOutputTolerance(PointwiseErrorClass errorClass
     const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
     const double uC = computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, 1.0, coeffs);
+    const double lam
+        = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(0.0, 1.0, coeffs);
     const double lamTerm = (lam == 0.0) ? 0.0 : lam * eps;
 
     double kC = 0.0;

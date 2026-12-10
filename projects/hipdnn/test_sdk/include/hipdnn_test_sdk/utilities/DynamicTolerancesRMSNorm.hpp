@@ -242,8 +242,8 @@ template <typename OutputType>
 AbsRelTolerance calculateRMSNormFwdOutputTolerance(const RMSNormFwdToleranceParams& params,
                                                    const RMSNormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateRMSNormFwdOutputTolerance");
 
     if(params.normalizedSize == 0 || !std::isfinite(params.epsilonRms) || params.epsilonRms <= 0.0
@@ -265,7 +265,8 @@ AbsRelTolerance calculateRMSNormFwdOutputTolerance(const RMSNormFwdTolerancePara
     const double cAccum = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
     const auto cDouble = static_cast<double>(params.normalizedSize);
     const double sk = std::sqrt(cDouble) * uC;
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, cDouble, coeffs);
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, cDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
@@ -328,8 +329,8 @@ template <typename OutputType>
 AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdToleranceParams& params,
                                                    const RMSNormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateRMSNormBwdOutputTolerance");
 
     if(params.normalizedSize == 0 || params.outerSize == 0
@@ -360,8 +361,8 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
     {
         const double sqrtO = std::sqrt(oDouble);
         const double sk = sqrtO * uC;
-        const double lam
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, oDouble, coeffs);
+        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, oDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double s0 = sqrtO * params.rmsDy;
         tol.rtol = 2.0 * eps;
@@ -376,8 +377,8 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
     {
         const double sqrtO = std::sqrt(oDouble);
         const double sk = sqrtO * uC;
-        const double lam
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, oDouble, coeffs);
+        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, oDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double s0 = sqrtO * params.rmsXhat * params.rmsDy;
         tol.rtol = 2.0 * eps;
@@ -391,8 +392,8 @@ AbsRelTolerance calculateRMSNormBwdOutputTolerance(const RMSNormBwdTolerancePara
     case RMSNormOutputKind::DX:
     {
         const double sk = std::sqrt(cDouble) * uC;
-        const double lam
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, cDouble, coeffs);
+        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, cDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double sigDx
             = params.rmsScale * params.rmsInvRms * params.rmsDy * (1.0 + params.rmsXhat);

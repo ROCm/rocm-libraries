@@ -826,8 +826,8 @@ AbsRelTolerance
     calculateBatchnormInferenceOutputTolerance(const BatchnormInferenceToleranceParams& params,
                                                const BatchnormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateBatchnormInferenceOutputTolerance");
 
     if(!detail::isFiniteNonNegative(params.rmsX) || !detail::isFiniteNonNegative(params.rmsMean)
@@ -851,7 +851,8 @@ AbsRelTolerance
     const double rmsXm = std::hypot(params.rmsX, params.rmsMean);
     const double sigY
         = (params.rmsScale * params.rmsInvVar * rmsXm + params.rmsBias) * params.outputScale;
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, 1.0, coeffs);
+    const double lam
+        = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(0.0, 1.0, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
@@ -887,8 +888,8 @@ AbsRelTolerance
     calculateBatchnormTrainingOutputTolerance(const BatchnormTrainingToleranceParams& params,
                                               const BatchnormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateBatchnormTrainingOutputTolerance");
 
     if(params.nhw == 0 || !std::isfinite(params.epsilonBn) || params.epsilonBn <= 0.0
@@ -914,7 +915,8 @@ AbsRelTolerance
     const double sk = sqrtNhw * uC;
     const double kappa = std::sqrt(std::max(params.rmsX * params.rmsX, 1e-12)
                                    / std::max(params.varX + params.epsilonBn, 1e-12));
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, nhwDouble, coeffs);
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, nhwDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
@@ -989,8 +991,8 @@ AbsRelTolerance
     calculateBatchnormBackwardOutputTolerance(const BatchnormBackwardToleranceParams& params,
                                               const BatchnormToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateBatchnormBackwardOutputTolerance");
 
     if(params.nhw == 0 || !detail::isFiniteNonNegative(params.rmsDy)
@@ -1013,7 +1015,8 @@ AbsRelTolerance
     const auto nhwDouble = static_cast<double>(params.nhw);
     const double sqrtNhw = std::sqrt(nhwDouble);
     const double sk = sqrtNhw * uC;
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, nhwDouble, coeffs);
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, nhwDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;

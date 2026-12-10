@@ -29,7 +29,7 @@ inline std::optional<uint64_t>
     tensorElementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs)
 {
     const auto* dims = attrs.dims();
-    if(dims == nullptr || dims->size() == 0)
+    if(dims == nullptr || dims->empty())
     {
         return std::nullopt;
     }

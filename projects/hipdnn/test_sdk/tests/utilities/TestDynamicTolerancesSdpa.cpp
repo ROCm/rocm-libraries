@@ -588,19 +588,19 @@ TEST(TestCalculateSdpaFwdTolerance, MinimalDimensions)
 }
 
 // =================================================================================================
-// TestSdpaFwdOutputTolerance
+// SdpaFwdOutputToleranceFixture
 // =================================================================================================
 
 template <typename T>
-class TestSdpaFwdOutputTolerance : public ::testing::Test
+class SdpaFwdOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using SdpaOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestSdpaFwdOutputTolerance, SdpaOutputToleranceTypes, );
+TYPED_TEST_SUITE(SdpaFwdOutputToleranceFixture, SdpaOutputToleranceTypes, );
 
-TYPED_TEST(TestSdpaFwdOutputTolerance, ClosedFormMatchesAllOutputKinds)
+TYPED_TEST(SdpaFwdOutputToleranceFixture, ClosedFormMatchesAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -679,7 +679,7 @@ TYPED_TEST(TestSdpaFwdOutputTolerance, ClosedFormMatchesAllOutputKinds)
     }
 }
 
-TYPED_TEST(TestSdpaFwdOutputTolerance, DiffuseAndPeakedSoftmaxRegimes)
+TYPED_TEST(SdpaFwdOutputToleranceFixture, DiffuseAndPeakedSoftmaxRegimes)
 {
     using T = TypeParam;
     SdpaFwdToleranceParams diffuse;
@@ -706,7 +706,7 @@ TYPED_TEST(TestSdpaFwdOutputTolerance, DiffuseAndPeakedSoftmaxRegimes)
     EXPECT_DOUBLE_EQ(peakedSumExp.rtol, diffuseSumExp.rtol);
 }
 
-TYPED_TEST(TestSdpaFwdOutputTolerance, Fp8SoftmaxQuantizationWidensOutputOnly)
+TYPED_TEST(SdpaFwdOutputToleranceFixture, Fp8SoftmaxQuantizationWidensOutputOnly)
 {
     using T = TypeParam;
     SdpaFwdToleranceParams withoutQuant;
@@ -737,7 +737,7 @@ TYPED_TEST(TestSdpaFwdOutputTolerance, Fp8SoftmaxQuantizationWidensOutputOnly)
     }
 }
 
-TYPED_TEST(TestSdpaFwdOutputTolerance, EngineCoefficientsWidenAllKinds)
+TYPED_TEST(SdpaFwdOutputToleranceFixture, EngineCoefficientsWidenAllKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -793,17 +793,17 @@ TYPED_TEST(TestSdpaFwdOutputTolerance, EngineCoefficientsWidenAllKinds)
 }
 
 // =================================================================================================
-// TestSdpaBwdOutputTolerance
+// SdpaBwdOutputToleranceFixture
 // =================================================================================================
 
 template <typename T>
-class TestSdpaBwdOutputTolerance : public ::testing::Test
+class SdpaBwdOutputToleranceFixture : public ::testing::Test
 {
 };
 
-TYPED_TEST_SUITE(TestSdpaBwdOutputTolerance, SdpaOutputToleranceTypes, );
+TYPED_TEST_SUITE(SdpaBwdOutputToleranceFixture, SdpaOutputToleranceTypes, );
 
-TYPED_TEST(TestSdpaBwdOutputTolerance, ClosedFormMatchesAllOutputKinds)
+TYPED_TEST(SdpaBwdOutputToleranceFixture, ClosedFormMatchesAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -901,7 +901,7 @@ TYPED_TEST(TestSdpaBwdOutputTolerance, ClosedFormMatchesAllOutputKinds)
     }
 }
 
-TYPED_TEST(TestSdpaBwdOutputTolerance, CausalAndPeakedRegimesShiftGradients)
+TYPED_TEST(SdpaBwdOutputToleranceFixture, CausalAndPeakedRegimesShiftGradients)
 {
     using T = TypeParam;
     SdpaBwdToleranceParams diffuse;
@@ -948,7 +948,7 @@ TYPED_TEST(TestSdpaBwdOutputTolerance, CausalAndPeakedRegimesShiftGradients)
               calculateSdpaBwdOutputTolerance<T>(diffuse).atol);
 }
 
-TYPED_TEST(TestSdpaBwdOutputTolerance, SingleKeySeqPreservesCancellationFloor)
+TYPED_TEST(SdpaBwdOutputToleranceFixture, SingleKeySeqPreservesCancellationFloor)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -1000,7 +1000,7 @@ TYPED_TEST(TestSdpaBwdOutputTolerance, SingleKeySeqPreservesCancellationFloor)
     EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<T>(zeroV).atol, minNormal);
 }
 
-TYPED_TEST(TestSdpaBwdOutputTolerance, BroadcastAndBatchScaleBiasAndSink)
+TYPED_TEST(SdpaBwdOutputToleranceFixture, BroadcastAndBatchScaleBiasAndSink)
 {
     using T = TypeParam;
     SdpaBwdToleranceParams biasParams;
@@ -1038,7 +1038,7 @@ TYPED_TEST(TestSdpaBwdOutputTolerance, BroadcastAndBatchScaleBiasAndSink)
     EXPECT_NEAR((sinkLarge.atol - minNormal) / (sinkSmall.atol - minNormal), 16.0, 1e-12);
 }
 
-TYPED_TEST(TestSdpaBwdOutputTolerance, EngineCoefficientsAdjustAllBackwardKinds)
+TYPED_TEST(SdpaBwdOutputToleranceFixture, EngineCoefficientsAdjustAllBackwardKinds)
 {
     using T = TypeParam;
     SdpaBwdToleranceParams params;

@@ -662,7 +662,7 @@ TEST(TestNormDynamicTolerance, BatchnormInferenceStandardVarianceExtAndFusedEpil
     ASSERT_TRUE(varTol.has_value());
 
     bn_sdk::BatchnormInferenceToleranceParams varExpected = invExpected;
-    varExpected.rmsInvVar = 1.0 / std::sqrt(0.25 + 1e-5);
+    varExpected.rmsInvVar = 1.0 / std::sqrt(0.25 + static_cast<double>(1e-5f));
     varExpected.withVariance = true;
     const auto sdkVar = bn_sdk::calculateBatchnormInferenceOutputTolerance<half>(varExpected);
     EXPECT_DOUBLE_EQ(varTol->atol, sdkVar.atol);

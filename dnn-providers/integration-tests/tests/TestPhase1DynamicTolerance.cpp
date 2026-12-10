@@ -35,8 +35,6 @@ namespace fb = hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 namespace tol = hipdnn_integration_tests::tolerance;
 namespace bundle = hipdnn_integration_tests::bundle;
 namespace matmul_sdk = hipdnn_test_sdk::utilities::matmul;
-namespace red_sdk = hipdnn_test_sdk::utilities::reduction;
-namespace res_sdk = hipdnn_test_sdk::utilities::resample;
 namespace pw_sdk = hipdnn_test_sdk::utilities::pointwise;
 using hipdnn_data_sdk::utilities::Tensor;
 using hipdnn_integration_tests::FillRecipe;
@@ -74,7 +72,7 @@ TEST(TestPhase1DynamicTolerance, MatmulPlainAndFusedBiasSwishWithSubFloatRoundin
     constexpr int64_t ADD_OUT_UID = 4;
     constexpr int64_t OUT_UID = 5;
 
-    const auto buildMatmulGraph = [](bool fused, DataType intermediateType) {
+    const auto buildMatmulGraph = [=](bool fused, DataType intermediateType) {
         flatbuffers::FlatBufferBuilder b;
         const std::vector<int64_t> aDims = {4, 64};
         const std::vector<int64_t> bDims = {64, 8};
@@ -412,15 +410,15 @@ TEST(TestPhase1DynamicTolerance, ResampleForwardAndBackwardBorderWindowIndexAndS
     constexpr int64_t OUT_UID = 1;
     constexpr int64_t IDX_UID = 2;
 
-    const auto buildResampleFwd = [](ResampleMode mode,
-                                     PaddingMode padMode,
-                                     const std::vector<int64_t>& inDims,
-                                     const std::vector<int64_t>& outDims,
-                                     const std::vector<int64_t>& prePad,
-                                     const std::vector<int64_t>& postPad,
-                                     const std::vector<int64_t>& stride,
-                                     const std::vector<int64_t>& window,
-                                     bool withIndex) {
+    const auto buildResampleFwd = [=](ResampleMode mode,
+                                      PaddingMode padMode,
+                                      const std::vector<int64_t>& inDims,
+                                      const std::vector<int64_t>& outDims,
+                                      const std::vector<int64_t>& prePad,
+                                      const std::vector<int64_t>& postPad,
+                                      const std::vector<int64_t>& stride,
+                                      const std::vector<int64_t>& window,
+                                      bool withIndex) {
         flatbuffers::FlatBufferBuilder b;
         const std::vector<int64_t> ones = {1, 1, 1, 1};
         std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
@@ -623,12 +621,12 @@ TEST(TestPhase1DynamicTolerance, PointwiseStandaloneClassesLeakyReluSelectAndSet
     constexpr int64_t IN2_UID = 2;
     constexpr int64_t OUT_UID = 3;
 
-    const auto buildPointwise = [](PointwiseMode mode,
-                                   DataType outType,
-                                   bool hasIn1,
-                                   bool hasIn2,
-                                   DataType in2Type,
-                                   flatbuffers::Optional<float> reluSlope = flatbuffers::nullopt) {
+    const auto buildPointwise = [=](PointwiseMode mode,
+                                    DataType outType,
+                                    bool hasIn1,
+                                    bool hasIn2,
+                                    DataType in2Type,
+                                    flatbuffers::Optional<float> reluSlope = flatbuffers::nullopt) {
         flatbuffers::FlatBufferBuilder b;
         const std::vector<int64_t> dims = {2, 8};
         const std::vector<int64_t> ones = {1, 1};
@@ -789,11 +787,11 @@ TEST(TestPhase1DynamicTolerance,
     constexpr int64_t MID_UID = 2;
     constexpr int64_t OUT_UID = 3;
 
-    const auto buildSingle = [](PointwiseMode mode,
-                                DataType outType,
-                                bool hasIn1,
-                                flatbuffers::Optional<float> slope = flatbuffers::nullopt,
-                                flatbuffers::Optional<float> eluAlpha = flatbuffers::nullopt) {
+    const auto buildSingle = [=](PointwiseMode mode,
+                                 DataType outType,
+                                 bool hasIn1,
+                                 flatbuffers::Optional<float> slope = flatbuffers::nullopt,
+                                 flatbuffers::Optional<float> eluAlpha = flatbuffers::nullopt) {
         flatbuffers::FlatBufferBuilder b;
         const std::vector<int64_t> dims = {2, 8};
         const std::vector<int64_t> ones = {1, 1};

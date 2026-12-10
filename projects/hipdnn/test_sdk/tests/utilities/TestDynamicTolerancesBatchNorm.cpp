@@ -2920,22 +2920,22 @@ TEST(TestCalculateBnBwdDxTolerance, DxToleranceScalesWithScale)
 }
 
 // =================================================================================================
-// TestBatchnormOutputTolerance
+// BatchnormOutputToleranceFixture
 // =================================================================================================
 
 using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
 using hipdnn_test_sdk::utilities::RoundingPoint;
 
 template <typename T>
-class TestBatchnormOutputTolerance : public ::testing::Test
+class BatchnormOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using BatchnormOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestBatchnormOutputTolerance, BatchnormOutputToleranceTypes, );
+TYPED_TEST_SUITE(BatchnormOutputToleranceFixture, BatchnormOutputToleranceTypes, );
 
-TYPED_TEST(TestBatchnormOutputTolerance, InferenceClosedFormExactForBothVarianceModes)
+TYPED_TEST(BatchnormOutputToleranceFixture, InferenceClosedFormExactForBothVarianceModes)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -2968,7 +2968,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, InferenceClosedFormExactForBothVariance
     EXPECT_GT(tolVarExt.atol, tolInvVar.atol);
 }
 
-TYPED_TEST(TestBatchnormOutputTolerance, TrainingClosedFormExactForAllOutputKinds)
+TYPED_TEST(BatchnormOutputToleranceFixture, TrainingClosedFormExactForAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -3000,11 +3000,8 @@ TYPED_TEST(TestBatchnormOutputTolerance, TrainingClosedFormExactForAllOutputKind
         pRunMean.kind = BatchnormOutputKind::NEXT_RUNNING_MEAN;
         const auto tolRunMean = calculateBatchnormTrainingOutputTolerance<T>(pRunMean);
 
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk + 2.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 2.0 * u32) : 0.0);
         const double expectedAtol = cAccum * sk * (baseParams.rmsX / sqrtNhw) + minNormal;
         EXPECT_NEAR(tolMean.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tolMean.atol, expectedAtol, 1e-12);
@@ -3020,11 +3017,8 @@ TYPED_TEST(TestBatchnormOutputTolerance, TrainingClosedFormExactForAllOutputKind
         pRunVar.kind = BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
         const auto tolRunVar = calculateBatchnormTrainingOutputTolerance<T>(pRunVar);
 
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk * kappa + 4.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 4.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * sk * kappa + 4.0 * u32) * invVarTyp + minNormal;
         EXPECT_NEAR(tolInvVar.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tolInvVar.atol, expectedAtol, 1e-12);
@@ -3037,11 +3031,8 @@ TYPED_TEST(TestBatchnormOutputTolerance, TrainingClosedFormExactForAllOutputKind
         pY.kind = BatchnormOutputKind::Y;
         const auto tolY = calculateBatchnormTrainingOutputTolerance<T>(pY);
 
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk * kappa + 6.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 6.0 * u32) : 0.0);
         const double expectedAtol
             = cAccum * sk * kappa * baseParams.rmsScale * baseParams.outputScale + 6.0 * u32 * sigY
               + minNormal;
@@ -3050,7 +3041,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, TrainingClosedFormExactForAllOutputKind
     }
 }
 
-TYPED_TEST(TestBatchnormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
+TYPED_TEST(BatchnormOutputToleranceFixture, BackwardClosedFormExactForAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -3072,11 +3063,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, BackwardClosedFormExactForAllOutputKind
         auto pDbias = baseParams;
         pDbias.kind = BatchnormOutputKind::DBIAS;
         const auto tol = calculateBatchnormBackwardOutputTolerance<T>(pDbias);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk;
-        }
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk) : 0.0);
         const double expectedAtol = cAccum * sk * (sqrtNhw * baseParams.rmsDy) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -3086,11 +3073,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, BackwardClosedFormExactForAllOutputKind
         auto pDscale = baseParams;
         pDscale.kind = BatchnormOutputKind::DSCALE;
         const auto tol = calculateBatchnormBackwardOutputTolerance<T>(pDscale);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk;
-        }
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk) : 0.0);
         const double expectedAtol
             = cAccum * sk * (sqrtNhw * baseParams.rmsXhat * baseParams.rmsDy) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
@@ -3103,18 +3086,15 @@ TYPED_TEST(TestBatchnormOutputTolerance, BackwardClosedFormExactForAllOutputKind
         const auto tol = calculateBatchnormBackwardOutputTolerance<T>(pDx);
         const double sigDx = baseParams.rmsScale * baseParams.rmsInvVar * baseParams.rmsDy
                              * (1.0 + baseParams.rmsXhat);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk + 6.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 6.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * sk + 6.0 * u32) * sigDx + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
     }
 }
 
-TYPED_TEST(TestBatchnormOutputTolerance, ConditioningKappaAmplifiesTrainingInvVarianceAndOutput)
+TYPED_TEST(BatchnormOutputToleranceFixture, ConditioningKappaAmplifiesTrainingInvVarianceAndOutput)
 {
     using T = TypeParam;
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
@@ -3130,10 +3110,10 @@ TYPED_TEST(TestBatchnormOutputTolerance, ConditioningKappaAmplifiesTrainingInvVa
 
     // Shifted U[999, 1001]: var = 1/3, rms = sqrt(1e6 + 1/3), kappa ~ sqrt(3e6)
     auto illConditioned = wellConditioned;
-    illConditioned.rmsX = std::sqrt(1e6 + 1.0 / 3.0);
+    illConditioned.rmsX = std::sqrt(1e7 + 1.0 / 3.0);
 
     const double kappaWell = std::sqrt((1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
-    const double kappaIll = std::sqrt((1e6 + 1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
+    const double kappaIll = std::sqrt((1e7 + 1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
     const double invVarTyp = 1.0 / std::sqrt(1.0 / 3.0 + 1e-5);
     const double sk = 8.0 * u32;
 
@@ -3157,7 +3137,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, ConditioningKappaAmplifiesTrainingInvVa
                 1e-12);
 }
 
-TYPED_TEST(TestBatchnormOutputTolerance, ComputeInDoubleTightensAllThreeDirections)
+TYPED_TEST(BatchnormOutputToleranceFixture, ComputeInDoubleTightensAllThreeDirections)
 {
     using T = TypeParam;
 
@@ -3236,7 +3216,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, ComputeInDoubleTightensAllThreeDirectio
     }
 }
 
-TYPED_TEST(TestBatchnormOutputTolerance, OutputScaleAndRoundingPointsPriceAdditively)
+TYPED_TEST(BatchnormOutputToleranceFixture, OutputScaleAndRoundingPointsPriceAdditively)
 {
     using T = TypeParam;
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
@@ -3305,7 +3285,7 @@ TYPED_TEST(TestBatchnormOutputTolerance, OutputScaleAndRoundingPointsPriceAdditi
     }
 }
 
-TYPED_TEST(TestBatchnormOutputTolerance, EngineCoefficientsAdjustAccumulationAndLambda)
+TYPED_TEST(BatchnormOutputToleranceFixture, EngineCoefficientsAdjustAccumulationAndLambda)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -3661,8 +3641,8 @@ TEST(TestBatchnormOutputToleranceValidation, ThrowsOnOutputOverflow)
                      std::overflow_error);
 
         BatchnormInferenceToleranceParams nanProd;
-        nanProd.rmsX = 1e308;
-        nanProd.rmsMean = 1e308;
+        nanProd.rmsX = 1.5e308;
+        nanProd.rmsMean = 1.5e308;
         nanProd.rmsScale = 0.0;
         EXPECT_THROW(calculateBatchnormInferenceOutputTolerance<float>(nanProd),
                      std::overflow_error);

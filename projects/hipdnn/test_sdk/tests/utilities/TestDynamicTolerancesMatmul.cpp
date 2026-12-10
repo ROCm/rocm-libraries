@@ -397,19 +397,19 @@ TEST(TestCalculateMatmulTolerance, ThrowsOnOutputOverflow)
 }
 
 // =================================================================================================
-// TestMatmulOutputTolerance
+// MatmulOutputToleranceFixture
 // =================================================================================================
 
 template <typename T>
-class TestMatmulOutputTolerance : public ::testing::Test
+class MatmulOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using MatmulOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestMatmulOutputTolerance, MatmulOutputToleranceTypes, );
+TYPED_TEST_SUITE(MatmulOutputToleranceFixture, MatmulOutputToleranceTypes, );
 
-TYPED_TEST(TestMatmulOutputTolerance, ConstantsAtAFixedScale)
+TYPED_TEST(MatmulOutputToleranceFixture, ConstantsAtAFixedScale)
 {
     using T = TypeParam;
     constexpr uint64_t K = 64;
@@ -435,7 +435,7 @@ TYPED_TEST(TestMatmulOutputTolerance, ConstantsAtAFixedScale)
     }
 }
 
-TYPED_TEST(TestMatmulOutputTolerance, RoundingPointsWidenAtolOnly)
+TYPED_TEST(MatmulOutputToleranceFixture, RoundingPointsWidenAtolOnly)
 {
     using T = TypeParam;
     constexpr uint64_t K = 64;
@@ -452,7 +452,7 @@ TYPED_TEST(TestMatmulOutputTolerance, RoundingPointsWidenAtolOnly)
     EXPECT_DOUBLE_EQ(with.rtol, without.rtol);
 }
 
-TYPED_TEST(TestMatmulOutputTolerance, EngineCoefficientsAdjustAllowanceAndSummationOrder)
+TYPED_TEST(MatmulOutputToleranceFixture, EngineCoefficientsAdjustAllowanceAndSummationOrder)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -499,7 +499,7 @@ TYPED_TEST(TestMatmulOutputTolerance, EngineCoefficientsAdjustAllowanceAndSummat
     }
 }
 
-TYPED_TEST(TestMatmulOutputTolerance, InvalidInputsAndOverflowAreRejected)
+TYPED_TEST(MatmulOutputToleranceFixture, InvalidInputsAndOverflowAreRejected)
 {
     using T = TypeParam;
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -590,7 +590,7 @@ TYPED_TEST(TestMatmulOutputTolerance, InvalidInputsAndOverflowAreRejected)
                  std::overflow_error);
 }
 
-TYPED_TEST(TestMatmulOutputTolerance, BracketComparisonPassesInsideAndFailsOutside)
+TYPED_TEST(MatmulOutputToleranceFixture, BracketComparisonPassesInsideAndFailsOutside)
 {
     using T = TypeParam;
     const auto tol = calculateMatmulOutputTolerance<T>(64, 4.0);

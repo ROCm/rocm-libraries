@@ -70,7 +70,7 @@ inline InputMoments recipeMoments(const FillRecipe& recipe)
                 double sum = 0.0;
                 double sumSq = 0.0;
                 double maxAbsVal = 0.0;
-                double minV = static_cast<double>(numbers.front());
+                auto minV = static_cast<double>(numbers.front());
                 double maxV = minV;
                 for(const auto number : numbers)
                 {

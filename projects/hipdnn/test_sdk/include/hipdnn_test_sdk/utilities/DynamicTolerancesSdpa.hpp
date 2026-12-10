@@ -273,8 +273,8 @@ template <typename OutputType>
 AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& params,
                                                 const SdpaToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateSdpaFwdOutputTolerance");
 
     if(params.headDimQk == 0 || !std::isfinite(params.effectiveSeqKv) || params.effectiveSeqKv < 1.0
@@ -294,9 +294,9 @@ AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& pa
     const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
     const double c = coeffs.summationOrder.value_or(
-        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
-    const double lambda
-        = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, params.effectiveSeqKv, coeffs);
+        hipdnn_test_sdk::utilities::dynamic_tolerance_detail::defaultSummationOrder<OutputType>());
+    const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, params.effectiveSeqKv, coeffs);
     const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
 
     const auto dqk = static_cast<double>(params.headDimQk);
@@ -381,8 +381,8 @@ template <typename OutputType>
 AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& params,
                                                 const SdpaToleranceCoefficients& coeffs = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateSdpaBwdOutputTolerance");
 
     const auto validNonNeg = [](double v) { return std::isfinite(v) && v >= 0.0; };
@@ -403,7 +403,7 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
     const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
     const double c = coeffs.summationOrder.value_or(
-        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+        hipdnn_test_sdk::utilities::dynamic_tolerance_detail::defaultSummationOrder<OutputType>());
     const double cFloat = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
 
     const auto sq = static_cast<double>(params.seqQ);
@@ -446,8 +446,8 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
             sig = std::max(colL2, std::sqrt((sq * g) / skv)) * params.rmsDo;
         }
         const double sk = std::sqrt(sq * g) * u32;
-        const double lambda
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, sq * g, coeffs);
+        const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, sq * g, coeffs);
         const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
@@ -462,7 +462,8 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const double sig = dsSig * params.rmsK * absScale;
         const double cancelAtol = dsCancel * params.rmsK * absScale;
         const double sk = std::sqrt(skv) * u32;
-        const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, skv, coeffs);
+        const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, skv, coeffs);
         const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
@@ -483,8 +484,8 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const double sig = std::sqrt(colRows * g) * dsSig * params.rmsQ * absScale;
         const double cancelAtol = std::sqrt(sq * g) * dsCancel * params.rmsQ * absScale;
         const double sk = std::sqrt(sq * g) * u32;
-        const double lambda
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, sq * g, coeffs);
+        const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, sq * g, coeffs);
         const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
@@ -499,7 +500,8 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const auto kDb = static_cast<double>(params.dBiasBroadcastFactor);
         const double sig = std::sqrt(kDb) * std::max(dsSig, dsCancel);
         const double sk = std::sqrt(kDb) * u32;
-        const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDb, coeffs);
+        const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, kDb, coeffs);
         const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)
@@ -514,7 +516,8 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         const double kDs = b * sq;
         const double sig = std::sqrt(kDs) * rmsDp / std::max(1.0, nEffRow);
         const double sk = std::sqrt(kDs) * u32;
-        const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDs, coeffs);
+        const double lambda = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, kDs, coeffs);
         const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
         tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
         if constexpr(std::is_same_v<OutputType, float>)

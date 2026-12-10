@@ -14,19 +14,19 @@ using namespace hipdnn_data_sdk::types;
 using namespace hipdnn_test_sdk::utilities::resample;
 
 // =================================================================================================
-// TestResampleOutputTolerance
+// ResampleOutputToleranceFixture
 // =================================================================================================
 
 template <typename T>
-class TestResampleOutputTolerance : public ::testing::Test
+class ResampleOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using ResampleOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestResampleOutputTolerance, ResampleOutputToleranceTypes, );
+TYPED_TEST_SUITE(ResampleOutputToleranceFixture, ResampleOutputToleranceTypes, );
 
-TYPED_TEST(TestResampleOutputTolerance, MaxpoolForwardAndSingleOverlapBackward)
+TYPED_TEST(ResampleOutputToleranceFixture, MaxpoolForwardAndSingleOverlapBackward)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -53,7 +53,7 @@ TYPED_TEST(TestResampleOutputTolerance, MaxpoolForwardAndSingleOverlapBackward)
     EXPECT_DOUBLE_EQ(bwdCast.rtol, 2.0 * eps);
 }
 
-TYPED_TEST(TestResampleOutputTolerance, MaxpoolMultiOverlapBackwardClosedForm)
+TYPED_TEST(ResampleOutputToleranceFixture, MaxpoolMultiOverlapBackwardClosedForm)
 {
     using T = TypeParam;
     constexpr uint64_t WINDOW_SIZE = 9;
@@ -92,7 +92,7 @@ TYPED_TEST(TestResampleOutputTolerance, MaxpoolMultiOverlapBackwardClosedForm)
     EXPECT_LT(doubleTol.atol, tol.atol);
 }
 
-TYPED_TEST(TestResampleOutputTolerance, AvgpoolForwardClosedFormAndPartialWindow)
+TYPED_TEST(ResampleOutputToleranceFixture, AvgpoolForwardClosedFormAndPartialWindow)
 {
     using T = TypeParam;
     constexpr uint64_t WINDOW_SIZE = 16;
@@ -132,7 +132,7 @@ TYPED_TEST(TestResampleOutputTolerance, AvgpoolForwardClosedFormAndPartialWindow
     }
 }
 
-TYPED_TEST(TestResampleOutputTolerance, AvgpoolBackwardClosedFormAndPartialWindow)
+TYPED_TEST(ResampleOutputToleranceFixture, AvgpoolBackwardClosedFormAndPartialWindow)
 {
     using T = TypeParam;
     constexpr uint64_t WINDOW_SIZE = 16;
@@ -173,7 +173,7 @@ TYPED_TEST(TestResampleOutputTolerance, AvgpoolBackwardClosedFormAndPartialWindo
     }
 }
 
-TYPED_TEST(TestResampleOutputTolerance, EngineCoefficientsAdjustAllowanceAndSummationOrder)
+TYPED_TEST(ResampleOutputToleranceFixture, EngineCoefficientsAdjustAllowanceAndSummationOrder)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -228,7 +228,7 @@ TYPED_TEST(TestResampleOutputTolerance, EngineCoefficientsAdjustAllowanceAndSumm
     }
 }
 
-TYPED_TEST(TestResampleOutputTolerance, InvalidInputsAndOverflowAreRejected)
+TYPED_TEST(ResampleOutputToleranceFixture, InvalidInputsAndOverflowAreRejected)
 {
     using T = TypeParam;
     const double nan = std::numeric_limits<double>::quiet_NaN();

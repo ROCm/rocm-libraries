@@ -490,22 +490,22 @@ TEST(TestCalculateLayernormFpropTolerance, ToleranceScalesWithM)
 }
 
 // =================================================================================================
-// TestLayernormOutputTolerance
+// LayernormOutputToleranceFixture
 // =================================================================================================
 
 using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
 using hipdnn_test_sdk::utilities::RoundingPoint;
 
 template <typename T>
-class TestLayernormOutputTolerance : public ::testing::Test
+class LayernormOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using LayernormOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestLayernormOutputTolerance, LayernormOutputToleranceTypes, );
+TYPED_TEST_SUITE(LayernormOutputToleranceFixture, LayernormOutputToleranceTypes, );
 
-TYPED_TEST(TestLayernormOutputTolerance, ForwardClosedFormExactForAllOutputKinds)
+TYPED_TEST(LayernormOutputToleranceFixture, ForwardClosedFormExactForAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -533,11 +533,8 @@ TYPED_TEST(TestLayernormOutputTolerance, ForwardClosedFormExactForAllOutputKinds
         auto pMean = baseParams;
         pMean.kind = LayernormOutputKind::MEAN;
         const auto tol = calculateLayernormFwdOutputTolerance<T>(pMean);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk + 2.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 2.0 * u32) : 0.0);
         const double expectedAtol = cAccum * sk * (baseParams.rmsX / sqrtM) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -547,11 +544,8 @@ TYPED_TEST(TestLayernormOutputTolerance, ForwardClosedFormExactForAllOutputKinds
         auto pInvVar = baseParams;
         pInvVar.kind = LayernormOutputKind::INV_VARIANCE;
         const auto tol = calculateLayernormFwdOutputTolerance<T>(pInvVar);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk * kappa + 4.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 4.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * sk * kappa + 4.0 * u32) * invVarTyp + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -561,11 +555,8 @@ TYPED_TEST(TestLayernormOutputTolerance, ForwardClosedFormExactForAllOutputKinds
         auto pY = baseParams;
         pY.kind = LayernormOutputKind::Y;
         const auto tol = calculateLayernormFwdOutputTolerance<T>(pY);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk * kappa + 6.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk * kappa + 6.0 * u32) : 0.0);
         const double expectedAtol
             = cAccum * sk * kappa * baseParams.rmsScale * baseParams.outputScale + 6.0 * u32 * sigY
               + minNormal;
@@ -574,7 +565,7 @@ TYPED_TEST(TestLayernormOutputTolerance, ForwardClosedFormExactForAllOutputKinds
     }
 }
 
-TYPED_TEST(TestLayernormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
+TYPED_TEST(LayernormOutputToleranceFixture, BackwardClosedFormExactForAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -599,11 +590,7 @@ TYPED_TEST(TestLayernormOutputTolerance, BackwardClosedFormExactForAllOutputKind
         auto pDbias = baseParams;
         pDbias.kind = LayernormOutputKind::DBIAS;
         const auto tol = calculateLayernormBwdOutputTolerance<T>(pDbias);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * skO;
-        }
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skO) : 0.0);
         const double expectedAtol = cAccum * skO * (sqrtO * baseParams.rmsDy) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -619,11 +606,7 @@ TYPED_TEST(TestLayernormOutputTolerance, BackwardClosedFormExactForAllOutputKind
         auto pDscale = baseParams;
         pDscale.kind = LayernormOutputKind::DSCALE;
         const auto tol = calculateLayernormBwdOutputTolerance<T>(pDscale);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * skO;
-        }
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skO) : 0.0);
         const double expectedAtol
             = cAccum * skO * (sqrtO * baseParams.rmsXhat * baseParams.rmsDy) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
@@ -642,11 +625,8 @@ TYPED_TEST(TestLayernormOutputTolerance, BackwardClosedFormExactForAllOutputKind
         const auto tol = calculateLayernormBwdOutputTolerance<T>(pDx);
         const double sigDx = baseParams.rmsScale * baseParams.rmsInvVar * baseParams.rmsDy
                              * (1.0 + baseParams.rmsXhat);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * skM + 6.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skM + 6.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * skM + 6.0 * u32) * sigDx + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -659,7 +639,7 @@ TYPED_TEST(TestLayernormOutputTolerance, BackwardClosedFormExactForAllOutputKind
     }
 }
 
-TYPED_TEST(TestLayernormOutputTolerance, ConditioningKappaAmplifiesForwardInvVarianceAndOutput)
+TYPED_TEST(LayernormOutputToleranceFixture, ConditioningKappaAmplifiesForwardInvVarianceAndOutput)
 {
     using T = TypeParam;
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
@@ -673,10 +653,10 @@ TYPED_TEST(TestLayernormOutputTolerance, ConditioningKappaAmplifiesForwardInvVar
     wellConditioned.epsilonLn = 1e-5;
 
     auto illConditioned = wellConditioned;
-    illConditioned.rmsX = std::sqrt(1e6 + 1.0 / 3.0);
+    illConditioned.rmsX = std::sqrt(1e7 + 1.0 / 3.0);
 
     const double kappaWell = std::sqrt((1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
-    const double kappaIll = std::sqrt((1e6 + 1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
+    const double kappaIll = std::sqrt((1e7 + 1.0 / 3.0) / (1.0 / 3.0 + 1e-5));
     const double invVarTyp = 1.0 / std::sqrt(1.0 / 3.0 + 1e-5);
     const double sk = 8.0 * u32;
 
@@ -700,7 +680,7 @@ TYPED_TEST(TestLayernormOutputTolerance, ConditioningKappaAmplifiesForwardInvVar
                 1e-12);
 }
 
-TYPED_TEST(TestLayernormOutputTolerance, ComputeInDoubleTightensForwardAndBackward)
+TYPED_TEST(LayernormOutputToleranceFixture, ComputeInDoubleTightensForwardAndBackward)
 {
     using T = TypeParam;
 
@@ -764,7 +744,7 @@ TYPED_TEST(TestLayernormOutputTolerance, ComputeInDoubleTightensForwardAndBackwa
     }
 }
 
-TYPED_TEST(TestLayernormOutputTolerance, OutputScaleAndRoundingPointsPriceAdditively)
+TYPED_TEST(LayernormOutputToleranceFixture, OutputScaleAndRoundingPointsPriceAdditively)
 {
     using T = TypeParam;
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
@@ -816,7 +796,7 @@ TYPED_TEST(TestLayernormOutputTolerance, OutputScaleAndRoundingPointsPriceAdditi
     }
 }
 
-TYPED_TEST(TestLayernormOutputTolerance, EngineCoefficientsAdjustAccumulationAndLambda)
+TYPED_TEST(LayernormOutputToleranceFixture, EngineCoefficientsAdjustAccumulationAndLambda)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());

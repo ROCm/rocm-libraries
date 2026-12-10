@@ -60,8 +60,8 @@ AbsRelTolerance calculateResampleFwdOutputTolerance(ResampleToleranceMode mode,
                                                     const ResampleToleranceCoefficients& coeffs
                                                     = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateResampleFwdOutputTolerance");
 
     if(windowSize == 0 || wMin == 0 || wMin > windowSize || !std::isfinite(rmsIn) || rmsIn < 0.0)
@@ -73,10 +73,10 @@ AbsRelTolerance calculateResampleFwdOutputTolerance(ResampleToleranceMode mode,
 
     const double uC = computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
     const double c = coeffs.summationOrder.value_or(
-        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+        hipdnn_test_sdk::utilities::dynamic_tolerance_detail::defaultSummationOrder<OutputType>());
     const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
         0.0, static_cast<double>(windowSize), coeffs);
     const double lamTerm = (lam == 0.0) ? 0.0 : lam * eps;
 
@@ -141,8 +141,8 @@ AbsRelTolerance calculateResampleBwdOutputTolerance(ResampleToleranceMode mode,
                                                     const ResampleToleranceCoefficients& coeffs
                                                     = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateResampleBwdOutputTolerance");
 
     if(windowSize == 0 || overlap == 0 || wMin == 0 || wMin > windowSize || !std::isfinite(rmsDy)
@@ -155,10 +155,10 @@ AbsRelTolerance calculateResampleBwdOutputTolerance(ResampleToleranceMode mode,
 
     const double uC = computeInDouble ? std::ldexp(1.0, -53) : std::ldexp(1.0, -24);
     const double c = coeffs.summationOrder.value_or(
-        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+        hipdnn_test_sdk::utilities::dynamic_tolerance_detail::defaultSummationOrder<OutputType>());
     const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
     const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
         0.0, static_cast<double>(overlap), coeffs);
     const double lamTerm = (lam == 0.0) ? 0.0 : lam * eps;
 

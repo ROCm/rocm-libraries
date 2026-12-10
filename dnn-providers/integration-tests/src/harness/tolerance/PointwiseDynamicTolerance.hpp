@@ -220,7 +220,7 @@ inline std::optional<PointwiseErrorScale>
     case data::PointwiseMode::LOG:
     case data::PointwiseMode::SQRT:
     case data::PointwiseMode::RSQRT:
-        if(in0Moments->minVal <= 1e-3)
+        if(in0Moments->minVal <= static_cast<double>(1e-3f))
         {
             return std::nullopt;
         }

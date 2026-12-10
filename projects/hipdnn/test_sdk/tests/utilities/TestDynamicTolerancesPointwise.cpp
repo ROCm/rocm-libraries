@@ -526,19 +526,19 @@ TEST(TestClassifyPointwiseOp, BoundedOutputCorrect)
 }
 
 // =================================================================================================
-// TestPointwiseOutputTolerance
+// PointwiseOutputToleranceFixture
 // =================================================================================================
 
 template <typename T>
-class TestPointwiseOutputTolerance : public ::testing::Test
+class PointwiseOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using PointwiseOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestPointwiseOutputTolerance, PointwiseOutputToleranceTypes, );
+TYPED_TEST_SUITE(PointwiseOutputToleranceFixture, PointwiseOutputToleranceTypes, );
 
-TYPED_TEST(TestPointwiseOutputTolerance, BitwiseExactAndCast)
+TYPED_TEST(PointwiseOutputToleranceFixture, BitwiseExactAndCast)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -555,7 +555,7 @@ TYPED_TEST(TestPointwiseOutputTolerance, BitwiseExactAndCast)
     EXPECT_DOUBLE_EQ(castTol.rtol, 2.0 * eps);
 }
 
-TYPED_TEST(TestPointwiseOutputTolerance, ArithmeticClassesClosedFormAndMonotonic)
+TYPED_TEST(PointwiseOutputToleranceFixture, ArithmeticClassesClosedFormAndMonotonic)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -594,7 +594,7 @@ TYPED_TEST(TestPointwiseOutputTolerance, ArithmeticClassesClosedFormAndMonotonic
     }
 }
 
-TYPED_TEST(TestPointwiseOutputTolerance, DoubleComputeAndLambdaAndOutputScale)
+TYPED_TEST(PointwiseOutputToleranceFixture, DoubleComputeAndLambdaAndOutputScale)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -626,7 +626,7 @@ TYPED_TEST(TestPointwiseOutputTolerance, DoubleComputeAndLambdaAndOutputScale)
     EXPECT_DOUBLE_EQ(doubledScale.rtol, floatCompute.rtol);
 }
 
-TYPED_TEST(TestPointwiseOutputTolerance, InvalidInputsAndOverflowAreRejected)
+TYPED_TEST(PointwiseOutputToleranceFixture, InvalidInputsAndOverflowAreRejected)
 {
     using T = TypeParam;
     const double nan = std::numeric_limits<double>::quiet_NaN();

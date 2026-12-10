@@ -282,7 +282,7 @@ struct OpToleranceCoefficients
     std::optional<double> lambdaMax;
 };
 
-namespace detail
+namespace dynamic_tolerance_detail
 {
 
 /// Validates that OutputType is one of the output types modeled by the output tolerance functions.
@@ -360,6 +360,6 @@ inline double
     return lambda;
 }
 
-} // namespace detail
+} // namespace dynamic_tolerance_detail
 
 } // namespace hipdnn_test_sdk::utilities

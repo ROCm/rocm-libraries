@@ -210,11 +210,11 @@ private:
         }
         if(auto scale = reductionErrorScale(_wrapper, _momentsFor, outputUid))
         {
-            return std::move(*scale);
+            return *scale;
         }
         if(auto scale = resampleErrorScale(_wrapper, _momentsFor, outputUid))
         {
-            return std::move(*scale);
+            return *scale;
         }
         if(auto scale = batchnormErrorScale(_wrapper, _momentsFor, outputUid))
         {
@@ -230,11 +230,11 @@ private:
         }
         if(auto scale = sdpaErrorScale(_wrapper, _momentsFor, outputUid))
         {
-            return std::move(*scale);
+            return *scale;
         }
         if(auto scale = pointwiseErrorScale(_wrapper, _momentsFor, outputUid))
         {
-            return std::move(*scale);
+            return *scale;
         }
         return std::monostate{};
     }

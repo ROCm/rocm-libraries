@@ -281,8 +281,8 @@ AbsRelTolerance calculateLayernormFwdOutputTolerance(const LayernormFwdTolerance
                                                      const LayernormToleranceCoefficients& coeffs
                                                      = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateLayernormFwdOutputTolerance");
 
     if(params.normalizedSize == 0 || !std::isfinite(params.epsilonLn) || params.epsilonLn <= 0.0
@@ -308,7 +308,8 @@ AbsRelTolerance calculateLayernormFwdOutputTolerance(const LayernormFwdTolerance
     const double sk = sqrtM * uC;
     const double kappa = std::sqrt(std::max(params.rmsX * params.rmsX, 1e-12)
                                    / std::max(params.varX + params.epsilonLn, 1e-12));
-    const double lam = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, mDouble, coeffs);
+    const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+        0.0, mDouble, coeffs);
     const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
 
     AbsRelTolerance tol;
@@ -381,8 +382,8 @@ AbsRelTolerance calculateLayernormBwdOutputTolerance(const LayernormBwdTolerance
                                                      const LayernormToleranceCoefficients& coeffs
                                                      = {})
 {
-    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
-    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::dynamic_tolerance_detail::validateOpToleranceCoefficients(
         coeffs, "calculateLayernormBwdOutputTolerance");
 
     if(params.normalizedSize == 0 || params.outerSize == 0
@@ -413,8 +414,8 @@ AbsRelTolerance calculateLayernormBwdOutputTolerance(const LayernormBwdTolerance
     {
         const double sqrtO = std::sqrt(oDouble);
         const double sk = sqrtO * uC;
-        const double lam
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, oDouble, coeffs);
+        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, oDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double s0 = sqrtO * params.rmsDy;
         tol.rtol = 2.0 * eps;
@@ -429,8 +430,8 @@ AbsRelTolerance calculateLayernormBwdOutputTolerance(const LayernormBwdTolerance
     {
         const double sqrtO = std::sqrt(oDouble);
         const double sk = sqrtO * uC;
-        const double lam
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, oDouble, coeffs);
+        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, oDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double s0 = sqrtO * params.rmsXhat * params.rmsDy;
         tol.rtol = 2.0 * eps;
@@ -444,8 +445,8 @@ AbsRelTolerance calculateLayernormBwdOutputTolerance(const LayernormBwdTolerance
     case LayernormOutputKind::DX:
     {
         const double sk = std::sqrt(mDouble) * uC;
-        const double lam
-            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, mDouble, coeffs);
+        const double lam = hipdnn_test_sdk::utilities::dynamic_tolerance_detail::resolveOpLambda(
+            0.0, mDouble, coeffs);
         const double lamEps = (lam == 0.0) ? 0.0 : lam * eps;
         const double sigDx
             = params.rmsScale * params.rmsInvVar * params.rmsDy * (1.0 + params.rmsXhat);

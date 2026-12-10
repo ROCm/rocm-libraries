@@ -430,22 +430,22 @@ TEST(TestCalculateRMSNormFwdTolerance, ToleranceScalesWithChannels)
 }
 
 // =================================================================================================
-// TestRMSNormOutputTolerance
+// RMSNormOutputToleranceFixture
 // =================================================================================================
 
 using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
 using hipdnn_test_sdk::utilities::RoundingPoint;
 
 template <typename T>
-class TestRMSNormOutputTolerance : public ::testing::Test
+class RMSNormOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using RMSNormOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestRMSNormOutputTolerance, RMSNormOutputToleranceTypes, );
+TYPED_TEST_SUITE(RMSNormOutputToleranceFixture, RMSNormOutputToleranceTypes, );
 
-TYPED_TEST(TestRMSNormOutputTolerance, ForwardClosedFormExactForAllOutputKinds)
+TYPED_TEST(RMSNormOutputToleranceFixture, ForwardClosedFormExactForAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -470,11 +470,8 @@ TYPED_TEST(TestRMSNormOutputTolerance, ForwardClosedFormExactForAllOutputKinds)
         auto pInvRms = baseParams;
         pInvRms.kind = RMSNormOutputKind::INV_RMS;
         const auto tol = calculateRMSNormFwdOutputTolerance<T>(pInvRms);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk + 4.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 4.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * sk + 4.0 * u32) * invRmsTyp + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -484,11 +481,8 @@ TYPED_TEST(TestRMSNormOutputTolerance, ForwardClosedFormExactForAllOutputKinds)
         auto pY = baseParams;
         pY.kind = RMSNormOutputKind::Y;
         const auto tol = calculateRMSNormFwdOutputTolerance<T>(pY);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * sk + 6.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * sk + 6.0 * u32) : 0.0);
         const double expectedAtol
             = (cAccum * sk + 6.0 * u32) * baseParams.rmsScale * baseParams.outputScale
               + u32 * baseParams.rmsBias * baseParams.outputScale + minNormal;
@@ -504,7 +498,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, ForwardClosedFormExactForAllOutputKinds)
     }
 }
 
-TYPED_TEST(TestRMSNormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
+TYPED_TEST(RMSNormOutputToleranceFixture, BackwardClosedFormExactForAllOutputKinds)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -529,11 +523,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
         auto pDbias = baseParams;
         pDbias.kind = RMSNormOutputKind::DBIAS;
         const auto tol = calculateRMSNormBwdOutputTolerance<T>(pDbias);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * skO;
-        }
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skO) : 0.0);
         const double expectedAtol = cAccum * skO * (sqrtO * baseParams.rmsDy) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -548,11 +538,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
         auto pDscale = baseParams;
         pDscale.kind = RMSNormOutputKind::DSCALE;
         const auto tol = calculateRMSNormBwdOutputTolerance<T>(pDscale);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * skO;
-        }
+        const double expectedRtol = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skO) : 0.0);
         const double expectedAtol
             = cAccum * skO * (sqrtO * baseParams.rmsXhat * baseParams.rmsDy) + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
@@ -570,11 +556,8 @@ TYPED_TEST(TestRMSNormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
         const auto tol = calculateRMSNormBwdOutputTolerance<T>(pDx);
         const double sigDx = baseParams.rmsScale * baseParams.rmsInvRms * baseParams.rmsDy
                              * (1.0 + baseParams.rmsXhat);
-        double expectedRtol = 2.0 * eps;
-        if constexpr(std::is_same_v<T, float>)
-        {
-            expectedRtol += cAccum * skC + 6.0 * u32;
-        }
+        const double expectedRtol
+            = 2.0 * eps + (std::is_same_v<T, float> ? (cAccum * skC + 6.0 * u32) : 0.0);
         const double expectedAtol = (cAccum * skC + 6.0 * u32) * sigDx + minNormal;
         EXPECT_NEAR(tol.rtol, expectedRtol, 1e-15);
         EXPECT_NEAR(tol.atol, expectedAtol, 1e-12);
@@ -586,7 +569,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, BackwardClosedFormExactForAllOutputKinds)
     }
 }
 
-TYPED_TEST(TestRMSNormOutputTolerance, ForwardHasNoMeanSubtractionCancellation)
+TYPED_TEST(RMSNormOutputToleranceFixture, ForwardHasNoMeanSubtractionCancellation)
 {
     using T = TypeParam;
 
@@ -616,7 +599,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, ForwardHasNoMeanSubtractionCancellation)
     EXPECT_DOUBLE_EQ(tolInvShifted.rtol, tolInvZero.rtol);
 }
 
-TYPED_TEST(TestRMSNormOutputTolerance, ComputeInDoubleTightensForwardAndBackward)
+TYPED_TEST(RMSNormOutputToleranceFixture, ComputeInDoubleTightensForwardAndBackward)
 {
     using T = TypeParam;
 
@@ -678,7 +661,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, ComputeInDoubleTightensForwardAndBackward
     }
 }
 
-TYPED_TEST(TestRMSNormOutputTolerance, OutputScaleAndRoundingPointsPriceAdditively)
+TYPED_TEST(RMSNormOutputToleranceFixture, OutputScaleAndRoundingPointsPriceAdditively)
 {
     using T = TypeParam;
     const auto minNormal = static_cast<double>(std::numeric_limits<T>::min());
@@ -729,7 +712,7 @@ TYPED_TEST(TestRMSNormOutputTolerance, OutputScaleAndRoundingPointsPriceAdditive
     }
 }
 
-TYPED_TEST(TestRMSNormOutputTolerance, EngineCoefficientsAdjustAccumulationAndLambda)
+TYPED_TEST(RMSNormOutputToleranceFixture, EngineCoefficientsAdjustAccumulationAndLambda)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());

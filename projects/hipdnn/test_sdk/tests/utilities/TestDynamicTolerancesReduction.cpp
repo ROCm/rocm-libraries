@@ -14,19 +14,19 @@ using namespace hipdnn_data_sdk::types;
 using namespace hipdnn_test_sdk::utilities::reduction;
 
 // =================================================================================================
-// TestReductionOutputTolerance
+// ReductionOutputToleranceFixture
 // =================================================================================================
 
 template <typename T>
-class TestReductionOutputTolerance : public ::testing::Test
+class ReductionOutputToleranceFixture : public ::testing::Test
 {
 };
 
 using ReductionOutputToleranceTypes = ::testing::Types<float, half, bfloat16>;
 // Empty third argument required for C++17 compatibility with TYPED_TEST_SUITE macro
-TYPED_TEST_SUITE(TestReductionOutputTolerance, ReductionOutputToleranceTypes, );
+TYPED_TEST_SUITE(ReductionOutputToleranceFixture, ReductionOutputToleranceTypes, );
 
-TYPED_TEST(TestReductionOutputTolerance, SelectionModesExactAndCast)
+TYPED_TEST(ReductionOutputToleranceFixture, SelectionModesExactAndCast)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -50,7 +50,7 @@ TYPED_TEST(TestReductionOutputTolerance, SelectionModesExactAndCast)
     }
 }
 
-TYPED_TEST(TestReductionOutputTolerance, ArithmeticModesClosedForm)
+TYPED_TEST(ReductionOutputToleranceFixture, ArithmeticModesClosedForm)
 {
     using T = TypeParam;
     constexpr uint64_t K = 64;
@@ -102,7 +102,7 @@ TYPED_TEST(TestReductionOutputTolerance, ArithmeticModesClosedForm)
     }
 }
 
-TYPED_TEST(TestReductionOutputTolerance, DoubleComputeShrinksComputeErrorTerm)
+TYPED_TEST(ReductionOutputToleranceFixture, DoubleComputeShrinksComputeErrorTerm)
 {
     using T = TypeParam;
     constexpr uint64_t K = 64;
@@ -131,7 +131,7 @@ TYPED_TEST(TestReductionOutputTolerance, DoubleComputeShrinksComputeErrorTerm)
     EXPECT_NEAR(avgDouble.atol, c * sk53 * (RMS_X / 8.0) + minNormal, 1e-15);
 }
 
-TYPED_TEST(TestReductionOutputTolerance, EngineCoefficientsAdjustAllowanceAndSummationOrder)
+TYPED_TEST(ReductionOutputToleranceFixture, EngineCoefficientsAdjustAllowanceAndSummationOrder)
 {
     using T = TypeParam;
     const auto eps = static_cast<double>(std::numeric_limits<T>::epsilon());
@@ -176,7 +176,7 @@ TYPED_TEST(TestReductionOutputTolerance, EngineCoefficientsAdjustAllowanceAndSum
     }
 }
 
-TYPED_TEST(TestReductionOutputTolerance, InvalidInputsAndOverflowAreRejected)
+TYPED_TEST(ReductionOutputToleranceFixture, InvalidInputsAndOverflowAreRejected)
 {
     using T = TypeParam;
     const double nan = std::numeric_limits<double>::quiet_NaN();
