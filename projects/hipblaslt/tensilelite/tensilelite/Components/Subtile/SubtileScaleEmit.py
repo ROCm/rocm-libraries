@@ -26,14 +26,15 @@ from rocisa.container import DSModifiers, MUBUFModifiers, vgpr, sgpr, mgpr
 from rocisa.instruction import (
     BufferLoadB128, BufferLoadB32,
     DSLoadB32, DSLoadU16,
-    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SMulI32, SNop, SXorB32,
-    VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VSubU32, VXorB32,
+    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SMulI32, SNop,
+    VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VSubU32,
     VLShiftLeftAddU32, VLShiftLeftB32, VLShiftRightB32,
 )
 from ...Common import isMxf4SubtilePath
 from ...Common.MxScaleLayout import isMxScaleLimitTracked
 from ...Common.ScaleAlphaVec import scaleAlphaVectorMode
 from .SubtileGeometry import GRTag_TLU1
+from .SubtileLdsBuffers import advanceReadOffset, advanceWriteBase, initReadSwapMask, initWriteSwapMask
 
 
 # ---------------------------------------------------------------------------
@@ -469,9 +470,7 @@ def emitScaleGRLDSSwap(ti, writer, kernel):
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(advanceWriteBase(kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}"))
   return module
 
 
@@ -482,7 +481,7 @@ def emitScaleLRLDSSwap(ti, writer, kernel):
   for i in range(len(ti.sharedVgprLROffset)):
     vOff  = ti.sharedVgprLROffset[i]
     vSwap = ti.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+    module.add(advanceReadOffset(kernel, vOff, vSwap))
   return module
 
 
@@ -767,8 +766,7 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
     for i in range(len(ti_.sharedVgprLROffset)):
       vgprId     = ti_.sharedVgprLROffset[i]
       vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
-      module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(tmpSgpr), comment="scale%s: LR swap"%ti_.tc))
-      module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+      initReadSwapMask(kernel, module, vgprSwapId, vgprId, sgpr(tmpSgpr), "scale%s: LR swap" % ti_.tc)
   writer.sgprPool.checkIn(tmpSgpr)
   for ti_ in [tiA_, tiB_]:
     if ti_.oddTileScale:
@@ -814,8 +812,7 @@ def _scaleGroupReadSetup(writer, ti_):
     vgprId     = ti_.sharedVgprLROffset[i]
     vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
     module.add(VMovB32(dst=vgpr(vgprSwapId), src=hex(writer.ldsTotalSize), comment="scale%s: total LDS size for swap" % tc_))
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+    initReadSwapMask(writer.states.kernel, module, vgprSwapId, vgprId, vgpr(vgprSwapId), "scale%s: LR swap" % ti_.tc)
   return module
 
 ##################################################
@@ -943,10 +940,8 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 
-  module.add(SAddU32(dst=sgpr("SwapMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=sgpr("SwapMXSA"), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=sgpr("SwapMXSB"), comment=""))
+  for tc in ("MXSA", "MXSB"):
+    initWriteSwapMask(kernel, module, "Swap%s" % tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
 
   writer.vgprPool.checkIn(vgprWaveId)
   if vgprWaveBaseB != vgprWaveId:

@@ -32,6 +32,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
+from .SubtileLdsBuffers import advanceReadOffset, initReadSwapMask
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -195,7 +196,7 @@ def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
   for i in range(len(tile.sharedVgprLROffset)):
     vOff  = tile.sharedVgprLROffset[i]
     vSwap = tile.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+    module.add(advanceReadOffset(kernel, vOff, vSwap))
   return module
 
 
@@ -997,17 +998,9 @@ def localReadDTLInitCommonSwapVgpr(writer, kernel):
   stmp = writer.sgprPool.checkOut(1, tag="_localReadDTLInitCommonSwapVgpr_stmp",
                                   preventOverflow=False)
   module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
-  for i in range(len(atile.sharedVgprLROffset)):
-    vgprId = atile.sharedVgprLROffset[i]
-    vgprSwapId = atile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
-
-  for i in range(len(btile.sharedVgprLROffset)):
-    vgprId = btile.sharedVgprLROffset[i]
-    vgprSwapId = btile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
+  for tile in (atile, btile):
+    for vgprId, vgprSwapId in zip(tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap):
+      initReadSwapMask(kernel, module, vgprSwapId, vgprId, sgpr(stmp))
 
   writer.sgprPool.checkIn(stmp)
   return module

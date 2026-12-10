@@ -6686,8 +6686,7 @@ class LogicalScheduler:
         the tail body needs.
         """
         from rocisa.code import Module
-        from rocisa.instruction import SXorB32
-        from rocisa.container import sgpr
+        from .SubtileLdsBuffers import advanceWriteBase
 
         module = Module("Pgr2TailLwAlign")
         # The tail LW_base parity re-align is only needed when the NLL drops the
@@ -6703,12 +6702,8 @@ class LogicalScheduler:
             tensors.extend(['MXSA', 'MXSB'])
         module.addComment1("PGR=2 tail entry: re-align LW_base parity with LR vgpr.")
         for tc in tensors:
-            lwName = f"LocalWriteBaseAddr{tc}"
-            swapName = f"Swap{tc}"
-            module.add(SXorB32(
-                dst=sgpr(lwName),
-                src0=sgpr(lwName),
-                src1=sgpr(swapName),
+            module.add(advanceWriteBase(
+                kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}",
                 comment=f"PGR=2 tail align: parity-swap LW_base for {tc}"))
         return module
 
