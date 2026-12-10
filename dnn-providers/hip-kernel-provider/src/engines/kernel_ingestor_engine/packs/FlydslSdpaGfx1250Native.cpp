@@ -210,37 +210,15 @@ struct PreparedMaterialized final : PreparedDispatch
 };
 #endif
 
-bool matchesWideTransport(const MatchContext& context,
-                          const FlydslSdpaRdnaBinding& binding,
-                          const SdpaProblem& p)
+bool matchesWideTransport(const FlydslSdpaRdnaBinding& binding, const SdpaProblem& p)
 {
-    const auto q = p.seqLenQ;
-    const auto kv = p.seqLenKv;
-    const auto scaleBits = static_cast<int32_t>(binding.scale);
-    float scale = 0.0F;
-    std::memcpy(&scale, &scaleBits, sizeof(scale));
-    namespace local = flydsl_sdpa_local_schedule;
-    const auto width = p.headDim;
     const bool bf16 = p.dataType == data_objects::DataType::BFLOAT16;
     const bool f16 = p.dataType == data_objects::DataType::HALF;
-    const bool small
-        = width == 64 && q >= 512 && q <= 1024 && kv >= 1024 && kv <= 1152 && scale == 0.125F;
-    const bool mixed = width == 192 && q >= 768 && q <= 1024 && q % 128 == 0 && kv == 3 * q / 2
-                       && scale == 0.07216878364870323F;
-    const bool large = width == 256 && bf16 && q >= 2048 && q <= 8192 && q % 128 == 0
-                       && (kv == q || kv == 3 * q / 2) && scale == 0.0625F;
-    const auto valueWidth = mixed ? 128 : width;
-    return (bf16 || f16) && (small || mixed || large) && !binding.padded() && !binding.packed()
-           && !binding.dropsOut() && binding.bias == NO_BIAS && binding.sink == NO_SINK
-           && binding.stats != NO_STATS && binding.scaleSource == ScaleSource::BAKED
-           && binding.alignBottomRight == 0 && binding.leftBound == UNBOUNDED
-           && binding.rightBound == 0
-           && local::matchesOperand(context, binding.q, 16, q, width, p.dataType)
-           && local::matchesOperand(context, binding.o, 16, q, valueWidth, p.dataType)
-           && local::matchesOperand(context, binding.k, 4, kv, width, p.dataType)
-           && local::matchesOperand(context, binding.v, 4, kv, valueWidth, p.dataType)
-           && local::matchesOperand(
-               context, binding.stats, 16, q, 1, data_objects::DataType::FLOAT);
+    const bool small = (bf16 || f16) && p.headDim == 64 && p.headDimV == 64;
+    const bool mixed = (bf16 || f16) && p.headDim == 192 && p.headDimV == 128;
+    const bool large = bf16 && p.headDim == 256 && p.headDimV == 256;
+    return (small || mixed || large) && p.seqLenQ >= 512 && binding.rightBound >= 0
+           && binding.bias == NO_BIAS && binding.sink == NO_SINK && !binding.dropsOut();
 }
 
 bool isDirectOdd(const KernelDefinition& kernel)
@@ -400,7 +378,7 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
     const auto wideTransport = integerMetadata(kernel, "wide_transport").value_or(0);
     if(wideTransport != 0
        && (wideTransport != 1 || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != problem.headDim
-           || !matchesWideTransport(context, flydslSdpaRdnaBinding(bound), problem)))
+           || !matchesWideTransport(flydslSdpaRdnaBinding(bound), problem)))
     {
         return false;
     }
@@ -558,10 +536,9 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
        && tile->dvSplit == 1 && integerMetadata(kernel, "q_resident") == 1)
     {
         const auto binding = flydslSdpaRdnaBinding(bound);
-        if(problem.headDim != 256 || problem.headDimV != 256
-           || problem.numKvHeads != problem.numVHeads || problem.seqLenQ < 1024 || binding.packed()
-           || binding.padded() || binding.dropsOut() || binding.bias != NO_BIAS
-           || binding.sink != NO_SINK || binding.leftBound != UNBOUNDED || binding.rightBound != 0)
+        if(problem.headDim != 256 || problem.headDimV != 256 || problem.seqLenQ < 256
+           || binding.dropsOut() || binding.bias != NO_BIAS || binding.sink != NO_SINK
+           || binding.rightBound < 0)
         {
             return false;
         }
@@ -1115,8 +1092,11 @@ bool shouldPreferWideTransportGfx1250(const MatchContext& context,
         return false;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
-    if(!matchesWideTransport(context, binding, p))
+    const auto& v = requireTensor(context, binding.v);
+    auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    p.numVHeads = v.dims()->Get(HEAD_AXIS);
+    p.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
+    if(!matchesWideTransport(binding, p))
     {
         return false;
     }

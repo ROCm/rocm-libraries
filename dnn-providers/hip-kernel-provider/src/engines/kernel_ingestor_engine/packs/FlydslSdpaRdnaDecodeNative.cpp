@@ -162,16 +162,24 @@ int64_t decodeSplits(const SdpaProblem& problem, int64_t rowTiles, int computeUn
 /// at D=256 with 8/16 batches of 16 KV heads the winners were 4/2 splits.
 int64_t gfx1250DecodeSplits(const SdpaProblem& problem, int64_t rowTiles, int64_t dvSplit)
 {
-    const auto groups = problem.batch * problem.numKvHeads * rowTiles * dvSplit;
+    const auto groups = checkedProduct({problem.batch, problem.numKvHeads, rowTiles, dvSplit});
+    if(!groups.has_value() || *groups <= 0)
+    {
+        return 1;
+    }
     const int64_t targetGroups = problem.headDim == 256 ? 1024 : 256;
-    const auto byDevice = std::max<int64_t>(2, targetGroups / groups);
+    const auto byDevice = std::max<int64_t>(2, targetGroups / *groups);
     const auto keysPerSplit
-        = problem.seqLenKv <= 1024 || (problem.headDim == 256 && groups <= 8) ? 128 : 256;
+        = problem.seqLenKv <= 1024 || (problem.headDim == 256 && *groups <= 8) ? 128 : 256;
     const auto byWork = problem.seqLenKv / keysPerSplit;
-    const auto bytesPerSplit = problem.batch * problem.numHeads
-                               * (problem.headDimV + DECODE_SPLIT_STATS)
-                               * static_cast<int64_t>(sizeof(float));
-    const auto byWorkspace = GFX1250_WORKSPACE_CAP / bytesPerSplit;
+    const auto bytesPerSplit = checkedProduct({problem.batch,
+                                               problem.numHeads,
+                                               problem.seqLenQ,
+                                               problem.headDimV + DECODE_SPLIT_STATS,
+                                               static_cast<int64_t>(sizeof(float))});
+    const auto byWorkspace = bytesPerSplit.has_value() && *bytesPerSplit > 0
+                                 ? GFX1250_WORKSPACE_CAP / *bytesPerSplit
+                                 : int64_t{0};
     const auto limit = std::min({int64_t{32}, byWork, byDevice, byWorkspace});
     int64_t splits = 1;
     while(splits * 2 <= limit)
@@ -383,13 +391,12 @@ bool gfx1250DecodeMatches(const MatchContext& context,
                           const SdpaProblem& problem,
                           int64_t dvSplit)
 {
-    // This is the measured plain, dense decode path, not a new generic RDNA tier.
-    if(problem.dataType != data_objects::DataType::BFLOAT16 || problem.seqLenQ != 1
-       || (problem.headDim != 128 && problem.headDim != 256)
+    // Dense plain BF16 split-KV decode: 1 <= Sq <= 16, Skv >= 64, any GQA ratio
+    // fitting the row-tile grid, with or without LSE stats.
+    if(problem.dataType != data_objects::DataType::BFLOAT16 || problem.seqLenQ < 1
+       || problem.seqLenQ > DECODE_ROWS || (problem.headDim != 128 && problem.headDim != 256)
        || problem.headDimV != problem.headDim || dvSplit != problem.headDim / 128
-       || problem.seqLenKv < 512 || problem.seqLenKv > 32768
-       || problem.seqLenKv % (DECODE_TILE * DECODE_WAVES) != 0
-       || problem.numHeads / problem.numKvHeads > DECODE_ROWS
+       || problem.seqLenKv < 64
        || integerMetadata(kernel, HEAD_DIM_FIELD) != problem.headDim
        || integerMetadata(kernel, HEAD_DIM_V_FIELD) != problem.headDim
        || integerMetadata(kernel, BLOCK_N_FIELD) != DECODE_TILE
@@ -403,12 +410,12 @@ bool gfx1250DecodeMatches(const MatchContext& context,
     const auto* attributes = sdpaNode(context);
     if(attributes == nullptr || binding.rightBound != UNBOUNDED
        || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0
-       || binding.stats != NO_STATS || binding.bias != NO_BIAS || binding.zeroBias
-       || binding.sink != NO_SINK || binding.seqLenQ != NO_SEQ_LEN
-       || binding.seqLenKv != NO_SEQ_LEN || binding.raggedOffsetQ != NO_SEQ_LEN
-       || binding.raggedOffsetKv != NO_SEQ_LEN || binding.rngDump != NO_RNG_DUMP
-       || binding.scaleSource != ScaleSource::BAKED || binding.q == binding.o
-       || attributes->padding_mask() || attributes->dropout_probability().has_value())
+       || binding.bias != NO_BIAS || binding.zeroBias || binding.sink != NO_SINK
+       || binding.seqLenQ != NO_SEQ_LEN || binding.seqLenKv != NO_SEQ_LEN
+       || binding.raggedOffsetQ != NO_SEQ_LEN || binding.raggedOffsetKv != NO_SEQ_LEN
+       || binding.rngDump != NO_RNG_DUMP || binding.scaleSource != ScaleSource::BAKED
+       || binding.q == binding.o || attributes->padding_mask()
+       || attributes->dropout_probability().has_value())
     {
         return false;
     }
@@ -420,10 +427,11 @@ bool gfx1250DecodeMatches(const MatchContext& context,
             return false;
         }
     }
-    const auto splits = gfx1250DecodeSplits(problem, 1, dvSplit);
+    const auto rowTiles = decodeRowTiles(problem, decodeRowTiled(kernel));
+    const auto splits = gfx1250DecodeSplits(problem, rowTiles, dvSplit);
     // Inactive waves still issue bounded V loads in the last chunk. Keep their
     // byte offsets representable before the hardware checks the slice bounds.
-    const auto tiles = problem.seqLenKv / DECODE_TILE;
+    const auto tiles = (problem.seqLenKv + DECODE_TILE - 1) / DECODE_TILE;
     const auto chunk = (tiles + splits - 1) / splits;
     const auto roundedChunk = (chunk + DECODE_WAVES - 1) / DECODE_WAVES * DECODE_WAVES;
     const auto lastKey = ((splits - 1) * chunk + roundedChunk) * DECODE_TILE - 1;
@@ -437,11 +445,9 @@ bool gfx1250DecodeMatches(const MatchContext& context,
         }
     }
     const auto bytes = decodeWorkspaceBytes(problem, splits);
-    const auto mainGrid = checkedProduct({problem.batch, problem.numKvHeads, splits, dvSplit});
-    // HIP also limits gridDim.x * blockDim.x to UINT32_MAX.
-    return bytes && *bytes <= static_cast<size_t>(GFX1250_WORKSPACE_CAP) && mainGrid
-           && *mainGrid <= UINT32_MAX / (DECODE_WAVES * WAVE_SIZE)
-           && problem.batch * problem.numHeads <= UINT32_MAX / DECODE_MERGE_THREADS
+    return bytes && *bytes <= static_cast<size_t>(GFX1250_WORKSPACE_CAP)
+           && decodeMainGrid(problem, splits, dvSplit).has_value()
+           && decodeMergeGrid(problem).has_value()
            && decodeMergeReaches(context, bound, problem, splits);
 }
 

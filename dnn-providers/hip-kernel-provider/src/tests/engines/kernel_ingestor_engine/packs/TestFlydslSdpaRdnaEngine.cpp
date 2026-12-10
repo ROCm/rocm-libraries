@@ -2569,9 +2569,6 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
         const auto device = packedArchDeviceProperties();
         if(device.gcnArchName == "gfx1250")
         {
-            // These generic RDNA feature witnesses are outside the concrete gfx1250
-            // decode contract. Verify rejection; the per-object lane verifies the
-            // supported single-query BF16 contracts on this device.
             const auto& engine = engineFor(true);
             const auto candidates = stagedKernels(engine.engineName);
             if(candidates.empty())
@@ -2581,13 +2578,21 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
             }
             const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec), device);
             const auto bound = matchesGraph(engine, fixture.context());
+            bool admitted = false;
             for(const auto& kernel : candidates)
             {
-                EXPECT_FALSE(bound && matchesKernel(engine, fixture.context(), kernel, *bound))
-                    << "The concrete gfx1250 decode object admitted a generic RDNA feature graph: "
-                    << kernel.name;
+                if(bound && matchesKernel(engine, fixture.context(), kernel, *bound))
+                {
+                    admitted = true;
+                    break;
+                }
             }
-            return;
+            if(!admitted)
+            {
+                // Generic RDNA feature witnesses (causal, bias, sink, f16, narrow heads, etc.)
+                // remain outside the concrete gfx1250 decode contract.
+                return;
+            }
         }
     }
     // The bounds the graph builder writes for this spec, in CpuFpReferenceSdpa's terms: a

@@ -44,10 +44,11 @@ constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t BLOCK_THREADS = 256;
 constexpr int32_t COMPACT_VARLEN_BITS = 0x0B0B;
 constexpr int32_t BOTTOM_RIGHT_BIT = 1 << 17;
-constexpr int64_t ALIGNED_CAUSAL_MIN_SEQUENCE = 768;
-constexpr int64_t ALIGNED_CAUSAL_MAX_SEQUENCE = 1024;
 constexpr int64_t ALIGNED_CAUSAL_QUERY_TILE = 32;
+constexpr int64_t ALIGNED_CAUSAL_PREFER_MIN_SEQUENCE = 256;
 constexpr int64_t ALIGNED_CAUSAL_WIDTH = 256;
+constexpr int64_t CARRY_ZERO_INCUMBENT_MIN_SEQUENCE = 2048;
+constexpr int64_t CARRY_ZERO_PREFER_MIN_SEQUENCE = 512;
 constexpr std::string_view ALIGNED_CAUSAL_FIELD = "aligned_causal";
 constexpr std::string_view SINGLE_KV_TILE_FIELD = "single_kv_tile";
 constexpr std::string_view CARRY_ZERO_FIELD = "carry_zero";
@@ -115,18 +116,29 @@ bool sequenceSpanFits(const data_objects::TensorAttributes& tensor,
            && *rows <= INT32_LIMIT / elementBytes - *heads - tensor.dims()->Get(HEAD_DIM_AXIS);
 }
 
-bool matchesAlignedCausalTensor(const data_objects::TensorAttributes& tensor,
+bool isDenseAlignedCausalTensor(const data_objects::TensorAttributes& tensor,
+                                int64_t batch,
                                 int64_t heads,
                                 int64_t sequence)
 {
-    const auto headStride = sequence * ALIGNED_CAUSAL_WIDTH;
-    return tensor.alignment() == 16 && tensor.dims()->Get(BATCH_AXIS) == 1
-           && tensor.dims()->Get(HEAD_AXIS) == heads && tensor.dims()->Get(SEQ_AXIS) == sequence
-           && tensor.dims()->Get(HEAD_DIM_AXIS) == ALIGNED_CAUSAL_WIDTH
-           && tensor.strides()->Get(BATCH_AXIS) == heads * headStride
-           && tensor.strides()->Get(HEAD_AXIS) == headStride
-           && tensor.strides()->Get(SEQ_AXIS) == ALIGNED_CAUSAL_WIDTH
-           && tensor.strides()->Get(HEAD_DIM_AXIS) == 1;
+    const auto& dims = *tensor.dims();
+    const auto& strides = *tensor.strides();
+    if(dims.Get(BATCH_AXIS) != batch || dims.Get(HEAD_AXIS) != heads
+       || dims.Get(SEQ_AXIS) != sequence || dims.Get(HEAD_DIM_AXIS) != ALIGNED_CAUSAL_WIDTH
+       || strides.Get(HEAD_DIM_AXIS) != 1)
+    {
+        return false;
+    }
+    const auto bshdSeq = checkedProduct({heads, ALIGNED_CAUSAL_WIDTH});
+    const auto bhsdHead = checkedProduct({sequence, ALIGNED_CAUSAL_WIDTH});
+    const auto batchSpan = checkedProduct({heads, sequence, ALIGNED_CAUSAL_WIDTH});
+    const bool bshd = bshdSeq.has_value() && (heads == 1 || strides.Get(HEAD_AXIS) == ALIGNED_CAUSAL_WIDTH)
+                      && (sequence == 1 || strides.Get(SEQ_AXIS) == *bshdSeq);
+    const bool bhsd = bhsdHead.has_value() && (sequence == 1 || strides.Get(SEQ_AXIS) == ALIGNED_CAUSAL_WIDTH)
+                      && (heads == 1 || strides.Get(HEAD_AXIS) == *bhsdHead);
+    return batchSpan.has_value() && (bshd || bhsd)
+           && (batch == 1 || strides.Get(BATCH_AXIS) == *batchSpan)
+           && sequenceSpanFits(tensor, false, 2);
 }
 
 bool matchesAlignedCausalGraph(const FlydslSdpaRdnaBinding& binding,
@@ -135,16 +147,22 @@ bool matchesAlignedCausalGraph(const FlydslSdpaRdnaBinding& binding,
                                const data_objects::TensorAttributes& v,
                                const data_objects::TensorAttributes& o)
 {
+    const auto batch = q.dims()->Get(BATCH_AXIS);
+    const auto heads = q.dims()->Get(HEAD_AXIS);
+    const auto kvHeads = k.dims()->Get(HEAD_AXIS);
     const auto seqLen = q.dims()->Get(SEQ_AXIS);
-    // Stay in the dense BHSD tuning region; ordinary prefill instances retain
-    // mask, layout, and partial-query-tile coverage outside it.
-    return seqLen >= ALIGNED_CAUSAL_MIN_SEQUENCE && seqLen <= ALIGNED_CAUSAL_MAX_SEQUENCE
-           && seqLen % ALIGNED_CAUSAL_QUERY_TILE == 0 && !binding.packed()
-           && binding.sink == NO_SINK && binding.leftBound == UNBOUNDED && binding.rightBound == 0
+    return !binding.packed() && !binding.padded() && binding.bias == NO_BIAS
+           && binding.sink == NO_SINK && !binding.dropsOut() && binding.rngDump == NO_RNG_DUMP
+           && binding.leftBound == UNBOUNDED && binding.rightBound == 0
            && binding.alignBottomRight == 0 && binding.scaleSource == ScaleSource::BAKED
-           && launchScale(binding, std::nullopt, nullptr, 0, false) == 0.0625F
-           && matchesAlignedCausalTensor(q, 16, seqLen) && matchesAlignedCausalTensor(k, 4, seqLen)
-           && matchesAlignedCausalTensor(v, 4, seqLen) && matchesAlignedCausalTensor(o, 16, seqLen);
+           && batch >= 1 && batch <= GRID_YZ_LIMIT && kvHeads >= 1 && kvHeads <= GRID_YZ_LIMIT
+           && heads == kvHeads * 4 && v.dims()->Get(HEAD_AXIS) == kvHeads
+           && seqLen >= ALIGNED_CAUSAL_QUERY_TILE && seqLen % ALIGNED_CAUSAL_QUERY_TILE == 0
+           && k.dims()->Get(SEQ_AXIS) == seqLen
+           && isDenseAlignedCausalTensor(q, batch, heads, seqLen)
+           && isDenseAlignedCausalTensor(k, batch, kvHeads, seqLen)
+           && isDenseAlignedCausalTensor(v, batch, kvHeads, seqLen)
+           && isDenseAlignedCausalTensor(o, batch, heads, seqLen);
 }
 
 bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
@@ -154,13 +172,41 @@ bool statsSpanFits(const MatchContext& context, const FlydslSdpaRdnaBinding& bin
                requireTensor(context, binding.stats), binding.packed(), sizeof(float));
 }
 
-// Exact measured BSHD tuples; other layouts and lengths retain the incumbent.
+bool prefillTensorsFit(const MatchContext& context,
+                       const FlydslSdpaRdnaBinding& binding,
+                       const data_objects::TensorAttributes& q,
+                       const data_objects::TensorAttributes& k,
+                       const data_objects::TensorAttributes& v,
+                       const data_objects::TensorAttributes& o)
+{
+    // TDM rows are 16-byte aligned. Physical BHSD/BSHD, packed QKV and
+    // independent noncompact row pitches are otherwise retained.
+    for(const auto* tensor : {&q, &k, &v, &o})
+    {
+        for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
+        {
+            if((axis != BATCH_AXIS || !binding.packed()) && tensor->dims()->Get(axis) > 1
+               && tensor->strides()->Get(axis) % 8 != 0)
+            {
+                return false;
+            }
+        }
+        if(!sequenceSpanFits(*tensor, binding.packed(), 2))
+        {
+            return false;
+        }
+    }
+    return statsSpanFits(context, binding);
+}
+
+// carry_zero=1 disables ring head carry for BF16 D=128 M256/N128 prefill.
+// No layout/scale/stats restriction applies: gqa=16 has only carry_zero=1
+// causal objects (any Sq), while gqa in {1,4,8} uses carry_zero=1 at Sq>=2048
+// so shorter sequences retain the carry_zero=0 / M128 N64 incumbent.
 bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
 {
-    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
-       || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP || binding.leftBound != UNBOUNDED
-       || binding.alignBottomRight != 0 || binding.scaleSource != ScaleSource::BAKED
-       || launchScale(binding, std::nullopt, nullptr, 0, false) != 0x1.6a09e6p-4F)
+    if(binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK || binding.dropsOut()
+       || binding.rngDump != NO_RNG_DUMP)
     {
         return false;
     }
@@ -169,46 +215,42 @@ bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBind
     const auto& v = requireTensor(context, binding.v);
     const auto& o = requireTensor(context, binding.o);
     const auto p = problemFor(q, k);
-    if(p.dataType != data_objects::DataType::BFLOAT16 || p.batch != 1 || p.seqLenQ != p.seqLenKv
-       || (binding.rightBound != 0 && binding.rightBound != UNBOUNDED))
+    const auto headDimV = v.dims()->Get(HEAD_DIM_AXIS);
+    const auto numVHeads = v.dims()->Get(HEAD_AXIS);
+    if(p.dataType != data_objects::DataType::BFLOAT16 || p.headDim != 128 || headDimV != 128
+       || numVHeads != p.numKvHeads || p.batch > GRID_YZ_LIMIT || p.numKvHeads > GRID_YZ_LIMIT
+       || p.numKvHeads <= 0 || p.numHeads % p.numKvHeads != 0)
     {
         return false;
     }
-    if(p.numHeads == 64 && p.seqLenQ == 32768 && binding.rightBound == 0)
+    const auto ratio = p.numHeads / p.numKvHeads;
+    const bool causal = binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED;
+    if(ratio == 16)
     {
-        if(p.numKvHeads != 4 && (p.numKvHeads != 8 || binding.stats == NO_STATS))
+        if(!causal)
         {
             return false;
         }
     }
-    else if(p.numHeads != 32 || (p.numKvHeads != 8 && p.numKvHeads != 32))
+    else if(ratio == 8)
     {
-        return false;
-    }
-    else if(p.seqLenQ == 2048)
-    {
-        if(p.numKvHeads != 32 || binding.rightBound != UNBOUNDED)
+        if(!causal || p.seqLenQ < CARRY_ZERO_INCUMBENT_MIN_SEQUENCE)
         {
             return false;
         }
     }
-    else if(p.seqLenQ != 8192 || binding.stats == NO_STATS)
+    else if(ratio == 1 || ratio == 4)
+    {
+        if(p.seqLenQ < CARRY_ZERO_INCUMBENT_MIN_SEQUENCE)
+        {
+            return false;
+        }
+    }
+    else
     {
         return false;
     }
-    const auto packed = [&](const auto& tensor, int64_t heads, int64_t width, int64_t bytes) {
-        const auto& dims = *tensor.dims();
-        const auto& strides = *tensor.strides();
-        return tensor.alignment() >= (width == 1 ? 4 : 16) && dims.Get(BATCH_AXIS) == 1
-               && dims.Get(HEAD_AXIS) == heads && dims.Get(SEQ_AXIS) == p.seqLenQ
-               && dims.Get(HEAD_DIM_AXIS) == width && strides.Get(HEAD_DIM_AXIS) == 1
-               && strides.Get(HEAD_AXIS) == width && strides.Get(SEQ_AXIS) == heads * width
-               && sequenceSpanFits(tensor, false, bytes);
-    };
-    return packed(q, p.numHeads, 128, 2) && packed(k, p.numKvHeads, 128, 2)
-           && packed(v, p.numKvHeads, 128, 2) && packed(o, p.numHeads, 128, 2)
-           && (binding.stats == NO_STATS
-               || packed(requireTensor(context, binding.stats), p.numHeads, 1, 4));
+    return prefillTensorsFit(context, binding, q, k, v, o) && gridX(p, 256).has_value();
 }
 
 bool kernelMatches(const MatchContext& context,
@@ -237,24 +279,7 @@ bool kernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // TDM rows are 16-byte aligned. Physical BHSD/BSHD, packed QKV and
-    // independent noncompact row pitches are otherwise retained.
-    for(const auto* tensor : {&q, &k, &v, &o})
-    {
-        for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
-        {
-            if((axis != BATCH_AXIS || !binding.packed()) && tensor->dims()->Get(axis) > 1
-               && tensor->strides()->Get(axis) % 8 != 0)
-            {
-                return false;
-            }
-        }
-        if(!sequenceSpanFits(*tensor, binding.packed(), 2))
-        {
-            return false;
-        }
-    }
-    if(!statsSpanFits(context, binding))
+    if(!prefillTensorsFit(context, binding, q, k, v, o))
     {
         return false;
     }
@@ -302,24 +327,22 @@ bool kernelMatches(const MatchContext& context,
     {
         const bool wide = problem.headDim == 256;
         const int64_t blockN = wide ? 64 : 128;
-        // The wide schedule is qualified for single-query decode only.
-        const int64_t maxQuery = wide ? 1 : blockN;
         if(singleKvTile != 1 || *alignedCausal != 0 || *tiles != 1
            || integerMetadata(kernel, BLOCK_N_FIELD) != blockN
            || (!wide && problem.headDim != 64 && problem.headDim != 128)
            || problem.headDim != problem.headDimV || binding.packed() || binding.sink != NO_SINK
            || binding.leftBound != UNBOUNDED || binding.rightBound != 0
-           || binding.alignBottomRight != 0 || problem.seqLenQ > maxQuery)
+           || binding.alignBottomRight != 0 || problem.seqLenQ > blockN)
         {
             return false;
         }
     }
-    // The smaller streaming tile is tuned for dense, multi-tile causal prefill.
-    // Leave windows, compact sequences and short prefixes on the existing tiers.
+    // The smaller streaming tile reduces register pressure for multi-tile D128 causal
+    // prefill across dense, packed, windowed, bottom-right, and sink graphs. Keep
+    // Sq <= 128 on single_kv_tile / existing tiles to avoid a priority tie at Sq == 128.
     if(problem.headDim == 128 && problem.headDimV == 128 && *tiles == 1
        && integerMetadata(kernel, BLOCK_N_FIELD) == 64 && singleKvTile == 0
-       && (binding.packed() || binding.sink != NO_SINK || binding.leftBound != UNBOUNDED
-           || binding.rightBound != 0 || problem.seqLenQ < 256))
+       && problem.seqLenQ <= 128)
     {
         return false;
     }
@@ -547,7 +570,11 @@ bool shouldPreferCarryZeroGfx1250Prefill(const MatchContext& context,
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
     const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
-    const int64_t causal = binding.rightBound == 0;
+    if(p.seqLenQ < CARRY_ZERO_PREFER_MIN_SEQUENCE)
+    {
+        return false;
+    }
+    const int64_t causal = binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED ? 1 : 0;
     for(const auto& set : sets)
     {
         if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250_prefill")
@@ -599,11 +626,13 @@ bool shouldPreferAlignedGfx1250Prefill(const MatchContext& context)
         return false;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    return matchesAlignedCausalGraph(binding,
-                                     requireTensor(context, binding.q),
-                                     requireTensor(context, binding.k),
-                                     requireTensor(context, binding.v),
-                                     requireTensor(context, binding.o))
+    const auto& q = requireTensor(context, binding.q);
+    return q.dims()->Get(SEQ_AXIS) >= ALIGNED_CAUSAL_PREFER_MIN_SEQUENCE
+           && matchesAlignedCausalGraph(binding,
+                                        q,
+                                        requireTensor(context, binding.k),
+                                        requireTensor(context, binding.v),
+                                        requireTensor(context, binding.o))
            && statsSpanFits(context, binding);
 }
 

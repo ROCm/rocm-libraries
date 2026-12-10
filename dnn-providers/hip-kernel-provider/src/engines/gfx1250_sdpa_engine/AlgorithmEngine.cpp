@@ -182,6 +182,48 @@ enum class ForwardPreference
     Prefill,
 };
 
+bool shouldPreferGfx1250Decode(const hipdnn_plugin_sdk::ingestor::MatchContext& context)
+{
+    using namespace kernel_ingestor_engine::flydsl_sdpa_rdna;
+    const auto* attrs = sdpaNode(context);
+    if(attrs == nullptr)
+    {
+        return false;
+    }
+    const auto* q = findTensor(context, attrs->q_tensor_uid());
+    const auto* k = findTensor(context, attrs->k_tensor_uid());
+    if(q == nullptr || k == nullptr || q->dims() == nullptr || k->dims() == nullptr
+       || q->dims()->size() != SDPA_RANK || k->dims()->size() != SDPA_RANK)
+    {
+        return false;
+    }
+    const auto seqLenQ = q->dims()->Get(SEQ_AXIS);
+    const auto seqLenKv = k->dims()->Get(SEQ_AXIS);
+    return seqLenQ == 1 || seqLenKv >= 256;
+}
+
+bool isLongD256Bf16Causal(const hipdnn_plugin_sdk::ingestor::MatchContext& context)
+{
+    using namespace kernel_ingestor_engine::flydsl_sdpa_rdna;
+    namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+    const auto* attrs = sdpaNode(context);
+    if(attrs == nullptr)
+    {
+        return false;
+    }
+    const auto* q = findTensor(context, attrs->q_tensor_uid());
+    const auto* v = findTensor(context, attrs->v_tensor_uid());
+    if(q == nullptr || v == nullptr || q->dims() == nullptr || v->dims() == nullptr
+       || q->dims()->size() != SDPA_RANK || v->dims()->size() != SDPA_RANK)
+    {
+        return false;
+    }
+    const auto mask = maskFor(*attrs);
+    return q->data_type() == fb::DataType::BFLOAT16 && q->dims()->Get(HEAD_DIM_AXIS) == 256
+           && v->dims()->Get(HEAD_DIM_AXIS) == 256 && q->dims()->Get(SEQ_AXIS) >= 1024
+           && mask.has_value() && mask->right >= 0;
+}
+
 ForwardPreference
     preferDenseLowPrecisionForward(const hipdnn_plugin_sdk::ingestor::MatchContext& context)
 {
@@ -194,106 +236,115 @@ ForwardPreference
         return ForwardPreference::Unchanged;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
-       || binding.dropsOut() || binding.leftBound != UNBOUNDED
-       || binding.scaleSource != ScaleSource::BAKED)
+    if(binding.padded() || binding.bias != NO_BIAS || binding.dropsOut()
+       || binding.rngDump != NO_RNG_DUMP)
     {
         return ForwardPreference::Unchanged;
     }
     const auto& q = requireTensor(context, binding.q);
     const auto& k = requireTensor(context, binding.k);
     const auto& v = requireTensor(context, binding.v);
-    const auto& o = requireTensor(context, binding.o);
-    const auto p = problemFor(q, k);
-    for(const auto* t : {&q, &k, &v, &o})
-    {
-        const auto width = t->dims()->Get(HEAD_DIM_AXIS);
-        const auto heads = t->dims()->Get(HEAD_AXIS);
-        const auto rows = t->dims()->Get(SEQ_AXIS);
-        const auto pitch = checkedProduct({width, heads});
-        const auto span = checkedProduct({width, heads, rows});
-        const auto headPitch = checkedProduct({width, rows});
-        const auto& strides = *t->strides();
-        const bool bshd = pitch && (heads == 1 || strides.Get(HEAD_AXIS) == width)
-                          && (rows == 1 || strides.Get(SEQ_AXIS) == *pitch);
-        const bool bhsd = p.headDim == 128 && p.seqLenQ >= 1024 && p.seqLenKv >= 1024
-                          && binding.rightBound == UNBOUNDED && headPitch
-                          && (heads == 1 || strides.Get(HEAD_AXIS) == *headPitch)
-                          && (rows == 1 || strides.Get(SEQ_AXIS) == width);
-        if(width != p.headDim || !span || strides.Get(HEAD_DIM_AXIS) != 1 || (!bshd && !bhsd)
-           || (p.batch > 1 && strides.Get(BATCH_AXIS) != *span))
-        {
-            return ForwardPreference::Unchanged;
-        }
-    }
-    if(v.dims()->Get(HEAD_AXIS) != p.numKvHeads)
+    auto p = problemFor(q, k);
+    p.numVHeads = v.dims()->Get(HEAD_AXIS);
+    p.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
+    if(p.numVHeads != p.numKvHeads)
     {
         return ForwardPreference::Unchanged;
     }
     const auto group = p.numHeads / p.numKvHeads;
-    const auto masked = binding.rightBound == 0;
-    const auto unmasked = binding.rightBound == UNBOUNDED;
-    // For these short MHA regions the smaller general grid is faster,
-    // including graphs that save Stats. Other Stats graphs keep their order.
+    const auto masked = binding.rightBound == 0 && binding.leftBound == UNBOUNDED;
+    const auto unmasked = binding.leftBound == UNBOUNDED && binding.rightBound == UNBOUNDED;
+    const auto anyMask = !unmasked;
+
+    // Short-Q graphs (Sq <= 128, with or without stats, BSHD or BHSD, dense or packed):
+    // prefer the smaller general tiles over M128/M256 prefill when decode/split_kv did
+    // not claim them.
+    if(p.seqLenQ <= 128)
+    {
+        if(p.headDim == 64 && p.headDimV == 64 && unmasked && p.dataType == fb::DataType::BFLOAT16
+           && p.seqLenQ == 1 && group == 1 && p.batch * p.numKvHeads >= 256 && p.seqLenKv == 2048
+           && binding.stats == NO_STATS && !binding.packed() && binding.sink == NO_SINK)
+        {
+            return ForwardPreference::Prefill;
+        }
+        return ForwardPreference::General;
+    }
+
+    // When prefill's large Q-tile (M256 for D<=128, M128 for D>=256) cannot put at least
+    // 1 CTA per CU (< 64 CTAs) on short/mid sequences (Sq <= 512), prefer General's
+    // smaller Q-tile to preserve GPU occupancy.
+    if(p.seqLenQ <= 512 && p.headDim == p.headDimV
+       && (p.headDim == 64 || p.headDim == 128 || p.headDim == 256))
+    {
+        const int64_t prefillBm = p.headDim >= 256 ? 128 : 256;
+        const int64_t qTiles = (p.seqLenQ + prefillBm - 1) / prefillBm;
+        if(p.batch * p.numHeads * qTiles < 64)
+        {
+            return ForwardPreference::General;
+        }
+    }
+
+    // Short MHA regions where the smaller general grid beats prefill.
     const bool shortSquareD64
-        = p.headDim == 64 && p.dataType == fb::DataType::HALF && unmasked && p.seqLenQ == p.seqLenKv
+        = p.headDim == 64 && p.headDimV == 64 && p.dataType == fb::DataType::HALF && unmasked
+          && p.seqLenQ == p.seqLenKv
           && ((p.batch == 2 && p.numHeads == 20 && p.seqLenQ >= 224 && p.seqLenQ <= 320)
               || (p.batch == 5 && p.numHeads == 6 && p.seqLenQ == 224));
-    const bool shortCausalD59 = p.headDim == 59 && masked && binding.alignBottomRight == 0
-                                && p.numHeads == 6 && p.seqLenQ <= p.seqLenKv && p.seqLenKv <= 512
-                                && ((p.dataType == fb::DataType::BFLOAT16 && p.batch == 4
-                                     && p.seqLenQ >= 128 && p.seqLenQ <= 192)
-                                    || (p.dataType == fb::DataType::HALF && p.batch == 5
-                                        && p.seqLenQ >= 224 && p.seqLenQ <= 288));
+    const bool shortCausalD59
+        = p.headDim == 59 && p.headDimV == 59 && masked && binding.alignBottomRight == 0
+          && p.numHeads == 6 && p.seqLenQ <= p.seqLenKv && p.seqLenKv <= 512
+          && ((p.dataType == fb::DataType::BFLOAT16 && p.batch == 4 && p.seqLenQ >= 128
+               && p.seqLenQ <= 192)
+              || (p.dataType == fb::DataType::HALF && p.batch == 5 && p.seqLenQ >= 224
+                  && p.seqLenQ <= 288));
     if(group == 1 && (shortSquareD64 || shortCausalD59))
     {
         return ForwardPreference::General;
     }
-    if(binding.stats != NO_STATS)
+
+    // D=256: General (wide_transport) wins BF16 causal at Sq >= 1024; Prefill wins plain
+    // D=256 (and aligned_causal via orderApplicableSdpa).
+    if(p.headDim == 256 && p.headDimV == 256)
     {
-        return ForwardPreference::Unchanged;
-    }
-    if((p.headDim == 59 || p.headDim == 64) && p.dataType == fb::DataType::HALF && masked
-       && binding.alignBottomRight == 0 && group == 1 && p.seqLenQ <= 128)
-    {
-        return ForwardPreference::Prefill;
-    }
-    if(p.headDim == 256 && p.dataType == fb::DataType::BFLOAT16 && masked && p.seqLenQ >= 1024)
-    {
-        return ForwardPreference::General;
-    }
-    if(p.headDim == 64)
-    {
-        if(masked && p.seqLenQ >= 512)
+        if(p.dataType == fb::DataType::BFLOAT16 && binding.rightBound >= 0 && p.seqLenQ >= 1024)
         {
             return ForwardPreference::General;
         }
-        if(unmasked && p.dataType == fb::DataType::BFLOAT16 && p.seqLenQ == 1 && group == 1
-           && p.batch * p.numKvHeads >= 256 && p.seqLenKv == 2048)
+        if(unmasked && (group == 1 || group == 4 || group == 8) && p.seqLenQ >= 256)
         {
             return ForwardPreference::Prefill;
         }
+        return ForwardPreference::Unchanged;
     }
-    if(p.headDim != 128 || (group != 1 && group != 4 && group != 8))
+
+    if(p.headDim == 64 && p.headDimV == 64)
+    {
+        if(binding.rightBound >= 0 && p.seqLenQ >= 512)
+        {
+            return ForwardPreference::General;
+        }
+        if(unmasked && (group == 1 || group == 4 || group == 8) && p.seqLenQ >= 512)
+        {
+            return ForwardPreference::Prefill;
+        }
+        return ForwardPreference::Unchanged;
+    }
+
+    if(p.headDim != 128 || p.headDimV != 128
+       || (group != 1 && group != 4 && group != 8 && group != 16))
     {
         return ForwardPreference::Unchanged;
     }
-    if(unmasked && p.seqLenQ >= 1024 && p.seqLenKv >= 1024)
+    if(group == 16)
     {
-        return ForwardPreference::Prefill;
+        return (anyMask && p.dataType == fb::DataType::BFLOAT16 && binding.sink == NO_SINK
+                && p.seqLenQ >= 512)
+                   ? ForwardPreference::Prefill
+                   : ForwardPreference::Unchanged;
     }
-    if(unmasked && group == 1 && p.seqLenQ <= 128 && p.seqLenKv <= 256
-       && p.batch * p.numHeads >= 256)
+    if(unmasked)
     {
-        return ForwardPreference::General;
-    }
-    if(!masked)
-    {
-        return ForwardPreference::Unchanged;
-    }
-    if(binding.alignBottomRight == 0 && p.seqLenQ <= 128)
-    {
-        return ForwardPreference::Prefill;
+        return p.seqLenQ >= 512 ? ForwardPreference::Prefill : ForwardPreference::Unchanged;
     }
     if(p.seqLenQ < 256)
     {
@@ -301,8 +352,8 @@ ForwardPreference
     }
     // Short top-left prefixes and high-grid, medium MHA favor the smaller
     // general workgroups; the prefill tile wins with enough keys to pipeline.
-    if((binding.alignBottomRight == 0 && p.seqLenQ <= 256 && p.seqLenKv >= 4096)
-       || (group == 1 && p.seqLenQ == p.seqLenKv
+    if((masked && binding.alignBottomRight == 0 && p.seqLenQ <= 256 && p.seqLenKv >= 4096)
+       || (masked && group == 1 && p.seqLenQ == p.seqLenKv
            && ((p.numHeads >= 40 && p.seqLenQ >= 1024 && p.seqLenQ <= 2048)
                || (p.dataType == fb::DataType::HALF && p.seqLenQ <= 512))))
     {
@@ -428,26 +479,8 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
             prefer(split, other);
         }
 #ifdef HIPDNN_ENGINE_FLYDSL
-        if(available(fwd) != ids.end() && available(prefill) != ids.end()
-           && ingestor::shouldPreferWideTransportGfx1250(context,
-                                                         ingestor::discoverDescriptorSets()))
-        {
-            prefer(fwd, prefill);
-            prefer(fwd, aot);
-        }
-        else if(available(prefill) != ids.end()
-                && (ingestor::shouldPreferDenseGfx1250Prefill(context)
-                    || ingestor::shouldPreferCarryZeroGfx1250Prefill(
-                        context, ingestor::discoverDescriptorSets())))
-        {
-            prefer(prefill, fwd);
-            prefer(prefill, aot);
-        }
-        else if(available(prefill) != ids.end()
-                && ingestor::shouldPreferAlignedGfx1250Prefill(context))
-        {
-            // Applicability alone may have come from the generic prefill objects.
-            static const bool hasAligned = [] {
+        const auto hasAlignedPrefill = [] {
+            static const bool s_hasAligned = [] {
                 for(const auto& set : ingestor::discoverDescriptorSets())
                 {
                     if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250_prefill")
@@ -470,11 +503,25 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
                 }
                 return false;
             }();
-            if(hasAligned)
-            {
-                prefer(prefill, fwd);
-                prefer(prefill, aot);
-            }
+            return s_hasAligned;
+        };
+        if(available(prefill) != ids.end()
+           && (ingestor::shouldPreferDenseGfx1250Prefill(context)
+               || ingestor::shouldPreferCarryZeroGfx1250Prefill(
+                   context, ingestor::discoverDescriptorSets())
+               || (!isLongD256Bf16Causal(context)
+                   && ingestor::shouldPreferAlignedGfx1250Prefill(context)
+                   && hasAlignedPrefill())))
+        {
+            prefer(prefill, fwd);
+            prefer(prefill, aot);
+        }
+        else if(available(fwd) != ids.end() && available(prefill) != ids.end()
+                && ingestor::shouldPreferWideTransportGfx1250(
+                    context, ingestor::discoverDescriptorSets()))
+        {
+            prefer(fwd, prefill);
+            prefer(fwd, aot);
         }
         else
         {
@@ -493,9 +540,12 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
                 break;
             }
         }
-        for(const auto other : {split, fwd, prefill, aot})
+        if(available(flyDecode) != ids.end() && shouldPreferGfx1250Decode(context))
         {
-            prefer(flyDecode, other);
+            for(const auto other : {split, fwd, prefill, aot})
+            {
+                prefer(flyDecode, other);
+            }
         }
 #endif
         for(const auto other : {flyDecode, split, fwd, prefill, aot})

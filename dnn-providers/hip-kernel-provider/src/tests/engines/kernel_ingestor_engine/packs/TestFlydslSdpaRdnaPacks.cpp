@@ -733,9 +733,12 @@ const std::vector<SdpaMask> CAUSAL_OR_NOT = {SdpaMask::NONE, SdpaMask::TOP_LEFT_
 const SweepAxes RDNA_AXES{{{256, 256}}, {2}, CAUSAL_OR_NOT, {0, 1, 2}};
 const SweepAxes AIW_AXES{{{256, 256}, {256, 252}}, {2}, CAUSAL_OR_NOT, {0, 1, 2, 3, 4}};
 const SweepAxes DECODE_AXES{DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}};
-// The concrete objects require baked scale and a KV length of at least 512.
-const SweepAxes GFX1250_DECODE_AXES{
-    {{1, 512}, {1, 32768}, {4, 512}}, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}, SdpaScale::VALUE};
+// The concrete objects require baked scale, 1 <= Sq <= 16, and Skv >= 64.
+const SweepAxes GFX1250_DECODE_AXES{{{1, 64}, {1, 101}, {1, 512}, {1, 32768}, {16, 256}},
+                                    {2, 8},
+                                    CAUSAL_OR_NOT,
+                                    {0, 1, 2},
+                                    SdpaScale::VALUE};
 
 /// The knob census of the three engines of the RDNA kernel family, which share one graph builder:
 /// per arch, the candidates of every graph of the set have distinct knob tuples, as the plan
