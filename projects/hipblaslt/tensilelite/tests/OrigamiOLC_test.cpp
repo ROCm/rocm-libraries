@@ -481,6 +481,45 @@ TEST(OrigamiOLCRow, FindTopSolutionsReRanksWithTheModel)
 }
 #endif // TENSILE_MSGPACK
 
+// The logic files the library check and the manifest read are found in every format a build
+// writes: .dat, .dat.zlib and, with HIPBLASLT_ENABLE_YAML, .yaml. A stem is listed once, the lazy
+// master and other classes and architectures are left out. Only names are read here.
+TEST(OrigamiOLCLibrary, LibraryFilesInEveryFormat)
+{
+    const fs::path  dir = fs::temp_directory_path() / "origami-olc-library-files-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    ASSERT_TRUE(fs::create_directories(dir));
+    const std::string bb = "TensileLibrary_BB_BB_HA_Bias_SAV_UA_Type_BB_HPA_Contraction_l_";
+    for(auto const* name : {"Alik_Bljk_Cijk_Dijk_gfx950.yaml",
+                            "Ailk_Bljk_Cijk_Dijk_gfx950.dat",
+                            "Ailk_Bjlk_Cijk_Dijk_gfx950.dat.zlib",
+                            "Alik_Bjlk_Cijk_Dijk_gfx950.dat",
+                            "Alik_Bjlk_Cijk_Dijk_gfx950.yaml",
+                            "Alik_Bljk_Cijk_Dijk_gfx1250.yaml",
+                            "Alik_Bljk_Cijk_Dijk_gfx950.txt"})
+        std::ofstream(dir / (bb + name)).put('\n');
+    for(auto const* name : {"TensileLibrary_lazy_gfx950.yaml",
+                            "TensileLibrary_SS_SS_HA_Bias_SAV_UA_Type_SS_HPA_Contraction_l_Alik_"
+                            "Bljk_Cijk_Dijk_gfx950.yaml",
+                            "origami_nn_index"})
+        std::ofstream(dir / name).put('\n');
+
+    std::vector<std::string> files;
+    std::string              error;
+    ASSERT_TRUE(TensileLite::OrigamiOLC::libraryFiles(dir.string(), "gfx950", "bf16", files, error))
+        << error;
+    EXPECT_EQ(files,
+              (std::vector<std::string>{bb + "Ailk_Bjlk_Cijk_Dijk_gfx950.dat.zlib",
+                                        bb + "Ailk_Bljk_Cijk_Dijk_gfx950.dat",
+                                        bb + "Alik_Bjlk_Cijk_Dijk_gfx950.dat",
+                                        bb + "Alik_Bljk_Cijk_Dijk_gfx950.yaml"}));
+
+    EXPECT_FALSE(TensileLite::OrigamiOLC::libraryFiles(
+        dir.string(), "gfx950", "no-such-class", files, error));
+    fs::remove_all(dir, ec);
+}
+
 // Every shipped OLC model (shared/origami/data/nn/olc/<arch>/*.orr; installed tests:
 // the copies next to the library) must load the way hipBLASLt loads it with
 // HIPBLASLT_ORIGAMI_OLC=1 (OrigamiOLC::loadForLogic): this build's feature schema, and the

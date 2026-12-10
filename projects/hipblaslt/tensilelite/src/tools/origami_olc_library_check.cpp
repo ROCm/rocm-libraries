@@ -72,7 +72,8 @@ int main(int argc, char** argv)
             // The model ranks the rows origami_nn_index maps to it.
             for(auto& row : rows)
             {
-                const std::string stem = row.name.substr(0, row.name.find(".dat"));
+                // The logic stem, as the deserializer takes it: the name up to the first '.'.
+                const std::string stem = row.name.substr(0, row.name.find('.'));
                 const fs::path    mapped
                     = nn::index_weights_path(stem, nn::backend_id_t::olc_v1, dir.string());
                 row.ranked = mapped.filename() == path.filename();

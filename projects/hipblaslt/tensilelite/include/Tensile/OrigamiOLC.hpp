@@ -98,11 +98,23 @@ namespace TensileLite
                                loadForLogic(std::string const& logicStem, std::string const& libdir);
 
         /**
+         * The logic files of libdir for a dtype class, in name order: the files
+         * TensileLibrary_<BB|SS|F8F8>_*<arch>* (not the lazy master) in a format a build writes,
+         * .dat, .dat.zlib or .yaml (HIPBLASLT_ENABLE_YAML). The logic stem of a file is its name
+         * up to the first '.', as the deserializer takes it; a stem is listed once.
+         * @return false with @p error set if the class is unknown or libdir cannot be listed.
+         */
+        TENSILELITEHOST_EXPORT bool libraryFiles(std::string const&        libdir,
+                                                 std::string const&        arch,
+                                                 std::string const&        dtype,
+                                                 std::vector<std::string>& out,
+                                                 std::string&              error);
+
+        /**
          * Canonical manifest of the PredictionMatching rows of libdir for a dtype class: the
-         * files TensileLibrary_<BB|SS|F8F8>_*<arch>*.dat[.zlib] (not the lazy master), loaded with
-         * the regular deserializer; their prediction rows' kernels whose problem type is in the
-         * class, as origami::nn::olc::canonical_manifest. The model exporter's library check
-         * reads the same files and rows.
+         * files of libraryFiles, loaded with the regular deserializer; their prediction rows'
+         * kernels whose problem type is in the class, as origami::nn::olc::canonical_manifest.
+         * The model exporter's library check reads the same files and rows.
          * @return false with @p error set if a file cannot be read or nothing is found.
          */
         TENSILELITEHOST_EXPORT bool

@@ -205,6 +205,56 @@ namespace TensileLite
             return true;
         }
 
+        bool libraryFiles(std::string const&        libdir,
+                          std::string const&        arch,
+                          std::string const&        dtype,
+                          std::vector<std::string>& out,
+                          std::string&              error)
+        {
+            namespace fs      = std::filesystem;
+            char const* token = fileToken(dtype);
+            if(token == nullptr)
+            {
+                error = "unknown dtype class " + dtype;
+                return false;
+            }
+            // Logic stem -> file. A stem has one file per build (.dat, .dat.zlib or .yaml); if a
+            // directory holds more, the first in name order is read (.dat before .yaml).
+            std::map<std::string, std::string> byStem;
+            std::error_code                    ec;
+            for(fs::directory_iterator it(libdir, ec), end; !ec && it != end; it.increment(ec))
+            {
+                if(!it->is_regular_file(ec))
+                    continue;
+                const std::string name   = it->path().filename().string();
+                const auto        period = name.find('.');
+                if(period == std::string::npos)
+                    continue;
+                const std::string stem      = name.substr(0, period);
+                const std::string extension = name.substr(period);
+                if(extension != ".dat" && extension != ".dat.zlib" && extension != ".yaml")
+                    continue;
+                if(stem.rfind("TensileLibrary_", 0) != 0 || stem.find(arch) == std::string::npos
+                   || stem.find("_lazy_") != std::string::npos)
+                    continue;
+                const auto start = std::string("TensileLibrary_").size();
+                if(stem.substr(start, stem.find('_', start) - start) != token)
+                    continue;
+                auto found = byStem.try_emplace(stem, name).first;
+                if(name < found->second)
+                    found->second = name;
+            }
+            if(ec)
+            {
+                error = "cannot list " + libdir + ": " + ec.message();
+                return false;
+            }
+            out.clear();
+            for(auto const& file : byStem)
+                out.push_back(file.second);
+            return true;
+        }
+
         bool libraryRows(std::string const&                            libdir,
                          std::string const&                            arch,
                          std::string const&                            dtype,
@@ -212,37 +262,10 @@ namespace TensileLite
                          std::string&                                  error)
         {
             namespace olc = origami::nn::olc;
-            namespace fs = std::filesystem;
-            char const* token = fileToken(dtype);
-            if(token == nullptr)
-            {
-                error = "unknown dtype class " + dtype;
-                return false;
-            }
+            namespace fs  = std::filesystem;
             std::vector<std::string> files;
-            std::error_code          ec;
-            for(fs::directory_iterator it(libdir, ec), end; !ec && it != end; it.increment(ec))
-            {
-                if(!it->is_regular_file(ec))
-                    continue;
-                const std::string name = it->path().filename().string();
-                const bool dat = name.size() > 4
-                                 && (name.compare(name.size() - 4, 4, ".dat") == 0
-                                     || (name.size() > 9
-                                         && name.compare(name.size() - 9, 9, ".dat.zlib") == 0));
-                if(name.rfind("TensileLibrary_", 0) != 0 || name.find(arch) == std::string::npos
-                   || name.find("_lazy_") != std::string::npos || !dat)
-                    continue;
-                const auto start = std::string("TensileLibrary_").size();
-                if(name.substr(start, name.find('_', start) - start) == token)
-                    files.push_back(name);
-            }
-            if(ec)
-            {
-                error = "cannot list " + libdir + ": " + ec.message();
+            if(!libraryFiles(libdir, arch, dtype, files, error))
                 return false;
-            }
-            std::sort(files.begin(), files.end());
 
             // Files load on a few threads; each observes the rows it deserializes on its own
             // thread (the observer is thread-local). Every loaded file is alive until its rows
