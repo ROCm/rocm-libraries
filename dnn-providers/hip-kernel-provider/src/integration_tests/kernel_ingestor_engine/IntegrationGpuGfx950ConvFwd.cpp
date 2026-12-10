@@ -15,7 +15,9 @@
 #include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -205,6 +207,40 @@ protected:
     int64_t engineId() const
     {
         return hipdnn_data_sdk::utilities::engineNameToId(engineName());
+    }
+
+    /// Builds @p graph's plan for this engine with @p knobs. Returns the error text of the
+    /// first failing stage, empty on success; it never asserts, so a worker thread can use it.
+    std::string tryBuild(Graph& graph, const std::vector<KnobSetting>& knobs)
+    {
+        auto result = graph.build_operation_graph(_handle);
+        if(result.code != ErrorCode::OK)
+        {
+            return "build_operation_graph: " + result.err_msg;
+        }
+        // Hard selection: a preferred-engine hint can fall back silently to another provider.
+        result = graph.create_execution_plan_ext(engineId(), knobs);
+        if(result.code != ErrorCode::OK)
+        {
+            return "create_execution_plan_ext: " + result.err_msg;
+        }
+        result = graph.check_support();
+        if(result.code != ErrorCode::OK)
+        {
+            return "check_support: " + result.err_msg;
+        }
+        result = graph.build_plans();
+        if(result.code != ErrorCode::OK)
+        {
+            return "build_plans: " + result.err_msg;
+        }
+        int64_t selected = 0;
+        result = graph.get_execution_plan_engine_id(selected);
+        if(result.code != ErrorCode::OK || selected != engineId())
+        {
+            return std::string("the plan's engine is not ") + engineName();
+        }
+        return {};
     }
 
     void buildAndCompile(Graph& graph, const std::vector<KnobSetting>& knobs)
@@ -1028,6 +1064,66 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
         << recorder.getRecordedLogsAsString();
     EXPECT_FALSE(recorder.hasLogContaining("will benchmark"));
     ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*recreated, variant.dtype, 73));
+}
+
+// Building and destroying a plan must make no device call that a stream capture in another
+// thread rejects (hipMalloc, hipFree, a blocking copy): PyTorch captures in global mode, and
+// such a call invalidates that capture. Each family is built once beforehand without a
+// capture, as a control, so a failure inside the capture is the capture's.
+TEST_F(IntegrationGpuGfx950ConvFwdAot, BuildingAPlanKeepsAnotherThreadsCaptureValid)
+{
+    struct Case
+    {
+        ConvProblem problem;
+        int64_t family;
+    };
+    const std::vector<Case> cases{
+        {{2, 64, 128, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1}, IMPLICIT_GEMM_FAMILY},
+        {{2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}, DIRECT_DEPTHWISE_FAMILY},
+    };
+    const auto knobsOf = [](int64_t family) {
+        return std::vector<KnobSetting>{kernelFamilyKnob(family), disableBenchmarkingKnob()};
+    };
+    for(const auto& item : cases)
+    {
+        const auto control = buildConvGraph(DataType::HALF, item.problem);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*control, knobsOf(item.family)));
+    }
+
+    hipStream_t captured = nullptr;
+    ASSERT_EQ(hipStreamCreateWithFlags(&captured, hipStreamNonBlocking), hipSuccess);
+    const std::unique_ptr<std::remove_pointer_t<hipStream_t>, hipError_t (*)(hipStream_t)>
+        capturedOwner(captured, hipStreamDestroy);
+    ASSERT_EQ(hipStreamBeginCapture(captured, hipStreamCaptureModeGlobal), hipSuccess);
+    std::string buildError;
+    std::thread builder([&] {
+        // HIP's current device is per thread.
+        if(hipSetDevice(_deviceId) != hipSuccess)
+        {
+            buildError = "hipSetDevice failed on the building thread";
+            return;
+        }
+        for(const auto& item : cases)
+        {
+            const auto graph = buildConvGraph(DataType::HALF, item.problem);
+            buildError = tryBuild(*graph, knobsOf(item.family));
+            if(!buildError.empty())
+            {
+                return;
+            }
+        }
+    });
+    builder.join();
+    hipGraph_t graph = nullptr;
+    const auto ended = hipStreamEndCapture(captured, &graph);
+    if(graph != nullptr)
+    {
+        EXPECT_EQ(hipGraphDestroy(graph), hipSuccess);
+    }
+    EXPECT_TRUE(buildError.empty()) << buildError;
+    EXPECT_EQ(ended, hipSuccess) << "building or destroying the plan on another thread "
+                                    "invalidated the capture: "
+                                 << hipGetErrorString(ended);
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
