@@ -948,7 +948,7 @@ class LocalReadMFMA(LocalRead):
         tc = tP["tensorChar"]
         note_local_read(writer, tc)
 
-        isgfx950 = kernel["ISA"][:2] == (9, 5)
+        isgfx950 = writer.states.archCaps["HasUnpackedMXScale"]
         isgfx950mx = isgfx950 and ("MXS" in tc)
 
         if tP.get("isSwizzledTDM"):
