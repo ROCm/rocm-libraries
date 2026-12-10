@@ -3,6 +3,7 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HKP_TEST_GFX950_CONV_WGRAD_AOT)
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -211,7 +212,7 @@ protected:
         int64_t workspaceSize = 0;
         auto result = graph.get_workspace_size(workspaceSize);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        hipdnn_data_sdk::utilities::Workspace workspace(static_cast<size_t>(workspaceSize));
+        const hipdnn_data_sdk::utilities::Workspace workspace(static_cast<size_t>(workspaceSize));
 
         run.gpuBundle.sentinelFillOutputTensors();
         auto variantPack = run.gpuBundle.toDeviceVariantPack();
@@ -236,7 +237,7 @@ protected:
             ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
             for(const auto& output : run.outputs)
             {
-                auto& gpuTensor = run.gpuBundle.tensors.at(output.uid);
+                const auto& gpuTensor = run.gpuBundle.tensors.at(output.uid);
                 gpuTensor->markDeviceModified();
                 EXPECT_TRUE(
                     output.validator->allClose(*run.cpuBundle.tensors.at(output.uid), *gpuTensor))
@@ -251,7 +252,7 @@ protected:
 TEST_P(IntegrationGpuGfx950ConvWgrad, DenseImplicitGemmSingleStageMatchesCpuReference)
 {
     const WgradProblem problem;
-    auto graph = buildWgradGraph(DataType::HALF, problem);
+    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // split_k=1 pins the plain write-once epilogue, so this case proves the implicit-GEMM
     // kernel itself, independent of the atomic/reduce machinery the other two cases cover.
     const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
@@ -278,7 +279,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, DepthwiseFoldedDirectMatchesCpuReference)
     problem.strideW = 2;
     problem.padH = 1;
     problem.padW = 1;
-    auto graph = buildWgradGraph(DataType::HALF, problem);
+    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // Every direct family admissible for a depthwise (cpg=kpg=1) shape other than
     // direct_wgrad_tiled (which needs cpg a multiple of 8, impossible at cpg=1) is a folded
     // variant (isFoldedVariant): it stores one partial slot per partition into a scratch
@@ -296,7 +297,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, DepthwiseFoldedDirectMatchesCpuReference)
 TEST_P(IntegrationGpuGfx950ConvWgrad, TwoStageReduceMatchesCpuReferenceOverAPoisonedWorkspace)
 {
     const WgradProblem problem;
-    auto graph = buildWgradGraph(DataType::HALF, problem);
+    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // two_stage=1: an f32-atomic-add implicit-GEMM kernel accumulates partials into the
     // scratch workspace (which SetUp's prepareWorkspace() poisons beforehand), then
     // direct_wgrad_reduce folds the ws_replicas slabs and casts the result into dW. This is
@@ -317,7 +318,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedImplicitGemmMatchesCpuReference)
     problem.c = 64;
     problem.k = 64;
     problem.groups = 4;
-    auto graph = buildWgradGraph(DataType::HALF, problem);
+    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // A grouped (cpg=kpg=16) shape on the single-stage implicit-GEMM kernel: proves the
     // per-group offsets of implicitGemmKernargs, which the dense cases leave at zero.
     const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
@@ -334,7 +335,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, AtomicEpilogueInstanceAtDegreeOneOverwrite
     WgradProblem problem;
     problem.c = 256;
     problem.k = 256;
-    auto graph = buildWgradGraph(DataType::HALF, problem);
+    const auto graph = buildWgradGraph(DataType::HALF, problem);
     // split_k=2 pins a catalog row compiled with the atomic epilogue. On this shape (a short
     // N*Ho*Wo reduction into a wide dW) the split-K resolver launches it at degree 1 for
     // every catalog tile, so the kernel atomic-adds a single pass into dW. dW starts out
@@ -366,12 +367,13 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
     depthwise.wi = 16;
     depthwise.strideH = 2;
     depthwise.strideW = 2;
-    const struct
+    struct Case
     {
         const char* name;
         WgradProblem problem;
         std::vector<KnobSetting> knobs;
-    } cases[] = {
+    };
+    const std::array<Case, 3> cases{{
         {"atomic epilogue",
          wide,
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
@@ -382,12 +384,12 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
           KnobSetting(TWO_STAGE_KNOB, int64_t{1})}},
         {"folded direct", depthwise, {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)}},
-    };
+    }};
     unsigned int seed = 5;
     for(const auto& testCase : cases)
     {
         SCOPED_TRACE(testCase.name);
-        auto graph = buildWgradGraph(DataType::HALF, testCase.problem);
+        const auto graph = buildWgradGraph(DataType::HALF, testCase.problem);
         ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), testCase.knobs));
         GraphVerificationContext context(*graph);
         registerValidatorsForOutputs(context, testCase.problem.termCount());
