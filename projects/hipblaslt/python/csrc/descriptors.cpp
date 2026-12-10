@@ -15,6 +15,7 @@
 #include <nanobind/stl/string.h>
 
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cstring>
 #include <limits>
@@ -37,10 +38,21 @@ namespace hipblaslt_py
                                  "process without one");
     }
 
+    namespace
+    {
+        std::atomic<int> live_handles{0};
+    }
+
+    int Handle::live()
+    {
+        return live_handles;
+    }
+
     Handle::Handle()
     {
         require_device();
         HIPBLASLT_CHECK(hipblasLtCreate(&h_));
+        ++live_handles;
 
         // The loaded-version check needs a handle, so the first one in the process runs it
         // (hipblaslt._loader.check_loaded_version); import never creates one.
@@ -73,6 +85,7 @@ namespace hipblaslt_py
         {
             hipblasLtDestroy(h_);
             h_ = nullptr;
+            --live_handles;
         }
     }
 
@@ -508,6 +521,9 @@ void init_descriptors(nb::module_& m)
         .def(
             "__enter__", [](Handle& self) -> Handle& { return self; }, nb::rv_policy::reference)
         .def("__exit__", [](Handle& self, nb::args) { self.close(); });
+    m.def("_live_handles",
+          &Handle::live,
+          "Test hook: how many Handles are open, counting ones a failed constructor created.");
 
     auto desc
         = nb::class_<MatmulDesc>(m, "MatmulDesc", "A matmul descriptor (hipblasLtMatmulDesc_t).")
