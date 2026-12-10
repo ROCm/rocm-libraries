@@ -41,7 +41,7 @@ _CONFIGS = {
 }
 
 
-def _emit(ptOver, mi, depthU, extra):
+def _emit(ptOver, mi, depthU, extra, validOnly=False):
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.Common.Capabilities import makeIsaInfoMap
     from tensilelite.Toolchain.Assembly import makeAssemblyToolchain
@@ -84,6 +84,8 @@ def _emit(ptOver, mi, depthU, extra):
     params.update(matrixInstructionToMIParameters(
         mi, isa, 64, pt, params["WorkGroup"], iim))
     sol = Solution(params, False, True, False, asm, iim)
+    if validOnly:
+        return sol.get("Valid")
     assert sol.get("Valid"), "subtile solution did not validate"
 
     from tensilelite.create_library.run import (
@@ -207,3 +209,13 @@ def test_kernel_without_gradient_bias_is_untouched():
                 [16, 16, 128, 1, 1, 4, 4, 2, 2], 256, {})
     assert "subtile_skip_bias" not in src
     assert "store Bias" not in src
+
+
+@pytest.mark.parametrize("src,valid", [("A", False), ("B", False), ("D", True)])
+def test_gradient_bias_from_a_or_b_is_refused(src, valid):
+    """The subtile loops have no sum of A or B: such a solution must not validate.
+
+    It used to validate and fail in generation (KeyError in SumUnroll.storeSumLDS).
+    """
+    pt = dict(_GRADIENT, DestDataType="s", BiasSrc=src)
+    assert bool(_emit(pt, [16, 16, 128, 1, 1, 4, 4, 2, 2], 256, {}, validOnly=True)) == valid

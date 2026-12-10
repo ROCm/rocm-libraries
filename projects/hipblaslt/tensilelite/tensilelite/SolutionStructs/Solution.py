@@ -1841,6 +1841,12 @@ class Solution(collections.abc.Mapping):
         state["InternalSupportParams"]["SupportUserGSU"] = False
       if state["DebugStreamK"] != 0:
         reject(state, printRejectionReason, "UseSubtileImpl=1 does not support DebugStreamK (must be 0)")
+      if state["ProblemType"]["Gradient"] and state["ProblemType"]["UseBias"] \
+          and state["ProblemType"]["BiasSrc"] in ("A", "B"):
+        # The subtile loops do not accumulate the sums of A or B (SumUnroll is neither
+        # initialised nor called there); the post-loop store would fail in generation.
+        reject(state, printRejectionReason,
+               "UseSubtileImpl=1 does not support a gradient bias from A or B (BiasSrc %s)" % state["ProblemType"]["BiasSrc"])
       if state["PrefetchAcrossPersistent"]:
         if state["ISA"] != (9, 5, 0):
           reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent is currently audited only for gfx950")
