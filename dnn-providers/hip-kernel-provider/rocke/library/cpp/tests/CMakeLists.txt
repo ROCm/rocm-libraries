@@ -148,3 +148,22 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
 # test above). The labeler only reaches tests add_test()'d in the calling
 # directory, so platform/tests' own include does not cover them.
 include("${rocke_SOURCE_DIR}/tests/cmake/TestCategoryLabels.cmake")
+
+# The C++ validators of the gfx950 native-NCHW families (dense fwd / dgrad /
+# wgrad, depthwise, patch) and the layout of their public specs: these
+# families have no pybind binding, so their refusal texts are pinned to
+# Python's here.
+add_executable(rocke_conv_direct_nchw_host conv_direct_nchw_host.cpp)
+target_link_libraries(rocke_conv_direct_nchw_host PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_conv_direct_nchw_host PRIVATE m)
+endif()
+add_test(NAME rocke_conv_direct_nchw_host COMMAND rocke_conv_direct_nchw_host)
+set_tests_properties(rocke_conv_direct_nchw_host PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_conv_direct_nchw_host)
+set_target_properties(rocke_conv_direct_nchw_host
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_conv_direct_nchw_host
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_conv_direct_nchw_host)
