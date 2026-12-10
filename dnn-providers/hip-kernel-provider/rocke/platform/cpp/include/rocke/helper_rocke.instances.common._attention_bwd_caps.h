@@ -239,9 +239,11 @@ inline std::string py_repr(const std::string& s)
 {
     return py_repr(s.c_str());
 }
-/* repr() of a tuple of str / int ("('a',)" for one element). */
+/* repr() of a tuple of str / int ("('a',)" for one element); the int form is
+ * the core's rocke_i_int_tuple_repr. */
 std::string py_tuple(const std::vector<std::string>& items);
 std::string py_tuple(const std::vector<int>& items);
+std::string py_tuple(const char* const* items, int count);
 /* repr() of a list of int. */
 std::string py_list(const std::vector<int>& items);
 /* Python's a // b, a % b and helpers.spec.ceil_div on host ints. The

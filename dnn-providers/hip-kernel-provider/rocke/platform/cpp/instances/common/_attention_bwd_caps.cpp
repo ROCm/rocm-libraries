@@ -122,9 +122,17 @@ long long py_ceil_div(long long a, long long b)
 
 std::string py_tuple(const std::vector<int>& items)
 {
+    const int count = (int)items.size();
+    std::string out(rocke_i_int_tuple_repr(items.data(), count, NULL, 0) + 1, '\0');
+    out.resize(rocke_i_int_tuple_repr(items.data(), count, &out[0], out.size()));
+    return out;
+}
+
+std::string py_tuple(const char* const* items, int count)
+{
     std::vector<std::string> r;
-    for(int v : items)
-        r.push_back(std::to_string(v));
+    for(int i = 0; i < count; ++i)
+        r.push_back(py_repr(items[i])); /* NULL is None, as py_repr(const char*) has it */
     return join_tuple(r);
 }
 

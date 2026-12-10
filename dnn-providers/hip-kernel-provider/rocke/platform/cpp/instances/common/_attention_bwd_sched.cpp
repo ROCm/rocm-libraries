@@ -144,12 +144,7 @@ bool in_iglp(const char* s)
 template <size_t N>
 std::string tuple_repr(const char* const (&set)[N])
 {
-    return py_tuple(Strs(set, set + N));
-}
-
-std::string tuple_repr_n(const char* const* set, int n)
-{
-    return py_tuple(Strs(set, set + n));
+    return py_tuple(set, (int)N);
 }
 
 std::string grid_repr(const int g[2])
@@ -625,12 +620,12 @@ void post_init(Table& t)
     const long long d = t.head_size, m0 = t.k_m0, n0 = t.k_n0, k4 = t.k_k4;
     if(!in_scheds(t.sched))
         throw ckc::ValueError("unknown sched " + py_repr(t.sched) + "; expected one of "
-                              + tuple_repr_n(ROCKE_ATTN_BWD_SCHEDS, ROCKE_ATTN_BWD_N_SCHEDS));
+                              + py_tuple(ROCKE_ATTN_BWD_SCHEDS, ROCKE_ATTN_BWD_N_SCHEDS));
     if(t.setprio && !in_table(t.sched))
         throw ckc::ValueError("setprio is legal only inside a stage table");
     if(!in_n(ROCKE_ATTN_BWD_PIPELINES, ROCKE_ATTN_BWD_N_PIPELINES, t.pipeline))
         throw ckc::ValueError("pipeline must be one of "
-                              + tuple_repr_n(ROCKE_ATTN_BWD_PIPELINES, ROCKE_ATTN_BWD_N_PIPELINES));
+                              + py_tuple(ROCKE_ATTN_BWD_PIPELINES, ROCKE_ATTN_BWD_N_PIPELINES));
     check_staging(t);
     if(!(eq(t.stats_load, "at_use") || eq(t.stats_load, "step_top")))
         throw ckc::ValueError("stats_load must be 'at_use' or 'step_top'");
@@ -657,7 +652,7 @@ void post_init(Table& t)
     if(!in_n(ROCKE_ATTN_BWD_SCHED_G4_SLICINGS, ROCKE_ATTN_BWD_SCHED_N_G4_SLICINGS, t.g4_slicing))
         throw ckc::ValueError(
             "g4_slicing must be one of "
-            + tuple_repr_n(ROCKE_ATTN_BWD_SCHED_G4_SLICINGS, ROCKE_ATTN_BWD_SCHED_N_G4_SLICINGS));
+            + py_tuple(ROCKE_ATTN_BWD_SCHED_G4_SLICINGS, ROCKE_ATTN_BWD_SCHED_N_G4_SLICINGS));
     if((long long)g4r * g4c != w)
         throw ckc::ValueError("warp grid G4 " + grid_repr(t.grid_g4) + " does not hold "
                               + std::to_string(w) + " waves");
@@ -1552,7 +1547,7 @@ void dq_post_init(const DqTable& t)
 {
     if(!in_n(ROCKE_ATTN_BWD_DQ_SCHEDS, ROCKE_ATTN_BWD_N_DQ_SCHEDS, t.sched))
         throw ckc::ValueError("dq sched " + py_repr(t.sched) + " not in "
-                              + tuple_repr_n(ROCKE_ATTN_BWD_DQ_SCHEDS, ROCKE_ATTN_BWD_N_DQ_SCHEDS));
+                              + py_tuple(ROCKE_ATTN_BWD_DQ_SCHEDS, ROCKE_ATTN_BWD_N_DQ_SCHEDS));
     if(!in(DQ_TRANSPOSE_SOURCES, t.transpose_source))
         throw ckc::ValueError("dQ transpose_source must be one of "
                               + tuple_repr(DQ_TRANSPOSE_SOURCES));
