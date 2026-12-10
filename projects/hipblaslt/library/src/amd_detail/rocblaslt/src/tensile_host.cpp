@@ -742,7 +742,7 @@ namespace
     }
 
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
-    // for A2AGemm rank j's B, except this rank's own entry, which is its gather
+    // for A2AGemm rank j's B, except this rank's own entry, which is its staging
     // buffer.
     std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD>
         fusedA2ABufferTable(const RocblasltFusionInfo&         info,
