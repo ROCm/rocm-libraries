@@ -4,10 +4,12 @@
 #
 # tests/parity/batchnorm2d_emit.py -- Python reference emitter for the
 # BatchNorm2D parity STRESS harness. Selects one of N configs by argv[1]
-# (the config index) and prints _native_lower(arch='gfx950') to stdout
+# (the config index) and prints _native_lower(arch=<the config's arch,
+# default gfx950>) to stdout
 # so it can be byte-compared with the C emitter batchnorm2d_emit.c.
 import sys
 
+from rocke.core.arch import ArchTarget
 from rocke.instances.common.batchnorm2d import (
     BatchNorm2DSpec,
     build_batchnorm2d,
@@ -22,7 +24,7 @@ from rocke.core.verify import verify
 
 
 # (n, c, h, w, block_size, vec, dtype, training, legacy_smv, channels_per_block,
-#  n_groups, fast_reduce[, dynamic[, out_dtype[, legacy_stat_form]]])
+#  n_groups, fast_reduce[, dynamic[, out_dtype[, legacy_stat_form[, arch]]]])
 #
 # legacy_smv: the former ``save_mean_invstd`` column. Saved statistics are now
 # runtime-optional outputs of every training kernel (null ``SavedMean`` skips
@@ -35,6 +37,10 @@ from rocke.core.verify import verify
 # ``inv_var`` flag, so the column no longer selects a different kernel: an index
 # that set it to ``inv_var`` builds the same kernel as its ``var_eps`` twin. It
 # is kept so every index keeps its row.
+#
+# ``arch`` (default gfx950) is the target the config is built for and lowered
+# to; the spec's wave_size is that target's, exactly as the dispatcher sets it,
+# so a wave32 config proves both engines build what the dispatcher picks there.
 CONFIGS = [
     # --- small single-pass, training ---
     (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, False),  # 0
@@ -46,7 +52,7 @@ CONFIGS = [
     # --- vec / block sweep ---
     (2, 8, 32, 32, 128, 4, "f16", True, False, 1, 1, False),  # 5
     (4, 4, 16, 16, 64, 4, "bf16", True, True, 1, 1, False),  # 6
-    (1, 16, 8, 8, 32, 2, "f16", True, False, 1, 1, False),  # 7  N=1 (single sample)
+    (1, 16, 8, 8, 64, 2, "f16", True, False, 1, 1, False),  # 7  N=1 (single sample)
     # --- fp16 alias ---
     (2, 8, 16, 16, 64, 2, "fp16", True, False, 1, 1, False),  # 8
     # --- two-pass path: elems_per_thread > 64 ---
@@ -261,7 +267,7 @@ CONFIGS = [
     ),  # 37 HW=49 tail + save mean/invstd
     (4, 4, 7, 7, 128, 2, "f16", True, False, 1, 2, True),  # 38 HW=49 tail + fast_reduce
     (4, 4, 7, 7, 256, 2, "bf16", True, False, 1, 4, False),  # 39 HW=49 tail, bf16
-    # --- dynamic (AOT-generic) variant: requires cpb==1, ng==1 ---
+    # --- dynamic (AOT-generic) variant, channels_per_block=1, n_groups=1 ---
     (
         2,
         8,
@@ -358,6 +364,102 @@ CONFIGS = [
         True,
         True,
     ),  # 49 cpb=2+ng=2, save_mv+fast_reduce
+    # --- wave32 targets: the arch-bound rules are checked against the build's
+    # arch, not a fixed gfx950 (a wave32 spec must build for RDNA) ---
+    (
+        2,
+        8,
+        14,
+        14,
+        256,
+        4,
+        "f16",
+        True,
+        False,
+        1,
+        1,
+        False,
+        False,
+        "",
+        "",
+        "gfx1100",
+    ),  # 50
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "f16",
+        True,
+        False,
+        1,
+        1,
+        True,
+        False,
+        "",
+        "",
+        "gfx1100",
+    ),  # 51 fast_reduce, 2 waves
+    (
+        2,
+        8,
+        16,
+        16,
+        64,
+        2,
+        "bf16",
+        True,
+        True,
+        1,
+        1,
+        True,
+        False,
+        "",
+        "",
+        "gfx1201",
+    ),  # 52 save mv + fast_reduce
+    (
+        2,
+        8,
+        14,
+        14,
+        256,
+        4,
+        "f16",
+        True,
+        False,
+        1,
+        1,
+        False,
+        True,
+        "",
+        "",
+        "gfx1100",
+    ),  # 53 dynamic
+    # --- channels_per_block > 1 with a multi-wave fast_reduce: the
+    # cross-warp LDS fold runs once per channel over the same slots, so the
+    # channel loop's barrier between them is in the compared IR ---
+    (2, 8, 16, 16, 256, 2, "f16", True, False, 2, 1, True),  # 54 4 waves
+    (
+        2,
+        8,
+        16,
+        16,
+        256,
+        2,
+        "f16",
+        True,
+        False,
+        2,
+        1,
+        True,
+        False,
+        "",
+        "",
+        "gfx1100",
+    ),  # 55
     # --- f32 data (static and dynamic) ---
     (
         2,
@@ -373,7 +475,7 @@ CONFIGS = [
         1,
         False,
         True,
-    ),  # 50 dynamic training, HW tail
+    ),  # 56 dynamic training, HW tail
     (
         1,
         16,
@@ -388,7 +490,7 @@ CONFIGS = [
         1,
         False,
         True,
-    ),  # 51 dynamic inference
+    ),  # 57 dynamic inference
     (
         2,
         8,
@@ -403,7 +505,7 @@ CONFIGS = [
         1,
         True,
         True,
-    ),  # 52 dynamic save_mv + fast_reduce
+    ),  # 58 dynamic save_mv + fast_reduce
     (
         4,
         8,
@@ -418,7 +520,7 @@ CONFIGS = [
         2,
         False,
         True,
-    ),  # 53 dynamic cpb=2+ng=2, save_mv
+    ),  # 59 dynamic cpb=2+ng=2, save_mv
     (
         2,
         8,
@@ -432,8 +534,8 @@ CONFIGS = [
         1,
         1,
         False,
-    ),  # 54 static training + save_mv
-    (2, 8, 16, 16, 64, 4, "f32", False, False, 1, 1, False),  # 55 static inference
+    ),  # 60 static training + save_mv
+    (2, 8, 16, 16, 64, 4, "f32", False, False, 1, 1, False),  # 61 static inference
     # --- dynamic, 16-bit, shipped vec=8 / block 512 class ---
     (
         2,
@@ -449,12 +551,12 @@ CONFIGS = [
         1,
         True,
         True,
-    ),  # 56 H*W < block*vec (zero-count threads)
+    ),  # 62 H*W < block*vec (zero-count threads)
     # --- mixed output dtype (f32 Y for f16 / bf16 X) and legacy_stat_form ---
-    (2, 8, 14, 14, 256, 4, "f16", True, False, 1, 1, False, True, "f32"),  # 57
-    (4, 4, 14, 14, 256, 2, "bf16", True, False, 1, 2, True, True, "f32"),  # 58 ng=2
-    (2, 8, 7, 7, 512, 8, "f16", True, False, 1, 1, True, True, "f32"),  # 59 v8 b512
-    (1, 16, 8, 8, 64, 2, "f16", False, False, 1, 1, False, True, "", "inv_var"),  # 60
+    (2, 8, 14, 14, 256, 4, "f16", True, False, 1, 1, False, True, "f32"),  # 63
+    (4, 4, 14, 14, 256, 2, "bf16", True, False, 1, 2, True, True, "f32"),  # 64 ng=2
+    (2, 8, 7, 7, 512, 8, "f16", True, False, 1, 1, True, True, "f32"),  # 65 v8 b512
+    (1, 16, 8, 8, 64, 2, "f16", False, False, 1, 1, False, True, "", "inv_var"),  # 66
     (
         1,
         16,
@@ -471,10 +573,10 @@ CONFIGS = [
         True,
         "f32",
         "inv_var",
-    ),  # 61
-    (1, 16, 8, 8, 64, 4, "f32", False, False, 1, 1, False, True, "", "inv_var"),  # 62
-    (4, 4, 16, 16, 256, 2, "f16", False, False, 1, 2, False, True, "f32"),  # 63 ng=2
-    (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, False, False, "f32"),  # 64 static
+    ),  # 67
+    (1, 16, 8, 8, 64, 4, "f32", False, False, 1, 1, False, True, "", "inv_var"),  # 68
+    (4, 4, 16, 16, 256, 2, "f16", False, False, 1, 2, False, True, "f32"),  # 69 ng=2
+    (2, 8, 16, 16, 64, 2, "f16", True, False, 1, 1, False, False, "f32"),  # 70 static
     (
         8,
         4,
@@ -490,9 +592,9 @@ CONFIGS = [
         False,
         False,
         "f32",
-    ),  # 65 two-pass
-    (4, 4, 7, 7, 256, 2, "f16", True, False, 1, 4, False, False, "f32"),  # 66 ng=4 tail
-    (2, 8, 16, 16, 64, 2, "f16", False, False, 1, 1, False, False, "", "inv_var"),  # 67
+    ),  # 71 two-pass
+    (4, 4, 7, 7, 256, 2, "f16", True, False, 1, 4, False, False, "f32"),  # 72 ng=4 tail
+    (2, 8, 16, 16, 64, 2, "f16", False, False, 1, 1, False, False, "", "inv_var"),  # 73
     (
         4,
         4,
@@ -509,8 +611,8 @@ CONFIGS = [
         False,
         "f32",
         "inv_var",
-    ),  # 68 static ng=2 inference, mixed + inv_var
-    (2, 8, 16, 16, 64, 4, "f32", False, False, 1, 1, False, False, "", "inv_var"),  # 69
+    ),  # 74 static ng=2 inference, mixed + inv_var
+    (2, 8, 16, 16, 64, 4, "f32", False, False, 1, 1, False, False, "", "inv_var"),  # 75
     (
         1,
         16,
@@ -526,8 +628,13 @@ CONFIGS = [
         False,
         False,
         "f32",
-    ),  # 70 HW tail
+    ),  # 76 HW tail
 ]
+
+
+def _arch(idx: int) -> str:
+    cfg = CONFIGS[idx]
+    return cfg[15] if len(cfg) > 15 and cfg[15] else "gfx950"
 
 
 def _spec(idx: int) -> BatchNorm2DSpec:
@@ -551,6 +658,7 @@ def _spec(idx: int) -> BatchNorm2DSpec:
         n_groups=ng,
         fast_reduce=fr,
         dynamic=dynamic,
+        wave_size=ArchTarget.from_gfx(_arch(idx)).wave_size,
     )
 
 
@@ -569,9 +677,10 @@ def main() -> int:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     spec = _spec(idx)
-    kernel = build_batchnorm2d(spec)
+    arch = _arch(idx)
+    kernel = build_batchnorm2d(spec, arch=arch)
     if mode == "ll":
-        text = _native_lower(kernel, arch="gfx950")
+        text = _native_lower(kernel, arch=arch)
         sys.stdout.write(text)
     elif mode == "ir":
         sys.stdout.write(serialize(kernel))

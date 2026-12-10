@@ -34,6 +34,9 @@ from rocke.runtime._norm_buffer import NormBuffer
 from rocke.runtime.hip_module import get_device_arch
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig, synchronize_and_release
 
+# Every test launches kernels: they run in the GPU entry (tests/pytest.ini).
+pytestmark = pytest.mark.gpu
+
 DTYPES = ("f16", "bf16", "f32")
 EPS = 1e-5
 MOMENTUM = 0.5  # large, so a missing Bessel correction shows in the running variance

@@ -66,12 +66,19 @@ from kernels.conv.engine_bridge import (
     lower_conv_implicit_gemm,
 )
 from rocke.core import backend as bk
+from rocke.tests.lanes import BUILD_VARIANT, skip_until_reason
 
 _HAS_ENGINE = importlib.util.find_spec("rocke_library_engine") is not None
 
 #: The refusal of groups * cpg = groups * kpg = 2^31 (channel_totals_reason).
 _TOTALS_2_31 = "groups * cpg = 2147483648 and groups * kpg = 2147483648 must fit in i32"
-_SKIP = "" if _HAS_ENGINE else "rocke_library_engine extension not importable"
+_SKIP = (
+    ""
+    if _HAS_ENGINE
+    else skip_until_reason(
+        BUILD_VARIANT, reason="rocke_library_engine extension not importable"
+    )
+)
 
 
 def _p4(dtype, N=2, H=13, W=17, groups=32, K=3):
@@ -235,6 +242,48 @@ class TestChannelTotals(unittest.TestCase):
                 # One channel fewer per group fits.
                 ok, why = valid(cls(problem=p(groups, ch - 1)), "gfx950")
                 self.assertNotEqual(why, _TOTALS_2_31)
+
+
+class TestDepthwiseSpatialRowTile(unittest.TestCase):
+    """The spatial depthwise validator refuses a negative block_h and a row
+    tile whose launch grid, ``N * ceil(Ho / block_h)`` along z, passes the
+    65535 cap; the host ctest ``conv_direct_dw_dgrad_host`` pins the C++
+    validator to the same reasons."""
+
+    def _spec(self, N, block_h):
+        p = _pg("fp16", N=N, H=64, W=64, groups=8, cpg=1, kpg=1)
+        return G.DirectDepthwiseSpatialSpec(problem=p, block_h=block_h)
+
+    def test_negative_block_h_refused(self):
+        spec = self._spec(2, -1)
+        self.assertEqual(
+            G.is_valid_depthwise_spatial_spec(spec, "gfx950"),
+            (False, "block_h must be >= 0 (got -1)"),
+        )
+        with self.assertRaisesRegex(ValueError, "block_h must be >= 0"):
+            spec.validate()
+
+    def test_grid_z_cap(self):
+        # Ho = 64: N=4096 with block_h 4 gives 65536 z blocks, block_h 8 32768.
+        for N, block_h, reason in (
+            (4096, 1, "grid z 262144 > 65535 (N * row tiles)"),
+            (4096, 4, "grid z 65536 > 65535 (N * row tiles)"),
+            (65536, 0, "grid z 65536 > 65535 (N * row tiles)"),
+        ):
+            with self.subTest(N=N, block_h=block_h):
+                self.assertEqual(
+                    G.is_valid_depthwise_spatial_spec(self._spec(N, block_h), "gfx950"),
+                    (False, reason),
+                )
+        for N, block_h in ((4096, 8), (65535, 0), (1023, 64)):
+            with self.subTest(N=N, block_h=block_h):
+                spec = self._spec(N, block_h)
+                self.assertEqual(
+                    G.is_valid_depthwise_spatial_spec(spec, "gfx950"), (True, "ok")
+                )
+                self.assertLessEqual(
+                    G.direct_launch_geometry(spec)[0][2], G.GRID_YZ_MAX
+                )
 
 
 class TestSpecToDict(unittest.TestCase):
@@ -655,17 +704,20 @@ class TestF32BuilderParity(unittest.TestCase):
                 self.assertTrue(msgs[1].endswith(msgs[0]), msgs)
 
 
-@unittest.skipIf(bool(_SKIP), _SKIP)
 class TestCppLowererOnF32Ir(unittest.TestCase):
     """The C++ lowerer is family-agnostic, so it must lower the Python-built
     fp32 / tf32 kernels to the same ``.ll`` as the Python lowerer -- the XF32
     MFMAs on gfx942, the BF16x3 split on gfx950 and the exact fp32 atoms.
     Each lowerer is called directly, so a C++ refusal fails here instead of
-    passing as a Python fallback."""
+    passing as a Python fallback. It needs the shared engine, not the library
+    module."""
 
     def test_lowerers_agree(self):
         from rocke.core.ir_serialize import serialize
         from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+        from rocke.tests.engines import native_engine_or_skip
+
+        native_engine_or_skip()  # before the sweep: no case runs without it
 
         cases = []
         for arch, m, k in _TF32_ATOMS:

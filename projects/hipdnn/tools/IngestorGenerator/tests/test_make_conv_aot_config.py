@@ -416,7 +416,7 @@ def forward_direct_identities():
 
 
 #: Forward identities per dtype and algorithm in rocKE's direct sweep grid that the
-#: packaged launch runs.
+#: packaged launch runs (fp16; the windowed kernel's WIP knob cells apart).
 _DIRECT_GRID = {
     "direct_depthwise": 57,
     "direct_depthwise_spatial": 36,
@@ -426,15 +426,32 @@ _DIRECT_GRID = {
     # 3058 unsplit and 1816 split-C kernels.
     "direct_nongrouped": 4874,
     "direct_grouped_halo": 2850,
-    "direct_depthwise_win": 759,
+    "direct_depthwise_win": 1720,
+}
+#: Where bf16's grid differs from fp16's (None: no such identity).
+_BF16_DIRECT_GRID = {"direct_depthwise_win": 1719}
+#: Knobs of the gfx950 WIP direct cells the packaged launch does not carry yet
+#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders);
+#: the adapter refuses an identity that sets one (rocKE's
+#: ``_UNPACKAGED_DIRECT_KNOBS``, ``test_convolution_forward_aot_packaging.py``).
+_UNPACKAGED_DIRECT_KNOBS = {
+    "direct_depthwise_spatial": frozenset({"block_h"}),
+    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles"}),
 }
 #: Forward identities per dtype and algorithm of the direct sweep the packaged launch
-#: does not run, and the start of the reason the adapter refuses them with: the
-#: split-C fold, which ships as the second launch of each split-C instance, and the
-#: four gfx950 MFMA direct families (small-channel, small-K, ping-pong and
-#: flattened-pixel), not yet in AOT_DIRECT_ALGORITHMS.
+#: does not run, fp16: the split-C fold (the second launch of each split-C
+#: instance), the dgrad-via-forward filter transpose, the gfx950 MFMA direct
+#: families (small-channel, small-K, ping-pong, flattened-pixel) not yet in
+#: AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells that set a knob of
+#: _UNPACKAGED_DIRECT_KNOBS. The families with no C++ mirror (rows-in-registers,
+#: row-streaming, tap-reuse, and the rr filter format) are not in the grid at
+#: all (rocKE's PYTHON_ONLY_DIRECT_VARIANTS).
 _DIRECT_REFUSED = {
-    "direct_split_reduce": (4, "'direct_split_reduce' is not packaged"),
+    "direct_split_reduce": (7, "'direct_split_reduce' is not packaged"),
+    "direct_dgrad_transpose_rtc": (
+        14,
+        "not a gfx950 forward implicit-GEMM or direct",
+    ),
     "direct_fwd_smallc_mfma": (
         222,
         "direct algorithm 'direct_fwd_smallc_mfma' has no packaged launch",
@@ -444,19 +461,40 @@ _DIRECT_REFUSED = {
         "direct algorithm 'direct_fwd_smallk_mfma' has no packaged launch",
     ),
     "direct_fwd_pp_mfma": (
-        3,
+        4,
         "direct algorithm 'direct_fwd_pp_mfma' has no packaged launch",
     ),
     "direct_fwd_flex_mfma": (
-        102,
+        12053,
         "direct algorithm 'direct_fwd_flex_mfma' has no packaged launch",
     ),
+    "direct_depthwise_spatial": (72, "knobs "),
+    "direct_depthwise_win": (155, "knobs "),
 }
+#: Where bf16's refused counts differ from fp16's (None: no such identity).
+_BF16_DIRECT_REFUSED = {
+    "direct_fwd_flex_mfma": 12017,
+    "direct_depthwise_win": 142,
+}
+
+
+def _counts_by_dtype(fp16: dict, bf16: dict) -> dict:
+    """``{(dtype, algorithm): count}`` from fp16's counts and bf16's changes."""
+    counts = {("fp16", algorithm): count for algorithm, count in fp16.items()}
+    for algorithm, count in {**fp16, **bf16}.items():
+        if count is not None:
+            counts["bf16", algorithm] = count
+    return counts
 
 
 def _packaged_direct(identity: dict) -> bool:
     """Whether the packaged launch runs a forward direct identity of the sweep."""
-    return identity["algorithm"] in tool.PACKAGED_DIRECT_ALGORITHMS
+    if identity["algorithm"] not in tool.PACKAGED_DIRECT_ALGORITHMS:
+        return False
+    knobs = set(json.loads(identity["knobs"])) if identity.get("knobs") else set()
+    return not (
+        knobs & _UNPACKAGED_DIRECT_KNOBS.get(identity["algorithm"], frozenset())
+    )
 
 
 def test_direct_identities_are_packaged_exactly_when_the_launch_runs_them(
@@ -485,17 +523,10 @@ def test_direct_identities_are_packaged_exactly_when_the_launch_runs_them(
         key = (spec.dtype, identity["algorithm"])
         accepted[key] = accepted.get(key, 0) + 1
     # Every forward identity of the packaged algorithms, in both dtypes.
-    assert accepted == {
-        (dtype, algorithm): count
-        for dtype in ("fp16", "bf16")
-        for algorithm, count in _DIRECT_GRID.items()
-        if algorithm in tool.PACKAGED_DIRECT_ALGORITHMS
-    }
-    assert refused == {
-        (dtype, algorithm): count
-        for dtype in ("fp16", "bf16")
-        for algorithm, (count, _) in _DIRECT_REFUSED.items()
-    }
+    assert accepted == _counts_by_dtype(_DIRECT_GRID, _BF16_DIRECT_GRID)
+    assert refused == _counts_by_dtype(
+        {k: v[0] for k, v in _DIRECT_REFUSED.items()}, _BF16_DIRECT_REFUSED
+    )
 
 
 def test_a_direct_instance_carries_the_identitys_capabilities_and_knobs(

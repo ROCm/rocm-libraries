@@ -158,6 +158,9 @@ DisabledSet ParseDisabledSet(const char* value, ForwardingSet set, std::ostream&
 // effect after each entry point's first call.
 const DisabledSet& GetDisabledSet();
 
+// ASCII lower case, for the case-insensitive environment values.
+std::string ToLower(std::string_view value);
+
 // Parses MIOPEN_LOG_LEVEL as MIOpen does (strtoull, base 0, trailing text
 // ignored) so both agree on what a value means. Unset or unparsable is 0,
 // MIOpen's default level. The result is not range-limited; the two checks below
@@ -290,10 +293,11 @@ Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction);
 
 // The same seam for the stubs with nowhere to forward to yet:
 //
-//     extern "C" miopenStatus_t miopenCreate(miopenHandle_t* handle)
+//     extern "C" miopenStatus_t miopenSetStream(miopenHandle_t handle,
+//                                               miopenAcceleratorQueue_t streamID)
 //     {
-//         MIOPEN_WRAPPER_DISPATCH(miopenCreate);
-//         return miopenCreate_impl(handle);
+//         MIOPEN_WRAPPER_DISPATCH(miopenSetStream);
+//         return miopenSetStream_impl(handle, streamID);
 //     }
 //
 // The hipDNN route is hipdnn::ForwardingNotImplemented until an operation has

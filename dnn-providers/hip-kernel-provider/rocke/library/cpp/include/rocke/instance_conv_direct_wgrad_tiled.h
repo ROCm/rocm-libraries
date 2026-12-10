@@ -25,7 +25,11 @@
  * AOT: the kernel declares the direct-conv kernarg block of
  * rocke_conv_direct_arg_names("wgrad"); N, H, W, Ho, Wo, groups, the channel
  * totals and the strides are runtime, the filter, PAD, dtype and tile geometry
- * are baked. dW is fp32 and the caller zero-initialises it.
+ * are baked. dW is fp32 and the caller zero-initialises it (the WIP knobs
+ * one_split, dw16, pk16 and slab change that; see the struct).
+ *
+ *   WgradSlabFoldSpec / build_wgrad_slab_fold   rocke_wgrad_slab_fold_spec_t /
+ *     (the slab epilogue's reduce)              rocke_build_wgrad_slab_fold(_new)
  */
 #ifndef ROCKE_INSTANCE_CONV_DIRECT_WGRAD_TILED_H
 #define ROCKE_INSTANCE_CONV_DIRECT_WGRAD_TILED_H
@@ -59,6 +63,14 @@ extern "C" {
  *      unfold_n: int = 1
  *      q_groups: int = 1
  *      pingpong: bool = False
+ *      pp_tight: bool = False      # WIP
+ *      row_tail: bool = False      # WIP
+ *      one_split: bool = False     # WIP
+ *      dw16: bool = False          # WIP
+ *      pk16: bool = False          # WIP
+ *      gpack: bool = False         # WIP
+ *      slab: bool = False          # WIP
+ *      l64: bool = False           # WIP
  * ===================================================================== */
 typedef struct rocke_direct_wgrad_tiled_spec
 {
@@ -72,9 +84,28 @@ typedef struct rocke_direct_wgrad_tiled_spec
     int prefetch; /* default 2 */
     int target_blocks; /* default 256 */
     int row_unroll; /* default 0 (= lcm(n_buffers, KH)) */
-    int unfold_n; /* default 1 */
-    int q_groups; /* default 1 */
-    bool pingpong; /* default false; with q_groups 1 the two wave halves */
+    int unfold_n; /* default 1; above 4 (up to 32) only for KW == 1 */
+    int q_groups; /* default 1; 4 is WIP */
+    bool pingpong; /* default false; with q_groups 1 or 4 the two wave halves */
+    /* WIP (ping-pong in halves): no extra row buffer; each half waits for its
+     * own LDS reads at the barrier that ends its read phase. */
+    bool pp_tight;
+    /* WIP (auto launch only): whole unrolled row blocks plus a tail of nested
+     * row tests instead of rounding H up to the unroll. */
+    bool row_tail;
+    /* WIP: one block per channel tile walks every segment and stores dW. */
+    bool one_split;
+    /* WIP (one_split only): store dW in the activation dtype. */
+    bool dw16;
+    /* WIP (atomic tiles, fp16): add packed 16-bit pairs into the 16-bit dW. */
+    bool pk16;
+    /* WIP (grouped, kpg == wave_k, cpg == wave_c): every wave owns a group. */
+    bool gpack;
+    /* WIP: block `split` stores its fp32 tile into slab `split` of a
+     * [n_splits][dW] scratch that the slab fold sums. */
+    bool slab;
+    /* WIP: dY / X descriptors rebased (64-bit) to each segment's first image. */
+    bool l64;
 } rocke_direct_wgrad_tiled_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -94,9 +125,9 @@ void rocke_direct_wgrad_tiled_launch_geometry(const rocke_direct_wgrad_tiled_spe
                                               int grid[3],
                                               int block[3]);
 
-/* kernel_name(): kernel_name_join(name, f{KH}x{KW}p{PAD}, wt{wk}x{wc},
- * w{waves_k}x{waves_c}, rps{n}, pf{n}, tb{n}, flags [bf16, u{n}, un{n},
- * qg{n}, pp]). */
+/* kernel_name(): kernel_name_join(name, f{KH}x{KW}p{PAD}[x{PAD_W}],
+ * wt{wk}x{wc}, w{waves_k}x{waves_c}, rps{n}, pf{n}, tb{n}, flags [bf16, u{n},
+ * un{n}, qg{n}, pp, ppt, rt, os, d16, pk, gp, sl, l64]). */
 rocke_status_t rocke_direct_wgrad_tiled_kernel_name(const rocke_direct_wgrad_tiled_spec_t* spec,
                                                     char* out,
                                                     size_t out_cap);
@@ -137,6 +168,52 @@ rocke_status_t rocke_direct_wgrad_tiled_lower_to_llvm(const rocke_direct_wgrad_t
                                                       char** out_ll,
                                                       char* err,
                                                       size_t err_cap);
+
+/* ===================================================================== *
+ *  WgradSlabFoldSpec (WIP): dW[e] = sum_split ws[split][e]
+ *
+ *  @dataclass(frozen=True)
+ *  class WgradSlabFoldSpec:
+ *      out: str = "fp16"
+ *      slices: int = 8
+ *      name: str = "direct_wgrad_slab_fold"
+ *
+ *  Kernargs: A (the fp32 slabs), D (dW, `out`), A_bytes, D_bytes, parts,
+ *  n_elems.
+ * ===================================================================== */
+typedef struct rocke_wgrad_slab_fold_spec
+{
+    const char* out; /* default "fp16"; "fp32", "fp16" or "bf16" */
+    int slices; /* default 8; divides 256, at most 64 */
+    const char* name; /* default "direct_wgrad_slab_fold" */
+} rocke_wgrad_slab_fold_spec_t;
+
+rocke_wgrad_slab_fold_spec_t rocke_wgrad_slab_fold_spec_default(void);
+/* kernel_name_join(name, s{slices}, out). */
+rocke_status_t rocke_wgrad_slab_fold_kernel_name(const rocke_wgrad_slab_fold_spec_t* spec,
+                                                 char* out,
+                                                 size_t out_cap);
+/* launch_geometry(n_elems) -> (grid, block). */
+void rocke_wgrad_slab_fold_launch_geometry(const rocke_wgrad_slab_fold_spec_t* spec,
+                                           int n_elems,
+                                           int grid[3],
+                                           int block[3]);
+/* is_valid_slab_fold_spec(spec) -> (ok, reason). */
+bool rocke_wgrad_slab_fold_is_valid_spec(const rocke_wgrad_slab_fold_spec_t* spec,
+                                         char* reason,
+                                         size_t reason_cap);
+rocke_kernel_def_t* rocke_build_wgrad_slab_fold(rocke_ir_builder_t* b,
+                                                const rocke_wgrad_slab_fold_spec_t* spec,
+                                                const char* arch);
+rocke_kernel_def_t* rocke_build_wgrad_slab_fold_new(rocke_ir_builder_t* b,
+                                                    const rocke_wgrad_slab_fold_spec_t* spec,
+                                                    const char* arch);
+rocke_status_t rocke_wgrad_slab_fold_lower_to_llvm(const rocke_wgrad_slab_fold_spec_t* spec,
+                                                   const char* arch,
+                                                   rocke_llvm_flavor_t flavor,
+                                                   char** out_ll,
+                                                   char* err,
+                                                   size_t err_cap);
 
 #ifdef __cplusplus
 } /* extern "C" */

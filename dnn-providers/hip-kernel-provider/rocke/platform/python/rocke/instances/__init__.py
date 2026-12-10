@@ -69,6 +69,7 @@ from .common.gemm_universal import (  # noqa: F401
     Scheduler,
     TileSpec,
     TraitSpec,
+    UniversalGemmOutput,
     UniversalGemmSpec,
     all_dispatcher_configs,
     build_universal_gemm,

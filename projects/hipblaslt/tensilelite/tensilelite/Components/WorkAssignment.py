@@ -8,12 +8,14 @@ from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr, SMEMModifiers, GLOBALModifiers, EXEC, ContinuousRegister, DSModifiers, MemTokenData
 from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SAddCU32, SAddU32, SAndB32, SBitcmp1B32, SBarrier, SCBranchSCC0, SCMovB32, SCSelectB32, SCmpGeU32, SCmpLtU32, SCmpGtU32, SCmpGeI32, SCmpGtI32, SCmpLtI32, SAbsI32, SMinU32, SLShiftLeftB32, SLShiftRightB32, VLShiftLeftB32, SMovB64, SMulI32, SNop, SOrB32, SSubU32, SXorB32, SWaitAlu, SWaitCnt, SWaitXCnt, VSubU32, VCmpXEqU32, GlobalAtomicIncU32Saddr, SLongBranchNegative, SAtomicInc, DSLoadB32, DSStoreB32
 import abc
+from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtomic, stinkyTofuSchedules, \
+    tensorLoadNoopAtomic
 from ..Component import Component
 from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
-from ..ExecutionPolicy import hasDynamicAssignment, hasHybridAssignment, isStreamKSpatialCluster
+from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
 
 @dataclass(frozen=True)
 class QueuePartition:
@@ -45,6 +47,12 @@ RESERVED_MASK = 0x80000000
 def _mailboxLds0Token(writer):
     return MemTokenData([writer.states.memTokenLdsBuffer0])
 
+def _mailboxNoopAtomicOn(kernel):
+    """Whether the work-item mailbox runs the LDS no-op atomic: in a TDMStoreInst kernel with tensor loads the mailbox
+    lies in TDM buffer 0, which the tile's first tensor loads write, and only DynamicWorkQueue and Hybrid kernels publish
+    work items through it."""
+    return isTensorLoadNoopAtomic(kernel) and kernel["WorkAssignment"] in ("DynamicWorkQueue", "Hybrid")
+
 
 def _emitMailboxAddressAndWave0Skip(writer, module, vLocalAddress, skipLabel,
                                     preventOverflow=True, scratchSgprs=None):
@@ -75,7 +83,7 @@ def _emitMailboxAddressAndWave0Skip(writer, module, vLocalAddress, skipLabel,
 
 
 def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLabel,
-                         sWorkItemIdx=None):
+                         sWorkItemIdx=None, noopAtomicKernel=None):
     # Mailbox DS ops occupy LDS[0..124] (TDM buffer 0). Token them as LDS0
     # so the scheduler places a publish fence between store and load, and a
     # release before the next LDS0 write. WG barriers stay untokened.
@@ -85,8 +93,19 @@ def _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skipLa
                            comment=keepInstrComment(writer))
     storeInst.setMemToken(mailboxToken)
     module.add(storeInst)
-    module.add(SWaitCnt(dscnt=0))
+    if noopAtomicKernel is None:
+        module.add(SWaitCnt(dscnt=0))
     module.add(skipLabel)
+    if noopAtomicKernel is not None:
+        # The tile's first tensor loads write these bytes, and s_wait_dscnt 0 alone does not order the store of wave 0
+        # with them, so each wave runs the LDS no-op atomic before the publish barrier; one dscnt wait after the OR
+        # completes the store and the OR. The index registers are free until the read below refills them.
+        assert sWorkItemIdx is not None and noopAtomicKernel["WavefrontSize"] == 32, \
+            "the no-op atomic of the mailbox saves exec_lo in the one work item SGPR"
+        module.add(ldsNoopAtomic(vWaveWorkItemIdx, vWaveWorkItemIdx, sWorkItemIdx, noopAtomicKernel["WavefrontSize"], 0,
+                                 ldsMemTokens(writer.states) | {writer.states.memTokenLdsBuffer0},
+                                 "before the tile's tensor loads", stinkyTofuSchedules(noopAtomicKernel)))
+        module.add(SWaitCnt(dscnt=0, comment="mailbox store and the no-op atomic done"))
     module.add(SBarrier(comment="mailbox publish: wave 0 store visible"))
     loadInst = DSLoadB32(dst=vgpr(vWaveWorkItemIdx), src=vgpr(vLocalAddress),
                          ds=DSModifiers(offset=0),
@@ -185,19 +204,30 @@ class WorkAssignment(Component):
         always = Module("Persistent tile completion")
         beforeReentry = Module("Persistent tile handoff")
         debug = kernel.get("DebugPersistentKernelLoopForever", False)
-        tdm = ((kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False))
-               and kernel["NumThreads"] > kernel["WavefrontSize"])
+        # The next tile's prologue writes LDS (local writes, DirectToLds or TDM
+        # loads) that slower waves may still read in this tile's epilogue, e.g.
+        # bias or scaleAlphaVec staging, so every multi-wave kernel needs the fence.
+        multiWave = kernel["NumThreads"] > kernel["WavefrontSize"]
+        tdm = multiWave and (kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False))
         epilogue = (kernel.get("_PersistentVectorEpilogueLds", False)
                     and not kernel["PrefetchAcrossPersistent"])
         cluster = persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)
         # Hybrid calls the concrete assignment's closeLoop. Debug bypasses the queue.
         queue = self.kernel["WorkAssignment"] == "DynamicWorkQueue" and not debug
-        if not (tdm or epilogue or cluster or queue):
+        # The next tile's tensor loads can follow DS stores of this tile on every path into the handoff, a tile that
+        # ends without a TDM store included, so each wave runs the no-op atomic ahead of the barrier where there is one.
+        noopAtomic = isTensorLoadNoopAtomic(kernel)
+        if not (multiWave or epilogue or cluster or queue):
+            if noopAtomic:
+                beforeReentry.add(tensorLoadNoopAtomic(writer, kernel, "before the next tile's tensor loads"))
             return always, beforeReentry
 
         # Preserve the epilogue's exit fence; it also covers re-entry.
         fence = always if epilogue else beforeReentry
-        if tdm or epilogue or cluster:
+        dsWait = multiWave or epilogue or cluster
+        if noopAtomic:
+            fence.add(tensorLoadNoopAtomic(writer, kernel, "before the next tile's tensor loads", wait=not dsWait))
+        if dsWait:
             # DS-only: disjoint PAP tensor loads need not complete at this boundary.
             fence.add(SWaitCnt(dscnt=0, comment="finish LDS reads before next persistent tile"))
         barrier = SBarrier(comment="hand epilogue LDS back to persistent compute" if epilogue
@@ -435,7 +465,7 @@ class WorkAssignment(Component):
         rank). Single-queue arches (including current gfx12 targets) always
         select queue 0 regardless of rank. The writer prologue uses this same
         predicate."""
-        return ((hasDynamicAssignment(kernel) or hasHybridAssignment(kernel))
+        return (hasDynamicPath(kernel)
                 and writer.states.archCaps["NumXCD"] > 1
                 and not writer.states.archCaps["WorkGroupIdFromTTM"]
                 and (kernel["WorkGroupMappingXCC"] == -1
@@ -734,7 +764,8 @@ class WorkAssignment(Component):
         vWaveWorkItemIdx = writer.vgprPool.checkOut(1, "WaveWorkItemIdx")
         module.add(VMovB32(dst=vgpr(vWaveWorkItemIdx), src=sgpr(sWorkItemIdx), comment="Move work item index to vgpr"))
         _emitWorkItemMailbox(writer, module, vLocalAddress, vWaveWorkItemIdx, skSkipWorkItem,
-                             sWorkItemIdx=sWorkItemIdx)
+                             sWorkItemIdx=sWorkItemIdx,
+                             noopAtomicKernel=kernel if _mailboxNoopAtomicOn(kernel) else None)
 
         writer.vgprPool.checkIn(vLocalAddress)
         writer.vgprPool.checkIn(vWaveWorkItemIdx)

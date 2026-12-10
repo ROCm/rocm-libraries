@@ -66,6 +66,10 @@ add_hiptensor_unit_test(elementwise_mode_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/elementwise_mode_test.cpp
     )
+add_hiptensor_unit_test(elementwise_plan_check_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/elementwise_plan_check_test.cpp
+    )
 add_hiptensor_unit_test(elementwise_broadcast_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/elementwise_broadcast_test.cpp
@@ -96,6 +100,10 @@ add_hiptensor_unit_test(concurrency_test
 add_hiptensor_unit_test(create_plan_args_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/create_plan_args_test.cpp
+    )
+add_hiptensor_unit_test(tensor_size_limit_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tensor_size_limit_test.cpp
     )
 add_hiptensor_unit_test(tensor_descriptor_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}

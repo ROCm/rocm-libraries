@@ -21,15 +21,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-try:
-    # Imported before any rocke.runtime module: rocke's HIP context and
-    # torch's lazy CUDA init must not race each other -- initializing torch's
-    # first, before compile_candidate/time_candidate touch the runtime,
-    # avoids a segfault on the first torch.empty(..., device="cuda") call
-    # (a real reproduction, not theoretical: see git history for this line).
-    import torch  # noqa: F401
-except ImportError:
-    pass
+import numpy as np
 
 from benchmarks.common.norm_bench_common import (
     VALIDATE_TOL,
@@ -38,7 +30,9 @@ from benchmarks.common.norm_bench_common import (
     case_key,
     compile_candidate,
     rank_candidates,
+    read_fp32,
     time_candidate,
+    uniform_device_array,
 )
 from benchmarks.common.norm_sweep_space import norm_combos, norm_dynamic_combos
 
@@ -75,7 +69,7 @@ def _parse_args(argv):
         "--validate",
         action="store_true",
         help="after picking the fastest candidate, relaunch it once and check "
-        "its output against a torch layer_norm/rms reference (the runbook "
+        "its output against a numpy layer_norm/rms reference (the runbook "
         "rule: never report speed without correctness)",
     )
     p.add_argument(
@@ -134,7 +128,7 @@ def _compile(spec, candidate, *, args, dims):
 def _validate_norm2d(
     artifact, *, grid, block, x, y, gamma, beta, kind, dtype, key, writer
 ) -> None:
-    """Relaunch *artifact* once and check ``y`` against a torch reference.
+    """Relaunch *artifact* once and check ``y`` against a numpy reference.
 
     Only rocke's own output is checked here -- see
     ``norm_shard_worker.py`` for the (timing-only) MIOpen find-mode
@@ -160,14 +154,17 @@ def _validate_norm2d(
     launcher(values, config=cfg)
     synchronize_and_release()
 
+    xf = read_fp32(x, dtype).astype(np.float64)
+    gf = read_fp32(gamma, dtype).astype(np.float64)
+    bf = read_fp32(beta, dtype).astype(np.float64)
     if kind == "layernorm":
-        ref = torch.nn.functional.layer_norm(
-            x.float(), (x.shape[1],), gamma.float(), beta.float(), 1e-5
-        )
+        mean = xf.mean(-1, keepdims=True)
+        var = ((xf - mean) ** 2).mean(-1, keepdims=True)
+        ref = (xf - mean) / np.sqrt(var + 1e-5) * gf + bf
     else:
-        var = x.float().pow(2).mean(-1, keepdim=True)
-        ref = x.float() * torch.rsqrt(var + 1e-5) * gamma.float()
-    max_abs = float((y.float() - ref).abs().max().item())
+        var = (xf**2).mean(-1, keepdims=True)
+        ref = xf / np.sqrt(var + 1e-5) * gf
+    max_abs = float(np.abs(read_fp32(y, dtype) - ref).max())
     tol = VALIDATE_TOL[dtype]
     ok = max_abs <= tol
     print(f"Validate: {'PASS' if ok else 'FAIL'} max_abs={max_abs:.4e} (tol={tol})")
@@ -175,6 +172,8 @@ def _validate_norm2d(
 
 
 def main(argv=None) -> int:
+    from rocke.runtime.device_array import DeviceArray
+
     args = _parse_args(argv or sys.argv[1:])
 
     if args.dynamic and args.kind != "layernorm":
@@ -212,17 +211,11 @@ def main(argv=None) -> int:
 
     best = None
     if args.fast_rank:
-        torch_dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16
-        x = torch.empty(
-            args.rows, args.cols, dtype=torch_dtype, device="cuda"
-        ).uniform_(-1.0, 1.0)
-        y = torch.empty_like(x)
-        gamma = torch.empty(args.cols, dtype=torch_dtype, device="cuda").uniform_(
-            0.5, 1.5
-        )
-        beta = torch.empty(args.cols, dtype=torch_dtype, device="cuda").uniform_(
-            -0.5, 0.5
-        )
+        rng = np.random.default_rng(0)
+        x = uniform_device_array(rng, (args.rows, args.cols), args.dtype, -1.0, 1.0)
+        y = DeviceArray.zeros((args.rows, args.cols), args.dtype)
+        gamma = uniform_device_array(rng, (args.cols,), args.dtype, 0.5, 1.5)
+        beta = uniform_device_array(rng, (args.cols,), args.dtype, -0.5, 0.5)
         values = {
             "X": x.data_ptr(),
             "Gamma": gamma.data_ptr(),
@@ -283,18 +276,11 @@ def main(argv=None) -> int:
             label = candidate.name
             artifact = _compile(spec, candidate, args=args, dims=dims)
 
-            torch_dtype = torch.float16 if args.dtype == "fp16" else torch.bfloat16
-            x = torch.empty(
-                args.rows, args.cols, dtype=torch_dtype, device="cuda"
-            ).uniform_(-1.0, 1.0)
-            y = torch.empty_like(x)
-            gamma = torch.empty(args.cols, dtype=torch_dtype, device="cuda").uniform_(
-                0.5, 1.5
-            )
-            beta = torch.empty(args.cols, dtype=torch_dtype, device="cuda").uniform_(
-                -0.5, 0.5
-            )
-
+            rng = np.random.default_rng(0)
+            x = uniform_device_array(rng, (args.rows, args.cols), args.dtype, -1.0, 1.0)
+            y = DeviceArray.zeros((args.rows, args.cols), args.dtype)
+            gamma = uniform_device_array(rng, (args.cols,), args.dtype, 0.5, 1.5)
+            beta = uniform_device_array(rng, (args.cols,), args.dtype, -0.5, 0.5)
             values = {
                 "X": x.data_ptr(),
                 "Gamma": gamma.data_ptr(),
