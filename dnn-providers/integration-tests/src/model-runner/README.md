@@ -132,9 +132,9 @@ build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases pins --tier standard \
 `--cases` is required, except with `--fuzz`, which refuses it. A run holds one kind of case:
 `generated`, `pins` or `model-reference-gaps`. `--cases pins`
 runs the hand-written pins of the tier and the tiers below it (with `--increment`, only the
-tier's own pins) and nothing generated. It refuses `--generator`, `--shapes`, `--max-changes` and
-`--narrow`, which act on generated cases only; each refusal prints a line that names the option
-and `--cases`.
+tier's own pins) and nothing generated. It refuses `--generator`, `--shapes`, `--seed`,
+`--max-changes` and `--narrow`. On tier runs, these options apply only to generated cases; each
+refusal prints a line that names the option and `--cases`.
 
 ### List the model-reference gap cases
 

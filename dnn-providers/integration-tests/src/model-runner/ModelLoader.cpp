@@ -194,6 +194,10 @@ Axis readAxis(const YamlNode& node, const std::string& where)
 {
     Axis axis;
     axis.id = node.at("id", where).asScalar(where + ".id");
+    if(axis.id.rfind('#', 0) == 0)
+    {
+        throw std::runtime_error(where + ".id must not start with '#': '" + axis.id + "'");
+    }
     const std::string axisWhere = where + " (" + axis.id + ")";
     const YamlNode& values = node.at("values", axisWhere);
     if(!values.isSeq() || values.seq.empty())

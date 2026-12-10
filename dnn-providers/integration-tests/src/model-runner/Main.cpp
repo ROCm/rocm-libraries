@@ -114,6 +114,21 @@ std::set<std::uint64_t> parseCheckpoints(const std::string& text)
     return out;
 }
 
+// Check whether the run accepts `--seed` before converting its value.
+std::optional<std::uint64_t> parseSeed(const argparse::ArgumentParser& parser)
+{
+    try
+    {
+        return argparse::details::parse_number<std::uint64_t, argparse::details::radix_10>{}(
+            parser.get<std::string>("--seed"));
+    }
+    catch(const std::exception& e)
+    {
+        std::cerr << e.what() << "\n" << parser;
+        return std::nullopt;
+    }
+}
+
 std::optional<Options> parseOptions(int argc, char** argv)
 {
     argparse::ArgumentParser parser(
@@ -123,7 +138,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
     parser.add_argument("--cases").help(
         "the kind of cases to run: generated, pins or model-reference-gaps");
     parser.add_argument("--fuzz").flag().help("run fuzz cases: case i comes from (model, seed, i)");
-    parser.add_argument("--seed").scan<'u', std::uint64_t>().help(
+    parser.add_argument("--seed").help(
         "fuzz seed; with --tier and --generator settings_stepwise_near_base or shapes_at_base, "
         "the seed of the generator (default: the model's seed)");
     parser.add_argument("--data-mode")
@@ -265,6 +280,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
             const std::pair<const char*, bool> generatedOnly[] = {
                 {"--generator", parser.is_used("--generator")},
                 {"--shapes", parser.is_used("--shapes")},
+                {"--seed", !gaps && parser.is_used("--seed")},
                 {"--max-changes", parser.is_used("--max-changes")},
                 {"--narrow", options.narrow},
             };
@@ -437,7 +453,12 @@ std::optional<Options> parseOptions(int argc, char** argv)
               || options.generator == mr::SHAPES_AT_BASE);
     if(tierSeed)
     {
-        options.tierSeed = parser.get<std::uint64_t>("--seed");
+        const auto seed = parseSeed(parser);
+        if(!seed)
+        {
+            return std::nullopt;
+        }
+        options.tierSeed = *seed;
     }
     const bool fuzzOnlyUsed
         = (parser.is_used("--seed") && !tierSeed) || parser.is_used("--data-mode")
@@ -466,7 +487,12 @@ std::optional<Options> parseOptions(int argc, char** argv)
             std::cerr << "--fuzz needs --seed\n";
             return std::nullopt;
         }
-        options.seed = parser.get<std::uint64_t>("--seed");
+        const auto seed = parseSeed(parser);
+        if(!seed)
+        {
+            return std::nullopt;
+        }
+        options.seed = *seed;
         const auto mode = mr::parseDataMode(parser.get<std::string>("--data-mode"));
         if(!mode)
         {

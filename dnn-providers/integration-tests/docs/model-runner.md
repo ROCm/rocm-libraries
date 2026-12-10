@@ -25,6 +25,9 @@ so an edit to an installed file takes effect without a rebuild.
 and a reason. It lists schema fields and enum values, and combinations of values. See
 [Schema coverage](#schema-coverage).
 
+The loader rejects an axis id that starts with `#`. Inline fill lines in a case key start with
+`#fill`; fingerprint headers start with `#file`.
+
 These optional `model.yaml` keys are for the shapes generator:
 
 - `shapes_only: true` on an axis value or a size class: only the shapes generator picks the value,
@@ -111,14 +114,15 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
   `generated` runs the cases of the generator. `pins` runs the pins of `pins.yaml`: the pins of
   the tier and of the tiers below it, or with `--increment` only the pins of the tier itself;
   position 0 is the first of them. With `--cases pins` the options `--generator`, `--shapes`,
-  `--max-changes` and `--narrow` are refused, because they act on generated cases only; the
-  benchmark (`--generator` without `--tier`) needs `--cases generated`.
+  `--seed`, `--max-changes` and `--narrow` are refused. On tier runs, these options apply only to
+  generated cases. The benchmark (`--generator` without `--tier`) needs `--cases generated`.
   `model-reference-gaps` holds cases of the gaps that the model declares on purpose: the rule
   records of `exclusions:` whose category is `reference_unsupported`, which the model never
   generates because the GPU reference cannot check them. It has no tier, so `--tier` (given in
-  any form, also with an empty value) and `--increment` are refused as well as the generated-only
-  options above, and so is `--probe`. Each refusal stops the run before any case runs and prints
-  a line that names the refused option and `--cases`.
+  any form, also with an empty value) and `--increment` are refused as well as `--generator`,
+  `--shapes`, `--max-changes` and `--narrow`, and so is `--probe`. Each of these refusals stops
+  the run before any case runs and prints a line that names the refused option and `--cases`.
+  `--seed` prints the line that says `--seed` needs `--fuzz`, which does not name `--cases`.
   The cases of one record are built as follows. A record that names one axis gives one case per
   value it marks. A record that names several axes gives first the base case (every axis at its
   first marked value), then one case for each other marked value of each axis (the other axes at

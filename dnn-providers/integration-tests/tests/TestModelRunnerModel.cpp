@@ -881,14 +881,15 @@ TEST(TestModelRunnerTiers, PinGivesInlineFillRecipes)
         << "a name and a map cannot both be given";
 }
 
-TEST(TestModelRunnerModel, AnAxisIdMayStartWithHash)
+TEST(TestModelRunnerModel, AnAxisIdMayNotStartWithHash)
 {
     const std::string text = fillModelText("");
+    EXPECT_EQ(errorOf(text), "no error");
     std::string renamed = text;
     renamed.replace(renamed.find("id: bias\n"), 9, "id: \"#fill Q\"\n");
     renamed.replace(renamed.find("bias: absent"), 12, "\"#fill Q\": absent");
     renamed.replace(renamed.find("when: {bias: present}"), 21, "when: {\"#fill Q\": present}");
-    EXPECT_NO_THROW(mr::parseModel(renamed, "unit"));
+    EXPECT_THAT(errorOf(renamed), HasSubstr(".id must not start with '#': '#fill Q'"));
 }
 
 TEST(TestModelRunnerGenerators, TwoGenerationsGiveIdenticalListsOfValidCases)
