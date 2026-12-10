@@ -52,6 +52,11 @@ enum CacheEntryFlags : uint16_t
     CACHE_ENTRY_NEGATIVE = 1U << 2U,
 };
 
+/// Every flag this header defines. A frame carrying any other bit was written by a newer build
+/// with an encoding this one does not know, so it is refused rather than misread.
+inline constexpr uint16_t CACHE_ENTRY_KNOWN_FLAGS
+    = CACHE_ENTRY_PINNED | CACHE_ENTRY_REPLACEABLE | CACHE_ENTRY_NEGATIVE;
+
 /// Why a framed entry was accepted or refused. Every refusal is a miss to the caller.
 enum class FrameCheck
 {
@@ -59,6 +64,7 @@ enum class FrameCheck
     TRUNCATED,
     BAD_MAGIC,
     UNSUPPORTED_FORMAT,
+    UNSUPPORTED_FLAGS,
     BAD_CHECKSUM,
     NAMESPACE_MISMATCH,
     SCHEMA_MISMATCH,
@@ -83,7 +89,8 @@ inline constexpr std::array<uint8_t, 4> CACHE_FRAME_MAGIC = {'H', 'D', 'N', 'C'}
 /// Frames @p value under @p nameSpace, @p schemaVersion and @p key.
 ///
 /// Returns nothing if a field does not fit its length field (namespace over 65535 bytes, key or
-/// value over 4 GiB); the core never stores such an entry.
+/// value over 4 GiB) or @p flags has a bit outside CACHE_ENTRY_KNOWN_FLAGS; the core never stores
+/// such an entry.
 inline std::optional<std::vector<uint8_t>> frameCacheEntry(std::string_view nameSpace,
                                                            uint32_t schemaVersion,
                                                            uint16_t flags,
@@ -92,7 +99,8 @@ inline std::optional<std::vector<uint8_t>> frameCacheEntry(std::string_view name
 {
     if(nameSpace.size() > std::numeric_limits<uint16_t>::max()
        || key.size > std::numeric_limits<uint32_t>::max()
-       || value.size > std::numeric_limits<uint32_t>::max())
+       || value.size > std::numeric_limits<uint32_t>::max()
+       || (flags & static_cast<uint16_t>(~CACHE_ENTRY_KNOWN_FLAGS)) != 0)
     {
         return std::nullopt;
     }
@@ -119,7 +127,7 @@ inline std::optional<std::vector<uint8_t>> frameCacheEntry(std::string_view name
 /// Checks @p frame and, if it holds the entry for @p nameSpace, @p schemaVersion and @p key,
 /// returns its flags and a view of its value.
 ///
-/// Checks run from cheapest to most specific: length, magic, format, checksum, then the
+/// Checks run from cheapest to most specific: length, magic, format, checksum, flags, then the
 /// namespace, schema and full key. Any failure is reported, and the caller treats it as a miss.
 inline FramedEntry readFramedCacheEntry(ConstBytes frame,
                                         std::string_view nameSpace,
@@ -165,6 +173,13 @@ inline FramedEntry readFramedCacheEntry(ConstBytes frame,
                    {frame.data + frame.size - CHECKSUM_BYTES, CHECKSUM_BYTES}))
     {
         result.check = FrameCheck::BAD_CHECKSUM;
+        return result;
+    }
+    // Checked after the checksum, so damage reads as BAD_CHECKSUM and only an intact entry from
+    // a newer build reads as UNSUPPORTED_FLAGS.
+    if((flags & static_cast<uint16_t>(~CACHE_ENTRY_KNOWN_FLAGS)) != 0)
+    {
+        result.check = FrameCheck::UNSUPPORTED_FLAGS;
         return result;
     }
     if(!equalBytes(storedNamespace, nameSpace))

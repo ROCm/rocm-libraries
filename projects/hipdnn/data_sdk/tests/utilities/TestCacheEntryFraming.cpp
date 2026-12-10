@@ -5,8 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
+#include <tuple>
 #include <vector>
 
 /// @file TestCacheEntryFraming.cpp
@@ -112,6 +114,27 @@ TEST(TestCacheEntryFraming, ANewerFormatIsRefusedNotMisread)
     framed[4] = static_cast<uint8_t>(CACHE_FRAME_FORMAT_VERSION + 1);
     EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, KEY).check,
               FrameCheck::UNSUPPORTED_FORMAT);
+}
+
+TEST(TestCacheEntryFraming, AnUnknownFlagIsRefusedNotMisread)
+{
+    // An intact entry from a newer build that defines another flag, such as a compressed value.
+    // The writer refuses to frame it here, so build the frame by hand and fix up its checksum.
+    auto framed = frame();
+    constexpr size_t FLAGS_OFFSET = 6;
+    constexpr uint16_t NEWER_FLAG = 1U << 3U;
+    framed[FLAGS_OFFSET] = static_cast<uint8_t>(framed[FLAGS_OFFSET] | NEWER_FLAG);
+    constexpr size_t CHECKSUM_BYTES = std::tuple_size_v<Sha256Digest>;
+    const auto checksum = sha256(framed.data(), framed.size() - CHECKSUM_BYTES);
+    std::copy(checksum.begin(), checksum.end(), framed.end() - CHECKSUM_BYTES);
+
+    EXPECT_EQ(readFramedCacheEntry(framed, "plugins/test/code", 3, KEY).check,
+              FrameCheck::UNSUPPORTED_FLAGS);
+}
+
+TEST(TestCacheEntryFraming, AnUnknownFlagIsNotFramed)
+{
+    EXPECT_FALSE(frameCacheEntry("ns", 1, static_cast<uint16_t>(1U << 3U), KEY, VALUE).has_value());
 }
 
 TEST(TestCacheEntryFraming, AnOversizedNamespaceIsNotFramed)
