@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 """The assembly PostGSU kernels (KernelWriterConversionAsm) assemble for every
-variant the HIP writer emits for their problem type, keep its kernel argument
-sizes, and are only used for the problem types they cover."""
+variant the HIP writer emits for their problem types (plain and with the fused
+bias / ScaleAlphaVec / activation epilogue), keep its kernel argument sizes, and
+are only used for the problem types they cover."""
 
 import re
 import subprocess
@@ -12,7 +13,7 @@ import pytest
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.KernelWriterConversionAsm import (
-    PostGSUAsmSpec, PostGSUAsmWriter, supportsProblemType,
+    PostGSUAsmSpec, PostGSUAsmWriter, supportsBiasDataType, supportsProblemType,
 )
 from tensilelite.SolutionStructs.Problem import ProblemType
 
@@ -21,15 +22,29 @@ GFX1250 = (12, 5, 0)
 _PLAIN = {"OperationType": "GEMM", "DataType": "F8", "DestDataType": "B", "ComputeDataType": "S",
           "HighPrecisionAccumulate": True, "TransposeA": True, "TransposeB": False,
           "UseBeta": True, "Batched": True}
+# The ZeroGPUDay epilogue: bias of index 0, ScaleAlphaVec, hipblaslt_all activation in f32.
+_FUSED = dict(_PLAIN, DataType="B", UseBias=1, UseScaleAlphaVec=1, Activation=True,
+              ActivationType="hipblaslt_all", ActivationComputeDataType="S")
+
+# epilogue -> (name part, PostGSUAsmSpec arguments, non-GG kernarg size)
+_EPILOGUES = {
+    "plain": ("", {}, 96),
+    "biasS": ("BiasS_HAS_ScaleAlphaVec_",
+              dict(biasDataType=DataType("S"), scaleAlphaVec=True, activation="hipblaslt_all"), 128),
+    "biasB": ("BiasB_HAS_ScaleAlphaVec_",
+              dict(biasDataType=DataType("B"), scaleAlphaVec=True, activation="hipblaslt_all"), 128),
+}
 
 
+@pytest.mark.parametrize("epilogue", list(_EPILOGUES))
 @pytest.mark.parametrize("groupedGemm", [False, True])
 @pytest.mark.parametrize("vw", [1, 2, 4])
 @pytest.mark.parametrize("gsu", [2, 4, 8, 16])
-def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, groupedGemm):
-    name = "Cijk_SB_%sPostGSU%u_VW%u" % ("GG_" if groupedGemm else "", gsu, vw)
+def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, groupedGemm, epilogue):
+    namePart, epilogueArgs, kernargSize = _EPILOGUES[epilogue]
+    name = "Cijk_SB_%s%sPostGSU%u_VW%u" % ("GG_" if groupedGemm else "", namePart, gsu, vw)
     spec = PostGSUAsmSpec(kernelName=name, isa=GFX1250, vw=vw, gsu=gsu, unrollOnly=gsu != 16,
-                          groupedGemm=groupedGemm, destDataType=DataType("B"))
+                          groupedGemm=groupedGemm, destDataType=DataType("B"), **epilogueArgs)
     src = PostGSUAsmWriter(spec).generate()
 
     assert ".amdhsa_kernel %s\n" % name in src
@@ -37,7 +52,7 @@ def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, grouped
     # additionalPaddingPerBatch, batchOffsetD, batchOffsetC; or wiTablePtr,
     # deviceUserArgsPtr, argsPtr, gemm_count.
     size = int(re.search(r"\.kernarg_segment_size:\s+(\d+)", src).group(1))
-    assert size == (32 if groupedGemm else 96)
+    assert size == (32 if groupedGemm else kernargSize)
     assert ("label_GSULoop" in src) == (gsu == 16)
 
     path = tmp_path / (name + ".s")
@@ -48,9 +63,15 @@ def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, grouped
 
 
 def test_supported_problem_types(gp_gfx1250):
-    assert supportsProblemType(ProblemType(dict(_PLAIN), False))
-    assert supportsProblemType(ProblemType(dict(_PLAIN, GroupedGemm=True), False))
-    for extra in ({"UseBias": 1}, {"UseScaleAlphaVec": 1}, {"UseScaleAB": "Scalar"},
-                  {"UseScaleCD": True}, {"Activation": True, "ActivationType": "hipblaslt_all"},
-                  {"DestDataType": "H"}, {"DataType": "I8", "DestDataType": "I8", "ComputeDataType": "I"}):
+    for supported in (_PLAIN, dict(_PLAIN, GroupedGemm=True), _FUSED, dict(_FUSED, GroupedGemm=True),
+                      dict(_FUSED, ActivationType="none", Activation=False), dict(_FUSED, UseBias=0)):
+        assert supportsProblemType(ProblemType(dict(supported), False)), supported
+    for extra in ({"UseScaleAB": "Scalar"}, {"UseScaleCD": True}, {"DestDataType": "H"},
+                  {"DataType": "I8", "DestDataType": "I8", "ComputeDataType": "I"}):
         assert not supportsProblemType(ProblemType(dict(_PLAIN, **extra), False)), extra
+    assert not supportsProblemType(ProblemType(dict(_FUSED, UseBias=2), False))
+
+
+def test_supported_bias_data_types():
+    assert supportsBiasDataType(DataType("S")) and supportsBiasDataType(DataType("B"))
+    assert not supportsBiasDataType(DataType("H"))
