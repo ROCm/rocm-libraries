@@ -91,7 +91,7 @@ function(find_git)
         # Everything failed, but we need Git!
         message(
           FATAL_ERROR
-          "Could not locate Git to restore spare checkout of monorepo."
+          "Could not locate Git to restore sparse checkout of monorepo."
         )
       endif()
     endif()
