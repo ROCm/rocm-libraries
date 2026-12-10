@@ -84,7 +84,7 @@ tagged in the kernel name and `KernelIdentity`.
   explicit `vector_size_a` / `vector_size_b` is taken exactly). WMMA only;
   rejected with `lds_k_outer`, `async_dma`, `prefetch_addr`,
   `prefetch_global_regs` and non-16-bit A/B.
-- `regt_prefetch` (tag `rtp<N>`, gfx12 RDNA only): the register-prefetch K
+- `regt_prefetch` (tag `rtp<N>`, gfx11 and gfx12 RDNA): the register-prefetch K
   loop of the `reg_transpose` loaders. Each K step issues the next tile's
   global reads into registers, runs the current tile's MMAs out of LDS, then
   transposes and stores the prefetched tile. Mode 3 makes both in-loop barriers

@@ -626,7 +626,7 @@ class WgradConvSpec:
     #   0 -- off (the plain load / barrier / MMA / barrier loop).
     #   3 -- the two in-loop barriers emitted LDS-only (rocke.helpers.asm.
     #        lds_barrier_keep_vmem: sync_lds_only may still drain the loads
-    #        on gfx12 RDNA, depending on the compiler), the prefetch pinned ahead of the MMAs with
+    #        on gfx11 / gfx12 RDNA, depending on the compiler), the prefetch pinned ahead of the MMAs with
     #        sched_barrier (the machine scheduler otherwise sinks the loads
     #        behind most of them), and the reads of a partially loading tile
     #        in their own branch (RegTransposeTileLoader guard).
@@ -1533,7 +1533,7 @@ _REGT_PREFETCH_MODES = (0, 3)
 
 # Target families whose register-prefetch loop has been measured; the
 # LDS-only barrier of mode 3 is written for them (see the field).
-_REGT_PREFETCH_TARGET_FAMILIES = ("gfx12_rdna",)
+_REGT_PREFETCH_TARGET_FAMILIES = ("gfx12_rdna", "gfx11_rdna")
 
 
 def _reg_transpose_conflict(spec: "WgradConvSpec") -> str:

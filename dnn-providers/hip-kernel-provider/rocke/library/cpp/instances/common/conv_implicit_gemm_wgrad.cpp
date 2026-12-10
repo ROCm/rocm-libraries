@@ -1655,14 +1655,18 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
     if(wgrad_reg_transpose_conflict(s, reason, reason_cap))
         return false;
     /* The register-prefetch loop (and the LDS-only barrier of mode 3) is
-     * written for gfx12 RDNA. Mirrors Python _REGT_PREFETCH_TARGET_FAMILIES. */
+     * written for gfx11 and gfx12 RDNA. Mirrors Python
+     * _REGT_PREFETCH_TARGET_FAMILIES. */
     if(s->regt_prefetch
-       && (target->target_family == NULL || strcmp(target->target_family, "gfx12_rdna") != 0))
+       && (target->target_family == NULL
+           || (strcmp(target->target_family, "gfx12_rdna") != 0
+               && strcmp(target->target_family, "gfx11_rdna") != 0)))
     {
         if(reason && reason_cap)
             snprintf(reason,
                      reason_cap,
-                     "regt_prefetch is enabled only on ('gfx12_rdna',) targets; got %s (%s)",
+                     "regt_prefetch is enabled only on ('gfx12_rdna', 'gfx11_rdna') targets; "
+                     "got %s (%s)",
                      arch,
                      target->target_family ? target->target_family : "");
         return false;
