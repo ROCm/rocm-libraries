@@ -73,8 +73,8 @@ def _shape(
 
 def synthetic_problems(specs) -> list:
     """A seeded problem set reaching every family and launch mode of the catalog,
-    including two-stage, grouped-gather and asymmetric-filter direct_wgrad_tiled --
-    none of which the old reference PR's seed set had any of."""
+    including two-stage, grouped-gather and asymmetric-filter direct_wgrad_tiled, and
+    small-K depthwise shapes no two-stage instance can split."""
     rng = random.Random(_SEED)
     rows = [
         _shape(2, 64, 64, 14, 14, 3, 3, 1, 1),
@@ -123,6 +123,12 @@ def synthetic_problems(specs) -> list:
     rows.append(_shape(8, 64, 64, 56, 56, 1, 3, 1, 0, pw=1))
     rows.append(_shape(8, 64, 64, 56, 56, 3, 1, 1, 1, pw=0))
     rows.append(_shape(4, 32, 32, 40, 48, 1, 3, 1, 0, pw=1, dtype="bf16"))
+    # Small-K depthwise shapes (N*Ho*Wo of 1 or 4): a two-stage instance
+    # cannot split them, the path where the engine and the dispatcher must
+    # both refuse rather than plan.
+    for groups in (4, 64):
+        rows.append(_shape(1, groups, groups, 1, 1, 1, 1, g=groups))
+        rows.append(_shape(1, groups, groups, 2, 2, 1, 1, g=groups))
     directs = [s for s in specs if s.is_direct and not s.is_helper]
     for spec in directs:
         for _ in range(2):
