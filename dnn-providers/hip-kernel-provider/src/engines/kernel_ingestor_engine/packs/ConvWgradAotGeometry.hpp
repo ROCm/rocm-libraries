@@ -399,6 +399,31 @@ struct AotInstance
     }
 };
 
+/// taps/reduceWsReplicas the plan's helper steps need on @p problem (0 when the instance is
+/// not folded / not two-stage -- those steps never occur then). The per-channel families'
+/// (gather, grouped MFMA) fold sums KH*KW*cpg taps, so their tap count needs the live
+/// problem's cpg -- the same filterH/filterW/cpg directPlan sizes the workspace from. The
+/// matcher and prepare must both read it: a fold helper of the wrong tap count (the pack
+/// also carries the depthwise KH*KW one) launches and sums the partitions misaligned.
+inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const AotInstance& instance)
+{
+    int64_t taps = 0;
+    if(instance.direct && instance.isFolded())
+    {
+        taps = instance.direct->filterH * instance.direct->filterW;
+        if(isPerChannelFold(instance.direct->variant))
+        {
+            const auto geometry = deriveGeometry(problem);
+            taps = geometry ? taps * geometry->cpg : 0;
+        }
+    }
+    const auto reduceWsReplicas
+        = instance.implicit ? (instance.implicit->wsReplicas != 0 ? instance.implicit->wsReplicas
+                                                                  : DEFAULT_WS_REPLICAS)
+                            : 0;
+    return {taps, reduceWsReplicas};
+}
+
 // ---------------------------------------------------------------------------------------
 // The launch plan (Gfx950ConvWgradPlan / Gfx950ConvWgradStep)
 // ---------------------------------------------------------------------------------------
