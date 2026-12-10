@@ -1698,6 +1698,11 @@ A workgroup of 256 threads owns a tile of 128 flattened output positions
   values straight from the tensors (no im2col buffer), converts them to fp32
   and stores them into the shared A and B tiles; a padded tap, a row past the
   last output position and a channel past the group's last read as zero;
+- the step's first channel, tap index and dilated tap coordinates are carried
+  from one step to the next, so a step computes no division, and each thread
+  keeps one origin pointer per tensor that already holds its first channel; a
+  step whose 16 channels all exist issues its loads before the first value is
+  used, the group's last partial step loads only the channels that exist;
 - the shared tiles are double buffered: the loads of step `it + 1` are issued
   before the multiply-adds of step `it` and stored into the other buffer after
   them, with one barrier per step;

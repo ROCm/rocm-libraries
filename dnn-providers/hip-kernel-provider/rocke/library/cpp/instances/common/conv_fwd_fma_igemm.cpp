@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rocke/instance_conv_fwd_fma_igemm.h"
@@ -642,28 +643,77 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
     V c_chunk = ci(TILE_C);
     V chunks = rocke_b_div(b, cpg_up, c_chunk);
     V steps = rocke_b_mul(b, taps, chunks);
-    V yx = rocke_b_mul(b, p_Y, p_X);
+    /* Dilated filter extent along x and y, where the walk over the taps wraps. */
+    V x_extent = rocke_b_mul(b, p_X, p_dW);
+    V y_extent = rocke_b_mul(b, p_Y, p_dH);
 
-    /* Python load(it): the thread's LOAD_A input values followed by its load_b
-     * weight values of step `it`, as f32. */
-    auto load = [&](V it) -> std::vector<V> {
-        V tap = rocke_b_div(b, it, chunks);
-        V tap_first = rocke_b_mul(b, tap, chunks);
-        V chunk = rocke_b_sub(b, it, tap_first);
+    /* The thread's first channel of a step is part of its two origin pointers,
+     * so a step adds only what changes with the step. */
+    V a_first;
+    V b_first;
+    if(cl)
+    {
+        V a_col64 = i64(a_col);
+        a_first = rocke_b_add(b, a_base, a_col64);
+        V b_col64 = i64(b_col);
+        b_first = rocke_b_add(b, b_base, b_col64);
+    }
+    else
+    {
+        V a_col64 = i64(a_col);
+        V a_col_sp = rocke_b_mul(b, a_col64, sp_in);
+        a_first = rocke_b_add(b, a_base, a_col_sp);
+        V b_col64 = i64(b_col);
+        V b_col_taps = rocke_b_mul(b, b_col64, taps64);
+        b_first = rocke_b_add(b, b_base, b_col_taps);
+    }
+    V a_first_bytes = rocke_b_mul(b, a_first, elem_bytes64);
+    V a_origin = rocke_b_global_ptr_add(b, A, a_first_bytes);
+    V b_first_bytes = rocke_b_mul(b, b_first, elem_bytes64);
+    V b_origin = rocke_b_global_ptr_add(b, B, b_first_bytes);
+    /* Bytes between two channels of one position (channels-first layouts). */
+    V a_channel_bytes = rocke_b_mul(b, sp_in, elem_bytes64);
+    V b_channel_bytes = rocke_b_mul(b, taps64, elem_bytes64);
+
+    /* Python advance(at): the step after `at`: the next chunk of the tap, else
+     * the first chunk of the next tap. A step is (first channel, tap, dilated
+     * z, y, x of the tap), so the walk needs no division. */
+    auto advance = [&](const std::vector<V>& at) -> std::vector<V> {
+        V chan0 = at[0];
+        V tap = at[1];
+        V zd = at[2];
+        V yd = at[3];
+        V xd = at[4];
         V c_tile_c = ci(TILE_C);
-        V chan0 = rocke_b_mul(b, chunk, c_tile_c);
-        V z = rocke_b_div(b, tap, yx);
-        V z_first = rocke_b_mul(b, z, yx);
-        V tap_yx = rocke_b_sub(b, tap, z_first);
-        V y = rocke_b_div(b, tap_yx, p_X);
-        V y_first = rocke_b_mul(b, y, p_X);
-        V x = rocke_b_sub(b, tap_yx, y_first);
-        V z_d = rocke_b_mul(b, z, p_dD);
-        V di = rocke_b_add(b, di0, z_d);
-        V y_d = rocke_b_mul(b, y, p_dH);
-        V hi = rocke_b_add(b, hi0, y_d);
-        V x_d = rocke_b_mul(b, x, p_dW);
-        V wi = rocke_b_add(b, wi0, x_d);
+        V chan_next = rocke_b_add(b, chan0, c_tile_c);
+        V new_tap = rocke_b_cmp_ge(b, chan_next, cpg);
+        V x_next = rocke_b_add(b, xd, p_dW);
+        V x_wraps = rocke_b_cmp_ge(b, x_next, x_extent);
+        V new_row = rocke_b_land(b, new_tap, x_wraps);
+        V y_next = rocke_b_add(b, yd, p_dH);
+        V y_wraps = rocke_b_cmp_ge(b, y_next, y_extent);
+        V new_plane = rocke_b_land(b, new_row, y_wraps);
+        std::vector<V> next;
+        next.push_back(rocke_b_select(b, new_tap, c0, chan_next));
+        V tap_next = rocke_b_add(b, tap, c1);
+        next.push_back(rocke_b_select(b, new_tap, tap_next, tap));
+        V z_next = rocke_b_add(b, zd, p_dD);
+        next.push_back(rocke_b_select(b, new_plane, z_next, zd));
+        V y_in_row = rocke_b_select(b, y_wraps, c0, y_next);
+        next.push_back(rocke_b_select(b, new_row, y_in_row, yd));
+        V x_in_row = rocke_b_select(b, x_wraps, c0, x_next);
+        next.push_back(rocke_b_select(b, new_tap, x_in_row, xd));
+        return next;
+    };
+
+    /* Python load(at): the thread's LOAD_A input values followed by its load_b
+     * weight values of step `at`, as f32. */
+    auto load = [&](const std::vector<V>& at) -> std::vector<V> {
+        V chan0 = at[0];
+        V tap = at[1];
+        V di = rocke_b_add(b, di0, at[2]);
+        V hi = rocke_b_add(b, hi0, at[3]);
+        V wi = rocke_b_add(b, wi0, at[4]);
         V a_ok = am_ok;
         const V coords[3] = {di, hi, wi};
         const V extents[3] = {p_Di, p_Hi, p_Wi};
@@ -684,57 +734,102 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
         V sp = rocke_b_add(b, sp_dh_w, wi64);
         V a_sp = rocke_b_select(b, a_ok, sp, zero64);
         V tap64 = i64(tap);
-        V a_off;
-        V b_off;
+        V chan64 = i64(chan0);
+        V a_step;
+        V b_step;
         if(cl)
         {
             V a_sp_c = rocke_b_mul(b, a_sp, C64);
-            a_off = rocke_b_add(b, a_base, a_sp_c);
+            a_step = rocke_b_add(b, a_sp_c, chan64);
             V tap_c = rocke_b_mul(b, tap64, cpg64);
-            b_off = rocke_b_add(b, b_base, tap_c);
+            b_step = rocke_b_add(b, tap_c, chan64);
         }
         else
         {
-            a_off = rocke_b_add(b, a_base, a_sp);
-            b_off = rocke_b_add(b, b_base, tap64);
+            V chan_sp = rocke_b_mul(b, chan64, sp_in);
+            a_step = rocke_b_add(b, a_sp, chan_sp);
+            V chan_taps = rocke_b_mul(b, chan64, taps64);
+            b_step = rocke_b_add(b, tap64, chan_taps);
         }
-        V a_bytes = rocke_b_mul(b, a_off, elem_bytes64);
-        V a_ptr = rocke_b_global_ptr_add(b, A, a_bytes);
-        V b_bytes = rocke_b_mul(b, b_off, elem_bytes64);
-        V b_ptr = rocke_b_global_ptr_add(b, B, b_bytes);
+        V a_bytes = rocke_b_mul(b, a_step, elem_bytes64);
+        V a_ptr = rocke_b_global_ptr_add(b, a_origin, a_bytes);
+        V b_bytes = rocke_b_mul(b, b_step, elem_bytes64);
+        V b_ptr = rocke_b_global_ptr_add(b, b_origin, b_bytes);
+
+        /* Python places(ptr, count, channel_bytes): the pointer and the index
+         * of each of the thread's `count` elements. */
+        auto places = [&](V ptr, int count, V channel_bytes) -> std::vector<std::pair<V, V>> {
+            std::vector<std::pair<V, V>> out;
+            if(cl)
+            {
+                for(int i = 0; i < count; ++i)
+                    out.emplace_back(ptr, ci(i));
+                return out;
+            }
+            out.emplace_back(ptr, c0);
+            for(int i = 1; i < count; ++i)
+            {
+                ptr = rocke_b_global_ptr_add(b, ptr, channel_bytes);
+                out.emplace_back(ptr, c0);
+            }
+            return out;
+        };
+
+        /* The places, first channel and in-range flag of the input and the
+         * weight values. */
+        const std::vector<std::pair<V, V>> a_places = places(a_ptr, LOAD_A, a_channel_bytes);
+        const std::vector<std::pair<V, V>> b_places = places(b_ptr, load_b, b_channel_bytes);
+        const std::vector<std::pair<V, V>>* const wheres[2] = {&a_places, &b_places};
+        const V cols[2] = {a_col, b_col};
+        const V oks[2] = {a_ok, bk_ok};
 
         auto gather_all = [&](bool masked) -> std::vector<V> {
-            const V ptrs[2] = {a_ptr, b_ptr};
-            const V cols[2] = {a_col, b_col};
-            const int counts[2] = {LOAD_A, load_b};
-            const V oks[2] = {a_ok, bk_ok};
-            const V strides64[2] = {sp_in, taps64};
             std::vector<V> out;
+            if(masked)
+            {
+                /* A partial chunk reads only the elements that exist. */
+                for(int side = 0; side < 2; ++side)
+                {
+                    V after_chan0 = rocke_b_sub(b, cpg, chan0);
+                    V left = rocke_b_sub(b, after_chan0, cols[side]);
+                    for(size_t i = 0; i < wheres[side]->size(); ++i)
+                    {
+                        const std::pair<V, V>& where = (*wheres[side])[i];
+                        V c_i = ci((int)i);
+                        V exists = rocke_b_cmp_lt(b, c_i, left);
+                        V keep = rocke_b_land(b, oks[side], exists);
+                        std::vector<V> one = if_else_f32(
+                            b,
+                            keep,
+                            1,
+                            [&]() {
+                                V stored = rocke_b_global_load(
+                                    b, where.first, where.second, elem_t, elem_bytes);
+                                return std::vector<V>(1, rocke_b_cast_to_f32(b, stored));
+                            },
+                            [&]() { return std::vector<V>(1, zero); });
+                        out.push_back(one[0]);
+                    }
+                }
+                return out;
+            }
+            /* Every load of the step is issued before the first value is
+             * used, so the loads are in flight together. */
+            std::vector<V> raw;
+            std::vector<V> keeps;
             for(int side = 0; side < 2; ++side)
             {
-                for(int i = 0; i < counts[side]; ++i)
+                for(const std::pair<V, V>& where : *wheres[side])
                 {
-                    V chan_first = rocke_b_add(b, chan0, cols[side]);
-                    V c_i = ci(i);
-                    V chan = rocke_b_add(b, chan_first, c_i);
-                    V keep = oks[side];
-                    if(masked)
-                    {
-                        /* A channel past the group's last reads channel 0. */
-                        V chan_ok = rocke_b_cmp_lt(b, chan, cpg);
-                        chan = rocke_b_select(b, chan_ok, chan, c0);
-                        keep = rocke_b_land(b, oks[side], chan_ok);
-                    }
-                    V index = chan;
-                    if(!cl)
-                    {
-                        V chan64 = i64(chan);
-                        index = rocke_b_mul(b, chan64, strides64[side]);
-                    }
-                    V stored = rocke_b_global_load(b, ptrs[side], index, elem_t, elem_bytes);
-                    V value = rocke_b_cast_to_f32(b, stored);
-                    out.push_back(rocke_b_select(b, keep, value, zero));
+                    raw.push_back(
+                        rocke_b_global_load(b, where.first, where.second, elem_t, elem_bytes));
+                    keeps.push_back(oks[side]);
                 }
+            }
+            for(size_t i = 0; i < raw.size(); ++i)
+            {
+                V value = rocke_b_cast_to_f32(b, raw[i]);
+                out.push_back(rocke_b_select(b, keeps[i], value, zero));
             }
             return out;
         };
@@ -842,7 +937,12 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
     };
 
     /* ---- reduction loop, software pipelined over the two shared buffers ---- */
-    std::vector<V> first = load(c0);
+    /* The loop carries the accumulators and the step to load next: its first
+     * channel, tap and dilated tap coordinates. */
+    static const char* const STEP_NAMES[] = {"chan", "tap", "zd", "yd", "xd"};
+    const int n_step = (int)(sizeof(STEP_NAMES) / sizeof(STEP_NAMES[0]));
+    const int n_carried = n_acc + n_step;
+    std::vector<V> first = load(std::vector<V>((size_t)n_step, c0));
     store(c0, first);
     rocke_b_sync_fence(b, "compiler");
     std::vector<std::string> acc_names;
@@ -851,36 +951,43 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
         for(int j = 0; j < micro_n; ++j)
             acc_names.push_back("acc" + std::to_string(i) + "x" + std::to_string(j));
     }
-    std::vector<rocke_iter_arg_t> init((size_t)n_acc);
+    std::vector<rocke_iter_arg_t> init((size_t)n_carried);
     for(int n = 0; n < n_acc; ++n)
     {
         init[(size_t)n].name = acc_names[(size_t)n].c_str();
         init[(size_t)n].init = zero;
+    }
+    for(int n = 0; n < n_step; ++n)
+    {
+        init[(size_t)(n_acc + n)].name = STEP_NAMES[n];
+        init[(size_t)(n_acc + n)].init = c0;
     }
     rocke_for_t loop = rocke_b_scf_for_iter(b,
                                             c0,
                                             steps,
                                             c1,
                                             init.data(),
-                                            n_acc,
+                                            n_carried,
                                             "it",
                                             /*unroll=*/false,
                                             /*elide_trailing_barrier=*/false);
-    if(loop.op == NULL || loop.body == NULL || loop.num_iter_vars != n_acc)
+    if(loop.op == NULL || loop.body == NULL || loop.num_iter_vars != n_carried)
         return NULL;
     rocke_b_region_enter(b, loop.body);
     {
         V buf = rocke_b_land(b, loop.iv, c1);
         V nxt = rocke_b_add(b, loop.iv, c1);
         V more = rocke_b_cmp_lt(b, nxt, steps);
+        std::vector<V> carried(loop.iter_vars, loop.iter_vars + n_acc);
+        std::vector<V> at(loop.iter_vars + n_acc, loop.iter_vars + n_carried);
+        std::vector<V> ahead_at = advance(at);
         std::vector<V> loaded = if_else_f32(
             b,
             more,
             n_load,
-            [&]() { return load(nxt); },
+            [&]() { return load(ahead_at); },
             [&]() { return std::vector<V>((size_t)n_load, zero); });
-        std::vector<V> carried(loop.iter_vars, loop.iter_vars + n_acc);
-        std::vector<V> step_acc = compute(buf, carried);
+        std::vector<V> yielded = compute(buf, carried);
         rocke_if_t refill = rocke_b_scf_if(b, more);
         rocke_b_region_enter(b, refill.then_region);
         {
@@ -889,10 +996,11 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
         }
         rocke_b_region_leave(b);
         rocke_b_sync_fence(b, "compiler");
-        rocke_b_scf_yield(b, step_acc.data(), n_acc);
+        yielded.insert(yielded.end(), ahead_at.begin(), ahead_at.end());
+        rocke_b_scf_yield(b, yielded.data(), n_carried);
     }
     rocke_b_region_leave(b);
-    if(!rocke_ir_builder_ok(b) || loop.op->num_results != n_acc)
+    if(!rocke_ir_builder_ok(b) || loop.op->num_results != n_carried)
         return NULL;
     std::vector<V> acc(loop.op->results, loop.op->results + n_acc);
 

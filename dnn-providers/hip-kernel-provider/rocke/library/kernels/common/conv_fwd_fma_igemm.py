@@ -455,19 +455,51 @@ def build_conv_fwd_fma_igemm(
 
     chunks = b.div(b.add(cpg, ci(TILE_C - 1)), ci(TILE_C))
     steps = b.mul(taps, chunks)
-    yx = b.mul(p_Y, p_X)
+    # Dilated filter extent along x and y, where the walk over the taps wraps.
+    x_extent = b.mul(p_X, p_dW)
+    y_extent = b.mul(p_Y, p_dH)
 
-    def load(it) -> Tuple[List, List]:
-        """The thread's input and weight values of step ``it``, as f32."""
-        tap = b.div(it, chunks)
-        chan0 = b.mul(b.sub(it, b.mul(tap, chunks)), ci(TILE_C))
-        z = b.div(tap, yx)
-        tap_yx = b.sub(tap, b.mul(z, yx))
-        y = b.div(tap_yx, p_X)
-        x = b.sub(tap_yx, b.mul(y, p_X))
-        di = b.add(di0, b.mul(z, p_dD))
-        hi = b.add(hi0, b.mul(y, p_dH))
-        wi = b.add(wi0, b.mul(x, p_dW))
+    # The thread's first channel of a step is part of its two origin pointers,
+    # so a step adds only what changes with the step.
+    if cl:
+        a_first = b.add(a_base, i64(a_col))
+        b_first = b.add(b_base, i64(b_col))
+    else:
+        a_first = b.add(a_base, b.mul(i64(a_col), sp_in))
+        b_first = b.add(b_base, b.mul(i64(b_col), taps64))
+    a_origin = b.global_ptr_add(A, b.mul(a_first, elem_bytes64))
+    b_origin = b.global_ptr_add(B, b.mul(b_first, elem_bytes64))
+    # Bytes between two channels of one position (channels-first layouts).
+    a_channel_bytes = b.mul(sp_in, elem_bytes64)
+    b_channel_bytes = b.mul(taps64, elem_bytes64)
+
+    def advance(at: List) -> List:
+        """The step after ``at``: the next chunk of the tap, else the first
+        chunk of the next tap. A step is ``(first channel, tap, dilated z, y, x
+        of the tap)``, so the walk needs no division."""
+        chan0, tap, zd, yd, xd = at
+        chan_next = b.add(chan0, ci(TILE_C))
+        new_tap = b.cmp_ge(chan_next, cpg)
+        x_next = b.add(xd, p_dW)
+        x_wraps = b.cmp_ge(x_next, x_extent)
+        new_row = b.land(new_tap, x_wraps)
+        y_next = b.add(yd, p_dH)
+        y_wraps = b.cmp_ge(y_next, y_extent)
+        new_plane = b.land(new_row, y_wraps)
+        return [
+            b.select(new_tap, c0, chan_next),
+            b.select(new_tap, b.add(tap, c1), tap),
+            b.select(new_plane, b.add(zd, p_dD), zd),
+            b.select(new_row, b.select(y_wraps, c0, y_next), yd),
+            b.select(new_tap, b.select(x_wraps, c0, x_next), xd),
+        ]
+
+    def load(at: List) -> Tuple[List, List]:
+        """The thread's input and weight values of step ``at``, as f32."""
+        chan0, tap, zd, yd, xd = at
+        di = b.add(di0, zd)
+        hi = b.add(hi0, yd)
+        wi = b.add(wi0, xd)
         a_ok = am_ok
         for coord, extent in ((di, p_Di), (hi, p_Hi), (wi, p_Wi)):
             a_ok = b.land(a_ok, b.cmp_ge(coord, c0))
@@ -479,35 +511,65 @@ def build_conv_fwd_fma_igemm(
             zero64,
         )
         tap64 = i64(tap)
+        chan64 = i64(chan0)
         if cl:
-            a_off = b.add(a_base, b.mul(a_sp, C64))
-            b_off = b.add(b_base, b.mul(tap64, cpg64))
+            a_step = b.add(b.mul(a_sp, C64), chan64)
+            b_step = b.add(b.mul(tap64, cpg64), chan64)
         else:
-            a_off = b.add(a_base, a_sp)
-            b_off = b.add(b_base, tap64)
-        a_ptr = b.global_ptr_add(A, b.mul(a_off, elem_bytes64))
-        b_ptr = b.global_ptr_add(B, b.mul(b_off, elem_bytes64))
+            a_step = b.add(a_sp, b.mul(chan64, sp_in))
+            b_step = b.add(tap64, b.mul(chan64, taps64))
+        a_ptr = b.global_ptr_add(a_origin, b.mul(a_step, elem_bytes64))
+        b_ptr = b.global_ptr_add(b_origin, b.mul(b_step, elem_bytes64))
 
-        def gather(ptr, chan, stride64):
-            index = chan if cl else b.mul(i64(chan), stride64)
-            return b.cast_to_f32(b.global_load(ptr, index, elem_t, align=elem_bytes))
+        def places(ptr, count: int, channel_bytes) -> List:
+            """``(pointer, index)`` of each of the thread's ``count`` elements."""
+            if cl:
+                return [(ptr, ci(i)) for i in range(count)]
+            out = [(ptr, c0)]
+            for _ in range(1, count):
+                ptr = b.global_ptr_add(ptr, channel_bytes)
+                out.append((ptr, c0))
+            return out
+
+        # (places, first channel, in range) of the input and the weight values.
+        elements = (
+            (places(a_ptr, LOAD_A, a_channel_bytes), a_col, a_ok),
+            (places(b_ptr, load_b, b_channel_bytes), b_col, bk_ok),
+        )
 
         def gather_all(masked: bool) -> List:
-            out = []
-            for ptr, col, count, ok, stride64 in (
-                (a_ptr, a_col, LOAD_A, a_ok, sp_in),
-                (b_ptr, b_col, load_b, bk_ok, taps64),
-            ):
-                for i in range(count):
-                    chan = b.add(b.add(chan0, col), ci(i))
-                    keep = ok
-                    if masked:
-                        # A channel past the group's last reads channel 0.
-                        chan_ok = b.cmp_lt(chan, cpg)
-                        chan = b.select(chan_ok, chan, c0)
-                        keep = b.land(ok, chan_ok)
-                    out.append(b.select(keep, gather(ptr, chan, stride64), zero))
-            return out
+            if masked:
+                # A partial chunk reads only the elements that exist.
+                out = []
+                for where, col, ok in elements:
+                    left = b.sub(b.sub(cpg, chan0), col)
+                    for i, (ptr, index) in enumerate(where):
+                        keep = b.land(ok, b.cmp_lt(ci(i), left))
+                        one = b.scf_if_else(keep, result_types=[F32])
+                        with one as (read_ctx, skip_ctx):
+                            with read_ctx:
+                                b.scf_yield(
+                                    b.cast_to_f32(
+                                        b.global_load(
+                                            ptr, index, elem_t, align=elem_bytes
+                                        )
+                                    )
+                                )
+                            with skip_ctx:
+                                b.scf_yield(zero)
+                        out.append(one.results[0])
+                return out
+            # Every load of the step is issued before the first value is
+            # used, so the loads are in flight together.
+            raw = []
+            keeps = []
+            for where, _, ok in elements:
+                for ptr, index in where:
+                    raw.append(b.global_load(ptr, index, elem_t, align=elem_bytes))
+                    keeps.append(ok)
+            return [
+                b.select(keep, b.cast_to_f32(v), zero) for keep, v in zip(keeps, raw)
+            ]
 
         # Only the last chunk of a group can be partial; the test is the same
         # for every thread of the block.
@@ -571,31 +633,35 @@ def build_conv_fwd_fma_igemm(
     # ---- reduction loop, software pipelined over the two shared buffers ----
     n_acc = MICRO_M * micro_n
     n_load = LOAD_A + load_b
-    ra, rb = load(c0)
+    first = [c0] * 5
+    ra, rb = load(first)
     store(c0, ra, rb)
     b.sync(fence="compiler")
     init = [(f"acc{i}x{j}", zero) for i in range(MICRO_M) for j in range(micro_n)]
+    init += [(name, c0) for name in ("chan", "tap", "zd", "yd", "xd")]
     loop = b.scf_for_iter(
         c0, steps, c1, init, iv_name="it", elide_trailing_barrier=False
     )
     with loop as (it, carried):
+        carried = list(carried)
         buf = b.land(it, c1)
         nxt = b.add(it, c1)
         more = b.cmp_lt(nxt, steps)
+        ahead_at = advance(carried[n_acc:])
         ahead = b.scf_if_else(more, result_types=[F32] * n_load)
         with ahead as (then_ctx, else_ctx):
             with then_ctx:
-                ra, rb = load(nxt)
+                ra, rb = load(ahead_at)
                 b.scf_yield(*ra, *rb)
             with else_ctx:
                 b.scf_yield(*([zero] * n_load))
         loaded = list(ahead.results)
-        acc = compute(buf, list(carried))
+        acc = compute(buf, carried[:n_acc])
         with b.scf_if(more):
             store(b.xor(buf, c1), loaded[:LOAD_A], loaded[LOAD_A:])
         b.sync(fence="compiler")
-        b.scf_yield(*acc)
-    acc = list(loop.results)
+        b.scf_yield(*acc, *ahead_at)
+    acc = list(loop.results)[:n_acc]
 
     # ---- epilogue: bias, residual, activation, store ----
     ks = [b.add(b.add(k0, tn), ci(j * COL_STEP)) for j in range(micro_n)]
