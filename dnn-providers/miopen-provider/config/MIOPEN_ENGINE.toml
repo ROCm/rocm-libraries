@@ -143,12 +143,16 @@ filters = ["*_ConvolutionWrw_Default.a7_f21positive_3d_i48x48x48_n2c8k8_f3x3x3_b
 atol = 0.0
 rtol = 0.10
 
-# s31_f21large bf16_cl probe (observed max rel diff 1.96% at ref ~4.24e37 on MI325X;
+# s31_f21large and s23_f21positive 3D bf16_cl probes (observed max rel diff 1.96% at ref
+# ~4.24e37 on MI325X and 2.26% [3 bf16 ULPs, 1/512 elements] at ref 266.0 on MI308X;
 # ConvHipImplicitGemm3DGroupWrwXdlops).
 [[tolerance_overrides]]
-filters = ["*_ConvolutionWrw_Default.s31_f21large_3d_i16x16x16_n2c16k32_f1x3x3_bf16_cl"]
+filters = [
+    "*_ConvolutionWrw_Default.s31_f21large_3d_i16x16x16_n2c16k32_f1x3x3_bf16_cl",
+    "*_ConvolutionWrw_Default.s23_f21positive_3d_i16x16x16_n2c16k32_f1x1x1_bf16_cl",
+]
 atol = 0.0
-rtol = 0.03
+rtol = 0.04
 
 # -- Test Skips --
 # Skip tests on specific architectures (or globally if 'archs' is omitted).

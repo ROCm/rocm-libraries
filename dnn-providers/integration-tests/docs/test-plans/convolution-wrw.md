@@ -631,6 +631,7 @@ from any level. F11, F15, F16 and F20 are never trimmed.
 | D2 | §12.3: precision uplift is the default for low-precision golden data | fp16 and bf16 golden data use matched precision (fp32 accumulation, rounded to the io type) (§5) | It matches the engines' accumulation contract and keeps the calibrated tolerance tighter than the op default of 0.1. | ALMIOPEN-3230 |
 | D3 | §10: `quick` covers all 18 core cells and a rejection probe | `quick` is an 8-case smoke set covering 7/18 core cells and 0 probes; PR holds the full 18-cell matrix and probes. | Keeps `quick` fast (~3.5 s on gfx942) while PR enforces full core coverage. | By design |
 | D4 | §4.2: the sweep does not depend on any engine | Trim T11 (§4.3) and §4.5–§4.6 rest on measured MIOpen runs. | Avoids running 240 unexecuted decline-only full cases while remaining reversible via `UNEXECUTED_FEATURES`. | By design |
+
 ### 4.4 Cost
 
 | Estimate | Value |
@@ -692,15 +693,15 @@ returning 0 for >2³¹ elements).
 
 Three scoped `[[tolerance_overrides]]` entries (temporary until nonzero-mean wrw
 tolerance modeling lands in ALMIOPEN-3767; related split-K partial-sum rounding
-in ALMIOPEN-3380) cover the 8 nonzero-mean split-K probes: 6 comprehensive
+in ALMIOPEN-3380) cover the 9 nonzero-mean split-K probes: 6 comprehensive
 `fp16_cf` A-ladder `F21positive` probes (`a1`–`a4`, `a6`, `a7`) at `rtol = 0.05`,
-`a7_f21positive` `bf16_cf` at `rtol = 0.10`, and `s31_f21large` `bf16_cl` at
-`rtol = 0.03` (all `atol = 0.0`).
+`a7_f21positive` `bf16_cf` at `rtol = 0.10`, and `s31_f21large` + `s23_f21positive`
+3D `bf16_cl` probes at `rtol = 0.04` (all `atol = 0.0`).
 
 | Architecture | OK | Skipped | Failed | Wall time |
 |---|---|---|---|---|
 | gfx90a (MI250, prior run) | 3,051 | 527 | 0 | 38 min |
-| gfx942 (MI325X) | 3,085 | 493 | 0 | ~5 min full / ~9 min total |
+| gfx942 (MI325X) | 3,085 | 493 | 0 | ~4m 51s comprehensive + full (MI308X) / ~6 min total |
 
 (The `gfx90a` row is from the prior run before narrowing the `s3_*` wildcard and
 adding the `X3` `bf16_cl` skip; the `gfx942` row counts 2,613 confirmed claims +
