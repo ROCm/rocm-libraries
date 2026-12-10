@@ -6,6 +6,12 @@ import argparse
 import contextlib
 import shlex
 
+# Exit status when the YAML or the command-line arguments are rejected: the project's
+# configuration is wrong and has to be fixed. TestCategories.cmake turns this status into a
+# configure error. Every other failure exits with 1 (missing or unreadable file, Python
+# errors) and stays a CMake warning.
+EXIT_INVALID_CONFIG = 2
+
 
 _CMAKE_UNQUOTED_ARG_RE = re.compile(r"[^\s\"'();#$\\\[\]]+")
 
@@ -241,12 +247,32 @@ def validate_gtest_pattern(pattern):
     return None
 
 
-def validate_config(categories, exclude_gpu_config, is_windows, is_linux):
+def _list_value(mapping, key, where, errors):
+    """Return mapping[key] as a list.
+
+    An absent key, a null and an empty string read as an empty list, as they always
+    have. Any other value that is not a list (a non-empty string, a number, a mapping)
+    is reported in ``errors`` and read as an empty list: iterating a string would
+    validate and emit it one character at a time.
+    """
+    value = mapping.get(key)
+    if value is None or value == "":
+        return []
+    if not isinstance(value, list):
+        errors.append(
+            f"{where} {key}: must be a list, got {type(value).__name__}: {value!r}"
+        )
+        return []
+    return value
+
+
+def validate_config(categories, exclude_gpu_config):
     """Validate all category and GPU-exclusion entries.
 
     Returns a list of error message strings; empty if everything is valid.
     All issues are collected so the caller can report them at once rather
-    than failing on the first one.
+    than failing on the first one. The OS-specific exclude lists are validated
+    on every host, so a typo in ``exclude_windows`` fails the configure on Linux too.
     """
     errors = []
 
@@ -267,25 +293,22 @@ def validate_config(categories, exclude_gpu_config, is_windows, is_linux):
                 )
                 continue
 
-            patterns = category_info.get("test_patterns", []) or []
-            exclude = category_info.get("exclude", []) or []
-            if is_windows:
-                exclude = exclude + (category_info.get("exclude_windows", []) or [])
-            if is_linux:
-                exclude = exclude + (category_info.get("exclude_linux", []) or [])
+            where = f"category {category_name!r}"
+            patterns = _list_value(category_info, "test_patterns", where, errors)
 
             for p in patterns:
                 err = validate_gtest_pattern(p)
                 if err is not None:
-                    errors.append(f"category {category_name!r} test_patterns: {err}")
-            for e in exclude:
-                err = validate_gtest_pattern(e)
-                if err is not None:
-                    errors.append(f"category {category_name!r} exclude: {err}")
-            for label in category_info.get("labels", []) or []:
+                    errors.append(f"{where} test_patterns: {err}")
+            for exclude_key in ("exclude", "exclude_windows", "exclude_linux"):
+                for e in _list_value(category_info, exclude_key, where, errors):
+                    err = validate_gtest_pattern(e)
+                    if err is not None:
+                        errors.append(f"{where} {exclude_key}: {err}")
+            for label in _list_value(category_info, "labels", where, errors):
                 err = validate_identifier(label)
                 if err is not None:
-                    errors.append(f"category {category_name!r} label: {err}")
+                    errors.append(f"{where} label: {err}")
 
             test_yaml = category_info.get("test_yaml")
             if test_yaml is not None:
@@ -318,7 +341,10 @@ def validate_config(categories, exclude_gpu_config, is_windows, is_linux):
             )
             continue
 
-        for p in gpu_config.get("test_patterns", []) or []:
+        gpu_patterns = _list_value(
+            gpu_config, "test_patterns", f"exclude_gpu {gpu_key!r}", errors
+        )
+        for p in gpu_patterns:
             # test_patterns may be either a flat list or list-of-lists.
             sub_patterns = p if isinstance(p, list) else [p]
             for sp in sub_patterns:
@@ -326,7 +352,9 @@ def validate_config(categories, exclude_gpu_config, is_windows, is_linux):
                 if err is not None:
                     errors.append(f"exclude_gpu {gpu_key!r} test_patterns: {err}")
 
-        for label in gpu_config.get("labels", []) or []:
+        for label in _list_value(
+            gpu_config, "labels", f"exclude_gpu {gpu_key!r}", errors
+        ):
             err = validate_identifier(label)
             if err is not None:
                 errors.append(f"exclude_gpu {gpu_key!r} label: {err}")
@@ -384,10 +412,23 @@ def exclude_gpu_key_applies(os_suffix, is_windows, is_linux):
 
 
 def load_yaml(yaml_file):
-    """Load and parse a YAML file, exiting with a descriptive error on failure."""
+    """Load and parse a YAML file, exiting with a descriptive error on failure.
+
+    Invalid YAML syntax, and a top level that is not a mapping (an empty file, only
+    comments, a list), exit with EXIT_INVALID_CONFIG; a missing or unreadable file
+    exits with 1.
+    """
     try:
         with open(yaml_file, "r") as f:
-            return yaml.safe_load(f)
+            config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            print(
+                f"Error: {yaml_file} must contain a mapping, got "
+                f"{type(config).__name__}",
+                file=sys.stderr,
+            )
+            sys.exit(EXIT_INVALID_CONFIG)
+        return config
     except FileNotFoundError:
         print(f"Error: YAML file not found: {yaml_file}", file=sys.stderr)
     except PermissionError:
@@ -396,6 +437,7 @@ def load_yaml(yaml_file):
         )
     except yaml.YAMLError as e:
         print(f"Error: Invalid YAML syntax in {yaml_file}: {e}", file=sys.stderr)
+        sys.exit(EXIT_INVALID_CONFIG)
     except Exception as e:
         print(
             f"Error: Unexpected failure loading {yaml_file}: {type(e).__name__}: {e}",
@@ -523,12 +565,12 @@ def main():
         err = validate_identifier(args.test_name_prefix)
         if err is not None:
             print(f"Error: invalid --test-name-prefix value: {err}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_INVALID_CONFIG)
     for label in args.additional_label:
         err = validate_identifier(label)
         if err is not None:
             print(f"Error: invalid --additional-label value: {err}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_INVALID_CONFIG)
     cli_env_overrides = {}
     for entry in args.environment:
         if "=" not in entry:
@@ -536,14 +578,14 @@ def main():
                 f"Error: invalid --environment value {entry!r}: expected KEY=VALUE",
                 file=sys.stderr,
             )
-            sys.exit(1)
+            sys.exit(EXIT_INVALID_CONFIG)
         key, value = entry.split("=", 1)
         cli_env_overrides[key] = value
     if resource_group is not None:
         err = validate_identifier(resource_group)
         if err is not None:
             print(f"Error: invalid --resource-group value: {err}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_INVALID_CONFIG)
     base_name_prefix = args.test_name_prefix if args.test_name_prefix else target_name
     name_prefix = (
         f"{base_name_prefix}_{resource_group}" if resource_group else base_name_prefix
@@ -608,9 +650,7 @@ def main():
 
         # Validate the categories before generating CMake code.
         # If validation fails, no partial or intermediate CMake file will be written.
-        validation_errors = validate_config(
-            categories, exclude_gpu_config, is_windows, is_linux
-        )
+        validation_errors = validate_config(categories, exclude_gpu_config)
         if validation_errors:
             print(
                 f"Error: {len(validation_errors)} validation error(s) in {yaml_file}:",
@@ -618,7 +658,10 @@ def main():
             )
             for msg in validation_errors:
                 print(f"  - {msg}", file=sys.stderr)
-            sys.exit(1)
+            sys.exit(EXIT_INVALID_CONFIG)
+
+        # validate_config accepts an absent or null exclude_gpu as "no exclusions".
+        exclude_gpu_config = exclude_gpu_config or {}
 
         print("# Generated CMake code for test categories")
         print(f"# Detected OS: {platform.system()}")
@@ -636,10 +679,8 @@ def main():
                     file=sys.stderr,
                 )
                 continue
-            labels = category_info.get("labels", [])
-            exclude = category_info.get("exclude", [])
-            if exclude is None:
-                exclude = []
+            labels = category_info.get("labels") or []
+            exclude = category_info.get("exclude") or []
             extra_args = category_info.get("extra_args", []) or []
 
             # Add OS-specific exclusions
@@ -785,7 +826,7 @@ def main():
             if not exclude_gpu_key_applies(os_suffix, is_windows, is_linux):
                 print(f"# Skipping {gpu_key}: not applicable on {platform.system()}")
                 continue
-            gpu_labels = gpu_config.get("labels", [])
+            gpu_labels = gpu_config.get("labels") or []
             for label in gpu_labels:
                 if label.startswith("ex_gpu_"):
                     ex_gpu_labels_to_process.add(label)
@@ -829,7 +870,7 @@ def main():
                     )
 
                     # Collect applicable categories from this config
-                    gpu_labels = gpu_config.get("labels", [])
+                    gpu_labels = gpu_config.get("labels") or []
                     for label in gpu_labels:
                         if label in category_data:
                             all_applicable_categories.add(label)

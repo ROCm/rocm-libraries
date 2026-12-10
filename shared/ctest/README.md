@@ -317,7 +317,7 @@ Exclusions are applied using gtest's negative filter syntax (`positive_patterns-
 **Exclusion order:**
 
 1. **Base exclusions** (`exclude`) - Applied to that category
-2. **OS-specific exclusions** (`exclude_windows`, `exclude_linux`) - Added based on detected OS at build time
+2. **OS-specific exclusions** (`exclude_windows`, `exclude_linux`) - Added based on detected OS at build time; both lists are validated on every host
 3. **GPU exclusions** (`exclude_gpu`) - Appended for GPU-specific test variants
 
 **Example filters:**
@@ -628,6 +628,17 @@ Each test gets labels that enable flexible CTest filtering:
 | `parser_extra`      | No       | Extra argument(s) forwarded to `parse_test_categories.py` (for example `--use-rtest-driver`).      |
 
 **Validation:** The function validates all inputs before execution and emits `WARNING` messages if any check fails, returning early without generating tests.
+
+**Invalid configuration:** When a parser rejects the YAML or its arguments (an invalid pattern, label or
+category in any list including the OS-specific excludes, a pattern, tag or label list that holds a string or a number instead of a list, a YAML syntax error, an empty file or a top level that is not a mapping), it exits with status 2 and the CMake function stops the configure
+with a `FATAL_ERROR` that quotes the parser's message. This applies to `apply_test_category_labels()`,
+`apply_catch2_test_category_labels()`, `apply_ctest_category_labels()` and
+`get_ctest_category_names()`. Carrying on would register the tests without their category labels, and no
+tier would select them. Any other parser failure (a missing or unreadable file, a Python error such as
+a missing PyYAML) exits with status 1 and stays a `WARNING`.
+
+A list-valued key (`test_patterns`, `test_tags`, `exclude`, `labels` and the like) that is absent, null
+or an empty string reads as an empty list, as it always has.
 
 ### Optional rtest driver (`--use-rtest-driver`)
 
