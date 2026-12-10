@@ -653,6 +653,13 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // in KernelWriterAssembly's shiftK and LocalRead.
     rv["HasUnpackedMXScale"]          = isaVersion[0] == 9 && isaVersion[1] == 5;
 
+    // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
+    // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
+    // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
+    // keep the ds_bpermute path. Exact (9,5,0); mirrors the old kernel["ISA"] == (9,5,0) gate in
+    // GlobalWriteBatch's plsinStorePermlane16Active.
+    rv["HasPermlane16Swap"]           = checkInList(isaVersion, {{9, 5, 0}});
+
     // Explicit cache fences and VMEM flags for inter-workgroup synchronization.
     // MTypeNC determines whether L2 writeback/device-scope invalidation is needed.
     rv["HasInvWbDevFences"]            = checkInList(isaVersion, {{12, 5, 0}});

@@ -20,6 +20,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import rocisa
 from ..ExecutionPolicy import isPersistent
 from rocisa.code import Label, Module, RegSet, TextBlock
 from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOBALModifiers, \
@@ -99,7 +100,8 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
     # the pair gaps hold last-K MFMAs and the WAR fence argument above applies.
     if not plsinStoreScope(kernel):
         return False
-    if tuple(kernel.get("ISA", ())) != (9, 5, 0):
+    isa = tuple(kernel.get("ISA", ()))
+    if len(isa) < 3 or not rocisa.archCapsForIsa(isa[:3]).get("HasPermlane16Swap"):
         return False
     if kernel.get("MatrixInstM") != 16:
         return False
@@ -116,7 +118,7 @@ def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
     """Wait states between a paired ``buffer_store_dwordx4`` and the next pair's
     convert into the same pack quad. One wherever the store already uses permlane16;
     two where only the store cacheline align put the serial store on it. Gated on
-    ``plsinStorePermlane16Active`` (ISA (9,5,0)) so the widened fence stays on the
+    ``plsinStorePermlane16Active`` (HasPermlane16Swap archCap) so the widened fence stays on the
     gfx950 cacheline align path -- off gfx950 the serial store keeps ds_bpermute and never needs it."""
     if (_isSerialFenceTile(kernel) and weaveGroups is None and storeCachelineAlignEnabled(kernel)
             and plsinStorePermlane16Active(kernel, weaveGroups)):
