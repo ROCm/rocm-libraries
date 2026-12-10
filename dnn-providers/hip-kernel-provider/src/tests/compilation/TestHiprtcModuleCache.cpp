@@ -127,7 +127,7 @@ TEST(TestHiprtcModuleCache, LoadsOnTheRequestedDevice)
     const int lastDevice = deviceCount - 1;
 
     HiprtcModuleCache cache;
-    auto program = cache.getOrLoad("vector_add.cpp", {"-O3", "-DFLOAT=float"}, lastDevice);
+    const auto program = cache.getOrLoad("vector_add.cpp", {"-O3", "-DFLOAT=float"}, lastDevice);
     ASSERT_NE(program, nullptr);
     EXPECT_EQ(program->deviceOrdinal(), lastDevice);
     EXPECT_EQ(cache.size(), 1u);

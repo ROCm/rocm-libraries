@@ -151,7 +151,7 @@ protected:
     /// any other device.
     CompiledProgram makeProgram()
     {
-        auto first = std::make_shared<Program>("vector_add.cpp", _binary, 0);
+        const auto first = std::make_shared<Program>("vector_add.cpp", _binary, 0);
         return {first, baseArchOf(0), [this](int ordinal) {
                     _loads.push_back(ordinal);
                     return std::make_shared<Program>("vector_add.cpp", _binary, ordinal);
