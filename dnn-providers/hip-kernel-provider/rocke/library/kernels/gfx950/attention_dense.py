@@ -97,6 +97,7 @@ from rocke.helpers.spec import align_up as _align_up
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec as _AttentionDenseSpecBase,
     DENSE_TILE_GEOMETRIES,
+    INT32_LIMIT,
     attention_dense_cache_key,
     check_dense_scale,
     check_dense_spec_preflight,
@@ -774,6 +775,16 @@ def supports_attention_dense(
     ok, why = check_dense_spec_preflight(spec)
     if not ok:
         return False, why
+    if spec.scalar_dma_offset:
+        kv_row_bytes = spec.num_kv_heads * spec.head_size * spec.kv_elem_bytes
+        kv_bytes = spec.batch * spec.seqlen_kv * kv_row_bytes
+        prefetch_bytes = 2 * spec.block_n * kv_row_bytes
+        if kv_bytes + prefetch_bytes >= INT32_LIMIT:
+            return False, (
+                f"K/V extent + prefetch headroom ({kv_bytes} + "
+                f"{prefetch_bytes} B) reaches the 32-bit "
+                f"scalar_dma_offset soff_bytes limit ({INT32_LIMIT} B)"
+            )
     supported_block_m = {
         int(geometry["block_m"]) for geometry in DENSE_TILE_GEOMETRIES.values()
     }

@@ -59,7 +59,7 @@ from .axes import (
     STREAM_ROWS_AXIS,
     XCD_REMAP_AXIS,
 )
-from .common import GdnDecodeTunedSpec
+from .common import DEFAULT_OFF_GDN_OPTIONS, GdnDecodeTunedSpec
 
 # Fields a request sets (the problem) and fields a variant sets (the tile).
 # Neither is a knob, and neither belongs in the defaults fingerprint.
@@ -105,12 +105,11 @@ assert set(PRODUCTION_WAVES_PER_EU) <= set(FULL_WAVES_PER_EU)
 # default stays False, so pre-existing stored pins keep their ``config_key``
 # and ``tuning_id`` (if the default ever changes away from False it enters
 # the fingerprint and refuses stale pins).
-_OMIT_DEFAULT_OFF_FIELDS = frozenset({"state_saddr"})
 _SPEC_DEFAULTS = {
     name: default
     for name, default in FIELD_DEFAULTS.items()
     if name not in PROBLEM_FIELDS | TILE_FIELDS
-    and not (name in _OMIT_DEFAULT_OFF_FIELDS and default is False)
+    and not (name in DEFAULT_OFF_GDN_OPTIONS and default is False)
 }
 
 # Every value each knob axis can take (its base value included). A pinned

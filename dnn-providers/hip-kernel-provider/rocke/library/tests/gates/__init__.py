@@ -4,12 +4,10 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import shutil
-import subprocess
 from collections.abc import Mapping
-from pathlib import Path
+
+from tests._attention_bwd_resources import find_objdump, validate_objdump
 
 _preflight_loaded = False
 
@@ -33,42 +31,3 @@ def require_explicit_gate_entrypoint(environ: Mapping[str, str] | None = None) -
             "explicit gates must run through library/tests/run_all.py or their CTest "
             "with gate conftest enabled"
         )
-
-
-def find_hsaco_tool(tool: str, *, env_var: str | None = None) -> str | None:
-    """Locate an LLVM HSACO tool (env, PATH, ROCm install, pip ROCm SDK)."""
-    candidates: list[str | None] = [
-        os.environ.get(env_var) if env_var else None,
-        shutil.which(tool),
-    ]
-    for root in (os.environ.get("ROCM_PATH"), os.environ.get("ROCM_HOME"), "/opt/rocm"):
-        if root:
-            candidates.extend(
-                (
-                    str(Path(root) / "llvm" / "bin" / tool),
-                    str(Path(root) / "lib" / "llvm" / "bin" / tool),
-                )
-            )
-    spec = importlib.util.find_spec("_rocm_sdk_core")
-    if spec is not None and spec.submodule_search_locations:
-        for loc in spec.submodule_search_locations:
-            for exe in (f"{tool}.exe", tool):
-                candidates.append(str(Path(loc) / "lib" / "llvm" / "bin" / exe))
-    for candidate in candidates:
-        if candidate and Path(candidate).is_file():
-            return candidate
-    return None
-
-
-def validate_tool(path: str) -> str | None:
-    """Why ``path`` cannot execute ``--version``, else ``None``."""
-    try:
-        subprocess.run(
-            [path, "--version"],
-            check=True,
-            capture_output=True,
-            timeout=60,
-        )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        return f"{type(exc).__name__}: {exc}"
-    return None

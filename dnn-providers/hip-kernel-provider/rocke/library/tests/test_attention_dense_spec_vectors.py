@@ -1267,6 +1267,28 @@ def _gfx950_cases():
             wide_lds_dma=True,
         ),
         dict(scalar_dma_offset=True, kv_storage_dtype="fp8e4m3"),
+        # scalar_dma_offset i32 soff_bytes prefetch headroom boundary:
+        # D=64, Hkv=1, bf16 (128 B/row), block_n=64 => 2*block_n = 128 rows headroom.
+        # 16777088 + 128 = 16777216 = 2^31 / 128 -> refused (catches > and 1*block_n);
+        # 16777024 + 128 = 16777152 < 16777216 -> admitted.
+        dict(
+            scalar_dma_offset=True,
+            batch=1,
+            head_size=64,
+            num_kv_heads=1,
+            dtype="bf16",
+            block_n=64,
+            seqlen_kv=16_777_088,
+        ),
+        dict(
+            scalar_dma_offset=True,
+            batch=1,
+            head_size=64,
+            num_kv_heads=1,
+            dtype="bf16",
+            block_n=64,
+            seqlen_kv=16_777_024,
+        ),
     ]
     for dtype in ("bf16", "fp16"):
         for d in (64, 128):
@@ -1437,6 +1459,16 @@ def test_gfx950_vectors_cover_host_boundaries():
     assert any(c["spec"]["wide_lds_dma"] for c in supported)
     assert any(c["expect"]["lds_bytes"] == 163840 for c in supported)
     assert any("static LDS" in (c["expect"]["supports_reason"] or "") for c in cases)
+    assert any(
+        "scalar_dma_offset soff_bytes limit" in (c["expect"]["supports_reason"] or "")
+        for c in cases
+    )
+    assert any(
+        c["spec"]["scalar_dma_offset"]
+        and c["spec"]["seqlen_kv"] == 16_777_024
+        and c["expect"]["supports"]
+        for c in cases
+    )
     assert {c["spec"]["kv_segments"] for c in supported} >= {1, 3, 64}
     assert {c["spec"]["dtype"] for c in supported} == {"bf16", "fp16"}
     assert {c["spec"]["head_size"] for c in supported} == {64, 128}

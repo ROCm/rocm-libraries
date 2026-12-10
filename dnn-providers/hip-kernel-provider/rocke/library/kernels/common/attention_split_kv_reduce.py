@@ -62,6 +62,17 @@ def split_kv_reduce_spec(
 REDUCE_THREADS = 64
 
 
+def scalar_reduce_fits_wave(num_segments: int) -> bool:
+    """Whether ``num_segments`` fits one segment per lane of the reduce wave64.
+
+    When True, ``use_scalar_reduce=True`` keeps per-segment softmax factors in
+    wave registers via ``v_readlane_b32`` (0 B LDS, bit-exact). Above
+    ``REDUCE_THREADS`` segments, each lane owns multiple segments and the
+    kernel falls back to LDS factor storage.
+    """
+    return 0 < num_segments <= REDUCE_THREADS
+
+
 def tiled_reduce_unsupported_reason(spec, *, arch: str):
     """Why the tiled split-KV reduce kernel cannot be built for ``spec`` on ``arch``.
 

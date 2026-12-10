@@ -18,7 +18,7 @@ from tests._explicit_gate_policy import (
     configured_selection_is_partial,
     selection_is_partial,
 )
-from tests.gates import find_hsaco_tool, mark_preflight_loaded, validate_tool
+from tests.gates import find_objdump, mark_preflight_loaded, validate_objdump
 
 _COMPILER_GATE = "attention_bwd_counted_compiler_gate.py"
 _SCALAR_REDUCE_COMPILER_GATE = "attention_tiled_3d_scalar_reduce_compiler_gate.py"
@@ -196,12 +196,7 @@ def pytest_collection_finish(session) -> None:
         _preflight_scalar_reduce_compiler_gate(session)
     if _COMPILER_GATE not in collected_names:
         return
-    from tests._attention_bwd_resources import (
-        _probe_isa_inspect,
-        find_objdump,
-        loaded_compiler,
-        validate_objdump,
-    )
+    from tests._attention_bwd_resources import _probe_isa_inspect, loaded_compiler
 
     selected_arch = selected_isa_arch()
     if selected_arch and not partial:
@@ -272,8 +267,8 @@ def _preflight_scalar_reduce_compiler_gate(session) -> None:
         ("llvm-objdump", "LLVM_OBJDUMP"),
         ("llvm-readelf", "LLVM_READELF"),
     ):
-        path = find_hsaco_tool(tool, env_var=env_var)
+        path = find_objdump(tool, env_var=env_var)
         if path is None:
             _stop(f"scalar-reduce compiler gate needs {tool}")
-        if gap := validate_tool(path):
+        if gap := validate_objdump(path):
             _stop(f"scalar-reduce compiler gate {tool} is unusable: {gap}")

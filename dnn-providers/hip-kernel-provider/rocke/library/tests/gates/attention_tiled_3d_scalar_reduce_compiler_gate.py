@@ -26,7 +26,7 @@ from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttentionReduceTiledSpec,
     build_unified_attention_reduce_tiled,
 )
-from tests.gates import find_hsaco_tool, require_explicit_gate_entrypoint
+from tests.gates import find_objdump, require_explicit_gate_entrypoint
 
 require_explicit_gate_entrypoint()
 
@@ -71,8 +71,8 @@ def _reduce_spec(
 
 
 def _analyze_compiled(kernel, arch: str = "gfx950"):
-    objdump = find_hsaco_tool("llvm-objdump", env_var="LLVM_OBJDUMP")
-    readelf = find_hsaco_tool("llvm-readelf", env_var="LLVM_READELF")
+    objdump = find_objdump("llvm-objdump", env_var="LLVM_OBJDUMP")
+    readelf = find_objdump("llvm-readelf", env_var="LLVM_READELF")
     assert objdump is not None, "llvm-objdump must be validated by gate preflight"
     assert readelf is not None, "llvm-readelf must be validated by gate preflight"
     art = compile_kernel(kernel, arch=arch, capture_ir_text=False)

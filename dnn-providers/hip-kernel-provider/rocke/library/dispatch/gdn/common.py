@@ -38,6 +38,11 @@ FAMILY = "gdn_decode"
 # an older layout can never be reused against a newer launcher.
 GDN_ABI_VERSION = "rocke-gdn-decode/v1"
 
+# Default-off opt-in knobs omitted from stored identity and defaults
+# fingerprints while False, so existing stored pins and cache hashes stay
+# unchanged until enabled.
+DEFAULT_OFF_GDN_OPTIONS = ("state_saddr",)
+
 # Shared by both GDN families. The f32 spellings exist for decode's
 # ``state_dtype``; GDN prefill normalizes its ``dtype`` through the same map
 # and still rejects f32 (bf16 only), so for prefill they change only how
@@ -191,8 +196,9 @@ class GdnDecodeTunedSpec:
 
     def identity(self) -> dict:
         payload = asdict(self.kernel_spec)
-        if payload.get("state_saddr") is False:
-            payload.pop("state_saddr")
+        for name in DEFAULT_OFF_GDN_OPTIONS:
+            if payload.get(name) is False:
+                payload.pop(name)
         return payload
 
     def kernel_name(self) -> str:

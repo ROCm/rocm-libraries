@@ -3878,7 +3878,16 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             supports_attention_dense,
         )
 
-        for skv, ragged in ((16_777_152, False), (16_777_215, True)):
+        # Exact prefetch headroom boundary for D=64, Hkv=1, bf16 (128 B/row),
+        # block_n=64 => 2*block_n = 128 rows headroom.
+        # 16_777_088 + 128 = 16_777_216 = 2^31 / 128 -> refused;
+        # 16_777_024 + 128 = 16_777_152 < 16_777_216 -> admitted.
+        for skv, ragged, expect_on_ok in (
+            (16_777_024, False, True),
+            (16_777_088, False, False),
+            (16_777_152, False, False),
+            (16_777_215, True, False),
+        ):
             spec_on = Gfx950AttentionDenseSpec(
                 batch=1,
                 seqlen_q=128,
@@ -3894,8 +3903,11 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 scalar_dma_offset=True,
             )
             ok, reason = supports_attention_dense(spec_on)
-            self.assertFalse(ok)
-            self.assertIn("scalar_dma_offset", reason)
+            if expect_on_ok:
+                self.assertTrue(ok, reason)
+            else:
+                self.assertFalse(ok)
+                self.assertIn("scalar_dma_offset", reason)
             spec_off = Gfx950AttentionDenseSpec(
                 batch=1,
                 seqlen_q=128,

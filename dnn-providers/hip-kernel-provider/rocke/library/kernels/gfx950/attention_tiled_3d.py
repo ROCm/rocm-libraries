@@ -43,6 +43,8 @@ from kernels.common._attention_strided_kv import (
 from kernels.common._lse_store import emit_lse_field, reduce_lse_store
 from kernels.common.attention_mask_type import band_mask_type
 from kernels.common.attention_split_kv_reduce import (
+    REDUCE_THREADS,
+    scalar_reduce_fits_wave,
     split_kv_reduce_max_segments,
     split_kv_reduce_spec,
     tiled_reduce_unsupported_reason,
@@ -1534,7 +1536,7 @@ def build_unified_attention_reduce_tiled(
     NUM_SEG = spec.num_segments
     dtype = spec.dtype_ir
 
-    THREADS = 64
+    THREADS = REDUCE_THREADS
     HALFS_PER_THREAD = HD // THREADS
     assert HALFS_PER_THREAD * THREADS == HD
 
@@ -1620,7 +1622,7 @@ def build_unified_attention_reduce_tiled(
     # it instead of reloading ``seg_max`` and recomputing ``exp2`` for
     # every output dim.
     SEG_PER_LANE = (NUM_SEG + THREADS - 1) // THREADS
-    USE_READLANE_FACTOR = spec.use_scalar_reduce and SEG_PER_LANE == 1
+    USE_READLANE_FACTOR = spec.use_scalar_reduce and scalar_reduce_fits_wave(NUM_SEG)
     factor_lds = (
         None
         if USE_READLANE_FACTOR
