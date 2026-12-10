@@ -68,7 +68,18 @@ reduction. A wave32 arch with neither flag keeps `split_k=1`.
   reads it on wave32, so the two-stage (f32 workspace) path is admitted on
   RDNA3, which has no packed 16-bit global atomic; split-K straight into dW
   stays gated on `has_global_float_atomic_add`. The split-K planner picks the
-  workspace there for a free reduction.
+  workspace there for a free reduction (no RDNA3 `WgradSplitPolicy`: the
+  CK formula sizes the degree).
+- `regt_prefetch` mode 3 on gfx11 RDNA: the LDS-only barrier helper has a
+  gfx11 form (`s_waitcnt lgkmcnt(0)` + `s_barrier` as inline asm), so
+  `_REGT_PREFETCH_TARGET_FAMILIES` lists `gfx11_rdna` too.
+- AOT grid (`kernels/conv/aot_jobs.py`, `CACHE_RDNA3_ARCHS` = gfx11-generic):
+  the register-transpose kernels (widths 2 / 4 / 8, `ras` and plain decode,
+  `rtp3`, split-K two-stage only; no `apr` or `xrun`), the tile_k 128 axis for
+  their geometries, and M-outer two-stage split-K kernels, each built only
+  where `kernels/conv/rdna3_wgrad_kernels.py` lists it (the kernels that won,
+  or were finalists for, a row of the gfx1100 wgrad benchmark corpus). Other
+  targets' grids are unchanged.
 
 ### Register-transpose operand loads on RDNA4 (`reg_transpose`)
 

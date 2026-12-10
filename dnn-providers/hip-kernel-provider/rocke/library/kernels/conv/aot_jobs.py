@@ -83,6 +83,11 @@ Per direction, on top of that:
   epilogue of the 16-bit atomic split-K kernels (``wmma_atomic_pair``) and
   the ungrouped filter-row X run (``x_run``), limited to the configurations
   listed in ``CACHE_WGRAD_REGT_KERNELS``.
+  The RDNA3 target (``CACHE_RDNA3_ARCHS``) builds the register-transpose
+  kernels (with ``regt_addr_step`` and ``regt_prefetch`` mode 3, split-K
+  two-stage only: it has no packed 16-bit global atomic) and the M-outer
+  two-stage split-K kernels listed in ``kernels/conv/rdna3_wgrad_kernels.py``,
+  plus the tile_k 128 axis for the listed register-transpose geometries.
   Opt-in (``streamk_modes``; ``--compile-all --streamk``): stream-K
   kernels, default epilogue only, ``split_k`` = 1, c = 1. At the widest
   vector width W of the dtype (a = W; b in {W, 1}): one per launch mode
@@ -145,7 +150,7 @@ from __future__ import annotations
 import functools
 import itertools
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 
 from kernels.common.conv_split_k import FWD_SPLIT_K_ARCHS
 from kernels.conv.kernel_identity import KernelIdentity, current_llvm_flavor
@@ -183,6 +188,16 @@ CACHE_RDNA4_EXTRA_TILE_K: Tuple[int, ...] = (128,)
 # verified on gfx1201); its M-outer kernels stay off it. The other directions'
 # tile_k 128 kernels are not verified, so the axis stays off there.
 CACHE_RDNA4_EXTRA_TILE_K_DIRECTIONS: Tuple[str, ...] = ("wgrad",)
+# ---- RDNA3 (gfx11) ----------------------------------------------------------
+# The gfx11 AOT target (one gfx11-generic binary serves gfx1100 / gfx1101 /
+# gfx1102 / gfx1151). It builds the RDNA4 wgrad register-transpose kernels
+# and the two-stage split-K ones, each only where it is listed in
+# kernels/conv/rdna3_wgrad_kernels.py (the kernels that won, or were
+# finalists for, a row of the gfx1100 wgrad benchmark corpus), and walks the
+# tile_k 128 axis for the listed register-transpose geometries the same way.
+CACHE_RDNA3_ARCHS: Tuple[str, ...] = ("gfx11-generic",)
+# The targets that walk the wgrad tile_k 128 axis.
+CACHE_RDNA_EXTRA_TILE_K_ARCHS: Tuple[str, ...] = CACHE_RDNA4_ARCHS + CACHE_RDNA3_ARCHS
 CACHE_WARP_MN: Tuple[int, ...] = (1, 2, 4, 8)
 CACHE_WARP_TILE_MN: Tuple[int, ...] = (16, 32)
 
@@ -662,24 +677,62 @@ CACHE_WGRAD_XRUN_VECS: Tuple[int, ...] = (4, 8)
 # (kernels/conv/rdna4_wgrad_regt_kernels.py): the kernels that won, or were
 # finalists for, a row of the RDNA4 wgrad benchmark corpus.
 CACHE_WGRAD_REGT_KERNEL_ARCHS: Tuple[str, ...] = CACHE_RDNA4_ARCHS
+# The wgrad register-transpose targets: RDNA4, and the RDNA3 target, which
+# builds them only where kernels/conv/rdna3_wgrad_kernels.py lists them. Their
+# twins there are the stepped / plain address decode on every tile and mode 3
+# on every geometry, as the list picks (no paired-lane atomic and no x_run
+# twin: those need the packed 16-bit atomic or never led a gfx1100 row).
+CACHE_WGRAD_REGT_ARCHS: Tuple[str, ...] = CACHE_REGT_ARCHS + CACHE_RDNA3_ARCHS
+
+
+def _wgrad_regt_kernels(arch: str) -> Optional[FrozenSet[Tuple]]:
+    """The register-transpose wgrad kernels ``arch`` builds (the variant
+    tuples of :func:`_wgrad_regt_variants` after the geometry), or ``None``
+    where every configuration is built."""
+    if arch in CACHE_WGRAD_REGT_KERNEL_ARCHS:
+        from kernels.conv.rdna4_wgrad_regt_kernels import CACHE_WGRAD_REGT_KERNELS
+
+        return CACHE_WGRAD_REGT_KERNELS
+    if arch in CACHE_RDNA3_ARCHS:
+        from kernels.conv.rdna3_wgrad_kernels import CACHE_WGRAD_RDNA3_REGT_KERNELS
+
+        return CACHE_WGRAD_RDNA3_REGT_KERNELS
+    return None
+
+
+def _wgrad_rdna3_two_stage(arch: str, geometry: tuple, vec_a: int, vec_b: int) -> bool:
+    """Whether the RDNA3 target builds the M-outer two-stage split-K kernel of
+    ``geometry`` ((tile_m, tile_n, tile_k, warp_m, warp_n, warp tile)) at
+    ``vec_a`` / ``vec_b``: only where kernels/conv/rdna3_wgrad_kernels.py
+    lists it."""
+    from kernels.conv.rdna3_wgrad_kernels import CACHE_WGRAD_RDNA3_TWO_STAGE_KERNELS
+
+    return tuple(geometry[:6]) + (vec_a, vec_b) in CACHE_WGRAD_RDNA3_TWO_STAGE_KERNELS
 
 
 def _wgrad_regt_addr_steps(arch: str, tile_m: int, tile_n: int) -> Tuple[bool, ...]:
     """``regt_addr_step`` values built for a wgrad register-transpose kernel:
     the stepped decode, plus the plain one on block tiles up to
-    CACHE_WGRAD_REGT_PLAIN_DECODE_MAX_TILE."""
+    CACHE_WGRAD_REGT_PLAIN_DECODE_MAX_TILE (on the RDNA3 target on every
+    tile; its list picks)."""
     if not CACHE_REGT_ADDR_STEP:
         return (False,)
-    if max(tile_m, tile_n) <= CACHE_WGRAD_REGT_PLAIN_DECODE_MAX_TILE:
+    if (
+        arch in CACHE_RDNA3_ARCHS
+        or max(tile_m, tile_n) <= CACHE_WGRAD_REGT_PLAIN_DECODE_MAX_TILE
+    ):
         return (True, False)
     return (True,)
 
 
-def _regt_prefetch_modes(geometry: Tuple[int, ...]) -> Tuple[int, ...]:
+def _regt_prefetch_modes(
+    geometry: Tuple[int, ...], arch: Optional[str] = None
+) -> Tuple[int, ...]:
     """``regt_prefetch`` values built for a wgrad register-transpose geometry
     ((tile_m, tile_n, tile_k, warp_m, warp_n, warp tile)): 0 always, and mode 3
-    where it is in CACHE_REGT_PREFETCH_KV_TILES."""
-    if tuple(geometry[:6]) in CACHE_REGT_PREFETCH_KV_TILES:
+    where it is in CACHE_REGT_PREFETCH_KV_TILES (on the RDNA3 target on every
+    geometry; its list picks)."""
+    if arch in CACHE_RDNA3_ARCHS or tuple(geometry[:6]) in CACHE_REGT_PREFETCH_KV_TILES:
         return (0, 3)
     return (0,)
 
@@ -906,10 +959,10 @@ def _grid_axes(direction: Optional[str]) -> Tuple[Tuple[int, ...], Tuple[int, ..
 
 
 def _wgrad_extra_k_only(arch: str, tile_k: int) -> bool:
-    """Whether a wgrad geometry at ``tile_k`` is on the RDNA4 tile_k axis, where
+    """Whether a wgrad geometry at ``tile_k`` is on the RDNA tile_k axis, where
     only the listed register-transpose kernels are built (no M-outer kernel,
     stream-K or group-merged job: none of them is verified at that depth)."""
-    return arch in CACHE_RDNA4_ARCHS and tile_k in CACHE_RDNA4_EXTRA_TILE_K
+    return arch in CACHE_RDNA_EXTRA_TILE_K_ARCHS and tile_k in CACHE_RDNA4_EXTRA_TILE_K
 
 
 def _wgrad_regt_only(arch: str, tile_k: int, epilogue: str) -> bool:
@@ -924,16 +977,17 @@ def _wgrad_regt_only(arch: str, tile_k: int, epilogue: str) -> bool:
 
 
 @functools.lru_cache(maxsize=None)
-def _wgrad_regt_listed_geometries() -> frozenset:
-    from kernels.conv.rdna4_wgrad_regt_kernels import CACHE_WGRAD_REGT_KERNELS
-
-    return frozenset(tuple(k[:6]) for k in CACHE_WGRAD_REGT_KERNELS)
+def _wgrad_regt_listed_geometries(arch: str = "gfx1201") -> frozenset:
+    return frozenset(tuple(k[:6]) for k in (_wgrad_regt_kernels(arch) or ()))
 
 
-def _wgrad_extra_k_listed(geometry: tuple, epilogue: str) -> bool:
+def _wgrad_extra_k_listed(
+    geometry: tuple, epilogue: str, arch: str = "gfx1201"
+) -> bool:
     """Whether ``geometry`` ((tile_m, tile_n, tile_k, warp_m, warp_n, warp
-    tile)) carries a kernel of CACHE_WGRAD_REGT_KERNELS (default epilogue)."""
-    return epilogue == "default" and geometry in _wgrad_regt_listed_geometries()
+    tile)) carries a listed register-transpose kernel of ``arch`` (default
+    epilogue)."""
+    return epilogue == "default" and geometry in _wgrad_regt_listed_geometries(arch)
 
 
 def _geometries(
@@ -954,7 +1008,7 @@ def _geometries(
 
     ``direction`` selects the grid: wgrad gets the filter-shaped tile and warp
     extensions (see :data:`CACHE_WGRAD_EXTRA_TILE_MN`), everything else the
-    base grid. The RDNA4 targets (:data:`CACHE_RDNA4_ARCHS`) walk the same
+    base grid. The RDNA targets (:data:`CACHE_RDNA_EXTRA_TILE_K_ARCHS`) walk the same
     grid again at :data:`CACHE_RDNA4_EXTRA_TILE_K` after it, for the
     directions in :data:`CACHE_RDNA4_EXTRA_TILE_K_DIRECTIONS` (wgrad only), and
     there only the geometries of a listed register-transpose kernel
@@ -968,10 +1022,10 @@ def _geometries(
     tile_mn, warp_mn = _grid_axes(direction)
     tile_ks = [_TILE_K]
     if (
-        target.gfx in CACHE_RDNA4_ARCHS
+        target.gfx in CACHE_RDNA_EXTRA_TILE_K_ARCHS
         and direction in CACHE_RDNA4_EXTRA_TILE_K_DIRECTIONS
     ):
-        # The RDNA4 tile_k axis (CACHE_RDNA4_EXTRA_TILE_K), after the base grid.
+        # The RDNA tile_k axis (CACHE_RDNA4_EXTRA_TILE_K), after the base grid.
         tile_ks.append(CACHE_RDNA4_EXTRA_TILE_K)
     for (
         tile_m,
@@ -1011,7 +1065,7 @@ def _geometries(
             direction == "wgrad"
             and _wgrad_extra_k_only(target.gfx, tile_k)
             and not _wgrad_extra_k_listed(
-                (tile_m, tile_n, tile_k, warp_m, warp_n, wt), epilogue
+                (tile_m, tile_n, tile_k, warp_m, warp_n, wt), epilogue, target.gfx
             )
         ):
             continue
@@ -1889,7 +1943,8 @@ def _wgrad_jobs(
             atom,
             wave_size,
             split_ks,
-            ts_cover,
+            # The RDNA3 list picks its two-stage kernels itself.
+            ts_cover or arch in CACHE_RDNA3_ARCHS,
             _pad_cfg,
         )
         if regt_only:
@@ -1906,7 +1961,16 @@ def _wgrad_jobs(
             for two_stage, caps in itertools.product(
                 _wgrad_split_reductions(arch, split_k, False), _layout_caps()
             ):
-                if two_stage and not ts_cover:
+                if two_stage and not (
+                    _wgrad_rdna3_two_stage(
+                        arch,
+                        (tile_m, tile_n, tile_k, warp_m, warp_n, wt),
+                        vec_a,
+                        vec_bc,
+                    )
+                    if arch in CACHE_RDNA3_ARCHS
+                    else ts_cover
+                ):
                     continue
                 vec_c = _wgrad_vec_c(arch, dd, epilogue, vec_bc, split_k, two_stage)
                 grouped = caps["grouped"]
@@ -2084,11 +2148,11 @@ def _wgrad_jobs(
 def _wgrad_regt_geometry(target, geometry: tuple, da: str, db: str) -> bool:
     """Whether :func:`_wgrad_jobs` builds register-transpose kernels for
     ``geometry`` ((tile_m, tile_n, tile_k, warp_m, warp_n, warp tile, ...)):
-    the CACHE_REGT_ARCHS targets, on the geometries that keep the M-outer
+    the CACHE_WGRAD_REGT_ARCHS targets, on the geometries that keep the M-outer
     tile. Shared with :func:`count_jobs`."""
     from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
 
-    if target.gfx not in CACHE_REGT_ARCHS:
+    if target.gfx not in CACHE_WGRAD_REGT_ARCHS:
         return False
     wt = geometry[5]
     return not WgradConvSpec.default_lds_k_outer(
@@ -2107,15 +2171,16 @@ def _wgrad_regt_variants(
     """``(vec_a, vec_b, split_k, regt_prefetch, two_stage, regt_addr_step,
     wmma_atomic_pair)`` of every register-transpose job of a geometry
     ((tile_m, tile_n, tile_k, warp_m, warp_n, warp tile)), before the layout
-    capability and the two-stage cover, restricted to CACHE_WGRAD_REGT_KERNELS
-    on the CACHE_WGRAD_REGT_KERNEL_ARCHS targets. Shared with
-    :func:`count_jobs`."""
-    from kernels.conv.rdna4_wgrad_regt_kernels import CACHE_WGRAD_REGT_KERNELS
-
-    listed = arch in CACHE_WGRAD_REGT_KERNEL_ARCHS
+    capability and the two-stage cover, restricted to the target's list
+    (:func:`_wgrad_regt_kernels`). Shared with :func:`count_jobs`."""
+    kernels = _wgrad_regt_kernels(arch)
+    listed = kernels is not None
     tile_m, tile_n = geometry[:2]
     for vec_a, vec_b, split_k, rpf in itertools.product(
-        CACHE_REGT_VECS, CACHE_REGT_VECS, split_ks, _regt_prefetch_modes(geometry)
+        CACHE_REGT_VECS,
+        CACHE_REGT_VECS,
+        split_ks,
+        _regt_prefetch_modes(geometry, arch),
     ):
         for two_stage, addr_step in itertools.product(
             _wgrad_split_reductions(arch, split_k, True),
@@ -2123,7 +2188,7 @@ def _wgrad_regt_variants(
         ):
             for apr in _wgrad_atomic_pairs(arch, split_k, two_stage, dtype_d):
                 v = (vec_a, vec_b, split_k, rpf, two_stage, addr_step, apr)
-                if listed and tuple(geometry[:6]) + v not in CACHE_WGRAD_REGT_KERNELS:
+                if listed and tuple(geometry[:6]) + v not in kernels:
                     continue
                 yield v
 
@@ -2875,7 +2940,19 @@ def count_jobs(
                 ]
                 n_plain = sum(1 for ts in reductions if not ts)
                 ts_cover = _wgrad_two_stage_cover(target.gfx, mma_family, geo, in_cover)
-                stages = len(reductions) if ts_cover else n_plain
+                rdna3 = target.gfx in CACHE_RDNA3_ARCHS
+                if rdna3:
+                    # The listed M-outer two-stage kernels, per (a, b) width.
+                    mouter = vecs * n_plain + sum(
+                        _wgrad_rdna3_two_stage(target.gfx, geo, va, vb)
+                        for va in _VECS
+                        for vb in _VECS
+                        for sk in split_ks
+                        for ts in _wgrad_split_reductions(target.gfx, sk, False)
+                        if ts
+                    )
+                else:
+                    mouter = vecs * (len(reductions) if ts_cover else n_plain)
                 # The async loop: once per non-two-stage configuration.
                 asyncs = (
                     n_plain
@@ -2889,7 +2966,7 @@ def count_jobs(
                         target.gfx, dtype_triple(dtype)[2], geo[:6], split_ks
                     ):
                         two_stage = v[4]
-                        if two_stage and not ts_cover:
+                        if two_stage and not (ts_cover or rdna3):
                             continue
                         regt_total += layouts
                         if _wgrad_x_run(
@@ -2908,10 +2985,10 @@ def count_jobs(
                             # The ungrouped x_run twin of the grouped job.
                             regt_total += sum(1 for c in _layout_caps() if c["grouped"])
                 if _wgrad_regt_only(target.gfx, geo[2], geo[7]):
-                    # The RDNA4 tile_k axis: register-transpose rows only.
+                    # The RDNA tile_k axis: register-transpose rows only.
                     total += regt_total
                     continue
-                total += vecs * stages * layouts + asyncs * layouts + regt_total
+                total += mouter * layouts + asyncs * layouts + regt_total
                 if 8 in _VECS and _wgrad_prefetch_global_regs_geometry(
                     target.gfx, geo[:6]
                 ):

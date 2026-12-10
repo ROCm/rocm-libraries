@@ -423,13 +423,13 @@ class TestWgradRdna4Grid(unittest.TestCase):
         geos = _geometry_list(ArchTarget.from_gfx(arch), "fp16", "wgrad")
         return [g for g in geos if tuple(g[:6]) == geometry]
 
-    def test_regt_jobs_on_gfx12_rdna_only(self):
+    def test_regt_jobs_on_rdna_only(self):
         for arch, want in (
             ("gfx1201", True),
             ("gfx1200", True),
             ("gfx12-generic", True),
             ("gfx1250", False),
-            ("gfx11-generic", False),
+            ("gfx11-generic", True),
             ("gfx950", False),
         ):
             with self.subTest(arch=arch):
