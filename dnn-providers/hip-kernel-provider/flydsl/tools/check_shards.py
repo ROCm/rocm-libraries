@@ -104,6 +104,7 @@ DKDV_SPLIT_MERGES = {
     **GFX1250_BWD_D64_MQA_MERGES,
     **GFX1250_BWD_FP16_D256_MQA_MERGES,
     **GFX1250_BWD_FP32_HEAD_MERGES,
+    64: "c2_runtime_bf16_merge",
 }
 REDUCE_ROLE = "dbias_reduce"
 TAILZERO_ROLE = "tailzero"

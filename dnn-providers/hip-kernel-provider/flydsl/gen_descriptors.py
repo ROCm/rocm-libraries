@@ -1159,6 +1159,7 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                 GFX1250_BWD_FP16_D256_MQA_MERGES.get(split_policy)
                 or GFX1250_BWD_D64_MQA_MERGES.get(split_policy)
                 or GFX1250_BWD_FP32_HEAD_MERGES.get(split_policy)
+                or ("c2_runtime_bf16_merge" if split_policy == 64 else None)
             )
             if op == "sdpa_bwd_dkdv" and role is not None:
                 merge = by_key.get((role, record["dtype"]))

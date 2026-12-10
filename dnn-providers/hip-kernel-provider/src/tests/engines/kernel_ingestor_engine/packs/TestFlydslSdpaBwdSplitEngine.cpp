@@ -2225,6 +2225,105 @@ TEST(TestFlydslSdpaBwdSplitKernel, D128ShortGqaProducersRequireQualifiedGeometry
     }
 }
 
+TEST(TestFlydslSdpaBwdSplitKernel, SplitQPolicy64MatchesLowCtaHighQWorkAndDeclinesHighCtaOrOversized)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const PackSymbols dkdvC2{"hipkernel:flydsl_sdpa_bwd_split",
+                             "hipkernel.flydsl_sdpa_bwd_split.graph_match",
+                             "",
+                             "hipkernel.flydsl_sdpa_bwd_split.dkdv.kernel_match",
+                             "",
+                             "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch",
+                             "",
+                             "",
+                             ""};
+    const auto makeSplitQRow = [](int64_t tile, bool causal) {
+        auto row = causal ? causalRow(tile) : plainRow(tile);
+        row.dtype = "bf16";
+        row.blockQ = 32;
+        row.blockKv = tile == 64 ? 32 : 64;
+        row.blockThreads = tile == 64 ? 128 : 256;
+        row.grid = GRID_DKDV_BLOCKS_FIRST;
+        auto kernel = makeRow(Slot::DKDV, row);
+        kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{64};
+        return kernel;
+    };
+    const auto makeBf16
+        = [](int64_t b, int64_t hq, int64_t hkv, int64_t sq, int64_t sk, int64_t d, bool causal) {
+              auto spec = dimsSpec(b, hq, sq, sk, d);
+              spec.dtype = DataType::BFLOAT16;
+              spec.kvHeads = hkv;
+              return causal ? withCausal(spec) : spec;
+          };
+    const auto check = [&](const SdpaBwdSpec& spec, const KernelDefinition& kernel) {
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(dkdvC2, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return bound && matchesKernel(dkdvC2, fixture.context(), kernel, *bound);
+    };
+
+    // Positive D64 GQA/MQA cases (both plain and causal).
+    for(const bool causal : {false, true})
+    {
+        const auto row64 = makeSplitQRow(64, causal);
+        const auto mqaShort = makeBf16(1, 8, 1, 1024, 1024, 64, causal);
+        const auto mqaLong = makeBf16(4, 16, 1, 4096, 4096, 64, causal);
+        const auto gqaLong = makeBf16(2, 64, 4, 4096, 4096, 64, causal);
+        EXPECT_TRUE(check(mqaShort, row64));
+        EXPECT_TRUE(check(mqaLong, row64));
+        EXPECT_TRUE(check(gqaLong, row64));
+
+        // Workspace bytes for arbitrary B, Hkv, Skv, D with 4 splits.
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(gqaLong), arch);
+            const auto bound = matchesGraph(dkdvC2, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(dispatchHandler(dkdvC2).workspaceBytes(fixture.context(), *bound, row64),
+                      size_t{64} * 1024 * 1024);
+        }
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(mqaShort), arch);
+            const auto bound = matchesGraph(dkdvC2, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(dispatchHandler(dkdvC2).workspaceBytes(fixture.context(), *bound, row64),
+                      size_t{2} * 1024 * 1024);
+        }
+
+        // Negative D64 cases: high-CTA MHA, low Q-work, oversized workspace, wrong grid.
+        EXPECT_FALSE(check(makeBf16(4, 32, 32, 2048, 2048, 64, causal), row64));
+        EXPECT_FALSE(check(makeBf16(1, 4, 4, 512, 512, 64, causal), row64));
+        EXPECT_FALSE(check(makeBf16(2, 64, 4, 4096, 4097, 64, causal), row64));
+        auto wrongGrid = row64;
+        wrongGrid.metadata["grid"] = std::string(GRID_DKDV_HEADS_FIRST);
+        EXPECT_FALSE(check(mqaShort, wrongGrid));
+    }
+
+    // Positive D128 long-Q / short-KV plain + low-CTA causal GQA.
+    {
+        const auto row128Plain = makeSplitQRow(128, false);
+        const auto longQShortKv = makeBf16(1, 12, 12, 32760, 512, 128, false);
+        EXPECT_TRUE(check(longQShortKv, row128Plain));
+        const GraphFixture fixture(buildSdpaBwdGraph(longQShortKv), arch);
+        const auto bound = matchesGraph(dkdvC2, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(dispatchHandler(dkdvC2).workspaceBytes(fixture.context(), *bound, row128Plain),
+                  size_t{24} * 1024 * 1024);
+
+        // Negative D128 plain: saturated MHA (kvCtas == 256, Hq < 4*Hkv), oversized partials (> 64 MiB).
+        EXPECT_FALSE(check(makeBf16(1, 16, 16, 1024, 1024, 128, false), row128Plain));
+        EXPECT_FALSE(check(makeBf16(1, 32, 4, 8192, 8192, 128, false), row128Plain));
+    }
+    {
+        const auto row128Causal = makeSplitQRow(128, true);
+        EXPECT_TRUE(check(makeBf16(1, 32, 4, 1024, 1024, 128, true), row128Causal));
+        // High-CTA MHA causal and oversized GQA causal (> 64 MiB partials) are declined.
+        EXPECT_FALSE(check(makeBf16(2, 32, 32, 2048, 2048, 128, true), row128Causal));
+        EXPECT_FALSE(check(makeBf16(1, 32, 4, 8192, 8192, 128, true), row128Causal));
+    }
+}
+
 TEST(TestFlydslSdpaBwdSplitKernel, Fp16D256PairedRelayKeepsUnqualifiedGraphsOnFallback)
 {
     auto arch = testDeviceProperties();

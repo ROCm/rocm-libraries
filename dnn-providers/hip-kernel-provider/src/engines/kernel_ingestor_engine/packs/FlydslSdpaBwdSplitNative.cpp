@@ -1442,6 +1442,7 @@ bool matchesLocalSchedule(const MatchContext& context,
 }
 
 constexpr size_t C2_WORKSPACE_CEILING = 33 * 1024 * 1024;
+constexpr size_t SPLIT_Q_WORKSPACE_CEILING = 64 * 1024 * 1024;
 constexpr int64_t SELECTIVE_PREFIX_POLICY = 9;
 constexpr int32_t SELECTIVE_PREFIX_KEYS = 896;
 constexpr int64_t SELECTIVE_UNMASKED_POLICY = 13;
@@ -1475,6 +1476,8 @@ constexpr int64_t D192_MIXED_DQ_POLICY = 57;
 constexpr int64_t FP16_D128_RING_POLICY = 58;
 constexpr int64_t FP16_D128_LOW_VGPR_RING_POLICY = 59;
 constexpr int64_t LONG_PLAIN_D128_RING_POLICY = 62;
+constexpr int64_t SPLIT_Q_POLICY = 64;
+constexpr unsigned int SPLIT_Q_SPLITS = 4;
 
 bool isFp16D256MqaSplitPolicy(int64_t policy)
 {
@@ -1535,6 +1538,7 @@ unsigned int gradientSplits(int64_t policy)
     case D64_MQA_PLAIN_C4_POLICY:
     case D64_MQA_CAUSAL_C4_POLICY:
     case FP16_D256_MQA_C4_POLICY:
+    case SPLIT_Q_POLICY:
         return 4;
     case D64_MQA_PLAIN_C8_POLICY:
     case D64_MQA_CAUSAL_C8_POLICY:
@@ -2231,6 +2235,94 @@ bool isLowKvOccupancyD64(const GraphFacts& facts)
            && facts.batch * facts.numKvHeads * kvBlocks < threshold;
 }
 
+std::optional<size_t> splitQPartialBytes(int64_t batch,
+                                         int64_t kvHeads,
+                                         int64_t seqLenKv,
+                                         int64_t headDim,
+                                         unsigned int splits)
+{
+    if(batch <= 0 || kvHeads <= 0 || seqLenKv <= 0 || headDim <= 0 || splits == 0)
+    {
+        return std::nullopt;
+    }
+    constexpr size_t MAX = std::numeric_limits<size_t>::max();
+    const auto mul = [](size_t a, size_t b) -> std::optional<size_t> {
+        if(a != 0 && b > MAX / a)
+        {
+            return std::nullopt;
+        }
+        return a * b;
+    };
+    auto bytes = mul(static_cast<size_t>(batch), static_cast<size_t>(kvHeads));
+    if(bytes)
+    {
+        bytes = mul(*bytes, static_cast<size_t>(splits));
+    }
+    if(bytes)
+    {
+        bytes = mul(*bytes, static_cast<size_t>(seqLenKv));
+    }
+    if(bytes)
+    {
+        bytes = mul(*bytes, static_cast<size_t>(headDim));
+    }
+    if(bytes)
+    {
+        bytes = mul(*bytes, 2 * sizeof(float));
+    }
+    return bytes;
+}
+
+bool matchesSplitQSchedule(const MatchContext& context,
+                           const GraphFacts& facts,
+                           int64_t tile,
+                           bool causal)
+{
+    if((tile != 64 && tile != 128)
+       || !matchesGeneralExact16Bit(context, facts, "bf16", tile, causal))
+    {
+        return false;
+    }
+    // Preserve specialized 518-corpus routes on D128.
+    if(tile == 128
+       && (causal ? (matchesLongCausalBshd(context, facts) || matchesD128Q64Producer(context, facts))
+                  : matchesRecoveredD128Plain(context, facts)))
+    {
+        return false;
+    }
+    if(facts.batch <= 0 || facts.numHeads <= 0 || facts.numKvHeads <= 0 || facts.seqLenQ <= 0
+       || facts.seqLenKv <= 0 || facts.numHeads % facts.numKvHeads != 0
+       || facts.batch * static_cast<int64_t>(SPLIT_Q_SPLITS) > GRID_Z_LIMIT)
+    {
+        return false;
+    }
+    // Evaluate occupancy against the non-split incumbent's 64-row KV tile and 32-row Q tile.
+    constexpr int64_t INCUMBENT_BLOCK_KV = 64;
+    constexpr int64_t SPLIT_Q_BLOCK_Q = 32;
+    const int64_t kvBlocks = (facts.seqLenKv + INCUMBENT_BLOCK_KV - 1) / INCUMBENT_BLOCK_KV;
+    if(facts.batch > 512 || facts.numKvHeads > 512 || kvBlocks > 512)
+    {
+        return false;
+    }
+    const int64_t kvCtas = facts.batch * facts.numKvHeads * kvBlocks;
+    const bool lowKvOccupancy
+        = kvCtas < 256 || (facts.numHeads >= 4 * facts.numKvHeads && kvCtas <= 512);
+    if(!lowKvOccupancy)
+    {
+        return false;
+    }
+    const int64_t gqaGroup = facts.numHeads / facts.numKvHeads;
+    const int64_t qBlocks = (facts.seqLenQ + SPLIT_Q_BLOCK_Q - 1) / SPLIT_Q_BLOCK_Q;
+    const int64_t qWork = gqaGroup >= 32 || qBlocks >= 32 ? 32 : gqaGroup * qBlocks;
+    if(qWork < 32)
+    {
+        return false;
+    }
+    const auto partialBytes
+        = splitQPartialBytes(facts.batch, facts.numKvHeads, facts.seqLenKv, tile, SPLIT_Q_SPLITS);
+    return partialBytes.has_value() && *partialBytes <= SPLIT_Q_WORKSPACE_CEILING;
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -2667,6 +2759,19 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                 return false;
             }
             break;
+        case SPLIT_Q_POLICY:
+        {
+            const bool d64 = row->tile == 64;
+            const bool d128 = row->tile == 128;
+            if(SLOT != Slot::DKDV || (!d64 && !d128) || row->padded != 0 || row->blockQ != 32
+               || row->blockKv != (d64 ? 32 : 64) || row->grid != GRID_DKDV_BLOCKS_FIRST
+               || blockThreadsOf(SLOT, *row) != (d64 ? 128 : 256)
+               || !matchesSplitQSchedule(context, *facts, row->tile, row->causal != 0))
+            {
+                return false;
+            }
+            break;
+        }
         case D128_Q64_DKDV_POLICY:
             if(SLOT != Slot::DKDV || row->tile != 128 || row->padded != 0 || row->blockQ != 64
                || row->blockKv != 32 || blockThreadsOf(SLOT, *row) != 128
@@ -2858,6 +2963,8 @@ struct SplitPlan : native::BwdPlanCommon
     int32_t prefixKeys = 0;
     bool c2NeedsClear = false;
     bool fp32HeadSplit = false;
+    bool c2RuntimeMerge = false;
+    int32_t c2Splits = 0;
     int32_t dkdvKeyLimit = 0;
     size_t kvTailOffset = 0;
     size_t kvTailBytes = 0;
@@ -4126,6 +4233,37 @@ struct C2MergeArgs
     }
 };
 
+struct RuntimeC2MergeArgs
+{
+    void* partK;
+    void* partV;
+    void* dK;
+    void* dV;
+    bwd::Strides strideDK;
+    bwd::Strides strideDV;
+    float scale;
+    int32_t length;
+    int32_t width;
+    int32_t splits;
+    auto tie() const
+    {
+        return std::tie(partK,
+                        partV,
+                        dK,
+                        dV,
+                        strideDK.batch,
+                        strideDK.head,
+                        strideDK.seq,
+                        strideDV.batch,
+                        strideDV.head,
+                        strideDV.seq,
+                        scale,
+                        length,
+                        width,
+                        splits);
+    }
+};
+
 struct C2Layout
 {
     size_t partK;
@@ -4166,6 +4304,19 @@ C2Layout c2Layout(const bwd::SdpaBwdProblem& problem,
             = static_cast<size_t>(problem.batch * problem.numKvHeads * length * problem.headDimQk)
               * splits * sizeof(float);
         return {shared.scratchOffset, shared.scratchOffset + planeBytes, 2 * planeBytes};
+    }
+    if(policy == SPLIT_Q_POLICY)
+    {
+        const auto bytes = splitQPartialBytes(
+            problem.batch, problem.numKvHeads, length, problem.headDimQk, splits);
+        if((problem.headDimQk != 64 && problem.headDimQk != 128)
+           || problem.headDimV != problem.headDimQk || problem.numVHeads != problem.numKvHeads
+           || shared.reduces || splits == 0 || !bytes || *bytes > SPLIT_Q_WORKSPACE_CEILING)
+        {
+            native::failBadParam(ERROR_SCOPE, "split-Q workspace outside contract");
+        }
+        const auto planeBytes = *bytes / 2;
+        return {shared.scratchOffset, shared.scratchOffset + planeBytes, *bytes};
     }
     const bool prefix = isPrefixPolicy(policy);
     const auto partialLength = prefix ? SELECTIVE_PREFIX_KEYS : length;
@@ -4483,14 +4634,17 @@ private:
             const bool d64 = isD64MqaSplitPolicy(policy);
             const bool wide = isFp16D256MqaSplitPolicy(policy);
             const bool mqa = d64 || wide;
+            const bool splitQ = policy == SPLIT_Q_POLICY;
+            const bool splitQD64 = splitQ && row && row->tile == 64;
             if(!flydslSdpaBwdSplitKernelMatches<SLOT>(context, bound, kernel) || !row || splits == 0
                || row->blockQ != (wide ? 16 : 32)
-               || row->blockKv != (mqa || fp32HeadSplit ? 32 : 64)
+               || row->blockKv != (mqa || fp32HeadSplit || splitQD64 ? 32 : 64)
                || plan.blockThreads
-                      != (fp32HeadSplit ? 64
-                          : d64         ? 128
-                                        : 256)
-               || (!d64 && plan.grid.z != 1) || (!fp32HeadSplit && plan.repack) || plan.u2)
+                      != (fp32HeadSplit        ? 64
+                          : (d64 || splitQD64) ? 128
+                                               : 256)
+               || (!d64 && !splitQ && plan.grid.z != 1) || (!fp32HeadSplit && plan.repack)
+               || plan.u2)
             {
                 native::failBadParam(ERROR_SCOPE, "C2 invocation outside contract");
             }
@@ -4500,8 +4654,10 @@ private:
             plan.c2PartK = layout.partK;
             plan.c2PartV = layout.partV;
             plan.c2Bytes = layout.bytes;
-            plan.c2NeedsClear = !mqa && !fp32HeadSplit && prefixTiles == 0;
+            plan.c2NeedsClear = !mqa && !fp32HeadSplit && !splitQ && prefixTiles == 0;
             plan.fp32HeadSplit = fp32HeadSplit;
+            plan.c2RuntimeMerge = splitQ;
+            plan.c2Splits = static_cast<int32_t>(splits);
             const auto producerKernel = launchKernelDefinition(kernel, "producer");
             auto producer = codeFor("producer",
                                     producerKernel,
@@ -4515,14 +4671,15 @@ private:
             const auto mergeKernel = launchKernelDefinition(kernel, "merge");
             auto merge = codeFor("merge",
                                  mergeKernel,
-                                 native::signatureOf<C2MergeArgs>());
+                                 splitQ ? native::signatureOf<RuntimeC2MergeArgs>()
+                                        : native::signatureOf<C2MergeArgs>());
             merge.setBlockSize(128, 1, 1);
             const auto mergeRows = fp32HeadSplit
                                        ? static_cast<unsigned>(
                                              (plan.problem.seqLenKv + FP32_WMMA_D203_MERGE_ROWS - 1)
                                              / FP32_WMMA_D203_MERGE_ROWS)
-                                   : mqa ? (plan.grid.x + 1) / 2
-                                         : plan.grid.x;
+                                   : (mqa || splitQD64) ? (plan.grid.x + 1) / 2
+                                                        : plan.grid.x;
             merge.setGridSize(prefixTiles ? static_cast<unsigned>(prefixTiles) : mergeRows,
                               plan.grid.y,
                               plan.grid.z);
@@ -4762,6 +4919,25 @@ public:
             else
             {
                 std::apply(launch, C2ProducerArgs{d, partK, partV}.tie());
+            }
+            if(plan.c2RuntimeMerge)
+            {
+                const RuntimeC2MergeArgs merge{partK,
+                                               partV,
+                                               d.dK,
+                                               d.dV,
+                                               d.strideDK,
+                                               d.strideDV,
+                                               d.smScale,
+                                               d.maxSeqlenK,
+                                               d.hdimQk,
+                                               plan.c2Splits};
+                std::apply(
+                    [&](const auto&... args) {
+                        preparedSplit.reduceForStream(stream).launch(stream, args...);
+                    },
+                    merge.tie());
+                return;
             }
             const C2MergeArgs merge{partK,
                                     partV,

@@ -68,6 +68,9 @@ from ._instances import (
     GFX1250_BWD_FP32_WMMA,
     GFX1250_BWD_FP16_TRANSPOSE_POLICY,
     GFX1250_BWD_LENGTH_MASK_SCHEDULES,
+    GFX1250_BWD_SPLIT_Q_MERGE,
+    GFX1250_BWD_SPLIT_Q_POLICY,
+    GFX1250_BWD_SPLIT_Q_SPLITS,
     Instance,
     instances_for,
 )
@@ -91,7 +94,10 @@ U2_SYMBOLS = {
 LDS_LIMIT = 320 * 1024
 LENGTH_MASK_POLICIES = frozenset(
     row[0] for row in GFX1250_BWD_LENGTH_MASK_SCHEDULES
-).union(GFX1250_BWD_D64_MQA_SPLITS, (GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,))
+).union(
+    GFX1250_BWD_D64_MQA_SPLITS,
+    (GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY, GFX1250_BWD_SPLIT_Q_POLICY),
+)
 DEVICE_CODEGEN_REVISION = "d196b6e0be625ae654e4d7e06bbeba0e380b51f4"
 _DEVICE_LIBS = (
     "opencl",
@@ -119,6 +125,7 @@ _SYMBOLS = {
         GFX1250_BWD_FP16_D256_MQA_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"
     ),
     **dict.fromkeys(GFX1250_BWD_FP32_HEAD_MERGES.values(), "fmha_bwd_c2_merge_gfx1250"),
+    GFX1250_BWD_SPLIT_Q_MERGE: "fmha_bwd_c2_merge_gfx1250",
 }
 SPLIT_PRODUCER_POLICIES = (
     2,
@@ -127,6 +134,7 @@ SPLIT_PRODUCER_POLICIES = (
     9,
     *GFX1250_BWD_D64_MQA_SPLITS,
     *GFX1250_BWD_FP16_D256_MQA_MERGES,
+    GFX1250_BWD_SPLIT_Q_POLICY,
 )
 SPLIT_MERGE_KINDS = (
     "c2_merge",
@@ -135,6 +143,7 @@ SPLIT_MERGE_KINDS = (
     *dict.fromkeys(GFX1250_BWD_D64_MQA_MERGES.values()),
     *GFX1250_BWD_FP16_D256_MQA_MERGES.values(),
     *GFX1250_BWD_FP32_HEAD_MERGES.values(),
+    GFX1250_BWD_SPLIT_Q_MERGE,
 )
 TUNED_FP32_WMMA = GFX1250_BWD_FP32_WMMA | GFX1250_BWD_FP32_RUNTIME_WMMA
 FP32_WMMA_POLICIES = {1000, 1001, 1002, 1010, 1011, 1012, *TUNED_FP32_WMMA}
@@ -353,6 +362,33 @@ def _expected_arguments(kind: str, u2: bool = False) -> tuple[tuple, int, list[d
         signature, _, args = _expected_arguments("dkdv")
         extra = (("global_buffer", 8, 440), ("global_buffer", 8, 448))
         return signature + extra, 456, args + arg_records(("part_k", "part_v"), extra)
+    if kind == GFX1250_BWD_SPLIT_Q_MERGE:
+        names = (
+            "partK",
+            "partV",
+            "dk",
+            "dv",
+            "batchK",
+            "headK",
+            "rowK",
+            "batchV",
+            "headV",
+            "rowV",
+            "scale",
+            "length",
+            "width",
+            "splits",
+        )
+        signature = tuple(
+            ("global_buffer" if i < 4 else "by_value", 8, i * 8) for i in range(10)
+        ) + (
+            ("by_value", 4, 80),
+            ("by_value", 4, 84),
+            ("by_value", 4, 88),
+            ("by_value", 4, 92),
+        )
+        # 96 explicit bytes + 256-byte COV5 hidden kernarg block for gridDim.y.
+        return signature, 352, arg_records(names, signature)
     if kind in SPLIT_MERGE_KINDS:
         names = (
             "partK",
@@ -390,6 +426,10 @@ def _threads(kind: str, knobs: dict) -> int:
         return (
             128
             if knobs.get("gfx1250_long_causal_bshd") in GFX1250_BWD_D64_MQA_SPLITS
+            or (
+                knobs.get("gfx1250_long_causal_bshd") == GFX1250_BWD_SPLIT_Q_POLICY
+                and knobs.get("head_dim") == 64
+            )
             else 256
         )
     if kind in ("dkdv", "dq"):
@@ -731,6 +771,11 @@ def _launcher(
                 split_count=int(GFX1250_BWD_FP16_D256_MQA_MERGES[policy][1]),
                 write_full_partials=True,
             )
+        if policy == GFX1250_BWD_SPLIT_Q_POLICY:
+            split_options = dict(
+                split_count=GFX1250_BWD_SPLIT_Q_SPLITS,
+                write_full_partials=True,
+            )
         launch = builder(meta, knobs, runtime_axes=(), split_kv=True, **split_options)
     elif late_kv_load:
         # This load order preserves the qualified D128 device schedule.
@@ -772,7 +817,11 @@ def _compile_c2_merge(kind: str, sdk: Path | None = None) -> tuple[bytes, dict]:
                 "-fno-fast-math",
                 "-ffp-contract=off",
                 f"--rocm-path={sdk}",
-                f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}",
+                *(
+                    ["-DHIPDNN_BWD_RUNTIME_SPLIT_MERGE"]
+                    if kind == GFX1250_BWD_SPLIT_Q_MERGE
+                    else [f"-DHIPDNN_BWD_GRADIENT_SPLITS={kind[1]}"]
+                ),
                 *(
                     ["-DHIPDNN_BWD_D64_MQA_MERGE"]
                     if kind.endswith("_d64_merge")
@@ -810,8 +859,8 @@ def _compile_c2_merge(kind: str, sdk: Path | None = None) -> tuple[bytes, dict]:
             env=run_env,
         )
         blob = obj.read_bytes()
-    _, size, args = _expected_arguments("c2_merge")
-    symbol = _SYMBOLS["c2_merge"]
+    _, size, args = _expected_arguments(kind)
+    symbol = _SYMBOLS[kind]
     record = dict(
         spec=f"{kind},{_merge_dtype(kind)};arch=gfx1250",
         dtype=_merge_dtype(kind),
@@ -944,6 +993,7 @@ def _compile(
             (
                 device_codegen_rocm
                 if kind in GFX1250_BWD_FP32_HEAD_MERGES.values()
+                or kind == GFX1250_BWD_SPLIT_Q_MERGE
                 else None
             ),
         )

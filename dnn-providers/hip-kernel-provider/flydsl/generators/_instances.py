@@ -8075,6 +8075,9 @@ GFX1250_BWD_FP16_TRANSPOSE_POLICY = 20
 GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY = 61
 GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY = 62
 GFX1250_BWD_EXACT_BIAS_POLICY = 63
+GFX1250_BWD_SPLIT_Q_POLICY = 64
+GFX1250_BWD_SPLIT_Q_SPLITS = 4
+GFX1250_BWD_SPLIT_Q_MERGE = "c2_runtime_bf16_merge"
 GFX1250_BWD_D64_DQ_TDM_POLICY = 21
 GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY = 22
 GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY = 23
@@ -9245,6 +9248,41 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                 },
             )
         )
+    if kind == "dkdv":
+        priority = max(row.priority for row in instances) + 1
+        for width in (64, 128):
+            waves = 4 if width == 64 else 8
+            block_kv = 32 if width == 64 else 64
+            for causal in (0, 1):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == "bf16"
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["padded"] == 1
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and row.knobs["u2"] == "auto"
+                    and not any(
+                        row.knobs[key] for key in ("has_bias", "has_dropout")
+                    )
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=priority,
+                        knobs=base.knobs
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            block_q=32,
+                            block_kv=block_kv,
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=GFX1250_BWD_SPLIT_Q_POLICY,
+                        ),
+                    )
+                )
     return instances
 
 

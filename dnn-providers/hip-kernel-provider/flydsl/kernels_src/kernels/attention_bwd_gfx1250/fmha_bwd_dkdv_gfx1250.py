@@ -293,8 +293,18 @@ def build_fmha_bwd_dkdv_gfx1250_module_primary(
                     and not prefix_keys
                     and split_count in (2, 4, 8)
                     and meta.cls in ("plain", "causal")
-                    and meta.tile == meta.hdim_qk == meta.hdim_vo == 64
-                    and (knobs.block_q, knobs.block_kv, knobs.num_waves) == (32, 32, 4)
+                    and (
+                        (
+                            meta.tile == meta.hdim_qk == meta.hdim_vo == 64
+                            and (knobs.block_q, knobs.block_kv, knobs.num_waves)
+                            == (32, 32, 4)
+                        )
+                        or (
+                            meta.tile == meta.hdim_qk == meta.hdim_vo == 128
+                            and (knobs.block_q, knobs.block_kv, knobs.num_waves)
+                            == (32, 64, 8)
+                        )
+                    )
                 )
                 or (
                     not write_full_partials
