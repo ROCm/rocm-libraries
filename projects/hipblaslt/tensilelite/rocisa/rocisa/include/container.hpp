@@ -852,9 +852,9 @@ namespace rocisa
         std::vector<int> offsets;
         mutable int nameIdx;
 
-        RegName(const std::string& name = "", const std::vector<int>& offsets = {})
-            : name(name)
-            , offsets(offsets)
+        RegName(std::string name = "", std::vector<int> offsets = {})
+            : name(std::move(name))
+            , offsets(std::move(offsets))
         {
         }
 
@@ -962,7 +962,7 @@ namespace rocisa
         std::optional<HighBitSel> halfSelect;
 
         RegisterContainer(const std::string&            regType,
-                          const std::optional<RegName>& regName,
+                          std::optional<RegName>        regName,
                           int                           regIdx = 0,
                           float                         regNum = 1)
             : Container()
@@ -981,7 +981,7 @@ namespace rocisa
         }
 
         RegisterContainer(const std::string&            regType,
-                          const std::optional<RegName>& regName,
+                          std::optional<RegName>        regName,
                           bool                          isAbs,
                           bool                          isMacro,
                           bool                          isOff,
@@ -1421,7 +1421,7 @@ namespace rocisa
             }
             else if(holderType == 1)
             {
-                regName = std::move(RegName(holderName));
+                regName = RegName(holderName);
                 regName->offsets.insert(regName->offsets.begin(), num);
                 for(int offset : holderOffsets) {
                     regName->offsets.push_back(offset);
@@ -1472,7 +1472,7 @@ namespace rocisa
             offsets.push_back(std::stoi(rawText.substr(pos + 1, nextPos - pos - 1)));
             pos = nextPos;
         }
-        return std::move(RegName(baseName, offsets));
+        return RegName(std::move(baseName), std::move(offsets));
     }
 
     struct Holder
@@ -1484,7 +1484,7 @@ namespace rocisa
         }
         Holder(const std::string& name)
             : idx(-1)
-            , name(std::move(generateRegName(name)))
+            , name(generateRegName(name))
         {
         }
 
