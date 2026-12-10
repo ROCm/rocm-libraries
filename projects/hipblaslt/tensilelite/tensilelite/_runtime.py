@@ -10,7 +10,6 @@ import warnings
 
 from _tensilelite_client_binding import (
     ClientBindingError,
-    client_build_rocm,
     current_installation,
     default_client_candidate,
     selected_client,
@@ -64,8 +63,7 @@ def client_executable() -> Path:
             ),
             package,
         )
-        validate_client(candidate.path, package)
-        build_rocm = client_build_rocm(candidate.path)
+        build_rocm = validate_client(candidate.path, package)
     except ClientBindingError as exc:
         selected = (
             f"  selected client: {candidate.path}\n"

@@ -540,9 +540,8 @@ def test_runtime_initialization_does_not_import_rocisa(tmp_path, monkeypatch):
     monkeypatch.setattr(
         _runtime,
         "validate_client",
-        lambda path, installation: None,
+        lambda path, installation: "7.2.4 base",
     )
-    monkeypatch.setattr(_runtime, "client_build_rocm", lambda path: "7.2.4 base")
 
     _runtime.initialize()
 
@@ -616,12 +615,12 @@ def test_python_sdk_client_request_uses_explicit_binding_before_sdk_default(tmp_
     package = _package(tmp_path, "5.0.0+rocm10.1.0a20260813")
     monkeypatch.setattr(_runtime, "current_installation", lambda: package)
     validated = []
-    monkeypatch.setattr(
-        _runtime,
-        "validate_client",
-        lambda path, installation: validated.append((path, installation)),
-    )
-    monkeypatch.setattr(_runtime, "client_build_rocm", lambda path: "10.1.0a20260813 full")
+
+    def validate_client(path, installation):
+        validated.append((path, installation))
+        return "10.1.0a20260813 full"
+
+    monkeypatch.setattr(_runtime, "validate_client", validate_client)
 
     _runtime.initialize()
 
@@ -638,8 +637,11 @@ def test_system_rocm_client_request_uses_prefix_client(
     root = _root(tmp_path)
     client = root / "libexec" / "hipblaslt" / "tensilelite" / "tensilelite-client"
     client.parent.mkdir(parents=True)
+    queries = tmp_path / "client-queries"
+    monkeypatch.setenv("TEST_CLIENT_QUERIES", str(queries))
     client.write_text(
         "#!/bin/sh\n"
+        "printf '%s\\n' \"$1\" >> \"$TEST_CLIENT_QUERIES\"\n"
         "case \"$1\" in\n"
         f"  --source-revision) echo {package_revision or 'none'} ;;\n"
         f"  --build-rocm) echo '{build_rocm} base' ;;\n"
@@ -678,6 +680,7 @@ def test_system_rocm_client_request_uses_prefix_client(
             with pytest.raises(_rocm.TensileLiteRuntimeError, match="different major ROCm version"):
                 _runtime.client_executable()
             assert _runtime._client is None
+    assert queries.read_text(encoding="utf-8").splitlines() == ["--source-revision", "--build-rocm"]
 
 
 @pytest.fixture(autouse=True)
