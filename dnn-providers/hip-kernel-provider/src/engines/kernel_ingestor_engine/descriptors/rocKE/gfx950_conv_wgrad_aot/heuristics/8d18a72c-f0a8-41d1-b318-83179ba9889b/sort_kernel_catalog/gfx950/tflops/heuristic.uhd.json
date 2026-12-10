@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "id": "32660943-a514-4f68-9ffd-78f4316d6d94",
-  "name": "Generated UHD",
+  "id": "3be57d6d-d2e0-47d5-a129-bf013d4062b8",
+  "name": "hipkernel:Gfx950ConvWgradAot (gfx950, 32 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$device.memory_clock_rate",
@@ -74,6 +74,7 @@
     "$graph.nodes[0].dw.dims[2]",
     "$graph.nodes[0].dw.dims[3]",
     "$graph.nodes[0].dw.strides[0]",
+    "$graph.nodes[0].dw.strides[1]",
     "$graph.nodes[0].dw.strides[2]",
     "$graph.nodes[0].dw.strides[3]",
     "$graph.nodes[0].dy.data_type",
@@ -127,13 +128,14 @@
     "$graph.nodes[0].x.dims[2]",
     "$graph.nodes[0].x.dims[3]",
     "$graph.nodes[0].x.strides[0]",
+    "$graph.nodes[0].x.strides[1]",
     "$graph.nodes[0].x.strides[2]",
     "$graph.nodes[0].x.strides[3]"
   ],
-  "features_hash": "sha256:b8d2f65f1f3057e9",
+  "features_hash": "sha256:c8274d2599d1f97b",
   "trained_against": {
     "ued": {
-      "id": "9e1cf2bf-0313-4230-b343-c835881beb0d",
+      "id": "8d18a72c-f0a8-41d1-b318-83179ba9889b",
       "revision": "1.0"
     },
     "kmd": {
@@ -146,25 +148,7 @@
         "revision": "1.0"
       }
     ],
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Revision 2 changed only SDPA backward FLOPs, max-pool backward FLOPs and paged-KV logical bytes; this ranker serves conv wgrad graphs alone, whose flops and logical_bytes are unchanged",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -174,7 +158,7 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "65ca2ee85a8bacee687ab43d66adb0300a58ec8825b84b23fa3eb68996464cca"
+    "hash": "1d3ffdea8a0957111dd09234fd8ffa3631ae8d30905b7cbb8d5fd17eacd18989"
   },
   "categorical_encoding": {
     "$kernel.direct_variant": {
