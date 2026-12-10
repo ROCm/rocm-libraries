@@ -576,16 +576,23 @@ def test_overlapping_d_batches_are_refused(handle):
     _refused(handle, p, r, "batches that overlap")
 
 
-def test_row_order_a_and_b_compute_correctly(handle):
-    # ROW-order A and B are the row-major host arrays as they are; C and D stay column-major.
+@pytest.mark.parametrize("row", ["A", "B", "AB"])
+def test_row_order_operands_compute_correctly(handle, row):
+    # A ROW-order operand is the row-major host array as it is; C and D stay column-major.
     rng = np.random.default_rng(11)
     m, n, k = 24, 16, 32
     a = rng.uniform(-1, 1, (m, k)).astype(np.float32)
     b = rng.uniform(-1, 1, (k, n)).astype(np.float32)
     t = c.DataType.R_32F
-    la, lb = c.MatrixLayout(t, m, k, k), c.MatrixLayout(t, k, n, n)
-    for layout in (la, lb):
-        layout.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+
+    def operand(x, is_row):
+        rows, cols = x.shape
+        layout = c.MatrixLayout(t, rows, cols, cols if is_row else rows)
+        if is_row:
+            layout.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+        return layout, hipblaslt.from_numpy(x if is_row else _stored(x))
+
+    (la, da), (lb, db) = operand(a, "A" in row), operand(b, "B" in row)
     ld = c.MatrixLayout(t, m, n, m)
     desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, t)
     pref = c.Preference()
@@ -599,7 +606,6 @@ def test_row_order_a_and_b_compute_correctly(handle):
         else None
     )
     dd = c.DeviceArray.empty([n, m], t)
-    da, db = hipblaslt.from_numpy(a), hipblaslt.from_numpy(b)
     c.matmul(handle, desc, 1.0, da, la, db, lb, 0.0, dd, ld, dd, ld, r, ws)
     ref = a.astype(np.float64) @ b.astype(np.float64)
     _assert_within_bound(
@@ -687,6 +693,23 @@ def test_interleaved_d_batches_are_accepted_and_right(handle):
         )
 
 
+@pytest.mark.parametrize(
+    "stride, ld, batch",
+    [
+        (7, 16, 2),  # one row short of interleaving
+        (8, 23, 3),  # the last batch runs one row past the leading dimension
+    ],
+)
+def test_d_batches_just_short_of_interleaving_are_refused(handle, stride, ld, batch):
+    p = Problem(np.float32, 8, 8, 16)
+    r = p.heuristic(handle)[0]
+    p.ld = c.MatrixLayout(p.t, 8, 8, ld)
+    p.ld.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, batch)
+    p.ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, stride)
+    p.dd = c.DeviceArray.empty([stride * (batch - 1) + ld * 7 + 8], p.t)
+    _refused(handle, p, r, "batches that overlap")
+
+
 def test_a_c_shared_by_every_batch_is_accepted_and_right(handle):
     # C is only read, so one C can serve every batch (stride 0).
     got, want, a, b = _batched(handle, 8, 8, 16, 2, c_stride=0, beta=1.0)
@@ -700,6 +723,16 @@ def test_an_ml_dtypes_scalar_alpha_is_a_number(handle):
     p = Problem(np.float32, 16, 16, 16, seed=15)
     r = p.heuristic(handle)[0]
     p.check(p.run(handle, r, alpha=ml_dtypes.bfloat16(2)), alpha=2.0)
+
+
+def test_a_type_that_only_claims_to_be_from_ml_dtypes_isnt_a_number(handle):
+    class Fake:
+        pass
+
+    Fake.__module__ = "ml_dtypes"
+    p = Problem(np.float32, 8, 8, 8)
+    with pytest.raises(TypeError, match="matmul: alpha must be a real number"):
+        p.run(handle, p.heuristic(handle)[0], alpha=Fake())
 
 
 def test_an_error_converting_alpha_comes_through_as_itself(handle):
