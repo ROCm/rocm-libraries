@@ -82,7 +82,8 @@ from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
-from .Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
+from .Components.Subtile import SubtileModTileStore
+from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     FUSED_A2A_TAIL_COPY_BYTES, PEER_GROUP_BYTES, fusedA2AKernArgLayout
@@ -21264,10 +21265,31 @@ class KernelWriterAssembly(KernelWriter):
   #   clamped           = min(validN_wave, waveGroupN)
   #   numValid16NBlocks = clamped >> 4
   ##############################################################################
+  def emitWaveIndex(self, kernel, module, dst, divide=1, modulo=None, src=None, divComment=None, modComment=None):
+    """sgpr dst = (wave id / divide) % modulo, the scalar index of this wave.
+
+    The wave id is lane 0's Serial >> log2(WavefrontSize): a wave's index
+    along M is id % MIWaveGroup[0], along N id / MIWaveGroup[0].  divide and
+    modulo are powers of two (modulo None: no reduction).  With src, an sgpr
+    that already holds the wave id, Serial is not read again.
+    """
+    if divide & (divide - 1) or (modulo is not None and modulo & (modulo - 1)):
+      raise ValueError("%s: emitWaveIndex: divide %r and modulo %r have to be powers of two" % (self.states.kernelName, divide, modulo))
+    divShift = divide.bit_length() - 1
+    if src is None:
+      shift = int(kernel["WavefrontSize"]).bit_length() - 1 + divShift
+      module.add(VReadfirstlaneB32(dst=sgpr(dst), src=vgpr("Serial"), comment="lane 0 serial of this wave"))
+      module.add(SLShiftRightB32(dst=sgpr(dst), src=sgpr(dst), shiftHex=shift,
+                                 comment=divComment or ("waveId = serial >> %d" % shift if divide == 1
+                                                        else "waveId / %d = serial >> %d" % (divide, shift))))
+    elif divide > 1 or src != dst:
+      module.add(SLShiftRightB32(dst=sgpr(dst), src=sgpr(src), shiftHex=divShift, comment=divComment or "waveId / %d" % divide))
+    if modulo is not None:
+      module.add(SAndB32(dst=sgpr(dst), src0=sgpr(dst), src1=modulo - 1, comment=modComment or "waveId %% %d" % modulo))
+
   def _emitSubtileGuards(self, kernel, edgeModule):
     numWavesM     = kernel["MIWaveGroup"][0]
     numWavesN     = kernel["MIWaveGroup"][1]
-    log2numWavesM = int(log(numWavesM, 2))
     mBlockSize    = 16 if kernel["ProblemType"]["DestDataType"].isSingle() else 32
     mBlockShift   = int(log(mBlockSize, 2))
     waveGroupM    = kernel["MIWaveTile"][0] * kernel["MatrixInstM"]
@@ -21284,6 +21306,8 @@ class KernelWriterAssembly(KernelWriter):
     sliceCols     = lsuStoreSliceCols(kernel) if kernel["UseSubtileImpl"] else 0
     waveSpanN     = sliceCols if sliceCols else waveGroupN
     needWaveBaseN = numWavesN > 1 or sliceCols > 0
+    # waveIdN is also an input of the "modtile" guard, which takes the wave's N index.
+    needWaveIdN   = needWaveBaseN or modTileDim(self, 1) is not None
 
     # Use pre-allocated permanent guard SGPRs (allocated at start of post-loop).
     assert self.states.subtileM32ValidBlocksSgpr is not None, \
@@ -21294,19 +21318,12 @@ class KernelWriterAssembly(KernelWriter):
     edgeModule.addComment1("UseSubtileImpl NonEdge guards: numValidD1Steps (MatrixInstM=%d) and numValid16NBlocks" % kernel["MatrixInstM"])
 
     # Read waveId once; extract M (lower bits) and N (upper bits) before AND destroys waveId.
-    waveSize = kernel["WavefrontSize"]
-    log2WaveSize = int(log(waveSize, 2))
-    edgeModule.add(VReadfirstlaneB32(dst=sgpr(tmpM), src=vgpr("Serial"),
-                                     comment="lane 0 serial of this wave"))
-    edgeModule.add(SLShiftRightB32(dst=sgpr(tmpM), src=sgpr(tmpM),
-                                   shiftHex=log2WaveSize, comment="waveId = serial >> %d" % log2WaveSize))
-    if needWaveBaseN:
-      edgeModule.add(SLShiftRightB32(dst=sgpr(tmpN), src=sgpr(tmpM),
-                                     shiftHex=log2numWavesM,
-                                     comment="waveIdN = waveId >> log2(numWavesM=%d)" % numWavesM))
-    # MIWaveGroup[0] is always a power of 2, so AND is correct for modulo.
-    edgeModule.add(SAndB32(dst=sgpr(tmpM), src0=sgpr(tmpM), src1=numWavesM - 1,
-                           comment="waveIdM = waveId & (numWavesM-1=%d)" % (numWavesM - 1)))
+    self.emitWaveIndex(kernel, edgeModule, tmpM)
+    if needWaveIdN:
+      self.emitWaveIndex(kernel, edgeModule, tmpN, divide=numWavesM, src=tmpM,
+                         divComment="waveIdN = waveId >> log2(numWavesM=%d)" % numWavesM)
+    self.emitWaveIndex(kernel, edgeModule, tmpM, modulo=numWavesM, src=tmpM,
+                       modComment="waveIdM = waveId & (numWavesM-1=%d)" % (numWavesM - 1))
 
     # --- M guard ---
     # Each d1 step in the C-load batch corresponds to MatrixInstM rows.
@@ -21317,14 +21334,20 @@ class KernelWriterAssembly(KernelWriter):
     edgeModule.addComment0("M-guard: numValidD1Steps = min(ceil(max(validM-waveBase,0)/%d), MIWaveTile[0]=%d)" % (miM, kernel["MIWaveTile"][0]))
     edgeModule.add(SMulI32(dst=sgpr("SubtileMGuard"), src0=sgpr("WorkGroup0"), src1=mt0,
                            comment="WG0 * MT0"))
-    edgeModule.add(SMulI32(dst=sgpr(tmpM), src0=sgpr(tmpM), src1=waveGroupM,
-                           comment="waveBase = waveIdM * waveGroupM(%d)" % waveGroupM))
-    edgeModule.add(SAddU32(dst=sgpr(tmpM), src0=sgpr(tmpM), src1=sgpr("SubtileMGuard"),
-                           comment="totalMOffset = waveBase + WG0*MT0"))
-    edgeModule.add(SSubU32(dst=sgpr("SubtileMGuard"), src0=sgpr("SizeI"), src1=sgpr(tmpM),
-                           comment="validM_wave = SizeI - totalMOffset; SCC=1 if OOB"))
-    edgeModule.add(SCSelectB32(dst=sgpr("SubtileMGuard"), src0=0, src1=sgpr("SubtileMGuard"),
-                               comment="remainder = 0 if OOB"))
+    if modTileDim(self, 0) is None:
+      edgeModule.add(SMulI32(dst=sgpr(tmpM), src0=sgpr(tmpM), src1=waveGroupM,
+                             comment="waveBase = waveIdM * waveGroupM(%d)" % waveGroupM))
+      edgeModule.add(SAddU32(dst=sgpr(tmpM), src0=sgpr(tmpM), src1=sgpr("SubtileMGuard"),
+                             comment="totalMOffset = waveBase + WG0*MT0"))
+      edgeModule.add(SSubU32(dst=sgpr("SubtileMGuard"), src0=sgpr("SizeI"), src1=sgpr(tmpM),
+                             comment="validM_wave = SizeI - totalMOffset; SCC=1 if OOB"))
+      edgeModule.add(SCSelectB32(dst=sgpr("SubtileMGuard"), src0=0, src1=sgpr("SubtileMGuard"),
+                                 comment="remainder = 0 if OOB"))
+    else:
+      # "modtile": a wave's rows are not one contiguous block
+      edgeModule.add(SSubU32(dst=sgpr("SubtileMGuard"), src0=sgpr("SizeI"), src1=sgpr("SubtileMGuard"),
+                             comment="valid = SizeI - WG0*MT0; SCC=1 if OOB"))
+      SubtileModTileStore.emitModTileGuard(self, kernel, edgeModule, 0, "SubtileMGuard", tmpM)
     # Precompute clamped validM_wave for per-store exec mask (avoids recomputing per store)
     edgeModule.add(SMinU32(dst=sgpr(tmpM), src0=sgpr("SubtileMGuard"), src1=waveGroupM,
                            comment="validM_wave = min(remainder, waveGroupM=%d) (precomputed for exec mask)" % waveGroupM))
@@ -21340,21 +21363,39 @@ class KernelWriterAssembly(KernelWriter):
 
     # --- N guard ---
     edgeModule.addComment0("N-guard: numValid16NBlocks = min(max(validN-waveBaseN,0), waveSpanN=%d) >> 4" % waveSpanN)
+    def splitLsuGroup():
+      # waveIdN's high bits are the LSU group index.  Both guard paths below
+      # want this wave's index within its own group, so split them apart before
+      # either of them reads it.
+      edgeModule.add(SLShiftRightB32(dst=sgpr(tmpG), src=sgpr(tmpN),
+                                     shiftHex=int(log(numWavesN, 2)),
+                                     comment="LSU group id = the bits above waveIdN"))
+      edgeModule.add(SAndB32(dst=sgpr(tmpN), src0=sgpr(tmpN), src1=numWavesN - 1,
+                             comment="waveIdN = waveIdN & (numWavesN-1=%d), dropping the group bits"
+                                     % (numWavesN - 1)))
+    lsuSplitN = lsuGroups > 1 and needWaveIdN
+    modTileN  = modTileDim(self, 1) is not None
+    if lsuSplitN:
+      tmpG = self.sgprPool.checkOut(1, "subtileLsuGroupId", preventOverflow=False)
+      if modTileN:
+        # "modtile": emitModTileGuard opens with a select on the borrow of the
+        # subtraction below, and the split writes SCC, so it goes ahead of it.
+        # The ownership has no per-group slice of a wave's columns to offset
+        # by; _modTileRefusal refuses a kernel whose groups store such slices.
+        modTileRequire(self, not sliceCols, "the N guard has no offset for a LocalSplitU group's slice of %d columns" % sliceCols)
+        splitLsuGroup()
     edgeModule.add(SMulI32(dst=sgpr("SubtileNGuard"), src0=sgpr("WorkGroup1"), src1=mt1,
                            comment="WG1 * MT1"))
     edgeModule.add(SSubU32(dst=sgpr("SubtileNGuard"),
                            src0=self.sizeRef(kernel["ProblemType"]["Index1"]),
                            src1=sgpr("SubtileNGuard"),
                            comment="validN = SizeJ - WG1*MT1"))
-    if needWaveBaseN:
-      if lsuGroups > 1:
-        tmpG = self.sgprPool.checkOut(1, "subtileLsuGroupId", preventOverflow=False)
-        edgeModule.add(SLShiftRightB32(dst=sgpr(tmpG), src=sgpr(tmpN),
-                                       shiftHex=int(log(numWavesN, 2)),
-                                       comment="LSU group id = the bits above waveIdN"))
-        edgeModule.add(SAndB32(dst=sgpr(tmpN), src0=sgpr(tmpN), src1=numWavesN - 1,
-                               comment="waveIdN = waveIdN & (numWavesN-1=%d), dropping the group bits"
-                                       % (numWavesN - 1)))
+    if lsuSplitN and not modTileN:
+      splitLsuGroup()
+    if modTileN:
+      # "modtile": a wave's columns are not one contiguous block (the subtraction above has left SCC)
+      SubtileModTileStore.emitModTileGuard(self, kernel, edgeModule, 1, "SubtileNGuard", tmpN)
+    elif needWaveBaseN:
       edgeModule.add(SMulI32(dst=sgpr(tmpN), src0=sgpr(tmpN), src1=waveGroupN,
                              comment="waveBaseN = waveIdN * waveGroupN(%d)" % waveGroupN))
       if lsuGroups > 1 and sliceCols:
@@ -21363,12 +21404,12 @@ class KernelWriterAssembly(KernelWriter):
                                        % sliceCols))
         edgeModule.add(SAddU32(dst=sgpr(tmpN), src0=sgpr(tmpN), src1=sgpr(tmpG),
                                comment="waveBaseN += the group's slice offset"))
-      if lsuGroups > 1:
-        self.sgprPool.checkIn(tmpG)
       edgeModule.add(SSubU32(dst=sgpr("SubtileNGuard"), src0=sgpr("SubtileNGuard"), src1=sgpr(tmpN),
                              comment="validN - waveBaseN; SCC=1 if OOB"))
       edgeModule.add(SCSelectB32(dst=sgpr("SubtileNGuard"), src0=0, src1=sgpr("SubtileNGuard"),
                                  comment="validN_wave = 0 if OOB"))
+    if lsuGroups > 1 and needWaveIdN:
+      self.sgprPool.checkIn(tmpG)
     # clamped = min(validN_wave, waveSpanN); SCC=1 on borrow → keep validN_wave, else waveSpanN.
     edgeModule.add(SSubU32(dst=sgpr(tmpN), src0=sgpr("SubtileNGuard"), src1=waveSpanN,
                            comment="validN_wave - waveSpanN; SCC=1 if validN_wave < waveSpanN"))
@@ -23117,6 +23158,10 @@ class KernelWriterAssembly(KernelWriter):
 
     maxVgprs, occupancy = self.setOccupancy(kernel)
 
+    # "modtile": the sgprs that hold the mod tile's per-wave distance for this
+    # store arm, taken before the batches are sized from the sgprs that are left.
+    SubtileModTileStore.modTileDistHold(self)
+
     ss = StoreState(self, kernel, gwvw, edge, beta, atomic, element,
                     vectorDataTypes, dim=factorDim,
                     emitGateResidual=emitGateResidual)
@@ -23167,6 +23212,9 @@ class KernelWriterAssembly(KernelWriter):
       and kernel["_GlobalAccumulation"] not in ("MultipleBufferSingleKernel", "MultipleBuffer")
       and not self._plsinFusedNoGuards()
     )
+    # "modtile": the mod tile's per-wave distance, once per store arm.
+    SubtileModTileStore.modTileDistBegin(self, kernel, edgeModule)
+
     if isSubtileNonEdge:
       self._emitSubtileGuards(kernel, edgeModule)
     else:
@@ -23357,6 +23405,8 @@ class KernelWriterAssembly(KernelWriter):
         ss.resetState()
         actLoopModuleList.append(actLoopModule)
         actLoopModuleCodeLength.append(countInstruction(actLoopModule))
+
+    SubtileModTileStore.modTileDistEnd(self)
 
     #################
     # Free after final vgpr calculation
@@ -23791,7 +23841,6 @@ class KernelWriterAssembly(KernelWriter):
       return Module("Empty load")
     return self.addVecGlobalLoad(dataType, kernel, biasVgpr, addr0, addr1, addrCalc.biasOffset[factorDim], gwvw, comment="Load Bias")
 
-  ##############################################################################
   def addStore(self, kernel, ss, tc: str, addrCalc, sumIdx, tmpS01, edge, elementIdx=None, batchIdx=None,
                wsOffset=0, overrideAfterPrimerRows=0, comment="addStore", forceSlc: bool = False,
                peerD: bool = False, recv=None):

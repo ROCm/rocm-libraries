@@ -128,7 +128,10 @@ class InstructionEmitter:
         # Derived state
         self.hasScale = scaleTileInfoA is not None and scaleTileInfoB is not None
         # Scale tensors of an odd per-wave tile count, read as one aligned
-        # dword per tile pair ("perm").
+        # dword per tile pair ("perm" and "modtile"; the two follow the same
+        # operand rule: a "modtile" pair part is even by construction and its
+        # mod tile is fixed up to byte 0).
+        self._scaleModTensors = tuple(config.scaleModTensors)
         self._scaleGroupReadTensors = tuple(config.scaleGroupReadTensors)
         self.tileInfoMap = {'A': tileInfoA, 'B': tileInfoB}
         if self.hasScale:
@@ -393,6 +396,11 @@ class InstructionEmitter:
                     groupKey = tileId
                     srcReg = ti.sharedVgprLROffset[0]
                     what = f"group{scaleGroupIdx}"
+                    if tensor in self._scaleModTensors and tileId == int(ti.localMMATileGrid[0]) - 1:
+                        # the wave's mod tile: its own address register
+                        scaleGroupIdx = 0
+                        srcReg = ti.sharedVgprLROffset[1]
+                        what = "modtile"
                 else:
                     scaleGroupIdx = tileId // lrGran.mn
                     groupKey = scaleGroupIdx * lrGran.mn
@@ -473,7 +481,9 @@ class InstructionEmitter:
                 r, nxt = next(iter(tiles[dstId])), next(iter(tiles[srcId]))
                 module.add(VPermB32(
                     dst=vgpr(r), src0=vgpr(nxt), src1=vgpr(r), src2=vgpr(ti.scalePermSelVgpr),
-                    comment=f"scale{ti.tc}[group{i}]: start-parity byte fix-up"))
+                    comment=(f"scale{ti.tc}[modtile]: byte fix-up for the 2nd half of the shared group"
+                             if tensor in self._scaleModTensors
+                             else f"scale{ti.tc}[group{i}]: start-parity byte fix-up")))
         return list(module.flatitems())
 
     def emit_gr(self, placement, unroll_iter=0, emitted_module=None):
