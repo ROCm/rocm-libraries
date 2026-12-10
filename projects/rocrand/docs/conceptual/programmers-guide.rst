@@ -224,7 +224,9 @@ Use rocRAND with multiple GPUs
 
 A generator belongs to the device that is current when it is created, because its state is
 allocated on that device. Use it only with streams that belong to that same device, including
-the stream passed to ``rocrand_set_stream``.
+the stream passed to ``rocrand_set_stream``. Passing a stream belonging to a different device to
+``rocrand_set_stream`` on a device generator returns ``ROCRAND_STATUS_OUT_OF_RANGE`` and leaves
+the generator's current stream unchanged.
 
 To use several GPUs, call ``hipSetDevice`` for each device and create one generator per device.
 Distribution objects created with ``rocrand_create_poisson_distribution`` and

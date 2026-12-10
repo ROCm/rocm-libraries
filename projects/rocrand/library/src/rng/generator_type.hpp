@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -20,6 +20,8 @@
 
 #ifndef ROCRAND_RNG_GENERATOR_TYPE_H_
 #define ROCRAND_RNG_GENERATOR_TYPE_H_
+
+#include "config_types.hpp"
 
 #include <rocrand/rocrand.h>
 
@@ -44,7 +46,7 @@ struct rocrand_generator_base_type
     virtual rocrand_ordering get_order() const                 = 0;
     virtual rocrand_status   set_order(rocrand_ordering order) = 0;
 
-    virtual hipStream_t get_stream() const             = 0;
+    virtual hipStream_t    get_stream() const             = 0;
     virtual rocrand_status set_stream(hipStream_t stream) = 0;
 
     virtual rocrand_status set_dimensions(unsigned int dimensions) = 0;
@@ -82,7 +84,16 @@ namespace rocrand_impl::host
 template<typename Generator>
 struct generator_type : rocrand_generator_base_type
 {
-    generator_type() : m_generator() {}
+    generator_type() : m_generator()
+    {
+        if constexpr(Generator::system_type::is_device())
+        {
+            if(hipGetDevice(&m_device_id) != hipSuccess)
+            {
+                m_device_id = -1;
+            }
+        }
+    }
 
     rocrand_rng_type type() const override final
     {
@@ -131,6 +142,22 @@ struct generator_type : rocrand_generator_base_type
 
     rocrand_status set_stream(hipStream_t stream) override final
     {
+        if constexpr(Generator::system_type::is_device())
+        {
+            if(m_device_id >= 0)
+            {
+                int              stream_device_id = -1;
+                const hipError_t error = get_device_from_stream(stream, stream_device_id);
+                if(error != hipSuccess)
+                {
+                    return ROCRAND_STATUS_INTERNAL_ERROR;
+                }
+                if(stream_device_id != m_device_id)
+                {
+                    return ROCRAND_STATUS_OUT_OF_RANGE;
+                }
+            }
+        }
         return m_generator.set_stream(stream);
     }
 
@@ -228,6 +255,7 @@ struct generator_type : rocrand_generator_base_type
 
 private:
     Generator m_generator;
+    int       m_device_id = -1;
 };
 
 /// \brief This type provides some default implementations for the methods

@@ -16,6 +16,7 @@ Documentation for hipRAND is available at
 ### Changed
 
 * Documented that `hiprandSetStream` does not order the new stream after work already queued on the previous stream. Before switching, synchronize the old stream or make the new stream wait for it with an event.
+* On the rocRAND backend, `hiprandSetStream` now returns `HIPRAND_STATUS_OUT_OF_RANGE` (leaving the generator's stream unchanged) when called on a device generator with a stream belonging to a different device than the one current at generator creation.
 
 ## hipRAND 3.4.0 for ROCm 7.14
 
