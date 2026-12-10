@@ -140,9 +140,9 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
   builder's ordered changes and their repairs, so in a model with a deep chain of dependent axes
   it can miss a legal case; such a case is reported as not found (a base or one-at-a-time case
   then stops the run by name, an extra combination is counted as skipped). An exact solver
-  checked the shipped models: the only base or one-at-a-time cases that are not found are the ten
-  `P-NATIVE-COMPUTE` cases of the pointwise model, which no legal case holds. When some
-  combinations of a record are left out, or the base and one-at-a-time cases are over the cap,
+  checked the shipped models: every base and one-at-a-time case of every gap record is found.
+  When some combinations of a record are left out, or the base and one-at-a-time cases are over
+  the cap,
   one line `record <id>: <n> of <m> combinations covered` (with `; <k> skipped (break a legality
   rule)` when some were skipped, and `; the base and one-at-a-time cases alone are over the cap
   of 100` when they are over the cap) is printed after the cases: on stderr for `--list`, so

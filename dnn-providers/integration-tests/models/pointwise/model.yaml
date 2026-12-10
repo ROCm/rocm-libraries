@@ -433,11 +433,7 @@ exclusions:
   - id: P-NATIVE-COMPUTE
     forbid:
       - {compute_dtype: [half, bfloat16], mode: [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor, cmp_gt, binary_select]}
-      - {compute_dtype: half, dtype_in0: [fp32, bf16]}
-      - {compute_dtype: half, dtype_in1: [fp32, bf16]}
       - {compute_dtype: half, dtype_out: [fp32, bf16]}
-      - {compute_dtype: bfloat16, dtype_in0: [fp32, fp16]}
-      - {compute_dtype: bfloat16, dtype_in1: [fp32, fp16]}
       - {compute_dtype: bfloat16, dtype_out: [fp32, fp16]}
     category: reference_unsupported
     reason: "the GPU reference computes in half or bfloat16 only for binary modes of that type"
