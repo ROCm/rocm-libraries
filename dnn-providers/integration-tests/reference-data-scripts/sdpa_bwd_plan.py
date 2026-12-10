@@ -654,7 +654,8 @@ WF_RULES = [
 # (reason, when hipDNN defines it, source). A WF failure whose reason is not
 # here, or whose condition fails, is U.
 EXT_RULES = [
-    ("IO dtype not FP16/BF16", "every IO tensor FLOAT (FP32 extension)", "SdpaBwdSignatureKey.hpp:144-170"),
+    ("IO dtype not FP16/BF16", "every IO tensor FLOAT, HALF or BFLOAT16, in any combination",
+     "reference_rules/SdpaRules.hpp (acceptsSdpaBwd)"),
     ("innermost stride != 1", "always: strides define the meaning (no stride rule)", "TensorAttributes.hpp:613-655"),
     ("Stats rank/dtype", "FLOAT rank 3 [B, Hq, Sq]", "#14358 SdpaBwdPlan.hpp:24-33"),
     ("bias rank/broadcast/dtype",

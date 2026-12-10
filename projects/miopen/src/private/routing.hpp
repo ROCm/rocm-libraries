@@ -293,10 +293,11 @@ Route DispatchFromStub(const char* entryPoint, const char* enclosingFunction);
 
 // The same seam for the stubs with nowhere to forward to yet:
 //
-//     extern "C" miopenStatus_t miopenCreate(miopenHandle_t* handle)
+//     extern "C" miopenStatus_t miopenSetStream(miopenHandle_t handle,
+//                                               miopenAcceleratorQueue_t streamID)
 //     {
-//         MIOPEN_WRAPPER_DISPATCH(miopenCreate);
-//         return miopenCreate_impl(handle);
+//         MIOPEN_WRAPPER_DISPATCH(miopenSetStream);
+//         return miopenSetStream_impl(handle, streamID);
 //     }
 //
 // The hipDNN route is hipdnn::ForwardingNotImplemented until an operation has

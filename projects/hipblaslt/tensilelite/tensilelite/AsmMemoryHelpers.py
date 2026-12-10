@@ -35,11 +35,18 @@ def dsStore(bps, dstAddr, src, ds, comment="", memToken=None):
     """Select and return a DSStore instruction by byte width (1/2/4/8/16/32).
 
     bps=32 (BF16 storeRemap with gwvw=16, fp32 with gwvw=8) has no native
-    single-instruction store on this ISA. rocisa exposes a DSStoreB256
-    binding but its toString() half-split currently segfaults when the
-    source vgpr came in through `vgpr(intIdx, 8)` (the storeRemap path).
-    Handle bps=32 by Python-side splitting into two consecutive DSStoreB128
-    at offset / offset+16, using the lower / upper 4-dword halves of src.
+    single-instruction store on this ISA. It is handled by Python-side
+    splitting into two consecutive DSStoreB128 at offset / offset+16, using
+    the lower / upper 4-dword halves of src.
+
+    This split was introduced because rocisa's DSStoreB256 used to segfault
+    in toString() when the source vgpr came in through `vgpr(intIdx, 8)` (the
+    storeRemap path). That crash is fixed (see
+    rocisa/test/test_instruction_render_copy.py), so DSStoreB256 is usable
+    now. The split is kept because switching would change the emitted
+    instructions (one composite store instead of two B128 stores, each with
+    its own comment and mem token) and that has not been validated against
+    generated kernels.
     Callers do `module.add(dsStore(...))`, which accepts either a single
     Instruction or a multi-instruction Module.
     """
