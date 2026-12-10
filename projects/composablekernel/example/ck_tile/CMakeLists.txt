@@ -43,6 +43,7 @@ add_subdirectory(55_gemm_comp_tdm_v3_mx_fp8)
 add_subdirectory(56_gemm_comp_tdm_scheduled_mx)
 add_subdirectory(57_gemm_pooler_unpooler)
 add_subdirectory(58_megakernel_gemm_chain)
+add_subdirectory(59_megakernel_epilogues)
 add_subdirectory(64_megakernel_icache)
 add_subdirectory(66_megakernel_small_m_gemm)
 
