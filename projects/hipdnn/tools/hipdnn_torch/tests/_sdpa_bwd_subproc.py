@@ -334,6 +334,7 @@ def _run_restride(pin_memory, layout, causal=False, scale=None):
         json.dumps(
             {
                 "census": _census_json(ov),
+                "reasons": ov.fallback_reasons(),
                 "routed": _pack(out, q.grad, k.grad, v.grad),
                 "native": _pack(native_out, q2.grad, k2.grad, v2.grad),
             }

@@ -1737,20 +1737,37 @@ def test_subprocess_save_on_cpu_packed_compact_graph_keeps_causal_and_scale(
     saturate), both, or neither: backward runs the compact backward graph
     (``bwd_restride_contig``, no ``bwd_restride``, no ``bwd_contig_declined``)
     and that graph must declare the same causal flag and scale as the
-    forward's, so dQ/dK/dV match native autograd with the same arguments. MHA
-    D=128 bf16 p=0, causal or not, at an explicit scale of 0.5, is served in
-    every build state."""
+    forward's, so dQ/dK/dV match native autograd with the same arguments.
+
+    The call is served wherever the engines accept the gapped packed layout
+    with these arguments; a causal gapped layout is not accepted by every
+    engine set (gfx950 with FlyDSL OFF sends the causal cases native). A call
+    that is not served must have gone native whole, with
+    exactly one capability decline (``grad: fwd+stats:`` or ``grad: bwd:``);
+    its outputs and grads are still compared with native and the case then
+    skips, naming the reason. Any other outcome fails."""
     mode = "_".join(("restride", "pin", "packed") + opts)
     payload = json.loads(_run_subproc(mode).stdout)
-    census = payload["census"]
-    row = census[_census_key(_GRAD_PREFIX, 32, 32, 128, "bf16")]
-    bwd = census[_census_key(_BWD_PREFIX, 32, 32, 128, "bf16")]
-    assert row["aot"] == 1 and row["native"] == 0, row
-    assert bwd["aot"] == 1 and bwd["native"] == 0, bwd
-    assert bwd.get("bwd_restride_contig") == 1, bwd
-    assert "bwd_restride" not in bwd, bwd
-    assert "bwd_contig_declined" not in bwd, bwd
+    census, reasons = payload["census"], payload["reasons"]
+    row = census.get(_census_key(_GRAD_PREFIX, 32, 32, 128, "bf16"))
+    bwd = census.get(_census_key(_BWD_PREFIX, 32, 32, 128, "bf16"))
+    assert row is not None, (census, reasons)
+    if row["aot"] == 1 and row["native"] == 0:
+        assert bwd is not None, (census, reasons)
+        assert bwd["aot"] == 1 and bwd["native"] == 0, bwd
+        assert bwd.get("bwd_restride_contig") == 1, bwd
+        assert "bwd_restride" not in bwd, bwd
+        assert "bwd_contig_declined" not in bwd, bwd
+        _assert_restride_payload_parity(torch, payload)
+        return
+
+    assert row["aot"] == 0 and row["native"] == 1, (census, reasons)
+    assert bwd is None, (census, reasons)
+    assert len(reasons) == 1 and sum(reasons.values()) == 1, (census, reasons)
+    (reason,) = reasons
+    assert reason.startswith(("grad: fwd+stats:", "grad: bwd:")), (census, reasons)
     _assert_restride_payload_parity(torch, payload)
+    pytest.skip(f"call declined by the engines, ran native: {reason}")
 
 
 def _assert_restride_payload_parity(torch, payload):
