@@ -66,7 +66,18 @@
 #  30  smallc k_fast on gfx1250
 #  31  smallc C=16 on gfx1250
 #  32  smallk 3 stages on gfx1201
-#  33  smallc on gfx1100 (no TDM and no register-staged layout)
+#  33  smallc on gfx942 (wave64)
+#  register-staged path on gfx11 RDNA (16 K-repeated halves per lane,
+#  interleaved accumulator rows):
+#  34  smallc bf16, 3x3 s1, C=3, 1x1 waves of 2x4 tiles, 4x16 tile, 2 tiles
+#      per block, k_fast, gfx1100
+#  35  as 23 (smallc C=4, stride 2), gfx11-generic
+#  36  as 24 (smallc C=16 tap-major, k_fast), gfx1151
+#  37  smallc fp16, 3x3 s1, C=24 (tap-major, the second run of the last step
+#      past the reduction), K=40, 1x2 waves of 1x2 tiles, 4x16 tile, gfx1100
+#  38  as 26 (smallk K=3, prefetch), gfx1100
+#  39  as 27 (smallk K=4, one slot), gfx11-generic
+#  40  as 28 (smallk 1x7 K=1), gfx1151
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_fwd_small_wmma import (
@@ -92,6 +103,18 @@ def _p(*, K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16", H=32, W=40, KW=None, pad_
         stride=S,
         dtype=dtype,
     )
+
+
+# The gfx11 RDNA configs and their targets.
+_GFX11_ARCH = {
+    34: "gfx1100",
+    35: "gfx11-generic",
+    36: "gfx1151",
+    37: "gfx1100",
+    38: "gfx1100",
+    39: "gfx11-generic",
+    40: "gfx1151",
+}
 
 
 def _spec(idx: int):
@@ -354,13 +377,88 @@ def _spec(idx: int):
         31: C(problem=_p(C=16)),
         32: K(problem=_p(C=64, Kout=4), stages=3),
         33: C(problem=_p()),
+        34: C(
+            problem=_p(),
+            waves_k=1,
+            waves_p=1,
+            tiles_k=2,
+            tiles_p=4,
+            out_h=4,
+            out_w=16,
+            tiles_per_block=2,
+            k_fast=True,
+        ),
+        35: C(
+            problem=_p(C=4, S=2, dtype="fp16"),
+            waves_k=2,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=4,
+            out_w=16,
+        ),
+        36: C(
+            problem=_p(C=16),
+            waves_k=2,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=4,
+            out_w=16,
+            tiles_per_block=4,
+            k_fast=True,
+        ),
+        37: C(
+            problem=_p(C=24, Kout=40, dtype="fp16"),
+            waves_k=1,
+            waves_p=2,
+            tiles_k=1,
+            tiles_p=2,
+            out_h=4,
+            out_w=16,
+        ),
+        38: K(
+            problem=_p(C=64, Kout=3),
+            waves_c=1,
+            waves_p=3,
+            tiles_c=2,
+            tiles_p=3,
+            out_h=6,
+            out_w=16,
+            ck=64,
+            prefetch=True,
+        ),
+        39: K(
+            problem=_p(C=200, Kout=4, dtype="fp16"),
+            waves_c=1,
+            waves_p=4,
+            tiles_c=3,
+            tiles_p=3,
+            out_h=6,
+            out_w=16,
+            ck=32,
+            stages=1,
+        ),
+        40: K(
+            problem=_p(K=1, KW=7, PAD=0, pad_w=3, C=32, Kout=1, H=1, W=300),
+            waves_c=1,
+            waves_p=2,
+            tiles_c=1,
+            tiles_p=4,
+            out_h=1,
+            out_w=122,
+            ck=32,
+            prefetch=True,
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
     if idx == 13:
         arch = "gfx950"
     elif idx == 33:
-        arch = "gfx1100"
+        arch = "gfx942"
+    elif idx in _GFX11_ARCH:
+        arch = _GFX11_ARCH[idx]
     elif 22 <= idx <= 32 and idx not in (30, 31):
         arch = "gfx1201"
     else:

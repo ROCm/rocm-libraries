@@ -43,11 +43,15 @@ read different B (X) fragments; the M tiles of a wave inside one group share
 theirs. Blocks of 64 or more input channels keep the halo transfer's
 contiguous runs long.
 
-gfx12 RDNA (no TDM) stages the halo through registers (16-byte buffer loads
-of band ``it + 1`` issued before band ``it`` is multiplied, stored to the
-other LDS slot, or past a barrier over the only one, after it) and splits
-each 32-wide k-step into two 16x16x16 WMMAs over the fragments' 8-element
-halves (the lane halves split K, as on gfx1250).
+RDNA (no TDM) stages the halo through registers (16-byte buffer loads of
+band ``it + 1`` issued before band ``it`` is multiplied, stored to the other
+LDS slot, or past a barrier over the only one, after it). gfx12 splits each
+32-wide k-step into two 16x16x16 WMMAs over the fragments' 8-element halves
+(the lane halves split K, as on gfx1250); gfx11, whose WMMA repeats K across
+the lane halves, issues one 16-wide WMMA per k-step (one tap, 16 channels:
+two groups of 8 block-diagonal, one group of 16, or a 16-channel chunk) and
+swaps the interleaved accumulator rows with the ``lane ^ 16`` partner
+(``permlanex16``) before the 16-byte stores.
 
 AOT
 ---
@@ -67,7 +71,7 @@ from rocke.core.codegen_policy import (
     CodegenPolicy,
     apply_codegen_policy,
 )
-from rocke.core.ir import I32, IRBuilder, KernelDef
+from rocke.core.ir import I32, IRBuilder, KernelDef, VectorType
 from rocke.helpers.spec import align_up, ceil_div
 
 from kernels.common.conv_direct_fwd_wmma import (
@@ -91,7 +95,7 @@ from kernels.common.conv_fwd_wmma_gate import (
     wmma_fwd_limits_reason,
     wmma_fwd_op,
 )
-from kernels.common.conv_wmma_rdna import OOB_VOFF, rdna_wmma_atom
+from kernels.common.conv_wmma_rdna import OOB_VOFF, RDNA_WMMA_K, rdna_wmma_atom
 
 GSTREAM_VGPR_BUDGET = 448
 # Without TDM: the 256 architectural VGPRs of an RDNA lane, less the
@@ -212,10 +216,16 @@ class FwdGstreamWmmaSpec:
     def taps(self) -> int:
         return self.problem.KH * self.problem.KW
 
-    def k_steps(self) -> list[tuple[int, int, int]]:
+    def k_steps(self, k: int = WMMA_K) -> list[tuple[int, int, int]]:
         """``(tap of lanes 0-15, tap of lanes 16-31, 32-channel chunk)`` per
-        k-step; tap -1 is a zero-weight half (it reads the previous tap's X)."""
+        k-step; tap -1 is a zero-weight half (it reads the previous tap's X).
+
+        ``k = 16`` (gfx11 RDNA, whose 16x16x16 WMMA repeats K across the
+        lane halves): one tap per k-step, chunks of 16 channels."""
         T = self.taps
+        if k == RDNA_WMMA_K:
+            nc = 1 if self.span16 else ceil_div(self.problem.cpg, k)
+            return [(t, t, c) for t in range(T) for c in range(nc)]
         if self.span16:
             out = []
             for j in range(0, T, 2):
@@ -286,10 +296,15 @@ def fwd_gstream_reason(spec: FwdGstreamWmmaSpec, arch: str = "gfx1250") -> str |
     if why:
         return why
     tdm = target.memory.has_tdm
+    ku = WMMA_K
     if not tdm:
-        # gfx12 RDNA: each 32-wide k-step is two 16x16x16 WMMAs over the two
-        # 8-element halves of every lane's fragment (the lane halves split
-        # K). The halo is staged through registers.
+        # RDNA: each 32-wide k-step is two 16x16x16 WMMAs over the two
+        # 8-element halves of every lane's fragment (gfx12, whose lane halves
+        # split K); gfx11 repeats K across the lane halves, so there every
+        # k-step is one 16-wide WMMA (one tap, 16 channels). The halo is
+        # staged through registers.
+        if not rdna_wmma_atom(arch, p.dtype).split_k:
+            ku = RDNA_WMMA_K
         if spec.phase_split:
             return "phase_split needs TDM"
         if spec.stages not in (1, 2):
@@ -337,7 +352,7 @@ def fwd_gstream_reason(spec: FwdGstreamWmmaSpec, arch: str = "gfx1250") -> str |
     if not target.fits_lds(spec.lds_bytes()):
         return f"LDS {spec.lds_bytes()} B > {target.lds_capacity_bytes}"
     TM, TN = spec.tiles_k, spec.tiles_p
-    nks = len(spec.k_steps())
+    nks = len(spec.k_steps(ku))
     b_sets = TN if spec.share_b else TM * TN
     vgprs = (
         8 * TM * TN
@@ -372,13 +387,20 @@ def build_fwd_gstream_wmma(
     S, PAD = p.stride, p.PAD
     CPG = p.cpg
     io_type = _io_type(p.dtype)
-    # Without TDM (gfx12 RDNA): register-staged bands, and every 32-wide
+    # Without TDM (RDNA): register-staged bands; gfx12 issues every 32-wide
     # k-step as two 16x16x16 WMMAs over the fragments' 8-element halves.
     TDM = ArchTarget.from_gfx(arch).memory.has_tdm
+    # gfx11 (16 K-repeated halves per lane): one 16-wide WMMA per k-step
+    # (one tap, 16 channels), the accumulator rows interleaved across the
+    # lane halves (row 2i + l // 16; swapped back before the store).
+    G11 = False
     if TDM:
         wmma_op = wmma_fwd_op(p.dtype, arch)
     else:
-        wmma_op = rdna_wmma_atom(arch, p.dtype).op
+        atom = rdna_wmma_atom(arch, p.dtype)
+        wmma_op = atom.op
+        G11 = not atom.split_k
+    KU = RDNA_WMMA_K if G11 else WMMA_K
 
     WAVE = spec.wave_size
     WK = spec.waves_k
@@ -397,7 +419,7 @@ def build_fwd_gstream_wmma(
     PSTR = spec.phase_elems if PS else 0
     SPAN16 = spec.span16
     SHARE_B = spec.share_b
-    KSTEPS = spec.k_steps()
+    KSTEPS = spec.k_steps(KU)
     KPAD = spec.kpad  # padded group rows (== kpg unless kpg % 16)
     PADG = KPAD != p.kpg or CPG % WMMA_K and not SPAN16  # masked group edges
 
@@ -567,12 +589,17 @@ def build_fwd_gstream_wmma(
                 lo, hi = b.select(first, w8, zero8), b.select(first, zero8, w8)
             else:
                 if not SPAN16:
-                    gidx = b.add(
-                        gidx, b.add(b.const_i32(cc * WMMA_K), b.mul(lhalf, c16))
-                    )
+                    if G11:  # both lane halves read the step's 16 channels
+                        ch_off = b.const_i32(cc * KU)
+                    else:
+                        ch_off = b.add(b.const_i32(cc * WMMA_K), b.mul(lhalf, c16))
+                    gidx = b.add(gidx, ch_off)
                 if PADG:
                     # channels past cpg (the last k-step) and padding rows: zero
-                    ch = b.add(b.const_i32(cc * WMMA_K), b.mul(lhalf, c16))
+                    if G11:
+                        ch = b.const_i32(cc * KU)
+                    else:
+                        ch = b.add(b.const_i32(cc * WMMA_K), b.mul(lhalf, c16))
                     ok_lo = b.cmp_lt(ch, b.const_i32(CPG))
                     ok_hi = b.cmp_lt(b.add(ch, c8), b.const_i32(CPG))
                     if row_ok is not None:
@@ -588,7 +615,7 @@ def build_fwd_gstream_wmma(
             if t1 < 0:
                 keep = b.cmp_eq(lhalf, c0)
                 lo, hi = b.select(keep, lo, zero8), b.select(keep, hi, zero8)
-            frags.append(b.vec_concat(lo, hi) if TDM else (lo, hi))
+            frags.append(b.vec_concat(lo, hi) if TDM or G11 else (lo, hi))
         afrag.append(frags)
 
     # ---- per-lane B (X) read offsets.
@@ -605,7 +632,7 @@ def build_fwd_gstream_wmma(
             if not PS:
                 tw = b.mul(tw, c_S)
         off = b.mul(b.add(b.mul(th, b.const_i32(HC)), tw), b.const_i32(XP))
-        if not SPAN16:
+        if not SPAN16 and not G11:
             off = b.add(off, b.mul(lhalf, c16))
         px_off.append(off)
 
@@ -620,7 +647,7 @@ def build_fwd_gstream_wmma(
     for t0, t1, cc in KSTEPS:
         tb = t1 if t1 >= 0 else t0
         if _tap_off(t0) == _tap_off(tb):
-            ks_off.append((_tap_off(t0) + cc * WMMA_K, None))
+            ks_off.append((_tap_off(t0) + cc * KU, None))
         else:
             ks_off.append(
                 (
@@ -644,13 +671,13 @@ def build_fwd_gstream_wmma(
         m_choff = [c0] * TM
 
     def _read16(addr):
-        """One B fragment at ``addr``: one 16-element vector with TDM, the
-        two 8-element halves (one per 16x16x16 WMMA) without."""
+        """One B fragment at ``addr``: one 16-element vector with TDM and on
+        gfx11, the two 8-element halves (one per 16x16x16 WMMA) on gfx12."""
         if TDM:
             return _lds_frag16(b, lds, addr, c0=c0, c8=c8, io_type=io_type)
         lo = b.smem_load_vN(lds, c0, addr, dtype=io_type, n=8)
         hi = b.smem_load_vN(lds, c0, b.add(addr, c8), dtype=io_type, n=8)
-        return (lo, hi)
+        return b.vec_concat(lo, hi) if G11 else (lo, hi)
 
     def _bfrags(slot_base, ks):
         static, var = ks_off[ks]
@@ -692,6 +719,26 @@ def build_fwd_gstream_wmma(
                 b.mul(b.div(v, b.const_i32(KPAD)), b.const_i32(p.kpg)), r_in
             )
 
+    if G11:
+        first_half = b.cmp_eq(lhalf, c0)
+
+    def _g11_rows(val):
+        """gfx11: this lane holds output channels ``2i + l // 16`` of its
+        16-channel tile; trade four with the ``l ^ 16`` partner
+        (``permlanex16``) so lane half ``h`` holds channels ``8h .. 8h + 7``."""
+        w = b.vec_bitcast(val, VectorType(I32, 4))
+        w = [b.vec_extract(w, d) for d in range(4)]
+        send = [b.select(first_half, w[2 + d], w[d]) for d in (0, 1)]
+        keep = [b.select(first_half, w[d], w[2 + d]) for d in (0, 1)]
+        recv = [b.permlanex16(x) for x in send]
+        out = []
+        for d in (0, 1):
+            ev = b.select(first_half, keep[d], recv[d])  # channels 8h + 0, 2, ..
+            od = b.select(first_half, recv[d], keep[d])  # channels 8h + 1, 3, ..
+            out.append(b.byte_perm(od, ev, 0x05040100))
+            out.append(b.byte_perm(od, ev, 0x07060302))
+        return b.vec_bitcast(b.vec_pack(out, I32), VectorType(io_type, 8))
+
     def _epilogue(task, accs) -> None:
         n = b.div(task, n_bands)
         h_tile = b.mul(b.mod(task, n_bands), b.const_i32(TH))
@@ -707,6 +754,8 @@ def build_fwd_gstream_wmma(
                 okm = ok if ep_ok[m] is None else b.land(ok, ep_ok[m])
                 voff = b.select(okm, off, params["D_bytes"])
                 val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
+                if G11:
+                    val = _g11_rows(val)
                 _buf_store_vN(b, p.dtype, y_rsrc, voff, c0, val, 4)
 
     if not TDM:
@@ -725,6 +774,13 @@ def build_fwd_gstream_wmma(
                         queue.append(_bfrags(slot_base, ks + PD))
                 else:
                     bf = _bfrags(slot_base, ks)
+                if G11:  # one 16-wide WMMA per k-step
+                    for m in range(TM):
+                        for tn in range(TN):
+                            i = m * TN + tn
+                            bi = tn if SHARE_B else i
+                            accs[i] = b.mma(wmma_op, afrag[m][ks], bf[bi], accs[i])
+                    continue
                 for h in range(2):  # the fragments' two 8-element halves
                     for m in range(TM):
                         for tn in range(TN):

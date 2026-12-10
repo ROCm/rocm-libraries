@@ -3841,7 +3841,7 @@ def cases():
     # families (gfx1201): no TDM, register-staged operand chunks and the
     # 16x16x16 WMMA, so every flavor lowers them. The C++ twins are gated by
     # the same parity emitters as the gfx1250 cases.
-    def build_fwd_rdna_case(family, prob_kw, **spec_kw):
+    def build_fwd_rdna_case(family, prob_kw, arch="gfx1201", **spec_kw):
         def _build():
             from kernels.common import conv_direct_fwd_gstream_wmma as gs
             from kernels.common import conv_direct_fwd_tapouter_wmma as to
@@ -3887,7 +3887,7 @@ def cases():
             }[family]
             return build(
                 spec_cls(problem=DirectConvProblem(**shape), **spec_kw),
-                arch="gfx1201",
+                arch=arch,
             )
 
         return _build
@@ -4008,6 +4008,106 @@ def cases():
             f"{_fam}/gfx1201/{_case_id}",
             "gfx1201",
             build_fwd_rdna_case(_fam, _prob, **_over),
+        )
+
+    # The same path on gfx11 RDNA (gfx1100): 16 K-repeated halves per lane and
+    # interleaved accumulator rows; gstream issues one 16-wide WMMA per k-step
+    # and swaps the rows back with permlanex16.
+    for _fam, _case_id, _prob, _over in (
+        (
+            "conv_direct_fwd_wmma",
+            "fp16_tn4_tw8_st2",
+            dict(dtype="fp16"),
+            dict(
+                waves_k=1,
+                waves_p=8,
+                tiles_k=2,
+                tiles_p=2,
+                tile_w=8,
+                tile_n=4,
+                ck=16,
+                stages=2,
+            ),
+        ),
+        (
+            "conv_direct_fwd_wmma",
+            "bf16_pack8",
+            dict(groups=8, cpg=4, kpg=4),
+            dict(
+                waves_k=1,
+                waves_p=8,
+                tiles_k=2,
+                tiles_p=2,
+                tile_n=2,
+                ck=32,
+                stages=1,
+                pack_groups=8,
+            ),
+        ),
+        (
+            "conv_direct_fwd_tapouter_wmma",
+            "bf16_dil12",
+            dict(H=33, W=33, PAD=12, dil_h=12, dil_w=12),
+            dict(
+                waves_k=1, waves_p=8, tiles_k=4, tiles_p=2, tile_w=32, ck=32, stages=2
+            ),
+        ),
+        (
+            "conv_direct_fwd_gstream_wmma",
+            "bf16_c8_g8",
+            dict(H=28, W=28, groups=8, cpg=8, kpg=8),
+            dict(waves_k=2, waves_p=2, tiles_k=1, tiles_p=2, tile_w=16, walk=4),
+        ),
+        (
+            "conv_direct_fwd_gstream_wmma",
+            "fp16_c16_s2_st1",
+            dict(H=28, W=28, groups=8, cpg=16, kpg=16, stride=2, dtype="fp16"),
+            dict(
+                waves_k=2, waves_p=2, tiles_k=1, tiles_p=1, tile_w=16, walk=8, stages=1
+            ),
+        ),
+        (
+            "conv_direct_fwd_smallc_wmma",
+            "bf16_c3_kf_tb2",
+            dict(H=32, W=40, cpg=3, kpg=64),
+            dict(
+                waves_k=1,
+                waves_p=1,
+                tiles_k=2,
+                tiles_p=4,
+                out_h=4,
+                out_w=16,
+                tiles_per_block=2,
+                k_fast=True,
+            ),
+        ),
+        (
+            "conv_direct_fwd_smallc_wmma",
+            "fp16_c24_tapmajor",
+            dict(H=32, W=40, cpg=24, kpg=40, dtype="fp16"),
+            dict(waves_k=1, waves_p=2, tiles_k=1, tiles_p=2, out_h=4, out_w=16),
+        ),
+        (
+            "conv_direct_fwd_smallk_wmma",
+            "bf16_k3_pf",
+            dict(H=32, W=40, cpg=64, kpg=3),
+            dict(
+                waves_c=1,
+                waves_p=3,
+                tiles_c=2,
+                tiles_p=3,
+                out_h=6,
+                out_w=16,
+                ck=64,
+                prefetch=True,
+            ),
+        ),
+    ):
+        add(
+            _fam,
+            f"{_fam}/gfx1100/{_case_id}",
+            "gfx1100",
+            build_fwd_rdna_case(_fam, _prob, arch="gfx1100", **_over),
         )
 
     # --- conv_direct_dw_fwd_wmma: Toeplitz WMMA depthwise forward (gfx1250) ---

@@ -767,6 +767,9 @@ struct fww_ctx
      * cell and weight row a lane moves, and the lane-half K offset. */
     V oob, x_rsrc, w_rsrc, lane_k;
     std::vector<std::array<V, 3>> halo_tasks, wei_tasks;
+    /* rdna_wmma_atom(...).frag: 8 (gfx12_rdna, the lane halves split K) or
+     * 16 (gfx11_rdna, K repeated, accumulator rows interleaved). */
+    int FRAG = 8;
 };
 
 V ci(fww_ctx& c, int64_t v)
@@ -1030,7 +1033,7 @@ V read16(fww_ctx& c, V stage_base, V off, int64_t const_off)
         V k = ci(c, const_off);
         V x = add(c, off, k);
         V addr = add(c, stage_base, x);
-        return rocke_rdna_read_frag(c.b, c.lds, c.c0, addr, c.io_type);
+        return rocke_rdna_read_frag(c.b, c.lds, c.c0, addr, c.io_type, c.FRAG);
     }
     return rocke_fwd_lds_frag16(c.b, c.lds, stage_base, off, const_off, c.c0, c.c8, c.io_type);
 }
@@ -1306,7 +1309,7 @@ void epilogue_staged(fww_ctx& c, V const* accs)
                 }
                 V val = rocke_b_vec_cast_f32_to(b, accs[m * c.TN + tn], c.io_type);
                 V row = mulk(c, px, EPW);
-                rocke_rdna_stage_acc(b, c.lds, c.c0, row, col0, c.lhalf, val);
+                rocke_rdna_stage_acc(b, c.lds, c.c0, row, col0, c.lhalf, val, c.FRAG != 8);
             }
         }
         rocke_b_sync_lds_only(b);
@@ -1805,6 +1808,7 @@ rocke_kernel_def_t* rocke_build_direct_fwd_wmma(rocke_ir_builder_t* b,
         c.wmma_op_id = rocke_rdna_wmma_op_id(
             b, rocke_direct_conv_problem_dtype(&spec->problem), arch, "build_direct_fwd_wmma");
         c.KSTEP = ROCKE_RDNA_WMMA_K;
+        c.FRAG = rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
     }
     if(c.wmma_op_id == NULL)
         return NULL;
@@ -2239,8 +2243,9 @@ rocke_kernel_def_t* rocke_build_direct_fwd_wmma(rocke_ir_builder_t* b,
     /* ---- per-lane LDS read offsets. */
     if(!c.TDM)
     {
-        /* The lane halves hold channels 0..7 / 8..15 of a 16-channel step. */
-        c.lane_k = mul(c, c.lhalf, c.c8);
+        /* gfx12: the lane halves hold channels 0..7 / 8..15 of a 16-channel
+         * step; gfx11: both hold all 16. */
+        c.lane_k = c.FRAG == 8 ? mul(c, c.lhalf, c.c8) : c.c0;
     }
     c.px_off.assign(c.TN, NULL);
     for(int tn = 0; tn < c.TN; ++tn)

@@ -365,6 +365,8 @@ rocke_kernel_def_t* build_tapouter_rdna(rocke_ir_builder_t* b,
         b, rocke_direct_conv_problem_dtype(p), arch, "build_direct_fwd_tapouter_wmma");
     if(wmma_op == NULL)
         return NULL;
+    /* rdna_wmma_atom(...).frag: 8 (gfx12) or 16 (gfx11, rows interleaved). */
+    const int FRAG = rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
 
     const int WAVE = spec->wave_size;
     const int WK = spec->waves_k;
@@ -678,7 +680,8 @@ rocke_kernel_def_t* build_tapouter_rdna(rocke_ir_builder_t* b,
         }
     };
 
-    V lane_k = rocke_b_mul(b, lhalf, c8);
+    /* gfx12: the lane halves hold channels 0..7 / 8..15; gfx11: both all 16. */
+    V lane_k = FRAG == 8 ? rocke_b_mul(b, lhalf, c8) : c0;
     auto tile_row = [&](V wave, int tiles, int tt, V l) -> V {
         V x = rocke_b_mul(b, wave, ci(b, tiles));
         V y = rocke_b_add(b, x, ci(b, tt));
@@ -706,7 +709,7 @@ rocke_kernel_def_t* build_tapouter_rdna(rocke_ir_builder_t* b,
         V k = ci(b, k_off);
         V x = rocke_b_add(b, off, k);
         V addr = rocke_b_add(b, base, x);
-        return rocke_rdna_read_frag(b, lds, c0, addr, io_type);
+        return rocke_rdna_read_frag(b, lds, c0, addr, io_type, FRAG);
     };
     auto frags = [&](V base, int ks, std::vector<V>* af, std::vector<V>* bf) {
         af->clear();
@@ -809,7 +812,7 @@ rocke_kernel_def_t* build_tapouter_rdna(rocke_ir_builder_t* b,
             V px = tile_row(wave_p, TN, tn, l16);
             V val = rocke_b_vec_cast_f32_to(b, accs[m * TN + tn], io_type);
             V row = rocke_b_mul(b, px, ci(b, EPITCH));
-            rocke_rdna_stage_acc(b, lds, c0, row, col0, lhalf, val);
+            rocke_rdna_stage_acc(b, lds, c0, row, col0, lhalf, val, FRAG != 8);
         }
     }
     rocke_b_sync_lds_only(b);

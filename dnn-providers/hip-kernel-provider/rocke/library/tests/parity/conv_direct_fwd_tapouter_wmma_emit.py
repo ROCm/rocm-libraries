@@ -35,6 +35,11 @@
 #  rejected by both engines:
 #  17  gfx1201, tdm_split 2
 #  18  gfx1201, 3 stages
+#  register-staged path on gfx11 RDNA: the specs of 13..16 on
+#  19  gfx1100 (13)
+#  20  gfx11-generic (14)
+#  21  gfx1151 (15, one LDS slot)
+#  22  gfx1100 (16, ck 16, prefetch)
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_tapouter_wmma import (
     DirectFwdTapOuterSpec,
@@ -123,6 +128,16 @@ def _spec(idx: int):
         ),
         17: (S(problem=_p(2), **_k(1, 8, 4, 2, 16, 32, 2, tdm_split=2)), "gfx1201"),
         18: (S(problem=_p(2), **_k(1, 8, 4, 2, 16, 32, 3)), "gfx1201"),
+        19: (S(problem=_p(12), **_k(1, 8, 4, 2, 32, 32, 2)), "gfx1100"),
+        20: (
+            S(problem=_p(6, "fp16", g=2, c=32, k=48), **_k(2, 4, 4, 2, 16, 32, 2)),
+            "gfx11-generic",
+        ),
+        21: (S(problem=_p(24), **_k(1, 8, 2, 4, 16, 32, 1)), "gfx1151"),
+        22: (
+            S(problem=_p(2, "fp16"), **_k(2, 4, 4, 2, 8, 16, 2, prefetch=True)),
+            "gfx1100",
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

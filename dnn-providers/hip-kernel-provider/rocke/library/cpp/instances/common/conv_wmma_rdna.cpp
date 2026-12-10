@@ -21,9 +21,12 @@
 int rocke_rdna_wmma_frag(const rocke_archtarget_t* target)
 {
     /* RDNA_STAGED_FAMILIES */
-    if(target != NULL && target->target_family != NULL
-       && strcmp(target->target_family, "gfx12_rdna") == 0)
+    if(target == NULL || target->target_family == NULL)
+        return 0;
+    if(strcmp(target->target_family, "gfx12_rdna") == 0)
         return 8;
+    if(strcmp(target->target_family, "gfx11_rdna") == 0)
+        return 16;
     return 0;
 }
 
@@ -76,10 +79,16 @@ rocke_value_t* rocke_rdna_read_frag(rocke_ir_builder_t* b,
                                     rocke_value_t* smem,
                                     rocke_value_t* c0,
                                     rocke_value_t* addr,
-                                    const rocke_type_t* io_type)
+                                    const rocke_type_t* io_type,
+                                    int frag)
 {
     rocke_value_t* idx[2] = {c0, addr};
-    return rocke_b_smem_load_vN(b, smem, idx, 2, io_type, 8);
+    rocke_value_t* lo = rocke_b_smem_load_vN(b, smem, idx, 2, io_type, 8);
+    if(frag == 8)
+        return lo;
+    rocke_value_t* idx_hi[2] = {c0, rocke_b_add(b, addr, rocke_b_const_i32(b, 8))};
+    rocke_value_t* hi = rocke_b_smem_load_vN(b, smem, idx_hi, 2, io_type, 8);
+    return rocke_b_vec_concat(b, lo, hi);
 }
 
 void rocke_rdna_stage_acc(rocke_ir_builder_t* b,
@@ -88,13 +97,24 @@ void rocke_rdna_stage_acc(rocke_ir_builder_t* b,
                           rocke_value_t* row_base,
                           rocke_value_t* col0,
                           rocke_value_t* lhalf,
-                          rocke_value_t* val)
+                          rocke_value_t* val,
+                          bool interleaved)
 {
-    rocke_value_t* m = rocke_b_mul(b, lhalf, rocke_b_const_i32(b, 8));
-    rocke_value_t* col = rocke_b_add(b, col0, m);
-    rocke_value_t* off = rocke_b_add(b, row_base, col);
-    rocke_value_t* idx[2] = {c0, off};
-    rocke_b_smem_store_vN(b, smem, idx, 2, val, 8);
+    if(!interleaved)
+    {
+        rocke_value_t* m = rocke_b_mul(b, lhalf, rocke_b_const_i32(b, 8));
+        rocke_value_t* col = rocke_b_add(b, col0, m);
+        rocke_value_t* off = rocke_b_add(b, row_base, col);
+        rocke_value_t* idx[2] = {c0, off};
+        rocke_b_smem_store_vN(b, smem, idx, 2, val, 8);
+        return;
+    }
+    rocke_value_t* base = rocke_b_add(b, row_base, rocke_b_add(b, col0, lhalf));
+    for(int i = 0; i < 8; ++i)
+    {
+        rocke_value_t* idx[2] = {c0, rocke_b_add(b, base, rocke_b_const_i32(b, 2 * i))};
+        rocke_b_smem_store_vN(b, smem, idx, 2, rocke_b_vec_extract(b, val, i), 1);
+    }
 }
 
 void rocke_rdna_transpose8(rocke_ir_builder_t* b,

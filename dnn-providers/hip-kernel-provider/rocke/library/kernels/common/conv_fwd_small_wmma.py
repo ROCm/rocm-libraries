@@ -81,7 +81,7 @@ from kernels.common.conv_wmma_rdna import (
     read_frag,
 )
 
-# Without TDM (gfx12 RDNA): the 256 architectural VGPRs of a lane, less the
+# Without TDM (RDNA): the 256 architectural VGPRs of a lane, less the
 # addresses and loop state the estimate leaves out.
 SMALL_WMMA_RDNA_VGPR_BUDGET = 224
 # Window elements a lane loads before it stores them to LDS (small C, RDNA).
@@ -687,12 +687,14 @@ def build_fwd_smallc_wmma(spec: FwdSmallcWmmaSpec, arch: str = "gfx1250") -> Ker
 
 
 def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
-    """:func:`build_fwd_smallc_wmma` without TDM (gfx12 RDNA).
+    """:func:`build_fwd_smallc_wmma` without TDM (RDNA).
 
     The reduction layout is gfx1250's (step ``t`` holds reduction slots
     ``t * 16 + i`` of both lane halves, half 1 shifted by ``E0`` window
-    elements), issued as two 16x16x16 WMMAs per step over slots 0..7 and
-    8..15 (the lane halves split K, as on gfx1250). The input
+    elements), issued as two 16x16x16 WMMAs per step: on gfx12 over slots
+    0..7 and 8..15 (the lane halves split K, as on gfx1250); on gfx11, whose
+    lane halves repeat each other, over half 0 and half 1 of the same 16
+    slots. The input
     window is staged element by element with buffer loads (a masked lane
     reads past the tensor and gets 0, which is the padding) to LDS, row ``r``
     being input row ``h_start + r`` and column 0 input element
@@ -702,7 +704,7 @@ def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
     in weight order, one 16x16x16 WMMA per 16 slots, and a lane's ``frag``
     slots are whole 8-channel runs of one tap -- a 16-byte weight load and a
     16-byte LDS read each; the window is staged with 16-byte loads. Slots
-    past ``KH * KW * C`` (the upper lane half of the last step when the
+    past ``KH * KW * C`` (gfx12's upper lane half of the last step when the
     reduction is an odd number of 8-runs) have zero weights and read the
     lower half's window cells."""
     p = spec.problem
@@ -787,9 +789,13 @@ def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
             k_blk,
         )
 
-    # The two WMMAs of a step take reduction slots 0..7 and 8..15; lane half
-    # h reads them shifted by h * E0 window elements.
-    pieces = (range(0, 8), range(8, 16))
+    # The two WMMAs of a step: (reduction slots, lane-half shift). gfx12: the
+    # slots split in two, each lane half shifted by its own h * E0 window
+    # elements; gfx11: all 16 slots, every lane taking both shifts in turn.
+    if atom.split_k:
+        pieces = [(range(0, 8), lhalf), (range(8, 16), lhalf)]
+    else:
+        pieces = [(range(16), 0), (range(16), 1)]
 
     def _slot(t: int, i: int):
         """(filter row, window element) of reduction slot i of step t, or
@@ -815,7 +821,7 @@ def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
         per_step = []
         for t in range(STEPS):
             frags = []
-            for slots in pieces:
+            for slots, h in pieces:
                 elems = []
                 for i in slots:
                     sl = _slot(t, i)
@@ -824,8 +830,15 @@ def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
                         continue
                     r, e = sl
                     ok1 = e + E0 < RUN  # half 1 is a real tap too
-                    j = b.add(b.const_i32(r * RUN + e), b.mul(lhalf, b.const_i32(E0)))
-                    ok = k_ok if ok1 else b.land(k_ok, b.cmp_eq(lhalf, c0))
+                    if isinstance(h, int):  # gfx11: a fixed shift
+                        if h and not ok1:
+                            elems.append(zero_e)
+                            continue
+                        j = b.const_i32(r * RUN + e + h * E0)
+                        ok = k_ok
+                    else:
+                        j = b.add(b.const_i32(r * RUN + e), b.mul(h, b.const_i32(E0)))
+                        ok = k_ok if ok1 else b.land(k_ok, b.cmp_eq(h, c0))
                     elems.append(
                         b.masked_global_load(
                             Bp, b.add(k_row, j), ok, zero_e, io_type, align=2
@@ -903,8 +916,11 @@ def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
         for tn in range(TN):
             lb = b.add(lane_off[tn], b.const_i32(buf * BUF))
             for t in range(STEPS):
-                for pi, slots in enumerate(pieces):
-                    lbh = b.add(lb, b.mul(lhalf, b.const_i32(E0)))
+                for pi, (slots, h) in enumerate(pieces):
+                    if isinstance(h, int):
+                        lbh = b.add(lb, b.const_i32(h * E0))
+                    else:
+                        lbh = b.add(lb, b.mul(h, b.const_i32(E0)))
                     elems = []
                     for i in slots:
                         sl = _slot(t, i)
@@ -943,11 +959,19 @@ def _build_fwd_smallc_rdna(spec: FwdSmallcWmmaSpec, arch: str) -> KernelDef:
                     b.mul(b.add(b.mul(wave_k, b.const_i32(TM)), b.const_i32(m)), c16),
                 )
                 val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
-                # Lane half h holds output channels 8h .. 8h + 7.
-                k = b.add(k0, b.mul(lhalf, c8))
-                ok = b.land(px_ok, b.cmp_lt(k, c_K))
-                voff = b.select(ok, b.mul(b.add(px_off, k), c2), oob)
-                b.buffer_store_vN(y_rsrc, voff, c0, val)
+                if atom.split_k:
+                    # Lane half h holds output channels 8h .. 8h + 7.
+                    k = b.add(k0, b.mul(lhalf, c8))
+                    ok = b.land(px_ok, b.cmp_lt(k, c_K))
+                    voff = b.select(ok, b.mul(b.add(px_off, k), c2), oob)
+                    b.buffer_store_vN(y_rsrc, voff, c0, val)
+                    continue
+                for e in range(8):  # gfx11: channel 2 * e + lane half
+                    k = b.add(k0, b.add(b.const_i32(2 * e), lhalf))
+                    ok = b.land(px_ok, b.cmp_lt(k, c_K))
+                    voff = b.select(ok, b.mul(b.add(px_off, k), c2), oob)
+                    one = b.vec_pack([b.vec_extract(val, e)], io_type)
+                    b.buffer_store_vN(y_rsrc, voff, c0, one)
 
     first = b.mul((b.block_id_y() if spec.k_fast else b.block_id_x()), b.const_i32(T))
     if T == 1:
@@ -1006,6 +1030,9 @@ def _smallc_rdna_tap_major(
     BUF = spec.buf_elems
     NB = spec.nbuf
     T = spec.tiles_per_block
+    # 8-slot runs a lane reads per step: gfx12 one (its lane half's), gfx11
+    # both (the lane halves repeat each other).
+    RUNS = 1 if atom.split_k else 2
 
     c0 = b.const_i32(0)
     c1 = b.const_i32(1)
@@ -1020,10 +1047,10 @@ def _smallc_rdna_tap_major(
     w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
     hi_half = b.cmp_eq(lhalf, c1)
 
-    def _j(t: int, half: int) -> int:
-        """First reduction slot of step ``t`` for lane half ``half`` (each
-        reads one 8-slot run), or -1 past the reduction."""
-        j = t * 16 + half * 8
+    def _j(t: int, q: int, half: int) -> int:
+        """First reduction slot of run ``q`` of step ``t`` (gfx12: of lane
+        half ``half``, one run each), or -1 past the reduction."""
+        j = t * 16 + (half * 8 if atom.split_k else q * 8)
         return j if j < NC else -1
 
     # ---- weights: one fragment per (m tile, step), resident.
@@ -1039,12 +1066,22 @@ def _smallc_rdna_tap_major(
         k_row = b.mul(k, b.const_i32(NC))
         per_step = []
         for t in range(STEPS):
-            j = b.add(b.const_i32(t * 16), b.mul(lhalf, c8))
-            ok = k_ok
-            if _j(t, 1) < 0:  # the upper half is past the reduction
-                ok = b.land(k_ok, b.cmp_eq(lhalf, c0))
-            voff = b.select(ok, b.mul(b.add(k_row, j), c2), oob)
-            per_step.append(b.buffer_load_vN(w_rsrc, voff, c0, io_type, 8))
+            parts = []
+            for q in range(RUNS):
+                if atom.split_k:
+                    j = b.add(b.const_i32(t * 16), b.mul(lhalf, c8))
+                    ok = k_ok
+                    if _j(t, q, 1) < 0:  # the upper half is past the reduction
+                        ok = b.land(k_ok, b.cmp_eq(lhalf, c0))
+                else:
+                    if _j(t, q, 0) < 0:  # past the reduction: zero weights
+                        parts.append(b.zero_vec(io_type, 8))
+                        continue
+                    j = b.const_i32(_j(t, q, 0))
+                    ok = k_ok
+                voff = b.select(ok, b.mul(b.add(k_row, j), c2), oob)
+                parts.append(b.buffer_load_vN(w_rsrc, voff, c0, io_type, 8))
+            per_step.append(parts[0] if RUNS == 1 else b.vec_concat(*parts))
         a_frags.append(per_step)
 
     def _tap_off(j: int) -> int:
@@ -1054,12 +1091,20 @@ def _smallc_rdna_tap_major(
         r, s_ = divmod(tap, KW)
         return r * WP + s_ * C + c
 
-    # Per-step window offset of a lane's run, picked by its lane half.
+    # Per-step window offsets of a lane's runs (gfx12: picked by its lane
+    # half; gfx11: both runs, a run past the reduction reading run 0's cells).
     run_off = []
     for t in range(STEPS):
-        lo = _tap_off(_j(t, 0))
-        hi = _tap_off(_j(t, 1)) if _j(t, 1) >= 0 else lo
-        run_off.append(b.select(hi_half, b.const_i32(hi), b.const_i32(lo)))
+        offs = []
+        for q in range(RUNS):
+            if atom.split_k:
+                lo = _tap_off(_j(t, q, 0))
+                hi = _tap_off(_j(t, q, 1)) if _j(t, q, 1) >= 0 else lo
+                offs.append(b.select(hi_half, b.const_i32(hi), b.const_i32(lo)))
+            else:
+                j = _j(t, q, 0)
+                offs.append(b.const_i32(_tap_off(j if j >= 0 else _j(t, 0, 0))))
+        run_off.append(offs)
 
     # ---- per-lane pixel geometry (tile independent).
     lane_px = []
@@ -1131,7 +1176,11 @@ def _smallc_rdna_tap_major(
         for tn in range(TN):
             lb = b.add(lane_off[tn], b.const_i32(buf * BUF))
             for t in range(STEPS):
-                bf = b.smem_load_vN(lds, c0, b.add(lb, run_off[t]), dtype=io_type, n=8)
+                parts = [
+                    b.smem_load_vN(lds, c0, b.add(lb, o), dtype=io_type, n=8)
+                    for o in run_off[t]
+                ]
+                bf = parts[0] if RUNS == 1 else b.vec_concat(*parts)
                 for m in range(TM):
                     i = m * TN + tn
                     accs[i] = b.mma(atom.op, a_frags[m][t], bf, accs[i])
@@ -1154,11 +1203,19 @@ def _smallc_rdna_tap_major(
                     b.mul(b.add(b.mul(wave_k, b.const_i32(TM)), b.const_i32(m)), c16),
                 )
                 val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
-                # Lane half h holds output channels 8h .. 8h + 7.
-                k = b.add(k0, b.mul(lhalf, c8))
-                ok = b.land(px_ok, b.cmp_lt(k, c_K))
-                voff = b.select(ok, b.mul(b.add(px_off, k), c2), oob)
-                b.buffer_store_vN(y_rsrc, voff, c0, val)
+                if atom.split_k:
+                    # Lane half h holds output channels 8h .. 8h + 7.
+                    k = b.add(k0, b.mul(lhalf, c8))
+                    ok = b.land(px_ok, b.cmp_lt(k, c_K))
+                    voff = b.select(ok, b.mul(b.add(px_off, k), c2), oob)
+                    b.buffer_store_vN(y_rsrc, voff, c0, val)
+                    continue
+                for e in range(8):  # gfx11: channel 2 * e + lane half
+                    k = b.add(k0, b.add(b.const_i32(2 * e), lhalf))
+                    ok = b.land(px_ok, b.cmp_lt(k, c_K))
+                    voff = b.select(ok, b.mul(b.add(px_off, k), c2), oob)
+                    one = b.vec_pack([b.vec_extract(val, e)], io_type)
+                    b.buffer_store_vN(y_rsrc, voff, c0, one)
 
     first = b.mul((b.block_id_y() if spec.k_fast else b.block_id_x()), b.const_i32(T))
     if T == 1:
@@ -1650,12 +1707,13 @@ def build_fwd_smallk_wmma(spec: FwdSmallkWmmaSpec, arch: str = "gfx1250") -> Ker
 
 
 def _build_fwd_smallk_rdna(spec: FwdSmallkWmmaSpec, arch: str) -> KernelDef:
-    """:func:`build_fwd_smallk_wmma` without TDM (gfx12 RDNA): the window cells and
+    """:func:`build_fwd_smallk_wmma` without TDM (RDNA): the window cells and
     the weight rows of a channel chunk are staged through registers (16-byte
     buffer loads, zeros past the image, the channels and the R*S*K rows;
     chunk ``kc + 1`` is loaded before chunk ``kc`` is multiplied and stored
-    after it), and each K step is one 16x16x16 WMMA. The Z staging and the
-    overlap-add epilogue are gfx1250's."""
+    after it), and each K step is one 16x16x16 WMMA. The overlap-add
+    epilogue is gfx1250's; Z is staged as gfx1250's, with gfx11's
+    interleaved accumulator rows stored one by one."""
     p = spec.problem
     KH, KW, S, PAD, K = p.KH, p.KW, p.stride, p.PAD, p.kpg
     PAD_W = p.PAD_W
@@ -1788,7 +1846,8 @@ def _build_fwd_smallk_rdna(spec: FwdSmallkWmmaSpec, arch: str) -> KernelDef:
             off = x_off if i < len(x_tasks) else w_off
             b.smem_store_vN(lds, [c0, b.add(off, loff)], x, n=8)
 
-    lane_k = b.mul(lhalf, c8)
+    # gfx12: the lane halves hold channels 0..7 / 8..15; gfx11: both all 16.
+    lane_k = b.mul(lhalf, c8) if atom.split_k else c0
     px_off = []
     for tn in range(TN):
         flat = b.add(
@@ -1806,7 +1865,7 @@ def _build_fwd_smallk_rdna(spec: FwdSmallkWmmaSpec, arch: str) -> KernelDef:
 
     def _read(base: Value, off: Value, k_off: int) -> Value:
         addr = b.add(base, b.add(off, b.const_i32(k_off)))
-        return read_frag(b, lds, c0, addr, io_type)
+        return read_frag(b, lds, c0, addr, io_type, atom.frag)
 
     steps = list(range(CK // RDNA_WMMA_K))
 
@@ -1867,8 +1926,14 @@ def _build_fwd_smallk_rdna(spec: FwdSmallkWmmaSpec, arch: str) -> KernelDef:
             )
             # f32 element i of the shared 2-byte allocation sits at index 2*i.
             acc = accs[m * TN + tn]
-            zi = b.add(b.mul(px, b.const_i32(ZP)), b.add(col0, b.mul(lhalf, c8)))
-            b.smem_store_vN(lds, [c0, b.mul(zi, c2)], acc, n=8)
+            if atom.split_k:
+                zi = b.add(b.mul(px, b.const_i32(ZP)), b.add(col0, b.mul(lhalf, c8)))
+                b.smem_store_vN(lds, [c0, b.mul(zi, c2)], acc, n=8)
+                continue
+            zb = b.add(b.mul(px, b.const_i32(ZP)), b.add(col0, lhalf))
+            for e in range(8):  # gfx11: row 2 * e + lane half
+                zi = b.add(zb, b.const_i32(2 * e))
+                b.smem_store_vN(lds, [c0, b.mul(zi, c2)], b.vec_extract(acc, e), n=1)
     b.sync_lds_only()
 
     # ---- epilogue 2: overlap-add, one output pixel (all K) per thread.

@@ -3,6 +3,22 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1100/bf16_c3_kf_tb2": {
+          "arch": "gfx1100",
+          "bytes": 267079,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp4_oh4_ow16_tb2_kf_bf16",
+          "sha256": "3e6b242c13dd360fd09882c582f92ebcbf323e9eaa233eba9fa6ee83b9d79aab",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1100/fp16_c24_tapmajor": {
+          "arch": "gfx1100",
+          "bytes": 139707,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c24_wk1_wp2_tk1_tp2_oh4_ow16_tb1",
+          "sha256": "f04f8b800cbc875d5557246c2fb90897102e32b0411e9730be5e5c75e7f5bd12",
+          "status": "ok"
+        },
         "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
           "arch": "gfx1201",
           "bytes": 101461,
@@ -37,6 +53,22 @@
     },
     "llvm22": {
       "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1100/bf16_c3_kf_tb2": {
+          "arch": "gfx1100",
+          "bytes": 267179,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp4_oh4_ow16_tb2_kf_bf16",
+          "sha256": "856a71208f7eb87deb0648e01f858af484cdee60995197fcb851f8b483094fdf",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1100/fp16_c24_tapmajor": {
+          "arch": "gfx1100",
+          "bytes": 139852,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c24_wk1_wp2_tk1_tp2_oh4_ow16_tb1",
+          "sha256": "e3fe5e6c8945d5be2509524377eb1e765f43b19335dc1340326ab27d9ba6ead4",
+          "status": "ok"
+        },
         "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
           "arch": "gfx1201",
           "bytes": 101600,
@@ -71,6 +103,22 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1100/bf16_c3_kf_tb2": {
+          "arch": "gfx1100",
+          "bytes": 267243,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp4_oh4_ow16_tb2_kf_bf16",
+          "sha256": "fba2fd9519f127a5c0edaa5b3e356aba21afef8cf5f0d344f07e702ccc7d771b",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1100/fp16_c24_tapmajor": {
+          "arch": "gfx1100",
+          "bytes": 139916,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c24_wk1_wp2_tk1_tp2_oh4_ow16_tb1",
+          "sha256": "7902e2a421eae8e6c757bbd182df91c1f1062a87ce4b762dd19eb99e2ad3e5b1",
+          "status": "ok"
+        },
         "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
           "arch": "gfx1201",
           "bytes": 101664,
@@ -116,6 +164,22 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1100/bf16_c3_kf_tb2": {
+          "arch": "gfx1100",
+          "bytes": 267243,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp4_oh4_ow16_tb2_kf_bf16",
+          "sha256": "fba2fd9519f127a5c0edaa5b3e356aba21afef8cf5f0d344f07e702ccc7d771b",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1100/fp16_c24_tapmajor": {
+          "arch": "gfx1100",
+          "bytes": 139916,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c24_wk1_wp2_tk1_tp2_oh4_ow16_tb1",
+          "sha256": "7902e2a421eae8e6c757bbd182df91c1f1062a87ce4b762dd19eb99e2ad3e5b1",
+          "status": "ok"
+        },
         "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
           "arch": "gfx1201",
           "bytes": 101664,

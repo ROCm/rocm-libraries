@@ -153,6 +153,27 @@ static int make_cfg(int idx, rocke_fwd_tapouter_wmma_spec_t* s, const char** arc
         knobs(s, 1, 8, 4, 2, 16, 32, 3);
         *arch = "gfx1201";
         return 0;
+    case 19:
+        s->problem = same(12, "bf16");
+        knobs(s, 1, 8, 4, 2, 32, 32, 2);
+        *arch = "gfx1100";
+        return 0;
+    case 20:
+        s->problem = make_problem(6, 6, 6, "fp16", 2, 32, 48, 33, 33, 1, -1);
+        knobs(s, 2, 4, 4, 2, 16, 32, 2);
+        *arch = "gfx11-generic";
+        return 0;
+    case 21:
+        s->problem = same(24, "bf16");
+        knobs(s, 1, 8, 2, 4, 16, 32, 1);
+        *arch = "gfx1151";
+        return 0;
+    case 22:
+        s->problem = same(2, "fp16");
+        knobs(s, 2, 4, 4, 2, 8, 16, 2);
+        s->prefetch = true;
+        *arch = "gfx1100";
+        return 0;
     default:
         return -1;
     }
