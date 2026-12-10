@@ -542,6 +542,24 @@ void rocke_dconv_pack_dot2_weights(rocke_ir_builder_t* b,
     }
 }
 
+V* rocke_dconv_dot2_tail_pair(rocke_ir_builder_t* b, const rocke_type_t* io_type, V* val)
+{
+    V* bits = rocke_b_bitcast(b, val, rocke_i16());
+    V* z = rocke_b_zext(b, bits, rocke_i32());
+    return rocke_b_vec_bitcast(b, z, rocke_vector_type(b, io_type, 2));
+}
+
+int rocke_dconv_dot2_pair_order(int KW, int* out_order)
+{
+    const int n_pairs = (KW + 1) / 2;
+    int idx = 0;
+    if(KW % 2)
+        out_order[idx++] = n_pairs - 1;
+    for(int k = 0; k < (KW % 2 ? n_pairs - 1 : n_pairs); ++k)
+        out_order[idx++] = k;
+    return n_pairs;
+}
+
 /* ===================================================================== *
  *  VALU / dot2 form
  * ===================================================================== */
@@ -733,20 +751,10 @@ static rocke_kernel_def_t* dw_win_build_valu(rocke_ir_builder_t* b,
             }
             std::vector<V*> tail;
             if(KW % 2)
-            {
-                const rocke_type_t* v2 = rocke_vector_type(b, io_type, 2);
                 for(int j = 0; j < BW; ++j)
-                {
-                    V* bits = rocke_b_bitcast(b, raw[j], rocke_i16());
-                    V* z = rocke_b_zext(b, bits, rocke_i32());
-                    tail.push_back(rocke_b_vec_bitcast(b, z, v2));
-                }
-            }
-            std::vector<int> k_order;
-            if(KW % 2)
-                k_order.push_back(N_PAIRS - 1);
-            for(int k = 0; k < (KW % 2 ? N_PAIRS - 1 : N_PAIRS); ++k)
-                k_order.push_back(k);
+                    tail.push_back(rocke_dconv_dot2_tail_pair(b, io_type, raw[j]));
+            std::vector<int> k_order(N_PAIRS);
+            rocke_dconv_dot2_pair_order(KW, k_order.data());
             for(size_t i = 0; i < rs.size(); ++i)
             {
                 const int r = rs[i];

@@ -3,8 +3,7 @@
 
 """Host-side unit tests for the opt-in convolution register-reduction knobs.
 
-Covers the three default-off codegen knob groups and the gfx950 depthwise-
-spatial ``dot2`` AOT grid entries:
+Covers the three default-off codegen knob groups:
 
 * ``DirectDepthwiseSpatialSpec.dot2`` (``_dot2``)
 * ``DirectDepthwiseDgradStreamSpec.prune_zero_slots`` / ``waves_per_eu``
@@ -13,13 +12,12 @@ spatial ``dot2`` AOT grid entries:
   (``_lfw<N>``, ``_seqab``)
 
 CPU-only: validates default-off tags, strict type/conflict checks,
-exhaustive ``prune_zero_slots`` liveness, lowered LLVM IR codegen changes
-across supported arches, and AOT job plumbing.
+exhaustive ``prune_zero_slots`` liveness, and lowered LLVM IR codegen
+changes across supported arches.
 """
 
 from __future__ import annotations
 
-import json
 import re
 import unittest
 from dataclasses import replace

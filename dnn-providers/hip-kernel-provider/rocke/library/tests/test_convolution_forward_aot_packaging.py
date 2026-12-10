@@ -90,11 +90,7 @@ def _packaged(identity: KernelIdentity) -> bool:
     implicit-GEMM identity of the sweep and every direct one but the split-C fold,
     which ships as the second launch of a split-C instance."""
     if identity.is_direct:
-        if identity.algorithm not in AOT_DIRECT_ALGORITHMS:
-            return False
-        if identity.algorithm == "direct_depthwise_spatial":
-            return "dot2" not in json.loads(identity.knobs or "{}")
-        return True
+        return identity.algorithm in AOT_DIRECT_ALGORITHMS
     return True
 
 
@@ -805,7 +801,6 @@ _DIRECT_COUNTS = {
 #: yet in AOT_DIRECT_ALGORITHMS.
 _REFUSED_DIRECT_COUNTS = {
     "direct_split_reduce": 4,
-    "direct_depthwise_spatial": 36,
     "direct_fwd_smallc_mfma": 222,
     "direct_fwd_smallk_mfma": 44,
     "direct_fwd_pp_mfma": 3,
@@ -839,8 +834,6 @@ def test_unmodeled_direct_identities_are_refused(all_direct_jobs):
         assert spec is None, job.identity.label()
         if key == "direct_split_reduce":
             assert reason == AOT_REFUSED_SPLIT_REDUCE
-        elif key == "direct_depthwise_spatial":
-            assert "dot2" in reason
         else:
             assert reason.startswith(f"direct algorithm {key!r} has no packaged launch")
     assert refused == {

@@ -350,6 +350,31 @@ def _pack_dot2_weights(
     ]
 
 
+def _dot2_tail_pair(b: IRBuilder, io_type, val: Value) -> Value:
+    """Pack an odd-KW tail element as ``(val, 0)`` via 16-to-32-bit zext.
+
+    The u16 buffer load already zero-fills the high half, so no pack is
+    issued and the zero weight only ever multiplies ``+0.0``.
+    """
+    return b.vec_bitcast(
+        b.zext(b.bitcast(val, I16), I32),
+        VectorType(io_type, 2),
+    )
+
+
+def _dot2_pair_order(kw: int) -> List[int]:
+    """Return fdot2 pair indices, putting an odd-KW tail pair first.
+
+    Issuing the tail pair first lets the raw column it reads die before
+    the full pairs run (fewer live VGPRs).
+    """
+    n_pairs = (kw + 1) // 2
+    order = list(range(n_pairs))
+    if kw % 2:
+        order = order[-1:] + order[:-1]
+    return order
+
+
 def _mfma(
     b: IRBuilder,
     dtype: str,
@@ -11522,24 +11547,12 @@ def build_direct_depthwise_dgrad_windowed(
                 t: b.vec_pack([raw[t], raw[t - 1] if t > 0 else raw[t]], io_type)
                 for t in range(t_lo, WIN)
             }
-            # (x[j], 0) as the zero-extended 16-bit bits: the u16 buffer
-            # load already zero-fills the high half, so no pack is issued.
             tail = (
-                [
-                    b.vec_bitcast(
-                        b.zext(b.bitcast(raw[j], I16), I32),
-                        VectorType(io_type, 2),
-                    )
-                    for j in range(BW)
-                ]
+                [_dot2_tail_pair(b, io_type, raw[j]) for j in range(BW)]
                 if KW % 2
                 else []
             )
-            # The tail pair goes first so the raw columns it reads die
-            # before the full pairs run (fewer live VGPRs).
-            k_order = list(range(N_PAIRS))
-            if KW % 2:
-                k_order = k_order[-1:] + k_order[:-1]
+            k_order = _dot2_pair_order(KW)
             for i, r in enumerate(rs):
                 for k in k_order:
                     for j in range(BW):
@@ -14256,15 +14269,10 @@ def build_direct_depthwise_spatial(
             window.append(load_row(b.add(y_j, b.const_i32(PF))))
             if spec.dot2:
                 raw_row = window.pop(0)
-                k_order = list(range(n_pairs))
-                if p.KW % 2:
-                    k_order = k_order[-1:] + k_order[:-1]
+                k_order = _dot2_pair_order(p.KW)
                 for k in k_order:
                     if 2 * k + 1 == p.KW:
-                        a_pk = b.vec_bitcast(
-                            b.zext(b.bitcast(raw_row[2 * k], I16), I32),
-                            VectorType(io_type, 2),
-                        )
+                        a_pk = _dot2_tail_pair(b, io_type, raw_row[2 * k])
                     else:
                         a_pk = b.vec_pack([raw_row[2 * k], raw_row[2 * k + 1]], io_type)
                     for r_const in range(p.KH):

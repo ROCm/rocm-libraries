@@ -1688,13 +1688,7 @@ def test_aot_dgrad_builds_tilde_and_stride1_binaries(monkeypatch):
     # One stride-1 binary per tilde one outside the wavelet pipeline, and it
     # is the tap-outer one.
     assert all(j.identity.tap_outer_k for j in unit)
-    assert len(unit) == len(
-        [
-            j
-            for j in tilde
-            if j.identity.pipeline != "wavelet" and j.identity.uniform_k_decode
-        ]
-    )
+    assert len(unit) == len([j for j in tilde if j.identity.pipeline != "wavelet"])
     for j in tilde:
         i = j.identity
         assert (i.stride_h, i.stride_w, i.dilation_h, i.dilation_w) == (0, 0, 0, 0)

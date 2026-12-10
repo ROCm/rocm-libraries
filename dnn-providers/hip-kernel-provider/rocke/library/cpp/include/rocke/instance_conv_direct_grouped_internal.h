@@ -1214,6 +1214,8 @@ rocke_kernel_def_t* rocke_dconv_dwcol_col_loop(rocke_dconv_dwcol_ctx_t* ctx);
  *    _trunc_f32(b, dtype, val)              rocke_dconv_trunc_f32
  *    _trunc_f32_elem(b, dtype, val)         rocke_dconv_trunc_f32_elem
  *    _pack_dot2_weights(b, dtype, ...)      rocke_dconv_pack_dot2_weights
+ *    _dot2_tail_pair(b, io_type, val)       rocke_dconv_dot2_tail_pair
+ *    _dot2_pair_order(kw)                   rocke_dconv_dot2_pair_order
  *    _buf_load_half(b, dtype, ...)          rocke_dconv_buf_load_half
  *    the one-trip guarded scf.for_iter      rocke_dw_win_guarded (C++ only)
  *
@@ -1291,6 +1293,15 @@ void rocke_dconv_pack_dot2_weights(rocke_ir_builder_t* b,
                                    rocke_value_t* zero_f32,
                                    rocke_value_t** out_pk,
                                    int out_stride);
+/* Pack an odd-KW tail element as (val, 0) via 16-to-32-bit zext so the zero
+ * weight only ever multiplies +0.0 without emitting an explicit pack. */
+rocke_value_t* rocke_dconv_dot2_tail_pair(rocke_ir_builder_t* b,
+                                          const rocke_type_t* io_type,
+                                          rocke_value_t* val);
+/* Fill `out_order` with the ceil(KW / 2) fdot2 pair indices, putting an odd-KW
+ * tail pair first so the raw column it reads dies before the full pairs run.
+ * Returns the number of pairs written. */
+int rocke_dconv_dot2_pair_order(int KW, int* out_order);
 
 /* ===================================================================== *
  *  The rest of the fp32 / TF32 storage helpers (conv_direct_grouped_common.cpp;

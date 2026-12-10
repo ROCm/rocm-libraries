@@ -537,26 +537,14 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                 for(s_const = 0; s_const < KW; ++s_const)
                     raw_row[s_const] = window[s_const];
                 memmove(window, window + KW, (size_t)PF * KW * sizeof(rocke_value_t*));
-                if(KW % 2)
-                {
-                    k_order[0] = n_pairs - 1;
-                    for(k = 0; k < n_pairs - 1; ++k)
-                        k_order[k + 1] = k;
-                }
-                else
-                {
-                    for(k = 0; k < n_pairs; ++k)
-                        k_order[k] = k;
-                }
+                rocke_dconv_dot2_pair_order(KW, k_order);
                 for(ki = 0; ki < n_pairs; ++ki)
                 {
                     rocke_value_t* a_pk;
                     k = k_order[ki];
                     if(2 * k + 1 == KW)
                     {
-                        rocke_value_t* bits = rocke_b_bitcast(bld, raw_row[2 * k], rocke_i16());
-                        rocke_value_t* z = rocke_b_zext(bld, bits, rocke_i32());
-                        a_pk = rocke_b_vec_bitcast(bld, z, rocke_vector_type(bld, io_type, 2));
+                        a_pk = rocke_dconv_dot2_tail_pair(bld, io_type, raw_row[2 * k]);
                     }
                     else
                     {
