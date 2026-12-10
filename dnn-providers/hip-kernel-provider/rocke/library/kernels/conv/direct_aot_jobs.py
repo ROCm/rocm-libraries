@@ -3443,6 +3443,11 @@ def _knob_grid(
                 prefetch=pf,
                 carry=cy,
             )
+    elif variant_layout(variant) == "NCHW" and arch != "gfx950":
+        # The native-NCHW families are gfx950 kernels: nothing is cached for
+        # another arch, even where a binary would validate there (the c_mask
+        # 32x32x8 rows, the depthwise VALU kernels, the patch family).
+        return
     elif variant == DIRECT_NCHW_FWD:
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 

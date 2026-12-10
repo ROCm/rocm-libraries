@@ -3081,3 +3081,21 @@ def test_native_nchw_grouped_selection(variant, stride):
             want = cpg != 4 or (stride == 1 and W % 8 == 0)
             assert bool(got) == want, (cpg, W, got)
             assert not served(problem, plain), (cpg, W)
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx1201"])
+def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
+    # The native-NCHW families are gfx950 kernels; some of their binaries
+    # would validate elsewhere (32x32x8 c_mask rows, the depthwise VALU and
+    # patch kernels), but the cache builds none of them for another arch.
+    from kernels.conv.direct_variants import variant_layout
+
+    nchw = [v for v in dks.DIRECT_CAPABILITIES if variant_layout(v) == "NCHW"]
+    assert len(nchw) >= 9
+    for variant in nchw:
+        _, caps_list = dks.DIRECT_CAPABILITIES[variant]
+        for caps in (None, *caps_list):
+            assert not any(True for _ in _knob_grid(variant, arch, "fp16", caps)), (
+                variant,
+                caps,
+            )
