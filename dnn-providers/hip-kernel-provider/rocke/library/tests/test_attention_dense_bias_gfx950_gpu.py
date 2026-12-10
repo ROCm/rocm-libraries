@@ -842,7 +842,11 @@ def test_host_varlen_offsets_are_refused_without_lse(name, tile):
     }
     host = {"cu_seqlens_q": q_offsets, "cu_seqlens_kv": k_offsets}[name]
     offsets[name] = HostArray((len(host),), "i32", values=host, device=None)
-    with pytest.raises(ValueError, match=rf"{name} must be on the same device as q"):
+    with pytest.raises(
+        ValueError,
+        match=rf"^attention_dense launch failed - {name}\.device=None, "
+        rf"expected q's device {q.device}$",
+    ):
         run_attention_dense_torch(
             spec=spec,
             q=q,
