@@ -114,6 +114,14 @@ class ArrayInfo:
         reach = strided_extent(self.shape, self.strides)
         return self.data_ptr, self.data_ptr + reach * self.element_size
 
+    def overlaps(self, other: ArrayInfo) -> bool:
+        """Whether the two arrays' :meth:`byte_span` ranges share a byte. The
+        spans include holes, so two interleaved views that share no element
+        still overlap; an empty array overlaps nothing. Addresses of different
+        devices are not told apart: compare arrays of one device."""
+        (start, end), (other_start, other_end) = self.byte_span(), other.byte_span()
+        return start < other_end and other_start < end
+
     def view(
         self, shape: Sequence[int], strides: Sequence[int], offset: int = 0
     ) -> ArrayInfo:
@@ -297,8 +305,8 @@ def copy_elements(dst: ArrayInfo, src: ArrayInfo, *, stream: int = 0) -> None:
             f"copy_elements failed - dst shape {dst.shape} strides {dst.strides}, "
             "expected a destination that names each element once"
         )
-    (dst_start, dst_end), (src_start, src_end) = dst.byte_span(), src.byte_span()
-    if dst_start < src_end and src_start < dst_end:
+    if dst.overlaps(src):
+        (dst_start, dst_end), (src_start, src_end) = dst.byte_span(), src.byte_span()
         raise ValueError(
             f"copy_elements failed - dst bytes [{dst_start:#x}, {dst_end:#x}) and src "
             f"bytes [{src_start:#x}, {src_end:#x}), expected no overlap"

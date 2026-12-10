@@ -70,6 +70,17 @@ def test_byte_span_covers_the_holes_of_a_strided_view():
     assert _info((0, 4), (4, 1)).byte_span() == (1024, 1024)
 
 
+def test_overlap_compares_byte_spans_holes_included():
+    # A [3, 4] column view of a [3, 10] fp32 buffer at 1024 spans [1024, 1120).
+    view = _info((3, 4), (10, 1))
+    assert view.overlaps(_info((1,), (1,), data_ptr=1116))  # its last element
+    assert not view.overlaps(_info((4,), (1,), data_ptr=1120))  # the byte after it
+    assert not _info((4,), (1,), data_ptr=1008).overlaps(view)  # ends where it starts
+    # The holes count: columns 4..9 of row 0 belong to no element of the view.
+    assert view.overlaps(_info((1,), (1,), data_ptr=1040))
+    assert not _info((0, 4), (4, 1)).overlaps(view)  # an empty array overlaps nothing
+
+
 def test_array_info_refuses_anything_but_a_device_array_or_tensor():
     with pytest.raises(TypeError, match=r"array_info failed - array=ndarray"):
         array_info(np.zeros(4, np.float32))
