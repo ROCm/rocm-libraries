@@ -32,9 +32,13 @@ SOFTWARE.
 // A wave covers two tile rows.
 // Unpadded, they sit a whole number of 128-byte bank cycles apart,
 // so their reads hit the same LDS banks.
-// For the float tile (F16/F32) that conflict makes the kernel LDS-bound.
-// 4 floats of padding (16 bytes, which keeps rows aligned) move the second row onto other banks.
-// U8/I8 tiles stay unpadded: their kernels are VALU-bound, so the conflict does not slow them.
+// For the float tile (F16/F32), 4 floats of padding (16 bytes, which keeps rows aligned)
+// move the second row onto other banks; without it, K = 3-7 run up to 9% slower on gfx1100.
+// U8/I8 tiles stay unpadded.
+// Padding them by 4 bytes removes their conflicts but changes time by under 2% on gfx1100,
+// because each tile row is read once for 8 pixels (64-345 VALU instructions per LDS one).
+// It would also leave odd rows only 4-byte aligned for the 8-byte stores that fill the tile.
+// Padding by 8 bytes keeps rows aligned but shifts them by 2 banks, so the conflict stays.
 template <typename SharedType>
 constexpr int kBilateralSmemStride =
     SMEM_LENGTH_X + (std::is_same<SharedType, float>::value ? 4 : 0);
@@ -442,8 +446,10 @@ static RppStatus hip_exec_bilateral_filter_layout(T* srcPtr, RpptDescPtr srcDesc
     uint2 tileSize;
     tileSize.x = (SMEM_LENGTH_X - 2 * padLength) / 8;
     // 8 output rows for every kernel size (the 16-row block loads 8 + 2 * padLength <= 16 rows).
-    // With 16 - 2 * padLength output rows, k3-k7 had 5-7 computing waves per block,
-    // so one SIMD got two of them while k9's 4 spread evenly.
+    // A block is 8 wave32s of 2 rows each, placed 2 per SIMD across the WGP's 4 SIMDs.
+    // Only waves holding output rows compute, so 8 output rows give each SIMD exactly one.
+    // With 16 - 2 * padLength output rows, k3/k5/k7 had 7/6/5 computing waves per block,
+    // so 3/2/1 SIMDs got two of them and set the block's time, while k9's 4 spread evenly.
     // That made k7 as slow as k9.
     tileSize.y = 8;
 
