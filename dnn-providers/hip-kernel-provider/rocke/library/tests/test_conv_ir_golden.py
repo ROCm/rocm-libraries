@@ -3203,6 +3203,27 @@ def cases():
             wave_size=32,
         ),
     )
+    # The dot2 VALU form on gfx12 RDNA (wave32).
+    add(
+        "conv_direct_dgrad",
+        "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7",
+        "gfx1201",
+        build_direct_depthwise_dgrad_win(
+            "irhash_dw_dgrad_win_1201_dot2_k7",
+            "gfx1201",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            KH=7,
+            PAD=3,
+            dtype="bf16",
+            block_w=7,
+            block_h=14,
+            dot2=True,
+            wave_size=32,
+        ),
+    )
 
     # --- conv_direct_nongrouped: non-grouped (groups == 1) direct conv ---
     # LDS halo-reuse tile, tap-shared activation fragments, fragment-order

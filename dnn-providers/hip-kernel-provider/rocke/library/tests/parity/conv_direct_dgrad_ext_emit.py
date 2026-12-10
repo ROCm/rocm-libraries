@@ -40,6 +40,10 @@
 # on gfx950) and 70 (wave64 on gfx1250) reject; 71 is the depthwise fwd at
 # stride 1 (the gfx1250 depthwise forward's kernel) and 72 (fwd at stride 2,
 # a wave64 mode) rejects.
+# Indices 73..88: the fp32-storage configs (see _F32_CFG_BASE).
+# Indices 89..93: the VALU windowed form with fdot2 tap pairing on gfx12 RDNA
+# (wave32): 7x7 bf16 and 5x5 fp16 on gfx1201, 3x5 on gfx12-generic, 4x4 on
+# gfx1200; 93 (dot2 on gfx1100) both engines reject.
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import (
     DirectConv4cSpec,
@@ -676,6 +680,19 @@ def _f32_spec(idx: int):
     return None
 
 
+# fdot2 configs on gfx12 RDNA from index _RDNA_WIN_CFG_BASE, after the
+# fp32-storage ones, in the _WIN_CFGS columns.
+_RDNA_WIN_CFG_BASE = _F32_CFG_BASE + len(_F32_GENERIC_CFGS) + len(_F32_FOURC_CFGS)
+_RDNA_WIN_CFGS = (
+    (2, 14, 14, 64, 7, 7, 3, "bf16", "gfx1201", dict(block_w=7, block_h=14, dot2=True, wave_size=32)),
+    (2, 14, 14, 64, 5, 5, 2, "fp16", "gfx1201", dict(block_w=8, block_waves=4, block_h=7, dot2=True, wave_size=32)),
+    (1, 13, 10, 72, 3, 5, 2, "fp16", "gfx12-generic", dict(block_w=10, block_waves=2, block_h=5, dot2=True, wave_size=32)),
+    (2, 9, 9, 72, 4, 4, 1, "bf16", "gfx1200", dict(block_w=8, block_h=9, dot2=True, wave_size=32)),
+    # dot2 on gfx1100: both engines reject.
+    (2, 8, 8, 64, 3, 3, 1, "bf16", "gfx1100", dict(block_w=4, block_h=8, dot2=True, wave_size=32)),
+)  # fmt: skip
+
+
 def _win_spec(cfg):
     N, H, W, G, KH, KW, PAD, dtype, arch, knobs = cfg
     problem = DirectConvProblem(
@@ -703,6 +720,8 @@ def _build(spec, arch):
 
 
 def _spec(idx: int):
+    if _RDNA_WIN_CFG_BASE <= idx < _RDNA_WIN_CFG_BASE + len(_RDNA_WIN_CFGS):
+        return _win_spec(_RDNA_WIN_CFGS[idx - _RDNA_WIN_CFG_BASE])
     if idx >= _F32_CFG_BASE:
         sel = _f32_spec(idx - _F32_CFG_BASE)
         if sel is None:

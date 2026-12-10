@@ -28,6 +28,10 @@
  * Indices 62..72: the Toeplitz WMMA form (mfma at wave_size 32, gfx1250);
  * 68..70 and 72 (fwd at stride 2, a wave64 mode) both reject, 71 is the
  * depthwise fwd at stride 1 -- mirrors _WMMA_WIN_CFGS.
+ * Indices 73..88: the fp32-storage configs (F32_CFG_BASE).
+ * Indices 89..93: the VALU windowed form with fdot2 tap pairing on gfx12 RDNA
+ * (wave32); 93 (dot2 on gfx1100) both engines reject -- mirrors
+ * _RDNA_WIN_CFGS.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,6 +100,17 @@ static const wmma_win_cfg_t WMMA_WIN_CFGS[] = {
     {{2, 14, 14, 64, 3, 3, 1, "bf16", "gfx1250", 8, 8, 1, 14, 0, 1, 2, 2}, 32, 1, 2},
 };
 
+/* fdot2 configs on gfx12 RDNA, emitted as RDNA_WIN_CFG_BASE + idx (mirrors
+ * _RDNA_WIN_CFGS): the WIN_CFGS columns, wave32. */
+#define RDNA_WIN_CFG_BASE 89
+static const win_cfg_t RDNA_WIN_CFGS[] = {
+    {2, 14, 14, 64, 7, 7, 3, "bf16", "gfx1201", 7, 1, 1, 14, 1, 0, 1, 1},
+    {2, 14, 14, 64, 5, 5, 2, "fp16", "gfx1201", 8, 4, 1, 7, 1, 0, 1, 1},
+    {1, 13, 10, 72, 3, 5, 2, "fp16", "gfx12-generic", 10, 2, 1, 5, 1, 0, 1, 1},
+    {2, 9, 9, 72, 4, 4, 1, "bf16", "gfx1200", 8, 1, 1, 9, 1, 0, 1, 1},
+    {2, 8, 8, 64, 3, 3, 1, "bf16", "gfx1100", 4, 1, 1, 8, 1, 0, 1, 1},
+};
+
 static void fill_win_spec(const win_cfg_t* c,
                           rocke_direct_depthwise_dgrad_win_spec_t* spec,
                           const char** arch)
@@ -130,6 +145,16 @@ static int make_cfg(int idx, rocke_direct_depthwise_dgrad_win_spec_t* spec, cons
     if(idx < 0 || idx >= n)
         return -1;
     fill_win_spec(&WIN_CFGS[idx], spec, arch);
+    return 0;
+}
+
+static int make_rdna_cfg(int idx, rocke_direct_depthwise_dgrad_win_spec_t* spec, const char** arch)
+{
+    const int n = (int)(sizeof(RDNA_WIN_CFGS) / sizeof(RDNA_WIN_CFGS[0]));
+    if(idx < 0 || idx >= n)
+        return -1;
+    fill_win_spec(&RDNA_WIN_CFGS[idx], spec, arch);
+    spec->wave_size = 32;
     return 0;
 }
 
@@ -468,7 +493,11 @@ int main(int argc, char** argv)
     const char* arch = "gfx950";
     int is_4c = 0;
     int is_generic = 0;
-    if(idx >= F32_CFG_BASE)
+    if(make_rdna_cfg(idx - RDNA_WIN_CFG_BASE, &spec, &arch) == 0)
+    {
+        /* the windowed spec, fdot2 on gfx12 RDNA */
+    }
+    else if(idx >= F32_CFG_BASE)
     {
         const int k = make_f32_cfg(idx - F32_CFG_BASE, &specgen, &spec4c, &arch);
         if(k == 0)

@@ -10726,8 +10726,9 @@ DW_DGRAD_WIN_MAX_UNROLL = 1 << 15
 DW_DGRAD_WIN_OOB_LANE = 1 << 30
 DW_DGRAD_WIN_OOB_UNIFORM = (1 << 30) - 1
 DW_DGRAD_WIN_MAX_TENSOR_BYTES = (1 << 30) - 1
-# Arches whose backend selects llvm.amdgcn.fdot2 for both f16 and bf16.
-DW_DGRAD_WIN_DOT2_ARCHES = ("gfx950",)
+# Arches whose backend selects llvm.amdgcn.fdot2 for both f16 and bf16
+# (gfx12 RDNA: v_dot2_f32_f16 and v_dot2_f32_bf16).
+DW_DGRAD_WIN_DOT2_ARCHES = ("gfx950", "gfx1200", "gfx1201", "gfx12-generic")
 # Toeplitz MFMA form: channels per wave (the 8-wide K group of the 16x16x32
 # atom), the arches with that 16-bit atom, and the form's limits.
 DW_DGRAD_MFMA_CH = 8
