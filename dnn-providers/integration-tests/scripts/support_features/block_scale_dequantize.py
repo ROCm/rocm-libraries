@@ -8,8 +8,8 @@ front of a block-scaled (MX) matmul. The features come from
 (``utilities/json/BlockScaleDequantizeAttributes.hpp``) writes the ports
 under ``inputs`` (``x``, ``scale``) and ``outputs`` (``y``); its reader
 takes a missing ``block_size`` as empty and a missing ``is_negative_scale``
-as false. The dtypes are those the CPU reference executor registers
-(``BlockScaleDequantizeSignatureKey``): an MX ``x`` with an fp8e8m0
+as false. The dtypes are a subset of those the reference executors accept
+(``reference_rules/BlockScaleRules.hpp`` in the test SDK): an MX ``x`` with an fp8e8m0
 ``scale``, a float ``x`` with an fp32 one. hipBLASLt reads only the MX
 pairs, and only fused into its matmul. By group:
 

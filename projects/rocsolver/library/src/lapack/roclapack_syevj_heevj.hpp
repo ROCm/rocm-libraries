@@ -181,7 +181,7 @@ __device__ void run_syevj(const rocblas_int dimx,
     S small_num = get_safemin<S>() / eps;
 
     // execute sweeps
-    rocblas_int count = (half_n - 1) / dimx + 1;
+    rocblas_int count = ceildiv(half_n, dimx);
     while(sweeps < max_sweeps && local_res > tolerance)
     {
         // for each off-diagonal element (indexed using top/bottom pairs), calculate the Jacobi rotation and apply it to Acpy
@@ -636,7 +636,7 @@ ROCSOLVER_KERNEL void syevj_diag_kernel(const rocblas_int n,
     rocblas_int x1 = xx1 + offset, x2 = x1 + 1;
     rocblas_int y1 = yy1 + offset, y2 = y1 + 1;
 
-    rocblas_int half_n = (n - 1) / 2 + 1;
+    rocblas_int half_n = ceildiv(n, 2);
     rocblas_int nb = std::min(2 * half_n - offset, nb_max);
     rocblas_int half_nb = nb / 2;
 
@@ -882,7 +882,7 @@ ROCSOLVER_KERNEL void syevj_diag_rotate(const bool skip_block,
     auto const bid_start = hipBlockIdx_z;
     auto const bid_inc = hipGridDim_z;
 
-    auto const blocks = ceil(n, nb_max);
+    auto const blocks = ceildiv(n, nb_max);
 
     // -------------------------------------------------
     // function to calculation the size of the i-th block
@@ -1276,7 +1276,7 @@ ROCSOLVER_KERNEL void syevj_offd_kernel(const rocblas_int nb_max,
                                         rocblas_int* completed,
                                         rocblas_int batch_count)
 {
-    auto const blocks = ceil(n, nb_max);
+    auto const blocks = ceildiv(n, nb_max);
     auto const even_blocks = blocks + (blocks % 2);
     auto const half_blocks = even_blocks / 2;
 
@@ -1688,7 +1688,7 @@ ROCSOLVER_KERNEL void syevj_offd_rotate(const bool skip_block,
 {
     bool constexpr APPLY_RIGHT = (!APPLY_LEFT);
 
-    auto const blocks = ceil(n, nb_max);
+    auto const blocks = ceildiv(n, nb_max);
     auto const even_blocks = blocks + (blocks % 2);
     auto const half_blocks = even_blocks / 2;
 
@@ -1956,8 +1956,7 @@ ROCSOLVER_KERNEL void
 {
     rocblas_int n = half_blocks - 1;
 
-    auto cycle = [n = n](auto i) -> auto
-    {
+    auto cycle = [n = n](auto i) -> auto {
         using I = decltype(i);
         i = (i - 1) % (2 * n + 1) + 1;
         I j{};
@@ -2181,9 +2180,9 @@ void rocsolver_syevj_heevj_getMemorySize(const rocblas_evect evect,
     }
 
     rocblas_int const nb_max = BS2;
-    auto const half_n = ceil(n, 2);
-    auto const blocks = ceil(n, nb_max);
-    auto const half_blocks = ceil(blocks, 2);
+    auto const half_n = ceildiv(n, 2);
+    auto const blocks = ceildiv(n, nb_max);
+    auto const half_blocks = ceildiv(blocks, 2);
 
     // size of temporary workspace to store the block rotation matrices
     if(half_blocks == 1 && evect == rocblas_evect_none)
@@ -2286,7 +2285,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
     // quick return
     if(n <= 1)
     {
-        rocblas_int blocksReset = (batch_count - 1) / BS1 + 1;
+        rocblas_int blocksReset = ceildiv(batch_count, BS1);
         dim3 gridReset(blocksReset, 1, 1);
         dim3 threadsReset(BS1, 1, 1);
 
@@ -2341,7 +2340,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
 
         // kernel dimensions
         rocblas_int const blocksReset = batch_count / BS1 + 1;
-        auto const blocks = ceil(n, nb_max);
+        auto const blocks = ceildiv(n, nb_max);
         auto const even_blocks = blocks + (blocks % 2);
         auto const half_blocks = even_blocks / 2;
 

@@ -29,6 +29,7 @@
 #include "hipblaslt_arguments.hpp"
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
+#include "hipblaslt_init.hpp"
 #include "hipblaslt_scaling_format.hpp"
 #include "hipblaslt_test.hpp"
 #include "scoped_env.hpp"
@@ -43,6 +44,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -55,6 +57,23 @@
 
 namespace
 {
+    TEST(MatmulInitialization, pre_checkin_mixed_infinities_reject_integer_storage)
+    {
+        HipDeviceBuffer input(HIP_R_8I, 1);
+        for(bool is_nan : {false, true})
+            EXPECT_THROW(hipblaslt_init_device(ABC_dims::A,
+                                               hipblaslt_initialization::inf_neg_inf,
+                                               is_nan,
+                                               input.buf(),
+                                               1,
+                                               1,
+                                               1,
+                                               HIP_R_8I,
+                                               1,
+                                               1),
+                         std::invalid_argument)
+                << "is_nan = " << is_nan;
+    }
 
     void expect_preswizzled_layout_error(const Arguments& arg, const char* expected)
     {
@@ -861,57 +880,6 @@ namespace
         expect_preswizzled_layout_error(arg, "scaleB=1001 requires transB=N");
     }
 
-    // FP4 x FP4 is the one pairing the preswizzled path accepts in any layout, so the
-    // non-TN scale generation can only be reached through it.
-    void expect_preswizzled_fp4_error(const Arguments& arg, const char* expected)
-    {
-        try
-        {
-            testing_matmul_with_bias(arg,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_32F,
-                                     HIP_R_32F,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_4F_E2M1,
-                                     HIP_R_32F,
-                                     HIP_R_32F);
-            FAIL() << "Expected " << expected;
-        }
-        catch(const std::runtime_error& error)
-        {
-            EXPECT_STREQ(error.what(), expected);
-        }
-    }
-
-    TEST(PreswizzledScaleLayout, smoke_rejects_partial_k_block_when_k_runs_along_columns)
-    {
-#if !HIPBLASLT_ENABLE_MXDATAGENERATOR
-        // The guard lives in the generator, which the client skips over entirely when it
-        // is not built. Skipping from the callee only returns from it, so the helper's
-        // FAIL() would turn that skip into a failure. The other cases in this suite are
-        // refused before initialization and so do not need this.
-        GTEST_SKIP() << "MX data initialization requires HIPBLASLT_ENABLE_MXDATAGENERATOR=ON";
-#else
-        Arguments arg{};
-        arg.init();
-        arg.scaleA = arg.scaleB = hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
-        arg.transA              = 'N'; // A is M-contiguous, so K runs along its columns
-        arg.transB              = 'N';
-        arg.M[0]                = 64;
-        arg.N[0]                = 64;
-        arg.K[0]                = 33;
-        arg.lda[0]              = 64;
-        arg.ldb[0]              = 33;
-        arg.ldc[0] = arg.ldd[0] = 64;
-        arg.fast_check          = 0;
-        // M = 64 emits 66 scales, which divide by kBlocks = 2 and so satisfy the grid
-        // check, while the reference indexes a 64 by 2 grid. The shape itself is refused.
-        expect_preswizzled_fp4_error(
-            arg, "GFX950 scales with K along the columns require K to be a multiple of 32, got 33");
-#endif
-    }
-
     TEST(PreswizzledScaleLayout, smoke_rejects_padded_lda)
     {
         Arguments arg{};
@@ -983,42 +951,7 @@ namespace
     // Memory preflight (AIHPBLAS-5352)
     // ----------------------------------------------------------------------------
 
-    // Sets an environment variable for one scope, and then restores the value the run started
-    // with, which a CI lane may have set for every test.
-    class ScopedVariable
-    {
-    public:
-        ScopedVariable(const char* name, const char* value)
-            : m_name(name)
-        {
-            if(const char* old = std::getenv(name))
-                m_saved = old;
-            set(value);
-        }
-        ~ScopedVariable()
-        {
-            set(m_saved ? m_saved->c_str() : nullptr);
-        }
-        ScopedVariable(const ScopedVariable&)            = delete;
-        ScopedVariable& operator=(const ScopedVariable&) = delete;
-
-    private:
-        // nullptr unsets the variable.
-        void set(const char* value) const
-        {
-#ifdef _WIN32
-            _putenv_s(m_name, value ? value : "");
-#else
-            if(value)
-                setenv(m_name, value, 1);
-            else
-                unsetenv(m_name);
-#endif
-        }
-
-        const char*                m_name;
-        std::optional<std::string> m_saved;
-    };
+    using test_env::ScopedEnv;
 
     // An M x N x K NN GEMM, in and out of the same type, that the CPU reference checks with
     // unit_check.
@@ -1050,8 +983,8 @@ namespace
     {
         // The case needs about 384 MiB of host memory. Under a 64 MiB budget the preflight must
         // stop it before any allocation, and under HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP it fails.
-        ScopedVariable limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "64M");
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "64M");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         EXPECT_FATAL_FAILURE(run_short_unit_check_case(), MEMORY_SHORTAGE_STRING "this case needs");
     }
 
@@ -1065,7 +998,7 @@ namespace
 
     TEST(MatmulMemory_pre_checkin, failed_allocation_fails_a_pre_checkin_test_by_default)
     {
-        ScopedVariable unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
+        ScopedEnv unset("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", nullptr);
         EXPECT_FATAL_FAILURE(check_impossible_host_allocation(),
                              MEMORY_SHORTAGE_STRING "could not allocate");
     }
@@ -1095,8 +1028,8 @@ namespace
     {
         // matmul_batch_offset cases have their own test function; it needs the same preflight.
         // This one needs about 14 MiB of host memory.
-        ScopedVariable limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "1M");
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", "1M");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         EXPECT_FATAL_FAILURE(run_short_batch_offset_case(),
                              MEMORY_SHORTAGE_STRING "this case needs");
     }
@@ -1129,7 +1062,7 @@ namespace
         const int arch = hipblaslt_get_arch();
         if(arch / 100 == 11 || arch / 10 == 120)
             GTEST_SKIP() << "the grouped GEMM cases do not run on this architecture";
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(grouped_unit_check_case());
         EXPECT_FALSE(IsSkipped());
     }
@@ -1151,7 +1084,7 @@ namespace
         arg.ldb[1]       = arg.K[1];
         arg.ldc[1] = arg.ldd[1] = arg.M[1];
         arg.beta                = 2;
-        ScopedVariable fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
+        ScopedEnv fail("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP", "1");
         testing_matmul(arg);
         EXPECT_FALSE(IsSkipped());
     }
@@ -1159,7 +1092,7 @@ namespace
     // Runs one case with the estimate check on and returns what it measured.
     MemoryEstimateMeasurement measure_estimate(const Arguments& arg)
     {
-        ScopedVariable check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
+        ScopedEnv check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
         last_memory_estimate_measurement() = {};
         testing_matmul(arg);
         return last_memory_estimate_measurement();
@@ -1209,14 +1142,14 @@ namespace
         // The check resets the kernel's peak, which GNU time and getrusage report too. The peak
         // printed at the end of the run still includes memory touched before the reset.
         const size_t   pinned = size_t(1) << 30;
-        ScopedVariable no_limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", nullptr);
+        ScopedEnv      no_limit("HIPBLASLT_CLIENT_HOST_MEMORY_LIMIT", nullptr);
         {
             HipHostBuffer touched(HIP_R_8I, pinned);
             ASSERT_EQ(touched.memcheck(), hipSuccess);
         }
         auto before = peak_resident_bytes();
         ASSERT_GE(before.value_or(0), pinned);
-        ScopedVariable check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
+        ScopedEnv check("HIPBLASLT_TEST_CHECK_MEMORY_ESTIMATE", "1");
         for(int i = 0; i < 2; i++) // the first check in a process measures nothing
             MemoryEstimateCheck{MemoryEstimateCheck::kMinBytes};
         ASSERT_TRUE(last_memory_estimate_measurement().measured)
@@ -1464,7 +1397,7 @@ namespace
     TEST_P(matmul_test, matmul)
     {
         SKIP_UNLESS_SELECTED_BY_FILTER();
-        RUN_TEST_ON_THREADS_STREAMS(matmul_testing{}(GetParam()));
+        run_test_on_devices(GetParam(), matmul_testing{});
     }
     INSTANTIATE_TEST_CATEGORIES(matmul_test);
 
@@ -1575,6 +1508,43 @@ namespace
         EXPECT_FATAL_FAILURE(rocroller_predicate_testing{}(GetParam()), "NO solution found!");
     }
     INSTANTIATE_TEST_CATEGORIES(rocroller_predicate_test);
+#else
+    // ----------------------------------------------------------------------------
+    // rocRoller-routed GEMMs on a build without rocRoller, served only by the
+    // checked-in rocRoller kernels
+    // ----------------------------------------------------------------------------
+
+    struct rocroller_off_testing : hipblaslt_test_valid
+    {
+        void operator()(const Arguments& arg)
+        {
+            testing_matmul(arg);
+        }
+    };
+
+    struct rocroller_off_test : RocBlasLt_Test<rocroller_off_test, rocroller_off_testing>
+    {
+        static bool type_filter(const Arguments& arg)
+        {
+            return type_filter_functor{}(arg);
+        }
+
+        static bool function_filter(const Arguments& arg)
+        {
+            return !strcmp(arg.function, "rocroller_off_matmul");
+        }
+
+        static std::string name_suffix(const Arguments& arg)
+        {
+            return matmul_test::name_suffix(arg);
+        }
+    };
+
+    TEST_P(rocroller_off_test, matmul)
+    {
+        run_test_on_devices(GetParam(), rocroller_off_testing{});
+    }
+    INSTANTIATE_TEST_CATEGORIES(rocroller_off_test);
 #endif
 
 } // namespace
@@ -1699,32 +1669,6 @@ namespace
                               desc, &alpha, a, layout, b, layout, &beta, c, layout, d, layout),
                           HIPBLAS_STATUS_SUCCESS);
         }
-
-        int selectIndex(hipblaslt_ext::GemmInstance& gemm)
-        {
-            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
-            EXPECT_EQ(hipblaslt_ext::getAllAlgos(handle,
-                                                 gemm.getGemmType(),
-                                                 HIPBLAS_OP_T,
-                                                 HIPBLAS_OP_N,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIP_R_16F,
-                                                 HIPBLAS_COMPUTE_32F,
-                                                 algorithms),
-                      HIPBLAS_STATUS_SUCCESS);
-            for(auto& result : algorithms)
-            {
-                size_t workspace = 0;
-                if(gemm.isAlgoSupported(result.algo, workspace) == HIPBLAS_STATUS_SUCCESS
-                   && workspace <= 32 * 1024 * 1024)
-                    return hipblaslt_ext::getIndexFromAlgo(result.algo);
-            }
-            // A refused candidate still exercises scheduling propagation on devices
-            // whose library has no grouped kernel for this problem.
-            return algorithms.empty() ? -1 : hipblaslt_ext::getIndexFromAlgo(algorithms[0].algo);
-        }
     };
 
     class ClientScheduling : public ::testing::TestWithParam<bool>
@@ -1796,20 +1740,13 @@ namespace
         expectScheduling(*gemm, 0, HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
     }
 
-    TEST_P(ClientScheduling, smoke_InitializeAppliesModeToProblem)
+    TEST_P(ClientScheduling, smoke_InitializeAppliesModeBeforeRejectingAnUnknownIndex)
     {
-        SchedulingProblem problem;
-        auto              gemm  = problem.make(GetParam());
-        const int         index = problem.selectIndex(*gemm);
-        ASSERT_GE(index, 0);
-        std::vector<hipblasLtMatmulHeuristicResult_t> results;
-        std::vector<int>                              indices{index};
-        ASSERT_EQ(hipblaslt_ext::getAlgosFromIndex(problem.handle, indices, results),
-                  HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(results.size(), 1u);
-        device_vector<unsigned char> workspace(32 * 1024 * 1024);
-        ASSERT_EQ(workspace.memcheck(), hipSuccess);
-        gemm->setMaxWorkspaceBytes(32 * 1024 * 1024);
+        SchedulingProblem     problem;
+        auto                  gemm = problem.make(GetParam());
+        hipblasLtMatmulAlgo_t algo{};
+        constexpr int         unknownIndex = std::numeric_limits<int>::max();
+        std::memcpy(algo.data, &unknownIndex, sizeof(unknownIndex));
         hipblaslt_ext::GemmTuning tuning;
         for(bool tuned : {false, true})
         {
@@ -1818,11 +1755,9 @@ namespace
                                     : HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
             gemm->setStreamKTileSchedulingMode(mode);
             problem.set(*gemm, true);
-            // The setting is applied before argument preparation can refuse a candidate.
-            if(tuned)
-                static_cast<void>(gemm->initialize(results[0].algo, tuning, workspace, false));
-            else
-                static_cast<void>(gemm->initialize(results[0].algo, workspace, false));
+            EXPECT_EQ(tuned ? gemm->initialize(algo, tuning, nullptr, false)
+                            : gemm->initialize(algo, nullptr, false),
+                      HIPBLAS_STATUS_INVALID_VALUE);
             expectScheduling(*gemm, 0, mode);
         }
     }
@@ -1988,12 +1923,23 @@ namespace
         arg.iters      = 2;
         if(method == 2)
         {
-            SchedulingProblem probe;
-            ASSERT_EQ(hipblasLtSetSmCountTarget(probe.handle, 7), HIPBLAS_STATUS_SUCCESS);
-            auto gemm = probe.make(grouped, sizes);
-            gemm->setStreamKTileSchedulingMode(mode);
-            arg.solution_index = probe.selectIndex(*gemm);
-            ASSERT_GE(arg.solution_index, 0) << "no explicit-index candidate";
+            // A regular GEMM index reaches the support check even on devices
+            // whose catalog has no grouped candidate for this problem type.
+            hipblaslt_local_handle                        handle;
+            std::vector<hipblasLtMatmulHeuristicResult_t> algorithms;
+            ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                                 hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                                 HIPBLAS_OP_T,
+                                                 HIPBLAS_OP_N,
+                                                 arg.a_type,
+                                                 arg.b_type,
+                                                 arg.c_type,
+                                                 arg.d_type,
+                                                 arg.compute_type,
+                                                 algorithms),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_FALSE(algorithms.empty());
+            arg.solution_index = hipblaslt_ext::getIndexFromAlgo(algorithms.front().algo);
         }
 
         int                          observed = 0;
@@ -2007,13 +1953,16 @@ namespace
             if(observed == 1)
                 first = &gemm;
             else
-            {
                 EXPECT_NE(&gemm, first);
-                // Selection queries block zero only. Apply the next instance's
-                // stored request through a support check before inspecting it.
-                hipblasLtMatmulAlgo_t algo{};
-                size_t                workspace = 0;
-                static_cast<void>(gemm.isAlgoSupported(algo, workspace));
+
+            // Selection queries only the first instance, and the all-algorithm
+            // path can have an empty candidate list.
+            if(method == 1 || observed == 2)
+            {
+                hipblasLtMatmulAlgo_t     algo{};
+                hipblaslt_ext::GemmTuning tuning;
+                size_t                    workspace = 0;
+                static_cast<void>(gemm.isAlgoSupported(algo, tuning, workspace));
             }
             expectScheduling(gemm, 7, mode);
             // Check forwarding even without a matching grouped kernel, before

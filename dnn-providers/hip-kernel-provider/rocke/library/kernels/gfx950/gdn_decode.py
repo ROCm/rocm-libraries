@@ -115,7 +115,7 @@ from rocke.core.ir import (
     TemporalHint,
     Value,
 )
-from rocke.helpers.grid import NUM_XCDS_MI350X, xcd_remap
+from rocke.helpers.grid import NUM_XCDS_GFX950, xcd_remap
 from rocke.helpers.io import (
     io_ir_type,
     load_scalar_as_f32,
@@ -125,7 +125,12 @@ from rocke.helpers.io import (
     store_vec,
 )
 from rocke.helpers.reduction import block_lds_reduce_with_wave_prologue, tree_reduce
-from rocke.helpers.spec import SignatureBuilder, ceil_div_grid, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    bool_flag_reason,
+    ceil_div_grid,
+    kernel_name_join,
+)
 
 __all__ = [
     "GdnDecodeSpec",
@@ -149,6 +154,9 @@ __all__ = [
     "auto_late_row_inputs",
     "late_row_inputs",
     "row_loads_overrides",
+    "register_demand",
+    "register_budget",
+    "register_error",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -462,6 +470,68 @@ def row_loads_overrides(spec: "GdnDecodeSpec") -> bool:
     the order ``auto`` does not choose. A forced order equal to auto's emits
     auto's kernel, so it adds no name token either."""
     return late_row_inputs(spec) != auto_late_row_inputs(spec)
+
+
+def register_demand(spec: "GdnDecodeSpec") -> int:
+    """Registers per lane the warp-tiled body needs live at once (an estimate).
+
+    A lane holds its ``K = head_k_dim / warp_threads_k`` columns of q and k in
+    f32 for the whole recurrence (KDA adds one decay per column), and the
+    state it owns: ``rows_per_lane`` rows of ``K`` values, loaded ahead of the
+    math (ALGORITHM.md §4.3) and kept at the state width (two 2-byte values
+    per register). Only ``stream_rows`` with the late row order consumes the
+    state one row at a time, so one f32 row is live instead::
+
+        demand = (2 or 3) * K + (rows_per_lane * K * state_bytes / 4, or K)
+
+    It counts the values the algorithm keeps, not the working copies and
+    addresses the compiler adds, nor the fused path's convolution and norm
+    values, so it undercounts: a spec within its budget can still spill.
+    test_gdn_decode_spec.py compiles a sample of specs :func:`register_error`
+    flags and of specs it does not, and checks that each flagged one fills its
+    wave's registers and spills.
+    """
+    k_cols = spec.head_k_dim // spec.warp_threads_k
+    qk = (3 if spec.gate_kind == "kda" else 2) * k_cols
+    if spec.stream_rows_on and late_row_inputs(spec):
+        return qk + k_cols
+    return qk + spec.rows_per_lane * k_cols * _ELEM_BYTES[spec.state_dtype] // 4
+
+
+def register_budget(spec: "GdnDecodeSpec", arch: str = "gfx950") -> int:
+    """Registers one lane of ``spec``'s wave can hold values in on ``arch``
+    without spilling to scratch.
+
+    ``ArchTarget.limits.vgprs``: the unified register file of a wave. The
+    kernel's math uses only the arch VGPRs, but the compiler parks values
+    that do not fit there in the AGPRs, which costs copies, not scratch. A
+    ``waves_per_eu`` floor divides the file between that many waves.
+    """
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).limits.vgprs // max(spec.waves_per_eu, 1)
+
+
+def register_error(spec: "GdnDecodeSpec", arch: str = "gfx950") -> str | None:
+    """Why ``spec``'s registers cannot fit a wave on ``arch``
+    (:func:`register_demand` over :func:`register_budget`), or None when they
+    can or the spec is the reference path, which is not modelled. ``spec``
+    must pass :func:`is_valid_spec` (a zero ``warp_threads_k`` would divide by
+    zero here). Not a correctness limit: such a spec builds and runs, spilling.
+    The rule is dispatch's compile-time policy
+    (``dispatch.gdn.rules.is_dispatchable_spec``)."""
+    if spec.simple:
+        return None
+    demand, budget = register_demand(spec), register_budget(spec, arch)
+    if demand <= budget:
+        return None
+    return (
+        f"register demand {demand} per lane exceeds the {budget} "
+        f"registers a wave has on {arch}"
+        + (f" at waves_per_eu={spec.waves_per_eu}" if spec.waves_per_eu else "")
+        + ", so the kernel would spill; use more warps or K lanes per "
+        "head, or stream_rows with the late row order"
+    )
 
 
 def _exp_f32(b: IRBuilder, x):
@@ -883,9 +953,8 @@ def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
         "norm_gate_once",
         "out_lds",
     ):
-        _value = getattr(spec, _field)
-        if type(_value) is not bool:
-            return f"{_field} must be a bool, got {_value!r}"
+        if (_reason := bool_flag_reason(_field, getattr(spec, _field))) is not None:
+            return _reason
     for _field in (
         "num_k_heads",
         "num_v_heads",
@@ -947,17 +1016,30 @@ def _knob_error(spec: GdnDecodeSpec) -> Optional[str]:
 
 
 def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]:
-    """Reject impossible/unsupported GDN decode configs before IR is built."""
+    """Reject impossible/unsupported GDN decode configs before IR is built.
+
+    Functional only: whether this emitter can build ``spec`` on ``arch``. A spec
+    whose registers do not fit a wave (:func:`register_error`) builds and runs,
+    spilling; dispatch declines it, since the compiler can spend minutes
+    evicting the registers it cannot fit (``dispatch.gdn.rules.is_dispatchable_spec``).
+    """
+    why = _spec_error(spec, arch)
+    return (why is None, why or "")
+
+
+def _spec_error(spec: GdnDecodeSpec, arch: str) -> str | None:
+    """Why ``spec`` is not a configuration this emitter can build on ``arch``,
+    or None."""
     from rocke.core.arch import ArchTarget
 
     try:
         target = ArchTarget.from_gfx(arch)
     except KeyError as e:
-        return False, str(e)
+        return str(e)
     # Type checks first (see _field_type_error).
     why = _field_type_error(spec)
     if why:
-        return False, why
+        return why
 
     if spec.wave_size != target.wave_size:
         # The wave_size rules further down check INTERNAL consistency
@@ -967,30 +1049,29 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
         # whose cross-lane arithmetic is simply wrong -- and silently, since
         # nothing downstream re-derives it.
         return (
-            False,
             f"spec.wave_size {spec.wave_size} != {arch} wave size "
-            f"{target.wave_size}",
+            f"{target.wave_size}"
         )
     if spec.dtype not in GDN_DTYPES or spec.state_dtype not in STATE_DTYPES:
-        return False, f"unsupported dtype {spec.dtype}/{spec.state_dtype}"
+        return f"unsupported dtype {spec.dtype}/{spec.state_dtype}"
     if spec.gate_kind not in ("gdn", "kda"):
-        return False, f"gate_kind must be 'gdn' or 'kda' (got {spec.gate_kind!r})"
+        return f"gate_kind must be 'gdn' or 'kda' (got {spec.gate_kind!r})"
     if spec.gate_kind == "gdn" and not spec.fuse_gate:
-        return False, "gate_kind='gdn' requires fuse_gate=True"
+        return "gate_kind='gdn' requires fuse_gate=True"
     why = _knob_error(spec)
     if why:
-        return False, why
+        return why
     # The three fusion rules below are limits of this emitter's in-place,
     # one-workgroup-per-head design, not of the hardware (ALGORITHM.md §4.9,
     # follow-up 7), hence the family's NOT_YET_IMPLEMENTED marker.
     if spec.fuse_conv or spec.fuse_out_norm:
         if spec.simple:
-            return False, (
+            return (
                 "NOT_YET_IMPLEMENTED: fuse_conv / fuse_out_norm require the "
                 "warp-tiled path (simple=False)"
             )
         if spec.blocks_per_v_dim != 1:
-            return False, (
+            return (
                 "NOT_YET_IMPLEMENTED: fuse_conv / fuse_out_norm require "
                 "blocks_per_v_dim == 1 (one workgroup per head), got "
                 f"{spec.blocks_per_v_dim}"
@@ -998,13 +1079,13 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
     if spec.fuse_conv:
         why = fuse_conv_heads_error(spec.num_k_heads, spec.num_v_heads)
         if why is not None:
-            return False, why
+            return why
     if (
         spec.gate_kind == "kda"
         and spec.fuse_gate
         and (not math.isfinite(spec.lower_bound) or spec.lower_bound >= 0.0)
     ):
-        return False, (
+        return (
             "lower_bound must be finite negative for the fused KDA gate, "
             f"got {spec.lower_bound}"
         )
@@ -1015,13 +1096,13 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
         ("head_v_dim", spec.head_v_dim),
     ):
         if _value <= 0:
-            return False, f"{_field} must be positive, got {_value}"
+            return f"{_field} must be positive, got {_value}"
     if spec.num_v_heads % spec.num_k_heads:
-        return False, "num_v_heads must be divisible by num_k_heads"
+        return "num_v_heads must be divisible by num_k_heads"
     if spec.head_k_dim % STATE_VEC or spec.head_v_dim % STATE_VEC:
-        return False, f"head dims must be multiples of {STATE_VEC}"
+        return f"head dims must be multiples of {STATE_VEC}"
     if spec.block_size > target.max_threads_per_block:
-        return False, (
+        return (
             f"block_size {spec.block_size} > max_threads_per_block "
             f"{target.max_threads_per_block} on {arch}"
         )
@@ -1033,23 +1114,20 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
             ("wave_size", spec.wave_size),
         ):
             if _value <= 0:
-                return False, f"{_field} must be positive, got {_value}"
+                return f"{_field} must be positive, got {_value}"
         if spec.wave_size % spec.warp_threads_k:
-            return False, "wave_size must be divisible by warp_threads_k"
+            return "wave_size must be divisible by warp_threads_k"
         vpt = STATE_VEC
         warp_tile_k = spec.warp_threads_k * vpt
         wgroup_v = spec.num_warps * (spec.wave_size // spec.warp_threads_k)
         if spec.head_k_dim % warp_tile_k:
-            return False, f"head_k_dim must be a multiple of {warp_tile_k}"
+            return f"head_k_dim must be a multiple of {warp_tile_k}"
         if spec.head_v_dim % spec.blocks_per_v_dim:
-            return False, "head_v_dim must be a multiple of blocks_per_v_dim"
+            return "head_v_dim must be a multiple of blocks_per_v_dim"
         tile_v = spec.head_v_dim // spec.blocks_per_v_dim
         if tile_v % wgroup_v:
-            return (
-                False,
-                f"head_v_dim/blocks_per_v_dim must be a multiple of {wgroup_v}",
-            )
-    return True, ""
+            return f"head_v_dim/blocks_per_v_dim must be a multiple of {wgroup_v}"
+    return None
 
 
 def build_gdn_decode(spec: GdnDecodeSpec, arch: str = "gfx950") -> KernelDef:
@@ -1353,11 +1431,9 @@ class _Lane:
         #
         # The sibling reductions route masks 1 and 2 through
         # warp_shuffle_xor_dpp and take the same mask 7 / 15 pairing for xor 4
-        # / 8 unconditionally (no knob): helpers/reduction.py
-        # `_warp_xor_reduce` and helpers/attention.py `warp_xor_reduce_sum`
-        # (with their C++ twins), and kernels/gfx950/kda_chunkwise.py
-        # `_reduce16_fadd`. The attention_tiled_2d.py register transpose (and
-        # its gfx950 twin) uses masks 1 and 2 only.
+        # / 8 unconditionally (no knob), through helpers/reduction.py
+        # `butterfly_allreduce`. The attention_tiled_2d.py register
+        # transpose (and its gfx950 twin) uses masks 1 and 2 only.
         b, dpp = self.b, self.spec.dpp_reduce_on
         shfl = [1 << i for i in range(self.t.WTK.bit_length() - 1)]  # [1,2,4]: WTK=8
         for off in shfl:
@@ -1477,7 +1553,7 @@ def _active_lane(
             b,
             bidx,
             num_wgs=b.mul(a.batch_size, b.const_i32(t.HV * t.BPV)),
-            num_xcds=NUM_XCDS_MI350X,
+            num_xcds=NUM_XCDS_GFX950,
             mode="contiguous",
         )
     b_hv_i = b.div(bidx, b.const_i32(t.BPV))

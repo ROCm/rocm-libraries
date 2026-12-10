@@ -167,7 +167,12 @@ template <bool kPadSeqLenQ_ /* padding for seqlen_q */,
           bool kHasUnevenSplits_,
           bool kMergeNumHeadGroupsSeqLenQ_ = false,
           index_t kBlockPerCu_             = -1, /* overwrite occupancy if not -1 */
-          bool kHasSink_                   = false>
+          bool kHasSink_                   = false,
+          /* enables merging a K/V tile that straddles two page blocks */
+          bool kPageShorterThanTile_               = false,
+          BlockAttentionQuantScaleEnum QScaleEnum_ = BlockAttentionQuantScaleEnum::NO_SCALE,
+          BlockAttentionKVCacheMemoryLayoutEnum kKVMemoryLayout_ =
+              BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT>
 struct TileFmhaFwdSplitKVTraits
 {
     static constexpr bool kPadSeqLenQ       = kPadSeqLenQ_;
@@ -185,6 +190,13 @@ struct TileFmhaFwdSplitKVTraits
     static constexpr bool kMergeNumHeadGroupsSeqLenQ = kMergeNumHeadGroupsSeqLenQ_;
     static constexpr index_t kBlockPerCu             = kBlockPerCu_;
     static constexpr bool kHasSink                   = kHasSink_;
+    static constexpr bool kPageShorterThanTile       = kPageShorterThanTile_;
+    static constexpr auto QScaleEnum                 = QScaleEnum_;
+    // the vectorized layout (sglang's 5D pages) is paged and read one page per tile
+    static constexpr auto kKVMemoryLayout = kKVMemoryLayout_;
+    static_assert(kKVMemoryLayout == BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT ||
+                      kIsPagedKV,
+                  "the vectorized KV layout is a paged layout");
 };
 
 template <bool kPadSeqLenQ_ /* padding for seqlen_q */,
