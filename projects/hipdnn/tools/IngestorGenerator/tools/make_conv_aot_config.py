@@ -505,6 +505,8 @@ def build_config(
     (std and spatial share one), each stating DIRECT_FIELDS and its own block
     knobs (DIRECT_VARIANT_FIELDS) and leaving the others to theirs.
     """
+    if not specs:
+        raise ValueError("build_config needs at least one instance spec, got none")
     spec_arches = {spec.ARCH for spec in specs}
     if len(spec_arches) != 1:
         raise ValueError(

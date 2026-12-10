@@ -81,6 +81,13 @@ def check_flavor(identities: list) -> int:
 
     wanted = sorted({i["llvm_flavor"] for i in identities})
     have = current_llvm_flavor()
+    if len(wanted) > 1:
+        print(
+            f"the catalog mixes LLVM flavors {'/'.join(wanted)}; one catalog is one "
+            "flavor's: split it",
+            file=sys.stderr,
+        )
+        return 1
     if wanted and have not in wanted:
         print(
             f"the catalog's instances are named for LLVM flavor {'/'.join(wanted)}, "

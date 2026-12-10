@@ -1418,3 +1418,21 @@ def test_native_direct_launch_cases_are_the_adapters(arch):
         for v in ("TILED", "COL", "GROUPED", "NONGROUPED")
         for ok in (True, False)
     }
+
+
+def test_build_config_refuses_an_empty_spec_list_with_a_clear_error():
+    with pytest.raises(ValueError, match="at least one instance spec"):
+        tool.build_config([])
+
+
+def test_check_flavor_refuses_a_mixed_flavor_catalog(monkeypatch, capsys):
+    import conv_aot_common
+    from kernels.conv import kernel_identity
+
+    monkeypatch.setattr(kernel_identity, "current_llvm_flavor", lambda: "llvm22")
+    assert conv_aot_common.check_flavor([{"llvm_flavor": "llvm22"}]) == 0
+    assert conv_aot_common.check_flavor([{"llvm_flavor": "llvm24"}]) == 1
+    capsys.readouterr()
+    mixed = [{"llvm_flavor": "llvm22"}, {"llvm_flavor": "llvm24"}]
+    assert conv_aot_common.check_flavor(mixed) == 1
+    assert "mixes LLVM flavors llvm22/llvm24" in capsys.readouterr().err
