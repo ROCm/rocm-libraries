@@ -346,13 +346,16 @@ inline bool carriesKey(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kern
     });
 }
 
-// The id of the one kernel engine serves that carries accepts, as the selection line spells
-// it. Records a failure naming what (the fields carries matches) and the number of kernels it
-// accepts, and returns nullopt, when that is not exactly one.
-template <typename Carries>
+// The id, as the selection line spells it, of the only kernel engine serves that matches
+// accepts. When matches accepts no kernel or more than one, records a failure that names
+// what (a description of what matches looks for) and the count, and returns nullopt.
+template <typename Matches>
 std::optional<std::string>
-    onlyServedKernelMatching(const ServedEngine& engine, Carries carries, const std::string& what)
+    onlyServedKernelMatching(const ServedEngine& engine, Matches matches, const std::string& what)
 {
+    static_assert(
+        std::is_invocable_r_v<bool, Matches&, const hipdnn_plugin_sdk::ingestor::KernelDescriptor&>,
+        "onlyServedKernelMatching: matches must be a predicate over a KernelDescriptor");
     if(hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR").empty())
     {
         ADD_FAILURE() << "HIPDNN_DESCRIPTOR_RUNTIME_DIR is not set, so there are no production "
@@ -362,8 +365,8 @@ std::optional<std::string>
 
     std::vector<std::string> ids;
     forEachServedKernel(
-        engine, [&carries, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-            if(carries(kernel))
+        engine, [&matches, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            if(matches(kernel))
             {
                 ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
             }
