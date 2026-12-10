@@ -1231,24 +1231,34 @@ TEST(TestCpuFpReferenceSdpaFp64, AttnMaskRankZeroThrows)
 namespace
 {
 
-// A token-major [B, H, S, D] ragged tensor over `backing` with every batch at full length S, so
-// it differs from a dense operand only in being ragged.
-ShallowRaggedTensor<float> makeFullLengthRagged(std::vector<float>& backing,
-                                                const std::vector<int64_t>& dims)
+// A token-major [B, H, S, D] ragged tensor with every batch at full length S over a backing store
+// it owns, so it differs from a dense operand of the same dims only in being ragged: a reference
+// that misses the ragged check reads it in bounds and fails by not throwing.
+template <typename T>
+class FullLengthRagged
 {
-    const int64_t seqStride = raggedHeads(dims) * dims[3];
-    const auto cum = cumTokens(std::vector<int64_t>(static_cast<size_t>(dims[0]), dims[2]));
-    backing.resize(static_cast<size_t>(cum.back() * seqStride));
-    for(size_t i = 0; i < backing.size(); ++i)
+public:
+    FullLengthRagged(const std::vector<int64_t>& dims, T fill)
+        : _backing(static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3]), fill)
+        , _tensor(_backing.data(),
+                  dims,
+                  raggedStrides(dims),
+                  SDPA_SEQ_AXIS,
+                  makeRaggedOffsetAux(
+                      cumTokens(std::vector<int64_t>(static_cast<size_t>(dims[0]), dims[2])),
+                      raggedHeads(dims) * dims[3]))
     {
-        backing[i] = 0.01f * static_cast<float>(i % 17);
     }
-    return {backing.data(),
-            dims,
-            raggedStrides(dims),
-            SDPA_SEQ_AXIS,
-            makeRaggedOffsetAux(cum, seqStride)};
-}
+
+    ShallowRaggedTensor<T>& get()
+    {
+        return _tensor;
+    }
+
+private:
+    std::vector<T> _backing;
+    ShallowRaggedTensor<T> _tensor;
+};
 
 // Expects `run` to throw std::runtime_error naming the ragged operand `name`.
 template <typename Run>
@@ -1264,15 +1274,40 @@ void expectRaggedRejection(const Run& run, const std::string& name)
         EXPECT_NE(std::string(e.what()).find("ragged " + name + " tensor"), std::string::npos)
             << e.what();
     }
+    catch(const std::exception& e)
+    {
+        ADD_FAILURE() << "expected std::runtime_error for ragged " << name << ", got: " << e.what();
+    }
+}
+
+// One operand slot of a reference call: `run` calls it with a ragged tensor in slot `name` and
+// every other operand dense and valid.
+struct RaggedSlot
+{
+    std::string name;
+    std::function<void()> run;
+};
+
+void expectEachSlotRejected(const std::vector<RaggedSlot>& slots)
+{
+    for(const auto& slot : slots)
+    {
+        SCOPED_TRACE("ragged slot " + slot.name);
+        expectRaggedRejection(slot.run, slot.name);
+    }
 }
 
 } // namespace
 
-// The dense reference addresses each batch as a full [H, S, D] block; a ragged operand is
-// rejected up front, including an optional one.
-TEST(TestCpuFpReferenceSdpa, DenseForwardRejectsRaggedOperands)
+// The dense reference addresses each batch as a full [H, S, D] block, so a ragged tensor in any
+// operand slot, required or optional, is rejected before any other check of that operand.
+TEST(TestCpuFpReferenceSdpa, DenseForwardRejectsRaggedOperandInEverySlot)
 {
     const std::vector<int64_t> dims{2, 1, 4, 8};
+    const std::vector<int64_t> scoreDims{2, 1, 4, 4};
+    const std::vector<int64_t> statDims{2, 1, 4, 1};
+    const std::vector<int64_t> perBatchDims{2, 1, 1, 1};
+    const std::vector<int64_t> scalarDims{1, 1, 1, 1};
     Tensor<float> q(dims);
     Tensor<float> k(dims);
     Tensor<float> v(dims);
@@ -1282,23 +1317,64 @@ TEST(TestCpuFpReferenceSdpa, DenseForwardRejectsRaggedOperands)
         t->fillWithValue(0.5f);
     }
 
-    std::vector<float> qBacking;
-    const auto raggedQ = makeFullLengthRagged(qBacking, dims);
-    ASSERT_TRUE(raggedQ.raggedIterationInfo().has_value());
-    expectRaggedRejection([&] { CpuFpReferenceSdpa::forward(raggedQ, k, v, o); }, "q");
+    // Each ragged tensor has the shape its slot takes: seq_len is [B, 1, 1, 1], the block mask
+    // is [B, H, ceil(Sq / 128), ceil(ceil(Skv / 128) / 8)], and the sink, descales and amax are
+    // one element.
+    FullLengthRagged<float> raggedQkvo(dims, 0.5f);
+    FullLengthRagged<float> raggedScores(scoreDims, 1.0f);
+    FullLengthRagged<float> raggedStats(statDims, 0.0f);
+    FullLengthRagged<int32_t> raggedSeqLen(perBatchDims, 4);
+    FullLengthRagged<uint8_t> raggedBlockMask(perBatchDims, 1);
+    FullLengthRagged<float> raggedScalar(scalarDims, 1.0f);
 
-    std::vector<float> maskBacking;
-    const auto raggedMask = makeFullLengthRagged(maskBacking, {2, 1, 4, 4});
-    expectRaggedRejection(
-        [&] {
-            CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&raggedMask));
-        },
-        "attnMask");
+    const auto forward = [&](const SdpaFwdOptions<float>& options) {
+        CpuFpReferenceSdpa::forward(q, k, v, o, options);
+    };
+    expectEachSlotRejected({
+        {"q", [&] { CpuFpReferenceSdpa::forward(raggedQkvo.get(), k, v, o); }},
+        {"k", [&] { CpuFpReferenceSdpa::forward(q, raggedQkvo.get(), v, o); }},
+        {"v", [&] { CpuFpReferenceSdpa::forward(q, k, raggedQkvo.get(), o); }},
+        {"o", [&] { CpuFpReferenceSdpa::forward(q, k, v, raggedQkvo.get()); }},
+        {"attnMask", [&] { forward(SdpaFwdOptions<float>{}.setMask(&raggedScores.get())); }},
+        {"seqLenQ",
+         [&] { forward(SdpaFwdOptions<float>{}.setSeqLens(&raggedSeqLen.get(), nullptr)); }},
+        {"seqLenKv",
+         [&] { forward(SdpaFwdOptions<float>{}.setSeqLens(nullptr, &raggedSeqLen.get())); }},
+        {"sinkToken", [&] { forward(SdpaFwdOptions<float>{}.setSink(&raggedScalar.get())); }},
+        {"dropoutMask",
+         [&] { forward(SdpaFwdOptions<float>{}.setDropout(&raggedScores.get(), 1.0f)); }},
+        {"blockMask",
+         [&] { forward(SdpaFwdOptions<float>{}.setBlockMask(&raggedBlockMask.get())); }},
+        {"lse", [&] { forward(SdpaFwdOptions<float>{}.setLse(&raggedStats.get())); }},
+        {"rowMax",
+         [&] { forward(SdpaFwdOptions<float>{}.setRowStats(&raggedStats.get(), nullptr)); }},
+        {"rowSumExp",
+         [&] { forward(SdpaFwdOptions<float>{}.setRowStats(nullptr, &raggedStats.get())); }},
+        {"descaleQ",
+         [&] {
+             forward(SdpaFwdOptions<float>{}.setDescales(&raggedScalar.get(), nullptr, nullptr));
+         }},
+        {"descaleK",
+         [&] {
+             forward(SdpaFwdOptions<float>{}.setDescales(nullptr, &raggedScalar.get(), nullptr));
+         }},
+        {"descaleV",
+         [&] {
+             forward(SdpaFwdOptions<float>{}.setDescales(nullptr, nullptr, &raggedScalar.get()));
+         }},
+        {"amaxS", [&] { forward(SdpaFwdOptions<float>{}.setAmax(&raggedScalar.get(), nullptr)); }},
+        {"amaxO", [&] { forward(SdpaFwdOptions<float>{}.setAmax(nullptr, &raggedScalar.get())); }},
+    });
 }
 
-TEST(TestCpuFpReferenceSdpa, DenseBackwardRejectsRaggedQ)
+TEST(TestCpuFpReferenceSdpa, DenseBackwardRejectsRaggedOperandInEverySlot)
 {
     const std::vector<int64_t> dims{2, 1, 4, 8};
+    const std::vector<int64_t> scoreDims{2, 1, 4, 4};
+    const std::vector<int64_t> statDims{2, 1, 4, 1};
+    const std::vector<int64_t> perBatchDims{2, 1, 1, 1};
+    const std::vector<int64_t> sinkDims{1, 1, 1, 1};
+    Tensor<float> q(dims);
     Tensor<float> k(dims);
     Tensor<float> v(dims);
     Tensor<float> o(dims);
@@ -1306,16 +1382,87 @@ TEST(TestCpuFpReferenceSdpa, DenseBackwardRejectsRaggedQ)
     Tensor<float> dQ(dims);
     Tensor<float> dK(dims);
     Tensor<float> dV(dims);
-    for(auto* t : {&k, &v, &o, &dO})
+    for(auto* t : {&q, &k, &v, &o, &dO})
     {
         t->fillWithValue(0.5f);
     }
+    // dBias requires a mask of its shape, and dSink requires a sink.
+    Tensor<float> mask(scoreDims);
+    mask.fillWithValue(0.0f);
+    Tensor<float> sink(sinkDims);
+    sink.fillWithValue(0.0f);
 
-    std::vector<float> qBacking;
-    const auto raggedQ = makeFullLengthRagged(qBacking, dims);
-    ASSERT_TRUE(raggedQ.raggedIterationInfo().has_value());
-    expectRaggedRejection([&] { CpuFpReferenceSdpa::backward(raggedQ, k, v, o, dO, dQ, dK, dV); },
-                          "q");
+    FullLengthRagged<float> raggedQkvo(dims, 0.5f);
+    FullLengthRagged<float> raggedScores(scoreDims, 1.0f);
+    FullLengthRagged<float> raggedStats(statDims, 0.0f);
+    FullLengthRagged<int32_t> raggedSeqLen(perBatchDims, 4);
+    FullLengthRagged<float> raggedSink(sinkDims, 0.0f);
+
+    const auto backward = [&](const SdpaBwdOptions<float>& options) {
+        CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV, options);
+    };
+    expectEachSlotRejected({
+        {"q", [&] { CpuFpReferenceSdpa::backward(raggedQkvo.get(), k, v, o, dO, dQ, dK, dV); }},
+        {"k", [&] { CpuFpReferenceSdpa::backward(q, raggedQkvo.get(), v, o, dO, dQ, dK, dV); }},
+        {"v", [&] { CpuFpReferenceSdpa::backward(q, k, raggedQkvo.get(), o, dO, dQ, dK, dV); }},
+        {"o", [&] { CpuFpReferenceSdpa::backward(q, k, v, raggedQkvo.get(), dO, dQ, dK, dV); }},
+        {"dO", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, raggedQkvo.get(), dQ, dK, dV); }},
+        {"dQ", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, dO, raggedQkvo.get(), dK, dV); }},
+        {"dK", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, raggedQkvo.get(), dV); }},
+        {"dV", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, raggedQkvo.get()); }},
+        {"lse", [&] { backward(SdpaBwdOptions<float>{}.setLse(&raggedStats.get())); }},
+        {"attnMask", [&] { backward(SdpaBwdOptions<float>{}.setMask(&raggedScores.get())); }},
+        {"dBias",
+         [&] { backward(SdpaBwdOptions<float>{}.setMask(&mask).setDBias(&raggedScores.get())); }},
+        {"seqLenQ",
+         [&] { backward(SdpaBwdOptions<float>{}.setSeqLens(&raggedSeqLen.get(), nullptr)); }},
+        {"seqLenKv",
+         [&] { backward(SdpaBwdOptions<float>{}.setSeqLens(nullptr, &raggedSeqLen.get())); }},
+        {"dropoutMask",
+         [&] { backward(SdpaBwdOptions<float>{}.setDropout(&raggedScores.get(), 1.0f, 1.0f)); }},
+        {"sinkToken",
+         [&] { backward(SdpaBwdOptions<float>{}.setSink(&raggedSink.get(), nullptr)); }},
+        {"dSink", [&] { backward(SdpaBwdOptions<float>{}.setSink(&sink, &raggedSink.get())); }},
+    });
+}
+
+// gatherPagedKv addresses the container, the page table and seq_len_kv as dense tensors, so a
+// ragged tensor in any of them is rejected before its contents are read.
+TEST(TestCpuFpReferenceSdpa, PagedGatherRejectsRaggedOperandInEverySlot)
+{
+    // Two blocks of four slots; batch 0 reads five keys and every table entry names block 0.
+    const std::vector<int64_t> containerDims{2, 1, 4, 2};
+    const std::vector<int64_t> pageTableDims{1, 1, 2, 1};
+    const std::vector<int64_t> seqLenDims{1, 1, 1, 1};
+    const int64_t maxSeqKv = 8;
+    Tensor<float> container(containerDims);
+    container.fillWithValue(1.0f);
+    Tensor<int32_t> pageTable(pageTableDims);
+    pageTable.fillWithValue(0);
+    Tensor<int32_t> seqLenKv(seqLenDims);
+    seqLenKv.fillWithValue(5);
+
+    FullLengthRagged<float> raggedContainer(containerDims, 1.0f);
+    FullLengthRagged<int32_t> raggedPageTable(pageTableDims, 0);
+    FullLengthRagged<int32_t> raggedSeqLenKv(seqLenDims, 5);
+
+    expectEachSlotRejected({
+        {"container",
+         [&] {
+             (void)CpuFpReferenceSdpa::gatherPagedKv(
+                 raggedContainer.get(), pageTable, seqLenKv, maxSeqKv);
+         }},
+        {"pageTable",
+         [&] {
+             (void)CpuFpReferenceSdpa::gatherPagedKv(
+                 container, raggedPageTable.get(), seqLenKv, maxSeqKv);
+         }},
+        {"seqLenKv",
+         [&] {
+             (void)CpuFpReferenceSdpa::gatherPagedKv(
+                 container, pageTable, raggedSeqLenKv.get(), maxSeqKv);
+         }},
+    });
 }
 
 TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
@@ -3856,8 +4003,8 @@ TEST(TestCpuFpReferenceSdpaFp8, DescalesComposeWithCausalBand)
 TEST(TestCpuFpReferenceSdpaFp8, RejectsMismatchedRank4DescaleShape)
 {
     // A non-scalar descale must be rank-4 [B, H_kv, 1, 1]; a mismatched rank-4 shape (or a
-    // legacy rank-2 [B, H_kv]) must be rejected up front rather than silently reading the
-    // wrong (or out-of-bounds) element in getDescaleFactor.
+    // legacy rank-2 [B, H_kv]) must be rejected up front rather than letting dequantize() read
+    // the wrong (or out-of-bounds) descale element.
     const int64_t batch = 1;
     const int64_t numHeads = 2;
     const int64_t seqQ = 2;

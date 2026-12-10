@@ -1148,6 +1148,26 @@ TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorBroadcastToRejectsRaggedTe
                  std::invalid_argument);
 }
 
+// A tensor with an empty dim has no addressable element: the accessor resolves no batch base and
+// range-checks no offset, so it builds in every build type. In a debug build, resolving a base
+// would fail getIndex's bounds check (the element space is 0), and the range check would see a
+// negative span along the empty dim.
+TEST_F(TestCpuFpReferenceUtilities, HostTensorAccessorAcceptsZeroElementTensors)
+{
+    // No element is ever read, so the tensors have no backing store.
+    const hipdnn_data_sdk::utilities::ShallowTensor<float> emptyHeads(
+        nullptr, std::vector<int64_t>{2, 0, 3, 4}, std::vector<int64_t>{0, 12, 4, 1});
+    ASSERT_EQ(emptyHeads.elementCount(), 0u);
+    EXPECT_NO_THROW((void)HostTensorAccessor<const float>(emptyHeads));
+
+    // A rank-2 [S, D] source with S = 0 broadcast to [B, H, 0, D].
+    const hipdnn_data_sdk::utilities::ShallowTensor<float> emptySeq(
+        nullptr, std::vector<int64_t>{0, 5}, std::vector<int64_t>{5, 1});
+    ASSERT_EQ(emptySeq.elementCount(), 0u);
+    const Index4 target = {2, 3, 0, 5};
+    EXPECT_NO_THROW((void)HostTensorAccessor<const float>::broadcastTo(emptySeq, target));
+}
+
 #ifndef NDEBUG
 // ShallowTensor does not reject negative strides. With the head-dim stride -1, at(0, 0, 0, d)
 // addresses base - d, before the tensor's first element, so the debug range check rejects the

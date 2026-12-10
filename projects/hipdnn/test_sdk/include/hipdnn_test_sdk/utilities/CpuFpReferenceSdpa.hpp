@@ -317,6 +317,10 @@ public:
             throw std::invalid_argument(
                 "CpuFpReferenceSdpa::gatherPagedKv: page table must be [B, 1, tableSize, 1]");
         }
+        constexpr const char* PREFIX = "CpuFpReferenceSdpa::gatherPagedKv: ";
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(container, PREFIX, "container");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(pageTable, PREFIX, "pageTable");
+        hipdnn_test_sdk::detail::validateNoRaggedTensor(seqLenKv, PREFIX, "seqLenKv");
         const auto numBlocks = cDims[0];
         const auto heads = cDims[1];
         const auto blockSize = cDims[2];
