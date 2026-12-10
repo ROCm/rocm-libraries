@@ -75,5 +75,63 @@ class UnknownTestArgumentTests(unittest.TestCase):
         self.assertNotIn("call_count", str(ctx.exception.code))
 
 
+class DecodeSolutionUidTests(unittest.TestCase):
+    def test_zero_selects_every_solution(self):
+        self.assertEqual(gentest.decode_solution_uid(0), 0)
+        self.assertEqual(gentest.decode_solution_uid("0"), 0)
+        self.assertEqual(gentest.decode_solution_uid("0u0"), 0)
+
+    def test_base62_text_decodes_to_its_value(self):
+        # The same values the C++ format_solution_uid test and SolutionIdGen use.
+        self.assertEqual(gentest.decode_solution_uid("0uz"), 61)
+        self.assertEqual(gentest.decode_solution_uid("0u10"), 62)
+        self.assertEqual(gentest.decode_solution_uid("0u3E"), 200)
+        self.assertEqual(gentest.decode_solution_uid("0uLygHa16AHYF"), (1 << 64) - 1)
+
+    def test_uppercase_prefix_is_accepted(self):
+        self.assertEqual(gentest.decode_solution_uid("0U3E"), 200)
+
+    def test_nonzero_integer_or_other_type_is_a_type_error(self):
+        for value in (5, True, 1.5, None):
+            with self.subTest(value=value):
+                with self.assertRaises(TypeError):
+                    gentest.decode_solution_uid(value)
+
+    def test_malformed_text_is_a_value_error(self):
+        for value in ("3E", "0u", "1u3E", "0u03E", "0u3-", "0uLygHa16AHYG"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    gentest.decode_solution_uid(value)
+
+
+class SolutionUidFieldTests(unittest.TestCase):
+    def setUp(self):
+        fields = [("name", ctypes.c_char * 64), ("solution_uid", ctypes.c_uint64)]
+        self.saved = dict(gentest.param)
+        self.saved_args = dict(gentest.args)
+        self.saved_testcases = set(gentest.testcases)
+        gentest.param["Arguments"] = type("Arguments", (ctypes.Structure,), {"_fields_": fields})
+
+    def tearDown(self):
+        gentest.param.clear()
+        gentest.param.update(self.saved)
+        gentest.args.clear()
+        gentest.args.update(self.saved_args)
+        gentest.testcases.clear()
+        gentest.testcases.update(self.saved_testcases)
+
+    def test_base62_uid_is_written_as_its_value(self):
+        out = io.BytesIO()
+        gentest.args.update(outfile=out, signature_written=True)
+        gentest.write_test({"name": "by_uid", "solution_uid": "0u3E"})
+        self.assertEqual(out.getvalue(), bytes(gentest.param["Arguments"](b"by_uid", 200)))
+
+    def test_malformed_uid_names_the_field(self):
+        with self.assertRaises(SystemExit) as ctx:
+            gentest.write_test({"name": "by_uid", "solution_uid": "0u03E"})
+        self.assertIn("ValueError", str(ctx.exception.code))
+        self.assertIn("solution_uid", str(ctx.exception.code))
+
+
 if __name__ == "__main__":
     unittest.main()

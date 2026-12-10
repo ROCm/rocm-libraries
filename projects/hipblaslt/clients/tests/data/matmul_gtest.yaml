@@ -2375,6 +2375,21 @@ Tests:
   algo_method: [0, 2]
   gpu_arch_exclude: '11\d{2}|120\d{1}'
 
+- name: matmul_groupedgemm_uid
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precisions_fp_16_32_dst
+  M: [127, 129]
+  N: [127]
+  K: [127, 129]
+  transA_transB: *transA_transB_range
+  grouped_gemm: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+  algo_method: [3]
+  gpu_arch_exclude: '11\d{2}|120\d{1}'
+
 - name: matmul_groupedgemm_f8_fnuz
   category: pre_checkin
   function:
@@ -3133,6 +3148,54 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
+
+# algo_method 3 selects by SolutionUID. solution_uid is left at its default 0, so every
+# solution that has a UID is tried, as algo_method 2 does with solution indices.
+- name: matmul_extapi_algo_method_uid_gemm
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  M: [127, 129]
+  N: [127, 129]
+  K: [127, 129]
+  transA_transB: *transA_transB_range
+  use_ext: [0, 1]
+  algo_method: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+
+# The same search when the extension API sets the problem by sizes.
+- name: matmul_extapi_algo_method_uid_gemm
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  M: [127]
+  N: [129]
+  K: [127]
+  transA_transB: *transA_transB_range
+  use_ext: [1]
+  use_ext_setproblem: [1]
+  algo_method: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+
+- name: matmul_extapi_algo_method_uid_groupedgemm
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  M: [127, 129]
+  N: [129, 127]
+  K: [127, 129]
+  transA_transB: *transA_transB_range
+  grouped_gemm: [2]
+  use_ext_setproblem: [1]
+  algo_method: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+  gpu_arch_exclude: '11\d\d|12[^5]\d'
 
 - name: matmul_extapi_gemm
   category: pre_checkin

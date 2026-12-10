@@ -29,6 +29,7 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 * `HIPBLASLT_MATMUL_DESC_EXPERIMENTAL_RESERVED` (`0x40000000`) in `hipblasLtMatmulDescAttributes_t`. It is not an attribute, and `hipblasLtMatmulDescSetAttribute` rejects it. It reserves the range of experimental matmul attributes, so that in C++ they are valid values of the enum, which converting them to was undefined behavior before. The enum's size and underlying type are unchanged.
 * `hipblaslt_ext::getUidFromAlgo`, which returns the SolutionUID of an algo (0 when it has none, such as a JIT kernel or a kernel registered with `hipblasLtLocalKernelRegister`), and the `--Solution UID:` line that `hipblaslt-bench --print_kernel_info` prints for each solution.
 * `hipblaslt_ext::getAlgosFromUid`, which returns the algos of a list of SolutionUIDs, the inverse of `getUidFromAlgo`. A UID the library does not know has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`; the results for the UIDs that were found are still returned.
+* `hipblaslt-bench --algo_method uid --solution_uid <UID>`, which runs the solution with a given `0u` base62 SolutionUID, and `--solution_uid 0` to search every solution that has a UID, as `--solution_index -1` does. The bench warns when `--solution_uid` or `--solution_index` is given with an `--algo_method` that does not read it. `solution_uid` is also a field of the client YAML test data and takes the same text.
 
 ### Experimental
 

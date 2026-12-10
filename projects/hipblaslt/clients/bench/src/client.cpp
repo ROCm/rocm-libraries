@@ -30,6 +30,7 @@
 #include "hipblaslt_data.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include "hipblaslt_parse_data.hpp"
+#include "solution_uid.hpp"
 #include "utility.hpp"
 #include <algorithm>
 #include <cctype>
@@ -250,6 +251,7 @@ try
     int         api_method      = 0;
     std::string api_method_str  = "";
     std::string algo_method_str = "";
+    std::string solution_uid_str = "0";
 
     int         partitions_opt = 1;
     std::string split_dim_str  = "N";
@@ -529,11 +531,15 @@ try
 
         ("algo_method",
          value<std::string>(&algo_method_str)->default_value("heuristic"),
-         "Use different algorithm search API. Options: heuristic, all, index.")
+         "Use different algorithm search API. Options: heuristic, all, index, uid. With HIPBLASLT_TUNING_FILE set, all, index and uid use heuristic.")
 
         ("solution_index",
          value<int32_t>(&arg.solution_index)->default_value(-1),
-         "Used with --algo_method 2.  Specify solution index to use in benchmark.")
+         "Used with --algo_method index.  Specify solution index to use in benchmark.")
+
+        ("solution_uid",
+         value<std::string>(&solution_uid_str)->default_value("0"),
+         "Used with --algo_method uid.  Specify a 0u base62 solution UID to use in benchmark; 0 searches the solutions that have a UID.")
 
         ("requested_solution",
          value<int32_t>(&arg.requested_solution_num)->default_value(tuningEnv? -1 : 1),
@@ -909,10 +915,22 @@ try
     {
         arg.algo_method = tuningEnv ? 0 : 2;
     }
+    else if(algo_method_str.compare("uid") == 0)
+    {
+        arg.algo_method = tuningEnv ? 0 : 3;
+    }
     else
     {
         hipblaslt_cerr << "Invalid algo method: " << algo_method_str << std::endl;
         return 1;
+    }
+
+    for(const auto& [opt, method] :
+        {std::pair{"solution_index", "index"}, std::pair{"solution_uid", "uid"}})
+    {
+        if(vm.count(opt) && !vm[opt].defaulted() && algo_method_str != method)
+            hipblaslt_cerr << "warning: --" << opt << " is read only with --algo_method " << method
+                           << "; it is ignored with --algo_method " << algo_method_str << std::endl;
     }
 
     int max_gsu = 0;
@@ -1102,11 +1120,21 @@ try
     // single bench run
 
     // validate arguments
+    try
+    {
+        arg.solution_uid = hipblaslt_client::parse_solution_uid(solution_uid_str);
+    }
+    catch(const std::exception& error)
+    {
+        hipblaslt_cerr << "Invalid --solution_uid: " << error.what() << std::endl;
+        return 1;
+    }
+
     if(arg.algo_method == 1)
     {
         arg.requested_solution_num = HIPBLASLT_MAX_REQUESTED_SOLUTION_NUM;
     }
-    else if(arg.algo_method == 2)
+    else if(arg.algo_method == 2 || arg.algo_method == 3)
     {
         arg.requested_solution_num = 1;
     }

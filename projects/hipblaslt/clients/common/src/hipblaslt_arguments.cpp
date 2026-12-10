@@ -112,6 +112,7 @@ void Arguments::init()
 
     algo                   = 0;
     solution_index         = -1;
+    solution_uid           = 0;
     requested_solution_num = 1;
 
     a_type              = HIP_R_16F;
