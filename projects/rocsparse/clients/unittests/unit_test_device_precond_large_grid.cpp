@@ -319,7 +319,7 @@ namespace
                 (void)rocsparse_destroy_spmat_descr(mat);
         }
 
-        spmat_guard(const spmat_guard&)            = delete;
+        spmat_guard(const spmat_guard&) = delete;
         spmat_guard& operator=(const spmat_guard&) = delete;
     };
 
