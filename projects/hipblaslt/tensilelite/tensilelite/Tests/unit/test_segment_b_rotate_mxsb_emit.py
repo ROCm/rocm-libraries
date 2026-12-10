@@ -187,11 +187,11 @@ def test_tilespan_no_rotate_keeps_adjacent_pairing(asm_cache):
 
 
 def _mxsb_first_loads(asm, nV):
-    loads = re.findall(r"ds_load_b\d+ v\[vgprValuMXSB_X0_I0\+(\d+)[^\]]*\], v\[vgprLocalReadAddrMXSB\+(\d)[^\]]*\]"
+    loads = re.findall(r"ds_load_b\d+ v\[vgprValuMXSB_X0_I0(?:_P(\d+))?\+(\d+)[^\]]*\], v\[vgprLocalReadAddrMXSB\+(\d)[^\]]*\]"
                        r"(?: offset:(\d+))?", asm)
     first = {}
-    for dst, reg, off in loads:
-        first.setdefault(int(dst), (int(reg), int(off or 0)))
+    for part, dst, reg, off in loads:
+        first.setdefault(int(part or 0) * 64 + int(dst), (int(reg), int(off or 0)))
     keys = sorted(first)
     assert len(keys) == nV and len({keys[i + 1] - keys[i] for i in range(nV - 1)}) == 1
     return {v: first[k] for v, k in enumerate(keys)}
