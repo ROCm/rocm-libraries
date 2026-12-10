@@ -5,8 +5,9 @@
 
 Drives ``run_unified_attention_torch`` on ``rocke.runtime`` device arrays with an
 fp32 additive bias on both the 2D tiled (``backend="tiled"``) and 3D split-KV
-(``backend="3d"``) paths and checks max_abs against the FP64 numpy paged reference
-of
+(``backend="3d"``) paths and checks each output element, within the attention
+numeric tests' bounds (``_attention_tolerance``), against the FP64 numpy paged
+reference of
 ``softmax(softcap(Q @ K^T * scale) + bias, causal/window) @ V`` -- the bias is
 added after the softcap, as for ALiBi/QQ bias. The 2D lane covers both score
 paths: short prefill (16x16) and long prefill (max_seqlen_q > 256, multi- and
@@ -52,6 +53,7 @@ from dispatch.attention import AttentionRequest, attention_execution_candidates
 from dispatch.attention.common import AttentionMaskType
 from kernels import UnifiedAttentionProblem, run_unified_attention_torch
 from rocke.numeric import storage
+from rocke.numeric.compare import assert_within_tolerance, tolerance_excess
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.compiler_tools import require_hipcc
 from rocke.tests.gpu import current_device_arch, current_device_arch_in
@@ -64,6 +66,7 @@ from ._attention_paged_reference import (
     round_to_half,
 )
 from ._attention_tiled_launch import launch_unified
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._attention_unified_support import random_half
 
 
@@ -71,8 +74,6 @@ from ._attention_unified_support import random_half
 def gfx950():
     current_device_arch_in(("gfx950",), "the gfx950 additive-bias lane")
 
-
-_TOL = {"fp16": 2e-2, "bf16": 4e-2}
 
 _HEAD_SIZE = 128
 _BLOCK_SIZE = 16
@@ -350,21 +351,20 @@ def _check_case(
     feats = {"softcap": softcap, "sliding_window": sliding_window}
     ref = _reference(*ref_args, bias_full, **feats)
     ref_nobias = _reference(*ref_args, None, **feats)
-    tol = _TOL[dtype]
-    max_abs = float(np.abs(ref - out).max())
-    assert (
-        max_abs < tol
-    ), f"{case}/{dtype}/{bias_mode}/{heads}: max_abs={max_abs:.3e} >= {tol}"
+    tol = attention_tolerance(dtype)
+    assert_within_tolerance(
+        out, ref, tol, context=f"{case}/{dtype}/{bias_mode}/{heads}"
+    )
     # Guard against a silently ignored bias: the bias must move the output.
-    shift = float(np.abs(ref - ref_nobias).max())
-    assert shift > 10 * tol, f"bias too weak to be observable (shift={shift:.3e})"
+    shift = tolerance_excess(ref_nobias, ref, tol)
+    assert shift > 10, f"bias too weak to be observable (shift={shift:.3g} bounds)"
     if softcap > 0:
         # Guard the order: a kernel that put the bias inside the softcap would be
         # off by about ``gap``, so the gap must clear the tolerance with margin
         # for this case to catch the other order.
         wrong = _bias_inside_softcap_reference(*ref_args, bias_full, **feats)
-        gap = float(np.abs(ref - wrong).max())
-        assert gap > 3 * tol, f"softcap too weak to pin the order (gap={gap:.3e})"
+        gap = tolerance_excess(wrong, ref, tol)
+        assert gap > 3, f"softcap too weak to pin the order (gap={gap:.3g} bounds)"
 
 
 @pytest.mark.gpu
@@ -444,16 +444,17 @@ def _nan_lse(total_q, hq):
     return DeviceArray(np.full((total_q, hq, 1), np.nan, np.float32))
 
 
-def _check_lse(label, lse, ref_lse, tol):
+def _check_lse(label, lse, ref_lse):
     """The kernel's LSE ``[total_q, hq, 1]`` against the reference's
     ``[total_q, hq]``: no NaN, ``-inf`` on exactly the rows that see no key,
-    and within ``tol`` everywhere else."""
+    and within ``LSE_TOLERANCE`` everywhere else."""
     lse = lse[..., 0]
     assert not np.isnan(lse).any(), f"{label}: NaN in the LSE"
     empty = np.isneginf(ref_lse)
     assert np.array_equal(np.isneginf(lse), empty), f"{label}: -inf LSE rows differ"
-    lse_err = float(np.abs(lse[~empty] - ref_lse[~empty]).max())
-    assert lse_err < tol, f"{label}: LSE max_abs={lse_err:.3e} >= {tol}"
+    assert_within_tolerance(
+        lse[~empty], ref_lse[~empty], LSE_TOLERANCE, context=f"{label}: LSE"
+    )
 
 
 def _check_feature_case(
@@ -536,14 +537,13 @@ def _check_feature_case(
     ref_args = (q, k, v, block_table, seq_lens, scale)
     ref, ref_lse = _reference_with_lse(*ref_args, bias_full, **feats)
     ref_nobias = _reference(*ref_args, None, **feats)
-    tol = _TOL[dtype]
+    tol = attention_tolerance(dtype)
     label = f"{feature}/{path}/{dtype}/{bias_mode}/{heads}"
-    max_abs = float(np.abs(ref - out).max())
-    assert max_abs < tol, f"{label}: max_abs={max_abs:.3e} >= {tol}"
-    shift = float(np.abs(ref - ref_nobias).max())
-    assert shift > 10 * tol, f"{label}: bias too weak to observe (shift={shift:.3e})"
+    assert_within_tolerance(out, ref, tol, context=label)
+    shift = tolerance_excess(ref_nobias, ref, tol)
+    assert shift > 10, f"{label}: bias too weak to observe (shift={shift:.3g} bounds)"
     if lse is not None:
-        _check_lse(label, lse.read(), ref_lse, tol)
+        _check_lse(label, lse.read(), ref_lse)
 
 
 @pytest.mark.gpu
@@ -657,8 +657,9 @@ def test_neg_inf_bias_masks_rows_and_segments(gfx950, case, dtype):
     assert empty.any(), f"{label}: no fully masked row"
     assert not np.isnan(out).any(), f"{label}: NaN in the output"
     assert np.array_equal(out[empty], np.zeros_like(out[empty])), label
-    max_abs = float(np.abs(ref - out)[~empty].max())
-    assert max_abs < _TOL[dtype], f"{label}: max_abs={max_abs:.3e}"
+    assert_within_tolerance(
+        out[~empty], ref[~empty], attention_tolerance(dtype), context=label
+    )
     if segment is not None:
         # The masked segment is a whole one, yet the sequence's rows still see
         # keys elsewhere, so the reduce must drop that segment, not the rows.
@@ -667,7 +668,7 @@ def test_neg_inf_bias_masks_rows_and_segments(gfx950, case, dtype):
         rows = slice(start, start + seq_lens[seq][0])
         assert not empty[rows].any(), f"{label}: masked segment emptied a row"
     if lse is not None:
-        _check_lse(label, lse.read(), ref_lse, _TOL[dtype])
+        _check_lse(label, lse.read(), ref_lse)
 
 
 # Dispatcher lane: an AttentionRequest(use_attn_bias=True) pinned to a gfx950
@@ -736,11 +737,10 @@ def test_dispatched_attn_bias_matches_reference(gfx950, geometry, bias_shape):
     ref_args = (q, k, v, block_table, seq_lens, scale)
     ref = _reference(*ref_args, bias_full)
     got = decode_half(out.read(), dtype)
-    tol = _TOL[dtype]
-    max_abs = float(np.abs(ref - got).max())
-    assert max_abs < tol, f"{geometry}/{bias_shape}: max_abs={max_abs:.3e} >= {tol}"
-    shift = float(np.abs(ref - _reference(*ref_args, None)).max())
-    assert shift > 10 * tol, f"bias too weak to be observable (shift={shift:.3e})"
+    tol = attention_tolerance(dtype)
+    assert_within_tolerance(got, ref, tol, context=f"{geometry}/{bias_shape}")
+    shift = tolerance_excess(_reference(*ref_args, None), ref, tol)
+    assert shift > 10, f"bias too weak to be observable (shift={shift:.3g} bounds)"
 
 
 # Host-side argument validation. These raise before any compile or launch, so

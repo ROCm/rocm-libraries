@@ -4,14 +4,14 @@
 """Arch-neutral pieces of the dense-attention additive-bias tests.
 
 The numeric lanes (``test_attention_dense_bias_<arch>_gpu.py``) check one kernel family
-against the same float64 oracle, with the same inputs, bias shapes, band names,
-tolerances, bias memory layouts and launch through the shipped runner; this module holds them so an arch's lane
-adds only its spec factory and its cases. numpy only: no torch, no GPU, no kernel
-module at import, so the CPU lane can import it too
+against the same float64 oracle, with the same inputs, bias shapes, band names, bias
+memory layouts and launch through the shipped runner; this module holds them so an
+arch's lane adds only its spec factory and its cases. numpy only: no torch, no GPU, no
+kernel module at import, so the CPU lane can import it too
 (``test_attention_dense_bias_gfx942.py`` checks the oracle's sink handling here, on the
-host, before a GPU test relies on it). The launch imports ``rocke.runtime``, the
-arch's kernel module and the sibling ``_dense_numeric_gpu`` (device arrays) when called,
-not here; the kernel-constants check at the end imports ``pytest`` and the shared bias
+host, before a GPU test relies on it). The launch imports ``rocke.runtime``, the arch's
+kernel module and the sibling ``_dense_numeric_gpu`` (device arrays) when called, not
+here; the kernel-constants check at the end imports ``pytest`` and the shared bias
 helper when called, and reads the source of the kernel module it is given.
 
 Layout: dense inputs are ``q [B, Sq, Hq, D]`` and ``k``/``v [B, Skv, Hkv, D]``, the
@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
+from rocke.numeric.compare import assert_within_tolerance
 from rocke.numeric.storage import round_to
 from rocke.numeric.sdpa_reference import sdpa_reference
 
@@ -58,14 +59,6 @@ SHAPE_FOR_MASK = {
 # its row NaN (O and LSE), as in the reference.
 
 
-def tolerance(dtype: str) -> float:
-    """The dense numeric lane's ``max_abs`` tolerance: fp16 2e-2, bf16 4e-2. Outputs
-    are O(1) (unit-normal V averaged under a softmax), the scores' error is the
-    16-bit rounding of Q/K/V's products and the PV accumulation over at most a few
-    thousand keys."""
-    return {"fp16": 2e-2, "bf16": 4e-2}[dtype]
-
-
 def extents(mask: str, base: int = 512) -> tuple[int, int]:
     """``(Sq, Skv)`` for ``mask``: bottom-right runs Sq < Skv so its diagonal moves
     (a bottom-right band with Sq == Skv is plain causal)."""
@@ -93,7 +86,8 @@ def band_kwargs(mask: str) -> dict:
 def make_inputs(dtype, d, hq, hkv, batch, sq, skv, bias_shape, *, seed=0):
     """Seeded ``(q, k, v, bias)``: q/k/v unit-normal rounded to ``dtype`` (float32
     arrays), the fp32 bias ``2 * N(0, 1)`` of ``bias_shape`` (large enough that
-    leaving it out moves the output well past :func:`tolerance`)."""
+    leaving it out moves the output well past the attention output bound,
+    :func:`_attention_tolerance.attention_tolerance`)."""
     rng = np.random.default_rng(seed)
     q = round_to(rng.standard_normal((batch, sq, hq, d)), dtype)
     k = round_to(rng.standard_normal((batch, skv, hkv, d)), dtype)
@@ -148,17 +142,11 @@ def reference(q, k, v, scale, bias, mask, sinks=None):
     return o.transpose(0, 2, 1, 3), lse
 
 
-def max_abs(out, ref) -> float:
-    """Largest absolute difference, in float64."""
-    diff = np.asarray(out, np.float64) - np.asarray(ref, np.float64)
-    return float(np.abs(diff).max())
-
-
 def sink_logits(dtype: str, hq: int, *, seed: int = 11, shift: float = 0.0):
     """Per-head sink logits ``shift + N(0, 1)``, rounded to ``dtype`` (what the kernel
     reads). A shift of 0 keeps them O(1), small enough for a keyless row's LSE to equal
-    its sink within the tolerance; a bottom-right row sees so many keys that such sinks
-    barely move its output, so a test that must observe them shifts them up."""
+    its sink within ``LSE_TOLERANCE``; a bottom-right row sees so many keys that such
+    sinks barely move its output, so a test that must observe them shifts them up."""
     values = shift + np.random.default_rng(seed).standard_normal(hq)
     return round_to(values, dtype)
 
@@ -350,7 +338,7 @@ _NAN_ROWS = (10, 300, ROW_CLASS_DEAD_FROM + 20)
 def window_row_classes_inputs(dtype: str, *, d: int = 128, seed: int = 5):
     """``(q, k, v, bias)`` of the row-class launch (see above): batch 1, MHA, a full
     ``[1, Hq, Sq, Skv]`` bias. V has mean 1, so a row of zeros (the wrong answer for a
-    finfo.min row) fails by far more than the tolerance."""
+    finfo.min row) fails by far more than the output bound."""
     hq, sq, skv = ROW_CLASS_HQ, ROW_CLASS_SQ, ROW_CLASS_SKV
     q, k, v, bias = make_inputs(
         dtype, d, hq, hq, 1, sq, skv, (1, hq, sq, skv), seed=seed
@@ -375,8 +363,11 @@ def check_window_row_classes(out, lse, ref, ref_lse, *, sinks, dtype):
       sinks outweigh it), LSE finite and below -1e28 without sinks;
     * the NaN head: row 10 is NaN in O and LSE, no other row is (a NaN on a key the
       window removes is ignored, in a live row and in a keyless one);
-    * everything else matches the reference."""
-    tol = tolerance(dtype)
+    * everything else matches the reference, within the attention numeric tests'
+      bounds (``_attention_tolerance``, imported relatively when called, as
+      :func:`launch_dense_bias` imports its sibling)."""
+    from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
+
     dead = ROW_CLASS_DEAD_FROM
     batch, sq, hq, _ = out.shape
     expect_nan = np.zeros((batch, sq, hq), bool)
@@ -386,7 +377,9 @@ def check_window_row_classes(out, lse, ref, ref_lse, *, sinks, dtype):
     assert not (nan.any(-1) & ~expect_nan).any()
     assert np.abs(out[:, dead:]).max() == 0.0
     assert np.abs(out[:, :, 2]).max() == 0.0
-    assert np.abs(np.where(expect_nan[..., None], 0.0, out - ref)).max() < tol
+    assert_within_tolerance(
+        out[~expect_nan], ref[~expect_nan], attention_tolerance(dtype)
+    )
     if sinks is None:
         # The finfo.min head's live rows are not the zeros a masked row would give.
         assert np.abs(ref[:, :dead, 1]).mean() > 0.5
@@ -402,9 +395,7 @@ def check_window_row_classes(out, lse, ref, ref_lse, *, sinks, dtype):
         assert (got[:, :dead, 1] < -1e28).all()
     np.testing.assert_array_equal(np.isneginf(got)[~skip], np.isneginf(want)[~skip])
     finite = ~skip & np.isfinite(want)
-    with np.errstate(invalid="ignore"):  # -inf - -inf, in the rows `finite` leaves out
-        diff = np.abs(got - want)
-    assert diff[finite].max() < tol
+    assert_within_tolerance(got[finite], want[finite], LSE_TOLERANCE)
 
 
 # --------------------------------------------------------------------------- #

@@ -46,12 +46,14 @@ from dispatch.attention import (
     dispatch_attention,
 )
 from kernels.gfx950.attention_dense import run_attention_dense_torch
+from rocke.numeric.compare import tolerance_excess
 from rocke.numeric.sdpa_reference import sdpa_reference
 from rocke.numeric.storage import round_to
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.host_arrays import HostArray
 
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._dense_bias_common import (
     BIAS_SHAPES,
     MASKS,
@@ -61,14 +63,12 @@ from ._dense_bias_common import (
     bias_view_values,
     launch_dense_bias,
     make_inputs,
-    max_abs,
     misaligned_bias_view,
     padded_bias_view,
     reference,
     sink_logits,
-    tolerance,
 )
-from ._dense_numeric_gpu import filled, upload, values
+from ._dense_numeric_gpu import assert_close, filled, upload, values
 
 # Each distinct kernel compiles once per process (the runner's cache), so the tests
 # that pass the same kernel-selecting parameters share a CI shard and the kernel
@@ -186,9 +186,10 @@ def test_bias_shape_x_mask(bias_name, mask, tile, block_m):
     scale = 1.0 / math.sqrt(d)
     out, _ = _launch(spec, q, k, v, bias, scale)
     ref, _ = reference(q, k, v, scale, bias, mask)
-    assert max_abs(out, ref) < tolerance(dtype), (bias_name, mask)
+    assert_close(out, ref, attention_tolerance(dtype), f"{bias_name}/{mask}")
     plain, _ = reference(q, k, v, scale, None, mask)
-    assert max_abs(out, plain) > 5 * tolerance(dtype), (bias_name, mask)
+    moved = tolerance_excess(out, plain, attention_tolerance(dtype))
+    assert moved > 5, f"{bias_name}/{mask}: the bias moved it {moved:.3g} bounds"
 
 
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
@@ -208,7 +209,7 @@ def test_dtype_x_head_size(dtype, d, hq, hkv, mask, tile):
     scale = 1.0 / math.sqrt(d)
     out, _ = _launch(spec, q, k, v, bias, scale)
     ref, _ = reference(q, k, v, scale, bias, mask)
-    assert max_abs(out, ref) < tolerance(dtype), (dtype, d, mask)
+    assert_close(out, ref, attention_tolerance(dtype), f"{dtype}/{d}/{mask}")
 
 
 @pytest.mark.parametrize(
@@ -232,7 +233,7 @@ def test_ragged_lengths(mask, bias_name, tile):
     scale = 1.0 / math.sqrt(d)
     out, _ = _launch(spec, q, k, v, bias, scale)
     ref, _ = reference(q, k, v, scale, bias, mask)
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 def test_padded_bias_row_pitch(tile):
@@ -250,7 +251,7 @@ def test_padded_bias_row_pitch(tile):
     ref, _ = reference(
         q, k, v, scale, bias_view_values(view, (batch, hq, sq, skv)), "top_left"
     )
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 @pytest.mark.parametrize("d", [64, 128])
@@ -270,7 +271,7 @@ def test_misaligned_bias_view(mask, d, tile):
     ref, _ = reference(
         q, k, v, scale, bias_view_values(view, (batch, hq, sq, skv)), mask
     )
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -319,7 +320,10 @@ def test_rows_are_independent_of_the_other_rows_of_their_wave(d, mask, lse):
     np.testing.assert_array_equal(out[:, : sq - 1], base[:, : sq - 1])
     if lse:
         np.testing.assert_array_equal(out_lse[..., : sq - 1], base_lse[..., : sq - 1])
-    assert max_abs(out[:, sq - 1], base[:, sq - 1]) > 5 * tolerance(dtype)
+    assert (
+        tolerance_excess(out[:, sq - 1], base[:, sq - 1], attention_tolerance(dtype))
+        > 5
+    )
 
 
 def test_minus_inf_entries_mask_keys(tile):
@@ -334,7 +338,7 @@ def test_minus_inf_entries_mask_keys(tile):
     scale = 1.0 / math.sqrt(d)
     out, _ = _launch(spec, q, k, v, bias, scale)
     ref, _ = reference(q, k, v, scale, bias, "none")
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 @pytest.mark.parametrize("mask", ["none", "top_left"])
@@ -357,7 +361,7 @@ def test_bias_below_the_mask_sentinel(mask, tile):
     ref, _ = reference(q, k, v, scale, bias, mask)
     assert np.isfinite(out).all()
     assert np.abs(ref[:, :4]).mean() > 0.5  # the rows under test are not zero
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 def test_a_finfo_min_mask_matches_the_reference(tile):
@@ -374,7 +378,7 @@ def test_a_finfo_min_mask_matches_the_reference(tile):
     out, _ = _launch(spec, q, k, v, bias, scale)
     ref, _ = reference(q, k, v, scale, bias, "none")
     assert not np.isnan(out).any()
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -398,11 +402,11 @@ def test_a_row_of_finfo_min_biases_is_the_uniform_softmax(mask, lse, tile):
     ref, ref_lse = reference(q, k, v, scale, bias, mask)
     assert np.isfinite(out).all()
     assert np.abs(ref[:, :, 1]).mean() > 0.5
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if lse:
         assert np.isfinite(got_lse).all() and (got_lse[:, 1] < -1e28).all()
         other = [0, 2, 3]
-        assert max_abs(got_lse[:, other], ref_lse[:, other]) < tolerance(dtype)
+        assert_close(got_lse[:, other], ref_lse[:, other], LSE_TOLERANCE)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -431,11 +435,11 @@ def test_finfo_min_rows_are_the_uniform_softmax(mask, lse, tile):
     ref, ref_lse = reference(q, k, v, scale, bias, mask)
     assert np.isfinite(out).all()
     assert np.abs(ref[:, :, 1:3]).mean() > 0.5  # the rows under test are not zero
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if lse:
         assert np.isfinite(got_lse[:, 1:3]).all()
         assert (got_lse[:, 1] < -1e28).all()
-        assert max_abs(got_lse[:, [0, 3]], ref_lse[:, [0, 3]]) < tolerance(dtype)
+        assert_close(got_lse[:, [0, 3]], ref_lse[:, [0, 3]], LSE_TOLERANCE)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -462,10 +466,10 @@ def test_rows_with_no_live_key_store_zero(lse, tile):
     ref, ref_lse = reference(q, k, v, scale, bias, "top_left")
     assert np.isfinite(out).all()
     assert np.abs(out[:, :64]).max() == 0.0
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if lse:
         assert np.isneginf(got_lse[:, :, :64]).all()
-        assert max_abs(got_lse[:, :, 64:], ref_lse[:, :, 64:]) < tolerance(dtype)
+        assert_close(got_lse[:, :, 64:], ref_lse[:, :, 64:], LSE_TOLERANCE)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -483,10 +487,10 @@ def test_a_head_of_minus_inf_biases_outputs_zero(lse, tile):
     out, got_lse = _launch(spec, q, k, v, bias, scale)
     ref, ref_lse = reference(q, k, v, scale, bias, "none")
     assert np.abs(out[:, :, 1]).max() == 0.0
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if lse:
         assert np.isneginf(got_lse[:, 1]).all()
-        assert max_abs(got_lse[:, [0, 2, 3]], ref_lse[:, [0, 2, 3]]) < tolerance(dtype)
+        assert_close(got_lse[:, [0, 2, 3]], ref_lse[:, [0, 2, 3]], LSE_TOLERANCE)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -517,12 +521,12 @@ def test_a_nan_bias_makes_its_row_nan(mask, lse, tile):
     np.testing.assert_array_equal(nan_out.all(-1), expect_nan)
     assert not (nan_out.any(-1) & ~expect_nan).any()
     live = ~expect_nan
-    assert np.abs(out - ref).max(-1)[live].max() < tolerance(dtype)
+    assert_close(out[live], ref[live], attention_tolerance(dtype))
     if lse:
         got = got_lse.transpose(0, 2, 1)  # [B, Sq, Hq]
         np.testing.assert_array_equal(np.isnan(got), expect_nan)
-        diff = np.abs(got - ref_lse.transpose(0, 2, 1))
-        assert diff[live].max() < tolerance(dtype)
+        want = ref_lse.transpose(0, 2, 1)
+        assert_close(got[live], want[live], LSE_TOLERANCE)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -555,10 +559,10 @@ def test_window_rows_past_the_keys(lse, tile):
     ref, ref_lse = reference(q, k, v, scale, bias, "window")
     dead = skv + WINDOW - 1
     assert np.abs(out[:, dead:]).max() == 0.0
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if lse:
         assert np.isneginf(got_lse[:, :, dead:]).all()
-        assert max_abs(got_lse[:, :, :dead], ref_lse[:, :, :dead]) < tolerance(dtype)
+        assert_close(got_lse[:, :, :dead], ref_lse[:, :, :dead], LSE_TOLERANCE)
 
 
 # (dtype, Hkv, mask, LSE, query lengths, key lengths, bias shape) of the varlen cases.
@@ -695,13 +699,13 @@ def test_varlen(dtype, hkv, mask, lse, q_lens, kv_lens, bias_name, tile):
         kv_offsets=kv_off,
         **band_kwargs(mask),
     )
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if mask == "window":
         for s, kv_len in enumerate(kv_lens):
             dead = q_off[s] + kv_len + WINDOW - 1
             assert np.abs(out[dead : q_off[s + 1]]).max() == 0.0, s
     if lse:
-        assert max_abs(got_lse, ref_lse) < tolerance(dtype)
+        assert_close(got_lse, ref_lse, LSE_TOLERANCE)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -741,7 +745,7 @@ def test_varlen_finfo_min_rows(mask, lse):
         **band_kwargs(mask),
     )
     assert np.isfinite(out).all()
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
     if mask == "window":
         for s, kv_len in enumerate(kv_lens):
             dead = q_off[s] + kv_len + WINDOW - 1
@@ -766,8 +770,8 @@ def test_lse_includes_the_bias(mask, tile):
     scale = 1.0 / math.sqrt(d)
     out, got_lse = _launch(spec, q, k, v, bias, scale)
     ref, ref_lse = reference(q, k, v, scale, bias, mask)
-    assert max_abs(out, ref) < tolerance(dtype), mask
-    assert max_abs(got_lse, ref_lse) < tolerance(dtype), mask
+    assert_close(out, ref, attention_tolerance(dtype), mask)
+    assert_close(got_lse, ref_lse, LSE_TOLERANCE, mask)
 
 
 def test_sinks_with_bias(tile):
@@ -791,7 +795,7 @@ def test_sinks_with_bias(tile):
     scale = 1.0 / math.sqrt(d)
     out, _ = _launch(spec, q, k, v, bias, scale, sinks=sinks)
     ref, _ = reference(q, k, v, scale, bias, "top_left", sinks)
-    assert max_abs(out, ref) < tolerance(dtype)
+    assert_close(out, ref, attention_tolerance(dtype))
 
 
 def test_an_lse_buffer_overlapping_the_bias_is_refused(tile):
@@ -900,7 +904,7 @@ def test_dispatcher_binding_passes_the_bias(tile):
         result.bind_torch(tensors, scale=scale).launch()
     result.bind_torch({**tensors, "attn_bias": DeviceArray(bias)}, scale=scale).launch()
     ref, _ = reference(q, k, v, scale, bias, "top_left")
-    assert max_abs(values(out), ref) < tolerance(dtype)
+    assert_close(values(out), ref, attention_tolerance(dtype))
 
 
 def test_runtime_shape_bias_kernel_serves_another_shape(tile):
@@ -918,4 +922,4 @@ def test_runtime_shape_bias_kernel_serves_another_shape(tile):
         scale = 1.0 / math.sqrt(d)
         out, _ = _launch(spec, q, k, v, bias, scale)
         ref, _ = reference(q, k, v, scale, bias, "top_left")
-        assert max_abs(out, ref) < tolerance(dtype), (batch, seq)
+        assert_close(out, ref, attention_tolerance(dtype), f"{batch}/{seq}")
