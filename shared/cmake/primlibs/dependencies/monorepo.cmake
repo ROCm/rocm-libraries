@@ -252,9 +252,13 @@ macro(fetch_monorepo_dep_impl)
       CALL "configure_${arg_fetch_PACKAGE}" "${dep_source_dir}"
     )
 
-    restore_variable(BUILD_TEST)
-    restore_variable(BUILD_EXAMPLE)
+    restore_variable(BUILD_ADDRESS_SANITIZER)
     restore_variable(BUILD_BENCHMARK)
+    restore_variable(BUILD_DOCS)
+    restore_variable(BUILD_EXAMPLE)
+    restore_variable(BUILD_FORTRAN_WRAPPER)
+    restore_variable(BUILD_TEST)
+    restore_variable(CODE_COVERAGE)
     restore_variable(ROCM_DISABLE_CHECKS)
   else()
     message(FATAL_ERROR
