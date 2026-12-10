@@ -3865,6 +3865,9 @@ struct TensileDataGemm
     // Recent launch-time re-selections of an adaptive heuristic algo.
     AdaptiveReselectionMemo adaptiveReselections;
 
+    // Whether problem was built from a k1TnAsNtCandidate and so may run in either form.
+    bool k1EitherForm = false;
+
 #ifndef HIPBLASLT_USE_ROCROLLER
     // The RocblasltContractionProblem this object was last created or set
     // from. useRocRoller() and the rocRoller-off selector read it; the Tensile
@@ -3900,10 +3903,81 @@ inline bool isCustomKernelForPointerArray(TensileLite::ContractionProblemGemm co
 
 namespace
 {
-    void updateTensileData(const RocblasltContractionProblem& prob, TensileDataGemm& data)
+    // At k == 1, TN with lda == ldb == 1 addresses the same bytes as NT with lda == m and
+    // ldb == n, since only k = 0 exists. gfx1250's NT kernels load that K far faster than its
+    // TN ones do.
+    bool k1TnAsNtCandidate(const RocblasltContractionProblem& prob)
+    {
+        using SF        = RocblasltContractionProblem::ScalingFormat;
+        auto plainScale = [](SF f) { return f == SF::None || f == SF::Scalar; };
+        return prob.k == 1 && prob.m != 0 && prob.n != 0 && prob.trans_a == HIPBLAS_OP_T
+               && prob.trans_b == HIPBLAS_OP_N && prob.col_stride_a == 1 && prob.col_stride_b == 1
+               && !prob.swizzleA && !prob.swizzleB && !prob.gradient && prob.int4EncodingA == 0
+               && plainScale(prob.scaleAType) && plainScale(prob.scaleBType) && !prob.dPeer
+               && !prob.fused_epilogue && !prob.fused_prologue
+               && rocblaslt_internal_get_arch_name().find("gfx1250") != std::string::npos;
+    }
+
+    // Puts a problem built from a k1TnAsNtCandidate in its NT form when nt, else in its TN
+    // form. Only the A and B layouts change.
+    void k1SetForm(TensileLite::ContractionProblemGemm& problem, bool nt)
+    {
+        if(problem.transA() != nt)
+            return;
+        for(int t : {TensileLite::ContractionProblemGemm::TENSOR::A,
+                     TensileLite::ContractionProblemGemm::TENSOR::B})
+        {
+            const auto old = problem.tensor(t);
+            const auto s   = old.sizes();
+            problem.resetTensor(t,
+                                old.dataType(),
+                                {s[1], s[0], s[2]},
+                                {old.strides()[0], nt ? s[1] : 1, old.strides()[2]});
+        }
+        auto freeIndex  = problem.freeIndices();
+        auto boundIndex = problem.boundIndices();
+        freeIndex[0].i = freeIndex[1].i = nt ? 0 : 1;
+        boundIndex[0].a = boundIndex[0].b = nt ? 1 : 0;
+        // updateProblem derives the restriction from beta(), which for complex types is |beta|.
+        const auto betaRestriction = problem.betaRestriction();
+        problem.updateProblem(
+            freeIndex, problem.batchIndices(), boundIndex, problem.beta(), problem.workspaceSize());
+        problem.setBetaRestriction(betaRestriction);
+    }
+
+    // For a problem that may run in either form, puts it in the form solutionIndex solves or,
+    // with no index, in its NT form when the library has a solution for that, else in TN.
+    void k1ChooseForm(TensileDataGemm& data, std::optional<int> solutionIndex = std::nullopt)
+    {
+        if(!data.k1EitherForm)
+            return;
+        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                               library;
+        std::shared_ptr<TensileLite::Hardware> hardware;
+        static_cast<void>(get_library_and_adapter(&library, nullptr, &hardware));
+        if(!library || !hardware)
+            return;
+        if(solutionIndex)
+        {
+            auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
+            k1SetForm(data.problem,
+                      solution && !solution->problemType.transA && solution->problemType.transB);
+            return;
+        }
+        k1SetForm(data.problem, true);
+        if(library->findTopSolutions(data.problem, *hardware, 1).empty())
+            k1SetForm(data.problem, false);
+    }
+
+    // solutionIndex, if given, is the solution the problem is then checked or launched with.
+    void updateTensileData(const RocblasltContractionProblem& prob,
+                           TensileDataGemm&                   data,
+                           std::optional<int>                 solutionIndex = std::nullopt)
     {
         updateTensileProblem(prob, data.problem);
-        data.mxScaleNeed = rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType);
+        data.mxScaleNeed  = rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType);
+        data.k1EitherForm = k1TnAsNtCandidate(prob);
+        k1ChooseForm(data, solutionIndex);
     }
 
     // Puts back everything updateTensileData writes, on every exit.
@@ -3914,13 +3988,15 @@ namespace
             : m_data(data)
             , m_problem(data.problem)
             , m_mxScaleNeed(data.mxScaleNeed)
+            , m_k1EitherForm(data.k1EitherForm)
         {
         }
 
         ~TensileDataRestore()
         {
-            m_data.problem     = std::move(m_problem);
-            m_data.mxScaleNeed = m_mxScaleNeed;
+            m_data.problem      = std::move(m_problem);
+            m_data.mxScaleNeed  = m_mxScaleNeed;
+            m_data.k1EitherForm = m_k1EitherForm;
         }
 
         TensileDataRestore(const TensileDataRestore&)            = delete;
@@ -3930,6 +4006,7 @@ namespace
         TensileDataGemm&                    m_data;
         TensileLite::ContractionProblemGemm m_problem;
         rocblaslt_mx_scale_need             m_mxScaleNeed;
+        bool                                m_k1EitherForm;
     };
 
     // One kernel runs every group, so it must suit all of their scale types.
@@ -6680,7 +6757,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             }
             algo = &heuristicResult.algo;
         }
-        updateTensileData(prob, *data);
+        updateTensileData(prob, *data, *(int*)algo->data);
 
         // The solution at the index looked up last, so an index that re-selection
         // and tuning leave alone is looked up once. knownOwner holds it only
@@ -7090,6 +7167,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             launchIndex = servedIndex >= 0 ? servedIndex : tunedIndex;
         if(launchIndex >= 0)
             solutionIndex = &launchIndex;
+        k1ChooseForm(*data, *solutionIndex);
 
         if(data->mxScaleNeed != rocblaslt_mx_scale_need::Any)
         {
@@ -7392,6 +7470,7 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             data.inputs         = GetTensileInputs(problem);
             data.enableEpilogue = problem.epilogue == ROCBLASLT_EPILOGUE_DEFAULT ? false : true;
             data.mxScaleNeed = rocblaslt_mx_scale_need_for(problem.scaleAType, problem.scaleBType);
+            data.k1EitherForm   = k1TnAsNtCandidate(problem);
 #ifndef HIPBLASLT_USE_ROCROLLER
             storeSelectionProblem(data, problem);
 #endif
@@ -7548,6 +7627,7 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
         {
             std::shared_ptr<TensileDataGemm> data
                 = std::static_pointer_cast<TensileDataGemm>(gemmData);
+            k1ChooseForm(*data, *solutionIndex);
 
             auto solution = library->getSolutionByIndex(data->problem, *hardware, *solutionIndex);
             if(!solution)
@@ -9632,7 +9712,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle             handle,
         return isRocRollerSolutionSupported(handle, prob, algo, workspaceSizeInBytes);
 #endif
     std::shared_ptr<TensileDataGemm> data = std::static_pointer_cast<TensileDataGemm>(gemmData);
-    updateTensileData(prob, *data);
+    updateTensileData(prob, *data, *(int*)algo->data);
     rocblaslt::RocTuningV2* tuning = nullptr;
     return isSolutionSupported(handle,
                                data->problem,
@@ -9681,7 +9761,7 @@ rocblaslt_status isSolutionSupportedInPlace(rocblaslt_handle                   h
 #endif
 
     std::shared_ptr<TensileDataGemm> data = std::static_pointer_cast<TensileDataGemm>(gemmData);
-    updateTensileData(prob, *data);
+    updateTensileData(prob, *data, *(int*)algo->data);
 
     // All that the check below sets on the problem.
     const auto params    = data->problem.getParams();
@@ -9766,6 +9846,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle              handle,
         auto data = std::static_pointer_cast<TensileDataGemm>(gemmData);
         if(!data)
             return rocblaslt_status_invalid_pointer;
+        k1ChooseForm(*data, *(int*)algo.data);
 
         auto checkSupportForTypeTag = [&](auto tag) -> rocblaslt_status {
             using T = std::remove_pointer_t<decltype(tag)>;
@@ -9883,6 +9964,7 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
                                                        layoutRuledOut);
 #endif
         data->problem.setWorkspaceSize(workspaceBytes);
+        k1ChooseForm(*data);
         bool ruledOut  = false;
         auto solutions = getSolutions(data->inputs,
                                       library,
