@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -216,7 +215,7 @@ constexpr std::array<std::string_view, 39> IMPLICIT_GEMM_KERNARG_NAMES{"p_N",
 using ImplicitGemmKernargs = std::array<int32_t, IMPLICIT_GEMM_KERNARG_NAMES.size()>;
 
 /// The problem the implicit-GEMM kernels run @p p as: its width folded into the channels
-/// when it folds. Mirrors width_fold / fold_width (kernels/common/conv_implicit_gemm_dgrad.py)
+/// when it folds (conv_aot::widthFoldedProblem, shared with the dgrad engine). Mirrors width_fold / fold_width (kernels/common/conv_implicit_gemm_dgrad.py)
 /// as dispatch/grouped_convolution.py's _gemm_problem applies them to a forward pass: f
 /// adjacent W positions become f * C channels, X / f taps, stride sW / f, padding pW / f and
 /// width Wi / f, with f the largest value dividing X, sW, Wi and pW on an ungrouped problem
@@ -226,22 +225,7 @@ using ImplicitGemmKernargs = std::array<int32_t, IMPLICIT_GEMM_KERNARG_NAMES.siz
 /// this problem; the direct kernels read the problem itself.
 inline Problem implicitGemmLaunchProblem(const Problem& p)
 {
-    if(p.groups != 1 || p.dilationW != 1)
-    {
-        return p;
-    }
-    const auto f = std::gcd(std::gcd(p.x, p.strideW), std::gcd(p.wi, p.padW));
-    if(f <= 1)
-    {
-        return p;
-    }
-    Problem folded = p;
-    folded.wi = p.wi / f;
-    folded.c = p.c * f;
-    folded.x = p.x / f;
-    folded.strideW = p.strideW / f;
-    folded.padW = p.padW / f;
-    return folded;
+    return conv_aot::widthFoldedProblem(p);
 }
 
 /// The values for IMPLICIT_GEMM_KERNARG_NAMES. Mirrors ConvArgs.to_launch_values in

@@ -8,12 +8,13 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <string_view>
 
 /// @file ConvAotGeometryCommon.hpp
 /// What the conv AOT engines (gfx950 and gfx1250) share, whatever their direction: launch geometry,
-/// ceiling and magic-number division, the tensor-size and buffer-overlap checks, the
+/// ceiling and magic-number division, the width fold, the tensor-size and buffer-overlap checks, the
 /// windowed depthwise kernel's limits and the forward direct kernels' argument block.
 /// Pure helpers with no dependency on one engine's problem shape; each engine's geometry
 /// header (ConvDgradAotGeometry.hpp, Gfx950ConvFwdGeometry.hpp) brings them into its own namespace.
@@ -83,6 +84,41 @@ inline std::optional<int64_t> wideProduct(std::initializer_list<int64_t> factors
         product *= factor;
     }
     return product;
+}
+
+/// width_fold (kernels/common/conv_implicit_gemm_dgrad.py): the largest f fold_width can
+/// fold @p p's width by (1: none) -- f divides the filter width, the W stride, the input
+/// width and the W padding, on an ungrouped problem without W dilation. @p P is an engine's
+/// 2-D problem (x, strideW, wi, padW, c, groups, dilationW).
+template <typename P>
+int64_t widthFold(const P& p)
+{
+    if(p.groups != 1 || p.dilationW != 1)
+    {
+        return 1;
+    }
+    return std::gcd(std::gcd(p.x, p.strideW), std::gcd(p.wi, p.padW));
+}
+
+/// fold_width: @p p with its width folded into the channels by widthFold(p), the problem the
+/// implicit-GEMM kernels of every direction run -- f adjacent W positions become f * C
+/// channels, X / f taps, stride sW / f, padding pW / f and width Wi / f (the same bytes in
+/// all three tensors; Ho, Wo and the GEMM are unchanged). @p p itself when it does not fold.
+template <typename P>
+P widthFoldedProblem(const P& p)
+{
+    const auto f = conv_aot::widthFold(p); // Qualified: no ADL detour through an engine wrapper.
+    if(f <= 1)
+    {
+        return p;
+    }
+    P folded = p;
+    folded.wi = p.wi / f;
+    folded.c = p.c * f;
+    folded.x = p.x / f;
+    folded.strideW = p.strideW / f;
+    folded.padW = p.padW / f;
+    return folded;
 }
 
 /// The compiled pointer arguments are noalias. Check complete storage ranges, including
