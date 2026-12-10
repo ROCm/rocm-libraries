@@ -4,8 +4,8 @@
  * library/cpp/bindings/rocke_library_engine_gfx950_gdn_decode.cpp --
  * pybind11 bindings for the gfx950 GDN & KDA single-token decode kernel
  * family. Mirrors library/kernels/gfx950/gdn_decode.py, including strict
- * bool (bool_flag_reason / PyBool_Check), strict integer (PyLong_CheckExact),
- * strict real, and strict str (PyUnicode_CheckExact) trust boundaries.
+ * bool (bool_flag_reason / PyBool_Check), numbers.Integral, numbers.Real,
+ * and strict str (PyUnicode_CheckExact) trust boundaries.
  *
  * register_gfx950_gdn_decode(m) adds:
  *   gfx950_gdn_decode_{lower_llvm,serialize_ir,verify}
@@ -69,16 +69,40 @@ bool read_strict_bool(const std::string& arch, const char* key, py::handle v)
     return v.ptr() == Py_True;
 }
 
-// Strict int check matching _field_type_error + PyLong_CheckExact (rejects bool, float, str, None).
+// Strict int check matching _field_type_error (non-bool numbers.Integral).
+// Accepts int, IntEnum, numpy.int32/int64, etc.; rejects bool, float, str, None, overflow.
 int read_strict_int(const std::string& arch, const char* key, py::handle v)
 {
-    if(!PyLong_CheckExact(v.ptr()) || PyBool_Check(v.ptr()))
+    if(PyBool_Check(v.ptr()))
     {
         throw py::value_error(invalid_prefix(arch) + key + " must be an integer, got "
                               + py_repr_str(v));
     }
+    py::object long_obj;
+    PyObject* long_ptr = nullptr;
+    if(PyLong_CheckExact(v.ptr()))
+    {
+        long_ptr = v.ptr();
+    }
+    else
+    {
+        py::object integral_abc = py::module_::import("numbers").attr("Integral");
+        const int is_inst = PyObject_IsInstance(v.ptr(), integral_abc.ptr());
+        if(is_inst < 0)
+            throw py::error_already_set();
+        if(is_inst == 0)
+        {
+            throw py::value_error(invalid_prefix(arch) + key + " must be an integer, got "
+                                  + py_repr_str(v));
+        }
+        PyObject* indexed = PyNumber_Index(v.ptr());
+        if(!indexed)
+            throw py::error_already_set();
+        long_obj = py::reinterpret_steal<py::object>(indexed);
+        long_ptr = long_obj.ptr();
+    }
     int overflow = 0;
-    const long long val = PyLong_AsLongLongAndOverflow(v.ptr(), &overflow);
+    const long long val = PyLong_AsLongLongAndOverflow(long_ptr, &overflow);
     if(overflow != 0 || (val == -1 && PyErr_Occurred()))
     {
         PyErr_Clear();
@@ -93,7 +117,8 @@ int read_strict_int(const std::string& arch, const char* key, py::handle v)
     return static_cast<int>(val);
 }
 
-// Strict real number check matching _field_type_error (rejects bool, str, None).
+// Strict real number check matching _field_type_error (non-bool numbers.Real).
+// Accepts float, int, numpy.float64, fractions.Fraction, etc.; rejects bool, str, complex, None.
 double read_strict_real(const std::string& arch, const char* key, py::handle v)
 {
     if(PyBool_Check(v.ptr()))
@@ -101,10 +126,24 @@ double read_strict_real(const std::string& arch, const char* key, py::handle v)
         throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
                               + py_repr_str(v));
     }
-    if(PyFloat_Check(v.ptr()) || PyLong_CheckExact(v.ptr()))
-        return v.cast<double>();
-    throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
-                          + py_repr_str(v));
+    if(PyFloat_CheckExact(v.ptr()))
+        return PyFloat_AS_DOUBLE(v.ptr());
+    if(!PyLong_CheckExact(v.ptr()))
+    {
+        py::object real_abc = py::module_::import("numbers").attr("Real");
+        const int is_inst = PyObject_IsInstance(v.ptr(), real_abc.ptr());
+        if(is_inst < 0)
+            throw py::error_already_set();
+        if(is_inst == 0)
+        {
+            throw py::value_error(invalid_prefix(arch) + key + " must be a real number, got "
+                                  + py_repr_str(v));
+        }
+    }
+    const double val = PyFloat_AsDouble(v.ptr());
+    if(val == -1.0 && PyErr_Occurred())
+        throw py::error_already_set();
+    return val;
 }
 
 py::object read_str(const char* key, py::handle v, const char*& out, bool require_exact = false)
