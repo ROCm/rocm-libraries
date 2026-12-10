@@ -61,7 +61,9 @@ from kernels.common.attention_bwd_plan import REASON_CODES, AttnBwdRequest  # no
 BUNDLES = _HKP.parent / "integration-tests" / "integration-test-bundles"
 GENERATOR = "general_bwd_corpus.py"
 BASE_SEED = 20261105
-CU_COUNTS = (304, 256, 80, 38, 32)
+# The device sizes a mutated case may claim: each engine arch's full CU count, then
+# smaller parts (80) and one XCD of each arch (38 on gfx942, 32 on gfx950).
+CU_COUNTS = (*FULL_CUS.values(), 80, 38, 32)
 DEFAULT_MAX_BYTES = 6 * 1024 * 1024
 DETAIL_CHARS = 160
 # mutated candidates the subset is selected from

@@ -52,7 +52,6 @@ NAMESPACE = "hip_kernel_provider::kernel_ingestor_engine::integration::general_b
 BUNDLE = (
     _HKP / "src/engines/kernel_ingestor_engine/descriptors/rocKE/attention_general_bwd"
 )
-# Full compute-unit count of the device each arch's suite runs on.
 # Batch sizes the row search tries on each candidate shape (the fill bucket follows B).
 BATCHES = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128)
 # Shapes above this many multiply-adds per GEMM are not searched.
