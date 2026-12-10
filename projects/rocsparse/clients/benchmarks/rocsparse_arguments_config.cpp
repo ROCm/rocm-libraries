@@ -130,8 +130,9 @@ rocsparse_arguments_config::rocsparse_arguments_config()
         this->batch_count_B                       = static_cast<rocsparse_int>(0);
         this->batch_count_C                       = static_cast<rocsparse_int>(0);
         this->batch_stride                        = static_cast<rocsparse_int>(0);
-        this->ld_multiplier_B                     = static_cast<rocsparse_int>(2);
-        this->ld_multiplier_C                     = static_cast<rocsparse_int>(2);
+        this->ld_multiplier_A                     = static_cast<rocsparse_int>(1);
+        this->ld_multiplier_B                     = static_cast<rocsparse_int>(1);
+        this->ld_multiplier_C                     = static_cast<rocsparse_int>(1);
         this->algo                                = static_cast<uint32_t>(0);
         this->numericboost                        = static_cast<int>(0);
         this->boosttol                            = static_cast<double>(0);
@@ -435,6 +436,18 @@ void rocsparse_arguments_config::set_description(options_description& desc)
     ("batch_stride",
      value<rocsparse_int>(&this->batch_stride)->default_value(128),
      "Indicates the batch stride for batched routines.")
+
+    ("ld_multiplier_A",
+     value<rocsparse_int>(&this->ld_multiplier_A)->default_value(1),
+     "Indicates the leading dimension of the dense A matrix as a multiple of its minimal leading dimension (default = 1, packed).")
+
+    ("ld_multiplier_B",
+     value<rocsparse_int>(&this->ld_multiplier_B)->default_value(1),
+     "Indicates the leading dimension of the dense B matrix as a multiple of its minimal leading dimension (default = 1, packed).")
+
+    ("ld_multiplier_C",
+     value<rocsparse_int>(&this->ld_multiplier_C)->default_value(1),
+     "Indicates the leading dimension of the dense C matrix as a multiple of its minimal leading dimension (default = 1, packed).")
 
     ("pad_A",
      value<int64_t>(&this->pad_A)->default_value(0),
