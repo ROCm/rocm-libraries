@@ -4,12 +4,13 @@
 # Multi-Arch Nightly CI for rocm-libraries
 #
 # This workflow runs TheRock's multi-arch CI pipeline on a nightly schedule.
-# It builds and tests for gfx94X, gfx950, gfx90a, gfx120X (Linux) and gfx1151
-# (Windows), and additionally build-only validates gfx125X (CDNA5/gfx1250) on
-# Linux since no test hardware exists for that family yet (see
-# amdgpu_family_matrix.py in TheRock, family key "gfx125x": test-runs-on is
-# empty everywhere). gfx950, gfx90a and gfx120X run only the math libraries,
-# at the standard tier: the coverage math-ci's precheckin gives them.
+# It builds and tests for gfx94X, gfx950, gfx120X (Linux) and gfx1151 (Windows),
+# and additionally build-only validates gfx125X (CDNA5/gfx1250) on Linux since
+# no test hardware exists for that family yet (see amdgpu_family_matrix.py in
+# TheRock, family key "gfx125x": test-runs-on is empty everywhere). gfx950 and
+# gfx120X run only the math libraries, at the standard tier: the coverage
+# math-ci's precheckin gives them. gfx90a is left out because TheRock reserves
+# its gfx90a runners for host-ASAN.
 #
 # For manual triggering with custom GPU families, use therock-multi-arch-ci.yml.
 
@@ -39,12 +40,12 @@ jobs:
     uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@6556692441938aa778423281e998f54c116b38cd # 2026-12-04
     with:
       build_variant: "release"
-      # Limit GPU families for nightly CI: gfx94X, gfx950, gfx90a, gfx120X (Linux) and
+      # Limit GPU families for nightly CI: gfx94X, gfx950, gfx120X (Linux) and
       # gfx1151 (Windows).
       # gfx125X (CDNA5/gfx1250) is included build-only on Linux: no test hardware
       # exists for it yet, but this still catches build breaks in math-libs/stinkytofu
       # gfx1250 codegen ahead of hardware becoming available.
-      linux_amdgpu_families: 'gfx94X,gfx950,gfx125X,gfx90a,gfx120X'
+      linux_amdgpu_families: 'gfx94X,gfx950,gfx125X,gfx120X'
       windows_amdgpu_families: 'gfx1151'
       pr_labels: ''
       prebuilt_stages: ''
@@ -70,12 +71,6 @@ jobs:
             "gfx950": {
               "linux": {
                 "tests_on_trigger": ["nightly"],
-                "test_type_for_family": "standard",
-                "test_labels_for_family": ["test:rocblas", "test:hipblas", "test:hipblaslt", "test:hipsparselt", "test:rocsparse", "test:hipsparse", "test:rocsolver", "test:hipsolver", "test:rocfft", "test:hipfft", "test:rocrand", "test:hiprand", "test:rocprim", "test:hipcub", "test:rocthrust", "test:rocwmma", "test:hiptensor", "test:rocalution", "test:origami", "test:rocroller", "test:tensilelite"]
-              }
-            },
-            "gfx90a": {
-              "linux": {
                 "test_type_for_family": "standard",
                 "test_labels_for_family": ["test:rocblas", "test:hipblas", "test:hipblaslt", "test:hipsparselt", "test:rocsparse", "test:hipsparse", "test:rocsolver", "test:hipsolver", "test:rocfft", "test:hipfft", "test:rocrand", "test:hiprand", "test:rocprim", "test:hipcub", "test:rocthrust", "test:rocwmma", "test:hiptensor", "test:rocalution", "test:origami", "test:rocroller", "test:tensilelite"]
               }
