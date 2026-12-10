@@ -1,0 +1,426 @@
+{
+ "tiers": {
+  "hardware": "Owns an instruction choice, a register or lane map, an LDS address or swizzle, or a counter value.",
+  "schedule": "Owns a loop, slot, stage, wave or workgroup order.",
+  "pattern": "Composition of atoms for one algorithm step. Not an atom.",
+  "tool": "Host analysis or selection. Emits no IR. Not an atom.",
+  "value": "Data or error type that an atom takes or returns. Owns no decision. Not an atom."
+ },
+ "names": {
+  "budget.ResourceError": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Error type of `check_budget`."
+  },
+  "budget.Resources": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Record of the resources one kernel uses."
+  },
+  "budget.check_budget": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host check of LDS, VGPR and SGPR use against the target."
+  },
+  "budget.check_kernel": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host measure and check of a built kernel."
+  },
+  "budget.checked_budget": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Decorator that runs `check_kernel` on a builder result."
+  },
+  "budget.kernel_resources": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host measure of a built kernel."
+  },
+  "copy.AsyncLdsKRowCopy": {
+   "tier": "hardware",
+   "family": "WP8",
+   "reason": "Lane-to-row map and K-row order of an LDS-DMA copy of an MN-contiguous tile."
+  },
+  "copy.AsyncLdsRowCopy": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "One LDS-DMA operation per tile row, with the LDS address per row."
+  },
+  "copy.G2L": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Instruction `buffer_load ... lds` and its width gate per target."
+  },
+  "copy.G2R": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Instruction and width of a global load to registers."
+  },
+  "copy.GlobalMatrix": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Buffer resource descriptor of a K-contiguous global operand."
+  },
+  "copy.L2R": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Instruction and width of an LDS read; its counter."
+  },
+  "copy.L2RT": {
+   "tier": "hardware",
+   "family": "WP8",
+   "reason": "Instruction `ds_read_b64_tr_b16` and its target gate."
+  },
+  "copy.MmaOperandLoad": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Register layout of an MMA operand loaded from global memory per K step."
+  },
+  "copy.MmaOperandReader": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Lane-to-LDS-address map of a K-major MMA operand."
+  },
+  "copy.MmaOperandTrReader": {
+   "tier": "hardware",
+   "family": "WP8",
+   "reason": "Lane-to-LDS-address map of an MN-major operand read with `L2RT`."
+  },
+  "copy.MmaOperandTrReader32": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Lane map of the transposed-PV A operand of the 32 x 32 x 16 atom."
+  },
+  "copy.MmaOperandVReader": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Lane map of the transposed-PV A operand (K = 8, gfx942)."
+  },
+  "copy.R2L": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Instruction and width of an LDS write; its counter."
+  },
+  "copy.RegStagedTileCopy": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Lane-to-chunk map of a copy through registers."
+  },
+  "copy.RegTransposeTileCopy": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Register transpose with `perm_b32` and the LDS store map."
+  },
+  "copy.Support": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Result type of the `supported` gates."
+  },
+  "copy.k_swap23": {
+   "tier": "hardware",
+   "family": "WP8",
+   "reason": "K-row bit swap that spreads a transposed read over the LDS banks."
+  },
+  "copy.select_g2l_mover": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host choice between the LDS-DMA mover and the register mover."
+  },
+  "device.DeviceProfile": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Device fact: compute units and dies. `BlockMap` reads it.",
+   "review": "A fact with no IR. Candidate for `value`."
+  },
+  "epilogue.AccLayout": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Register-to-(row, column) map of the accumulators of an MMA atom."
+  },
+  "epilogue.BiasActivation": {
+   "tier": "pattern",
+   "family": "WP8",
+   "reason": "Bias and activation on the accumulators (algorithm step)."
+  },
+  "epilogue.DirectStore": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "C mover: one global store per lane, M values in registers."
+  },
+  "epilogue.Elementwise": {
+   "tier": "pattern",
+   "family": "F8",
+   "reason": "Map of a function over the registers of a vector; owns no decision."
+  },
+  "epilogue.FragmentStore": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "C mover through the verb `store_fragment`."
+  },
+  "epilogue.GroupStore": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "C mover: `per_lane` consecutive rows per global store."
+  },
+  "epilogue.LdsStagedStore": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "C mover: transpose through LDS, 16-byte row stores."
+  },
+  "epilogue.PermlaneWideStore": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "C mover: `v_permlane32_swap`, 16-byte row stores, no LDS."
+  },
+  "epilogue.Wave": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Record of the wave index, wave tile and lane coordinates."
+  },
+  "epilogue.cast": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Conversion of an f32 accumulator vector to the store dtype.",
+   "review": "Emits only a dtype conversion that the compiler lowers. It owns no decision by the op scan. Candidate for `pattern`."
+  },
+  "epilogue.select_c_store": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host choice of the C mover per target and grid."
+  },
+  "grid.BlockMap": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Order of the output tiles over the workgroups (L2 groups, die remap)."
+  },
+  "grid.HeadTileMap": {
+   "tier": "schedule",
+   "family": "F8",
+   "reason": "Order of workgroup ids over query block, head and batch."
+  },
+  "grid.Lanes": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Thread ids of a 32 x 32 layout and the lane-to-token map (`token`: one query per lane).",
+   "review": "Mostly a record; `token` holds the lane-to-token map. Candidate for a merge into `WaveLanes`."
+  },
+  "grid.WaveGrid": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Place of each wave in the workgroup tile."
+  },
+  "grid.WaveLanes": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Lane-to-(half, column) map of a 32 x 32 MMA layout."
+  },
+  "lds_tile.LdsTile": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "LDS address of each element: pitch, pad and swizzle."
+  },
+  "lds_tile.RowXor": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Element-level XOR swizzle of an LDS tile."
+  },
+  "lds_tile.lds_addresses": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "LDS slot base addresses for the DMA movers.",
+   "review": "Thin helper (address cast and add). Candidate for merge into `lds_buffer`."
+  },
+  "lds_tile.lds_buffer": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "LDS allocation of one buffer."
+  },
+  "lds_tile.lds_tile_buffer": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "LDS allocation of `slots` copies of a tile as `[slots, rows, pitch]`."
+  },
+  "lds_tile.make_lds_tile": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Constructor of `LdsTile` (pad, swizzle, element swizzle)."
+  },
+  "mma_atom.AccToOperand": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Accumulator registers as the B operand of the next MMA, without a lane move."
+  },
+  "mma_atom.KPack": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Split of one LDS read into the operand pieces of the MMA atom."
+  },
+  "mma_atom.MmaAtom": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Matrix instruction for a dtype and shape on a target."
+  },
+  "mma_atom.QkProduct": {
+   "tier": "pattern",
+   "family": "F8",
+   "reason": "Scores `S^T = K Q^T` of one KV tile (algorithm step)."
+  },
+  "pipeline.KLoop": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Trip count and slab steps of the K loop (or the KV loop)."
+  },
+  "pipeline.LagRing": {
+   "tier": "schedule",
+   "family": "F8",
+   "reason": "Ring of K and V slots; PV one trip behind QK."
+  },
+  "pipeline.MidBarrierRing": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Two slots, barrier inside the trip, K group 0 carried in registers."
+  },
+  "pipeline.MmaStream": {
+   "tier": "schedule",
+   "family": "F8",
+   "reason": "Interleave of MFMA steps with side work (`sched_group_barrier`)."
+  },
+  "pipeline.PingPongPlacement": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Placement values of `PingPongRing`."
+  },
+  "pipeline.PingPongRing": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Ring shared by two wave groups half a trip apart."
+  },
+  "pipeline.Placement": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Placement values of `SlabPipeline`."
+  },
+  "pipeline.RingPipeline": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Ring of LDS-DMA slots, stage count and issue order."
+  },
+  "pipeline.RingPlacement": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Placement values of `RingPipeline`."
+  },
+  "pipeline.SlabPipeline": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Group order of one trip of the single-buffered slab loop."
+  },
+  "pipeline.TwoSlotPipeline": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Two slots filled through registers; slab `s` in slot `s % 2`."
+  },
+  "pipeline.TwoSlotPlacement": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Placement values of `TwoSlotPipeline`."
+  },
+  "pipeline.spread_slots": {
+   "tier": "schedule",
+   "family": "WP7",
+   "reason": "Slot of each group in a stream of operations."
+  },
+  "predicate.CausalMask": {
+   "tier": "pattern",
+   "family": "F8",
+   "reason": "Causal mask and the loop split at the diagonal (algorithm step)."
+  },
+  "reduce.RowReduce": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "In-lane fold and cross-lane shuffle stages derived from the layout."
+  },
+  "softmax.OnlineSoftmax": {
+   "tier": "pattern",
+   "family": "F8",
+   "reason": "Running max, probabilities, sum and rescale (algorithm step).",
+   "exception": "OPEN (step 3): calls `exp2_fast` (exp instruction choice) and `wave_all` (lazy-rescale vote) directly."
+  },
+  "swizzle.XorSwizzle": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Chunk-level XOR swizzle of an LDS tile."
+  },
+  "swizzle.conflict_free_swizzles": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host search of the conflict-free swizzles."
+  },
+  "swizzle.conflict_groups": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host LDS bank-conflict predictor."
+  },
+  "swizzle.derive_swizzle": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host choice of one conflict-free swizzle."
+  },
+  "sync.Counter": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Hardware counter that tracks a group of operations."
+  },
+  "sync.RingWaitFinding": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Record of one finding of `audit_ring_waits`."
+  },
+  "sync.SyncLedger": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Counter value of each wait, derived from the issue order."
+  },
+  "sync.Token": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Record of one issued group."
+  },
+  "sync.WaitError": {
+   "tier": "value",
+   "family": "WP7",
+   "reason": "Error type of `SyncLedger`."
+  },
+  "sync.audit_ring_waits": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host check of the hand-written waits in built IR."
+  },
+  "sync.barrier": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Workgroup barrier and its waits."
+  },
+  "sync.counter_limits": {
+   "tier": "tool",
+   "family": "WP7",
+   "reason": "Host table of the largest wait value per counter."
+  },
+  "sync.fence": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Scheduling fence `sched_barrier(0)`."
+  },
+  "sync.priority": {
+   "tier": "hardware",
+   "family": "WP7",
+   "reason": "Wave priority `s_setprio`."
+  },
+  "tensors.HeadMatrix": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Buffer resource of a `[batch, seq, heads, dim]` tensor with runtime extents."
+  }
+ }
+}

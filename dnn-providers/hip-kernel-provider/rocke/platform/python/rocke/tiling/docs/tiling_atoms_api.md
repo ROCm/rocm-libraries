@@ -23,6 +23,7 @@ and the examples. When the two differ, the docstring is correct and this documen
 10. Worked example: a ring GEMM
 11. How to add an atom
 12. API change control and the version 2 change list
+13. Atom tiers and the admission rule
 
 ---
 
@@ -872,7 +873,8 @@ architecture test.
 7. Write a unit test for each raise. Write an IR or ISA comparison against the control when the atom
    replaces hand-written code.
 8. Update the API snapshot and the change list (section 12).
-9. Update this document.
+9. Give the name a tier in `atom_tiers.json` (section 13).
+10. Update this document.
 
 ---
 
@@ -926,3 +928,187 @@ The test fails on each change. To accept a change:
 | `InstrClass.TRANS` | `scheduling` | transcendental class of `sched_group_barrier` |
 
 The complete list of names is in `tests/helpers/tiling/atom_api_additions.json` (key `F8`).
+
+---
+
+## 13. Atom tiers and the admission rule
+
+Each public name of the atom modules has one tier. The tier says whether the name is an atom.
+`tests/helpers/tiling/atom_tiers.json` holds the tier and the reason of each name.
+`tests/helpers/tiling/test_atom_tiers.py` checks the file against the code.
+
+### 13.1 Tiers
+
+- **`hardware`**: owns an instruction choice, a register or lane map, an LDS address or swizzle, or a
+  counter value. The set grows only with a new architecture, instruction or dtype. It is an atom.
+- **`schedule`**: owns a loop, slot, stage, wave or workgroup order. The set grows only with a new
+  schedule family. It is an atom.
+- **`pattern`**: a composition of atoms for one algorithm step. The set grows with the algorithms. It
+  is not an atom.
+- **`tool`**: host analysis or selection. It emits no IR. It is not an atom.
+- **`value`**: a data or error type that an atom takes or returns. It owns no decision. It is not an
+  atom.
+
+The tier names do not use the E6 class letters or the layer ids L0 to L6. Those ids clash with the
+rocKE 2.x RFC.
+
+### 13.2 Admission rule
+
+A name enters the atom layer (`hardware` or `schedule`) only when all three items are true:
+
+1. It owns a decision that a composition of existing atoms cannot express.
+2. A gate checks this decision against a control. The gate is a host test against the control
+   formula, a hot-loop identity test or a byte-identity test.
+3. It has no algorithm meaning. The name and the contract name no softmax, mask or activation.
+
+A `pattern` name calls atom methods and arithmetic builder ops only. Arithmetic ops are the integer
+and float math, compares, selects, vector packing and structured control flow (the set `ARITHMETIC`
+in the test). The compiler picks their instructions. Every other builder op is a machine decision:
+memory, LDS, cross-lane, MMA, sync, schedule and approximate math (for example `exp2_fast`).
+
+### 13.3 Checks
+
+| Check | Rule item | Where |
+|---|---|---|
+| Each public name has a tier and a reason. A new name without a tier fails. | all | `test_every_public_name_has_a_tier` |
+| A `tool` or `value` name calls no builder op. | tiers | `test_tool_and_value_names_emit_no_ir` |
+| A `pattern` name calls no machine op, or its entry lists an `exception`. | 1, 3 | `test_pattern_names_call_only_arithmetic` |
+| The decision of an atom matches the control. | 2 | the gate of the work package (hot loop, byte identity, bit-exact) |
+
+Items 1 and 3 need a review of each new name. The tests catch a missing tier and a machine op in a
+`pattern`. They do not prove that a `hardware` name owns a real decision. The `review` field of an
+entry marks a weak case.
+
+### 13.4 Add a name
+
+1. Choose the tier with the rule in 13.2.
+2. Add the entry to `atom_tiers.json`: `tier`, `family` (the work package), `reason`.
+3. For `hardware` and `schedule`: write the decision in `reason`. Name the gate.
+4. For `pattern`: use atom methods for each machine decision. Add a new atom when no atom owns it.
+
+### 13.5 Classification
+
+Counts per family. Only `hardware` and `schedule` names are atoms.
+
+| Family | `hardware` | `schedule` | Atoms | `pattern` | `tool` | `value` |
+|---|---|---|---|---|---|---|
+| WP7 (4 GEMM families) | 26 | 13 | 39 | 0 | 11 | 7 |
+| WP8 (held-out GEMM) | 4 | 0 | 4 | 1 | 0 | 0 |
+| F8 (attention forward) | 13 | 3 | 16 | 4 | 0 | 0 |
+
+Open after F11 step 2:
+
+- `softmax.OnlineSoftmax` is a `pattern` with an exception. It calls `exp2_fast` and `wave_all` directly.
+- The `review` entries are weak calls: `epilogue.cast`, `device.DeviceProfile`, `lds_tile.lds_addresses`
+  and `grid.Lanes`.
+
+### 13.6 Names
+
+Generated from `atom_tiers.json`. The JSON file is the source of truth.
+
+**`hardware`**
+
+| Name | Family | Decision or reason |
+|---|---|---|
+| `copy.AsyncLdsKRowCopy` | WP8 | Lane-to-row map and K-row order of an LDS-DMA copy of an MN-contiguous tile. |
+| `copy.AsyncLdsRowCopy` | F8 | One LDS-DMA operation per tile row, with the LDS address per row. |
+| `copy.G2L` | WP7 | Instruction `buffer_load ... lds` and its width gate per target. |
+| `copy.G2R` | WP7 | Instruction and width of a global load to registers. |
+| `copy.GlobalMatrix` | WP7 | Buffer resource descriptor of a K-contiguous global operand. |
+| `copy.L2R` | WP7 | Instruction and width of an LDS read; its counter. |
+| `copy.L2RT` | WP8 | Instruction `ds_read_b64_tr_b16` and its target gate. |
+| `copy.MmaOperandLoad` | F8 | Register layout of an MMA operand loaded from global memory per K step. |
+| `copy.MmaOperandReader` | WP7 | Lane-to-LDS-address map of a K-major MMA operand. |
+| `copy.MmaOperandTrReader` | WP8 | Lane-to-LDS-address map of an MN-major operand read with `L2RT`. |
+| `copy.MmaOperandTrReader32` | F8 | Lane map of the transposed-PV A operand of the 32 x 32 x 16 atom. |
+| `copy.MmaOperandVReader` | F8 | Lane map of the transposed-PV A operand (K = 8, gfx942). |
+| `copy.R2L` | WP7 | Instruction and width of an LDS write; its counter. |
+| `copy.RegStagedTileCopy` | WP7 | Lane-to-chunk map of a copy through registers. |
+| `copy.RegTransposeTileCopy` | F8 | Register transpose with `perm_b32` and the LDS store map. |
+| `copy.k_swap23` | WP8 | K-row bit swap that spreads a transposed read over the LDS banks. |
+| `device.DeviceProfile` | WP7 | Device fact: compute units and dies. `BlockMap` reads it. Review: A fact with no IR. Candidate for `value`. |
+| `epilogue.AccLayout` | WP7 | Register-to-(row, column) map of the accumulators of an MMA atom. |
+| `epilogue.DirectStore` | WP7 | C mover: one global store per lane, M values in registers. |
+| `epilogue.FragmentStore` | WP7 | C mover through the verb `store_fragment`. |
+| `epilogue.GroupStore` | F8 | C mover: `per_lane` consecutive rows per global store. |
+| `epilogue.LdsStagedStore` | WP7 | C mover: transpose through LDS, 16-byte row stores. |
+| `epilogue.PermlaneWideStore` | WP7 | C mover: `v_permlane32_swap`, 16-byte row stores, no LDS. |
+| `epilogue.cast` | WP7 | Conversion of an f32 accumulator vector to the store dtype. Review: Emits only a dtype conversion that the compiler lowers. It owns no decision by the op scan. Candidate for `pattern`. |
+| `grid.Lanes` | F8 | Thread ids of a 32 x 32 layout and the lane-to-token map (`token`: one query per lane). Review: Mostly a record; `token` holds the lane-to-token map. Candidate for a merge into `WaveLanes`. |
+| `grid.WaveLanes` | F8 | Lane-to-(half, column) map of a 32 x 32 MMA layout. |
+| `lds_tile.LdsTile` | WP7 | LDS address of each element: pitch, pad and swizzle. |
+| `lds_tile.RowXor` | F8 | Element-level XOR swizzle of an LDS tile. |
+| `lds_tile.lds_addresses` | WP7 | LDS slot base addresses for the DMA movers. Review: Thin helper (address cast and add). Candidate for merge into `lds_buffer`. |
+| `lds_tile.lds_buffer` | WP7 | LDS allocation of one buffer. |
+| `lds_tile.lds_tile_buffer` | F8 | LDS allocation of `slots` copies of a tile as `[slots, rows, pitch]`. |
+| `lds_tile.make_lds_tile` | WP7 | Constructor of `LdsTile` (pad, swizzle, element swizzle). |
+| `mma_atom.AccToOperand` | F8 | Accumulator registers as the B operand of the next MMA, without a lane move. |
+| `mma_atom.KPack` | WP7 | Split of one LDS read into the operand pieces of the MMA atom. |
+| `mma_atom.MmaAtom` | WP7 | Matrix instruction for a dtype and shape on a target. |
+| `reduce.RowReduce` | F8 | In-lane fold and cross-lane shuffle stages derived from the layout. |
+| `swizzle.XorSwizzle` | WP7 | Chunk-level XOR swizzle of an LDS tile. |
+| `sync.Counter` | WP7 | Hardware counter that tracks a group of operations. |
+| `sync.SyncLedger` | WP7 | Counter value of each wait, derived from the issue order. |
+| `sync.barrier` | WP7 | Workgroup barrier and its waits. |
+| `sync.fence` | WP7 | Scheduling fence `sched_barrier(0)`. |
+| `sync.priority` | WP7 | Wave priority `s_setprio`. |
+| `tensors.HeadMatrix` | F8 | Buffer resource of a `[batch, seq, heads, dim]` tensor with runtime extents. |
+
+**`schedule`**
+
+| Name | Family | Decision or reason |
+|---|---|---|
+| `grid.BlockMap` | WP7 | Order of the output tiles over the workgroups (L2 groups, die remap). |
+| `grid.HeadTileMap` | F8 | Order of workgroup ids over query block, head and batch. |
+| `grid.WaveGrid` | WP7 | Place of each wave in the workgroup tile. |
+| `pipeline.KLoop` | WP7 | Trip count and slab steps of the K loop (or the KV loop). |
+| `pipeline.LagRing` | F8 | Ring of K and V slots; PV one trip behind QK. |
+| `pipeline.MidBarrierRing` | WP7 | Two slots, barrier inside the trip, K group 0 carried in registers. |
+| `pipeline.MmaStream` | F8 | Interleave of MFMA steps with side work (`sched_group_barrier`). |
+| `pipeline.PingPongPlacement` | WP7 | Placement values of `PingPongRing`. |
+| `pipeline.PingPongRing` | WP7 | Ring shared by two wave groups half a trip apart. |
+| `pipeline.Placement` | WP7 | Placement values of `SlabPipeline`. |
+| `pipeline.RingPipeline` | WP7 | Ring of LDS-DMA slots, stage count and issue order. |
+| `pipeline.RingPlacement` | WP7 | Placement values of `RingPipeline`. |
+| `pipeline.SlabPipeline` | WP7 | Group order of one trip of the single-buffered slab loop. |
+| `pipeline.TwoSlotPipeline` | WP7 | Two slots filled through registers; slab `s` in slot `s % 2`. |
+| `pipeline.TwoSlotPlacement` | WP7 | Placement values of `TwoSlotPipeline`. |
+| `pipeline.spread_slots` | WP7 | Slot of each group in a stream of operations. |
+
+**`pattern`**
+
+| Name | Family | Decision or reason |
+|---|---|---|
+| `epilogue.BiasActivation` | WP8 | Bias and activation on the accumulators (algorithm step). |
+| `epilogue.Elementwise` | F8 | Map of a function over the registers of a vector; owns no decision. |
+| `mma_atom.QkProduct` | F8 | Scores `S^T = K Q^T` of one KV tile (algorithm step). |
+| `predicate.CausalMask` | F8 | Causal mask and the loop split at the diagonal (algorithm step). |
+| `softmax.OnlineSoftmax` | F8 | Running max, probabilities, sum and rescale (algorithm step). Exception: OPEN (step 3): calls `exp2_fast` (exp instruction choice) and `wave_all` (lazy-rescale vote) directly. |
+
+**`tool`**
+
+| Name | Family | Decision or reason |
+|---|---|---|
+| `budget.check_budget` | WP7 | Host check of LDS, VGPR and SGPR use against the target. |
+| `budget.check_kernel` | WP7 | Host measure and check of a built kernel. |
+| `budget.checked_budget` | WP7 | Decorator that runs `check_kernel` on a builder result. |
+| `budget.kernel_resources` | WP7 | Host measure of a built kernel. |
+| `copy.select_g2l_mover` | WP7 | Host choice between the LDS-DMA mover and the register mover. |
+| `epilogue.select_c_store` | WP7 | Host choice of the C mover per target and grid. |
+| `swizzle.conflict_free_swizzles` | WP7 | Host search of the conflict-free swizzles. |
+| `swizzle.conflict_groups` | WP7 | Host LDS bank-conflict predictor. |
+| `swizzle.derive_swizzle` | WP7 | Host choice of one conflict-free swizzle. |
+| `sync.audit_ring_waits` | WP7 | Host check of the hand-written waits in built IR. |
+| `sync.counter_limits` | WP7 | Host table of the largest wait value per counter. |
+
+**`value`**
+
+| Name | Family | Decision or reason |
+|---|---|---|
+| `budget.ResourceError` | WP7 | Error type of `check_budget`. |
+| `budget.Resources` | WP7 | Record of the resources one kernel uses. |
+| `copy.Support` | WP7 | Result type of the `supported` gates. |
+| `epilogue.Wave` | WP7 | Record of the wave index, wave tile and lane coordinates. |
+| `sync.RingWaitFinding` | WP7 | Record of one finding of `audit_ring_waits`. |
+| `sync.Token` | WP7 | Record of one issued group. |
+| `sync.WaitError` | WP7 | Error type of `SyncLedger`. |
