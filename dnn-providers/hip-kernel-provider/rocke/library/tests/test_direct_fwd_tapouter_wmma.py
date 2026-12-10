@@ -91,8 +91,9 @@ class TestTapOuterSpec(unittest.TestCase):
         self.assertIn("stride", tapouter_reason(DirectFwdTapOuterSpec(problem=strided)))
 
     def test_register_staged_without_tdm(self):
-        """gfx12 RDNA takes the register-staged steps (16-channel k-steps, one
-        or two LDS slots, no tdm_split); gfx11 keeps refusing the family."""
+        """RDNA takes the register-staged steps (16-channel k-steps, one or
+        two LDS slots, no tdm_split); gfx11's 16-half fragments double the
+        operand VGPRs."""
         rdna = dict(waves_k=1, waves_p=8, tiles_k=4, tiles_p=2, ck=32, stages=2)
         p = _problem()
         for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
@@ -104,9 +105,15 @@ class TestTapOuterSpec(unittest.TestCase):
                 "gfx1201",
             )
         )
-        self.assertEqual(
-            tapouter_reason(DirectFwdTapOuterSpec(problem=p, **rdna), "gfx1100"),
-            "no TDM on gfx1100",
+        for arch in ("gfx1100", "gfx1151", "gfx11-generic"):
+            spec = DirectFwdTapOuterSpec(problem=p, **dict(rdna, waves_k=2, waves_p=4))
+            self.assertIsNone(tapouter_reason(spec, arch), arch)
+        self.assertIn(
+            "VGPRs",
+            tapouter_reason(
+                DirectFwdTapOuterSpec(problem=p, **dict(rdna, waves_p=4, tiles_k=8)),
+                "gfx1100",
+            ),
         )
         for knobs, needle in (
             (dict(rdna, stages=3), "stages must be 1 or 2"),
@@ -121,19 +128,22 @@ class TestTapOuterSpec(unittest.TestCase):
     def test_rdna_aot_grid(self):
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,
+            FWD_TAPOUTER_RDNA3_KNOBS,
             FWD_TAPOUTER_RDNA_KNOBS,
             _caps_jobs,
             _knob_grid,
         )
 
         _, caps_list = DIRECT_CAPABILITIES[VARIANT]
-        for caps in caps_list:
-            knobs = list(_knob_grid(VARIANT, "gfx1201", "bf16", caps))
-            self.assertEqual(len(knobs), len(FWD_TAPOUTER_RDNA_KNOBS), caps)
-            _, jobs = _caps_jobs("gfx1201", 32, VARIANT, "fwd", caps, "bf16")
-            self.assertEqual(len(jobs), len(knobs), caps)
-            _, jobs = _caps_jobs("gfx11-generic", 32, VARIANT, "fwd", caps, "bf16")
-            self.assertEqual(jobs, [], caps)
+        for arch, table in (
+            ("gfx1201", FWD_TAPOUTER_RDNA_KNOBS),
+            ("gfx11-generic", FWD_TAPOUTER_RDNA3_KNOBS),
+        ):
+            for caps in caps_list:
+                knobs = list(_knob_grid(VARIANT, arch, "bf16", caps))
+                self.assertEqual(len(knobs), len(table), (arch, caps))
+                _, jobs = _caps_jobs(arch, 32, VARIANT, "fwd", caps, "bf16")
+                self.assertEqual(len(jobs), len(knobs), (arch, caps))
 
     def test_ir_is_shape_independent(self):
         """One binary serves every extent, group count and channel count."""

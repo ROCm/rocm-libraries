@@ -28,25 +28,24 @@ def _problem(**kw):
 
 
 _RDNA4 = ("gfx1200", "gfx1201", "gfx12-generic")
+_RDNA3 = ("gfx1100", "gfx1151", "gfx11-generic")
 
 
 def test_families():
-    assert WGRAD_SMALLK_FAMILIES == ("gfx12_rdna",)
+    assert WGRAD_SMALLK_FAMILIES == ("gfx12_rdna", "gfx11_rdna")
 
 
-@pytest.mark.parametrize("arch", _RDNA4)
+@pytest.mark.parametrize("arch", _RDNA4 + _RDNA3)
 def test_rdna_wave32_accepts_and_builds(arch):
     spec = WgradSmallKSpec(problem=_problem())
     assert is_valid_wgrad_smallk_spec(spec, arch) == (True, "ok")
     assert build_wgrad_smallk(spec, arch).name == spec.kernel_name()
 
 
-@pytest.mark.parametrize(
-    "arch", ["gfx950", "gfx942", "gfx1250", "gfx1151", "gfx1100", "gfx11-generic"]
-)
+@pytest.mark.parametrize("arch", ["gfx950", "gfx942", "gfx1250"])
 def test_other_arches_are_refused(arch):
     ok, why = is_valid_wgrad_smallk_spec(WgradSmallKSpec(problem=_problem()), arch)
-    assert (ok, why) == (False, "wave32 RDNA only (gfx12_rdna)")
+    assert (ok, why) == (False, "wave32 RDNA only (gfx12_rdna, gfx11_rdna)")
 
 
 @pytest.mark.parametrize(
@@ -85,15 +84,16 @@ def test_fold_is_a_plain_partition_sum():
     assert DwWgradFoldSpec(taps=1).kernel_name().endswith("t1")
 
 
-@pytest.mark.parametrize("arch", _RDNA4)
+@pytest.mark.parametrize("arch", _RDNA4 + _RDNA3)
 def test_aot_grid_on_rdna(arch):
     from kernels.conv import direct_aot_jobs as D
 
     direction, caps_list = D.DIRECT_CAPABILITIES["direct_wgrad_smallk"]
     assert direction == "wgrad"
     assert [(c.KH, c.PAD, c.kpg) for c in caps_list] == [(3, 1, 3), (3, 1, 4)]
+    table = D.WGRAD_SMALLK_RDNA3_KNOBS if arch in _RDNA3 else D.WGRAD_SMALLK_RDNA_KNOBS
     for caps in caps_list:
-        rows = D.WGRAD_SMALLK_RDNA_KNOBS[caps.kpg]
+        rows = table[caps.kpg]
         knobs = list(D._knob_grid("direct_wgrad_smallk", arch, "bf16", caps))
         assert len(knobs) == len(rows) * len(D.WGRAD_SMALLK_BLOCKS)
         probe = D.probe_problem(caps, "fp16", "direct_wgrad_smallk")
@@ -103,7 +103,7 @@ def test_aot_grid_on_rdna(arch):
             assert is_valid_wgrad_smallk_spec(spec, arch) == (True, "ok"), k
 
 
-@pytest.mark.parametrize("arch", ["gfx950", "gfx1250", "gfx1151", "gfx11-generic"])
+@pytest.mark.parametrize("arch", ["gfx950", "gfx942", "gfx1250"])
 def test_aot_grid_empty_elsewhere(arch):
     from kernels.conv import direct_aot_jobs as D
 

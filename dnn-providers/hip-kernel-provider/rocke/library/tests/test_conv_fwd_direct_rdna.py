@@ -5,7 +5,7 @@ families (``conv_direct_fwd_wmma``, ``conv_direct_fwd_tapouter_wmma``,
 ``conv_direct_fwd_gstream_wmma`` and ``conv_fwd_small_wmma``), host side.
 
 * ``kernels.common.conv_wmma_rdna``: the layout row of each target family,
-  the atom, and the refusal of a family without a row (gfx11 RDNA).
+  the atom, and the refusal of a family without a row.
 * The capability gate: ``register_staged`` admits gfx1200 / gfx1201 /
   gfx12-generic, and every other no-TDM target keeps its "no TDM" reason.
 * The AOT grid: the gfx12 RDNA targets build the ``*_RDNA_*`` rows, every
@@ -343,13 +343,13 @@ _REFUSED = (
         "stages must be 1 or 2 without TDM (register-staged chunks)",
     ),
     (
-        "fwd_wmma_gfx11",
+        "fwd_wmma_gfx11_vgprs",
         DirectFwdWmmaSpec(
             problem=_p(), waves_k=1, waves_p=8, tiles_k=4, tiles_p=4, ck=16, stages=1
         ),
         fwd_wmma_reason,
         "gfx1100",
-        "no TDM on gfx1100",
+        "~232 VGPRs of accumulators, fragments and staged loads",
     ),
 )
 
@@ -358,15 +358,16 @@ class TestRdnaAtom(unittest.TestCase):
     def test_layout_rows(self):
         from rocke.core.arch import ArchTarget
 
-        self.assertEqual(set(RDNA_STAGED_FAMILIES), {"gfx12_rdna"})
+        self.assertEqual(set(RDNA_STAGED_FAMILIES), {"gfx12_rdna", "gfx11_rdna"})
         for arch in _RDNA4:
             for dtype in ("fp16", "bf16"):
                 target = ArchTarget.from_gfx(arch)
                 self.assertIsNone(rdna_wmma_reason(target, arch, dtype))
                 atom = rdna_wmma_atom(arch, dtype)
                 self.assertEqual(atom.frag, 8)
+                self.assertTrue(atom.split_k)
                 self.assertEqual((atom.op.m, atom.op.n, atom.op.k), (16, 16, 16))
-        for arch in ("gfx1100", "gfx11-generic", "gfx1250"):
+        for arch in ("gfx1250",):
             target = ArchTarget.from_gfx(arch)
             self.assertEqual(
                 rdna_wmma_reason(target, arch, "fp16"),
@@ -382,9 +383,6 @@ class TestRdnaAtom(unittest.TestCase):
             self.assertIsNone(why, arch)
             self.assertFalse(target.memory.has_tdm)
             why, _ = wmma_fwd_gate(p, arch, "k", 32)
-            self.assertEqual(why, f"no TDM on {arch}")
-        for arch in ("gfx1100", "gfx11-generic"):
-            why, _ = wmma_fwd_gate(p, arch, "k", 32, register_staged=True)
             self.assertEqual(why, f"no TDM on {arch}")
         why, _ = wmma_fwd_gate(p, "gfx1250", "k", 32, register_staged=True)
         self.assertIsNone(why)
@@ -427,13 +425,6 @@ class TestRdnaAotGrid(unittest.TestCase):
                     for caps in caps_list
                 )
                 self.assertGreater(n, 0, (variant, arch))
-            n = sum(
-                len(
-                    _caps_jobs("gfx11-generic", 32, variant, direction, caps, "fp16")[1]
-                )
-                for caps in caps_list
-            )
-            self.assertEqual(n, 0, variant)
 
     def test_staged_knobs_stay_off_tdm_targets(self):
         """No TDM target's grid carries a knob only the staged path takes."""

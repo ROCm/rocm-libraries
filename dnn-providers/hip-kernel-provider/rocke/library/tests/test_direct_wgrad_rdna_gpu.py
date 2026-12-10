@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""GPU numerics of the gfx12 RDNA direct wgrad kernels, against a numpy
-reference.
+"""GPU numerics of the RDNA (gfx12 and gfx11) direct wgrad kernels, against a
+numpy reference.
 
 * ``DwWgradLdsSpec(wave_size=32)`` (``conv_direct_dw_wgrad``): the
   register-staged depthwise rings at stride 1 and 2, a partial channel tile,
@@ -17,8 +17,8 @@ partial-slot fold (``DwWgradFoldSpec``) into a poisoned dW, and compares
 every element with the reference. Inputs are small integers, so every partial
 sum is exact in fp32 and a correct kernel matches exactly. The AOT cases build
 the binary on its cache probe problem (``direct_aot_jobs.probe_problem``) and
-launch it on another shape, as the cache does. Off gfx12 RDNA the module
-skips.
+launch it on another shape, as the cache does (the GPU's own table: gfx12 or
+gfx11 RDNA). Off RDNA the module skips.
 
 Run:
     PYTHONPATH=rocke/platform/python:rocke/library python -m pytest \\
@@ -49,8 +49,8 @@ def _gpu_skip() -> str:
         target = ArchTarget.from_gfx(GPU_ARCH)
     except KeyError:
         return f"rocke does not model {GPU_ARCH!r}"
-    if target.target_family != "gfx12_rdna":
-        return f"needs a gfx12 RDNA GPU (got {GPU_ARCH!r})"
+    if target.target_family not in ("gfx12_rdna", "gfx11_rdna"):
+        return f"needs a gfx12 or gfx11 RDNA GPU (got {GPU_ARCH!r})"
     return ""
 
 
@@ -301,7 +301,7 @@ _SK_CASES = (
 
 
 class TestCasesAreValid(unittest.TestCase):
-    """Host side: every case is valid and builds on each gfx12 RDNA target."""
+    """Host side: every case is valid and builds on each RDNA target."""
 
     def test_cases(self):
         from kernels.common.conv_direct_dw_wgrad import (
@@ -313,7 +313,14 @@ class TestCasesAreValid(unittest.TestCase):
             is_valid_wgrad_smallk_spec,
         )
 
-        for arch in ("gfx1200", "gfx1201", "gfx12-generic"):
+        for arch in (
+            "gfx1200",
+            "gfx1201",
+            "gfx12-generic",
+            "gfx1100",
+            "gfx1151",
+            "gfx11-generic",
+        ):
             for label, spec in _DW_CASES:
                 with self.subTest(case=label, arch=arch):
                     self.assertEqual(
@@ -328,7 +335,7 @@ class TestCasesAreValid(unittest.TestCase):
                     build_wgrad_smallk(spec, arch)
 
 
-@unittest.skipIf(_gpu_skip(), _gpu_skip() or "gfx12 RDNA GPU present")
+@unittest.skipIf(_gpu_skip(), _gpu_skip() or "RDNA GPU present")
 class TestDirectWgradRdnaGpu(unittest.TestCase):
     def _check(self, spec, build_spec, build):
         got, ref = _run(spec, build_spec, build)

@@ -250,11 +250,11 @@ _REFUSED = (
         "~424 VGPRs of accumulators, fragments and staged loads",
     ),
     (
-        "wmma_gfx11",
+        "wmma_gfx11_vgprs",
         DirectDgradWmmaSpec(problem=_p(), **_wmma()),
         dgrad_wmma_reason,
         "gfx11-generic",
-        "no TDM on gfx11-generic",
+        "~244 VGPRs of accumulators, fragments and staged loads",
     ),
     (
         "wmma_gfx1250_ck16",
@@ -271,25 +271,11 @@ _REFUSED = (
         "stages must be 1 or 2 without TDM (register-staged chunks)",
     ),
     (
-        "patch_gfx1100",
-        DgradPatchWmmaSpec(problem=_stem(4, 4, 0, 3), **_patch()),
-        dgrad_patch_reason,
-        "gfx1100",
-        "no TDM on gfx1100",
-    ),
-    (
         "smallc_three_stages",
         DgradSmallcWmmaSpec(problem=_stem(3, 1, 1, 4), **_smallc(stages=3)),
         dgrad_smallc_reason,
         _ARCH,
         "stages must be 1 or 2 without TDM (register-staged chunks)",
-    ),
-    (
-        "smallc_gfx11",
-        DgradSmallcWmmaSpec(problem=_stem(3, 1, 1, 4), **_smallc()),
-        dgrad_smallc_reason,
-        "gfx11-generic",
-        "no TDM on gfx11-generic",
     ),
 )
 
@@ -346,13 +332,6 @@ class TestRdnaAotGrid(unittest.TestCase):
                     for caps in caps_list
                 )
                 self.assertGreater(n, 0, (variant, arch))
-            n = sum(
-                len(
-                    _caps_jobs("gfx11-generic", 32, variant, direction, caps, "fp16")[1]
-                )
-                for caps in caps_list
-            )
-            self.assertEqual(n, 0, variant)
 
     def test_staged_rows_come_from_the_rdna_tables(self):
         from kernels.conv.direct_aot_jobs import (
@@ -399,9 +378,9 @@ class TestRdnaAotGrid(unittest.TestCase):
     def test_dw_window_pairs_taps_with_dot2(self):
         from kernels.conv.direct_aot_jobs import DirectCaps, _dw_win_policy_reason
 
-        for arch in _RDNA4:
+        for arch in _RDNA4 + ("gfx1100", "gfx1151", "gfx11-generic"):
             self.assertIn(arch, DW_DGRAD_WIN_DOT2_ARCHES)
-        for arch in ("gfx1100", "gfx11-generic", "gfx1250", "gfx942"):
+        for arch in ("gfx1250", "gfx942"):
             self.assertNotIn(arch, DW_DGRAD_WIN_DOT2_ARCHES)
         caps = DirectCaps(KH=7, PAD=3, stride=1, cpg=1, kpg=1)
         knobs = dict(block_w=7, block_h=7, block_waves=1, ch_per_lane=1)

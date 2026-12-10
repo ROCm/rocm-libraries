@@ -207,7 +207,10 @@ def test_lds_dma_kernels_need_wave64_and_16_byte_dma(spec, valid, arch):
     assert not ok and arch in why
 
 
-@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201", "gfx12-generic"])
+_RDNA = ("gfx1200", "gfx1201", "gfx12-generic", "gfx1100", "gfx1151", "gfx11-generic")
+
+
+@pytest.mark.parametrize("arch", _RDNA)
 def test_dw_lds_wave32_stages_through_registers(arch):
     """Without the LDS DMA the RDNA targets fill the same rings through
     registers (16-byte buffer loads + 16-byte LDS stores), at wave_size 32."""
@@ -219,10 +222,8 @@ def test_dw_lds_wave32_stages_through_registers(arch):
     assert any(n.startswith("tile.smem_store") for n in names)
 
 
-@pytest.mark.parametrize(
-    "arch", ["gfx950", "gfx942", "gfx1100", "gfx1151", "gfx11-generic", "gfx1250"]
-)
-def test_dw_lds_wave32_is_gfx12_rdna_only(arch):
+@pytest.mark.parametrize("arch", ["gfx950", "gfx942", "gfx1250"])
+def test_dw_lds_wave32_is_rdna_only(arch):
     ok, why = is_valid_dw_wgrad_lds_spec(
         DwWgradLdsSpec(problem=_dw(64), wave_size=32), arch
     )
@@ -271,26 +272,28 @@ def test_dw_lds_wave32_fits_the_target_lds():
     assert not ok and "65536" in why
 
 
-@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201", "gfx12-generic"])
+@pytest.mark.parametrize("arch", _RDNA)
 def test_dw_lds_rdna_aot_grid_is_the_table(arch):
-    """The register-staged build carries exactly WGRAD_DW_RDNA_KNOBS, each
-    knob row valid at wave_size 32 for both dtypes; capability rows without a
-    table entry (3x3 "valid" padding) build nothing."""
+    """The register-staged build carries exactly WGRAD_DW_RDNA_KNOBS (gfx11:
+    WGRAD_DW_RDNA3_KNOBS), each knob row valid at wave_size 32 for both
+    dtypes; capability rows without a table entry (3x3 "valid" padding) build
+    nothing."""
     from kernels.conv import direct_aot_jobs as D
     from kernels.conv.direct_variants import make_direct_spec
 
+    table = D.WGRAD_DW_RDNA3_KNOBS if "gfx11" in arch else D.WGRAD_DW_RDNA_KNOBS
     _, caps_list = D.DIRECT_CAPABILITIES["direct_wgrad_dw"]
     keys = set()
     for caps in caps_list:
         key = (caps.KH, caps.KW, caps.PAD, caps.pad_w, caps.stride)
         knobs = list(D._knob_grid("direct_wgrad_dw", arch, "fp16", caps))
-        if key not in D.WGRAD_DW_RDNA_KNOBS:
+        if key not in table:
             assert not knobs, key
             continue
         keys.add(key)
         want = {
             (lw, pf, rps, tb, tr, tc)
-            for lws, pfs, rpss, tbs, (tr, tc) in D.WGRAD_DW_RDNA_KNOBS[key]
+            for lws, pfs, rpss, tbs, (tr, tc) in table[key]
             for lw in lws
             for pf in pfs
             for rps in rpss
@@ -318,12 +321,13 @@ def test_dw_lds_rdna_aot_grid_is_the_table(arch):
                 assert spec.staged
                 ok, why = is_valid_dw_wgrad_lds_spec(spec, arch)
                 assert ok, (key, k, why)
-    assert keys == set(D.WGRAD_DW_RDNA_KNOBS)
+    assert keys == set(table)
 
 
-def test_rdna_wgrad_labels_rebuild():
-    """Every gfx12 RDNA direct wgrad job (the passes and their folds, the
-    1x31 fold included) is rebuilt from its label by --compile-all."""
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx11-generic"])
+def test_rdna_wgrad_labels_rebuild(arch):
+    """Every RDNA direct wgrad job (the passes and their folds, the 1x31 fold
+    included) is rebuilt from its label by --compile-all."""
     from benchmarks.common import direct_kernel_sweep as dks
     from benchmarks.common.kernel_cache import KernelIdentity
     from kernels.conv.direct_aot_jobs import direct_job_for_identity
@@ -332,8 +336,8 @@ def test_rdna_wgrad_labels_rebuild():
     jobs = [
         j
         for j in dks.enumerate_direct_jobs(
-            arch="gfx1201",
-            target=ArchTarget.from_gfx("gfx1201"),
+            arch=arch,
+            target=ArchTarget.from_gfx(arch),
             directions=("wgrad",),
             dtype="bf16",
         )
@@ -351,9 +355,9 @@ def test_rdna_wgrad_labels_rebuild():
         assert rebuilt.identity.label() == label
 
 
-@pytest.mark.parametrize("arch", ["gfx950", "gfx1250", "gfx11-generic"])
+@pytest.mark.parametrize("arch", ["gfx950", "gfx1250"])
 def test_dw_lds_other_grids_unchanged(arch):
-    """Off gfx12 RDNA the knob grid is the LDS-DMA one and offers no window,
+    """Off RDNA the knob grid is the LDS-DMA one and offers no window,
     so the large-filter rows build nothing there."""
     import itertools
 

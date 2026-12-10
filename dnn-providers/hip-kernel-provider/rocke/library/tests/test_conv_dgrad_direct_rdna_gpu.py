@@ -1,10 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""GPU numerics of the register-staged gfx12 RDNA path of the wave32 WMMA
-direct dgrad families and of the fdot2 windowed depthwise dgrad there,
-against a numpy reference.
+"""GPU numerics of the register-staged RDNA path of the wave32 WMMA direct
+dgrad families and of the fdot2 windowed depthwise dgrad there, against a
+numpy reference.
 
-Every register-staged body runs on a gfx12 RDNA device (gfx1200 / gfx1201):
+Every register-staged body runs on a gfx12 RDNA device (gfx1200 / gfx1201)
+and on a gfx11 RDNA one (gfx1100 / gfx1151; there the direct_dgrad_wmma
+cases whose 4x4 tile blocks exceed the VGPR budget of 16-half fragments run
+with 4x2 / 2x2 blocks):
 
 * ``conv_direct_dgrad_wmma``: one and two LDS slots, 16- and 32-channel
   chunks, edges and ragged tiles, groups, PAD 0, several images per block,
@@ -15,13 +18,13 @@ Every register-staged body runs on a gfx12 RDNA device (gfx1200 / gfx1201):
 * ``conv_dgrad_smallc_wmma``: the 3x3 C = 4, 3x3 stride-2 and 7x7 stride-2
   stems, one and two slots;
 * the windowed depthwise dgrad with fdot2 tap pairing (5x5, 7x7);
-* one knob row of every gfx12 RDNA AOT table entry, built on its cache probe
-  problem (``direct_aot_jobs.probe_problem``) and launched on another shape,
-  as the cache does.
+* one knob row of every RDNA AOT table entry of the GPU's family (gfx12 or
+  gfx11), built on its cache probe problem (``direct_aot_jobs.probe_problem``)
+  and launched on another shape, as the cache does.
 
 Each case poisons dX, launches the kernel built by the Python engine and
 compares every element with the reference (relative error below 1e-2). Off
-gfx12 RDNA the module skips.
+RDNA the module skips.
 
 Run:
     PYTHONPATH=rocke/platform/python:rocke/library python -m pytest \\
@@ -71,9 +74,13 @@ def _gpu_skip() -> str:
         target = ArchTarget.from_gfx(GPU_ARCH)
     except KeyError:
         return f"rocke does not model {GPU_ARCH!r}"
-    if target.target_family != "gfx12_rdna":
-        return f"needs a gfx12 RDNA GPU (got {GPU_ARCH!r})"
+    if target.target_family not in ("gfx12_rdna", "gfx11_rdna"):
+        return f"needs a gfx12 or gfx11 RDNA GPU (got {GPU_ARCH!r})"
     return ""
+
+
+def _gfx11() -> bool:
+    return ArchTarget.from_gfx(GPU_ARCH).target_family == "gfx11_rdna"
 
 
 def _p(
@@ -240,6 +247,12 @@ _WMMA_CASES = (
     (dict(N=2, H=33, W=20, C=200, K=96), _wk(wc=1, wp=8, tc=4, tp=4, st=1)),
     (dict(N=2, H=17, W=20, C=128, K=96), _wk(wc=2, wp=2, tc=2, tp=4, ck=32, st=1)),
 )
+# gfx11 RDNA: the cases above that fit its VGPR budget, and the last two with
+# half the pixel tiles.
+_WMMA_CASES_GFX11 = _WMMA_CASES[:11] + (
+    (dict(N=2, H=33, W=20, C=200, K=96), _wk(wc=1, wp=8, tc=4, tp=2, st=1)),
+    (dict(N=2, H=17, W=20, C=128, K=96), _wk(wc=2, wp=2, tc=2, tp=2, ck=32, st=1)),
+)
 
 
 def _stem(K=3, S=1, PAD=1, C=3, N=2, H=37, W=45, dtype="bf16", kpg=64):
@@ -315,7 +328,7 @@ class TestDgradDirectRdnaGpu(unittest.TestCase):
         self.assertLess(err, 1e-2, f"{spec}: rel err {err:.3g}")
 
     def test_direct_dgrad_wmma(self):
-        for pkw, knobs in _WMMA_CASES:
+        for pkw, knobs in _WMMA_CASES_GFX11 if _gfx11() else _WMMA_CASES:
             spec = DirectDgradWmmaSpec(problem=_p(**pkw), **knobs)
             with self.subTest(spec=spec.kernel_name()):
                 self._check(spec, build_direct_dgrad_wmma, dgrad_wmma_reason)
@@ -354,9 +367,9 @@ class TestDgradDirectRdnaGpu(unittest.TestCase):
                 self._check(spec, build_direct_depthwise_dgrad_windowed, _win_reason)
 
     def test_aot_rows_serve_other_shapes(self):
-        """One knob row of every gfx12 RDNA table entry, built on its cache
-        probe problem and launched on another shape of the same capability
-        row."""
+        """One knob row of every RDNA table entry of the GPU's family, built
+        on its cache probe problem and launched on another shape of the same
+        capability row."""
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,
             _knob_grid,
@@ -399,19 +412,43 @@ class TestDgradDirectRdnaGpu(unittest.TestCase):
 
 
 class TestCasesAreValid(unittest.TestCase):
-    """Host side: every GPU case validates on gfx1201 and the reference
-    matches a direct loop on a small problem."""
+    """Host side: every GPU case validates on gfx1201 (and the gfx11 lists
+    on gfx1100 / gfx1151) and the reference matches a direct loop on a small
+    problem."""
 
     def test_cases_validate_on_gfx1201(self):
-        for pkw, knobs in _WMMA_CASES:
-            spec = DirectDgradWmmaSpec(problem=_p(**pkw), **knobs)
-            self.assertIsNone(dgrad_wmma_reason(spec, "gfx1201"), pkw)
-        for p, knobs in _PATCH_CASES:
-            spec = DgradPatchWmmaSpec(problem=p, **knobs)
-            self.assertIsNone(dgrad_patch_reason(spec, "gfx1201"), knobs)
-        for p, knobs in _SMALLC_CASES:
-            spec = DgradSmallcWmmaSpec(problem=p, **knobs)
-            self.assertIsNone(dgrad_smallc_reason(spec, "gfx1201"), knobs)
+        for arch, wmma_cases in (
+            ("gfx1201", _WMMA_CASES),
+            ("gfx1100", _WMMA_CASES_GFX11),
+            ("gfx1151", _WMMA_CASES_GFX11),
+        ):
+            for pkw, knobs in wmma_cases:
+                spec = DirectDgradWmmaSpec(problem=_p(**pkw), **knobs)
+                self.assertIsNone(dgrad_wmma_reason(spec, arch), (arch, pkw))
+            for p, knobs in _PATCH_CASES:
+                spec = DgradPatchWmmaSpec(problem=p, **knobs)
+                self.assertIsNone(dgrad_patch_reason(spec, arch), (arch, knobs))
+            for p, knobs in _SMALLC_CASES:
+                spec = DgradSmallcWmmaSpec(problem=p, **knobs)
+                self.assertIsNone(dgrad_smallc_reason(spec, arch), (arch, knobs))
+            for N, H, W, G, K, PAD, dtype, knobs in _DOT2_CASES:
+                p = DirectConvProblem(
+                    N=N,
+                    H=H,
+                    W=W,
+                    groups=G,
+                    cpg=1,
+                    kpg=1,
+                    KH=K,
+                    KW=K,
+                    PAD=PAD,
+                    stride=1,
+                    dtype=dtype,
+                )
+                spec = DirectDepthwiseDgradWindowedSpec(
+                    problem=p, dot2=True, wave_size=32, **knobs
+                )
+                self.assertIsNone(_win_reason(spec, arch), (arch, knobs))
 
     def test_reference_matches_a_direct_loop(self):
         for p in (
