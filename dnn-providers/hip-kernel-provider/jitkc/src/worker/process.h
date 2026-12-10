@@ -143,6 +143,13 @@ std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs
 // searched when one is missing. Call first thing in main (jitkc-worker, jitkc). Elsewhere a no-op: on
 // Linux RUNPATH does this.
 std::string loadWorkerLibraries(const char* names, const char* relativeDirs = nullptr);
+// Windows: core of loadWorkerLibraries() taking explicit upper-cased delay-import names and
+// already-resolved search directories (without modifying process DLL search directories).
+// Returns a diagnostic naming the missing DLL and searched directories when one is absent, or
+// LoadLibraryExW's error on load failure. Elsewhere a no-op.
+std::string loadWorkerLibrariesFrom(const char* names,
+                                    const std::vector<std::string>& imported,
+                                    const std::vector<std::filesystem::path>& dirs);
 // Ends the worker immediately (no static destructors: state may be corrupt after a recovered error).
 [[noreturn]] void quickExit(int code);
 // Peak resident set of this process in KiB (0 if unknown).

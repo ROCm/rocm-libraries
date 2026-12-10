@@ -330,14 +330,8 @@ int main(int argc, char** argv)
             std::error_code workerError;
             if(std::filesystem::is_regular_file(workerPath, workerError) && !workerError)
             {
-                const std::string workerPathStr = workerPath.string();
-#ifdef _WIN32
-                // jitkc reads JITKC_WORKER_PATH via _dupenv_s (the C runtime environment),
-                // which SetEnvironmentVariable (hipdnn_data_sdk::utilities::setEnv) does not
-                // update. Update both the CRT and Win32 environment blocks.
-                (void)_putenv_s("JITKC_WORKER_PATH", workerPathStr.c_str());
-#endif
-                hipdnn_data_sdk::utilities::setEnv("JITKC_WORKER_PATH", workerPathStr.c_str());
+                hipdnn_data_sdk::utilities::setEnv("JITKC_WORKER_PATH",
+                                                   workerPath.string().c_str());
             }
         }
     }

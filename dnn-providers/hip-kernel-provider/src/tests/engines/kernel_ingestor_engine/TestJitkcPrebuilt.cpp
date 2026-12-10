@@ -3,7 +3,6 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_JITKC)
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -115,41 +114,6 @@ hipdnnPluginStatus_t statusOf(const std::function<void()>& call)
     }
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
-
-/// Sets an environment variable in both the C-runtime and Win32 environment blocks and restores
-/// both on scope exit. jitkc reads JITKC_WORKER_PATH via _dupenv_s on Windows, which
-/// SetEnvironmentVariable (ScopedEnvironmentVariableSetter) alone does not update.
-class ScopedCrtEnvironmentVariableSetter
-{
-public:
-    ScopedCrtEnvironmentVariableSetter(const std::string& varName, const std::string& value)
-        : _varName(varName)
-        , _originalValue(hipdnn_data_sdk::utilities::getEnv(varName.c_str()))
-        , _hadOriginalValue(!_originalValue.empty())
-        , _win32Guard(varName, value)
-    {
-#ifdef _WIN32
-        (void)_putenv_s(_varName.c_str(), value.c_str());
-#endif
-    }
-
-    ~ScopedCrtEnvironmentVariableSetter()
-    {
-#ifdef _WIN32
-        (void)_putenv_s(_varName.c_str(), _hadOriginalValue ? _originalValue.c_str() : "");
-#endif
-    }
-
-    ScopedCrtEnvironmentVariableSetter(const ScopedCrtEnvironmentVariableSetter&) = delete;
-    ScopedCrtEnvironmentVariableSetter& operator=(const ScopedCrtEnvironmentVariableSetter&)
-        = delete;
-
-private:
-    std::string _varName;
-    std::string _originalValue;
-    bool _hadOriginalValue;
-    hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter _win32Guard;
-};
 
 #ifdef HKP_JITKC_KERNELS_DIR
 
@@ -510,7 +474,8 @@ TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
     const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
     {
         const std::string missingPath = (directory / "nonexistent-jitkc-worker").string();
-        const ScopedCrtEnvironmentVariableSetter missingWorker("JITKC_WORKER_PATH", missingPath);
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+            "JITKC_WORKER_PATH", missingPath);
         const Context context("gfx942");
         const auto problem = rmsnormProblem();
         const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
@@ -553,7 +518,8 @@ TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
         dummyWorker, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
 #endif
 
-    const ScopedCrtEnvironmentVariableSetter badWorker("JITKC_WORKER_PATH", dummyWorker.string());
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter badWorker(
+        "JITKC_WORKER_PATH", dummyWorker.string());
     const Context context("gfx942");
     const auto problem = rmsnormProblem();
     const auto aotSameArch = aotDefinition(directory, 0x23, "gfx942", defaultKnobs());
@@ -568,6 +534,45 @@ TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
     EXPECT_NE(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
     EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
               HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
+// A worker spawn failure during loadJitkcKernel() records worker unavailability for the active
+// JITKC_WORKER_PATH without poisoning per-kernel failure state, so restoring JITKC_WORKER_PATH
+// leaves the unfused JIT compile key eligible again.
+TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningKey)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
+    const Context context("gfx942");
+    const auto problem = rmsnormProblem();
+    const auto jitOnly = jitDefinition(directory, 0x26);
+    {
+        const std::string missingPath
+            = (directory / "nonexistent-jitkc-worker-spawn-recovery").string();
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+            "JITKC_WORKER_PATH", missingPath);
+
+        // Do not call jitkcWorkerUnavailableReason() first: compileEntry() must populate
+        // workerAvailability on JITKC_FAILURE_SPAWN without inserting into failed compile keys.
+        EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), jitOnly, nullptr); }),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+        EXPECT_FALSE(jitkcWorkerUnavailableReason().empty());
+        const std::string duringMatch
+            = checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false);
+        EXPECT_FALSE(duringMatch.empty());
+        EXPECT_EQ(duringMatch.find("an earlier JIT compile of this kernel failed"),
+                  std::string::npos)
+            << duringMatch;
+    }
+    const std::string afterMatch
+        = checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false);
+    EXPECT_EQ(afterMatch.find("an earlier JIT compile of this kernel failed"), std::string::npos)
+        << afterMatch;
+    if(hadWorkerBefore)
+    {
+        EXPECT_EQ(afterMatch, "");
+    }
 }
 
 #endif // HKP_JITKC_KERNELS_DIR

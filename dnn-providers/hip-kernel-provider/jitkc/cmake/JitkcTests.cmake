@@ -145,7 +145,8 @@ if(WIN32)
     add_test(NAME jitkc_install_dlls
              COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_install_win.py
                      ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install
-                     ${JITKC_LLVM_DLL} $<TARGET_FILE:amd_comgr>)
+                     ${JITKC_LLVM_DLL} $<TARGET_FILE:amd_comgr>
+                     $<$<BOOL:${JITKC_HIP_LIB}>:${JITKC_HIP_LIB}>)
     set_tests_properties(jitkc_install_dlls PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
   endif()
 else()

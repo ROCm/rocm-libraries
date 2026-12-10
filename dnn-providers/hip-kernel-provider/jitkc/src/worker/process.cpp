@@ -139,6 +139,10 @@ bool keepForWorker(const std::string& name, const std::vector<std::string>& extr
 #endif
     });
     const std::string key = ENV_CASE_INSENSITIVE ? upper(name) : name;
+    if(key == "JITKC_HOST_ROCM_PATH")
+    {
+        return false;
+    }
     if(key.starts_with("JITKC_") || key.starts_with("LC_"))
     {
         return true;
@@ -239,6 +243,9 @@ void setEnvironmentEntry(std::vector<std::string>& env, const std::string& name,
 
 void adjustWorkerEnvironment(std::vector<std::string>& env)
 {
+    // Internal host-to-worker channel only: never inherit from the host environment (even via
+    // JITKC_WORKER_ENV_PASS); workerEnvironment() populates it solely from hostHipSdkRoot().
+    setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", nullptr);
     // comgr (the final link) reads AMD_COMGR_* variables, none of which the host passes: its cache is
     // also switched off explicitly (it is on by default).
     setEnvironmentEntry(env, "AMD_COMGR_CACHE", "0");
@@ -973,6 +980,16 @@ std::string loadWorkerLibraries(const char* names, const char* relativeDirs)
     return {};
 }
 
+std::string loadWorkerLibrariesFrom(const char* names,
+                                    const std::vector<std::string>& imported,
+                                    const std::vector<std::filesystem::path>& dirs)
+{
+    (void)names;
+    (void)imported;
+    (void)dirs;
+    return {};
+}
+
 void quickExit(int code)
 {
     ::_exit(code);
@@ -1359,18 +1376,13 @@ std::vector<std::string> workerEnvironment()
         FreeEnvironmentStringsW(block);
     }
     std::vector<std::string> env = buildWorkerEnvironment(host);
-    const bool hasHostRoot = std::ranges::any_of(
-        env, [](const std::string& e) { return sameEnvName(envName(e), "JITKC_HOST_ROCM_PATH"); });
-    if(!hasHostRoot)
+    if(const std::filesystem::path sdk = hostHipSdkRoot(); !sdk.empty())
     {
-        if(const std::filesystem::path sdk = hostHipSdkRoot(); !sdk.empty())
-        {
-            const std::wstring w = sdk.wstring();
-            setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", toUtf8(w.data(), w.size()).c_str());
-            std::ranges::sort(env, [](const std::string& a, const std::string& b) {
-                return upper(envName(a)) < upper(envName(b));
-            });
-        }
+        const std::wstring w = sdk.wstring();
+        setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", toUtf8(w.data(), w.size()).c_str());
+        std::ranges::sort(env, [](const std::string& a, const std::string& b) {
+            return upper(envName(a)) < upper(envName(b));
+        });
     }
     return env;
 }
@@ -1730,19 +1742,10 @@ std::vector<std::string> delayImportedDlls()
 }
 } // namespace
 
-std::string loadWorkerLibraries(const char* names, const char* relativeDirs)
+std::string loadWorkerLibrariesFrom(const char* names,
+                                    const std::vector<std::string>& imported,
+                                    const std::vector<std::filesystem::path>& dirs)
 {
-    // No PATH, no current directory, no application-directory-of-the-host: the system directories and
-    // the directories added here only, for this process's every later LoadLibrary (delay-load included).
-    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_USER_DIRS);
-    // Only the listed DLLs this executable really delay-imports are required (one that links no code that
-    // calls a listed DLL does not need it present).
-    const std::vector<std::string> imported = delayImportedDlls();
-    const std::vector<std::filesystem::path> dirs = workerDllDirectories(relativeDirs);
-    for(const auto& d : dirs)
-    {
-        AddDllDirectory(d.wstring().c_str());
-    }
     const std::string list = names != nullptr ? names : "";
     size_t start = 0;
     while(start < list.size())
@@ -1796,6 +1799,22 @@ std::string loadWorkerLibraries(const char* names, const char* relativeDirs)
         }
     }
     return {};
+}
+
+std::string loadWorkerLibraries(const char* names, const char* relativeDirs)
+{
+    // No PATH, no current directory, no application-directory-of-the-host: the system directories and
+    // the directories added here only, for this process's every later LoadLibrary (delay-load included).
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_USER_DIRS);
+    // Only the listed DLLs this executable really delay-imports are required (one that links no code that
+    // calls a listed DLL does not need it present).
+    const std::vector<std::string> imported = delayImportedDlls();
+    const std::vector<std::filesystem::path> dirs = workerDllDirectories(relativeDirs);
+    for(const auto& d : dirs)
+    {
+        AddDllDirectory(d.wstring().c_str());
+    }
+    return loadWorkerLibrariesFrom(names, imported, dirs);
 }
 
 void workerSetup(const WorkerArgs& args)

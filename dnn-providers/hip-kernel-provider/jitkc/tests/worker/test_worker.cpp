@@ -1709,6 +1709,117 @@ int testDllDirs()
                   d.string().c_str());
         }
     }
+
+    // 9. loadWorkerLibrariesFrom() returns a diagnostic naming the missing DLL and every searched
+    //    directory when a delay-imported DLL is absent, skips non-imported DLLs, and reports
+    //    LoadLibraryExW failures when a corrupt DLL is found.
+    {
+        const fs::path emptyA = root / "missing-search-a";
+        const fs::path emptyB = root / "missing-search-b";
+        fs::create_directories(emptyA);
+        fs::create_directories(emptyB);
+
+        const std::string missingDiag = proc::loadWorkerLibrariesFrom(
+            "jitkc_missing_test_999.dll", {"JITKC_MISSING_TEST_999.DLL"}, {emptyA, emptyB});
+        CHECK(!missingDiag.empty()
+                  && missingDiag.find("jitkc_missing_test_999.dll") != std::string::npos
+                  && missingDiag.find("not found") != std::string::npos
+                  && missingDiag.find(emptyA.string()) != std::string::npos
+                  && missingDiag.find(emptyB.string()) != std::string::npos,
+              "loadWorkerLibrariesFrom missing-DLL diagnostic wrong: %s",
+              missingDiag.c_str());
+
+        const std::string emptySearchDiag = proc::loadWorkerLibrariesFrom(
+            "jitkc_missing_test_999.dll", {"JITKC_MISSING_TEST_999.DLL"}, {});
+        CHECK(emptySearchDiag.find("not found (searched: nothing)") != std::string::npos,
+              "loadWorkerLibrariesFrom empty-dirs diagnostic wrong: %s",
+              emptySearchDiag.c_str());
+
+        const std::string skippedDiag
+            = proc::loadWorkerLibrariesFrom("jitkc_missing_test_999.dll", {"OTHER.DLL"}, {emptyA});
+        CHECK(skippedDiag.empty(),
+              "loadWorkerLibrariesFrom should skip non-imported DLL: %s",
+              skippedDiag.c_str());
+
+        const fs::path corruptDll = emptyA / "jitkc_corrupt_test_999.dll";
+        {
+            std::ofstream(corruptDll, std::ios::binary) << "x";
+        }
+        const std::string corruptDiag = proc::loadWorkerLibrariesFrom(
+            "jitkc_corrupt_test_999.dll", {"JITKC_CORRUPT_TEST_999.DLL"}, {emptyA});
+        CHECK(corruptDiag.find("LoadLibraryExW") != std::string::npos
+                  && corruptDiag.find("jitkc_corrupt_test_999.dll") != std::string::npos,
+              "loadWorkerLibrariesFrom corrupt-DLL diagnostic wrong: %s",
+              corruptDiag.c_str());
+    }
+
+    // 10. workerEnvironment() strips any inherited JITKC_HOST_ROCM_PATH (stale, empty, or named in
+    //     JITKC_WORKER_ENV_PASS) rather than forwarding unvalidated host values.
+    {
+        struct RestoreEnv
+        {
+            ~RestoreEnv()
+            {
+                SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", nullptr);
+                SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", nullptr);
+            }
+        };
+        const RestoreEnv envGuard;
+        const auto hasHostRootEntry = [](const std::vector<std::string>& env) {
+            return std::ranges::any_of(env, [](const std::string& e) {
+                const size_t eq = e.find('=');
+                std::string k = eq == std::string::npos ? e : e.substr(0, eq);
+                for(char& c : k)
+                {
+                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                }
+                return k == "JITKC_HOST_ROCM_PATH";
+            });
+        };
+
+        const std::wstring staleSdk = (root / "stale-unvalidated-sdk").wstring();
+        SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", staleSdk.c_str());
+        SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", L"JITKC_HOST_ROCM_PATH");
+        CHECK(!hasHostRootEntry(proc::workerEnvironment()),
+              "workerEnvironment() must strip inherited stale JITKC_HOST_ROCM_PATH");
+
+        SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", L"");
+        CHECK(!hasHostRootEntry(proc::workerEnvironment()),
+              "workerEnvironment() must strip inherited empty JITKC_HOST_ROCM_PATH");
+    }
+
+    // 11. jitkc::getEnv() reads the Win32 process environment directly (observing SetEnvironmentVariableW
+    //     without requiring CRT _putenv_s).
+    {
+        constexpr const wchar_t* kVarW = L"JITKC_TEST_WIN32_ENV_SYNC";
+        constexpr const char* kVarA = "JITKC_TEST_WIN32_ENV_SYNC";
+        struct RestoreVar
+        {
+            ~RestoreVar()
+            {
+                SetEnvironmentVariableW(kVarW, nullptr);
+            }
+        };
+        const RestoreVar varGuard;
+
+        SetEnvironmentVariableW(kVarW, nullptr);
+        CHECK(!jitkc::getEnv(kVarA).has_value(),
+              "jitkc::getEnv must return nullopt when unset via SetEnvironmentVariableW");
+
+        SetEnvironmentVariableW(kVarW, L"from-win32-api");
+        const auto got = jitkc::getEnv(kVarA);
+        CHECK(got.has_value() && *got == "from-win32-api",
+              "jitkc::getEnv must observe value set via SetEnvironmentVariableW");
+
+        SetEnvironmentVariableW(kVarW, L"");
+        const auto emptyGot = jitkc::getEnv(kVarA);
+        CHECK(emptyGot.has_value() && emptyGot->empty(),
+              "jitkc::getEnv must distinguish empty string from unset");
+
+        SetEnvironmentVariableW(kVarW, nullptr);
+        CHECK(!jitkc::getEnv(kVarA).has_value(),
+              "jitkc::getEnv must observe unset via SetEnvironmentVariableW");
+    }
 #endif
     return 0;
 }

@@ -8,8 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <map>
 #include <mutex>
 #include <string_view>
@@ -18,9 +18,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-#ifndef _MSC_VER
-#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
-#endif
 
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -118,23 +115,10 @@ struct ArtifactFacts
     std::string knobKey;
 };
 
-/// Reads JITKC_WORKER_PATH from the same environment block jitkc's worker client reads
-/// (jitkc::getEnv), so availability checks and jitkcCompile() always see the same setting.
+/// Reads JITKC_WORKER_PATH from the process environment (matching jitkc::getEnv).
 std::string currentWorkerPathEnv()
 {
-#ifdef _MSC_VER
-    char* value = nullptr;
-    size_t len = 0;
-    if(_dupenv_s(&value, &len, "JITKC_WORKER_PATH") != 0 || value == nullptr)
-    {
-        return {};
-    }
-    std::string result(value);
-    std::free(value);
-    return result;
-#else
     return hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH");
-#endif
 }
 
 /// Process-lifetime compiler state: contexts keyed by JITKC_WORKER_PATH, memoized worker
