@@ -108,9 +108,9 @@ inline std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelDefi
             }
             definition.priority = kernel.priority;
             definition.name = kernel.name;
-            // The MFMA pipelines' weight-transform helpers and implicit GEMM's table-upload
-            // kernel (kernel_family 2) are loaded beside their instance and never matched, so
-            // no catalog the ranker sees holds one.
+            // The MFMA pipelines' weight-transform helpers, implicit GEMM's table-upload
+            // kernel and the NCHW transposes (kernel_family 2) are loaded beside their
+            // instance and never matched, so no catalog the ranker sees holds one.
             if(definition.getIntMetadata("kernel_family") == 2)
             {
                 continue;
