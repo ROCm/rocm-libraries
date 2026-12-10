@@ -99,6 +99,12 @@ struct BatchedGemmKernel
                   "Batched GEMM does not support this pipeline (validated with the plain GEMM "
                   "kernel only)");
 
+    /// @brief Whether the pipeline asks for the persistent kernel (UsePersistentKernel): a grid
+    /// of workgroups loops over the work items, i.e. the tiles of every batch and K split.
+    static constexpr bool PersistentKernel = UniversalGemmKernel::PersistentKernel;
+    static_assert(!PersistentKernel || !UniversalGemmKernel::ClusterLaunch,
+                  "The persistent batched GEMM loop does not keep workgroup clusters together");
+
     struct BatchedGemmKernelArgs : ck_tile::UniversalGemmKernelArgs<>
     {
         index_t batch_stride_A;
@@ -120,10 +126,25 @@ struct BatchedGemmKernel
         // clang-format on
     }
 
+    /// @brief One workgroup per work item: x = tile, y = batch, z = K split.
     CK_TILE_HOST static constexpr auto
     GridSize(index_t M, index_t N, index_t KBatch, index_t batch_count) -> dim3
     {
         return dim3(TilePartitioner::GridSize(M, N), batch_count, KBatch);
+    }
+
+    /// @brief Grid of the persistent kernel: as many workgroups as the device holds at once
+    /// (compute units x occupancy), which loop over all work items. The persistent kernel also
+    /// runs correctly on GridSize(), with one work item per workgroup.
+    CK_TILE_HOST static auto MaxOccupancyGridSize(const stream_config& s) -> dim3
+    {
+        const auto kernel = kentry<1, BatchedGemmKernel, BatchedGemmKernelArgs>;
+        int occupancy;
+        ck_tile::hip_check_error(
+            hipOccupancyMaxActiveBlocksPerMultiprocessor(&occupancy, kernel, BlockSize().x, 0));
+
+        const int grid_size = get_available_compute_units(s) * max(occupancy, 1);
+        return dim3(grid_size, 1, 1);
     }
 
     CK_TILE_HOST static auto BlockSize() -> dim3
@@ -205,14 +226,70 @@ struct BatchedGemmKernel
         return UniversalGemmKernel::IsSupportedArgument(kargs);
     }
 
+    // Non-persistent kernel entry point: one work item per workgroup, read from the 3D grid.
+    template <bool U = !PersistentKernel, typename = std::enable_if_t<U>>
     CK_TILE_DEVICE void operator()(BatchedGemmKernelArgs kargs) const
     {
-        const auto [iM, iN] = TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(blockIdx.x);
+        __shared__ char smem_ptr[GetSmemSize()];
+        RunWorkItem(kargs,
+                    amd_wave_read_first_lane(static_cast<index_t>(blockIdx.x)),
+                    amd_wave_read_first_lane(static_cast<index_t>(blockIdx.y)),
+                    amd_wave_read_first_lane(static_cast<index_t>(blockIdx.z)),
+                    smem_ptr,
+                    UniversalGemmKernel::InitBarriers());
+    }
+
+    // Persistent kernel entry point: the workgroups loop over the work items, tile fastest, then
+    // batch, then K split -- the order of GridSize(), so on that grid every workgroup runs
+    // exactly the work item the non-persistent kernel would. On MaxOccupancyGridSize() each
+    // workgroup runs several, reusing its LDS: the barrier at the top of the loop orders the
+    // previous item's LDS reads before this item's writes, and each epilogue retires its own
+    // asynchronous (TDM) LDS reads before it returns.
+    template <bool U   = PersistentKernel,
+              typename = std::enable_if_t<U>,
+              typename = void> // extra template parameter to avoid redefinition
+    CK_TILE_DEVICE void operator()(BatchedGemmKernelArgs kargs) const
+    {
+        const index_t num_tiles = UniversalGemmKernel::GetNumTiles(kargs.M, kargs.N);
+        const index_t num_work =
+            amd_wave_read_first_lane(num_tiles * kargs.batch_count * kargs.k_batch);
+        // Flattened over x, y and z, so that GridSize()'s 3D grid works too.
+        const index_t grid_size =
+            amd_wave_read_first_lane(static_cast<index_t>(gridDim.x * gridDim.y * gridDim.z));
+        index_t work_id = amd_wave_read_first_lane(
+            static_cast<index_t>(blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * blockIdx.z)));
+        // Collective, once per launch: each work item leaves the named barriers at rest.
+        const auto barriers = UniversalGemmKernel::InitBarriers();
+
+        __shared__ char smem_ptr[GetSmemSize()];
+        while(work_id < num_work)
+        {
+            s_waitcnt_barrier();
+            const index_t tile_idx = amd_wave_read_first_lane(work_id % num_tiles);
+            const index_t rest     = amd_wave_read_first_lane(work_id / num_tiles);
+            RunWorkItem(kargs,
+                        tile_idx,
+                        amd_wave_read_first_lane(rest % kargs.batch_count),
+                        amd_wave_read_first_lane(rest / kargs.batch_count),
+                        smem_ptr,
+                        barriers);
+            work_id += grid_size;
+        }
+    }
+
+    private:
+    // One work item: the output tile tile_idx of batch i_batch, over K split i_splitk.
+    template <typename BarrierToken>
+    CK_TILE_DEVICE static void RunWorkItem(const BatchedGemmKernelArgs& kargs,
+                                           const index_t tile_idx,
+                                           const index_t i_batch,
+                                           const index_t i_splitk,
+                                           void* smem_ptr,
+                                           const BarrierToken barriers)
+    {
+        const auto [iM, iN] = TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(tile_idx);
         const index_t i_m   = amd_wave_read_first_lane(iM * TilePartitioner::MPerBlock);
         const index_t i_n   = amd_wave_read_first_lane(iN * TilePartitioner::NPerBlock);
-
-        const auto i_batch  = amd_wave_read_first_lane(blockIdx.y);
-        const auto i_splitk = amd_wave_read_first_lane(blockIdx.z);
 
         const typename UniversalGemmKernel::SplitKBatchOffset splitk_batch_offset(kargs, i_splitk);
 
@@ -231,8 +308,6 @@ struct BatchedGemmKernel
         const auto batch_offset_C = amd_wave_read_first_lane(i_batch * batch_stride_E);
         CDataType* c_ptr          = static_cast<CDataType*>(kargs.e_ptr) + batch_offset_C;
 
-        // allocate LDS
-        __shared__ char smem_ptr[GetSmemSize()];
         UniversalGemmKernel::RunGemm({a_ptr},
                                      {b_ptr},
                                      {/*ds_ptr*/},
@@ -242,7 +317,7 @@ struct BatchedGemmKernel
                                      splitk_batch_offset,
                                      i_m,
                                      i_n,
-                                     UniversalGemmKernel::InitBarriers());
+                                     barriers);
     }
 };
 

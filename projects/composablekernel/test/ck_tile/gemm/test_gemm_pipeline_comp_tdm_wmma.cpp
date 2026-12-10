@@ -15,3 +15,31 @@ TYPED_TEST_SUITE(TestCkTileGemmPipelineCompTDMWmma, KernelTypesCompTDMWmma);
 #include "test_gemm_pipeline_ut_cases.inc"
 
 #undef TEST_SUITE_NAME
+
+// BatchedGemmKernel: every batch has its own A, B and C, in one launch. On the persistent rows two
+// workgroups loop over every tile of every batch. The batched kernel launches no clusters, so the
+// cluster rows do not apply. Packed types (pk_fp4) are left out: BatchedGemmKernel and
+// reference_batched_gemm_gpu both advance the A/B pointers by the batch stride in values, not in
+// packed elements, so every batch after the first reads the wrong data.
+TYPED_TEST(TestCkTileGemmPipelineCompTDMWmma, Batched)
+{
+    using A = typename TestFixture::ADataType;
+    using B = typename TestFixture::BDataType;
+    if constexpr(TestFixture::ClusterLaunch)
+    {
+        GTEST_SKIP() << "BatchedGemmKernel launches no clusters";
+    }
+    else if constexpr(ck_tile::numeric_traits<A>::PackedSize > 1 ||
+                      ck_tile::numeric_traits<B>::PackedSize > 1)
+    {
+        GTEST_SKIP() << "BatchedGemmKernel does not offset packed types per batch";
+    }
+    else if constexpr(TestFixture::check_data_type())
+    {
+        constexpr auto M_Tile = TestFixture::M_Tile;
+        constexpr auto N_Tile = TestFixture::N_Tile;
+        constexpr auto K_Tile = TestFixture::K_Tile;
+        this->RunBatched(M_Tile, N_Tile, K_Tile, 2);
+        this->RunBatched(2 * M_Tile, 3 * N_Tile, 4 * K_Tile, 5);
+    }
+}

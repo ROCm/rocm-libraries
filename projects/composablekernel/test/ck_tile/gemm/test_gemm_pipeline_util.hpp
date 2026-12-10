@@ -741,18 +741,24 @@ class TestCkTileGemmPipeline : public ::testing::Test
     }
 
     // batch_count M x N x K GEMMs with their own A, B and C, stored back to back, in one
-    // BatchedGemmKernel launch (one workgroup per output tile and batch, no split-K).
+    // BatchedGemmKernel launch: one workgroup per output tile, batch and K split, or on a
+    // persistent row at most two workgroups that loop over all of them. k_batch > 1 needs an
+    // epilogue that accumulates (CShuffle).
     template <bool PadM       = PipelineDefaultParams<PipelineType>::PadM,
               bool PadN       = PipelineDefaultParams<PipelineType>::PadN,
               bool PadK       = PipelineDefaultParams<PipelineType>::PadK,
               bool Preshuffle = PipelineDefaultParams<PipelineType>::Preshuffle>
-    void RunBatched(const int M, const int N, const int K, const int batch_count)
+    void
+    RunBatched(const int M, const int N, const int K, const int batch_count, const int k_batch = 1)
     {
-        static_assert(!Persistent && !ClusterLaunch && !Preshuffle,
-                      "BatchedGemmKernel runs one workgroup per tile on an unshuffled B");
+        static_assert(!ClusterLaunch && !Preshuffle,
+                      "BatchedGemmKernel launches no clusters and reads an unshuffled B");
         using Kernel = typename KernelFor<PadM, PadN, PadK, Preshuffle>::BatchedKernel;
+        static_assert(Kernel::PersistentKernel == Persistent,
+                      "pipeline and launch disagree on persistent mode");
         SCOPED_TRACE(::testing::Message()
-                     << "M: " << M << ", N: " << N << ", K: " << K << ", batches: " << batch_count);
+                     << "M: " << M << ", N: " << N << ", K: " << K << ", batches: " << batch_count
+                     << ", k_batch: " << k_batch);
 
         const ck_tile::index_t stride_A =
             ck_tile::get_default_stride(M, K, 0, is_row_major(ALayout{}));
@@ -788,7 +794,7 @@ class TestCkTileGemmPipeline : public ::testing::Test
         const ck_tile::BatchedGemmHostArgs args{a_buf.GetDeviceBuffer(),
                                                 b_buf.GetDeviceBuffer(),
                                                 c_buf.GetDeviceBuffer(),
-                                                1,
+                                                k_batch,
                                                 M,
                                                 N,
                                                 K,
@@ -801,10 +807,17 @@ class TestCkTileGemmPipeline : public ::testing::Test
                                                 batch_count};
         const auto kargs = Kernel::MakeKernelArgs(args);
         ASSERT_TRUE(Kernel::IsSupportedArgument(kargs));
+        dim3 grids = Kernel::GridSize(M, N, k_batch, batch_count);
+        if constexpr(Persistent)
+        {
+            // At most two workgroups, so they loop over tiles, batches and K splits and reuse
+            // LDS and barriers from one work item to the next.
+            grids   = Kernel::MaxOccupancyGridSize(ck_tile::stream_config{nullptr, false});
+            grids.x = std::min(grids.x, 2u);
+        }
         ck_tile::launch_kernel(
             ck_tile::stream_config{nullptr, false},
-            ck_tile::make_kernel<1>(
-                Kernel{}, Kernel::GridSize(M, N, 1, batch_count), Kernel::BlockSize(), 0, kargs));
+            ck_tile::make_kernel<1>(Kernel{}, grids, Kernel::BlockSize(), 0, kargs));
         c_buf.FromDevice(c.data());
 
         ck_tile::reference_batched_gemm_gpu<ADataType,
@@ -832,7 +845,7 @@ class TestCkTileGemmPipeline : public ::testing::Test
         const float max_accumulated_value =
             *std::max_element(c_ref.mData.begin(), c_ref.mData.end());
         const auto rtol_atol = calculate_rtol_atol<ADataType, BDataType, AccDataType, CDataType>(
-            K, 1, max_accumulated_value);
+            K, k_batch, max_accumulated_value);
         EXPECT_TRUE(ck_tile::check_err(c,
                                        c_ref,
                                        "Error: Incorrect results!",

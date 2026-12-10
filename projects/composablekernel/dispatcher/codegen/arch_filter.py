@@ -905,7 +905,7 @@ class ArchFilter:
         gfx1250: other operators (e.g. grouped convolution) and architectures
         use it under their own rules. Pad rules are skipped while the pads are
         unknown (None). KernelConfig has no persistent field, so the TDM
-        persistent rule (the persistent kernel for standard GEMM only) is
+        persistent rule (the persistent kernel for standard and batched GEMM only) is
         enforced only by the codegen and python/gemm_utils, which see the
         persistent trait.
         """

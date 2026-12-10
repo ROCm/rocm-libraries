@@ -122,3 +122,14 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMProducerConsumerCShuffleWmma, RaggedCont
         EXPECT_TRUE(TestFixture::Supported(2 * M, 2 * N, K, k_batch)) << "k_batch=" << k_batch;
     }
 }
+
+// BatchedGemmKernel with split-K: every split of every batch atomically adds its partial tile
+// into that batch's C. On the persistent rows two workgroups loop over tile x batch x split.
+TYPED_TEST(TestCkTileGemmPipelineCompTDMProducerConsumerCShuffleWmma, Batched)
+{
+    for(int k_batch : {1, 2, 4})
+    {
+        this->RunBatched(
+            2 * TestFixture::M_Tile, 3 * TestFixture::N_Tile, 8 * TestFixture::K_Tile, 3, k_batch);
+    }
+}

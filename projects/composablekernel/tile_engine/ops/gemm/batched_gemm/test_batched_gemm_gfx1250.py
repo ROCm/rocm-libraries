@@ -22,6 +22,7 @@ sys.path.append(os.path.join(_CK_ROOT, "dispatcher", "codegen"))
 import gemm_validation_utils as vu  # noqa: E402
 from arch_specs_generated import WARP_TILE_SUPPORTED_COMBINATIONS  # noqa: E402
 from batched_gemm_instance_builder import (  # noqa: E402
+    BATCHED_GEMM_PERSISTENT_ERROR,
     BATCHED_GEMM_PRESHUFFLE_ERROR,
     BATCHED_GEMM_UNSUPPORTED_PIPELINES,
     BatchedGemmKernelBuilder,
@@ -173,6 +174,32 @@ class TestPreshuffleRejection(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 b._get_sampled_kernel_list()
             self.assertIn(BATCHED_GEMM_PRESHUFFLE_ERROR, str(ctx.exception))
+
+
+class TestPersistentRejection(unittest.TestCase):
+    """The Old-TE batched build has no persistent field in its kernel names, so it
+    builds non-persistent kernels only; persistent batched GEMM runs in bridge mode."""
+
+    def test_config_with_persistent_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _write_config(tmp, ["comp_tdm"], ["tdm"])
+            with open(path) as f:
+                cfg = json.load(f)
+            cfg["trait_config"]["persistent"] = {"values": [False, True]}
+            with open(path, "w") as f:
+                json.dump(cfg, f)
+            with self.assertRaises(ValueError) as ctx:
+                _builder(tmp, path)._get_sampled_kernel_list()
+            self.assertIn(BATCHED_GEMM_PERSISTENT_ERROR, str(ctx.exception))
+            self.assertIn("bridge mode", BATCHED_GEMM_PERSISTENT_ERROR)
+
+    def test_shipped_old_te_configs_are_not_persistent(self):
+        # The configs the Old-TE CMake build picks by default.
+        for name in ("default_config.json", "default_config_gfx1250.json",
+                     "default_ci_config.json", "default_ci_config_gfx1250.json"):
+            with open(os.path.join(os.path.dirname(_CI_CONFIG), name)) as f:
+                values = json.load(f)["trait_config"]["persistent"]["values"]
+            self.assertEqual(values, [False], name)
 
 
 class TestGfx1250Configs(unittest.TestCase):

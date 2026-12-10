@@ -283,8 +283,9 @@ float run_v3_gemm(const ck_tile::GemmHostArgs& args, ck_tile::index_t batch_coun
     };
     if constexpr(Batched)
     {
-        static_assert(!Config::Persistent, "BatchedGemmKernel has no persistent tile loop");
         using Kernel = typename V3KernelOf<Config>::batched;
+        static_assert(Kernel::PersistentKernel == Config::Persistent,
+                      "pipeline and launch disagree on persistent mode");
         const ck_tile::BatchedGemmHostArgs batched_args{args.a_ptr,
                                                         args.b_ptr,
                                                         args.e_ptr,
@@ -299,6 +300,13 @@ float run_v3_gemm(const ck_tile::GemmHostArgs& args, ck_tile::index_t batch_coun
                                                         args.K * args.N,
                                                         args.M * args.N,
                                                         batch_count};
+        if constexpr(Config::Persistent)
+        {
+            // At most two workgroups, so they loop over tiles, batches and K splits.
+            dim3 grids = Kernel::MaxOccupancyGridSize(ck_tile::stream_config{nullptr, false});
+            grids.x    = std::min(grids.x, 2u);
+            return launch(Kernel{}, batched_args, grids);
+        }
         return launch(
             Kernel{}, batched_args, Kernel::GridSize(args.M, args.N, args.k_batch, batch_count));
     }
@@ -371,9 +379,10 @@ class TestCkTileGemmPipelineCompTDMV3 : public ::testing::Test
                     ck_tile::index_t N,
                     ck_tile::index_t K,
                     Init init,
-                    ck_tile::index_t batch_count)
+                    ck_tile::index_t batch_count,
+                    ck_tile::index_t k_batch = 1)
     {
-        RunImpl<true>(M, N, K, init, 1, batch_count);
+        RunImpl<true>(M, N, K, init, k_batch, batch_count);
     }
 
     template <bool Batched>

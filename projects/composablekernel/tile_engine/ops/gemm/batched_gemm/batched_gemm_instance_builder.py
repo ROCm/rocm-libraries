@@ -63,6 +63,19 @@ def check_batched_gemm_pipelines(pipelines):
         raise ValueError(f"{BATCHED_GEMM_PRESHUFFLE_ERROR}: {', '.join(rejected)}")
 
 
+BATCHED_GEMM_PERSISTENT_ERROR = (
+    "the Old-TE batched_gemm build has no persistent field in its kernel names, so it "
+    "builds non-persistent kernels only; run persistent batched GEMM in bridge mode "
+    "(batched_gemm_full_benchmark.py, e.g. configs/tdm_config_gfx1250.json)"
+)
+
+
+def check_batched_gemm_persistent(values):
+    """Raise ValueError if the config asks for the persistent kernel."""
+    if any(str(v).lower() in ("1", "true", "yes") for v in values):
+        raise ValueError(BATCHED_GEMM_PERSISTENT_ERROR)
+
+
 class BatchedGemmKernelBuilder(GemmKernelBuilder):
     # bf16/fp32/fp8/bf8 reach gfx1250, gfx1201 and fp32 rows the shared table lacks.
     USE_OP_WARP_TILE_ROWS = True
@@ -100,10 +113,14 @@ class BatchedGemmKernelBuilder(GemmKernelBuilder):
         self._list_kernels()
 
     def _generate_trait_combinations(self):
-        """Reject weight-preshuffle pipelines in the config before listing kernels."""
+        """Reject weight-preshuffle pipelines and the persistent kernel in the config
+        before listing kernels."""
         trait_config = self.config["trait_config"]
         check_batched_gemm_pipelines(
             trait_config.get("pipeline", {}).get("values", []) or []
+        )
+        check_batched_gemm_persistent(
+            trait_config.get("persistent", {}).get("values", []) or []
         )
         return super()._generate_trait_combinations()
 
