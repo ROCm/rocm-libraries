@@ -1462,6 +1462,7 @@ namespace TensileLite
                         .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
                         .mi_dtype    = miDataType,
                     };
+                    setOrigamiMXBlockSizes(origami_problem, problem);
                     // Origami ranks an auto mapping with this same call.
                     origami::config_t origami_config = {
                         .mt            = {static_cast<size_t>(sizeMapping.macroTile.x),
@@ -7398,6 +7399,7 @@ namespace TensileLite
                     .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
                     .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
                 };
+                setOrigamiMXBlockSizes(origami_problem, problem);
                 if(Debug::Instance().printPropertyEvaluation() && self.sizeMapping.CUOccupancy <= 0)
                 {
                     std::cerr << "TensileLite::DEBUG: sizeMapping.CUOccupancy="

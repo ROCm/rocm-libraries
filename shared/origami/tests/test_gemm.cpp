@@ -27,7 +27,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <array>
 #include <limits>
+#include <vector>
 #include "common.hpp"
 
 using Catch::Approx;
@@ -2825,6 +2827,61 @@ TEST_CASE("GEMM: gfx1250 hardware describes per-AID L2 domains", "[gemm][gfx1250
   REQUIRE_FALSE(gfx950.is_cdna5());
   REQUIRE(gfx950.num_l2_domains() == gfx950.NUM_XCD);
   REQUIRE(gfx950.l2_domain_capacity() == gfx950.L2_capacity);
+}
+
+TEST_CASE("GEMM: gfx1250 memory model charges MX block-scale traffic", "[gemm][gfx1250][mx]") {
+  const auto hw = gfx1250_hardware();
+  // Data-parallel 256x256x128 tiles: one K split, so a WG's K range is the whole K.
+  const auto config = gfx1250_config(256, 256, 128, 0);
+
+  auto mx_problem = [](size_t m, size_t n, size_t k, size_t a_block, size_t b_block) {
+    auto p            = make_problem(m, n, k);
+    p.a_dtype         = origami::data_type_t::Float4;
+    p.b_dtype         = origami::data_type_t::Float4;
+    p.mi_dtype        = origami::data_type_t::Float4;
+    p.a_mx_block_size = a_block;
+    p.b_mx_block_size = b_block;
+    return p;
+  };
+  auto traffic = [&](const origami::problem_t& p) {
+    origami::gemm::context_t ctx(p, hw, config);
+    return ctx.traffic;
+  };
+
+  const auto plain  = traffic(mx_problem(8192, 8192, 8192, 0, 0));
+  const auto scaled = traffic(mx_problem(8192, 8192, 8192, 32, 32));
+
+  // No block size, no scale bytes, and the operand bytes never depend on the block size.
+  REQUIRE(plain.a_scale_iter_bytes == 0.0);
+  REQUIRE(plain.b_scale_iter_bytes == 0.0);
+  REQUIRE(scaled.a_iter_bytes == plain.a_iter_bytes);
+  REQUIRE(scaled.b_iter_bytes == plain.b_iter_bytes);
+
+  // One byte per scale: a 256 x 128 panel with one scale per 32 elements is 1024 B per K-iteration.
+  REQUIRE(scaled.a_scale_iter_bytes == Approx(256.0 * 128.0 / 32.0));
+  REQUIRE(scaled.b_scale_iter_bytes == Approx(256.0 * 128.0 / 32.0));
+
+  // A 2D scaling tile covers more elements per scale; each operand follows its own size.
+  const auto tiled = traffic(mx_problem(8192, 8192, 8192, 128, 0));
+  REQUIRE(tiled.a_scale_iter_bytes == Approx(scaled.a_scale_iter_bytes / 4.0));
+  REQUIRE(tiled.b_scale_iter_bytes == 0.0);
+
+  // The scales are read on top of the operands, so the memory time grows with them and shrinks
+  // as the scales get coarser.
+  auto memory = [&](const origami::problem_t& p) {
+    origami::gemm::context_t ctx(p, hw, config);
+    return origami::gemm::compute_memory_latency(p, hw, config, ctx);
+  };
+  for (const auto& shape : std::vector<std::array<size_t, 3>>{
+           {8192, 8192, 8192}, {512, 64, 2048}, {20480, 12840, 256}, {128, 256, 327680}}) {
+    const double none   = memory(mx_problem(shape[0], shape[1], shape[2], 0, 0));
+    const double fine   = memory(mx_problem(shape[0], shape[1], shape[2], 32, 32));
+    const double coarse = memory(mx_problem(shape[0], shape[1], shape[2], 128, 128));
+    INFO(shape[0] << "x" << shape[1] << "x" << shape[2]);
+    REQUIRE(fine > none);
+    REQUIRE(coarse > none);
+    REQUIRE(fine > coarse);
+  }
 }
 
 TEST_CASE("GEMM: tensor-DMA TemporalHint (1,1) refetches narrow rows", "[gemm][gfx1250][cache-hints]") {
