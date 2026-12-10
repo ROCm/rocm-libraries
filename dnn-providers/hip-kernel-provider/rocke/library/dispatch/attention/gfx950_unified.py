@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Tuple
 
 from kernels.common.attention_unified import supports_native_unified_attention
+from kernels.gfx950.attention_tiled_2d import score_path_adds_bias
 from rocke.dispatch.core import (
     Capability,
     CandidateRegistry,
@@ -31,7 +32,7 @@ from .common import (
 )
 from .axes import _CODEPATH_KNOBS
 from .candidate import make_tuning_candidate
-from .tuning_specs import NUM_SEGMENTS, additive_bias_geometry_ok
+from .tuning_specs import NUM_SEGMENTS
 from .unified_rules import AttentionGeometryVariant
 
 
@@ -98,10 +99,17 @@ D256_GFX950_ALGORITHM = "d256_gfx950"
 
 
 def _variant_features(variant: AttentionGeometryVariant) -> frozenset:
-    """Additive bias is declared exactly where the spec build accepts it
-    (``additive_bias_geometry_ok``, the same rule ``_bias_fields`` enforces)."""
+    """Additive bias is declared on every 3D geometry (the 3D spec has one
+    score path, which adds it) and on the 2D geometries whose fixed codepath
+    knobs select a score path the spec accepts a bias on
+    (``score_path_adds_bias``, the rule the 2D spec enforces)."""
+    if variant.path == "3d":
+        return frozenset({"attn_bias"})
     knobs = _CODEPATH_KNOBS.get((variant.arch, variant.codepath), {})
-    if additive_bias_geometry_ok(variant.arch, knobs):
+    if score_path_adds_bias(
+        use_mfma_32x32=bool(knobs.get("use_mfma_32x32", False)),
+        use_transposed_qk_32x32=bool(knobs.get("use_transposed_qk_32x32", False)),
+    ):
         return frozenset({"attn_bias"})
     return frozenset()
 

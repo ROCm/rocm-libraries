@@ -419,7 +419,6 @@ def supports_tiled_3d(
     num_queries_per_kv: int,
     use_alibi: bool,
     use_qq_bias: bool,
-    use_additive_bias: bool = False,
     use_fp8: bool = False,
     q_dtype=None,
     kv_storage_dtype: Optional[str] = None,

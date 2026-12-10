@@ -798,11 +798,6 @@ def supports_native_unified_attention_tiled(
             if arch == "gfx942"
             else {}
         ),
-        # Additive bias is gfx950-only for now. Passed only for gfx950 for the same
-        # reason as above: no other arch's supports_tiled_2d declares it.
-        **(
-            {"use_additive_bias": problem.use_additive_bias} if arch == "gfx950" else {}
-        ),
     )
 
 
@@ -845,9 +840,6 @@ def supports_native_unified_attention_3d_tiled(
         q_dtype=problem.q_dtype,
         kv_storage_dtype=_kv_storage_dtype(problem),
         arch=arch,
-        **(
-            {"use_additive_bias": problem.use_additive_bias} if arch == "gfx950" else {}
-        ),
     )
 
 

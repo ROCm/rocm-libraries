@@ -234,7 +234,7 @@ class TestTuningCandidates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gfx950-only"):
             make_explicit_attention_2d_spec(problem, config, arch="gfx942")
 
-    def test_spec_build_applies_the_shared_bias_geometry_rule(self):
+    def test_spec_build_refuses_bias_on_the_non_transposed_32x32_path(self):
         from dispatch.attention.axes import _CODEPATH_KNOBS
 
         problem = replace(attention_problem(_req()), use_additive_bias=True)
@@ -242,11 +242,14 @@ class TestTuningCandidates(unittest.TestCase):
         config = ExplicitAttention2DConfig(
             num_warps=2, block_m_per_warp=32, tile_policy="2x", knobs=wide32
         )
-        # Dispatch's own refusal text, not the kernel validator's, so the
-        # shared rule must be what raises.
+        # The kernel spec's own refusal: dispatch keeps no copy of the rule.
         with self.assertRaisesRegex(
             ValueError,
-            "additive bias is not emitted on the non-transposed 32x32 path",
+            re.escape(
+                "gfx950 tiled 2D additive bias failed - use_transposed_qk_32x32="
+                "False with use_mfma_32x32=True, expected True (the bias is added "
+                "on the 16x16 and plain transposed 32x32 score paths only)"
+            ),
         ):
             make_explicit_attention_2d_spec(problem, config, arch="gfx950")
 

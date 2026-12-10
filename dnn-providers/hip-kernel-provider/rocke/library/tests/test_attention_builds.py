@@ -2413,14 +2413,14 @@ class TestAttentionHelpers(unittest.TestCase):
             num_queries_per_kv=8,
             use_alibi=False,
             use_qq_bias=False,
-            use_additive_bias=False,
             use_fp8=False,
             q_dtype=None,
         )
         ok_fp16, _ = supports_tiled_2d(**base)
         self.assertTrue(ok_fp16)
         # head_size in {64, 128, 256}, block_size in {16, 32, 64}, dtype=bf16,
-        # alibi, qq_bias, additive_bias all supported.
+        # alibi and qq_bias all supported. The additive bias is the spec's rule
+        # (it depends on the score path), so the gate does not take it.
         for accept in [
             dict(head_size=256),
             dict(head_size=64),
@@ -2429,7 +2429,6 @@ class TestAttentionHelpers(unittest.TestCase):
             dict(dtype="bf16"),
             dict(use_alibi=True),
             dict(use_qq_bias=True),
-            dict(use_additive_bias=True),
         ]:
             kwargs = dict(base)
             kwargs.update(accept)

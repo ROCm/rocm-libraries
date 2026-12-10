@@ -199,6 +199,21 @@ _BIAS_SCORE_PATHS = (
 )
 
 
+def score_path_adds_bias(
+    *, use_mfma_32x32: bool, use_transposed_qk_32x32: bool
+) -> bool:
+    """Whether the QK score path these atom knobs select adds the additive bias.
+
+    The 16x16 path and the transposed 32x32 path have a bias site; the
+    non-transposed 32x32 path has none, so a bias there would be dropped. The
+    spec refuses ``use_additive_bias`` where this is False (the C++ twin is the
+    additive-bias check in ``rocke_gfx950_attention_tiled_2d_validate_spec``),
+    and dispatch declares the ``attn_bias`` feature on a 2D geometry only where
+    it is True.
+    """
+    return not use_mfma_32x32 or use_transposed_qk_32x32
+
+
 @dataclass(frozen=True)
 class UnifiedAttention2DTiledSpec:
     # Problem fields this body reads as trailing i32 kernargs instead of baking
@@ -658,7 +673,10 @@ class UnifiedAttention2DTiledSpec:
                         f"{_BIAS_REFUSAL} - {knob}=True, expected False "
                         f"({_BIAS_SCORE_PATHS})"
                     )
-            if self.use_mfma_32x32 and not self.use_transposed_qk_32x32:
+            if not score_path_adds_bias(
+                use_mfma_32x32=self.use_mfma_32x32,
+                use_transposed_qk_32x32=self.use_transposed_qk_32x32,
+            ):
                 raise ValueError(
                     f"{_BIAS_REFUSAL} - use_transposed_qk_32x32=False with "
                     f"use_mfma_32x32=True, expected True ({_BIAS_SCORE_PATHS})"
@@ -1105,7 +1123,6 @@ def supports_tiled_2d(
     num_queries_per_kv: int,
     use_alibi: bool,
     use_qq_bias: bool,
-    use_additive_bias: bool = False,
     use_fp8: bool = False,
     q_dtype=None,
     num_warps: int = 1,
@@ -1126,7 +1143,8 @@ def supports_tiled_2d(
     # for signature parity with the shared dispatch caller
     # (``supports_native_unified_attention_tiled``) and the gfx942 gate; they
     # select the gfx942 flash pipeline, so the gfx950 path does not key
-    # admission on them.
+    # admission on them. The gate judges the problem; whether a geometry adds
+    # an additive bias is the spec's rule (``score_path_adds_bias``).
     # The tiled 2D kernel's QK/PV math uses gfx950's wide-K MFMA atoms and
     # LDS transpose reads; reject other targets up front with a structured
     # reason rather than letting comgr abort at lower time. See

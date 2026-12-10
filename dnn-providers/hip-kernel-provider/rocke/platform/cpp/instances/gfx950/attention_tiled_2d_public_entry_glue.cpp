@@ -397,7 +397,8 @@ static bool g950_atom_softmax_and_bias_rules(const rocke_attention_tiled_2d_spec
        || !rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(spec, reason, reason_cap))
         return false;
     /* The additive bias is emitted only on the 16x16 and plain transposed 32x32
-     * score paths. */
+     * score paths (Python: score_path_adds_bias in
+     * kernels/gfx950/attention_tiled_2d.py). */
     if(spec->use_additive_bias)
     {
         const char* const knobs[] = {"use_transposed_mask_limit",
