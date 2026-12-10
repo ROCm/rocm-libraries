@@ -168,6 +168,7 @@ def _set_all_gp(monkeypatch):
         "ClientLogLevel": 1,
         "MaxWorkspaceSize": 32 * 1024 * 1024,
         "PrintWinnersOnly": False,
+        "PrintRejectedPredicates": False,
         "GranularityThreshold": 0.0,
         "PredictionThreshold": 100.0,
         "PristineOnGPU": True,
@@ -383,6 +384,46 @@ class TestDataInitParams:
         assert result["init-mx-a"] == "Zero"
         assert result["init-mx-b"] == "Zero"
 
+    def test_scale_ab_follow_maf1_0_operands(self, monkeypatch):
+        """DataInitTypeScaleA/B=-1: Maf1_0 (scale 0.5) for a Maf1_0 operand, otherwise Two."""
+        self._set_keys(monkeypatch, DataInitTypeA=28, DataInitTypeB=3,
+                       DataInitTypeScaleA=-1, DataInitTypeScaleB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Two"
+
+    def test_scale_ab_defaults_follow_maf1_0_operands(self, monkeypatch):
+        """A config that sets only DataInitTypeAB: 28 gets Maf1_0 scales from the real defaults."""
+        for k, v in {"DataInitTypeA": -1, "DataInitTypeB": -1, "DataInitTypeAB": 28}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Maf1_0"
+        assert result["init-scaleB"] == "Maf1_0"
+
+    def test_scale_ab_explicit_overrides_maf1_0(self, monkeypatch):
+        """An explicit DataInitTypeScaleA/B is kept even for a Maf1_0 operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=28,
+                       DataInitTypeScaleA=2, DataInitTypeScaleB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-scaleA"] == "Two"
+        assert result["init-scaleB"] == "Maf1_0"
+
+    def test_mx_scale_defaults_follow_maf_operands(self, monkeypatch):
+        """With the real defaults, an unset MX scale follows a MAF operand and is One otherwise."""
+        for k, v in {"DataInitTypeA": 29, "DataInitTypeB": 3}.items():
+            monkeypatch.setitem(globalParameters, k, v)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Maf2_0"
+        assert result["init-mx-b"] == "One"
+
+    def test_mx_scale_explicit_overrides_maf(self, monkeypatch):
+        """An explicit DataInitTypeMXSA/B is kept even for a MAF operand."""
+        self._set_keys(monkeypatch, DataInitTypeA=-1, DataInitTypeB=-1, DataInitTypeAB=30,
+                       DataInitTypeMXSA=2, DataInitTypeMXSB=-1)
+        result = dict(CW.dataInitParams(self._make_pt()))
+        assert result["init-mx-a"] == "Two"
+        assert result["init-mx-b"] == "Maf2_0UnitScale"
+
 
 # ===========================================================================
 # 4. writeClientConfigIni -- plain GEMM (lines 572-731)
@@ -568,6 +609,16 @@ class TestWriteClientConfigIniPlain:
         content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT,
                              extra_gp={"CheckSynchronizer": enabled})
         assert f"check-synchronizer={enabled}" in content
+
+    def test_print_rejected_predicates_written_only_when_set(self, tmp_path, monkeypatch):
+        """PrintRejectedPredicates turns on the client's predicate dump; the
+        client's default is off, so the key is omitted when the parameter is off."""
+        pt = _make_problem_type(_PLAIN_GEMM_PT_DICT)
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT)
+        assert "print-rejected-predicates" not in content
+        content = _write_ini(tmp_path, monkeypatch, pt, _PLAIN_GEMM_PT_DICT,
+                             extra_gp={"PrintRejectedPredicates": True})
+        assert "print-rejected-predicates=True" in content
 
     def test_print_tensor_flags_written_when_set(self, tmp_path, monkeypatch):
         """Lines 667-686: PrintTensor* flags written to INI when enabled."""
@@ -1036,7 +1087,7 @@ class TestWorldFilter:
         assert "world-filter" not in content
 
     def test_one_line_per_world(self, tmp_path, monkeypatch):
-        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedGemmA2A=True)
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="GemmA2A")
         pt = _make_problem_type(ptDict)
         content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
                              extra_gp={"WorldFilter": [2, 4]})

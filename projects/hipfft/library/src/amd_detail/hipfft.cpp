@@ -1107,14 +1107,25 @@ catch(...)
     return HIPFFT_INTERNAL_ERROR;
 }
 
+// like cuFFT, a plan that can't be made is destroyed and its handle is reset
+template <typename MakePlan>
+static hipfftResult create_and_make_plan(hipfftHandle* plan, MakePlan make_plan)
+{
+    hipfftHandle_wrapper_t handle;
+    HIPFFT_EXPECT_SUCCESS(handle.alloc_with_err());
+    const auto ret = make_plan(handle);
+    if(ret == HIPFFT_SUCCESS)
+        *plan = handle.release();
+    else
+        *plan = nullptr;
+    return ret;
+}
+
 hipfftResult hipfftPlan1d(hipfftHandle* plan, int nx, hipfftType type, int batch)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlan1d(*plan, nx, type, batch, nullptr);
+    return create_and_make_plan(
+        plan, [=](hipfftHandle h) { return hipfftMakePlan1d(h, nx, type, batch, nullptr); });
 }
 catch(...)
 {
@@ -1124,11 +1135,8 @@ catch(...)
 hipfftResult hipfftPlan2d(hipfftHandle* plan, int nx, int ny, hipfftType type)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlan2d(*plan, nx, ny, type, nullptr);
+    return create_and_make_plan(
+        plan, [=](hipfftHandle h) { return hipfftMakePlan2d(h, nx, ny, type, nullptr); });
 }
 catch(...)
 {
@@ -1138,11 +1146,8 @@ catch(...)
 hipfftResult hipfftPlan3d(hipfftHandle* plan, int nx, int ny, int nz, hipfftType type)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlan3d(*plan, nx, ny, nz, type, nullptr);
+    return create_and_make_plan(
+        plan, [=](hipfftHandle h) { return hipfftMakePlan3d(h, nx, ny, nz, type, nullptr); });
 }
 catch(...)
 {
@@ -1162,12 +1167,10 @@ hipfftResult hipfftPlanMany(hipfftHandle* plan,
                             int           batch)
 try
 {
-    hipfftHandle handle = nullptr;
-    HIPFFT_EXPECT_SUCCESS(hipfftCreate(&handle));
-    *plan = handle;
-
-    return hipfftMakePlanMany(
-        *plan, rank, n, inembed, istride, idist, onembed, ostride, odist, type, batch, nullptr);
+    return create_and_make_plan(plan, [=](hipfftHandle h) {
+        return hipfftMakePlanMany(
+            h, rank, n, inembed, istride, idist, onembed, ostride, odist, type, batch, nullptr);
+    });
 }
 catch(...)
 {
@@ -1481,10 +1484,10 @@ try
     //
     static_assert(sizeof(hipfftHandle) >= sizeof(void*),
                   "hipfftHandle type not wide enough for pointer");
-    // cppcheck-suppress AssignmentAddressToInteger
-    hipfftHandle h = new hipfftHandle_t;
+    auto h = std::make_unique<hipfftHandle_t>();
     ROCFFT_EXPECT_SUCCESS(h->info.alloc_with_err());
-    *plan = h;
+    // cppcheck-suppress AssignmentAddressToInteger
+    *plan = h.release();
     return HIPFFT_SUCCESS;
 }
 catch(...)
@@ -2217,6 +2220,11 @@ hipfftResult
 try
 {
     if(!plan)
+        return HIPFFT_INVALID_PLAN;
+
+    // JIT callback settings are consumed at plan init and cannot be changed afterwards
+    if(plan->initialized()
+       && (plan->load_callback.jit_enabled() || plan->store_callback.jit_enabled()))
         return HIPFFT_INVALID_PLAN;
 
     switch(cbtype)

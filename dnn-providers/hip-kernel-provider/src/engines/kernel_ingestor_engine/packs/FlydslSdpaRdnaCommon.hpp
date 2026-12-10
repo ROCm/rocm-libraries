@@ -28,6 +28,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -123,9 +124,11 @@ inline constexpr std::string_view BIAS_TOKEN = "flydsl_sdpa_rdna.bias.uid";
 /// subnormal scale), so the RDNA prefill and decode engines run it on their bias objects with
 /// a zero bias; else 0. The aiw objects scale every score first, and ignore it.
 inline constexpr std::string_view ZERO_BIAS_TOKEN = "flydsl_sdpa_rdna.bias.zero";
-/// The uid of the attention sink (FLOAT), or NO_SINK, and its element stride across query heads.
+/// The uid of the attention sink (FLOAT, or 16-bit in the query's dtype), or NO_SINK, its
+/// element stride across query heads, and 1 when it is FLOAT, 0 when it is 16-bit.
 inline constexpr std::string_view SINK_TOKEN = "flydsl_sdpa_rdna.sink.uid";
 inline constexpr std::string_view SINK_STRIDE_TOKEN = "flydsl_sdpa_rdna.sink.stride";
+inline constexpr std::string_view SINK_FLOAT_TOKEN = "flydsl_sdpa_rdna.sink.float";
 /// Where the softmax scale comes from; see ScaleSource.
 inline constexpr std::string_view SCALE_SOURCE_TOKEN = "flydsl_sdpa_rdna.scale_source";
 /// The scale's f32 bit pattern when baked (BoundTokens carry int64_t), else the uid of
@@ -174,9 +177,14 @@ using BiasStrides = std::array<int64_t, 4>;
 /// element, whatever the batch, row or key -- packed sequences included.
 inline constexpr BiasStrides ZERO_BIAS_STRIDES{0, 0, 0, 0};
 
-/// The bias is read through a 32-bit buffer descriptor per (batch, head) slice, with 32-bit
-/// element offsets inside it.
-inline constexpr int64_t BIAS_SLICE_ELEMENT_LIMIT = (1LL << 30) - 1;
+/// The most elements one (batch, head) slice of a bias of type @p biasType may reach: the bias
+/// is read through a 32-bit buffer descriptor per slice whose byte size, elements times the
+/// element size (4 for f32, 2 for the 16-bit types), must stay below 2^32 with room for the
+/// 32-bit element offsets inside it.
+constexpr int64_t biasSliceElementLimit(data_objects::DataType biasType)
+{
+    return biasType == data_objects::DataType::FLOAT ? (1LL << 29) - 1 : (1LL << 30) - 1;
+}
 
 /// Keys past the last one the kernel may read in a partial final tile.
 inline constexpr int64_t KV_TILE_OVERREAD = 31;
@@ -242,7 +250,8 @@ inline bool isServableOperand(const data_objects::TensorAttributes& tensor)
         {
             return false;
         }
-        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0)
+        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
+           && (axis != BATCH_AXIS || !isRaggedTensor(tensor)))
         {
             return false;
         }
@@ -315,30 +324,46 @@ inline bool isServableStats(const data_objects::TensorAttributes& stats,
     }
     for(flatbuffers::uoffset_t axis = 0; axis < SDPA_RANK; ++axis)
     {
-        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0)
+        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
+           && (axis != BATCH_AXIS || raggedOffsetQ == NO_SEQ_LEN))
         {
             return false;
         }
     }
+    // A packed LSE's batch stride is not read (its sequences start at their offsets), but its
+    // sequence stride is, at any sequence extent.
     const bool layoutServed = raggedOffsetQ == NO_SEQ_LEN
                                   ? !stats.ragged_offset_tensor_uid().has_value()
-                                  : isPackedThrough(stats, raggedOffsetQ);
+                                  : isPackedStatsThrough(stats, raggedOffsetQ);
     return stats.data_type() == data_objects::DataType::FLOAT && !stats.virtual_()
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&stats) && layoutServed;
 }
 
-/// The additive bias, right-aligned to `[B, H, Sq, Skv]` as the reference reads it (rank 1 to
-/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides:
-/// 0 on a broadcast axis. nullopt when the kernel cannot read it: neither f32 nor the query's
-/// dtype (each has its own objects, `bias_q` 0 and 1), a dimension that
-/// is neither the target's nor 1, a non-positive stride on a real axis, a slice past the
-/// kernel's 32-bit offsets, or not a plain device tensor.
-inline std::optional<BiasStrides> servableBiasStrides(const data_objects::TensorAttributes& bias,
-                                                      int64_t batch,
-                                                      int64_t heads,
-                                                      int64_t seqLenQ,
-                                                      int64_t seqLenKv,
-                                                      data_objects::DataType queryType)
+/// The one-past-the-last element offset a (batch, head) slice of a bias at @p strides reaches:
+/// the kernel reads whole KV tiles, up to one tile past the last key (those reads come back
+/// as zero), so the offsets it forms reach that far. nullopt past int64.
+inline std::optional<int64_t>
+    biasSliceReach(const BiasStrides& strides, int64_t seqLenQ, int64_t seqLenKv)
+{
+    const auto lastQuery = checkedProduct({seqLenQ - 1, strides[2]});
+    const auto lastKey = checkedProduct({seqLenKv - 1 + KV_TILE_OVERREAD, strides[3]});
+    if(!lastQuery.has_value() || !lastKey.has_value()
+       || *lastQuery > std::numeric_limits<int64_t>::max() - *lastKey)
+    {
+        return std::nullopt;
+    }
+    return *lastQuery + *lastKey;
+}
+
+/// The bias's strides as servableBiasStrides() reads them, short of its size test: every
+/// other check, so a nullopt here is not a size failure.
+inline std::optional<BiasStrides>
+    biasStridesWithoutSizeTest(const data_objects::TensorAttributes& bias,
+                               int64_t batch,
+                               int64_t heads,
+                               int64_t seqLenQ,
+                               int64_t seqLenKv,
+                               data_objects::DataType queryType)
 {
     const auto* dims = bias.dims();
     const auto* strides = bias.strides();
@@ -372,17 +397,70 @@ inline std::optional<BiasStrides> servableBiasStrides(const data_objects::Tensor
         }
         result[targetAxis] = stride;
     }
+    return result;
+}
 
-    // The kernel reads whole KV tiles, up to one tile past the last key (those reads come
-    // back as zero), so the offsets it forms reach that far.
-    const auto lastQuery = checkedProduct({seqLenQ - 1, result[2]});
-    const auto lastKey = checkedProduct({seqLenKv - 1 + KV_TILE_OVERREAD, result[3]});
-    if(!lastQuery.has_value() || !lastKey.has_value()
-       || *lastQuery > BIAS_SLICE_ELEMENT_LIMIT - *lastKey)
+/// The additive bias, right-aligned to `[B, H, Sq, Skv]` as the reference reads it (rank 1 to
+/// 4, a size-1 or absent axis broadcast), as the kernel's (batch, head, query, key) strides:
+/// 0 on a broadcast axis. nullopt when the kernel cannot read it: neither f32 nor the query's
+/// dtype (each has its own objects, `bias_q` 0 and 1), a dimension that
+/// is neither the target's nor 1, a non-positive stride on a real axis, a slice past the
+/// kernel's 32-bit offsets, or not a plain device tensor.
+inline std::optional<BiasStrides> servableBiasStrides(const data_objects::TensorAttributes& bias,
+                                                      int64_t batch,
+                                                      int64_t heads,
+                                                      int64_t seqLenQ,
+                                                      int64_t seqLenKv,
+                                                      data_objects::DataType queryType)
+{
+    const auto result
+        = biasStridesWithoutSizeTest(bias, batch, heads, seqLenQ, seqLenKv, queryType);
+    if(!result.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto reach = biasSliceReach(*result, seqLenQ, seqLenKv);
+    if(!reach.has_value() || *reach > biasSliceElementLimit(bias.data_type()))
     {
         return std::nullopt;
     }
     return result;
+}
+
+/**
+ * @brief Why the RDNA family's graph match declines the bias, for the decline log: the
+ *        (batch, head) slice's elements against biasSliceElementLimit() when that size test
+ *        (servableBiasStrides()) is what failed, else the bias as the graph declares it.
+ *        @p bias is null when the graph names no such tensor.
+ */
+inline std::string describeBiasDecline(const data_objects::TensorAttributes* bias,
+                                       int64_t biasUid,
+                                       int64_t batch,
+                                       int64_t heads,
+                                       int64_t seqLenQ,
+                                       int64_t seqLenKv,
+                                       data_objects::DataType queryType)
+{
+    if(bias == nullptr)
+    {
+        return "bias tensor (uid " + std::to_string(biasUid) + ") is not in the graph";
+    }
+    const auto operand = sdpa_graph::describeOperand("bias", *bias);
+    const auto strides
+        = biasStridesWithoutSizeTest(*bias, batch, heads, seqLenQ, seqLenKv, queryType);
+    if(strides.has_value() && declaresAlignment(*bias, VECTOR_BYTES))
+    {
+        const auto reach = biasSliceReach(*strides, seqLenQ, seqLenKv);
+        if(!reach.has_value() || *reach > biasSliceElementLimit(bias->data_type()))
+        {
+            return operand + ": one (batch, head) slice spans "
+                   + (reach.has_value() ? std::to_string(*reach) + " elements"
+                                        : std::string("more than 2^63 elements"))
+                   + ", past the 32-bit buffer limit of "
+                   + std::to_string(biasSliceElementLimit(bias->data_type())) + " elements";
+        }
+    }
+    return operand + " is not one the kernels read (dtype, alignment, strides, or extents)";
 }
 
 /// The graph's shape, read from Q and K. Callers must have validated both operands.
@@ -496,11 +574,18 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     {
         return std::nullopt;
     }
+    // An output sharing a UID with an input, a ragged table or another output would be bound to
+    // one buffer the kernels write and read at once.
+    if(hasAliasedOutputUid(context, attributes))
+    {
+        return std::nullopt;
+    }
     // Rows move as 16-byte vectors from each operand's base; O is written by many
-    // workgroups at once, so no two of its elements may share an address.
+    // workgroups at once, so no two of its elements may share an address (a ragged O's batches
+    // are placed by its offsets, so its batch stride is not read).
     if(!declaresAlignment(*q, VECTOR_BYTES) || !declaresAlignment(*k, VECTOR_BYTES)
        || !declaresAlignment(*v, VECTOR_BYTES) || !declaresAlignment(*o, VECTOR_BYTES)
-       || !elementsDoNotOverlap(*o))
+       || !elementsDoNotOverlap(*o, isRaggedTensor(*o)))
     {
         return std::nullopt;
     }
@@ -595,12 +680,29 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
                                    problem.dataType)
                    .has_value())
         {
+            // The one graph match of the RDNA prefill, decode and aiw engines.
+            const sdpa_graph::DeclinedBy declined{"flydsl_sdpa_rdna", "bias"};
+            HIPDNN_PLUGIN_LOG_INFO(declined
+                                   << describeBiasDecline(bias,
+                                                          attributes.attn_mask_tensor_uid().value(),
+                                                          problem.batch,
+                                                          problem.numHeads,
+                                                          problem.seqLenQ,
+                                                          problem.seqLenKv,
+                                                          problem.dataType));
             return std::nullopt;
         }
         biasUid = attributes.attn_mask_tensor_uid().value();
     }
     // Variable sequence lengths (padding, or packed THD Q/K/V/O) and dropout (the probability,
     // seed, offset, mask, scale and RNG dump): each feature's rules live in its own header.
+    // Cumulative lengths (cu_seq_len_*) are a different form from the per-batch lengths the
+    // varlen helpers read; the kernels do not implement them.
+    if(attributes.cu_seq_len_q_tensor_uid().has_value()
+       || attributes.cu_seq_len_kv_tensor_uid().has_value())
+    {
+        return std::nullopt;
+    }
     const auto varlen = hasRaggedOperand(context, attributes)
                             ? servablePackedVarlenWithLengths(context, attributes, problem.batch)
                             : servableVarlenAsReferenceReads(context, attributes, problem.batch);
@@ -628,6 +730,9 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     // not index.
     if(varlen->packed() && biasUid != NO_BIAS)
     {
+        const sdpa_graph::DeclinedBy declined{"flydsl_sdpa_rdna", "bias"};
+        HIPDNN_PLUGIN_LOG_INFO(declined << "packed sequences do not support an additive bias (uid "
+                                        << biasUid << ")");
         return std::nullopt;
     }
     // Paged KV.
@@ -637,10 +742,11 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     {
         return std::nullopt;
     }
-    // An attention sink: one FLOAT logit per query head (SEM-022), served by the has_sink
-    // objects.
+    // An attention sink: one logit per query head (SEM-022), FLOAT or 16-bit in the query's
+    // dtype, served by the has_sink objects.
     int64_t sinkUid = NO_SINK;
     int64_t sinkStride = 0;
+    bool sinkFloat = false;
     if(attributes.sink_token_tensor_uid().has_value())
     {
         // No f32 object adds a sink.
@@ -648,14 +754,15 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
         {
             return std::nullopt;
         }
-        const auto stride
-            = servableSinkStride(context, *attributes.sink_token_tensor_uid(), problem.numHeads);
-        if(!stride.has_value())
+        const auto sink = servableSink(
+            context, *attributes.sink_token_tensor_uid(), problem.numHeads, problem.dataType);
+        if(!sink.has_value())
         {
             return std::nullopt;
         }
         sinkUid = *attributes.sink_token_tensor_uid();
-        sinkStride = *stride;
+        sinkStride = sink->stride;
+        sinkFloat = sink->floatSink;
     }
     // Block-sparse masks.
     if(attributes.block_mask_tensor_uid().has_value())
@@ -686,7 +793,7 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
         // two disagree, so the graph declines rather than one being ignored.
         const auto* stats = findTensor(context, attributes.stats_tensor_uid().value());
         if(stats == nullptr || !declaresAlignment(*stats, sizeof(float))
-           || !elementsDoNotOverlap(*stats)
+           || !elementsDoNotOverlap(*stats, isRaggedTensor(*stats))
            || (attributes.generate_stats().has_value() && !attributes.generate_stats().value())
            || !isServableStats(
                *stats, problem.batch, problem.numHeads, problem.seqLenQ, varlen->raggedOffsetQ))
@@ -770,6 +877,7 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     bound[std::string(ZERO_BIAS_TOKEN)] = runsOnAZeroBias(context, attributes) ? 1 : 0;
     bound[std::string(SINK_TOKEN)] = sinkUid;
     bound[std::string(SINK_STRIDE_TOKEN)] = sinkStride;
+    bound[std::string(SINK_FLOAT_TOKEN)] = sinkFloat ? 1 : 0;
     bound[std::string(SCALE_SOURCE_TOKEN)] = static_cast<int64_t>(scaleSource);
     bound[std::string(SCALE_TOKEN)] = scaleToken;
     bound[std::string(SEQ_LEN_Q_TOKEN)] = varlen->seqLenQ;
@@ -812,6 +920,8 @@ struct FlydslSdpaRdnaBinding
     bool zeroBias = false;
     int64_t sink = NO_SINK;
     int64_t sinkStride = 0;
+    /// Whether the sink is FLOAT; else it is 16-bit, in the query's dtype.
+    bool sinkFloat = false;
     ScaleSource scaleSource = ScaleSource::BAKED;
     int64_t scale = 0;
     int64_t seqLenQ = NO_SEQ_LEN;
@@ -869,6 +979,7 @@ inline FlydslSdpaRdnaBinding flydslSdpaRdnaBinding(const BoundTokens& bound)
     binding.zeroBias = read(ZERO_BIAS_TOKEN) != 0;
     binding.sink = read(SINK_TOKEN);
     binding.sinkStride = read(SINK_STRIDE_TOKEN);
+    binding.sinkFloat = read(SINK_FLOAT_TOKEN) != 0;
     binding.scaleSource = static_cast<ScaleSource>(read(SCALE_SOURCE_TOKEN));
     binding.scale = read(SCALE_TOKEN);
     binding.seqLenQ = read(SEQ_LEN_Q_TOKEN);

@@ -30,7 +30,8 @@ __global__ void audio_tensor_add_scalar_hip(float* srcPtr1, uint srcStride, floa
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if (id_x >= srcLengthTensor[id_z]) return;
+    int remaining = srcLengthTensor[id_z] - id_x;
+    if (remaining <= 0) return;
 
     uint srcIdx = (id_z * srcStride) + id_x;
     uint dstIdx = (id_z * dstStride) + id_x;
@@ -38,10 +39,16 @@ __global__ void audio_tensor_add_scalar_hip(float* srcPtr1, uint srcStride, floa
     float4 scalarValue_f4 = MAKE_FLOAT4(scalarValue);
 
     d_float8 src_f8, dst_f8;
-    rpp_hip_load8_and_unpack_to_float8(srcPtr1 + srcIdx, &src_f8);
+    if (remaining >= 8)
+        rpp_hip_load8_and_unpack_to_float8(srcPtr1 + srcIdx, &src_f8);
+    else
+        rpp_hip_load_n_and_unpack_to_float8(srcPtr1 + srcIdx, &src_f8, remaining);
     dst_f8.f4[0] = src_f8.f4[0] + scalarValue_f4;
     dst_f8.f4[1] = src_f8.f4[1] + scalarValue_f4;
-    rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    if (remaining >= 8)
+        rpp_hip_pack_float8_and_store8(dstPtr + dstIdx, &dst_f8);
+    else
+        rpp_hip_pack_float8_and_store_n(dstPtr + dstIdx, &dst_f8, remaining);
 }
 
 RppStatus hip_exec_audio_tensor_add_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptDescPtr srcDescPtr,

@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "stinkytofu/Export.hpp"
+#include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/IRBase.hpp"
 #include "stinkytofu/pipeline/CloneSpec.hpp"
@@ -67,6 +68,13 @@
  * @note TimePasses: print a per-pass wall-time report to stderr after the
  * pipeline runs (Tensile `StinkyTofuTimePasses`, stinkytofu-opt
  * `--time-passes`).
+ * @note VgprMsbUnusedSlotsDontCare: treat the VGPR bank slots an instruction
+ * does not use as don't-care, so an s_set_vgpr_msb is needed only when a slot
+ * it uses holds another bank, and a setter nothing has read since takes the
+ * banks a later instruction needs (AsmCapsConfig::vgprMsbUnusedSlotsDontCare).
+ * On by default. Turn it off, so every instruction is given its whole word,
+ * from TensileLite through `StinkyTofuModuleOptions` or `StinkyTofuParameters`,
+ * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
  */
 #define MODULE_OPTIONS_LIST(X)                    \
     X(DebugLevel, int)                            \
@@ -82,6 +90,7 @@
     X(SubGroup1, int)                             \
     X(WaveGroup0, int)                            \
     X(WaveGroup1, int)                            \
+    X(LocalSplitU, int)                           \
     X(VectorWidthA, int)                          \
     X(VectorWidthB, int)                          \
     X(GlobalReadVectorWidthA, int)                \
@@ -97,7 +106,11 @@
     X(TimePasses, bool)                           \
     X(EnableRemarks, bool)                        \
     X(EnableWaitCntInsertion, bool)               \
+    X(DisableWaitCntRemoval, bool)                \
+    X(DisableTensorcntInsertion, bool)            \
     X(EnableLoopCarriedTokenDeps, bool)           \
+    X(EnableGirFramePipeline, bool)               \
+    X(EnableGirFrameWaitCntInsertion, bool)       \
     X(EnableESM2, bool)                           \
     X(EnableESM2TrackValuVsrc, bool)              \
     X(VgprMsbMode, int)                           \
@@ -120,30 +133,33 @@
     X(CloneList, std::vector<CloneSpec>)          \
     X(DsReadQueueDepth, int)                      \
     X(DsReadDrainLatency, int)                    \
-    X(TensorLoadWmmaSpace, int)                   \
     X(WmmaRefillMode, int)                        \
     X(WmmaBatchSize, int)                         \
     X(WmmaRefillToCycles, int)                    \
     X(GlobalReadQueueDepth, int)                  \
     X(GlobalReadDrainLatency, int)                \
     X(DsReadOrder, int)                           \
-    X(ArchName, std::string)
+    X(ArchName, std::string)                      \
+    X(LowerViaLogicalIR, bool)
 
 // Scheduling knobs below default to -1 (= unset), except LockDsReadOrder, EvenSpreadFillers,
-// WaitAluHoldStrictCount, PrefetchLeadWmmas and PrefetchLeadMinStageWmmas, which
-// have fixed defaults and
+// WaitAluHoldStrictCount, PrefetchLeadWmmas, PrefetchLeadCycles and PrefetchLeadMinStageWmmas,
+// which have fixed defaults and
 // are not resolved by the heuristics. Gfx1250Backend resolves unset
 // knobs via SchedulingKnobHeuristics before DAG scheduling / cluster-barrier insertion (user value
 // wins; degenerate main-loop IR falls back to the static default). See
 // SchedulingKnobHeuristics.hpp.
 // ReduceClusterBarrierPerLoop: <0 unset, 0 = a Rule 3 handshake on every loop
 // trigger, >0 = one handshake per enclosing loop. propose() currently leaves it off.
+// VgprMsbUnusedSlotsDontCare is not a scheduling knob; it is listed here for its
+// default, which is on.
 #define MODULE_OPTIONS_WITH_DEFAULTS_LIST(X)                                                       \
     X(LockDsReadOrder, bool, true)                                                                 \
     X(EvenSpreadFillers, bool, true)                                                               \
     X(WaitAluHoldStrictCount, int, 2)     /* hold s_wait_alu count <= N to next barrier wait */    \
     X(WarGateWmmas, int, -1)              /* WMMA src -> ds_load overwrite gap; -1 = derived */    \
     X(PrefetchLeadWmmas, int, 25)         /* 0 = prefetch issues when ready */                     \
+    X(PrefetchLeadCycles, int, 0)         /* > 0: lead in cycles, replaces PrefetchLeadWmmas */    \
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
     X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
@@ -152,7 +168,9 @@
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
     X(ClusterBarrierRule3SignalLeadCycles, int, -1)                                                \
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
-    X(TensorLoadDsLoadGapCycles, int, 64)
+    X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
+    X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
+    X(VgprMsbUnusedSlotsDontCare, bool, true)
 
 namespace stinkytofu {
 /**
@@ -202,6 +220,13 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
         /// mode applies and the configuration allocates scalars. A pass after
         /// allocation that found SGPRs by the producer's numbering asks this.
         bool sgprsCompacted() const;
+
+        /// Waves in the workgroup, the value GemmTileConfig::NumWaves takes:
+        /// WaveGroup0 * WaveGroup1 * LocalSplitU. Each LocalSplitU slice is its
+        /// own set of MIWaveGroup waves, and they all share the LDS. A LocalSplitU
+        /// that is unset (0) counts as 1. The result is 0 when the wave group is
+        /// unset; it is passed through as 0, not defaulted to 1 (see Backend.cpp).
+        uint32_t numWaves() const;
     };
 
     /**
@@ -399,6 +424,20 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
     void retargetGroupEndpoint(IRBase* from, IRBase* ifFirst, IRBase* ifLast);
 
     /**
+     * @brief Is \p node stored as some group's first or last?
+     *
+     * An endpoint must outlive every pass that runs over the range it bounds, so a
+     * region extractor keeps it rather than retargeting onto a neighbor the inner
+     * pipeline is free to erase or reorder.
+     */
+    bool isGroupEndpoint(const IRBase* node) const;
+
+   private:
+    /// (Re)bind the Function erase observer that keeps group endpoints off freed nodes.
+    void installEraseObserver();
+
+   public:
+    /**
      * @brief Get the ModuleOptions
      * @return ModuleOptions
      */
@@ -426,6 +465,11 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
 
     void setPluginDataI64(const std::string& key, int64_t value);
     int64_t getPluginDataI64(const std::string& key, int64_t defaultVal = 0) const;
+
+    /// The GIR frame contract as the object Python already built -- no text, so no pair of
+    /// hand-written parsers to keep in step.
+    void setGirFrameContract(std::shared_ptr<const GirFrameContract> contract);
+    std::shared_ptr<const GirFrameContract> getGirFrameContract() const;
 
     void setPluginDataStr(const std::string& key, const std::string& value);
     std::string getPluginDataStr(const std::string& key, const std::string& defaultVal = "") const;

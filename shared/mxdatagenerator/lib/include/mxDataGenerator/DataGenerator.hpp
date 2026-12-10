@@ -726,7 +726,13 @@ namespace DGen
         const int            trials = 2 * n + 1;
         std::vector<uint8_t> table(trials + 1);
         for(int k = 0; k <= trials; k++)
-            table[k] = nearestScaleByteRne(scales, std::ldexp(1.0, k - (n + 1) + center));
+        {
+            // In 64 bits so an extreme center cannot overflow; any exponent beyond +-2000 already
+            // saturates (2^2000 is +inf, 2^-2000 is 0 in double).
+            const int64_t e
+                = std::clamp<int64_t>(int64_t(k) - (int64_t(n) + 1) + int64_t(center), -2000, 2000);
+            table[k] = nearestScaleByteRne(scales, std::ldexp(1.0, static_cast<int>(e)));
+        }
         return table;
     }
 
@@ -744,6 +750,10 @@ namespace DGen
         {
             if(!(a >= std::ldexp(1.0, -126)))
                 return 0x00;
+            // At or above 2^127 (infinity included) the result saturates; frexp's exponent is
+            // unspecified for infinity.
+            if(a >= std::ldexp(1.0, 127))
+                return 0xFE;
             int          e;
             const double m      = 2.0 * std::frexp(a, &e); // a = m * 2^(e-1), m in [1, 2)
             int          biased = e - 1 + 127;
@@ -760,10 +770,14 @@ namespace DGen
     // Scale bytes a Maf2_1 power-of-two (E8M0) scale is drawn from, uniformly: 2^e for every
     // integer e from round(log2(max(lo, smallest scale))) to round(log2(hi)), clamped to the
     // format's exponents ([0, 1] gives 2^-127 .. 2^0 for E8M0). `scales` is
-    // sortedFiniteScales<DTYPE>().
+    // sortedFiniteScales<DTYPE>() of a power-of-two scale format; tables holding a zero scale
+    // (UE4M3, UE5M3) are refused.
     inline std::vector<uint8_t> maf2_1PowerOfTwoScaleBytes(
         double lo, double hi, std::vector<std::pair<double, uint8_t>> const& scales)
     {
+        if(scales.empty() || !(scales.front().first > 0.0))
+            throw std::invalid_argument("maf2_1PowerOfTwoScaleBytes: needs a power-of-two scale "
+                                        "table with no zero scale");
         const int formatMin = static_cast<int>(std::log2(scales.front().first));
         const int formatMax = static_cast<int>(std::log2(scales.back().first));
         auto      exponent  = [&](double v) {
@@ -2058,6 +2072,27 @@ namespace DGen
             if(!mode.indexStrides.empty() && mode.indexStrides.size() != n_size)
                 throw std::invalid_argument("DataGenerator::generate_data_maf1_0: indexStrides "
                                             "must be empty or have one entry per dimension");
+            // The scale blocks tile memory in runs of the contiguous dimension, so a buffer that
+            // is not a whole number of runs (e.g. sizes {6, 5}, strides {1, 7}) would leave its
+            // tail unwritten.
+            if(m_contiguousDim > 0 && m_dataDesc.array_size % m_contiguousDim != 0)
+                throw std::invalid_argument(
+                    "DataGenerator::generate_data_maf1_0: the buffer size must be a multiple of "
+                    "the contiguous dimension");
+            // The offset decoder below peels coordinates off largest stride first, which only
+            // inverts nested layouts: each stride at least the span of the smaller dimensions
+            // (true for dense and padded-leading-dimension tensors). Sizes {2, 2, 2}, strides
+            // {1, 5, 9} are not (9 < 5 * 2): offset 14 = 5 + 9 would be mistaken for padding.
+            for(index_t d = 0, span = 1; d < n_size; d++)
+            {
+                if(size[d] == 1)
+                    continue;
+                if(stride[d] < span)
+                    throw std::invalid_argument(
+                        "DataGenerator::generate_data_maf1_0: each stride must be at least the "
+                        "span of the smaller-stride dimensions");
+                span = stride[d] * size[d];
+            }
 
             // Index stride of each sorted dimension; the dense default runs over the
             // caller's dimension order.
@@ -2144,14 +2179,24 @@ namespace DGen
                && (mode.n < 0 || mode.n > (1 << 20)))
                 throw std::invalid_argument(
                     "DataGenerator::generate_data_maf2_0: n must be in [0, 2^20]");
-            if(mode.normalScale && !(mode.scaleStdDev > 0.0))
+            // Unit scale takes precedence over normal scales, so only validate what is drawn.
+            if(mode.normalScale && !mode.unitScaleNormalData
+               && !(mode.scaleStdDev > 0.0 && std::isfinite(mode.scaleStdDev)
+                    && std::isfinite(mode.scaleMean)))
+                throw std::invalid_argument("DataGenerator::generate_data_maf2_0: scaleStdDev must "
+                                            "be positive and finite, scaleMean finite");
+            // As in generate_data_maf1_0: the scale blocks tile memory in runs of the contiguous
+            // dimension.
+            if(m_contiguousDim > 0 && m_dataDesc.array_size % m_contiguousDim != 0)
                 throw std::invalid_argument(
-                    "DataGenerator::generate_data_maf2_0: scaleStdDev must be positive");
+                    "DataGenerator::generate_data_maf2_0: the buffer size must be a multiple of "
+                    "the contiguous dimension");
 
-            const int  trials     = 2 * mode.n + 1;
-            const auto scaleForK  = (mode.normalScale || mode.unitScaleNormalData)
-                                        ? std::vector<uint8_t>{}
-                                        : maf2_0ScaleBytes<DTYPE>(mode.n, mode.center);
+            // n is only validated, and only used, by the binomial scales.
+            const bool binomial = !mode.normalScale && !mode.unitScaleNormalData;
+            const int  trials   = binomial ? 2 * mode.n + 1 : 0;
+            const auto scaleForK
+                = binomial ? maf2_0ScaleBytes<DTYPE>(mode.n, mode.center) : std::vector<uint8_t>{};
             const auto scales     = sortedFiniteScales<DTYPE>();
             const auto block_size = m_options.blockScaling;
             const auto numBlocks  = numScaleBlocks(block_size);
@@ -2172,11 +2217,12 @@ namespace DGen
             const auto magnitudes = sortedNonNegativeCodes<DTYPE>(s_one[0], signBit);
 
             // One normal distribution per thread: libstdc++ caches a spare draw in it.
+            // scaleMean and scaleStdDev are only validated, and only drawn from, for normal scales.
             std::vector<std::normal_distribution<double>> normal_dist(
                 m_num_threads,
-                mode.unitScaleNormalData
-                    ? std::normal_distribution<double>(0.0, 1.0)
-                    : std::normal_distribution<double>(mode.scaleMean, mode.scaleStdDev));
+                mode.normalScale && !mode.unitScaleNormalData
+                    ? std::normal_distribution<double>(mode.scaleMean, mode.scaleStdDev)
+                    : std::normal_distribution<double>(0.0, 1.0));
 
             // Per block: the scale draw, then the block's elements in order.
             std::uniform_int_distribution<size_t> code_dist(0, codes.size() - 1);
@@ -2217,10 +2263,12 @@ namespace DGen
         }
         else
         {
+            // uniform_real_distribution also needs a finite span dataMax - dataMin.
             if(!std::isfinite(mode.dataMin) || !std::isfinite(mode.dataMax)
-               || !(mode.dataMin < mode.dataMax))
+               || !(mode.dataMin < mode.dataMax) || !std::isfinite(mode.dataMax - mode.dataMin))
                 throw std::invalid_argument("DataGenerator::generate_data_maf2_1: dataMin and "
-                                            "dataMax must be finite with dataMin < dataMax");
+                                            "dataMax must be finite with dataMin < dataMax and a "
+                                            "finite dataMax - dataMin");
             if(!std::isfinite(mode.scaleMax) || !(mode.scaleMin >= 0.0)
                || !(mode.scaleMin < mode.scaleMax))
                 throw std::invalid_argument("DataGenerator::generate_data_maf2_1: scaleMin and "

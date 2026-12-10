@@ -7,8 +7,7 @@ strategy** for scaling to more toolchains and more targets.
 
 > **Lifecycle.** This is a design/working note, not reference documentation.
 > Fold §1–§2 into `dsl_docs/architecture/` once they stop changing, and delete
-> the rest as §4's items land. Related: the decl-table half of this problem is
-> tracked in [`f8f6f4_and_decl_validation_plan.md`](f8f6f4_and_decl_validation_plan.md).
+> the rest as §4's items land.
 
 > **Historical survey environment.** The original probes used AMD clang
 > 23.0.0git and COMGR package metadata reporting ROCm 7.13. That recorded
@@ -164,7 +163,7 @@ Twelve tests. They fall into three groups, and the sizes are the interesting par
 |---|---|---|
 | golden (`rocke_representative_ir_sha256/`) | **all three, from any host** | flavor is an explicit *input* to `lower_case(case, flavor)`; pure Python emission, no toolchain needed. Each per-family JSON shard stores one sub-document per flavor under `flavors:`. |
 | emitted-IR validity (`tools/check_ir_validity.py`) | **host flavor only** | it compiles and links; only the installed toolchain can judge |
-| byte-identity (`tools/check_byte_identity.py`) | one flavor per run, selected **ambiently** | no `--flavor` argument; both engines read `ROCKE_LLVM_FLAVOR`, so CLAUDE.md's recipe is three separate invocations with the env var set |
+| byte-identity (`tools/check_byte_identity.py`) | `.ll` lanes: one flavor per run, selected **ambiently**; serialized-IR lane: host flavor | no `--flavor` argument; both engines read `ROCKE_LLVM_FLAVOR`, so CLAUDE.md's recipe is three separate invocations with the env var set. The serialized IR comes before lowering, so its lane ignores the selected flavor |
 
 ---
 
@@ -197,7 +196,7 @@ flavor axis alone. `_need()` (`:1536`) sets a flag and validates nothing.
 
 This is the structural cause of two already-diagnosed bugs: B9 (`ds.read.tr16.b128`,
 fictional on the gfx950 path, real-but-different on the gfx1250 path, one table
-row for both) and the tiled-3D arch-routing bug (`f8f6f4_..._plan.md` §4.10).
+row for both) and the tiled-3D arch-routing bug (§4.10 of the out-of-tree f8f6f4 and declaration-validation plan).
 
 The `arch or "gfx950"` default makes it worse: a caller that forgets `arch=`
 silently gets gfx950 rather than an error. Several such call sites were found and
@@ -352,10 +351,10 @@ R1 and R2 change **zero emitted bytes**, need no golden re-bless, and are fully
 verifiable on a host without cmake.
 
 **R1 — generate an `arch_domain` artifact from the toolchain; do not hand-write
-it. — SHIPPED** as `tools/gen_arch_domain.py`, with source structure coverage in
-`tests/tools/test_arch_domain_artifact.py` and regeneration gated by the
-`rocke_arch_domain_reproducibility` CTest in both developer build trees and
-relocated provider test artifacts.
+it. — SHIPPED** as `tools/gen_arch_domain.py`, with source and installed
+column-structure checks in `tests/tools/test_arch_domain_support.py`.
+The `rocke_arch_domain_reproducibility` CTest gates regeneration in both
+developer build trees and relocated provider test artifacts.
 
 Uses the link probe (declare + call + `store volatile`, compile **and link**;
 prototype validated, §2.4), at **`-O0`** — at `-O3` the optimiser can delete the
@@ -364,13 +363,29 @@ it. A probe that links is then compiled to assembly and assembled for its target
 with the same install's `llvm-mc`: the backend can select an intrinsic for a
 target that lacks the instruction and write it into the object, and only the
 text assembler checks each instruction against the target (`arch_absent`
-otherwise). Every decl key × every wired arch — the committed columns are the count of
-record, not this sentence — ~15 s wall across cores on `llvm22`. Managed like
-golden — a generator tool, a committed artifact, and a test asserting
-regeneration is a no-op when run with the exact compiler build recorded in the
-artifact. A different build is explicitly unvalidated because development builds
-within one LLVM major can disagree. Depends only on `clang`, never on install
-layout (§2.4).
+otherwise). The sweep covers every declaration key on every wired architecture;
+the committed columns define its recorded coverage. Probes share a bounded worker
+pool. The committed artifact supplies a monotonic support floor: the test requires
+previously working cells and accepted processor names to remain working, with
+compatible flavor, scope, and probe methodology. Retained positives additionally
+require the same effective return/operand types, operand sources and constants,
+recorded in versioned `probe_contracts` from the probe renderer's operand plan.
+This prevents an added `immarg` from replacing an old variable operand with zero
+while both measurements still read `ok`. Both `ok` and `arch_absent` require an
+accepted processor. Compiler identity is recorded as provenance rather than an
+applicability gate; unusable live clang/opt identities fail before probing. Gains and improved
+classifications pass and are reported; remaining no-data and degraded negative
+measurements are not qualified. Invalid or missing records still fail. The
+probe uses matching `clang`, `opt`, and `llvm-mc` tools from a complete LLVM
+installation (§2.4), and validates the generated column before writing or
+comparing it.
+
+The comparison-only contracts extend the v1 envelope but leave runtime lookup
+and the generated C++ availability table unchanged. The support gate's
+[historical contract recovery policy](../../../TESTING.md#historical-positive-probe-contract-recovery)
+owns the evidence needed to compare older columns; changing compiler builds does
+not authorize inferring their missing metadata. Its column-storage and
+positive-key completeness rules apply to every toolchain column.
 
 Per-cell provenance landed as **one file per flavor, named after it**, rather
 than a `verified`/`unvalidated` marker inside a shared file as §3.2 suggested. A
@@ -380,7 +395,7 @@ state entirely: a flavor with no column is absent, and absence skips rather than
 reds.
 
 Catches B3, B4 and B9 immediately, and unlike the module gate does **not** depend
-on a corpus case happening to emit them (`f8f6f4_..._plan.md` §4.8 admits that
+on a corpus case happening to emit them (§4.8 of the out-of-tree f8f6f4 plan admits that
 limitation explicitly).
 
 **R2 — make `_need()` arch-aware; land it warn-only.**
