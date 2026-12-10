@@ -329,13 +329,12 @@ struct DirectInstance
     bool gpack = false;
     bool oneSplit = false;
     /// Whole-store native-dtype dW (DirectWgradTiledSpec.dw16), always paired with
-    /// oneSplit (is_valid_wgrad_tiled_spec). false (the only other legal value in this
-    /// catalog -- see the fix that added this field): the binary atomically adds a
-    /// SCALAR FP32 into dW, so it must never run against this engine's real (native,
-    /// 2-byte) dW allocation -- directPlan's zeroDw is the only behavioral difference
-    /// read here; the byte count tensorBytes() reports was already always the native
-    /// 2-byte width (dW has no other allocation to be), so a dw16=false instance was
-    /// never made safe by any byte-count fix -- it is only safe to launch if dw16=true.
+    /// oneSplit (is_valid_wgrad_tiled_spec). A dw16=false binary adds a scalar fp32 into
+    /// dW, 4 bytes per element, through FLAT global_atomic_add; FLAT accesses carry no
+    /// buffer resource and so no range clamp, and this engine allocates dW at its native
+    /// 2-byte width, so no byte count told at launch could contain the write.
+    /// parseAotInstance and directAdmits refuse every direct_wgrad_tiled instance but
+    /// dw16 && oneSplit (the adapter's _direct_error and _direct_plan likewise).
     bool dw16 = false;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
@@ -1606,6 +1605,10 @@ inline bool directAdmits(const Problem& p, const Geometry& g, const DirectInstan
     // demands an EXACT fit, not merely fitting inside).
     if(i.variant == DirectVariant::DIRECT_WGRAD_TILED)
     {
+        if(!i.dw16 || !i.oneSplit)
+        {
+            return false; // "adds fp32 into dW, allocated at its native 16-bit width"
+        }
         const auto waveK = 16 * i.waveK16;
         const auto waveC = 16 * i.waveC16;
         if(g.cpg % 8 != 0 || g.kpg % 4 != 0 || g.kpg < waveK || g.cpg < waveC)
@@ -1759,11 +1762,11 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
         plan.launched = p;
         plan.geometry = *g;
         plan.steps = {step};
-        // dw16 stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
+        // The one unfolded variant served is dw16 direct_wgrad_tiled (directAdmits), which
+        // stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
         // one_split), so it needs no pre-zeroing, exactly like the folded families' own fold
-        // step below. Every other non-folded variant (dw16 is DIRECT_WGRAD_TILED-only, false
-        // elsewhere) keeps the old unconditional zero.
-        plan.zeroDw = !instance.dw16;
+        // step below.
+        plan.zeroDw = false;
         return plan;
     }
     // Folded: the compute pass stores one partial slot per partition into the scratch ws
@@ -2163,7 +2166,10 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
              && readBool("pp_tight", instance.ppTight)
              && readIntOrDefault("q_groups", instance.qGroups, 1)
              && readBool("row_tail", instance.rowTail) && readBool("gpack", instance.gpack)
-             && readBool("one_split", instance.oneSplit) && readBool("dw16", instance.dw16);
+             && readBool("one_split", instance.oneSplit) && readBool("dw16", instance.dw16)
+             // Only the whole-store, native-width mode is packaged: any other mode adds
+             // fp32 into dW, which this engine allocates at its native 16-bit width.
+             && instance.dw16 && instance.oneSplit;
         break;
     case DirectVariant::DIRECT_WGRAD_DW:
         ok = readInt("lanes_c", instance.lanesC) && readInt("lanes_w", instance.lanesW)
