@@ -1378,3 +1378,50 @@ int main(int argc, char** argv)
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+// The owner cases in hip_owner_faults_test.cpp drive the same interposer.
+namespace hipblaslt_handle_faults
+{
+    void startRecording()
+    {
+        state        = State{};
+        state.active = true;
+    }
+
+    // Makes the nth call to `call` from now fail with `error` (every call when nth
+    // is 0), and restarts the call counts. A null `call` only restarts them.
+    void failCall(const char* call, int nth, hipError_t error)
+    {
+        arm({call, nth, error, false, nth == 0});
+    }
+
+    int injectedFaults()
+    {
+        return state.injected;
+    }
+
+    int callCount(const char* call)
+    {
+        return state.calls[call];
+    }
+
+    bool isLive(const void* p)
+    {
+        return std::count(state.live.begin(), state.live.end(), p) != 0;
+    }
+
+    // Stops recording and frees the buffers still allocated.
+    void stopRecording()
+    {
+        releaseLive();
+    }
+
+    // Applies the armed faults to a HIP call interposed in another file.
+    hipError_t intercept(const char* call, hipError_t (*next)(void*), void* arg)
+    {
+        Outermost scope;
+        if(hipError_t e = inject(scope, call); e != hipSuccess)
+            return e;
+        return next(arg);
+    }
+} // namespace hipblaslt_handle_faults
