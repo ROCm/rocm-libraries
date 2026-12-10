@@ -227,15 +227,21 @@ type combinations than the ones listed for ``hipblasLtMatmul``. This applies to
 that has grouped GEMM kernels, by GPU architecture, with the transposes
 (``opA`` and ``opB``) they cover.
 
-A combination, transpose, or architecture that the table doesn't list has no
-grouped GEMM kernels. For it, the grouped heuristic query succeeds but returns no
-algorithms, which means that the combination isn't supported on that
-architecture. The table covers data types, compute types, and transposes only.
-Other problem settings, such as the epilogue, can still leave a listed
-combination without an algorithm.
+An architecture, combination of A, B, and C/D types, or transpose that the table
+doesn't list has no grouped GEMM kernels. For it, the grouped heuristic query
+succeeds but returns no algorithms, which means that it isn't supported on that
+architecture. Other problem settings, such as the epilogue, can still leave a
+listed combination without an algorithm.
 
-``gfx1250-strict`` is a gfx1250 GPU running in strict mode, which loads its own
-library.
+The computeType column shows a compute type that selects these kernels. Where A
+and B have different types, or for ``HIP_R_32F`` with
+``HIPBLAS_COMPUTE_32F_FAST_TF32``, it's the one to pass. Some rows also accept
+other compute types that hipBLASLt maps to the same kernels, for example
+``HIPBLAS_COMPUTE_16F`` or ``HIPBLAS_COMPUTE_32F_FAST_16F`` with ``HIP_R_16F`` A
+and B.
+
+``gfx1250-strict`` has its own library, separate from gfx1250's, so it has its own
+rows.
 
 ..
    The table data is generated from the logic files with GroupedGemm: true by
