@@ -116,10 +116,10 @@ int rocke_mfma_f8f6f4_agpr_cluster(rocke_ir_builder_t* b,
 /* Workgroup barrier that waits for LDS but leaves global loads in flight
  * (Python `lds_barrier_keep_vmem`).
  *
- * On gfx11 and gfx12 RDNA (target_family gfx11_rdna / gfx12_rdna) the AMDGPU
+ * On gfx11 and gfx12 RDNA (target_family gfx11_rdna, gfx12_rdna) the AMDGPU
  * wait-count pass may drain every counter, vmcnt / loadcnt included, in front
- * of an `s_barrier` it emits itself (compiler-version dependent), in which
- * case `rocke_b_sync_lds_only` still waits for a register prefetch. There the
+ * of an `s_barrier` it emits itself (compiler-version dependent), in which case
+ * `rocke_b_sync_lds_only` still waits for a register prefetch. There the
  * barrier is always a side-effecting inline asm with a memory clobber (CK's
  * `block_sync_lds`):
  *

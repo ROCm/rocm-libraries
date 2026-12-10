@@ -12,8 +12,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char* ARCHES[]
-    = {"gfx1201", "gfx1200", "gfx12-generic", "gfx950", "gfx11-generic", "gfx0000"};
+static const char* ARCHES[] = {"gfx1201",
+                               "gfx1200",
+                               "gfx12-generic",
+                               "gfx950",
+                               "gfx11-generic",
+                               "gfx0000",
+                               "gfx1100",
+                               "gfx1151"};
 static const int NUM_ARCHES = sizeof(ARCHES) / sizeof(ARCHES[0]);
 static const int BLOCK = 256;
 

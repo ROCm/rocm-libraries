@@ -5,12 +5,12 @@
 global loads in flight.
 
 On gfx11 and gfx12 RDNA the AMDGPU wait-count pass may drain every counter in
-front of an ``s_barrier`` it emits itself, so ``sync_lds_only`` can wait for a register
-prefetch issued before the barrier.  Whether the pass adds the drain depends on
-the compiler version: some builds do not, in which case
+front of an ``s_barrier`` it emits itself, so ``sync_lds_only`` can wait for a
+register prefetch issued before the barrier.  Whether the pass adds the drain
+depends on the compiler version: some builds do not, in which case
 ``test_sync_lds_only_drains_the_load_on_rdna`` skips rather than fails.  The
-helper emits the barrier as inline asm on the gfx11 and gfx12 RDNA targets
-and ``sync_lds_only`` everywhere else; the codegen test always checks that the
+helper emits the barrier as inline asm on the gfx11 and gfx12 RDNA targets and
+``sync_lds_only`` everywhere else; the codegen test always checks that the
 helper itself keeps the load in flight.
 
 * The IR checks pin the branch each target family takes.
@@ -76,8 +76,10 @@ def test_gfx12_rdna_takes_the_split_barrier_asm(arch):
     assert "llvm.amdgcn.s.waitcnt" not in ll
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1151", "gfx11-generic"])
-def test_gfx11_rdna_takes_the_waitcnt_barrier_asm(arch):
+@pytest.mark.parametrize(
+    "arch", ["gfx1100", "gfx1101", "gfx1102", "gfx1151", "gfx11-generic"]
+)
+def test_gfx11_rdna_takes_the_lgkmcnt_barrier_asm(arch):
     ll = _ll(arch)
     assert f'call void asm sideeffect "{_GFX11_ASM}", "~{{memory}}"()' in ll
     assert "llvm.amdgcn.s.barrier" not in ll
@@ -173,7 +175,7 @@ def test_sync_lds_only_drains_the_load_on_rdna(arch):
 
     This property is compiler-version-dependent: some builds of the AMDGPU
     wait-count pass do not drain the load counter in front of an ``s_barrier``
-    on gfx1201.  The test is skipped when the ISA does not show the drain,
+    on that target.  The test is skipped when the ISA does not show the drain,
     rather than failing, so it documents the expectation without blocking CI on
     a compiler that doesn't yet meet it.
     """
