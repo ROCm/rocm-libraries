@@ -840,11 +840,11 @@ need to be checked against both registration and the selected CI tier.
 [`library/tests/test_static_analysis_checks.py`](library/tests/test_static_analysis_checks.py)
 covers the non-blocking pre-push wrapper in `tools/static_analysis/` (see the
 [guide](docs/static-analysis.md)); it runs under `--noconftest`, so it needs no
-kernel or GPU fixtures. The root `pre-commit.yml` workflow runs it from a source
-checkout, in its own virtual environment, when the wrapper or its wiring changes
-(the step lists which files); a failing test fails that job. It does not run the
-advisory hooks on PR code or enforce analyzer findings, and it is not part of
-installed-artifact CTest.
+kernel or GPU fixtures. No CI job runs it: it reads the wrapper and the files git
+lists, which the installed test tree has neither of, so it is not part of
+installed-artifact CTest, and `library/tests/run_all.py` runs it from a source
+checkout (its record in `pending_lanes.py` says so). It does not run the advisory
+hooks on PR code or enforce analyzer findings.
 
 Installed library GPU selection includes attention tests, but their Torch and
 architecture gates can still skip all numeric execution. The pinned SDPA lane
