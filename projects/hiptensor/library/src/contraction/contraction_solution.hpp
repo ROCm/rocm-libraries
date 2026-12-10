@@ -228,6 +228,15 @@ namespace hiptensor
                                             std::vector<ContractionProblem> const& problems,
                                             uint64_t workspaceSizeLimit);
 
+    // Workspace in bytes that the candidates need to run the problems one after the other in
+    // the same workspace: the least that one of them needs if least is true, otherwise the most,
+    // which every one of them fits in. Candidates that cannot run every problem are left out;
+    // std::nullopt if none can.
+    std::optional<std::size_t>
+        candidatesWorkspaceSize(std::vector<ContractionSolution*> const& candidates,
+                                std::vector<ContractionProblem> const&   problems,
+                                bool                                     least);
+
 } // namespace hiptensor
 
 #include "contraction_solution_impl.hpp"

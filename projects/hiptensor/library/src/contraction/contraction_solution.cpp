@@ -381,42 +381,29 @@ namespace hiptensor
 
     namespace
     {
-        // Whether the problem's mode groups fit the kernels, grouped as normalizeTensorModes groups
-        // them (by mode, whatever the extent): 1 to MaxNumDimsM output modes of A (M), 1 to
-        // MaxNumDimsN other output modes of B (N), and at most MaxNumDimsK modes of A that are
-        // also modes of B (K). An output mode that neither input carries has no group.
+        // Whether the kernels can address the problem's modes, as normalizeTensorModes checks:
+        // an output mode that neither input carries must have extent 1 (it moves no element and
+        // is left out), and the M, N and K groups must fit the kernels (see contractionModeGroups).
         bool fitsModeGroups(ContractionProblem const& problem)
         {
             auto isModeOf = [](std::vector<int32_t> const& modes, int32_t mode) {
                 return std::find(modes.begin(), modes.end(), mode) != modes.end();
             };
-            std::size_t numM = 0;
-            std::size_t numN = 0;
-            std::size_t numK = 0;
-            for(auto mode : problem.eModes)
+            if(problem.eLengths.size() != problem.eModes.size())
             {
-                if(isModeOf(problem.aModes, mode))
+                return false;
+            }
+            for(std::size_t i = 0; i < problem.eModes.size(); i++)
+            {
+                auto mode = problem.eModes[i];
+                if(!isModeOf(problem.aModes, mode) && !isModeOf(problem.bModes, mode)
+                   && problem.eLengths[i] != 1)
                 {
-                    numM++;
-                }
-                else
-                {
-                    if(!isModeOf(problem.bModes, mode))
-                    {
-                        return false;
-                    }
-                    numN++;
+                    return false;
                 }
             }
-            for(auto mode : problem.aModes)
-            {
-                if(isModeOf(problem.bModes, mode))
-                {
-                    numK++;
-                }
-            }
-            return numM > 0 && numM <= MaxNumDimsM && numN > 0 && numN <= MaxNumDimsN
-                   && numK <= MaxNumDimsK;
+            return contractionModeGroups(problem.aModes, problem.bModes, problem.eModes)
+                .fitKernels();
         }
     } // namespace
 
@@ -493,5 +480,34 @@ namespace hiptensor
         }
         return needsMoreWorkspace ? HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE
                                   : HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
+    std::optional<std::size_t>
+        candidatesWorkspaceSize(std::vector<ContractionSolution*> const& candidates,
+                                std::vector<ContractionProblem> const&   problems,
+                                bool                                     least)
+    {
+        std::optional<std::size_t> result;
+        for(auto const* solution : candidates)
+        {
+            std::optional<std::size_t> needed = 0u;
+            for(auto const& problem : problems)
+            {
+                auto workspaceSize = runnableWorkspaceSize(*solution, problem);
+                if(!workspaceSize)
+                {
+                    needed.reset();
+                    break;
+                }
+                needed = std::max(*needed, *workspaceSize);
+            }
+            if(needed)
+            {
+                result = !result ? *needed
+                         : least ? std::min(*result, *needed)
+                                 : std::max(*result, *needed);
+            }
+        }
+        return result;
     }
 } // namespace hiptensor
