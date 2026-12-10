@@ -256,7 +256,7 @@ def test_no_registered_gfx950_dgrad_instance_is_a_kernel_llvm24_miscompiles():
     assert not registered & set(_LLVM24_MISCOMPILED_GFX950_DGRAD)
 
 
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+@pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_every_instance_is_a_canonical_name(direction):
     arches = {arch for arch, d in gc._INSTANCE_LISTS if d == direction}
     for spec in gc.registered_conv_grouped_instances(direction=direction):
@@ -270,7 +270,7 @@ def test_every_instance_is_a_canonical_name(direction):
         assert spec.algorithm == spec.identity.algorithm
 
 
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+@pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_every_instance_has_the_aot_build_job_compile_all_uses(direction):
     """``--compile-all`` builds each instance (and the helpers it launches) from
     its family's job; a name the generators cannot reproduce would be an
@@ -293,12 +293,12 @@ def test_execution_registries_only_hold_buildable_candidates():
         assert all(c.build is not None for c in registry.candidates())
 
 
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+@pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_every_swept_family_builds_the_kernel_compile_all_builds(direction):
     """``result.build()`` of a sweep result is the IR of the cached binary: the
     kernel ``--compile-all`` builds from the identity's job. One result per
     family the shapes reach."""
-    shapes = _SHAPES if direction == "fwd" else _DGRAD_SHAPES
+    shapes = _shapes_for(direction)
     picked = {}
     for kw in shapes.values():
         req = _req(direction=direction, **kw)
@@ -952,19 +952,25 @@ def test_launch_plan_of_the_patch_dgrad():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("arch", _DGRAD_ARCHES)
-def test_default_pick_is_the_first_admitted_instance_by_label_order(arch):
-    """With no ranker, dgrad's default pick is deterministic (sorted by
-    label), not dependent on the list file's on-disk order (a list is a
-    set) -- see ``gc._SET_SEMANTICS_DIRECTIONS``. fwd is scoped out: its
-    on-disk order is a hand-tuned family preference, exercised below. The
-    dgrad engines rank their candidates themselves (a trained ranker, else
-    the native fallback score), so no family outranks another here."""
+@pytest.mark.parametrize(
+    ("arch", "direction"),
+    sorted(k for k in gc._INSTANCE_LISTS if k[1] in ("dgrad", "wgrad")),
+)
+def test_default_pick_is_the_first_admitted_instance_by_label_order(arch, direction):
+    """With no ranker, a set-semantics direction's default pick is
+    deterministic (sorted by label), not dependent on the list file's on-disk
+    order (a list is a set) -- see ``gc._SET_SEMANTICS_DIRECTIONS``. fwd is
+    scoped out: its on-disk order is a hand-tuned family preference,
+    exercised below. The dgrad engines rank their candidates themselves (a
+    trained ranker, else the native fallback score), so no family outranks
+    another here."""
+    assert direction in gc._SET_SEMANTICS_DIRECTIONS
     order = {
-        name: i for i, name in enumerate(sorted(_listed_names(_LISTS[(arch, "dgrad")])))
+        name: i
+        for i, name in enumerate(sorted(_listed_names(_LISTS[(arch, direction)])))
     }
-    for kw in _DGRAD_SHAPES.values():
-        req = _req(arch=arch, direction="dgrad", **kw)
+    for kw in _shapes_for(direction).values():
+        req = _req(arch=arch, direction=direction, **kw)
         admitted = [r.spec.name for r in gc.dispatch_conv_grouped_all(req)]
         assert admitted == sorted(admitted, key=order.__getitem__)
         assert gc.dispatch_conv_grouped(req).spec.name == admitted[0]
@@ -1111,6 +1117,42 @@ def test_a_dgrad_pin_outside_the_arch_cohort_is_refused(arch):
             gc.dispatch_conv_grouped(
                 dataclasses.replace(req, arch=arch, spec_id=pinned)
             )
+
+
+def test_wgrad_algorithm_pin_keeps_one_family():
+    req = _req(direction="wgrad", algorithm="direct_wgrad_tiled")
+    results = gc.dispatch_conv_grouped_all(req)
+    assert results
+    assert {r.spec.algorithm for r in results} == {"direct_wgrad_tiled"}
+    assert gc.dispatch_conv_grouped(req).spec.algorithm == "direct_wgrad_tiled"
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        # One K tile (N*Ho*Wo = 1): no two-stage instance can split it.
+        dict(N=1, C=64, K=64, G=64, Hi=1, Wi=1, Y=1, X=1, pad_h=0, pad_w=0),
+        dict(N=1, C=64, K=64, G=64, Hi=2, Wi=2, Y=1, X=1, pad_h=0, pad_w=0),
+    ],
+)
+def test_wgrad_two_stage_instance_that_cannot_split_is_not_admitted(kw):
+    """A two-stage wgrad instance whose launch degree cannot be resolved is a
+    refusal at admission, not a ValueError out of the dispatch."""
+    req = _req(direction="wgrad", **kw)
+    results = gc.dispatch_conv_grouped_all(req)
+    assert not any(r.spec.identity.two_stage for r in results)
+    refusals = [
+        gc._admits(spec.identity, req)
+        for spec in gc.registered_conv_grouped_instances(direction="wgrad")
+        if spec.identity.two_stage
+    ]
+    assert not any(ok for ok, _ in refusals)
+    # At least one is refused for the split alone (it passes rocKE's offer).
+    assert any("no room to split" in why for _, why in refusals)
+    if results:
+        gc.dispatch_conv_grouped(req)
+        for r in results:
+            gc.launch_plan_for(req, r.spec)
 
 
 # ---------------------------------------------------------------------------

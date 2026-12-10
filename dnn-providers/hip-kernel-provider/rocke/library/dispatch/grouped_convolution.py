@@ -591,9 +591,20 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
             # width-folded view. A two_stage instance is admitted the same
             # way as any other -- Stage 2 (direct_wgrad_reduce) is wired into
             # _instance_helpers/launch_plan_for below, not a declared gap.
-            return identity_supports_problem(
+            ok, why = identity_supports_problem(
                 identity, _conv_problem(req), req.resolved_llvm_flavor()
             )
+            if not ok:
+                return ok, why
+            # The launch degree _grid/launch_plan_for resolve must exist too:
+            # a two-stage instance refuses a shape it cannot split (one K
+            # tile, no z budget) or whose workspace overflows the i32
+            # ws_bytes kernarg, as the C++ engine and the AOT adapter do.
+            try:
+                _wgrad_split_k(identity, req)
+            except ValueError as e:
+                return False, str(e)
+            return True, why
         return identity_supports_problem(
             identity, _gemm_problem(req), req.resolved_llvm_flavor()
         )
