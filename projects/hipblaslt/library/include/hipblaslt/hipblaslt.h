@@ -753,7 +753,10 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  * must not be used again. If freeing one of its buffers fails, the function
  * still frees the rest and returns the first failure. A buffer whose free
  * fails, for example during a stream capture, is leaked and named in the
- * hipBLASLt error log (enabled with HIPBLASLT_LOG_LEVEL).
+ * hipBLASLt error log (enabled with HIPBLASLT_LOG_LEVEL). The function frees
+ * the buffers while the handle's device is current and then makes the
+ * caller's device current again; if either device change fails, it still
+ * frees the buffers and returns an error.
  *
  *  @param[in]
  *  handle  Pointer to the hipBLASLt handle to be destroyed.

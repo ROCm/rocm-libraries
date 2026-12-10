@@ -8,6 +8,8 @@
 // (ELF symbol interposition), so it builds only on Linux with a shared library,
 // and stays out of hipblaslt-test, which runs it (see handle_lifecycle_gtest.cpp).
 
+#include "hip_owners.hpp"
+
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -21,6 +23,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+extern "C" void* hipblaslt_check_numerics_flag_for_test(void* handle);
 
 namespace
 {
@@ -236,6 +240,8 @@ extern "C" hipError_t hipSetDevice(int device)
 {
     Scope       scope;
     static auto real = next<hipError_t (*)(int)>("hipSetDevice");
+    if(hipError_t e = inject(scope, "hipSetDevice"); e != hipSuccess)
+        return e;
     if(scope.counts() && state().fakeDevice >= 0)
     {
         state().fakeDevice = device;
@@ -267,6 +273,41 @@ extern "C" hipError_t hipGetLastError()
 namespace
 {
     constexpr size_t kMiB = size_t(1) << 20;
+
+    size_t livePinned()
+    {
+        const auto& live = state().live;
+        return size_t(std::count_if(
+            live.begin(), live.end(), [](const auto& entry) { return entry.second; }));
+    }
+
+    // hipblasLtMatmulAlgoGetHeuristic's status and algorithm count for a small
+    // FP32 GEMM.
+    std::pair<hipblasStatus_t, int> heuristic(hipblasLtHandle_t handle)
+    {
+        hipblasLtMatmulDesc_t       desc   = nullptr;
+        hipblasLtMatrixLayout_t     layout = nullptr;
+        hipblasLtMatmulPreference_t pref   = nullptr;
+        EXPECT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtMatrixLayoutCreate(&layout, HIP_R_32F, 128, 128, 128),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        hipblasLtMatmulHeuristicResult_t results[4] = {};
+        int                              count      = 0;
+        const auto                       status     = hipblasLtMatmulAlgoGetHeuristic(
+            handle, desc, layout, layout, layout, layout, pref, 4, results, &count);
+        static_cast<void>(hipblasLtMatmulPreferenceDestroy(pref));
+        static_cast<void>(hipblasLtMatrixLayoutDestroy(layout));
+        static_cast<void>(hipblasLtMatmulDescDestroy(desc));
+        return {status, count};
+    }
+
+    int  releaseLogs = 0;
+    void countReleaseLog(const char*, hipError_t) noexcept
+    {
+        ++releaseLogs;
+    }
 
     // Sets or unsets environment variables, and restores them when destroyed.
     class EnvGuard
@@ -502,6 +543,91 @@ namespace
         disarm();
     }
 
+    // The switch to the handle's device (hipSetDevice #1) fails: destroy
+    // still frees every buffer, skips the check-numerics drain, which would
+    // synchronize the caller's device, and returns the switch's error.
+    TEST_F(HandleFaults, DestroyWhenSwitchingToTheHandleDeviceFails)
+    {
+        checkNumerics(true);
+        hipblasLtHandle_t handle = createTracked();
+        ASSERT_NE(handle, nullptr);
+        constexpr int kOther = 7;
+        arm({{"hipSetDevice", 1, hipErrorInvalidDevice}});
+        state().fakeDevice = kOther;
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_INITIALIZED);
+        disarm();
+        EXPECT_EQ(state().hits.size(), 1u);
+        EXPECT_TRUE(state().syncDevices.empty());
+        EXPECT_EQ(state().fakeDevice, kOther);
+        EXPECT_TRUE(state().live.empty());
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+    }
+
+    // Making the caller's device current again (hipSetDevice #2) fails:
+    // destroy has drained and freed everything, and must report the failure
+    // rather than succeed with the caller on the handle's device.
+    TEST_F(HandleFaults, DestroyWhenRestoringTheCallerDeviceFails)
+    {
+        checkNumerics(true);
+        int device = -1;
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        hipblasLtHandle_t handle = createTracked();
+        ASSERT_NE(handle, nullptr);
+        arm({{"hipSetDevice", 2, hipErrorInvalidDevice}});
+        state().fakeDevice = 7;
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_INITIALIZED);
+        disarm();
+        EXPECT_EQ(state().hits.size(), 1u);
+        EXPECT_FALSE(state().syncDevices.empty());
+        EXPECT_EQ(state().fakeDevice, device);
+        EXPECT_TRUE(state().live.empty());
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+    }
+
+    // The owner types on their own: allocate() on an owner that already holds
+    // memory keeps it and allocates nothing.
+    TEST_F(HandleFaults, OwnerAllocateKeepsWhatItHolds)
+    {
+        int device = -1;
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        rocblaslt::DeviceBuffer     buffer("test buffer", countReleaseLog);
+        rocblaslt::PinnedHostBuffer pinned("test pinned buffer", countReleaseLog);
+        arm();
+        ASSERT_EQ(buffer.allocate(256, device), hipSuccess);
+        ASSERT_EQ(pinned.allocate(256, hipHostMallocMapped, device), hipSuccess);
+        void* const held       = buffer.get();
+        void* const heldPinned = pinned.get();
+        EXPECT_EQ(buffer.allocate(256, device), hipErrorInvalidValue);
+        EXPECT_EQ(pinned.allocate(256, hipHostMallocMapped, device), hipErrorInvalidValue);
+        EXPECT_EQ(buffer.get(), held);
+        EXPECT_EQ(pinned.get(), heldPinned);
+        EXPECT_EQ(state().calls["hipMalloc"], 1);
+        EXPECT_EQ(state().calls["hipHostMalloc"], 1);
+        EXPECT_EQ(buffer.release(), hipSuccess);
+        EXPECT_EQ(pinned.release(), hipSuccess);
+        disarm();
+        EXPECT_TRUE(state().live.empty());
+    }
+
+    // release() empties the owner even when the free fails, logs once, and a
+    // second release() makes no HIP call.
+    TEST_F(HandleFaults, OwnerReleaseEmptiesEvenWhenTheFreeFails)
+    {
+        int device = -1;
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        rocblaslt::DeviceBuffer buffer("test buffer", countReleaseLog);
+        releaseLogs = 0;
+        arm({{"hipFree", 1, hipErrorInvalidValue}});
+        ASSERT_EQ(buffer.allocate(256, device), hipSuccess);
+        EXPECT_EQ(buffer.release(), hipErrorInvalidValue);
+        EXPECT_EQ(buffer.get(), nullptr);
+        EXPECT_EQ(buffer.release(), hipSuccess);
+        disarm();
+        EXPECT_EQ(state().calls["hipFree"], 1);
+        EXPECT_EQ(releaseLogs, 1);
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+    }
+
     // Events hold no memory the status reports, so a failed hipEventDestroy
     // leaves destroy successful, with HIP's last error clear.
     TEST_F(HandleFaults, FailedEventDestroyLeavesNoHipError)
@@ -585,16 +711,22 @@ namespace
         EXPECT_NE(err.find("Synchronizer hipErrorInvalidValue"), std::string::npos) << err;
     }
 
-    // A log file that can't be written makes every log write throw; teardown
-    // must still free everything and return. Run on its own, like HandleErrorLog.
+    // A log file that can't be written makes every log write throw. The
+    // logger reads its settings once per process, so hipblaslt-test runs each
+    // of these suites on its own; they are disabled otherwise.
     class HandleUnwritableLog : public HandleFaults
     {
+    protected:
+        void SetUp() override
+        {
+            HandleFaults::SetUp();
+            env.set("HIPBLASLT_LOG_LEVEL", "1");
+            env.set("HIPBLASLT_LOG_FILE", "/dev/full");
+        }
     };
 
     TEST_F(HandleUnwritableLog, DISABLED_DestroyStillFreesEverything)
     {
-        env.set("HIPBLASLT_LOG_LEVEL", "1");
-        env.set("HIPBLASLT_LOG_FILE", "/dev/full");
         checkNumerics(true);
         hipblasLtHandle_t handle = createTracked();
         ASSERT_NE(handle, nullptr);
@@ -602,6 +734,79 @@ namespace
         EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
         disarm();
         EXPECT_TRUE(state().live.empty());
+    }
+
+    // An optional feature whose setup fails is turned off even though its
+    // warning can't be written: create succeeds, the handle answers a
+    // heuristic query like a handle with every feature, and nothing leaks.
+    TEST_F(HandleUnwritableLog, DISABLED_OptionalSetupFailuresStillCreate)
+    {
+        checkNumerics(true);
+        hipblasLtHandle_t reference = createTracked();
+        ASSERT_NE(reference, nullptr);
+        const auto   expected = heuristic(reference);
+        const size_t pinned   = livePinned();
+        ASSERT_EQ(pinned, 2u) << "the check-numerics mirror and the adaptive SM probe";
+        ASSERT_EQ(hipblasLtDestroy(reference), HIPBLAS_STATUS_SUCCESS);
+
+        // hipMalloc and hipMemset #3 are the check-numerics flag (no flag also
+        // means no mirror); hipHostMalloc and hipHostGetDevicePointer #1 are
+        // the mirror and #2 the probe; the events belong to the probe.
+        const std::vector<std::pair<const char*, int>> faults = {{"hipMalloc", 3},
+                                                                 {"hipMemset", 3},
+                                                                 {"hipHostMalloc", 1},
+                                                                 {"hipHostMalloc", 2},
+                                                                 {"hipHostGetDevicePointer", 1},
+                                                                 {"hipHostGetDevicePointer", 2},
+                                                                 {"hipEventCreateWithFlags", 1}};
+        for(const auto& [call, n] : faults)
+        {
+            SCOPED_TRACE(std::string(call) + " #" + std::to_string(n));
+            arm({{call, n, hipErrorOutOfMemory}});
+            hipblasLtHandle_t handle = nullptr;
+            ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+            disarm();
+            EXPECT_EQ(state().hits.size(), 1u);
+            EXPECT_EQ(hipGetLastError(), hipSuccess);
+            EXPECT_EQ(livePinned(), pinned - 1);
+            const bool flag = std::string(call) == "hipMalloc" || std::string(call) == "hipMemset";
+            EXPECT_EQ(hipblaslt_check_numerics_flag_for_test(handle) == nullptr, flag);
+            EXPECT_EQ(heuristic(handle), expected);
+            EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+            EXPECT_TRUE(state().live.empty());
+        }
+    }
+
+    class HandleUnwritableApiLog : public HandleFaults
+    {
+    protected:
+        void SetUp() override
+        {
+            HandleFaults::SetUp();
+            env.set("HIPBLASLT_LOG_LEVEL", "5");
+            env.set("HIPBLASLT_LOG_FILE", "/dev/full");
+        }
+    };
+
+    // Create and destroy write API log lines too. Destroy must still return
+    // the failed free's status, free the rest, and delete the handle.
+    TEST_F(HandleUnwritableApiLog, DISABLED_DestroyReturnsTheFreeStatus)
+    {
+        checkNumerics(true);
+        // API lines are buffered; the teardown drain's line flushes, and once
+        // a flush has failed, every later log write throws.
+        hipblasLtHandle_t warmUp = createTracked();
+        ASSERT_NE(warmUp, nullptr);
+        ASSERT_EQ(hipblasLtDestroy(warmUp), HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtHandle_t handle = createTracked();
+        ASSERT_NE(handle, nullptr);
+        // hipFree #1 is the check-numerics flag, #2 StreamKFlags, #3 the Synchronizer.
+        arm({{"hipFree", 3, hipErrorOutOfMemory}});
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_ALLOC_FAILED);
+        disarm();
+        EXPECT_EQ(state().hits.size(), 1u);
+        EXPECT_EQ(state().live.size(), 1u) << "only the refused Synchronizer";
     }
 
     // Run by hipblaslt-test with HIP_VISIBLE_DEVICES=-1; disabled otherwise,

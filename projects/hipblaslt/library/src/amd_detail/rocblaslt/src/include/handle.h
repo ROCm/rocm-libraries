@@ -124,12 +124,15 @@ struct _rocblaslt_handle
     ~_rocblaslt_handle();
 
     // Releases every resource in reverse order of acquisition and returns the
-    // first error. Every resource is released whatever the earlier frees
-    // returned; one whose free fails is leaked and logged.
+    // first error, including a failure to make this handle's device current or
+    // to make the caller's device current again. Every resource is released
+    // whatever the earlier steps returned; one whose free fails is leaked and
+    // logged.
     hipError_t release_all() noexcept;
-    // release_all()'s check-numerics step: the teardown drain and tail
-    // report, and the flag and mirror frees.
-    hipError_t release_check_numerics() noexcept;
+    // release_all()'s check-numerics step: the teardown drain (when `drain`
+    // is set, meaning this handle's device is current), the flag and mirror
+    // frees, and the tail report.
+    hipError_t release_check_numerics(bool drain) noexcept;
     void report_check_numerics_tail(uint32_t first_nan, uint32_t call_id_snapshot, uint32_t every);
 
     // device id

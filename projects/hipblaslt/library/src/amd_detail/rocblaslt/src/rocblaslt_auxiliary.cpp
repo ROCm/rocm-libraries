@@ -1140,7 +1140,7 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
     // Check if handle is valid
     if(handle == nullptr)
     {
-        log_error(__func__, "invalid handle pointer", handle);
+        log_best_effort([&] { log_error(__func__, "invalid handle pointer", handle); });
         return rocblaslt_status_invalid_value;
     }
     else
@@ -1149,9 +1149,8 @@ rocblaslt_status rocblaslt_create(rocblaslt_handle* handle)
         // Allocate
         try
         {
-            std::unique_ptr<_rocblaslt_handle> created(new _rocblaslt_handle());
-            log_api(__func__, "handle[out]", created.get());
-            *handle = created.release();
+            *handle = new _rocblaslt_handle();
+            log_best_effort([&] { log_api(__func__, "handle[out]", *handle); });
         }
         catch(const rocblaslt_status& status)
         {
@@ -1168,13 +1167,13 @@ rocblaslt_status rocblaslt_destroy(const rocblaslt_handle handle)
 {
     if(handle == nullptr)
     {
-        log_error(__func__, "handle", handle);
+        log_best_effort([&] { log_error(__func__, "handle", handle); });
         return rocblaslt_status_invalid_value;
     }
-    // The handle is deleted whatever happens below.
-    const std::unique_ptr<_rocblaslt_handle> owned(handle);
-    log_api(__func__, "handle", handle);
-    return get_rocblaslt_status_for_hip_status(owned->release_all());
+    log_best_effort([&] { log_api(__func__, "handle", handle); });
+    const hipError_t freed = handle->release_all();
+    delete handle;
+    return get_rocblaslt_status_for_hip_status(freed);
 }
 
 /********************************************************************************

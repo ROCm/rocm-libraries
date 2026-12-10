@@ -53,38 +53,36 @@ namespace
     {
         if(err == hipSuccess)
             return;
-        try
-        {
-            log_error("hipblasLtCreate", what, hipGetErrorName(err));
-        }
-        catch(...)
-        {
-        }
+        log_best_effort([&] { log_error("hipblasLtCreate", what, hipGetErrorName(err)); });
         throw get_rocblaslt_status_for_hip_status(err);
+    }
+
+    // Writes one HIPBLASLT_CHECK_NUMERICS diagnostic where the others go
+    // (the library log, or stderr), best effort.
+    template <typename F>
+    void checkNumericsNote(F&& write) noexcept
+    {
+        log_best_effort([&] {
+            std::lock_guard<std::mutex> lk(log_mutex);
+            std::ostream*               sink = get_logger_os();
+            write(sink ? *sink : std::cerr);
+        });
     }
 } // namespace
 
 void rocblaslt::logReleaseError(const char* what, hipError_t err) noexcept
-try
 {
-    log_error("_rocblaslt_handle", "could not free (leaked)", what, hipGetErrorName(err));
-}
-catch(...)
-{
+    log_best_effort([&] {
+        log_error("_rocblaslt_handle", "could not free (leaked)", what, hipGetErrorName(err));
+    });
 }
 
 void rocblaslt_check_numerics_log_release(const char* what, hipError_t err) noexcept
-try
 {
-    std::lock_guard<std::mutex> lk(log_mutex);
-    std::ostream*               sink = get_logger_os();
-    if(!sink)
-        sink = &std::cerr;
-    *sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] could not free the "
-          << what << " (" << hipGetErrorName(err) << "); it is leaked." << std::endl;
-}
-catch(...)
-{
+    checkNumericsNote([&](std::ostream& sink) {
+        sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] could not free the "
+             << what << " (" << hipGetErrorName(err) << "); it is leaked." << std::endl;
+    });
 }
 
 #ifdef HIPBLASLT_USE_ROCROLLER
@@ -186,16 +184,12 @@ _rocblaslt_handle::_rocblaslt_handle()
     // restore defaults.
     if(check_numerics_scan_from > check_numerics_scan_until)
     {
-        std::lock_guard<std::mutex> lk(log_mutex);
-        std::ostream*               sink = get_logger_os();
-        if(!sink)
-            sink = &std::cerr;
-        *sink << hipblaslt_check_numerics_ts()
-              << "[hipBLASLt CHECK_NUMERICS] " << kEnvScanFrom << "="
-              << check_numerics_scan_from << " > " << kEnvScanUntil << "="
-              << check_numerics_scan_until
-              << " is inverted; resetting to defaults (full range scanned)."
-              << std::endl;
+        checkNumericsNote([&](std::ostream& sink) {
+            sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] " << kEnvScanFrom
+                 << "=" << check_numerics_scan_from << " > " << kEnvScanUntil << "="
+                 << check_numerics_scan_until
+                 << " is inverted; resetting to defaults (full range scanned)." << std::endl;
+        });
         check_numerics_scan_from  = 1u;
         check_numerics_scan_until = ~uint32_t(0);
     }
@@ -227,15 +221,14 @@ _rocblaslt_handle::_rocblaslt_handle()
             static_cast<void>(hipGetLastError());
             static_cast<void>(check_numerics_flag.release());
             check_numerics = hipblaslt_check_numerics_mode_no_check;
-            std::lock_guard<std::mutex> lk(log_mutex);
-            std::ostream*               sink = get_logger_os();
-            if(!sink)
-                sink = &std::cerr;
-            *sink << hipblaslt_check_numerics_ts()
-                  << "[hipBLASLt CHECK_NUMERICS] scanner disabled: hipMalloc(4B) failed (hipError="
-                  << static_cast<int>(alloc_err != hipSuccess ? alloc_err : memset_err) << "). "
-                  << kEnvCheckNumerics
-                  << " was set but no scans will run for this handle." << std::endl;
+            checkNumericsNote([&](std::ostream& sink) {
+                sink << hipblaslt_check_numerics_ts()
+                     << "[hipBLASLt CHECK_NUMERICS] scanner disabled: hipMalloc(4B) failed "
+                        "(hipError="
+                     << static_cast<int>(alloc_err != hipSuccess ? alloc_err : memset_err) << "). "
+                     << kEnvCheckNumerics << " was set but no scans will run for this handle."
+                     << std::endl;
+            });
         }
         else if(check_numerics_stop_on_first)
         {
@@ -246,16 +239,13 @@ _rocblaslt_handle::_rocblaslt_handle()
             else
             {
                 static_cast<void>(hipGetLastError());
-                std::lock_guard<std::mutex> lk(log_mutex);
-                std::ostream*               sink = get_logger_os();
-                if(!sink)
-                    sink = &std::cerr;
-                *sink << hipblaslt_check_numerics_ts()
-                      << "[hipBLASLt CHECK_NUMERICS] " << kEnvStopOnFirst
-                      << ": host-mapped mirror unavailable (hipError="
-                      << static_cast<int>(mapped_err)
-                      << "); host-peek auto-drain disabled. Explicit drains and"
-                      << " handle teardown still report the first NaN." << std::endl;
+                checkNumericsNote([&](std::ostream& sink) {
+                    sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] "
+                         << kEnvStopOnFirst << ": host-mapped mirror unavailable (hipError="
+                         << static_cast<int>(mapped_err)
+                         << "); host-peek auto-drain disabled. Explicit drains and"
+                         << " handle teardown still report the first NaN." << std::endl;
+                });
             }
         }
     }
@@ -280,9 +270,13 @@ _rocblaslt_handle::~_rocblaslt_handle()
 hipError_t _rocblaslt_handle::release_all() noexcept
 {
     // The drain and the frees run on this handle's device; the caller may be
-    // on any device and thread.
+    // on any device and thread. If that device can't be made current, the
+    // frees still run, because HIP frees by address on any device, but the
+    // drain would synchronize the wrong device, so it is skipped. A failed
+    // switch is the first error; a failed restore is returned if nothing
+    // failed before it.
     rocblaslt::DeviceGuard guard(device);
-    hipError_t             first = hipSuccess;
+    hipError_t             first = guard.switched();
     const auto             note  = [&first](hipError_t err) {
         if(first == hipSuccess)
             first = err;
@@ -292,16 +286,17 @@ hipError_t _rocblaslt_handle::release_all() noexcept
         note(adaptive_sm->release());
         adaptive_sm.reset();
     }
-    note(release_check_numerics());
+    note(release_check_numerics(guard.switched() == hipSuccess));
 #ifdef HIPBLASLT_USE_ROCROLLER
     rocroller_handle.reset();
 #endif
     note(StreamKFlags.release());
     note(Synchronizer.release());
+    note(guard.restore());
     return first;
 }
 
-hipError_t _rocblaslt_handle::release_check_numerics() noexcept
+hipError_t _rocblaslt_handle::release_check_numerics(bool drain) noexcept
 {
     if(!check_numerics_flag.get())
         return hipSuccess;
@@ -313,34 +308,29 @@ hipError_t _rocblaslt_handle::release_check_numerics() noexcept
     const uint32_t call_id_snapshot
         = check_numerics_call_id.load(std::memory_order_relaxed);
 
-    // The reports write to the log stream, which throws when it is a file that
-    // can't be written; the frees must run anyway.
     uint32_t first_nan = 0;
-    try
-    {
-        first_nan = hipblaslt_drain_check_numerics_window(check_numerics_flag.get<uint32_t>(),
-                                                          check_numerics,
-                                                          1u,
-                                                          call_id_snapshot,
-                                                          every,
-                                                          check_numerics_scan_from,
-                                                          check_numerics_scan_until,
-                                                          "handle teardown",
-                                                          check_numerics_stop_on_first,
-                                                          &check_numerics_short_circuit);
-    }
-    catch(...)
-    {
-    }
+    if(drain)
+        log_best_effort([&] {
+            first_nan = hipblaslt_drain_check_numerics_window(check_numerics_flag.get<uint32_t>(),
+                                                              check_numerics,
+                                                              1u,
+                                                              call_id_snapshot,
+                                                              every,
+                                                              check_numerics_scan_from,
+                                                              check_numerics_scan_until,
+                                                              "handle teardown",
+                                                              check_numerics_stop_on_first,
+                                                              &check_numerics_short_circuit);
+        });
+    else
+        checkNumericsNote([&](std::ostream& sink) {
+            sink << hipblaslt_check_numerics_ts()
+                 << "[hipBLASLt CHECK_NUMERICS] handle teardown: " << "could not make device "
+                 << device << " current, so the flag was not read." << std::endl;
+        });
     const hipError_t mirror_err = check_numerics_flag_host.release();
     const hipError_t flag_err   = check_numerics_flag.release();
-    try
-    {
-        report_check_numerics_tail(first_nan, call_id_snapshot, every);
-    }
-    catch(...)
-    {
-    }
+    log_best_effort([&] { report_check_numerics_tail(first_nan, call_id_snapshot, every); });
     return mirror_err != hipSuccess ? mirror_err : flag_err;
 }
 

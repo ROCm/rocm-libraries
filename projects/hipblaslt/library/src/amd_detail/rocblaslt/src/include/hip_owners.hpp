@@ -11,6 +11,7 @@
 #include <hip/hip_runtime_api.h>
 
 #include <cstddef>
+#include <utility>
 
 namespace rocblaslt
 {
@@ -20,37 +21,55 @@ namespace rocblaslt
     // Writes a failed free to the hipBLASLt error log.
     void logReleaseError(const char* what, hipError_t err) noexcept;
 
-    // Makes `device` current until destroyed, then restores the device that was.
-    // Best effort: a failed hipGetDevice or hipSetDevice is skipped and its
-    // error cleared, so the free runs on whichever device is current.
+    // Makes `device` current until restore() or destruction, which make the
+    // previous device current again. switched() and restore() return the
+    // hipGetDevice and hipSetDevice results; HIP's last error is cleared once
+    // a failure is recorded.
     class DeviceGuard
     {
     public:
         explicit DeviceGuard(int device) noexcept
         {
-            int prev = -1;
-            if(hipGetDevice(&prev) != hipSuccess)
-                static_cast<void>(hipGetLastError());
-            else if(prev != device)
+            int prev   = -1;
+            m_switched = hipGetDevice(&prev);
+            if(m_switched == hipSuccess && prev != device)
             {
-                if(hipSetDevice(device) == hipSuccess)
+                m_switched = hipSetDevice(device);
+                if(m_switched == hipSuccess)
                     m_restore = prev;
-                else
-                    static_cast<void>(hipGetLastError());
             }
+            if(m_switched != hipSuccess)
+                static_cast<void>(hipGetLastError());
         }
 
         ~DeviceGuard()
         {
-            if(m_restore >= 0 && hipSetDevice(m_restore) != hipSuccess)
-                static_cast<void>(hipGetLastError());
+            static_cast<void>(restore());
         }
 
         DeviceGuard(const DeviceGuard&)            = delete;
         DeviceGuard& operator=(const DeviceGuard&) = delete;
 
+        // hipSuccess when `device` is current.
+        hipError_t switched() const noexcept
+        {
+            return m_switched;
+        }
+
+        // Makes the previous device current again, if the guard changed it.
+        [[nodiscard]] hipError_t restore() noexcept
+        {
+            if(m_restore < 0)
+                return hipSuccess;
+            const hipError_t err = hipSetDevice(std::exchange(m_restore, -1));
+            if(err != hipSuccess)
+                static_cast<void>(hipGetLastError());
+            return err;
+        }
+
     private:
-        int m_restore = -1;
+        hipError_t m_switched = hipSuccess;
+        int        m_restore  = -1;
     };
 
     // One allocation, freed with `Free`. Not copyable or movable: each lives in
@@ -87,6 +106,8 @@ namespace rocblaslt
                 return hipSuccess;
             hipError_t err;
             {
+                // HIP frees by address on any device, so a failed switch
+                // doesn't stop the free; release_all() reports the switch.
                 DeviceGuard guard(m_device);
                 err = Free(m_ptr);
             }
@@ -113,9 +134,12 @@ namespace rocblaslt
     public:
         using HipAllocation::HipAllocation;
 
-        // hipMalloc on the current device, `device`. The owner must be empty.
+        // hipMalloc on the current device, `device`. An owner that already
+        // holds memory keeps it and returns hipErrorInvalidValue.
         [[nodiscard]] hipError_t allocate(size_t bytes, int device) noexcept
         {
+            if(m_ptr != nullptr)
+                return hipErrorInvalidValue;
             m_device             = device;
             const hipError_t err = hipMalloc(&m_ptr, bytes);
             if(err != hipSuccess)
@@ -131,9 +155,12 @@ namespace rocblaslt
 
         // hipHostMalloc with `flags` while `device` is current. With
         // hipHostMallocMapped, also looks up the device address; if that
-        // fails, the memory is freed again. The owner must be empty.
+        // fails, the memory is freed again. An owner that already holds
+        // memory keeps it and returns hipErrorInvalidValue.
         [[nodiscard]] hipError_t allocate(size_t bytes, unsigned int flags, int device) noexcept
         {
+            if(m_ptr != nullptr)
+                return hipErrorInvalidValue;
             m_device       = device;
             hipError_t err = hipHostMalloc(&m_ptr, bytes, flags);
             if(err != hipSuccess)

@@ -239,6 +239,21 @@ void log_error(const char* func, H head, Ts&&... xs)
     log_base(rocblaslt_layer_mode_log_error, func, head, std::forward<Ts>(xs)...);
 }
 
+// Runs `write`, a logging call, and drops anything it throws. The log stream
+// throws when HIPBLASLT_LOG_FILE can't be written, and that must not change
+// what a handle's creation or destruction does or returns.
+template <typename F>
+void log_best_effort(F&& write) noexcept
+{
+    try
+    {
+        write();
+    }
+    catch(...)
+    {
+    }
+}
+
 // if trace logging is turned on with
 // (handle->layer_mode & rocblaslt_layer_mode_log_trace) == true
 // then

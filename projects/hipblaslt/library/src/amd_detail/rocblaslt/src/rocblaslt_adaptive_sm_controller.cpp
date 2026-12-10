@@ -16,11 +16,12 @@
 // where the library log goes, timestamped like CHECK_NUMERICS lines.
 void rocblaslt_adaptive_sm_log(const std::string& line)
 {
-    std::lock_guard<std::mutex> lk(log_mutex);
-    std::ostream*               sink = get_logger_os();
-    if(!sink)
-        sink = &std::cerr;
-    *sink << hipblaslt_check_numerics_ts() << "[hipBLASLt ADAPTIVE_SM] " << line << std::endl;
+    log_best_effort([&] {
+        std::lock_guard<std::mutex> lk(log_mutex);
+        std::ostream*               sink = get_logger_os();
+        *(sink ? sink : &std::cerr)
+            << hipblaslt_check_numerics_ts() << "[hipBLASLt ADAPTIVE_SM] " << line << std::endl;
+    });
 }
 
 const rocblaslt::adaptive_sm::Config& rocblaslt_adaptive_sm_config()

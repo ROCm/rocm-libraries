@@ -305,6 +305,9 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
                 GTest::gtest
                 ${CMAKE_DL_LIBS}
         )
+        # For hip_owners.hpp, which the owner cases test directly.
+        target_include_directories(hipblaslt-test-handle-faults
+            PRIVATE "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include")
         set_target_properties(hipblaslt-test-handle-faults PROPERTIES ENABLE_EXPORTS ON)
         hipblaslt_target_configure_sanitizers(hipblaslt-test-handle-faults PRIVATE)
         target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_HANDLE_FAULTS_HELPER)

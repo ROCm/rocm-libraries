@@ -22,7 +22,8 @@
 // Adaptive sm_count_target settings, read from the environment once.
 const rocblaslt::adaptive_sm::Config& rocblaslt_adaptive_sm_config();
 
-// Writes one adaptive sm_count_target log line to the library log stream.
+// Writes one adaptive sm_count_target log line to the library log stream,
+// best effort.
 void rocblaslt_adaptive_sm_log(const std::string& line);
 
 namespace rocblaslt
