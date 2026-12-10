@@ -154,7 +154,8 @@ inline bool fitsI32Bytes(std::initializer_list<int64_t> dims)
 /// The adapter's `_problem_error` checks on @p problem's numbers
 /// (rocke/library/builders/common/convolution_forward.py): every extent, stride and
 /// dilation a positive i32, the padding a non-negative i32, groups in [1, 65535] (grid z),
-/// and C and K divisible by groups. They hold before cpg() and ho() divide.
+/// C and K divisible by groups, and the padded extents and effective filter extents within
+/// i32 (the kernels' descriptor arithmetic). They hold before cpg() and ho() divide.
 inline bool wellFormed(const Problem& problem)
 {
     for(const auto value : {problem.n,
@@ -174,9 +175,16 @@ inline bool wellFormed(const Problem& problem)
             return false;
         }
     }
-    return problem.padH >= 0 && problem.padH <= I32_MAX && problem.padW >= 0
-           && problem.padW <= I32_MAX && problem.groups >= 1 && problem.groups <= MAX_GRID_DIM
-           && problem.c % problem.groups == 0 && problem.k % problem.groups == 0;
+    if(problem.padH < 0 || problem.padH > I32_MAX || problem.padW < 0 || problem.padW > I32_MAX
+       || problem.groups < 1 || problem.groups > MAX_GRID_DIM || problem.c % problem.groups != 0
+       || problem.k % problem.groups != 0)
+    {
+        return false;
+    }
+    // Every operand is within i32 here, so these sums and products cannot overflow int64.
+    return problem.h + 2 * problem.padH <= I32_MAX && problem.w + 2 * problem.padW <= I32_MAX
+           && problem.dilationH * (problem.y - 1) + 1 <= I32_MAX
+           && problem.dilationW * (problem.x - 1) + 1 <= I32_MAX;
 }
 
 /// The plan @p kernel runs @p problem with, or std::nullopt when it does not serve it:

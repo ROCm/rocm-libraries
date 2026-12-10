@@ -215,6 +215,24 @@ TEST(TestGfx1250ConvFwdAotGeometry, EveryInstanceRefusesAMalformedProblem)
         {"stride_w=0", [](conv::Problem& p) { p.strideW = 0; }},
         {"dilation_h=0", [](conv::Problem& p) { p.dilationH = 0; }},
         {"dilation_w=0", [](conv::Problem& p) { p.dilationW = 0; }},
+        // A stride of I32_MAX keeps one output row and the output within i32, so only the
+        // padded or effective filter extent above i32 is malformed.
+        {"padded height > i32",
+         [](conv::Problem& p) {
+             p.padH = (conv::I32_MAX - p.h) / 2 + 1;
+             p.strideH = conv::I32_MAX;
+         }},
+        {"padded width > i32",
+         [](conv::Problem& p) {
+             p.padW = (conv::I32_MAX - p.w) / 2 + 1;
+             p.strideW = conv::I32_MAX;
+         }},
+        {"effective filter height > i32",
+         [](conv::Problem& p) {
+             p.dilationH = conv::I32_MAX;
+             p.padH = conv::I32_MAX;
+             p.strideH = conv::I32_MAX;
+         }},
     };
     int64_t checked = 0;
     for(const auto& expected : vectors::KERNELS)
