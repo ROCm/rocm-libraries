@@ -572,17 +572,24 @@ gfx1250 runner, but the CI configuration overlay this repository uses leaves it 
 skipped, and the emulation categories (`ffm-quick`, `emu-fast`, `emu-full`) are not selected by any
 TheRock job.
 
-The exception is `rocjitsu-quick`, which runs the gfx1250 `Tests/common` configs on a CPU runner under
+The exception is `rocjitsu-standard`, which runs the gfx1250 `Tests/common` configs on a CPU runner under
 rocjitsu, AMD's open-source GPU emulator, so a pull request gets gfx1250 coverage without gfx1250
 hardware. TheRock's `tensilelite-rocjitsu` job (ROCm/TheRock#10154) runs it through
 `tensilelite/Tests/emulation/run_rocjitsu.py`. That launcher sizes the emulator for the runner: it
 splits the CPU cores and memory the job may use (its cgroup limits) between pytest-xdist workers and
 each worker's emulator threads, and kills every client process left over when the job's time runs out.
-Configs that take more than 45 minutes each under the emulator (7 today) carry the `rocjitsu_slow`
-marker and are left out, the same 45-minute limit the FFM emulator lane uses; the remaining 279 configs
-take about 8.5 hours of test time (measured on a 96-core host), split across shards. The recorded
-times live in `tensilelite/Tests/emulation/rocjitsu_tensilelite_durations.json`; an entry of 14400
-seconds means the config hit the 4-hour cap of that measurement, not that it took exactly 4 hours. The job runs only
+Configs that take more than 45 minutes each under the emulator (7 today) carry the `rocjitsu_full`
+marker, which leaves them to the `rocjitsu-full` category, the same 45-minute limit the FFM emulator
+lane uses. `rocjitsu-full` is meant for a nightly job that is not scheduled yet (tracked in
+AIHPBLAS-5692), so those 7 configs run nowhere in CI for now. The remaining 279 configs take about
+8.5 hours of test time, split across shards. The recorded times live in
+`tensilelite/Tests/emulation/rocjitsu_tensilelite_durations.json`, from one local run of the whole
+gfx1250 set: rocjitsu from rocm-systems 25004c63f4, 16 pytest-xdist workers of 6 emulator threads
+each, 1 engine thread per emulator, on a 96-core host, with a 4-hour per-test limit and a 6-hour
+suite limit. Which configs cross 45 minutes depends on that rocjitsu revision and host shape, so
+re-measure before moving the marker. An entry of 14400 seconds means the config was stopped at 4
+hours, not that it took exactly 4 hours: `decouple_pgr_tdm_fuse` hit the per-test limit, and
+`bf16_CLS` was still running when the 6-hour suite limit ended the run. The job runs only
 once the TheRock commit this repository pins includes it, and starts as advisory (an expected failure),
 so it does not gate a merge yet.
 
