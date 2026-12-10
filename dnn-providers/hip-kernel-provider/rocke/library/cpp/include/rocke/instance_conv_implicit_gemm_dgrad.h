@@ -195,6 +195,21 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_setprio;
     int dy_halo_kouter_pad;
     int halo_max_wo;
+
+    /* reg_transpose: the register-transpose B (W) load (Python
+     * DgradConvSpec.reg_transpose): each thread reads an 8(K) x v(c)
+     * micro-tile of W with v-wide loads, regroups it in registers and writes
+     * v K-contiguous 16-byte rows into the same M-outer (N, K) tile
+     * (rocke_reg_transpose_tile_loader_t). WMMA only, 16-bit B, synchronous
+     * loaders; has_vector_size_b, when set, is the exact width. Name tag
+     * "_regt" (after "_kouter"). Appended last. Default false. */
+    bool reg_transpose;
+    /* regt_addr_step: reg_transpose only. Decodes each B micro-tile's first
+     * K position once and steps k_out for the other 7 columns when kpg and the
+     * K slice start are multiples of 8 (a wave-uniform branch keeps the
+     * per-column decode otherwise). Python DgradConvSpec.regt_addr_step; name
+     * tag "_ras" (after "_regt"). Appended last. Default false. */
+    bool regt_addr_step;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
