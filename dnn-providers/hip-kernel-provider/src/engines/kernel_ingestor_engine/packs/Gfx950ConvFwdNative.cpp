@@ -327,8 +327,8 @@ template <const Engine& E>
 std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
                                                const BoundTokens& bound)
 {
-    static const std::string key(E.problemToken);
-    const auto it = bound.find(key);
+    static const std::string s_key(E.problemToken);
+    const auto it = bound.find(s_key);
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
     if(values == nullptr || values->size() != 18)
