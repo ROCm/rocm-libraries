@@ -380,9 +380,22 @@ namespace
                                                            ld.raw(),
                                                            algo,
                                                            need);
-        if(status == HIPBLAS_STATUS_INVALID_VALUE)
+        if(status != HIPBLAS_STATUS_SUCCESS && result.algo.heuristic_rank)
+        {
+            // The heuristic recommended it for its problem, and hipBLASLt's own check can
+            // disagree with the heuristic: TF32 falls back to FP32 solutions the check refuses,
+            // and the check refuses ROW-order operands that hipblasLtMatmul rewrites. So a
+            // recommended solution keeps the heuristic's answer and workspace.
+            need = result.workspace_size;
+        }
+        else if(status == HIPBLAS_STATUS_INVALID_VALUE)
             throw nb::value_error("matmul: this solution doesn't support this problem");
-        HIPBLASLT_CHECK(status);
+        else if(status == HIPBLAS_STATUS_NOT_SUPPORTED)
+            throw nb::value_error(
+                "matmul: hipBLASLt can't check a listed solution against this problem (it refuses "
+                "ROW-order operands, for example); use one heuristic() recommends");
+        else
+            check_status(status, "hipblaslt_ext::matmulIsAlgoSupported");
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < need)
             throw nb::value_error(("matmul: this solution needs a workspace of "
