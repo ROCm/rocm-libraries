@@ -1674,7 +1674,7 @@ namespace
         }
 
         // For the gfx12 skinny kernels, whose logic (asm_full/<arch>/Range/) is for
-        // devices of that architecture that report computeUnits CUs: 16 on gfx1200,
+        // devices of that architecture that report logicCUCount CUs: 16 on gfx1200,
         // the RX 9060 XT, and 32 on gfx1201, the RX 9070 XT. There the default pick
         // with the mode on must be the named kernel, and the default picks must
         // keep rows uniform. Other devices and CU counts skip: the shapes reach
