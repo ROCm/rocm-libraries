@@ -381,6 +381,12 @@ fn uniform_rule<'a>(kernel: &Kernel, op: &'a Op, written: bool) -> Rule<'a> {
         | OpKind::GlobalPtrOffset
         | OpKind::BufferRsrc => Rule::Inputs(&op.operands),
         OpKind::Extract => Rule::Inputs(op.operands.get(..1).unwrap_or(&[])),
+        // LLVM GCNTTIImpl::isSourceOfDivergence: ordinary global-AS loads
+        // at the same address return the same value to each active lane
+        // (not true of private/flat loads or RMWs). This proves a register
+        // class, NOT cacheability: gload uses VMEM for these mutable dwords.
+        OpKind::GLoad if vmem_required_load(kernel, op)
+            && op.results.first().is_some_and(|&v| *kernel.ty(v) == Type::Scalar(Scalar::I32)) => Rule::Inputs(&op.operands),
         OpKind::GLoad if smem_eligible_statically(kernel, op, written) => Rule::Inputs(&op.operands),
         _ => Rule::Always(false),
     }
@@ -518,6 +524,12 @@ fn loop_writes(op: &Op, known: &mut FxHashMap<usize, bool>) -> bool {
     false
 }
 
+/// Whether a global load reads mutable memory in a communicating kernel and
+/// must therefore use VMEM rather than the incoherent scalar cache.
+pub fn vmem_required_load(kernel: &Kernel, op: &Op) -> bool {
+    op.kind == OpKind::GLoad && kernel.external_writes && op.bool_attr("invariant") != Some(true)
+}
+
 /// Whether a load may use the scalar cache: uniform address, dword-sized
 /// elements with dword alignment, and no global write that could precede it.
 pub fn smem_eligible(kernel: &Kernel, op: &Op, uniform: &[bool], written: bool) -> bool {
@@ -529,7 +541,10 @@ pub fn smem_eligible(kernel: &Kernel, op: &Op, uniform: &[bool], written: bool) 
 fn smem_eligible_statically(kernel: &Kernel, op: &Op, written: bool) -> bool {
     // A load through a `ptr<T,constant>` (`invariant`) reads memory no wave
     // writes during the launch, so earlier global writes do not matter.
-    if op.kind != OpKind::GLoad || (written && op.bool_attr("invariant") != Some(true)) {
+    if op.kind != OpKind::GLoad
+        || vmem_required_load(kernel, op)
+        || (written && op.bool_attr("invariant") != Some(true))
+    {
         return false;
     }
     let Some(&result) = op.results.first() else { return false };
