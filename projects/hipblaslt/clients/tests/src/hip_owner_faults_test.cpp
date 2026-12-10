@@ -156,8 +156,8 @@ namespace
 
     template <typename T>
     constexpr bool kMoveOnly
-        = std::is_nothrow_move_constructible_v<T> && !std::is_copy_constructible_v<T>
-          && !std::is_copy_assignable_v<T> && !std::is_move_assignable_v<T>
+        = std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>
+          && !std::is_copy_constructible_v<T> && !std::is_copy_assignable_v<T>
           && std::is_nothrow_destructible_v<T>;
     static_assert(kMoveOnly<rocblaslt::hip::DeviceBuffer>);
     static_assert(kMoveOnly<rocblaslt::hip::PinnedHostBuffer>);
@@ -416,6 +416,57 @@ namespace
         EXPECT_TRUE(Recorder::logged.empty());
     }
 
+    // Assigning over an owner frees what it held, as its destructor would.
+    TYPED_TEST(HandleFaults_Owner, MoveAssignmentFreesTheOldResource)
+    {
+        const auto old = this->create();
+        const auto p   = this->create();
+        ASSERT_NE(old, nullptr);
+        ASSERT_NE(p, nullptr);
+        {
+            typename TestFixture::Owner to(old);
+            typename TestFixture::Owner from(p);
+            to = std::move(from);
+            EXPECT_EQ(to.get(), p);
+            EXPECT_FALSE(from);
+            EXPECT_EQ(this->frees(), 1);
+            EXPECT_FALSE(TypeParam::alive(old));
+            EXPECT_TRUE(TypeParam::alive(p));
+        }
+        EXPECT_EQ(this->frees(), 2);
+        EXPECT_FALSE(TypeParam::alive(p));
+        EXPECT_TRUE(Recorder::logged.empty());
+    }
+
+    TYPED_TEST(HandleFaults_Owner, MoveAssignmentReportsARefusedOldResource)
+    {
+        const auto old = this->create();
+        const auto p   = this->create();
+        ASSERT_NE(old, nullptr);
+        ASSERT_NE(p, nullptr);
+        typename TestFixture::Owner to(old);
+        typename TestFixture::Owner from(p);
+        faults::failCall(TypeParam::call, 1, kRefused);
+        to = std::move(from);
+        EXPECT_EQ(to.get(), p);
+        EXPECT_TRUE(TypeParam::alive(old));
+        EXPECT_EQ(Recorder::kept.size(), TypeParam::retried ? 1u : 0u);
+        ASSERT_EQ(Recorder::logged.size(), 1u);
+        EXPECT_EQ(Recorder::logged[0].error, kRefused);
+        EXPECT_EQ(Recorder::logged[0].kept, TypeParam::retried);
+    }
+
+    TYPED_TEST(HandleFaults_Owner, SelfMoveAssignmentKeepsTheResource)
+    {
+        const auto p = this->create();
+        ASSERT_NE(p, nullptr);
+        typename TestFixture::Owner  owner(p);
+        typename TestFixture::Owner& alias = owner;
+        owner                              = std::move(alias);
+        EXPECT_EQ(owner.get(), p);
+        EXPECT_EQ(this->frees(), 0);
+    }
+
     TYPED_TEST(HandleFaults_Owner, AbandonGivesUpWithoutFreeing)
     {
         const auto p = this->create();
@@ -595,6 +646,16 @@ namespace
         EXPECT_FALSE(faults::isLive(host));
     }
 
+    TEST_F(HandleFaults_PinnedHostBuffer, FailedRemapKeepsDeviceAddress)
+    {
+        Buffer buffer = mapped();
+        ASSERT_NE(buffer.device(), nullptr);
+        void* const device = buffer.device();
+        faults::failCall("hipHostGetDevicePointer", 1, kFailed);
+        EXPECT_EQ(buffer.map(), kFailed);
+        EXPECT_EQ(buffer.device(), device);
+    }
+
     TEST_F(HandleFaults_PinnedHostBuffer, EmptyBufferDoesNotMap)
     {
         Buffer empty;
@@ -642,6 +703,21 @@ namespace
         EXPECT_EQ(from.device(), nullptr);
         EXPECT_EQ(to.get(), host);
         EXPECT_EQ(to.device(), device);
+    }
+
+    TEST_F(HandleFaults_PinnedHostBuffer, MoveAssignmentMovesDeviceAddress)
+    {
+        Buffer to   = mapped();
+        Buffer from = mapped();
+        ASSERT_NE(to.device(), nullptr);
+        ASSERT_NE(from.device(), nullptr);
+        void* const host   = from.get();
+        void* const device = from.device();
+        to                 = std::move(from);
+        EXPECT_EQ(to.get(), host);
+        EXPECT_EQ(to.device(), device);
+        EXPECT_EQ(from.device(), nullptr);
+        EXPECT_EQ(faults::callCount("hipHostFree"), 1) << "the buffer `to` held should be freed";
     }
 
     TEST_F(HandleFaults_PinnedHostBuffer, AbandonClearsDeviceAddress)

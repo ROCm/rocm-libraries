@@ -26,6 +26,9 @@
 // The destructor calls release(). With nobody left to report a failure to, it
 // gives a refused buffer to the library's retry table (hipblaslt_keep_refused_free)
 // and logs every failure, best-effort. It never throws, even when the log does.
+// Move assignment does the same with the resource it replaces. The retry table
+// holds buffers only, and HIP refuses hipModuleUnload during a capture too, so a
+// module refused there leaks, logged.
 namespace rocblaslt::hip
 {
     enum class KeepOn
@@ -70,27 +73,21 @@ namespace rocblaslt::hip
             : m_p(std::exchange(other.m_p, nullptr))
         {
         }
-        // Assigning over a resource would free it with no way to report the
-        // result. Call release() and construct a new owner instead.
-        Owner& operator=(Owner&&)      = delete;
+        Owner& operator=(Owner&& other) noexcept
+        {
+            if(this != &other)
+            {
+                discard();
+                m_p = std::exchange(other.m_p, nullptr);
+            }
+            return *this;
+        }
         Owner(const Owner&)            = delete;
         Owner& operator=(const Owner&) = delete;
 
         ~Owner()
         {
-            const hipError_t e = release();
-            if(e == hipSuccess)
-                return;
-            bool kept = false;
-            if(m_p != nullptr)
-                kept = keepForRetry(std::exchange(m_p, nullptr));
-            try
-            {
-                Sinks::log(Traits::call, e, kept);
-            }
-            catch(...)
-            {
-            }
+            discard();
         }
 
         [[nodiscard]] hipError_t release(KeepOn keep = KeepOn::Refusal) noexcept
@@ -121,6 +118,25 @@ namespace rocblaslt::hip
         }
 
     private:
+        // Releases the resource for a caller that can't take the result, and
+        // always leaves the owner empty.
+        void discard() noexcept
+        {
+            const hipError_t e = release();
+            if(e == hipSuccess)
+                return;
+            bool kept = false;
+            if(m_p != nullptr)
+                kept = keepForRetry(std::exchange(m_p, nullptr));
+            try
+            {
+                Sinks::log(Traits::call, e, kept);
+            }
+            catch(...)
+            {
+            }
+        }
+
         static bool keepForRetry(pointer p) noexcept
         {
             if constexpr(Traits::retry == Retry::None)
@@ -192,12 +208,20 @@ namespace rocblaslt::hip
             , m_device(std::exchange(other.m_device, nullptr))
         {
         }
-        BasicPinnedHostBuffer& operator=(BasicPinnedHostBuffer&&)      = delete;
+        BasicPinnedHostBuffer& operator=(BasicPinnedHostBuffer&& other) noexcept
+        {
+            if(this != &other)
+            {
+                m_host   = std::move(other.m_host);
+                m_device = std::exchange(other.m_device, nullptr);
+            }
+            return *this;
+        }
         BasicPinnedHostBuffer(const BasicPinnedHostBuffer&)            = delete;
         BasicPinnedHostBuffer& operator=(const BasicPinnedHostBuffer&) = delete;
 
-        // Looks up the buffer's device address. On failure device() stays null,
-        // and the buffer is still owned.
+        // Looks up the buffer's device address. On failure device() keeps its
+        // old value (null until a map succeeds), and the buffer is still owned.
         [[nodiscard]] hipError_t map() noexcept
         {
             if(!m_host)
