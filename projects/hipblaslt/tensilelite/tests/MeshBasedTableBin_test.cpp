@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -281,4 +282,68 @@ TEST(MeshBasedMatchingSerializationTest, RejectsMinAboveMax)
         packMeshRegions({{1, 4096, 600, 512, 1, 1, 8192, 8192}}), pred);
     EXPECT_TRUE(hasError(errors, "MeshBasedMatching region 0: min 600 exceeds max 512"));
     EXPECT_TRUE(pred.regions.empty());
+}
+
+namespace
+{
+    using GemmPredicate = std::shared_ptr<Predicates::Predicate<ContractionProblemGemm>>;
+
+    // Writes a predicate the way a library writes its rows (through the base pointer, so
+    // the "type" key is included), and returns the bytes.
+    std::string writePredicate(GemmPredicate pred)
+    {
+        Serialization::MessagePackOutput out;
+        out.output(pred);
+        EXPECT_TRUE(out.error.empty()) << "unexpected error: " << out.error[0];
+        return std::string(out.buffer.data(), out.buffer.size());
+    }
+
+    std::vector<std::string> mapKeys(std::string const& bytes)
+    {
+        auto handle = msgpack::unpack(bytes.data(), bytes.size());
+        EXPECT_EQ(handle.get().type, msgpack::type::MAP);
+        std::vector<std::string> keys;
+        for(uint32_t i = 0; i < handle.get().via.map.size; ++i)
+            keys.push_back(handle.get().via.map.ptr[i].key.as<std::string>());
+        std::sort(keys.begin(), keys.end());
+        return keys;
+    }
+
+    GemmPredicate readPredicate(std::string const& bytes)
+    {
+        auto             handle = msgpack::unpack(bytes.data(), bytes.size());
+        MessagePackInput reader(handle.get());
+        GemmPredicate    pred;
+        reader.input(pred);
+        EXPECT_TRUE(reader.error.empty()) << "unexpected error: " << reader.error[0];
+        return pred;
+    }
+}
+
+// A bare predicate is written as {type} only, matching what the Python build writes.
+TEST(MeshBasedMatchingSerializationTest, BarePredicateRoundTripsWithoutValue)
+{
+    auto bytes = writePredicate(std::make_shared<Predicates::Contraction::MeshBasedMatching>());
+    EXPECT_EQ(mapKeys(bytes), (std::vector<std::string>{"type"}));
+
+    auto mesh = std::dynamic_pointer_cast<Predicates::Contraction::MeshBasedMatching>(
+        readPredicate(bytes));
+    ASSERT_NE(mesh, nullptr);
+    EXPECT_TRUE(mesh->regions.empty());
+    EXPECT_EQ(writePredicate(mesh), bytes);
+}
+
+TEST(MeshBasedMatchingSerializationTest, PopulatedPredicateRoundTripsWithValue)
+{
+    std::vector<Predicates::Contraction::MeshRegion> regions{
+        {1, 4096, 1, 512, 1, 1, 8192, 8192}, {8192, -1, 1, 256, -1, -1, -1, -1}};
+    auto bytes = writePredicate(
+        std::make_shared<Predicates::Contraction::MeshBasedMatching>(regions));
+    EXPECT_EQ(mapKeys(bytes), (std::vector<std::string>{"type", "value"}));
+
+    auto mesh = std::dynamic_pointer_cast<Predicates::Contraction::MeshBasedMatching>(
+        readPredicate(bytes));
+    ASSERT_NE(mesh, nullptr);
+    EXPECT_EQ(mesh->regions, regions);
+    EXPECT_EQ(writePredicate(mesh), bytes);
 }

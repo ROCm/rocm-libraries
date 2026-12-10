@@ -524,17 +524,19 @@ namespace TensileLite
             {
                 // Rows go through variable-length vectors so a row of the wrong length is
                 // reported instead of being zero-filled or written past the fixed array.
-                std::vector<std::vector<int64_t>> rows;
+                // An empty default keeps a bare predicate bare when it is written back.
+                std::vector<std::vector<int64_t>> const noRegions;
+                std::vector<std::vector<int64_t>>       rows;
 
                 if(iot::outputting(io))
                 {
                     for(auto const& r : pred.regions)
                         rows.emplace_back(r.begin(), r.end());
-                    iot::mapOptional(io, "value", rows);
+                    iot::mapOptional(io, "value", rows, noRegions);
                     return;
                 }
 
-                iot::mapOptional(io, "value", rows);
+                iot::mapOptional(io, "value", rows, noRegions);
 
                 std::vector<MeshRegion> regions;
                 regions.reserve(rows.size());
