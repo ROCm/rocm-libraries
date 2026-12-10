@@ -29,6 +29,14 @@
 //  batchnorm          batchnorm forward training, forward inference with
 //                      estimates, and backward; prints bn_train, bn_infer and
 //                      bn_backward statuses
+//  DIAGNOSTIC for #17604 (do not merge): each leaves one kind of object alive at
+//  process exit, so a hang names what the exit cleanup waits on.
+//  create_then_exit    miopenCreate and never miopenDestroy; prints create
+//  create_destroy_then_exit
+//                      miopenCreate then miopenDestroy (control); prints both
+//  hip_event_then_exit hipEventCreateWithFlags(disable timing), never destroyed
+//  hip_stream_then_exit
+//                      hipStreamCreate, never destroyed
 //  repeat N            runs the previous step N more times
 
 #include <miopen/hipdnn_forwarding.h>
@@ -112,6 +120,34 @@ void ExitAfterForward(const ConvProblem& p)
     std::printf("create=%d\n", static_cast<int>(created));
     if(created == miopenStatusSuccess)
         std::printf("forward_with_handle=%d\n", static_cast<int>(ConvForward(p, handle)));
+    std::fflush(stdout);
+}
+
+// DIAGNOSTIC for #17604: leave one object alive at exit.
+void CreateThenExit(bool destroy)
+{
+    miopenHandle_t handle        = nullptr;
+    const miopenStatus_t created = miopenCreate(&handle);
+    std::printf("create=%d\n", static_cast<int>(created));
+    if(destroy && created == miopenStatusSuccess)
+        std::printf("destroy=%d\n", static_cast<int>(miopenDestroy(handle)));
+    std::fflush(stdout);
+}
+
+void HipObjectThenExit(bool stream)
+{
+    hipError_t created = hipSuccess;
+    if(stream)
+    {
+        hipStream_t s = nullptr;
+        created       = hipStreamCreate(&s);
+    }
+    else
+    {
+        hipEvent_t e = nullptr;
+        created      = hipEventCreateWithFlags(&e, hipEventDisableTiming);
+    }
+    std::printf("hip_create=%d\n", static_cast<int>(created));
     std::fflush(stdout);
 }
 
@@ -252,6 +288,14 @@ int main(int argc, char** argv)
             if(!ensureProblem())
                 return false;
             ExitAfterForward(problem);
+        }
+        else if(step == "create_then_exit" || step == "create_destroy_then_exit")
+        {
+            CreateThenExit(step == "create_destroy_then_exit");
+        }
+        else if(step == "hip_event_then_exit" || step == "hip_stream_then_exit")
+        {
+            HipObjectThenExit(step == "hip_stream_then_exit");
         }
         else if(step == "batchnorm")
         {

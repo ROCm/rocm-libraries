@@ -34,6 +34,8 @@ installs pytest on a machine that builds MIOpen.
 """
 
 import os
+import platform
+import socket
 import subprocess
 import unittest
 from pathlib import Path
@@ -378,6 +380,84 @@ class ForwardingFailureModesTest(unittest.TestCase):
             [f"{DESTROYED_MARKER}{SUCCESS}"] * 2,
             run.stderr,
         )
+
+    # DIAGNOSTIC for #17604, do not merge. Runs each probe step in its own process and
+    # records whether it exits within a short timeout, so one CI run shows which live
+    # object makes process exit hang on this host. It always fails at the end so ctest
+    # prints the table, whatever the outcome.
+    def test_zz_diag_17604_exit_hang_matrix(self):
+        if os.name != "nt":
+            self.skipTest("diagnostic for a Windows-only hang (#17604)")
+        cases = [
+            (
+                "control: create + destroy, forwarding off",
+                ["create_destroy_then_exit"],
+                {},
+                None,
+            ),
+            ("live MIOpen handle, forwarding off", ["create_then_exit"], {}, None),
+            ("live HIP event only", ["hip_event_then_exit"], {}, None),
+            ("live HIP stream only", ["hip_stream_then_exit"], {}, None),
+            (
+                "live MIOpen handle, forwarding on, refused backend (no hipDNN handle)",
+                ["exit_after_forward"],
+                FORWARDING_ON,
+                self.fake_backend,
+            ),
+            (
+                "known hang: live handle + reentrant backend (hipDNN handle, inner handle, event)",
+                ["exit_after_forward"],
+                FORWARDING_ON,
+                self.reentrant_backend,
+            ),
+        ]
+        timeout = 20
+        rows = []
+        for label, steps, env, backend in cases:
+            if backend is None and steps == ["exit_after_forward"]:
+                rows.append(f"SKIPPED  | {label} | backend not set")
+                continue
+            clean = {
+                name: value
+                for name, value in os.environ.items()
+                if not name.startswith(("MIOPEN_", "HIPDNN_"))
+            }
+            clean["HIPDNN_BACKEND_LIBRARY_PATH"] = str(backend or self.fake_backend)
+            clean["PATH"] = os.pathsep.join(
+                [
+                    str(self.probe.parent),
+                    str(self.probe.parent.parent),
+                    clean.get("PATH", ""),
+                ]
+            )
+            clean.update(env)
+            try:
+                done = subprocess.run(
+                    [str(self.probe), *steps],
+                    env=clean,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+                out = " ".join(done.stdout.split())
+                rows.append(f"exited {done.returncode} | {label} | {out}")
+            except subprocess.TimeoutExpired as hung:
+                out = (
+                    " ".join((hung.stdout or "").split())
+                    if isinstance(hung.stdout, str)
+                    else ""
+                )
+                rows.append(f"HUNG {timeout}s | {label} | {out}")
+        table = "\n".join(
+            [
+                f"DIAG-17604 host={socket.gethostname()} windows={platform.version()} "
+                f"({platform.release()})",
+                *rows,
+            ]
+        )
+        print(table, flush=True)
+        self.fail(f"diagnostic only, not a failure (#17604)\n{table}")
 
 
 if __name__ == "__main__":
