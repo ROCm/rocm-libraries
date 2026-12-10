@@ -214,13 +214,23 @@ def test_strict_int_field_rejects_bool_across_python_cpp_and_both(
     with pytest.raises(TypeError, match=f"{field_name} must be an int"):
         getattr(native, f"gfx950_kda_chunk_{kind}_serialize_ir")(fields, "gfx950")
 
+    class _IntSub(int):
+        pass
+
+    sub_val = _IntSub(16)
     with pytest.raises(TypeError, match=f"{field_name} must be an int"):
-        spec = (
-            cls(tile=KdaTileSpec(**{field_name: True}))
-            if is_tile
-            else cls(**{field_name: True})
-        )
-        _LOWERERS[kind](spec, arch="gfx950", backend="both", want_ir=True)
+        if is_tile:
+            cls(tile=KdaTileSpec(**{field_name: sub_val}))
+        else:
+            cls(**{field_name: sub_val})
+
+    spec = cls(tile=KdaTileSpec())
+    if is_tile:
+        object.__setattr__(spec.tile, field_name, True)
+    else:
+        object.__setattr__(spec, field_name, True)
+    with pytest.raises(TypeError, match=f"{field_name} must be an int"):
+        _LOWERERS[kind](spec, arch="gfx950", backend="cpp", want_ir=True)
 
 
 def test_concurrent_python_backend_override_does_not_mutate_env(monkeypatch):
