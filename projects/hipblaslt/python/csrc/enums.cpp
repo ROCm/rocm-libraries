@@ -18,6 +18,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,6 +34,13 @@ namespace
     {
         static Registry r;
         return r;
+    }
+
+    // C enum name -> the numbers of its bound values, for enum_has_value().
+    std::map<std::string, std::set<long long>>& bound_numbers()
+    {
+        static std::map<std::string, std::set<long long>> n;
+        return n;
     }
 
     // A C enum bound as a Python IntEnum.
@@ -64,6 +72,7 @@ namespace
                 {
                     e_.value(c_name + n, value);
                     registry()[c_enum_].push_back(c_name);
+                    bound_numbers()[c_enum_].insert(static_cast<long long>(value));
                     return;
                 }
             }
@@ -81,13 +90,8 @@ namespace
 
 bool enum_has_value(const std::string& c_enum, long long value)
 {
-    auto it = registry().find(c_enum);
-    if(it == registry().end())
-        return false;
-    for(const auto& [name, entry] : it->second)
-        if(std::get<2>(entry) == value)
-            return true;
-    return false;
+    auto it = bound_numbers().find(c_enum);
+    return it != bound_numbers().end() && it->second.count(value) > 0;
 }
 
 void init_enums(nb::module_& m)
