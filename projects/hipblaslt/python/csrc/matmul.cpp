@@ -380,14 +380,19 @@ namespace
                                                            ld.raw(),
                                                            algo,
                                                            need);
-        if(status != HIPBLAS_STATUS_SUCCESS && result.algo.heuristic_rank)
-        {
-            // The heuristic recommended it for its problem, and hipBLASLt's own check can
-            // disagree with the heuristic: TF32 falls back to FP32 solutions the check refuses,
-            // and the check refuses ROW-order operands that hipblasLtMatmul rewrites. So a
-            // recommended solution keeps the heuristic's answer and workspace.
+        // hipBLASLt's check disagrees with its heuristic in two known ways: TF32 falls back to
+        // FP32 solutions the check refuses as invalid, and the check doesn't support ROW-order
+        // operands that hipblasLtMatmul rewrites. A solution the heuristic recommended keeps
+        // the heuristic's answer and workspace in just those cases.
+        auto is_row = [](const MatrixLayout& l) {
+            return layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER) == HIPBLASLT_ORDER_ROW;
+        };
+        bool known_disagreement
+            = (status == HIPBLAS_STATUS_INVALID_VALUE
+               && desc.compute_type() == HIPBLAS_COMPUTE_32F_FAST_TF32)
+              || (status == HIPBLAS_STATUS_NOT_SUPPORTED && (is_row(la) || is_row(lb)));
+        if(known_disagreement && result.algo.heuristic_rank)
             need = result.workspace_size;
-        }
         else if(status == HIPBLAS_STATUS_INVALID_VALUE)
             throw nb::value_error("matmul: this solution doesn't support this problem");
         else if(status == HIPBLAS_STATUS_NOT_SUPPORTED)
