@@ -15,8 +15,8 @@ int ulpMantissaBits(ScalarType type);
 /// 2^(-mantissaBits). For an exact value of zero, the unscaled step is one.
 /// Supply a supported fraction width using ulpMantissaBits.
 /// Equal inputs (including signed zeros and equal infinities) give zero.
-/// Other pairs containing a non-finite value give infinity, as do nonzero differences
-/// when the step underflows to zero.
+/// Other pairs containing a non-finite value give infinity, as do finite pairs
+/// whose ratio overflows double.
 double ulpDistance(double exact, double approximation, int mantissaBits);
 
 /// Distance between ordered encodings after round-to-nearest conversion to the concrete type.

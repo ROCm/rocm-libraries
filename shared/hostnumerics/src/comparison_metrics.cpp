@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -50,9 +51,18 @@ double ulpDistance(double exact, double approximation, int mantissaBits) {
     int exponent = 0;
     const double fraction = std::frexp(exact, &exponent);
     if (std::abs(fraction) == 0.5) --exponent;
-    const double ulpSize = std::ldexp(1.0, exponent - mantissaBits);
-    return ulpSize == 0.0 ? std::numeric_limits<double>::infinity()
-                          : std::abs(exact - approximation) / ulpSize;
+
+    // Halve both inputs when their difference overflows; both are then large enough
+    // that multiplying by 0.5 is exact. Scale directly by 2^(mantissaBits - exponent)
+    // so extreme steps neither overflow to infinity nor underflow to zero.
+    double difference = std::abs(exact - approximation);
+    int64_t shift = static_cast<int64_t>(mantissaBits) - exponent;
+    if (!std::isfinite(difference)) {
+        difference = std::abs(0.5 * exact - 0.5 * approximation);
+        ++shift;
+    }
+    constexpr int64_t maxShift = 4096;
+    return std::ldexp(difference, static_cast<int>(std::clamp(shift, -maxShift, maxShift)));
 }
 
 double encodedUlpDistance(double exact, double approximation, ScalarType type) {

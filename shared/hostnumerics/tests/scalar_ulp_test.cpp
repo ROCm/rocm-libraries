@@ -8,6 +8,7 @@
 #include <limits>
 
 #include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
 
 // Scalar ULP tutorial. Run with --gtest_filter=ScalarUlpTutorial.*.
 TEST(ScalarUlpTutorial, RelativeStepAndEncodedDistance) {
@@ -50,10 +51,36 @@ TEST(ScalarUlp, SmallFloatEncodings) {
 
 TEST(ScalarUlp, ExponentOnlyFallback) {
     using namespace roc::hostnumerics;
+    const double maxDouble = std::numeric_limits<double>::max();
     for (const ScalarType type : {ScalarType::E8M0, ScalarType::E8M0Zero}) {
+        SCOPED_TRACE(scalarTypeName(type));
         EXPECT_EQ(ulpMantissaBits(type), 0);
         EXPECT_EQ(encodedUlpDistance(2.0, 3.0, type), 0.5);
+        EXPECT_EQ(encodedUlpDistance(maxDouble, 0.0, type), std::nextafter(1.0, 0.0));
+        EXPECT_EQ(encodedUlpDistance(maxDouble, -maxDouble, type), std::nextafter(2.0, 0.0));
     }
+}
+
+TEST(ScalarUlp, RelativeDistanceAtExtremeMagnitudes) {
+    using namespace roc::hostnumerics;
+    const double maxDouble = std::numeric_limits<double>::max();
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    const double infinity = std::numeric_limits<double>::infinity();
+
+    // Opposite-sign DBL_MAX overflows exact - approximation; width 0 also overflows 2^1024.
+    EXPECT_EQ(ulpDistance(maxDouble, -maxDouble, 52), 9007199254740991.0);
+    EXPECT_EQ(ulpDistance(-maxDouble, maxDouble, 52), 9007199254740991.0);
+    EXPECT_EQ(ulpDistance(maxDouble, 0.0, 52), 4503599627370495.5);
+    EXPECT_EQ(ulpDistance(maxDouble, 0.0, 0), std::nextafter(1.0, 0.0));
+    EXPECT_EQ(ulpDistance(maxDouble, -maxDouble, 0), std::nextafter(2.0, 0.0));
+    EXPECT_EQ(ulpDistance(-maxDouble, maxDouble, 0), std::nextafter(2.0, 0.0));
+
+    // Subnormal exact values stay finite when the ratio fits in double, even when
+    // 2^(exponent - mantissaBits) would underflow to zero if materialized separately.
+    EXPECT_EQ(ulpDistance(tiny, 0.0, 52), std::ldexp(1.0, 52));
+    EXPECT_EQ(ulpDistance(std::ldexp(1.0, -1023), std::ldexp(1.0, -1023) + tiny, 52), 2.0);
+    EXPECT_EQ(ulpDistance(tiny, 1.0, 52), infinity);
+    EXPECT_EQ(ulpDistance(0.0, maxDouble, 52), infinity);
 }
 
 TEST(ScalarUlp, IntegralAndNonFiniteInputs) {
