@@ -2323,7 +2323,7 @@ TEST_CASE("Origami: prediction_result_t score defaults to NaN", "[origami]") {
   }
 }
 
-TEST_CASE("gfx1151 mem_clock_ratio matches the clocks HIP reports", "[hardware]") {
+TEST_CASE("gfx1151 device path models 2.1 GHz and keeps the memory bandwidths", "[hardware]") {
   using origami::hardware_t;
   const auto arch_enum = hardware_t::architecture_t::gfx1151;
   // max. SCLK / max. MCLK as printed by hipblaslt-bench.
@@ -2339,10 +2339,12 @@ TEST_CASE("gfx1151 mem_clock_ratio matches the clocks HIP reports", "[hardware]"
   prop.clockRate           = sclk_khz;
   prop.memoryClockRate     = mclk_khz;
   const auto dev  = hardware_t::get_hardware_for_properties(prop);
-  const auto arch = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, sclk_khz);
+  const auto arch = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, 2'100'000);
 
   REQUIRE(dev.N_CU == 40);
-  // The arch path models the same machine as the device path hipBLASLt uses.
+  // hipBLASLt models 2.1 GHz, not the 2.9 GHz peak HIP reports, and the arch path at 2.1 GHz is
+  // the same machine.
+  REQUIRE(dev.compute_clock_ghz == Catch::Approx(hardware_t::GFX115X_MODEL_CLOCK_GHZ));
   REQUIRE(dev.mem1_perf_ratio == Catch::Approx(arch.mem1_perf_ratio));
   REQUIRE(dev.mem2_perf_ratio == Catch::Approx(arch.mem2_perf_ratio));
   REQUIRE(dev.mem3_perf_ratio == Catch::Approx(arch.mem3_perf_ratio));
@@ -2352,13 +2354,22 @@ TEST_CASE("gfx1151 mem_clock_ratio matches the clocks HIP reports", "[hardware]"
   REQUIRE(dev.mem2_perf_ratio * clk == Catch::Approx(1.21875121875121875122 * 930.0));
   REQUIRE(dev.mem3_perf_ratio * clk == Catch::Approx(215.0));
   // The arch path keeps MALL and DRAM bandwidths and L2 bytes per cycle at any compute clock.
-  const auto slow = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, 2'100'000);
-  REQUIRE(slow.mem1_perf_ratio == Catch::Approx(dev.mem1_perf_ratio));
-  REQUIRE(slow.mem2_perf_ratio * slow.compute_clock_ghz == Catch::Approx(dev.mem2_perf_ratio * clk));
-  REQUIRE(slow.mem3_perf_ratio * slow.compute_clock_ghz == Catch::Approx(dev.mem3_perf_ratio * clk));
+  const auto peak = hardware_t::get_hardware_for_arch(arch_enum, 40, 65536, 512 * 1024, 2 << 20, sclk_khz);
+  REQUIRE(peak.mem1_perf_ratio == Catch::Approx(dev.mem1_perf_ratio));
+  REQUIRE(peak.mem2_perf_ratio * peak.compute_clock_ghz == Catch::Approx(dev.mem2_perf_ratio * clk));
+  REQUIRE(peak.mem3_perf_ratio * peak.compute_clock_ghz == Catch::Approx(dev.mem3_perf_ratio * clk));
 
-  // A device reporting another memory clock leaves the paths apart.
+  // The reported memory clock does not change the modelled bandwidths.
   prop.memoryClockRate = mclk_khz / 2;
   const auto other = hardware_t::get_hardware_for_properties(prop);
-  REQUIRE(other.mem3_perf_ratio == Catch::Approx(2.0 * arch.mem3_perf_ratio));
+  REQUIRE(other.mem3_perf_ratio == Catch::Approx(dev.mem3_perf_ratio));
+
+  // gfx1150 (HIP: 2900 / 2800 MHz) is modelled at the same clock with 60 GB/s DRAM.
+  std::snprintf(prop.gcnArchName, sizeof(prop.gcnArchName), "gfx1150");
+  prop.multiProcessorCount = 8;
+  prop.memoryClockRate     = 2'800'000;
+  const auto point = hardware_t::get_hardware_for_properties(prop);
+  REQUIRE(point.compute_clock_ghz == Catch::Approx(hardware_t::GFX115X_MODEL_CLOCK_GHZ));
+  REQUIRE(point.mem3_perf_ratio * point.compute_clock_ghz == Catch::Approx(60.0));
+  REQUIRE(point.mem1_perf_ratio == Catch::Approx(1497.0 / 2.2));
 }

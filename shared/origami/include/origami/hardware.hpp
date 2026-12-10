@@ -129,7 +129,9 @@ class ORIGAMI_EXPORT hardware_t {
    *   mem2 (MALL) = C2 / (memory_clock * mem_clock_ratio)
    *   mem3 (DRAM) = C3 / memory_clock
    * get_hardware_for_device() is what hipBLASLt uses at runtime and takes both clocks from
-   * HIP (hipDeviceProp_t::clockRate / memoryClockRate).  get_hardware_for_arch() has no
+   * HIP (hipDeviceProp_t::clockRate / memoryClockRate), unless model_clock_ghz is set: then it
+   * models that compute clock and derives the memory clock as get_hardware_for_arch() does, so
+   * MALL and DRAM keep their bandwidth.  get_hardware_for_arch() has no
    * device and derives the memory clock as compute_clock / mem_clock_ratio, so it only
    * models the same machine if mem_clock_ratio is the compute/memory clock ratio the device
    * reports.
@@ -152,6 +154,9 @@ class ORIGAMI_EXPORT hardware_t {
     /// Compute clock (GHz) at which C1 holds.  L2 runs on the compute clock, so where this is set the
     /// L2 moves C1 / l2_clock_ghz bytes per cycle at any modelled clock; 0 keeps C1 in TB/s.
     double l2_clock_ghz;
+    /// Compute clock (GHz) get_hardware_for_device() models instead of the peak HIP reports; 0
+    /// keeps HIP's.
+    double model_clock_ghz;
     constexpr architecture_constants(double mem1_perf_ratio,
                                      double mem2_perf_ratio,
                                      double mem3_perf_ratio,
@@ -160,7 +165,8 @@ class ORIGAMI_EXPORT hardware_t {
                                      double mem_clock_ratio,
                                      size_t simds_per_cu,
                                      size_t l1_capacity,
-                                     double l2_clock_ghz = 0.0)
+                                     double l2_clock_ghz = 0.0,
+                                     double model_clock_ghz = 0.0)
         : mem1_perf_ratio(mem1_perf_ratio)
         , mem2_perf_ratio(mem2_perf_ratio)
         , mem3_perf_ratio(mem3_perf_ratio)
@@ -169,8 +175,16 @@ class ORIGAMI_EXPORT hardware_t {
         , mem_clock_ratio(mem_clock_ratio)
         , simds_per_cu(simds_per_cu)
         , l1_capacity(l1_capacity)
-        , l2_clock_ghz(l2_clock_ghz) {}
+        , l2_clock_ghz(l2_clock_ghz)
+        , model_clock_ghz(model_clock_ghz) {}
   };
+
+  /**
+   * Compute clock the model uses for gfx1150 / gfx1151.  HIP reports the 2.9 GHz peak; GEMMs
+   * run at 2.7-2.9 GHz on gfx1150 and 2.0-2.6 GHz on gfx1151 under sustained load, and the
+   * per-cycle constants (iteration, epilogue and launch cycles) were fitted at 2.1-2.2 GHz.
+   */
+  static constexpr double GFX115X_MODEL_CLOCK_GHZ = 2.1;
 
   /**
    * MALL value for those architectures that do not support it.
@@ -400,13 +414,13 @@ class ORIGAMI_EXPORT hardware_t {
         // the 2.9 / 2.8 GHz clocks HIP reports, so both hardware paths model the same rate.
         // L2: 1.497 TB/s at the 2.2 GHz the gfx1150 model terms were checked at, 680 bytes per
         // cycle (a 1 MiB streaming read measures 581-598).
-        return {1.497, NO_MALL_AVAILABLE, 0.060 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024, 2.2};
+        return {1.497, NO_MALL_AVAILABLE, 0.060 * 2.8 / 2.9, 2, std::make_tuple(0, 0.18, 0), 2.9 / 2.8, 2, 32 * 1024, 2.2, GFX115X_MODEL_CLOCK_GHZ};
       case architecture_t::gfx1151:
         // AMD Strix Halo iGPU: HIP reports 2900 / 1000 MHz.  DRAM streams 0.215 TB/s; the
         // constant is scaled by memory / compute clock.  L2: 2.47 TB/s at 2.1 GHz, where the
         // memory-only kernels of test_gemm.cpp were measured, 1176 bytes per cycle (a 1 MiB
         // streaming read measures 1242-1245).
-        return {2.47, 1.21875121875121875122 * 0.93, 0.215 * 1.0 / 2.9, 2, std::make_tuple(0, 0.22, 0), 2.9 / 1.0, 2, 32 * 1024, 2.1};
+        return {2.47, 1.21875121875121875122 * 0.93, 0.215 * 1.0 / 2.9, 2, std::make_tuple(0, 0.22, 0), 2.9 / 1.0, 2, 32 * 1024, 2.1, GFX115X_MODEL_CLOCK_GHZ};
       case architecture_t::gfx1152:
         // AMD Radeon 840M iGPU
         return {0.849, NO_MALL_AVAILABLE, 0.096, 4, std::make_tuple(0, 0.13, 0), 1.5, 2, 32 * 1024};
