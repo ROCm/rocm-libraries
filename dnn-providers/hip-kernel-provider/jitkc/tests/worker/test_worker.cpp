@@ -1347,6 +1347,7 @@ int testEnv()
     std::printf("== env\n");
     ::setenv("JITKC_TEST_ENV_MARK", "kept", 1);
     ::setenv("JITKC_TEST_SECRET_OTHER", "x", 1);
+    ::setenv("JITKC_HOST_ROCM_PATH", "/nonexistent/jitkc-stale-host-rocm", 1);
     ::setenv("SOME_HOST_SETTING", "host-only", 1);
     ::setenv("LD_LIBRARY_PATH", "/nonexistent/jitkc-test-lib", 1);
     ::setenv("AMD_COMGR_SAVE_TEMPS", "1", 1);
@@ -1355,7 +1356,7 @@ int testEnv()
     {
         if(pass == 1)
         {
-            ::setenv("JITKC_WORKER_ENV_PASS", "SOME_HOST_SETTING", 1);
+            ::setenv("JITKC_WORKER_ENV_PASS", "SOME_HOST_SETTING,JITKC_HOST_ROCM_PATH", 1);
         }
         jitkcContext_t* ctx = makeCtx({});
         const Res r
@@ -1377,6 +1378,9 @@ int testEnv()
         CHECK(env["AMD_COMGR_CACHE"] == "0", "AMD_COMGR_CACHE is not 0 in the worker");
         CHECK(!env.contains("LD_LIBRARY_PATH"), "LD_LIBRARY_PATH reached the worker");
         CHECK(!env.contains("AMD_COMGR_SAVE_TEMPS"), "AMD_COMGR_* reached the worker");
+        CHECK(!env.contains("JITKC_HOST_ROCM_PATH"),
+              "JITKC_HOST_ROCM_PATH reached the worker (pass %d)",
+              pass);
         CHECK(env.count("SOME_HOST_SETTING") == (pass == 1 ? 1u : 0u),
               "SOME_HOST_SETTING %s the worker",
               pass ? "did not reach" : "reached");
@@ -1394,6 +1398,7 @@ int testEnv()
     }
     for(const char* v : {"JITKC_TEST_ENV_MARK",
                          "JITKC_TEST_SECRET_OTHER",
+                         "JITKC_HOST_ROCM_PATH",
                          "SOME_HOST_SETTING",
                          "LD_LIBRARY_PATH",
                          "AMD_COMGR_SAVE_TEMPS",
@@ -1688,6 +1693,9 @@ int testDllDirs()
         CHECK(proc::sdkRootFromHipModulePath(fs::path("bin") / "amdhip64_7.dll").empty(),
               "sdkRootFromHipModulePath must reject relative paths");
     }
+    // 7b. jitkc::getEnv rejects nullptr and empty variable names on every platform.
+    CHECK(!jitkc::getEnv(nullptr).has_value(), "jitkc::getEnv(nullptr) must return nullopt");
+    CHECK(!jitkc::getEnv("").has_value(), "jitkc::getEnv(\"\") must return nullopt");
 
 #if defined(_WIN32)
     // 8. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
@@ -1756,15 +1764,25 @@ int testDllDirs()
     // 10. workerEnvironment() strips any inherited JITKC_HOST_ROCM_PATH (stale, empty, or named in
     //     JITKC_WORKER_ENV_PASS) rather than forwarding unvalidated host values.
     {
+        const std::optional<std::string> origPass = jitkc::getEnv("JITKC_WORKER_ENV_PASS");
         struct RestoreEnv
         {
+            std::optional<std::string> prevPass;
             ~RestoreEnv()
             {
                 SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", nullptr);
-                SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", nullptr);
+                if(prevPass.has_value())
+                {
+                    const fs::path p = proc::pathFromUtf8(*prevPass);
+                    SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", p.wstring().c_str());
+                }
+                else
+                {
+                    SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", nullptr);
+                }
             }
         };
-        const RestoreEnv envGuard;
+        const RestoreEnv envGuard{.prevPass = origPass};
         const auto hasHostRootEntry = [](const std::vector<std::string>& env) {
             return std::ranges::any_of(env, [](const std::string& e) {
                 const size_t eq = e.find('=');
@@ -1811,14 +1829,64 @@ int testDllDirs()
         CHECK(got.has_value() && *got == "from-win32-api",
               "jitkc::getEnv must observe value set via SetEnvironmentVariableW");
 
+        // Non-ASCII UTF-8 round-trip (Latin-1 U+00E9 + CJK U+65E5 U+672C).
+        SetEnvironmentVariableW(kVarW, L"caf\u00e9-\u65e5\u672c");
+        const auto utf8Got = jitkc::getEnv(kVarA);
+        CHECK(utf8Got.has_value() && *utf8Got == "caf\xC3\xA9-\xE6\x97\xA5\xE6\x9C\xAC",
+              "jitkc::getEnv must return UTF-8 for non-ASCII Windows values");
+
+        // Empty value read immediately after an unset lookup (which sets ERROR_ENVVAR_NOT_FOUND).
         SetEnvironmentVariableW(kVarW, L"");
+        CHECK(!jitkc::getEnv("JITKC_TEST_DEFINITELY_UNSET_VAR_999").has_value(),
+              "unset lookup must return nullopt");
         const auto emptyGot = jitkc::getEnv(kVarA);
         CHECK(emptyGot.has_value() && emptyGot->empty(),
-              "jitkc::getEnv must distinguish empty string from unset");
+              "jitkc::getEnv must distinguish empty string from stale ERROR_ENVVAR_NOT_FOUND");
 
         SetEnvironmentVariableW(kVarW, nullptr);
         CHECK(!jitkc::getEnv(kVarA).has_value(),
               "jitkc::getEnv must observe unset via SetEnvironmentVariableW");
+    }
+
+    // 12. Non-ASCII Windows JITKC_WORKER_PATH round-trips from UTF-8 jitkc::getEnv() through
+    //     worker::withEnvironment() and worker::workerCandidates() to the exact filesystem path.
+    {
+        const fs::path nonAsciiDir = root / fs::path(L"caf\u00e9-\u65e5\u672c");
+        const fs::path nonAsciiWorker = nonAsciiDir / "jitkc-worker.exe";
+        fs::create_directories(nonAsciiDir);
+        {
+            std::ofstream(nonAsciiWorker, std::ios::binary) << "stub";
+        }
+        const std::optional<std::string> origWorker = jitkc::getEnv("JITKC_WORKER_PATH");
+        struct RestoreWorkerPath
+        {
+            std::optional<std::string> prev;
+            ~RestoreWorkerPath()
+            {
+                if(prev.has_value())
+                {
+                    const fs::path p = proc::pathFromUtf8(*prev);
+                    SetEnvironmentVariableW(L"JITKC_WORKER_PATH", p.wstring().c_str());
+                }
+                else
+                {
+                    SetEnvironmentVariableW(L"JITKC_WORKER_PATH", nullptr);
+                }
+            }
+        };
+        const RestoreWorkerPath workerGuard{.prev = origWorker};
+        SetEnvironmentVariableW(L"JITKC_WORKER_PATH", nonAsciiWorker.wstring().c_str());
+        const auto cfg = jitkc::worker::withEnvironment({});
+        const auto cands = jitkc::worker::workerCandidates(cfg);
+        std::error_code ce;
+        CHECK(cands.size() == 1 && fs::is_regular_file(cands[0], ce)
+                  && fs::equivalent(cands[0], nonAsciiWorker, ce),
+              "non-ASCII JITKC_WORKER_PATH did not resolve to the real file");
+        CHECK(proc::pathToUtf8(cands[0]) == cfg.workerPath,
+              "pathToUtf8 must round-trip non-CP_ACP UTF-8 worker paths without throwing");
+        CHECK(
+            proc::sdkRootFromHipModulePath(nonAsciiDir / "amdhip64_7.dll").empty(),
+            "sdkRootFromHipModulePath must handle non-CP_ACP parent directories without throwing");
     }
 #endif
     return 0;

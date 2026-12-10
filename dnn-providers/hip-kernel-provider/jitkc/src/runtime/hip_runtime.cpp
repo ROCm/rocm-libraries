@@ -28,13 +28,39 @@ namespace
 // The HIP SDK's runtime DLL carries the major version in its name; an unversioned name is a fallback.
 const std::array<const char*, 3> NAMES = {"amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll"};
 
+std::wstring toWidePath(const char* name)
+{
+    if(name == nullptr || name[0] == '\0')
+    {
+        return {};
+    }
+    int len = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, nullptr, 0);
+    UINT cp = CP_UTF8;
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    if(len <= 0)
+    {
+        cp = CP_ACP;
+        flags = 0;
+        len = ::MultiByteToWideChar(cp, flags, name, -1, nullptr, 0);
+    }
+    if(len <= 1)
+    {
+        return {};
+    }
+    std::wstring w(static_cast<size_t>(len), L'\0');
+    ::MultiByteToWideChar(cp, flags, name, -1, w.data(), len);
+    w.resize(static_cast<size_t>(len - 1));
+    return w;
+}
 void* findLoaded(const char* name)
 {
-    return reinterpret_cast<void*>(::GetModuleHandleA(name));
+    const std::wstring w = toWidePath(name);
+    return w.empty() ? nullptr : reinterpret_cast<void*>(::GetModuleHandleW(w.c_str()));
 }
 void* load(const char* name)
 {
-    return reinterpret_cast<void*>(::LoadLibraryA(name));
+    const std::wstring w = toWidePath(name);
+    return w.empty() ? nullptr : reinterpret_cast<void*>(::LoadLibraryW(w.c_str()));
 }
 void* symbol(void* lib, const char* name)
 {

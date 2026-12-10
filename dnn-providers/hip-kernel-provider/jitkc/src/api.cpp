@@ -10,6 +10,7 @@
 #include "core/portable_math.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
+#include "worker/process.h"
 
 #include <nlohmann/json.hpp>
 
@@ -874,7 +875,7 @@ jitkcStatus_t
             std::string searched;
             for(const auto& p : jitkc::worker::workerCandidates(ctx->pool->config()))
             {
-                searched += (searched.empty() ? "" : ", ") + p.string();
+                searched += (searched.empty() ? "" : ", ") + jitkc::worker::proc::pathToUtf8(p);
             }
             const jitkcStatus_t st = fail(diag,
                                           JITKC_STATUS_WORKER_ERROR,

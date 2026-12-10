@@ -101,10 +101,12 @@ missing from every directory, the worker exits at once and writes the directorie
   reaches the channel.
 - The worker gets a reduced environment: `HOME`, the temporary-directory and locale variables, `ROCM_PATH`
   and `HIP_PATH` (on Windows also `PATH`, `SystemRoot`, `USERPROFILE` and the other variables a Windows process
-  needs), and every `JITKC_*` variable, plus `AMD_COMGR_CACHE=0`: comgr, which links each code object, runs
-  without its cache. Everything else, including `PATH` on Linux, `LD_LIBRARY_PATH`, `LD_PRELOAD` and every
-  `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example `LD_DEBUG` while debugging), list their names in
-  `JITKC_WORKER_ENV_PASS`, separated by commas.
+  needs), and every `JITKC_*` variable except `JITKC_HOST_ROCM_PATH` (which is stripped from the host
+  environment—even if listed in `JITKC_WORKER_ENV_PASS`—and populated internally on Windows from the host's
+  already-loaded HIP runtime), plus `AMD_COMGR_CACHE=0`: comgr, which links each code object, runs without its
+  cache. Everything else, including `PATH` on Linux, `LD_LIBRARY_PATH`, `LD_PRELOAD` and every
+  `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example
+  `LD_DEBUG` while debugging), list their names in `JITKC_WORKER_ENV_PASS`, separated by commas.
 
 ## 2. Loading a kernel
 

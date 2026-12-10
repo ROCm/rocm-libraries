@@ -209,6 +209,7 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
     });
     return env;
 }
+} // namespace
 
 std::filesystem::path pathFromUtf8(const std::string& s)
 {
@@ -217,20 +218,43 @@ std::filesystem::path pathFromUtf8(const std::string& s)
         return {};
     }
 #if defined(_WIN32)
-    const int len
-        = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(len > 0 ? len : 0), L'\0');
-    if(len > 0)
+    const int len = MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if(len <= 0)
     {
-        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), len);
+        return std::filesystem::path(s);
     }
+    std::wstring w(static_cast<size_t>(len), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), w.data(), len);
     return {w};
 #else
     return {s};
 #endif
 }
 
-} // namespace
+std::string pathToUtf8(const std::filesystem::path& p)
+{
+#if defined(_WIN32)
+    const std::wstring w = p.wstring();
+    if(w.empty())
+    {
+        return {};
+    }
+    const int len = WideCharToMultiByte(
+        CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if(len <= 0)
+    {
+        return {};
+    }
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
+    return out;
+#else
+    return p.string();
+#endif
+}
 
 void setEnvironmentEntry(std::vector<std::string>& env, const std::string& name, const char* value)
 {
@@ -264,7 +288,7 @@ std::filesystem::path sdkRootFromHipModulePath(const std::filesystem::path& hipD
         return {};
     }
     const std::filesystem::path binDir = hipDllPath.parent_path();
-    if(upper(binDir.filename().string()) != "BIN")
+    if(upper(pathToUtf8(binDir.filename())) != "BIN")
     {
         return {};
     }
@@ -1305,19 +1329,6 @@ std::wstring toWide(const std::string& s)
     return w;
 }
 
-// The variable as UTF-8, or empty (unset or empty).
-std::string envUtf8(const wchar_t* name)
-{
-    DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
-    if(n == 0)
-    {
-        return {};
-    }
-    std::wstring w(n, L'\0');
-    n = GetEnvironmentVariableW(name, w.data(), n);
-    return toUtf8(w.data(), n);
-}
-
 HANDLE gChannel = nullptr; // worker side
 
 // If this host process already loaded the ROCm HIP runtime DLL (never calls LoadLibrary), return
@@ -1378,8 +1389,7 @@ std::vector<std::string> workerEnvironment()
     std::vector<std::string> env = buildWorkerEnvironment(host);
     if(const std::filesystem::path sdk = hostHipSdkRoot(); !sdk.empty())
     {
-        const std::wstring w = sdk.wstring();
-        setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", toUtf8(w.data(), w.size()).c_str());
+        setEnvironmentEntry(env, "JITKC_HOST_ROCM_PATH", pathToUtf8(sdk).c_str());
         std::ranges::sort(env, [](const std::string& a, const std::string& b) {
             return upper(envName(a)) < upper(envName(b));
         });
@@ -1683,17 +1693,17 @@ std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs
     const std::filesystem::path selfDir
         = self.empty() ? std::filesystem::path{} : std::filesystem::path(self).parent_path();
     std::vector<std::filesystem::path> envRoots;
-    for(const wchar_t* v : {L"JITKC_ROCM_PATH", L"ROCM_PATH", L"HIP_PATH"})
+    for(const char* v : {"JITKC_ROCM_PATH", "ROCM_PATH", "HIP_PATH"})
     {
-        if(const std::string r = envUtf8(v); !r.empty())
+        if(const auto r = jitkc::getEnv(v); r && !r->empty())
         {
-            envRoots.emplace_back(toWide(r));
+            envRoots.emplace_back(pathFromUtf8(*r));
         }
     }
     std::vector<std::filesystem::path> fallbackRoots;
-    if(const std::string r = envUtf8(L"JITKC_HOST_ROCM_PATH"); !r.empty())
+    if(const auto r = jitkc::getEnv("JITKC_HOST_ROCM_PATH"); r && !r->empty())
     {
-        fallbackRoots.emplace_back(toWide(r));
+        fallbackRoots.emplace_back(pathFromUtf8(*r));
     }
 #ifdef JITKC_DEFAULT_DLL_DIRS
     const char* const defaultDirs = JITKC_DEFAULT_DLL_DIRS;
@@ -1780,14 +1790,14 @@ std::string loadWorkerLibrariesFrom(const char* names,
                 loaded = true;
                 break;
             }
-            return lastError(("LoadLibraryExW " + full.string()).c_str());
+            return lastError(("LoadLibraryExW " + pathToUtf8(full)).c_str());
         }
         if(!loaded)
         {
             std::string searched;
             for(const auto& d : dirs)
             {
-                searched += (searched.empty() ? "" : "; ") + d.string();
+                searched += (searched.empty() ? "" : "; ") + pathToUtf8(d);
             }
             std::string msg = dll;
             msg.append(" not found (searched: ")

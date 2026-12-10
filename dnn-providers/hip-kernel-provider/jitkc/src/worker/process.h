@@ -65,11 +65,13 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
 
 // The worker's environment, as NAME=value entries, built from this process's environment. Only what
 // the worker needs passes: a process's essentials (PATH, HOME, temporary directories, locale; on
-// Windows also SystemRoot, USERPROFILE and the like), ROCM_PATH and HIP_PATH, every JITKC_* variable, and
-// the names listed in JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer
-// options). Everything else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker
-// finds its libraries through its RUNPATH (Linux) or its computed DLL directories (Windows). Then
-// adjustWorkerEnvironment() applies the code generator's own settings. Sorted by name.
+// Windows also SystemRoot, USERPROFILE and the like), ROCM_PATH and HIP_PATH, every JITKC_* variable
+// except JITKC_HOST_ROCM_PATH (which is stripped even if listed in JITKC_WORKER_ENV_PASS and populated
+// internally on Windows from the host's loaded HIP runtime), and the names listed in
+// JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer options). Everything
+// else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker finds its libraries
+// through its RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment()
+// applies the code generator's own settings. Sorted by name.
 std::vector<std::string> workerEnvironment();
 // The one place for settings the code generator needs in the worker's environment (set or remove
 // variables with setEnvironmentEntry); workerEnvironment() calls it last.
@@ -84,6 +86,12 @@ std::filesystem::path moduleDirectory();
 std::filesystem::path executableDirectory();
 // "jitkc-worker" or "jitkc-worker.exe".
 const char* workerFileName();
+// Converts a UTF-8 path string (e.g. from jitkc::getEnv) into std::filesystem::path (decoding UTF-8
+// on Windows with an ANSI fallback for legacy non-UTF-8 C API callers).
+std::filesystem::path pathFromUtf8(const std::string& s);
+// Converts std::filesystem::path into a UTF-8 string without throwing on Windows paths outside the
+// active ANSI code page.
+std::string pathToUtf8(const std::filesystem::path& p);
 
 // Lists of this process's live child processes (tests: leak checks). POSIX only; empty elsewhere.
 std::vector<uint64_t> childProcesses();

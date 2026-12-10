@@ -323,7 +323,13 @@ def main():
         f.write(b"x")
     env_valid_stale_root = dict(split_env)
     env_valid_stale_root["JITKC_HOST_ROCM_PATH"] = reloc
-    for label, run_env in (("unset", split_env), ("stale-valid", env_valid_stale_root)):
+    env_empty_host_root = dict(split_env)
+    env_empty_host_root["JITKC_HOST_ROCM_PATH"] = ""
+    for label, run_env in (
+        ("unset", split_env),
+        ("stale-valid", env_valid_stale_root),
+        ("empty", env_empty_host_root),
+    ):
         r = run(
             [sys.executable, "-c", probe_script, split_hip, split_jitkc],
             env=run_env,
