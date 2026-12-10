@@ -436,10 +436,10 @@ TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
 
     const auto run = [&](ActivationPadding padding) {
         SCOPED_TRACE(static_cast<int>(padding));
-        const auto runtime_problem = make_problem(padding);
+        const auto runtime_problem  = make_problem(padding);
         auto input                  = tensor<float>{runtime_problem.GetIn()};
         auto reference              = tensor<float>{runtime_problem.GetOut()};
-        constexpr float sentinel   = -8192.0f;
+        constexpr float sentinel    = -8192.0f;
         constexpr std::size_t guard = 8;
         input.data.assign(input.data.size() + guard, sentinel);
         reference.data.assign(reference.data.size() + guard, sentinel);
@@ -461,11 +461,11 @@ TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Strides_FP32, MatchesCpuReference)
                                 conv.GetGroupCount());
 
         const miopen::ConvFwdTensors tensors{input.desc,
-                                            input_dev.get(),
-                                            weights.desc,
-                                            weights_dev.get(),
-                                            reference.desc,
-                                            output_dev.get()};
+                                             input_dev.get(),
+                                             weights.desc,
+                                             weights_dev.get(),
+                                             reference.desc,
+                                             output_dev.get()};
         const miopen::conv::DataInvokeParams params{
             tensors, workspace.ptr(), workspace.size(), conv.attribute.gfx90aFp16alt.GetFwd()};
         invoker(handle, params);

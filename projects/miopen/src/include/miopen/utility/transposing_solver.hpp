@@ -1039,10 +1039,12 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                                                transpose_sln.construction_params.begin(),
                                                transpose_sln.construction_params.end());
                 const auto kernels_end = sln.construction_params.size();
-                return [kernels_begin, kernels_end, factory = transpose_sln.invoker_factory.value()](
-                           const std::vector<Kernel>& kernels) {
-                    return factory({kernels.begin() + kernels_begin, kernels.begin() + kernels_end});
-                };
+                return
+                    [kernels_begin, kernels_end, factory = transpose_sln.invoker_factory.value()](
+                        const std::vector<Kernel>& kernels) {
+                        return factory(
+                            {kernels.begin() + kernels_begin, kernels.begin() + kernels_end});
+                    };
             };
 
             const auto transpose_problem = TransposeProblem{src_descriptor, layout.c_str(), to};
@@ -1054,7 +1056,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                std::is_permutation(labels.begin(), labels.end(), layout.begin(), layout.end()) &&
                std::is_permutation(labels.begin(), labels.end(), to.begin(), to.end()))
             {
-                const auto packed_src = transpose_problem.GetPackedDescriptor(layout);
+                const auto packed_src     = transpose_problem.GetPackedDescriptor(layout);
                 const auto packed_problem = TransposeProblem{packed_src, layout.c_str(), to};
                 if(const auto* solver = FindApplicableSolver(packed_problem, transpose_solvers))
                 {
@@ -1066,10 +1068,10 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                     transpose_invoker_factory =
                         [universal_factory = std::move(transpose_invoker_factory),
                          packed_factory,
-                         in_strides = packed_src.GetStrides(),
+                         in_strides  = packed_src.GetStrides(),
                          out_strides = std::move(out_strides)](const std::vector<Kernel>& kernels) {
                             return [universal = universal_factory(kernels),
-                                    packed = packed_factory(kernels),
+                                    packed    = packed_factory(kernels),
                                     in_strides,
                                     out_strides](const Handle& handle,
                                                  const AnyInvokeParams& any_params) {
