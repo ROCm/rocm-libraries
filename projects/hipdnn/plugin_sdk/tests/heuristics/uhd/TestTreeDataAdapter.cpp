@@ -91,7 +91,7 @@ TEST_F(TestTreeDataAdapter, LoadFromBufferReturnsCorrectFeatureCount)
                       .addTree(makeLeafTree(1.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
 
     ASSERT_NE(adapter, nullptr);
     EXPECT_EQ(adapter->expectedFeatureCount(), 5u);
@@ -107,7 +107,7 @@ TEST_F(TestTreeDataAdapter, LoadFromBufferReturnsCorrectTreeCount)
                       .addTree(makeLeafTree(3.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
 
     ASSERT_NE(adapter, nullptr);
     EXPECT_EQ(adapter->treeCount(), 3u);
@@ -121,7 +121,7 @@ TEST_F(TestTreeDataAdapter, LoadFromBufferStoresFeaturesHash)
                       .addTree(makeLeafTree(1.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
 
     ASSERT_NE(adapter, nullptr);
     EXPECT_EQ(adapter->getFeaturesHash(), TEST_HASH);
@@ -137,7 +137,7 @@ TEST_F(TestTreeDataAdapter, LoadFailsOnHashMismatch)
                       .addTree(makeLeafTree(1.0))
                       .build();
 
-    auto adapter
+    const auto adapter
         = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "sha256:different_hash");
 
     EXPECT_EQ(adapter, nullptr);
@@ -184,7 +184,7 @@ TEST_F(TestTreeDataAdapter, LoadSucceedsWithEmptyExpectedHash)
                       .build();
 
     // Empty expected hash means skip validation
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
 
     ASSERT_NE(adapter, nullptr);
     EXPECT_EQ(adapter->getFeaturesHash(), "sha256:any_hash");
@@ -194,7 +194,7 @@ TEST_F(TestTreeDataAdapter, LoadFailsOnInvalidBuffer)
 {
     std::vector<uint8_t> garbage = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05};
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(garbage.data(), garbage.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(garbage.data(), garbage.size(), TEST_HASH);
 
     EXPECT_EQ(adapter, nullptr);
 }
@@ -203,14 +203,14 @@ TEST_F(TestTreeDataAdapter, LoadFailsOnEmptyBuffer)
 {
     std::vector<uint8_t> empty;
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(empty.data(), 0, TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(empty.data(), 0, TEST_HASH);
 
     EXPECT_EQ(adapter, nullptr);
 }
 
 TEST_F(TestTreeDataAdapter, LoadFailsOnNullBuffer)
 {
-    auto adapter = TreeDataAdapter::loadFromBuffer(nullptr, 100, TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(nullptr, 100, TEST_HASH);
 
     EXPECT_EQ(adapter, nullptr);
 }
@@ -219,7 +219,8 @@ TEST_F(TestTreeDataAdapter, LoadFailsOnTooSmallBuffer)
 {
     std::vector<uint8_t> tooSmall = {0x00, 0x00, 0x00, 0x04}; // Just a size prefix
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(tooSmall.data(), tooSmall.size(), TEST_HASH);
+    const auto adapter
+        = TreeDataAdapter::loadFromBuffer(tooSmall.data(), tooSmall.size(), TEST_HASH);
 
     EXPECT_EQ(adapter, nullptr);
 }
@@ -242,7 +243,7 @@ TEST_F(TestTreeDataAdapter, LoadFailsOnWrongFileIdentifier)
     buffer[6] = 'X';
     buffer[7] = 'X';
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
 
     EXPECT_EQ(adapter, nullptr);
 }
@@ -387,7 +388,7 @@ TEST_F(TestTreeDataAdapter, ScoreLeafOnlyTree)
                       .addTree(makeLeafTree(leafValue))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {1.0, 2.0};
@@ -405,7 +406,7 @@ TEST_F(TestTreeDataAdapter, ScoreBinarySplitGoesLeft)
                       .addTree(makeBinarySplitTree(0, 5.0, 10.0, 20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {3.0};
@@ -423,7 +424,7 @@ TEST_F(TestTreeDataAdapter, ScoreBinarySplitGoesRight)
                       .addTree(makeBinarySplitTree(0, 5.0, 10.0, 20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {7.0};
@@ -441,7 +442,7 @@ TEST_F(TestTreeDataAdapter, ScoreBinarySplitAtThreshold)
                       .addTree(makeBinarySplitTree(0, 5.0, 10.0, 20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {5.0};
@@ -459,7 +460,7 @@ TEST_F(TestTreeDataAdapter, ScoreDeepTreePath1)
                       .addTree(makeDeepTree())
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {3.0, 15.0};
@@ -477,7 +478,7 @@ TEST_F(TestTreeDataAdapter, ScoreDeepTreePath2)
                       .addTree(makeDeepTree())
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {7.0, 5.0};
@@ -495,7 +496,7 @@ TEST_F(TestTreeDataAdapter, ScoreDeepTreePath3)
                       .addTree(makeDeepTree())
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {7.0, 15.0};
@@ -518,7 +519,7 @@ TEST_F(TestTreeDataAdapter, ScoreMultipleTreesSumsLeaves)
                       .addTree(makeLeafTree(3.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {0.0};
@@ -537,7 +538,7 @@ TEST_F(TestTreeDataAdapter, ScoreAppliesBaseScore)
                       .addTree(makeLeafTree(5.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {0.0};
@@ -559,7 +560,7 @@ TEST_F(TestTreeDataAdapter, LearningRateIsMetadataOnly)
                       .addTree(makeLeafTree(20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {0.0};
@@ -579,7 +580,7 @@ TEST_F(TestTreeDataAdapter, ScoreWithBaseScoreAndLearningRate)
                       .addTree(makeLeafTree(20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {0.0};
@@ -599,7 +600,7 @@ TEST_F(TestTreeDataAdapter, ScoreWithNaNUsesDefaultLeft)
                       .addTree(makeBinarySplitTree(0, 5.0, 10.0, 20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {std::numeric_limits<double>::quiet_NaN()};
@@ -616,7 +617,7 @@ TEST_F(TestTreeDataAdapter, ScoreWithInfinity)
                       .addTree(makeBinarySplitTree(0, 5.0, 10.0, 20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> featuresPos = {std::numeric_limits<double>::infinity()};
@@ -636,7 +637,7 @@ TEST_F(TestTreeDataAdapter, ScoreWithNoTrees)
                       .setBaseScore(42.0)
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features = {1.0, 2.0};
@@ -653,7 +654,7 @@ TEST_F(TestTreeDataAdapter, ScoreWithEmptyFeatureVector)
                       .addTree(makeLeafTree(5.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<double> features;
@@ -670,7 +671,7 @@ TEST_F(TestTreeDataAdapter, BatchScoring)
                       .addTree(makeBinarySplitTree(0, 5.0, 10.0, 20.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<std::vector<double>> batch = {
@@ -708,7 +709,7 @@ TEST_F(TestTreeDataAdapter, WorksWithFeatureExtractor)
                       .addTree(realisticTree)
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     EXPECT_DOUBLE_EQ(adapter->score({256.0, 1.0}), 3.0);
@@ -725,7 +726,7 @@ TEST_F(TestTreeDataAdapter, IsTrainedForArchReturnsTrueWhenNoArches)
                       .setFeaturesHash(TEST_HASH)
                       .addTree(makeLeafTree(1.0))
                       .build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     EXPECT_TRUE(adapter->isTrainedForArch("gfx942"));
@@ -741,7 +742,7 @@ TEST_F(TestTreeDataAdapter, IsTrainedForArchReturnsTrueWhenArchInList)
                       .setTrainingArches({"gfx942", "gfx1100"})
                       .addTree(makeLeafTree(1.0))
                       .build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     EXPECT_TRUE(adapter->isTrainedForArch("gfx942"));
@@ -757,7 +758,7 @@ TEST_F(TestTreeDataAdapter, IsTrainedForArchReturnsFalseWhenArchNotInList)
                       .setTrainingArches({"gfx942", "gfx1100"})
                       .addTree(makeLeafTree(1.0))
                       .build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     EXPECT_FALSE(adapter->isTrainedForArch("gfx950"));
@@ -822,7 +823,8 @@ TEST_F(TestTreeDataAdapter, RealisticGbdtEnsembleScoring)
                       .addTree(makeRealisticTree3())
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), realisticHash);
+    const auto adapter
+        = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), realisticHash);
     ASSERT_NE(adapter, nullptr);
     EXPECT_EQ(adapter->expectedFeatureCount(), 5u);
     EXPECT_EQ(adapter->treeCount(), 3u);
@@ -862,7 +864,8 @@ TEST_F(TestTreeDataAdapter, RealisticBatchScoringMatchesSingle)
                       .addTree(makeRealisticTree3())
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), realisticHash);
+    const auto adapter
+        = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), realisticHash);
     ASSERT_NE(adapter, nullptr);
 
     const std::vector<std::vector<double>> batch = {
@@ -894,7 +897,8 @@ TEST_F(TestTreeDataAdapter, RealisticRankingOrdersCorrectly)
                       .addTree(makeRealisticTree3())
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), realisticHash);
+    const auto adapter
+        = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), realisticHash);
     ASSERT_NE(adapter, nullptr);
 
     struct KernelConfig
@@ -936,7 +940,7 @@ TEST_F(TestTreeDataAdapter, OwnershipTransferPreservesModel)
                       .addTree(makeBinarySplitTree(0, 5.0, 1.0, 2.0))
                       .build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH);
     ASSERT_NE(adapter, nullptr);
 
     // The adapter must own a copy of the buffer.
@@ -964,7 +968,7 @@ TEST_F(TestTreeDataAdapter, SelfLoopingTreeIsRejectedAtLoad)
     cyclic.defaultLeft = {1, 1};
 
     auto buffer = GbdtModelBuilder().setNumFeatures(1).addTree(cyclic).build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
     EXPECT_EQ(adapter, nullptr);
 }
 
@@ -980,7 +984,7 @@ TEST_F(TestTreeDataAdapter, MutuallyRecursiveTreeIsRejectedAtLoad)
     cyclic.defaultLeft = {1, 1};
 
     auto buffer = GbdtModelBuilder().setNumFeatures(1).addTree(cyclic).build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
     EXPECT_EQ(adapter, nullptr);
 }
 
@@ -1007,7 +1011,7 @@ TEST_F(TestTreeDataAdapter, DeepButAcyclicTreeStillEvaluates)
     chain.defaultLeft.push_back(1);
 
     auto buffer = GbdtModelBuilder().setNumFeatures(1).addTree(chain).build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
     ASSERT_NE(adapter, nullptr);
 
     EXPECT_DOUBLE_EQ(adapter->score({0.0}), 7.0);
@@ -1025,7 +1029,7 @@ TEST_F(TestTreeDataAdapter, ModelHashFieldAccepted)
 
     const std::string modelHash = hipdnn_plugin_sdk::uhd::sha256(buffer.data(), buffer.size());
 
-    auto adapter
+    const auto adapter
         = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH, modelHash);
     ASSERT_NE(adapter, nullptr);
     EXPECT_DOUBLE_EQ(adapter->score({0.0, 0.0}), 5.0);
@@ -1110,7 +1114,7 @@ TEST_F(TestTreeDataAdapter, OptionalFlagsPreserveComparisonAndMissingValueBehavi
     double weight = 1.0;
     for(const auto& [defaults, decisions] : modes)
     {
-        auto tree = makeBinarySplitTree(0, 5.0, weight, 2.0 * weight);
+        const auto tree = makeBinarySplitTree(0, 5.0, weight, 2.0 * weight);
         trees.push_back(fb::CreateGbdtTreeDirect(builder,
                                                  &tree.featureIndices,
                                                  &tree.thresholds,
@@ -1123,7 +1127,7 @@ TEST_F(TestTreeDataAdapter, OptionalFlagsPreserveComparisonAndMissingValueBehavi
     }
     const auto model = fb::CreateGbdtModel(builder, builder.CreateVector(trees), 1);
     builder.Finish(model, fb::GbdtModelIdentifier());
-    auto adapter
+    const auto adapter
         = TreeDataAdapter::loadFromBuffer(builder.GetBufferPointer(), builder.GetSize(), "");
     ASSERT_NE(adapter, nullptr);
 
@@ -1144,7 +1148,7 @@ TEST_F(TestTreeDataAdapter, AddsBaseScoreAfterSummingTreesInModelOrder)
                             .addTree(makeLeafTree(-1e16))
                             .addTree(makeLeafTree(0.25))
                             .build();
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
     ASSERT_NE(adapter, nullptr);
     EXPECT_DOUBLE_EQ(adapter->score({}), 1.25);
 }
@@ -1166,7 +1170,7 @@ TEST_F(TestTreeDataAdapter, ATreeWhoseParallelArraysDisagreeIsRejected)
     GbdtModelBuilder builder;
     const auto buffer = builder.setNumFeatures(1).addTree(ragged).build();
 
-    auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
+    const auto adapter = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), "");
     EXPECT_EQ(adapter, nullptr)
         << "a model whose node-parallel arrays have different lengths must be refused "
            "at load, not walked";
@@ -1196,7 +1200,7 @@ TEST_F(TestTreeDataAdapter, RepeatedTreeOffsetsCannotClaimMoreNodesThanTheBuffer
 
     // Sharing a table is legal while the total stays within what the buffer could back.
     const auto shared = buildRepeated(4);
-    auto sharedAdapter = TreeDataAdapter::loadFromBuffer(shared.data(), shared.size(), "");
+    const auto sharedAdapter = TreeDataAdapter::loadFromBuffer(shared.data(), shared.size(), "");
     ASSERT_NE(sharedAdapter, nullptr);
     EXPECT_DOUBLE_EQ(sharedAdapter->score({0.0}), 4.0);
 

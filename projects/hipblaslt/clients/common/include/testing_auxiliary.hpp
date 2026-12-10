@@ -26,21 +26,24 @@
 
 #pragma once
 
-#include <hipblaslt/hipblaslt.h>
-#include <hipblaslt/hipblaslt-ext-op.h>
-#include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
-#include "hipblaslt_test.hpp"
+#include "client_process.hpp"
 #include "flops.hpp"
 #include "hipblaslt_datatype2string.hpp"
 #include "hipblaslt_init.hpp"
 #include "hipblaslt_math.hpp"
 #include "hipblaslt_random.hpp"
+#include "hipblaslt_test.hpp"
 #include "hipblaslt_vector.hpp"
+#include <hipblaslt/hipblaslt-ext-op.h>
+#include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
+#include <hipblaslt/hipblaslt.h>
 #ifdef CODE_COVERAGE
+#include "analytical_utils.hpp"
 #include "check_numerics_matrix.hpp"
 #include "hipblaslt_internal.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
+#include "solution_selection.hpp"
 #include "status.h"
 #include "tensile_host.hpp"
 #include "utility.hpp"
@@ -762,6 +765,28 @@ void testing_aux_matmul_set_get_attr(const Arguments& arg)
 
     ASSERT_TRUE(scale_mode_b_r == scale_mode_b); // validate
 
+    // HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT reads back on A and B, through the
+    // descriptor and through the extension API's GemmEpilogue.
+    const hipblasLtMatmulMatrixScale_t scale_mode_vec128
+        = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+    for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+    {
+        hipblasLtMatmulMatrixScale_t scale_mode_r = HIPBLASLT_MATMUL_MATRIX_SCALE_END;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulDescSetAttribute(matmul, attr, &scale_mode_vec128, sizeof(uint32_t)),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_HIPBLAS_STATUS(hipblasLtMatmulDescGetAttribute(
+                                  matmul, attr, &scale_mode_r, sizeof(uint32_t), &sizeWritten),
+                              HIPBLAS_STATUS_SUCCESS);
+        ASSERT_TRUE(scale_mode_r == scale_mode_vec128); // validate
+    }
+
+    hipblaslt_ext::GemmEpilogue epilogue_vec128;
+    epilogue_vec128.setScalingAType(scale_mode_vec128);
+    epilogue_vec128.setScalingBType(scale_mode_vec128);
+    ASSERT_TRUE(epilogue_vec128.getScalingAType() == scale_mode_vec128); // validate
+    ASSERT_TRUE(epilogue_vec128.getScalingBType() == scale_mode_vec128); // validate
+
     scale_mode_a = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
     scale_mode_b = HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F;
 
@@ -1284,11 +1309,56 @@ void testing_aux_matmul_pref_get_attr_bad_arg(const Arguments& arg)
                                               &sizeWritten),
         HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A sizeInBytes smaller than the attribute's type is INVALID_VALUE for set and get.
+    // The buffer is a full uint64_t so the calls stay in bounds even without the check.
+    uint64_t wide = 1024;
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceSetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t)),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(hipblasLtMatmulPreferenceSetAttribute(
+                              pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1),
+                          HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &wide, sizeof(uint32_t), &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_HIPBLAS_STATUS(
+        hipblasLtMatmulPreferenceGetAttribute(
+            pref, HIPBLASLT_MATMUL_PREF_SEARCH_MODE, &wide, sizeof(uint32_t) - 1, &sizeWritten),
+        HIPBLAS_STATUS_INVALID_VALUE);
+
     // Test with correct size (should be SUCCESS)
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data, sizeof(uint64_t), &sizeWritten),
         HIPBLAS_STATUS_SUCCESS);
+    // The rejected set above left the default (0) in place.
+    EXPECT_EQ(data, 0u);
+
+    // sizeWritten may be NULL when sizeInBytes is non-zero. Each attribute still returns its value.
+    auto get_with_null_size_written = [&](hipblasLtMatmulPreferenceAttributes_t attr, auto value) {
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceSetAttribute(pref, attr, &value, sizeof(value)),
+            HIPBLAS_STATUS_SUCCESS);
+        decltype(value) out = 0;
+        EXPECT_HIPBLAS_STATUS(
+            hipblasLtMatmulPreferenceGetAttribute(pref, attr, &out, sizeof(out), nullptr),
+            HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(out, value) << "attribute " << attr;
+    };
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SEARCH_MODE, uint32_t{1});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, uint64_t{1} << 20);
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET, int32_t{40});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS, int64_t{11});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS, int64_t{12});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM, int64_t{13});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT, int64_t{14});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT, int64_t{15});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT,
+                               int64_t{16});
+    get_with_null_size_written(HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT,
+                               int64_t{17});
 }
 
 void testing_aux_matmul_pref_get_attr(const Arguments& arg)
@@ -2587,6 +2657,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_FAST_16BF) == "f32_bf16_r");
     ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_PEDANTIC)
                 == "non-supported compute type");
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+                == std::string("f64_emulated_fixedpoint_r"));
+    ASSERT_TRUE(hipblas_computetype_to_string(HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT)
+                == std::string("f32_emulated_fixedpoint_r"));
+#endif
 
     // Test string_to_hip_datatype
     ASSERT_TRUE(string_to_hip_datatype("f8_fnuz_r") == HIP_R_8F_E4M3_FNUZ);
@@ -2614,6 +2690,12 @@ inline void testing_aux_auxiliary_func(const Arguments& arg)
     ASSERT_TRUE(string_to_hipblas_computetype("i32_r") == HIPBLAS_COMPUTE_32I);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_f16_r") == HIPBLAS_COMPUTE_32F_FAST_16F);
     ASSERT_TRUE(string_to_hipblas_computetype("f32_bf16_r") == HIPBLAS_COMPUTE_32F_FAST_16BF);
+#if HIPBLASLT_HAS_HIPBLAS_EMULATION_TYPES
+    ASSERT_TRUE(string_to_hipblas_computetype("f64_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+    ASSERT_TRUE(string_to_hipblas_computetype("f32_emulated_fixedpoint_r")
+                == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
+#endif
     ASSERT_TRUE(string_to_hipblas_computetype("") == HIPBLASLT_COMPUTE_TYPE_INVALID);
 
     // Test string_to_hipblas_computetype_assert
@@ -4279,6 +4361,30 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                   rocblaslt_status_invalid_value);
     }
 
+    // Runs check on a handle whose device properties edit has changed. Such a handle stands
+    // in for one created on another GPU: it no longer matches what device 0 reports.
+    auto onProps = [](const auto& edit, const auto& check) {
+        hipblasLtHandle_t propsHandle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&propsHandle), HIPBLAS_STATUS_SUCCESS);
+        edit(((rocblaslt_handle)propsHandle)->properties);
+        check((rocblaslt_handle)propsHandle);
+        EXPECT_EQ(hipblasLtDestroy(propsHandle), HIPBLAS_STATUS_SUCCESS);
+    };
+    auto onArch = [&](const char* arch, const auto& check) {
+        onProps(
+            [&](hipDeviceProp_t& props) {
+                strncpy(props.gcnArchName, arch, sizeof(props.gcnArchName));
+            },
+            check);
+    };
+    auto countFor = [&](rocblaslt_handle archHandle, const RocblasltContractionProblem& prob) {
+        int count = -1;
+        EXPECT_EQ(getRocRollerBestSolutions(
+                      archHandle, prob, 1, &rocroller_result, max_workspace_size, &count),
+                  rocblaslt_status_success);
+        return count;
+    };
+
     // A device without block scaling, or one rocRoller does not know, gets no block-scaled
     // rocRoller kernels rather than an exception.
     RocblasltContractionProblem blockScaled = tiled;
@@ -4287,21 +4393,64 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
     for(const char* arch : {"gfx942", "gfx1100"})
     {
         SCOPED_TRACE(arch);
-        hipblasLtHandle_t archHandle;
-        CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&archHandle));
-        auto& archName = ((rocblaslt_handle)archHandle)->properties.gcnArchName;
-        strncpy(archName, arch, sizeof(archName));
-        int count = -1;
-        EXPECT_EQ(getRocRollerBestSolutions((rocblaslt_handle)archHandle,
-                                            blockScaled,
-                                            1,
-                                            &rocroller_result,
-                                            max_workspace_size,
-                                            &count),
-                  rocblaslt_status_success);
-        EXPECT_EQ(count, 0);
-        CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(archHandle));
+        onArch(arch, [&](rocblaslt_handle h) { EXPECT_EQ(countFor(h, blockScaled), 0); });
     }
+
+    // Nor does a device origami has no hardware constants for, for any problem: ranking asks
+    // origami for them, and origami throws. A Stream-K index, whose grid size also comes from
+    // origami, is refused there before a kernel is built.
+    const int streamKIndex = parametersToIndex({{64, 64, 64}, false, true});
+    for(const char* arch : {"gfx908", "gfx1103"})
+    {
+        SCOPED_TRACE(arch);
+        ASSERT_FALSE(origamiHasHardwareModel(arch));
+        onArch(arch, [&](rocblaslt_handle h) {
+            EXPECT_EQ(countFor(h, tiled), 0);
+            auto   streamK   = algo_with_index(streamKIndex);
+            size_t workspace = 0;
+            EXPECT_EQ(isRocRollerSolutionSupported(h, tiled, &streamK, &workspace),
+                      rocblaslt_status_invalid_value);
+        });
+    }
+
+    // Ranking and a Stream-K kernel's grid size model the handle's device, not device 0.
+    auto rankFor = [](rocblaslt_handle h, const RocblasltContractionProblem& prob) {
+        std::vector<int> indices;
+        for(const auto& params :
+            chooseSolutionIndexParameters(genKernelType(prob), prob, -1, h->device, h->properties))
+            indices.push_back(parametersToIndex(params));
+        return indices;
+    };
+    // 1024 output tiles of 64x64, so a 4-CU grid stays far below the tile count. On the
+    // 256x256 problem (16 tiles), gfx950 sized the same workspace for 4 CUs as for all of them.
+    RocblasltContractionProblem streamKProblem = tiled;
+    streamKProblem.m = streamKProblem.n = 2048;
+    streamKProblem.col_stride_c = streamKProblem.col_stride_d = streamKProblem.col_stride_e = 2048;
+    auto streamKWorkspace = [&](rocblaslt_handle h) {
+        auto   streamK   = algo_with_index(streamKIndex);
+        size_t workspace = 0;
+        EXPECT_EQ(isRocRollerSolutionSupported(h, streamKProblem, &streamK, &workspace),
+                  rocblaslt_status_success);
+        return workspace;
+    };
+    RocblasltContractionProblem large = tiled;
+    large.m = large.n = large.k = 8192;
+    large.col_stride_a = large.col_stride_b = large.col_stride_c = large.col_stride_d
+        = large.col_stride_e                                     = 8192;
+
+    const std::vector<int> deviceRanking   = rankFor(roc_handle, large);
+    const size_t           deviceWorkspace = streamKWorkspace(roc_handle);
+    ASSERT_FALSE(deviceRanking.empty());
+
+    // A handle origami has no model for ranks nothing, though device 0 has a model.
+    onArch("gfx1103", [&](rocblaslt_handle h) { EXPECT_TRUE(rankFor(h, large).empty()); });
+
+    // A handle with far fewer compute units than device 0 ranks and sizes Stream-K for them.
+    onProps([](hipDeviceProp_t& props) { props.multiProcessorCount = 4; },
+            [&](rocblaslt_handle h) {
+                EXPECT_NE(rankFor(h, large), deviceRanking);
+                EXPECT_NE(streamKWorkspace(h), deviceWorkspace);
+            });
 
     // Free GPU memory allocations
     CHECK_HIP_ERROR(hipFree(A));
@@ -4325,22 +4474,20 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
 // public drain API, and the happy-path NaN detection round-trip.
 inline void testing_aux_check_numerics_func(const Arguments& arg)
 {
-    // setenv/unsetenv are not thread-safe; serialize the body so concurrent
-    // RUN_TEST_ON_THREADS_STREAMS threads can't interleave env mutations with
-    // hipblasLtCreate() reads of those vars.
+    // One worker must finish creating its handle before another changes the process environment.
     static std::mutex           env_mutex;
     std::lock_guard<std::mutex> env_lock(env_mutex);
 
     auto reset_env = []() {
-        unsetenv("HIPBLASLT_CHECK_NUMERICS");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM");
-        unsetenv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL");
     };
     auto with_env = [](std::initializer_list<std::pair<const char*, const char*>> env,
                        auto                                                       inspect) {
         for(auto& kv : env)
-            setenv(kv.first, kv.second, 1);
+            hipblaslt_clients::setEnv(kv.first, kv.second, 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         inspect((rocblaslt_handle)h);
@@ -4369,7 +4516,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // HIPBLASLT_CHECK_NUMERICS string/numeric forms.
     auto check_mode = [&](const char* val, hipblaslt_check_numerics_mode expected) {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", val, 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", val, 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         ASSERT_TRUE(((rocblaslt_handle)h)->check_numerics == expected);
@@ -4413,7 +4560,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
 
     // Happy path: enable scanning, write NaN, scan_D, drain returns call_id 1.
     reset_env();
-    setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+    hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
     {
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
@@ -4455,7 +4602,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     auto scan_one_with_nan
         = [&reset_env](hipDataType dt, const void* host_buf, size_t elem_size, uint32_t expected_drain) {
               reset_env();
-              setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+              hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
               hipblasLtHandle_t h = nullptr;
               EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
               rocblaslt_handle  rh = (rocblaslt_handle)h;
@@ -4525,7 +4672,7 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // and must return success without touching the flag.
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle  rh = (rocblaslt_handle)h;
@@ -4553,8 +4700,8 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // the device flag).
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST", "1", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
@@ -4596,8 +4743,8 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // so drain returns 3.
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY", "3", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_EVERY", "3", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;
@@ -4631,9 +4778,9 @@ inline void testing_aux_check_numerics_func(const Arguments& arg)
     // in-window call).
     {
         reset_env();
-        setenv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM", "3", 1);
-        setenv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL", "4", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_FROM", "3", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL", "4", 1);
         hipblasLtHandle_t h = nullptr;
         EXPECT_HIPBLAS_STATUS(hipblasLtCreate(&h), HIPBLAS_STATUS_SUCCESS);
         rocblaslt_handle rh = (rocblaslt_handle)h;

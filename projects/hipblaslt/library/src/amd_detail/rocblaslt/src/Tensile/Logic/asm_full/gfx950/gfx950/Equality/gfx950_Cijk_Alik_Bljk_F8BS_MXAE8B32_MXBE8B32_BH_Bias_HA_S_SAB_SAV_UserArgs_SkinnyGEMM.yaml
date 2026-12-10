@@ -285,6 +285,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0uZr0wolVCiF
   KernelNameMin: gemm_BM16_TN1_LANES_K64_WAVES2_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1
   SolutionNameMin: gemm_BM16_TN1_LANES_K64_WAVES2_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1
   AssertAnySizeLessThan: {0: 5, 1: 5}
@@ -380,6 +381,7 @@ Solutions:
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 0
 - SolutionIndex: 1
+  SolutionUID: 0uZr0wolQIMm
   KernelNameMin: gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF3_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1
   SolutionNameMin: gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF3_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1
   AssertAnySizeLessThan: {0: 5, 1: 5}
@@ -475,6 +477,7 @@ Solutions:
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 0
 - SolutionIndex: 2
+  SolutionUID: 0uZr0wolERlh
   KernelNameMin: gemm_BM1_TN1_LANES_K16_WAVES1_UP_ITERS0_PF2_GROUP1_NUM_XCDS1_GRID_3D1_USE_BETA1
   SolutionNameMin: gemm_BM1_TN1_LANES_K16_WAVES1_UP_ITERS0_PF2_GROUP1_NUM_XCDS1_GRID_3D1_USE_BETA1
   AssertMXScalesPreSwizzled: true
@@ -569,6 +572,7 @@ Solutions:
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 0
 - SolutionIndex: 3
+  SolutionUID: 0uZr0wol7BuL
   KernelNameMin: gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1
   SolutionNameMin: gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP1_NUM_XCDS8_GRID_3D0_USE_BETA1_MFMA1_LDS1
   AssertAnySizeLessThan: {0: 5, 1: 5}
@@ -664,6 +668,7 @@ Solutions:
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 0
 - SolutionIndex: 4
+  SolutionUID: 0uZr0wonDcPd
   KernelNameMin: gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1
   SolutionNameMin: gemm_BM16_TN2_LANES_K64_WAVES1_UP_ITERS0_PF4_GROUP8_NUM_XCDS1_GRID_3D0_USE_BETA1_MFMA1_LDS1
   AssertAnySizeLessThan: {0: 5, 1: 5}
