@@ -446,8 +446,8 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
             # it is refused until one does.
             if self.kv_storage_dtype is not None:
                 raise ValueError(
-                    "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV "
-                    "(no numeric test covers the pair)"
+                    "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with "
+                    "fp8 KV (no numeric test covers the pair)"
                 )
         if self.kv_storage_dtype == "fp8e4m3":
             # First-cut fp8 KV lands on the default-grid, aligned contiguous builder.
