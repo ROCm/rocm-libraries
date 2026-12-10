@@ -505,6 +505,15 @@ class NumBuilder:
     def shl(self, a, b):
         return _i32(int(a) << (int(b) & 31))
 
+    def land(self, a, b):
+        return _i32(int(a) & int(b))
+
+    def sub(self, a, b):
+        return _i32(int(a) - int(b))
+
+    def smin(self, a, b):
+        return min(_i32(int(a)), _i32(int(b)))
+
 
 def access_width(tile_desc, tensor, lds_swizzle):
     """The vector width the LDS verbs choose for this access (drives the per-access dword count):

@@ -248,5 +248,11 @@
   "fastmath.Exp2",
   "fastmath.Exp2.<field>mode",
   "reduce.WaveAll"
+ ],
+ "F12": [
+  "copy.MmaOperandReader.graph",
+  "grid.BlockMap.graph",
+  "grid.HeadTileMap.graph",
+  "lds_tile.LdsTile.graph"
  ]
 }

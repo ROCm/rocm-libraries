@@ -929,6 +929,7 @@ The test fails on each change. To accept a change:
 | `InstrClass.TRANS` | `scheduling` | transcendental class of `sched_group_barrier` |
 | `Exp2` | `fastmath` | exp2 instruction choice, split out of `OnlineSoftmax` (F11) |
 | `WaveAll` | `reduce` | wave-wide vote, split out of `OnlineSoftmax` (F11) |
+| `LdsTile.graph`, `MmaOperandReader.graph`, `BlockMap.graph`, `HeadTileMap.graph` | `lds_tile`, `copy`, `grid` | coordinate graph of the address map: the specification the emitted index is tested against (F12) |
 
 The complete list of names is in `tests/helpers/tiling/atom_api_additions.json` (key `F8`).
 

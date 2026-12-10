@@ -204,6 +204,50 @@ class LdsTile:
             elem = b.xor(elem, b.shl(f, b.const_i32(_log2(e))) if e > 1 else f)
         return b.add(b.mul(row, b.const_i32(self.pitch)), elem)
 
+    def graph(self, rows: Optional[int] = None):
+        """The coordinate graph of the tile: `(row, chunk) -> elem` for the chunk swizzle, or
+        `(row, col) -> elem` for a `row_xor` tile (F12). `elem` is the element index that `index`
+        (or `row * pitch + column`) emits. `rows` (default: the tile rows) must be a multiple of the
+        swizzle period.
+
+        The graph is the specification: `test_f12_atom_graphs.py` checks the emitted index against
+        `graph.evaluate` on every coordinate.
+        """
+        from .tensor_transforms import (
+            chain_graphs,
+            embed,
+            inputs,
+            make_transform_graph,
+            outputs,
+            unmerge,
+            xor,
+        )
+
+        rows = self.rows if rows is None else rows
+        if self.row_xor is None:
+            place = make_transform_graph(
+                inputs(r=rows, c=self.swizzle.chunks),
+                embed(("r", "c"), "elem", (self.pitch, self.chunk_elems)),
+                outputs("elem"),
+            )
+            return chain_graphs(self.swizzle.graph(rows), place)
+        rx, cols = self.row_xor, self.cols
+        period = rx.mask + 1
+        if cols & (cols - 1) or (rx.mask << rx.left) >= cols:
+            raise ValueError(
+                f"graph: the xor node masks the column with cols - 1; {rx} needs a power-of-two "
+                f"column count above mask << left, got {cols} columns"
+            )
+        if rows % period:
+            raise ValueError(f"graph: {rows} rows are not a multiple of {period}")
+        steps = [
+            unmerge("row", ("row_hi", "row_m"), (rows // period, period)),
+            embed(("row_m",), "sel", (1 << rx.left,)),
+            xor(("sel", "col"), ("sel_x", "col_x")),
+            embed(("row", "col_x"), "elem", (self.pitch, 1)),
+        ]
+        return make_transform_graph(inputs(row=rows, col=cols), *steps, outputs("elem"))
+
     def _chunk_form(self) -> None:
         if self.row_xor is not None:
             raise ValueError(

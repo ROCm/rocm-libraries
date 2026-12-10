@@ -548,6 +548,32 @@ class MmaOperandReader:
             for part in range(self.parts)
         ]
 
+    def graph(self):
+        """The lane map as a coordinate graph: `(lane, part) -> elem`, the element index that
+        `lane_offsets` emits for part `part` (F12). Lane `l` reads row `l % atom_rows` and chunk
+        `l // atom_rows + groups * part` of the tile graph (`LdsTile.graph` over `atom_rows` rows).
+        Refused with a `row_perm`: the permutation is a function, not a graph."""
+        from .tensor_transforms import (
+            chain_graphs,
+            inputs,
+            make_transform_graph,
+            merge,
+            outputs,
+            unmerge,
+        )
+
+        if self.row_perm is not None:
+            raise ValueError(
+                "graph: row_perm is a Python function; the graph has no node for it"
+            )
+        lanes = make_transform_graph(
+            inputs(lane=self.wave, part=self.parts),
+            unmerge("lane", ("g", "r"), (self.groups, self.atom_rows)),
+            merge(("part", "g"), "chunk", (self.parts, self.groups)),
+            outputs("r", "chunk"),
+        )
+        return chain_graphs(lanes, self.tile.graph(self.atom_rows))
+
     def base(self, b: Any, lane_offset: Any, row: Any, lds_base: int = 0) -> Any:
         """Add the first row `row` (an IR value, a multiple of the swizzle period) and the element
         offset `lds_base` of the tile in the LDS buffer to a lane offset. `lds_base` goes into the

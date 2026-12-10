@@ -92,6 +92,45 @@ class BlockMap:
         within = pid % width
         return first_m + within % group_rows, within // group_rows
 
+    def graph(self):
+        """The tile order as a coordinate graph: `(block_y, block_x) -> (tile_m, tile_n)` (F12).
+
+        Needs full groups (`tiles_m % group_m == 0`): the last group of a ragged grid has fewer rows,
+        and its `mod` by a variable row count has no node kind. `graph_bijective` on the result
+        proves that the order is a permutation of the tiles."""
+        from .tensor_transforms import (
+            inputs,
+            make_transform_graph,
+            merge,
+            outputs,
+            unmerge,
+        )
+
+        decl = inputs(block_y=self.tiles_m, block_x=self.tiles_n)
+        if not self.group_m:
+            return make_transform_graph(decl, outputs("block_y", "block_x"))
+        if self.tiles_m % self.group_m:
+            raise ValueError(
+                f"graph: {self.tiles_m} tile rows are not whole groups of {self.group_m}"
+            )
+        steps = [merge(("block_y", "block_x"), "pid", (self.tiles_m, self.tiles_n))]
+        pid = "pid"
+        if self.xcd_remap:
+            xcds = self.device.xcd_count
+            per = self.total // xcds
+            steps += [
+                unmerge("pid", ("pid_q", "pid_x"), (per, xcds)),
+                merge(("pid_x", "pid_q"), "pid_r", (xcds, per)),
+            ]
+            pid = "pid_r"
+        groups = self.tiles_m // self.group_m
+        steps += [
+            unmerge(pid, ("group", "within"), (groups, self.group_m * self.tiles_n)),
+            unmerge("within", ("tile_n", "row"), (self.tiles_n, self.group_m)),
+            merge(("group", "row"), "tile_m", (groups, self.group_m)),
+        ]
+        return make_transform_graph(decl, *steps, outputs("tile_m", "tile_n"))
+
     # -- IR side ----------------------------------------------------------------------------------
     def emit(self, b: Any) -> Tuple[Any, Any]:
         """IR values `(tile_m index, tile_n index)` of this workgroup."""
@@ -212,6 +251,33 @@ class HeadTileMap:
         head = (y % self.heads_kv) * self.gqa + y // self.heads_kv
         block = self.blocks - 1 - z if self.reverse else z
         return block, head, x
+
+    def graph(self):
+        """The decode as a coordinate graph: block ids `(x, y, z)` -> `(block, head, batch)` (F12).
+        Refused with `reverse`: `blocks - 1 - z` needs a negative coefficient, which no node kind
+        has."""
+        from .tensor_transforms import (
+            inputs,
+            make_transform_graph,
+            merge,
+            outputs,
+            unmerge,
+        )
+
+        if self.reverse:
+            raise ValueError(
+                "graph: reverse needs a negative coefficient; no node kind has one"
+            )
+        x, y, z = self.grid()
+        decl = inputs(x=x, y=y, z=z)
+        if self.order == "qb_minor":
+            return make_transform_graph(decl, outputs("x", "y", "z"))
+        return make_transform_graph(
+            decl,
+            unmerge("y", ("y_q", "y_kv"), (self.gqa, self.heads_kv)),
+            merge(("y_kv", "y_q"), "head", (self.heads_kv, self.gqa)),
+            outputs("z", "head", "x"),
+        )
 
     def emit(self, b: Any, runtime: Optional[dict] = None) -> Tuple[Any, Any, Any]:
         """`(block, head, batch)` as IR values from the block ids.
