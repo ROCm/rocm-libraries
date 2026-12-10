@@ -49,6 +49,24 @@
 #  35  fp16, stride 2 pack_groups 2, 1x4 waves, 2x4 tiles, prefetch + iterative-ilp
 #  36  bf16, stride 2 pack_groups 4, 1x2 waves, 2x4 tiles
 #  37  fp16, stride 2 pack_groups 8, 1x4 waves, 2x3 tiles
+#  register-staged path (gfx12 RDNA: no TDM, 16x16x16 WMMA, ck 16):
+#  38  bf16, 1x8 waves of 4x4 tiles, one LDS slot, the epilogue in two passes
+#  39  fp16, 1x8 waves of 2x4 tiles, two LDS slots
+#  40  bf16, four images of 8-wide tiles, two slots
+#  41  bf16, stride 2 (4 phases), two images of 8-wide 2x2 tiles
+#  42  fp16, 2x2 stride 2 PAD 0, 1x7 waves, tile_w 14
+#  43  bf16, dilation 2x2 PAD 2, 32-wide 4x4 tiles, one slot
+#  44  bf16, pack_groups 4 (cpg = kpg = 8, 8 groups), ck 32, one slot
+#  45  fp16, 1x7 waves of 4x2 tiles, tile_w 28, prefetch + iterative-ilp
+#  46  bf16, gfx12-generic, 3x3 PAD 0, 2x4 waves
+#  47  fp16, gfx1200, 1x4 waves of 2x2 tiles, 8-wide tiles
+#  rejected by both engines:
+#  48  gfx1201, 3 stages
+#  49  gfx1201, split_barrier
+#  50  gfx1201, 1x4 waves of 8x4 tiles (accumulators, fragments and staged
+#      loads exceed the VGPR budget)
+#  51  gfx11-generic (no TDM and no register-staged layout)
+#  52  gfx1250, ck 16
 from dataclasses import replace
 
 from _emit_common import run_emit
@@ -513,10 +531,69 @@ def _spec(idx: int):
             ),
             "gfx1250",
         ),
+        **_rdna_cfgs(),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
     return cfgs[idx]
+
+
+def _rdna_cfgs():
+    """Configs 38..52: the register-staged path (gfx12 RDNA)."""
+    S = DirectDgradWmmaSpec
+
+    def k(wc, wp, tc, tp, tw, tn, ck, st, **kw):
+        return dict(
+            waves_c=wc,
+            waves_p=wp,
+            tiles_c=tc,
+            tiles_p=tp,
+            tile_w=tw,
+            tile_n=tn,
+            ck=ck,
+            stages=st,
+            **kw,
+        )
+
+    pf = dict(prefetch=True, sched="iterative-ilp")
+    return {
+        38: (S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx1201"),
+        39: (S(problem=_p(dtype="fp16"), **k(1, 8, 2, 4, 16, 1, 16, 2)), "gfx1201"),
+        40: (S(problem=_p(), **k(1, 8, 2, 2, 8, 4, 16, 2)), "gfx1201"),
+        41: (S(problem=_p(stride=2), **k(1, 8, 2, 2, 8, 2, 16, 2)), "gfx1201"),
+        42: (
+            S(
+                problem=_p(KH=2, PAD=0, stride=2, dtype="fp16"),
+                **k(1, 7, 2, 2, 14, 1, 16, 2),
+            ),
+            "gfx1201",
+        ),
+        43: (
+            S(problem=_p(PAD=2, dil_h=2, dil_w=2), **k(1, 8, 4, 4, 32, 1, 16, 1)),
+            "gfx1201",
+        ),
+        44: (
+            S(
+                problem=_p(groups=8, cpg=8, kpg=8),
+                **k(1, 8, 2, 2, 16, 2, 32, 1, pack_groups=4),
+            ),
+            "gfx1201",
+        ),
+        45: (
+            S(problem=_p(dtype="fp16"), **k(1, 7, 4, 2, 28, 1, 16, 1, **pf)),
+            "gfx1201",
+        ),
+        46: (S(problem=_p(PAD=0), **k(2, 4, 2, 4, 16, 1, 16, 2)), "gfx12-generic"),
+        47: (S(problem=_p(dtype="fp16"), **k(1, 4, 2, 2, 8, 1, 16, 2)), "gfx1200"),
+        48: (S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 3)), "gfx1201"),
+        49: (
+            S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 2, split_barrier=True)),
+            "gfx1201",
+        ),
+        50: (S(problem=_p(), **k(1, 4, 8, 4, 16, 1, 16, 1)), "gfx1201"),
+        51: (S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx11-generic"),
+        52: (S(problem=_p(), **k(1, 8, 4, 4, 16, 1, 16, 1)), "gfx1250"),
+    }
 
 
 def main() -> int:

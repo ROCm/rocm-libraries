@@ -4056,6 +4056,66 @@ def cases():
             build_direct_dgrad_wmma_case(_dtype, **_over),
         )
 
+    # The register-staged path (gfx12 RDNA: no TDM, register-staged dY and
+    # transposed weight chunks, the 16x16x16 WMMA), so every flavor lowers it.
+    def build_direct_dgrad_wmma_rdna_case(prob_kw, **spec_kw):
+        def _build():
+            from kernels.common.conv_direct_dgrad_wmma import (
+                DirectDgradWmmaSpec,
+                build_direct_dgrad_wmma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            shape = dict(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=64,
+                kpg=96,
+                KH=3,
+                KW=3,
+                PAD=1,
+                stride=1,
+                dtype="bf16",
+            )
+            shape.update(prob_kw)
+            return build_direct_dgrad_wmma(
+                DirectDgradWmmaSpec(problem=DirectConvProblem(**shape), **spec_kw),
+                arch="gfx1201",
+            )
+
+        return _build
+
+    _rdna = dict(waves_c=1, waves_p=8, ck=16)
+    for _case_id, _prob, _over in (
+        ("bf16_w1x8_t4x4_st1", {}, dict(_rdna, tiles_c=4, tiles_p=4, stages=1)),
+        (
+            "fp16_s2_tn2_tw8",
+            dict(stride=2, dtype="fp16"),
+            dict(_rdna, tiles_c=2, tiles_p=2, tile_w=8, tile_n=2),
+        ),
+        (
+            "bf16_pack4",
+            dict(groups=8, cpg=8, kpg=8),
+            dict(
+                _rdna,
+                tiles_c=2,
+                tiles_p=2,
+                tile_n=2,
+                ck=32,
+                stages=1,
+                pack_groups=4,
+            ),
+        ),
+    ):
+        add(
+            "conv_direct_dgrad_wmma",
+            f"conv_direct_dgrad_wmma/gfx1201/{_case_id}",
+            "gfx1201",
+            build_direct_dgrad_wmma_rdna_case(_prob, **_over),
+        )
+
     # --- conv_direct_dgrad_pp_mfma: LDS-DMA ping-pong MFMA dgrad (gfx950) ---
     # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,
     # per-buffer LDS alias scopes, in-kernel transposed weights read with

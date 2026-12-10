@@ -96,3 +96,27 @@ void rocke_rdna_stage_acc(rocke_ir_builder_t* b,
     rocke_value_t* idx[2] = {c0, off};
     rocke_b_smem_store_vN(b, smem, idx, 2, val, 8);
 }
+
+void rocke_rdna_transpose8(rocke_ir_builder_t* b,
+                           rocke_value_t* const rows[8],
+                           const rocke_type_t* elem,
+                           rocke_value_t* out[8])
+{
+    rocke_value_t* w[8][4];
+    rocke_value_t* words[8];
+    for(int r = 0; r < 8; ++r)
+        words[r] = rocke_b_vec_bitcast(b, rows[r], rocke_vector_type(b, rocke_i32(), 4));
+    for(int r = 0; r < 8; ++r)
+        for(int d = 0; d < 4; ++d)
+            w[r][d] = rocke_b_vec_extract(b, words[r], d);
+    for(int j = 0; j < 8; ++j)
+    {
+        const int d = j / 2;
+        const int64_t sel = (j % 2) ? 0x07060302 : 0x05040100;
+        rocke_value_t* dw[4];
+        for(int e = 0; e < 4; ++e)
+            dw[e] = rocke_b_byte_perm(b, w[2 * e + 1][d], w[2 * e][d], sel);
+        rocke_value_t* packed = rocke_b_vec_pack(b, dw, 4, rocke_i32());
+        out[j] = rocke_b_vec_bitcast(b, packed, rocke_vector_type(b, elem, 8));
+    }
+}

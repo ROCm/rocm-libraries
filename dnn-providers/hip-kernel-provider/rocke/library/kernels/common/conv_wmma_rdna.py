@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 """The 16x16x16 WMMA atom and register-staged LDS accesses of the wave32
-WMMA direct forward convolutions on RDNA.
+WMMA direct convolutions (forward and data gradient) on RDNA.
 
 The direct WMMA kernels were written for gfx1250: TDM moves every operand
 tile into LDS and every K step is one 16x16x32 WMMA. RDNA has neither. There
@@ -25,17 +25,21 @@ accumulator holds column ``l % 16`` of the 16x16 tile and its row ``i`` is
 (gfx11 RDNA, whose lane halves repeat K and interleave the accumulator rows)
 keeps refusing the register-staged path.
 
+A weight block read along the wrong axis is transposed in registers
+(:func:`transpose8`) before it is stored, so every fragment read stays one
+16-byte LDS read.
+
 The C++ engine mirrors this module in
-``library/cpp/instances/common/conv_fwd_wmma_gate.cpp``
-(``rocke_rdna_wmma_*``).
+``library/cpp/instances/common/conv_wmma_rdna.cpp`` (``rocke_rdna_*``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rocke.core.arch import ArchTarget
-from rocke.core.ir import IRBuilder, Type, Value
+from rocke.core.ir import I32, IRBuilder, Type, Value, VectorType
 
 __all__ = [
     "OOB_VOFF",
@@ -47,6 +51,7 @@ __all__ = [
     "rdna_wmma_reason",
     "read_frag",
     "stage_acc",
+    "transpose8",
 ]
 
 # Byte offset of a masked lane's buffer access: past any tensor the validators
@@ -122,3 +127,17 @@ def stage_acc(
     ``8 * lhalf .. + 7`` are contiguous, one 16-byte store."""
     col = b.add(col0, b.mul(lhalf, b.const_i32(8)))
     b.smem_store_vN(smem, [c0, b.add(row_base, col)], val, n=8)
+
+
+def transpose8(b: IRBuilder, rows: Sequence[Value], elem: Type) -> list[Value]:
+    """Transpose eight ``<8 x elem>`` (2-byte) rows: output ``j`` is element
+    ``j`` of every row. 32 ``v_perm_b32``: dword ``e`` of output ``j`` pairs
+    element ``j`` of rows ``2e`` and ``2e + 1``."""
+    words = [b.vec_bitcast(r, VectorType(I32, 4)) for r in rows]
+    w = [[b.vec_extract(x, d) for d in range(4)] for x in words]
+    out = []
+    for j in range(8):
+        d, sel = j // 2, (0x07060302 if j % 2 else 0x05040100)
+        dw = [b.byte_perm(w[2 * e + 1][d], w[2 * e][d], sel) for e in range(4)]
+        out.append(b.vec_bitcast(b.vec_pack(dw, I32), VectorType(elem, 8)))
+    return out
