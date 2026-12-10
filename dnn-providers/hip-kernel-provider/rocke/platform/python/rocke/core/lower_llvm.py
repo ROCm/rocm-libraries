@@ -7878,6 +7878,7 @@ def lower_kernel_to_llvm(
         kernel,
         llvm_flavor=llvm_flavor,
         arch=arch,
+        backend=backend,
         python_lower=_lower_kernel_to_llvm_python,
         backend=backend,
     )
