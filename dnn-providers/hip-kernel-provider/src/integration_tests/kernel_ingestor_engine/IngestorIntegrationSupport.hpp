@@ -346,11 +346,12 @@ inline bool carriesKey(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kern
     });
 }
 
-// The id of the one kernel engine serves that carries key, as the selection line spells it.
-// Records a failure naming key and the number of kernels carrying it, and returns nullopt,
-// when that is not exactly one.
-inline std::optional<std::string> onlyServedKernelCarrying(const ServedEngine& engine,
-                                                           const MetadataKey& key)
+// The id of the one kernel engine serves that carries accepts, as the selection line spells
+// it. Records a failure naming what (the fields carries matches) and the number of kernels it
+// accepts, and returns nullopt, when that is not exactly one.
+template <typename Carries>
+std::optional<std::string>
+    onlyServedKernelMatching(const ServedEngine& engine, Carries carries, const std::string& what)
 {
     if(hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR").empty())
     {
@@ -360,23 +361,35 @@ inline std::optional<std::string> onlyServedKernelCarrying(const ServedEngine& e
     }
 
     std::vector<std::string> ids;
-    forEachServedKernel(engine,
-                        [&key, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-                            if(carriesKey(kernel, key))
-                            {
-                                ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
-                            }
-                        });
+    forEachServedKernel(
+        engine, [&carries, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            if(carries(kernel))
+            {
+                ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
+            }
+        });
 
     if(ids.size() != 1)
     {
         ADD_FAILURE() << ids.size() << " " << engine.name << " kernel(s) for " << engine.arch
-                      << " carry " << describeKey(key) << " under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
+                      << " carry " << what << " under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
                       << hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR")
                       << "'; exactly one must";
         return std::nullopt;
     }
     return ids.front();
+}
+
+// The id of the one kernel engine serves that carries key (onlyServedKernelMatching).
+inline std::optional<std::string> onlyServedKernelCarrying(const ServedEngine& engine,
+                                                           const MetadataKey& key)
+{
+    return onlyServedKernelMatching(
+        engine,
+        [&key](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            return carriesKey(kernel, key);
+        },
+        describeKey(key));
 }
 
 // Whether knobs advertise value for the integer knob knobId.

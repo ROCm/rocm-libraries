@@ -683,40 +683,6 @@ bool carriesKeyAndBias(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kern
     return detail::carriesKey(kernel, key) && carriedBias(kernel) == bias;
 }
 
-/// The id of the one kernel this engine serves that carries @p key and the use_additive_bias
-/// @p bias, as the selection line spells it, or nullopt (with a recorded failure) when that
-/// is not exactly one. detail::onlyServedKernelCarrying with a bias a record may omit.
-std::optional<std::string> onlyServedKernelCarryingBias(const detail::MetadataKey& key,
-                                                        int64_t bias)
-{
-    const auto runtimeDir = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    if(runtimeDir.empty())
-    {
-        ADD_FAILURE() << "HIPDNN_DESCRIPTOR_RUNTIME_DIR is not set, so there are no production "
-                         "descriptors to read the expected kernel id from";
-        return std::nullopt;
-    }
-
-    std::vector<std::string> ids;
-    detail::forEachServedKernel(
-        ENGINE, [&key, bias, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-            if(carriesKeyAndBias(kernel, key, bias))
-            {
-                ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
-            }
-        });
-
-    if(ids.size() != 1)
-    {
-        ADD_FAILURE() << ids.size() << " " << ENGINE.name << " kernel(s) for " << ENGINE.arch
-                      << " carry " << detail::describeKey(key) << " and use_additive_bias=" << bias
-                      << " under HIPDNN_DESCRIPTOR_RUNTIME_DIR='" << runtimeDir
-                      << "'; exactly one must";
-        return std::nullopt;
-    }
-    return ids.front();
-}
-
 /// The id of the one kernel this engine's gfx942 packs carry for @p shape's semantic fields
 /// (its bias included), @p tile, @p grid and, when given, @p levers, as the selection line
 /// spells it, or nullopt (with a recorded failure) when that is not exactly one. A bias cell
@@ -755,7 +721,13 @@ std::optional<std::string> expectedKernelId(const GraphShape& shape,
                        {"use_exp2_fast", levers->useExp2Fast},
                    });
     }
-    return onlyServedKernelCarryingBias(key, catalogBias(shape));
+    const int64_t bias = catalogBias(shape);
+    return detail::onlyServedKernelMatching(
+        ENGINE,
+        [&key, bias](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            return carriesKeyAndBias(kernel, key, bias);
+        },
+        detail::describeKey(key) + " and use_additive_bias=" + std::to_string(bias));
 }
 
 /// The metadata fields a kernel serving @p shape must carry, whatever its tile, grid and levers.
