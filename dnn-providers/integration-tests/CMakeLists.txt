@@ -479,14 +479,18 @@ if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
         hipdnn_add_model_runner_test(OP _selftest TIER ${_mr_tier})
     endforeach()
     # The settings_stepwise_near_base generator gives fewer cases than the full tier asks for.
-    # The run reports the shortfall, lists the pins and exits 0.
-    foreach(_mr_check exit_code reported pin_listed)
+    # The generated run reports the shortfall and exits 0; the pins run lists the pin.
+    foreach(_mr_check exit_code reported)
         set(_mr_name hipdnn_model_runner_selftest_shortfall_${_mr_check}_full)
         add_test(NAME ${_mr_name}
-            COMMAND hipdnn_model_runner_tests --op _selftest --tier full
+            COMMAND hipdnn_model_runner_tests --op _selftest --tier full --cases generated
                     --generator settings_stepwise_near_base --list)
         _hipdnn_model_runner_label_test(${_mr_name} "model_runner;_selftest" _mr_labels)
     endforeach()
+    add_test(NAME hipdnn_model_runner_selftest_shortfall_pin_listed_full
+        COMMAND hipdnn_model_runner_tests --op _selftest --tier full --cases pins --list)
+    _hipdnn_model_runner_label_test(
+        hipdnn_model_runner_selftest_shortfall_pin_listed_full "model_runner;_selftest" _mr_labels)
     set_tests_properties(hipdnn_model_runner_selftest_shortfall_reported_full PROPERTIES
         PASS_REGULAR_EXPRESSION "shortfall: generator settings_stepwise_near_base gives 49 cases")
     set_tests_properties(hipdnn_model_runner_selftest_shortfall_pin_listed_full PROPERTIES
@@ -503,7 +507,8 @@ if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
     # GPU_REF has a narrow_only pointwise envelope: --narrow narrows the run, and the verdict
     # uses no envelope.
     add_test(NAME hipdnn_model_runner_pointwise_GPU_REF_narrow_only
-        COMMAND hipdnn_model_runner_tests --op pointwise --tier quick --count 2 --engine GPU_REF
+        COMMAND hipdnn_model_runner_tests --op pointwise --tier quick --cases generated --count 2
+                --engine GPU_REF
                 --test-config "${CMAKE_CURRENT_SOURCE_DIR}/config/GPU_REF.toml" --oracle cpu
                 --narrow)
     set_tests_properties(hipdnn_model_runner_pointwise_GPU_REF_narrow_only PROPERTIES

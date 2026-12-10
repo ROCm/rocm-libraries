@@ -81,16 +81,19 @@ endfunction()
 #                               [INSTALL_SUBDIR <subdir>] [CONFIG_INSTALL_DIR <dir>]
 #                               [EXTRA_ARGS <arg>...]])
 #
-# Adds a CTest that runs `--op <op> --tier <tier> --increment --generator <generator>` (default
-# generator: settings_stepwise_near_base). Without ENGINE the test lists the cases (--list).
-# With ENGINE the test runs the cases against the engine. PLUGIN_TARGET gives --test-article,
-# TEST_CONFIG gives --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml
-# gives the tier labels. The other labels are model_runner, <op> and, with ENGINE, the engine name
-# with each character outside [A-Za-z0-9_.-] changed to '_'. The install-tree entry has the same
-# labels.
-# It goes to bin/<INSTALL_SUBDIR>/ (default hipdnn_integration_tests_ctest). The TOML is
-# installed next to it, or to CONFIG_INSTALL_DIR (relative to the install prefix) when given.
+# Adds two CTests. The generated test runs `--op <op> --tier <tier> --cases generated --generator
+# <generator>` (default generator: settings_stepwise_near_base); the pins test, named
+# hipdnn_model_runner_<op>[_<engine>]_pins_<tier>, runs `--op <op> --tier <tier> --cases pins`.
+# Each runs its whole tier. Without ENGINE the tests list the cases (--list). With ENGINE they
+# run the cases against the engine. PLUGIN_TARGET gives --test-article, TEST_CONFIG gives
+# --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml gives each test the
+# label of its tier, and only that one. The other labels are model_runner, <op>, the case kind
+# (generated or pins) and, with ENGINE, the engine name with each character outside [A-Za-z0-9_.-]
+# changed to '_'. The install-tree entries have the same labels.
+# They go to bin/<INSTALL_SUBDIR>/ (default hipdnn_integration_tests_ctest). The TOML is
+# installed next to them, or to CONFIG_INSTALL_DIR (relative to the install prefix) when given.
 # ~~~
+# cmake-lint: disable=R0915
 function(hipdnn_add_model_runner_test)
     cmake_parse_arguments(ARG ""
         "OP;TIER;GENERATOR;ENGINE;PLUGIN_TARGET;TEST_CONFIG;INSTALL_SUBDIR;CONFIG_INSTALL_DIR"
@@ -109,8 +112,8 @@ function(hipdnn_add_model_runner_test)
     set(_labels model_runner ${ARG_OP})
     string(REGEX REPLACE "^_" "" _op_name "${ARG_OP}")
 
-    set(_args --op ${ARG_OP} --tier ${ARG_TIER} --increment --generator ${ARG_GENERATOR})
-    set(_install_args ${_args})
+    set(_args "")
+    set(_install_args "")
     set(_install_dest "${CMAKE_INSTALL_BINDIR}/${ARG_INSTALL_SUBDIR}")
     set(_synthetic_root "/__hipdnn_install_root__")
     file(RELATIVE_PATH _install_bin "${_synthetic_root}/${_install_dest}"
@@ -118,7 +121,7 @@ function(hipdnn_add_model_runner_test)
     if(ARG_ENGINE)
         string(REGEX REPLACE "[^A-Za-z0-9_.-]" "_" _engine_label "${ARG_ENGINE}")
         list(APPEND _labels ${_engine_label})
-        set(_test_name "hipdnn_model_runner_${_op_name}_${_engine_label}_${ARG_TIER}")
+        set(_test_stem "hipdnn_model_runner_${_op_name}_${_engine_label}")
         list(APPEND _args --engine ${ARG_ENGINE})
         list(APPEND _install_args --engine ${ARG_ENGINE})
         if(ARG_PLUGIN_TARGET)
@@ -142,14 +145,28 @@ function(hipdnn_add_model_runner_test)
         list(APPEND _args ${ARG_EXTRA_ARGS})
         list(APPEND _install_args ${ARG_EXTRA_ARGS})
     else()
-        set(_test_name "hipdnn_model_runner_${_op_name}_${ARG_TIER}")
+        set(_test_stem "hipdnn_model_runner_${_op_name}")
         list(APPEND _args --list)
         list(APPEND _install_args --list)
     endif()
 
-    add_test(NAME ${_test_name} COMMAND hipdnn_model_runner_tests ${_args})
-    _hipdnn_model_runner_label_test(${_test_name} "${_labels}" _labels)
+    set(_kinds generated pins)
+    set(_common_args --op ${ARG_OP} --tier ${ARG_TIER})
+    foreach(_kind IN LISTS _kinds)
+        if(_kind STREQUAL "generated")
+            set(_test_name "${_test_stem}_${ARG_TIER}")
+            set(_kind_args --cases generated --generator ${ARG_GENERATOR})
+        else()
+            set(_test_name "${_test_stem}_pins_${ARG_TIER}")
+            set(_kind_args --cases pins)
+        endif()
+        set(_test_args ${_common_args} ${_kind_args} ${_args})
+        set(_test_install_args ${_common_args} ${_kind_args} ${_install_args})
 
-    _hipdnn_model_runner_stage_install("${_test_name}" "${_install_bin}" "${_install_args}"
-        "${_labels}" "${ARG_INSTALL_SUBDIR}")
+        add_test(NAME ${_test_name} COMMAND hipdnn_model_runner_tests ${_test_args})
+        _hipdnn_model_runner_label_test(${_test_name} "${_labels};${_kind}" _test_labels)
+
+        _hipdnn_model_runner_stage_install("${_test_name}" "${_install_bin}"
+            "${_test_install_args}" "${_test_labels}" "${ARG_INSTALL_SUBDIR}")
+    endforeach()
 endfunction()

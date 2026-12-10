@@ -18,7 +18,7 @@ so an edit to an installed file takes effect without a rebuild.
 | `model.graph-template.json` | The graph, with `${case....}` placeholders that the runner fills |
 | `fingerprint.txt` | The hash of `model.yaml`, `pins.yaml`, `model.graph-template.json`, the shape group file and the generator version, with carriage returns removed. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
-| `pins.yaml` | Optional. Hand-written cases that a tier always runs. A pin that is an exact case of a real model carries `real_model: true` (default `false`); see `--shapes` |
+| `pins.yaml` | Optional. Hand-written cases that `--cases pins` runs from their tier up. A pin that is an exact case of a real model carries `real_model: true` (default `false`); the runner reads the key, and `--shapes` does not act on pins |
 | `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
 
 `model.yaml` also holds `exclusions`: what the model declines to test, each entry with a category
@@ -48,11 +48,20 @@ These optional `model.yaml` keys are for the shapes generator:
 ## Running
 
 ```
-hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
+hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
     --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
     --report-dir <dir>
 ```
 
+- `--cases generated|pins` is required (except with `--fuzz`, which does not take it) and selects
+  the one kind of case that the run holds. There is no default and no value that runs both kinds,
+  so `--start`, `--count`, `--list` and the shards always count positions inside that one kind.
+  `generated` runs the cases of the generator. `pins` runs the pins of `pins.yaml`: the pins of
+  the tier and of the tiers below it, or with `--increment` only the pins of the tier itself;
+  position 0 is the first of them. With `--cases pins` the options `--generator`, `--shapes`,
+  `--max-changes` and `--narrow` are refused, because they act on generated cases only; the
+  benchmark (`--generator` without `--tier`) needs `--cases generated`. Each refusal stops the run
+  before any case runs and prints a line that names the refused option and `--cases`.
 - `--tier quick|standard|comprehensive|full` runs the cases of that tier. Each tier holds the
   cases of the tiers below it. `--increment` runs only the cases that the tier below does not hold.
 - `--generator settings_stepwise_near_base|shapes_at_base|random` selects the case
@@ -68,10 +77,10 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   limit. The next tier then starts at the next position and continues to its own count. The
   runner prints a `shortfall:` line for the tier. The end comes from the generator at run time,
   so every run of the same model and base ends the tier at the same position. `--increment`
-  starts at that position. In an `--increment` run, position 0 is that first case, and the pins
-  come after the tier's count.
+  starts at that position. In an `--increment` run, position 0 is that first case.
 - `shapes_at_base` has a seeded walk after its list. No tier holds walk cases. Walk positions
-  start at the full tier's count. Run them with `--tier full --start S --count N`. The seed
+  start at the full tier's count. Run them with `--cases generated --tier full --start S --count
+  N`. The seed
   selects the walk and breaks ties in the pair step. The walk is robustness fuzzing over the
   model's values, not production coverage.
 - With a `cost`, the settings generator leaves a case out of a position whose tier limit it
@@ -85,19 +94,19 @@ hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
   replaces the model's seed. In `settings_stepwise_near_base` the seed breaks ties in the pair
   step, so another seed gives another list that covers the same pairs. The runner prints the
   seed and its source on a `settings seed:` or `shapes seed:` line.
-- `--shapes all|real|synthetic` selects the real-model cases of a `--tier` run. The default is
-  `all`: every case, as without the option. `real` keeps only the real-model cases: with
-  `shapes_at_base`, the shape group step alone (no value step, no pair step, no walk), and the
-  pins with `real_model: true`. `synthetic` skips the shape group step of `shapes_at_base` and
-  drops the pins with `real_model: true`. The other generators have no real-model cases: `real`
-  gives them no generated case (the run reports a `shortfall:`) and only the real pins run;
+- `--shapes all|real|synthetic` selects the real-model cases of a `--cases generated --tier` run.
+  The default is `all`: every case, as without the option. `real` keeps only the real-model cases:
+  with `shapes_at_base`, the shape group step alone (no value step, no pair step, no walk).
+  `synthetic` skips the shape group step of `shapes_at_base`. The other generators have no
+  real-model cases: `real` gives them no generated case (the run reports a `shortfall:`);
   `synthetic` and `all` behave as without the option. The shape group step does not use the
   seed, so the `real` list is the same for every `--seed`. The tiers keep their cost limits and
   positions: `real` and `synthetic` lists end tiers early like any other shapes list. The steps
   of `shapes_at_base` skip the keys that an earlier step gave, so a `real` or `synthetic` list is
   not the `all` list cut down: a case that the group step skips in `all` (the value step gave it
   first) is in the `real` list, and the pair step may pick other cases when the group step does
-  not run. `--shapes` needs `--tier` and does not take `--fuzz`.
+  not run. `--shapes` needs `--cases generated` and `--tier`, and does not take `--fuzz`. It does
+  not act on pins: a pin runs whatever `real_model` says.
 - `--list` prints the cases and runs nothing. `--list-file <path>` writes them to a file.
 - `--start S --count N` runs N positions from position S.
 - `--engine GPU_REF` runs the GPU reference as the engine under test.
@@ -404,8 +413,15 @@ Then write the new fingerprint to `fingerprint.txt`. It covers the model, its pi
 
 ## CTest
 
-`cmake/ModelRunnerTests.cmake` defines `hipdnn_add_model_runner_test()`. Each call adds one
-tier increment. The labels are the tier labels, `model_runner`, the operation and the engine.
+`cmake/ModelRunnerTests.cmake` defines `hipdnn_add_model_runner_test()`. Each call adds two
+targets: a generated target (`--cases generated`, named
+`hipdnn_model_runner_<op>[_<engine>]_<tier>`)
+and a pins target (`--cases pins`, named `hipdnn_model_runner_<op>[_<engine>]_pins_<tier>`). Each
+runs its whole tier and carries only its own tier's label, so `ctest -L comprehensive` runs only
+the comprehensive targets. The other labels are `model_runner`, the operation, the engine and the
+kind (`generated` or `pins`), so `ctest -L pins` runs every pins target. A pins target of an
+operation with no `pins.yaml` runs no case and passes. Run one runner process per GPU at a time:
+two runner processes on one GPU gave wrong results for one engine.
 
 ## SDPA forward
 
@@ -424,6 +440,7 @@ CTests:
 | `hipdnn_model_runner_sdpa_fwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
 | `hipdnn_model_runner_sdpa_fwd_ASM_SDPA_ENGINE_<tier>` | `ASM_SDPA_ENGINE` | all four |
 | `hipdnn_model_runner_sdpa_fwd_hipkernel_Gfx942AttentionDense_<tier>` | `hipkernel:Gfx942AttentionDense` | all four |
+| `hipdnn_model_runner_sdpa_fwd_<engine>_pins_<tier>` | the pins of each engine above | as above |
 
 The engine tests need `HIPDNN_ENABLE_SDPA=ON`. `ASM_SDPA_ENGINE` also needs the target
 `asm_kernel_kpack`. `hipkernel:Gfx942AttentionDense` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
@@ -464,6 +481,7 @@ CTests:
 | `hipdnn_model_runner_pointwise_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
 | `hipdnn_model_runner_pointwise_hipkernel_StandalonePointwise_<tier>` | `hipkernel:StandalonePointwise` | all four |
 | `hipdnn_model_runner_pointwise_MIOPEN_ENGINE_<tier>` | `MIOPEN_ENGINE` | all four |
+| `hipdnn_model_runner_pointwise_<engine>_pins_<tier>` | the pins of each engine above | as above |
 
 `hipkernel:StandalonePointwise` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`. `MIOPEN_ENGINE` needs
 the `miopen-provider` component.
@@ -498,6 +516,7 @@ CTests:
 | `hipdnn_model_runner_conv_fwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
 | `hipdnn_model_runner_conv_fwd_MIOPEN_ENGINE_<tier>` | `MIOPEN_ENGINE` | all four |
 | `hipdnn_model_runner_conv_fwd_hipkernel_Gfx950ConvFwdAot_<tier>` | `hipkernel:Gfx950ConvFwdAot` | all four |
+| `hipdnn_model_runner_conv_fwd_<engine>_pins_<tier>` | the pins of each engine above | as above |
 
 `hipkernel:Gfx950ConvFwdAot` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
 `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, gfx950 in `GPU_TARGETS` and the DVC outputs of
@@ -528,5 +547,6 @@ CTests:
 |---|---|---|
 | `hipdnn_model_runner_sdpa_bwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
 | `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_<tier>` | `ASM_SDPA_ENGINE` | all four |
+| `hipdnn_model_runner_sdpa_bwd_GPU_REF_pins_<tier>` and `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_pins_<tier>` | the pins of each engine above | as above |
 
 The engine tests need `HIPDNN_ENABLE_SDPA=ON` and the target `asm_kernel_kpack`.

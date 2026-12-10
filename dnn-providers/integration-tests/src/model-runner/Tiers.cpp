@@ -202,17 +202,19 @@ std::vector<Pin> loadPins(const Model& model, const std::filesystem::path& dir)
     return parsePins(model, detail::readFileBytes(file), file.string());
 }
 
-void keepPinsFor(std::vector<Pin>& pins, ShapesMode mode)
+std::vector<std::size_t>
+    pinsOfTier(const std::vector<Pin>& pins, std::string_view tier, bool increment)
 {
-    if(mode == ShapesMode::All)
+    const std::size_t t = tierIndex(tier, "--tier");
+    std::vector<std::size_t> chosen;
+    for(std::size_t p = 0; p < pins.size(); ++p)
     {
-        return;
+        if(increment ? pins[p].tier == t : pins[p].tier <= t)
+        {
+            chosen.push_back(p);
+        }
     }
-    const bool keepReal = mode == ShapesMode::Real;
-    pins.erase(std::remove_if(pins.begin(),
-                              pins.end(),
-                              [&](const Pin& pin) { return pin.realModel != keepReal; }),
-               pins.end());
+    return chosen;
 }
 
 std::uint64_t modelFingerprint(const std::string& modelBytes)
@@ -259,7 +261,6 @@ void checkFingerprint(const Model& model, const std::filesystem::path& dir)
 }
 
 RunSequence::RunSequence(const Model& model,
-                         const std::vector<Pin>& pins,
                          std::string_view tier,
                          bool increment,
                          const Selection& selection,
@@ -271,31 +272,7 @@ RunSequence::RunSequence(const Model& model,
     if(selection.count && selection.start + *selection.count > generatedCount)
     {
         _generated.end = _generated.begin + selection.start + *selection.count;
-        return;
     }
-    const std::size_t t = tierIndex(tier, "--tier");
-    for(std::size_t p = 0; p < pins.size(); ++p)
-    {
-        if(increment ? pins[p].tier == t : pins[p].tier <= t)
-        {
-            _pins.push_back(p);
-        }
-    }
-}
-
-std::optional<std::uint64_t> RunSequence::generatedPosition(std::uint64_t j) const
-{
-    const std::uint64_t generatedCount = _generated.end - _generated.begin;
-    if(j < generatedCount)
-    {
-        return _generated.begin + j;
-    }
-    return std::nullopt;
-}
-
-std::size_t RunSequence::pinIndex(std::uint64_t j) const
-{
-    return _pins.at(static_cast<std::size_t>(j - (_generated.end - _generated.begin)));
 }
 
 bool pinNamesEngine(const Pin& pin,

@@ -47,9 +47,10 @@ std::vector<Pin> loadPins(const Model& model, const std::filesystem::path& dir);
 // Parses pins.yaml text. `where` names the source in error messages.
 std::vector<Pin> parsePins(const Model& model, const std::string& text, const std::string& where);
 
-// Removes the pins that `mode` does not keep: Real keeps the pins with real_model, Synthetic
-// keeps the others, All keeps every pin.
-void keepPinsFor(std::vector<Pin>& pins, ShapesMode mode);
+// The indices into `pins` of the pins that run for `tier`: the pins of the tier and the tiers
+// below it, or with `increment` only the pins of the tier itself.
+std::vector<std::size_t>
+    pinsOfTier(const std::vector<Pin>& pins, std::string_view tier, bool increment);
 
 // True when `pin` requires `engine` to accept its case on `gpu` and `platform`.
 bool pinNamesEngine(const Pin& pin,
@@ -69,41 +70,27 @@ std::string fingerprintBytes(const Model& model, const std::filesystem::path& di
 // fingerprintBytes(), or when the model's generator_version is not GENERATOR_VERSION.
 void checkFingerprint(const Model& model, const std::filesystem::path& dir);
 
-// The positions of one run: generated positions, then pins.
+// The generated positions of one run.
 class RunSequence
 {
 public:
     // Generated positions of the tier (with `increment`, only those from `start`, the position
-    // where the tier starts at run time), then the pins of the tier and the tiers below it (with
-    // `increment`, only the tier's own pins). Without `start`, the tier starts at the count of the
-    // tier below. When `selection` reaches past the generated block, the sequence is generated
-    // positions only, long enough for the selection.
+    // where the tier starts at run time). Without `start`, the tier starts at the count of the
+    // tier below. When `selection` reaches past the tier, the range is long enough for the
+    // selection.
     RunSequence(const Model& model,
-                const std::vector<Pin>& pins,
                 std::string_view tier,
                 bool increment,
                 const Selection& selection,
                 std::optional<std::uint64_t> start = std::nullopt);
-
-    std::uint64_t size() const
-    {
-        return (_generated.end - _generated.begin) + _pins.size();
-    }
 
     const PositionRange& generated() const
     {
         return _generated;
     }
 
-    // The generated position of sequence position j, or std::nullopt for a pin.
-    std::optional<std::uint64_t> generatedPosition(std::uint64_t j) const;
-
-    // The pin index of sequence position j. Only valid when generatedPosition(j) is empty.
-    std::size_t pinIndex(std::uint64_t j) const;
-
 private:
     PositionRange _generated;
-    std::vector<std::size_t> _pins;
 };
 
 } // namespace hipdnn_integration_tests::model_runner

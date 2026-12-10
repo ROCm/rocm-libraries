@@ -5,23 +5,28 @@
 #
 # hipdnn_add_model_runner_test() (cmake/ModelRunnerTests.cmake) labels each runner CTest from
 # this file. It applies the file to the build-tree test and copies the result to the
-# install-tree entry. A runner test name ends in its tier. Each test runs one tier increment.
-# The shared parser gives a tier the labels of every tier above it. For example, a quick test
-# gets quick, standard, comprehensive and full.
+# install-tree entry. A runner test name ends in its tier. Each test runs its whole tier and
+# carries only its own tier's label, so `ctest -L comprehensive` runs only the comprehensive
+# tests. The category names are not tier names, so the shared parser does not add the labels of
+# the tiers above; each category lists its one label.
 test_categories:
-  quick:
-    description: "Model runner quick increments"
+  model_runner_quick:
+    description: "Model runner quick tier"
+    labels: ["quick"]
     test_patterns:
       - "hipdnn_model_runner_.+_quick$"
-  standard:
-    description: "Model runner standard increments"
+  model_runner_standard:
+    description: "Model runner standard tier"
+    labels: ["standard"]
     test_patterns:
       - "hipdnn_model_runner_.+_standard$"
-  comprehensive:
-    description: "Model runner comprehensive increments"
+  model_runner_comprehensive:
+    description: "Model runner comprehensive tier"
+    labels: ["comprehensive"]
     test_patterns:
       - "hipdnn_model_runner_.+_comprehensive$"
-  full:
-    description: "Model runner full increments"
+  model_runner_full:
+    description: "Model runner full tier"
+    labels: ["full"]
     test_patterns:
       - "hipdnn_model_runner_.+_full$"

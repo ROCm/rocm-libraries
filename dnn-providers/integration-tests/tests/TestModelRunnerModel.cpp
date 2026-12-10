@@ -663,19 +663,18 @@ TEST(TestModelRunnerGenerators, TiersArePrefixesAndCountChangesMoveOnlyCutPoints
         EXPECT_EQ(generate(recounted, name, 40), full);
     }
     const mr::Selection all;
-    const mr::RunSequence quick(model, {}, "quick", false, all);
-    const mr::RunSequence standard(model, {}, "standard", true, all);
+    const mr::RunSequence quick(model, "quick", false, all);
+    const mr::RunSequence standard(model, "standard", true, all);
     EXPECT_EQ(quick.generated().begin, 0u);
     EXPECT_EQ(quick.generated().end, 10u);
     EXPECT_EQ(standard.generated().begin, 10u);
     EXPECT_EQ(standard.generated().end, 20u);
-    const mr::RunSequence moved(recounted, {}, "standard", true, all);
+    const mr::RunSequence moved(recounted, "standard", true, all);
     EXPECT_EQ(moved.generated().begin, 5u);
     EXPECT_EQ(moved.generated().end, 25u);
-    const mr::RunSequence early(model, {}, "standard", true, all, 7);
+    const mr::RunSequence early(model, "standard", true, all, 7);
     EXPECT_EQ(early.generated().begin, 7u);
     EXPECT_EQ(early.generated().end, 20u);
-    EXPECT_EQ(*early.generatedPosition(0), 7u);
 }
 
 TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
@@ -684,14 +683,15 @@ TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
     mr::Selection slice;
     slice.start = 4;
     slice.count = 3;
-    const mr::RunSequence sequence(model, {}, "full", false, slice);
+    const mr::RunSequence sequence(model, "full", false, slice);
     const std::vector<std::uint64_t> full = generate(model, "random", 40);
     std::vector<std::uint64_t> picked;
-    for(std::uint64_t j = 0; j < sequence.size(); ++j)
+    const mr::PositionRange range = sequence.generated();
+    for(std::uint64_t j = 0; j < range.end - range.begin; ++j)
     {
         if(slice.selects(j))
         {
-            picked.push_back(full[static_cast<std::size_t>(*sequence.generatedPosition(j))]);
+            picked.push_back(full[static_cast<std::size_t>(range.begin + j)]);
         }
     }
     EXPECT_EQ(picked, (std::vector<std::uint64_t>{full[4], full[5], full[6]}));
@@ -699,9 +699,8 @@ TEST(TestModelRunnerGenerators, StartAndCountSliceTheLongerList)
     mr::Selection past;
     past.start = 38;
     past.count = 5;
-    const mr::RunSequence longer(model, {}, "full", false, past);
+    const mr::RunSequence longer(model, "full", false, past);
     EXPECT_EQ(longer.generated().end, 43u);
-    EXPECT_EQ(longer.size(), 43u);
 }
 
 TEST(TestModelRunnerGenerators, NamedBaseChangesTheListBase)
@@ -830,7 +829,7 @@ TEST(TestModelRunnerPoc, TiersArePrefixesThatHoldEveryStepOfTheirTier)
         const mr::Selection all;
         for(std::size_t t = 0; t < ends.size(); ++t)
         {
-            const mr::RunSequence sequence(counted, {}, mr::TIER_NAMES[t], false, all);
+            const mr::RunSequence sequence(counted, mr::TIER_NAMES[t], false, all);
             ASSERT_EQ(sequence.generated().end, ends[t]);
             for(std::uint64_t p = 0; p < items.size(); ++p)
             {
@@ -1349,33 +1348,20 @@ pins:
     EXPECT_TRUE(pins[1].engines[0].gpus.empty());
     EXPECT_TRUE(pins[1].engines[0].platforms.empty());
 
-    const mr::Selection all;
-    auto pinIds = [&](const mr::RunSequence& s) {
+    auto pinIds = [&](std::string_view tier, bool increment) {
         std::vector<std::string> ids;
-        for(std::uint64_t j = 0; j < s.size(); ++j)
+        for(const std::size_t p : mr::pinsOfTier(pins, tier, increment))
         {
-            if(!s.generatedPosition(j))
-            {
-                ids.push_back(pins[s.pinIndex(j)].id);
-            }
+            ids.push_back(pins[p].id);
         }
         return ids;
     };
-    EXPECT_EQ(pinIds(mr::RunSequence(model, pins, "quick", false, all)),
-              (std::vector<std::string>{"P2"}));
-    EXPECT_EQ(pinIds(mr::RunSequence(model, pins, "standard", false, all)),
-              (std::vector<std::string>{"P1", "P2"}));
-    EXPECT_EQ(pinIds(mr::RunSequence(model, pins, "full", false, all)),
-              (std::vector<std::string>{"P1", "P2"}));
-    EXPECT_EQ(pinIds(mr::RunSequence(model, pins, "standard", true, all)),
-              (std::vector<std::string>{"P1"}));
-    EXPECT_EQ(pinIds(mr::RunSequence(model, pins, "full", true, all)),
-              (std::vector<std::string>{}));
-    const std::uint64_t standardCount = model.tierCounts[1];
-    const mr::RunSequence early(model, pins, "standard", true, all, 2);
-    EXPECT_EQ(early.size(), standardCount - 2 + 1);
-    EXPECT_FALSE(early.generatedPosition(standardCount - 2));
-    EXPECT_EQ(pins[early.pinIndex(standardCount - 2)].id, "P1");
+    EXPECT_EQ(pinIds("quick", false), (std::vector<std::string>{"P2"}));
+    EXPECT_EQ(pinIds("standard", false), (std::vector<std::string>{"P1", "P2"}));
+    EXPECT_EQ(pinIds("full", false), (std::vector<std::string>{"P1", "P2"}));
+    EXPECT_EQ(pinIds("standard", true), (std::vector<std::string>{"P1"}));
+    EXPECT_EQ(pinIds("full", true), (std::vector<std::string>{}));
+    EXPECT_THROW(mr::pinsOfTier(pins, "huge", false), std::runtime_error);
     EXPECT_THROW(mr::parsePins(model,
                                "pins: [{id: P, tier: quick, reason: r, values: {mask_kind: band}}]",
                                "unit"),
@@ -1429,7 +1415,7 @@ TEST(TestModelRunnerTiers, PinEnginesRejectsUnrecognizedShapeOrKey)
     EXPECT_THROW(parse("{E1: {gpus: [gfx942], bogus: [linux]}}"), std::runtime_error);
 }
 
-TEST(TestModelRunnerTiers, RealModelPinsAreKeptByRealAndDroppedBySynthetic)
+TEST(TestModelRunnerTiers, RealModelPinsParseTheRealModelFlag)
 {
     const mr::Model model = mr::parseModel(modelText(), "unit");
     const std::vector<mr::Pin> pins = mr::parsePins(model,
@@ -1444,19 +1430,6 @@ pins:
     EXPECT_FALSE(pins[0].realModel);
     EXPECT_TRUE(pins[1].realModel);
     EXPECT_FALSE(pins[2].realModel);
-    auto kept = [&](mr::ShapesMode mode) {
-        std::vector<mr::Pin> copy = pins;
-        mr::keepPinsFor(copy, mode);
-        std::vector<std::string> ids;
-        for(const mr::Pin& pin : copy)
-        {
-            ids.push_back(pin.id);
-        }
-        return ids;
-    };
-    EXPECT_EQ(kept(mr::ShapesMode::All), (std::vector<std::string>{"PLAIN", "REAL", "OFF"}));
-    EXPECT_EQ(kept(mr::ShapesMode::Real), (std::vector<std::string>{"REAL"}));
-    EXPECT_EQ(kept(mr::ShapesMode::Synthetic), (std::vector<std::string>{"PLAIN", "OFF"}));
     EXPECT_THROW(
         mr::parsePins(model, "pins: [{id: P, tier: quick, reason: r, real_model: maybe}]", "unit"),
         std::runtime_error);

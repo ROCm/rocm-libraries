@@ -34,11 +34,12 @@ repeating it.
   cases outward from a base. An engine's TOML can name a different, named base (see
   [Engine TOML](#engine-toml) below); without a `base` key the run uses the plain base.
 - **Pin** — a hand-written case in `models/<op>/pins.yaml` that a tier, and every tier above it,
-  always runs regardless of what the generator produces. Its `engines:` list names the engines
-  that must accept the case. An entry can restrict that requirement to specific GPUs and/or
-  platforms; an absent list means every GPU, or every platform. `real_model: true` marks a pin
-  that is an exact case of a real model; `--shapes real|synthetic` keeps or drops such pins
-  (see the [options](../../docs/model-runner.md)).
+  runs under `--cases pins`; the generator does not produce it. Its `engines:` list names the
+  engines that must accept the case. An entry can restrict that requirement to specific GPUs
+  and/or platforms; an absent list means every GPU, or every platform. `real_model: true` marks a
+  pin that is an exact case of a real model; the runner reads the key, and `--shapes` and
+  `--narrow` act on generated cases only, never on pins (see the
+  [options](../../docs/model-runner.md)).
 - **Envelope** — `models/<op>/envelopes/<engine>.yaml`: the cases one engine claims to accept, per
   GPU and, with an optional `platforms:` list (absent means every platform), per platform.
   `--narrow` uses it to generate only cases inside the claim; for most envelopes it also
@@ -65,7 +66,8 @@ repeating it.
   - `shapes_at_base` — keeps every non-shape axis at the base and varies only the shape axes,
     under the tier's cost cap. The model needs `shape_axes` and a `cost:` block in `model.yaml`;
     of the shipped models, only `sdpa_bwd` has one. No tier holds its seeded walk: walk positions
-    start at the full tier's count and run with `--tier full --start`/`--count`. The seed selects
+    start at the full tier's count and run with `--cases generated --tier full --start`/`--count`.
+    The seed selects
     the walk and breaks ties in the pair step. It is the model's seed, or `--seed N` on a tier run.
     The walk is robustness fuzzing, not production coverage.
   - `random` — rejection-sampled random cases; case `i` depends only on `(seed, i)`. With a
@@ -97,7 +99,7 @@ The binary lands at `build/bin/hipdnn_model_runner_tests`. It also stages its `m
 ### List cases without running anything
 
 ```bash
-build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick --list
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick --list
 ```
 
 Prints each case's name, key and settings and runs nothing. Add `--list-file <path>` to write the
@@ -106,7 +108,7 @@ rows to a file instead of stdout.
 ### Run a tier against an engine
 
 ```bash
-build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
     --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
     --report-dir <report dir>
 ```
@@ -115,20 +117,35 @@ build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick \
 runs the GPU reference executor itself as the engine under test and needs no `--test-article`
 (useful for checking the model and its oracle agree with no real engine in the loop).
 
+### Run the pins
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases pins --tier standard \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML>
+```
+
+`--cases` is required, except with `--fuzz`, which refuses it. A run holds one kind of case:
+`generated` or `pins`. `--cases pins`
+runs the hand-written pins of the tier and the tiers below it (with `--increment`, only the
+tier's own pins) and nothing generated. It refuses `--generator`, `--shapes`, `--max-changes` and
+`--narrow`, which act on generated cases only; each refusal prints a line that names the option
+and `--cases`.
+
 ### Narrow to one engine's claimed cases
 
 ```bash
-build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier full --narrow \
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier full --narrow \
     --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML>
 ```
 
 `--narrow` generates only cases inside that engine's envelope for the GPU of the device running
-the command. It needs `--tier` and `--engine`, and cannot be combined with `--fuzz` or `--list`.
+the command. It needs `--cases generated`, `--tier` and `--engine`, and cannot be combined with
+`--fuzz` or `--list`. A pins run is never narrowed.
 
 ### Probe only (no data, no oracle)
 
 ```bash
-build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier quick --probe ranking \
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick --probe ranking \
     --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML>
 ```
 
@@ -153,12 +170,13 @@ only. See `docs/model-runner.md`.
 ### Run a slice of the sequence
 
 ```bash
-build/bin/hipdnn_model_runner_tests --op sdpa_fwd --tier full \
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier full \
     --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML> \
     --start 100 --count 50
 ```
 
-Runs 50 positions starting at position 100 of the tier's sequence.
+Runs 50 positions starting at position 100 of the generated cases of the tier. `--start` and
+`--count` count positions inside the one kind that `--cases` names.
 
 ### Read the report
 
@@ -189,8 +207,9 @@ carrying `started:true`, `i`, `key` and `values`, so a crash still names the cas
 - `1` — a case failed, or the run hit an error (bad state file, write failure, …).
 - `2` — a command-line usage error.
 - `77` — no HIP device is available and the run needed one (a `--tier` or `--fuzz` run that is not
-  `--list`-only; the benchmark mode — `--generator` with no `--tier` — needs no GPU either, so it
-  never returns this code). This is the CTest `SKIP_RETURN_CODE`, so CTest reports the test as
+  `--list`-only; the benchmark mode — `--cases generated --generator` with no `--tier` — needs no
+  GPU either, so it never returns this code). This is the CTest `SKIP_RETURN_CODE`, so CTest
+  reports the test as
   skipped rather than failed.
 
 ## Fuzzing
@@ -321,8 +340,8 @@ reference doc's [Engine TOML](../../docs/model-runner.md#engine-toml) section.
 
 Adding an operation means creating a `models/` folder for it (the new op's `--op` name with every
 `_` after the first character turned into `-`, as in the table above) with a `model.yaml`, a
-`model.graph-template.json` and a `fingerprint.txt`, then registering its CTests with
-`hipdnn_add_model_runner_test()`. See the reference doc's
+`model.graph-template.json` and a `fingerprint.txt`, then registering its CTests (a generated and
+a pins CTest per tier) with `hipdnn_add_model_runner_test()`. See the reference doc's
 [Files](../../docs/model-runner.md#files) section for what each file must hold and its
 [Schema coverage](../../docs/model-runner.md#schema-coverage) section for the tool that checks a
 model against the operation's schema before you ship it.

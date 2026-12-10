@@ -56,6 +56,12 @@ constexpr int EXIT_SKIP = 77;
 
 const auto PROGRAM_START = std::chrono::steady_clock::now();
 
+enum class CaseKind
+{
+    Generated,
+    Pins,
+};
+
 struct Options
 {
     std::string op;
@@ -84,6 +90,8 @@ struct Options
     std::string probeName;
     // Generate only cases inside the envelope of the engine for the device's GPU.
     bool narrow = false;
+    // The kind of cases of the run; empty only for --fuzz.
+    std::optional<CaseKind> cases;
 };
 
 std::set<std::uint64_t> parseCheckpoints(const std::string& text)
@@ -110,6 +118,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
         "hipdnn_model_runner_tests", "", argparse::default_arguments::help);
     parser.add_argument("--op").required().help("operation model to use, for example _selftest");
     parser.add_argument("--tier").help("quick, standard, comprehensive or full");
+    parser.add_argument("--cases").help("the kind of cases to run: generated or pins");
     parser.add_argument("--fuzz").flag().help("run fuzz cases: case i comes from (model, seed, i)");
     parser.add_argument("--seed").scan<'u', std::uint64_t>().help(
         "fuzz seed; with --tier and --generator settings_stepwise_near_base or shapes_at_base, "
@@ -131,18 +140,18 @@ std::optional<Options> parseOptions(int argc, char** argv)
         .flag()
         .help("keep only the cases that the tier below does not hold");
     parser.add_argument("--start").scan<'u', std::uint64_t>().help(
-        "first position of the run sequence (0-based)");
+        "first position of the run, counted in the cases of the --cases kind (0-based)");
     parser.add_argument("--count").scan<'u', std::uint64_t>().help(
         "number of positions from --start");
     parser.add_argument("--list").flag().help("print the cases (name, key, values)");
     parser.add_argument("--list-file").help("write the --list rows to this file");
     parser.add_argument("--generator")
-        .help("case generator: settings_stepwise_near_base (default), shapes_at_base or "
+        .help("with --cases generated: settings_stepwise_near_base (default), shapes_at_base or "
               "random; without --tier it runs the benchmark");
     parser.add_argument("--shapes")
-        .help("with --tier: all (default) keeps every case; real keeps only the real-model cases "
-              "(shape group cases of shapes_at_base and pins with real_model: true; the other "
-              "generators give no case); synthetic drops them");
+        .help("with --cases generated and --tier: all (default) keeps every case; real keeps only "
+              "the real-model cases (shape group cases of shapes_at_base; the other generators "
+              "give no case); synthetic drops them");
     parser.add_argument("--max-changes")
         .scan<'i', int>()
         .help("with settings_stepwise_near_base: most changes in a listed case, 3 or 4 (default "
@@ -190,6 +199,71 @@ std::optional<Options> parseOptions(int argc, char** argv)
     if(parser.is_used("--tier"))
     {
         options.tier = parser.get<std::string>("--tier");
+    }
+    options.fuzz = parser.get<bool>("--fuzz");
+    options.narrow = parser.get<bool>("--narrow");
+    if(parser.is_used("--cases"))
+    {
+        const std::string cases = parser.get<std::string>("--cases");
+        if(cases == "generated")
+        {
+            options.cases = CaseKind::Generated;
+        }
+        else if(cases == "pins")
+        {
+            options.cases = CaseKind::Pins;
+        }
+        else
+        {
+            std::cerr << "--cases must be generated or pins\n";
+            return std::nullopt;
+        }
+    }
+    if(options.fuzz)
+    {
+        if(options.cases)
+        {
+            std::cerr << "--fuzz does not take --cases\n";
+            return std::nullopt;
+        }
+    }
+    else if(!options.cases)
+    {
+        std::cerr << "--cases is required: generated or pins\n";
+        return std::nullopt;
+    }
+    else
+    {
+        if(*options.cases == CaseKind::Pins)
+        {
+            const std::pair<const char*, bool> generatedOnly[] = {
+                {"--generator", parser.is_used("--generator")},
+                {"--shapes", parser.is_used("--shapes")},
+                {"--max-changes", parser.is_used("--max-changes")},
+                {"--narrow", options.narrow},
+            };
+            for(const auto& [name, used] : generatedOnly)
+            {
+                if(used)
+                {
+                    std::cerr << name
+                              << " applies to --cases generated; --cases pins does not take it\n";
+                    return std::nullopt;
+                }
+            }
+            if(options.tier.empty())
+            {
+                std::cerr << "--cases pins needs --tier\n";
+                return std::nullopt;
+            }
+        }
+        else if(options.tier.empty()
+                && (!parser.is_used("--generator")
+                    || parser.get<std::string>("--generator").empty()))
+        {
+            std::cerr << "give --tier, or --generator with --cases generated for the benchmark\n";
+            return std::nullopt;
+        }
     }
     options.increment = parser.get<bool>("--increment");
     options.list = parser.get<bool>("--list");
@@ -309,7 +383,6 @@ std::optional<Options> parseOptions(int argc, char** argv)
             return std::nullopt;
         }
     }
-    options.fuzz = parser.get<bool>("--fuzz");
     if(parser.is_used("--shapes") && (options.fuzz || options.tier.empty()))
     {
         std::cerr << "--shapes needs --tier and does not take --fuzz\n";
@@ -321,7 +394,6 @@ std::optional<Options> parseOptions(int argc, char** argv)
         std::cerr << "--probe needs --tier and does not take --fuzz or --list\n";
         return std::nullopt;
     }
-    options.narrow = parser.get<bool>("--narrow");
     if(options.narrow
        && (options.fuzz || options.list || options.tier.empty() || options.executor.engine.empty()))
     {
@@ -415,11 +487,6 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
     if(options.tier.empty())
     {
-        if(options.generator.empty())
-        {
-            std::cerr << "give --tier, or --generator for the benchmark\n";
-            return std::nullopt;
-        }
         if(!options.selection.count)
         {
             std::cerr << "the benchmark needs --count\n";
@@ -427,7 +494,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
         }
         return options;
     }
-    if(options.generator.empty())
+    if(options.generator.empty() && *options.cases == CaseKind::Generated)
     {
         options.generator = mr::SETTINGS_STEPWISE_NEAR_BASE;
     }
@@ -577,20 +644,32 @@ void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, cons
     out << '\n';
 }
 
-// Calls `visit` for every selected position of the run, in order, with its case and pin id.
-// A generator that ends before its block does is reported, and the pins still run.
+// Calls `visit` for every selected position of the run, in order, with its case and pin id. A run
+// holds one kind of case: with --cases generated the positions are those of `generated`; with
+// --cases pins they are the indices into `pinOrder`, which holds indices into `pins`.
 void forEachSelected(
     const Options& options,
     const mr::Model& model,
     const mr::Case& base,
     const std::vector<mr::Pin>& pins,
-    const mr::RunSequence& sequence,
+    const std::vector<std::size_t>& pinOrder,
+    const mr::PositionRange& generated,
     const mr::Selection& selection,
     const std::function<void(std::uint64_t, const mr::Case&, const std::string&)>& visit)
 {
-    const mr::PositionRange generated = sequence.generated();
-    const std::uint64_t generatedCount = generated.end - generated.begin;
-    if(selection.start < generatedCount)
+    if(*options.cases == CaseKind::Pins)
+    {
+        for(std::uint64_t j = 0; j < pinOrder.size() && !selection.pastEnd(j); ++j)
+        {
+            if(selection.selects(j))
+            {
+                const mr::Pin& pin = pins[pinOrder[static_cast<std::size_t>(j)]];
+                visit(j, pin.values, pin.id);
+            }
+        }
+        return;
+    }
+    if(selection.start < generated.end - generated.begin)
     {
         const std::unique_ptr<mr::CaseGenerator> generator = mr::makeGenerator(
             options.generator, model, base, options.maxChanges, options.tierSeed, options.shapes);
@@ -614,14 +693,6 @@ void forEachSelected(
                 return true;
             },
             selection.start);
-    }
-    for(std::uint64_t j = generatedCount; j < sequence.size() && !selection.pastEnd(j); ++j)
-    {
-        if(selection.selects(j))
-        {
-            const mr::Pin& pin = pins[sequence.pinIndex(j)];
-            visit(j, pin.values, pin.id);
-        }
     }
 }
 
@@ -951,13 +1022,12 @@ int runFuzz(const Options& options)
 }
 
 // The model with the rules of the engine's envelope for the device's GPU and platform added.
-// Removes the pins outside the envelope. Throws std::runtime_error when there is no envelope for
-// the GPU and platform or the base is outside it.
+// Throws std::runtime_error when there is no envelope for the GPU and platform or the base is
+// outside it.
 mr::Model narrowedModel(const Options& options,
                         const mr::Model& model,
                         const std::filesystem::path& dir,
-                        const mr::Case& base,
-                        std::vector<mr::Pin>& pins)
+                        const mr::Case& base)
 {
     const std::string gpu = mr::currentGpuArch();
     const std::string platform = hipdnn_integration_tests::currentPlatform();
@@ -980,15 +1050,8 @@ mr::Model narrowedModel(const Options& options,
     {
         throw std::runtime_error("--narrow: " + engine + " on " + gpu + ": " + e.what());
     }
-    const std::size_t pinCount = pins.size();
-    pins.erase(std::remove_if(pins.begin(),
-                              pins.end(),
-                              [&](const mr::Pin& pin) {
-                                  return !mr::insideEnvelope(rules, limits, model, pin.values);
-                              }),
-               pins.end());
     std::cout << "MR-NARROW gpu=" << gpu << " rules=" << rules.size() << " limits=" << limits.size()
-              << " pins_kept=" << pins.size() << " pins_dropped=" << pinCount - pins.size() << "\n";
+              << "\n";
     return narrowed;
 }
 
@@ -1026,12 +1089,9 @@ int run(const Options& options)
     const std::filesystem::path dir = mr::modelDirectory(options.op);
     const mr::Model loaded = mr::loadModel(dir);
     mr::checkFingerprint(loaded, dir);
-    std::vector<mr::Pin> pins = mr::loadPins(loaded, dir);
-    mr::keepPinsFor(pins, options.shapes);
     const mr::EngineConfig config = loadEngineConfig(options, loaded);
     const mr::Case base = loaded.baseCase(config.base());
-    const mr::Model model
-        = options.narrow ? narrowedModel(options, loaded, dir, base, pins) : loaded;
+    const mr::Model model = options.narrow ? narrowedModel(options, loaded, dir, base) : loaded;
     if(options.generator == mr::SHAPES_AT_BASE
        || options.generator == mr::SETTINGS_STEPWISE_NEAR_BASE)
     {
@@ -1041,13 +1101,25 @@ int run(const Options& options)
     }
     mr::Selection selection = options.selection;
     selection.shard = mr::shardFromEnvironment();
-    const std::size_t tier = tierIndexOf(options.tier);
-    std::optional<std::uint64_t> start;
-    if(options.increment && tier < mr::TIER_NAMES.size())
+    std::vector<mr::Pin> pins;
+    std::vector<std::size_t> pinOrder;
+    mr::PositionRange generated;
+    if(*options.cases == CaseKind::Pins)
     {
-        start = silentTierStart(options, model, base, tier);
+        pins = mr::loadPins(loaded, dir);
+        pinOrder = mr::pinsOfTier(pins, options.tier, options.increment);
     }
-    const mr::RunSequence sequence(model, pins, options.tier, options.increment, selection, start);
+    else
+    {
+        const std::size_t tier = tierIndexOf(options.tier);
+        std::optional<std::uint64_t> start;
+        if(options.increment && tier < mr::TIER_NAMES.size())
+        {
+            start = silentTierStart(options, model, base, tier);
+        }
+        generated
+            = mr::RunSequence(model, options.tier, options.increment, selection, start).generated();
+    }
 
     if(options.list)
     {
@@ -1066,7 +1138,8 @@ int run(const Options& options)
                         model,
                         base,
                         pins,
-                        sequence,
+                        pinOrder,
+                        generated,
                         selection,
                         [&](std::uint64_t, const mr::Case& c, const std::string& pin) {
                             writeRow(listOut, model, c, pin);
@@ -1108,7 +1181,8 @@ int run(const Options& options)
                     model,
                     base,
                     pins,
-                    sequence,
+                    pinOrder,
+                    generated,
                     selection,
                     [&](std::uint64_t j, const mr::Case& c, const std::string& pin) {
                         runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin]);
