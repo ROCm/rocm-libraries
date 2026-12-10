@@ -38,7 +38,7 @@ For pull requests and pushes to `develop`, TheRock's [`configure_multi_arch_ci.p
 - If a change is made to `projects/*` or `shared/*`, only the affected projects are built and tested.
 - Paths listed in [`skip-ci-config.toml`](../.github/skip-ci-config.toml) do not trigger a build.
 
-For nightly jobs, [`therock-multi-arch-ci-nightly.yml`](../.github/workflows/therock-multi-arch-ci-nightly.yml) runs all builds and full tests for all projects. Dedicated ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`.
+For nightly jobs, [`therock-multi-arch-ci-nightly.yml`](../.github/workflows/therock-multi-arch-ci-nightly.yml) runs all builds and full tests for all projects. Dedicated ASAN coverage runs in `therock-multi-arch-ci-asan*.yml`: the nightly run builds and tests full ASAN, and on pull requests [`therock-multi-arch-ci-asan.yml`](../.github/workflows/therock-multi-arch-ci-asan.yml) runs host-ASAN for the changed projects only when the PR has the `ci:host-asan` label.
 
 For workflow dispatch triggers, TheRock CI will run builds and tests for whichever GPU families and test labels are specified. See [CI behavior manipulation](ci_behavior_manipulation.md) for the labels and dispatch inputs that control this.
 

@@ -124,7 +124,7 @@ Labels on a PR change what CI runs. Required GitHub checks are configured outsid
 |-------|--------|
 | `test:<component>` (for example `test:hipdnn`) | Restricts the test components to the listed ones |
 | `ci:skip` | Skips CI |
-| `ci:asan`, `ci:host-asan` | Enables the PR ASAN workflow, which builds ASAN (`ci:asan`) or host-ASAN (`ci:host-asan`) binaries and does not run tests |
+| `ci:host-asan` | Enables the PR ASAN workflow, which builds host-ASAN binaries for gfx90a (tests for the changed components need `ci:gfx90a`; `ci:gfx950` adds gfx950 with tests). `ci:asan` no longer selects full ASAN on a PR |
 | `ci:gfx*`, `ci:build:gfx*`, `ci:test:gfx*`, `ci:run-all-archs`, `ci:platform:linux`, `ci:platform:windows` | Selects GPU families and platforms |
 | `ci:cpu-test-only` | Disables the GPU test runner for all families |
 | `test_filter:<tier>` | No effect on the PR workflow: its tier is `standard` (or `quick` on a fallback) |
@@ -135,7 +135,7 @@ Labels on a PR change what CI runs. Required GitHub checks are configured outsid
 |-------|--------------|
 | `hipdnn-superbuild-ci.yml` | Superbuild on Linux (gfx942 target) and Windows (gfx1151 target), then `ctest --test-dir build --output-on-failure --no-tests=error`, which produces no JUnit file. Triggers on PRs that touch `projects/hipdnn/**` or `dnn-providers/**`, and nightly. Skips the builds when every changed file is documentation (`*.md`, `*.rst`, `docs/**`); the skipped job counts as passing. The only lane that runs the build-tree-only uhd_gen tooling tests (`uhd_gen_tests`, `uhd_gen_dataset_tests`, `mine_shapes_tests`, `uhd_skill_scripts_tests`, `TestUhdGenArtifact`); it installs `tools/uhd_gen/requirements.txt` and configures with `-DHIPDNN_REQUIRE_UHD_GEN_TESTS=ON`, so a missing prerequisite fails the job instead of skipping. Its `HipDNN Linux L1 Census` job builds hip-kernel-provider's census binary from the production descriptor tree for every architecture a FlyDSL UED binds a trained engine predictor (L1) for (read from `predict_engine`, not listed in the workflow) and runs the `TestShippedEnginePredictors` and `TestFlydslModelBinding` census entries of each, host-only: a PR that moves a FlyDSL engine's selector revision without retraining or restamping its L1s fails it |
 | `therock-multi-arch-ci.yml` | `standard` tier on Linux gfx94X and Windows gfx110X for the affected components |
-| `therock-multi-arch-ci-asan.yml` | ASAN build (host-ASAN with `ci:host-asan`), only with `ci:asan` or `ci:host-asan`; no tests |
+| `therock-multi-arch-ci-asan.yml` | Host-ASAN build and tests for the affected components, only with `ci:host-asan`. Full ASAN runs from manual dispatch (`build_variant=asan`) or the nightly |
 
 Workflow files are the source of truth; which checks are required is set in repository settings.
 

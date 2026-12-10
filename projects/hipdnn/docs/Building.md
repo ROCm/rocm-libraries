@@ -314,8 +314,8 @@ Build with `-DBUILD_ADDRESS_SANITIZER=ON` to compile hipDNN and its tests with A
 
 > [!IMPORTANT]
 > Standalone ASAN tests are run manually. CI automation differs:
-> - Pull-request ASAN jobs run only on a PR labelled `ci:asan` (full ASAN build) or `ci:host-asan` (host-ASAN build). They build but do not run tests.
-> - Manual workflow runs can run full ASAN tests when matching GPU runners are available.
+> - Pull-request ASAN jobs run only on a PR labelled `ci:host-asan`. They build and test host-ASAN binaries for the changed components. `ci:asan` does not select full ASAN on a PR.
+> - Manual workflow runs default to host-ASAN; `build_variant=asan` runs full ASAN tests when matching GPU runners are available.
 > - A nightly workflow builds `develop` with device ASAN for gfx94X and gfx950. The team runs ASAN tests itself every week on gfx942.
 > - **Linux** standalone full ASAN requires an ASAN-enabled ROCm / TheRock build.
 > - **Windows** standalone ASAN instruments code built in this project, not installed ROCm libraries.

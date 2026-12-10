@@ -46,3 +46,5 @@ TEST(hiprand_c_compile_tests, hip_runtime_then_hiprand)
 {
     EXPECT_GT(hiprand_c_compile_hip_then_hiprand(), 0);
 }
+
+// Throwaway change used only to simulate a single changed project in CI. Do not merge.
