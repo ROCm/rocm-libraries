@@ -374,26 +374,11 @@ float calculateConvFpropTolerance(
     return static_cast<float>(totalTolerance);
 }
 
-/**
- * @brief A place in a fused graph where a value is rounded to a type with fewer bits than float,
- * which a float-computing reference does not do at that place.
- *
- * A value v rounded to a type with epsilon eps_p moves by at most half a unit in the last place,
- * eps_p / 2 * |v|, and the elements of a tensor reach about twice their root mean square, so the
- * point contributes eps_p * magnitude at its own place (tolerances.md, "Rounding points"). The
- * error reaches the graph's output multiplied by the slope of the nodes between the two.
- */
-struct RoundingPoint
-{
-    /// Machine epsilon of the type the value is rounded to. Finite and not negative.
-    double epsilon = 0.0;
-    /// Typical magnitude of the value rounded (root mean square). Finite and not negative.
-    double magnitude = 0.0;
-    /// Largest factor by which an error in the value reaches the graph's output: 1 through an
-    /// add or subtract, the largest magnitude of the scale through a multiply, and the sum over
-    /// the paths when the value reaches the output by several. Finite and not negative.
-    double slope = 1.0;
-};
+using hipdnn_test_sdk::utilities::AbsRelTolerance;
+using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
+using hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+using hipdnn_test_sdk::utilities::RoundingPoint;
+using ConvToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoefficients;
 
 /**
  * @brief Statistics of a convolution-forward problem that set the size of its rounding error.
@@ -448,43 +433,6 @@ struct ConvWrwErrorScale
     /// The places between the convolution and the output where a value is rounded to half or
     /// bfloat16.
     std::vector<RoundingPoint> roundingPoints;
-};
-
-/// An absolute and a relative tolerance, graded per element as |impl - ref| <= atol + rtol*|ref|.
-struct AbsRelTolerance
-{
-    double atol = 0.0;
-    double rtol = 0.0;
-};
-
-/// The summation-order coefficient of a float output when nothing sets it: the smallest whole
-/// number that leaves a headroom of at least 1.5 over the largest need of any solver family
-/// measured, Winograd aside (2.46 on the calibration data, see tolerances.md). An engine whose
-/// solvers err more sets its own.
-inline constexpr double DEFAULT_FLOAT_SUMMATION_ORDER = 4.0;
-
-/// The coefficients of the output tolerance an engine may set, for a convolution of any
-/// direction; an unset one keeps the default of the output type and direction. They describe
-/// kernels that need more than the SDK's allowance, which is for kernels that sum the K
-/// products in float and round once.
-struct ConvToleranceCoefficients
-{
-    /// Multiplies sqrt(K) * u32 in the summation-order term. Default: 1 for half and bfloat16,
-    /// DEFAULT_FLOAT_SUMMATION_ORDER for float. Finite and positive.
-    std::optional<double> summationOrder;
-    /// The allowance of the intermediates and partial results, in units of eps * sigma0. When set
-    /// it replaces the SDK's allowance of the direction and output type.
-    /// Finite and not negative.
-    std::optional<double> lambda;
-    /// Added to lambda per K^(1/4), for kernels that split a longer reduction into more parts
-    /// whose partial results they add in the output type. Unset counts as 0. Finite and not
-    /// negative, and only together with lambda.
-    std::optional<double> lambdaPerQuarticRootK;
-    /// Ceiling of the allowance lambda + lambdaPerQuarticRootK * K^(1/4). A split-K kernel's
-    /// need follows its split count, which is bounded (MIOpen caps it at 128), while K^(1/4)
-    /// is not. Unset is no ceiling. Finite and not negative, not below lambda, and only
-    /// together with lambda.
-    std::optional<double> lambdaMax;
 };
 
 namespace detail

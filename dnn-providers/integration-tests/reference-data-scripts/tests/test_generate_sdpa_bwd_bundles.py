@@ -362,12 +362,15 @@ TOML_SECTION_KEYS = {
     "tolerance_overrides": {"filters", "atol", "rtol"},
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
 }
-# [conv_<direction>_tolerance.<type>] and its optional per-arch table
-# [conv_<direction>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
-_CONV_TOLERANCE_SECTION = re.compile(
-    r"conv_(?:fwd|dgrad|wrw)_tolerance\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
+# [<op>_tolerance.<type>] and its optional per-arch table
+# [<op>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
+_OP_TOLERANCE_SECTION = re.compile(
+    r"(?:conv_fwd|conv_dgrad|conv_wrw|matmul|reduction|resample_fwd|resample_bwd"
+    r"|pointwise|batchnorm_inf|batchnorm_train|batchnorm_bwd|layernorm_fwd"
+    r"|layernorm_bwd|rmsnorm_fwd|rmsnorm_bwd|sdpa_fwd|sdpa_bwd)_tolerance"
+    r"\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
 )
-_CONV_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
+_OP_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
 _TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
 _TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
 
@@ -376,11 +379,11 @@ def _section_keys(section):
     """The keys TestSettings.hpp accepts in `section`, or None for an unknown section."""
     if section in TOML_SECTION_KEYS:
         return TOML_SECTION_KEYS[section]
-    conv = _CONV_TOLERANCE_SECTION.fullmatch(section)
-    if conv is None:
+    op = _OP_TOLERANCE_SECTION.fullmatch(section)
+    if op is None:
         return None
-    return _CONV_TOLERANCE_KEYS | (
-        {"summation_order"} if conv.group(1) == "float" else set()
+    return _OP_TOLERANCE_KEYS | (
+        {"summation_order"} if op.group(1) == "float" else set()
     )
 
 
@@ -497,7 +500,7 @@ def test_known_keys_check_fails_on_a_misspelled_key(tmp_path):
         _check_known_keys(path)
 
 
-_SYNTHETIC_CONV_TOLERANCE = """\
+_SYNTHETIC_OP_TOLERANCE = """\
 [{section}]
 {key} = 9.0
 """
@@ -519,6 +522,10 @@ _SYNTHETIC_CONV_TOLERANCE = """\
         ("conv_bwd_tolerance.float", "lambda", "'conv_bwd_tolerance.float'"),
         ("conv_fwd_tolerance.double", "lambda", "'conv_fwd_tolerance.double'"),
         ("conv_fwd_tolerance", "summation_order", "'conv_fwd_tolerance'"),
+        ("matmul_fwd_tolerance.float", "lambda", "'matmul_fwd_tolerance.float'"),
+        ("matmul_tolerance.half", "summation_order", "'summation_order'"),
+        ("sdpa_bwd_tolerance.bfloat16.gfx90a", "summation_order", "'summation_order'"),
+        ("batchnorm_inf_tolerance.float", "unknown_coeff", "'unknown_coeff'"),
     ],
 )
 def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
@@ -526,12 +533,12 @@ def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
 ):
     path = tmp_path / "engine.toml"
     path.write_text(
-        _SYNTHETIC_CONV_TOLERANCE.format(
+        _SYNTHETIC_OP_TOLERANCE.format(
             section="conv_fwd_tolerance.float", key="summation_order"
         )
     )
     _check_known_keys(path)
-    path.write_text(_SYNTHETIC_CONV_TOLERANCE.format(section=section, key=key))
+    path.write_text(_SYNTHETIC_OP_TOLERANCE.format(section=section, key=key))
     with pytest.raises(AssertionError, match=re.escape(rejected)):
         _check_known_keys(path)
 
@@ -547,6 +554,47 @@ def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
         "[conv_wrw_tolerance.half.gfx90a]\n"
         "lambda = 37.0\n"
         "lambda_max = 62.0\n"
+    )
+    _check_known_keys(path)
+
+
+@pytest.mark.parametrize(
+    "op_name",
+    [
+        "conv_fwd_tolerance",
+        "conv_dgrad_tolerance",
+        "conv_wrw_tolerance",
+        "matmul_tolerance",
+        "reduction_tolerance",
+        "resample_fwd_tolerance",
+        "resample_bwd_tolerance",
+        "pointwise_tolerance",
+        "batchnorm_inf_tolerance",
+        "batchnorm_train_tolerance",
+        "batchnorm_bwd_tolerance",
+        "layernorm_fwd_tolerance",
+        "layernorm_bwd_tolerance",
+        "rmsnorm_fwd_tolerance",
+        "rmsnorm_bwd_tolerance",
+        "sdpa_fwd_tolerance",
+        "sdpa_bwd_tolerance",
+    ],
+)
+def test_known_keys_check_accepts_every_op_tolerance_table(tmp_path, op_name):
+    path = tmp_path / "engine.toml"
+    path.write_text(
+        f"[{op_name}.float]\n"
+        "summation_order = 4.0\n"
+        "lambda = 1.0\n"
+        "lambda_per_quartic_root_k = 0.5\n"
+        "lambda_max = 10.0\n"
+        "\n"
+        f"[{op_name}.half.gfx90a]\n"
+        "lambda = 2.0\n"
+        "lambda_max = 5.0\n"
+        "\n"
+        f"[{op_name}.bfloat16]\n"
+        "lambda = 3.0\n"
     )
     _check_known_keys(path)
 

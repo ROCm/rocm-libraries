@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -91,19 +92,22 @@ double computeOutputCastingError(double maxOutputMagnitude)
 }
 
 /**
- * @brief Throws if the computed tolerance exceeds the maximum representable value of OutputType.
+ * @brief Throws if the computed tolerance is non-finite or exceeds the maximum representable value
+ * of OutputType.
  *
  * @tparam OutputType Data type of the output tensor.
  * @param tolerance   The computed tolerance value.
- * @throws std::overflow_error if tolerance > OutputType::max().
+ * @throws std::overflow_error if tolerance is NaN, non-finite, or > OutputType::max().
  */
 template <typename OutputType>
 void validateToleranceRange(double tolerance)
 {
-    if(tolerance > static_cast<double>(std::numeric_limits<OutputType>::max()))
+    if(std::isnan(tolerance) || !std::isfinite(tolerance)
+       || tolerance > static_cast<double>(std::numeric_limits<OutputType>::max()))
     {
         throw std::overflow_error(
-            "Calculated tolerance exceeds the maximum representable value of the output type.");
+            "Calculated tolerance is non-finite or exceeds the maximum representable value of the "
+            "output type.");
     }
 }
 
@@ -218,5 +222,63 @@ double computeMatrixInfNorm(hipdnn_data_sdk::utilities::ITensor& tensor)
 
     return maxRowSum;
 }
+
+/**
+ * @brief An absolute and a relative tolerance, graded per element as |impl - ref| <= atol + rtol*|ref|.
+ */
+struct AbsRelTolerance
+{
+    double atol = 0.0;
+    double rtol = 0.0;
+};
+
+/**
+ * @brief A place in a fused graph where a value is rounded to a type with fewer bits than float,
+ * which a float-computing reference does not do at that place.
+ *
+ * A value v rounded to a type with epsilon eps_p moves by at most half a unit in the last place,
+ * eps_p / 2 * |v|, and the elements of a tensor reach about twice their root mean square, so the
+ * point contributes eps_p * magnitude at its own place. The error reaches the graph's output
+ * multiplied by the slope of the nodes between the two.
+ */
+struct RoundingPoint
+{
+    /// Machine epsilon of the type the value is rounded to. Finite and not negative.
+    double epsilon = 0.0;
+    /// Typical magnitude of the value rounded (root mean square). Finite and not negative.
+    double magnitude = 0.0;
+    /// Largest factor by which an error in the value reaches the graph's output: 1 through an
+    /// add or subtract, the largest magnitude of the scale through a multiply, and the sum over
+    /// the paths when the value reaches the output by several. Finite and not negative.
+    double slope = 1.0;
+};
+
+/**
+ * @brief The summation-order coefficient of a float output when nothing sets it: the smallest
+ * whole number that leaves a headroom of at least 1.5 over the largest need of any solver family
+ * measured, Winograd aside. An engine whose solvers err more sets its own.
+ */
+inline constexpr double DEFAULT_FLOAT_SUMMATION_ORDER = 4.0;
+
+/**
+ * @brief Engine-set coefficients of an operation's output tolerance; an unset field keeps the
+ * SDK's default for the operation and output type.
+ */
+struct OpToleranceCoefficients
+{
+    /// Multiplies sqrt(K) * u32 in the summation-order term. Default: 1 for half and bfloat16,
+    /// DEFAULT_FLOAT_SUMMATION_ORDER for float. Finite and positive.
+    std::optional<double> summationOrder;
+    /// The allowance of the intermediates and partial results, in units of eps * sigma0. When set
+    /// it replaces the SDK's allowance of the operation and output type. Finite and not negative.
+    std::optional<double> lambda;
+    /// Added to lambda per K^(1/4), for kernels that split a longer reduction into more parts
+    /// whose partial results they add in the output type. Unset counts as 0. Finite and not
+    /// negative, and only together with lambda.
+    std::optional<double> lambdaPerQuarticRootK;
+    /// Ceiling of the allowance lambda + lambdaPerQuarticRootK * K^(1/4). Unset is no ceiling.
+    /// Finite and not negative, not below lambda, and only together with lambda.
+    std::optional<double> lambdaMax;
+};
 
 } // namespace hipdnn_test_sdk::utilities

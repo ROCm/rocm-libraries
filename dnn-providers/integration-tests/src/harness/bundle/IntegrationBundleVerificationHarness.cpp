@@ -40,7 +40,8 @@
 #include "harness/bundle/SupportVerdict.hpp"
 #include "harness/bundle/VariantPackBuilder.hpp"
 #include "harness/input-init/FillInputs.hpp"
-#include "harness/tolerance/ConvDynamicTolerance.hpp"
+#include "harness/tolerance/DynamicToleranceCommon.hpp"
+#include "harness/tolerance/DynamicToleranceDispatcher.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 
 namespace hipdnn_integration_tests::bundle
@@ -73,61 +74,6 @@ const char* modeName(VerificationMode mode)
     default:
         return "unknown";
     }
-}
-
-// The dynamic tolerance of one convolution output, with the coefficients the engine's settings
-// file sets for the direction of the scale's convolution, the output type
-// and the device's architecture ([conv_<direction>_tolerance.<type>], or its table for `arch`, the
-// device's raw gcnArchName); the SDK's values when there is no settings file, or the file sets
-// none for them. Nullopt when the output type is not modeled.
-std::optional<hipdnn_test_sdk::utilities::conv::AbsRelTolerance>
-    convToleranceFor(const tolerance::ConvErrorScale& scale,
-                     hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
-                     const TestSettings* settings,
-                     const std::string& arch)
-{
-    namespace sdk = hipdnn_test_sdk::utilities::conv;
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-
-    if(settings == nullptr)
-    {
-        return tolerance::convOutputTolerance(scale, outputType);
-    }
-
-    std::string_view typeName;
-    switch(outputType)
-    {
-    case DataType::HALF:
-        typeName = "half";
-        break;
-    case DataType::BFLOAT16:
-        typeName = "bfloat16";
-        break;
-    case DataType::FLOAT:
-        typeName = "float";
-        break;
-    default:
-        return std::nullopt;
-    }
-    const auto direction = std::visit(
-        [](const auto& s) {
-            using Scale = std::decay_t<decltype(s)>;
-            if constexpr(std::is_same_v<Scale, sdk::ConvFpropErrorScale>)
-            {
-                return ConvToleranceDirection::FWD;
-            }
-            else if constexpr(std::is_same_v<Scale, sdk::ConvDgradErrorScale>)
-            {
-                return ConvToleranceDirection::DGRAD;
-            }
-            else
-            {
-                return ConvToleranceDirection::WRW;
-            }
-        },
-        scale);
-    return tolerance::convOutputTolerance(
-        scale, outputType, settings->convToleranceCoefficients(direction, typeName, arch));
 }
 
 } // namespace
@@ -1626,7 +1572,8 @@ VerificationOutcome
         momentsCache.emplace(uid, moments);
         return moments;
     };
-    std::map<int64_t, std::optional<tolerance::ConvErrorScale>> convScales;
+    tolerance::DynamicToleranceDispatcher dynamicDispatcher(
+        wrapper, momentsFor, _deps.policy.testSettings, _deps.policy.arch);
     const auto outputUidOf = [&](const std::string& label) -> std::optional<int64_t> {
         std::optional<int64_t> found;
         for(const auto uid : _bundle->outputTensorUids)
@@ -1643,40 +1590,28 @@ VerificationOutcome
         }
         return found;
     };
-    const auto toleranceFor = [&](const std::string& label,
-                                  hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
-        std::optional<hipdnn_test_sdk::utilities::conv::AbsRelTolerance> dynamic;
-        const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
-                                   ? outputUidOf(label)
-                                   : std::optional<int64_t>();
-        if(outputUid.has_value())
-        {
-            auto convScale = convScales.find(*outputUid);
-            if(convScale == convScales.end())
-            {
-                convScale = convScales
-                                .emplace(*outputUid,
-                                         tolerance::convErrorScale(wrapper, momentsFor, *outputUid))
-                                .first;
-            }
-            if(convScale->second.has_value())
-            {
-                dynamic = convToleranceFor(
-                    *convScale->second, dataType, _deps.policy.testSettings, _deps.policy.arch);
-            }
-        }
-        if(dynamic.has_value())
-        {
-            return gradingForTensor(currentTestName(),
-                                    label,
-                                    _deps.policy.testSettings,
-                                    static_cast<float>(dynamic->atol),
-                                    static_cast<float>(dynamic->rtol));
-        }
-        const auto value = tolerance::defaultTolerance(wrapper, dataType);
-        return gradingForTensor(
-            currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
-    };
+    const auto toleranceFor
+        = [&](const std::string& label, hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
+              std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> dynamic;
+              const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
+                                         ? outputUidOf(label)
+                                         : std::optional<int64_t>();
+              if(outputUid.has_value())
+              {
+                  dynamic = dynamicDispatcher.toleranceFor(*outputUid, dataType);
+              }
+              if(dynamic.has_value())
+              {
+                  return gradingForTensor(currentTestName(),
+                                          label,
+                                          _deps.policy.testSettings,
+                                          static_cast<float>(dynamic->atol),
+                                          static_cast<float>(dynamic->rtol));
+              }
+              const auto value = tolerance::defaultTolerance(wrapper, dataType);
+              return gradingForTensor(
+                  currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
+          };
 
     // A Philox rng_dump is the oracle's input, not a result: sanity-check it, do not compare it.
     const auto dumps = bundle::findSdpaRngDumps(wrapper);
