@@ -1544,6 +1544,20 @@ def main() -> int:
     )
 
     parser.add_argument(
+        "--dgrad-via-fwd",
+        default="off",
+        choices=["off", "also", "only"],
+        dest="dgrad_via_fwd",
+        help=(
+            "--run-from-cache: also time a stride-1 dgrad case as a forward "
+            "convolution of dY with the flipped, channel-swapped filter (the "
+            "cached weight-flip aux kernel, then a cached forward kernel; both "
+            "are timed). Labels: dgrad-viafwd-<forward label>. only = time "
+            "nothing else (default: off)"
+        ),
+    )
+
+    parser.add_argument(
         "--ws-replicas",
         type=int,
         default=-1,
@@ -4857,15 +4871,23 @@ def _cache_dispatch(args, arch, target, cases) -> int:
                     streamk_reductions=args.streamk_reductions,
                 ),
             )
+        if "dgrad" in (directions or args.compile_directions or ("dgrad",)):
+            _compile_dgrad_wflip_aux(KernelCache(cache_dir, arch), arch)
         return rc
 
     cache = KernelCache(Path(args.run_from_cache), arch)
     # Only the directions this run launches (see _run_from_cache): describing
     # the whole cache would parse every other direction's entries for nothing.
-    used = directions or sorted(
-        {case[2] if len(case) > 2 else args.direction for case in cases}
+    used = set(
+        directions or {case[2] if len(case) > 2 else args.direction for case in cases}
     )
-    rc = describe_cache(cache, directions=used)
+    # --dgrad-via-fwd runs dgrad cases on the forward kernels; with "only" the
+    # cache needs no dgrad kernel at all.
+    if "dgrad" in used and args.dgrad_via_fwd != "off":
+        used.add("fwd")
+        if args.dgrad_via_fwd == "only":
+            used.discard("dgrad")
+    rc = describe_cache(cache, directions=sorted(used))
     if rc:
         return rc
     return _run_from_cache(args, arch, target, cases, cache, directions)
@@ -4975,7 +4997,36 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                 if ident.dtype_a == case_dtype
                 and (keep is None or ident.label() in keep)
             ]
-            if not candidates:
+            # --dgrad-via-fwd: forward kernels on the flipped problem, after
+            # the weight flip (both timed), labelled dgrad-viafwd-<forward
+            # label>; ranked with the dgrad kernels (--fast-rank included).
+            via_fwd: list = []
+            vf_problem = vf_run_problem = vf_chunks = None
+            if direction == "dgrad" and args.dgrad_via_fwd != "off":
+                vf_problem = _dgrad_via_fwd_problem(problem)
+                if vf_problem is not None:
+                    vf_run_problem = _launch_problem("fwd", vf_problem)
+                    try:
+                        vf_chunks = _batch_chunks("fwd", vf_run_problem, case_dtype)
+                    except ValueError:
+                        vf_problem = None
+                if vf_problem is not None:
+                    vf_fit = dc_replace(vf_run_problem, N=vf_chunks[0][1])
+                    via_fwd = [
+                        (ident, path, meta)
+                        for ident, path, meta in cache.compatible(
+                            vf_fit, direction="fwd"
+                        )
+                        if ident.dtype_a == case_dtype
+                        and ident.split_k <= 1
+                        and not ident.needs_stage2
+                        and (keep is None or _VIAFWD_PREFIX + ident.label()[4:] in keep)
+                    ]
+                    if not args.all_vector_sizes:
+                        via_fwd = _widest_vector_sizes(via_fwd)
+                if args.dgrad_via_fwd == "only":
+                    candidates = []
+            if not candidates and not via_fwd:
                 _, why = next(
                     (
                         (i, cache.supports_problem(i, fit_problem)[1])
@@ -5084,6 +5135,11 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                     f", sampled {len(candidates)} (--sample {args.sample})"
                     if args.sample is not None
                     else ""
+                )
+                + (
+                    f", {len(via_fwd)} forward kernels through the weight flip"
+                    if via_fwd
+                    else ""
                 ),
                 flush=True,
             )
@@ -5147,11 +5203,28 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # so it is freed as the sweep goes rather than per case.
             live_extras: list = []
 
+            # --dgrad-via-fwd: W' scratch and the flip launch, shared by every
+            # forward candidate of the case (each timed run flips again).
+            vf_ids = {id(c) for c in via_fwd}
+            Wt_dev = vf_flip = None
+            if via_fwd:
+                Wt_dev = rt.alloc(B_t.nbytes)
+                vf_flip = _dgrad_wflip_bind(
+                    problem,
+                    cache,
+                    KernelLauncher,
+                    LaunchConfig,
+                    stage2_kernels,
+                    B_dev,
+                    Wt_dev,
+                    B_t.nbytes,
+                )
+
             # --fast-rank takes every kernel of the case, stream-K included:
             # its workspace is accounted like any other launch config's, and
             # its per-launch zeroing is queued rather than drained for.
             if args.fast_rank:
-                if candidates:
+                if candidates or via_fwd:
                     failed, stopped = _fast_rank_candidates(
                         args=args,
                         candidates=candidates,
@@ -5173,6 +5246,17 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                         results=results,
                         stop=_stop,
                         u8=_u8,
+                        via_fwd=(
+                            dict(
+                                cands=via_fwd,
+                                chunks=vf_chunks,
+                                run_problem=vf_run_problem,
+                                ptrs=(A_dev, Wt_dev, D_dev),
+                                flip=vf_flip,
+                            )
+                            if via_fwd
+                            else None
+                        ),
                     )
                     n_failed += failed
                     if failed:
@@ -5182,9 +5266,12 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                             rt.free(buf)
                         return 1
                 candidates = []
-
+            elif via_fwd:
+                candidates = list(candidates) + via_fwd
             n_cand = len(candidates)
-            for cand_idx, (ident, hsaco_path, meta) in enumerate(candidates, 1):
+            for cand_idx, cand in enumerate(candidates, 1):
+                ident, hsaco_path, meta = cand
+                is_vf = id(cand) in vf_ids
                 kernel_name = meta.get("kernel_name")
                 if not kernel_name:
                     print(
@@ -5233,7 +5320,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                 # A split-K wgrad binary is one kernel for every degree > 1
                 # (the degree is a kernarg), so --split-k decides whether it
                 # is timed at one degree or at each degree it can use.
-                if direction in ("wgrad", "fwd") and ident.split_k > 1:
+                if not is_vf and direction in ("wgrad", "fwd") and ident.split_k > 1:
                     degrees = _runtime_split_ks(
                         problem, ident, args.split_k, args.split_k_degrees
                     )
@@ -5284,23 +5371,49 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
                     # early-stopped kernel returns from it too), and both
                     # exception handlers below drain before skipping a kernel.
                     _free_extras(rt, live_extras)
-                    bound = sk_bound or _cached_bind_batch(
-                        batch_chunks,
-                        direction,
-                        run_problem,
-                        ident,
-                        meta,
-                        rt,
-                        launcher,
-                        case_dtype,
-                        split_k,
-                        (A_dev, B_dev, D_dev),
-                        (A_t.nbytes, B_t.nbytes, D_t.nbytes),
-                        arch,
-                        stage2_kernels,
-                        KernelLauncher,
-                        LaunchConfig,
-                        live_extras,
+                    if is_vf:
+                        bound = _cached_bind_batch(
+                            vf_chunks,
+                            "fwd",
+                            vf_run_problem,
+                            ident,
+                            meta,
+                            rt,
+                            launcher,
+                            case_dtype,
+                            None,
+                            (A_dev, Wt_dev, D_dev),
+                            (A_t.nbytes, B_t.nbytes, D_t.nbytes),
+                            arch,
+                            stage2_kernels,
+                            KernelLauncher,
+                            LaunchConfig,
+                            live_extras,
+                        )
+                        if bound is not None:
+                            bound = _via_fwd_bound(bound, vf_flip)
+                    bound = (
+                        bound
+                        if is_vf
+                        else sk_bound
+                        or _cached_bind_batch(
+                            batch_chunks,
+                            direction,
+                            run_problem,
+                            ident,
+                            meta,
+                            rt,
+                            launcher,
+                            case_dtype,
+                            split_k,
+                            (A_dev, B_dev, D_dev),
+                            (A_t.nbytes, B_t.nbytes, D_t.nbytes),
+                            arch,
+                            stage2_kernels,
+                            KernelLauncher,
+                            LaunchConfig,
+                            live_extras,
+                        )
                     )
                     if bound is None:
                         continue
@@ -5394,7 +5507,7 @@ def _run_from_cache(args, arch, target, cases, cache, directions) -> int:
             # module end_case unloads.
             modules.end_case()
             _free_extras(rt, live_extras)
-            for buf in (A_dev, B_dev, D_dev):
+            for buf in (A_dev, B_dev, D_dev) + ((Wt_dev,) if Wt_dev else ()):
                 rt.free(buf)
             if ref_out is not None:
                 print(
@@ -5492,6 +5605,7 @@ def _fast_rank_candidates(
     results,
     stop,
     u8,
+    via_fwd=None,
 ):
     """Rank one case's cached kernels with :mod:`benchmarks.common.batched_timing`.
 
@@ -5552,6 +5666,13 @@ def _fast_rank_candidates(
             continue
         for split_k in degrees:
             items.append((ident, hsaco_path, meta, split_k))
+    # --dgrad-via-fwd: forward kernels on the flipped problem, ranked with the
+    # rest (each run flips the weights, then runs the forward kernel).
+    vf_items = set()
+    for ident, hsaco_path, meta in (via_fwd or {}).get("cands", ()):
+        if meta.get("kernel_name"):
+            vf_items.add(len(items))
+            items.append((ident, hsaco_path, meta, None))
 
     n = len(items)
     if not n:
@@ -5606,6 +5727,27 @@ def _fast_rank_candidates(
                 return None
             mine.append(sk_extras)
             bound = (sk_run, sk_label)
+        elif i in vf_items:
+            bound = _cached_bind_batch(
+                via_fwd["chunks"],
+                "fwd",
+                via_fwd["run_problem"],
+                ident,
+                meta,
+                rt,
+                launcher,
+                case_dtype,
+                None,
+                via_fwd["ptrs"],
+                sizes,
+                arch,
+                stage2_kernels,
+                KernelLauncher,
+                LaunchConfig,
+                mine,
+            )
+            if bound is not None:
+                bound = _via_fwd_bound(bound, via_fwd["flip"])
         else:
             bound = _cached_bind_batch(
                 batch_chunks,
@@ -5874,6 +6016,123 @@ def _ws_replicas_of(ident) -> int:
     from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
 
     return _DEFAULT_WS_REPLICAS
+
+
+_DGRAD_WFLIP_AUX = "dgrad_wflip_b16"
+_VIAFWD_PREFIX = "dgrad-viafwd-"
+
+# Targets whose --compile-all caches the dgrad weight-flip aux kernel, so their
+# stride-1 dgrad can run through the forward kernels (--dgrad-via-fwd).
+DGRAD_VIA_FWD_ARCHS = ("gfx1200", "gfx1201", "gfx12-generic")
+
+
+def _compile_dgrad_wflip_aux(cache, arch: str) -> None:
+    """--compile-all: put the dgrad weight-flip kernel in the cache (one
+    dtype-independent binary; see conv_dgrad_weight_flip)."""
+    from rocke import compile_kernel
+    from kernels.common.conv_dgrad_weight_flip import (
+        DgradWeightFlipSpec,
+        build_conv_dgrad_weight_flip,
+    )
+
+    if arch.split(":", 1)[0] not in DGRAD_VIA_FWD_ARCHS:
+        return
+    art = compile_kernel(
+        build_conv_dgrad_weight_flip(DgradWeightFlipSpec(), arch=arch), arch=arch
+    )
+    cache.put_aux(_DGRAD_WFLIP_AUX, art.hsaco, art.kernel_name)
+    print("  aux: dgrad weight flip (1 binary)", flush=True)
+
+
+def _dgrad_via_fwd_problem(problem):
+    """The forward problem a stride-1 dgrad ``problem`` is, or None.
+
+    dX = conv(dY, W') with W'[c][y][x][k] = W[k][Y-1-y][X-1-x][c] (per group),
+    padding d * (Y - 1) - p and the same dilation: its input is dY (K
+    channels), its output dX (C channels, Hi x Wi). Not for strided, 3-D or
+    over-padded problems, nor for channel counts the flip kernel cannot move
+    8 at a time.
+    """
+    from kernels.common._conv_implicit_gemm_common import ConvProblem
+    from kernels.common.conv_dgrad_weight_flip import dgrad_weight_flip_supported
+
+    p = problem
+    if p.is_3d or p.sH != 1 or p.sW != 1:
+        return None
+    pH = p.dH * (p.Y - 1) - p.pH
+    pW = p.dW * (p.X - 1) - p.pW
+    if pH < 0 or pW < 0 or not dgrad_weight_flip_supported(p.kpg, p.cpg):
+        return None
+    q = ConvProblem(
+        N=p.N,
+        Hi=p.Ho,
+        Wi=p.Wo,
+        C=p.K,
+        K=p.C,
+        Y=p.Y,
+        X=p.X,
+        pH=pH,
+        pW=pW,
+        dH=p.dH,
+        dW=p.dW,
+        groups=p.groups,
+    )
+    if (q.Ho, q.Wo) != (p.Hi, p.Wi):
+        return None
+    return q
+
+
+def _via_fwd_bound(bound, flip):
+    """``(run, label)`` of a forward kernel bound on the flipped problem ->
+    the dgrad candidate: the weight flip, then the forward kernel, both timed."""
+    fwd_run, fwd_label = bound
+    label = _VIAFWD_PREFIX + fwd_label[len("fwd-") :]
+
+    def run(fwd_run=fwd_run, flip=flip):
+        flip()
+        fwd_run()
+
+    return run, label
+
+
+def _dgrad_wflip_bind(
+    problem, cache, KernelLauncher, LaunchConfig, compiled, w_ptr, wt_ptr, nbytes
+):
+    """Bound launch of the cached weight flip W -> W' for dgrad ``problem``."""
+    from kernels.common.conv_dgrad_weight_flip import (
+        DgradWeightFlipSpec,
+        dgrad_weight_flip_grid,
+        dgrad_weight_flip_signature,
+    )
+
+    spec = DgradWeightFlipSpec()
+    if "wflip" not in compiled:
+        aux = cache.get_aux(_DGRAD_WFLIP_AUX)
+        if aux is None:
+            raise RuntimeError(
+                "the dgrad weight flip is not in the AOT cache; rebuild it with "
+                "--compile-all --directions dgrad"
+            )
+        compiled["wflip"] = KernelLauncher(
+            hsaco=aux[0],
+            kernel_name=aux[1],
+            signature=dgrad_weight_flip_signature(spec),
+        )
+    values = {
+        "w_ptr": w_ptr,
+        "wt_ptr": wt_ptr,
+        "kpg": problem.kpg,
+        "cpg": problem.cpg,
+        "taps": problem.Y * problem.X,
+        "w_bytes": nbytes,
+        "wt_bytes": nbytes,
+    }
+    grid = dgrad_weight_flip_grid(
+        spec, problem.groups, problem.kpg, problem.cpg, problem.Y * problem.X
+    )
+    return compiled["wflip"].bind(
+        values, config=LaunchConfig(grid=grid, block=(spec.block_size, 1, 1), stream=0)
+    )
 
 
 def _stage2_reduce(problem, dtype_d, arch, compiled, KernelLauncher, ws_replicas):

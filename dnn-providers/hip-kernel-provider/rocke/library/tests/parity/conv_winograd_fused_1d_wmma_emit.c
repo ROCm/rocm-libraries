@@ -160,6 +160,12 @@ static int make_cfg(int idx, rocke_winograd_fused_1d_spec_t* s, const char** arc
         sel(s);
         *arch = "gfx950";
         return 0;
+    case 16:
+        s->problem = make_problem(128, 128, 11, 600, 1, -1, 1, 1);
+        axis(s, 4, 11, 3);
+        sel(s);
+        *arch = "gfx1201";
+        return 0;
     default:
         return -1;
     }

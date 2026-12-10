@@ -124,6 +124,24 @@ class FusedWino1DSpec:
         t = ArchTarget.from_gfx(arch)
         if t.wave_size != 32:
             return "wave32 only"
+        # The builder needs the 16x16x32 fp16 WMMA atom and the GFX12 async
+        # global->LDS copy (gfx1250); without these checks RDNA targets
+        # (16x16x16 WMMA, register-staged loads) passed and failed to build.
+        if (
+            t.mma.op_for_shape(
+                family="wmma",
+                a_dtype="f16",
+                b_dtype="f16",
+                c_dtype="fp32",
+                m=16,
+                n=16,
+                k=32,
+            )
+            is None
+        ):
+            return f"no 16x16x32 f16 WMMA atom on {arch}"
+        if not t.memory.has_async_global_lds:
+            return f"no async global->LDS copy on {arch}"
         if not t.fits_lds(self.lds_bytes()):
             return f"LDS {self.lds_bytes()} B too large"
         if self.waves not in (4, 8):
@@ -301,6 +319,10 @@ def fused_grid(spec: FusedWino1DSpec) -> Tuple[int, int, int]:
 
 
 def build_fused_wino_1d(spec: FusedWino1DSpec, *, arch: str = "gfx1250") -> KernelDef:
+    # __post_init__ validated against gfx1250; re-check the build target.
+    why = spec.reason(arch)
+    if why:
+        raise ValueError(f"FusedWino1DSpec on {arch}: {why}")
     p = spec.problem
     C, K = p.C, p.K
     m, n, S, Q, FK = spec.m, spec.n, spec.S, spec.q, spec.fk

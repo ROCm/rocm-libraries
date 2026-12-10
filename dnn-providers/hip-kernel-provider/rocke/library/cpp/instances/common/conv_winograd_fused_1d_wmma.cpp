@@ -272,6 +272,14 @@ bool rocke_winograd_fused_1d_is_valid_spec(const rocke_winograd_fused_1d_spec_t*
                                            char* reason,
                                            size_t reason_cap)
 {
+    return rocke_winograd_fused_1d_is_valid_spec_for_arch(spec, "gfx1250", reason, reason_cap);
+}
+
+bool rocke_winograd_fused_1d_is_valid_spec_for_arch(const rocke_winograd_fused_1d_spec_t* spec,
+                                                    const char* arch,
+                                                    char* reason,
+                                                    size_t reason_cap)
+{
     char msg[512];
     if(spec == NULL)
     {
@@ -354,10 +362,31 @@ bool rocke_winograd_fused_1d_is_valid_spec(const rocke_winograd_fused_1d_spec_t*
         fw_set(reason, reason_cap, "q, fk >= 1");
         return false;
     }
-    const rocke_archtarget_t* t = rocke_archtarget_from_gfx("gfx1250");
-    if(t == NULL || t->wave_size != 32)
+    const rocke_archtarget_t* t = rocke_archtarget_from_gfx(arch ? arch : "gfx1250");
+    if(t == NULL)
+    {
+        snprintf(msg, sizeof msg, "unknown arch %s", arch ? arch : "(null)");
+        fw_set(reason, reason_cap, msg);
+        return false;
+    }
+    if(t->wave_size != 32)
     {
         fw_set(reason, reason_cap, "wave32 only");
+        return false;
+    }
+    /* The builder needs the 16x16x32 fp16 WMMA atom and the GFX12 async
+     * global->LDS copy (gfx1250); RDNA targets (16x16x16 WMMA,
+     * register-staged loads) are refused here rather than in the builder. */
+    if(rocke_archtarget_op_for_shape(t, "wmma", "f16", "f16", "fp32", 16, 16, 32, NULL) == NULL)
+    {
+        snprintf(msg, sizeof msg, "no 16x16x32 f16 WMMA atom on %s", arch);
+        fw_set(reason, reason_cap, msg);
+        return false;
+    }
+    if(!t->memory.has_async_global_lds)
+    {
+        snprintf(msg, sizeof msg, "no async global->LDS copy on %s", arch);
+        fw_set(reason, reason_cap, msg);
         return false;
     }
     int64_t lds = fw_lds(spec, g);
@@ -968,6 +997,16 @@ rocke_kernel_def_t*
     if(!rocke_winograd_fused_1d_is_valid_spec(spec, reason, sizeof reason))
     {
         std::string m = std::string("FusedWino1DSpec: ") + reason;
+        rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, m.c_str());
+        return NULL;
+    }
+    /* Python build_fused_wino_1d: the spec was validated against gfx1250;
+     * re-check the build target. */
+    if(arch == NULL)
+        arch = "gfx1250";
+    if(!rocke_winograd_fused_1d_is_valid_spec_for_arch(spec, arch, reason, sizeof reason))
+    {
+        std::string m = std::string("FusedWino1DSpec on ") + arch + ": " + reason;
         rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, m.c_str());
         return NULL;
     }

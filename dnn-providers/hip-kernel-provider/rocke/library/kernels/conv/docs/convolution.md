@@ -482,6 +482,7 @@ M-outer default for dgrad, and matches the fp32 reference for wgrad.
 - `prefetch_global_regs` (wgrad, MFMA only) is the register-prefetch form of the plain single-buffer synchronous K loop shared by `mem`/`compv3`/`compv4`/`basic`. A prologue issues tile `k_lo`'s global reads into VGPRs (`CoalescedTileLoader.load_global`). Each iteration writes the carried tile to LDS (`store_lds`), publishes it with an LDS-only barrier (`sync_lds_only`: `lgkmcnt(0)` + `s_barrier`), issues tile k+1's reads, runs tile k's MFMAs and closes with a second LDS-only barrier, so the global reads stay in flight under the MFMAs instead of being drained at every barrier. The reads of the last iteration lie past the slice and are never stored. It is rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and on WMMA, and when a tile needs more than 32 global loads per thread per operand (each one is a carried loop value; both engines share the limit), and tags the kernel name `pgr` (identity field `prefetch_global_regs`, out of the hash while False). It is a different loop from `register_prefetch` (tag `rpf`), which only applies to compv3 with `prefetch_addr` and carries the load offsets. On gfx950 the AOT grid builds it next to the plain loop of the 8/8-wide kernels on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover (cshuffle epilogue with `split_k` 1 or the atomic split, and two-stage split-K).
 - The packed 16-bit split-K atomic (wgrad, cshuffle epilogue) stores `vector_size_c` elements per thread from the LDS-staged tile, one `<2 x dtype>` atomic per pair. On gfx950 the AOT grid builds these kernels at `vector_size_c` = 2 (`CACHE_WGRAD_ATOMIC_VEC_C`): one pair per lane, so a wave's atomics cover consecutive dwords of a dW row instead of a 16-byte run per lane. Other arches keep dW at the X width.
 - dgrad split-K (`split_k` > 1, MFMA; the degree is baked, tag `sk<N>`, grid z = `split_k`) with the cshuffle epilogue stages the tile in LDS as the plain cshuffle store does and atomic-adds it into dX through the tilde address function (`CShuffleEpilogue.atomic_store(addr_fn=...)`; C++ `rocke_cshuffle_epilogue_atomic_store_addr`): scalar f32 atomics for an fp32 dX, one `<2 x dtype>` atomic per pair for fp16 / bf16, so the store width the epilogue picks must be even (`_dgrad_split_k_cshuffle_store_vec`, refused by the validator otherwise). The default epilogue keeps the per-fragment atomic epilogue. dX must be zeroed before every launch. On gfx950 the AOT grid builds one split-K copy, at dX width 2, of each 8/8 cshuffle tilde kernel on the `CACHE_DGRAD_SPLIT_K_GEOMETRIES` cover (nine `mem` kernels up to 64 x 128 tiles at degree 8 or 16, `_dgrad_split_ks`), for the small-M, deep-K problems a single K pass leaves most CUs idle on; `benchmark_implicit_gemm_conv --run-from-cache` zeroes dX before each launch of one. They are cache-served only: the packaged backward-data catalog does not include them.
+- Stride-1 dgrad through the forward kernels (RDNA4, `--dgrad-via-fwd` of `benchmark_implicit_gemm_conv --run-from-cache`): `dX` is the forward convolution of `dY` with `W'[g][c][y][x][k] = W[g][k][Y-1-y][X-1-x][c]`, padding `d * (Y - 1) - p` and the same dilation. `conv_dgrad_weight_flip` (`DgradWeightFlipSpec(block_size)`, kernel `conv_dgrad_wflip_b<block>_b16`; C++ `instance_conv_dgrad_weight_flip.h`) writes `W'`: each thread moves an 8 x 8 block of 16-bit elements (eight 16-byte loads, a register transpose, eight 16-byte stores), so one binary serves fp16 and bf16; `cpg` and `kpg` must be multiples of 8. Grid `(ceil(kpg / (8 * block)), cpg / 8, groups * Y * X)`. `--compile-all` with the dgrad direction caches it as the aux binary `dgrad_wflip_b16` (`KernelCache.put_aux`) for `DGRAD_VIA_FWD_ARCHS` (gfx1200 / gfx1201 / gfx12-generic); no forward kernel is added and the dispatcher does not route dgrad this way.
 - `async_dma` is a swept axis on the wgrad sweep driver, not a run-level flag. Unlike `lds_k_outer` it is not deducible from `(arch, spec)`: it removes the register staging of the tile, but it also forces the K-outer row pad to 0 and coarsens the load-width ladder to the widths the intrinsic accepts, and both terms are functions of tile width and channel run, which are themselves sweep axes.
 - WMMA wgrad (gfx1250): `async_dma` is a ping-pong over `global_load_async_to_lds` (`CoalescedTileLoader.load_async_to_lds`, one barrier per tile, drained by `s_wait_asynccnt`). It reuses the synchronous K-outer loaders' slot partition, needs `lds_k_outer` and a 4-, 8- or 16-byte chunk on both operands, and ANDs the buffer-range check (`byte offset < num_bytes`, unsigned as the resource compares it) into each chunk's `valid`, zero-filling failing chunks with an LDS store of the tile's element type. `epilogue="cshuffle"` is admitted on WMMA too: both cshuffle epilogues (direct store and split-K atomic) read the WMMA fragment through `CShuffleEpilogue.from_grid_op`. Two-stage (f32 workspace) split-K runs on gfx1250 as well: the Stage 1 scratch epilogue decodes the WMMA fragment through `op.dst_layout()` (`wgrad_two_stage_available` needs the arch's float global atomics on wave32). `pipeline` stays `mem`; `unroll_k`, `prefetch_addr` and `chiplet_swizzle` stay rejected on WMMA.
 - No K loop is unrolled at build time any more: `async_dma` runs `SoftwarePipeline.run_ping_pong_dynamic` and `unroll_k` a hand-rolled 2x ping-pong, both over the runtime extent, so the former `_MAX_UNROLLED_K_ITERS` / `ROCKE_MAX_UNROLLED_K_ITERS` cap is gone.
@@ -1747,7 +1748,7 @@ variant `direct_fwd_flex_mfma`). The C++ twin covers every knob; the
 byte-identity gate is `library/tests/parity/conv_direct_fwd_flex_mfma_emit.{c,py}`,
 the GPU numeric test `library/tests/test_direct_fwd_flex_mfma.py`.
 
-## Winograd Forward (gfx1250)
+## Winograd Forward (gfx1250, RDNA4)
 
 `library/kernels/common/conv_winograd_*.py` (C++ twins
 `instance_conv_winograd_{fwd,fwd_rt,gemm_wmma,gen,fused_1d_wmma}.h`). A stride-1,
@@ -1805,6 +1806,21 @@ bf16 I/O). Four implementations:
   `benchmark_conv_compare.py --run-from-cache` runs it beside the direct-conv
   and implicit-GEMM sweeps when the cache directory holds its binaries, and
   `--results` merges the three engines' rows.
+  On RDNA4 (gfx1200 / gfx1201 / gfx12-generic: no TDM, 64 KB of LDS) the
+  grid holds the transforms whose LDS region fits 64 KB, at the tiles
+  `WINO_RDNA_TILES` (F(4x4), F(2x4), F(4x6)); K3 is one of the implicit-GEMM
+  forward kernels listed in `WINO_RDNA_K3_GEOMETRIES` (fp16 operands, the
+  RDNA4 forward knobs), each named by its conv-cache label and rebuilt from
+  that label's own `aot_jobs` job, so it is the binary of the conv AOT grid.
+  The same cache also runs stride-1, ungrouped dgrad: `dX = fwd(dY, W')`,
+  with the `conv_dgrad_weight_flip` aux binary writing `W'` before every
+  forward pipeline (see "Stride-1 dgrad through the forward kernels" in
+  `library/kernels/common/README_conv_implicit_gemm_dgrad.md`); its rows are
+  labelled `dgrad-viafwd-winograd-...`. The fused 1-D kernel needs the
+  16x16x32 WMMA atom and the async global-to-LDS copy, so its spec refuses
+  RDNA targets (`FusedWino1DSpec.reason(arch)`, re-checked by the builder in
+  both engines). Neither path has dispatcher wiring: both are served from the
+  AOT caches through the benchmark tools.
 - **Generalized** (`conv_winograd_gen` + K3 with `taps`): any `F(m, r)` per
   axis (1-D `1 x r` / `r x 1`, 5x5), and segmented long filters: `S`
   segments of `F(m, m)` share one input transform and K3 sums

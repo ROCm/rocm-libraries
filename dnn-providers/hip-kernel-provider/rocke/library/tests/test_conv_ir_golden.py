@@ -15,7 +15,8 @@ re-blessed.
 Covers the representative convolution cases: implicit-GEMM forward
 (``conv``, with its split-K Stage-2 ``conv_fwd_split_k_reduce``), wgrad
 (``conv_wgrad``, ``conv_wgrad_two_stage``, ``conv_wgrad_reduce``) and dgrad
-(``conv_dgrad``); the deep fused conv+pool arch shims (``deep``, including the
+(``conv_dgrad``) with the weight flip of a stride-1 dgrad through the forward
+kernels (``conv_dgrad_weight_flip``); the deep fused conv+pool arch shims (``deep``, including the
 gfx11/gfx12 generic targets); the direct conv kernels (``conv_direct*``),
 including the gfx1250 WMMA forward, dgrad, small-channel and patch-stem
 kernels; and the gfx1250 Winograd families (``conv_winograd_*``).
@@ -309,6 +310,20 @@ def build_conv_fwd_split_k_reduce(arch, **spec_kw):
         )
 
         return build_conv_fwd_split_k_reduce(FwdSplitKReduceSpec(**spec_kw), arch=arch)
+
+    return _build
+
+
+def build_conv_dgrad_weight_flip(arch, **spec_kw):
+    """The weight flip of a stride-1 dgrad run through the forward kernels."""
+
+    def _build():
+        from kernels.common.conv_dgrad_weight_flip import (
+            DgradWeightFlipSpec,
+            build_conv_dgrad_weight_flip,
+        )
+
+        return build_conv_dgrad_weight_flip(DgradWeightFlipSpec(**spec_kw), arch=arch)
 
     return _build
 
@@ -1380,6 +1395,16 @@ def cases():
             f"conv_fwd_split_k_reduce/gfx1250/{tag}",
             "gfx1250",
             build_conv_fwd_split_k_reduce("gfx1250", **kw),
+        )
+
+    # The dgrad weight flip (W -> W', stride-1 dgrad through the forward
+    # kernels): the cached block size on the RDNA4 targets.
+    for arch, bs in (("gfx1201", 64), ("gfx12-generic", 64), ("gfx1200", 128)):
+        add(
+            "conv_dgrad_weight_flip",
+            f"conv_dgrad_weight_flip/{arch}/b{bs}",
+            arch,
+            build_conv_dgrad_weight_flip(arch, block_size=bs),
         )
 
     # Conv wgrad: implicit-GEMM backward-weight direction (NHWK x NHWC -> KYXC).

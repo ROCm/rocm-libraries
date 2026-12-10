@@ -640,6 +640,11 @@ def img2col_spec_to_dict(spec: Any) -> Dict[str, Any]:
     )
 
 
+def conv_dgrad_weight_flip_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`DgradWeightFlipSpec` -> flat dict."""
+    return dict(block_size=spec.block_size, name=spec.name)
+
+
 def deep_fused_conv_pool_spec_to_dict(spec: Any) -> Dict[str, Any]:
     """:class:`DeepFusedConvPoolSpec` -> the factory-argument dict the binding
     feeds to ``rocke_make_deep_fused_conv_pool_spec``. The factory derives the
@@ -1768,5 +1773,43 @@ def lower_deep_fused_conv_pool(
         py_fn=py_fn,
         cpp_ll_fn=lambda: eng.deep_fused_conv_pool_lower_llvm(sd, arch=arch),
         cpp_ir_fn=lambda: eng.deep_fused_conv_pool_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_dgrad_weight_flip(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`DgradWeightFlipSpec` (the stride-1 dgrad weight flip)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_dgrad_weight_flip import (
+            build_conv_dgrad_weight_flip,
+        )
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        k = build_conv_dgrad_weight_flip(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch)
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    eng = import_engine(ENGINE_MODULE)
+    sd = conv_dgrad_weight_flip_spec_to_dict(spec)
+    return lower_family(
+        family="conv_dgrad_weight_flip",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng.conv_dgrad_weight_flip_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng.conv_dgrad_weight_flip_serialize_ir(sd, arch=arch),
         spec_name=name_of(spec),
     )

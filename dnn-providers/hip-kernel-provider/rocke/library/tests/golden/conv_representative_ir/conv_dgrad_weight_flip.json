@@ -1,0 +1,122 @@
+{
+  "aliases": {},
+  "flavors": {
+    "llvm20": {
+      "cases": {
+        "conv_dgrad_weight_flip/gfx12-generic/b64": {
+          "arch": "gfx12-generic",
+          "bytes": 12398,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "5d725094d2fa7b261581415d54b000eab4957783600cb28590c58e4ce021d070",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1200/b128": {
+          "arch": "gfx1200",
+          "bytes": 12401,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b128_b16",
+          "sha256": "217db36374fe8380487cc2bfe0d55055cb66fd0d9b3ca0eaa57a7c0e4c3260f2",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1201/b64": {
+          "arch": "gfx1201",
+          "bytes": 12398,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "5d725094d2fa7b261581415d54b000eab4957783600cb28590c58e4ce021d070",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm22": {
+      "cases": {
+        "conv_dgrad_weight_flip/gfx12-generic/b64": {
+          "arch": "gfx12-generic",
+          "bytes": 12405,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "23fadc82c456bb72f11f00eda40f56bd738027b95175542a64b32f85e5fcea37",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1200/b128": {
+          "arch": "gfx1200",
+          "bytes": 12408,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b128_b16",
+          "sha256": "99fc71534285815fc603e6ccd34972719b72708beac9abd33207d8b14799b8eb",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1201/b64": {
+          "arch": "gfx1201",
+          "bytes": 12405,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "23fadc82c456bb72f11f00eda40f56bd738027b95175542a64b32f85e5fcea37",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm23": {
+      "cases": {
+        "conv_dgrad_weight_flip/gfx12-generic/b64": {
+          "arch": "gfx12-generic",
+          "bytes": 12469,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "6e53a6eb2f88717936dc762e209e8d096a485033d744c0a9017a8547dc01d66e",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1200/b128": {
+          "arch": "gfx1200",
+          "bytes": 12472,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b128_b16",
+          "sha256": "d3a455c4f0b8d6965dc2a3f1543e415a453b400b613354d01a1fdc0405f53f7c",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1201/b64": {
+          "arch": "gfx1201",
+          "bytes": 12469,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "6e53a6eb2f88717936dc762e209e8d096a485033d744c0a9017a8547dc01d66e",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    },
+    "llvm24": {
+      "cases": {
+        "conv_dgrad_weight_flip/gfx12-generic/b64": {
+          "arch": "gfx12-generic",
+          "bytes": 12469,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "6e53a6eb2f88717936dc762e209e8d096a485033d744c0a9017a8547dc01d66e",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1200/b128": {
+          "arch": "gfx1200",
+          "bytes": 12472,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b128_b16",
+          "sha256": "d3a455c4f0b8d6965dc2a3f1543e415a453b400b613354d01a1fdc0405f53f7c",
+          "status": "ok"
+        },
+        "conv_dgrad_weight_flip/gfx1201/b64": {
+          "arch": "gfx1201",
+          "bytes": 12469,
+          "family": "conv_dgrad_weight_flip",
+          "kernel_name": "conv_dgrad_wflip_b64_b16",
+          "sha256": "6e53a6eb2f88717936dc762e209e8d096a485033d744c0a9017a8547dc01d66e",
+          "status": "ok"
+        }
+      },
+      "expected_failures": {}
+    }
+  },
+  "schema": "ck.dsl.ir_golden_sha256/v2"
+}

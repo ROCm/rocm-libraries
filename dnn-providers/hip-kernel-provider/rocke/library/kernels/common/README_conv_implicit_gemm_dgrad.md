@@ -403,6 +403,27 @@ remap is a bijection of the launch grid, so correctness never depends on the
 decision. `xcd_tile_order=False` (name tag `_noxcd`) builds the launch-order
 kernel for an A/B comparison; the AOT grid does not sweep it.
 
+## Stride-1 dgrad through the forward kernels (`--dgrad-via-fwd`)
+
+A stride-1 dgrad is the forward convolution of dY with the filter flipped in
+both spatial axes and its channel axes swapped,
+`W'[g][c][y][x][k] = W[g][k][Y-1-y][X-1-x][c]`, padding `d * (Y - 1) - p` and
+the same dilation. `benchmark_implicit_gemm_conv.py --run-from-cache
+--dgrad-via-fwd also|only` (forwarded by `benchmark_conv_compare.py`) offers
+every cached forward kernel that fits the flipped problem as a dgrad candidate
+labelled `dgrad-viafwd-<forward label>`; its timed run is two launches, the
+weight flip (`conv_dgrad_weight_flip.py`, C++ mirror
+`instance_conv_dgrad_weight_flip.h`; one dtype-independent aux binary
+`dgrad_wflip_b16` per target in `DGRAD_VIA_FWD_ARCHS` = gfx1200 / gfx1201 /
+gfx12-generic, built by `--compile-all` with the dgrad direction and stored
+with `KernelCache.put_aux`) and the forward kernel. Serial and `--fast-rank`
+runs both rank them. Requires a 2-D, stride-1 problem with `cpg % 8 == 0`,
+`kpg % 8 == 0` and `p <= d * (Y - 1)`; split-K and two-stage forward kernels
+are not offered. `benchmark_winograd_aot.py` runs the same identity through
+the RDNA4 Winograd pipeline (ungrouped problems). No new forward binaries; the
+path is served from the AOT cache through the benchmark tools, with no
+dispatcher wiring.
+
 ## Key Files
 
 | File | Purpose |
