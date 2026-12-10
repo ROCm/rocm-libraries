@@ -1,0 +1,676 @@
+{
+  "version": "1.0",
+  "id": "95247381-0ff5-5375-9bb5-e494dfa0e50a",
+  "name": "hipkernel:gfx1250_conv_dgrad_aot_nchw_transpose",
+  "matchers": [
+    "1225349a-26b5-4ed9-b369-b4600def5c9d"
+  ],
+  "engine": "8b71d7d1-3dae-4b17-a4c0-0c438d3ba56c",
+  "dispatch": "432c6411-1db3-40f4-a4cd-61b78859f2ce",
+  "arch": [
+    "gfx1250"
+  ],
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "8b71d7d1-3dae-4b17-a4c0-0c438d3ba56c",
+          "kmd_id": "77911523-d501-40af-a265-4911fb1e0012",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "dtype",
+            "tile_m",
+            "tile_n",
+            "tile_k",
+            "warp_m",
+            "warp_n",
+            "warp_tile_m",
+            "warp_tile_n",
+            "warp_tile_k",
+            "wave_size",
+            "pipeline",
+            "epilogue",
+            "vector_size_a",
+            "vector_size_b",
+            "vector_size_c",
+            "lds_k_outer",
+            "max_sub_gemms",
+            "grouped",
+            "dy_halo",
+            "dy_halo_setprio",
+            "dy_halo_kouter_pad",
+            "halo_max_wo",
+            "patch",
+            "tap_outer_k",
+            "uniform_k_decode",
+            "instance_id",
+            "layout",
+            "kernel_family",
+            "direct_variant",
+            "filter_h",
+            "filter_w",
+            "stride_h",
+            "stride_w",
+            "pad_h",
+            "pad_w",
+            "dilation_h",
+            "dilation_w",
+            "cpg",
+            "kpg",
+            "block_w",
+            "block_waves",
+            "block_h",
+            "block_q",
+            "block_groups",
+            "fold_k32",
+            "waves_k",
+            "waves_q",
+            "persistent_grid",
+            "runtime_k_loop",
+            "ch_per_lane",
+            "dot2",
+            "mfma",
+            "prefetch_rows",
+            "w_fold",
+            "k_atoms",
+            "m_tiles",
+            "dgrad_weights_lds",
+            "lds_only_sync",
+            "lds_pad",
+            "row_exit",
+            "stage_out",
+            "waves_per_eu",
+            "xcd_tiles",
+            "stage_rows",
+            "cpl",
+            "ck",
+            "prefetch",
+            "sched",
+            "stages",
+            "tiles_c",
+            "tiles_p",
+            "waves_c",
+            "waves_p",
+            "pack_groups",
+            "split_barrier",
+            "batch_tile",
+            "tile_w",
+            "wave_epilogue",
+            "out_h",
+            "out_w",
+            "r_blk"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "1d35f8ac-93b8-5b73-815e-46bba3e2ca9a",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_v1",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16V1",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "tile",
+        "epilogue": "direct",
+        "vector_size_a": 1,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_v1",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "7aa6b9e7-6ef0-5ad2-8de7-118341fc8ed7",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_v2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16V2",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "tile",
+        "epilogue": "direct",
+        "vector_size_a": 2,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_v2",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "59825265-8df5-5e57-9583-9ba0acfb9f10",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_v4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16V4",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "tile",
+        "epilogue": "direct",
+        "vector_size_a": 4,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_v4",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6987174b-3485-5c04-a017-7f3b90c1d157",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_v8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16V8",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "tile",
+        "epilogue": "direct",
+        "vector_size_a": 8,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_v8",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "2721dd59-a095-5ab5-a896-23f9cdc40ade",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v1",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowColsV1",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_cols",
+        "epilogue": "direct",
+        "vector_size_a": 1,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_cols_v1",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "df51b899-5872-5738-906f-eda2e4062441",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowColsV2",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_cols",
+        "epilogue": "direct",
+        "vector_size_a": 2,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_cols_v2",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "ea1f3337-e780-53aa-9aaa-82c81a928379",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowColsV4",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_cols",
+        "epilogue": "direct",
+        "vector_size_a": 4,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_cols_v4",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "3fc87ec5-1025-579a-a9af-49420a7712c7",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_cols_v8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowColsV8",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_cols",
+        "epilogue": "direct",
+        "vector_size_a": 8,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_cols_v8",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "6c68e07c-fd69-5b31-aa24-07503b7d4087",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v1",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowRowsV1",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_rows",
+        "epilogue": "direct",
+        "vector_size_a": 1,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_rows_v1",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "a6449239-b083-5f5f-a463-9c88b3e9cacb",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v2",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowRowsV2",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_rows",
+        "epilogue": "direct",
+        "vector_size_a": 2,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_rows_v2",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "338ecf70-c758-52e3-9528-a489f1c7b1f6",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v4",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowRowsV4",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_rows",
+        "epilogue": "direct",
+        "vector_size_a": 4,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_rows_v4",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "c7a9f5b1-fa21-5250-988c-000844a7b556",
+      "name": "gfx1250_conv_dgrad_aot_nchw_transpose_narrow_rows_v8",
+      "kernel_source": {
+        "kind": "hip",
+        "source": "ConvNchwTranspose.cpp",
+        "entry": "ConvNchwTranspose16NarrowRowsV8",
+        "build": {
+          "flags": [
+            "-std=c++17"
+          ]
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 32,
+        "pipeline": "narrow_rows",
+        "epilogue": "direct",
+        "vector_size_a": 8,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "nchw_transpose_narrow_rows_v8",
+        "layout": "NCHW",
+        "kernel_family": 2,
+        "direct_variant": "nchw_transpose"
+      },
+      "priority": 0
+    }
+  ]
+}
