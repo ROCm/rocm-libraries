@@ -18,10 +18,15 @@ from tests._explicit_gate_policy import (
     configured_selection_is_partial,
     selection_is_partial,
 )
-from tests.gates import mark_preflight_loaded
+from tests.gates import find_hsaco_tool, mark_preflight_loaded, validate_tool
 
 _COMPILER_GATE = "attention_bwd_counted_compiler_gate.py"
-_GATE_FILES = (_COMPILER_GATE, "attention_bwd_counted_structural_gate.py")
+_SCALAR_REDUCE_COMPILER_GATE = "attention_tiled_3d_scalar_reduce_compiler_gate.py"
+_GATE_FILES = (
+    _COMPILER_GATE,
+    "attention_bwd_counted_structural_gate.py",
+    _SCALAR_REDUCE_COMPILER_GATE,
+)
 _SENTINEL_ENV = "ROCKE_EXPLICIT_GATE_SENTINEL"
 
 
@@ -186,9 +191,11 @@ def pytest_collection_finish(session) -> None:
         _stop("explicit gate selection filters need explicit partial mode")
     if getattr(session.config, "_rocke_gate_deselected", 0) and not partial:
         _stop("explicit gate item deselection needs explicit partial mode")
-    if not any(Path(item.path).name == _COMPILER_GATE for item in session.items):
+    collected_names = {Path(item.path).name for item in session.items}
+    if _SCALAR_REDUCE_COMPILER_GATE in collected_names:
+        _preflight_scalar_reduce_compiler_gate(session)
+    if _COMPILER_GATE not in collected_names:
         return
-
     from tests._attention_bwd_resources import (
         _probe_isa_inspect,
         find_objdump,
@@ -234,3 +241,39 @@ def pytest_collection_finish(session) -> None:
         _probe_isa_inspect()
     except Exception as exc:  # noqa: BLE001 - one gate-level diagnostic
         _stop(f"counted ISA gate cannot load disassembly support: {exc}")
+
+
+def _preflight_scalar_reduce_compiler_gate(session) -> None:
+    """Validate comgr (gfx950) and HSACO disassembly tools once for the gate."""
+    from tests._attention_bwd_resources import loaded_compiler
+
+    arches = ("gfx950",)
+    try:
+        info = loaded_compiler_info()
+        active_flavor = (
+            measured_flavor_for_llvm(info.llvm_version[0])
+            if info is not None and info.llvm_version is not None
+            else None
+        )
+        comgr = loaded_compiler()
+        targets = _comgr_targets()
+    except Exception as exc:  # noqa: BLE001 - one gate-level diagnostic
+        _stop(f"scalar-reduce compiler gate toolchain preflight failed: {exc}")
+    outcome = _preflight_outcome(active_flavor, comgr, targets, arches)
+    if outcome is not None:
+        _stop(f"scalar-reduce compiler gate {outcome[1]}")
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(
+            "scalar-reduce-compiler-toolchain: "
+            f"flavor={active_flavor} comgr={comgr} arches={','.join(arches)}"
+        )
+    for tool, env_var in (
+        ("llvm-objdump", "LLVM_OBJDUMP"),
+        ("llvm-readelf", "LLVM_READELF"),
+    ):
+        path = find_hsaco_tool(tool, env_var=env_var)
+        if path is None:
+            _stop(f"scalar-reduce compiler gate needs {tool}")
+        if gap := validate_tool(path):
+            _stop(f"scalar-reduce compiler gate {tool} is unusable: {gap}")

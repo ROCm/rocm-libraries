@@ -3913,7 +3913,6 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             ok_off, _ = supports_attention_dense(spec_off)
             self.assertTrue(ok_off)
 
-
     def test_scalar_mask_key_covers_causal_window_and_ragged_kbound(self):
         from rocke.core.verify import verify
 

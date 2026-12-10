@@ -1,24 +1,25 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Scalarized split-KV reduce (``use_scalar_reduce``) of the gfx950 3D reduce kernel."""
+"""Scalarized split-KV reduce (``use_scalar_reduce``) of the gfx950 3D reduce kernel.
+
+Host discovery here covers pure spec, IR, dispatch, and native-builder checks;
+compiled HSACO/ISA checks live in
+``gates/attention_tiled_3d_scalar_reduce_compiler_gate.py``.
+"""
 
 from __future__ import annotations
 
 import dataclasses
 import re
-import tempfile
-from pathlib import Path
 
 import numpy as np
 import pytest
 from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.comgr import compile_kernel_or_skip
 from rocke.tests.gpu import current_device_arch_in
-from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until, skip_until
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-from kernels.common.attention_split_kv_reduce import split_kv_reduce_lds_bytes
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec,
     UnifiedAttentionReduceTiledSpec,
@@ -48,26 +49,6 @@ def _reduce_spec(
         emit_lse=emit_lse,
         use_scalar_reduce=use_scalar_reduce,
     )
-
-
-def _analyze_compiled(kernel, arch: str = "gfx950"):
-    art = compile_kernel_or_skip(kernel, arch=arch)
-    from rocke.analysis.isa import analyze_hsaco
-
-    with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
-        fh.write(bytes(art.hsaco))
-        fh.flush()
-        try:
-            analysis = analyze_hsaco(Path(fh.name), keep_text=True)
-        except FileNotFoundError as exc:  # pragma: no cover - no llvm-objdump
-            skip_until(
-                BUILD_VARIANT, reason=f"HSACO introspection tool unavailable: {exc}"
-            )
-        except RuntimeError as exc:  # pragma: no cover
-            pytest.skip(f"HSACO introspection tool unavailable: {exc}")
-    if analysis.resources.lds_bytes is None:  # pragma: no cover - metadata drift
-        pytest.skip("could not parse group_segment_fixed_size from HSACO")
-    return analysis
 
 
 def test_use_scalar_reduce_is_keyword_only_and_default_off():
@@ -246,69 +227,6 @@ def test_scalar_reduce_ir_widens_slice_index_to_i64_before_mul_add(
     assert not re.search(
         rf"mul(?:\s+\w+)*\s+i32\s+{re.escape(q_token)},\s*%num_query_heads\b", ir
     )
-
-
-@pytest.mark.parametrize(
-    "head_size, num_segments",
-    [
-        (64, 64),
-        (128, 16),
-        (128, 64),
-        (192, 32),
-        (192, 64),
-        (256, 16),
-        (256, 32),
-        (256, 64),
-    ],
-)
-def test_scalar_reduce_compiled_hsaco_uses_zero_lds_and_stays_unrolled(
-    head_size, num_segments
-):
-    """Verify compiled gfx950 HSACO allocates 0 B LDS, 0 scratch, and 0 conditional
-    branches (fully unrolled Pass 3) across the num_segments <= 64 matrix.
-
-    Blind spot: exercises the locally loaded comgr compiler flavor only, and skips
-    when comgr or llvm-objdump is unavailable on PATH (recorded in pending_lanes.py).
-    """
-    off = _analyze_compiled(
-        build_unified_attention_reduce_tiled(
-            _reduce_spec(
-                head_size=head_size,
-                num_segments=num_segments,
-                use_scalar_reduce=False,
-            ),
-            arch="gfx950",
-        )
-    )
-    on = _analyze_compiled(
-        build_unified_attention_reduce_tiled(
-            _reduce_spec(
-                head_size=head_size,
-                num_segments=num_segments,
-                use_scalar_reduce=True,
-            ),
-            arch="gfx950",
-        )
-    )
-    assert off.resources.lds_bytes == split_kv_reduce_lds_bytes(num_segments)
-    assert on.resources.lds_bytes == 0
-    assert on.resources.scratch_bytes == 0
-    assert on.isa.ds_read == 0
-    assert on.isa.ds_write == 0
-    assert on.objdump_text, "expected non-empty disassembly from analyze_hsaco"
-    assert len(re.findall(r"\bs_cbranch_", on.objdump_text)) == 0
-
-
-@pytest.mark.parametrize("head_size", [128, 256])
-def test_scalar_reduce_compiled_hsaco_over_64_segments_uses_lds(head_size):
-    on = _analyze_compiled(
-        build_unified_attention_reduce_tiled(
-            _reduce_spec(head_size=head_size, num_segments=128, use_scalar_reduce=True),
-            arch="gfx950",
-        )
-    )
-    assert on.resources.lds_bytes == split_kv_reduce_lds_bytes(128)
-    assert on.resources.scratch_bytes == 0
 
 
 @pytest.mark.parametrize(
