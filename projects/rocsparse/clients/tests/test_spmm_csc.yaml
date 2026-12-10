@@ -68,6 +68,8 @@ Tests:
   M: [300]
   N: [223]
   K: [647]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -85,6 +87,8 @@ Tests:
   M: [300]
   N: [300]
   K: [223]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none]
@@ -102,6 +106,8 @@ Tests:
   M: 1
   N: [64]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none]
@@ -121,6 +127,8 @@ Tests:
   M: 1
   N: [256]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -140,6 +148,8 @@ Tests:
   M: 1
   N: [128]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -159,6 +169,8 @@ Tests:
   M: 1
   N: [42]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -180,6 +192,8 @@ Tests:
   M: 1
   N: [7]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -198,6 +212,8 @@ Tests:
   M: [300]
   N: [219]
   K: [614]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -218,6 +234,8 @@ Tests:
   M: [300]
   N: [300]
   K: [278]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -238,6 +256,8 @@ Tests:
   M: [300]
   N: [19, 47]
   K: [48364]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -255,6 +275,8 @@ Tests:
   M: [300]
   N: [35]
   K: [80000]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none]
@@ -272,6 +294,8 @@ Tests:
   M: [300]
   N: [16, 32]
   K: [512]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -292,6 +316,8 @@ Tests:
   M: [311]
   N: [441]
   K: [82]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -309,6 +335,8 @@ Tests:
   M: 1
   N: [16]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_transpose]
@@ -327,6 +355,8 @@ Tests:
   M: 1
   N: [34]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_transpose]
@@ -346,6 +376,8 @@ Tests:
   N: [44]
   K: 1
   tolm: 4
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none]
@@ -364,6 +396,8 @@ Tests:
   M: 1
   N: [9]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -382,6 +416,8 @@ Tests:
   M: 1
   N: [47]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_transpose]
@@ -400,6 +436,8 @@ Tests:
   M: 1
   N: [4]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -418,6 +456,8 @@ Tests:
   M: 1
   N: [6]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -436,6 +476,8 @@ Tests:
   M: 1
   N: [21]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -454,6 +496,8 @@ Tests:
   M: 1
   N: [17]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -472,6 +516,8 @@ Tests:
   M: 1
   N: [27]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -494,6 +540,8 @@ Tests:
   M: [2000]
   N: [27, 51]
   K: [29856]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -511,6 +559,8 @@ Tests:
   M: [1024]
   N: [32, 64]
   K: [1024]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_checkin
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -528,6 +578,8 @@ Tests:
   M: [223, 485]
   N: [223]
   K: [223, 485, 647]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -551,6 +603,8 @@ Tests:
   M: [431]
   N: [273]
   K: [97]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -568,6 +622,8 @@ Tests:
   M: 1
   N: [14]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_transpose]
@@ -606,6 +662,8 @@ Tests:
   M: 1
   N: [48]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none]
@@ -624,6 +682,8 @@ Tests:
   M: 1
   N: [21]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -642,6 +702,8 @@ Tests:
   M: 1
   N: [12]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -660,6 +722,8 @@ Tests:
   M: 1
   N: [5]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
@@ -678,6 +742,8 @@ Tests:
   M: 1
   N: [52]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_transpose]
   transB: [rocsparse_operation_none]
@@ -696,6 +762,8 @@ Tests:
   M: 1
   N: [91]
   K: 1
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_quick
   transA: [rocsparse_operation_none, rocsparse_operation_transpose]
   transB: [rocsparse_operation_none, rocsparse_operation_transpose]
@@ -717,6 +785,8 @@ Tests:
   M: [5881]
   N: [20, 58]
   K: [31546]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_nightly
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
@@ -738,6 +808,8 @@ Tests:
   M: [30000000]
   N: [2]
   K: [300000000]
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   alpha_beta: *alpha_beta_range_stress
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]

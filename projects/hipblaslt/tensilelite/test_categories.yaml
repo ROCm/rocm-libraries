@@ -140,8 +140,12 @@ test_categories:
     # parallelize codegen and builds. 4 is what Math CI runs (tox default);
     # the 16 used by the FFM categories assumes one emulator per worker.
     parallel_workers: 4
+    # --client-timeout kills a hung client and fails its test. It is below the
+    # hw-common per-test timeout, which stops the test but leaves its client
+    # running on the GPU (ROCM-33651).
     pytest_args:
       - "--dist=worksteal"
+      - "--client-timeout=3600"
       - "--prebuilt-client={ROCM_PATH}/libexec/hipblaslt/tensilelite/tensilelite-client"
       - "--global-parameters=LibraryFormat='msgpack'"
       - "--tensile-options=--cxx-compiler,{ROCM_PATH}/bin/amdclang++"
@@ -195,16 +199,16 @@ test_categories:
   # rocjitsu suites run through tensilelite/Tests/emulation/run_rocjitsu.py,
   # which sets the worker count and per-test timeout; its rocjitsu_pytest
   # plugin picks the job's shard from SHARD_INDEX/TOTAL_SHARDS.
-  # rocjitsu-quick: pre-submit (TheRock tensilelite-rocjitsu job); all configs
-  # for the target except rocjitsu_slow ones (over 45 min each under rocjitsu).
-  rocjitsu-quick:
-    description: "Common GEMM tests under rocjitsu for pre-submit CI (no rocjitsu_slow)"
+  # rocjitsu-standard: pre-submit (TheRock tensilelite-rocjitsu job); all configs
+  # for the target except rocjitsu_full ones (over 45 min each under rocjitsu).
+  rocjitsu-standard:
+    description: "Common GEMM tests under rocjitsu for pre-submit CI (no rocjitsu_full)"
     test_paths:
       - "tensilelite/Tests/common"
     pytest_markers:
       - "{AMDGPU_TARGETS}"
     exclude_markers:
-      - "rocjitsu_slow"
+      - "rocjitsu_full"
     parallel_workers: 16
     pytest_args:
       - "-p"
@@ -215,13 +219,14 @@ test_categories:
       - "--global-parameters=LibraryFormat='msgpack'"
       - "--tensile-options=--cxx-compiler,{ROCM_PATH}/bin/amdclang++,--gpu-targets,{AMDGPU_TARGETS}"
     labels:
-      - "rocjitsu-quick"
+      - "rocjitsu-standard"
 
-  # rocjitsu-full: nightly; all configs for the target. The slowest take over
-  # 4 h, beyond TheRock's 210-min job cap: raise PYTEST_TEST_TIMEOUT and
+  # rocjitsu-full: all configs for the target, for a nightly job that is not
+  # scheduled yet (tracked in AIHPBLAS-5692). The slowest take over 4 h, beyond
+  # TheRock's 210-min job cap: raise PYTEST_TEST_TIMEOUT and
   # ROCJITSU_SUITE_TIMEOUT where it runs.
   rocjitsu-full:
-    description: "All common GEMM tests for the target under rocjitsu (nightly)"
+    description: "All common GEMM tests for the target under rocjitsu (for a nightly job, not scheduled yet)"
     test_paths:
       - "tensilelite/Tests/common"
     pytest_markers:
