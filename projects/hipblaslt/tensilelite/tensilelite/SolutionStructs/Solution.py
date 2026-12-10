@@ -3535,15 +3535,14 @@ class Solution(collections.abc.Mapping):
         # mxfp8 (8-bit-float A and B) also accepts an odd MIWaveTile.  A wave or
         # workgroup can then start in the second half of a group; the kernel
         # reads the aligned group dwords and resolves that runtime start parity
-        # with the "perm" scheme (SubtileScaleEmit.oddScaleScheme), on the
+        # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on the
         # single-period path (DepthU=256); the dual-period path (DepthU=128)
         # rejects an odd tile in depthUIteration.  What
-        # the scheme does not serve (three or more tiles per wave on several
-        # waves, any other architecture or scale format than the gfx950
-        # host-pre-swizzled one) is rejected below, once the parameters it
-        # looks at are derived (oddScaleSchemeRefusal).
-        # fp4/fp6 stay even: the scheme is wired for the 8-bit-float data/GR
-        # geometry only and has not been ported to the 4-/6-bit packing.
+        # the schemes do not serve (any other architecture or scale format than
+        # the gfx950 host-pre-swizzled one included) is rejected below, once
+        # the parameters they look at are derived (oddScaleSchemeRefusal).
+        # fp4/fp6 stay even: the schemes are wired for the 8-bit-float data/GR
+        # geometry only and have not been ported to the 4-/6-bit packing.
         is8bitMX = (state["ProblemType"]["DataTypeA"].is8bitFloat()
                     and state["ProblemType"]["DataTypeB"].is8bitFloat())
         def _miWaveTileDimOk(d):
@@ -4377,8 +4376,10 @@ class Solution(collections.abc.Mapping):
     state["enableTDMMetadata"] = bool(state["ProblemType"]["Sparse"] and not state["DirectToVgprSparseMetadata"] and tdmInst > 0)
 
     # Odd MIWaveTile MX scale dimensions (admitted for mxfp8 above): reject what
-    # the scale scheme does not serve, with the predicate the kernel writer
-    # raises on, so that a library build skips the solution.
+    # their scale schemes do not serve, with the predicate the kernel writer
+    # raises on, so that a library build skips the solution.  Asked here because
+    # it reads derived parameters (_ABTilePair*, PackedC1IndicesX,
+    # CompactLoopStore, enableTDM*).
     if state.get("UseSubtileImpl"):
       # Lazy import: Components/Subtile at module scope deadlocks the package load.
       from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemeRefusal

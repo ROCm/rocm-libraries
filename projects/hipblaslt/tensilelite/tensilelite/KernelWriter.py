@@ -575,6 +575,12 @@ class StateValues:
   # subtile kernel, None otherwise: decided once in _initKernel
   # (SubtileScaleEmit.oddScaleSchemes) and read from here everywhere.
   oddScaleScheme: tuple                  = (None, None)
+  # "modtile": dimensions whose global read has been emitted with the row remap
+  # of the ownership (the only global-read path that implements it).
+  modTileGlobalReadDims: set             = field(default_factory=set)
+  # "modtile": {dim: [sgpr, placeholder module, emitted]} of the store arm being
+  # emitted.
+  modTileDist: dict                      = field(default_factory=dict)
   # The partition of the per-wave MFMA tiles the subtile main loop was scheduled
   # with: (size or piece list along M, along N), and the candidates tried before
   # it with the reason each was passed over (Subtile/Kernel.py, mainLoop).

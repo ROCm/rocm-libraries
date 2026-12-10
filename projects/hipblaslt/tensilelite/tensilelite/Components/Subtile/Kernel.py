@@ -650,8 +650,8 @@ class TileInfo:
       # An odd per-wave MMA-tile count means a wave (or a workgroup) can start
       # in the second half of a 32-row scale swizzle group, so which two tiles
       # share a scale dword depends on that start parity and cannot be fixed at
-      # compile time.  How such a dimension resolves the parity (the "perm"
-      # scheme) is the kernel's one decision (SubtileScaleEmit.
+      # compile time.  How such a dimension resolves the parity ("perm" or
+      # "modtile") is the kernel's one decision (SubtileScaleEmit.
       # oddScaleSchemes, made in _initKernel); it is None for an even dimension,
       # which keeps the pair-per-register path, and without a writer state that
       # holds the decision.
@@ -849,12 +849,14 @@ class TileInfo:
     # should be managed by scale-specific alloc in SubtileScaleEmit.py
     if isinstance(self.geometry, MXScaleTilePair):
       self._sharedVgprGROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprGROffset")]
+      numLR = 1
       if self.oddTileScale:
         # Aligned pair reads through one address register (+ its LDS swap) and a
         # persistent byte selector for the v_perm fix-up.
+        numLR = 2 if self.scaleMode == "modtile" else 1   # modtile: pair part, mod tile
         self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
-      self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset")]
-      self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap")]
+      self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset") for _ in range(numLR)]
+      self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap") for _ in range(numLR)]
 
   def allocVgprTileRegisters_legacy(self, writer, kernel):
     """Allocate data tile registers for A/B/D MMA operands.
@@ -1610,14 +1612,14 @@ def mainLoop(writer, kernel):
       tailPartitionSizeM = 0
   if wider and not tailOwnTiles:
       candidates = wider
-  # Odd-tile scale dimensions read by aligned group dwords ("perm"; decided
-  # per kernel, states.oddScaleScheme).  A schedule serves such a
+  # Odd-tile scale dimensions read by aligned group dwords ("perm", "modtile";
+  # decided per kernel, states.oddScaleScheme).  A schedule serves such a
   # dimension or it does not (LogicalScheduler.scaleSchemeUnserved); one that
   # does not is not a candidate.
   scaleModeOf = {t: ti.scaleMode for t, ti in (('SA', scaleTiA), ('SB', scaleTiB))
                  if ti is not None and ti.oddTileScale}
   groupReadTensors = tuple(t for t in ('SA', 'SB') if t in scaleModeOf)
-  # The scheme reads one aligned dword per tile pair, so a partition boundary
+  # These schemes read one aligned dword per tile pair, so a partition boundary
   # must not split a pair: only cuts at an even tile are tried.  The
   # dual-period schedule reads the scales of a dimension as one event whatever
   # the partitioning, so it keeps its forced split.  Otherwise the candidates
@@ -1632,8 +1634,9 @@ def mainLoop(writer, kernel):
   #     tiles and no faster elsewhere.)
   # Pieces are multiples of the global-read width, as for every odd dimension
   # (MFMASchedulerConfig._normalize_partition_sizes aligns a size).
-  # Every piece but the last also reads the dword of the group behind it
-  # (LogicalScheduler._attach_scale_fix_ops).
+  #   "modtile": the pairs need no fix-up; the mod tile is in the last piece.
+  #   "perm": every piece but the last also reads the dword of the group
+  #     behind it (LogicalScheduler._attach_scale_fix_ops).
   cutDim = None
   if forcedPartition is None and len(candidates) > 1:
     for t_, idx_, full_ in (('SA', 0, M), ('SB', 1, N)):
@@ -1678,6 +1681,7 @@ def mainLoop(writer, kernel):
         tailPartitionSizeN=tailPartitionSizeN,
         tailPartitionSizeM=tailPartitionSizeM,
         scalePermTensors=tuple(t for t in groupReadTensors if scaleModeOf[t] == "perm"),
+        scaleModTensors=tuple(t for t in groupReadTensors if scaleModeOf[t] == "modtile"),
     )
 
     scheduler = LogicalScheduler(cfg)
@@ -1742,6 +1746,17 @@ def mainLoop(writer, kernel):
   # a kernel has the cut it has (a passed-over candidate leaves no other trace).
   writer.states.subtilePartition = chosen
   writer.states.subtilePartitionsPassedOver = tuple(refused)
+  for dim, ti in enumerate((scaleTiA, scaleTiB)):
+    if ti is None:
+      continue
+    if ti.scaleMode == "modtile":
+      # The ownership is realised in the global-read rows by one path only.
+      # Which path a kernel takes is refused up front where its parameters
+      # decide it (SubtileScaleEmit._modTileRefusal); this is the emitted
+      # code agreeing with that.
+      if dim not in writer.states.modTileGlobalReadDims:
+        raise OddScaleSchemeError("%s: \"modtile\" on dimension %d, but its global read does not follow the ownership"
+                                  % (writer.states.kernelName, dim))
   scheduler.allocVgprTiles(writer, tiA, tiB,
                            scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB)
   dtileInfo = writer.states.d.tileInfo
