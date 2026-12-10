@@ -96,6 +96,8 @@ from .common.layernorm2d_bwd import (  # noqa: F401
     LayerNorm2DBwdSpec,
     build_layernorm2d_bwd,
     is_valid_spec as is_valid_layernorm2d_bwd_spec,
+    check_buffers as check_layernorm2d_bwd_buffers,
+    check_launch as check_layernorm2d_bwd_launch,
     layernorm2d_bwd_grid,
     layernorm2d_bwd_signature,
 )

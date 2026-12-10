@@ -20,6 +20,7 @@ from rocke.instances.common.layernorm2d_bwd import (
     PARTS,
     LayerNorm2DBwdSpec,
     build_layernorm2d_bwd,
+    check_buffers,
     default_row_splits,
     is_valid_spec,
     layernorm2d_bwd_grid,
@@ -31,8 +32,9 @@ from rocke.instances.common.layernorm2d_bwd import (
 class SpecTest(unittest.TestCase):
     def test_kernel_names(self):
         self.assertEqual(
-            LayerNorm2DBwdSpec(part="dx", dtype="bf16", block_size=64, vec=8,
-                               fast_reduce=True).kernel_name(),
+            LayerNorm2DBwdSpec(
+                part="dx", dtype="bf16", block_size=64, vec=8, fast_reduce=True
+            ).kernel_name(),
             "rocke_layernorm2d_bwd_dx_bf16_b64_v8_fr",
         )
         self.assertEqual(
@@ -53,7 +55,9 @@ class SpecTest(unittest.TestCase):
             LayerNorm2DBwdSpec(part="dwdb", unroll=3),
             LayerNorm2DBwdSpec(part="dx", unroll=8),  # unroll is a dwdb knob
             LayerNorm2DBwdSpec(part="dwdb", fast_reduce=True),  # fr is a dx knob
-            LayerNorm2DBwdSpec(part="dx", block_size=64, wave_size=128, fast_reduce=True),
+            LayerNorm2DBwdSpec(
+                part="dx", block_size=64, wave_size=128, fast_reduce=True
+            ),
         ]
         for spec in bad:
             with self.subTest(spec=spec):
@@ -67,32 +71,49 @@ class SpecTest(unittest.TestCase):
         for part in PARTS:
             for spec in (
                 LayerNorm2DBwdSpec(part=part, dtype="bf16", block_size=64, vec=8),
-                LayerNorm2DBwdSpec(part=part, dtype="f16", block_size=1024, vec=2,
-                                   **({"fast_reduce": True} if part == "dx" else {"unroll": 1})),
+                LayerNorm2DBwdSpec(
+                    part=part,
+                    dtype="f16",
+                    block_size=1024,
+                    vec=2,
+                    **({"fast_reduce": True} if part == "dx" else {"unroll": 1}),
+                ),
             ):
                 with self.subTest(spec=spec):
                     kernel = build_layernorm2d_bwd(spec)
                     self.assertEqual(kernel.name, spec.kernel_name())
                     self.assertEqual(list(verify(kernel)), [])
                     names = [p.name.lstrip("%") for p in kernel.params]
-                    self.assertEqual(names, [e["name"] for e in layernorm2d_bwd_signature(spec)])
+                    self.assertEqual(
+                        names, [e["name"] for e in layernorm2d_bwd_signature(spec)]
+                    )
 
     def test_geometry(self):
         dx = LayerNorm2DBwdSpec(part="dx", block_size=64, vec=8)
         dwdb = LayerNorm2DBwdSpec(part="dwdb", block_size=64, vec=2)
         red = LayerNorm2DBwdSpec(part="dwdb_reduce", block_size=64, vec=2)
         self.assertEqual(layernorm2d_bwd_grid(dx, rows=1152, cols=1280), (1152, 1, 1))
-        self.assertEqual(layernorm2d_bwd_grid(dwdb, rows=1152, cols=1280, splits=8), (10, 8, 1))
+        self.assertEqual(
+            layernorm2d_bwd_grid(dwdb, rows=1152, cols=1280, splits=8), (10, 8, 1)
+        )
         self.assertEqual(layernorm2d_bwd_grid(red, rows=1152, cols=1280), (20, 1, 1))
         self.assertEqual(layernorm2d_bwd_workspace_bytes(cols=80, splits=1), 0)
-        self.assertEqual(layernorm2d_bwd_workspace_bytes(cols=80, splits=4), 4 * 2 * 80 * 4)
+        self.assertEqual(
+            layernorm2d_bwd_workspace_bytes(cols=80, splits=4), 4 * 2 * 80 * 4
+        )
         # Power of two, capped by sqrt(rows) and by ~4 CTAs per CU.
-        self.assertEqual(default_row_splits(rows=16, cols=1024, block_size=64, vec=8,
-                                            num_cus=256), 4)
-        self.assertEqual(default_row_splits(rows=524288, cols=128, block_size=64, vec=2,
-                                            num_cus=256), 512)  # sqrt(524288) ~ 724
-        self.assertEqual(default_row_splits(rows=1, cols=128, block_size=64, vec=2,
-                                            num_cus=256), 1)
+        self.assertEqual(
+            default_row_splits(rows=16, cols=1024, block_size=64, vec=8, num_cus=256), 4
+        )
+        self.assertEqual(
+            default_row_splits(
+                rows=524288, cols=128, block_size=64, vec=2, num_cus=256
+            ),
+            512,
+        )  # sqrt(524288) ~ 724
+        self.assertEqual(
+            default_row_splits(rows=1, cols=128, block_size=64, vec=2, num_cus=256), 1
+        )
 
 
 class DispatchTest(unittest.TestCase):
@@ -108,9 +129,15 @@ class DispatchTest(unittest.TestCase):
         )
 
     def test_vec_admission(self):
-        req = NormRequest(rows=3200, cols=80, arch="gfx950", kind="layernorm", dtype="bf16")
-        odd = NormRequest(rows=3200, cols=81, arch="gfx950", kind="layernorm", dtype="bf16")
-        rms = NormRequest(rows=3200, cols=80, arch="gfx950", kind="rmsnorm", dtype="bf16")
+        req = NormRequest(
+            rows=3200, cols=80, arch="gfx950", kind="layernorm", dtype="bf16"
+        )
+        odd = NormRequest(
+            rows=3200, cols=81, arch="gfx950", kind="layernorm", dtype="bf16"
+        )
+        rms = NormRequest(
+            rows=3200, cols=80, arch="gfx950", kind="rmsnorm", dtype="bf16"
+        )
         for c in dynamic_norm_bwd_candidates():
             spec_vec = int(c.spec_id.split("_v")[1].split("_")[0])
             with self.subTest(candidate=c.name):
@@ -122,6 +149,47 @@ class DispatchTest(unittest.TestCase):
                     self.assertEqual(c.admits(odd)[0], 81 % spec_vec == 0)
         spec = dynamic_norm_bwd_candidates("dwdb")[0].select_spec(req)
         self.assertEqual((spec.part, spec.dtype), ("dwdb", "bf16"))
+
+
+class LaunchValidationTest(unittest.TestCase):
+    def _spec(self, part, vec=4):
+        return LayerNorm2DBwdSpec(part=part, block_size=256, vec=vec, dtype="bf16")
+
+    def test_column_parts_refuse_cols_not_divisible_by_vec(self):
+        for part in ("dwdb", "dwdb_reduce"):
+            with self.assertRaisesRegex(ValueError, "cols % vec"):
+                layernorm2d_bwd_grid(self._spec(part), rows=8, cols=81)
+        # dx has a masked tail: any cols is fine.
+        self.assertEqual(layernorm2d_bwd_grid(self._spec("dx"), rows=8, cols=81)[0], 8)
+
+    def test_refuses_empty_extents_and_bad_split(self):
+        spec = self._spec("dwdb")
+        for kw in (
+            {"rows": 0, "cols": 8},
+            {"rows": 8, "cols": 0},
+            {"rows": 8, "cols": 8, "splits": 0},
+        ):
+            with self.assertRaises(ValueError):
+                layernorm2d_bwd_grid(spec, **kw)
+
+    def test_buffer_sizes(self):
+        ok = dict(
+            rows=64,
+            cols=80,
+            splits=4,
+            mean_len=64,
+            rstd_len=64,
+            workspace_bytes=4 * 2 * 80 * 4,
+        )
+        check_buffers(**ok)
+        check_buffers(**{**ok, "splits": 1, "workspace_bytes": 0})
+        for bad in (
+            {"mean_len": 63},
+            {"rstd_len": 63},
+            {"workspace_bytes": 4 * 2 * 80 * 4 - 1},
+        ):
+            with self.assertRaises(ValueError):
+                check_buffers(**{**ok, **bad})
 
 
 class NumericTest(unittest.TestCase):
@@ -137,7 +205,11 @@ class NumericTest(unittest.TestCase):
     def _run(self, rows, cols, dtype, splits, dx_kw, w_kw):
         torch = self.torch
         from rocke.helpers.compile import compile_kernel
-        from rocke.runtime.launcher import KernelLauncher, LaunchConfig, synchronize_and_release
+        from rocke.runtime.launcher import (
+            KernelLauncher,
+            LaunchConfig,
+            synchronize_and_release,
+        )
 
         tdt = torch.bfloat16 if dtype == "bf16" else torch.float16
         gen = torch.Generator(device="cuda").manual_seed(rows * 7919 + cols)
@@ -150,29 +222,60 @@ class NumericTest(unittest.TestCase):
         dx = torch.empty_like(x)
         dw = torch.empty_like(g)
         db = torch.empty_like(g)
-        ws = torch.zeros(max(1, layernorm2d_bwd_workspace_bytes(cols=cols, splits=splits) // 4),
-                         device="cuda")
+        ws = torch.zeros(
+            max(1, layernorm2d_bwd_workspace_bytes(cols=cols, splits=splits) // 4),
+            device="cuda",
+        )
 
         launches = [
-            (LayerNorm2DBwdSpec(part="dx", dtype=dtype, **dx_kw),
-             {"DY": dy.data_ptr(), "X": x.data_ptr(), "Gamma": g.data_ptr(),
-              "Mean": mean.data_ptr(), "Rstd": rstd.data_ptr(), "DX": dx.data_ptr(),
-              "M": rows, "N": cols}),
-            (LayerNorm2DBwdSpec(part="dwdb", dtype=dtype, **w_kw),
-             {"DY": dy.data_ptr(), "X": x.data_ptr(), "Mean": mean.data_ptr(),
-              "Rstd": rstd.data_ptr(), "DW": dw.data_ptr(), "DB": db.data_ptr(),
-              "WS": ws.data_ptr(), "M": rows, "N": cols, "P": splits}),
+            (
+                LayerNorm2DBwdSpec(part="dx", dtype=dtype, **dx_kw),
+                {
+                    "DY": dy.data_ptr(),
+                    "X": x.data_ptr(),
+                    "Gamma": g.data_ptr(),
+                    "Mean": mean.data_ptr(),
+                    "Rstd": rstd.data_ptr(),
+                    "DX": dx.data_ptr(),
+                    "M": rows,
+                    "N": cols,
+                },
+            ),
+            (
+                LayerNorm2DBwdSpec(part="dwdb", dtype=dtype, **w_kw),
+                {
+                    "DY": dy.data_ptr(),
+                    "X": x.data_ptr(),
+                    "Mean": mean.data_ptr(),
+                    "Rstd": rstd.data_ptr(),
+                    "DW": dw.data_ptr(),
+                    "DB": db.data_ptr(),
+                    "WS": ws.data_ptr(),
+                    "M": rows,
+                    "N": cols,
+                    "P": splits,
+                },
+            ),
         ]
         if splits > 1:
             launches.append(
-                (LayerNorm2DBwdSpec(part="dwdb_reduce", dtype=dtype, **w_kw),
-                 {"WS": ws.data_ptr(), "DW": dw.data_ptr(), "DB": db.data_ptr(),
-                  "N": cols, "P": splits}))
+                (
+                    LayerNorm2DBwdSpec(part="dwdb_reduce", dtype=dtype, **w_kw),
+                    {
+                        "WS": ws.data_ptr(),
+                        "DW": dw.data_ptr(),
+                        "DB": db.data_ptr(),
+                        "N": cols,
+                        "P": splits,
+                    },
+                )
+            )
         for spec, values in launches:
             artifact = compile_kernel(build_layernorm2d_bwd(spec), arch="gfx950")
             grid = layernorm2d_bwd_grid(spec, rows=rows, cols=cols, splits=splits)
             KernelLauncher.from_artifact(artifact)(
-                values, config=LaunchConfig(grid=grid, block=(spec.block_size, 1, 1)))
+                values, config=LaunchConfig(grid=grid, block=(spec.block_size, 1, 1))
+            )
         synchronize_and_release()
 
         m, r = mean.float()[:, None], rstd.float()[:, None]
@@ -180,8 +283,15 @@ class NumericTest(unittest.TestCase):
         dyf = dy.float()
         dyg = dyf * g.float()
         refs = {
-            "dx": (dx, r * (dyg - dyg.mean(-1, keepdim=True)
-                            - xhat * (dyg * xhat).mean(-1, keepdim=True))),
+            "dx": (
+                dx,
+                r
+                * (
+                    dyg
+                    - dyg.mean(-1, keepdim=True)
+                    - xhat * (dyg * xhat).mean(-1, keepdim=True)
+                ),
+            ),
             "dgamma": (dw, (dyf * xhat).sum(0)),
             "dbeta": (db, dyf.sum(0)),
         }
@@ -197,12 +307,30 @@ class NumericTest(unittest.TestCase):
             self.skipTest("numeric case compiled for gfx950")
         cases = [
             # rows, cols, dtype, P, dx knobs, dwdb/dwdb_reduce knobs
-            (1152, 1280, "bf16", 32, {"block_size": 64, "vec": 8},
-             {"block_size": 64, "vec": 2, "unroll": 4}),
-            (3200, 80, "bf16", 1, {"block_size": 64, "vec": 2, "fast_reduce": True},
-             {"block_size": 64, "vec": 8, "unroll": 8}),
-            (777, 1000, "f16", 7, {"block_size": 128, "vec": 4},  # masked dx tail
-             {"block_size": 128, "vec": 4, "unroll": 1}),
+            (
+                1152,
+                1280,
+                "bf16",
+                32,
+                {"block_size": 64, "vec": 8},
+                {"block_size": 64, "vec": 2, "unroll": 4},
+            ),
+            (
+                3200,
+                80,
+                "bf16",
+                1,
+                {"block_size": 64, "vec": 2, "fast_reduce": True},
+                {"block_size": 64, "vec": 8, "unroll": 8},
+            ),
+            (
+                777,
+                1000,
+                "f16",
+                7,
+                {"block_size": 128, "vec": 4},  # masked dx tail
+                {"block_size": 128, "vec": 4, "unroll": 1},
+            ),
         ]
         for case in cases:
             with self.subTest(case=case[:4]):
