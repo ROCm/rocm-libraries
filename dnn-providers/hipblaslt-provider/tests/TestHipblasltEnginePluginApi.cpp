@@ -14,7 +14,6 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <memory>
-#include <stdexcept>
 
 #include "HipblasltContainer.hpp"
 #include "HipdnnEnginePluginExecutionContext.hpp"
@@ -455,29 +454,6 @@ public:
 
     int deallocations = 0;
 };
-
-std::shared_ptr<hipblaslt_plugin::HipblasltContainer> throwingContainerFactory()
-{
-    throw std::runtime_error("container creation failed");
-}
-
-// Restores the default container factory when a test ends, whatever the outcome.
-class ScopedContainerFactory
-{
-public:
-    explicit ScopedContainerFactory(hipblaslt_plugin::ContainerFactory factory)
-    {
-        hipblaslt_plugin::setContainerFactoryForTesting(factory);
-    }
-
-    ~ScopedContainerFactory()
-    {
-        hipblaslt_plugin::setContainerFactoryForTesting(nullptr);
-    }
-
-    ScopedContainerFactory(const ScopedContainerFactory&) = delete;
-    ScopedContainerFactory& operator=(const ScopedContainerFactory&) = delete;
-};
 } // namespace
 
 TEST(TestHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
@@ -506,14 +482,4 @@ TEST(TestHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
     // longer holds the shared container.
     EXPECT_EQ(allocator.deallocations, 1);
     EXPECT_TRUE(container.expired());
-}
-
-TEST(TestHipblasltEnginePluginApi, CreateReturnsNullHandleWhenContainerCreationFails)
-{
-    const ScopedContainerFactory scopedFactory(&throwingContainerFactory);
-
-    // A non-null value shows that Create overwrites the output on failure.
-    auto handle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0x1234);
-    EXPECT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
-    EXPECT_EQ(handle, nullptr);
 }

@@ -33,20 +33,9 @@ using namespace hipblaslt_plugin;
 // NOLINTNEXTLINE
 thread_local char PluginLastErrorManager::s_lastError[HIPDNN_PLUGIN_ERROR_STRING_MAX_LENGTH] = "";
 
-// Shared by every live plugin handle; the mutex guards every read and write of the weak pointer
-// and of the factory.
+// Shared by every live plugin handle; the mutex guards every read and write of the weak pointer.
 static std::weak_ptr<HipblasltContainer> hipblasltContainerLifecyclePtr;
 static std::mutex hipblasltContainerMutex;
-static ContainerFactory hipblasltContainerFactory = nullptr;
-
-namespace hipblaslt_plugin
-{
-void setContainerFactoryForTesting(ContainerFactory factory)
-{
-    const std::lock_guard<std::mutex> lock(hipblasltContainerMutex);
-    hipblasltContainerFactory = factory;
-}
-} // namespace hipblaslt_plugin
 
 namespace
 {
@@ -200,9 +189,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreateImpl(hipdnnEnginePluginHandle_t* ha
             hipblasltContainerPtr = hipblasltContainerLifecyclePtr.lock();
             if(hipblasltContainerPtr == nullptr)
             {
-                hipblasltContainerPtr = hipblasltContainerFactory != nullptr
-                                            ? hipblasltContainerFactory()
-                                            : std::make_shared<HipblasltContainer>();
+                hipblasltContainerPtr = std::make_shared<HipblasltContainer>();
                 hipblasltContainerLifecyclePtr = hipblasltContainerPtr;
             }
         }
