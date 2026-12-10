@@ -57,10 +57,13 @@ hipDNN.** Concretely:
   `F.scaled_dot_product_attention` (grad mode on and q/k/v requiring grad, or any
   dropout): forward and backward must land on hipDNN together or not at all, so a
   handful of host-only checks (operand layout and self-overlap, a float `attn_mask`
-  requiring grad, deterministic-algorithms mode, `torch.compile` tracing) run before the
-  graph is even built. See "Backward / training support" below.
-- **Two mechanical preconditions stop a submission outright** — the preconditions for
-  reaching the FFI at all: a **non-CUDA tensor** (`execute()` needs a device pointer) and a
+  requiring grad, deterministic-algorithms mode, `torch.compile` tracing, an
+  `sdpa_kernel` restriction that leaves native only the MATH backend, dropout under
+  CUDA-graph stream capture) run before the graph is even built. See "Backward /
+  training support" below.
+- **Mechanical preconditions stop a submission outright** — the preconditions for
+  reaching the FFI at all: a **non-CUDA tensor** (`execute()` needs a device pointer;
+  for SDPA, also a key, value or mask that is not on the query's CUDA device) and a
   **dtype with no `DataType` enum** (nothing to describe the tensor with). Neither is a
   capability judgement. Training adds one further stop for every op except SDPA: under
   grad mode, an operand that requires grad routes the whole call native
@@ -107,7 +110,7 @@ hipdnn_torch/
     ├── conftest.py            # gpu marker + auto-skip when provider_ready() is False
     ├── test_gates.py          # pure-CPU: native-routing stops + the pure translation helpers
     ├── test_census.py         # pure-CPU: census rows/totals, note_aot engine names, stream binding
-    ├── test_sdpa_route.py     # CPU, needs a CPU build of torch: SDPA routing decisions, dropout RNG helpers, autocast cast selection, graph declarations
+    ├── test_sdpa_route.py     # host-only, needs torch importable (any build), no GPU or provider: SDPA routing decisions, dropout RNG helpers, autocast cast selection, graph declarations
     ├── test_parity.py         # gpu: each op routes (aot>0) and matches native within tol
     ├── test_sdpa_bwd_parity.py # gpu: SDPA backward parity, dropout, checkpointing, streams, benchmarking, fallbacks
     ├── test_sdpa_bwd_hf.py    # gpu: SDPA backward through real Hugging Face attention layers
@@ -300,9 +303,10 @@ there are real ways a model bypasses it:
   kernel lands, with no injection change.
 - **Non-PyTorch frameworks** (JAX, TensorFlow, ONNX Runtime): out of scope entirely.
 
-**Known numerical hazard: very large attention scales.** On the ASM SDPA engines on
-gfx942/gfx950, a softmax `scale` of about 1e9 and above gives wrong forward results, and
-about 1e8 and above wrong backward results. Inference (non-grad) calls are affected too, not
+**Known numerical hazard: very large attention scales.** On the ASM SDPA engines, a
+softmax `scale` of about 1e9 and above gives wrong forward results (measured on gfx942
+and gfx950), and about 1e8 and above wrong backward results (measured on gfx942; the
+gfx950 backward is unmeasured). Inference (non-grad) calls are affected too, not
 only training. hipdnn_torch does not guard the `scale` argument and relies on the provider's
 applicability checks. Use the default scale, or keep such calls native with
 `hipdnn_torch.uninstall(ops=("sdpa",))` (or by leaving `"sdpa"` out of `install(ops=...)`).
@@ -357,8 +361,8 @@ in.
 | `grad: operand self-overlaps` | q, k or v has overlapping elements (a stride-0 `expand`ed axis of extent > 1, or axes whose strides overlap), or a float `attn_mask` has overlapping axes other than stride-0 broadcast axes: backward copies a saved operand back to its forward-time strides, which cannot be done into overlapping memory |
 | `operand: pointer not 16-byte aligned` | q, k, v, or a float `attn_mask` not 16-byte aligned |
 | `grad: attn_mask requires grad` | a float `attn_mask` requires grad, whenever grad mode is on or whenever `dropout_p > 0` regardless of grad mode |
-| `grad: deterministic algorithms` | `torch.use_deterministic_algorithms(True)` (not warn-only; warn-only still routes to hipDNN) |
-| `sdpa_kernel forces MATH` | at any `dropout_p`, `torch.nn.attention.sdpa_kernel` (or `torch.backends.cuda.sdp_kernel`) has disabled flash, memory-efficient and cuDNN attention, leaving native only the MATH backend: it supports double backward (`torch.autograd.grad(..., create_graph=True)`), the hipDNN backward does not. A call that is not grad-eligible is unaffected |
+| `grad: deterministic algorithms` | `torch.use_deterministic_algorithms(True)` (strict mode). Under `warn_only=True` a grad-eligible call is served by hipDNN and no nondeterminism warning is raised for it |
+| `sdpa_kernel forces MATH` | at any `dropout_p`, `torch.nn.attention.sdpa_kernel` (or `torch.backends.cuda.sdp_kernel`) has disabled flash, memory-efficient and cuDNN attention, leaving native only the MATH backend: it supports double backward (`torch.autograd.grad(..., create_graph=True)`), the hipDNN backward does not. A call that is not grad-eligible is unaffected. Any other `sdpa_kernel` restriction matters only for mirroring the dropout RNG of the backend native would pick (see "Dropout" below) |
 | `grad: fwd+stats: <reason>` / `grad: bwd: <reason>` | the forward-with-stats or backward graph itself declines (shape/dtype/engine not applicable). `<reason>` is hipDNN's text: `build_operation_graph: <msg>`, `get_ranked_engine_ids raised: <msg>`, `no engine applicable for <shapes>`, `create_execution_plans: <msg>`, `check_support: <msg>`, `build_plans: <msg>`, or under `HIPDNN_TORCH_SELECT=force` `<engine> not applicable for <shapes>` / `create_execution_plan_ext: <msg>`. A call that is not grad-eligible reports the same text without the `grad: ...:` prefix |
 | `dropout: stream capturing` | `p>0` under CUDA-graph capture |
 | `dropout: native math backend` | native would pick the MATH SDPA backend (its dropout consumes RNG differently) |
@@ -373,7 +377,10 @@ in.
 torch's default CUDA generator for q's device, and the generator advances by exactly the
 amount native SDPA would advance for the backend `torch._fused_sdp_choice` picks for the
 same call — so checkpoint recompute replays the same mask and every other RNG consumer
-sees the same stream in both a hipDNN run and a native run. If anything from the draw
+sees the same stream in both a hipDNN run and a native run. An active `sdpa_kernel`
+restriction (other than one leaving only MATH, which declines every grad-eligible call)
+is read only here, through the backend `torch._fused_sdp_choice` picks under it; at
+`p == 0` it does not affect routing. If anything from the draw
 through the forward execute fails, the generator offset is rewound before falling back,
 so a failed attempt never draws twice. An error raised after the forward executed (a
 saved-tensor pack hook failing inside `save_for_backward`, such as a pinned-memory
@@ -394,8 +401,9 @@ gradients come back in each tensor's original dtype. The census key carries the
 autocast dtype, but every decline that needs no cast operand (device and dtype stops,
 `compile: tracing`, `grad: attn_mask requires grad`, `grad: deterministic algorithms`,
 `sdpa_kernel forces MATH`, `dropout: stream capturing`, and, when every operand to cast
-is dense, a graph key already known to be declined) is decided first, so such a
-declined call makes no copy. This applies whether or not the call is grad-eligible.
+is dense, a graph key already known to be declined (not for a grad call with dropout))
+is decided first, so such a declined call makes no copy. This applies whether or not
+the call is grad-eligible.
 
 **Force mode on the grad path.** `HIPDNN_TORCH_SELECT=force` can still serve a full
 training step, but only when the pinned engine has both a forward-with-stats and a
@@ -403,7 +411,8 @@ backward builder for that call (today: `ASM_SDPA_ENGINE`, MHA with no `attn_mask
 `dropout_p=0`). Any other pin declines the grad-eligible call with a `grad: fwd+stats:`
 or `grad: bwd:` reason naming the engine.
 
-**Stream.** hipDNN work is bound to torch's current CUDA stream before every execute (a
+**Stream.** hipDNN work is bound to torch's current CUDA stream before every graph build
+and every execute (a
 side-stream `backward()` runs on hipDNN too, not silently serialized onto the default
 stream).
 
@@ -442,10 +451,16 @@ saved q/k/v/bias/O/stats a saved-tensor hook (such as
 back to the forward-time strides before launch (still counted `aot`),
 `bwd_restride_contig=1` on a `bwd` row whose saved gapped q/k/v/bias (a slice of a packed
 QKV buffer) came back in another layout and was launched compact against a backward
-graph declaring compact strides (still counted `aot`; if that graph declines at build or
-execute, at any `p`, the operands are copied back to their gapped forward-time strides
-and launched against the forward-time backward graph instead, `bwd_restride=1`),
-`bwd_recompute=1` on a `bwd` row that had to recompute natively after a failed backward
+graph declaring compact strides (still counted `aot`). Once any of q/k/v/bias needs that
+compact launch, q/k/v are launched row-major in their logical (B, H, S, D) shape and the
+bias row-major in its logical (B, H, Sq, Skv) shape, with broadcast axes kept at stride
+0, each copied unless already in that layout, including operands that were dense at
+forward time. `bwd_contig_declined=1` marks a
+`bwd` row whose compact backward graph declined at build or execute, at any `p`: the
+operands were copied back to their gapped forward-time strides and launched against the
+forward-time backward graph instead, so that row also carries `bwd_restride=1` (the
+decline text is logged at DEBUG on the `hipdnn_torch` logger). `bwd_recompute=1` marks
+a `bwd` row that had to recompute natively after a failed backward
 execute at `p == 0` (counted `native`, not `aot`, even though its matching
 `grad` row stayed `aot`). To confirm a run trained **purely on hipDNN**: every
 `grad`/`bwd` row has `native == 0`, no row carries `bwd_recompute`, the `bwd` row's
@@ -459,6 +474,8 @@ execute at `p == 0` (counted `native`, not `aot`, even though its matching
 the override object, reached with `ov = hipdnn_torch.overrides()["sdpa"]`: `ov.totals()` and
 `ov.bwd_totals()` return `(aot, native)` (forward/non-`bwd ` rows and `bwd ` rows),
 `ov.census()` returns that op's rows and `ov.fallback_reasons()` returns `{reason: count}`.
+The accessors return a snapshot copied under the shared handle lock, so a call can wait
+for an in-progress graph build or execute.
 
 **Not in scope.** A learned float `attn_mask` / dBias stays native
 (`grad: attn_mask requires grad`) even though some engines could serve a bias.

@@ -172,6 +172,18 @@ class OpOverride:
                 return "autograd: grad enabled and operand requires grad (no backward)"
         return None
 
+    # -- graph cache lookups (lock-free reads, as a cache hit in _cached_graph) --
+    def _known_decline(self, key) -> str | None:
+        """The reason :meth:`_cached_graph` remembered for rejecting ``key``
+        (:attr:`_nope_cache`), or ``None`` when ``key`` has not been rejected.
+        Takes no lock."""
+        return self._nope_cache.get(key)
+
+    def _is_cached(self, key) -> bool:
+        """Whether :meth:`_cached_graph` already built and cached ``key``.
+        Takes no lock."""
+        return key in self._graph_cache
+
     # -- graph build / execute (shared across every op) ---------------------
     def _cached_graph(self, key, build, describe, device):
         """Return a cached ``{"graph", "ws", "engine"}`` for ``key``; on a miss,

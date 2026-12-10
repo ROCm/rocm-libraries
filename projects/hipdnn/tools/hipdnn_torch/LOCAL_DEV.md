@@ -250,8 +250,9 @@ cd "$INJ/projects/hipdnn/tools/hipdnn_torch"
 python -m pytest tests/ -q
 ```
 `tests/test_gates.py` runs on CPU (no GPU/provider needed) and pins the native-routing
-stops (non-CUDA tensor, unmappable dtype, and — for every op except SDPA — the grad stop:
-grad enabled with an operand that requires grad) plus the pure translation
+stops (non-CUDA tensor, SDPA's key/value/mask off the query's device, unmappable dtype,
+and — for every op except SDPA — the grad stop: grad enabled with an operand that
+requires grad) plus the pure translation
 helpers (`_ntuple`/`_resolve_pads` padding math, the `[1,…,1,*ns]` scale-view builder,
 the N-D matmul operand builder, the gelu/silu `_mode` map) — it asserts **no** capability
 declines, because there are none under the pure-passthrough contract.
@@ -261,8 +262,9 @@ native within the dtype tolerance, across the newly translated paths (N-D linear
 conv, `'same'` padding, causal SDPA on permuted views, multi-axis LayerNorm/RMSNorm).
 
 Alongside `test_gates.py` and `test_parity.py`, the suite also has: `tests/test_census.py`
-(CPU, no torch needed) and `tests/test_sdpa_route.py` (CPU, but it imports `torch`, so a CPU
-build of torch is required); `tests/test_sdpa_bwd_parity.py`,
+(CPU, no torch needed) and `tests/test_sdpa_route.py` (host-only: it imports `torch`, so
+`torch` must be importable, any build, but it needs no GPU or provider);
+`tests/test_sdpa_bwd_parity.py`,
 `tests/test_sdpa_bwd_hf.py`, `tests/test_sdpa_autocast.py` and `tests/test_training_gate.py`,
 GPU-only like `test_parity.py`; and the subprocess helper `tests/_sdpa_bwd_subproc.py` (not
 collected directly — the GPU parity tests launch it with `sys.executable`). The GPU

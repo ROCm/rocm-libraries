@@ -1175,6 +1175,75 @@ def test_operand_off_query_device_routes_native_with_native_error(
         _assert_parity(torch, got, want, dtype)
 
 
+@pytest.mark.parametrize("key_on_current", [False, True], ids=["cuda1", "key-cuda0"])
+def test_operands_on_non_current_gpu(torch, key_on_current):
+    """Q/K/V on ``cuda:1`` while the current device is ``cuda:0``: every pointer,
+    the workspace and the bound stream must come from the operands' device,
+    never the current one. All three on ``cuda:1`` is served in hipDNN
+    (forward and backward, MHA D=128 bf16 p=0, every build state) and O and
+    dQ/dK/dV match native under a seeded random dO. Moving K to ``cuda:0``
+    (the current device, but not the query's) declines with
+    ``"key not on query device"`` and the call runs native with its own error
+    or result. Needs two visible GPUs; skips otherwise."""
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs two visible GPUs")
+    import torch.nn.functional as F
+
+    b, hq, sq, skv, d = 2, 8, 128, 128, 128
+    dtype = torch.bfloat16
+    other = torch.device("cuda:1")
+    torch.manual_seed(20265)
+    with torch.cuda.device(0):
+        assert torch.cuda.current_device() == 0
+        q, k, v = (
+            t.to(other).requires_grad_(True)
+            for t in _qkv_bshd(torch, b, sq, skv, hq, hq, d, dtype, False)
+        )
+        if key_on_current:
+            k = k.detach().to("cuda:0").requires_grad_(True)
+        q2, k2, v2 = _clone_leaf(q), _clone_leaf(k), _clone_leaf(v)
+
+        def _step(qq, kk, vv, do=None):
+            out = F.scaled_dot_product_attention(qq, kk, vv)
+            out.backward(torch.randn_like(out) if do is None else do)
+            return out
+
+        native_exc = None
+        if key_on_current:
+            try:
+                _step(q2, k2, v2)
+            except Exception as exc:  # noqa: BLE001 -- recorded, compared below
+                native_exc = exc
+            with _routed_sdpa() as ov:
+                if native_exc is not None:
+                    with pytest.raises(type(native_exc)):
+                        _step(q, k, v)
+                else:
+                    _step(q, k, v)
+        else:
+            do = torch.randn(b, hq, sq, d, device=other, dtype=dtype)
+            with _routed_sdpa() as ov:
+                out = _step(q, k, v, do)
+            want = _step(q2, k2, v2, do)
+        torch.cuda.synchronize(0)
+        torch.cuda.synchronize(1)
+
+    if key_on_current:
+        reasons = ov.fallback_reasons()
+        assert reasons == {"key not on query device": 1}, reasons
+        assert ov.totals() == (0, 1), ov.census()
+        assert ov.bwd_totals() == (0, 0), ov.census()
+        return
+    assert ov.totals() == (1, 0), ov.census()
+    assert ov.bwd_totals() == (1, 0), ov.census()
+    assert out.device == other
+    _assert_parity(torch, out, want, dtype)
+    for g, gn in ((q.grad, q2.grad), (k.grad, k2.grad), (v.grad, v2.grad)):
+        assert g.device == other
+        _assert_parity(torch, g, gn, dtype)
+        _assert_rel_parity(torch, g, gn, dtype)
+
+
 # --------------------------------------------------------------------------- #
 # Backward execute fault injection                                        #
 # --------------------------------------------------------------------------- #
@@ -1606,7 +1675,7 @@ def test_subprocess_forward_only_graph_held_on_ctx_exits_zero(torch):
     row = json.loads(proc.stdout)["census"].get(
         _census_key(_GRAD_PREFIX, 16, 16, 128, "bf16")
     )
-    assert row is not None and row["aot"] + row["native"] > 0
+    assert row is not None and row["aot"] > 0, row
 
 
 @pytest.mark.parametrize("layout", ["packed", "bshd", "contiguous"])
@@ -1647,7 +1716,45 @@ def test_subprocess_save_on_cpu_restrides_saved_operands(torch, pin_memory, layo
         assert "bwd_restride_contig" not in bwd, bwd
     else:
         assert "bwd_restride" not in bwd and "bwd_restride_contig" not in bwd, bwd
+    assert "bwd_contig_declined" not in bwd, bwd
+    _assert_restride_payload_parity(torch, payload)
 
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        pytest.param((), id="default"),
+        pytest.param(("causal",), id="causal"),
+        pytest.param(("scale",), id="scale"),
+        pytest.param(("causal", "scale"), id="causal+scale"),
+    ],
+)
+def test_subprocess_save_on_cpu_packed_compact_graph_keeps_causal_and_scale(
+    torch, opts
+):
+    """Packed QKV under pinned ``save_on_cpu``, called with ``is_causal=True``,
+    an explicit ``scale=0.5`` (Q and K shrunk so the softmax does not
+    saturate), both, or neither: backward runs the compact backward graph
+    (``bwd_restride_contig``, no ``bwd_restride``, no ``bwd_contig_declined``)
+    and that graph must declare the same causal flag and scale as the
+    forward's, so dQ/dK/dV match native autograd with the same arguments. MHA
+    D=128 bf16 p=0, causal or not, at an explicit scale of 0.5, is served in
+    every build state."""
+    mode = "_".join(("restride", "pin", "packed") + opts)
+    payload = json.loads(_run_subproc(mode).stdout)
+    census = payload["census"]
+    row = census[_census_key(_GRAD_PREFIX, 32, 32, 128, "bf16")]
+    bwd = census[_census_key(_BWD_PREFIX, 32, 32, 128, "bf16")]
+    assert row["aot"] == 1 and row["native"] == 0, row
+    assert bwd["aot"] == 1 and bwd["native"] == 0, bwd
+    assert bwd.get("bwd_restride_contig") == 1, bwd
+    assert "bwd_restride" not in bwd, bwd
+    assert "bwd_contig_declined" not in bwd, bwd
+    _assert_restride_payload_parity(torch, payload)
+
+
+def _assert_restride_payload_parity(torch, payload):
+    """O and dQ/dK/dV of a ``restride_*`` subprocess payload match native."""
     routed, native = payload["routed"], payload["native"]
     got_o, want_o = torch.tensor(routed["o"]), torch.tensor(native["o"])
     _assert_parity(torch, got_o, want_o, torch.bfloat16)
@@ -1770,6 +1877,7 @@ def test_unpack_hook_relaid_saved_tensors_restrided_including_o_and_stats(torch,
     assert bwd is not None and bwd["aot"] == 1 and bwd["native"] == 0, bwd
     assert bwd.get("bwd_restride") == 1, bwd
     assert "bwd_restride_contig" not in bwd, bwd
+    assert "bwd_contig_declined" not in bwd, bwd
 
     want = F.scaled_dot_product_attention(q2, k2, v2)
     want.backward(do)
@@ -2033,8 +2141,9 @@ def test_benchmarking_guard_samples_both_graphs_and_writes_winners(torch, tmp_pa
     outright regardless of ``HIPDNN_CACHE_DIR`` and would make the shard
     assertions fail for an unrelated reason. Reads the backend's own C++
     log from the file named by ``HIPDNN_LOG_FILE`` (the test environment must
-    export it; the backend falls back to a console sink only when that var is
-    unset, Logging.cpp:66-67, :249), not the subprocess's stderr."""
+    export it; without it, or when the file cannot be opened, the backend logs
+    to a stderr console sink: ``lockedCreateOutputSink`` in Logging.cpp), not
+    the subprocess's stderr."""
     if _flydsl_state() != "on":
         pytest.skip(
             "HIPDNN_TORCH_TEST_FLYDSL not 'on'; this benchmarking guard needs "
@@ -2067,9 +2176,10 @@ def test_benchmarking_guard_samples_both_graphs_and_writes_winners(torch, tmp_pa
     log = log_file.read_text(encoding="utf-8", errors="replace")
     assert log, f"HIPDNN_LOG_FILE is empty: {log_file}"
 
-    # GenericPlanBuilder.hpp:528-531; a gfx950 run observed N==1 after knob
-    # filtering for this exact shape (the catalog held only one applicable
-    # kernel), and BenchmarkPlan still times it (1 warmup + 7 runs) and logs
+    # The "will benchmark N candidate(s)" log of GenericPlanBuilder.hpp; a
+    # gfx950 run observed N==1 after knob filtering for this exact shape (the
+    # catalog held only one applicable kernel), and BenchmarkPlan still times
+    # it (1 warmup + 7 runs) and logs
     # "benchmarking selected kernel ... among 1 candidate(s)", so N counts,
     # not N>1.
     non_slotted_re = re.compile(
@@ -2146,7 +2256,8 @@ def test_subprocess_mixed_engine_pair_asm_fwd_flydsl_bwd(torch):
     ``HIPDNN_HEUR_CONFIG_PATH`` rule prefers ASM_SDPA_ENGINE for the FORWARD
     node only, on a GQA D=128 bf16 p=0 shape where ASM's forward builder
     accepts GQA but its backward builder rejects it
-    (SdpaBwdPlanBuilder.cpp:1137-1141) -- so the bwd graph must fall through
+    (its "GQA/MQA backward requires dK/dV head expansion" rejection in
+    SdpaBwdPlanBuilder.cpp) -- so the bwd graph must fall through
     to some other (FlyDSL) engine. Asserts the grad row names ASM and the
     bwd row names a DIFFERENT engine, unconditionally (not "if the default
     ranking happened to pick ASM"), and that grads match native (evidence
@@ -2299,8 +2410,9 @@ def test_flydsl_off_expected_census_per_shape(
 ):
     """FlyDSL OFF, gfx942 and gfx950 (ASM serves only these two; any other
     architecture skips): ASM serves only MHA, no attn_mask, p=0, with the
-    head-dim range of the architecture (SdpaBwdPlanBuilder.cpp:635-638,
-    :696-716, :427-438). D=128 is served on both. D=64 is served on gfx942
+    head-dim range of the architecture (``bwd_dispatch::isSupportedArch``,
+    ``bwd_dispatch::isBatchShapeSupported`` and ``K_VERIFIED_KERNELS`` in
+    SdpaBwdPlanBuilder.cpp). D=128 is served on both. D=64 is served on gfx942
     (64 <= D <= 192) and declined at the backward stage on gfx950
     (64 < D <= 128, or 192/128): ``grad: bwd:``. GQA goes native with a
     reason starting ``grad:`` (not necessarily at the bwd stage). Any mask goes

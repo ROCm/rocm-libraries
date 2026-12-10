@@ -151,6 +151,9 @@ def _assert_stride_matches(label, shape, got_stride, want_stride):
 
 
 def _flydsl_state():
+    """``"on"``, ``"off"`` or ``None`` (unset). ``conftest.py`` rejects any
+    other ``HIPDNN_TORCH_TEST_FLYDSL`` value before collection, so the
+    ``else`` branch of a two-way check on this value means ``"off"``."""
     v = os.environ.get("HIPDNN_TORCH_TEST_FLYDSL")
     return v.lower() if v else None
 

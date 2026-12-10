@@ -12,6 +12,9 @@ with fakes -- no GPU, no provider ``.so``. A few tests drive the real
 provides, and ``SdpaOverride._call`` against fake CUDA-like tensors.
 """
 
+import inspect
+import logging
+import math
 import threading
 
 import pytest
@@ -25,6 +28,7 @@ from hipdnn_torch.sdpa import (
     SdpaOverride,
     _autocast_cast_needed,
     _BIAS_UID,
+    _cached_decline,
     _compact_strides,
     _dense_non_overlapping,
     _dropout_advance,
@@ -35,6 +39,7 @@ from hipdnn_torch.sdpa import (
     _math_forced,
     _needs_do_copy,
     _needs_restride,
+    _O_UID,
     _OFFSET_UID,
     _operand_route,
     _output_layout,
@@ -44,6 +49,7 @@ from hipdnn_torch.sdpa import (
     _SEED_UID,
     _sdpa_autograd_fn,
     _self_overlaps,
+    _STATS_UID,
     _unpack_philox,
     _V_UID,
     _view_strides,
@@ -839,30 +845,60 @@ def test_reraise_checkpoint_stop_tolerates_missing_checkpoint_module():
 # Function.forward: a successful execute is counted even when a             #
 # non-reentrant torch.utils.checkpoint recompute stops right after it        #
 # --------------------------------------------------------------------------- #
+_BWD_GRAPH_SIGNATURE = inspect.signature(SdpaOverride._bwd_graph)
+
+
+def _as_tuples(value):
+    """``value`` with every list and tuple in it, nested ones included, a tuple."""
+    if isinstance(value, (list, tuple)):
+        return tuple(_as_tuples(item) for item in value)
+    return value
+
+
+def _bwd_graph_args(*args, **kwargs):
+    """One ``SdpaOverride._bwd_graph(...)`` call's arguments by parameter name
+    (positional and keyword alike), every list or tuple as a tuple."""
+    bound = _BWD_GRAPH_SIGNATURE.bind(None, *args, **kwargs)
+    return {
+        name: _as_tuples(value)
+        for name, value in bound.arguments.items()
+        if name != "self"
+    }
+
+
 class _FakeOverride:
     """Stands in for SdpaOverride: records note_aot/note_native calls; its
     ``_execute`` "succeeds" without touching hipDNN, and ``_cached_graph`` records
-    the key and returns a fake entry without building anything.
+    the key, calls ``build()`` and returns a fake entry. ``_bwd_graph``, the
+    builder the compact backward graph's ``build()`` calls, records its arguments
+    by name in ``bwd_graph_calls`` (:func:`_bwd_graph_args`).
 
-    ``decline_build`` makes ``_cached_graph`` raise ``NotApplicable`` (a graph no
-    engine claims); ``fail_engines`` names the entries whose ``_execute`` raises
-    ``NotApplicable``. ``executed`` lists every executed entry's engine, failed
-    ones included; ``variants`` holds the successful executes' variant packs."""
+    ``decline_build`` makes ``_cached_graph`` raise ``NotApplicable`` after the
+    build (a graph no engine claims); ``fail_engines`` names the entries whose
+    ``_execute`` raises ``NotApplicable``. ``executed`` lists every executed
+    entry's engine, failed ones included; ``variants`` holds the successful
+    executes' variant packs."""
 
     def __init__(self, decline_build=False, fail_engines=()):
         self.aot_calls = []
         self.native_calls = []
         self.variants = []
         self.graph_keys = []
+        self.bwd_graph_calls = []
         self.executed = []
         self.decline_build = decline_build
         self.fail_engines = frozenset(fail_engines)
 
     def _cached_graph(self, key, build, describe, device):
         self.graph_keys.append(key)
+        build()
         if self.decline_build:
             raise NotApplicable("check_support: declined")
         return {"engine": "fake_bwd_contig"}
+
+    def _bwd_graph(self, *args, **kwargs):
+        self.bwd_graph_calls.append(_bwd_graph_args(*args, **kwargs))
+        return SimpleNamespace()
 
     def _execute(self, entry, variant_pack, device):
         self.executed.append(entry["engine"])
@@ -1024,14 +1060,16 @@ def _run_forward_backward(
     relayout_only=None,
     saved=None,
     dropout_p=0.0,
+    pack_fn=None,
 ):
     """Forward through the real Function, then backward, with ``relayout_saved``
     optionally putting every saved tensor through a hook that returns a fresh
     contiguous copy (what ``save_on_cpu`` does); ``relayout_only`` narrows the hook
     to the saved tensors that are one of the given operands (same pointer, shape
-    and strides) and saves every other tensor untouched. ``saved``, if given,
-    collects every tensor the pack hook returns. ``dropout_p`` is the payload's
-    (no seed/offset tensors are passed). Returns the tensors
+    and strides) and saves every other tensor untouched. ``pack_fn``, if given, is
+    the pack hook instead, whatever ``relayout_saved`` says. ``saved``, if given,
+    collects every tensor the ``relayout_saved`` hook returns. ``dropout_p`` is the
+    payload's (no seed/offset tensors are passed). Returns the tensors
     ``torch.empty_strided`` produced meanwhile, in call order."""
     created = []
     real_empty_strided = torch.empty_strided
@@ -1059,7 +1097,9 @@ def _run_forward_backward(
     fn_cls = _sdpa_autograd_fn(torch)
     payload = _qkv_fn_payload(ov, q, k, v, bias)
     payload["dropout_p"] = dropout_p
-    if relayout_saved:
+    if pack_fn is not None:
+        hooks = torch.autograd.graph.saved_tensors_hooks(pack_fn, lambda t: t)
+    elif relayout_saved:
         hooks = torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t)
     else:
         hooks = torch.autograd.graph.saved_tensors_hooks(lambda t: t, lambda t: t)
@@ -1117,18 +1157,22 @@ def test_function_backward_restrides_relaid_out_saved_qkv_before_launch(
 @pytest.mark.parametrize("dropout_p", [0.0, 0.1], ids=["p0", "dropout"])
 @pytest.mark.parametrize("decline", ["build", "execute"])
 def test_function_backward_declined_compact_graph_falls_back_to_gapped_copy(
-    monkeypatch, decline, dropout_p
+    monkeypatch, caplog, decline, dropout_p
 ):
     # Packed-QKV slices relaid out by a saved-tensor hook take the compact
     # backward graph first. When that graph declines -- at build or at execute,
-    # at any dropout_p -- the saved operands are copied to their gapped declared
-    # strides and launched against the forward-probed backward graph, counted
-    # aot with bwd_restride. Nothing is recomputed natively (the payload carries
-    # no native function, so a recompute would fail the test outright).
+    # at any dropout_p -- the decline is logged at DEBUG with its reason, and the
+    # saved operands are copied to their gapped declared strides and launched
+    # against the forward-probed backward graph, counted aot with bwd_restride
+    # and bwd_contig_declined. Nothing is recomputed natively (the payload
+    # carries no native function, so a recompute would fail the test outright).
+    caplog.set_level(logging.DEBUG, logger="hipdnn_torch")
     if decline == "build":
         ov = _FakeOverride(decline_build=True)
+        reason = "check_support: declined"
     else:
         ov = _FakeOverride(fail_engines=("fake_bwd_contig",))
+        reason = "execute: boom"
     q, k, v = _bshd_qkv(packed=True)
     declared = [tuple(t.stride()) for t in (q, k, v)]
     values = [t.detach().clone() for t in (q, k, v)]
@@ -1149,11 +1193,16 @@ def test_function_backward_declined_compact_graph_falls_back_to_gapped_copy(
     assert [bwd_variant[uid] for uid in (_Q_UID, _K_UID, _V_UID)] == [
         t.data_ptr() for t in created
     ]
-    extras = {"bwd_restride": 1}
+    extras = {"bwd_restride": 1, "bwd_contig_declined": 1}
     if dropout_p:
         extras["dropout"] = 1
     assert ov.aot_calls[-1] == ("bwd x", "fake_bwd", extras)
     assert ov.native_calls == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.DEBUG and reason in r.getMessage()
+    ]
 
 
 def test_function_backward_compact_graph_keeps_broadcast_bias_zero_strides(
@@ -1172,7 +1221,11 @@ def test_function_backward_compact_graph_keeps_broadcast_bias_zero_strides(
     created = _run_forward_backward(monkeypatch, ov, q, k, v, bias, relayout_saved=True)
 
     assert [key[0] for key in ov.graph_keys] == ["bwd-contig"]
-    assert ov.graph_keys[0][-1] == ((b, h, s, s), (0, 0, s, 1), bias.dtype)
+    assert ov.bwd_graph_calls[0]["bias_spec"] == (
+        (b, h, s, s),
+        (0, 0, s, 1),
+        bias.dtype,
+    )
     assert len(created) == 1  # only the bias: relaid q/k/v are already compact
     assert tuple(created[0].shape) == (1, 1, s, s)
     assert torch.equal(created[0].expand(b, h, s, s), bias)
@@ -1291,6 +1344,287 @@ def test_function_backward_relaid_bias_alone_sets_restride(monkeypatch):
     ]
     assert bwd_variant[_BIAS_UID] == created[0].data_ptr()
     assert ov.aot_calls[-1] == ("bwd x", "fake_bwd", {"bwd_restride": 1})
+
+
+@pytest.mark.parametrize("which", [0, 1, 2], ids=["q", "k", "v"])
+def test_function_backward_single_relaid_packed_operand_copies_all_compact(
+    monkeypatch, which
+):
+    # One relaid slice of a packed QKV buffer is enough to take the compact
+    # backward graph, which declares q, k and v all row-major: the relaid slice
+    # launches as relaid, the two slices saved untouched (still gapped) are copied
+    # compact, and the bwd row carries bwd_restride_contig.
+    ov = _FakeOverride()
+    qkv = _bshd_qkv(packed=True)
+    target = qkv[which]
+    untouched = [t for i, t in enumerate(qkv) if i != which]
+    saved = []
+
+    created = _run_forward_backward(
+        monkeypatch, ov, *qkv, relayout_saved=True, relayout_only=(target,), saved=saved
+    )
+
+    relaid = next(
+        t
+        for t in saved
+        if t.data_ptr() != target.data_ptr()
+        and t.shape == target.shape
+        and torch.equal(t, target.detach())
+    )
+    compact = _compact_strides(tuple(target.shape), tuple(target.stride()))
+    assert [tuple(t.stride()) for t in created] == [compact, compact]
+    for copy, t in zip(created, untouched):
+        assert torch.equal(copy, t.detach())
+    expected = [t.data_ptr() for t in created]
+    expected.insert(which, relaid.data_ptr())
+    bwd_variant = ov.variants[-1]
+    assert [bwd_variant[uid] for uid in (_Q_UID, _K_UID, _V_UID)] == expected
+    assert [key[0] for key in ov.graph_keys] == ["bwd-contig"]
+    assert ov.aot_calls[-1] == ("bwd x", "fake_bwd_contig", {"bwd_restride_contig": 1})
+
+
+def _bhsd_packed_qkv():
+    """q/k/v of ``_bshd_qkv(packed=True)``'s shape, as slices of one packed
+    [B, H, S, 3, D] buffer: gapped too, but in [B, H, S, D] memory order."""
+    b, s, h, d = _BSHD
+    base = torch.randn(b, h, s, 3, d, requires_grad=True)
+    return [base[:, :, :, i] for i in range(3)]
+
+
+@pytest.mark.parametrize("changed", ["qkv", "kv"])
+def test_function_backward_compact_graph_key_follows_forward_layout(
+    monkeypatch, changed
+):
+    # Packed slices in two forward layouts launch at the same compact strides,
+    # but dQ/dK/dV take each operand's forward-time memory order, so each layout
+    # needs its own compact graph and key -- also when only K and V change layout
+    # (O and dQ follow Q, which keeps its layout).
+    ov = _FakeOverride()
+    first = _bshd_qkv(packed=True)
+    other = _bhsd_packed_qkv()
+    second = other if changed == "qkv" else [_bshd_qkv(packed=True)[0], *other[1:]]
+
+    for qkv in (first, second):
+        _run_forward_backward(monkeypatch, ov, *qkv, relayout_saved=True)
+
+    assert [key[0] for key in ov.graph_keys] == ["bwd-contig"] * 2
+    assert ov.graph_keys[0] != ov.graph_keys[1]
+    launched = [
+        tuple(call[name] for name in ("q_str", "k_str", "v_str"))
+        for call in ov.bwd_graph_calls
+    ]
+    assert launched[0] == launched[1]
+    for call, qkv in zip(ov.bwd_graph_calls, (first, second)):
+        for name, t in zip(("dq_str", "dk_str", "dv_str"), qkv):
+            layout = _output_layout(tuple(t.shape), tuple(t.stride()), t.shape[-1])
+            assert call[name] == _view_strides(*layout)
+    assert ov.bwd_graph_calls[0]["dk_str"] != ov.bwd_graph_calls[1]["dk_str"]
+
+
+def _column_major(t):
+    """A copy of ``t`` laid out column-major: strides grow from the first axis to
+    the last."""
+    axes = list(reversed(range(t.dim())))
+    return torch.empty(tuple(reversed(t.shape)), dtype=t.dtype).permute(axes).copy_(t)
+
+
+def _same_bits(a, b):
+    """Whether float32 ``a`` and ``b`` hold the same bit patterns, NaNs included
+    (O and the stats are never written by the stubbed execute)."""
+    return torch.equal(
+        a.contiguous().view(torch.int32), b.contiguous().view(torch.int32)
+    )
+
+
+@pytest.mark.parametrize("which", ["o", "stats"])
+def test_function_backward_relaid_o_or_stats_alone_is_restrided(monkeypatch, which):
+    # A hook that relays out only O, or only the stats, column-major: that tensor
+    # alone is copied back to its dense allocation layout before launch, the
+    # variant pack points at the copy, and the bwd row carries bwd_restride=1
+    # while q/k/v launch as saved.
+    ov = _FakeOverride()
+    q, k, v = _bshd_qkv(packed=False)
+    payload = _qkv_fn_payload(ov, q, k, v)
+    dims, uid = {
+        "o": (tuple(payload["alloc_dims"]), _O_UID),
+        "stats": (tuple(payload["stats_dims"]), _STATS_UID),
+    }[which]
+    relaid = []
+
+    def pack(t):
+        if tuple(t.shape) != dims:
+            return t
+        relaid.append(_column_major(t))
+        return relaid[-1]
+
+    created = _run_forward_backward(monkeypatch, ov, q, k, v, pack_fn=pack)
+
+    assert len(relaid) == 1
+    assert tuple(relaid[0].stride()) != _contig_strides(dims)
+    assert len(created) == 1
+    assert tuple(created[0].stride()) == _contig_strides(dims)
+    assert _same_bits(created[0], relaid[0])
+    bwd_variant = ov.variants[-1]
+    assert bwd_variant[uid] == created[0].data_ptr()
+    assert [bwd_variant[u] for u in (_Q_UID, _K_UID, _V_UID)] == [
+        t.data_ptr() for t in (q, k, v)
+    ]
+    assert ov.aot_calls[-1] == ("bwd x", "fake_bwd", {"bwd_restride": 1})
+
+
+def test_function_backward_compact_graph_restrides_relaid_o(monkeypatch):
+    # Packed-QKV slices relaid out row-major take the compact backward graph; a
+    # column-major O relaid alongside them is still copied back to its dense
+    # allocation layout, and the bwd row carries bwd_restride as well as
+    # bwd_restride_contig.
+    ov = _FakeOverride()
+    q, k, v = _bshd_qkv(packed=True)
+    o_dims = tuple(_qkv_fn_payload(ov, q, k, v)["alloc_dims"])
+    assert o_dims != tuple(q.shape)
+    relaid_o = []
+    relaid_qkv = []
+
+    def pack(t):
+        if tuple(t.shape) == o_dims:
+            relaid_o.append(_column_major(t))
+            return relaid_o[-1]
+        if t.shape == q.shape:
+            relaid_qkv.append(torch.empty(t.size()).copy_(t))
+            return relaid_qkv[-1]
+        return t
+
+    created = _run_forward_backward(monkeypatch, ov, q, k, v, pack_fn=pack)
+
+    assert (len(relaid_o), len(relaid_qkv)) == (1, 3)
+    assert len(created) == 1  # only O: the relaid q/k/v are already compact
+    assert tuple(created[0].stride()) == _contig_strides(o_dims)
+    assert _same_bits(created[0], relaid_o[0])
+    bwd_variant = ov.variants[-1]
+    assert bwd_variant[_O_UID] == created[0].data_ptr()
+    assert [bwd_variant[u] for u in (_Q_UID, _K_UID, _V_UID)] == [
+        t.data_ptr() for t in relaid_qkv
+    ]
+    assert [key[0] for key in ov.graph_keys] == ["bwd-contig"]
+    assert ov.aot_calls[-1] == (
+        "bwd x",
+        "fake_bwd_contig",
+        {"bwd_restride": 1, "bwd_restride_contig": 1},
+    )
+
+
+def _probing_grad_override():
+    """A ``SdpaOverride`` whose ``_call_grad`` and backward run on CPU:
+    ``_cached_graph`` records each key in ``graph_keys`` and calls ``build()``, the
+    forward graph builder returns a placeholder, ``_bwd_graph`` records its
+    arguments by name in ``bwd_graph_calls`` (:func:`_bwd_graph_args`), and
+    ``_execute`` does nothing."""
+    ov = SdpaOverride()
+    ov.state = SimpleNamespace(
+        torch=torch, lock=threading.Lock(), dtype_map={torch.float32: object()}
+    )
+    ov.graph_keys = []
+    ov.bwd_graph_calls = []
+
+    def cached_graph(key, build, describe, device):
+        ov.graph_keys.append(key)
+        build()
+        return {"engine": f"fake {key[0]}"}
+
+    def bwd_graph(*args, **kwargs):
+        ov.bwd_graph_calls.append(_bwd_graph_args(*args, **kwargs))
+        return SimpleNamespace()
+
+    ov._cached_graph = cached_graph
+    ov._fwd_stats_graph = lambda *args, **kwargs: SimpleNamespace()
+    ov._bwd_graph = bwd_graph
+    ov._execute = lambda entry, variant_pack, device: None
+    return ov
+
+
+def _relaid_copy(t):
+    """What ``save_on_cpu`` hands back: a fresh row-major copy of ``t``."""
+    return torch.empty(t.size(), dtype=t.dtype).copy_(t)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"is_causal": True},
+        {"scale": 0.3},
+        {"dropout_p": 0.1},
+        {"mask": "bool"},
+        {"mask": "float"},
+    ],
+    ids=["causal", "scale", "dropout", "bool-mask", "float-mask"],
+)
+def test_compact_bwd_graph_declares_what_the_forward_probed_graph_does(
+    monkeypatch, case
+):
+    # A grad call on packed-QKV slices whose saved operands come back relaid out
+    # row-major: the backward builds the compact graph, which must declare the
+    # same scale, causal flag, dropout and bias as the backward graph _call_grad
+    # probed at forward time -- O, dO, stats and dQ/dK/dV included -- and differ
+    # only in the q/k/v/bias strides, each the compact strides of the declared
+    # ones.
+    ov = _probing_grad_override()
+    gen = _FakeFallbackGenerator(seed=7, offset=100)
+    monkeypatch.setattr(torch.cuda, "default_generators", {None: gen})
+    q, k, v = _bshd_qkv(packed=True)
+    b, h, s, d = q.shape
+    is_causal = case.get("is_causal", False)
+    scale = case.get("scale")
+    dropout_p = case.get("dropout_p", 0.0)
+    mask = {
+        None: None,
+        "bool": torch.rand(b, h, s, s) > 0.5,
+        "float": torch.randn(b, h, s, s).transpose(-1, -2),
+    }[case.get("mask")]
+    native_calls = []
+
+    with torch.autograd.graph.saved_tensors_hooks(_relaid_copy, lambda t: t):
+        o = ov._call_grad(
+            None,
+            lambda: native_calls.append(True),
+            q,
+            k,
+            v,
+            mask,
+            dropout_p,
+            is_causal,
+            scale,
+            False,
+            f"Sq={s},Skv={s},D={d},dtype=f32",
+            "EFFICIENT",
+            True,
+        )
+    assert native_calls == []
+    o.backward(torch.ones_like(o))
+
+    assert ov.fallback_reasons() == {}
+    assert ov.bwd_totals() == (1, 0)
+    assert [key[0] for key in ov.graph_keys] == ["fwd+stats", "bwd", "bwd-contig"]
+    probed, compact = ov.bwd_graph_calls
+    launch = ("q_str", "k_str", "v_str", "bias_spec")
+    assert {n: a for n, a in compact.items() if n not in launch} == {
+        n: a for n, a in probed.items() if n not in launch
+    }
+    eff_scale = scale if scale is not None else 1.0 / math.sqrt(d)
+    assert (compact["scale"], compact["causal"], compact["dropout_p"]) == (
+        eff_scale,
+        is_causal,
+        dropout_p,
+    )
+    for name, t in zip(launch, (q, k, v)):
+        declared = tuple(t.stride())
+        assert probed[name] == declared
+        assert compact[name] == _compact_strides(tuple(t.shape), declared)
+    if mask is None:
+        assert probed["bias_spec"] is None
+        assert compact["bias_spec"] is None
+    else:
+        shape, stride, dtype = probed["bias_spec"]
+        assert (shape, dtype) == ((b, h, s, s), q.dtype)
+        assert compact["bias_spec"] == (shape, _compact_strides(shape, stride), dtype)
 
 
 # --------------------------------------------------------------------------- #
@@ -2133,3 +2467,288 @@ def test_call_grad_pack_hook_failure_after_execute_propagates(monkeypatch):
     assert gen.get_offset() == 100 + _dropout_advance("EFFICIENT", 1, 2, 4, 4)
     assert ov.totals() == (1, 0)
     assert ov.fallback_reasons() == {}
+
+
+def test_call_grad_dropout_tensor_failure_rewinds_generator(monkeypatch):
+    # The seed/offset allocation runs after the generator advanced. When it fails
+    # (_dropout_tensors on a torch whose allocation raises), _call_grad rewinds
+    # the generator, counts one native row naming the exception, and runs native.
+    ov = SdpaOverride()
+    ov.state = SimpleNamespace(
+        torch=torch, lock=threading.Lock(), dtype_map={torch.float32: object()}
+    )
+    ov._cached_graph = lambda key, build, describe, device: {"engine": "fake"}
+    ov._execute = lambda entry, variant_pack, device: None
+
+    def dropout_tensors(torch_, seed, offset, device):
+        return SdpaOverride._dropout_tensors(ov, _RaisingTorch, seed, offset, device)
+
+    ov._dropout_tensors = dropout_tensors
+    gen = _FakeFallbackGenerator(seed=7, offset=100)
+    monkeypatch.setattr(torch.cuda, "default_generators", {None: gen})
+    q, k, v = (torch.randn(1, 2, 4, 8, requires_grad=True) for _ in range(3))
+
+    result = ov._call_grad(
+        None,
+        lambda: "native-result",
+        q,
+        k,
+        v,
+        None,
+        0.1,
+        False,
+        None,
+        False,
+        "Sq=4,Skv=4,D=8,dtype=f32",
+        "EFFICIENT",
+        True,
+    )
+
+    assert result == "native-result"
+    assert gen.get_offset() == 100
+    assert ov.totals() == (0, 1)
+    assert ov.fallback_reasons() == {"exception: RuntimeError: out of memory": 1}
+
+
+def test_call_grad_payload_carries_each_operands_own_strides(monkeypatch):
+    # GQA K and V in layouts of their own and a transposed float mask: the
+    # Function receives the operands themselves, and the payload _call_grad
+    # builds holds each operand's own declared strides and dQ/dK/dV layout --
+    # never another operand's -- as does the backward graph it probes.
+    ov = _probing_grad_override()
+    applied = []
+
+    class _RecordingFunction:
+        @staticmethod
+        def apply(*args):
+            applied.append(args)
+            return torch.empty(args[-1]["alloc_dims"])
+
+    monkeypatch.setattr(
+        "hipdnn_torch.sdpa._sdpa_autograd_fn", lambda torch_: _RecordingFunction
+    )
+    b, s, hq, hkv, d, dv = 2, 4, 4, 2, 8, 16
+    q = torch.randn(b, s, hq, d, requires_grad=True).transpose(1, 2)
+    k = torch.randn(b, hkv, s, d, requires_grad=True)
+    v = torch.randn(b, s, hkv, dv, requires_grad=True).transpose(1, 2)
+    mask = torch.randn(b, hq, s, s).transpose(-1, -2)
+    strides = [tuple(t.stride()) for t in (q, k, v, mask)]
+    assert len(set(strides)) == 4
+
+    ov._call_grad(
+        None,
+        lambda: "native-result",
+        q,
+        k,
+        v,
+        mask,
+        0.0,
+        False,
+        None,
+        True,
+        f"Sq={s},Skv={s},D={d},dtype=f32",
+        None,
+        True,
+    )
+
+    (args,) = applied
+    query, key, value, bias, seed_t, offset_t, payload = args
+    assert query is q and key is k and value is v and bias is mask
+    assert (seed_t, offset_t) == (None, None)
+    names = ("q_stride", "k_stride", "v_stride", "bias_stride")
+    assert [payload[name] for name in names] == strides
+    for name, t in zip(("dq_layout", "dk_layout", "dv_layout"), (q, k, v)):
+        layout = _output_layout(tuple(t.shape), tuple(t.stride()), t.shape[-1])
+        assert _as_tuples(payload[name]) == _as_tuples(layout)
+    assert payload["enable_gqa"] is True
+    (probed,) = ov.bwd_graph_calls
+    assert [probed[name] for name in ("q_str", "k_str", "v_str")] == strides[:3]
+    assert probed["bias_spec"] == ((b, hq, s, s), strides[3], mask.dtype)
+
+
+# --------------------------------------------------------------------------- #
+# SdpaOverride._call: the operand stage reads the autocast copies              #
+# --------------------------------------------------------------------------- #
+def test_call_unaligned_operand_with_aligned_autocast_copy_reaches_call_grad():
+    # An fp32 query at a pointer that is not 16-byte aligned is served under
+    # autocast: the operand stage checks the bf16 copy the graphs will see, a
+    # fresh aligned allocation, not the caller's operand.
+    ov, real, native_calls, reached, to_calls, (q, k, v) = _autocast_call_override(
+        _autocast_torch()
+    )
+    q._ptr = 17
+
+    assert ov._call(real, q, k, v) == "grad-sentinel"
+
+    assert native_calls == []
+    assert ov.fallback_reasons() == {}
+    cast_q = reached[0][2]
+    assert (cast_q.dtype, cast_q.data_ptr()) == (torch.bfloat16, 16)
+
+
+def test_call_dropout_sdp_choice_sees_the_autocast_copies():
+    # At dropout_p > 0 native's backend choice is asked about the operands the
+    # graphs will see: the bf16 copies, not the caller's fp32 operands.
+    ov, real, native_calls, reached, to_calls, (q, k, v) = _autocast_call_override(
+        _autocast_torch()
+    )
+    seen = []
+
+    def sdp_choice(torch_, query, key, value, *rest):
+        seen.append((query.dtype, key.dtype, value.dtype))
+        return "EFFICIENT"
+
+    ov._sdp_choice = sdp_choice
+
+    assert ov._call(real, q, k, v, dropout_p=0.1) == "grad-sentinel"
+
+    assert seen == [(torch.bfloat16,) * 3]
+    assert to_calls == [torch.bfloat16] * 3
+    assert native_calls == []
+
+
+# --------------------------------------------------------------------------- #
+# _cached_decline: predicts the key a declined call recorded                  #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "shape, stride",
+    [
+        ((2, 2, 4, 8), (64, 32, 8, 1)),
+        ((2, 2, 4, 8), (64, 8, 16, 1)),
+        ((2, 2, 4, 8), (1, 2, 4, 16)),
+        ((1, 2, 4, 8), (0, 32, 8, 1)),
+        ((1, 2, 4, 8), (999, 32, 8, 1)),
+    ],
+    ids=["contiguous", "bshd-view", "column-major", "size1-stride0", "size1-any"],
+)
+def test_cast_copy_keeps_the_strides_dense_non_overlapping_accepts(shape, stride):
+    # _cached_decline predicts a cast copy's strides as the uncast operand's for
+    # exactly the layouts _dense_non_overlapping accepts: Tensor.to(dtype) keeps
+    # them.
+    t = torch.empty_strided(shape, stride)
+
+    assert _dense_non_overlapping(shape, stride) is True
+    assert tuple(t.to(torch.bfloat16).stride()) == stride
+
+
+def test_cast_copy_of_a_gapped_operand_changes_its_strides():
+    # The layouts _dense_non_overlapping rejects are the ones .to(dtype) does not
+    # keep, so _cached_decline leaves them to be decided after the cast.
+    t = torch.empty(2, 4, 3, 2, 8)[:, :, 0].transpose(1, 2)
+
+    assert _dense_non_overlapping(tuple(t.shape), tuple(t.stride())) is False
+    assert tuple(t.to(torch.bfloat16).stride()) != tuple(t.stride())
+
+
+def _declining_override(stage):
+    """A ``SdpaOverride`` running the real ``_cached_graph`` on CPU whose graph
+    builders all decline, so the key ``_call_plain`` / ``_call_grad`` builds is
+    remembered as declined. ``stage == "bwd"`` serves the forward+stats graph
+    from the cache, so the backward graph is the one declined."""
+    ov = SdpaOverride()
+    ov.state = SimpleNamespace(torch=torch, lock=threading.Lock())
+    ov._bind_stream = lambda device: None
+
+    def decline(*args, **kwargs):
+        raise NotApplicable("check_support: declined")
+
+    ov._graph = ov._fwd_stats_graph = ov._bwd_graph = decline
+    if stage == "bwd":
+        cached_graph = ov._cached_graph
+
+        def serve_forward(key, build, describe, device):
+            if key[0] == "fwd+stats":
+                ov._graph_cache[key] = {"engine": "fake"}
+            return cached_graph(key, build, describe, device)
+
+        ov._cached_graph = serve_forward
+    return ov
+
+
+def _decline_operands(case):
+    """``(uncast, cast, is_causal, scale)`` of one cached-decline ``case`` under
+    bf16 autocast: ``uncast`` is the caller's fp32 (query, key, value,
+    attn_mask), ``cast`` the operands the graphs are built from. The query is a
+    permuted (BSHD) view. In ``"non-dense"`` the query is a packed-QKV slice,
+    whose ``.to()`` copy does not keep its gapped strides; its graphs are built
+    from a bf16 slice with those very gapped strides, the key a prediction that
+    kept them would find."""
+    b, s, h, d = _BSHD
+    q = torch.randn(b, s, h, d).transpose(1, 2)
+    k = torch.randn(b, h, s, d)
+    v = torch.randn(b, h, s, d)
+    mask = None
+    if case == "bool-mask":
+        mask = (torch.rand(b, h, s, s) > 0.5).transpose(-1, -2)
+    elif case == "float-mask":
+        mask = torch.randn(b, h, s, s).transpose(-1, -2)
+    uncast = (q, k, v, mask)
+    cast = tuple(
+        t.to(torch.bfloat16) if t is not None and t.is_floating_point() else t
+        for t in uncast
+    )
+    if case == "non-dense":
+        packed = torch.randn(b, s, 3, h, d)
+        uncast = (packed[:, :, 0].transpose(1, 2), *uncast[1:])
+        cast_q = packed.to(torch.bfloat16)[:, :, 0].transpose(1, 2)
+        assert cast_q.stride() == uncast[0].stride()
+        cast = (cast_q, *cast[1:])
+    return uncast, cast, case == "causal", 0.3 if case == "scale" else None
+
+
+@pytest.mark.parametrize("stage", ["plain", "fwd", "bwd"])
+@pytest.mark.parametrize(
+    "case", ["bool-mask", "float-mask", "causal", "scale", "non-dense"]
+)
+def test_cached_decline_finds_the_key_a_declined_call_recorded(stage, case):
+    # A call whose graph declines records its key. _cached_decline, predicting
+    # that key from the caller's uncast operands before any autocast copy, must
+    # find it through _known_decline and return the reason the call was counted
+    # with. A non-dense cast operand is never predicted: its copy's strides are
+    # not known before casting.
+    uncast, cast, is_causal, scale = _decline_operands(case)
+    ov = _declining_override(stage)
+
+    def native():
+        return "native-result"
+
+    if stage == "plain":
+        result = ov._call_plain(native, *cast, is_causal, scale, "base")
+    else:
+        result = ov._call_grad(
+            None, native, *cast, 0.0, is_causal, scale, False, "base", None, True
+        )
+
+    assert result == "native-result"
+    (reason,) = ov.fallback_reasons()
+    (declined,) = ov._nope_cache
+    assert ov._known_decline(declined) == "check_support: declined"
+    assert reason.endswith("check_support: declined")
+
+    asked = []
+    known_decline = ov._known_decline
+
+    def spy(key):
+        asked.append(key)
+        return known_decline(key)
+
+    ov._known_decline = spy
+    cast_flags = tuple(t is not None and t.is_floating_point() for t in uncast)
+    found = _cached_decline(
+        ov,
+        "plain" if stage == "plain" else "grad",
+        uncast,
+        cast_flags,
+        torch.bfloat16,
+        torch.bool,
+        0.0,
+        is_causal,
+        scale,
+    )
+
+    if case == "non-dense":
+        assert found is None
+        assert asked == []
+    else:
+        assert found == reason
+        assert declined in asked

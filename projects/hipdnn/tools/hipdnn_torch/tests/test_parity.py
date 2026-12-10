@@ -8,12 +8,23 @@ Every test here is marked ``gpu`` and is auto-skipped by ``conftest.py`` unless 
 wired provider + HIP device is present (see ``../LOCAL_DEV.md``). The pattern for
 each op is: install just that override, ``reset()`` its census, run the *patched*
 functional, then assert the census shows ``aot>0`` (it routed, not fell back) and
-the result matches a native run on the same inputs.
+the result matches a native run on the same inputs. Where no loaded engine serves
+a shape, the routing assertion is its own expected-failure test (``*_routes``) and
+the parity check stays an ordinary test, so a wrong result from an engine that
+serves the shape fails instead of reporting as an expected failure. The routing
+marker is strict when the gap is certain for the build; for rms_norm it depends
+on ``HIPDNN_TORCH_TEST_FLYDSL`` (``on``: unmarked, ``off``: strict, unset:
+non-strict, since the build may or may not have the FlyDSL engines).
 """
+
+import os
 
 import pytest
 
 pytestmark = pytest.mark.gpu
+
+# ``"on"``, ``"off"`` or ``None`` (unset); ``conftest.py`` rejects other values.
+_FLYDSL = (os.environ.get("HIPDNN_TORCH_TEST_FLYDSL") or "").lower() or None
 
 # bf16 carries ~8 bits of mantissa; f16 ~11. These tolerances are loose enough for
 # the accumulation-order differences between the WMMA kernels and native PyTorch but
@@ -54,16 +65,25 @@ def torch():
     return pytest.importorskip("torch")
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="hipDNN coverage gap: no loaded engine serves layer_norm on a 2-D input "
+_LAYERNORM_2D_GAP = (
+    "hipDNN coverage gap: no loaded engine serves layer_norm on a 2-D input "
     "at true rank -- the hip-kernel-provider layernorm engine accepts only 4-D or "
     "5-D tensors, MIOpen and hipBLASLt decline, so the backend returns "
     "get_ranked_engine_ids: No engine configurations available for the graph. "
-    "Accepted as a current coverage limit; remove xfail when an engine lands it.",
+    "Accepted as a current coverage limit; remove xfail when an engine lands it."
 )
-@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
-def test_layernorm_parity(torch, dtype_name):
+
+_LAYERNORM_WEIGHTLESS_3D_GAP = (
+    "hipDNN coverage gap: no loaded engine (AOT/hipblaslt/MIOpen) serves "
+    "weightless 3-D layer_norm at true rank -- backend returns "
+    "get_ranked_engine_ids: No engine configurations available for the graph. "
+    "Accepted as a current coverage limit; remove xfail when an engine lands it."
+)
+
+
+def _layernorm_2d(torch, dtype_name):
+    """Run a 2-D affine layer_norm routed and native; returns
+    ``(got, want, dtype, aot, native)``."""
     import torch.nn.functional as F
 
     dtype = {"f16": torch.float16, "bf16": torch.bfloat16}[dtype_name]
@@ -74,26 +94,50 @@ def test_layernorm_parity(torch, dtype_name):
     got, aot, native = _run_routed(
         "layernorm", lambda: F.layer_norm(x, (256,), w, b, 1e-5)
     )
-    assert aot > 0, f"layernorm did not route (aot={aot}, native={native})"
-    _assert_parity(torch, got, want, dtype)
+    return got, want, dtype, aot, native
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="hipDNN coverage gap: no loaded engine (AOT/hipblaslt/MIOpen) serves "
-    "weightless 3-D layer_norm at true rank -- backend returns "
-    "get_ranked_engine_ids: No engine configurations available for the graph. "
-    "Accepted as a current coverage limit; remove xfail when an engine lands it.",
-)
-@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
-def test_layernorm_weightless_parity(torch, dtype_name):
+def _layernorm_weightless_3d(torch, dtype_name):
+    """Run a 3-D weightless layer_norm routed and native; returns
+    ``(got, want, dtype, aot, native)``."""
     import torch.nn.functional as F
 
     dtype = {"f16": torch.float16, "bf16": torch.bfloat16}[dtype_name]
     x = torch.randn(4, 8, 128, device="cuda", dtype=dtype)
     want = F.layer_norm(x, (128,))
     got, aot, native = _run_routed("layernorm", lambda: F.layer_norm(x, (128,)))
+    return got, want, dtype, aot, native
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_LAYERNORM_2D_GAP)
+@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
+def test_layernorm_routes(torch, dtype_name):
+    _, _, _, aot, native = _layernorm_2d(torch, dtype_name)
+    assert aot > 0, f"layernorm did not route (aot={aot}, native={native})"
+
+
+@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
+def test_layernorm_parity(torch, dtype_name):
+    """2-D layer_norm matches native whether an engine serves it or it falls
+    back; routing is asserted by ``test_layernorm_routes``."""
+    got, want, dtype, _, _ = _layernorm_2d(torch, dtype_name)
+    _assert_parity(torch, got, want, dtype)
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason=_LAYERNORM_WEIGHTLESS_3D_GAP
+)
+@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
+def test_layernorm_weightless_routes(torch, dtype_name):
+    _, _, _, aot, native = _layernorm_weightless_3d(torch, dtype_name)
     assert aot > 0, f"weightless layernorm did not route (aot={aot}, native={native})"
+
+
+@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
+def test_layernorm_weightless_parity(torch, dtype_name):
+    """Weightless 3-D layer_norm matches native whether an engine serves it or
+    it falls back; routing is asserted by ``test_layernorm_weightless_routes``."""
+    got, want, dtype, _, _ = _layernorm_weightless_3d(torch, dtype_name)
     _assert_parity(torch, got, want, dtype)
 
 
@@ -135,13 +179,6 @@ def test_gelu_erf_parity(torch):
     _assert_parity(torch, got, want, torch.float16)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="hipDNN coverage gap: no loaded engine (AOT/hipblaslt/MIOpen) serves "
-    "N-D linear+bias at true rank ([B,T,K]@W^T+b) -- backend returns "
-    "get_ranked_engine_ids: No engine configurations available for the graph. "
-    "Accepted as a current coverage limit; remove xfail when an engine lands it.",
-)
 @pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
 def test_linear_nd_parity(torch, dtype_name):
     """N-D activation routed at true rank (no flatten): [B, T, K] @ W^T + b."""
@@ -192,13 +229,6 @@ def test_conv2d_same_padding_parity(torch, dtype_name):
     _assert_parity(torch, got, want, dtype)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="hipDNN coverage gap: no loaded engine serves causal SDPA at this head "
-    "config (H=8) -- the AOT fmha kernels are non-causal H64_HQ32_HK32 and MIOpen/"
-    "hipblaslt offer no config, so the backend returns get_ranked_engine_ids: No "
-    "engine configurations available. Accepted as a current coverage limit.",
-)
 @pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
 def test_sdpa_causal_parity(torch, dtype_name):
     """Causal SDPA on permuted (non-contiguous) Q/K/V, built from actual strides."""
@@ -235,16 +265,17 @@ def test_layernorm_multi_axis_parity(torch, dtype_name):
     _assert_parity(torch, got, want, dtype)
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="hipDNN coverage gap: no loaded engine (AOT/hipblaslt/MIOpen) serves "
-    "3-D weighted rms_norm at true rank -- backend returns get_ranked_engine_ids: "
-    "No engine configurations available for the graph. Accepted as a current "
-    "coverage limit; remove xfail when an engine lands it.",
+_RMSNORM_3D_GAP = (
+    "hipDNN coverage gap without the FlyDSL engines: only hipkernel:flydsl_rmsnorm "
+    "serves 3-D weighted rms_norm at true rank; AOT/hipblaslt/MIOpen decline, so "
+    "the backend returns get_ranked_engine_ids: No engine configurations available "
+    "for the graph."
 )
-@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
-def test_rmsnorm_parity(torch, dtype_name):
-    """RMSNorm at true rank (no flatten), weighted."""
+
+
+def _rmsnorm_3d(torch, dtype_name):
+    """Run a 3-D weighted rms_norm routed and native; returns
+    ``(got, want, dtype, aot, native)``."""
     import torch.nn.functional as F
 
     dtype = {"f16": torch.float16, "bf16": torch.bfloat16}[dtype_name]
@@ -252,7 +283,35 @@ def test_rmsnorm_parity(torch, dtype_name):
     w = torch.randn(256, device="cuda", dtype=dtype)
     want = F.rms_norm(x, (256,), w)
     got, aot, native = _run_routed("rmsnorm", lambda: F.rms_norm(x, (256,), w))
+    return got, want, dtype, aot, native
+
+
+# FlyDSL on: unmarked. Off: strict expected failure. Unset: non-strict, since
+# whether the call routes depends on whether the build has the FlyDSL engines.
+@pytest.mark.xfail(
+    condition=_FLYDSL != "on",
+    strict=_FLYDSL == "off",
+    raises=AssertionError,
+    reason=(
+        _RMSNORM_3D_GAP
+        if _FLYDSL == "off"
+        else _RMSNORM_3D_GAP
+        + " HIPDNN_TORCH_TEST_FLYDSL is unset, so the outcome depends on whether "
+        "this build has the FlyDSL engines."
+    ),
+)
+@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
+def test_rmsnorm_routes(torch, dtype_name):
+    """RMSNorm at true rank (no flatten), weighted, routes to an engine."""
+    _, _, _, aot, native = _rmsnorm_3d(torch, dtype_name)
     assert aot > 0, f"rmsnorm did not route (aot={aot}, native={native})"
+
+
+@pytest.mark.parametrize("dtype_name", ["f16", "bf16"])
+def test_rmsnorm_parity(torch, dtype_name):
+    """Weighted 3-D rms_norm matches native whether an engine serves it or it
+    falls back; routing is asserted by ``test_rmsnorm_routes``."""
+    got, want, dtype, _, _ = _rmsnorm_3d(torch, dtype_name)
     _assert_parity(torch, got, want, dtype)
 
 

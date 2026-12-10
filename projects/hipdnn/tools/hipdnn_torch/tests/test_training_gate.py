@@ -27,9 +27,13 @@ def torch():
 def test_training_step_default_install_stops_other_ops_routes_sdpa(torch):
     """Under default ``install()``: linear and an activation (silu) must
     each stop with the gate's exact reason whenever grad is enabled and an
-    operand requires grad; SDPA is exempt and must still route; and the
-    resulting grads must match an identical native training step end to
-    end."""
+    operand requires grad; SDPA is exempt from that gate; and the resulting
+    grads must match an identical native training step end to end. SDPA
+    must also route, forward and backward, unless its grad route declined
+    the shape for a capability reason (a ``grad: fwd+stats:`` or
+    ``grad: bwd:`` fallback reason: no engine for that stage in this build):
+    then those two assertions are skipped after the grad comparison has
+    run."""
     import torch.nn.functional as F
 
     import hipdnn_torch
@@ -73,12 +77,18 @@ def test_training_step_default_install_stops_other_ops_routes_sdpa(torch):
                 _GATE_REASON in overrides[op].fallback_reasons()
             ), f"{op} fallback reasons: {overrides[op].fallback_reasons()}"
 
-        sdpa_aot, _ = overrides["sdpa"].totals()
-        assert sdpa_aot > 0, "SDPA must be exempt from the gate and still route"
-        bwd_aot, bwd_native = overrides["sdpa"].bwd_totals()
-        assert (
-            bwd_aot > 0 and bwd_native == 0
-        ), "SDPA backward must run in hipDNN, not recompute natively"
+        sdpa = overrides["sdpa"]
+        sdpa_reasons = sdpa.fallback_reasons()
+        assert _GATE_REASON not in sdpa_reasons, "SDPA must be exempt from the gate"
+        capability = ("grad: fwd+stats:", "grad: bwd:")
+        grad_declines = [r for r in sdpa_reasons if r.startswith(capability)]
+        if not grad_declines:
+            sdpa_aot, _ = sdpa.totals()
+            assert sdpa_aot > 0, "SDPA must still route"
+            bwd_aot, bwd_native = sdpa.bwd_totals()
+            assert (
+                bwd_aot > 0 and bwd_native == 0
+            ), "SDPA backward must run in hipDNN, not recompute natively"
     finally:
         hipdnn_torch.uninstall()
 
@@ -95,6 +105,12 @@ def test_training_step_default_install_stops_other_ops_routes_sdpa(torch):
             g is not None and g2 is not None
         ), f"{name}.grad missing (no grad_fn reached it)"
         torch.testing.assert_close(g.float(), g2.float(), rtol=4e-2, atol=4e-2)
+
+    if grad_declines:
+        pytest.skip(
+            "SDPA grad route declined this shape for a capability reason, so "
+            f"the served-backward assertions do not apply: {grad_declines}"
+        )
 
 
 def test_training_step_no_grad_nothing_stops(torch):

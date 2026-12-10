@@ -5,7 +5,7 @@
 
 Under the pure-passthrough contract the overrides make **no** capability or
 correctness pre-judgement: they build the graph from the tensor's actual dims +
-strides at true rank and let hipDNN decide. So a ``_gate`` has only the two
+strides at true rank and let hipDNN decide. So a ``_gate`` has only the
 legitimate stops that keep the FFI safe -- a non-CUDA tensor (``execute()`` needs a
 device pointer) and a dtype with no ``DataType`` enum (nothing to ``set_data_type``).
 SDPA's gate also sends a key, value or mask that is not on the query's CUDA device

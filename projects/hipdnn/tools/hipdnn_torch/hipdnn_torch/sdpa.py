@@ -41,10 +41,14 @@ as ``save_on_cpu``) returned in another layout is copied back to the strides the
 graph declares before launch (``bwd_restride`` in the census). When a saved Q, K, V
 or bias needing that copy is declared with gaps (a slice of a packed QKV buffer), it
 is copied compact instead and launched against a second cached backward graph
-declaring those compact strides (``bwd_restride_contig``); if that graph declines,
-at build or execute and at any ``dropout_p``, the operands are copied to the gapped
-declared strides and launched against the forward-probed backward graph. A plain
-(non grad-eligible) call runs one forward graph under a single census row.
+declaring compact strides (``bwd_restride_contig``). Once any one operand needs that
+compact copy, Q, K, V and bias are all declared row-major in their logical dimension
+order (a broadcast bias axis keeps stride 0), so an operand the gapped path would
+launch uncopied is copied too unless it is already row-major. If that graph
+declines, at build or execute and at any ``dropout_p``, the decline is logged at
+DEBUG and counted (``bwd_contig_declined``), and the operands are copied to the
+gapped declared strides and launched against the forward-probed backward graph. A
+plain (non grad-eligible) call runs one forward graph under a single census row.
 
 Dropout (``dropout_p != 0``) is always grad-eligible, whatever the grad mode, so a
 reentrant checkpoint's no-grad first pass and its later recompute always decide
@@ -91,7 +95,7 @@ import logging
 import math
 import threading
 
-from .base import BWD_PREFIX, GRAD_PREFIX, NotApplicable, OpOverride
+from .base import BWD_PREFIX, GRAD_PREFIX, NotApplicable, OpOverride, log
 
 _Q_UID, _K_UID, _V_UID, _O_UID, _BIAS_UID = 1, 2, 3, 4, 5
 _STATS_UID, _SEED_UID, _OFFSET_UID = 6, 7, 8
@@ -147,16 +151,20 @@ def _output_layout(q_shape, q_stride, dv):
     return alloc_dims, inverse
 
 
-def _view_strides(alloc_dims, inverse):
+def _view_strides(alloc_dims, inverse=None):
     """Strides of ``torch.empty(alloc_dims).permute(inverse)``, computed purely
     from shape + permutation (no allocation): the row-major strides of the dense
     allocation, read back through ``inverse`` (as :func:`_output_layout` returns
-    it). Used for graph descriptors and cache keys, where only the numbers --
-    never the buffer -- are needed before the tensor is actually allocated."""
+    it); ``inverse=None`` gives the row-major strides of ``alloc_dims`` itself. A
+    zero extent counts as 1, as in the strides ``torch.empty`` gives. Used for
+    graph descriptors and cache keys, where only the numbers -- never the buffer
+    -- are needed before the tensor is actually allocated."""
     rank = len(alloc_dims)
     alloc_stride = [1] * rank
     for i in range(rank - 2, -1, -1):
-        alloc_stride[i] = alloc_stride[i + 1] * alloc_dims[i + 1]
+        alloc_stride[i] = alloc_stride[i + 1] * max(int(alloc_dims[i + 1]), 1)
+    if inverse is None:
+        return tuple(alloc_stride)
     return tuple(alloc_stride[i] for i in inverse)
 
 
@@ -234,9 +242,12 @@ def _has_gaps(shape, stride) -> bool:
 
 
 def _compact_strides(shape, declared_stride):
-    """Row-major contiguous strides for ``shape``, except that an axis with extent
-    > 1 declared with stride 0 (a broadcast ``attn_mask``) keeps stride 0 and
-    counts as extent 1 in the strides of the axes outside it."""
+    """Row-major contiguous strides for ``shape`` in its logical dimension order,
+    whatever order ``declared_stride`` lays the axes out in, except that an axis
+    with extent > 1 declared with stride 0 (a broadcast ``attn_mask``) keeps
+    stride 0 and counts as extent 1 in the strides of the axes outside it. The
+    compact backward applies it to every one of Q, K, V and bias once any of them
+    needs a compact copy, so all of them are declared row-major together."""
     strides = [0] * len(shape)
     step = 1
     for i in range(len(shape) - 1, -1, -1):
@@ -304,7 +315,13 @@ def _math_forced(torch) -> bool:
     to MATH when the fused backends are enabled but decline this particular input
     (shape, dtype, arch), which would send calls that are not forced to MATH
     native too. A flag probe that is missing or raises reads as "cannot tell",
-    never as disabled, so an older torch is never treated as MATH-forced."""
+    never as disabled, so an older torch is never treated as MATH-forced.
+
+    Checked for every grad-eligible call, at any ``dropout_p``
+    (:func:`_grad_route`). The backend an ``sdpa_kernel`` pin leaves
+    ``torch._fused_sdp_choice`` to pick is read only to mirror native's dropout
+    RNG advance (:meth:`SdpaOverride._sdp_choice`), so a pin that leaves any fused
+    backend enabled changes no other routing."""
     cuda = getattr(getattr(torch, "backends", None), "cuda", None)
     for name in ("flash_sdp_enabled", "mem_efficient_sdp_enabled", "cudnn_sdp_enabled"):
         fn = getattr(cuda, name, None)
@@ -384,6 +401,8 @@ def _grad_route(
         return "native", "compile: tracing"
     if mask_requires_grad:
         return "native", "grad: attn_mask requires grad"
+    # Warn-only deterministic mode serves on hipDNN without emitting torch's
+    # nondeterminism warning.
     if (grad_enabled or dropout_p > 0) and deterministic and not warn_only:
         return "native", "grad: deterministic algorithms"
     if math_forced:
@@ -449,14 +468,6 @@ def _dense_non_overlapping(shape, stride) -> bool:
     return True
 
 
-def _contiguous_strides(shape):
-    """Row-major strides ``torch.empty(shape)`` / ``torch.zeros(shape)`` give."""
-    strides = [1] * len(shape)
-    for i in range(len(shape) - 2, -1, -1):
-        strides[i] = strides[i + 1] * max(int(shape[i + 1]), 1)
-    return tuple(strides)
-
-
 class _CastCopy:
     """Shape/strides/dtype of the copy ``Tensor.to(target)`` makes of a dense,
     non-overlapping operand, without making it: the same shape and strides, the
@@ -496,21 +507,116 @@ def _plain_graph_key(q, k, v, o_stride, eff_scale, is_causal, bias_spec):
     return (*q, *k, *v, o_stride, eff_scale, bool(is_causal), bias_spec)
 
 
+def _bwd_graph_key(
+    tag, q, k, v, o_stride, eff_scale, is_causal, dropout_p, bias_spec, grad_strides=()
+):
+    """A backward graph's cache key; ``q``/``k``/``v`` are :func:`_spec` tuples.
+    ``grad_strides`` (the dQ/dK/dV strides) is keyed only where it does not follow
+    from the Q/K/V strides already in the key."""
+    tail = (o_stride, eff_scale, bool(is_causal), dropout_p, bias_spec)
+    return (tag, *q, *k, *v, *tail, *grad_strides)
+
+
 def _grad_graph_keys(
     q, k, v, o_view_stride, eff_scale, is_causal, dropout_p, bias_spec
 ):
     """The ``(fwd+stats, bwd)`` cache keys of a grad-eligible call's graph pair;
     ``q``/``k``/``v`` are :func:`_spec` tuples."""
     tail = (o_view_stride, eff_scale, bool(is_causal), dropout_p, bias_spec)
-    return ("fwd+stats", *q, *k, *v, *tail), ("bwd", *q, *k, *v, *tail)
+    bwd = _bwd_graph_key(
+        "bwd", q, k, v, o_view_stride, eff_scale, is_causal, dropout_p, bias_spec
+    )
+    return ("fwd+stats", *q, *k, *v, *tail), bwd
+
+
+def _cached_bwd(
+    ov,
+    tag,
+    q,
+    k,
+    v,
+    o,
+    stats,
+    grads,
+    scale,
+    causal,
+    dropout_p,
+    bias_spec,
+    device,
+    *,
+    key_grads,
+):
+    """The cached backward graph entry :meth:`SdpaOverride._bwd_graph` builds for
+    one set of declared layouts, built through ``ov._cached_graph`` on first use;
+    the cache key (:func:`_bwd_graph_key`) and the graph come from the same
+    records. ``q``/``k``/``v`` and ``o`` are ``(dims, strides, dtype)`` tuples (dO
+    is declared like O), ``stats`` is ``(dims, strides)``, and ``grads`` holds the
+    dQ/dK/dV strides, each declared with its source operand's dims and dtype.
+    ``key_grads`` puts ``grads`` in the key, as needed wherever they do not follow
+    from the Q/K/V strides. ``tag`` starts the key and the not-applicable
+    description."""
+    q_dims, q_str, q_dtype = q
+    k_dims, k_str, k_dtype = k
+    v_dims, v_str, v_dtype = v
+    o_dims, o_str, o_dtype = o
+    stats_dims, stats_str = stats
+    dq_str, dk_str, dv_str = grads
+    key = _bwd_graph_key(
+        tag,
+        q,
+        k,
+        v,
+        o_str,
+        scale,
+        causal,
+        dropout_p,
+        bias_spec,
+        grads if key_grads else (),
+    )
+
+    def build():
+        return ov._bwd_graph(
+            list(q_dims),
+            list(q_str),
+            q_dtype,
+            list(k_dims),
+            list(k_str),
+            k_dtype,
+            list(v_dims),
+            list(v_str),
+            v_dtype,
+            list(o_dims),
+            list(o_str),
+            o_dtype,
+            list(stats_dims),
+            list(stats_str),
+            list(q_dims),
+            list(dq_str),
+            list(k_dims),
+            list(dk_str),
+            list(v_dims),
+            list(dv_str),
+            scale,
+            bool(causal),
+            dropout_p,
+            bias_spec,
+        )
+
+    return ov._cached_graph(
+        key,
+        build,
+        f"{tag} {list(q_dims)}x{list(k_dims)}x{list(v_dims)} {q_dtype}",
+        device,
+    )
 
 
 def _cached_decline(
     ov, route, operands, cast_flags, target, bool_dtype, dropout_p, is_causal, scale
 ):
     """The census reason a call routed ``route`` (``"plain"`` or ``"grad"``) would
-    decline with because its graph key is already in ``ov._nope_cache``, decided
-    before any autocast copy is made; ``None`` when the cache does not answer it.
+    decline with because its graph key is already declined
+    (``ov._known_decline``), decided before any autocast copy is made; ``None``
+    when the cache does not answer it.
 
     ``operands`` are the caller's uncast (query, key, value, attn_mask) and
     ``cast_flags`` which of them autocast casts to ``target``. Each cast copy's
@@ -539,7 +645,7 @@ def _cached_decline(
     if attn_mask is not None:
         if attn_mask.dtype == bool_dtype:
             shape = tuple(attn_mask.shape)
-            bias_spec = (shape, _contiguous_strides(shape), q_dtype)
+            bias_spec = (shape, _view_strides(shape), q_dtype)
         else:
             bias_spec = _spec(attn_mask)
 
@@ -548,7 +654,7 @@ def _cached_decline(
     alloc_dims, inverse = _output_layout(q[0], q[1], int(v[0][-1]))
     o_stride = _view_strides(alloc_dims, inverse)
     if route == "plain":
-        return ov._nope_cache.get(
+        return ov._known_decline(
             _plain_graph_key(q, k, v, o_stride, eff_scale, is_causal, bias_spec)
         )
 
@@ -560,11 +666,11 @@ def _cached_decline(
     fwd_key, bwd_key = _grad_graph_keys(
         q, k, v, o_stride, eff_scale, is_causal, dropout_p, bias_spec
     )
-    nope = ov._nope_cache.get(fwd_key)
+    nope = ov._known_decline(fwd_key)
     if nope is not None:
         return f"grad: fwd+stats: {nope}"
-    nope = ov._nope_cache.get(bwd_key)
-    if nope is not None and fwd_key in ov._graph_cache:
+    nope = ov._known_decline(bwd_key)
+    if nope is not None and ov._is_cached(fwd_key):
         return f"grad: bwd: {nope}"
     return None
 
@@ -587,76 +693,38 @@ def _reraise_checkpoint_stop(torch, ex):
 
 def _bwd_compact_entry(ov, payload, operands, strides, device):
     """The cached backward graph entry for ``operands`` (saved Q, K, V and bias
-    or ``None``) launched at ``strides`` (one per operand, ``None`` for a missing
-    bias) instead of the forward-time strides, built through ``ov._cached_graph`` on
-    first use. Everything else the graph declares -- O, dO, stats and dQ/dK/dV --
-    keeps the layout of the forward-probed backward graph, taken from ``payload``,
-    so dQ/dK/dV strides are part of the cache key: they follow the forward-time
-    operand order, which the launched strides no longer carry."""
+    or ``None``) launched at ``strides`` (the :func:`_compact_strides` of every
+    operand, ``None`` for a missing bias) instead of the forward-time strides,
+    built through :func:`_cached_bwd` on first use. Everything else the graph
+    declares -- O, dO, stats and dQ/dK/dV -- keeps the layout of the
+    forward-probed backward graph, taken from ``payload``, so dQ/dK/dV strides are
+    part of the cache key: they follow the forward-time operand order, which the
+    launched strides no longer carry."""
     query, key, value, bias = operands
     q_str, k_str, v_str, b_str = strides
     alloc_dims = list(payload["alloc_dims"])
     o_dims = [alloc_dims[i] for i in payload["inverse"]]
-    o_str = tuple(payload["o_view_stride"])
     stats_dims = list(payload["stats_dims"])
-    stats_str = _view_strides(stats_dims, list(range(len(stats_dims))))
-    dq_str = _view_strides(*payload["dq_layout"])
-    dk_str = _view_strides(*payload["dk_layout"])
-    dv_str = _view_strides(*payload["dv_layout"])
     bias_spec = (tuple(bias.shape), b_str, bias.dtype) if bias is not None else None
-    scale = payload["scale"]
-    causal = payload["is_causal"]
-    dropout_p = payload["dropout_p"]
-    return ov._cached_graph(
+    return _cached_bwd(
+        ov,
+        "bwd-contig",
+        (tuple(query.shape), q_str, query.dtype),
+        (tuple(key.shape), k_str, key.dtype),
+        (tuple(value.shape), v_str, value.dtype),
+        (o_dims, tuple(payload["o_view_stride"]), payload["o_dtype"]),
+        (stats_dims, _view_strides(stats_dims)),
         (
-            "bwd-contig",
-            tuple(query.shape),
-            q_str,
-            query.dtype,
-            tuple(key.shape),
-            k_str,
-            key.dtype,
-            tuple(value.shape),
-            v_str,
-            value.dtype,
-            o_str,
-            dq_str,
-            dk_str,
-            dv_str,
-            scale,
-            causal,
-            dropout_p,
-            bias_spec,
+            _view_strides(*payload["dq_layout"]),
+            _view_strides(*payload["dk_layout"]),
+            _view_strides(*payload["dv_layout"]),
         ),
-        lambda: ov._bwd_graph(
-            list(query.shape),
-            list(q_str),
-            query.dtype,
-            list(key.shape),
-            list(k_str),
-            key.dtype,
-            list(value.shape),
-            list(v_str),
-            value.dtype,
-            o_dims,
-            list(o_str),
-            payload["o_dtype"],
-            stats_dims,
-            list(stats_str),
-            list(query.shape),
-            list(dq_str),
-            list(key.shape),
-            list(dk_str),
-            list(value.shape),
-            list(dv_str),
-            scale,
-            causal,
-            dropout_p,
-            bias_spec,
-        ),
-        f"bwd-contig {list(query.shape)}x{list(key.shape)}x{list(value.shape)} "
-        f"{query.dtype}",
+        payload["scale"],
+        payload["is_causal"],
+        payload["dropout_p"],
+        bias_spec,
         device,
+        key_grads=True,
     )
 
 
@@ -788,17 +856,14 @@ def _sdpa_autograd_fn(torch):
             # order, so each is copied back to that layout before launch.
             alloc_dims = list(payload["alloc_dims"])
             stats_dims = list(payload["stats_dims"])
-            o_dense, o_copied = _restride(
-                torch, o_dense, _view_strides(alloc_dims, list(range(len(alloc_dims))))
-            )
-            stats, stats_copied = _restride(
-                torch, stats, _view_strides(stats_dims, list(range(len(stats_dims))))
-            )
+            o_dense, o_copied = _restride(torch, o_dense, _view_strides(alloc_dims))
+            stats, stats_copied = _restride(torch, stats, _view_strides(stats_dims))
 
             # Q/K/V/bias that need a copy are copied to their declared strides,
             # unless one of them is declared with gaps (a slice of a packed QKV
             # buffer): a copy to that layout would allocate the whole gapped span,
-            # so those operands are instead launched compact, against a backward
+            # so all of them are instead launched compact (row-major in logical
+            # order, each copied unless already so laid out), against a backward
             # graph declaring compact Q/K/V/bias strides.
             operands = (query, key, value, bias)
             declared = (
@@ -882,8 +947,8 @@ def _sdpa_autograd_fn(torch):
                     for t, s in zip(operands, declared)
                 )
                 # A compact graph that declines, at build or execute, at any
-                # dropout_p, falls through to the gapped copies below, which run
-                # the forward-probed backward graph.
+                # dropout_p, is logged and counted, then falls through to the
+                # gapped copies below, which run the forward-probed backward graph.
                 try:
                     entry = _bwd_compact_entry(ov, payload, operands, compact, device)
                     launched = tuple(
@@ -891,8 +956,13 @@ def _sdpa_autograd_fn(torch):
                         for t, s in zip(operands, compact)
                     )
                     ov._execute(entry, _variant(*launched), device)
-                except NotApplicable:
-                    pass
+                except NotApplicable as na:
+                    log.debug(
+                        "sdpa backward: compact graph declined, launching the "
+                        "gapped copy on the forward-probed graph: %s",
+                        na,
+                    )
+                    extras["bwd_contig_declined"] = 1
                 else:
                     extras["bwd_restride_contig"] = 1
                     ov.note_aot(bwd_key, entry["engine"], **extras)
@@ -1022,7 +1092,12 @@ class SdpaOverride(OpOverride):
         not when it resolves to MATH/OVERRIDEABLE/ERROR, which are real
         (non-``None``) tokens so ``_operand_route`` can tell "no mirrorable backend"
         (``None``) apart from "a real backend this override does not serve"
-        (``"MATH"`` etc.)."""
+        (``"MATH"`` etc.).
+
+        Called only at ``dropout_p > 0``, and read only to mirror native's dropout
+        RNG advance: no other routing reads the backend an ``sdpa_kernel`` pin
+        selects. A pin that forces MATH is checked for every grad-eligible call
+        instead, by :func:`_math_forced`."""
         fn = getattr(torch, "_fused_sdp_choice", None)
         if fn is None:
             return None
@@ -1152,12 +1227,11 @@ class SdpaOverride(OpOverride):
         attrs.set_causal_mask(bool(causal))
 
     def _declare_dropout(self, g, attrs, dropout_p):
-        # Every FlyDSL forward matcher requires rank 4 (isServablePhiloxTensor,
-        # FlydslSdpaDropout.hpp:71-76, SDPA_RANK); the backward matcher accepts any
-        # rank whose every extent is 1 (FlydslSdpaBwdCommon.hpp:1541,
-        # checkSeedTensor), so one rank-4 declaration serves both graphs. The
-        # torch-side seed_t/offset_t device tensors stay [1] int64, only the pointer
-        # is bound.
+        # Every FlyDSL forward matcher requires rank 4 (isServablePhiloxTensor with
+        # SDPA_RANK in FlydslSdpaDropout.hpp); the backward matcher accepts any rank
+        # whose every extent is 1 (checkSeedTensor in FlydslSdpaBwdCommon.hpp), so
+        # one rank-4 declaration serves both graphs. The torch-side seed_t/offset_t
+        # device tensors stay [1] int64, only the pointer is bound.
         int64 = self.state.hipdnn.DataType.INT64
         seed_t = self._declare(g, "seed", [1] * 4, [1] * 4, int64, _SEED_UID)
         offset_t = self._declare(g, "offset", [1] * 4, [1] * 4, int64, _OFFSET_UID)
@@ -1609,7 +1683,7 @@ class SdpaOverride(OpOverride):
             o_view_stride = _view_strides(alloc_dims, inverse)
             o_view_dims = tuple(query.shape[:-1]) + (dv,)
             stats_dims = tuple(int(s) for s in query.shape[:3]) + (1,)
-            stats_stride = _view_strides(list(stats_dims), list(range(4)))
+            stats_stride = _view_strides(stats_dims)
 
             q_dq_alloc, q_dq_inv = _output_layout(
                 tuple(query.shape), tuple(query.stride()), int(query.shape[-1])
@@ -1624,7 +1698,7 @@ class SdpaOverride(OpOverride):
             dk_stride = _view_strides(k_dk_alloc, k_dk_inv)
             dv_stride = _view_strides(v_dv_alloc, v_dv_inv)
 
-            fwd_graph_key, bwd_graph_key = _grad_graph_keys(
+            fwd_graph_key = _grad_graph_keys(
                 _spec(query),
                 _spec(key),
                 _spec(value),
@@ -1633,7 +1707,7 @@ class SdpaOverride(OpOverride):
                 is_causal,
                 dropout_p,
                 bias_spec,
-            )
+            )[0]
 
             try:
                 entry_fwd = self._cached_graph(
@@ -1666,36 +1740,21 @@ class SdpaOverride(OpOverride):
 
             if decline_reason is None:
                 try:
-                    entry_bwd = self._cached_graph(
-                        bwd_graph_key,
-                        lambda: self._bwd_graph(
-                            list(query.shape),
-                            list(query.stride()),
-                            query.dtype,
-                            list(key.shape),
-                            list(key.stride()),
-                            key.dtype,
-                            list(value.shape),
-                            list(value.stride()),
-                            value.dtype,
-                            list(o_view_dims),
-                            list(o_view_stride),
-                            query.dtype,
-                            list(stats_dims),
-                            list(stats_stride),
-                            list(query.shape),
-                            list(dq_stride),
-                            list(key.shape),
-                            list(dk_stride),
-                            list(value.shape),
-                            list(dv_stride),
-                            eff_scale,
-                            bool(is_causal),
-                            dropout_p,
-                            bias_spec,
-                        ),
-                        f"bwd {list(query.shape)}x{list(key.shape)}x{list(value.shape)} {query.dtype}",
+                    entry_bwd = _cached_bwd(
+                        self,
+                        "bwd",
+                        _spec(query),
+                        _spec(key),
+                        _spec(value),
+                        (o_view_dims, o_view_stride, query.dtype),
+                        (stats_dims, stats_stride),
+                        (dq_stride, dk_stride, dv_stride),
+                        eff_scale,
+                        is_causal,
+                        dropout_p,
+                        bias_spec,
                         query.device,
+                        key_grads=False,
                     )
                 except NotApplicable as na:
                     decline_reason = f"grad: bwd: {na}"

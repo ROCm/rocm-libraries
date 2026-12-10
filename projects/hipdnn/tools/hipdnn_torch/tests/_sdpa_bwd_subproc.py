@@ -204,11 +204,13 @@ def _run_mixed_pair():
     that matches ``sdpa_fwd`` nodes moves ``ASM_SDPA_ENGINE`` to the front
     of the FORWARD graph's ranking only; the rule never names ``sdpa_bwd``,
     so the backward graph still ranks normally and, for a GQA shape, ASM's
-    bwd builder declines it (SdpaBwdPlanBuilder.cpp:1137-1141), leaving some
-    other (FlyDSL) engine to serve. ``OperationRule::matches`` requires
-    ``tensors.size() == inputs.size()`` (EngineOverrideConfig.hpp:94), and a
-    plain SDPA forward's input set is exactly Q, K, V (ConfigBuiltIn.cpp
-    :217-220 keys them in that order); ``"version": 2`` switches the parser
+    bwd builder declines it (the "GQA/MQA backward requires dK/dV head
+    expansion" rejection in SdpaBwdPlanBuilder.cpp), leaving some other
+    (FlyDSL) engine to serve. ``OperationRule::matches`` (EngineOverrideConfig.hpp)
+    requires ``tensors.size() == inputs.size()``, and a plain SDPA forward's
+    input set is exactly Q, K, V (the ``SdpaAttributes`` branch of
+    ConfigBuiltIn.cpp's match-key builder keys them in that order);
+    ``"version": 2`` switches the parser
     to named ``tensor_id`` matching (order-independent, any dims via the
     ``-1`` wildcard) instead of positional, with ids
     ``q_tensor_uid``/``k_tensor_uid``/``v_tensor_uid``
@@ -272,7 +274,7 @@ def _run_mixed_pair():
 # --------------------------------------------------------------------------- #
 # Saved-tensor restride                                                       #
 # --------------------------------------------------------------------------- #
-def _run_restride(pin_memory, layout):
+def _run_restride(pin_memory, layout, causal=False, scale=None):
     """Backward over q/k/v saved through ``save_on_cpu``. What the hook hands
     backward depends on the pin mode: a pinned copy is a fresh dense
     ``torch.empty(size)`` (always BHSD-contiguous), a pageable copy is
@@ -288,7 +290,10 @@ def _run_restride(pin_memory, layout):
       change only for the pinned copy (a pageable copy preserves them).
     * ``contiguous``: BHSD-contiguous; the strides never change.
 
-    Routed grads are compared with native autograd on clones."""
+    ``causal`` and ``scale`` are passed to both the routed and the native call;
+    with an explicit ``scale`` Q and K are shrunk by 4x so the softmax does not
+    saturate and hide a wrong scale. Routed grads are compared with native
+    autograd on clones."""
     import torch
     import torch.nn.functional as F
 
@@ -301,6 +306,8 @@ def _run_restride(pin_memory, layout):
         q, k, v = _qkv(torch, b, s, h, d, torch.bfloat16)
     elif layout == "packed":
         qkv = torch.randn(b, s, 3, h, d, device="cuda", dtype=torch.bfloat16)
+        if scale is not None:
+            qkv[:, :, :2].mul_(0.25)
         q, k, v = (qkv[:, :, i].transpose(1, 2).requires_grad_(True) for i in range(3))
     else:
         q, k, v = (
@@ -314,13 +321,13 @@ def _run_restride(pin_memory, layout):
     q2 = q.detach().clone().requires_grad_(True)
     k2 = k.detach().clone().requires_grad_(True)
     v2 = v.detach().clone().requires_grad_(True)
-    native_out = native_sdpa(q2, k2, v2)
+    native_out = native_sdpa(q2, k2, v2, is_causal=causal, scale=scale)
     native_out.backward(do)
 
     hipdnn_torch.install(["sdpa"])
     ov = hipdnn_torch.overrides()["sdpa"]
     with torch.autograd.graph.save_on_cpu(pin_memory=pin_memory):
-        out = F.scaled_dot_product_attention(q, k, v)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=causal, scale=scale)
     out.backward(do)
 
     print(
@@ -357,14 +364,21 @@ def main(argv):
     elif mode == "mixed_pair":
         _run_mixed_pair()
     elif mode.startswith("restride_"):
-        _, pin, layout = mode.split("_")
-        if pin not in ("pin", "nopin") or layout not in (
-            "packed",
-            "bshd",
-            "contiguous",
+        # restride_<pin|nopin>_<layout>[_causal][_scale]
+        _, pin, layout, *opts = mode.split("_")
+        if (
+            pin not in ("pin", "nopin")
+            or layout not in ("packed", "bshd", "contiguous")
+            or not set(opts) <= {"causal", "scale"}
+            or len(set(opts)) != len(opts)
         ):
             raise SystemExit(f"unknown mode {mode!r}")
-        _run_restride(pin == "pin", layout)
+        _run_restride(
+            pin == "pin",
+            layout,
+            causal="causal" in opts,
+            scale=0.5 if "scale" in opts else None,
+        )
     else:
         raise SystemExit(f"unknown mode {mode!r}")
     return 0

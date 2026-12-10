@@ -105,27 +105,51 @@ def test_note_aot_engine_none_adds_no_engines_set():
 # --------------------------------------------------------------------------- #
 # Extras render in the human report (dropout, recompute, bwd_recompute)       #
 # --------------------------------------------------------------------------- #
-def test_format_report_renders_grad_and_bwd_extras():
+def test_format_report_renders_sdpa_row_extras():
+    """``format_report`` renders the SDPA row extras on their own rows:
+    ``dropout`` and ``recompute`` on a ``grad`` row, ``bwd_recompute`` on a
+    ``bwd`` row. The ``bwd`` row here is written the way the backward's
+    native recompute writes it (``note_native`` plus the ``bwd_recompute``
+    counter); that the backward actually writes it is covered by the GPU
+    fault-injection test in ``test_sdpa_bwd_parity.py``."""
     ov = _make_override("scaled_dot_product_attention")
+    grad_key = GRAD_PREFIX + "Sq=4,Skv=4,D=8,dtype=f16"
+    served_bwd_key = BWD_PREFIX + "Sq=4,Skv=4,D=8,dtype=f16"
+    recomputed_bwd_key = BWD_PREFIX + "Sq=8,Skv=8,D=8,dtype=f16"
     ov.note_aot(
-        GRAD_PREFIX + "Sq=4,Skv=4,D=8,dtype=f16",
+        grad_key,
         "hipkernel:flydsl_sdpa_cdna_dualwave",
         dropout=1,
         recompute=1,
     )
-    ov.note_aot(
-        BWD_PREFIX + "Sq=4,Skv=4,D=8,dtype=f16", "hipkernel:flydsl_sdpa_bwd_split"
-    )
-    report = ov.format_report()
-    assert "dropout=1" in report
-    assert "recompute=1" in report
-    assert "engine=hipkernel:flydsl_sdpa_cdna_dualwave" in report
+    ov.note_aot(served_bwd_key, "hipkernel:flydsl_sdpa_bwd_split")
+    ov.note_native(recomputed_bwd_key, "bwd execute failed, recomputed natively: x")
+    ov._row(recomputed_bwd_key)["bwd_recompute"] = 1
+
+    lines = ov.format_report().splitlines()
+
+    def _line(key):
+        (line,) = [ln for ln in lines if ln.strip().startswith(key)]
+        return line.split()
+
+    # Whole-token checks: ``recompute=1`` is a substring of ``bwd_recompute=1``.
+    grad_tokens = _line(grad_key)
+    assert "dropout=1" in grad_tokens
+    assert "recompute=1" in grad_tokens
+    assert "bwd_recompute=1" not in grad_tokens
+    assert "engine=hipkernel:flydsl_sdpa_cdna_dualwave" in grad_tokens
+    recomputed_tokens = _line(recomputed_bwd_key)
+    assert "bwd_recompute=1" in recomputed_tokens
+    assert "recompute=1" not in recomputed_tokens
+    served_tokens = _line(served_bwd_key)
+    assert "bwd_recompute=1" not in served_tokens
+    assert "engine=hipkernel:flydsl_sdpa_bwd_split" in served_tokens
 
 
 # --------------------------------------------------------------------------- #
 # A backward execute failure recomputed natively: a bwd-key note_native marks native, not aot #
 # --------------------------------------------------------------------------- #
-def test_p4_recompute_row_marks_native_not_aot():
+def test_bwd_recompute_row_marks_native_not_aot():
     ov = _make_override("scaled_dot_product_attention")
     grad_key = GRAD_PREFIX + "Sq=1024,Skv=1024,D=64,dtype=bf16"
     bwd_key = BWD_PREFIX + "Sq=1024,Skv=1024,D=64,dtype=bf16"
