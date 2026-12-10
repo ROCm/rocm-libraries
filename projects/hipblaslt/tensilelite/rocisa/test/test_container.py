@@ -40,12 +40,11 @@ global_isa.setKernel(isa, 64)
 
 
 @pytest.fixture(autouse=True)
-def _gfx90a_isa():
+def _gfx90a_isa(use_isa):
     # The module-level setup above runs at collection time; tests from other modules
     # may switch the global ISA before these run, so select gfx90a again per test.
-    global_isa.init(isa, _assembler, False)
-    global_isa.setKernel(isa, 64)
-    yield
+    # The shared use_isa fixture also puts the previous target back afterwards.
+    use_isa(isa, 64)
 
 
 def test_containers():
