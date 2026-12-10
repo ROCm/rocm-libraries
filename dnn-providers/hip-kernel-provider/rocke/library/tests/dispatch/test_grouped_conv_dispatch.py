@@ -1155,6 +1155,31 @@ def test_wgrad_two_stage_instance_that_cannot_split_is_not_admitted(kw):
             gc.launch_plan_for(req, r.spec)
 
 
+def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
+    """``dw`` is native for implicit GEMM, fp32 for this dispatcher's folded
+    direct pipelines, and a dw16 tiled kernel writes ``dw16`` natively: a
+    launcher sizes each from the plan, not from the request's dtype."""
+    from kernels.conv.direct_variants import DIRECT_WGRAD_FOLDED
+
+    seen = set()
+    for kw in _WGRAD_SHAPES.values():
+        req = _req(direction="wgrad", **kw)
+        for result in gc.dispatch_conv_grouped_all(req):
+            ident = result.spec.identity
+            plan = gc.launch_plan_for(req, result.spec)
+            written = {s.buffers[2] for s in plan.steps} & {"dw", "dw16"}
+            assert written and written <= set(plan.buffer_dtypes), ident.label()
+            if not ident.is_direct:
+                want, kind = {"dw": ident.dtype_d}, "implicit"
+            elif ident.algorithm in DIRECT_WGRAD_FOLDED:
+                want, kind = {"dw": "fp32"}, "folded"
+            else:
+                want, kind = {"dw16": ident.dtype_a}, "dw16"
+            assert dict(plan.buffer_dtypes) == want, ident.label()
+            seen.add(kind)
+    assert seen == {"implicit", "folded", "dw16"}
+
+
 # ---------------------------------------------------------------------------
 # The list file: canonical, and its loader refuses a broken one
 # ---------------------------------------------------------------------------

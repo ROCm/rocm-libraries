@@ -947,6 +947,13 @@ class ConvLaunchPlan:
     #: everywhere else -- the default ``to_launch_values`` already assumes,
     #: so it is only threaded through when it would change anything.
     split_k: int = 1
+    #: The element dtype of each output buffer a wgrad plan writes, where the
+    #: plans of one direction disagree: ``dw`` is the native dtype for an
+    #: implicit-GEMM instance (its epilogue or Stage 2 casts) but fp32 for a
+    #: folded direct instance (this dispatcher's fold writes fp32), and a
+    #: dw16 direct_wgrad_tiled kernel writes ``dw16`` at the native dtype. A
+    #: launcher sizes each buffer from here, never from the request's dtype.
+    buffer_dtypes: Mapping[str, str] = field(default_factory=dict)
 
     def values(
         self, step: ConvLaunchStep, ptrs: Mapping[str, int], sizes: Mapping[str, int]
@@ -1022,8 +1029,11 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
                 tile_n=ident.tile_n,
                 tile_k=ident.tile_k,
             )
+            native_dw = {"dw": ident.dtype_d}
             if not ident.two_stage:
-                return ConvLaunchPlan((step(args),), split_k=split_k)
+                return ConvLaunchPlan(
+                    (step(args),), split_k=split_k, buffer_dtypes=native_dw
+                )
             # Two-stage: Stage 1 (this instance, f32-atomic-adding into a
             # scratch workspace) + Stage 2 (direct_wgrad_reduce, folding the
             # workspace's replicas and casting into dW). Mirrors
@@ -1071,6 +1081,7 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
                 workspaces={"ws": ws_bytes},
                 zero_workspaces=("ws",),
                 split_k=split_k,
+                buffer_dtypes=native_dw,
             )
         args = ConvArgs.from_problem(
             _gemm_problem(req),
@@ -1108,6 +1119,10 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             # own "dw"/"dw16" naming already makes, so a dw16 kernel is never
             # bound against a buffer sized for the other kernel's dtype.
             conv = dataclasses.replace(conv, buffers=("dy", "x", "dw16"))
+            return ConvLaunchPlan((conv,), buffer_dtypes={"dw16": ident.dtype_a})
+        if spec.direction == "wgrad":
+            # Every other unfolded direct wgrad kernel adds fp32 into dW.
+            return ConvLaunchPlan((conv,), buffer_dtypes={"dw": "fp32"})
         return ConvLaunchPlan((conv,))
     split_c = _split_c(ident)
     if split_c > 1:
@@ -1163,7 +1178,9 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             ),
         )
         return ConvLaunchPlan(
-            (conv, fold), workspaces={"ws": launch_spec.workspace_bytes()}
+            (conv, fold),
+            workspaces={"ws": launch_spec.workspace_bytes()},
+            buffer_dtypes={"dw": fold_spec.out},
         )
 
     # MFMA dgrad: the weight transforms, then a forward pass over the
