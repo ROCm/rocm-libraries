@@ -78,15 +78,9 @@ from run_diff import (  # noqa: E402
     emission_flavors,
     find_families,
     golden_file_for,
+    is_end_emission,
     sh,
 )
-
-# run_diff names this predicate is_end_emission or, in older trees,
-# _is_end_emission (the same function); accept either.
-try:
-    from run_diff import is_end_emission  # noqa: E402
-except ImportError:
-    from run_diff import _is_end_emission as is_end_emission  # noqa: E402
 
 if str(PYROOT) not in sys.path:
     sys.path.insert(0, str(PYROOT))
