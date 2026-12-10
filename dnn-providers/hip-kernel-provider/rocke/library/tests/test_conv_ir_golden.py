@@ -3898,6 +3898,51 @@ def cases():
                 waves_k=2, waves_p=4, tiles_k=2, tiles_p=1, tile_w=16, walk=4, stages=1
             ),
         ),
+        (
+            "conv_direct_fwd_smallc_wmma",
+            "bf16_c3_kf_tb2",
+            dict(H=32, W=40, cpg=3, kpg=64),
+            dict(
+                waves_k=1,
+                waves_p=1,
+                tiles_k=2,
+                tiles_p=8,
+                out_h=8,
+                out_w=16,
+                tiles_per_block=2,
+                k_fast=True,
+            ),
+        ),
+        (
+            "conv_direct_fwd_smallc_wmma",
+            "bf16_c16_tapmajor_kf_tb4",
+            dict(H=32, W=40, cpg=16, kpg=64),
+            dict(
+                waves_k=2,
+                waves_p=2,
+                tiles_k=2,
+                tiles_p=2,
+                out_h=4,
+                out_w=16,
+                tiles_per_block=4,
+                k_fast=True,
+            ),
+        ),
+        (
+            "conv_direct_fwd_smallk_wmma",
+            "bf16_k3_pf",
+            dict(H=32, W=40, cpg=64, kpg=3),
+            dict(
+                waves_c=1,
+                waves_p=3,
+                tiles_c=2,
+                tiles_p=3,
+                out_h=6,
+                out_w=16,
+                ck=64,
+                prefetch=True,
+            ),
+        ),
     ):
         add(
             _fam,

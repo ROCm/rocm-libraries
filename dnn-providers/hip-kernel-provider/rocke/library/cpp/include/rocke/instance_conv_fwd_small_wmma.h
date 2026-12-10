@@ -65,6 +65,7 @@ extern "C" {
  *      out_w: int = 32           # output columns per tile
  *      tiles_per_block: int = 1  # output tiles a block walks
  *      tdm_store: bool = False   # stage the output tile, one TDM store
+ *      k_fast: bool = False      # RDNA raster: grid x = channel blocks
  *      sched: str | None = None
  *      wave_size: int = 32
  * ===================================================================== */
@@ -80,6 +81,7 @@ typedef struct rocke_fwd_smallc_wmma_spec
     int out_w; /* default 32 */
     int tiles_per_block; /* default 1 */
     bool tdm_store; /* default false */
+    bool k_fast; /* default false */
     const char* sched; /* default NULL */
     int wave_size; /* default 32 */
 } rocke_fwd_smallc_wmma_spec_t;
@@ -92,12 +94,12 @@ int rocke_fwd_smallc_wmma_block_k(const rocke_fwd_smallc_wmma_spec_t* spec);
 int rocke_fwd_smallc_wmma_block_p(const rocke_fwd_smallc_wmma_spec_t* spec);
 int rocke_fwd_smallc_wmma_threads_per_block(const rocke_fwd_smallc_wmma_spec_t* spec);
 long rocke_fwd_smallc_wmma_lds_bytes(const rocke_fwd_smallc_wmma_spec_t* spec);
-/* spec.grid() -> (ceil(n_tiles / tiles_per_block), ceil(total_k / block_k), 1).
- */
+/* spec.grid() -> (ceil(n_tiles / tiles_per_block), ceil(total_k / block_k), 1),
+ * x and y swapped when k_fast. */
 void rocke_fwd_smallc_wmma_grid(const rocke_fwd_smallc_wmma_spec_t* spec, int grid[3]);
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}, s{stride}, p{PAD}, c{C},
- * wk{}, wp{}, tk{}, tp{}, oh{}, ow{}, tb{}, [ts], [s{sched}], [bf16]). */
+ * wk{}, wp{}, tk{}, tp{}, oh{}, ow{}, tb{}, [ts], [kf], [s{sched}], [bf16]). */
 rocke_status_t rocke_fwd_smallc_wmma_kernel_name(const rocke_fwd_smallc_wmma_spec_t* spec,
                                                  char* out,
                                                  size_t out_cap);

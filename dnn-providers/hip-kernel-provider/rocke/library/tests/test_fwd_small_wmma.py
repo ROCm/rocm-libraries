@@ -131,6 +131,67 @@ class TestSmallSpecs(unittest.TestCase):
                     n_ok += validate_direct_spec(variant, spec, "gfx1250")[0]
                 self.assertGreater(n_ok, 0, (variant, caps))
 
+    def test_rdna_k_fast_and_tap_major(self):
+        """k_fast (the RDNA raster) swaps the grid axes and names the kernel
+        "kf"; C a multiple of 8 up to 32 is the tap-major register-staged
+        path. gfx11 keeps refusing both families (no TDM, no register-staged
+        layout)."""
+        knobs = dict(waves_k=2, waves_p=1, tiles_k=2, tiles_p=4, out_h=4, out_w=16)
+        base = FwdSmallcWmmaSpec(problem=_problem(C=4, K=512), **knobs)
+        kf = FwdSmallcWmmaSpec(problem=_problem(C=4, K=512), k_fast=True, **knobs)
+        self.assertIsNone(fwd_smallc_reason(kf, "gfx1201"))
+        self.assertIsNone(fwd_smallc_reason(kf, "gfx1200"))
+        self.assertIn("no TDM", fwd_smallc_reason(kf, "gfx11-generic"))
+        self.assertIn("RDNA raster", fwd_smallc_reason(kf, "gfx1250"))
+        self.assertIn(
+            "tdm_store needs TDM",
+            fwd_smallc_reason(
+                FwdSmallcWmmaSpec(
+                    problem=_problem(C=4, K=512), tdm_store=True, **knobs
+                ),
+                "gfx1201",
+            ),
+        )
+        self.assertEqual(kf.grid(), (base.grid()[1], base.grid()[0], 1))
+        self.assertNotIn("kf", base.kernel_name())
+        self.assertIn("kf", kf.kernel_name())
+        for c, ok in (
+            (8, True),
+            (16, True),
+            (24, True),
+            (32, True),
+            (12, False),
+            (40, False),
+        ):
+            spec = FwdSmallcWmmaSpec(
+                problem=_problem(C=c, K=64), **dict(knobs, tiles_p=2, out_h=2)
+            )
+            self.assertEqual(spec.tap_major, c % 8 == 0)
+            why = fwd_smallc_reason(spec, "gfx1201")
+            if ok:
+                self.assertIsNone(why, c)
+            else:
+                self.assertIn("multiple of 8", why)
+            self.assertIn(f"C {c} > 4", fwd_smallc_reason(spec, "gfx1250"))
+
+    def test_rdna_smallk(self):
+        """Small K on gfx12 RDNA: 16-channel k-steps, one or two LDS slots."""
+        k = dict(waves_c=1, waves_p=4, tiles_c=2, tiles_p=3, out_h=6, out_w=16)
+        p = _problem(C=64, K=3)
+        for ck, stages in ((16, 1), (32, 2), (64, 2)):
+            spec = FwdSmallkWmmaSpec(problem=p, ck=ck, stages=stages, **k)
+            self.assertIsNone(fwd_smallk_reason(spec, "gfx1201"), (ck, stages))
+        for knobs, needle in (
+            (dict(k, ck=24), "ck 24"),
+            (dict(k, ck=32, stages=3), "stages must be 1 or 2"),
+        ):
+            why = fwd_smallk_reason(FwdSmallkWmmaSpec(problem=p, **knobs), "gfx1201")
+            self.assertIsNotNone(why, knobs)
+            self.assertIn(needle, why)
+        self.assertIn(
+            "ck 16", fwd_smallk_reason(FwdSmallkWmmaSpec(problem=p, ck=16, **k))
+        )
+
     def test_engines_agree_on_specs(self):
         """The C++ engine's validator, kernel name, grid and LDS size match
         Python's over the AOT grid and a few rejected specs (the byte-identity

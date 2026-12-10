@@ -285,6 +285,7 @@ def conv_direct_fwd_smallc_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         out_w=spec.out_w,
         tiles_per_block=spec.tiles_per_block,
         tdm_store=spec.tdm_store,
+        k_fast=spec.k_fast,
         sched=spec.sched,
         wave_size=spec.wave_size,
     )

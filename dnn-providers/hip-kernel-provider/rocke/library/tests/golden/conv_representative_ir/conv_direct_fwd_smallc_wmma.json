@@ -2,7 +2,24 @@
   "aliases": {},
   "flavors": {
     "llvm20": {
-      "cases": {},
+      "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
+          "arch": "gfx1201",
+          "bytes": 101461,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c16_wk2_wp2_tk2_tp2_oh4_ow16_tb4_kf_bf16",
+          "sha256": "a4397aeb3968c1730cc966ec26f86e2a38398f2066fbd39b8003f2424856c5e7",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c3_kf_tb2": {
+          "arch": "gfx1201",
+          "bytes": 236647,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp8_oh8_ow16_tb2_kf_bf16",
+          "sha256": "672747b3e4bb8bc4b894a4867d55007490cecec10a2859af858717eb074602a5",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_direct_fwd_smallc_wmma/gfx1250/bf16_c3_default": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm20",
@@ -19,7 +36,24 @@
       }
     },
     "llvm22": {
-      "cases": {},
+      "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
+          "arch": "gfx1201",
+          "bytes": 101600,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c16_wk2_wp2_tk2_tp2_oh4_ow16_tb4_kf_bf16",
+          "sha256": "2e0cbc8d6d8aaadfd3c904fb7f30084e28c7056fdb7cb3d9a2a0f41e47e2479e",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c3_kf_tb2": {
+          "arch": "gfx1201",
+          "bytes": 236743,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp8_oh8_ow16_tb2_kf_bf16",
+          "sha256": "f5ed8c10a5988a51564fa32c269af5f62afc9bdd76b4707fd1b9a089a50ae976",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_direct_fwd_smallc_wmma/gfx1250/bf16_c3_default": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm22",
@@ -37,6 +71,22 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
+          "arch": "gfx1201",
+          "bytes": 101664,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c16_wk2_wp2_tk2_tp2_oh4_ow16_tb4_kf_bf16",
+          "sha256": "32bf14315ad1bddd58ce3bde8ae079581e4bd6a49fe56c5f694f8c6614d4d1cc",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c3_kf_tb2": {
+          "arch": "gfx1201",
+          "bytes": 236807,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp8_oh8_ow16_tb2_kf_bf16",
+          "sha256": "79de19b375302d38aaef66e79a404cfca4e1f35c887dbca5f5a21ebf86bc1ae2",
+          "status": "ok"
+        },
         "conv_direct_fwd_smallc_wmma/gfx1250/bf16_c3_default": {
           "arch": "gfx1250",
           "bytes": 62923,
@@ -66,6 +116,22 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c16_tapmajor_kf_tb4": {
+          "arch": "gfx1201",
+          "bytes": 101664,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c16_wk2_wp2_tk2_tp2_oh4_ow16_tb4_kf_bf16",
+          "sha256": "32bf14315ad1bddd58ce3bde8ae079581e4bd6a49fe56c5f694f8c6614d4d1cc",
+          "status": "ok"
+        },
+        "conv_direct_fwd_smallc_wmma/gfx1201/bf16_c3_kf_tb2": {
+          "arch": "gfx1201",
+          "bytes": 236807,
+          "family": "conv_direct_fwd_smallc_wmma",
+          "kernel_name": "fwd_smallc_wmma_f3x3_s1_p1_c3_wk1_wp1_tk2_tp8_oh8_ow16_tb2_kf_bf16",
+          "sha256": "79de19b375302d38aaef66e79a404cfca4e1f35c887dbca5f5a21ebf86bc1ae2",
+          "status": "ok"
+        },
         "conv_direct_fwd_smallc_wmma/gfx1250/bf16_c3_default": {
           "arch": "gfx1250",
           "bytes": 62923,

@@ -249,6 +249,110 @@ static int make_cfg(int idx,
         k->problem.KW = 7;
         k->problem.pad_w = 7;
         return 1;
+    /* The register-staged path (gfx1201). */
+    case 22:
+        c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
+        c->waves_k = 1;
+        c->waves_p = 1;
+        c->tiles_k = 2;
+        c->tiles_p = 8;
+        c->out_h = 8;
+        c->out_w = 16;
+        c->tiles_per_block = 2;
+        c->k_fast = true;
+        *arch = "gfx1201";
+        return 0;
+    case 23:
+        c->problem = make_problem(3, 1, 2, 4, 64, "fp16", 32, 40);
+        c->waves_k = 2;
+        c->waves_p = 2;
+        c->tiles_k = 2;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 16;
+        *arch = "gfx1201";
+        return 0;
+    case 24:
+        c->problem = make_problem(3, 1, 1, 16, 64, "bf16", 32, 40);
+        c->waves_k = 2;
+        c->waves_p = 2;
+        c->tiles_k = 2;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 16;
+        c->tiles_per_block = 4;
+        c->k_fast = true;
+        *arch = "gfx1201";
+        return 0;
+    case 25:
+        c->problem = make_problem(3, 1, 1, 24, 40, "fp16", 32, 40);
+        c->waves_k = 1;
+        c->waves_p = 2;
+        c->tiles_k = 2;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 16;
+        *arch = "gfx1201";
+        return 0;
+    case 26:
+        k->problem = make_problem(3, 1, 1, 64, 3, "bf16", 32, 40);
+        k->waves_c = 1;
+        k->waves_p = 3;
+        k->tiles_c = 2;
+        k->tiles_p = 3;
+        k->out_h = 6;
+        k->out_w = 16;
+        k->ck = 64;
+        k->prefetch = true;
+        *arch = "gfx1201";
+        return 1;
+    case 27:
+        k->problem = make_problem(3, 1, 1, 200, 4, "fp16", 32, 40);
+        k->waves_c = 1;
+        k->waves_p = 4;
+        k->tiles_c = 3;
+        k->tiles_p = 3;
+        k->out_h = 6;
+        k->out_w = 16;
+        k->ck = 32;
+        k->stages = 1;
+        *arch = "gfx1201";
+        return 1;
+    case 28:
+        k->problem = make_problem(1, 0, 1, 32, 1, "bf16", 1, 300);
+        k->problem.KW = 7;
+        k->problem.pad_w = 3;
+        k->waves_c = 1;
+        k->waves_p = 2;
+        k->tiles_c = 1;
+        k->tiles_p = 4;
+        k->out_h = 1;
+        k->out_w = 122;
+        k->ck = 32;
+        k->prefetch = true;
+        *arch = "gfx1201";
+        return 1;
+    case 29:
+        c->problem = make_problem(3, 1, 1, 4, 64, "bf16", 32, 40);
+        c->tdm_store = true;
+        *arch = "gfx1201";
+        return 0;
+    case 30:
+        c->problem = make_problem(3, 1, 1, 4, 64, "bf16", 32, 40);
+        c->k_fast = true;
+        return 0;
+    case 31:
+        c->problem = make_problem(3, 1, 1, 16, 64, "bf16", 32, 40);
+        return 0;
+    case 32:
+        k->problem = make_problem(3, 1, 1, 64, 4, "bf16", 32, 40);
+        k->stages = 3;
+        *arch = "gfx1201";
+        return 1;
+    case 33:
+        c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
+        *arch = "gfx1100";
+        return 0;
     default:
         return -1;
     }

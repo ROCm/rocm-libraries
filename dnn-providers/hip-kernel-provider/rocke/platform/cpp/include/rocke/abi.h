@@ -138,8 +138,11 @@ extern "C" {
  *     changes its size and the offsets of its fields; rocke_mx_gemm_block_size
  *     returns long long (it returned int), which changes its signature.
  * 21: rocke_implicit_gemm_conv_spec_t gained uniform_k_decode, regt_prefetch,
- *     lds_swizzle and group_fast_raster at its end, which changes its size. */
-#define ROCKE_ABI_VERSION 21
+ *     lds_swizzle and group_fast_raster at its end, which changes its size.
+ * 22: rocke_fwd_smallc_wmma_spec_t gained k_fast in the padding after
+ *     tdm_store (its size and the other offsets are unchanged); a caller built
+ *     against the older header leaves that byte unset. */
+#define ROCKE_ABI_VERSION 22
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
