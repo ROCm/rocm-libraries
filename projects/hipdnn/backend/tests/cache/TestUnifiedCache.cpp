@@ -10,7 +10,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,6 +25,7 @@ namespace hipdnn_backend::cache
 namespace
 {
 
+using hipdnn_data_sdk::utilities::cache::CACHE_ENTRY_NEGATIVE;
 using hipdnn_data_sdk::utilities::cache::ConstBytes;
 
 /// How a SharedStore misbehaves, to exercise the core's fallbacks.
@@ -89,6 +92,7 @@ public:
     }
     void touch(const CacheAddress& address) override
     {
+        ++touches;
         _inner->touch(address);
     }
     StoreStatus enumerate(std::string_view nameSpace, std::vector<Sha256Digest>& out) override
@@ -97,11 +101,16 @@ public:
     }
     StoreStatus usage(StoreUsage& out) override
     {
+        ++usages;
         return _faults.failEverything ? StoreStatus::FAILED : _inner->usage(out);
     }
     StoreStatus prune(const PruneTarget& target, PruneResult& result) override
     {
         ++prunes;
+        {
+            const std::lock_guard<std::mutex> lock(_targetMutex);
+            _lastPruneTarget = target;
+        }
         return _faults.failEverything || _faults.failPrune ? StoreStatus::FAILED
                                                            : _inner->prune(target, result);
     }
@@ -110,12 +119,22 @@ public:
         return _inner->clear();
     }
 
+    PruneTarget lastPruneTarget()
+    {
+        const std::lock_guard<std::mutex> lock(_targetMutex);
+        return _lastPruneTarget;
+    }
+
     std::atomic<int> puts{0};
     std::atomic<int> prunes{0};
+    std::atomic<int> touches{0};
+    std::atomic<int> usages{0};
 
 private:
     std::shared_ptr<ICacheStore> _inner;
     StoreFaults _faults;
+    std::mutex _targetMutex;
+    PruneTarget _lastPruneTarget;
 };
 
 struct Harness
@@ -126,12 +145,19 @@ struct Harness
     StoreFaults faults;
     std::shared_ptr<ICacheStore> l1 = std::make_shared<MemoryCacheStore>();
     SharedStore* lastStore = nullptr;
+    /// The cache's clock; tests advance it instead of sleeping.
+    std::chrono::steady_clock::time_point now;
+    CacheTuning tuning;
+    /// The `relocated` argument of each root preparation; merges may prepare concurrently.
+    std::mutex preparedMutex;
+    std::vector<bool> preparedRelocated;
 
     Harness()
     {
         config.root = "/test/root";
         placement.l1Root = config.root;
         placement.summary = "test placement";
+        tuning.clock = [this] { return now; };
     }
 
     std::unique_ptr<UnifiedCache> makeCache()
@@ -144,7 +170,12 @@ struct Harness
                 lastStore = store.get();
                 return std::unique_ptr<ICacheStore>(std::move(store));
             },
-            [this](const std::filesystem::path&, bool) { return rootState; });
+            [this](const std::filesystem::path&, bool, bool relocated) {
+                const std::lock_guard<std::mutex> lock(preparedMutex);
+                preparedRelocated.push_back(relocated);
+                return rootState;
+            },
+            tuning);
     }
 };
 
@@ -837,6 +868,204 @@ TEST(TestUnifiedCache, InfoReportsPlacementAndUsage)
     ASSERT_TRUE(info.usage.has_value());
     EXPECT_EQ(info.usage->rotatingEntries, 1U);
     EXPECT_EQ(info.counters.at("plugins/test/code").writes, 1U);
+}
+
+TEST(TestUnifiedCache, EmptyNegativeEntriesAreBoundedByTheL0EntryCap)
+{
+    // Empty values used to cost nothing against the L0 byte budget, so negative entries could
+    // grow process memory without bound.
+    Harness harness;
+    harness.config.persistenceDisabled = true;
+    auto cache = harness.makeCache();
+    const auto keyFor = [](uint64_t i) { return bytesOf("negative " + std::to_string(i)); };
+    const std::vector<uint8_t> empty;
+    for(uint64_t i = 0; i <= CacheLimitDefaults::L0_MAX_ENTRIES; ++i)
+    {
+        cache->put(codeSpec(), keyFor(i), empty, CACHE_ENTRY_NEGATIVE);
+    }
+    // One past the cap: the least recently used entry made room.
+    EXPECT_FALSE(cache->get(codeSpec(), keyFor(0)).has_value());
+    EXPECT_TRUE(cache->get(codeSpec(), keyFor(1)).has_value());
+    const auto newest = cache->get(codeSpec(), keyFor(CacheLimitDefaults::L0_MAX_ENTRIES));
+    ASSERT_TRUE(newest.has_value());
+    ASSERT_NE(newest->bytes, nullptr);
+    EXPECT_TRUE(newest->bytes->empty());
+    EXPECT_NE(newest->flags & CACHE_ENTRY_NEGATIVE, 0);
+}
+
+TEST(TestUnifiedCache, L0ChargesEntriesForTheirKeys)
+{
+    Harness harness;
+    harness.config.persistenceDisabled = true;
+    harness.tuning.l0MaxBytes = 64ULL << 10U;
+    auto cache = harness.makeCache();
+    // Sixteen 4 KiB keys, each held twice, exceed 64 KiB although every value is empty.
+    const auto keyFor = [](int i) { return bytesOf(std::to_string(i) + std::string(4096, 'k')); };
+    const std::vector<uint8_t> empty;
+    for(int i = 0; i < 16; ++i)
+    {
+        cache->put(codeSpec(), keyFor(i), empty, CACHE_ENTRY_NEGATIVE);
+    }
+    EXPECT_FALSE(cache->get(codeSpec(), keyFor(0)).has_value());
+    EXPECT_TRUE(cache->get(codeSpec(), keyFor(15)).has_value());
+}
+
+TEST(TestUnifiedCache, L0HitsRefreshAWrittenEntryInL1OncePerInterval)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    ASSERT_EQ(cache->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::STORED);
+    const auto hit = [&] {
+        for(int i = 0; i < 10; ++i)
+        {
+            ASSERT_EQ(textOf(cache->get(codeSpec(), KEY)), "code");
+        }
+    };
+
+    // Just written, so L1 already holds it as recent.
+    hit();
+    EXPECT_EQ(harness.lastStore->touches.load(), 0);
+
+    harness.now += harness.tuning.l1TouchInterval;
+    hit();
+    EXPECT_EQ(harness.lastStore->touches.load(), 1);
+
+    harness.now += harness.tuning.l1TouchInterval / 2;
+    hit();
+    EXPECT_EQ(harness.lastStore->touches.load(), 1);
+
+    harness.now += harness.tuning.l1TouchInterval / 2;
+    hit();
+    EXPECT_EQ(harness.lastStore->touches.load(), 2);
+    EXPECT_EQ(cache->counters("plugins/test/code").hitsL0, 40U);
+}
+
+TEST(TestUnifiedCache, L0HitsRefreshAnEntryReadFromL1OncePerInterval)
+{
+    Harness harness;
+    harness.makeCache()->put(codeSpec(), KEY, bytesOf("code"));
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL1, 1U);
+    // The L1 read itself is a use.
+    EXPECT_EQ(harness.lastStore->touches.load(), 1);
+
+    for(int i = 0; i < 10; ++i)
+    {
+        EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code");
+    }
+    EXPECT_EQ(harness.lastStore->touches.load(), 1);
+
+    harness.now += harness.tuning.l1TouchInterval;
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code");
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code");
+    EXPECT_EQ(harness.lastStore->touches.load(), 2);
+}
+
+TEST(TestUnifiedCache, L0HitsOnAMemoryOnlyEntryDoNotTouchL1)
+{
+    Harness harness;
+    harness.config.namespaceModes = {{"plugins/*/code", NamespaceMode::MEMORY}};
+    auto cache = harness.makeCache();
+    ASSERT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::MEMORY_ONLY);
+    harness.now += 2 * harness.tuning.l1TouchInterval;
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "v");
+    EXPECT_EQ(harness.lastStore->touches.load(), 0);
+}
+
+TEST(TestUnifiedCache, ThePinnedByteReserveHasACeiling)
+{
+    struct Case
+    {
+        uint64_t maxBytes;
+        uint64_t pinnedBytes;
+    };
+    // A quarter of the byte cap, but never more than 128 MiB (§8.7).
+    for(const auto& c : {Case{20ULL << 30U, 128ULL << 20U}, Case{256ULL << 20U, 64ULL << 20U}})
+    {
+        Harness harness;
+        harness.config.maxBytes = c.maxBytes;
+        harness.config.maxEntries = 4;
+        auto cache = harness.makeCache();
+        for(int i = 0; i < 5; ++i)
+        {
+            cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value"));
+        }
+        ASSERT_EQ(harness.lastStore->prunes.load(), 1) << c.maxBytes;
+        const auto target = harness.lastStore->lastPruneTarget();
+        EXPECT_EQ(target.pinnedMaxBytes, c.pinnedBytes) << c.maxBytes;
+        // The entry reserve stays a quarter of the entry cap.
+        EXPECT_EQ(target.pinnedMaxEntries, 1U) << c.maxBytes;
+    }
+}
+
+TEST(TestUnifiedCache, UsageIsReadAgainAfterSoManyWrites)
+{
+    Harness harness;
+    harness.tuning.usageResyncWrites = 4;
+    auto cache = harness.makeCache();
+    // The first write reads usage; the next four advance the estimate.
+    for(int i = 0; i < 5; ++i)
+    {
+        ASSERT_EQ(cache->put(codeSpec(), bytesOf("key" + std::to_string(i)), bytesOf("value")),
+                  CacheWrite::STORED);
+    }
+    EXPECT_EQ(harness.lastStore->usages.load(), 1);
+    cache->put(codeSpec(), bytesOf("key5"), bytesOf("value"));
+    EXPECT_EQ(harness.lastStore->usages.load(), 2);
+}
+
+TEST(TestUnifiedCache, UsageIsReadAgainAfterSoLong)
+{
+    Harness harness;
+    auto cache = harness.makeCache();
+    cache->put(codeSpec(), bytesOf("key0"), bytesOf("value"));
+    cache->put(codeSpec(), bytesOf("key1"), bytesOf("value"));
+    EXPECT_EQ(harness.lastStore->usages.load(), 1);
+    harness.now += harness.tuning.usageResyncInterval;
+    cache->put(codeSpec(), bytesOf("key2"), bytesOf("value"));
+    EXPECT_EQ(harness.lastStore->usages.load(), 2);
+}
+
+TEST(TestUnifiedCache, ProcessesSharingARootDoNotEachOvershootTheCap)
+{
+    // Each "process" advances only its own estimate, so without reading usage again the first
+    // would believe it holds 10 entries while the root holds 18.
+    Harness harness;
+    harness.config.maxEntries = 10;
+    harness.tuning.usageResyncWrites = 4;
+    auto first = harness.makeCache();
+    auto second = harness.makeCache();
+    first->put(codeSpec(), bytesOf("first0"), bytesOf("value"));
+    for(int i = 0; i < 8; ++i)
+    {
+        second->put(codeSpec(), bytesOf("second" + std::to_string(i)), bytesOf("value"));
+    }
+    for(int i = 1; i < 10; ++i)
+    {
+        first->put(codeSpec(), bytesOf("first" + std::to_string(i)), bytesOf("value"));
+    }
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingEntries + usage.pinnedEntries, 10U);
+}
+
+TEST(TestUnifiedCache, ARelocatedRootThatIsNotPrivateIsNotWritten)
+{
+    Harness harness;
+    harness.placement.relocated = true;
+    harness.rootState = DirectoryState::NOT_PRIVATE;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::MEMORY_ONLY);
+    ASSERT_EQ(harness.preparedRelocated.size(), 1U);
+    EXPECT_TRUE(harness.preparedRelocated.front()) << "prepared as a configured root";
+    EXPECT_EQ(harness.lastStore->puts.load(), 0);
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "code") << "the value stays in process memory";
+
+    Harness configured;
+    EXPECT_EQ(configured.makeCache()->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::STORED);
+    ASSERT_EQ(configured.preparedRelocated.size(), 1U);
+    EXPECT_FALSE(configured.preparedRelocated.front()) << "prepared as a relocated root";
 }
 
 } // namespace

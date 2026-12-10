@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -81,12 +82,26 @@ struct CacheLimitDefaults
     static constexpr uint64_t MAX_ENTRIES = 100000;
     /// Percent of each cap that pinned entries may keep.
     static constexpr uint64_t PINNED_PERCENT = 25;
+    /// The pinned byte reserve never exceeds this, however large the byte cap: a raised cap is
+    /// for rotating entries, and pinned records are small (§8.7).
+    static constexpr uint64_t PINNED_MAX_BYTES_CEILING = 128ULL << 20U;
     static constexpr uint64_t MAX_RECORD_BYTES = 1ULL << 20U;
     static constexpr uint64_t MAX_CODE_BYTES = 16ULL << 20U;
     /// Below this percent of free space on the L1 filesystem, L1 stops writing.
     static constexpr uint64_t FREE_SPACE_FLOOR_PERCENT = 10;
-    /// Process-memory (L0) budget for cached values.
+    /// Process-memory (L0) budget for cached values. Each entry is charged for its value, its
+    /// key and a fixed overhead, so empty values cannot grow L0 without bound.
     static constexpr uint64_t L0_MAX_BYTES = 64ULL << 20U;
+    /// Process-memory (L0) entry cap, whatever the entries' sizes.
+    static constexpr uint64_t L0_MAX_ENTRIES = 16384;
+    /// An L0 hit refreshes the entry's L1 recency at most this often, the same granularity at
+    /// which FileCacheStore::touch() refreshes a modification time (§8.7).
+    static constexpr std::chrono::hours L1_TOUCH_INTERVAL{1};
+    /// The core re-reads L1 usage from the store after this many writes or this long since the
+    /// last read, whichever comes first, so processes sharing a root do not each drift past
+    /// the caps on their own estimate (§8.7).
+    static constexpr uint64_t USAGE_RESYNC_WRITES = 1000;
+    static constexpr std::chrono::minutes USAGE_RESYNC_INTERVAL{10};
 };
 
 } // namespace hipdnn_backend::cache

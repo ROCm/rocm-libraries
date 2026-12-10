@@ -48,11 +48,15 @@ struct UnifiedCache::StoreState
     bool codeAllowed = true;
     /// The root came from HIPDNN_CACHE_DIR and was not relocated, so it may be a symlink.
     bool allowSymlink = false;
-    /// Usage estimate: read once from the store, then advanced by each write and reduced by
-    /// each prune (§8.7).
+    /// Usage estimate: read from the store, then advanced by each write and reduced by each
+    /// prune, and read again every so many writes or so much time, since other processes write
+    /// the same root (§8.7).
     bool usageKnown = false;
     uint64_t bytes = 0;
     uint64_t entries = 0;
+    /// Writes since usage was last read from the store, and when it was read.
+    uint64_t writesSinceScan = 0;
+    std::chrono::steady_clock::time_point lastScan;
     /// Writes left before pruning is attempted again after a prune that failed or timed out.
     uint64_t pruneBackoff = 0;
     /// When free space is next checked, and whether it was below the floor (§8.7).
@@ -78,12 +82,25 @@ constexpr uint64_t PRUNE_BACKOFF_WRITES = 256;
 constexpr uint64_t PRUNE_LOW_WATER_PERCENT = 90;
 /// How often free space under L1 is checked.
 constexpr auto SPACE_CHECK_INTERVAL = std::chrono::seconds(30);
+/// What an L0 entry costs beyond its value and its key, which is held twice (the map and the
+/// recency list): the nodes, the value's control block and the bookkeeping fields.
+constexpr uint64_t L0_ENTRY_OVERHEAD_BYTES = 256;
+
+static_assert(CacheLimitDefaults::L1_TOUCH_INTERVAL == FileCacheStore::TOUCH_INTERVAL,
+              "the core refreshes L1 recency at the granularity the file store keeps it");
 
 /// @p percent of @p value without overflow, and without rounding small values down to zero
 /// more than integer arithmetic must.
 uint64_t percentOf(uint64_t value, uint64_t percent)
 {
     return value / 100 * percent + value % 100 * percent / 100;
+}
+
+/// The bytes pinned entries may keep under a byte cap of @p maxBytes (§8.7).
+uint64_t pinnedByteReserve(uint64_t maxBytes)
+{
+    return std::min(percentOf(maxBytes, CacheLimitDefaults::PINNED_PERCENT),
+                    CacheLimitDefaults::PINNED_MAX_BYTES_CEILING);
 }
 
 /// UTF-8 text of a path. `path::string()` converts through the ANSI code page on Windows and
@@ -217,28 +234,35 @@ std::unique_ptr<ICacheStore> defaultStore(const Placement& placement)
     return std::make_unique<FileCacheStore>(std::move(options));
 }
 
-DirectoryState defaultPrepareRoot(const std::filesystem::path& root, bool allowSymlink)
+DirectoryState
+    defaultPrepareRoot(const std::filesystem::path& root, bool allowSymlink, bool relocated)
 {
-    return createCacheDirectory(root, allowSymlink);
+    // The relocated root lives under a shared temp directory, where another user could have
+    // created it first; it is used only if this user owns it privately (§9.2).
+    return relocated ? createRelocatedDirectory(root) : createCacheDirectory(root, allowSymlink);
 }
 
 } // namespace
 
 UnifiedCache& UnifiedCache::instance()
 {
-    static UnifiedCache s_cache(
-        resolveCacheConfig, defaultPlacement, defaultStore, defaultPrepareRoot);
-    return s_cache;
+    // Intentionally leaked: a static destructor would run at exit before plugins and other
+    // static destructors that may still use the cache are torn down.
+    static auto* s_cache
+        = new UnifiedCache(resolveCacheConfig, defaultPlacement, defaultStore, defaultPrepareRoot);
+    return *s_cache;
 }
 
 UnifiedCache::UnifiedCache(ConfigSource configSource,
                            PlacementResolver placementResolver,
                            StoreFactory storeFactory,
-                           RootPreparer rootPreparer)
+                           RootPreparer rootPreparer,
+                           CacheTuning tuning)
     : _configSource(std::move(configSource))
     , _placementResolver(std::move(placementResolver))
     , _storeFactory(std::move(storeFactory))
     , _rootPreparer(std::move(rootPreparer))
+    , _tuning(std::move(tuning))
 {
 }
 
@@ -384,7 +408,8 @@ bool UnifiedCache::prepareForWrite(const std::shared_ptr<StoreState>& statePtr)
     }
 
     // The root is created on the first write only (C3).
-    const auto directory = _rootPreparer(*state.placement.l1Root, state.allowSymlink);
+    const auto directory
+        = _rootPreparer(*state.placement.l1Root, state.allowSymlink, state.placement.relocated);
     const bool usable = directory == DirectoryState::DIRECTORY;
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
@@ -433,7 +458,7 @@ bool UnifiedCache::writableNow(StoreState& state)
     return !state.belowFreeSpaceFloor;
 }
 
-std::optional<CachedValue> UnifiedCache::l0Get(const std::string& l0Key)
+std::optional<CachedValue> UnifiedCache::l0Get(const std::string& l0Key, bool* l1TouchDue)
 {
     const std::lock_guard<std::mutex> lock(_mutex);
     const auto found = _l0.find(l0Key);
@@ -442,18 +467,33 @@ std::optional<CachedValue> UnifiedCache::l0Get(const std::string& l0Key)
         return std::nullopt;
     }
     _l0Order.splice(_l0Order.end(), _l0Order, found->second.position);
-    return found->second.value;
+    auto& entry = found->second;
+    if(l1TouchDue != nullptr && entry.inL1)
+    {
+        const auto now = _tuning.clock();
+        *l1TouchDue = now - entry.lastL1Touch >= _tuning.l1TouchInterval;
+        if(*l1TouchDue)
+        {
+            entry.lastL1Touch = now;
+        }
+    }
+    return entry.value;
 }
 
-void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value)
+void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value, bool inL1)
 {
-    const auto size = value.bytes ? value.bytes->size() : 0;
+    // The key is held twice, in the map and in the recency list, and every entry has a fixed
+    // overhead, so empty values (negative entries) count against the budget too.
+    const auto valueBytes = static_cast<uint64_t>(value.bytes ? value.bytes->size() : 0);
+    const auto cost
+        = valueBytes + 2 * static_cast<uint64_t>(l0Key.size()) + L0_ENTRY_OVERHEAD_BYTES;
+    const auto now = inL1 ? _tuning.clock() : std::chrono::steady_clock::time_point{};
     const std::lock_guard<std::mutex> lock(_mutex);
     const auto found = _l0.find(l0Key);
     if(found != _l0.end())
     {
-        _l0Bytes -= found->second.value.bytes ? found->second.value.bytes->size() : 0;
-        if(size > CacheLimitDefaults::L0_MAX_BYTES)
+        _l0Bytes -= found->second.cost;
+        if(cost > _tuning.l0MaxBytes)
         {
             // Too large to keep, and the old value must not be served in its place.
             _l0Order.erase(found->second.position);
@@ -461,24 +501,41 @@ void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value)
             return;
         }
         found->second.value = value;
+        found->second.cost = cost;
+        found->second.inL1 = inL1;
+        found->second.lastL1Touch = now;
         _l0Order.splice(_l0Order.end(), _l0Order, found->second.position);
     }
     else
     {
-        if(size > CacheLimitDefaults::L0_MAX_BYTES)
+        if(cost > _tuning.l0MaxBytes)
         {
             return;
         }
         _l0Order.push_back(l0Key);
-        _l0.emplace(l0Key, L0Entry{value, std::prev(_l0Order.end())});
+        _l0.emplace(l0Key, L0Entry{value, std::prev(_l0Order.end()), cost, inL1, now});
     }
-    _l0Bytes += size;
-    while(_l0Bytes > CacheLimitDefaults::L0_MAX_BYTES && !_l0Order.empty())
+    _l0Bytes += cost;
+    while(
+        (_l0Bytes > _tuning.l0MaxBytes || static_cast<uint64_t>(_l0.size()) > _tuning.l0MaxEntries)
+        && !_l0Order.empty())
     {
         const auto oldest = _l0.find(_l0Order.front());
-        _l0Bytes -= oldest->second.value.bytes ? oldest->second.value.bytes->size() : 0;
+        _l0Bytes -= oldest->second.cost;
         _l0.erase(oldest);
         _l0Order.pop_front();
+    }
+}
+
+void UnifiedCache::l0MarkInL1(const std::string& l0Key)
+{
+    const auto now = _tuning.clock();
+    const std::lock_guard<std::mutex> lock(_mutex);
+    const auto found = _l0.find(l0Key);
+    if(found != _l0.end())
+    {
+        found->second.inL1 = true;
+        found->second.lastL1Touch = now;
     }
 }
 
@@ -488,7 +545,7 @@ void UnifiedCache::l0Erase(const std::string& l0Key)
     const auto found = _l0.find(l0Key);
     if(found != _l0.end())
     {
-        _l0Bytes -= found->second.value.bytes ? found->second.value.bytes->size() : 0;
+        _l0Bytes -= found->second.cost;
         _l0Order.erase(found->second.position);
         _l0.erase(found);
     }
@@ -538,8 +595,16 @@ std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const Nam
 std::optional<CachedValue>
     UnifiedCache::lookup(const Context& context, const NamespaceSpec& spec, bool countIt)
 {
-    if(auto value = l0Get(context.l0Key))
+    bool touchL1 = false;
+    if(auto value = l0Get(context.l0Key, &touchL1))
     {
+        if(touchL1 && l1Usable(context, spec))
+        {
+            // An L0 hit is a use of the L1 entry too. Without a refresh, other processes would
+            // see it as cold and evict it first; once per interval is enough (§8.7).
+            context.store->store->touch(
+                addressFor(spec, effectiveKey(context.saltedKey, context.key)));
+        }
         if(countIt)
         {
             count(spec.name, &CacheCounters::hitsL0);
@@ -551,7 +616,8 @@ std::optional<CachedValue>
     {
         if(auto value = l1Get(context, spec))
         {
-            l0Put(context.l0Key, *value);
+            // l1Get() just touched the entry in L1.
+            l0Put(context.l0Key, *value, true);
             if(countIt)
             {
                 count(spec.name, &CacheCounters::hitsL1);
@@ -570,11 +636,19 @@ std::optional<CachedValue>
 
 void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
 {
+    const auto now = _tuning.clock();
     std::unique_lock<std::mutex> lock(state.mutex);
+    if(state.usageKnown
+       && (state.writesSinceScan >= _tuning.usageResyncWrites
+           || now - state.lastScan >= _tuning.usageResyncInterval))
+    {
+        // Other processes write the same root, and each advances only its own estimate; read
+        // the store again so the caps hold across them (§8.7).
+        state.usageKnown = false;
+    }
     if(!state.usageKnown)
     {
-        // One scan per root and process; later writes advance the estimate and each prune
-        // resets it (§8.7).
+        // Writes in between advance the estimate and each prune resets it (§8.7).
         lock.unlock();
         StoreUsage usage;
         const auto status = state.store->usage(usage);
@@ -584,13 +658,21 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
             state.bytes = usage.pinnedBytes + usage.rotatingBytes;
             state.entries = usage.pinnedEntries + usage.rotatingEntries;
         }
+        else
+        {
+            state.bytes += bytes;
+            state.entries += 1;
+        }
         state.usageKnown = true;
+        state.writesSinceScan = 0;
+        state.lastScan = now;
     }
     else
     {
         // A replacement is counted as a new entry; the next prune corrects the overcount.
         state.bytes += bytes;
         state.entries += 1;
+        ++state.writesSinceScan;
     }
 
     if(state.bytes <= state.maxBytes && state.entries <= state.maxEntries)
@@ -604,11 +686,12 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
     }
 
     // Prune below the caps, so the writes that follow do not each trigger a prune. The pinned
-    // reserve is a share of the configured caps, not of the lower target (§8.7).
+    // reserve is a share of the configured caps, not of the lower target, and its bytes have a
+    // ceiling (§8.7).
     PruneTarget target;
     target.maxBytes = percentOf(state.maxBytes, PRUNE_LOW_WATER_PERCENT);
     target.maxEntries = percentOf(state.maxEntries, PRUNE_LOW_WATER_PERCENT);
-    target.pinnedMaxBytes = percentOf(state.maxBytes, CacheLimitDefaults::PINNED_PERCENT);
+    target.pinnedMaxBytes = pinnedByteReserve(state.maxBytes);
     target.pinnedMaxEntries = percentOf(state.maxEntries, CacheLimitDefaults::PINNED_PERCENT);
     lock.unlock();
 
@@ -618,8 +701,11 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
     lock.lock();
     if(result.remainingKnown)
     {
+        // As good as a fresh read of the store.
         state.bytes = result.remaining.pinnedBytes + result.remaining.rotatingBytes;
         state.entries = result.remaining.pinnedEntries + result.remaining.rotatingEntries;
+        state.writesSinceScan = 0;
+        state.lastScan = now;
     }
     else
     {
@@ -754,7 +840,13 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         {
             return CacheWrite::MEMORY_ONLY;
         }
-        return l1Put(context, spec, value, flags);
+        const auto written = l1Put(context, spec, value, flags);
+        if(written == CacheWrite::STORED || written == CacheWrite::KEPT_EXISTING)
+        {
+            // L1 holds the entry, so L0 hits keep it recent there (§8.7).
+            l0MarkInL1(context.l0Key);
+        }
+        return written;
     }
     catch(...)
     {
@@ -902,7 +994,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         }
         if(finalValue)
         {
-            l0Put(context.l0Key, CachedValue{finalValue, flags});
+            l0Put(context.l0Key, CachedValue{finalValue, flags}, true);
         }
         if(oversized)
         {

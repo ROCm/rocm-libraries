@@ -120,6 +120,23 @@ using RecordMergeRule = std::function<std::optional<std::vector<uint8_t>>(
 /// Produces a value on a miss, or nothing if it cannot (the failure is not cached).
 using ValueProducer = std::function<std::optional<std::vector<uint8_t>>()>;
 
+/// The core's process-memory limits and its L1 bookkeeping intervals. The defaults are the
+/// limits of §8.7; tests inject smaller ones and a clock they control.
+struct CacheTuning
+{
+    uint64_t l0MaxBytes = CacheLimitDefaults::L0_MAX_BYTES;
+    uint64_t l0MaxEntries = CacheLimitDefaults::L0_MAX_ENTRIES;
+    /// An L0 hit on an entry that is also in L1 refreshes its L1 recency at most this often.
+    std::chrono::steady_clock::duration l1TouchInterval = CacheLimitDefaults::L1_TOUCH_INTERVAL;
+    /// L1 usage is re-read from the store after this many writes or this long since the last
+    /// read, whichever comes first.
+    uint64_t usageResyncWrites = CacheLimitDefaults::USAGE_RESYNC_WRITES;
+    std::chrono::steady_clock::duration usageResyncInterval
+        = CacheLimitDefaults::USAGE_RESYNC_INTERVAL;
+    std::function<std::chrono::steady_clock::time_point()> clock
+        = [] { return std::chrono::steady_clock::now(); };
+};
+
 class UnifiedCache
 {
 public:
@@ -128,18 +145,21 @@ public:
     using ConfigSource = std::function<CacheConfig()>;
     using PlacementResolver = std::function<Placement(const CacheConfig&)>;
     /// Creates a store root on first write (§9.2). @p allowSymlink is true only for an explicit
-    /// HIPDNN_CACHE_DIR; a relocated root may never be a symlink.
-    using RootPreparer
-        = std::function<DirectoryState(const std::filesystem::path&, bool allowSymlink)>;
+    /// HIPDNN_CACHE_DIR; a relocated root may never be a symlink. @p relocated is true for a
+    /// root moved off a shared filesystem, which must be private to this user (§9.2).
+    using RootPreparer = std::function<DirectoryState(
+        const std::filesystem::path&, bool allowSymlink, bool relocated)>;
 
-    /// The process-wide cache, configured from the environment.
+    /// The process-wide cache, configured from the environment. Never destroyed, so it stays
+    /// usable from other static destructors and plugin teardown at exit.
     static UnifiedCache& instance();
 
     /// A cache with injected configuration, placement and stores, for tests.
     UnifiedCache(ConfigSource configSource,
                  PlacementResolver placementResolver,
                  StoreFactory storeFactory,
-                 RootPreparer rootPreparer);
+                 RootPreparer rootPreparer,
+                 CacheTuning tuning = {});
 
     UnifiedCache(const UnifiedCache&) = delete;
     UnifiedCache& operator=(const UnifiedCache&) = delete;
@@ -216,8 +236,13 @@ private:
     std::optional<CachedValue>
         lookup(const Context& context, const NamespaceSpec& spec, bool countIt);
 
-    std::optional<CachedValue> l0Get(const std::string& l0Key);
-    void l0Put(const std::string& l0Key, const CachedValue& value);
+    /// The L0 value for @p l0Key. If @p l1TouchDue is given, it is set when the entry is also
+    /// in L1 and its L1 recency is due for a refresh, which is then recorded as done.
+    std::optional<CachedValue> l0Get(const std::string& l0Key, bool* l1TouchDue = nullptr);
+    /// Stores @p value in L0. @p inL1 is true when L1 holds the entry, so L0 hits refresh it.
+    void l0Put(const std::string& l0Key, const CachedValue& value, bool inL1 = false);
+    /// Records that L1 now holds the entry for @p l0Key and was just written or touched.
+    void l0MarkInL1(const std::string& l0Key);
     void l0Erase(const std::string& l0Key);
 
     std::optional<CachedValue> l1Get(const Context& context, const NamespaceSpec& spec);
@@ -238,6 +263,7 @@ private:
     PlacementResolver _placementResolver;
     StoreFactory _storeFactory;
     RootPreparer _rootPreparer;
+    CacheTuning _tuning;
 
     std::mutex _mutex;
     std::map<std::string, std::shared_ptr<StoreState>> _stores;
@@ -250,6 +276,11 @@ private:
     {
         CachedValue value;
         std::list<std::string>::iterator position;
+        /// What the entry is charged against the L0 byte budget.
+        uint64_t cost = 0;
+        /// L1 holds the entry, and when its L1 recency was last refreshed (§8.7).
+        bool inL1 = false;
+        std::chrono::steady_clock::time_point lastL1Touch;
     };
     std::unordered_map<std::string, L0Entry> _l0;
     uint64_t _l0Bytes = 0;
