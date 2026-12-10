@@ -187,6 +187,7 @@ endif()
 
 set(HIPTENSOR_COMMON_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/common.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hip_resource.cpp
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_bench_utils.cpp
                                   ${CMAKE_CURRENT_SOURCE_DIR}/hiptensor_gtest_main.cpp)
 
 # Test sources that define GPU kernels (they instantiate the kernel templates in
@@ -506,6 +507,7 @@ endif()
 set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
   batched_contraction_test
+  bench_perf_model_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test
@@ -560,6 +562,7 @@ set(_HIPTENSOR_DEVICE_TESTS
   "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
   "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
   "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
+  "contraction_bench|01_contraction/contraction_bench_params.yaml"
   "plan_cache_test|01_contraction/plan_cache_test_params.yaml"
   "plan_cache_lru_test|NONE"
   "plan_lifetime_test|NONE"

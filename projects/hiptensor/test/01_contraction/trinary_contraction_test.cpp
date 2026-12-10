@@ -44,7 +44,7 @@ namespace hiptensor
     /*static*/ std::stringstream TrinaryContractionTest::sAPILogBuff    = std::stringstream();
 
     template <typename DataType>
-    using FillLaunchKernelFn = void (*)(DataType* data, uint32_t elementSize, uint32_t seed);
+    using FillLaunchKernelFn = void (*)(DataType* data, uint64_t elementSize, uint32_t seed);
 
     static void trinaryLogMessage(int32_t logLevel,
                                   const char* funcName /*=""*/,
@@ -435,7 +435,11 @@ namespace hiptensor
                                             std::numeric_limits<double>::signaling_NaN());
             }
 
-            resource->copyDeviceToHostAll(elementBytes);
+            // The host copies only feed the CPU reference and the element dump.
+            if(HiptensorOptions::instance()->performValidation() || mPrintElements)
+            {
+                resource->copyDeviceToHostAll(elementBytes);
+            }
 
             CHECK_HIPTENSOR_ERROR(hiptensorCreateContractionTrinary(
                 handle,

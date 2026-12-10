@@ -112,6 +112,7 @@ namespace hiptensor
         mMaxRelativeError = 0.0;
 
         mElapsedTimeMs = mTotalGFlops = mMeasuredTFlopsPerSec = mTotalGBytes = mGBytesPerSec = 0.0;
+        mBenchReport = test::BenchReport{};
     }
 
     ReductionResource* ReductionTest::getResource() const
@@ -122,7 +123,7 @@ namespace hiptensor
     std::ostream& ReductionTest::printHeader(std::ostream& stream /* = std::cout */) const
     {
         // clang-format off
-        return stream
+        stream
             << "TypeIn, "               // 1
             << "TypeCompute, "          // 2
             << "OperatorA, "            // 3
@@ -139,9 +140,9 @@ namespace hiptensor
             << "TFlops/s, "             // 14
             << "TotalGBytes, "          // 15
             << "GBytes/s, "             // 16
-            << "Result"                 // 17
-            << std::endl;
+            << "Result";                 // 17
         // clang-format on
+        return test::printBenchHeader(stream) << std::endl;
     }
 
     std::ostream& ReductionTest::printKernel(std::ostream& stream) const
@@ -181,8 +182,8 @@ namespace hiptensor
                    << "n/a" << ", " //14
                    << "n/a" << ", " //15
                    << "n/a" << ", " //16
-                   << "SKIPPED"     //17
-                   << std::endl;
+                   << "SKIPPED";     // 17
+            test::printBenchColumnsSkipped(stream) << std::endl;
             // clang-format on
         }
         else
@@ -196,8 +197,8 @@ namespace hiptensor
                 << mMeasuredTFlopsPerSec << ", " // 14
                 << mTotalGBytes << ", "          // 15
                 << mGBytesPerSec << ", "         // 16
-                << result                        // 17
-                << std::endl;
+                << result;                        // 17
+            test::printBenchColumns(stream, mBenchReport) << std::endl;
             // clang-format on
         }
 
@@ -518,7 +519,8 @@ namespace hiptensor
             resource->setupWorkspace(worksize);
 
             hiptensorPlan_t plan = nullptr;
-            auto planStatus      = hiptensorCreatePlan(handle, &plan, desc, planPref, worksize);
+            auto            planStatus = test::createPlanTimed(
+                handle, &plan, desc, planPref, worksize, mBenchReport.planMs);
             // No plan is created for tensors the CK kernels cannot address. SetUp skips them when
             // CK is selected; with another backend selected, they reach CK here if that backend
             // declines them. TearDown releases the descriptors.
@@ -535,44 +537,27 @@ namespace hiptensor
             writeVal(&alphaValue, computeDataType, {computeDataType, alpha});
             writeVal(&betaValue, computeDataType, {computeDataType, beta});
 
-            auto& opts     = HiptensorOptions::instance();
-            int   coldRuns = opts->coldRuns();
-            int   hotRuns  = std::max(1, opts->hotRuns()); // guard hot_runs <= 0
-            // untimed warm-up: ramps clocks, primes plan/caches
-            for(int i = 0; i < coldRuns; ++i)
-                CHECK_HIPTENSOR_ERROR(hiptensorReduce(handle,
-                                                      plan,
-                                                      (const void*)&alphaValue,
-                                                      resource->deviceA().get(),
-                                                      (const void*)&betaValue,
-                                                      resource->deviceC().get(),
-                                                      resource->deviceD().get(),
-                                                      work,
-                                                      worksize,
-                                                      0));
-
-            hipEvent_t startEvent, stopEvent;
-            CHECK_HIP_ERROR(hipEventCreate(&startEvent));
-            CHECK_HIP_ERROR(hipEventCreate(&stopEvent));
-            CHECK_HIP_ERROR(hipEventRecord(startEvent));
-
-            for(int i = 0; i < hotRuns; ++i) // timed: M clean launches
-                CHECK_HIPTENSOR_ERROR(hiptensorReduce(handle,
-                                                      plan,
-                                                      (const void*)&alphaValue,
-                                                      resource->deviceA().get(),
-                                                      (const void*)&betaValue,
-                                                      resource->deviceC().get(),
-                                                      resource->deviceD().get(),
-                                                      work,
-                                                      worksize,
-                                                      0));
-
-            CHECK_HIP_ERROR(hipEventRecord(stopEvent));
-            CHECK_HIP_ERROR(hipEventSynchronize(stopEvent))
-
-            auto timeMs = 0.0f;
-            CHECK_HIP_ERROR(hipEventElapsedTime(&timeMs, startEvent, stopEvent));
+            auto& opts = HiptensorOptions::instance();
+            // Untimed cold calls (clock ramp-up, first-call JIT), then timed calls, each
+            // between two events.
+            mBenchReport.timing = test::timeLaunches(
+                [&]() {
+                    CHECK_HIPTENSOR_ERROR(hiptensorReduce(handle,
+                                                          plan,
+                                                          (const void*)&alphaValue,
+                                                          resource->deviceA().get(),
+                                                          (const void*)&betaValue,
+                                                          resource->deviceC().get(),
+                                                          resource->deviceD().get(),
+                                                          work,
+                                                          worksize,
+                                                          0));
+                },
+                opts->coldRuns(),
+                opts->hotRuns(),
+                test::minBenchMs());
+            // Read after the calls: a backend may select the kernel at the first execution.
+            mBenchReport.kernel = test::planKernelInfo(plan);
 
             size_t sizeA = std::accumulate(extentA.begin(),
                                            extentA.end(),
@@ -584,7 +569,7 @@ namespace hiptensor
                                             size_t(hiptensorDataTypeSize(acDataType)),
                                             std::multiplies<size_t>());
 
-            mElapsedTimeMs        = float64_t(timeMs) / hotRuns;
+            mElapsedTimeMs        = mBenchReport.timing.meanMs;
             mTotalGFlops          = sizeA / hiptensorDataTypeSize(acDataType) * 1e-9;
             mMeasuredTFlopsPerSec = mTotalGFlops / mElapsedTimeMs;
 
@@ -593,8 +578,10 @@ namespace hiptensor
             mTotalGBytes /= 1e9;
             mGBytesPerSec = mTotalGBytes / (mElapsedTimeMs * 1e-3);
 
-            CHECK_HIP_ERROR(hipEventDestroy(startEvent));
-            CHECK_HIP_ERROR(hipEventDestroy(stopEvent));
+            // C and D are separate buffers of the output size
+            mBenchReport.footprintBytes = sizeA + 2 * sizeCD;
+            mBenchReport.problemClass
+                = test::reductionClass(modeA, modeC, test::isRowMajor(memoryLayout));
 
             auto& testOptions = HiptensorOptions::instance();
 
