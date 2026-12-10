@@ -16,6 +16,7 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
+* `BUILD_SHARED_LIBS` is no longer left forced to `OFF` in the CMake cache after configuring dependencies, which made a reconfigure build rocRAND as a static library.
 
 ## rocRAND 5.3.0 for ROCm 10.3.0
 
