@@ -197,7 +197,7 @@ exception: it measured no clear gain there, so it keeps the default geometry. Ev
 bias request keeps the default geometry. The geometry was measured as a paired A/B of the
 bias geometry against the default one, both with 4-wide bias loads, at D64 and D128, bf16
 and fp16, causal and unmasked, equal long and mid sequence lengths, on a 304-CU gfx942 at
-LLVM 20, 22, 23 and 24 (source: #14904). No in-tree harness re-measures it yet: the A/B
+LLVM 20, 22, 23 and 24. No in-tree harness re-measures it yet: the A/B
 harness (`library/benchmarks/common/attention_dense_strided_ab.py`) has no bias mode. hipDNN serves the bias through the `_addb` variants of
 `hipkernel:Gfx942AttentionDense` (see the `gfx942_attention_dense` descriptor README).
 
