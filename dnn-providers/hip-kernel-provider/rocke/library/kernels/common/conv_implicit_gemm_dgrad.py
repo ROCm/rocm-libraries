@@ -1364,10 +1364,10 @@ def _tap_outer_k_conflict(spec: DgradConvSpec) -> str:
     if not spec.tap_outer_k:
         return ""
     p = spec.problem
-    if p.sH != 1 or p.sW != 1 or p.dH != 1 or p.dW != 1:
+    if p.sH != 1 or p.sW != 1:
         return (
-            "tap_outer_k needs stride 1 and dilation 1 (the filter tap is the "
-            "plain (y, x) only there)"
+            "tap_outer_k needs stride 1 (the filter tap is a plain shift of the "
+            "pixel only there)"
         )
     if p.kpg % spec.tile_k != 0:
         return (
@@ -1425,12 +1425,17 @@ def _dy_halo_conflict(spec: DgradConvSpec) -> str:
     if not spec.tap_outer_k:
         return (
             "dy_halo needs the tap-outer K loop (tap_outer_k: stride 1, "
-            "dilation 1, kpg % tile_k == 0, no split-K)"
+            "kpg % tile_k == 0, no split-K)"
         )
     if p.Ho != p.Hi or p.Wo != p.Wi:
         return "dy_halo needs an output the size of the input (Ho == Hi and Wo == Wi)"
     if p.Y * p.X == 1:
         return "dy_halo needs a filter with more than one tap"
+    if p.dH != 1 or p.dW != 1:
+        return (
+            "dy_halo needs dilation 1 (the staged range is the tile shifted "
+            "by whole pixels)"
+        )
     if spec.halo_max_wo <= 0:
         return (
             "dy_halo needs halo_max_wo > 0 (the widest Wo served; the staged "
@@ -3171,6 +3176,10 @@ def _build_tilde_dgrad(
         c_taps = b.mul(c_Y, c_X)
         c_yxc = b.mul(c_taps, c_cs)
         tap_cap: dict[str, Value] = {}
+        # Built for a dilated problem: the dilation is read at run time (the
+        # binary serves every dilation; the AOT identity records 0). A
+        # dilation-1 build emits exactly the former loop.
+        tap_dilated = p.dH != 1 or p.dW != 1
 
         def dy_tap(b_: IRBuilder, row: Value, col: Value):
             # NHWK: ((n*Ho + hi)*Wo + wi)*K + col, plus the tap's pixel shift
@@ -3214,6 +3223,11 @@ def _build_tilde_dgrad(
         with tap_for as (tap, tap_vars):
             ydot = b.div(tap, c_X)
             xdot = b.sub(tap, b.mul(ydot, c_X))
+            if tap_dilated:
+                # A dilated binary: tap (y, x) shifts the pixel by (pH -
+                # y*dH, pW - x*dW), the dilation a kernarg.
+                ydot = b.mul(ydot, params["p_dH"])
+                xdot = b.mul(xdot, params["p_dW"])
             tap_cap["dh"] = b.sub(params["p_pH"], ydot)
             tap_cap["dw"] = b.sub(params["p_pW"], xdot)
             tap_cap["dy_tap"] = b.mul(
