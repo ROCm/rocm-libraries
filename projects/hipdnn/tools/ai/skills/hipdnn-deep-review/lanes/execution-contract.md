@@ -104,15 +104,17 @@ reported.
    to 8. Check that the provider's integration-test capture category covers it (hip-kernel-provider:
    `GRAPH_CAPTURE_test_categories_integration.yaml`; hipblaslt-provider: `test_categories_graph_capture.yaml`). A provider with
    no capture category leaves the note untested: hand that to `TESTB`.
-10. Capture docs. When the change adds or keeps `SUPPORTS_GRAPH_CAPTURE`, a delegated-library exception, or a
-   capture-relevant restore path (deserialization, `from_compiled_plan_binary`, `restoreLaunch`), check that
-   `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst` states:
+10. Capture docs. When the change adds `SUPPORTS_GRAPH_CAPTURE` to an engine, adds or changes a delegated-library exception or a
+   capture-relevant restore path (deserialization, `from_compiled_plan_binary`, `restoreLaunch`), changes
+   `projects/hipdnn/docs/user-guides/how-to/capture-hipgraph.rst`, or changes an engine that reports the note (a changed engine,
+   definition below), check that `capture-hipgraph.rst` states:
    - the resource lifetime: plans, the capturing handle, workspace and loaded modules outlive replays;
    - that workspace arrives uninitialized;
    - the restored-plan caveat: whether the first execute of a plan restored by deserialization can be captured, and what it
      needs first.
 
-   Each missing statement is a `capture-support` finding (tier in *Severity*); its wording goes to `DOCS` (*Handoffs*).
+   Missing statements are `capture-support` findings, filed and tiered as *Severity* sets out; their wording goes to `DOCS`
+   (*Handoffs*).
 11. Missing note. For every changed engine (definition below), read its descriptor or `getDetails()` at the head, even when the
    diff does not touch the note. When it lacks `SUPPORTS_GRAPH_CAPTURE` and the provider's documentation section states no
    delegated-library exception for it, file one `capture-support` finding (tier in *Severity*), separate from and in addition
@@ -178,7 +180,9 @@ when a claim cannot be proved from source at all.
 | `lazy-load` by eviction of a module, table or buffer a live plan's captured work references (contract 7) | `BLOCKING` when the finding shows the eviction path and that the plan's captured work still reads the evicted resource; `IMPORTANT` when the eviction is reachable only under a non-default option or the plan's hold on the resource is not shown | Replay reads freed memory or an unloaded module; the policy's correctness rule |
 | `host-heap` | `IMPORTANT`; `BLOCKING` when growth is unbounded | The policy's leak rule |
 | Delegated library: allocation or sync the provider's section does not document, an extension of a documented exception to another op, or a new engine relying on one | `IMPORTANT` | Undocumented library behavior |
-| Docs that misstate a library's behavior or claim capture support, or a required `capture-hipgraph.rst` statement missing (step 10): `capture-support` | `IMPORTANT` | Docs must match the library and state the capture contract |
+| Docs that misstate a library's behavior or claim capture support: `capture-support` | `IMPORTANT` | Docs must match the library |
+| A required `capture-hipgraph.rst` statement missing (step 10) when the change adds the note to an engine, adds or changes a delegated-library exception or a capture-relevant restore path, or changes `capture-hipgraph.rst`: `capture-support` | `IMPORTANT`, each missing statement its own finding | The change sets the capture contract the docs must state |
+| Required `capture-hipgraph.rst` statements missing (step 10) when the change only keeps the note: it changes an engine that reports the note and none of the above | `SUGGESTION`: one `capture-support` finding per review, listing the missing statements | A pre-existing gap the change does not widen |
 | A new engine, arch or registration that reaches an existing violation (template reuse, shared pack) | Full tier of the violation | Introduced by this change; put the new reach in `Actual` and cite the existing violation |
 | The same violation's reach from engines that existed at `$BASE`; unreachable paths; code the change does not touch | `FUTURE WORK` | Not introduced by this change |
 | Plan-constant table written with one memset per word or run (step 6) | `SUGGESTION` at most | Contract-clean; GPU cost only |

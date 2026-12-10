@@ -37,7 +37,8 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
 **Capture evidence.** A CI or author log of a capture run is credited for a first-execute case only when it shows the
 capture mode (Global, ThreadLocal or Relaxed) and whether the captured `execute()` was the plan's first execute. A warm-only
 log (a capture after an eager run of the same plan, or one that does not show which) counts as warm coverage only, and a log
-without the capture mode credits no mode ([../policy.md](../policy.md) *Review rules*;
+without the capture mode credits no mode. A log credits the restored-plan case only when it shows the plan was restored from
+serialized data; a log of a freshly built plan credits none ([../policy.md](../policy.md) *Review rules*;
 [test-breadth.md](test-breadth.md) *Execution state*).
 
 ## Reconcile with `RUN` (`AUTH-f1`)

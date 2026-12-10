@@ -919,41 +919,52 @@ def test_exec_does_not_change_any_other_lane_packet(part, tmp_path):
     assert after == before
 
 
-CAPTURE_HARNESS_HPP = "dnn-providers/integration-tests/src/harness/GraphCapture.hpp"
+HARNESS_DIR = "dnn-providers/integration-tests/src/harness"
+CAPTURE_HARNESS_HPP = f"{HARNESS_DIR}/GraphCapture.hpp"
 PACK_CPP = (
     "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs/X.cpp"
 )
 
 
 @pytest.mark.parametrize(
-    ("path", "listed"),
+    ("paths", "listed"),
     [
-        (CAPTURE_HARNESS_HPP, True),
-        ("dnn-providers/integration-tests/src/harness/GraphCapture.cpp", True),
+        ((CAPTURE_HARNESS_HPP,), True),
+        ((f"{HARNESS_DIR}/GraphCapture.cpp",), True),
+        ((f"{HARNESS_DIR}/Capture.hpp",), True),
+        ((f"{HARNESS_DIR}/CaptureReport.hpp",), True),
+        ((f"{HARNESS_DIR}/PlanWorkspace.hpp",), True),
+        # catches: a packet that lists only the first of several changed capture-harness files
+        ((CAPTURE_HARNESS_HPP, f"{HARNESS_DIR}/Capture.hpp"), True),
         (
-            "dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml",
+            (
+                "dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml",
+            ),
             True,
         ),
-        ("dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml", True),
-        ("dnn-providers/hipblaslt-provider/test_categories.yaml", False),
         (
-            "dnn-providers/integration-tests/src/harness/IntegrationBundleVerificationHarness.cpp",
-            False,
+            ("dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml",),
+            True,
         ),
-        (PACK_CPP, False),
+        (("dnn-providers/hipblaslt-provider/test_categories.yaml",), False),
+        ((f"{HARNESS_DIR}/bundle/IntegrationBundleVerificationHarness.cpp",), False),
+        ((f"{HARNESS_DIR}/Benchmark.hpp",), False),
+        ((PACK_CPP,), False),
     ],
 )
-def test_testq_packet_lists_capture_harness_files(part, tmp_path, path, listed):
+def test_testq_packet_lists_capture_harness_files(part, tmp_path, paths, listed):
     # catches: a capture harness or capture category YAML change that never reaches TESTQ's
     # Capture harness check (route removed or a pattern dropped), or an ordinary category YAML,
     # harness or engine file that is routed there
-    rd = make_round(tmp_path, [(3, 1, path)])
+    rd = make_round(tmp_path, [(3, 1, p) for p in paths])
     run(part, "areas", rd)
     run(part, "plan", rd)
     run(part, "packets", rd, "--lanes", "TESTQ")
     packet = (rd / "packets" / "TESTQ.md").read_text()
     assert ("## Capture harness" in packet) == listed
-    assert (f"- {path}" in packet) == listed
+    section = packet.partition("## Capture harness")[2]
+    for path in paths:
+        assert (f"- {path}" in section) == listed
     assert ("lanes/test-quality.md *Capture harness*" in packet) == listed
 
 

@@ -118,11 +118,16 @@ EXEC_DOCS = (
 
 # Graph-capture harness files (`fnmatch` patterns over the repository path; `*` also matches
 # `/`, so a YAML pattern matches at any depth under `dnn-providers/`): the integration harness's
-# capture code and the providers' capture test-category YAMLs. A TESTQ packet lists the changed
-# ones under `## Capture harness` for lanes/test-quality.md *Capture harness*. EXEC's scope does
-# not use this list: the harness sources sit under EXEC_EXCLUDED_DIRS.
+# capture-only sources (`Capture*`, `GraphCapture*`, `PlanWorkspace.hpp`) and the providers'
+# capture test-category YAMLs. A TESTQ packet lists the changed ones under `## Capture harness`
+# for lanes/test-quality.md *Capture harness*. `bundle/IntegrationBundleVerificationHarness.cpp`
+# is not listed: it is the general verification harness and only calls the capture step, and
+# TESTQ already receives it as a changed file. EXEC's scope does not use this list: the harness
+# sources sit under EXEC_EXCLUDED_DIRS.
 CAPTURE_HARNESS = (
+    "dnn-providers/integration-tests/src/harness/Capture*",
     "dnn-providers/integration-tests/src/harness/GraphCapture*",
+    "dnn-providers/integration-tests/src/harness/PlanWorkspace.hpp",
     "dnn-providers/*/GRAPH_CAPTURE_test_categories*.yaml",
     "dnn-providers/*/test_categories_graph_capture*.yaml",
 )

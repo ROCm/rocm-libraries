@@ -22,11 +22,15 @@ Map the behavior the change adds or alters to the tests that exercise it, and re
 - Negative cases: invalid inputs rejected with the right status; unsupported cases declined by applicability, not mis-executed.
 - Architectures: each arch the change touches has a test that executes there ([../policy.md](../policy.md) *Review rules*, green
   is not coverage).
-- **Execution state.** For each engine that gains or keeps `SUPPORTS_GRAPH_CAPTURE`, a test exists for each case below
-  ([../policy.md](../policy.md) *Review rules*, execution state). A capture made after an eager verified run of the same plan is
-  warm-capture evidence only and covers none of the first-execute cases. Each missing case is its own `test-gap` at `IMPORTANT`.
+- **Execution state.** For each engine that reports `SUPPORTS_GRAPH_CAPTURE`, a test exists for each case below
+  ([../policy.md](../policy.md) *Review rules*, execution state). The tier depends on what the change touches. When the change
+  adds the note, or touches the engine's execute, build or destroy path or its capture-relevant restore path, each missing case
+  is its own `test-gap` at `IMPORTANT`. When the change touches the engine only elsewhere (matcher, descriptor fields other than
+  the note, tests, docs), its missing cases are one `test-gap` per review, listing them, at `SUGGESTION`. For an engine the
+  change does not touch, missing cases are pre-existing: `FUTURE WORK` at most ([common.md](common.md) *Rules*). A capture made
+  after an eager verified run of the same plan is warm-capture evidence only and covers none of the first-execute cases.
   - A first-execute capture (the plan's first `execute()` runs inside the capture, with no eager run before it), once per
-    capture mode: Global, ThreadLocal and Relaxed are three cases, each its own finding when missing.
+    capture mode: Global, ThreadLocal and Relaxed are three cases.
   - A first-execute capture of a deserialized (restored) plan.
   - A plan build or destroy on a second thread while a Global capture is open.
   - For a process-lifetime or grow-only structure on the execute path (a cache, table or pool that only grows), a fresh-process

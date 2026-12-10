@@ -43,8 +43,9 @@ Judge whether each added or changed test, and each change to test configuration,
 
 ## Capture harness
 
-Applies when the change touches the capture harness (`dnn-providers/integration-tests/src/harness/GraphCapture*`) or a capture
-test-category YAML (`dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml`,
+Applies when the change touches a capture harness file (`dnn-providers/integration-tests/src/harness/Capture*`,
+`harness/GraphCapture*` or `harness/PlanWorkspace.hpp`) or a capture test-category YAML
+(`dnn-providers/hip-kernel-provider/GRAPH_CAPTURE_test_categories_integration.yaml`,
 `dnn-providers/hipblaslt-provider/test_categories_graph_capture.yaml`); the packet's **Capture harness** section lists those
 files. Check that:
 
