@@ -31,7 +31,6 @@ from ._numpy import (
 
 __all__ = [
     "__version__",
-    "MxTensor",
     "ScalarCategory",
     "ScalarType",
     "ScalarTypeInfo",
@@ -49,6 +48,7 @@ __all__ = [
     "E8M0Underflow",
     "ScalarConversionOptions",
     "Tensor",
+    "MxTensor",
     "default_decoded_dtype",
     "copy_from_numpy",
     "copy_from_numpy_converted",
