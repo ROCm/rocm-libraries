@@ -1967,7 +1967,8 @@ def gfx1250_pipeline_reject_reason(
     accepted, with a row-major C and warp_k=1, and the epilogue rules are
     streamk_trait_reject_reason's (they depend on the reduction strategy); Stream-K
     has no persistence restriction. Otherwise ``persistent`` is accepted only for
-    the standard variant (``variant_name`` "standard", or "" when not given).
+    the standard and batched variants (``variant_name`` "standard" or "batched", or
+    "" when not given).
     An empty ``layout`` skips the comp_async layout and tdmstaged row-major C
     rules, and empty dtypes skip the 8-bit warp_tile_k and warp_tile_m/n rules.
     ``warp_tile_m``/``warp_tile_n`` of 0 (unknown) skip the 8-bit
@@ -2013,18 +2014,19 @@ def gfx1250_pipeline_reject_reason(
         staged_reason = tdm_staged_layout_reject_reason(epilogue, layout)
         if staged_reason:
             return staged_reason
-        # The persistent kernel only loops over tiles: each tile still runs the
-        # whole pipeline and epilogue, and the epilogues retire their own TDM ops
-        # before the next tile reuses LDS. It is enabled, and validated on hardware,
-        # for standard GEMM (UniversalGemmKernel) with every TDM pipeline and
-        # epilogue. Batched GEMM has no persistent kernel; preshuffle runs on
+        # The persistent kernel only loops over work items: each tile still runs
+        # the whole pipeline and epilogue, and the epilogues retire their own TDM
+        # ops before the next tile reuses LDS. It is enabled, and validated on
+        # hardware, for standard GEMM (UniversalGemmKernel) and batched GEMM
+        # (BatchedGemmKernel, which loops over tile x batch x K split) with every
+        # TDM pipeline and epilogue they accept. Preshuffle runs on
         # UniversalGemmKernel too but is not validated persistent with TDM. Stream-K
         # has its own persistent mode. An empty variant_name (not given) counts as
         # standard.
-        if persistent and not streamk and variant_name not in ("standard", ""):
+        if persistent and not streamk and variant_name not in ("standard", "batched", ""):
             return (
                 f"pipeline={pipeline} supports the persistent kernel only for standard "
-                f"(gemm_universal) GEMM, not {variant_name}"
+                f"(gemm_universal) and batched GEMM, not {variant_name}"
             )
         if streamk and layout[2:3] not in ("", "r"):
             return STREAMK_TDM_C_LAYOUT_REJECT_REASON

@@ -284,7 +284,7 @@ class TestGfx1250GateEquivalence(unittest.TestCase):
                 )
                 # KernelConfig cannot express the persistent trait; the codegen
                 # and gemm_utils enforce the TDM persistent rule (gemm_universal /
-                # standard GEMM only).
+                # standard and batched GEMM only).
                 got_filter = _arch_filter_accepts(
                     self.filt, pipe, epi, sched, layout, pads, dtype, t
                 )

@@ -199,10 +199,12 @@ class TestValidationRules(unittest.TestCase):
             ok("comp_tdm", "cshuffle", "intrawave", False, "gemm_universal")
         )
         self.assertFalse(ok("comp_tdm", "tdm", "interwave", False, "gemm_universal"))
-        # Persistent: gemm_universal only.
+        # Persistent: gemm_universal and batched_gemm only.
         self.assertTrue(ok("comp_tdm", "tdm", "intrawave", True, "gemm_universal"))
         self.assertTrue(ok("comp_tdm", "tdm", "intrawave", "true", "gemm_universal"))
-        self.assertFalse(ok("comp_tdm_v2", "tdm", "intrawave", True, "batched_gemm"))
+        self.assertTrue(ok("comp_tdm_v2", "tdm", "intrawave", True, "batched_gemm"))
+        self.assertTrue(ok("comp_tdm", "tdm", "intrawave", False, "gemm_multi_d"))
+        self.assertFalse(ok("comp_tdm", "tdm", "intrawave", True, "gemm_multi_d"))
         self.assertFalse(ok("compv3", "tdm", "intrawave", False, "gemm_universal"))
         self.assertFalse(ok("comp_async", "tdm", "intrawave", False, "gemm_universal"))
 
@@ -1381,11 +1383,11 @@ class TestCompTdmV3(unittest.TestCase):
         self.assertFalse(
             ok("comp_tdm_v3", "cshuffle", "interwave", False, "gemm_universal")
         )
-        # Persistent: gemm_universal only.
+        # Persistent: gemm_universal and batched_gemm (the only ops comp_tdm_v3 runs on).
         self.assertTrue(
             ok("comp_tdm_v3", "cshuffle", "intrawave", True, "gemm_universal")
         )
-        self.assertFalse(
+        self.assertTrue(
             ok("comp_tdm_v3", "cshuffle", "intrawave", True, "batched_gemm")
         )
         self.assertFalse(
@@ -1432,7 +1434,9 @@ class TestCompTdmV3(unittest.TestCase):
             self.assertTrue(ok(p, "tdmstaged", "intrawave", False, "gemm_universal"))
             self.assertFalse(ok(p, "tdmstaged", "interwave", False, "gemm_universal"))
             self.assertTrue(ok(p, "tdmstaged", "intrawave", True, "gemm_universal"))
-            self.assertFalse(ok(p, "tdmstaged", "intrawave", True, "batched_gemm"))
+            self.assertTrue(ok(p, "tdmstaged", "intrawave", True, "batched_gemm"))
+            self.assertTrue(ok(p, "tdmstaged", "intrawave", False, "gemm_multi_d"))
+            self.assertFalse(ok(p, "tdmstaged", "intrawave", True, "gemm_multi_d"))
             self.assertFalse(
                 ok(p, "tdmstaged", "intrawave", False, "gemm_universal", pad_m=True)
             )

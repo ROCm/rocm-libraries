@@ -5,6 +5,8 @@
         "comp_tdm_v3 with the cshuffle epilogue (its wave maps are 2x2x1 and 4x4x1; comp_tdm_v2",
         "takes 4 waves). Unpadded: TDM clips every shape, except that the CShuffle epilogue of",
         "comp_tdm_v3 needs N to be a multiple of tile_n.",
+        "Persistent and not: the persistent kernel loops over tile x batch x K split. Bridge mode",
+        "only; the Old-TE C++ batched_gemm build has no persistent name field and rejects it.",
         "Usage: python batched_gemm_full_benchmark.py batched_gemm/configs/tdm_config_gfx1250.json",
         "  --arch gfx1250 --dtype bf16 --layout rcr --verify"
     ],
@@ -99,7 +101,8 @@
         },
         "persistent": {
             "values": [
-                false
+                false,
+                true
             ]
         }
     },

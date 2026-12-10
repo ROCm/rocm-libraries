@@ -884,7 +884,29 @@ using CLayout = {ns_name}::CLayout;
             4-arg ``GridSize(M, N, k_batch, batch_count)``.
         Unlike the standard path there is no hot-loop TailHandler branch -- the
         batched kernel launches directly, matching Old-TE.
+
+        A persistent kernel (TDM pipelines only, see gfx1250_pipeline_reject_reason)
+        passes ``UsePersistentKernel`` through the traits, which the short form
+        leaves at its default, and launches on ``MaxOccupancyGridSize(stream)``: the
+        workgroups loop over tile x batch x K split. Non-persistent kernels are
+        unchanged.
         """
+        traits_tail = self._vector_size_tails(config, short_traits=True)[1]
+        if config.trait.persistent and not traits_tail:
+            # Native vector widths leave the short form at TransposeC; a fixed width
+            # already names UseStructuredSparsity and UsePersistentKernel.
+            traits_tail = ", UseStructuredSparsity, UsePersistentKernel"
+        grid_expr = (
+            "GemmKernel::MaxOccupancyGridSize(stream)"
+            if config.trait.persistent
+            else "GemmKernel::GridSize(args.M, args.N, args.k_batch, args.batch_count)"
+        )
+        persistent_check = (
+            "\n        static_assert(GemmKernel::PersistentKernel, "
+            '"the persistent flag did not reach the batched kernel");'
+            if config.trait.persistent
+            else ""
+        )
         return f"""
     static float launch(const ck_tile::BatchedGemmHostArgs& args, const stream_config& stream) {{
         float ave_time{{0}};
@@ -893,7 +915,7 @@ using CLayout = {ns_name}::CLayout;
 
         using GemmUniversalTraits = ck_tile::TileGemmUniversalTraits<
             kPadM, kPadN, kPadK, DoubleSmemBuffer,
-            ALayout, BLayout, CLayout, TransposeC{self._vector_size_tails(config, short_traits=True)[1]}>;
+            ALayout, BLayout, CLayout, TransposeC{traits_tail}>;
 
         using UniversalGemmProblem = UniversalGemmPipelineProblem<
             ADataType, BDataType, AccDataType, TileShape,
@@ -903,7 +925,7 @@ using CLayout = {ns_name}::CLayout;
         using GemmPipeline = {self._pipeline_type(config, "UniversalGemmProblem")};
         {self._epilogue_code(config)}
 
-        using GemmKernel = ck_tile::BatchedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;
+        using GemmKernel = ck_tile::BatchedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;{persistent_check}
 
         auto kargs = GemmKernel::MakeKernelArgs(args);{self._tdm_k_batch_guard(config, "        ")}
 
@@ -911,7 +933,7 @@ using CLayout = {ns_name}::CLayout;
             throw std::runtime_error("Arguments not supported for batched gemm kernel!");
         }}
 
-        const dim3 grids = GemmKernel::GridSize(args.M, args.N, args.k_batch, args.batch_count);
+        const dim3 grids = {grid_expr};
         const dim3 blocks = GemmKernel::BlockSize();
 
         constexpr int kBlockPerCu = {config.k_block_per_cu};

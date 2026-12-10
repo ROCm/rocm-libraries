@@ -191,6 +191,12 @@ class TestExpandBatchedTdm(unittest.TestCase):
             self.assertEqual(
                 {c.pipeline for c in cfgs}, {*TDM_PIPELINES, "comp_tdm_pc"}, layout
             )
+            # Every pipeline persistent and not: BatchedGemmKernel loops over
+            # tile x batch x K split when persistent.
+            for pipe in {c.pipeline for c in cfgs}:
+                self.assertEqual(
+                    {c.persistent for c in cfgs if c.pipeline == pipe}, {False, True}, pipe
+                )
             for c in cfgs:
                 want = "cshuffle" if c.pipeline == "comp_tdm_v3" else "tdm"
                 self.assertEqual(c.epilogue, want, c.name)
