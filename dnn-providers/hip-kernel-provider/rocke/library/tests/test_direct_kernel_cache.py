@@ -2732,12 +2732,13 @@ def test_native_nchw_w_tail_grid_probe_and_count():
                 rebuilt = daj.direct_job_for_identity(job.identity)
                 assert rebuilt.spec_kwargs == job.spec_kwargs
         counts[variant] = counts.get(variant, 0) + len(tails)
-    # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 2; + the
-    # small-channel ones: fwd 2, dgrad 1, wgrad 2.)
+    # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 3; + the
+    # small-channel ones: fwd 2, dgrad 1, wgrad 2.) The 5x5 "same" dgrad /
+    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4.
     assert counts == {
         "direct_nchw_fwd": 27,
-        "direct_nchw_dgrad": 19,
-        "direct_nchw_wgrad": 16,
+        "direct_nchw_dgrad": 21,
+        "direct_nchw_wgrad": 21,
     }
 
 
@@ -2822,7 +2823,7 @@ def test_native_nchw_c_tail_grid_probe_and_count():
     assert counts == {
         "direct_nchw_fwd": 12,
         "direct_nchw_dgrad": 4,
-        "direct_nchw_wgrad": 7,
+        "direct_nchw_wgrad": 10,
     }
     assert rows == {
         ("direct_nchw_fwd", 3, 3, 1, 1, 1),
@@ -2835,6 +2836,7 @@ def test_native_nchw_c_tail_grid_probe_and_count():
         ("direct_nchw_wgrad", 3, 3, 1, 1, 1),
         ("direct_nchw_wgrad", 3, 3, 1, 1, 2),
         ("direct_nchw_wgrad", 3, 3, 0, 0, 1),
+        ("direct_nchw_wgrad", 1, 1, 0, 0, 2),
     }
 
 

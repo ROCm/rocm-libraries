@@ -89,9 +89,13 @@ Runtime precondition (checked by :func:`is_valid_direct_nchw_dgrad_spec` on the
 spec's problem, *not* by the binary): ``Wo % 8 == 0`` so every 8-wide ``dY``
 run is entirely inside or outside a row. The ``w_tail`` binaries serve the
 other widths instead (and only those): the commit zeroes every staged element
-at or past column ``Wo`` (the next row's first columns). Likewise ``K % ck ==
-0``: the ``c_tail`` binaries serve ``K % ck != 0`` instead (and only those,
-``K % 8 == 0``): ``ceil(K / ck)`` chunks, the dY staging groups and W
+at or past column ``Wo`` (the next row's first columns); with ``Wo`` odd the
+run that ends ``dY`` reads its last element as zero, so the tiles that hold its
+``dX`` add its products after the epilogue, and run first (the ``w_tail``
+binaries walk the tiles in reverse;
+:func:`kernels.common.conv_direct_nchw_fwd.tail_end_load`). Likewise
+``K % ck == 0``: the ``c_tail`` binaries serve ``K % ck != 0`` instead (and only
+those, ``K % 8 == 0``): ``ceil(K / ck)`` chunks, the dY staging groups and W
 fragments at or past channel ``K`` take the out-of-bounds offset (read zero).
 The ``c_mask`` binaries serve ``K % 8 != 0`` (and only those, the small-K
 heads): the same chunking, masked per dY channel load, and the weights
@@ -105,7 +109,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-from rocke.core.ir import IRBuilder, KernelDef, Value
+from rocke.core.ir import I32, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
@@ -116,6 +120,7 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     emit_direct_params,
 )
+from kernels.common.conv_direct_nchw_fwd import tail_end_load, tail_in
 
 _DTYPES = ("fp16", "bf16")
 _OOB_BASE = 0x7F000000
@@ -626,6 +631,11 @@ def build_direct_conv_nchw_dgrad(
         n_ctg = n_ct
         n_ct = b.mul(n_ctg, params["p_groups"])
     wgid = b.block_id_x()
+    if WT:
+        # Tiles in reverse: the tiles that hold the dX of dY's last element
+        # (tail_end_fix) start first, off the tail of the grid.
+        n_wg = b.mul(b.mul(n_ct, b.mul(n_jt, n_it)), params["p_N"])
+        wgid = b.sub(b.sub(n_wg, c1), wgid)
     c_tile = b.mod(wgid, n_ct)
     cell = b.div(wgid, n_ct)
     if GR:
@@ -807,6 +817,113 @@ def build_direct_conv_nchw_dgrad(
         w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
 
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), dy_k_stride), c_eb)
+
+    def tail_end_fix() -> None:
+        """``w_tail``, Wo odd: dY's last element read as zero (tail_end_load).
+        The tiles that hold its dX -- the last image's, near the bottom
+        right; first in the (reversed) tile order -- add its products after
+        their epilogue, (c, tap) items by lane (every wave the same, the
+        loads issued together); a uniform branch for every other tile."""
+
+        # Its dX: rows (Ho - 1)*S - PAD + r*DH, columns likewise; the tiles
+        # count rows / columns in units of S (h // S).
+        def span(n_out, pad, k, d):
+            lo = b.sub(b.mul(b.sub(n_out, c1), b.const_i32(S)), b.const_i32(pad))
+            hi = b.add(lo, b.const_i32((k - 1) * d))
+            return b.div(lo, b.const_i32(S)), b.div(hi, b.const_i32(S))
+
+        hq_lo, hq_hi = span(p_Ho, p.PAD, KH, DH)
+        wq_lo, wq_hi = span(p_Wo, p.PAD_W, KW, p.dil_w)
+        hit = b.land(
+            b.cmp_ne(b.land(p_Wo, c1), c0),
+            b.cmp_eq(n_img, b.sub(params["p_N"], c1)),
+        )
+        hit = b.land(
+            hit,
+            b.land(
+                b.land(
+                    b.cmp_le(i0, hq_hi), b.cmp_gt(b.add(i0, b.const_i32(TI)), hq_lo)
+                ),
+                b.land(
+                    b.cmp_le(j0, wq_hi), b.cmp_gt(b.add(j0, b.const_i32(TJ)), wq_lo)
+                ),
+            ),
+        )
+        if GR:
+            hit = b.land(hit, b.cmp_eq(grp, b.sub(params["p_groups"], c1)))
+        with b.scf_if(hit):
+            b.sync(fence="workgroup")  # the epilogue's stores
+            dy = b.cast_to_f32(tail_end_load(b, dtype, dy_rsrc, params["A_bytes"]))
+            dx_img = b.mul(n_img, dx_n_stride)
+            # Every wave does all the items, by lane (nothing per thread kept
+            # live across the main loop for it): the loads and the sums
+            # before a barrier, the stores after, so the waves store the
+            # same values. Batches of at most 8 items per lane; no two items
+            # share an output.
+            ti = b.lane_id()
+            w_fix = w_rsrc
+            if RB:
+                # row_bands: W's resource rebuilt from an opaque size, so the
+                # main loop's own W resource is not kept live past the loop
+                # (that changed this family's main-loop schedule).
+                nb = b.inline_asm("", "=s,0", [params["B_bytes"]], I32)
+                w_fix = b.buffer_rsrc(Wt, nb)
+            items = []  # (ok, w offset, dx offset)
+            for j in range(ceil_div(TC * N_TAPS, WAVE)):
+                it = b.add(ti, b.const_i32(j * WAVE)) if j else ti
+                cc = b.mod(it, b.const_i32(TC))
+                tap = b.div(it, b.const_i32(TC))
+                r = b.div(tap, b.const_i32(KW)) if KW > 1 else tap
+                s_ = b.mod(tap, b.const_i32(KW)) if KW > 1 else c0
+                c = b.add(c_base, cc)
+                ok = b.land(b.cmp_lt(tap, b.const_i32(N_TAPS)), b.cmp_lt(c, C))
+                c_row = b.add(g_c0, c) if GR else c
+                h = b.add(
+                    b.mul(b.sub(p_Ho, c1), b.const_i32(S)),
+                    b.sub(b.mul(r, b.const_i32(DH)), b.const_i32(p.PAD)),
+                )
+                w = b.add(
+                    b.mul(b.sub(p_Wo, c1), b.const_i32(S)),
+                    b.sub(b.mul(s_, b.const_i32(p.dil_w)), b.const_i32(p.PAD_W)),
+                )
+                ok = b.land(ok, b.land(b.cmp_ge(h, c0), b.cmp_lt(h, p_Hi)))
+                ok = b.land(ok, b.land(b.cmp_ge(w, c0), b.cmp_lt(w, p_Wi)))
+                hq = b.div(h, b.const_i32(S)) if S > 1 else h
+                wq = b.div(w, b.const_i32(S)) if S > 1 else w
+                ok = b.land(ok, tail_in(b, b.sub(hq, i0), TI))
+                ok = b.land(ok, tail_in(b, b.sub(wq, j0), TJ))
+                w_el = b.add(
+                    b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W),
+                    b.sub(K, c1),
+                )
+                x_el = b.add(
+                    b.add(dx_img, b.mul(c_row, dx_c_stride)), b.add(b.mul(h, p_Wi), w)
+                )
+                items.append((ok, w_el, x_el))
+            for q in range(0, len(items), 8):
+                batch = items[q : q + 8]
+                xs = [b.select(ok, b.mul(xe, c_eb), oob) for ok, _we, xe in batch]
+                ws = [
+                    b.buffer_load(w_fix, b.select(ok, b.mul(we, c_eb), oob), c0, io)
+                    for ok, we, _xe in batch
+                ]
+                xv = [b.buffer_load(dx_rsrc, o, c0, io) for o in xs]
+                outs = []
+                for wv, cur in zip(ws, xv):
+                    out = b.fadd(b.cast_to_f32(cur), b.fmul(dy, b.cast_to_f32(wv)))
+                    outs.append(
+                        b.trunc_f32_to_bf16(out)
+                        if dtype == "bf16"
+                        else b.trunc_f32_to_f16(out)
+                    )
+                b.s_waitcnt(vmcnt=0)
+                b.sync(fence="workgroup")  # every wave's loads before a store
+                for o, out in zip(xs, outs):
+                    if dtype == "bf16":
+                        b.buffer_store_bf16(dx_rsrc, o, c0, out)
+                    else:
+                        b.buffer_store_f16(dx_rsrc, o, c0, out)
+
     w_chunk_bytes = b.const_i32(CK * EB)
 
     def issue_loads(cx: Value, cw: Value, ch=None):
@@ -1050,4 +1167,6 @@ def build_direct_conv_nchw_dgrad(
                                         b.buffer_store_bf16(dx_rsrc, o, c0, comps[e])
                                     else:
                                         b.buffer_store_f16(dx_rsrc, o, c0, comps[e])
+    if WT:
+        tail_end_fix()
     return b.kernel

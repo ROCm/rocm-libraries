@@ -71,6 +71,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_direct_nchw_dilated.py"
     "tests/library/tests/test_conv_direct_nchw_dilated_wide.py"
     "tests/library/tests/test_conv_direct_nchw_wgrad_per_axis.py"
+    "tests/library/tests/test_conv_direct_nchw_tails.py"
     "tests/library/tests/test_direct_wgrad_refusals.py"
     "tests/library/tests/test_direct_depthwise_wgrad_cachepolicy.py"
     "tests/library/tests/test_conv_tr_lane_map.py"

@@ -1510,10 +1510,12 @@ _NCHW_EXTRA_FILTER_CAPS: Tuple["DirectCaps", ...] = (
 )
 
 # Native-NCHW wgrad rows that only carry ``w_tail`` binaries (_knob_grid):
-# the "valid" 3x3 the corpus has only at W % 8 != 0 (no aligned grid there).
+# the "valid" 3x3 and 5x5 the corpus has only at W % 8 != 0 (no aligned grid
+# there; the 5x5 on 5x5 maps, Wo 1).
 _NCHW_WGRAD_TAIL_ONLY_CAPS: Tuple["DirectCaps", ...] = (
     DirectCaps(KH=3, PAD=0, stride=1, cpg=0, kpg=0),
     DirectCaps(KH=3, PAD=0, stride=2, cpg=0, kpg=0),
+    DirectCaps(KH=5, PAD=0, stride=1, cpg=0, kpg=0),
 )
 
 # Native-NCHW wgrad rows with a padding of their own per axis (undilated):
@@ -1611,6 +1613,7 @@ _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         (3, 3, 0, 0, 2): ((8, 1), (8, 4)),
         (3, 3, 0, 0, 1): ((8, 4), (8, 8)),
         (5, 5, 0, 0, 1): ((8, 4), (8, 8)),
+        (5, 5, 2, 2, 1): ((8, 4), (8, 8)),
     },
     DIRECT_NCHW_WGRAD: {
         (3, 3, 1, 1, 1): (_WG_TAPS3, dict(prefetch=False)),
@@ -1619,6 +1622,17 @@ _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         (3, 3, 0, 0, 2): (_WG_TAPS3, _WG_2ROW),
         (1, 1, 0, 0, 2): (_WG_2ROW, dict()),
         (2, 2, 0, 0, 2): (_WG_2ROW, dict(lds_buffers=2, tile_h=2)),
+        # 25 taps: 16-wide channel tiles (C 48) or 5 tap waves keep the
+        # accumulators within 256 registers.
+        (5, 5, 2, 2, 1): (
+            dict(tile_c=16, waves_c=1, waves_t=5),
+            dict(tile_c=16, waves_c=1),
+        ),
+        # The 5x5 maps (Wo 1): one-row tiles, 32-wide channel tiles.
+        (5, 5, 0, 0, 1): (
+            dict(_WG_1D, tile_w=32),
+            dict(_WG_1D, waves_c=1, waves_t=5, tile_w=32),
+        ),
     },
 }
 
@@ -1662,6 +1676,10 @@ _NCHW_CTAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         ),
         (3, 3, 1, 1, 2): (_WG_TAPS3, _WG_2ROW, dict(_WG_TAPS3, w_tail=True)),
         (3, 3, 0, 0, 1): (dict(_WG_TAPS3, w_tail=True),),
+        # K 2016 / 448 / 224 with C 896 / 224 / 32 (K or C % 64): the default
+        # tiles, 32-wide channel tiles (whole C 32 / 896), and the W 14 / 56
+        # maps' w_tail.
+        (1, 1, 0, 0, 2): (dict(), dict(tile_c=32), dict(w_tail=True)),
     },
 }
 

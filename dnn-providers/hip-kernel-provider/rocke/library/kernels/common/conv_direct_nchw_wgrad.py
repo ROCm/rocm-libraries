@@ -93,7 +93,11 @@ Preconditions (checked by :func:`is_valid_direct_nchw_wgrad_spec`): ``W`` and
 multiple of 32, halo widths <= 8. The ``w_tail`` binaries serve the rows with
 ``W % 8`` or ``Wo % 8`` instead (and only those): the commit zeroes every
 staged ``dY`` element at or past column ``Wo`` and every ``X`` element at or
-past column ``W`` (a run crossing the row end holds the next row's columns).
+past column ``W`` (a run crossing the row end holds the next row's columns);
+with ``W`` (``Wo``) odd the run that ends ``X`` (``dY``) reads its last element
+as zero, so the workgroups whose tiles read it (their split against the
+element's window) add its products to ``dW`` after the epilogue
+(:func:`kernels.common.conv_direct_nchw_fwd.tail_end_load`).
 ``tile_m | K`` and ``tile_c | C`` likewise: the ``c_tail`` binaries serve the
 rows where either fails instead (and only those, ``C`` and ``K`` multiples of
 8, "lds" epilogue): the tile grid is rounded up, the ``dY`` channels at or
@@ -120,6 +124,7 @@ from rocke.helpers.magic_division import (
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_fwd import tail_end_load, tail_has
 
 _DTYPES = ("fp16", "bf16")
 # Masked loads are redirected past every operand's num_records (reads zero).
@@ -1312,6 +1317,154 @@ def build_direct_conv_nchw_wgrad(
     if CT:
         ct_lim = b.mul(C, ci(T))  # KCYX elements of one k
 
+    def tail_end_fix() -> None:
+        """``w_tail``: with ``W`` (``Wo``) odd the last element of ``X``
+        (``dY``) was staged as zero (tail_end_load). The workgroups whose
+        tiles read it add its lost products to their ``dW`` slice (their
+        k / c tile, their filter rows) after their epilogue: wave 0, the
+        items by lane, the loads issued together; atomics (each lane's under
+        its own condition), or a read-add-store of the workgroup's own
+        stores (``atomic`` False: one writer per element)."""
+        n1 = b.sub(N, c1)
+        # Wave 0 does the items, by lane (nothing per thread kept live
+        # across the main loop for it).
+        ti = b.lane_id()
+        wave0 = b.cmp_eq(wave_id, c0)
+        last_g = b.cmp_eq(grp, b.sub(n_groups, c1)) if GR else None
+
+        def _u(cond):
+            return b.land(cond, last_g) if GR else cond
+
+        def tile_of(ho, wo):
+            return b.add(
+                b.mul(b.add(b.mul(n1, NHT), b.div(ho, ci(TH))), NWT), b.div(wo, ci(TW))
+            )
+
+        def _in_wg(ho, wo):
+            t = tile_of(ho, wo)
+            return b.land(b.cmp_ge(t, t_lo), b.cmp_lt(t, t_hi))
+
+        def _apply(items, val_of):
+            """items: (ok, k_row, c, tap, load rsrc, load offset); adds
+            val_of(loaded value) to dW[k_row, c, tap] where ok."""
+            vals = [
+                b.cast_to_f32(b.buffer_load(rs, b.select(ok, o, oob), c0, io))
+                for ok, _k, _c, _t, rs, o in items
+            ]
+            for (ok, k_row, c, tap, _rs, _o), v in zip(items, vals):
+                ok = b.land(ok, wave0)
+                e = b.add(b.mul(b.add(b.mul(k_row, C), c), ci(T)), tap)
+                val = val_of(v)
+                if not spec.atomic:
+                    o = b.select(ok, b.mul(e, ci(EB)), oob)
+                    cur = b.cast_to_f32(b.buffer_load(dw_rsrc, o, c0, io))
+                    out = _trunc(b.fadd(cur, val))
+                    if dtype == "bf16":
+                        b.buffer_store_bf16(dw_rsrc, o, c0, out)
+                    else:
+                        b.buffer_store_f16(dw_rsrc, o, c0, out)
+                    continue
+                with b.scf_if(ok):
+                    odd = b.cmp_ne(b.land(e, c1), c0)
+                    v16 = _trunc(val)
+                    pk = b.vec_pack(
+                        [b.select(odd, zero16, v16), b.select(odd, v16, zero16)], io
+                    )
+                    base = b.sub(e, b.land(e, c1))
+                    if dtype == "bf16":
+                        b.global_atomic_add_pk_bf16(dW, base, pk)
+                    else:
+                        b.global_atomic_add_pk_f16(dW, base, pk)
+
+        def taps(it, n_lead):
+            """Item ``it`` -> (lead index, filter row rr, column s, ok)."""
+            lead = b.mod(it, ci(n_lead))
+            rs_ = b.div(it, ci(n_lead))
+            r = b.div(rs_, ci(KW)) if KW > 1 else rs_
+            s_ = b.mod(rs_, ci(KW)) if KW > 1 else c0
+            rr = b.add(y0, r)
+            return lead, rr, s_, b.cmp_lt(rs_, ci(YG * KW))
+
+        # X's last element (W odd): dW[k, C-1, rr, s] += X * dY[N-1, k, ho, wo]
+        # for the (ho, wo) of this workgroup's tiles. Its outputs: rows
+        # (H - 1 + P - rr*DH) / S over this group's filter rows, columns
+        # likewise; the tiles between those of the window's corners.
+        hi = b.sub(b.add(H, ci(P - 1)), b.mul(y0, ci(DH)))
+        ho_hi = b.smin(b.div(hi, ci(S)), b.sub(Ho, c1))
+        ho_lo = b.div(b.smax(b.sub(hi, ci((YG - 1) * DH)), c0), ci(S))
+        wi = b.add(W, ci(p.PAD_W - 1))
+        wo_hi = b.smin(b.div(wi, ci(S)), b.sub(Wo, c1))
+        wo_lo = b.div(b.smax(b.sub(wi, ci((KW - 1) * DW)), c0), ci(S))
+        span = b.land(
+            b.cmp_lt(tile_of(ho_lo, wo_lo), t_hi), b.cmp_ge(tile_of(ho_hi, wo_hi), t_lo)
+        )
+        x_end = b.land(b.cmp_ne(b.land(W, c1), c0), tail_has(b, c_base, TC, C))
+        with b.scf_if(_u(b.land(b.land(x_end, span), has_work))):
+            if not spec.atomic:
+                b.sync(fence="workgroup")  # the epilogue's stores
+            x = b.cast_to_f32(tail_end_load(b, dtype, x_rsrc, X_bytes))
+            dy_n = b.mul(n1, b.mul(K_img, HoWo))
+            if GR:
+                dy_n = b.add(dy_n, dy_g)
+            items = []
+            for j in range(ceil_div(TM * YG * KW, _WAVE)):
+                it = b.add(ti, ci(j * _WAVE)) if j else ti
+                kk, rr, s_, ok = taps(it, TM)
+                k = b.add(m_base, kk)
+                ok = b.land(ok, b.cmp_lt(k, K))
+                k_row = b.add(g_k0, k) if GR else k
+                hn = b.sub(b.add(H, ci(P - 1)), b.mul(rr, ci(DH)))
+                wn = b.sub(b.add(W, ci(p.PAD_W - 1)), b.mul(s_, ci(DW)))
+                ho = b.div(hn, ci(S)) if S > 1 else hn
+                wo = b.div(wn, ci(S)) if S > 1 else wn
+                ok = b.land(ok, b.land(b.cmp_ge(hn, c0), b.cmp_lt(ho, Ho)))
+                ok = b.land(ok, b.land(b.cmp_ge(wn, c0), b.cmp_lt(wo, Wo)))
+                if S > 1:
+                    rem = b.add(b.mod(hn, ci(S)), b.mod(wn, ci(S)))
+                    ok = b.land(ok, b.cmp_eq(rem, c0))
+                ok = b.land(ok, _in_wg(ho, wo))
+                el = b.add(b.add(dy_n, b.mul(k, HoWo)), b.add(b.mul(ho, Wo), wo))
+                tap = b.add(b.mul(rr, ci(KW)), s_)
+                items.append((ok, k_row, b.sub(C, c1), tap, dy_rsrc, b.mul(el, ci(EB))))
+            _apply(items, lambda v: b.fmul(x, v))
+        # dY's last element (Wo odd): dW[K-1, c, rr, s] += dY * X[N-1, c, h, w]
+        # (the X tail element's product is in the X fix already); only the
+        # workgroup whose split holds dY's last tile.
+        dy_end = b.land(b.cmp_ne(b.land(Wo, c1), c0), tail_has(b, m_base, TM, K))
+        dy_end = b.land(dy_end, _in_wg(b.sub(Ho, c1), b.sub(Wo, c1)))
+        with b.scf_if(_u(b.land(dy_end, has_work))):
+            if not spec.atomic:
+                b.sync(fence="workgroup")  # the epilogue's / X fix's stores
+            dy = b.cast_to_f32(tail_end_load(b, dtype, dy_rsrc, dY_bytes))
+            x_n = b.mul(n1, b.mul(C_img, HW))
+            if GR:
+                x_n = b.add(x_n, x_g)
+            k_row = b.sub(K, c1)
+            if GR:
+                k_row = b.add(g_k0, k_row)
+            x_odd = b.cmp_ne(b.land(W, c1), c0)
+            items = []
+            for j in range(ceil_div(TC * YG * KW, _WAVE)):
+                it = b.add(ti, ci(j * _WAVE)) if j else ti
+                cc, rr, s_, ok = taps(it, TC)
+                c = b.add(c_base, cc)
+                ok = b.land(ok, b.cmp_lt(c, C))
+                h = b.add(b.mul(b.sub(Ho, c1), ci(S)), b.sub(b.mul(rr, ci(DH)), ci(P)))
+                w = b.add(
+                    b.mul(b.sub(Wo, c1), ci(S)), b.sub(b.mul(s_, ci(DW)), ci(p.PAD_W))
+                )
+                ok = b.land(ok, b.land(b.cmp_ge(h, c0), b.cmp_lt(h, H)))
+                ok = b.land(ok, b.land(b.cmp_ge(w, c0), b.cmp_lt(w, W)))
+                both = b.land(
+                    b.land(x_odd, b.cmp_eq(c, b.sub(C, c1))),
+                    b.land(b.cmp_eq(h, b.sub(H, c1)), b.cmp_eq(w, b.sub(W, c1))),
+                )
+                ok = b.land(ok, b.lnot(both))
+                el = b.add(b.add(x_n, b.mul(c, HW)), b.add(b.mul(h, W), w))
+                tap = b.add(b.mul(rr, ci(KW)), s_)
+                items.append((ok, k_row, c, tap, x_rsrc, b.mul(el, ci(EB))))
+            _apply(items, lambda v: b.fmul(dy, v))
+
     def _atomic(idx: Value, pk: Value) -> None:
         if not spec.atomic:
             b.buffer_store_vN(dw_rsrc, b.mul(idx, ci(EB)), c0, pk)
@@ -1446,6 +1599,8 @@ def build_direct_conv_nchw_wgrad(
                             live_kc = b.scf_if(b.land(b.cmp_lt(k, K), b.cmp_lt(c, C)))
                         with live_kc:
                             _direct_pairs(_v, odd, flat0)
+    if WT:
+        tail_end_fix()
     return b.kernel
 
 

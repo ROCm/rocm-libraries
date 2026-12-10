@@ -73,17 +73,22 @@ for a tile of a few; the bands stage ``KH * tile_i`` rows.
 
 Runtime precondition (checked by :func:`is_valid_direct_nchw_fwd_spec` on the
 spec's problem, *not* by the binary): ``W % 8 == 0``. The ``w_tail`` binaries
-serve the other widths instead (and only those): a run that crosses the row
-end is still one vector load, but the commit zeroes its elements past ``W``
-(they would hold the next row's first columns). Likewise ``C % ck == 0``: the
-``c_tail`` binaries serve ``C % ck != 0`` instead (and only those, ``C % 8 ==
-0``): ``ceil(C / ck)`` chunks, the X staging groups and W fragments at or past
-channel ``C`` take the out-of-bounds offset (read zero), so the last chunk is
-zero-filled. The ``c_mask`` binaries serve ``C % 8 != 0`` (and only those, the
-small-C stems): the same chunking, masked per channel load, and the weights
-repacked with ``C`` zero-padded to a multiple of 8 (:func:`repack_weights_krsc`
-with ``c_align`` = :attr:`DirectNchwFwdSpec.weight_c_align`), so every W
-fragment is whole and aligned.
+serve the other widths instead (and only those): a run that crosses the row end
+is still one vector load, but the commit zeroes its elements past ``W`` (they
+would hold the next row's first columns). The range check of a multi-dword
+buffer load is per dword, so with ``W`` odd the run that ends ``X`` reads its
+last element (sharing a dword with the first element past the end) as zero: the
+tiles that hold that element's outputs add its products after the epilogue, and
+run first (the ``w_tail`` binaries walk the tiles in reverse;
+:func:`tail_end_load`). Likewise ``C % ck == 0``: the ``c_tail`` binaries serve
+``C % ck != 0`` instead (and only those, ``C % 8 == 0``): ``ceil(C / ck)``
+chunks, the X staging groups and W fragments at or past channel ``C`` take the
+out-of-bounds offset (read zero), so the last chunk is zero-filled. The
+``c_mask`` binaries serve ``C % 8 != 0`` (and only those, the small-C stems):
+the same chunking, masked per channel load, and the weights repacked with ``C``
+zero-padded to a multiple of 8 (:func:`repack_weights_krsc` with ``c_align`` =
+:attr:`DirectNchwFwdSpec.weight_c_align`), so every W fragment is whole and
+aligned.
 """
 
 from __future__ import annotations
@@ -116,6 +121,41 @@ _ATOMS = {
     "16x16x32": (16, 32, 8),
     "16x16x16": (16, 16, 4),
 }
+
+
+def tail_end_load(b: IRBuilder, dtype: str, rsrc: Value, nbytes: Value) -> Value:
+    """``w_tail``: the buffer's last element, with a 2-byte load (in range).
+
+    The range check of a multi-dword buffer load is per dword: the runs start
+    at multiples of 8 columns, so with an odd width the run that ends the
+    buffer has an odd count left, and the dword that holds the last element
+    and the first one past the end reads zero -- the staged copy of the last
+    element is zero, nothing else is lost. The kernels re-read it with this
+    load after their epilogue, only in the workgroups whose tiles hold its
+    products (a uniform branch; forward / dgrad walk the tiles in reverse so
+    those run first, off the tail of the grid), and add them to their outputs
+    (forward: Y, dgrad: dX, wgrad: their dW slice), the items by lane and the
+    loads issued together. The main loop is the plain one; the fix reads no
+    per-thread value from before it (the lane is ``lane_id``), which keeps
+    what the main loop holds in registers as without it.
+    """
+    off = b.sub(nbytes, b.const_i32(2))
+    if dtype == "bf16":
+        return b.buffer_load_bf16(rsrc, off, b.const_i32(0))
+    return b.buffer_load_f16(rsrc, off, b.const_i32(0))
+
+
+def tail_has(b: IRBuilder, base: Value, size: int, count: Value) -> Value:
+    """Whether the tile ``base .. base + size - 1`` holds index ``count - 1``."""
+    last = b.sub(count, b.const_i32(1))
+    return b.land(b.cmp_le(base, last), b.cmp_lt(last, b.add(base, b.const_i32(size))))
+
+
+def tail_in(b: IRBuilder, x: Value, n: Value) -> Value:
+    """``0 <= x < n`` (``n`` a Value or an int)."""
+    if isinstance(n, int):
+        n = b.const_i32(n)
+    return b.land(b.cmp_ge(x, b.const_i32(0)), b.cmp_lt(x, n))
 
 
 def repack_weights_krsc(W_kcyx, c_align: int = 1):
@@ -788,6 +828,13 @@ def build_direct_conv_nchw_fwd(
                 wgid = b.mod(wgid, n_tiles)
             k_tile = b.mod(wgid, n_kt)
             cell = b.div(wgid, n_kt)
+        if WT:
+            # Tiles in reverse: the tiles that hold the outputs of X's last
+            # element (tail_end_fix) start first, off the tail of the grid.
+            k_tile = b.sub(b.sub(n_kt, c1), k_tile)
+            cell = b.sub(b.sub(b.mul(b.mul(n_jt, n_it), params["p_N"]), c1), cell)
+            if SC > 1:
+                s_idx = b.sub(b.const_i32(SC - 1), s_idx)
         g_k0 = None
         if GR:
             grp = b.div(k_tile, n_ktg)
@@ -1016,6 +1063,7 @@ def build_direct_conv_nchw_fwd(
         return body + halos, w_meta
 
     x_units, w_meta = stage_meta(T0)
+
     assert not WT or len(x_rem) == len(x_units)
     assert not CT or (len(x_cg) == len(x_units) and len(w_cin) == len(w_meta))
 
@@ -1276,6 +1324,120 @@ def build_direct_conv_nchw_fwd(
                                     else:
                                         b.buffer_store_f16(y_rsrc, o, c0, comps[e])
 
+    def tail_end_fix(T) -> None:
+        """``w_tail``, W odd: X's last element read as zero (tail_end_load).
+        The tiles that hold its outputs -- the last image's, near the bottom
+        right; first in the (reversed) tile order -- add its products after
+        their epilogue, (k, tap) items by lane (every wave the same, the
+        loads issued together); a uniform branch for every other tile."""
+
+        # Its outputs: rows (Hi - 1 + PAD - r*DH) / S, columns likewise.
+        def span(n_in, pad, k, d):
+            hi = b.add(n_in, b.const_i32(pad - 1))
+            return b.div(b.sub(hi, b.const_i32((k - 1) * d)), b.const_i32(S)), b.div(
+                hi, b.const_i32(S)
+            )
+
+        ho_lo, ho_hi = span(p_Hi, p.PAD, KH, DH)
+        wo_lo, wo_hi = span(p_Wi, p.PAD_W, KW, DW)
+        hit = b.land(
+            b.cmp_ne(b.land(p_Wi, c1), c0),
+            b.cmp_eq(T["n_img"], b.sub(params["p_N"], c1)),
+        )
+        hit = b.land(
+            hit,
+            b.land(
+                b.land(
+                    b.cmp_le(T["i0"], ho_hi),
+                    b.cmp_gt(b.add(T["i0"], b.const_i32(TI)), ho_lo),
+                ),
+                b.land(
+                    b.cmp_le(T["j0"], wo_hi),
+                    b.cmp_gt(b.add(T["j0"], b.const_i32(TJ)), wo_lo),
+                ),
+            ),
+        )
+        if GR:
+            hit = b.land(hit, b.cmp_eq(b.add(T["g_k0"], K), K_img))
+        if SC > 1:
+            hit = b.land(hit, b.cmp_eq(T["s_idx"], b.const_i32(SC - 1)))
+        with b.scf_if(hit):
+            b.sync(fence="workgroup")  # the epilogue's stores
+            x = b.cast_to_f32(tail_end_load(b, dtype, x_rsrc, params["A_bytes"]))
+            y_img = b.mul(T["n_img"], y_n_stride)
+            if SC > 1:
+                y_img = b.add(
+                    y_img, b.mul(T["s_idx"], b.mul(params["p_N"], y_n_stride))
+                )
+            # Every wave does all the items, by lane (nothing per thread kept
+            # live across the main loop for it): the loads and the sums
+            # before a barrier, the stores after, so the waves store the
+            # same values. Batches of at most 8 items per lane; no two items
+            # share an output.
+            ti = b.lane_id()
+            items = []  # (ok, w offset, y offset)
+            for j in range(ceil_div(TK * N_TAPS, WAVE)):
+                it = b.add(ti, b.const_i32(j * WAVE)) if j else ti
+                kk = b.mod(it, b.const_i32(TK))
+                tap = b.div(it, b.const_i32(TK))
+                r = b.div(tap, b.const_i32(KW)) if KW > 1 else tap
+                s_ = b.mod(tap, b.const_i32(KW)) if KW > 1 else c0
+                k = b.add(T["k_base"], kk)
+                ok = b.land(b.cmp_lt(tap, b.const_i32(N_TAPS)), b.cmp_lt(k, K))
+                k_row = b.add(T["g_k0"], k) if GR else k
+                hn = b.sub(
+                    b.add(p_Hi, b.const_i32(p.PAD - 1)), b.mul(r, b.const_i32(DH))
+                )
+                wn = b.sub(
+                    b.add(p_Wi, b.const_i32(p.PAD_W - 1)), b.mul(s_, b.const_i32(DW))
+                )
+                ho = b.div(hn, b.const_i32(S)) if S > 1 else hn
+                wo = b.div(wn, b.const_i32(S)) if S > 1 else wn
+                ok = b.land(ok, b.land(b.cmp_ge(hn, c0), b.cmp_lt(ho, p_Ho)))
+                ok = b.land(ok, b.land(b.cmp_ge(wn, c0), b.cmp_lt(wo, p_Wo)))
+                if S > 1:
+                    rem = b.add(b.mod(hn, b.const_i32(S)), b.mod(wn, b.const_i32(S)))
+                    ok = b.land(ok, b.cmp_eq(rem, c0))
+                ok = b.land(ok, tail_in(b, b.sub(ho, T["i0"]), TI))
+                ok = b.land(ok, tail_in(b, b.sub(wo, T["j0"]), TJ))
+                w_el = b.add(
+                    b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), tap), C_W),
+                    b.sub(C, c1),
+                )
+                y_el = b.add(
+                    b.add(y_img, b.mul(k_row, y_k_stride)), b.add(b.mul(ho, p_Wo), wo)
+                )
+                items.append((ok, w_el, y_el))
+            eb_y = b.const_i32(4) if SC > 1 else c_eb
+            for q in range(0, len(items), 8):
+                batch = items[q : q + 8]
+                ys = [b.select(ok, b.mul(ye, eb_y), oob) for ok, _we, ye in batch]
+                ws = [
+                    b.buffer_load(w_rsrc, b.select(ok, b.mul(we, c_eb), oob), c0, io)
+                    for ok, we, _ye in batch
+                ]
+                yv = [b.buffer_load(y_rsrc, o, c0, F32 if SC > 1 else io) for o in ys]
+                outs = []
+                for wv, cur in zip(ws, yv):
+                    cur = cur if SC > 1 else b.cast_to_f32(cur)
+                    out = b.fadd(cur, b.fmul(x, b.cast_to_f32(wv)))
+                    if SC == 1:
+                        out = (
+                            b.trunc_f32_to_bf16(out)
+                            if dtype == "bf16"
+                            else b.trunc_f32_to_f16(out)
+                        )
+                    outs.append(out)
+                b.s_waitcnt(vmcnt=0)
+                b.sync(fence="workgroup")  # every wave's loads before a store
+                for o, out in zip(ys, outs):
+                    if SC > 1:
+                        b.buffer_store_f32(y_rsrc, o, c0, out)
+                    elif dtype == "bf16":
+                        b.buffer_store_bf16(y_rsrc, o, c0, out)
+                    else:
+                        b.buffer_store_f16(y_rsrc, o, c0, out)
+
     def chunk_mfmas(accs, cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
         """MFMAs of the staged chunk with the loads of chunk (cx, cw) issued
         among them; returns the loaded (xs, ws)."""
@@ -1435,6 +1597,8 @@ def build_direct_conv_nchw_fwd(
     accs_out = list(loop.results[:n_acc])
 
     epilogue(accs_out, T0)
+    if WT:
+        tail_end_fix(T0)
     return b.kernel
 
 
