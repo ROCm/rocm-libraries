@@ -896,8 +896,7 @@ double
     aotScore(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
 {
     // Deterministic fallback only. Only kernels the kernel matcher admitted are scored,
-    // so a refusal here is a contract violation, ranked last (-1); aotKernelFits already
-    // refuses a windowed-depthwise kernel on an engine that does not launch it. A depthwise direct
+    // so a refusal here is a contract violation, ranked last (-1). A depthwise direct
     // instance (std, spatial, tiled, col) ranks above every
     // implicit-GEMM one (conv::aotInstanceScore stays in [0, 2)), the default direct arm
     // first: implicit GEMM leaves most lanes idle on one channel per group. An instance
@@ -919,6 +918,12 @@ double
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
     {
+        // The score is also called on its own (fallback ranking, tests): refuse here too
+        // a windowed-depthwise kernel this engine does not launch.
+        if(direct->variant == conv::DirectVariant::WIN && !E.windowedDepthwise)
+        {
+            return -1.0;
+        }
         // win packages both a pure-depthwise arm (cpg == 1, which competes with
         // std/spatial/tiled/col) and a grouped one (cpg a multiple of 8): only the
         // former is pure depthwise.
