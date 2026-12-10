@@ -180,7 +180,8 @@ extern "C" {
  *     save_mean_invstd, before name), which changes its size and the offset
  *     of name.
  * 25: rocke_layernorm2d_spec_t gained fast_reduce and cheap_reduce after
- *     dynamic, before name, which changes its size and the offset of name. */
+ *     dynamic, in its former padding: size and the offset of name are
+ *     unchanged, but a caller built against 24 leaves them unset. */
 #define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
