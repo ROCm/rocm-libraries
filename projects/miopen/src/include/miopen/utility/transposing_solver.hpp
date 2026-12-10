@@ -1136,7 +1136,6 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
             std::function<Invoker(const std::vector<Kernel>&, std::size_t&, std::size_t*)>;
         std::vector<std::pair<TransposeDescriptor, TransposeFactory>> transpose_factories;
         std::vector<KernelInfo> optional_kernels;
-        std::optional<std::size_t> first_packed_kernel;
 
         for(auto transpose : Derived::GetTransposes(problem))
         {
@@ -1164,8 +1163,9 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
             };
 
             const auto transpose_problem = TransposeProblem{src_descriptor, layout.c_str(), to};
-            const auto add_universal = [&](auto& manifest) {
-                add_kernels(manifest, UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
+            const auto add_universal     = [&](auto& manifest) {
+                add_kernels(manifest,
+                            UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
             };
 
             const auto take_universal = [](const std::vector<Kernel>& kernels, std::size_t& next) {
@@ -1197,18 +1197,16 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                     const bool in_match     = src_descriptor.GetStrides() == in_strides;
                     const bool out_match    = dst_descriptor.GetStrides() == out_strides;
                     const bool workspace_strides_match = transpose.is_input ? out_match : in_match;
-                    const bool needs_fallback = !in_match || !out_match;
+                    const bool needs_fallback          = !in_match || !out_match;
                     if(ctx.attach_strided_transpose_kernels && needs_fallback)
                         add_universal(optional_kernels);
-                    if(!first_packed_kernel)
-                        first_packed_kernel = sln.construction_params.size();
                     add_kernels(sln.construction_params, packed_sln);
 
                     transpose_factories.emplace_back(
                         transpose,
                         [packed_factory = packed_sln.invoker_factory.value(),
                          packed_count,
-                         in_strides = std::move(in_strides),
+                         in_strides  = std::move(in_strides),
                          out_strides = std::move(out_strides),
                          workspace_strides_match,
                          needs_fallback,
@@ -1216,12 +1214,7 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                                          std::size_t& next,
                                          std::size_t* next_optional) {
                             Invoker universal;
-                            // Historical eager manifests placed each fallback before its packed
-                            // counterpart. New manifests keep the original core prefix intact.
-                            if(next < kernels.size() &&
-                               kernels[next].name == UniversalTransposeSolver::KernelName)
-                                universal = take_universal(kernels, next);
-                            else if(next_optional != nullptr && needs_fallback)
+                            if(next_optional != nullptr && needs_fallback)
                                 universal = take_universal(kernels, *next_optional);
                             if(kernels.size() - next < packed_count)
                                 MIOPEN_THROW(miopenStatusInvalidValue,
@@ -1248,8 +1241,8 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
         if(transpose_factories.empty())
             return sln;
 
-        // Keep name and position of every core kernel stable for older lazy readers. The tail
-        // follows transpose order from the saved problem, independent of runtime overrides.
+        // Preserve the develop core layout. The optional tail follows transpose order from
+        // the saved problem, independent of runtime overrides.
         const auto core_end = sln.construction_params.size();
         sln.construction_params.insert(sln.construction_params.end(),
                                        std::make_move_iterator(optional_kernels.begin()),
@@ -1262,28 +1255,19 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
         const auto inner_ws_size = Inner{}.GetWorkspaceSize(ctx, transposed_problem);
         const auto total_ws_size = this->GetWorkspaceSize(ctx, problem);
         sln.invoker_factory =
-            [old_factory,
-             old_kernels_end,
-             transpose_factories,
-             inner_ws_size,
-             first_packed_kernel,
-             core_end](const std::vector<Kernel>& kernels) {
+            [old_factory, old_kernels_end, transpose_factories, inner_ws_size, core_end](
+                const std::vector<Kernel>& kernels) {
                 if(kernels.size() < core_end)
                     MIOPEN_THROW(miopenStatusInvalidValue, "Missing core solution kernels");
-                const bool legacy_eager =
-                    first_packed_kernel &&
-                    kernels[*first_packed_kernel].name == UniversalTransposeSolver::KernelName;
-                auto next_optional = core_end;
-                auto* optional_cursor =
-                    !legacy_eager && kernels.size() > core_end ? &next_optional : nullptr;
-                using Wrapper = TransposingInvoker<Problem, InvokeParams>;
+                auto next_optional    = core_end;
+                auto* optional_cursor = kernels.size() > core_end ? &next_optional : nullptr;
+                using Wrapper         = TransposingInvoker<Problem, InvokeParams>;
                 std::vector<typename Wrapper::Copy> inputs, outputs;
                 auto next = old_kernels_end;
                 for(const auto& [transpose, factory] : transpose_factories)
                     (transpose.is_input ? inputs : outputs)
                         .emplace_back(transpose, factory(kernels, next, optional_cursor));
-                if(next != (legacy_eager ? kernels.size() : core_end) ||
-                   (!legacy_eager && next_optional != kernels.size()))
+                if(next != core_end || next_optional != kernels.size())
                     MIOPEN_THROW(miopenStatusInvalidValue, "Unexpected transpose kernels");
 
                 return Wrapper{old_factory({kernels.begin(), kernels.begin() + old_kernels_end}),
