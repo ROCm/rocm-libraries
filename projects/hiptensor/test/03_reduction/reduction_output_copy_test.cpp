@@ -26,23 +26,26 @@
 
 // hiptensorReduce with C != D: the reduction kernels update D in place, so C is first copied to
 // D. The copy must cover every element of C and D (which share their strides) and write nothing
-// between the elements of a padded or strided D. Each case runs an FP32 sum reduction into such a
-// D and checks every element of D's buffer: the results, and the sentinel left in the gaps.
+// between the elements of a padded or strided D. Each case runs a sum reduction into such a D, for
+// each data type the reductions serve (FP16, BF16, FP32 and FP64: elements of 2, 4 and 8 bytes),
+// and checks every element of D's buffer: the results, and the sentinel left in the gaps.
 
+#include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 
 #include "api_test_helpers.hpp"
 
 namespace
 {
-    // All values are small integers held in float, alpha and beta are 1 and the reduction is a
-    // sum, so every result is exact and is compared bit for bit.
+    // All values are small integers (below 256, exact in every data type), alpha and beta are 1
+    // and the reduction is a sum, so every result is exact and is compared bit for bit.
     constexpr float kDSentinel = -1.0f;
     constexpr float kCGapValue = -7.0f;
 
@@ -74,8 +77,49 @@ namespace
         return span;
     }
 
-    // Reduces a packed A (modes modeA, extents lensA) to C and D (modes modeD, strides stridesD)
-    // and checks D's whole buffer against a loop reference.
+    // The data and compute types of a reduction of T.
+    template <typename T>
+    struct ReductionTypes;
+    template <>
+    struct ReductionTypes<_Float16>
+    {
+        static constexpr hiptensorDataType_t          data    = HIPTENSOR_R_16F;
+        static constexpr hiptensorComputeDescriptor_t compute = HIPTENSOR_COMPUTE_DESC_32F;
+    };
+    template <>
+    struct ReductionTypes<hip_bfloat16>
+    {
+        static constexpr hiptensorDataType_t          data    = HIPTENSOR_R_16BF;
+        static constexpr hiptensorComputeDescriptor_t compute = HIPTENSOR_COMPUTE_DESC_32F;
+    };
+    template <>
+    struct ReductionTypes<float>
+    {
+        static constexpr hiptensorDataType_t          data    = HIPTENSOR_R_32F;
+        static constexpr hiptensorComputeDescriptor_t compute = HIPTENSOR_COMPUTE_DESC_32F;
+    };
+    template <>
+    struct ReductionTypes<double>
+    {
+        static constexpr hiptensorDataType_t          data    = HIPTENSOR_R_64F;
+        static constexpr hiptensorComputeDescriptor_t compute = HIPTENSOR_COMPUTE_DESC_64F;
+    };
+
+    template <typename T>
+    std::vector<T> toType(std::vector<float> const& values)
+    {
+        std::vector<T> result;
+        result.reserve(values.size());
+        for(auto value : values)
+        {
+            result.push_back(static_cast<T>(value));
+        }
+        return result;
+    }
+
+    // Reduces a packed A (modes modeA, extents lensA) of T to C and D (modes modeD, strides
+    // stridesD) and checks D's whole buffer against a loop reference.
+    template <typename T>
     void runReduction(std::vector<int64_t> const& lensA,
                       std::vector<int32_t> const& modeA,
                       std::vector<int32_t> const& modeD,
@@ -144,8 +188,8 @@ namespace
         }
 
         hiptensor_test::ApiObjects api;
-        auto                       descA = api.tensor(lensA, stridesA, HIPTENSOR_R_32F);
-        auto                       descD = api.tensor(lensD, stridesD, HIPTENSOR_R_32F);
+        auto                       descA = api.tensor(lensA, stridesA, ReductionTypes<T>::data);
+        auto                       descD = api.tensor(lensD, stridesD, ReductionTypes<T>::data);
 
         hiptensorOperationDescriptor_t op = nullptr;
         ASSERT_EQ(hiptensorCreateReduction(api.handle,
@@ -159,25 +203,30 @@ namespace
                                            descD,
                                            modeD.data(),
                                            HIPTENSOR_OP_ADD,
-                                           HIPTENSOR_COMPUTE_DESC_32F),
+                                           ReductionTypes<T>::compute),
                   HIPTENSOR_STATUS_SUCCESS);
         api.keep(op);
 
         hiptensorPlan_t plan   = nullptr;
         auto            status = api.plan(op, plan);
-        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
+        // Only a device the library doesn't serve is skipped; any other status, NOT_SUPPORTED
+        // included, means the library refused a reduction it must accept. (The status name is
+        // not printed: CTest takes the name of ARCH_MISMATCH as a skip of the whole binary.)
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
-            GTEST_SKIP() << "FP32 reduction not supported: " << hiptensorGetErrorString(status);
+            GTEST_SKIP() << "The device has no reduction kernels for this data type";
         }
         ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
 
-        hiptensor_test::DeviceBuffer<float> devA(hostA);
-        hiptensor_test::DeviceBuffer<float> devC(hostC);
-        hiptensor_test::DeviceBuffer<float> devD(std::vector<float>(spanD, kDSentinel));
+        hiptensor_test::DeviceBuffer<T> devA(toType<T>(hostA));
+        hiptensor_test::DeviceBuffer<T> devC(toType<T>(hostC));
+        hiptensor_test::DeviceBuffer<T> devD(toType<T>(std::vector<float>(spanD, kDSentinel)));
 
         StreamGuard stream;
-        float const alpha = 1.0f;
-        float const beta  = 1.0f;
+        // The scalars have the compute type: f32, or f64 for f64 data.
+        using Scalar       = std::conditional_t<std::is_same_v<T, double>, double, float>;
+        Scalar const alpha = 1;
+        Scalar const beta  = 1;
         ASSERT_EQ(hiptensorReduce(api.handle,
                                   plan,
                                   &alpha,
@@ -194,31 +243,39 @@ namespace
         auto const result = devD.read();
         for(int64_t i = 0; i < spanD; i++)
         {
-            EXPECT_EQ(result[i], expected[i]) << "at offset " << i << " of D";
+            EXPECT_EQ(static_cast<float>(result[i]), expected[i]) << "at offset " << i << " of D";
         }
     }
+
+    template <typename T>
+    class ReductionOutputCopyTest : public ::testing::Test
+    {
+    };
+    using ReductionDataTypes = ::testing::Types<_Float16, hip_bfloat16, float, double>;
 } // namespace
 
+TYPED_TEST_SUITE(ReductionOutputCopyTest, ReductionDataTypes);
+
 // Rank-1 output with stride 2: D's elements are at the even offsets.
-TEST(ReductionOutputCopyTest, StridedRank1Output)
+TYPED_TEST(ReductionOutputCopyTest, StridedRank1Output)
 {
-    runReduction({4, 3}, {'m', 'k'}, {'m'}, {2});
+    runReduction<TypeParam>({4, 3}, {'m', 'k'}, {'m'}, {2});
 }
 
 // Rank-2 output whose second mode is padded (leading dimension 5 for an extent of 3).
-TEST(ReductionOutputCopyTest, PaddedRank2Output)
+TYPED_TEST(ReductionOutputCopyTest, PaddedRank2Output)
 {
-    runReduction({3, 2, 4}, {'m', 'k', 'n'}, {'m', 'n'}, {1, 5});
+    runReduction<TypeParam>({3, 2, 4}, {'m', 'k', 'n'}, {'m', 'n'}, {1, 5});
 }
 
 // Rank-2 output with its modes in the other order than A's, and padded.
-TEST(ReductionOutputCopyTest, PaddedPermutedRank2Output)
+TYPED_TEST(ReductionOutputCopyTest, PaddedPermutedRank2Output)
 {
-    runReduction({3, 2, 4}, {'m', 'k', 'n'}, {'n', 'm'}, {6, 1});
+    runReduction<TypeParam>({3, 2, 4}, {'m', 'k', 'n'}, {'n', 'm'}, {6, 1});
 }
 
 // Packed output with its modes in the other order than A's: contiguous, copied in one piece.
-TEST(ReductionOutputCopyTest, PackedPermutedRank2Output)
+TYPED_TEST(ReductionOutputCopyTest, PackedPermutedRank2Output)
 {
-    runReduction({3, 2, 4}, {'m', 'k', 'n'}, {'n', 'm'}, {3, 1});
+    runReduction<TypeParam>({3, 2, 4}, {'m', 'k', 'n'}, {'n', 'm'}, {3, 1});
 }

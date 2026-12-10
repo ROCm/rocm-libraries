@@ -195,7 +195,7 @@ Integration tests are device tests. They require a physical AMD GPU matching the
 | Elementwise — CPU impl | `elementwise_cpu_test` | CPU reference validation against fixed expected values (host test; compiles the `elementwise_cpu_impl`, `elementwise_binary_cpu_impl`, and `elementwise_trinary_cpu_impl` sources into one binary). Permute: FP32/FP16/BF16 (with a BF16 or FP32 scalar)/FP64 (checked at FP64 precision); binary and trinary: FP32/FP16/BF16, plus FP16 and BF16 with an FP32 scalar |
 | Reduction | `rank{1-6}_reduction_test` | All rank/type combinations |
 | Reduction — CPU impl | `reduction_cpu_impl_test` | CPU reference validation (host test) |
-| Reduction — output strides | `reduction_output_copy_test` | FP32 sum reductions with `C != D` into a strided or padded output (rank 1 and 2, modes in A's order or reordered) and a packed reordered one: checks every element of D's buffer, the results and the gaps between the elements, which must stay untouched. Pins the Composable Kernel backend; launches kernels |
+| Reduction — output strides | `reduction_output_copy_test` | FP16, BF16, FP32 and FP64 sum reductions with `C != D` into a strided or padded output (rank 1 and 2, modes in A's order or reordered) and a packed reordered one: checks every element of D's buffer, the results and the gaps between the elements, which must stay untouched. Pins the Composable Kernel backend; launches kernels |
 
 All device tests compare GPU results against a CPU reference implementation using a per-type tolerance.
 

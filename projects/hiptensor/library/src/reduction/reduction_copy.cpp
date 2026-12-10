@@ -68,6 +68,9 @@ namespace hiptensor
             constexpr int64_t maxBlocks = int64_t(1) << 16;
             auto const blocks = std::min<int64_t>((count + blockSize - 1) / blockSize, maxBlocks);
 
+            // hipGetLastError() reports the last error of any earlier HIP call too: clear it, so
+            // that the error read after the launch is the launch's.
+            static_cast<void>(hipGetLastError());
             copyStridedKernel<T>
                 <<<dim3(static_cast<uint32_t>(blocks)), dim3(blockSize), 0, stream>>>(
                     static_cast<T*>(dst), static_cast<T const*>(src), layout, count);
