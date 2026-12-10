@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <iostream>
 #include <optional>
 #include <set>
 #include <string>
@@ -925,4 +926,83 @@ TEST(ExactLogicLibraryTest, FindTopSolutionsStreamKSchedulingKeepsMesh)
 
     EXPECT_EQ(solutionNames(lib->findTopSolutions(problem, device, 3)),
               (std::vector<std::string>{"meshbased", "prediction"}));
+}
+
+namespace
+{
+    class ScopedTensileDb
+    {
+    public:
+        explicit ScopedTensileDb(std::string const& value)
+        {
+            m_previous = std::getenv("TENSILE_DB");
+            if(m_previous)
+                m_previousValue = m_previous;
+            setenv("TENSILE_DB", value.c_str(), 1);
+            Debug::Instance().reloadDebugBitsForTest();
+        }
+
+        ~ScopedTensileDb()
+        {
+            if(m_previous)
+                setenv("TENSILE_DB", m_previousValue.c_str(), 1);
+            else
+                unsetenv("TENSILE_DB");
+            Debug::Instance().reloadDebugBitsForTest();
+        }
+
+    private:
+        const char* m_previous = nullptr;
+        std::string m_previousValue;
+    };
+}
+
+// The mesh's nearest-point search runs on ordinary heuristic calls, so it must not change
+// the caller's std::cout formatting, with or without its debug output.
+TEST(ExactLogicLibraryTest, GridBasedLookupLeavesCoutFormattingAlone)
+{
+    using Key   = std::array<int64_t, 4>;
+    using Table = Matching::DistanceMatchingTable<Key,
+                                                  ContractionProblemGemm,
+                                                  std::shared_ptr<ContractionLibrary>,
+                                                  std::shared_ptr<ContractionSolution>,
+                                                  Matching::GridBasedDistance<Key>>;
+
+    Table table;
+    table.table.push_back(
+        {Key{1024, 1024, 1, 1024}, std::make_shared<StubTopLibrary>(makeSolution("a", 0)), 0.0});
+    table.table.push_back(
+        {Key{1024, 2048, 1, 1024}, std::make_shared<StubTopLibrary>(makeSolution("b", 1)), 0.0});
+    table.table.push_back(
+        {Key{2048, 2048, 1, 2048}, std::make_shared<StubTopLibrary>(makeSolution("c", 2)), 0.0});
+
+    const AMDGPU device    = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem   = meshProblem(1000, 1500, 1000);
+    auto         transform = [&](std::shared_ptr<ContractionLibrary> lib) {
+        return lib->findBestSolution(problem, device);
+    };
+
+    auto const savedFlags     = std::cout.flags();
+    auto const savedPrecision = std::cout.precision();
+    std::cout.setf(std::ios::scientific, std::ios::floatfield);
+    std::cout.precision(7);
+    auto const flags = std::cout.flags();
+
+    EXPECT_FALSE(table.findTopKeyMatch(Key{1000, 1500, 1, 1000}, transform, 2).empty());
+    EXPECT_EQ(std::cout.flags(), flags);
+    EXPECT_EQ(std::cout.precision(), 7);
+
+    {
+        ScopedTensileDb propertyEvaluation("0x2");
+        ::testing::internal::CaptureStdout();
+        auto found  = table.findTopKeyMatch(Key{1000, 1500, 1, 1000}, transform, 2);
+        auto output = ::testing::internal::GetCapturedStdout();
+        EXPECT_FALSE(found.empty());
+        EXPECT_FALSE(output.empty());
+    }
+    EXPECT_EQ(std::cout.flags(), flags);
+    EXPECT_EQ(std::cout.precision(), 7);
+
+    std::cout.flags(savedFlags);
+    std::cout.precision(savedPrecision);
 }
