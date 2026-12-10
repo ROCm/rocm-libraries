@@ -30,6 +30,7 @@
 #include "core/env.h"
 #include "core/local_compiler.h"
 #include "jitkc/jitkc.h"
+#include "runtime/hip_runtime.h"
 #include "worker/client.h"
 #include "worker/process.h"
 
@@ -1887,6 +1888,68 @@ int testDllDirs()
         CHECK(
             proc::sdkRootFromHipModulePath(nonAsciiDir / "amdhip64_7.dll").empty(),
             "sdkRootFromHipModulePath must handle non-CP_ACP parent directories without throwing");
+
+        // 13. The same non-CP_ACP directory through the C API and the HIP runtime loader.
+        //     JITKC_WORKER_PATH would override a context's workerPath, so it is cleared here (the
+        //     guard above restores it).
+        SetEnvironmentVariableW(L"JITKC_WORKER_PATH", nullptr);
+        // A runnable worker there starts, and jitkcContextJitAvailable returns its path as UTF-8.
+        // It goes in a subdirectory so the unrunnable stub above keeps its name.
+        const fs::path runnable = nonAsciiDir / "run" / tp::exeName("jitkc-worker");
+        fs::create_directories(runnable.parent_path());
+        fs::copy_file(
+            proc::pathFromUtf8(gWorker), runnable, fs::copy_options::overwrite_existing, ce);
+        CHECK(!ce, "copying %s: %s", gWorker.c_str(), ce.message().c_str());
+        const std::string runnableUtf8 = proc::pathToUtf8(runnable);
+        {
+            jitkcContext_t* c = makeCtx({.workerPath = runnableUtf8});
+            jitkcDiag_t* d = nullptr;
+            const char* got = nullptr;
+            const jitkcStatus_t st = jitkcContextJitAvailable(c, &got, &d);
+            CHECK(st == JITKC_STATUS_SUCCESS && got != nullptr && runnableUtf8 == got,
+                  "non-ASCII workerPath: %d '%s' %s",
+                  st,
+                  (got != nullptr) ? got : "",
+                  (d != nullptr) ? jitkcDiagMessage(d) : "");
+            jitkcDiagDestroy(d);
+            jitkcContextDestroy(c);
+        }
+        // An unrunnable file there is a spawn failure whose diagnostic names it, not an internal error.
+        {
+            const std::string stubUtf8 = proc::pathToUtf8(nonAsciiWorker);
+            jitkcContext_t* c = makeCtx({.workerPath = stubUtf8});
+            jitkcDiag_t* d = nullptr;
+            const char* got = nullptr;
+            const jitkcStatus_t st = jitkcContextJitAvailable(c, &got, &d);
+            const std::string msg = (d != nullptr) ? jitkcDiagMessage(d) : "";
+            CHECK(st == JITKC_STATUS_WORKER_ERROR && msg.find(stubUtf8) != std::string::npos,
+                  "unrunnable non-ASCII workerPath: %d %s",
+                  st,
+                  msg.c_str());
+            jitkcDiagDestroy(d);
+            jitkcContextDestroy(c);
+        }
+        // JITKC_HIP_RUNTIME naming a DLL there is loaded; it lacks the HIP entry points, so the error
+        // says so instead of "could not be loaded". The runtime is resolved once per process, and
+        // nothing else in this test binary loads it.
+        std::array<wchar_t, MAX_PATH> sysDir{};
+        const UINT sysLen = GetSystemDirectoryW(sysDir.data(), static_cast<UINT>(sysDir.size()));
+        const fs::path notHip = nonAsciiDir / "notahip.dll";
+        fs::copy_file(fs::path(std::wstring(sysDir.data(), sysLen)) / "version.dll",
+                      notHip,
+                      fs::copy_options::overwrite_existing,
+                      ce);
+        CHECK(!ce, "copying version.dll: %s", ce.message().c_str());
+        const std::optional<std::string> origHip = jitkc::getEnv("JITKC_HIP_RUNTIME");
+        SetEnvironmentVariableW(L"JITKC_HIP_RUNTIME", notHip.wstring().c_str());
+        std::string hipErr;
+        const jitkc::hip::Api* hipApi = jitkc::hip::api(hipErr);
+        CHECK(hipApi == nullptr && hipErr.find("lacks hipGetDevice") != std::string::npos
+                  && hipErr.find("could not be loaded") == std::string::npos,
+              "non-ASCII JITKC_HIP_RUNTIME: %s",
+              hipErr.c_str());
+        SetEnvironmentVariableW(L"JITKC_HIP_RUNTIME",
+                                origHip ? proc::pathFromUtf8(*origHip).wstring().c_str() : nullptr);
     }
 #endif
     return 0;
