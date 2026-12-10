@@ -65,6 +65,7 @@ option(HIPBLASLT_ENABLE_HOST "Build hipBLASLt host library." ON)
 option(HIPBLASLT_BUILD_SHARED_LIBS "Build the hipBLASLt library as shared vs static." ON)
 option(TENSILELITE_BUILD_SHARED_LIBS "Build the TensileLite host library as shared vs static." ON)
 option(HIPBLASLT_ENABLE_FETCH "Fetch dependencies using fetch content" OFF)
+option(ROCISA_BUILD_PYTHON "Build the in-tree rocisa Python extension without device libraries." OFF)
 option(HIPBLASLT_ENABLE_COVERAGE "Build coverage support." OFF)
 option(HIPBLASLT_ENABLE_THEROCK "Build hipBLASLt for TheRock." OFF)
 option(ORIGAMI_ENABLE_NN "Build origami with NN inference support." OFF)
@@ -94,6 +95,7 @@ option(TENSILELITE_ENABLE_CLIENT "Build tensilelite client" ${TENSILELITE_BUILD_
 option(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS
        "Install TensileLite Python packages and test tools into the test artifact tree."
        OFF)
+
 if(HIPBLASLT_ENABLE_CLIENT)
     option(HIPBLASLT_BUILD_TESTING "Build hipblaslt client tests." ON)
     option(HIPBLASLT_ENABLE_SAMPLES "Build client samples." ON)
@@ -143,6 +145,7 @@ mark_as_advanced(HIPBLASLT_ENABLE_THEROCK)
 mark_as_advanced(HIPBLASLT_VALIDATE_INSTALL)
 mark_as_advanced(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS)
 mark_as_advanced(HIPBLASLT_ENABLE_COVERAGE)
+mark_as_advanced(ROCISA_BUILD_PYTHON)
 
 set(GPU_TARGETS "" CACHE STRING "AMD GFX targets to cross-compile")
 
@@ -287,14 +290,15 @@ if(HIPBLASLT_ENABLE_DEVICE AND NOT WIN32)
     endif()
 endif()
 
-set(HIPBLASLT_PYTHON_DEPS "_rocisa")
-set(hipblaslt_python_dev Development.Module)
-hipblaslt_find_python("${hipblaslt_python_dev}")
-hipblaslt_configure_bundled_python_command("${CMAKE_CURRENT_BINARY_DIR}/tensilelite/rocisa;${CMAKE_CURRENT_BINARY_DIR}/tensilelite" "${san_opts}")
+hipblaslt_find_build_python()
+set(HIPBLASLT_PYTHON_COMMAND "")
+set(HIPBLASLT_PYTHON_DEPS "")
+set(HIPBLASLT_PYTHON_INPUTS "")
 
-# The installed test artifact is the only consumer of the release wheel.
+# Device generation and the installed test artifact consume the release wheel.
 set(_tensilelite_needs_canonical_wheel FALSE)
-if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
+if(HIPBLASLT_ENABLE_DEVICE
+        OR (HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32))
     set(_tensilelite_needs_canonical_wheel TRUE)
 endif()
 
@@ -515,6 +519,7 @@ block(SCOPE_FOR VARIABLES)
     set(BUILD_SHARED_LIBS "${TENSILELITE_BUILD_SHARED_LIBS}")
     add_subdirectory(tensilelite)
 endblock()
+hipblaslt_configure_tensilelite_python("${san_opts}")
 
 set(BUILD_SHARED_LIBS "${HIPBLASLT_BUILD_SHARED_LIBS}")
 
@@ -625,10 +630,6 @@ if(HIPBLASLT_ENABLE_HOST
     else()
         message(STATUS "llvm-ifs not found; hipblaslt.symbol-contract.tensilelite-host test disabled")
     endif()
-endif()
-
-if(HIPBLASLT_ENABLE_DEVICE)
-    add_subdirectory(device-library)
 endif()
 
 if(HIPBLASLT_ENABLE_CLIENT)
@@ -924,7 +925,16 @@ if(_tensilelite_needs_canonical_wheel)
     set(_tensilelite_src "${CMAKE_CURRENT_SOURCE_DIR}/tensilelite")
     include(cmake/TensileLiteWheel.cmake)
     hipblaslt_add_tensilelite_release_wheel("${_tensilelite_src}")
-    add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
+    if(TARGET tensilelite-python-build-environment)
+        add_dependencies(tensilelite-python-build-environment tensilelite-canonical-release-wheel)
+    endif()
+    if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
+        add_custom_target(tensilelite-release-wheels-all ALL DEPENDS tensilelite-build-release-wheels)
+    endif()
+endif()
+
+if(HIPBLASLT_ENABLE_DEVICE)
+    add_subdirectory(device-library)
 endif()
 
 # Install the release wheel and installed tests for artifact-based testing.
@@ -1003,6 +1013,7 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
         PATTERN "*.pyc" EXCLUDE
     )
 
+    # pytest config (marker registration, xfail_strict)
     install(
         FILES "${_tensilelite_src}/pytest.ini"
         DESTINATION "${_tensilelite_install_dest}"
@@ -1010,6 +1021,8 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
         OPTIONAL
     )
 
+    # Test filter standardization config consumed by TheRock's pytest_runner.py
+    # to drive quick/standard/comprehensive/full categories from the installed tree.
     install(
         FILES "${_tensilelite_src}/test_categories.yaml"
         DESTINATION "${_tensilelite_install_dest}"
@@ -1036,6 +1049,7 @@ if(HIPBLASLT_INSTALL_TENSILELITE_TEST_ARTIFACTS AND NOT WIN32)
             COMPONENT tests
         )
     endif()
+
 endif()
 
 if(HIPBLASLT_ENABLE_CLIENT AND HIPBLASLT_ENABLE_SAMPLES)
