@@ -76,6 +76,10 @@ FULL_EDGE_ROWS = (
     # (3 // 2 + 3) * 4 = 16 -> 128; a block_q of 1 would give (3 + 3) * 4 = 24 -> 64.
     # The grid's batches and KV heads cannot tell these apart.
     (3, 4, 8, 131072, 64, 32),
+    # The workspace cap: select_3d prefers 8 segments at D256 block 32, which puts
+    # segm_output's last index past i32 (16384 x 128 x 8 x 256 = 2^32 elements); the
+    # count is capped to 4.
+    (16384, 8, 16, 131072, 256, 32),
 )
 
 

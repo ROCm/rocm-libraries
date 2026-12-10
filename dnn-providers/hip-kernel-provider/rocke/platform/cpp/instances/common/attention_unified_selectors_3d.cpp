@@ -95,7 +95,9 @@ bool rocke_unified_attn_gfx950_3d_decode_ctas_per_segment(
     return false;
 }
 
-int rocke_unified_attn_num_segments(const rocke_unified_attention_problem_t* p, const char* arch)
+/* Python: _num_segments_unbounded(problem, arch) -- the AITER-mirrored count
+ * with the measured split rules, before the workspace cap. */
+static int num_segments_unbounded(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     rocke_attention_3d_config_t attn;
     rocke_attention_3d_config_t reduce;
@@ -191,6 +193,49 @@ int rocke_unified_attn_num_segments(const rocke_unified_attention_problem_t* p, 
         return imin(segments, rocke_unified_attn_pre_bump_segments(p));
     }
     return segments;
+}
+
+/* Python: _WORKSPACE_I32_INDEX_LIMIT -- one past the largest element offset a
+ * signed 32-bit index reaches. */
+#define ROCKE_ATTN_3D_WORKSPACE_I32_INDEX_LIMIT 2147483648LL
+
+/* Python: _3d_workspace_max_index(problem, num_segments) -- the largest element
+ * index into segm_output [total_q, num_query_heads, num_segments, head_size]. */
+static int64_t workspace_max_index(const rocke_unified_attention_problem_t* p, int num_segments)
+{
+    return (int64_t)p->total_q * p->num_query_heads * num_segments * p->head_size - 1;
+}
+
+/* Python: attention_dense_kv_split.max_segments_for_extent(rows, num_query_heads,
+ * head_size, max_segments, max_extent) -- the largest power of two S <=
+ * max_segments whose [rows, num_query_heads, S, head_size] workspace holds at
+ * most max_extent elements (at least 1). */
+static int max_segments_for_extent(
+    int64_t rows, int64_t num_query_heads, int64_t head_size, int max_segments, int64_t max_extent)
+{
+    int s = 1;
+    while(s * 2 <= max_segments
+          && rows * num_query_heads * (int64_t)(s * 2) * head_size <= max_extent)
+    {
+        s *= 2;
+    }
+    return s;
+}
+
+int rocke_unified_attn_num_segments(const rocke_unified_attention_problem_t* p, const char* arch)
+{
+    /* A preferred count whose workspace overruns i32 addressing is capped to the
+     * largest power of two below it that fits; a count that fits is kept. */
+    const int want = num_segments_unbounded(p, arch);
+    if(workspace_max_index(p, want) < ROCKE_ATTN_3D_WORKSPACE_I32_INDEX_LIMIT)
+    {
+        return want;
+    }
+    return max_segments_for_extent(p->total_q,
+                                   p->num_query_heads,
+                                   p->head_size,
+                                   want,
+                                   ROCKE_ATTN_3D_WORKSPACE_I32_INDEX_LIMIT);
 }
 
 bool rocke_unified_attn_gfx942_3d_tile_size_override(const rocke_unified_attention_problem_t* p,

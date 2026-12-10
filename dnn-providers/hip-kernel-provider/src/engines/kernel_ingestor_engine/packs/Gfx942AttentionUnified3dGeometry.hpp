@@ -118,49 +118,9 @@ inline int64_t gfx942AiterSegments(
     return gfx942SplitFormula((batch / blockQ + batch) * hkv, blockSize, targetCtas);
 }
 
-} // namespace detail
-
-/**
- * @brief The split-KV segment count rocKE runs for one strided decode problem.
- *
- * Restates `kernels/common/attention_unified.py::_num_segments(problem, "gfx942")` for
- * the problem in this file's scope (sliding_window 0, target_ctas 0, no fp8 K/V,
- * max_seqlen_q 1). Its inputs, and nothing else, are what that function reads there:
- *
- *  1. Decode split rule, when `_gfx942_3d_decode_ctas_per_segment` admits the problem
- *     (head_size 64 or 128, block_size 16, and `ctas * 16 >= num_cus or
- *     max_seqlen_k < 8192`, with `ctas = num_seqs * num_kv_heads`):
- *
- *         per_cu = 6 if head_size == 64 else 4
- *         cap = 64 if max_seqlen_k < 8192 else 128
- *         return max(2, min(per_cu * num_cus // ctas, cap))
- *
- *  2. Head-size-256 decode with block_size 16, about 2 CTAs per CU:
- *
- *         return max(2, min(2 * num_cus // ctas, 128, max_seqlen_k // 32))
- *
- *     `max_seqlen_k // 32` caps over-splitting; it does not give every segment 32 keys
- *     (the kernel splits whole tiles, so trailing segments can be short or empty), and
- *     the floor of 2 wins below 64 keys.
- *
- *  3. Otherwise `segments` = `select_3d()` at target `num_cus * 4`
- *     (`_effective_target_ctas`), `pre_bump` = the split formula on the decode grid
- *     (`num_2d = num_seqs * num_kv_heads`) at `_PRE_BUMP_CUS * 4 = 480`
- *     (`_pre_bump_segments(problem, decode_grid=True)`), and the measured decode clamps:
- *
- *         if max_seqlen_k <= 2048:
- *             D64 -> min(segments, 32); D128 -> min(segments, 16);
- *             D256 -> segments; other D -> min(segments, 64)
- *         elif head_size == 128 and max_seqlen_k < 32768:
- *             min(segments, pre_bump)
- *         else: segments
- *
- * The dtype reaches `select_3d_config` only as `element_size`, which it ignores.
- *
- * @param numCus The CU count `_resolve_num_cus` yields (live count on a gfx942 box, not
- *        floored; 120 off-box).
- */
-inline int64_t gfx942SplitRuleSegments(int64_t batch,
+/// gfx942SplitRuleSegments() before its workspace cap: rules 1-3 of its comment
+/// (`_num_segments_unbounded`). The inputs are already validated.
+inline int64_t gfx942PreferredSegments(int64_t batch,
                                        int64_t hq,
                                        int64_t hkv,
                                        int64_t headSize,
@@ -168,16 +128,6 @@ inline int64_t gfx942SplitRuleSegments(int64_t batch,
                                        int64_t seqlenK,
                                        int64_t numCus)
 {
-    if(batch <= 0 || hq <= 0 || hkv <= 0 || headSize <= 0 || blockSize <= 0 || seqlenK < 0
-       || numCus <= 0 || hq % hkv != 0)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-            "gfx942 unified 3d: split rule needs positive batch, heads, head size, block "
-            "size and CU count, non-negative seqlen_k, and num_query_heads divisible by "
-            "num_kv_heads");
-    }
-
     // _gfx942_3d_decode_ctas_per_segment
     const int64_t ctas = batch * hkv;
     if((headSize == 64 || headSize == 128) && blockSize == 16
@@ -226,6 +176,87 @@ inline int64_t gfx942SplitRuleSegments(int64_t batch,
         return segments < preBump ? segments : preBump;
     }
     return segments;
+}
+
+} // namespace detail
+
+/**
+ * @brief The split-KV segment count rocKE runs for one strided decode problem.
+ *
+ * Restates `kernels/common/attention_unified.py::_num_segments(problem, "gfx942")` for
+ * the problem in this file's scope (sliding_window 0, target_ctas 0, no fp8 K/V,
+ * max_seqlen_q 1). Its inputs, and nothing else, are what that function reads there:
+ *
+ *  1. Decode split rule, when `_gfx942_3d_decode_ctas_per_segment` admits the problem
+ *     (head_size 64 or 128, block_size 16, and `ctas * 16 >= num_cus or
+ *     max_seqlen_k < 8192`, with `ctas = num_seqs * num_kv_heads`):
+ *
+ *         per_cu = 6 if head_size == 64 else 4
+ *         cap = 64 if max_seqlen_k < 8192 else 128
+ *         return max(2, min(per_cu * num_cus // ctas, cap))
+ *
+ *  2. Head-size-256 decode with block_size 16, about 2 CTAs per CU:
+ *
+ *         return max(2, min(2 * num_cus // ctas, 128, max_seqlen_k // 32))
+ *
+ *     `max_seqlen_k // 32` caps over-splitting; it does not give every segment 32 keys
+ *     (the kernel splits whole tiles, so trailing segments can be short or empty), and
+ *     the floor of 2 wins below 64 keys.
+ *
+ *  3. Otherwise `segments` = `select_3d()` at target `num_cus * 4`
+ *     (`_effective_target_ctas`), `pre_bump` = the split formula on the decode grid
+ *     (`num_2d = num_seqs * num_kv_heads`) at `_PRE_BUMP_CUS * 4 = 480`
+ *     (`_pre_bump_segments(problem, decode_grid=True)`), and the measured decode clamps:
+ *
+ *         if max_seqlen_k <= 2048:
+ *             D64 -> min(segments, 32); D128 -> min(segments, 16);
+ *             D256 -> segments; other D -> min(segments, 64)
+ *         elif head_size == 128 and max_seqlen_k < 32768:
+ *             min(segments, pre_bump)
+ *         else: segments
+ *
+ *  4. `_num_segments` then caps the count from 1-3 so the segment workspace stays
+ *     addressable: a count whose `segm_output` [batch, hq, segments, head_size] fits the
+ *     kernels' signed 32-bit element offsets is kept; otherwise the largest power of two
+ *     below it that fits (at least 1; `max_segments_for_extent`), by the same rule as
+ *     gfx942Unified3dIndicesFitInt32().
+ *
+ * The dtype reaches `select_3d_config` only as `element_size`, which it ignores.
+ *
+ * @param numCus The CU count `_resolve_num_cus` yields (live count on a gfx942 box, not
+ *        floored; 120 off-box).
+ */
+inline int64_t gfx942SplitRuleSegments(int64_t batch,
+                                       int64_t hq,
+                                       int64_t hkv,
+                                       int64_t headSize,
+                                       int64_t blockSize,
+                                       int64_t seqlenK,
+                                       int64_t numCus)
+{
+    if(batch <= 0 || hq <= 0 || hkv <= 0 || headSize <= 0 || blockSize <= 0 || seqlenK < 0
+       || numCus <= 0 || hq % hkv != 0)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "gfx942 unified 3d: split rule needs positive batch, heads, head size, block "
+            "size and CU count, non-negative seqlen_k, and num_query_heads divisible by "
+            "num_kv_heads");
+    }
+
+    const int64_t preferred
+        = detail::gfx942PreferredSegments(batch, hq, hkv, headSize, blockSize, seqlenK, numCus);
+    if(unifiedAttentionSegmentScratchFitsI32(batch, hq, preferred, headSize))
+    {
+        return preferred;
+    }
+    int64_t capped = 1;
+    while(capped * 2 <= preferred
+          && unifiedAttentionSegmentScratchFitsI32(batch, hq, capped * 2, headSize))
+    {
+        capped *= 2;
+    }
+    return capped;
 }
 
 /// The segment launch and the reduce launch, in launch order.

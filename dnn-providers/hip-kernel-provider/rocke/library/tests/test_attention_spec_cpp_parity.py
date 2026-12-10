@@ -292,6 +292,22 @@ def _problems_3d():
             target_ctas=target_ctas,
             **kw,
         )
+    # Long prefills whose preferred segment count puts the segment workspace's
+    # last index past i32, so the count is capped (and, at 32 x 8193 tokens,
+    # floors at one segment).
+    for num_seqs, seqlen in ((1, 65536), (2, 32768), (32, 8193)):
+        yield UnifiedAttentionProblem(
+            dtype="bf16",
+            head_size=256,
+            block_size=32,
+            num_query_heads=32,
+            num_kv_heads=8,
+            num_seqs=num_seqs,
+            total_q=num_seqs * seqlen,
+            max_seqlen_q=seqlen,
+            max_seqlen_k=seqlen,
+            num_cus=304,
+        )
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])

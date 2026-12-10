@@ -798,6 +798,26 @@ static void test_3d_selectors(void)
         {"950 decode rule", "gfx950", 128, 16, 16, 1, 2048, 0, 304, 0, 0, 9, -1, 0, 1, 0, 0, 1},
         {"950 prefill clamp", "gfx950", 128, 16, 4, 8, 2048, 0, 1024, 0, 0, 16, -1, 0, 0, 0, 0, 0},
         {"950 target_ctas", "gfx950", 128, 16, 4, 8, 2048, 0, 304, 2048, 0, 32, -1, 0, 0, 0, 0, 0},
+        /* Long prefill: the preferred 8 segments put segm_output's last index
+         * past i32, so the count is capped to 4. */
+        {"942 long prefill i32 cap",
+         "gfx942",
+         256,
+         32,
+         1,
+         65536,
+         65536,
+         0,
+         304,
+         0,
+         0,
+         4,
+         16,
+         0,
+         0,
+         0,
+         0,
+         0},
     };
     size_t i;
 
