@@ -909,78 +909,15 @@ TEST_F(TestGpuFlydslSdpaBwdSplitDispatch,
     expectCase(SPLIT_ENGINE, c);
 }
 
-TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, LargeBiasOverTwoGiBWithoutDbiasMatchesTheReference)
-{
-    const auto arch = packedArchDeviceProperties().gcnArchName;
-    if(arch.rfind("gfx9", 0) != 0)
-    {
-        GTEST_SKIP() << "CDNA 16-bit >2 GiB bias tile rebase runs on gfx9*";
-    }
-    BwdCase c;
-    c.dtype = DataType::BFLOAT16;
-    c.batch = 1;
-    c.heads = 1;
-    c.kvHeads = 1;
-    c.seqQ = 16640;
-    c.seqKv = 64;
-    c.headDim = 64;
-    c.bias = true;
-    c.dbias = false;
-    c.biasPitch = 65536;
-    expectCase(SPLIT_ENGINE, c);
-}
-
-TEST_F(TestGpuFlydslSdpaBwdSplitDispatch,
-       LargeDirectFloatBiasOverTwoGiBWithoutDbiasMatchesTheReference)
-{
-    const auto arch = packedArchDeviceProperties().gcnArchName;
-    if(arch.rfind("gfx9", 0) != 0)
-    {
-        GTEST_SKIP() << "CDNA 16-bit direct f32 >2 GiB bias tile rebase runs on gfx9*";
-    }
-    BwdCase c;
-    c.dtype = DataType::BFLOAT16;
-    c.batch = 1;
-    c.heads = 1;
-    c.kvHeads = 1;
-    c.seqQ = 16640;
-    c.seqKv = 64;
-    c.headDim = 64;
-    c.bias = true;
-    c.dbias = false;
-    c.biasType = DataType::FLOAT;
-    c.biasPitch = 33280; // ((16640 - 1) * 33280 + 64) * 4 B = 2.215 GB > 2^31
-    expectCase(SPLIT_ENGINE, c);
-}
-
-TEST_F(TestGpuFlydslSdpaBwdSplitDispatch, LargeBiasM16OverTwoGiBWithoutDbiasMatchesTheReference)
-{
-    const auto arch = packedArchDeviceProperties().gcnArchName;
-    if(arch.rfind("gfx950", 0) != 0)
-    {
-        GTEST_SKIP() << "CDNA m16 >2 GiB bias tile rebase runs on gfx950";
-    }
-    BwdCase c;
-    c.dtype = DataType::BFLOAT16;
-    c.batch = 1;
-    c.heads = 1;
-    c.kvHeads = 1;
-    c.seqQ = 16640;
-    c.seqKv = 64;
-    c.headDim = 384;
-    c.bias = true;
-    c.dbias = false;
-    c.biasPitch = 65536;
-    expectCase(SPLIT_ENGINE, c);
-}
-
 struct SplitLargeBiasParam
 {
     const char* name;
     DataType dtype;
     std::optional<DataType> biasType;
+    int64_t headDim;
     int64_t biasPitch;
-    bool rdnaOnly;
+    const char* archPrefix; // required prefix (e.g. "gfx9", "gfx950"), or nullptr for any arch
+    bool excludeCdna;
 };
 
 class TestGpuFlydslSdpaBwdSplitLargeBias : public FlydslSdpaBwdDevice,
@@ -997,10 +934,13 @@ TEST_P(TestGpuFlydslSdpaBwdSplitLargeBias, MatchesTheReference)
 {
     const auto& p = GetParam();
     const auto arch = packedArchDeviceProperties().gcnArchName;
-    if(p.rdnaOnly && arch.rfind("gfx9", 0) == 0)
+    if(p.archPrefix != nullptr && arch.rfind(p.archPrefix, 0) != 0)
     {
-        GTEST_SKIP()
-            << "CDNA 16-bit >2 GiB bias runs in Standard TestGpuFlydslSdpaBwdSplitDispatch";
+        GTEST_SKIP() << p.name << " runs on " << p.archPrefix << "*";
+    }
+    if(p.excludeCdna && arch.rfind("gfx9", 0) == 0)
+    {
+        GTEST_SKIP() << "CDNA 16-bit >2 GiB bias runs in Standard tier";
     }
     BwdCase c;
     c.dtype = p.dtype;
@@ -1009,7 +949,7 @@ TEST_P(TestGpuFlydslSdpaBwdSplitLargeBias, MatchesTheReference)
     c.kvHeads = 1;
     c.seqQ = 16640;
     c.seqKv = 64;
-    c.headDim = 64;
+    c.headDim = p.headDim;
     c.bias = true;
     c.dbias = false;
     c.biasType = p.biasType;
@@ -1022,17 +962,41 @@ std::string splitLargeBiasName(const ::testing::TestParamInfo<SplitLargeBiasPara
     return info.param.name;
 }
 
-// Comprehensive tier: exercises f32 >2 GiB bias across all architectures (CDNA + RDNA) and
-// RDNA 16-bit / direct-f32 >2 GiB bias without adding multi-GiB transfers to the Standard PR tier.
+// Standard tier: CDNA 16-bit, direct-f32, and gfx950 m16 >2 GiB bias tile rebase.
+INSTANTIATE_TEST_SUITE_P(
+    Standard,
+    TestGpuFlydslSdpaBwdSplitLargeBias,
+    ::testing::Values(
+        SplitLargeBiasParam{
+            "CdnaOverTwoGiB", DataType::BFLOAT16, std::nullopt, 64, 65536, "gfx9", false},
+        SplitLargeBiasParam{"CdnaDirectFloatOverTwoGiB",
+                            DataType::BFLOAT16,
+                            DataType::FLOAT,
+                            64,
+                            33280,
+                            "gfx9",
+                            false},
+        SplitLargeBiasParam{
+            "CdnaM16OverTwoGiB", DataType::BFLOAT16, std::nullopt, 384, 65536, "gfx950", false}),
+    splitLargeBiasName);
+
+// Comprehensive tier: f32 >2 GiB bias across all arches (CDNA + RDNA) and RDNA 16-bit / direct-f32
+// >2 GiB bias without adding multi-GiB transfers to the Standard PR tier.
 INSTANTIATE_TEST_SUITE_P(
     Comprehensive,
     TestGpuFlydslSdpaBwdSplitLargeBias,
     ::testing::Values(
-        SplitLargeBiasParam{"FloatOverTwoGiB", DataType::FLOAT, std::nullopt, 33280, false},
         SplitLargeBiasParam{
-            "Bfloat16RdnaOverTwoGiB", DataType::BFLOAT16, std::nullopt, 65536, true},
+            "FloatOverTwoGiB", DataType::FLOAT, std::nullopt, 64, 33280, nullptr, false},
         SplitLargeBiasParam{
-            "DirectFloatRdnaOverTwoGiB", DataType::BFLOAT16, DataType::FLOAT, 33280, true}),
+            "Bfloat16RdnaOverTwoGiB", DataType::BFLOAT16, std::nullopt, 64, 65536, nullptr, true},
+        SplitLargeBiasParam{"DirectFloatRdnaOverTwoGiB",
+                            DataType::BFLOAT16,
+                            DataType::FLOAT,
+                            64,
+                            33280,
+                            nullptr,
+                            true}),
     splitLargeBiasName);
 
 TEST_F(TestGpuFlydslSdpaBwdMergedLowestFiniteBiasBfp16, MatchesTheReference)

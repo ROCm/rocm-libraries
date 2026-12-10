@@ -1317,7 +1317,7 @@ TEST(TestRaggedSdpaDensify, RaggedBackwardWithSinkEqualsDensePaddedBackward)
     }
 }
 
-TEST(TestRaggedSdpaDensify, CuSeqLenDenseRewriteParityForFp16AndFp32)
+TEST(TestRaggedSdpaDensify, CuSeqLenDenseRewriteParityForHalfAndFloat)
 {
     constexpr int64_t CU_Q_UID = 200;
     constexpr int64_t CU_KV_UID = 201;

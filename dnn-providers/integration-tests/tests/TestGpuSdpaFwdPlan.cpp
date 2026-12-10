@@ -1287,6 +1287,118 @@ TEST(TestGpuSdpaFwdPlanDescaleDevice, ScalarDescalesMatchDeviceDescales)
     EXPECT_TRUE(validation.allClose(oDevice, oBaked));
 }
 
+// FP8 dequantize path (`sdpaDequantRef` `seqLenIsCumulative`): cumulative lengths across B=2
+// batches must produce bit-identical output to per-batch `seq_len_q` / `seq_len_kv` for both
+// `cu_seq_len` and mixed forms.
+TEST(TestGpuSdpaFwdPlanDescaleDevice, CumulativeSeqLenMatchesPerBatchSeqLen)
+{
+    SKIP_IF_NO_DEVICES();
+    using namespace hipdnn_test_sdk::utilities::sdpa_graph_test;
+    using hipdnn_data_sdk::types::bfloat16;
+    using Fp8 = hipdnn_data_sdk::types::fp8_e4m3;
+    const std::vector<int64_t> dims = {2, 2, 4, 8};
+    hipdnn_data_sdk::utilities::Tensor<Fp8> q(dims);
+    hipdnn_data_sdk::utilities::Tensor<Fp8> k(dims);
+    hipdnn_data_sdk::utilities::Tensor<Fp8> v(dims);
+    q.fillWithRandomValues(Fp8(-1.0F), Fp8(1.0F), 131);
+    k.fillWithRandomValues(Fp8(-1.0F), Fp8(1.0F), 132);
+    v.fillWithRandomValues(Fp8(-1.0F), Fp8(1.0F), 133);
+    hipdnn_data_sdk::utilities::Tensor<float> descale({1});
+    descale.fillWithValue(0.5F);
+
+    hipdnn_data_sdk::utilities::Tensor<int32_t> seqLenQ({2, 1, 1, 1});
+    hipdnn_data_sdk::utilities::Tensor<int32_t> seqLenKv({2, 1, 1, 1});
+    seqLenQ.setHostValue(3, 0, 0, 0, 0);
+    seqLenQ.setHostValue(1, 1, 0, 0, 0);
+    seqLenKv.setHostValue(2, 0, 0, 0, 0);
+    seqLenKv.setHostValue(3, 1, 0, 0, 0);
+
+    hipdnn_data_sdk::utilities::Tensor<int32_t> cuSeqLenQ({3, 1, 1, 1});
+    hipdnn_data_sdk::utilities::Tensor<int32_t> cuSeqLenKv({3, 1, 1, 1});
+    cuSeqLenQ.setHostValue(0, 0, 0, 0, 0);
+    cuSeqLenQ.setHostValue(3, 1, 0, 0, 0);
+    cuSeqLenQ.setHostValue(4, 2, 0, 0, 0);
+    cuSeqLenKv.setHostValue(0, 0, 0, 0, 0);
+    cuSeqLenKv.setHostValue(2, 1, 0, 0, 0);
+    cuSeqLenKv.setHostValue(5, 2, 0, 0, 0);
+
+    const auto run = [&](bool cuQ, bool cuKv, hipdnn_data_sdk::utilities::Tensor<bfloat16>& out) {
+        const SdpaGraphSpec spec;
+        const auto base = makeSdpaGraph(spec);
+        auto graphT = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(base.GetBufferPointer());
+        const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+        for(auto& tensor : graphT->tensors)
+        {
+            if(tensor->uid == Q || tensor->uid == K || tensor->uid == V || tensor->uid == O)
+            {
+                tensor->dims = dims;
+                tensor->strides = strides;
+            }
+        }
+        auto* attrs = graphT->nodes[0]->attributes.AsSdpaAttributes();
+        attrs->padding_mask = true;
+        constexpr int64_t LEN_Q_UID = 152;
+        constexpr int64_t LEN_KV_UID = 153;
+        const auto addLen = [&](int64_t uid, int64_t bDim) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {bDim, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        addLen(LEN_Q_UID, cuQ ? 3 : 2);
+        addLen(LEN_KV_UID, cuKv ? 3 : 2);
+        if(cuQ)
+        {
+            attrs->cu_seq_len_q_tensor_uid = LEN_Q_UID;
+        }
+        else
+        {
+            attrs->seq_len_q_tensor_uid = LEN_Q_UID;
+        }
+        if(cuKv)
+        {
+            attrs->cu_seq_len_kv_tensor_uid = LEN_KV_UID;
+        }
+        else
+        {
+            attrs->seq_len_kv_tensor_uid = LEN_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+
+        out.fillWithValue(bfloat16(0.0F));
+        const std::unordered_map<int64_t, void*> pack = {
+            {Q, q.memory().deviceData()},
+            {K, k.memory().deviceData()},
+            {V, v.memory().deviceData()},
+            {O, out.memory().deviceData()},
+            {DESCALE_Q, descale.memory().deviceData()},
+            {DESCALE_K, descale.memory().deviceData()},
+            {DESCALE_V, descale.memory().deviceData()},
+            {LEN_Q_UID, cuQ ? cuSeqLenQ.memory().deviceData() : seqLenQ.memory().deviceData()},
+            {LEN_KV_UID, cuKv ? cuSeqLenKv.memory().deviceData() : seqLenKv.memory().deviceData()},
+        };
+        hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+        ASSERT_TRUE(executor.isApplicable(const_cast<uint8_t*>(buf.data()), buf.size()));
+        executor.execute(const_cast<uint8_t*>(buf.data()), buf.size(), pack);
+        out.markDeviceModified();
+    };
+
+    hipdnn_data_sdk::utilities::Tensor<bfloat16> ref(dims);
+    run(false, false, ref);
+    const hipdnn_test_sdk::utilities::CpuFpReferenceValidation<bfloat16> exact(0.0F, 0.0F);
+    for(const auto [cuQ, cuKv] :
+        {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}})
+    {
+        hipdnn_data_sdk::utilities::Tensor<bfloat16> got(dims);
+        run(cuQ, cuKv, got);
+        EXPECT_TRUE(exact.allClose(ref, got)) << "cuQ=" << cuQ << " cuKv=" << cuKv;
+    }
+}
+
 // A pass-by-value descale is staged as one value, so more than one element is declined; the same
 // shape held in a tensor (a per-KV-head descale) is accepted.
 TEST(TestGpuSdpaFwdPlanDescale, MultiElementPassByValueDescaleIsDeclined)

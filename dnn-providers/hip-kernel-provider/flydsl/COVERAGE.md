@@ -665,7 +665,7 @@ objects.
 |---|---|
 | The objects are what the pinned toolchain produces | [REGEN.md](REGEN.md) §2 — every object byte-identical, per target |
 | Each decode object carries its merge kernel, with both argument layouts as declared | `gen_sdpa_rdna_decode.py`, before the object is written; the 44-slot main layout by `TestFlydslSdpaRdnaDecodePacks` |
-| Each prefill object has the declared 47-argument layout and spills no registers | `gen_sdpa_rdna.py`, before the object is written; the layout again by `TestFlydslSdpaRdnaPacks` |
+| Each prefill object has the declared 55-argument layout and spills no registers | `gen_sdpa_rdna.py`, before the object is written; the layout again by `TestFlydslSdpaRdnaPacks` |
 | The vendored kernel matches AITER but for its recorded modifications | `tools/diff_upstream.py --aiter` ([REGEN.md](REGEN.md) §5) |
 | Each engine's shard ships exactly one object per `dtype × head_dim × causal × has_bias × bias_q × head_dim_max × has_sink × has_dropout × v_mask` class, each with its engine's one signature, and the pair tiers rank below every generic tier | `TestFlydslSdpaRdnaPacks` and `TestFlydslSdpaRdnaDecodePacks`, and the shard census that runs them |
 | The accept/decline rules above, the bindings, and candidate selection | `TestFlydslSdpaRdnaGraphAccepts`, `TestFlydslSdpaRdnaGraphDeclines`, `TestFlydslSdpaRdnaBinding`, `TestFlydslSdpaRdnaKernelMatch`; padding (§5.9) `TestFlydslSdpaVarlen*` and `Padding/TestFlydslSdpaRdnaFieldDeclines` |
@@ -680,7 +680,7 @@ objects.
 AOTriton's FlyDSL forward for gfx12 (the kernel PyTorch's flash path runs there), vendored
 under [`kernels_src/kernels/attention_rdna4/`](kernels_src/kernels/attention_rdna4/README.md)
 with modifications for hipDNN's feature surface, as an engine of its own: its argument
-list (50 slots), its 3-D grid (query heads, query tiles, batch) and its tuning knobs share
+list (58 slots), its 3-D grid (query heads, query tiles, batch) and its tuning knobs share
 nothing with §5's kernels. `gfx12-generic` only; the native half is
 [`FlydslSdpaAiwNative.cpp`](../src/engines/kernel_ingestor_engine/packs/FlydslSdpaAiwNative.cpp),
 which applies §5's graph matcher and declines only what this kernel cannot compute.
@@ -1611,8 +1611,8 @@ baked field at a time (§7.3).
 | whether attention probabilities are dropped (`has_dropout`, generic prefill objects) | the probability (as the keep threshold and the scale), the Philox seed and offset |
 | decode: keys split, the GQA group packed into rows (`split_kv`, `pack_gqa`); O's columns split (`dv_split`); K staged in column chunks (`k_chunk`) | how many splits |
 
-299 SDPA objects on gfx950 (248 generic, 26 dual-wave, 24 decode and the dropout keep-mask
-writer), 303 on gfx942 (278 generic, 24 decode, the mask writer) and 311 on gfx90a (286
+303 SDPA objects on gfx950 (252 generic, 26 dual-wave, 24 decode and the dropout keep-mask
+writer), 307 on gfx942 (282 generic, 24 decode, the mask writer) and 315 on gfx90a (290
 generic, 24 decode, the mask writer). A class -- (dtype, `head_dim`, causal,
 bias) -- ships a default tier that serves every shape of it, and measured companions
 for the shapes where another schedule wins (§7.6). Two variants specialise a tier

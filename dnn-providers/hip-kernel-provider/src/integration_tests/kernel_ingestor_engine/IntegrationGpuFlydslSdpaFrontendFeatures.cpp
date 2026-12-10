@@ -686,6 +686,12 @@ std::vector<FrontendFeatureCase> pyTorchGapCases()
         aiwCuPadfill.name = "AiwDenseCuSeqLenPadfill";
         cases.push_back({"AiwDenseCuSeqLenPadfill", aiwCuPadfill, "gfx12"});
 
+        auto aiwPackedCu = aiwPerSeq;
+        aiwPackedCu.useCuSeqLenQ = true;
+        aiwPackedCu.useCuSeqLenKv = true;
+        aiwPackedCu.name = "AiwPackedCuSeqLen";
+        cases.push_back({"AiwPackedCuSeqLen", aiwPackedCu, "gfx12"});
+
         FrontendSdpaSpec aiwSeqOne;
         aiwSeqOne.batch = 2;
         aiwSeqOne.queryHeads = 4;

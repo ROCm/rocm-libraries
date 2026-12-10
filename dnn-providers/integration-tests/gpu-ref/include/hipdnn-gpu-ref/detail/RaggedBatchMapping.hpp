@@ -49,7 +49,7 @@ GPU_REF_RAGGED_HD inline RaggedBatchRows raggedBatchRows(const int* offsets,
                                ? static_cast<long long>(seqLen[(b + 1) * seqLenStride])
                                      - static_cast<long long>(seqLen[b * seqLenStride])
                                : static_cast<long long>(seqLen[b * seqLenStride]);
-        if(length < 0)
+        if(length < 0) // NOLINT(readability-use-std-min-max)
         {
             length = 0;
         }

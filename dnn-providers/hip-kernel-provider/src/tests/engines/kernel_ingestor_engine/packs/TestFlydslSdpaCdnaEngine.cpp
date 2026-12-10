@@ -9980,7 +9980,7 @@ TEST(TestFlydslSdpaCdnaGraphMatch, BoundsBiasByQueryTileSpanAndDescribesStrideLi
         spec.withBias = true;
         spec.biasDataType = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
         spec.biasDims = {3, 7, 10601, 11369};
-        spec.biasStrides = {10601 * 7 * 11376, 11376, 7 * 11376, 1};
+        spec.biasStrides = {int64_t{10601} * 7 * 11376, 11376, int64_t{7} * 11376, 1};
         const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
         EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
     }
