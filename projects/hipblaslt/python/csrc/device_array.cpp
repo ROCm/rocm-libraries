@@ -67,9 +67,12 @@ namespace hipblaslt_py
 
     void* DeviceArray::raw() const
     {
+        // free() sets freed_ before clearing d_, so reading d_ first can't return a cleared one
+        // for an array that isn't freed.
+        void* p = d_;
         if(freed_)
             throw HipblasLtError("this DeviceArray has been freed");
-        return d_;
+        return p;
     }
 
     void DeviceArray::copy_from_host(const void* src, size_t nbytes)
