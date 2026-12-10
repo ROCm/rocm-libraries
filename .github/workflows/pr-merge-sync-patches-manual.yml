@@ -79,6 +79,7 @@ jobs:
             ${{ github.event.repository.name }}
             ${{ steps.targets.outputs.repos }}
           permission-contents: write
+          permission-workflows: write
           permission-pull-requests: read
 
       - name: Set up Python
