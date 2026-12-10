@@ -117,6 +117,10 @@ add_hiptensor_unit_test(contraction_runnable_selection_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/contraction_runnable_selection_test.cpp
     )
+add_hiptensor_unit_test(contraction_workspace_estimate_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/contraction_workspace_estimate_test.cpp
+    )
 # The cases that need the actor-critic tables for row-major strides, which are selected when the
 # process starts. They report that message when the tables are not selected.
 set(_HIPTENSOR_ROW_MAJOR_TABLES_ENV "HIPTENSOR_DEFAULT_STRIDES_COL_MAJOR=OFF")

@@ -17,4 +17,5 @@ NB_MODULE(_hostnumerics, module) {
     roc::hostnumerics::python_bindings::registerLayoutBindings(module);
     roc::hostnumerics::python_bindings::registerIndexRangeBindings(module);
     roc::hostnumerics::python_bindings::registerTensorBindings(module);
+    roc::hostnumerics::python_bindings::registerMxBindings(module);
 }
