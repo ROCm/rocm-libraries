@@ -220,7 +220,7 @@ namespace
     // E[n] = A[k] * B[n,k]: no mode of A in the output.
     ContractionProblem const problemWithoutM
         = {{4}, {1}, {'k'}, {4, 4}, {1, 4}, {'n', 'k'}, {}, {}, {}, {4}, {1}, {'n'}, {}};
-    // E[m,n,x] = A[m,k] * B[n,k]: the output mode x is carried by neither input.
+    // E[m,n,x] = A[m,k] * B[n,k]: the output mode x, of extent 2, is carried by neither input.
     ContractionProblem const problemWithOutputModeOfNoInput = {{4, 4},
                                                                {1, 4},
                                                                {'m', 'k'},
@@ -383,14 +383,26 @@ TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithoutModeMOrN)
 
 // The kernels address at most six modes in each of the M, N and K groups; their arguments are
 // not built for a problem with more.
-// An output mode that neither input carries is in no group of the kernels; their arguments are
-// not built for such a problem.
+// An output mode that neither input carries, of extent above 1, is in no group of the kernels;
+// their arguments are not built for such a problem.
 TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithAnOutputModeOfNoInput)
 {
     MockSolution solution(0, 0);
     EXPECT_FALSE(
         hiptensor::runnableWorkspaceSize(solution, problemWithOutputModeOfNoInput).has_value());
     EXPECT_EQ(solution.calls, 0);
+}
+
+// An output mode that neither input carries but of extent 1 moves no element: the normalization
+// leaves it out, so the kernels' arguments are built.
+TEST(RunnableSolutionsTest, AnOutputModeOfNoInputOfExtentOneIsChecked)
+{
+    auto problem     = problemWithOutputModeOfNoInput;
+    problem.eLengths = {4, 4, 1};
+    problem.eStrides = {1, 4, 16};
+    MockSolution solution(0, 0);
+    EXPECT_TRUE(hiptensor::runnableWorkspaceSize(solution, problem).has_value());
+    EXPECT_EQ(solution.calls, 1);
 }
 
 TEST(RunnableSolutionsTest, NoKernelCanRunAProblemWithMoreThanSixModesInAGroup)
