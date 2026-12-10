@@ -192,67 +192,21 @@ def _nameSafe(value) -> str:
   return re.sub(r"[^A-Za-z0-9]", "", str(value).replace("-", "n").replace(".", "p"))
 
 
-# CompactLoopStore's name token. The stamp is written once; the store path
-# keeps reading the live field, so a later default or derivation change has to
-# show up in this token or the symbol stays CLS0 while the asm emits CLS loops.
-_CLS_PREFIX = getParameterNameAbbreviation("CompactLoopStore")
-_CLS_TOKEN = re.compile(rf"(^|_){_CLS_PREFIX}[01](?=_|$)")
-
-
-def _insertCompactLoopStoreToken(name: str, token: str, state, requiredParameters) -> str:
-  """Put token where a fresh derivation would, so one kernel has one name.
-
-  Parameter tokens follow sorted(requiredParameters). Insert before the token of
-  the first parameter that sorts after CompactLoopStore and is in the stamp.
-  A stamp that holds none of them gets the token at the end.
-  """
-  for key in sorted(requiredParameters):
-    if key <= "CompactLoopStore" or key == "CustomKernel" or key not in state:
-      continue
-    follower = _getParameterToken(key, state[key])
-    match = re.search(rf"_{re.escape(follower)}(?=_|$)", name)
-    if match:
-      return name[:match.start()] + "_" + token + name[match.start():]
-  return name + "_" + token
-
-
-def _getParameterToken(key, value) -> str:
-  return f'{getParameterNameAbbreviation(key)}{getParameterValueAbbreviation(key, value)}'
-
-
-def _withLiveCompactLoopStore(name: str, state, requiredParameters) -> str:
-  """Overlay the live CompactLoopStore onto a generated kernel's stamped symbol.
-
-  The name key itself stays: CustomKernel.FromOriginalState requires it.
-  Off with no token stays unnamed, matching stamps from before CLS existed.
-  """
-  if "CompactLoopStore" not in state:
-    return name
-  live = getParameterValueAbbreviation("CompactLoopStore", state["CompactLoopStore"])
-  token = _CLS_PREFIX + live
-  if _CLS_TOKEN.search(name):
-    return _CLS_TOKEN.sub(lambda m: m.group(1) + token, name, count=1)
-  if live != "0":
-    return _insertCompactLoopStoreToken(name, token, state, requiredParameters)
-  return name
-
-
 def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInternalArgs):
 
   ck = state.get("CustomKernel")
-  # CustomKernel.name on a generated kernel is the assembly identity.
-  # Solution names (ignoreInternalArgs=False) still append the runtime
-  # dispatch tokens below: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
-  # Handwritten kernels have no parameter encoding, so the stamped name
-  # is the whole name for both callers.
-  # Kernel names still read CompactLoopStore off the live field: that
-  # parameter changes the store loops after the stamp is written.
-  generated = isinstance(ck, dict) and bool(ck.get("generated", False))
-  if isinstance(ck, dict) and ck.get("name") and (not generated or ignoreInternalArgs):
-    name = ck["name"]
-    if generated:
-      name = _withLiveCompactLoopStore(name, state, requiredParameters)
-    return name
+  # Handwritten kernels have no parameter encoding, so the stamped name is the
+  # whole name for both callers.
+  #
+  # A generated kernel's CustomKernel.name only records the symbol codegen
+  # emitted (CustomKernel.FromOriginalState requires the key). It is not read
+  # back here: the name is derived from the live state below, so a parameter that
+  # changes after a stamp is written (a new default, or an override such as the
+  # CompactLoopStore -> False ones in Solution.py) is in the name by
+  # construction. Solution names (ignoreInternalArgs=False) append the runtime
+  # dispatch tokens: WGM, WGMXCCG, SU, SUM, SUS, GSUC, GSUWGMRR.
+  if isinstance(ck, dict) and ck.get("name") and not ck.get("generated", False):
+    return ck["name"]
   if state.get("CustomKernelName", ""):
     return state["CustomKernelName"]
 
