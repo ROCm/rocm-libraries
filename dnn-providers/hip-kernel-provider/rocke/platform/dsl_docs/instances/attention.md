@@ -138,83 +138,7 @@ on-GPU numeric lane
 rather than the parity scenario set above; knob semantics are in the
 [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference).
 
-The gfx950 dense kernel (`Gfx950AttentionDenseSpec.use_additive_bias`) serves the
-[dense additive bias](#dense-additive-bias) on its grid body (not persistent, not
-paged). It composes
-with every mask (the numeric lane runs none, top-left, bottom-right and the sliding
-window; lookahead is covered by host tests only), ragged lengths, varlen (indexed
-by in-sequence position), sinks and LSE.
-Its bias-on body scales each score into the log2 domain right after the QK MFMA
-(`s~ * kappa + bias * log2e`, where `s~` is the raw MFMA score and `kappa` is
-`qk_scale = scale * log2e`, the notation of `library/builders/gfx950/attention/ALGORITHM.md`
-section 0) instead of folding the scale into the row max and
-the exp2 FMA, which a per-key term would break; the bias-off IR is unchanged. Unlike
-the unified kernels (knob reference above), the dense kernels add the bias before
-the mask, raise it to at least -2**97 and write zeros for a row with no unmasked key
-(the [contract](#dense-additive-bias)).
-Numerics:
-[test_attention_dense_bias_gfx950_gpu.py](../../../library/tests/test_attention_dense_bias_gfx950_gpu.py),
-which the CI GPU lane runs; four bias-on cases (including the windowed start-tile
-clamp) pin its IR in the representative golden. The hipDNN engine `hipkernel:Gfx950AttentionDense` serves an fp32
-`attn_mask` through its `use_additive_bias` variants (128/64 tile).
-
-The gfx942 dense kernel (`Gfx942AttentionDenseSpec.use_additive_bias`) serves the
-[dense additive bias](#dense-additive-bias) on both its grids (default and
-persistent). It has no ragged or
-varlen body, so every row and key it visits lies inside the bias; it composes with
-every mask it serves (none, top-left, bottom-right, sliding window), sinks and LSE.
-It refuses the KV-segment split (the segment store skips the bias epilogue), the
-`lds_num_buffers=2` / `v_reg_prefetch=True` K/V pipeline (the bias load queues behind
-the next tile's loads) and paged K/V. Its scores are already in the log2 domain when
-the bias-on code adds the bias times log2e, ahead of the mask, so unlike the gfx950
-body it does not rescale them; the bias-off IR is unchanged.
-`use_bias_x4` chooses 4-wide or scalar bias loads; the policy
-(`_use_bias_x4`) picks 4-wide loads for every bias body (measured ahead of or level with
-the scalar form on every compiler generation checked), and the name tags only an explicit
-value that differs from it. Tests: the host contract
-[test_attention_dense_bias_gfx942.py](../../../library/tests/test_attention_dense_bias_gfx942.py)
-(CPU lane), the numerics
-[test_attention_dense_bias_gfx942_gpu.py](../../../library/tests/test_attention_dense_bias_gfx942_gpu.py),
-which the CI GPU lane runs; bias-on cases pin its IR in the representative golden
-(see the [prefill builder README](../../../library/builders/gfx942/attention/prefill/README.md)).
-
 bf16 attention uses the `mfma_f32_16x16x16_bf16` op via the `_1k` LLVM variant (with `<4 x i16>` operands; the plain `bf16.16x16x16` intrinsic does not exist on this target).
-
-CK Tile ``01_fmha`` family parity:
-- variable-length packed-batch fwd (`fmha_varlen.py`);
-- KV-cache append with optional rotary apply (`fmha_appendkv.py`);
-- paged-KV prefill (`fmha_paged_prefill.py`);
-- two-launch split-KV decode (`fmha_splitkv_decode.py`);
-- GQA / MQA (`fmha_head_grouping.py`);
-- backward dQ / dK / dV with atomic fp32 accumulate (`fmha_bwd.py`);
-- FP8 KV cache with per-tensor `k_scale` / `v_scale` (`fmha_fwd_fp8.py`);
-- additional mask families: alibi-bias-log2, alibi-bias-matrix, custom-mask (i8);
-- rotary position embedding helpers: interleaved + LLaMA-half layouts;
-- Philox4x32-10 RNG for dropout (CK Tile bit-for-bit compatible).
-
- kernels are v1 scalar-inner correctness oracles -- the body is shared
-across every variant via `_fmha_common.fmha_fwd_inner_body`. The v2 MFMA
-hoists drop in via the same spec surface; the production tiled MFMA bodies
-already live in `attention_tiled_2d.py` / `attention_tiled_3d.py` and will be
-hoisted under the same `FmhaCommonSpec` in v2.
-
-The FP8 path uses the existing `cvt_fp8_to_f32` / `cvt_bf8_to_f32`
-intrinsics and per-tensor scales. Per-block / per-head Q+K scales arrive
-via `rocke.helpers.qk_scale` and are wired into `kernels.common.sage_attention`.
-
-CK Tile ``49_sageattention``, ``50_sparse_attn``:
-- Sage attention fwd with four ``quant_mode`` variants:
- - ``"fp16_bf16"`` -- baseline (pipeline validation path).
- - ``"fp8_bf16"`` -- fp8e4m3 K/V + per-block scales (real Sage).
- - ``"i8_fp8_bf16"`` -- i8 K/V; codebook re-materialises fp8 per element.
- - ``"i4_fp8_bf16"`` -- packed i4 K/V (two nibbles per byte) + 16-entry codebook.
-- Block-sparse attention (``jenga_sparse_attention``) -- one-hot
- ``Mask[q_block, k_block]`` bitmap drives a per-K-block ``scf.if`` guard.
-- Variable-size attention (``vsa_sparse_attention``) -- per-q LUT
- ``BlockLut[q_block, slot]`` of length ``BlockCount[q_block]``.
-- Per-head / per-block QK scale loaders shared across the Sage family.
-- i8 / i4 codebook dequant chains shared with the Sage int variants.
-- Block-sparse / VSA K-iterators shared between the two sparse kernels.
 
 ### Dense additive bias
 
@@ -256,6 +180,81 @@ refused, and an example.
   strides. A strided Q, K, V or O raises `ValueError`; the hipDNN engines decline
   such a graph with the cause `attn_mask`. Serving strides in the bias bodies is open
   work.
+
+The gfx950 dense kernel (`Gfx950AttentionDenseSpec.use_additive_bias`) serves the bias
+above on its grid body (not persistent, not paged). It composes with every mask (the
+numeric lane runs none, top-left, bottom-right and the sliding window; lookahead is
+covered by host tests only), ragged lengths, varlen (indexed by in-sequence position),
+sinks and LSE. Its bias-on body scales each score into the log2 domain right after the
+QK MFMA (`s~ * kappa + bias * log2e`, where `s~` is the raw MFMA score and `kappa` is
+`qk_scale = scale * log2e`, the notation of
+`library/builders/gfx950/attention/ALGORITHM.md` section 0) instead of folding the
+scale into the row max and the exp2 FMA, which a per-key term would break; the
+bias-off IR is unchanged. Unlike the unified kernels (knob reference above), the dense
+kernels add the bias before the mask, raise it to at least -2**97 and write zeros for
+a row with no unmasked key (the contract above).
+Numerics:
+[test_attention_dense_bias_gfx950_gpu.py](../../../library/tests/test_attention_dense_bias_gfx950_gpu.py),
+which the CI GPU lane runs; four bias-on cases (including the windowed start-tile
+clamp) pin its IR in the representative golden. The hipDNN engine `hipkernel:Gfx950AttentionDense` serves an fp32
+`attn_mask` through its `use_additive_bias` variants (128/64 tile).
+
+The gfx942 dense kernel (`Gfx942AttentionDenseSpec.use_additive_bias`) serves the
+bias above on both its grids (default and persistent). It has no ragged or varlen
+body, so every row and key it visits lies inside the bias; it composes with
+every mask it serves (none, top-left, bottom-right, sliding window), sinks and LSE.
+It refuses the KV-segment split (the segment store skips the bias epilogue), the
+`lds_num_buffers=2` / `v_reg_prefetch=True` K/V pipeline (the bias load queues behind
+the next tile's loads) and paged K/V. Its scores are already in the log2 domain when
+the bias-on code adds the bias times log2e, ahead of the mask, so unlike the gfx950
+body it does not rescale them; the bias-off IR is unchanged.
+`use_bias_x4` chooses 4-wide or scalar bias loads; the policy
+(`_use_bias_x4`) picks 4-wide loads for every bias body (measured ahead of or level with
+the scalar form on every compiler generation checked), and the name tags only an explicit
+value that differs from it. Tests: the host contract
+[test_attention_dense_bias_gfx942.py](../../../library/tests/test_attention_dense_bias_gfx942.py)
+(CPU lane), the numerics
+[test_attention_dense_bias_gfx942_gpu.py](../../../library/tests/test_attention_dense_bias_gfx942_gpu.py),
+which the CI GPU lane runs; bias-on cases pin its IR in the representative golden
+(see the [prefill builder README](../../../library/builders/gfx942/attention/prefill/README.md)).
+
+### CK Tile family parity
+
+CK Tile ``01_fmha`` family parity:
+- variable-length packed-batch fwd (`fmha_varlen.py`);
+- KV-cache append with optional rotary apply (`fmha_appendkv.py`);
+- paged-KV prefill (`fmha_paged_prefill.py`);
+- two-launch split-KV decode (`fmha_splitkv_decode.py`);
+- GQA / MQA (`fmha_head_grouping.py`);
+- backward dQ / dK / dV with atomic fp32 accumulate (`fmha_bwd.py`);
+- FP8 KV cache with per-tensor `k_scale` / `v_scale` (`fmha_fwd_fp8.py`);
+- additional mask families: alibi-bias-log2, alibi-bias-matrix, custom-mask (i8);
+- rotary position embedding helpers: interleaved + LLaMA-half layouts;
+- Philox4x32-10 RNG for dropout (CK Tile bit-for-bit compatible).
+
+ kernels are v1 scalar-inner correctness oracles -- the body is shared
+across every variant via `_fmha_common.fmha_fwd_inner_body`. The v2 MFMA
+hoists drop in via the same spec surface; the production tiled MFMA bodies
+already live in `attention_tiled_2d.py` / `attention_tiled_3d.py` and will be
+hoisted under the same `FmhaCommonSpec` in v2.
+
+The FP8 path uses the existing `cvt_fp8_to_f32` / `cvt_bf8_to_f32`
+intrinsics and per-tensor scales. Per-block / per-head Q+K scales arrive
+via `rocke.helpers.qk_scale` and are wired into `kernels.common.sage_attention`.
+
+CK Tile ``49_sageattention``, ``50_sparse_attn``:
+- Sage attention fwd with four ``quant_mode`` variants:
+ - ``"fp16_bf16"`` -- baseline (pipeline validation path).
+ - ``"fp8_bf16"`` -- fp8e4m3 K/V + per-block scales (real Sage).
+ - ``"i8_fp8_bf16"`` -- i8 K/V; codebook re-materialises fp8 per element.
+ - ``"i4_fp8_bf16"`` -- packed i4 K/V (two nibbles per byte) + 16-entry codebook.
+- Block-sparse attention (``jenga_sparse_attention``) -- one-hot
+ ``Mask[q_block, k_block]`` bitmap drives a per-K-block ``scf.if`` guard.
+- Variable-size attention (``vsa_sparse_attention``) -- per-q LUT
+ ``BlockLut[q_block, slot]`` of length ``BlockCount[q_block]``.
+- Per-head / per-block QK scale loaders shared across the Sage family.
+- i8 / i4 codebook dequant chains shared with the Sage int variants.
+- Block-sparse / VSA K-iterators shared between the two sparse kernels.
 
 ## Helper Layer
 
