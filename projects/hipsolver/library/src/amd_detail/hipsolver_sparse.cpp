@@ -96,7 +96,7 @@ struct hipsolverSpHandle
     }
 
     // Allocate device memory
-    hipsolverStatus_t malloc_device(int n, int nnzA, int nnzT, hipStream_t stream = NULL)
+    hipsolverStatus_t malloc_device(int n, int nnzA, int nnzT, hipStream_t stream)
     {
         if(n < 0 || nnzA < 0 || nnzT < 0)
             return HIPSOLVER_STATUS_INVALID_VALUE;
@@ -105,6 +105,9 @@ struct hipsolverSpHandle
         {
             if(this->d_buffer)
             {
+                // Sync before resizing workspace in case user switch streams between invocations.
+                if(hipDeviceSynchronize() != hipSuccess)
+                    return HIPSOLVER_STATUS_INTERNAL_ERROR;
                 auto const istat = hipFreeAsync(this->d_buffer, stream);
                 this->d_buffer   = nullptr;
                 if(istat != hipSuccess)
@@ -207,7 +210,11 @@ struct hipsolverSpHandle
         free(this->h_buffer);
         this->h_buffer = nullptr;
 
-        auto const istat = hipFree(this->d_buffer);
+        hipStream_t stream;
+        if(this->get_stream(&stream) != HIPSOLVER_STATUS_SUCCESS)
+            return HIPSOLVER_STATUS_INTERNAL_ERROR;
+
+        auto const istat = hipFreeAsync(this->d_buffer, stream);
         this->d_buffer   = nullptr;
         if(istat != hipSuccess)
             return HIPSOLVER_STATUS_INTERNAL_ERROR;
