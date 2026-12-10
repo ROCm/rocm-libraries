@@ -1674,7 +1674,10 @@ bf16 storage only, dilation 1, stride 1 or 2, `W` a multiple of 8 (whole
 aligned runs along `w`), `col_split` only at stride 2, and the usual tile /
 atom / LDS-capacity checks. The AOT grid is
 `DIRECT_CAPABILITIES["direct_nchw_fwd"]` (3x3 and 5x5, stride 1 and 2,
-"same" padding, `cpg = kpg = 0`) times a small lever grid over `lds_pad`,
+"same" padding, `cpg = kpg = 0`; plus the `_NCHW_EXTRA_FILTER_CAPS` rows: 1x1 /
+2x2 / "valid" 3x3 at stride 2, "valid" 5x5, and the 1xN / Nx1 filters with a
+column padding of their own, which `PER_AXIS_PAD_VARIANTS` lets through; only
+the "same" 3x3 rows also get the searched geometries) times a small lever grid over `lds_pad`,
 `waves_per_eu`, `pin_prefetch` and (at stride 2) `col_split`
 (`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`); the activation
 layout a variant reads is `kernels.conv.direct_variants.variant_layout`. The
@@ -1721,7 +1724,8 @@ against the target): `groups == 1`, fp16 / bf16 storage only, dilation 1,
 stride 1 or 2, `Wo` a multiple of 8 (whole aligned `dY` runs), and the usual
 tile / atom / LDS-capacity checks. The AOT grid is
 `DIRECT_CAPABILITIES["direct_nchw_dgrad"]` (3x3 and 5x5, stride 1 and 2,
-"same" padding, `cpg = kpg = 0`) times a small lever grid over `lds_pad` and
+"same" padding, `cpg = kpg = 0`, plus the forward's `_NCHW_EXTRA_FILTER_CAPS`
+rows) times a small lever grid over `lds_pad` and
 every `stage_group` value (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_dgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
@@ -1779,7 +1783,8 @@ epilogue needs `y_groups == 1`, `kmap == "2row"` needs `tile_w % 16 == 0` and
 an even `tile_h`, `lds_buffers == 2` needs `prefetch`, `atomic=False` needs
 the `"lds"` epilogue, and the usual accumulator / thread / LDS-capacity
 checks. The AOT grid is `DIRECT_CAPABILITIES["direct_nchw_wgrad"]` (3x3 and
-5x5, stride 1 and 2, "same" padding, `cpg = kpg = 0`) times a small lever
+5x5, stride 1 and 2, "same" padding, `cpg = kpg = 0`, plus 1x1 and 2x2 "valid"
+at stride 2) times a small lever
 grid over `lds_pad`, `stage_group` and one-at-a-time variations of the rest
 of the knob space (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_wgrad`); the activation layout a variant reads is

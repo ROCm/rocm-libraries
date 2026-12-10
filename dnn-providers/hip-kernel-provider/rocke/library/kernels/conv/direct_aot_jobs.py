@@ -1486,6 +1486,27 @@ def _col_pads(kh: int) -> Tuple[int, ...]:
     return tuple(sorted({0, _same_pad(kh)}))
 
 
+# The native-NCHW forward and dgrad rows beyond the square "same"-padded 3x3 /
+# 5x5: the filters of the shipped networks with a stride-2 pointwise or 2x2
+# "valid" conv, 1 x R / R x 1 filters with their own column padding, and the
+# "valid" 3x3 / 5x5 (Inception-style; the spec bounds rows and columns by the
+# problem's output extents, so these need no "same" padding). Each takes the
+# small lever grid only (_knob_grid), never the searched 3x3 geometries.
+_NCHW_EXTRA_FILTER_CAPS: Tuple["DirectCaps", ...] = (
+    DirectCaps(KH=1, PAD=0, stride=2, cpg=0, kpg=0),
+    DirectCaps(KH=2, PAD=0, stride=2, cpg=0, kpg=0),
+    DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, kw=3, pad_w=1),
+    DirectCaps(KH=1, PAD=0, stride=2, cpg=0, kpg=0, kw=4, pad_w=1),
+    DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, kw=7, pad_w=3),
+    DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, kw=11, pad_w=5),
+    DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0, kw=1, pad_w=0),
+    DirectCaps(KH=7, PAD=3, stride=1, cpg=0, kpg=0, kw=1, pad_w=0),
+    DirectCaps(KH=5, PAD=0, stride=1, cpg=0, kpg=0),
+    DirectCaps(KH=3, PAD=0, stride=1, cpg=0, kpg=0),
+    DirectCaps(KH=3, PAD=0, stride=2, cpg=0, kpg=0),
+)
+
+
 # variant -> (direction, capability list). Forward rows only list "same"
 # padding: every forward direct kernel streams input rows and flushes output
 # rows by input-row index, which is only right for PAD == (KH-1)/2 (see
@@ -1527,39 +1548,44 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         ),
     ),
     # Native-NCHW forward (groups == 1, C/K runtime): X NCHW straight in, Y
-    # NKHW straight out, no host transpose. Same restriction as every other
-    # row-streaming forward kernel here: "same" padding only, dilation 1,
-    # stride 1 or 2 (DirectNchwFwdSpec.validate / forward_padding_reason).
+    # NKHW straight out, no host transpose. Dilation 1, stride 1 or 2, halo
+    # of at most 8 columns (DirectNchwFwdSpec.validate); its tiles are bound
+    # by the runtime output extents, so unlike the row-streaming kernels it
+    # also takes the "valid" and per-axis paddings of _NCHW_EXTRA_FILTER_CAPS.
     DIRECT_NCHW_FWD: (
         "fwd",
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
             for k, s in itertools.product((3, 5), _STRIDES)
         )
+        + _NCHW_EXTRA_FILTER_CAPS
         # Small-K NCHW (smallk): K baked, 3x3 stride 1.
         + tuple(DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=kk) for kk in (3, 4)),
     ),
     # Native-NCHW dgrad (groups == 1, C/K runtime): dY NKHW straight in, dX
-    # NCHW straight out, no host transpose. Same restriction as the forward
-    # family: "same" padding only, dilation 1, stride 1 or 2
-    # (DirectNchwDgradSpec.validate).
+    # NCHW straight out, no host transpose. Dilation 1, stride 1 or 2
+    # (DirectNchwDgradSpec.validate); like dgrad kernels in general it
+    # bounds its rows by p_Ho, so it takes the same extra rows as the forward.
     DIRECT_NCHW_DGRAD: (
         "dgrad",
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
             for k, s in itertools.product((3, 5), _STRIDES)
-        ),
+        )
+        + _NCHW_EXTRA_FILTER_CAPS,
     ),
     # Native-NCHW wgrad (groups == 1, C/K runtime): X NCHW + dY NKHW straight
-    # in, dW KCYX straight out, no host transpose. Same restriction as the
-    # other two native-NCHW families: "same" padding only, dilation 1, stride
-    # 1 or 2 (DirectNchwWgradSpec.validate).
+    # in, dW KCYX straight out, no host transpose. Dilation 1, stride 1 or 2,
+    # one padding for both axes (DirectNchwWgradSpec.validate); "same" 3x3 /
+    # 5x5 plus the strided pointwise and 2x2 "valid" filters.
     DIRECT_NCHW_WGRAD: (
         "wgrad",
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
             for k, s in itertools.product((3, 5), _STRIDES)
-        ),
+        )
+        # Strided pointwise and 2x2 "valid" filters; no per-axis padding here.
+        + tuple(DirectCaps(KH=k, PAD=0, stride=2, cpg=0, kpg=0) for k in (1, 2)),
     ),
     # Depthwise forward: square odd filters 3..11, stride 1 and 2, plus the
     # large stride-1 filters.
@@ -2788,7 +2814,15 @@ def _knob_grid(
             return
         # The searched 3x3 geometries (split_c, whole_halo and col_split
         # variants included), then the lever grid at the spec defaults.
-        if caps is not None and caps.KH == 3:
+        # (Only the square "same"-padded 3x3: the grid is tuned there and
+        # spills at pad 0 and on the rectangular filters.)
+        if (
+            caps is not None
+            and caps.KH == 3
+            and caps.KW == 3
+            and caps.PAD == 1
+            and caps.PAD_W == 1
+        ):
             yield from nchw_fwd_knobs(caps.stride)
         # A small lever grid (as direct_wgrad's wave64 row): the LDS pads and
         # the two scheduling knobs, crossed; col_split only applies at stride
@@ -2829,19 +2863,24 @@ def _knob_grid(
         yield dict(prefetch=False)
         yield dict(xcd_remap=False)
         yield dict(waves_per_eu=2)
-        yield dict(epilogue="direct", y_groups=3)
+        # y_groups must divide KH and waves_t the KH * KW taps: the two grid
+        # rows that use 3 are only emitted for filters that fit them (the
+        # 1x1 and 2x2 rows would carry two dead knobs).
+        if caps is None or caps.KH % 3 == 0:
+            yield dict(epilogue="direct", y_groups=3)
         yield dict(atomic=False)
         yield dict(lds_buffers=2, tile_h=2)
         yield dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2)
-        yield dict(
-            tile_m=32,
-            tile_c=32,
-            waves_m=1,
-            waves_c=1,
-            waves_t=3,
-            tile_h=8,
-            tile_w=16,
-        )
+        if caps is None or (caps.KH * caps.KW) % 3 == 0:
+            yield dict(
+                tile_m=32,
+                tile_c=32,
+                waves_m=1,
+                waves_c=1,
+                waves_t=3,
+                tile_h=8,
+                tile_w=16,
+            )
     else:
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
@@ -3207,6 +3246,29 @@ def _dw_mfma_probe_width(caps: DirectCaps, knobs: dict) -> int:
     return 64
 
 
+def _nchw_probe_width(variant: Optional[str], caps: DirectCaps) -> int:
+    """The probe's W: 64 unless a native-NCHW family needs another.
+
+    The native-NCHW kernels read 8-column runs: the forward wants ``W % 8``,
+    the dgrad its output width ``Wo % 8`` and the wgrad both. At pad 0 (or
+    with a filter wider than one tap) 64 is not always one of them, so take
+    the narrowest W from 64 up that is (the emitted IR does not depend on W).
+    """
+    rules = {
+        DIRECT_NCHW_FWD: lambda w, wo: w % 8 == 0,
+        DIRECT_NCHW_DGRAD: lambda w, wo: wo % 8 == 0,
+        DIRECT_NCHW_WGRAD: lambda w, wo: w % 8 == 0 and wo % 8 == 0,
+    }
+    ok = rules.get(variant)
+    if ok is None:
+        return 64
+    for w in range(64, 64 + 8 * caps.KW * caps.stride + 8):
+        wo = (w + 2 * caps.PAD_W - caps.KW) // caps.stride + 1
+        if wo >= 16 and ok(w, wo):
+            return w
+    return 64
+
+
 def probe_problem(
     caps: DirectCaps,
     dtype: str = DIRECT_DTYPE,
@@ -3370,7 +3432,7 @@ def probe_problem(
         return DirectConvProblem(
             N=1,
             H=64,
-            W=64,
+            W=_nchw_probe_width(variant, caps),
             groups=1,
             cpg=channels,
             kpg=channels,

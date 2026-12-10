@@ -325,7 +325,9 @@ def parse_miopen_cmd_direct(cmd: str):
     # dilated or not (direct_fwd_wmma), are the problems a direct kernel
     # computes with per-axis padding: the shapes of PER_AXIS_PAD_VARIANTS
     # (kernels.conv.direct_variants), which the cache selection checks per
-    # variant. Every other problem keeps one padding for both axes.
+    # variant. Every other problem keeps one padding for both axes. The
+    # native-NCHW forward and dgrad (also strided) join that list; the
+    # wgrad stays on one padding.
     pad_w_ok = (
         (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
         or (
@@ -339,6 +341,7 @@ def parse_miopen_cmd_direct(cmd: str):
             and miopen_args.pH == 0
             and miopen_args.dH == 1
         )
+        or (miopen_args.forw in (1, 2) and groups == 1 and not dilated)
     )
     if miopen_args.pH != miopen_args.pW and not pad_w_ok:
         raise ValueError(

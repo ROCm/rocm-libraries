@@ -84,7 +84,10 @@ def _problem(**kw) -> DirectConvProblem:
 # 1x7 with column padding).
 # The flattened-pixel MFMA forward (gfx950) indexes its im2col by output pixel
 # and takes any padding, stride and dilation.
+# The native-NCHW forward bounds its tiles by the runtime output extents (any
+# padding with a halo of at most 8 columns).
 _PADDING_GENERIC_FWD = {
+    "direct_nchw_fwd",
     "direct_depthwise_col",
     "direct_fwd_flex_mfma",
     "direct_fwd_smallc_mfma",
@@ -2431,3 +2434,170 @@ def test_per_axis_pad_variants_drive_both_gates():
         assert one_padding == (variant not in dv.PER_AXIS_PAD_VARIANTS), (variant, why)
         checked += 1
     assert checked > len(dv.PER_AXIS_PAD_VARIANTS)
+
+
+_NCHW_VARIANTS = ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_wgrad")
+
+
+def _nchw_rows():
+    from kernels.conv import direct_aot_jobs as daj
+
+    for variant in _NCHW_VARIANTS:
+        direction, rows = daj.DIRECT_CAPABILITIES[variant]
+        for c in rows:
+            yield variant, direction, c
+
+
+def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
+    """The searched 3x3 geometries are tuned at "same" padding and spill at pad
+    0 and on the rectangular filters: only the square same-padded 3x3 row gets
+    them; every other row has the 9 (stride 1) / 17 (stride 2) lever grid
+    (fwd) or the 8 of the dgrad."""
+    fwd_rows = {
+        (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        for variant, _, c in _nchw_rows()
+        if variant == "direct_nchw_fwd"
+    }
+    # the brief's list
+    assert {
+        (1, 1, 0, 0, 2),
+        (2, 2, 0, 0, 2),
+        (1, 3, 0, 1, 1),
+        (1, 4, 0, 1, 2),
+        (1, 7, 0, 3, 1),
+        (1, 11, 0, 5, 1),
+        (3, 1, 1, 0, 1),
+        (7, 1, 3, 0, 1),
+        (5, 5, 0, 0, 1),
+        (3, 3, 0, 0, 1),
+        (3, 3, 0, 0, 2),
+    } <= fwd_rows
+    for variant, _, c in _nchw_rows():
+        if variant == "direct_nchw_wgrad" or c.kpg:
+            continue
+        n = sum(1 for _ in _knob_grid(variant, _ARCH, "fp16", c))
+        same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
+        if variant == "direct_nchw_dgrad":
+            assert n == 8, (c, n)
+        elif same_3x3:
+            assert n >= 40, (c, n)
+        else:
+            assert n == (17 if c.stride == 2 else 9), (c, n)
+
+
+def test_native_nchw_wgrad_rows_drop_dead_knobs():
+    from kernels.conv import direct_aot_jobs as daj
+
+    rows = daj.DIRECT_CAPABILITIES["direct_nchw_wgrad"][1]
+    small = [c for c in rows if c.KH in (1, 2)]
+    assert {(c.KH, c.PAD, c.stride) for c in small} == {(1, 0, 2), (2, 0, 2)}
+    for c in small:
+        grid = list(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", c))
+        assert not any(k.get("y_groups") == 3 or k.get("waves_t") == 3 for k in grid)
+    big = next(c for c in rows if c.KH == 3)
+    grid = list(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", big))
+    assert any(k.get("y_groups") == 3 for k in grid)
+    assert any(k.get("waves_t") == 3 for k in grid)
+
+
+def test_native_nchw_probe_width_meets_the_alignment_rules():
+    """probe_problem picks a W each direction accepts, so no caps row of the
+    three families enumerates to nothing (the dgrad pad-0 rows used to, at
+    W = 64)."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    for variant, direction, c in _nchw_rows():
+        probe = daj.probe_problem(c, "fp16", variant)
+        if variant != "direct_nchw_dgrad":
+            assert probe.W % 8 == 0
+        if variant != "direct_nchw_fwd":
+            assert probe.Wo % 8 == 0
+        assert probe.PAD_W == c.PAD_W and probe.KW == c.KW
+        if c in daj._NCHW_EXTRA_FILTER_CAPS or variant == "direct_nchw_dgrad":
+            # (The fwd 5x5 stride-2 "same" row has no valid knob and is the
+            # known failure of test_every_capability_row_is_built.)
+            assert daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")[1], (
+                variant,
+                c,
+            )
+
+
+def test_native_nchw_per_axis_rows_round_trip_through_the_identity():
+    from kernels.conv import direct_aot_jobs as daj
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    seen = 0
+    for variant, direction, c in _nchw_rows():
+        if not (c.kw or c.pad_w >= 0):
+            continue
+        assert variant != "direct_nchw_wgrad"
+        _, built = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        job = built[0][1]
+        daj.direct_job_for_identity(job.identity)
+        problem = daj.probe_problem(c, "fp16", variant)
+        knobs = json.loads(job.identity.knobs)
+        spec, why = direct_spec_for_problem(variant, problem, knobs, _ARCH, wave)
+        assert spec is not None, (variant, c, why)
+        seen += 1
+    assert seen == 12  # six filters, fwd and dgrad
+
+
+def test_native_nchw_wgrad_still_refuses_per_axis_padding():
+    problem = _problem(groups=1, cpg=64, kpg=64, KH=1, KW=3, PAD=0, pad_w=1, W=64)
+    spec, why = direct_spec_for_problem("direct_nchw_wgrad", problem, {}, _ARCH, 64)
+    assert spec is None and "one padding for both axes" in why
+
+
+def test_benchmark_parser_takes_per_axis_padding_for_nchw_fwd_dgrad_only():
+    from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
+
+    def cmd(forw, **kw):
+        a = dict(n=4, c=64, k=64, H=1, W=64, y=1, x=7, p=0, q=3, u=1, v=1, g=1)
+        a.update(kw)
+        return (
+            f"convfp16 -F {forw} "
+            + " ".join(f"-{k} {v}" for k, v in a.items())
+            + " -l 1 -j 1 -m conv -I NHWC -O NHWC -f NHWC"
+        )
+
+    for forw in (1, 2):
+        problem, _, _ = parse_miopen_cmd_direct(cmd(forw))
+        assert (problem.PAD, problem.PAD_W) == (0, 3)
+    # strided too (1 x 4, stride 2) and with H > 1
+    problem, _, _ = parse_miopen_cmd_direct(cmd(1, H=8, x=4, q=1, u=2, v=2))
+    assert problem.PAD_W == 1
+    with pytest.raises(ValueError, match="one padding for both axes"):
+        parse_miopen_cmd_direct(cmd(4))  # wgrad
+    with pytest.raises(ValueError, match="one padding for both axes"):
+        parse_miopen_cmd_direct(cmd(1, g=2))  # grouped
+
+
+@pytest.mark.parametrize("variant", ["direct_nchw_fwd", "direct_nchw_dgrad"])
+def test_native_nchw_batch_split_for_tensors_past_the_masked_offset(variant):
+    """A batch whose tensors reach the masked-access offset runs as balanced
+    launches of the same binary; one that fits (or has one image) does not."""
+    from kernels.common.conv_direct_nchw_fwd import _OOB_BASE
+
+    knobs = (
+        {"lds_pad": 0, "stage_group": 4}
+        if variant == "direct_nchw_dgrad"
+        else {"lds_pad": 0, "waves_per_eu": 0, "pin_prefetch": False}
+    )
+    big = _problem(
+        N=8, H=768, W=768, groups=1, cpg=256, kpg=256, dtype="bf16"
+    )  # 2.4 GB of activations
+    ok, _ = direct_spec_for_problem(variant, big, knobs, _ARCH, 64)
+    assert ok is None
+    chunks = dks.nchw_batch_chunks(variant, big, knobs, _ARCH, 64)
+    assert chunks and sum(chunks) == 8 and max(chunks) - min(chunks) <= 1
+    per_image = 2 * 256 * 768 * 768
+    assert max(chunks) * per_image < _OOB_BASE
+    for n in set(chunks):
+        sub, why = direct_spec_for_problem(variant, replace(big, N=n), knobs, _ARCH, 64)
+        assert sub is not None, why
+    fits = replace(big, N=2)
+    assert dks.nchw_batch_chunks(variant, fits, knobs, _ARCH, 64) is None
+    # a single image that is too big has no split
+    huge = _problem(N=1, H=4096, W=4096, groups=1, cpg=256, kpg=256, dtype="bf16")
+    assert dks.nchw_batch_chunks(variant, huge, knobs, _ARCH, 64) is None
