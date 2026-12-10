@@ -671,7 +671,7 @@ def test_the_kv_segment_body_reads_strided_q_but_writes_packed_o(arm, monkeypatc
     assert got["stride_q_head"] != packed_launch_strides(spec)["stride_q_head"]
 
 
-def _o_end(spec, views):
+def _o_end(views):
     """One byte past the last byte of the packed O view."""
     o = views["o"].info()
     return o.byte_span()[1]
@@ -705,7 +705,7 @@ def test_a_bias_launch_refuses_an_output_that_shares_the_bias_memory(arm, monkey
     with pytest.raises(ValueError, match=r"out overlaps additive_bias - out bytes"):
         _run_with(module, spec, views, bias=inside)
     launches, _ = _record_launches(monkeypatch, module, spec)
-    after = _bias(spec.seqlen_kv).with_ptr(_o_end(spec, views))
+    after = _bias(spec.seqlen_kv).with_ptr(_o_end(views))
     _run_with(module, spec, views, bias=after)
     assert len(launches) == 1
 
@@ -726,5 +726,5 @@ def test_a_sinks_launch_refuses_an_output_that_shares_the_sinks_memory(
             module, spec, views, sinks=sinks.with_ptr(views["o"].data_ptr() + 0x40)
         )
     launches, _ = _record_launches(monkeypatch, module, spec)
-    _run_with(module, spec, views, sinks=sinks.with_ptr(_o_end(spec, views)))
+    _run_with(module, spec, views, sinks=sinks.with_ptr(_o_end(views)))
     assert len(launches) == 1
