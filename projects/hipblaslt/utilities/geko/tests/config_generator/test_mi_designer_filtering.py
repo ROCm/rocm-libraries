@@ -77,6 +77,15 @@ def mxfp8_groups(tmp_path_factory) -> list:
     return _mx_subtile_groups(tmp_path_factory.mktemp("mxfp8"), "F8", (4096, 4096, 1, 8192))
 
 
+def _pinned_pgr(group: dict):
+    """The PrefetchGlobalRead value a group pins (one value, or None for the global fork)."""
+    if "PrefetchGlobalRead" not in group:
+        return None
+    values = group["PrefetchGlobalRead"].values
+    assert len(values) == 1
+    return values[0]
+
+
 def _num_threads(group: dict) -> int:
     """NumThreads of a non-MI4x4 group: 64 lanes per wave times the LSU."""
     meta = group["MatrixInstruction"].metadata
@@ -521,7 +530,7 @@ def test_reject4_mxfp8_lsu_groups(mxfp8_groups: list) -> None:
         assert group["WorkGroup"].values[2] == lsu
         assert threads % mt0 == 0 and (mt0 * mt1) % threads == 0 and mt0 * mt1 >= threads
         assert meta["DepthU"] % (2 * group["MatrixInstruction"].values[2] * lsu) == 0
-        assert "PrefetchGlobalRead" not in group
+        assert _pinned_pgr(group) in (None, 3)
     assert lsus == {2, 4}
 
 
@@ -547,7 +556,7 @@ def test_depthu_1024_with_every_lsu(mxfp8_groups: list) -> None:
 @pytest.mark.cg_components
 def test_dual_period_depthu_128_pins_pgr2(mxfp8_groups: list) -> None:
     """DepthU 128 of a 16x16x128 MI needs the dual-period conditions and pins PrefetchGlobalRead 2."""
-    pinned = [g for g in mxfp8_groups if "PrefetchGlobalRead" in g]
+    pinned = [g for g in mxfp8_groups if _pinned_pgr(g) == 2]
     assert pinned
     for group in pinned:
         mi = group["MatrixInstruction"].values
@@ -559,7 +568,7 @@ def test_dual_period_depthu_128_pins_pgr2(mxfp8_groups: list) -> None:
     for group in mxfp8_groups:
         mi = group["MatrixInstruction"].values
         if (mi[0], mi[1], mi[2]) == (16, 16, 128) and group["DepthU"].values == [128]:
-            assert "PrefetchGlobalRead" in group
+            assert _pinned_pgr(group) == 2
 
 
 @pytest.mark.cg_components
@@ -574,7 +583,7 @@ def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
         meta = group["MatrixInstruction"].metadata
         mi = group["MatrixInstruction"].values
         depthu = meta["DepthU"]
-        dual_period = "PrefetchGlobalRead" in group
+        dual_period = _pinned_pgr(group) == 2
         multi_du = not dual_period and max(meta["MT"]) > depthu * mi[2] // 256
         iterations = depthu // (mi[2] * meta["LSU"])
         if dual_period or multi_du:
@@ -583,7 +592,7 @@ def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
             expected = {1, 2}
         else:
             expected = None
-        key = (tuple(mi), depthu, meta["LSU"], dual_period)
+        key = (tuple(mi), depthu, meta["LSU"], dual_period, _pinned_pgr(group) == 3)
         value = group["PrefetchLocalRead"].values if "PrefetchLocalRead" in group else None
         # One group per pinned value, each a single value.
         assert value is None or len(value) == 1
@@ -689,3 +698,47 @@ def test_non_tn_mxfp8_has_no_depthu_128_or_pgr_pin(tmp_path: Path) -> None:
     assert groups
     assert not [g for g in groups if g["DepthU"].values == [128] and g["MatrixInstruction"].values[2] == 128]
     assert not [g for g in groups if "PrefetchGlobalRead" in g]
+
+
+def _is_multi_du(group: dict) -> bool:
+    """A macro tile wider than the half DepthU data unroll of a 128 K instruction (the legacy multi-DU split)."""
+    mi = group["MatrixInstruction"].values
+    return max(group["MatrixInstruction"].metadata["MT"]) > group["DepthU"].values[0] * mi[2] // 256
+
+
+@pytest.mark.cg_components
+def test_pgr3_groups_mirror_the_groups_tl_accepts_it_for(mxfp8_groups: list) -> None:
+    """Every eligible group has a PrefetchGlobalRead 3 twin; dual-period, multi-DU and over-LDS groups have none."""
+    twins = {}
+    for group in mxfp8_groups:
+        key = (tuple(group["MatrixInstruction"].values), group["DepthU"].values[0],
+               group["MatrixInstruction"].metadata["LSU"],
+               group["PrefetchLocalRead"].values[0] if "PrefetchLocalRead" in group else None)
+        twins.setdefault(key, []).append(_pinned_pgr(group))
+    assert any(3 in pgrs for pgrs in twins.values())
+    for (mi, depthu, lsu, plr), pgrs in twins.items():
+        meta_mt = next(g for g in mxfp8_groups if tuple(g["MatrixInstruction"].values) == mi)["MatrixInstruction"].metadata["MT"]
+        if 2 in pgrs:
+            assert 3 not in pgrs
+            continue
+        multi_du = max(meta_mt) > depthu * mi[2] // 256
+        fits = 3 * sum(meta_mt) * depthu <= 160 * 1024
+        assert (3 in pgrs) == (not multi_du and fits)
+        if 3 in pgrs:
+            assert pgrs == [None, 3]
+
+
+@pytest.mark.cg_components
+def test_pgr3_groups_pin_one_value(mxfp8_groups: list) -> None:
+    """A PrefetchGlobalRead pin is one value per group, so Ductile has no list to expand."""
+    for group in mxfp8_groups:
+        if "PrefetchGlobalRead" in group:
+            assert len(group["PrefetchGlobalRead"].values) == 1
+
+
+@pytest.mark.cg_components
+def test_mxfp4_groups_have_no_pgr3_group(tmp_path: Path) -> None:
+    """TL accepts PrefetchGlobalRead 3 for MXFP8 only."""
+    groups = _mx_subtile_groups(tmp_path, "F4", (4096, 4096, 1, 8192))
+    assert groups
+    assert all(_pinned_pgr(g) != 3 for g in groups)

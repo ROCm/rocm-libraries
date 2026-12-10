@@ -61,3 +61,13 @@ def test_prefetch_local_read_pins_are_single_values(probe_result) -> None:
     pins = [g["PrefetchLocalRead"] for g in groups if "PrefetchLocalRead" in g]
     assert pins
     assert all(isinstance(p, int) for p in pins)
+
+
+@pytest.mark.cg_components
+def test_prefetch_global_read_pins_are_single_values(probe_result) -> None:
+    """A pinned PrefetchGlobalRead is one value per group, and PrefetchGlobalRead 3 is searched."""
+    job = yaml.safe_load(Path(json.loads(probe_result.stdout.splitlines()[0])["job"]).read_text())
+    groups = next(item["Groups"][0] for item in job["BenchmarkProblems"][0][1]["ForkParameters"] if "Groups" in item)
+    pins = [g["PrefetchGlobalRead"] for g in groups if "PrefetchGlobalRead" in g]
+    assert all(isinstance(p, int) for p in pins)
+    assert 3 in pins

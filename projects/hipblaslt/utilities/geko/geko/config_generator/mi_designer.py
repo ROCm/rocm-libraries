@@ -35,6 +35,9 @@ F8_DATA_TYPES = ("F8", "F8N", "F8B8", "B8F8")
 
 # K covered by one HostPreSwizzle scale swizzle tile, TL's dual-period scale period.
 MX_SCALE_SWIZZLE_K = 256
+# PrefetchGlobalRead 3 keeps three LDS buffers; gfx950 has 160 KiB of LDS.
+PGR3_LDS_BUFFERS = 3
+LDS_BYTES = 160 * 1024
 
 
 @dataclass(frozen=True)
@@ -534,6 +537,27 @@ class MIDesign:
             and data_depthu < depthu
             and max(mfma_cand.MT0, mfma_cand.MT1) > data_depthu)
 
+  def _is_mxfp8_tn_gfx950(self) -> bool:
+    """Whether the problem is gfx950 MXFP8 TN, the only kind TL's deep PrefetchLocalRead and PrefetchGlobalRead 3 accept."""
+    return (self._mx_enabled
+            and self.config["ARCH"] == "gfx950"
+            and self._gt.data_type in F8_DATA_TYPES
+            and self._gt.transA == "T" and self._gt.transB == "N")
+
+  def _has_pgr3_group(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> bool:
+    """Whether this MI group also gets a PrefetchGlobalRead 3 group.
+
+    TL reads global data three DepthU ahead (PrefetchGlobalRead 3, Solution.py subtilePgr3Refusal) only for
+    gfx950 MXFP8 TN subtile kernels with a single DepthU per K iteration and no dual-period schedule. It keeps
+    three LDS buffers, so a group whose three buffers of A and B data alone exceed the LDS can never fit. The
+    scales and padding only add to the bytes, which keeps this bound below TL's own check.
+    """
+    return (self._subtile_enabled
+            and self._is_mxfp8_tn_gfx950()
+            and not dual_period
+            and not self._is_multi_du(mfma_cand, depthu, dual_period)
+            and PGR3_LDS_BUFFERS * (mfma_cand.MT0 + mfma_cand.MT1) * depthu <= LDS_BYTES)
+
   def _deep_plr_values(self, mfma_cand: MFMACandidate, depthu: int, dual_period: bool) -> Optional[List[int]]:
     """PrefetchLocalRead values this MI group keeps, or None to keep the global fork.
 
@@ -545,11 +569,8 @@ class MIDesign:
     if not self._subtile_enabled:
       return None
     mfma = mfma_cand.mfma
-    supported = (self._mx_enabled
-                 and self.config["ARCH"] == "gfx950"
-                 and self._gt.data_type in F8_DATA_TYPES
-                 and self._gt.transA == "T" and self._gt.transB == "N")
-    if not supported or dual_period or self._is_multi_du(mfma_cand, depthu, dual_period):
+    if (not self._is_mxfp8_tn_gfx950() or dual_period
+        or self._is_multi_du(mfma_cand, depthu, dual_period)):
       return [1]
     if depthu // (mfma.K * mfma_cand.LSU) < 3:
       return [1, 2]
@@ -689,10 +710,14 @@ class MIDesign:
 
         # One group per pinned PrefetchLocalRead value: Ductile expands a list-valued group entry into
         # several group entries, which would no longer match the one cost weight per group.
-        pinned = [(depthu, pin_pgr, plr)
-                  for depthu, pin_pgr in depthu_to_emit
-                  for plr in (self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None) or [None]]
-        for depthu, pin_pgr, plr_value in pinned:
+        # Likewise PrefetchGlobalRead 3 is a group of its own next to the one that keeps the global PGR values.
+        pinned = []
+        for depthu, pin_pgr in depthu_to_emit:
+            plr_pins = (self._deep_plr_values(mfma_cand, depthu, pin_pgr) if depthu is not None else None) or [None]
+            pinned += [(depthu, pin_pgr, plr, False) for plr in plr_pins]
+            if depthu is not None and self._has_pgr3_group(mfma_cand, depthu, pin_pgr):
+                pinned += [(depthu, pin_pgr, plr, True) for plr in plr_pins]
+        for depthu, pin_pgr, plr_value, pgr3 in pinned:
             plr_values = None if plr_value is None else [plr_value]
             mfma_dict = dict(base_mfma_dict)  # Copy base dict
 
@@ -701,6 +726,8 @@ class MIDesign:
             # A group key replaces the global fork parameter of the same name, so the other groups keep the global PGR values.
             if pin_pgr:
                 mfma_dict["PrefetchGlobalRead"] = [2]
+            if pgr3:
+                mfma_dict["PrefetchGlobalRead"] = [3]
             if plr_values is not None:
                 mfma_dict["PrefetchLocalRead"] = plr_values
 
@@ -713,6 +740,8 @@ class MIDesign:
                 log_output += f"#   DepthU: [{depthu}]\n"
             if pin_pgr:
                 log_output += "#   PrefetchGlobalRead: [2]\n"
+            if pgr3:
+                log_output += "#   PrefetchGlobalRead: [3]\n"
             if plr_values is not None:
                 log_output += f"#   PrefetchLocalRead: {plr_values}\n"
 
@@ -729,6 +758,8 @@ class MIDesign:
                     meta["DepthU"] = depthu
                 if pin_pgr:
                     meta["PrefetchGlobalRead"] = 2
+                if pgr3:
+                    meta["PrefetchGlobalRead"] = 3
                 if plr_values is not None:
                     meta["PrefetchLocalRead"] = plr_values
                 metadata.append(meta)
