@@ -8072,6 +8072,8 @@ def _sdpa_bwd_tables(arch: str) -> dict | None:
 
 
 GFX1250_BWD_FP16_TRANSPOSE_POLICY = 20
+GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY = 61
+GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY = 62
 GFX1250_BWD_D64_DQ_TDM_POLICY = 21
 GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY = 22
 GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY = 23
@@ -9108,6 +9110,39 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                     ),
                 )
             )
+    if kind == "dq":
+        base = next(
+            row
+            for row in instances
+            if row.dtype == "f16"
+            and row.knobs["head_dim"] == 128
+            and row.knobs["floor"] == "g1"
+            and not any(row.knobs[k] for k in ("causal", "has_bias", "has_dropout"))
+        )
+        instances.append(
+            replace(
+                base,
+                priority=base.priority + 1,
+                knobs=base.knobs | dict(
+                    block_n=32,
+                    gfx1250_long_causal_bshd=GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY,
+                ),
+            )
+        )
+        ring = next(
+            row
+            for row in instances
+            if row.knobs.get("gfx1250_long_causal_bshd") == GFX1250_BWD_D128_TDM_RING_POLICY
+            and row.knobs["causal"] == 0
+        )
+        instances.append(
+            replace(
+                ring,
+                knobs=ring.knobs | {
+                    "gfx1250_long_causal_bshd": GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY
+                },
+            )
+        )
     return instances
 
 

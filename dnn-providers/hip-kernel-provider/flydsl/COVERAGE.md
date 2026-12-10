@@ -2923,7 +2923,7 @@ Forward acceptance alone is not a training support claim. A training case
 requires a backward plan for the same dtype, dimensions, head mapping, bias,
 mask, and saved forward state.
 
-The concrete split catalog has 36 prep, 302 dK/dV and 282 dQ rows. Its
+The concrete split catalog has 36 prep, 302 dK/dV and 284 dQ rows. Its
 base padded ladder serves widths through 256 and resumes at widths above 384
 through 512, subject to layout and feature checks. The 512 bucket has no
 bias or dropout; widths 257–384 are not a complete split plan. The

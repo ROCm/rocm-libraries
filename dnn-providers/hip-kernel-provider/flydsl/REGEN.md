@@ -953,6 +953,15 @@ D128 FP16 plain/causal (policy 20), and D64/D128 BF16 plain (policy 35)
 dK/dV and dQ kernels use the LLVM IR dumped by FlyDSL as input to pinned
 AMD clang. Their dQ kernels load K/V after the LDS reuse barrier to
 preserve the qualified schedules.
+For packed batch-one unmasked D128 MHA at S8192–81920, the producer reuses
+policy 20 (FP16) or 35 (BF16); dQ uses policy 61's N32 tile for FP16 and
+policy 62's ring tile for BF16. Explicit top-left BF16 D128 square GQA at S8192–32768 and B1–4
+can select the existing policy-1 producer and dQ. These routes preserve
+the ABI and workspace and require baked `1/sqrt(128)` scale and packed
+FP32 Stats. Nonpacked, rectangular and windowed cases keep existing routing.
+Policy 8 also serves explicit top-left packed BF16 D256 square GQA at
+S511–8192 and B1–64, with two to eight shared K/V heads, GQA ratio at most
+16, baked scale 1/16, and packed FP32 Stats. Its ABI and workspace are unchanged.
 The BF16 D256 policy-36 and BF16 D128 policy-37/38/39 producers also use
 pinned device codegen; none changes the incumbent dQ object.
 The manifest records the device compiler, linker and device-library

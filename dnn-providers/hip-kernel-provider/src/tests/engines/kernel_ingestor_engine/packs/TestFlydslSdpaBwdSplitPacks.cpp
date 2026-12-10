@@ -301,7 +301,7 @@ const SplitContent GFX942_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX1250_CONTENT{
-    {{{"prep", 36, 12, 12, 12}, {"dkdv", 302, 120, 96, 86}, {"dq", 282, 106, 91, 85}}},
+    {{{"prep", 36, 12, 12, 12}, {"dkdv", 302, 120, 96, 86}, {"dq", 284, 107, 92, 85}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
@@ -979,7 +979,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         }
         if(concrete)
         {
-            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 74U : 46U);
+            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 74U : 48U);
         }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);

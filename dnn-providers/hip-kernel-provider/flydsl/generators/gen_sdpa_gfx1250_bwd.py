@@ -41,6 +41,7 @@ from ._instances import (
     GFX1250_BWD_D128_NARROW_DKDV_POLICY,
     GFX1250_BWD_D128_Q64_DKDV_POLICY,
     GFX1250_BWD_D128_TDM_RING_POLICY,
+    GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY,
     GFX1250_BWD_D192_MIXED_DQ_POLICY,
     GFX1250_BWD_D256_DKDV_Q16_POLICY,
     GFX1250_BWD_D256_DQ_WIDE_POLICY,
@@ -571,7 +572,10 @@ def _launcher(
 
     from kernels.attention_bwd_gfx1250 import fmha_bwd_dkdv_gfx1250, fmha_bwd_dq_gfx1250
 
-    ring_tdm = policy == GFX1250_BWD_D128_TDM_RING_POLICY
+    ring_tdm = policy in (
+        GFX1250_BWD_D128_TDM_RING_POLICY,
+        GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY,
+    )
     relay = ring_tdm or policy in (
         13, 15, 17, 18, GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
         GFX1250_BWD_FP16_D64_RELAY_POLICY,
@@ -964,6 +968,7 @@ def _compile(
                 GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
                 GFX1250_BWD_D128_DQ_TDM_POLICY,
                 GFX1250_BWD_D128_TDM_RING_POLICY,
+                GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY,
                 GFX1250_BWD_D128_NARROW_DKDV_POLICY,
                 GFX1250_BWD_D128_HEAD_PACKED_POLICY,
                 GFX1250_BWD_D128_HEAD_PACKED8_POLICY,

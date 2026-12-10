@@ -1379,6 +1379,29 @@ TEST(TestFlydslSdpaBwdSplitKernel, WideD256SchedulesRequireTheMeasuredPackedCont
     })));
     producer.metadata["gfx1250_long_causal_bshd"] = int64_t{8};
     EXPECT_FALSE(matchesProducer(bottomRight));
+
+    auto explicitGqa = grouped;
+    explicitGqa.batch = 4;
+    explicitGqa.heads = 20;
+    explicitGqa.kvHeads = 4;
+    explicitGqa.seqQ = explicitGqa.seqKv = 1025;
+    explicitGqa = explicitGqa.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.causalMask = false;
+        graph.attributes.rightBound = 0;
+    });
+    EXPECT_TRUE(matchesProducer(explicitGqa));
+    EXPECT_FALSE(matchesProducer(explicitGqa.withEdit(
+        [](SdpaBwdGraph& graph) { graph.attributes.leftBound = 512; })));
+    EXPECT_FALSE(matchesProducer(explicitGqa.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    })));
+    EXPECT_FALSE(matchesProducer(explicitGqa.withEdit([](SdpaBwdGraph& graph) {
+        auto& dk = graph.tensor("dk");
+        dk.strides = denseStrides(dk.dims);
+    })));
+    auto explicitRectangle = explicitGqa;
+    explicitRectangle.seqKv = 2048;
+    EXPECT_FALSE(matchesProducer(explicitRectangle));
 }
 
 TEST(TestFlydslSdpaBwdSplitKernel, Fp32WmmaRejectsUnqualifiedShapesAndStatsLayout)
@@ -2144,6 +2167,80 @@ TEST(TestFlydslSdpaBwdSplitKernel, Bf16PlainTransposeKeepsUnqualifiedLayoutsOnFa
                 EXPECT_EQ(matchesKernel(pack, fixture.context(), kernel, *bound), spec == &packed);
             }
         }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, ExpandedD128LongSquareKeepsNonpackedGraphsOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packLayout = [](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 128, 128, h * 128, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+    };
+    auto mha = dimsSpec(1, 10, 24577, 24577, 128);
+    mha.dtype = DataType::BFLOAT16;
+    auto gqa = dimsSpec(2, 16, 8193, 8193, 128);
+    gqa.dtype = DataType::BFLOAT16;
+    gqa.kvHeads = 2;
+    const auto matched
+        = [&](const SdpaBwdSpec& spec, Slot slot, const KernelDefinition& kernel) {
+              const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+              const auto& symbols = splitSymbols(slot);
+              const auto bound = matchesGraph(symbols, fixture.context());
+              return bound && matchesKernel(symbols, fixture.context(), kernel, *bound);
+          };
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto row = plainRow(128);
+        row.dtype = "bf16";
+        row.blockQ = 32;
+        row.blockKv = 64;
+        row.blockThreads = slot == Slot::DQ ? 128 : 256;
+        auto plain = makeRow(slot, row);
+        plain.metadata["gfx1250_long_causal_bshd"] = int64_t{slot == Slot::DQ ? 62 : 35};
+        plain.metadata["block_m"] = int64_t{64};
+        plain.metadata["block_n"] = int64_t{32};
+        if(slot == Slot::DQ)
+        {
+            auto halfMha = mha;
+            halfMha.dtype = DataType::HALF;
+            auto halfRow = row;
+            halfRow.dtype = "f16";
+            halfRow.blockThreads = 256;
+            halfRow.padded = 1;
+            auto halfDq = makeRow(slot, halfRow);
+            halfDq.metadata["gfx1250_long_causal_bshd"] = int64_t{61};
+            halfDq.metadata["block_m"] = int64_t{64};
+            halfDq.metadata["block_n"] = int64_t{32};
+            halfDq.metadata["floor"] = std::string("g1");
+            EXPECT_TRUE(matched(halfMha.withEdit(packLayout), slot, halfDq));
+        }
+        EXPECT_TRUE(matched(mha.withEdit(packLayout), slot, plain));
+        EXPECT_FALSE(matched(mha, slot, plain));
+        auto shortMha = mha;
+        shortMha.seqQ = shortMha.seqKv = 8191;
+        EXPECT_FALSE(matched(shortMha.withEdit(packLayout), slot, plain));
+
+        row.blockThreads = 256;
+        row.causal = 1;
+        auto causal = makeRow(slot, row);
+        causal.metadata["gfx1250_long_causal_bshd"] = int64_t{1};
+        const auto explicitMask = gqa.withEdit(packLayout).withEdit(
+            [](SdpaBwdGraph& graph) { graph.attributes.rightBound = 0; });
+        EXPECT_TRUE(matched(explicitMask, slot, causal));
+        EXPECT_FALSE(matched(explicitMask.withEdit(
+                                 [](SdpaBwdGraph& graph) { graph.attributes.leftBound = 512; }),
+                             slot,
+                             causal));
     }
 }
 

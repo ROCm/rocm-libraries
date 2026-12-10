@@ -1484,6 +1484,8 @@ constexpr int64_t D128_TDM_RING_POLICY = 56;
 constexpr int64_t D192_MIXED_DQ_POLICY = 57;
 constexpr int64_t FP16_D128_RING_POLICY = 58;
 constexpr int64_t FP16_D128_LOW_VGPR_RING_POLICY = 59;
+constexpr int64_t LONG_PLAIN_D128_DQ_POLICY = 61;
+constexpr int64_t LONG_PLAIN_D128_RING_POLICY = 62;
 
 bool isFp16D256MqaSplitPolicy(int64_t policy)
 {
@@ -2097,6 +2099,69 @@ bool matchesPackedBshdBackward(const MatchContext& context,
     return matchesPackedBackward(context, facts, a, dtype, false);
 }
 
+bool matchesExpandedD128Square(const MatchContext& context, const GraphFacts& facts, bool causal)
+{
+    const auto kvHeads = facts.numKvHeads;
+    const auto seq = facts.seqLenQ;
+    if(context.graph.nodeCount() != 1
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || (facts.dtype != "bf16" && (causal || facts.dtype != "f16"))
+       || facts.graphClass != (causal ? CLASS_CAUSAL : CLASS_PLAIN) || facts.headDimQk != 128
+       || facts.headDimV != 128 || facts.dropout || facts.dbias || facts.numVHeads != kvHeads
+       || facts.numHeads < 2 || facts.numHeads > 64 || seq != facts.seqLenKv || seq < 8192
+       || seq > (causal ? 32768 : 81920))
+    {
+        return false;
+    }
+    if(causal ? (facts.batch > 4 || kvHeads <= 0 || kvHeads > 8 || facts.numHeads <= kvHeads
+                 || facts.numHeads / kvHeads > 16)
+              : (facts.batch != 1 || facts.numHeads != kvHeads))
+    {
+        return false;
+    }
+    const auto& a
+        = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    return !a.padding_mask() && !a.seq_len_q_tensor_uid().has_value()
+           && !a.seq_len_kv_tensor_uid().has_value() && !a.alibi_mask()
+           && !a.attn_mask_tensor_uid().has_value() && !a.scale_tensor_uid().has_value()
+           && !a.causal_mask() && !a.causal_mask_bottom_right()
+           && a.diagonal_alignment() == data_objects::DiagonalAlignment::TOP_LEFT
+           && a.left_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW
+           && a.right_bound().value_or(bwd::NO_WINDOW) == (causal ? 0 : bwd::NO_WINDOW)
+           && a.attn_scale_value().value_or(1.0F) == 0.08838834764831843F
+           && matchesPackedBshdBackward(context,
+                                        facts,
+                                        a,
+                                        facts.dtype == "bf16" ? data_objects::DataType::BFLOAT16
+                                                             : data_objects::DataType::HALF);
+}
+
+bool matchesExplicitCausalD256Gqa(const MatchContext& context, const GraphFacts& facts)
+{
+    const auto kvHeads = facts.numKvHeads;
+    if(context.graph.nodeCount() != 1
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.headDimQk != 256
+       || facts.headDimV != 256 || facts.dropout || facts.dbias || facts.batch > 64
+       || kvHeads < 2 || kvHeads > 8 || facts.numVHeads != kvHeads || facts.numHeads <= kvHeads
+       || facts.numHeads > 64 || facts.numHeads / kvHeads > 16
+       || facts.seqLenQ != facts.seqLenKv || facts.seqLenQ < 511 || facts.seqLenQ > 8192)
+    {
+        return false;
+    }
+    const auto& a
+        = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
+    return !a.padding_mask() && !a.seq_len_q_tensor_uid().has_value()
+           && !a.seq_len_kv_tensor_uid().has_value() && !a.alibi_mask()
+           && !a.attn_mask_tensor_uid().has_value() && !a.scale_tensor_uid().has_value()
+           && !a.causal_mask() && !a.causal_mask_bottom_right()
+           && a.diagonal_alignment() == data_objects::DiagonalAlignment::TOP_LEFT
+           && a.left_bound().value_or(bwd::NO_WINDOW) == bwd::NO_WINDOW
+           && a.right_bound().value_or(bwd::NO_WINDOW) == 0
+           && a.attn_scale_value().value_or(1.0F) == 0.0625F
+           && matchesPackedBshdBackward(context, facts, a, data_objects::DataType::BFLOAT16);
+}
+
 bool matchesBf16PlainTranspose(const MatchContext& context, const GraphFacts& facts)
 {
     const auto width = facts.headDimQk;
@@ -2686,7 +2751,8 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case 1:
             if(SLOT == Slot::PREP
                || !(matchesLongCausalBshd(context, *facts)
-                    || matchesD128CausalTranspose(context, *facts, SLOT)))
+                    || matchesD128CausalTranspose(context, *facts, SLOT)
+                    || matchesExpandedD128Square(context, *facts, true)))
             {
                 return false;
             }
@@ -2844,7 +2910,9 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                       : (*policy == 19 ? D256Schedule::WideProducer : D256Schedule::NarrowProducer);
             if(SLOT != Slot::DKDV || row->tile != 256 || row->padded != 0 || row->blockQ != 32
                || row->blockKv != 16 || blockThreadsOf(SLOT, *row) != 128
-               || !matchesQualifiedD256(context, *facts, schedule))
+               || !(matchesQualifiedD256(context, *facts, schedule)
+                    || (schedule == D256Schedule::NarrowProducer
+                        && matchesExplicitCausalD256Gqa(context, *facts))))
             {
                 return false;
             }
@@ -2957,7 +3025,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         }
         case FP16_TRANSPOSE_POLICY:
             if(SLOT == Slot::PREP || row->tile != 128 || row->padded != 0
-               || blockThreadsOf(SLOT, *row) != 256 || !matchesFp16Transpose(context, *facts)
+               || blockThreadsOf(SLOT, *row) != 256
+               || !(matchesFp16Transpose(context, *facts)
+                    || (SLOT == Slot::DKDV && row->causal == 0
+                        && matchesExpandedD128Square(context, *facts, false)))
                || (SLOT == Slot::DKDV
                        ? row->blockQ != 32 || row->blockKv != 64
                        : row->blockM != 64
@@ -3039,7 +3110,9 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             break;
         case BF16_PLAIN_TRANSPOSE_POLICY:
             if((SLOT != Slot::DKDV && SLOT != Slot::DQ) || row->tile != facts->headDimQk
-               || row->padded != 0 || !matchesBf16PlainTranspose(context, *facts))
+               || row->padded != 0
+               || !(matchesBf16PlainTranspose(context, *facts)
+                    || (SLOT == Slot::DKDV && matchesExpandedD128Square(context, *facts, false))))
             {
                 return false;
             }
@@ -3048,6 +3121,25 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                   : (row->blockM != (row->tile == 64 ? 128 : 64)
                                      || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
                                      || blockThreadsOf(SLOT, *row) != 256))
+            {
+                return false;
+            }
+            break;
+        case LONG_PLAIN_D128_DQ_POLICY:
+            if(SLOT != Slot::DQ || row->tile != 128 || row->padded != 1 || row->blockM != 64
+               || facts->dtype != "f16"
+               || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
+               || blockThreadsOf(SLOT, *row) != 256
+               || !matchesExpandedD128Square(context, *facts, false))
+            {
+                return false;
+            }
+            break;
+        case LONG_PLAIN_D128_RING_POLICY:
+            if(SLOT != Slot::DQ || row->tile != 128 || row->padded != 0 || row->blockM != 64
+               || facts->dtype != "bf16" || blockThreadsOf(SLOT, *row) != 128
+               || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
+               || !matchesExpandedD128Square(context, *facts, false))
             {
                 return false;
             }
