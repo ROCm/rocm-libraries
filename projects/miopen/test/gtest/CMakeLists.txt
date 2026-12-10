@@ -381,15 +381,17 @@ endif()
 
 # Registers one forwarding parity entry. MODE is BUILD for the build tree or INSTALL for the
 # packaged test list; the two differ only inside the branches below.
-function(miopen_forwarding_parity_entry MODE TEST_NAME ENTRY_NAME LABELS)
-  # Shard variables pinned: a sharded CI run exports them, and a replay honouring them would
-  # compare only one shard's slice of the shim surface.
-  set(PARITY_ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0")
+function(miopen_forwarding_parity_entry MODE TEST_NAME ENTRY_NAME LABELS FILTER)
+  # Do not pin GTEST_TOTAL_SHARDS/GTEST_SHARD_INDEX: sharded CI jobs export them so each shard
+  # replays and compares its own disjoint slice of the shim surface (1x total work across shards).
+  # SKIP_RETURN_CODE 77 lets an excess shard exit cleanly when a small filter has fewer tests
+  # than GTEST_TOTAL_SHARDS while still failing if the filter matches 0 tests overall.
+  set(PARITY_ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1")
   if(MODE STREQUAL "BUILD")
     add_test(NAME ${ENTRY_NAME}
       COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/script/run_forwarding_parity.py
         --gtest $<TARGET_FILE:${TEST_NAME}>
-        --filter ${MIOPEN_FORWARDING_PARITY_FILTER}
+        --filter ${FILTER}
         --output-dir ${PROJECT_BINARY_DIR}/test_results
         --lib-dir $<TARGET_FILE_DIR:MIOpen>
         --known-divergences ${CMAKE_CURRENT_SOURCE_DIR}/known_forwarding_divergences.txt
@@ -401,14 +403,15 @@ function(miopen_forwarding_parity_entry MODE TEST_NAME ENTRY_NAME LABELS)
       LABELS "${LABELS}"
       TIMEOUT ${MIOPEN_FORWARDING_PARITY_TIMEOUT}
       ENVIRONMENT "${PARITY_ENVIRONMENT}"
+      SKIP_RETURN_CODE 77
     )
   elseif(MODE STREQUAL "INSTALL")
     # No --output-dir, --lib-dir or --known-divergences: the script's defaults fit the
     # installed layout. A bare interpreter name: the configure machine's path may not exist
     # where the package is tested.
     file(APPEND "${INSTALL_TEST_FILE}"
-"add_test(${ENTRY_NAME} ${MIOPEN_INSTALLED_TEST_PYTHON} \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_forwarding_parity.py\" \"--gtest\" \"../${TEST_NAME}${CMAKE_EXECUTABLE_SUFFIX}\" \"--filter\" \"${MIOPEN_FORWARDING_PARITY_FILTER}\")
-set_tests_properties(${ENTRY_NAME} PROPERTIES RUN_SERIAL TRUE TIMEOUT ${MIOPEN_FORWARDING_PARITY_TIMEOUT} LABELS \"${LABELS}\" ENVIRONMENT \"${PARITY_ENVIRONMENT}\")
+"add_test(${ENTRY_NAME} ${MIOPEN_INSTALLED_TEST_PYTHON} \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_forwarding_parity.py\" \"--gtest\" \"../${TEST_NAME}${CMAKE_EXECUTABLE_SUFFIX}\" \"--filter\" \"${FILTER}\")
+set_tests_properties(${ENTRY_NAME} PROPERTIES RUN_SERIAL TRUE TIMEOUT ${MIOPEN_FORWARDING_PARITY_TIMEOUT} LABELS \"${LABELS}\" ENVIRONMENT \"${PARITY_ENVIRONMENT}\" SKIP_RETURN_CODE 77)
 
 ")
   else()
@@ -418,32 +421,58 @@ endfunction()
 
 # A bare entry plus one per ex_gpu_* label, because no single entry survives both forms of
 # the runner's architecture filter (`-L ^ex_gpu_<arch>$` and `-LE ex_gpu`). `forwarding_parity`
-# goes on the bare entry only, so selecting by it replays the shim surface once.
+# goes on the bare full entry only, so selecting by it replays the whole shim surface once.
+#
+# In combined builds, quick parity uses its own `quick`-only entry when
+# MIOPEN_FORWARDING_PARITY_QUICK_FILTER is set, while standard/comprehensive/full share the
+# single full `*HipdnnShim*` entry so standard never launches two parity pairs per shard and
+# new HipdnnShim tests always land in standard automatically. Discrete per-file binaries may
+# contain no `Quick/` tests and only register the full entry.
 function(miopen_forwarding_parity_entries MODE TEST_NAME)
   miopen_forwarding_parity_entry(${MODE} ${TEST_NAME}
-    "${TEST_NAME}_forwarding_parity" "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}")
+    "${TEST_NAME}_forwarding_parity"
+    "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_FILTER}")
   foreach(PARITY_GPU_LABEL ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
     miopen_forwarding_parity_entry(${MODE} ${TEST_NAME}
       "${TEST_NAME}_forwarding_parity_${PARITY_GPU_LABEL}"
-      "${MIOPEN_FORWARDING_PARITY_TIER_LABELS};${PARITY_GPU_LABEL}")
+      "${MIOPEN_FORWARDING_PARITY_TIER_LABELS};${PARITY_GPU_LABEL}"
+      "${MIOPEN_FORWARDING_PARITY_FILTER}")
   endforeach()
+
+  if(NOT MIOPEN_TEST_DISCRETE AND MIOPEN_FORWARDING_PARITY_QUICK_FILTER)
+    miopen_forwarding_parity_entry(${MODE} ${TEST_NAME}
+      "${TEST_NAME}_forwarding_parity_quick"
+      "${MIOPEN_FORWARDING_PARITY_QUICK_TIER_LABELS}"
+      "${MIOPEN_FORWARDING_PARITY_QUICK_FILTER}")
+    foreach(PARITY_GPU_LABEL ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
+      miopen_forwarding_parity_entry(${MODE} ${TEST_NAME}
+        "${TEST_NAME}_forwarding_parity_quick_${PARITY_GPU_LABEL}"
+        "${MIOPEN_FORWARDING_PARITY_QUICK_TIER_LABELS};${PARITY_GPU_LABEL}"
+        "${MIOPEN_FORWARDING_PARITY_QUICK_FILTER}")
+    endforeach()
+  endif()
 endfunction()
 
-# Same split as the parity entries, for checks that need no GPU. On an architecture that
-# test_categories.yaml declares, the runner selects `-L ^<tier>$ -L ^ex_gpu_<arch>$`, which a
-# tier-only entry does not match; elsewhere it selects `-LE ex_gpu`, which only the bare entry
-# matches. The bare entry also keeps the name other tooling selects by.
+# Same bare + per-arch split as the parity entries, for fast wrapper checks that run in every
+# tier (`quick;standard;comprehensive;full`). Wrapped in run_on_first_shard.py with
+# SKIP_RETURN_CODE 77 so sharded CI jobs run each check once per architecture (on shard 0)
+# instead of repeating it on every shard.
 function(miopen_add_wrapper_check NAME)
   cmake_parse_arguments(CHECK "" "" "COMMAND;ENVIRONMENT;ENVIRONMENT_MODIFICATION;PROPERTIES" ${ARGN})
   foreach(CHECK_GPU_LABEL "" ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
     set(CHECK_ENTRY_NAME ${NAME})
-    set(CHECK_LABELS ${MIOPEN_FORWARDING_PARITY_TIER_LABELS})
+    set(CHECK_LABELS ${MIOPEN_WRAPPER_CHECK_TIER_LABELS})
     if(CHECK_GPU_LABEL)
       string(APPEND CHECK_ENTRY_NAME "_${CHECK_GPU_LABEL}")
       list(APPEND CHECK_LABELS ${CHECK_GPU_LABEL})
     endif()
-    add_test(NAME ${CHECK_ENTRY_NAME} COMMAND ${CHECK_COMMAND})
-    set_tests_properties(${CHECK_ENTRY_NAME} PROPERTIES LABELS "${CHECK_LABELS}" TIMEOUT 300)
+    add_test(NAME ${CHECK_ENTRY_NAME}
+      COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/script/run_on_first_shard.py -- ${CHECK_COMMAND})
+    set_tests_properties(${CHECK_ENTRY_NAME} PROPERTIES
+      LABELS "${CHECK_LABELS}"
+      TIMEOUT 300
+      SKIP_RETURN_CODE 77)
     if(CHECK_ENVIRONMENT)
       set_tests_properties(${CHECK_ENTRY_NAME} PROPERTIES ENVIRONMENT "${CHECK_ENVIRONMENT}")
     endif()
@@ -467,14 +496,14 @@ function(miopen_append_installed_wrapper_check NAME COMMAND_TEXT EXTRA_PROPERTIE
   endif()
   foreach(CHECK_GPU_LABEL "" ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
     set(CHECK_ENTRY_NAME ${NAME})
-    set(CHECK_LABELS ${MIOPEN_FORWARDING_PARITY_TIER_LABELS})
+    set(CHECK_LABELS ${MIOPEN_WRAPPER_CHECK_TIER_LABELS})
     if(CHECK_GPU_LABEL)
       string(APPEND CHECK_ENTRY_NAME "_${CHECK_GPU_LABEL}")
       list(APPEND CHECK_LABELS ${CHECK_GPU_LABEL})
     endif()
     file(APPEND "${INSTALL_TEST_FILE}"
-"add_test(${CHECK_ENTRY_NAME} ${CHECK_PROGRAM} ${COMMAND_TEXT})
-set_tests_properties(${CHECK_ENTRY_NAME} PROPERTIES TIMEOUT 300 LABELS \"${CHECK_LABELS}\"${EXTRA_PROPERTIES})
+"add_test(${CHECK_ENTRY_NAME} ${MIOPEN_INSTALLED_TEST_PYTHON} \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_on_first_shard.py\" \"--\" ${CHECK_PROGRAM} ${COMMAND_TEXT})
+set_tests_properties(${CHECK_ENTRY_NAME} PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 LABELS \"${CHECK_LABELS}\"${EXTRA_PROPERTIES})
 
 ")
   endforeach()
@@ -499,14 +528,22 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   set(MIOPEN_WRAPPER_TESTS_SUBDIR miopen_wrapper_tests)
 
   set(MIOPEN_FORWARDING_PARITY_FILTER "*HipdnnShim*" CACHE STRING
-    "gtest filter selecting the tests the forwarding parity harness replays")
+    "gtest filter selecting the full shim surface replayed in standard/comprehensive/full")
+  set(MIOPEN_FORWARDING_PARITY_QUICK_FILTER "Quick*/*HipdnnShim*" CACHE STRING
+    "gtest filter selecting the bounded shim subset replayed in quick (empty omits quick GPU parity)")
   set(MIOPEN_FORWARDING_PARITY_TIMEOUT 3600 CACHE STRING
     "Timeout in seconds for one forwarding parity entry: two replays and a comparison")
-  mark_as_advanced(MIOPEN_FORWARDING_PARITY_FILTER MIOPEN_FORWARDING_PARITY_TIMEOUT)
+  mark_as_advanced(
+    MIOPEN_FORWARDING_PARITY_FILTER
+    MIOPEN_FORWARDING_PARITY_QUICK_FILTER
+    MIOPEN_FORWARDING_PARITY_TIMEOUT)
 
-  # The tiers of TIER_ORDER in shared/ctest/parse_ctest_categories.py. Not ffm-quick/ffm-full,
-  # which run a fixed list of patterns on a tight time budget.
-  set(MIOPEN_FORWARDING_PARITY_TIER_LABELS "quick;standard;comprehensive;full")
+  # Host/reentry wrapper checks run in all four tiers of TIER_ORDER (not ffm-quick/ffm-full).
+  # GPU forwarding parity is decoupled so quick stays within its 5-minute budget while
+  # standard/comprehensive/full always replay the entire shim surface.
+  set(MIOPEN_WRAPPER_CHECK_TIER_LABELS "quick;standard;comprehensive;full")
+  set(MIOPEN_FORWARDING_PARITY_TIER_LABELS "standard;comprehensive;full")
+  set(MIOPEN_FORWARDING_PARITY_QUICK_TIER_LABELS "quick")
 
   set(MIOPEN_TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories.yaml")
   set(MIOPEN_TEST_CATEGORIES_PARSER "${ROCM_LIBRARIES_ROOT}/shared/ctest/parse_test_categories.py")
@@ -518,6 +555,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
     COMMAND ${Python3_EXECUTABLE} -m unittest -v
             test_compare_forwarding_runs
             test_run_forwarding_parity
+            test_run_on_first_shard
             test_forwarding_parity_gpu_labels
             test_check_wrapper_registration
             test_check_wrapper_abi
@@ -525,7 +563,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
             test_check_bare_link
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(test_forwarding_parity_scripts PROPERTIES
-    LABELS "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    LABELS "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
     TIMEOUT 300
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1"
     ENVIRONMENT_MODIFICATION
@@ -561,7 +599,6 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
       --lib-dir $<TARGET_FILE_DIR:MIOpen>
       --baseline ${PROJECT_SOURCE_DIR}/test/public_abi/public_symbols.baseline
       --compiler ${CMAKE_CXX_COMPILER}
-    PROPERTIES SKIP_RETURN_CODE 77
   )
 
   # A backend that hipDNN loads and then refuses. It has the real backend's file name, so it
@@ -719,7 +756,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   # (exit 77) where there is none.
   miopen_append_installed_wrapper_check(wrapper_bare_link_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_bare_link.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\""
-    " SKIP_RETURN_CODE 77")
+    "")
 endif()
 
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
@@ -759,6 +796,7 @@ if( NOT ENABLE_ASAN_PACKAGING )
           "${PROJECT_SOURCE_DIR}/script/miopen_wrapper_libs.py"
           "${PROJECT_SOURCE_DIR}/script/run_forwarding_parity.py"
           "${PROJECT_SOURCE_DIR}/script/compare_forwarding_runs.py"
+          "${PROJECT_SOURCE_DIR}/script/run_on_first_shard.py"
           "${PROJECT_SOURCE_DIR}/script/test_forwarding_failure_modes.py"
         DESTINATION ${MIOPEN_WRAPPER_TESTS_INSTALL_DIR}
         COMPONENT tests

@@ -19,6 +19,11 @@ test_categories:
     test_patterns:
       - "Quick*/*"
 
+    exclude:
+      # hipDNN shim surface: replayed by the forwarding_parity entries, kept out of
+      # every category suite on purpose (see test/gtest/README.md).
+      - "*HipdnnShim*"
+
     exclude_windows: [] # Placeholder to show per-platform exclude support
     exclude_linux: [] # Placeholder to show per-platform exclude support
 
@@ -36,7 +41,7 @@ test_categories:
     exclude:
       # Quick-only cases. The same two lines are in comprehensive and full.
       # hipDNN shim surface: replayed by the forwarding_parity entries, kept out of
-      # the tiers above quick on purpose (see test/gtest/README.md).
+      # every category suite on purpose (see test/gtest/README.md).
       - "*HipdnnShim*"
       - "Quick/GPU_UnitTestConvSolverHipImplicitGemmV4R1Fwd_BFP16.ConvHipImplicitGemmV4R1Fwd/0"
 

@@ -149,7 +149,8 @@ jobs:
           python3 projects/miopen/test/gtest/check_wrapper_registration.py \
             --labels "$labels" \
             --ctest-dir build \
-            --packaged build/test/gtest/install_CTestTestfile.cmake
+            --packaged build/test/gtest/install_CTestTestfile.cmake \
+            --test-categories projects/miopen/test/gtest/test_categories.yaml
 
   # The plugin has to bind to libMIOpen_private. The check is a ctest entry, so it only runs
   # in a configure that has the wrapper and the provider; the first job has no provider. The

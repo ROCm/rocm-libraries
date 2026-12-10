@@ -43,6 +43,9 @@ HARNESS = Path(__file__).resolve().parent / "run_forwarding_parity.py"
 
 FAKE_GTEST_TEMPLATE = """#!/usr/bin/env python3
 import json, os, pathlib, sys, time
+if "--gtest_list_tests" in sys.argv:
+    sys.stdout.write("GPU_HipdnnShimFake_FP32.\\n  Case0\\n  Case1\\n")
+    sys.exit(0)
 mode = os.environ.get("MIOPEN_HIPDNN_FORWARDING")
 pathlib.Path(__file__).with_name("env_%s.json" % mode).write_text(json.dumps({{
     "MIOPEN_HIPDNN_FORWARDING": mode,
@@ -50,6 +53,8 @@ pathlib.Path(__file__).with_name("env_%s.json" % mode).write_text(json.dumps({{
     "PATH": os.environ.get("PATH"),
     "MIOPEN_USER_DB_PATH": os.environ.get("MIOPEN_USER_DB_PATH"),
     "MIOPEN_CUSTOM_CACHE_DIR": os.environ.get("MIOPEN_CUSTOM_CACHE_DIR"),
+    "GTEST_TOTAL_SHARDS": os.environ.get("GTEST_TOTAL_SHARDS"),
+    "GTEST_SHARD_INDEX": os.environ.get("GTEST_SHARD_INDEX"),
 }}))
 if {announce}:
     sys.stderr.write(
@@ -375,6 +380,28 @@ class ParityRunnerTest(unittest.TestCase):
             str(self.tree / "lib" / "libMIOpen_private.so.1.0"), result.stdout
         )
 
+    def test_sharded_run_passes_shard_env_and_skips_empty_shard(self):
+        result = self.run_harness(
+            self.tree,
+            env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "1"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for mode in ("disabled", "enabled"):
+            recorded = json.loads((self.tree / f"env_{mode}.json").read_text())
+            self.assertEqual(recorded["GTEST_TOTAL_SHARDS"], "4")
+            self.assertEqual(recorded["GTEST_SHARD_INDEX"], "1")
+        # FAKE_GTEST lists 2 tests, so shard 2 of 4 has no assigned tests.
+        empty = self.run_harness(
+            self.tree,
+            env={"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "2"},
+        )
+        self.assertEqual(
+            empty.returncode,
+            run_forwarding_parity.SKIP_RETURN_CODE,
+            empty.stdout + empty.stderr,
+        )
+        self.assertIn("0 of 2 matching tests assigned to this shard", empty.stdout)
+
 
 # Drives the Windows layout in-process by naming the platform, so it is covered on Linux.
 # The stand-in binary is a shebang script, hence the same skip as above.
@@ -431,6 +458,127 @@ class WindowsLayoutTest(unittest.TestCase):
             self.assertEqual(
                 recorded["LD_LIBRARY_PATH"], os.environ.get("LD_LIBRARY_PATH")
             )
+
+
+class ShardHandlingTest(unittest.TestCase):
+    """Cross-platform unit tests for gtest sharding in run_forwarding_parity.py."""
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tree = Path(holder.name)
+        self.lib = self.tree / "lib"
+        self.lib.mkdir()
+        (self.lib / "libMIOpen.so.1.0").touch()
+        (self.lib / "libMIOpen_private.so.1.0").touch()
+        self.gtest = self.tree / "miopen_gtest"
+        self.gtest.touch()
+        self.compare = self.tree / "compare.py"
+        self.compare.touch()
+
+    def test_count_matching_enabled_tests_skips_disabled_and_comments(self):
+        listing = (
+            "Running main() from gtest_main.cc\n"
+            "Quick/GPU_HipdnnShimConvTranslation_FP32.\n"
+            "  MatchesCpuReference/Ncdhw  # GetParam() = Ncdhw\n"
+            "  DISABLED_SkippedCase\n"
+            "DISABLED_GPU_HipdnnShimSuite_FP32.\n"
+            "  NeverCounted\n"
+            "Quick/DISABLED_GPU_HipdnnShimParam_FP32.\n"
+            "  NeverCountedEither\n"
+            "GPU_HipdnnShimConvFwdApi_FP32.\n"
+            "  FindAndForwardMatchCpuReference\n"
+        )
+        self.assertEqual(run_forwarding_parity.count_matching_enabled_tests(listing), 2)
+
+    def _run_main_with_env(self, env_updates, list_stdout, list_rc=0):
+        argv = [
+            "--gtest",
+            str(self.gtest),
+            "--filter",
+            "*HipdnnShim*",
+            "--lib-dir",
+            str(self.lib),
+            "--compare",
+            str(self.compare),
+            "--output-dir",
+            str(self.tree / "out"),
+        ]
+        replay_calls = []
+        compare_calls = []
+
+        def fake_replay(cmd, mode, env):
+            replay_calls.append((cmd, mode, dict(env)))
+            return True
+
+        def fake_run(cmd, what, env=None):
+            compare_calls.append((cmd, what))
+            return True
+
+        list_result = mock.Mock(returncode=list_rc, stdout=list_stdout, stderr="")
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, env_updates, clear=False), mock.patch.object(
+            run_forwarding_parity.subprocess, "run", return_value=list_result
+        ) as probe_run, mock.patch.object(
+            run_forwarding_parity, "replay", side_effect=fake_replay
+        ), mock.patch.object(
+            run_forwarding_parity, "run", side_effect=fake_run
+        ), contextlib.redirect_stdout(
+            output
+        ):
+            code = run_forwarding_parity.main(argv, windows=False)
+        return code, output.getvalue(), probe_run, replay_calls, compare_calls
+
+    def test_sharded_run_forwards_shard_env_and_isolates_report_names(self):
+        listing = "GPU_HipdnnShim_FP32.\n" + "".join(f"  Case{i}\n" for i in range(6))
+        code, out, probe_run, replays, compares = self._run_main_with_env(
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "2"}, listing
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(probe_run.call_count, 1)
+        self.assertEqual(probe_run.call_args.kwargs["env"]["GTEST_TOTAL_SHARDS"], "1")
+        self.assertEqual(probe_run.call_args.kwargs["env"]["GTEST_SHARD_INDEX"], "0")
+        self.assertEqual(len(replays), 2)
+        for cmd, mode, env in replays:
+            self.assertEqual(env["GTEST_TOTAL_SHARDS"], "4")
+            self.assertEqual(env["GTEST_SHARD_INDEX"], "2")
+            self.assertTrue(env["MIOPEN_USER_DB_PATH"].endswith(f"{mode}_shard2_db"))
+            self.assertTrue(
+                any(
+                    str(a).endswith(f"miopen_gtest_shard2_forwarding_{mode}.xml")
+                    for a in cmd
+                )
+            )
+        self.assertEqual(len(compares), 1)
+
+    def test_empty_shard_with_matching_tests_exits_77_without_replaying(self):
+        listing = "GPU_HipdnnShim_FP32.\n  Case0\n  Case1\n"
+        code, out, _, replays, compares = self._run_main_with_env(
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "3"}, listing
+        )
+        self.assertEqual(code, run_forwarding_parity.SKIP_RETURN_CODE, out)
+        self.assertEqual(replays, [])
+        self.assertEqual(compares, [])
+        self.assertIn("0 of 2 matching tests assigned to this shard", out)
+
+    def test_zero_matching_tests_across_all_shards_fails_not_skips(self):
+        code, out, _, replays, compares = self._run_main_with_env(
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "0"}, ""
+        )
+        self.assertEqual(code, 1, out)
+        self.assertEqual(replays, [])
+        self.assertEqual(compares, [])
+        self.assertIn("matched 0 enabled tests", out)
+
+    def test_invalid_shard_env_fails_before_replaying(self):
+        code, out, probe_run, replays, compares = self._run_main_with_env(
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "9"}, ""
+        )
+        self.assertEqual(code, 1, out)
+        self.assertEqual(probe_run.call_count, 0)
+        self.assertEqual(replays, [])
+        self.assertEqual(compares, [])
+        self.assertIn("out-of-range gtest shard environment", out)
 
 
 if __name__ == "__main__":

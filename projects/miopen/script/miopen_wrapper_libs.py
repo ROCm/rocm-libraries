@@ -17,6 +17,30 @@ import sys
 
 ON_WINDOWS = sys.platform == "win32"
 
+# Exit code paired with CTest's SKIP_RETURN_CODE 77 across wrapper checks and parity.
+SKIP_RETURN_CODE = 77
+
+
+def parse_shard_env(env):
+    """Return (shard_index, total_shards) from GTEST_* shard environment vars."""
+    raw_total = env.get("GTEST_TOTAL_SHARDS")
+    raw_index = env.get("GTEST_SHARD_INDEX")
+    try:
+        total_shards = 1 if not raw_total else int(raw_total)
+        shard_index = 0 if not raw_index else int(raw_index)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid gtest shard environment "
+            f"(GTEST_SHARD_INDEX={raw_index!r}, GTEST_TOTAL_SHARDS={raw_total!r})"
+        ) from exc
+    if total_shards < 1 or shard_index < 0 or shard_index >= total_shards:
+        raise ValueError(
+            f"out-of-range gtest shard environment "
+            f"(GTEST_SHARD_INDEX={shard_index}, GTEST_TOTAL_SHARDS={total_shards})"
+        )
+    return shard_index, total_shards
+
+
 WRAPPER = "MIOpen"
 PRIVATE = "MIOpen_private"
 
