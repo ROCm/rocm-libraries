@@ -279,7 +279,10 @@ inline std::optional<InputMoments>
     // A recipe's moments are taken as given, so one that is not finite (a fill of an
     // infinity) is stopped here, as hostMoments() and bakedMoments() stop theirs.
     const auto moments = momentsFor(uid);
-    if(moments && !(std::isfinite(moments->meanSquare) && std::isfinite(moments->maxAbs)))
+    if(moments
+       && !(std::isfinite(moments->meanSquare) && std::isfinite(moments->maxAbs)
+            && std::isfinite(moments->mean) && std::isfinite(moments->variance)
+            && std::isfinite(moments->minVal) && std::isfinite(moments->maxVal)))
     {
         return std::nullopt;
     }

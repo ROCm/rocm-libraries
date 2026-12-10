@@ -1603,6 +1603,7 @@ TEST(TestNormDynamicTolerance, NormOutputTolerancePropagatesInvalidArgumentAndOv
     badBnInf.rmsX = -1.0;
     EXPECT_THROW(tol::batchnormOutputTolerance(badBnInf, DataType::FLOAT), std::invalid_argument);
     bn_sdk::BatchnormInferenceToleranceParams hugeBnInf;
+    hugeBnInf.rmsX = 1.0;
     hugeBnInf.rmsScale = 1e15;
     EXPECT_THROW(tol::batchnormOutputTolerance(hugeBnInf, DataType::HALF), std::overflow_error);
 
