@@ -716,10 +716,12 @@ constexpr double LADDER_MARGIN = 0.05;
 constexpr int64_t NUM_XCDS = 8;
 } // namespace split_k_cost_model
 
-/// kernels.common.conv_split_k.WGRAD_ATOMIC_16BIT_MAX_SPLIT_K: wgrad's own packed 16-bit atomic
-/// accuracy cap (every partial rounds into the output, so the error grows with the degree).
-/// The shared Python ATOMIC_16BIT_MAX_SPLIT_K (128) is unchanged and still governs dgrad; this
-/// tighter cap applies to wgrad only. Keep in sync with the Python constant.
+/// kernels.common.conv_split_k.WGRAD_ATOMIC_16BIT_MAX_SPLIT_K: gfx950 wgrad's own packed 16-bit
+/// atomic accuracy cap (every partial rounds into the output, so the error grows with the
+/// degree), which Python's wgrad_atomic_16bit_max_split_k applies on gfx950 only; this pack is
+/// gfx950-only, so it always applies here. The shared ATOMIC_16BIT_MAX_SPLIT_K (128) still
+/// governs dgrad and every other arch. Keep in sync with the Python constant (the golden
+/// vectors' digests cover the resolved degree).
 constexpr int64_t WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64;
 
 /// kernels.conv.split_k_planner.SplitKReduction, narrowed to the one reduction a call site
