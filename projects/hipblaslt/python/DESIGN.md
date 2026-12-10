@@ -90,7 +90,7 @@ The bindings' Component CI lanes build them against an installed ROCm, the way a
 
 `_core` binds every value of every public enum in `hipblaslt.h`, `hipblaslt-ext.hpp` and `hipblas-common.h`, plus the `hipDataType` values hipBLASLt accepts, as Python `IntEnum`s with the C prefix dropped (`HIPBLASLT_EPILOGUE_RELU` is `Epilogue.RELU`). A missing or misnumbered value makes every call that uses it quietly wrong, so completeness is checked, not hoped for.
 
-- **One registration form.** Each value is one `reg(e, "<C enum>", "<Python name>", <C value>)` call in `csrc/enums.cpp`, which also records it in a registry the tests read.
+- **One registration form.** Each value is one `ENUM_VALUE(e, <C value>)` line in `csrc/enums.cpp`. Its Python name is the C name without the enum's prefix, so the two can't disagree, and the value is recorded in a registry the tests read.
 - **Opt-in values.** A value inside `#if HIPBLASLT_HAS_...` is bound under the same `#if`, so it exists exactly when the hipBLASLt the bindings are built against turns that feature on.
 - **What's left out.** `ALLOWED_MISSING` in `src/hipblaslt/_coverage.py` lists the values deliberately not bound, each with a reason. Only three kinds belong there:
   - sentinels such as `..._MAX`, which grow whenever a value is added;

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 //
 // Every public enum in hipBLASLt's headers, plus HIP's hipDataType and hipBLAS's common enums.
-// Bind each value with one reg(e, "<C enum>", "<Python name>", <C value>) call, which also
-// records it in the registry tests/test_enums.py compares with the headers. Values left out on
-// purpose are in ALLOWED_MISSING in src/hipblaslt/_coverage.py.
+// Bind each value with one ENUM_VALUE(e, <C value>) line. Its Python name is the C name without
+// the enum's prefix, and it's recorded in the registry tests/test_enums.py compares with the
+// headers. Values left out on purpose are in ALLOWED_MISSING in src/hipblaslt/_coverage.py.
 #include "init.hpp"
 
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -14,9 +14,13 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 
+#include <cstring>
+#include <initializer_list>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace nb = nanobind;
 
@@ -33,532 +37,335 @@ namespace
         return r;
     }
 
+    // A C enum bound as a Python IntEnum.
     template <typename E>
-    void reg(nb::enum_<E>& e, const char* c_enum, const char* py_name, E value, const char* c_name)
+    class Enum
     {
-        e.value(py_name, value);
-        registry()[c_enum][c_name]
-            = {nb::cast<std::string>(e.attr("__name__")), py_name, static_cast<long long>(value)};
-    }
+    public:
+        // A value's Python name is its C name without the first of `prefixes` it starts with.
+        Enum(nb::module_&                       m,
+             const char*                        py_enum,
+             const char*                        c_enum,
+             std::initializer_list<const char*> prefixes)
+            : e_(m, py_enum, nb::is_arithmetic())
+            , py_enum_(py_enum)
+            , c_enum_(c_enum)
+            , prefixes_(prefixes)
+        {
+        }
+
+        // `c_name` is the value's C spelling. A scoped value is spelled with its scope, which
+        // isn't part of either name.
+        void value(E value, const char* c_name)
+        {
+            if(const char* scope = std::strrchr(c_name, ':'))
+                c_name = scope + 1;
+            for(const char* prefix : prefixes_)
+            {
+                const size_t n = std::strlen(prefix);
+                if(std::strncmp(c_name, prefix, n) == 0)
+                {
+                    e_.value(c_name + n, value);
+                    registry()[c_enum_][c_name]
+                        = {py_enum_, c_name + n, static_cast<long long>(value)};
+                    return;
+                }
+            }
+            throw std::logic_error(std::string(c_name) + " has none of " + c_enum_ + "'s prefixes");
+        }
+
+    private:
+        nb::enum_<E>             e_;
+        const char*              py_enum_;
+        const char*              c_enum_;
+        std::vector<const char*> prefixes_;
+    };
 } // namespace
 
-// The C value's own spelling goes into the registry, so the coverage test can compare it with
-// the header by name.
-#define reg(e, c_enum, py_name, value) reg(e, c_enum, py_name, value, #value)
+#define ENUM_VALUE(binding, c_value) (binding).value(c_value, #c_value)
 
 void init_enums(nb::module_& m)
 {
     {
-        nb::enum_<hipDataType> e(m, "DataType", nb::is_arithmetic());
-        reg(e, "hipDataType", "R_32F", HIP_R_32F);
-        reg(e, "hipDataType", "R_64F", HIP_R_64F);
-        reg(e, "hipDataType", "R_16F", HIP_R_16F);
-        reg(e, "hipDataType", "R_8I", HIP_R_8I);
-        reg(e, "hipDataType", "R_32I", HIP_R_32I);
-        reg(e, "hipDataType", "R_16BF", HIP_R_16BF);
-        reg(e, "hipDataType", "R_4I", HIP_R_4I);
-        reg(e, "hipDataType", "R_8F_E4M3", HIP_R_8F_E4M3);
-        reg(e, "hipDataType", "R_8F_E5M2", HIP_R_8F_E5M2);
-        reg(e, "hipDataType", "R_6F_E2M3", HIP_R_6F_E2M3);
-        reg(e, "hipDataType", "R_6F_E3M2", HIP_R_6F_E3M2);
-        reg(e, "hipDataType", "R_4F_E2M1", HIP_R_4F_E2M1);
-        reg(e, "hipDataType", "R_8F_E4M3_FNUZ", HIP_R_8F_E4M3_FNUZ);
-        reg(e, "hipDataType", "R_8F_E5M2_FNUZ", HIP_R_8F_E5M2_FNUZ);
+        Enum<hipDataType> e(m, "DataType", "hipDataType", {"HIP_"});
+        ENUM_VALUE(e, HIP_R_32F);
+        ENUM_VALUE(e, HIP_R_64F);
+        ENUM_VALUE(e, HIP_R_16F);
+        ENUM_VALUE(e, HIP_R_8I);
+        ENUM_VALUE(e, HIP_R_32I);
+        ENUM_VALUE(e, HIP_R_16BF);
+        ENUM_VALUE(e, HIP_R_4I);
+        ENUM_VALUE(e, HIP_R_8F_E4M3);
+        ENUM_VALUE(e, HIP_R_8F_E5M2);
+        ENUM_VALUE(e, HIP_R_6F_E2M3);
+        ENUM_VALUE(e, HIP_R_6F_E3M2);
+        ENUM_VALUE(e, HIP_R_4F_E2M1);
+        ENUM_VALUE(e, HIP_R_8F_E4M3_FNUZ);
+        ENUM_VALUE(e, HIP_R_8F_E5M2_FNUZ);
     }
     {
-        nb::enum_<hipblasComputeType_t> e(m, "ComputeType", nb::is_arithmetic());
-        reg(e, "hipblasComputeType_t", "COMPUTE_16F", HIPBLAS_COMPUTE_16F);
-        reg(e, "hipblasComputeType_t", "COMPUTE_32F", HIPBLAS_COMPUTE_32F);
-        reg(e, "hipblasComputeType_t", "COMPUTE_32F_FAST_16F", HIPBLAS_COMPUTE_32F_FAST_16F);
-        reg(e, "hipblasComputeType_t", "COMPUTE_32F_FAST_16BF", HIPBLAS_COMPUTE_32F_FAST_16BF);
-        reg(e, "hipblasComputeType_t", "COMPUTE_32F_FAST_TF32", HIPBLAS_COMPUTE_32F_FAST_TF32);
-        reg(e, "hipblasComputeType_t", "COMPUTE_64F", HIPBLAS_COMPUTE_64F);
-        reg(e, "hipblasComputeType_t", "COMPUTE_32I", HIPBLAS_COMPUTE_32I);
-        reg(e,
-            "hipblasComputeType_t",
-            "COMPUTE_64F_EMULATED_FIXEDPOINT",
-            HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
-        reg(e,
-            "hipblasComputeType_t",
-            "COMPUTE_32F_EMULATED_FIXEDPOINT",
-            HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
+        Enum<hipblasComputeType_t> e(m, "ComputeType", "hipblasComputeType_t", {"HIPBLAS_"});
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_16F);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_32F);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_32F_FAST_16F);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_32F_FAST_16BF);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_32F_FAST_TF32);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_64F);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_32I);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+        ENUM_VALUE(e, HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT);
     }
     {
-        nb::enum_<hipblasOperation_t> e(m, "Operation", nb::is_arithmetic());
-        reg(e, "hipblasOperation_t", "N", HIPBLAS_OP_N);
-        reg(e, "hipblasOperation_t", "T", HIPBLAS_OP_T);
-        reg(e, "hipblasOperation_t", "C", HIPBLAS_OP_C);
+        Enum<hipblasOperation_t> e(m, "Operation", "hipblasOperation_t", {"HIPBLAS_OP_"});
+        ENUM_VALUE(e, HIPBLAS_OP_N);
+        ENUM_VALUE(e, HIPBLAS_OP_T);
+        ENUM_VALUE(e, HIPBLAS_OP_C);
     }
     {
-        nb::enum_<hipblasStatus_t> e(m, "Status", nb::is_arithmetic());
-        reg(e, "hipblasStatus_t", "SUCCESS", HIPBLAS_STATUS_SUCCESS);
-        reg(e, "hipblasStatus_t", "NOT_INITIALIZED", HIPBLAS_STATUS_NOT_INITIALIZED);
-        reg(e, "hipblasStatus_t", "ALLOC_FAILED", HIPBLAS_STATUS_ALLOC_FAILED);
-        reg(e, "hipblasStatus_t", "INVALID_VALUE", HIPBLAS_STATUS_INVALID_VALUE);
-        reg(e, "hipblasStatus_t", "MAPPING_ERROR", HIPBLAS_STATUS_MAPPING_ERROR);
-        reg(e, "hipblasStatus_t", "EXECUTION_FAILED", HIPBLAS_STATUS_EXECUTION_FAILED);
-        reg(e, "hipblasStatus_t", "INTERNAL_ERROR", HIPBLAS_STATUS_INTERNAL_ERROR);
-        reg(e, "hipblasStatus_t", "NOT_SUPPORTED", HIPBLAS_STATUS_NOT_SUPPORTED);
-        reg(e, "hipblasStatus_t", "ARCH_MISMATCH", HIPBLAS_STATUS_ARCH_MISMATCH);
-        reg(e, "hipblasStatus_t", "HANDLE_IS_NULLPTR", HIPBLAS_STATUS_HANDLE_IS_NULLPTR);
-        reg(e, "hipblasStatus_t", "INVALID_ENUM", HIPBLAS_STATUS_INVALID_ENUM);
-        reg(e, "hipblasStatus_t", "UNKNOWN", HIPBLAS_STATUS_UNKNOWN);
+        Enum<hipblasStatus_t> e(m, "Status", "hipblasStatus_t", {"HIPBLAS_STATUS_"});
+        ENUM_VALUE(e, HIPBLAS_STATUS_SUCCESS);
+        ENUM_VALUE(e, HIPBLAS_STATUS_NOT_INITIALIZED);
+        ENUM_VALUE(e, HIPBLAS_STATUS_ALLOC_FAILED);
+        ENUM_VALUE(e, HIPBLAS_STATUS_INVALID_VALUE);
+        ENUM_VALUE(e, HIPBLAS_STATUS_MAPPING_ERROR);
+        ENUM_VALUE(e, HIPBLAS_STATUS_EXECUTION_FAILED);
+        ENUM_VALUE(e, HIPBLAS_STATUS_INTERNAL_ERROR);
+        ENUM_VALUE(e, HIPBLAS_STATUS_NOT_SUPPORTED);
+        ENUM_VALUE(e, HIPBLAS_STATUS_ARCH_MISMATCH);
+        ENUM_VALUE(e, HIPBLAS_STATUS_HANDLE_IS_NULLPTR);
+        ENUM_VALUE(e, HIPBLAS_STATUS_INVALID_ENUM);
+        ENUM_VALUE(e, HIPBLAS_STATUS_UNKNOWN);
     }
     {
-        nb::enum_<hipblasLtEpilogue_t> e(m, "Epilogue", nb::is_arithmetic());
-        reg(e, "hipblasLtEpilogue_t", "DEFAULT", HIPBLASLT_EPILOGUE_DEFAULT);
-        reg(e, "hipblasLtEpilogue_t", "RELU", HIPBLASLT_EPILOGUE_RELU);
-        reg(e, "hipblasLtEpilogue_t", "BIAS", HIPBLASLT_EPILOGUE_BIAS);
-        reg(e, "hipblasLtEpilogue_t", "RELU_BIAS", HIPBLASLT_EPILOGUE_RELU_BIAS);
-        reg(e, "hipblasLtEpilogue_t", "GELU", HIPBLASLT_EPILOGUE_GELU);
-        reg(e, "hipblasLtEpilogue_t", "GELU_BIAS", HIPBLASLT_EPILOGUE_GELU_BIAS);
-        reg(e, "hipblasLtEpilogue_t", "RELU_AUX", HIPBLASLT_EPILOGUE_RELU_AUX);
-        reg(e, "hipblasLtEpilogue_t", "RELU_AUX_BIAS", HIPBLASLT_EPILOGUE_RELU_AUX_BIAS);
-        reg(e, "hipblasLtEpilogue_t", "DRELU", HIPBLASLT_EPILOGUE_DRELU);
-        reg(e, "hipblasLtEpilogue_t", "DRELU_BGRAD", HIPBLASLT_EPILOGUE_DRELU_BGRAD);
-        reg(e, "hipblasLtEpilogue_t", "GELU_AUX", HIPBLASLT_EPILOGUE_GELU_AUX);
-        reg(e, "hipblasLtEpilogue_t", "GELU_AUX_BIAS", HIPBLASLT_EPILOGUE_GELU_AUX_BIAS);
-        reg(e, "hipblasLtEpilogue_t", "DGELU", HIPBLASLT_EPILOGUE_DGELU);
-        reg(e, "hipblasLtEpilogue_t", "DGELU_BGRAD", HIPBLASLT_EPILOGUE_DGELU_BGRAD);
-        reg(e, "hipblasLtEpilogue_t", "BGRADA", HIPBLASLT_EPILOGUE_BGRADA);
-        reg(e, "hipblasLtEpilogue_t", "BGRADB", HIPBLASLT_EPILOGUE_BGRADB);
-        reg(e, "hipblasLtEpilogue_t", "SIGMOID", HIPBLASLT_EPILOGUE_SIGMOID);
-        reg(e, "hipblasLtEpilogue_t", "SWISH_EXT", HIPBLASLT_EPILOGUE_SWISH_EXT);
-        reg(e, "hipblasLtEpilogue_t", "SWISH_BIAS_EXT", HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT);
-        reg(e, "hipblasLtEpilogue_t", "SWISH_AUX_EXT", HIPBLASLT_EPILOGUE_SWISH_AUX_EXT);
-        reg(e, "hipblasLtEpilogue_t", "SWISH_AUX_BIAS_EXT", HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT);
-        reg(e, "hipblasLtEpilogue_t", "CLAMP_EXT", HIPBLASLT_EPILOGUE_CLAMP_EXT);
-        reg(e, "hipblasLtEpilogue_t", "CLAMP_BIAS_EXT", HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT);
-        reg(e, "hipblasLtEpilogue_t", "CLAMP_AUX_EXT", HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT);
-        reg(e, "hipblasLtEpilogue_t", "CLAMP_AUX_BIAS_EXT", HIPBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT);
+        Enum<hipblasLtEpilogue_t> e(m, "Epilogue", "hipblasLtEpilogue_t", {"HIPBLASLT_EPILOGUE_"});
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_DEFAULT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_RELU);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_BIAS);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_RELU_BIAS);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_GELU);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_GELU_BIAS);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_RELU_AUX);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_RELU_AUX_BIAS);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_DRELU);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_DRELU_BGRAD);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_GELU_AUX);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_GELU_AUX_BIAS);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_DGELU);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_DGELU_BGRAD);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_BGRADA);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_BGRADB);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_SIGMOID);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_SWISH_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_SWISH_BIAS_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_SWISH_AUX_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_CLAMP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_CLAMP_BIAS_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_CLAMP_AUX_EXT);
+        ENUM_VALUE(e, HIPBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT);
     }
     {
-        nb::enum_<hipblasLtMatmulDescAttributes_t> e(m, "MatmulDescAttr", nb::is_arithmetic());
-        reg(e, "hipblasLtMatmulDescAttributes_t", "TRANSA", HIPBLASLT_MATMUL_DESC_TRANSA);
-        reg(e, "hipblasLtMatmulDescAttributes_t", "TRANSB", HIPBLASLT_MATMUL_DESC_TRANSB);
-        reg(e, "hipblasLtMatmulDescAttributes_t", "EPILOGUE", HIPBLASLT_MATMUL_DESC_EPILOGUE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "BIAS_POINTER",
-            HIPBLASLT_MATMUL_DESC_BIAS_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "BIAS_DATA_TYPE",
-            HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "A_SCALE_POINTER",
-            HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "B_SCALE_POINTER",
-            HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "C_SCALE_POINTER",
-            HIPBLASLT_MATMUL_DESC_C_SCALE_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "D_SCALE_POINTER",
-            HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_AUX_SCALE_POINTER",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_AUX_POINTER",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_AUX_LD",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_AUX_BATCH_STRIDE",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "POINTER_MODE",
-            HIPBLASLT_MATMUL_DESC_POINTER_MODE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "AMAX_D_POINTER",
-            HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_AUX_DATA_TYPE",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "BIAS_BATCH_STRIDE",
-            HIPBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "A_SCALE_MODE",
-            HIPBLASLT_MATMUL_DESC_A_SCALE_MODE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "B_SCALE_MODE",
-            HIPBLASLT_MATMUL_DESC_B_SCALE_MODE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "SM_COUNT_TARGET",
-            HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "ALPHA_BATCH_STRIDE",
-            HIPBLASLT_MATMUL_DESC_ALPHA_BATCH_STRIDE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "BETA_BATCH_STRIDE",
-            HIPBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "COMPUTE_INPUT_TYPE_A_EXT",
-            HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "COMPUTE_INPUT_TYPE_B_EXT",
-            HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_ACT_ARG0_EXT",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EPILOGUE_ACT_ARG1_EXT",
-            HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "STREAMK_TILE_SCHEDULING_EXT",
-            HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "UNIFORM_SUMMATION_ORDER_EXT",
-            HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT);
+        Enum<hipblasLtMatmulDescAttributes_t> e(
+            m, "MatmulDescAttr", "hipblasLtMatmulDescAttributes_t", {"HIPBLASLT_MATMUL_DESC_"});
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_TRANSA);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_TRANSB);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_BIAS_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_BIAS_DATA_TYPE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_C_SCALE_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_POINTER_MODE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_BIAS_BATCH_STRIDE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_SM_COUNT_TARGET);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_ALPHA_BATCH_STRIDE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_BETA_BATCH_STRIDE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_A_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_COMPUTE_INPUT_TYPE_B_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG0_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EPILOGUE_ACT_ARG1_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT);
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "FUSED_EPILOGUE",
-            HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "FUSED_PROLOGUE",
-            HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_FUSED_EPILOGUE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_FUSED_PROLOGUE);
 #endif
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "A_INT4_ENCODING_EXT",
-            HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT);
-        reg(e,
-            "hipblasLtMatmulDescAttributes_t",
-            "EMULATION_DESCRIPTOR",
-            HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR);
     }
     {
-        nb::enum_<hipblasLtMatrixLayoutAttribute_t> e(m, "MatrixLayoutAttr", nb::is_arithmetic());
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "BATCH_COUNT",
-            HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "STRIDED_BATCH_OFFSET",
-            HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
-        reg(e, "hipblasLtMatrixLayoutAttribute_t", "TYPE", HIPBLASLT_MATRIX_LAYOUT_TYPE);
-        reg(e, "hipblasLtMatrixLayoutAttribute_t", "ORDER", HIPBLASLT_MATRIX_LAYOUT_ORDER);
-        reg(e, "hipblasLtMatrixLayoutAttribute_t", "ROWS", HIPBLASLT_MATRIX_LAYOUT_ROWS);
-        reg(e, "hipblasLtMatrixLayoutAttribute_t", "COLS", HIPBLASLT_MATRIX_LAYOUT_COLS);
-        reg(e, "hipblasLtMatrixLayoutAttribute_t", "LD", HIPBLASLT_MATRIX_LAYOUT_LD);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "BATCH_MODE",
-            HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE);
-        reg(e, "hipblasLtMatrixLayoutAttribute_t", "OFFSET", HIPBLASLT_MATRIX_LAYOUT_OFFSET);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "GROUPED_MATRIX_LAYOUT_ROWS_ARRAY",
-            HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "GROUPED_MATRIX_LAYOUT_COLS_ARRAY",
-            HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "GROUPED_MATRIX_LAYOUT_LD_ARRAY",
-            HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "GROUPED_MATRIX_LAYOUT_ROWS_COLS_ARRAY_INTEGER_WIDTH",
-            HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_COLS_ARRAY_INTEGER_WIDTH);
-        reg(e,
-            "hipblasLtMatrixLayoutAttribute_t",
-            "GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH",
-            HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH);
+        Enum<hipblasLtMatrixLayoutAttribute_t> e(m,
+                                                 "MatrixLayoutAttr",
+                                                 "hipblasLtMatrixLayoutAttribute_t",
+                                                 {"HIPBLASLT_MATRIX_LAYOUT_", "HIPBLASLT_"});
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_TYPE);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_ORDER);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_ROWS);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_COLS);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_LD);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_LAYOUT_OFFSET);
+        ENUM_VALUE(e, HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_ARRAY);
+        ENUM_VALUE(e, HIPBLASLT_GROUPED_MATRIX_LAYOUT_COLS_ARRAY);
+        ENUM_VALUE(e, HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY);
+        ENUM_VALUE(e, HIPBLASLT_GROUPED_MATRIX_LAYOUT_ROWS_COLS_ARRAY_INTEGER_WIDTH);
+        ENUM_VALUE(e, HIPBLASLT_GROUPED_MATRIX_LAYOUT_LD_ARRAY_INTEGER_WIDTH);
     }
     {
-        nb::enum_<hipblasLtMatmulPreferenceAttributes_t> e(
-            m, "PreferenceAttr", nb::is_arithmetic());
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "SEARCH_MODE",
-            HIPBLASLT_MATMUL_PREF_SEARCH_MODE);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "MAX_WORKSPACE_BYTES",
-            HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "SM_COUNT_TARGET",
-            HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_DESC_D_AVERAGE_ROWS",
-            HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_DESC_D_AVERAGE_COLS",
-            HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_AVERAGE_REDUCTION_DIM",
-            HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_DESC_D_MAX_ROWS_EXT",
-            HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_DESC_D_MAX_COLS_EXT",
-            HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT",
-            HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT);
-        reg(e,
-            "hipblasLtMatmulPreferenceAttributes_t",
-            "GROUPED_DESC_D_MAX_TOTAL_COLS_EXT",
-            HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT);
+        Enum<hipblasLtMatmulPreferenceAttributes_t> e(m,
+                                                      "PreferenceAttr",
+                                                      "hipblasLtMatmulPreferenceAttributes_t",
+                                                      {"HIPBLASLT_MATMUL_PREF_"});
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_SEARCH_MODE);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_SM_COUNT_TARGET);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_ROWS);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_AVERAGE_COLS);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_AVERAGE_REDUCTION_DIM);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_ROWS_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_COLS_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_ROWS_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_PREF_GROUPED_DESC_D_MAX_TOTAL_COLS_EXT);
     }
     {
-        nb::enum_<hipblasLtMatmulMatrixScale_t> e(m, "ScaleMode", nb::is_arithmetic());
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "SCALAR_32F",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC32_UE8M0",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "OUTER_VEC_32F",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "BLK32_UE8M0_32_8_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC32_16BF_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC64_16BF_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16BF_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC128_16BF_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16BF_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC32_16BF_ZP_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_ZP_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC64_16BF_ZP_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16BF_ZP_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC128_16BF_ZP_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16BF_ZP_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC32_16F_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16F_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC64_16F_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16F_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC128_16F_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16F_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC32_16F_ZP_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16F_ZP_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC64_16F_ZP_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16F_ZP_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC128_16F_ZP_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16F_ZP_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "BLK32_UE8M0_128_4_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT);
-        reg(e,
-            "hipblasLtMatmulMatrixScale_t",
-            "VEC128_UE8M0_EXT",
-            HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT);
+        Enum<hipblasLtMatmulMatrixScale_t> e(
+            m, "ScaleMode", "hipblasLtMatmulMatrixScale_t", {"HIPBLASLT_MATMUL_MATRIX_SCALE_"});
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16BF_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16BF_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16BF_ZP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16BF_ZP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16BF_ZP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16F_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16F_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16F_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_16F_ZP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC64_16F_ZP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_16F_ZP_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT);
+        ENUM_VALUE(e, HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT);
     }
     {
-        nb::enum_<hipblasLtEmulationDescAttributes_t> e(
-            m, "EmulationDescAttr", nb::is_arithmetic());
-        reg(e, "hipblasLtEmulationDescAttributes_t", "STRATEGY", HIPBLASLT_EMULATION_DESC_STRATEGY);
-        reg(e,
-            "hipblasLtEmulationDescAttributes_t",
-            "SPECIAL_VALUES_SUPPORT",
-            HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT);
-        reg(e,
-            "hipblasLtEmulationDescAttributes_t",
-            "FIXEDPOINT_MANTISSA_CONTROL",
-            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL);
-        reg(e,
-            "hipblasLtEmulationDescAttributes_t",
-            "FIXEDPOINT_MAX_MANTISSA_BIT_COUNT",
-            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT);
-        reg(e,
-            "hipblasLtEmulationDescAttributes_t",
-            "FIXEDPOINT_MANTISSA_BIT_OFFSET",
-            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET);
-        reg(e,
-            "hipblasLtEmulationDescAttributes_t",
-            "FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER",
-            HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER);
+        Enum<hipblasLtEmulationDescAttributes_t> e(m,
+                                                   "EmulationDescAttr",
+                                                   "hipblasLtEmulationDescAttributes_t",
+                                                   {"HIPBLASLT_EMULATION_DESC_"});
+        ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_STRATEGY);
+        ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT);
+        ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL);
+        ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT);
+        ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET);
+        ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER);
     }
     {
-        nb::enum_<hipblasLtPointerMode_t> e(m, "PointerMode", nb::is_arithmetic());
-        reg(e, "hipblasLtPointerMode_t", "HOST", HIPBLASLT_POINTER_MODE_HOST);
-        reg(e, "hipblasLtPointerMode_t", "DEVICE", HIPBLASLT_POINTER_MODE_DEVICE);
-        reg(e,
-            "hipblasLtPointerMode_t",
-            "ALPHA_DEVICE_VECTOR_BETA_HOST",
-            HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST);
-        reg(e,
-            "hipblasLtPointerMode_t",
-            "ALPHA_DEVICE_SCALAR_BETA_HOST_EXT",
-            HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT);
+        Enum<hipblasLtPointerMode_t> e(
+            m, "PointerMode", "hipblasLtPointerMode_t", {"HIPBLASLT_POINTER_MODE_"});
+        ENUM_VALUE(e, HIPBLASLT_POINTER_MODE_HOST);
+        ENUM_VALUE(e, HIPBLASLT_POINTER_MODE_DEVICE);
+        ENUM_VALUE(e, HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_VECTOR_BETA_HOST);
+        ENUM_VALUE(e, HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT);
     }
     {
-        nb::enum_<hipblasLtOrder_t> e(m, "Order", nb::is_arithmetic());
-        reg(e, "hipblasLtOrder_t", "COL", HIPBLASLT_ORDER_COL);
-        reg(e, "hipblasLtOrder_t", "ROW", HIPBLASLT_ORDER_ROW);
-        reg(e, "hipblasLtOrder_t", "COL16_4R32", HIPBLASLT_ORDER_COL16_4R32);
-        reg(e, "hipblasLtOrder_t", "COL16_4R16", HIPBLASLT_ORDER_COL16_4R16);
-        reg(e, "hipblasLtOrder_t", "COL16_4R8", HIPBLASLT_ORDER_COL16_4R8);
-        reg(e, "hipblasLtOrder_t", "COL16_4R4", HIPBLASLT_ORDER_COL16_4R4);
-        reg(e, "hipblasLtOrder_t", "COL16_4R2", HIPBLASLT_ORDER_COL16_4R2);
-        reg(e, "hipblasLtOrder_t", "COL256_R128_EXT", HIPBLASLT_ORDER_COL256_R128_EXT);
+        Enum<hipblasLtOrder_t> e(m, "Order", "hipblasLtOrder_t", {"HIPBLASLT_ORDER_"});
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_ROW);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL16_4R32);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL16_4R16);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL16_4R8);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL16_4R4);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL16_4R2);
+        ENUM_VALUE(e, HIPBLASLT_ORDER_COL256_R128_EXT);
     }
     {
-        nb::enum_<hipblasLtBatchMode_t> e(m, "BatchMode", nb::is_arithmetic());
-        reg(e, "hipblasLtBatchMode_t", "STRIDED", HIPBLASLT_BATCH_MODE_STRIDED);
-        reg(e, "hipblasLtBatchMode_t", "POINTER_ARRAY", HIPBLASLT_BATCH_MODE_POINTER_ARRAY);
-        reg(e, "hipblasLtBatchMode_t", "GROUPED", HIPBLASLT_BATCH_MODE_GROUPED);
+        Enum<hipblasLtBatchMode_t> e(
+            m, "BatchMode", "hipblasLtBatchMode_t", {"HIPBLASLT_BATCH_MODE_"});
+        ENUM_VALUE(e, HIPBLASLT_BATCH_MODE_STRIDED);
+        ENUM_VALUE(e, HIPBLASLT_BATCH_MODE_POINTER_ARRAY);
+        ENUM_VALUE(e, HIPBLASLT_BATCH_MODE_GROUPED);
     }
     {
-        nb::enum_<hipblasLtIntegerWidth_t> e(m, "IntegerWidth", nb::is_arithmetic());
-        reg(e, "hipblasLtIntegerWidth_t", "INTEGER_WIDTH_32", HIPBLASLT_INTEGER_WIDTH_32);
-        reg(e, "hipblasLtIntegerWidth_t", "INTEGER_WIDTH_64", HIPBLASLT_INTEGER_WIDTH_64);
+        Enum<hipblasLtIntegerWidth_t> e(
+            m, "IntegerWidth", "hipblasLtIntegerWidth_t", {"HIPBLASLT_"});
+        ENUM_VALUE(e, HIPBLASLT_INTEGER_WIDTH_32);
+        ENUM_VALUE(e, HIPBLASLT_INTEGER_WIDTH_64);
     }
     {
-        nb::enum_<hipblasLtInt4Encoding_t> e(m, "Int4Encoding", nb::is_arithmetic());
-        reg(e, "hipblasLtInt4Encoding_t", "SIGNED_EXT", HIPBLASLT_INT4_ENCODING_SIGNED_EXT);
-        reg(e,
-            "hipblasLtInt4Encoding_t",
-            "UNSIGNED_BIAS8_EXT",
-            HIPBLASLT_INT4_ENCODING_UNSIGNED_BIAS8_EXT);
+        Enum<hipblasLtInt4Encoding_t> e(
+            m, "Int4Encoding", "hipblasLtInt4Encoding_t", {"HIPBLASLT_INT4_ENCODING_"});
+        ENUM_VALUE(e, HIPBLASLT_INT4_ENCODING_SIGNED_EXT);
+        ENUM_VALUE(e, HIPBLASLT_INT4_ENCODING_UNSIGNED_BIAS8_EXT);
     }
     {
-        nb::enum_<hipblasLtStreamKTileSchedulingMode_t> e(
-            m, "StreamKTileSchedulingMode", nb::is_arithmetic());
-        reg(e,
-            "hipblasLtStreamKTileSchedulingMode_t",
-            "OFF",
-            HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF);
-        reg(e, "hipblasLtStreamKTileSchedulingMode_t", "ON", HIPBLASLT_STREAMK_TILE_SCHEDULING_ON);
-        reg(e,
-            "hipblasLtStreamKTileSchedulingMode_t",
-            "AUTO",
-            HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
+        Enum<hipblasLtStreamKTileSchedulingMode_t> e(m,
+                                                     "StreamKTileSchedulingMode",
+                                                     "hipblasLtStreamKTileSchedulingMode_t",
+                                                     {"HIPBLASLT_STREAMK_TILE_SCHEDULING_"});
+        ENUM_VALUE(e, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF);
+        ENUM_VALUE(e, HIPBLASLT_STREAMK_TILE_SCHEDULING_ON);
+        ENUM_VALUE(e, HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO);
     }
     {
-        nb::enum_<hipblasLtMatrixTransformDescAttributes_t> e(
-            m, "MatrixTransformDescAttr", nb::is_arithmetic());
-        reg(e,
-            "hipblasLtMatrixTransformDescAttributes_t",
-            "SCALE_TYPE",
-            HIPBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE);
-        reg(e,
-            "hipblasLtMatrixTransformDescAttributes_t",
-            "POINTER_MODE",
-            HIPBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE);
-        reg(e,
-            "hipblasLtMatrixTransformDescAttributes_t",
-            "TRANSA",
-            HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA);
-        reg(e,
-            "hipblasLtMatrixTransformDescAttributes_t",
-            "TRANSB",
-            HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSB);
+        Enum<hipblasLtMatrixTransformDescAttributes_t> e(m,
+                                                         "MatrixTransformDescAttr",
+                                                         "hipblasLtMatrixTransformDescAttributes_t",
+                                                         {"HIPBLASLT_MATRIX_TRANSFORM_DESC_"});
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_TRANSFORM_DESC_SCALE_TYPE);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_TRANSFORM_DESC_POINTER_MODE);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSA);
+        ENUM_VALUE(e, HIPBLASLT_MATRIX_TRANSFORM_DESC_TRANSB);
     }
     {
-        nb::enum_<hipblaslt_ext::GemmType> e(m, "GemmType", nb::is_arithmetic());
-        reg(e, "GemmType", "GEMM", hipblaslt_ext::GemmType::HIPBLASLT_GEMM);
-        reg(e, "GemmType", "GROUPED_GEMM", hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM);
+        Enum<hipblaslt_ext::GemmType> e(m, "GemmType", "GemmType", {"HIPBLASLT_"});
+        ENUM_VALUE(e, hipblaslt_ext::GemmType::HIPBLASLT_GEMM);
+        ENUM_VALUE(e, hipblaslt_ext::GemmType::HIPBLASLT_GROUPED_GEMM);
     }
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     {
-        nb::enum_<hipblasLtFuseableEpilogue_t> e(m, "FuseableEpilogue", nb::is_arithmetic());
-        reg(e, "hipblasLtFuseableEpilogue_t", "A2A_PREFIX", HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX);
+        Enum<hipblasLtFuseableEpilogue_t> e(
+            m, "FuseableEpilogue", "hipblasLtFuseableEpilogue_t", {"HIPBLASLT_FUSEABLE_EPILOGUE_"});
+        ENUM_VALUE(e, HIPBLASLT_FUSEABLE_EPILOGUE_A2A_PREFIX);
     }
 #endif
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     {
-        nb::enum_<hipblasLtFuseablePrologue_t> e(m, "FuseablePrologue", nb::is_arithmetic());
-        reg(e, "hipblasLtFuseablePrologue_t", "A2A_PREFIX", HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX);
+        Enum<hipblasLtFuseablePrologue_t> e(
+            m, "FuseablePrologue", "hipblasLtFuseablePrologue_t", {"HIPBLASLT_FUSEABLE_PROLOGUE_"});
+        ENUM_VALUE(e, HIPBLASLT_FUSEABLE_PROLOGUE_A2A_PREFIX);
     }
 #endif
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     {
-        nb::enum_<hipblasLtFusionAttribute_t> e(m, "FusionAttr", nb::is_arithmetic());
-        reg(e, "hipblasLtFusionAttribute_t", "A2A_SDMA_QUEUES", HIPBLASLT_FUSION_A2A_SDMA_QUEUES);
-        reg(e, "hipblasLtFusionAttribute_t", "A2A_RECV_PTRS", HIPBLASLT_FUSION_A2A_RECV_PTRS);
-        reg(e, "hipblasLtFusionAttribute_t", "A2A_EXTENT", HIPBLASLT_FUSION_A2A_EXTENT);
-        reg(e,
-            "hipblasLtFusionAttribute_t",
-            "A2A_COMPLETION_MODE",
-            HIPBLASLT_FUSION_A2A_COMPLETION_MODE);
-        reg(e, "hipblasLtFusionAttribute_t", "COMM_CHANNEL", HIPBLASLT_FUSION_COMM_CHANNEL);
-        reg(e, "hipblasLtFusionAttribute_t", "A2A_PEER_B_PTRS", HIPBLASLT_FUSION_A2A_PEER_B_PTRS);
-        reg(e,
-            "hipblasLtFusionAttribute_t",
-            "A2A_GATHER_BUFFER",
-            HIPBLASLT_FUSION_A2A_GATHER_BUFFER);
+        Enum<hipblasLtFusionAttribute_t> e(
+            m, "FusionAttr", "hipblasLtFusionAttribute_t", {"HIPBLASLT_FUSION_"});
+        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_SDMA_QUEUES);
+        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_RECV_PTRS);
+        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_EXTENT);
+        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_COMPLETION_MODE);
+        ENUM_VALUE(e, HIPBLASLT_FUSION_COMM_CHANNEL);
+        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_PEER_B_PTRS);
+        ENUM_VALUE(e, HIPBLASLT_FUSION_A2A_GATHER_BUFFER);
     }
 #endif
 #if HIPBLASLT_HAS_GEMM_A2A_FUSION
     {
-        nb::enum_<hipblasLtA2ACompletionMode_t> e(m, "A2ACompletionMode", nb::is_arithmetic());
-        reg(e,
-            "hipblasLtA2ACompletionMode_t",
-            "IN_KERNEL_FULL",
-            HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL);
+        Enum<hipblasLtA2ACompletionMode_t> e(
+            m, "A2ACompletionMode", "hipblasLtA2ACompletionMode_t", {"HIPBLASLT_A2A_COMPLETION_"});
+        ENUM_VALUE(e, HIPBLASLT_A2A_COMPLETION_IN_KERNEL_FULL);
     }
 #endif
 
