@@ -3322,6 +3322,7 @@ void case_memory_caps()
              .has_cluster_launch = false,
              .has_multicast_load = false,
              .has_global_float_atomic_add = false,
+             .has_global_f32_atomic_add = true,
          }},
         {"gfx1151",
          {
@@ -3336,6 +3337,7 @@ void case_memory_caps()
              .has_cluster_launch = false,
              .has_multicast_load = false,
              .has_global_float_atomic_add = false,
+             .has_global_f32_atomic_add = true,
          }},
         {"gfx1201",
          {
@@ -3350,6 +3352,7 @@ void case_memory_caps()
              .has_cluster_launch = false,
              .has_multicast_load = false,
              .has_global_float_atomic_add = true,
+             .has_global_f32_atomic_add = true,
          }},
         {"gfx1250",
          {
@@ -3364,6 +3367,7 @@ void case_memory_caps()
              .has_cluster_launch = true,
              .has_multicast_load = true,
              .has_global_float_atomic_add = true,
+             .has_global_f32_atomic_add = true,
          }},
         {"gfx90a",
          {
@@ -3378,6 +3382,7 @@ void case_memory_caps()
              .has_cluster_launch = false,
              .has_multicast_load = false,
              .has_global_float_atomic_add = false,
+             .has_global_f32_atomic_add = false,
          }},
         {"gfx942",
          {
@@ -3392,6 +3397,7 @@ void case_memory_caps()
              .has_cluster_launch = false,
              .has_multicast_load = false,
              .has_global_float_atomic_add = false,
+             .has_global_f32_atomic_add = false,
          }},
         {"gfx950",
          {
@@ -3406,6 +3412,7 @@ void case_memory_caps()
              .has_cluster_launch = false,
              .has_multicast_load = false,
              .has_global_float_atomic_add = false,
+             .has_global_f32_atomic_add = false,
          }},
     };
     for(const expected_caps& row : table)
@@ -3427,7 +3434,8 @@ void case_memory_caps()
            || got.has_global_prefetch != want.has_global_prefetch
            || got.has_cluster_launch != want.has_cluster_launch
            || got.has_multicast_load != want.has_multicast_load
-           || got.has_global_float_atomic_add != want.has_global_float_atomic_add)
+           || got.has_global_float_atomic_add != want.has_global_float_atomic_add
+           || got.has_global_f32_atomic_add != want.has_global_f32_atomic_add)
             fail(row.gfx, __LINE__);
     }
 }

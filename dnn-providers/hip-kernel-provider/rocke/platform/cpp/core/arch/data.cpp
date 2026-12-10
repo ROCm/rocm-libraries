@@ -5423,6 +5423,7 @@ static const rocke_arch_target_t k_target_gfx908 = {
         .has_cluster_launch = false,
         .has_multicast_load = false,
         .has_global_float_atomic_add = false,
+        .has_global_f32_atomic_add = false,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 256, .agprs = 256, .sgprs = 102},
 };
@@ -5447,6 +5448,7 @@ static const rocke_arch_target_t k_target_gfx90a = {
         .has_cluster_launch = false,
         .has_multicast_load = false,
         .has_global_float_atomic_add = false,
+        .has_global_f32_atomic_add = false,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 512, .agprs = 256, .sgprs = 102},
 };
@@ -5471,6 +5473,7 @@ static const rocke_arch_target_t k_target_gfx942 = {
         .has_cluster_launch = false,
         .has_multicast_load = false,
         .has_global_float_atomic_add = false,
+        .has_global_f32_atomic_add = false,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 512, .agprs = 256, .sgprs = 102},
 };
@@ -5495,6 +5498,7 @@ static const rocke_arch_target_t k_target_gfx950 = {
         .has_cluster_launch = false,
         .has_multicast_load = false,
         .has_global_float_atomic_add = false,
+        .has_global_f32_atomic_add = false,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 512, .agprs = 256, .sgprs = 102},
 };
@@ -5519,6 +5523,7 @@ static const rocke_arch_target_t k_target_gfx1250 = {
         .has_cluster_launch = true,
         .has_multicast_load = true,
         .has_global_float_atomic_add = true,
+        .has_global_f32_atomic_add = true,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 256, .agprs = 0, .sgprs = 106},
 };
@@ -5543,6 +5548,7 @@ static constexpr rocke_arch_target_t k_target_gfx11_generic = {
         .has_cluster_launch = false,
         .has_multicast_load = false,
         .has_global_float_atomic_add = false,
+        .has_global_f32_atomic_add = true,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 256, .agprs = 0, .sgprs = 106},
 };
@@ -5567,6 +5573,7 @@ static constexpr rocke_arch_target_t k_target_gfx12_generic = {
         .has_cluster_launch = false,
         .has_multicast_load = false,
         .has_global_float_atomic_add = true,
+        .has_global_f32_atomic_add = true,
     },
     .limits = {.max_threads_per_block = 1024, .vgprs = 256, .agprs = 0, .sgprs = 106},
 };

@@ -1812,6 +1812,11 @@ class MemoryCapabilities:
     # split-K wgrad epilogue; MFMA targets reach these atomics through their own
     # validated epilogues and do not consult it.
     has_global_float_atomic_add: bool = False
+    # Scalar f32 ``global_atomic_add`` alone, without the packed 16-bit forms
+    # above. Gates the WMMA two-stage (f32 workspace) split-K wgrad, whose
+    # Stage 1 adds f32 partials and nothing else: RDNA3 has that atomic but
+    # no packed 16-bit one. MFMA targets do not consult it.
+    has_global_f32_atomic_add: bool = False
 
 
 @dataclass(frozen=True)
@@ -2512,6 +2517,7 @@ def _build_target(gfx: str) -> ArchTarget:
             has_cluster_launch=mem.get("has_cluster_launch", False),
             has_multicast_load=mem.get("has_multicast_load", False),
             has_global_float_atomic_add=mem.get("has_global_float_atomic_add", False),
+            has_global_f32_atomic_add=mem.get("has_global_f32_atomic_add", False),
         ),
         limits=ResourceLimits(
             max_threads_per_block=lim["max_threads_per_block"],
