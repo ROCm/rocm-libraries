@@ -36,7 +36,7 @@
  *  - the window: rocKE admits a bottom-right sliding window; no shipped variant carries a
  *    sliding_window, and the scorer's split rule holds only without one;
  *  - head size 192, at any GQA ratio;
- *  - GQA ratios 9 to 15, at any head size;
+ *  - GQA ratios 9 to 15, at any head size (the table samples ratio 9 for the range);
  *  - GQA ratios 3, 5, 6 and 7 at head size 256.
  *
  * Those rows are asserted refused. The test also asserts rocKE does admit some of each, so

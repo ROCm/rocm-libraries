@@ -175,8 +175,8 @@ TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRa
 }
 
 /// A group the catalog ships no kernel for is declined by name rather than left to empty the
-/// catalog at kernel_match: at prefill and at decode alike, since the split-KV engine ships no
-/// such group either.
+/// catalog at kernel_match, at prefill and at decode alike. The GQA decline runs before the
+/// decode handoff, so a decode group Unified3d does ship (3, 5, 6, 7) is still named "gqa".
 TEST(TestGfx942AttentionUnified2DMatchers, DeclinesAGroupTheCatalogDoesNotShipByName)
 {
     int64_t checked = 0;

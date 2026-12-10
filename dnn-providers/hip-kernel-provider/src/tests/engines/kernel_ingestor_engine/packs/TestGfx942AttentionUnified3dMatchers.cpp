@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -608,6 +609,46 @@ TEST(TestGfx942AttentionUnified3dMatchers, PrepareRefusesACandidateWhoseIndicesW
     const std::string control = prepareFailure(spec, kernel);
     ASSERT_FALSE(control.empty()) << "prepare() cannot succeed without an archive";
     EXPECT_EQ(control.find(MARKER), std::string::npos) << control;
+}
+
+/// A head pair that does not divide floors onto a shipped ratio (25 / 8 = 3) and would leave a
+/// query head unwritten, so kernel match and prepare() refuse it themselves. Graph match refuses
+/// it first, so the tokens are bound through base(), whose operands carry the same UIDs; the
+/// 24 / 8 control shows that only divisibility declines.
+TEST(TestGfx942AttentionUnified3dMatchers, KernelMatchAndPrepareRefuseANonDividingHeadPair)
+{
+    constexpr const char* MARKER = "do not form";
+    const auto baseGraph = fixture(base());
+    const auto bound = matchesGraph(PACK, baseGraph.context());
+    ASSERT_TRUE(bound.has_value());
+    KernelSpec kernel;
+    kernel.numQueriesPerKv = 3;
+    const auto attempt = [&](int64_t numQueryHeads) {
+        auto spec = base();
+        spec.numQueryHeads = numQueryHeads;
+        const auto graph = fixture(spec);
+        const bool matched = matchesKernel(PACK, graph.context(), makeKernel(kernel), *bound);
+        std::string refused;
+        try
+        {
+            static_cast<void>(
+                dispatchHandler(PACK).prepare(graph.context(), *bound, makeKernel(kernel)));
+        }
+        catch(const std::exception& error)
+        {
+            refused = error.what();
+        }
+        return std::make_pair(matched, refused);
+    };
+
+    const auto [nonDividingMatched, nonDividingRefused] = attempt(25);
+    EXPECT_FALSE(nonDividingMatched) << "25 query heads over 8 KV heads";
+    EXPECT_NE(nonDividingRefused.find(MARKER), std::string::npos) << nonDividingRefused;
+
+    const auto [dividingMatched, dividingRefused] = attempt(24);
+    EXPECT_TRUE(dividingMatched) << "24 query heads over 8 KV heads";
+    ASSERT_FALSE(dividingRefused.empty()) << "prepare() cannot succeed without an archive";
+    EXPECT_EQ(dividingRefused.find(MARKER), std::string::npos) << dividingRefused;
 }
 
 // =============================================================================
