@@ -955,6 +955,7 @@ set(_ROCKE_LIBRARY_ATTENTION_BIAS_GPU_TESTS
     "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_fp8_single_batch_combo_matches_reference"
     "test_attention_additive_bias_gfx950_numeric.py::test_neg_inf_bias_masks_rows_and_segments"
     "test_attention_additive_bias_gfx950_numeric.py::test_dispatched_attn_bias_matches_reference"
+    "test_attention_additive_bias_gfx950_numeric.py::test_unpinned_attn_bias_runs_on_the_dispatched_path"
     "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_offset_view_storage_bounds")
 rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
   TESTS ${_ROCKE_LIBRARY_ATTENTION_BIAS_GPU_TESTS}

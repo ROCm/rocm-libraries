@@ -12,6 +12,7 @@ import re
 import unittest
 from collections import Counter
 from dataclasses import replace
+from itertools import product
 from unittest import mock
 
 from rocke.tests.bool_flags import bool_flag_refusal
@@ -93,6 +94,61 @@ class TestRouting(unittest.TestCase):
                 self.assertTrue(result.spec.kernel_name().endswith("_addb"))
                 plain = dispatch_attention(_req(use_attn_bias=False, **kw)).spec
                 self.assertNotEqual(plain.kernel_name(), result.spec.kernel_name())
+
+    def test_every_unpinned_bias_route_builds_a_spec_that_adds_the_bias(self):
+        # The generic unified candidates admit a bias by problem alone; the
+        # kernel behind the path they name is the one the runner builds from
+        # the same problem. Over a sweep of gfx950 shapes, that spec must carry
+        # the bias on a score path that adds it (the spec refuses any other),
+        # so no admitted request reaches a build that refuses or drops it.
+        from kernels.common.attention_unified import (
+            _tiled_3d_spec_from_problem,
+            _tiled_spec_from_problem,
+        )
+        from kernels.gfx950.attention_tiled_2d import score_path_adds_bias
+
+        routes = Counter()
+        for batch, seqlen_q, seqlen_k, hdim, block, dtype, heads, window in product(
+            (1, 2),
+            (1, 96, 320),
+            (200, 2048),
+            (64, 128, 256),
+            (16, 32, 64),
+            ("fp16", "bf16"),
+            ((8, 8), (8, 2), (64, 8)),
+            (0, 64),
+        ):
+            req = _req(
+                batch=batch,
+                seqlen_q=seqlen_q,
+                seqlen_k=seqlen_k,
+                hdim_q=hdim,
+                hdim_v=hdim,
+                kv_block_size=block,
+                dtype=dtype,
+                nhead_q=heads[0],
+                nhead_k=heads[1],
+                sliding_window=window,
+            )
+            with self.subTest(request=req):
+                path = dispatch_attention(req).spec.path
+                problem = attention_problem(req)
+                if path == "3d":
+                    spec = _tiled_3d_spec_from_problem(problem, "gfx950")
+                    route = "3d"
+                else:
+                    spec = _tiled_spec_from_problem(problem, "gfx950")
+                    self.assertTrue(
+                        score_path_adds_bias(
+                            use_mfma_32x32=spec.use_mfma_32x32,
+                            use_transposed_qk_32x32=spec.use_transposed_qk_32x32,
+                        )
+                    )
+                    route = "2d_32x32" if spec.use_mfma_32x32 else "2d_16x16"
+                self.assertTrue(spec.use_additive_bias)
+                routes[route] += 1
+        # The sweep must reach both paths and both 2D score paths with a bias.
+        self.assertEqual(set(routes), {"2d_16x16", "2d_32x32", "3d"}, routes)
 
     def test_bias_off_identity_is_unchanged(self):
         spec = dispatch_attention(_req(use_attn_bias=False)).spec

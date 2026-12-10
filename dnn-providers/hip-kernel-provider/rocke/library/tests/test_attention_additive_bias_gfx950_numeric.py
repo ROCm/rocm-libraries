@@ -46,12 +46,21 @@ from __future__ import annotations
 
 import itertools
 import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
-from dispatch.attention import AttentionRequest, attention_execution_candidates
+from dispatch.attention import (
+    UNIFIED_2D_ALGORITHM,
+    UNIFIED_3D_ALGORITHM,
+    AttentionRequest,
+    attention_execution_candidates,
+    attention_problem,
+    dispatch_attention,
+)
 from dispatch.attention.common import AttentionMaskType
 from kernels import UnifiedAttentionProblem, run_unified_attention_torch
+from kernels.common.attention_unified import select_auto_path
 from rocke.numeric import storage
 from rocke.numeric.compare import assert_within_tolerance, tolerance_excess
 from rocke.runtime.device_array import DeviceArray
@@ -739,6 +748,85 @@ def test_dispatched_attn_bias_matches_reference(gfx950, geometry, bias_shape):
     got = decode_half(out.read(), dtype)
     tol = attention_tolerance(dtype)
     assert_within_tolerance(got, ref, tol, context=f"{geometry}/{bias_shape}")
+    shift = tolerance_excess(_reference(*ref_args, None), ref, tol)
+    assert shift > 10, f"bias too weak to be observable (shift={shift:.3g} bounds)"
+
+
+# Unpinned dispatcher lane: an AttentionRequest(use_attn_bias=True) with no
+# algorithm pinned goes to the generic unified 2D / 3D candidate, whose spec
+# names only the path; the kernel behind it is the one the runner builds from
+# the dispatcher's own problem on that path. case -> ((batch, seqlen_q,
+# seqlen_k), dispatched path, 2D score path or None).
+_UNPINNED_CASES = {
+    "2d_16x16": ((2, 96, 200), "2d", "16x16"),
+    "2d_transposed32": ((2, 320, 420), "2d", "transposed32"),
+    "3d_decode": ((2, 1, 2048), "3d", None),
+}
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bias_mode", ["full", "bcast_hsq"])
+@pytest.mark.parametrize("case", list(_UNPINNED_CASES))
+def test_unpinned_attn_bias_runs_on_the_dispatched_path(gfx950, case, bias_mode):
+    (batch, seqlen_q, seqlen_k), path, score_path = _UNPINNED_CASES[case]
+    hq, hkv = _HEADS["gqa"]
+    dtype = "bf16"
+    request = AttentionRequest(
+        batch=batch,
+        nhead_q=hq,
+        nhead_k=hkv,
+        seqlen_q=seqlen_q,
+        seqlen_k=seqlen_k,
+        hdim_q=_HEAD_SIZE,
+        hdim_v=_HEAD_SIZE,
+        kv_block_size=_BLOCK_SIZE,
+        arch="gfx950",
+        dtype=dtype,
+        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        use_attn_bias=True,
+        # Pinned so the route does not depend on the device's CU count.
+        num_cus=256,
+    )
+    result = dispatch_attention(request)
+    algorithm = {"2d": UNIFIED_2D_ALGORITHM, "3d": UNIFIED_3D_ALGORITHM}[path]
+    assert result.candidate.algorithm == algorithm
+    assert result.spec.path == path
+    assert result.spec.use_additive_bias
+
+    seq_lens = [(seqlen_q, seqlen_k)] * batch
+    q, k, v, block_table, rng = _make_inputs(seq_lens, hq, hkv, dtype)
+    problem = attention_problem(request)
+    assert problem.use_additive_bias
+    problem = replace(problem, num_kv_blocks=int(k.shape[0]))
+    # The runner, left to choose (``backend="auto"``, as the SDPA binding
+    # launches), takes the path dispatch picked.
+    assert select_auto_path(problem, "gfx950") == path
+    if score_path is not None:
+        assert _2d_route(problem)[0] == score_path
+    bias_storage, b_stride, h_stride, sq_stride, bias_full = _make_bias(
+        rng, bias_mode, batch, hq, seqlen_q, seqlen_k
+    )
+    scale = _HEAD_SIZE**-0.5
+    out = launch_unified(
+        problem,
+        q,
+        k,
+        v,
+        block_table,
+        scale,
+        q_lens=[s[0] for s in seq_lens],
+        kv_lens=[s[1] for s in seq_lens],
+        backend="tiled" if path == "2d" else path,
+        additive_bias=DeviceArray(bias_storage),
+        additive_bias_batch_stride=b_stride,
+        additive_bias_head_stride=h_stride,
+        additive_bias_sq_stride=sq_stride,
+    )
+
+    ref_args = (q, k, v, block_table, seq_lens, scale)
+    ref = _reference(*ref_args, bias_full)
+    tol = attention_tolerance(dtype)
+    assert_within_tolerance(out, ref, tol, context=f"{case}/{bias_mode}")
     shift = tolerance_excess(_reference(*ref_args, None), ref, tol)
     assert shift > 10, f"bias too weak to be observable (shift={shift:.3g} bounds)"
 
