@@ -118,12 +118,16 @@ EXEC_DOCS = (
 
 # Graph-capture harness files (`fnmatch` patterns over the repository path; `*` also matches
 # `/`, so a YAML pattern matches at any depth under `dnn-providers/`): the integration harness's
-# capture-only sources (`Capture*`, `GraphCapture*`, `PlanWorkspace.hpp`) and the providers'
-# capture test-category YAMLs. A TESTQ packet lists the changed ones under `## Capture harness`
-# for lanes/test-quality.md *Capture harness*. `bundle/IntegrationBundleVerificationHarness.cpp`
-# is not listed: it is the general verification harness and only calls the capture step, and
-# TESTQ already receives it as a changed file. EXEC's scope does not use this list: the harness
-# sources sit under EXEC_EXCLUDED_DIRS.
+# capture sources (`Capture*`, `GraphCapture*`), `PlanWorkspace.hpp` and the providers' capture
+# test-category YAMLs. `PlanWorkspace.hpp` is shared with the eager, benchmark and bundle paths;
+# it is listed because the capture step allocates the capture workspace through it, and the
+# workspace-poisoning check applies to that allocation. A TESTQ packet lists the changed ones
+# under `## Capture harness` for lanes/test-quality.md *Capture harness*.
+# `bundle/IntegrationBundleVerificationHarness.cpp` is not listed although it calls the capture
+# step and defines its `resetOutputs` and `checkOutputs` replay hooks: it is the general
+# verification harness, so listing it would put every bundle-harness edit in the capture
+# section, and TESTQ still receives it as a changed file. EXEC's scope does not use this list:
+# the harness sources sit under EXEC_EXCLUDED_DIRS.
 CAPTURE_HARNESS = (
     "dnn-providers/integration-tests/src/harness/Capture*",
     "dnn-providers/integration-tests/src/harness/GraphCapture*",
