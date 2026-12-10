@@ -120,7 +120,8 @@ struct _rocblaslt_handle
     // fails, it throws a rocblaslt_status and the members built so far free
     // themselves. An optional feature that fails to set up is turned off.
     _rocblaslt_handle();
-    // Calls release_all().
+    // Doesn't call release_all(), which rocblaslt_destroy calls first; the
+    // members of a handle deleted without it still free themselves.
     ~_rocblaslt_handle();
 
     // Releases every resource in reverse order of acquisition and returns the

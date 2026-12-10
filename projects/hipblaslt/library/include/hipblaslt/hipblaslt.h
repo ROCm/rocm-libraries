@@ -764,8 +764,8 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  *  \retval HIPBLAS_STATUS_SUCCESS The hipBLASLt context was successfully
  * destroyed.
  *  \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
- *  \retval other A free failed. The status is mapped from the first failure's
- * HIP error.
+ *  \retval other A free, or a device change around the frees, failed. The
+ * status is mapped from the first failure's HIP error.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle);

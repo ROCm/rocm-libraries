@@ -262,10 +262,7 @@ _rocblaslt_handle::_rocblaslt_handle()
         c_syncSkStreamSlots, uint32_t(properties.multiProcessorCount), device);
 }
 
-_rocblaslt_handle::~_rocblaslt_handle()
-{
-    static_cast<void>(release_all());
-}
+_rocblaslt_handle::~_rocblaslt_handle() = default;
 
 hipError_t _rocblaslt_handle::release_all() noexcept
 {
@@ -292,7 +289,16 @@ hipError_t _rocblaslt_handle::release_all() noexcept
 #endif
     note(StreamKFlags.release());
     note(Synchronizer.release());
-    note(guard.restore());
+    // An earlier failure can mask this one in the status, so it is logged.
+    const hipError_t restored = guard.restore();
+    if(restored != hipSuccess)
+        log_best_effort([&] {
+            log_error("hipblasLtDestroy",
+                      "could not make the caller's device current again after freeing on device",
+                      device,
+                      hipGetErrorName(restored));
+        });
+    note(restored);
     return first;
 }
 

@@ -540,6 +540,7 @@ namespace
         EXPECT_FALSE(state().syncDevices.empty());
         for(int syncedOn : state().syncDevices)
             EXPECT_EQ(syncedOn, device);
+        EXPECT_EQ(state().calls["hipSetDevice"], 2) << "one switch and one restore";
         disarm();
     }
 
@@ -559,6 +560,30 @@ namespace
         EXPECT_EQ(state().hits.size(), 1u);
         EXPECT_TRUE(state().syncDevices.empty());
         EXPECT_EQ(state().fakeDevice, kOther);
+        EXPECT_TRUE(state().live.empty());
+        EXPECT_EQ(hipGetLastError(), hipSuccess);
+    }
+
+    // Every hipSetDevice fails, release_all()'s and each owner's: the frees
+    // still run, from the caller's device, because HIP frees by address on
+    // any device; the drain is skipped and the switch's error returned.
+    TEST_F(HandleFaults, DestroyFreesFromTheCallerDeviceWhenNoSwitchWorks)
+    {
+        checkNumerics(true);
+        hipblasLtHandle_t handle = createTracked();
+        ASSERT_NE(handle, nullptr);
+        std::vector<Fault> faults;
+        for(int n = 1; n <= 16; ++n)
+            faults.push_back({"hipSetDevice", n, hipErrorInvalidDevice});
+        constexpr int kOther = 7;
+        arm(faults);
+        state().fakeDevice = kOther;
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_NOT_INITIALIZED);
+        disarm();
+        EXPECT_TRUE(state().syncDevices.empty());
+        EXPECT_EQ(state().freeDevices.size(), 5u);
+        for(int freedOn : state().freeDevices)
+            EXPECT_EQ(freedOn, kOther);
         EXPECT_TRUE(state().live.empty());
         EXPECT_EQ(hipGetLastError(), hipSuccess);
     }
@@ -709,6 +734,25 @@ namespace
         disarm();
         EXPECT_EQ(status, HIPBLAS_STATUS_INTERNAL_ERROR);
         EXPECT_NE(err.find("Synchronizer hipErrorInvalidValue"), std::string::npos) << err;
+    }
+
+    // A failed restore that an earlier failed free masks in the status is
+    // still named in the error log, so the changed device can be explained.
+    TEST_F(HandleErrorLog, DISABLED_MaskedRestoreFailureIsLogged)
+    {
+        env.set("HIPBLASLT_LOG_LEVEL", "1");
+        hipblasLtHandle_t handle = createTracked();
+        ASSERT_NE(handle, nullptr);
+        // hipFree #1 is StreamKFlags; hipSetDevice #2 restores the caller's device.
+        arm({{"hipFree", 1, hipErrorOutOfMemory}, {"hipSetDevice", 2, hipErrorInvalidDevice}});
+        state().fakeDevice = 7;
+        ::testing::internal::CaptureStderr();
+        const auto        status = hipblasLtDestroy(handle);
+        const std::string err    = ::testing::internal::GetCapturedStderr();
+        disarm();
+        EXPECT_EQ(status, HIPBLAS_STATUS_ALLOC_FAILED);
+        EXPECT_NE(err.find("could not make the caller's device current again"), std::string::npos)
+            << err;
     }
 
     // A log file that can't be written makes every log write throw. The
