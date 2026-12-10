@@ -28,7 +28,10 @@ namespace stinkytofu {
 // sparse stage gets a small quota, so its loads leave room for stalls; a dense one a quota above
 // what one batch holds at the LDS rate (the LDS credits then throttle it). A batch that began
 // behind the stage's even line (a dependency delayed its loads) may take `catchUp` more, so the
-// stage closes the gap gradually. A stage the drain leaves no room for (its end falls at or before
+// stage closes the gap gradually, or what the stage needs to end on time up to the LDS credits the
+// batch has. That bound is in credit cycles, not loads: each load holds a credit for its own
+// lifetime, so a batch of b64 loads takes about twice as many as a batch of b128 loads, and a mix
+// takes what its loads cost. A stage the drain leaves no room for (its end falls at or before
 // its start) has one batch: all its loads are released at once, as early as the graph lets them.
 // Stages are paced independently: two stages open at the same time each take their own quota. Once
 // the region's last WMMA has issued nothing is held.
@@ -51,6 +54,7 @@ class DsSpreadPacer {
         // name different barriers leave the stage without one, so a late barrier cannot move
         // loads that do not wait behind it.
         unsigned opener = UINT_MAX;
+        int credit = 0;  // cycles the load holds an LDS read credit
     };
 
     // A stage the LDS rate can not finish by its end: its loads need `needed` WMMAs from its start
@@ -92,24 +96,26 @@ class DsSpreadPacer {
         stageOf_.clear();
         ordinalOf_.clear();
         earliestOf_.clear();
+        creditOf_.clear();
         stages_.clear();
         wmmaTotal_ = 0;
     }
 
     // loads: the region's ds_loads. wmmaTotal: the region's WMMAs.
-    // maxPerBatch: the most loads the hardware takes in one batch (0 = not bounded), which caps
-    // what a batch that is behind its line may take.
+    // creditPerWmma: the LDS read credit cycles one WMMA window gives (the credits times the
+    // window's cycles; 0 = not bounded). A batch that is behind its line takes loads until their
+    // credits use up what the WMMAs it covers give.
     // cyclesPerLoad, windowCycles: the LDS return rate and the WMMA window (0 = no rate floor). A
     // stage's loads can not all be placed before start + total * cyclesPerLoad / windowCycles.
     void plan(const std::vector<Load>& loads, int wmmaTotal, int batch, int catchUp,
-              int maxPerBatch = 0, int cyclesPerLoad = 0, int windowCycles = 0) {
+              int creditPerWmma = 0, int cyclesPerLoad = 0, int windowCycles = 0) {
         reset();
         if (loads.empty() || wmmaTotal <= 0) return;
         active_ = true;
         batch_ = std::max(1, batch);
         catchUp_ = std::max(0, catchUp);
         wmmaTotal_ = wmmaTotal;
-        maxPerBatch_ = std::max(0, maxPerBatch);
+        creditPerWmma_ = std::max(0, creditPerWmma);
         std::map<std::pair<int, int>, int> index;
         for (const Load& l : loads) {
             const int start = std::clamp(l.start, 0, wmmaTotal);
@@ -129,6 +135,10 @@ class DsSpreadPacer {
             if (!fresh && cur.opener != l.opener) cur.opener = UINT_MAX;
             ordinalOf_[l.nodeId] = cur.total;
             earliestOf_[l.nodeId] = l.earliest;
+            const int credit = std::max(0, l.credit);
+            creditOf_[l.nodeId] = credit;
+            cur.credits.push_back(credit);
+            cur.creditLeft += credit;
             ++cur.total;
             cur.lastDs = std::max(cur.lastDs, l.earliest);
             stageOf_[l.nodeId] = it->second;
@@ -171,7 +181,8 @@ class DsSpreadPacer {
         if (idx >= st.batches)
             return true;  // past the stage's end: what is left is late, not paced
         const bool open = st.batchIdx == idx;  // the batch already took its first load
-        return (open ? st.inBatch : 0) < (open ? st.allow : allowFor(st, idx));
+        return admits(open ? st.allow : allowFor(st, idx), open ? st.inBatch : 0,
+                      open ? st.batchCredit : 0);
     }
 
     // Loads the even line has placed by the current batch minus the loads the stage has issued
@@ -198,7 +209,8 @@ class DsSpreadPacer {
     // unopened stage is restarted there exactly as noteHeldUntil() would restart it; a stage
     // that already issued loads keeps its original batches and catches up from the current one.
     // Dependencies are represented by earliest, but ready-set hazards and credit retirement are
-    // intentionally outside this pre-schedule estimate.
+    // intentionally outside this pre-schedule estimate. A batch's credit bound charges the loads
+    // left in their planned order.
     int plannedIssueWindow(unsigned nodeId, int heldUntil = 0) const {
         const auto stageIt = stageOf_.find(nodeId);
         const auto ordinalIt = ordinalOf_.find(nodeId);
@@ -214,10 +226,15 @@ class DsSpreadPacer {
 
         const int firstBatch = std::min(st.batches - 1, batchOf(st, heldUntil));
         for (int idx = firstBatch; idx < st.batches; ++idx) {
-            const int allow = std::min(st.total - st.issued, allowFor(st, idx));
-            if (ordinal < st.issued + allow)
+            const Allowance allow = allowFor(st, idx);
+            int taken = 0;
+            long long used = 0;
+            while (st.issued + taken < st.total && admits(allow, taken, used))
+                used += st.credits[st.issued + taken++];
+            if (ordinal < st.issued + taken)
                 return std::max({earliestIt->second, heldUntil, st.start + idx * batch_});
-            st.issued += allow;
+            st.issued += taken;
+            st.creditLeft -= used;
         }
         return std::max({earliestIt->second, heldUntil, st.end});
     }
@@ -278,13 +295,23 @@ class DsSpreadPacer {
         if (idx != st.batchIdx) {  // the allowance is set when a batch gets its first load
             st.batchIdx = idx;
             st.inBatch = 0;
+            st.batchCredit = 0;
             st.allow = allowFor(st, idx);
         }
+        const int credit = creditOf_.at(nodeId);
         ++st.inBatch;
         ++st.issued;
+        st.batchCredit += credit;
+        st.creditLeft -= credit;
     }
 
    private:
+    // What a batch may take: `loads` loads, and past those, more while the loads it took hold
+    // fewer than `credit` credit cycles (0 = no credit allowance).
+    struct Allowance {
+        int loads = 0;
+        long long credit = 0;
+    };
     struct Stage {
         int start = 0;  // WMMA index the stage opens at
         int end = 0;    // WMMA index the stage ends at
@@ -293,10 +320,17 @@ class DsSpreadPacer {
         int batches = 1;  // batches between its start and its end minus the drain
         int total = 0;    // its loads
         int issued = 0;
+        std::vector<int> credits;  // each load's credit cycles, by ordinal
+        long long creditLeft = 0;  // credit cycles of the loads not issued yet
         int batchIdx = -1;
         int inBatch = 0;
-        int allow = 0;
+        long long batchCredit = 0;  // credit cycles of the loads the open batch took
+        Allowance allow;
     };
+
+    static bool admits(const Allowance& allow, int inBatch, long long batchCredit) {
+        return inBatch < allow.loads || batchCredit < allow.credit;
+    }
 
     // Loads the even line has placed by the start of batch `idx`, counted by the WMMAs the batches
     // before it cover: ceil(total * min(idx * batch, span) / span). With a span that is a multiple
@@ -310,18 +344,19 @@ class DsSpreadPacer {
             std::min<long long>(st.total, (st.total * covered + span - 1) / span));
     }
 
-    // The loads batch `idx` (inside the stage) may take: its slice of the even line, plus the
-    // catch-up step when the stage is behind that line.
-    int allowFor(const Stage& st, int idx) const {
+    // What batch `idx` (inside the stage) may take: its slice of the even line, plus the catch-up
+    // step when the stage is behind that line.
+    Allowance allowFor(const Stage& st, int idx) const {
         const int quota = evenLine(st, idx + 1) - evenLine(st, idx);
-        if (st.issued >= evenLine(st, idx)) return quota;
+        if (st.issued >= evenLine(st, idx)) return {quota, 0};
         // Behind the line: the catch-up step, or what the stage needs to end on time if that is
-        // more, up to what the hardware takes in a batch.
-        int allow = quota + catchUp_;
-        if (maxPerBatch_ > 0) {
+        // more, up to the credit cycles the WMMAs the batch covers give.
+        Allowance allow{quota + catchUp_, 0};
+        if (creditPerWmma_ > 0) {
             const int left = std::max(1, st.batches - idx);
-            const int need = (st.total - st.issued + left - 1) / left;
-            allow = std::max(allow, std::min(need, maxPerBatch_));
+            const long long need = (st.creditLeft + left - 1) / left;
+            const int covered = std::max(1, std::min(batch_, st.end - st.start - idx * batch_));
+            allow.credit = std::min(need, static_cast<long long>(covered) * creditPerWmma_);
         }
         return allow;
     }
@@ -342,14 +377,16 @@ class DsSpreadPacer {
         st.batches = std::max(1, (st.end - st.start + batch_ - 1) / batch_);
         st.batchIdx = -1;
         st.inBatch = 0;
-        st.allow = 0;
+        st.batchCredit = 0;
+        st.allow = {};
     }
 
-    int maxPerBatch_ = 0;
+    int creditPerWmma_ = 0;
     std::vector<RateLimited> rateLimited_;
     std::unordered_map<unsigned, int> stageOf_;
     std::unordered_map<unsigned, int> ordinalOf_;
     std::unordered_map<unsigned, int> earliestOf_;
+    std::unordered_map<unsigned, int> creditOf_;
     std::vector<Stage> stages_;
     int batch_ = 1;
     int catchUp_ = 0;

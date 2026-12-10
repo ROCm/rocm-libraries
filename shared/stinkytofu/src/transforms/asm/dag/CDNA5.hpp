@@ -4411,7 +4411,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                     closer.barriers.clear();
                     closer.token = UINT32_MAX;
                 }
-                loads.push_back({id, start, end, earliestAt[id], drain, opener});
+                loads.push_back({id, start, end, earliestAt[id], drain, opener,
+                                 dsReadCreditLifetime(*deps.dag.nodes[id].inst)});
                 closers.push_back(std::move(closer));
             }
         };
@@ -4496,13 +4497,10 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             if (!raiseStageAnchors()) break;
             buildStageLoads();
         }
-        // The most loads the LDS takes in one batch: its credits (readQueueDepth, each held
-        // readCreditLifetime cycles) over the batch's cycles.
-        const int maxPerBatch = static_cast<int>(
-            (static_cast<long long>(batch) * windowCycles * std::max(1, dsReadQueueDepth()) +
-             dsReadCreditLifetime() - 1) /
-            std::max(1, dsReadCreditLifetime()));
-        dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, maxPerBatch,
+        // The LDS read credit cycles one WMMA window gives: its credits (readQueueDepth) each held
+        // for the window's cycles. Each load spends its own dsReadCreditLifetime of them.
+        const int creditPerWmma = windowCycles * std::max(1, dsReadQueueDepth());
+        dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, creditPerWmma,
                        effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles);
         dsOverflow_ =
             !loads.empty() && static_cast<long long>(loads.size()) *

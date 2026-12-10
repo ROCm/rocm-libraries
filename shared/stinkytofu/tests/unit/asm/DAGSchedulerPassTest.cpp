@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string_view>
 #include <tuple>
@@ -4968,4 +4969,43 @@ TEST_F(DAGSchedulerPassTest, LoopCarriedGirHazardPinsTheFenceWithoutASameTripEdg
     EXPECT_FALSE(ordered(signal, consumer))
         << "that edge names THIS trip's consumer, which the fence does not owe anything to";
     EXPECT_FALSE(ordered(wait, consumer));
+}
+
+// The pacer charges each ds_load its own credit lifetime. 40 loads over 64 WMMAs wait on WMMA 41,
+// so the batch they first issue in (after WMMA 48) is behind its line and needs 10 of them to end
+// on time. The batch's credit cycles, 4 WMMAs * 8 cycles * 16 credits = 512, hold 8 ds_load_b128
+// (72 each) but all 10 ds_load_b64 (36 each).
+TEST_F(DAGSchedulerPassTest, DsSpread_ABehindBatchOfB64LoadsCatchesUpFurtherThanB128) {
+    std::map<int, int> firstBatch;
+    for (int width : {2, 4}) {
+        SetUp();
+        for (int i = 0; i < 64; i++) createWmmaF32_16x16x16_bf16(100 + 8 * i, 8 * (i % 8));
+        for (int i = 0; i < 40; i++) {
+            createVAddInBlock(bb, arch, 3000 + i, 100 + 8 * 40, 100 + 8 * 40);
+            AsmIRBuilder builder(*bb, arch);
+            StinkyInstruction* load = builder.create(
+                getMCIDByUOp(width == 2 ? GFX::ds_load_b64 : GFX::ds_load_b128, arch));
+            load->addDestReg(StinkyRegister("v", 1000 + i * 4, width));
+            load->addSrcReg(StinkyRegister("v", 3000 + i, 1));
+            load->addSrcReg(StinkyRegister(RegType::LDS, i + 1, 1));
+        }
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = true;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        const std::string shape = wdShape(mnemonicSequence(*bb));
+        const size_t firstLoad = shape.find('d');
+        ASSERT_NE(firstLoad, std::string::npos) << shape;
+        const size_t nextWmma = shape.find('W', firstLoad);
+        firstBatch[width] = static_cast<int>(std::count(
+            shape.begin() + firstLoad,
+            nextWmma == std::string::npos ? shape.end() : shape.begin() + nextWmma, 'd'));
+    }
+    EXPECT_EQ(firstBatch[2], 10);
+    EXPECT_EQ(firstBatch[4], 8);
 }

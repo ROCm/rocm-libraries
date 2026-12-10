@@ -26,6 +26,10 @@ void setOpener(Loads& v, unsigned opener) {
     for (auto& l : v) l.opener = opener;
 }
 
+void setCredit(Loads& v, int credit) {
+    for (auto& l : v) l.credit = credit;
+}
+
 // Issues the pending loads while their stage has room in the batch at `wmmaIssued`; returns how
 // many went.
 int issueBatch(DsSpreadPacer& p, int wmmaIssued, std::deque<unsigned>& pending, int cap = 1000) {
@@ -258,17 +262,80 @@ TEST(DsSpreadPacer, ARateFloorAtOrAfterThePlannedEndChangesNothing) {
 }
 
 TEST(DsSpreadPacer, ABatchBehindItsLineTakesWhatTheStageNeedsUpToTheHardware) {
-    // 24 loads over 16 WMMAs: 6 per batch. Nothing issued in the first two batches (a dependency),
-    // so the third begins behind its line. The stage needs 12 in the 2 batches left; the hardware
-    // takes 8 per batch: 8. Without the bound it is the quota plus the catch-up step: 6.
-    for (int cap : {0, 8}) {
+    // 24 loads of 72 credit cycles over 16 WMMAs: 6 per batch. Nothing issued in the first two
+    // batches (a dependency), so the third begins behind its line. The stage needs 12 in the 2
+    // batches left; the batch's 4 WMMAs give 4 * 144 credit cycles, 8 loads: 8. Without the bound
+    // it is the quota plus the catch-up step: 6.
+    for (int creditPerWmma : {0, 144}) {
         Loads v;
         add(v, 24, 0, 0, INT_MAX);
+        setCredit(v, 72);
         DsSpreadPacer p;
-        p.plan(v, 16, 4, 0, cap);
+        p.plan(v, 16, 4, 0, creditPerWmma);
         auto pending = ids(v);
-        EXPECT_EQ(issueBatch(p, 8, pending), cap == 0 ? 6 : 8) << "cap=" << cap;
+        EXPECT_EQ(issueBatch(p, 8, pending), creditPerWmma == 0 ? 6 : 8)
+            << "creditPerWmma=" << creditPerWmma;
     }
+}
+
+TEST(DsSpreadPacer, NarrowLoadsCatchUpFurtherOnTheSameCredits) {
+    // The case above with 36-cycle loads: the 576 credit cycles would take 16, so the batch takes
+    // the 12 the stage needs.
+    Loads v;
+    add(v, 24, 0, 0, INT_MAX);
+    setCredit(v, 36);
+    DsSpreadPacer p;
+    p.plan(v, 16, 4, 0, /*creditPerWmma=*/144);
+    auto pending = ids(v);
+    EXPECT_EQ(issueBatch(p, 8, pending), 12);
+}
+
+TEST(DsSpreadPacer, AMixedBatchChargesEachLoadItsOwnCredit) {
+    // 4 loads of 72 and 20 of 36 cycles: 1008 left over 2 batches, 504 each, under the 576 the
+    // batch gives. The batch takes loads while they hold under 504, whatever issues first: the 4
+    // wide ones (288) and 6 narrow ones, or 14 narrow ones.
+    for (bool wideFirst : {true, false}) {
+        Loads v;
+        add(v, 24, 0, 0, INT_MAX);
+        for (int i = 0; i < 24; ++i) v[i].credit = (wideFirst ? i < 4 : i >= 20) ? 72 : 36;
+        DsSpreadPacer p;
+        p.plan(v, 16, 4, 0, /*creditPerWmma=*/144);
+        auto pending = ids(v);
+        EXPECT_EQ(issueBatch(p, 8, pending), wideFirst ? 10 : 14) << "wideFirst=" << wideFirst;
+    }
+}
+
+TEST(DsSpreadPacer, ThePlannedWindowOfABehindBatchFollowsItsCredits) {
+    // 24 loads over 16 WMMAs, one issued at WMMA 0 and then none until WMMA 8, where the stage is
+    // behind. The estimate charges the loads left in order as released() does: 8 ds_load_b128
+    // (576 of 576 credit cycles) or the 12 ds_load_b64 the stage needs (432) go in that batch, the
+    // next one in the batch after.
+    for (int credit : {72, 36}) {
+        Loads v;
+        add(v, 24, 0, 0, INT_MAX);
+        setCredit(v, credit);
+        DsSpreadPacer p;
+        p.plan(v, 16, 4, 0, /*creditPerWmma=*/144);
+        auto pending = ids(v);
+        ASSERT_EQ(issueBatch(p, 0, pending, /*cap=*/1), 1);
+        const unsigned last = credit == 72 ? 8 : 12;
+        EXPECT_EQ(p.plannedIssueWindow(last, /*heldUntil=*/8), 8) << "credit=" << credit;
+        EXPECT_EQ(p.plannedIssueWindow(last + 1, /*heldUntil=*/8), 12) << "credit=" << credit;
+        EXPECT_EQ(issueBatch(p, 8, pending), static_cast<int>(last)) << "credit=" << credit;
+    }
+}
+
+TEST(DsSpreadPacer, AShortBatchBehindItsLineHasTheCreditsOfTheWmmasItCovers) {
+    // 30 loads of 72 cycles over 9 WMMAs in batches of 4: the last batch covers 1 WMMA. With
+    // nothing issued before it, it is behind and needs all 30, but its WMMA gives 720 credit
+    // cycles: 10 loads, not the 30 a full batch's 2880 would let through.
+    Loads v;
+    add(v, 30, 0, 0, 9);
+    setCredit(v, 72);
+    DsSpreadPacer p;
+    p.plan(v, 9, 4, 0, /*creditPerWmma=*/720);
+    auto pending = ids(v);
+    EXPECT_EQ(issueBatch(p, 8, pending), 10);
 }
 
 TEST(DsSpreadPacer, AStageTheDrainLeavesNoRoomForIsReleasedInOneBatch) {
