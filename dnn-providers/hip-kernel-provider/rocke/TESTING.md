@@ -1812,10 +1812,11 @@ passes `COMPILER_REQUIREMENT` (`rocke_installed_pytest_entry` in
 `platform/CMakeLists.txt`, `rocke_library_pytest_entry` in
 `library/tests/ctest_lists.cmake`); the registrations are the list. Tests apply the
 requirement through one helper, `require_tools_or_skip` in
-`rocke/tests/compiler_tools.py`. `rocke_library_attention_cpu_pytest` takes neither:
-the reduce-LDS cases of `test_attention_tiled_3d_reduce_lds.py` that read a code
-object need `llvm-objdump`, which this entry's CI environment does not put on `PATH`, so they
-skip there as waiting for a build variant (their record in `pending_lanes.py`).
+`platform/python/rocke/tests/compiler_tools.py`.
+`rocke_library_attention_cpu_pytest` takes neither: the reduce-LDS cases of
+`test_attention_tiled_3d_reduce_lds.py` that read a code object need `llvm-objdump`,
+which this entry's CI environment does not put on `PATH`, so they skip there as
+waiting for a build variant (their record in `pending_lanes.py`).
 
 The table describes values added by the generated manifest. CTest still passes
 through its parent process environment, so a caller that explicitly exports
