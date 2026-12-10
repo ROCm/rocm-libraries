@@ -660,6 +660,12 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // GlobalWriteBatch's plsinStorePermlane16Active.
     rv["HasPermlane16Swap"]           = checkInList(isaVersion, {{9, 5, 0}});
 
+    // gfx950 is the only arch with hand-authored custom main-loop schedules (CMS). Feature
+    // availability, not a hardware instruction: GlobalParameters/Solution resolve the kernel's
+    // UseCustomMainLoopSchedule flag through Components/CustomSchedule's hasCustomSchedule, which
+    // only offers a schedule on gfx950. Exact (9,5,0); mirrors the old kernel["ISA"] == (9,5,0).
+    rv["HasCustomMainLoopSchedule"]   = checkInList(isaVersion, {{9, 5, 0}});
+
     // Explicit cache fences and VMEM flags for inter-workgroup synchronization.
     // MTypeNC determines whether L2 writeback/device-scope invalidation is needed.
     rv["HasInvWbDevFences"]            = checkInList(isaVersion, {{12, 5, 0}});
