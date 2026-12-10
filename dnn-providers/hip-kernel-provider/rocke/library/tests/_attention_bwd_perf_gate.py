@@ -394,8 +394,7 @@ class PruneGate:
         """Resource rules on a compiled main kernel: ``(token | None, record)``.
 
         Scratch, spills, the arch-VGPR / AGPR budgets, occupancy, LDS and the
-        hot-loop AGPR-copy ceiling (production flavor only: a result from
-        another flavor is not a gate result and prunes as ``flavor``).
+        hot-loop AGPR-copy ceiling, on the loaded compiler.
         """
         from kernels.common.attention_bwd import attn_bwd_arch_facts
 
@@ -409,8 +408,6 @@ class PruneGate:
             spec=spec,
         )
         rec = res.record()
-        if not res.valid:
-            return "flavor", rec
         return (res.failures[0] if res.failures else None), rec
 
     def static_prune_dq(self, arch, spec, hsaco):
@@ -433,8 +430,6 @@ class PruneGate:
             hsaco, arch=arch, lds_capacity_bytes=facts.lds_capacity_bytes, **tile
         )
         rec = res.record()
-        if not res.valid:
-            return "flavor", rec
         fails = list(res.failures)
         if tile and any(x["reads"] for x in res.loops or ()):
             fails.append("agpr_copy_traffic")

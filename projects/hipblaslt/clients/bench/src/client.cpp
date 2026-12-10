@@ -98,76 +98,9 @@ int run_bench_test(Arguments&         arg,
             return 0;
     }
 
-    // adjust dimension for GEMM routines
-    size_t gemmNum = arg.grouped_gemm == 0 ? 1 : arg.grouped_gemm;
-    for(size_t i = 0; i < gemmNum; i++)
-    {
-        int64_t min_lda = arg.transA == 'N' ? arg.M[i] : arg.K[i];
-        int64_t min_ldb = arg.transB == 'N' ? arg.K[i] : arg.N[i];
-        int64_t min_ldc = arg.M[i];
-        int64_t min_ldd = arg.M[i];
-        int64_t min_lde = arg.M[i];
-        if(arg.lda[i] < min_lda)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: lda < min_lda, set lda = " << min_lda << std::endl;
-            arg.lda[i] = min_lda;
-        }
-        if(arg.ldb[i] < min_ldb)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: ldb < min_ldb, set ldb = " << min_ldb << std::endl;
-            arg.ldb[i] = min_ldb;
-        }
-        if(arg.ldc[i] < min_ldc)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: ldc < min_ldc, set ldc = " << min_ldc << std::endl;
-            arg.ldc[i] = min_ldc;
-        }
-        if(arg.ldd[i] < min_ldd)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: ldd < min_ldd, set ldd = " << min_ldc << std::endl;
-            arg.ldd[i] = min_ldd;
-        }
-        if(arg.lde[i] < min_lde)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: lde < min_lde, set lde = " << min_lde << std::endl;
-            arg.lde[i] = min_lde;
-        }
-        int64_t min_stride_a = arg.lda[i] * (arg.transA == 'N' ? arg.K[i] : arg.M[i]);
-        int64_t min_stride_b = arg.ldb[i] * (arg.transB == 'N' ? arg.N[i] : arg.K[i]);
-        int64_t min_stride_c = arg.ldc[i] * arg.N[i];
-        int64_t min_stride_d = arg.ldd[i] * arg.N[i];
-        int64_t min_stride_e = arg.lde[i] * arg.N[i];
-        if(!any_stride && arg.stride_a[i] < min_stride_a)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_a < min_stride_a, set stride_a = "
-            //               << min_stride_a << std::endl;
-            arg.stride_a[i] = min_stride_a;
-        }
-        if(!any_stride && arg.stride_b[i] < min_stride_b)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_b < min_stride_b, set stride_b = "
-            //               << min_stride_b << std::endl;
-            arg.stride_b[i] = min_stride_b;
-        }
-        if(!any_stride && arg.stride_c[i] < min_stride_c)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_c < min_stride_c, set stride_c = "
-            //               << min_stride_c << std::endl;
-            arg.stride_c[i] = min_stride_c;
-        }
-        if(!any_stride && arg.stride_d[i] < min_stride_d)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_d < min_stride_d, set stride_d = "
-            //               << min_stride_d << std::endl;
-            arg.stride_d[i] = min_stride_d;
-        }
-        if(!any_stride && arg.stride_e[i] < min_stride_e)
-        {
-            //hipblaslt_cout << "hipblaslt-bench INFO: stride_e < min_stride_e, set stride_e = "
-            //               << min_stride_e << std::endl;
-            arg.stride_e[i] = min_stride_e;
-        }
-    }
+    // Leading dimensions and strides below packed storage are raised;
+    // --any_stride keeps the given strides.
+    arg.raise_to_packed_layout(!any_stride);
 
     // Check for F8 OCP data types and convert to NANOO
     {
@@ -297,6 +230,7 @@ try
     std::string scale_type;
     std::string bias_type;
     std::string bias_source;
+    std::string uniform_check;
     std::string initialization;
     std::string filter;
     std::string activation_type;
@@ -511,6 +445,21 @@ try
          value<bool>(&ulp)->default_value(false),
          "Report ULP (unit in the last place) error vs CPU; reports max and average. Implies --verify.")
 
+        ("uniform_check",
+         value<std::string>(&uniform_check)->default_value("none"),
+         "none, row or column. row makes the inputs uniform along M (every row of op(A), "
+         "C, E, and the bias and scale vectors along M, equal to row 0) and checks after timing "
+         "that every row of D is bitwise equal to row 0, adding the row_uniform (pass, FAIL or "
+         "skip), row_uniform_bad_cols and row_uniform_first_row result columns. column does the "
+         "same along N (every column of op(B), C and E equal to column 0 and the scaleB vector "
+         "constant; every column of D equal to column 0) and adds col_uniform, "
+         "col_uniform_bad_rows and col_uniform_first_col; a row-major PyTorch X@W reaches "
+         "hipBLASLt as W^T X^T, so equal rows of X are equal columns of op(B) and its output rows "
+         "are columns of D. Check row and column in separate runs. A failure is reported on stderr "
+         "and does not stop the run. With uniform summation order on, it counts as a failed check "
+         "for --verify_strict. Inputs that sum exactly in any order (rand_int, integer_exact, "
+         "integer types, ...) get a warning, since a pass shows little. Also a YAML key.")
+
         ("iters,i",
          value<int32_t>(&arg.iters)->default_value(tuningEnv? 1000 : 10),
          "Iterations to run inside timing loop")
@@ -621,7 +570,8 @@ try
         ("scaleA",
          value<int>(&scaleAFormat)->default_value(0),
          "Apply scale for A buffer. 0 = None, 1 = scalar, 2 = vector, 3 = B32E8, 4 = B16E8, 5 = B32E4M3, 6 = B16E4M3, 7 = B32E5M3, 8 = B16E5M3, 1001 = block_preswizzled_32x8, "
-         "1018 = B32E8 in 128x4 tiles (f6_r/bf6_r TN with --swizzleA and optionally --swizzleB, on A and B). "
+         "1018 = B32E8 in 128x4 tiles (f6_r/bf6_r TN with --swizzleA and optionally --swizzleB, on A and B), "
+         "1019 = B128E8 (K multiple of 128). "
          "w4a16 group scales (require --a_type i4_r), numbered as hipblasLtMatmulMatrixScale_t: "
          "bf16 scales: 1006 = VEC32, 1007 = VEC64, 1008 = VEC128, 1009 = VEC32_ZP, "
          "1010 = VEC64_ZP, 1011 = VEC128_ZP; fp16 scales: 1012..1017 in the same "
@@ -636,7 +586,8 @@ try
         ("scaleB",
          value<int>(&scaleBFormat)->default_value(0),
          "Apply scale for B buffer. 0 = None, 1 = scalar, 2 = vector, 3 = B32E8, 4 = B16E8, 5 = B32E4M3, 6 = B16E4M3, 7 = B32E5M3, 8 = B16E5M3, 1001 = block_preswizzled_32x8, "
-         "1018 = B32E8 in 128x4 tiles (f6_r/bf6_r TN with --swizzleA and optionally --swizzleB, on A and B).")
+         "1018 = B32E8 in 128x4 tiles (f6_r/bf6_r TN with --swizzleA and optionally --swizzleB, on A and B), "
+         "1019 = B128E8 (K multiple of 128).")
 
         ("scaleC",
          value<int>(&scaleCFormat)->default_value(0),
@@ -720,8 +671,10 @@ try
          "once per partition (SPX: correct results, only for checking them, not for speed). The time "
          "is the full span, first launch to last partition done. Data placement follows "
          "--part_place_a/b/c/d: shared (one copy in the first partition's buffers, which the other "
-         "partitions read over peer access) or replicated (a copy per partition). Needs plain GEMM "
-         "and the heuristic solution selection; 1 = off.")
+         "partitions read over peer access) or replicated (a copy per partition); the epilogue "
+         "tensors follow A (scaleA), B (scaleB), D (aux, a bias gradient) or C (the others), and "
+         "amaxD is one per partition, reduced to the largest. Needs the heuristic solution "
+         "selection; a split PartitionedGemm cannot slice is skipped. 1 = off.")
 
         ("split_dim",
          value<std::string>(&split_dim_str)->default_value("N"),
@@ -749,7 +702,7 @@ try
 
         ("print_kernel_info",
          value<bool>(&arg.print_kernel_info)->default_value(false),
-         "Print solution, kernel name and solution index.")
+         "Print solution, kernel name, solution index and SolutionUID.")
 
         ("rotating",
          value<int32_t>(&arg.rotating)->default_value(tuningEnv ? 512 : 0),
@@ -777,6 +730,14 @@ try
         value<bool>(&arg.flush)->default_value(tuningEnv ? true : false),
         "Flush icache, only works for gemm.")
 
+        ("icache_rotate",
+         value<int32_t>(&hipblaslt_bench_options::icache_rotate())->default_value(0),
+         "Load every code object N more times and run each kernel launch from the next copy, "
+         "so that no launch finds its code in the instruction cache, as in a workload that runs "
+         "other kernels between GEMMs. Unlike --flush, no kernel runs between the GEMM launches. "
+         "Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 (default) leaves the value as it is. "
+         "Each copy takes device memory for every code object loaded.")
+
         ("dump_matrix",
         value<bool>(&arg.dump_matrix)->default_value(false),
         "Dump input and output matrices to a file.")
@@ -797,10 +758,9 @@ try
 
         ("streamk_tile_scheduling",
          value<std::string>(&hipblaslt_bench_options::streamk_tile_scheduling_mode_str())->default_value(""),
-         "Legacy alias for hybrid_assignment_policy via the "
-         "HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT extension attribute. "
+         "Legacy alias for hybrid_assignment_policy for API methods c, mix, and cpp. "
          "Accepts off|0, on|1, auto|2 (case-insensitive). When omitted the bench "
-         "leaves the attribute unset so the library default applies.")
+         "leaves the mode unset so the library default applies.")
 
         ("hybrid_assignment_policy",
          value<std::string>(&hipblaslt_bench_options::hybrid_assignment_policy_str())->default_value(""),
@@ -831,6 +791,11 @@ try
         hipblaslt_cout << desc << std::endl;
         return 0;
     }
+
+    // Before the first GEMM sets up the device, which is when the library reads it.
+    // The results carry the count in their icache_rotate column; HIPBLASLT_LOG_LEVEL=4
+    // also has the library log it.
+    hipblaslt_bench_options::apply_icache_rotate();
 
     // Reject misuse rather than silently ignore, so a misconfigured run never
     // reports mislabeled numbers. The --adaptive_* options require --adaptive;
@@ -1237,6 +1202,10 @@ try
 
     arg.bias_source = string_to_hipblaslt_bias_source(bias_source);
 
+    arg.uniform_check = string_to_hipblaslt_uniform_check(uniform_check);
+    if(arg.uniform_check == static_cast<hipblaslt_uniform_check>(-1))
+        throw std::invalid_argument("Invalid value for --uniform_check " + uniform_check);
+
     if(arg.bias_source == hipblaslt_bias_source::a && arg.bias_stride < arg.M[0] && arg.batch_mode == 0)
         throw std::invalid_argument("Invalid value for --bias_stride. Bias stride should be >= M when bias source is A and batch_mode is 0.");
     if(arg.bias_source == hipblaslt_bias_source::b && arg.bias_stride < arg.N[0] && arg.batch_mode == 0)
@@ -1305,6 +1274,8 @@ try
             return hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT;
         if(s == 1018)
             return hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT;
+        if(s == 1019)
+            return hipblaslt_scaling_format::Block_128_UE8M0;
         // w4a16 group scales; numbered as hipblasLtMatmulMatrixScale_t.
         if(s >= 1006 && s <= 1017)
             return static_cast<hipblaslt_scaling_format>(s);
@@ -1328,6 +1299,7 @@ try
                             || arg.scaleA == hipblaslt_scaling_format::Block_32_UE5M3
                             || arg.scaleA == hipblaslt_scaling_format::Block_16_UE5M3
                             || arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT
+                            || arg.scaleA == hipblaslt_scaling_format::Block_128_UE8M0
                             || arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT))
         throw std::invalid_argument("Only Tensorwide scaling is supported when batch_mode is HIPBLASLT_BATCH_MODE_POINTER_ARRAY (General Batched Gemm) for matrix A.");
     if(arg.batch_mode == 1 && (arg.scaleB == hipblaslt_scaling_format::Vector
@@ -1338,6 +1310,7 @@ try
                             || arg.scaleB == hipblaslt_scaling_format::Block_32_UE5M3
                             || arg.scaleB == hipblaslt_scaling_format::Block_16_UE5M3
                             || arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT
+                            || arg.scaleB == hipblaslt_scaling_format::Block_128_UE8M0
                             || arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT))
         throw std::invalid_argument("Only Tensorwide scaling is supported when batch_mode is HIPBLASLT_BATCH_MODE_POINTER_ARRAY (General Batched Gemm) for matrix B.");
 

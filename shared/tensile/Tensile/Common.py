@@ -339,7 +339,7 @@ globalParameters["SupportedISA"] = [(8,0,3),
                                     (10,1,0), (10,1,1), (10,1,2), (10,3,0), (10,3,1), (10,3,2), (10,3,3), (10,3,4), (10,3,5), (10,3,6),
                                     (11,0,0), (11,0,1), (11,0,2), (11,0,3),
                                     (11,5,0), (11,5,1), (11,5,2), (11,5,3), (11,7,0), (11,7,1),
-                                    (12,0,0), (12,0,1), (12,5,0)] # assembly kernels writer supports these architectures
+                                    (12,0,0), (12,0,1), (12,5,0), (12,5,1)] # assembly kernels writer supports these architectures
 
 globalParameters["KeepBuildTmp"] = True                           # Do not remove build artifacts during the build process or build_tmp after build completes
 globalParameters["GenerateManifestAndExit"] = False               # Output manifest file with list of expected library objects and exit
@@ -438,7 +438,8 @@ architectureMap = {
   'gfx1200':'gfx1200',
   'gfx1201':'gfx1201',
   'gfx1250':'gfx1250',
-  'gfx1250-strict':'gfx1250'
+  'gfx1250-strict':'gfx1250',
+  'gfx1251':'gfx1251'
 }
 
 def getArchitectureName(gfxName: str) -> Optional[str]:
