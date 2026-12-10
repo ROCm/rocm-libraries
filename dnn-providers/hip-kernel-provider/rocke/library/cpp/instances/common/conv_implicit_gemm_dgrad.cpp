@@ -1610,6 +1610,42 @@ static void _emit_dgrad_cshuffle_epilogue(rocke_ir_builder_t* b,
 }
 
 // ===========================================================================
+// WMMA cshuffle epilogue for stride=1 (Python _emit_dgrad_cshuffle_epilogue_wmma)
+// ===========================================================================
+
+/* The MFMA cshuffle epilogue above with the WMMA fragment layout
+ * (CShuffleEpilogue.from_grid_op) for the LDS scatter. */
+static void _emit_dgrad_cshuffle_epilogue_wmma(rocke_ir_builder_t* b,
+                                               const rocke_dgrad_conv_spec_t* spec,
+                                               const rocke_conv_build_ctx_t* params,
+                                               const rocke_mmaop_t* op,
+                                               rocke_value_t* const* accs,
+                                               int num_accs,
+                                               const rocke_warp_grid_t* grid,
+                                               rocke_value_t* dx_rsrc,
+                                               rocke_value_t* c_group_base)
+{
+    rocke_dynamic_tensor_descriptor_t* dX_desc = _dgrad_make_dx_descriptor_dynamic(b, params);
+    if(!dX_desc)
+        return;
+
+    struct dgrad_dx_addr_ctx addr_ctx;
+    addr_ctx.desc = &dX_desc->base;
+    addr_ctx.c_group_base = c_group_base;
+
+    rocke_cshuffle_epilogue_t epi
+        = rocke_cshuffle_epilogue_from_grid_op(op, grid, _dgrad_store_vec(spec));
+    epi.out_dtype = spec->dtype_d;
+
+    /* AOT: the GEMM extents are kernargs. */
+    rocke_value_t* bounds_m = params->p_dg_M;
+    rocke_value_t* bounds_n = params->p_dg_N;
+
+    rocke_cshuffle_epilogue_store(
+        b, &epi, accs, num_accs, _dgrad_dx_addr_fn, &addr_ctx, dx_rsrc, bounds_m, bounds_n);
+}
+
+// ===========================================================================
 // WMMA direct epilogue (Python _emit_dgrad_direct_epilogue_wmma)
 // ===========================================================================
 
@@ -2685,6 +2721,7 @@ static void _emit_dgrad_tilde_direct_epilogue(rocke_ir_builder_t* b,
 static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
                                                 const rocke_dgrad_conv_spec_t* spec,
                                                 const rocke_mfma_atom_t* atom,
+                                                const rocke_mmaop_t* op,
                                                 const rocke_warp_grid_t* grid,
                                                 rocke_value_t* const* accs,
                                                 int num_accs,
@@ -2721,7 +2758,12 @@ static void _emit_dgrad_tilde_cshuffle_epilogue(rocke_ir_builder_t* b,
      * per-group channel run, not a fixed 8 -- a store wider than cpg would
      * straddle two groups' dX slabs. */
     int max_store_vec = _dgrad_store_vec(spec);
-    rocke_cshuffle_epilogue_t epi = rocke_cshuffle_epilogue_from_grid(atom, grid, max_store_vec);
+    /* MFMA through the atom (from_grid), WMMA through the op's fragment layout
+     * (from_grid_op), as the Python epilogue picks by op.family. */
+    const bool wmma_op = op != NULL && op->family && strcmp(op->family, "wmma") == 0;
+    rocke_cshuffle_epilogue_t epi
+        = wmma_op ? rocke_cshuffle_epilogue_from_grid_op(op, grid, max_store_vec)
+                  : rocke_cshuffle_epilogue_from_grid(atom, grid, max_store_vec);
     epi.out_dtype = spec->dtype_d;
     /* Split-K (MFMA): atomic-add the staged tile into dX through the same
      * address function (Python atomic_dx_ptr). */
@@ -3634,6 +3676,7 @@ static rocke_kernel_def_t*
             _emit_dgrad_tilde_cshuffle_epilogue(b,
                                                 spec,
                                                 atom,
+                                                NULL,
                                                 &grid,
                                                 epi_accs_,
                                                 n_epi,
@@ -3660,8 +3703,8 @@ static rocke_kernel_def_t*
             {
                 bool use_cshuffle_ = (spec->epilogue && strcmp(spec->epilogue, "cshuffle") == 0);
                 if(use_cshuffle_)
-                    _emit_dgrad_direct_epilogue(
-                        b, spec, &ctx, epi_accs_, n_epi, &grid, dx_rsrc, c_group_base);
+                    _emit_dgrad_cshuffle_epilogue_wmma(
+                        b, spec, &ctx, op, epi_accs_, n_epi, &grid, dx_rsrc, c_group_base);
                 else
                     _emit_dgrad_direct_epilogue_wmma(b,
                                                      spec,
@@ -3689,7 +3732,8 @@ static rocke_kernel_def_t*
                         b, spec, &ctx, epi_accs_, n_epi, &grid, dx_rsrc, c_group_base);
             }
         }
-        else if(!is_split_k_atomic_ && is_wmma)
+        else if(!is_split_k_atomic_ && is_wmma
+                && !(spec->epilogue && strcmp(spec->epilogue, "cshuffle") == 0))
         {
             _emit_dgrad_tilde_direct_epilogue_wmma(b,
                                                    spec,
@@ -3716,6 +3760,33 @@ static rocke_kernel_def_t*
                                                    c_C,
                                                    c_group_base);
         }
+        else if(!is_split_k_atomic_ && is_wmma)
+        {
+            /* WMMA cshuffle on the tilde path (Python passes op=op). */
+            _emit_dgrad_tilde_cshuffle_epilogue(b,
+                                                spec,
+                                                atom,
+                                                op,
+                                                &grid,
+                                                epi_accs_,
+                                                n_epi,
+                                                dx_rsrc,
+                                                rec_gemm_m,
+                                                c_dg_N,
+                                                &hw_div,
+                                                &w_div,
+                                                rec_d_h_stride,
+                                                rec_d_h_offset,
+                                                rec_d_w_stride,
+                                                rec_d_w_offset,
+                                                c_Hi,
+                                                c_Wi,
+                                                c_C,
+                                                c_group_base,
+                                                patch_xc,
+                                                patch_row,
+                                                NULL);
+        }
         else if(!is_split_k_atomic_ && !is_wmma && atom)
         {
             bool use_cshuffle_ = (spec->epilogue && strcmp(spec->epilogue, "cshuffle") == 0);
@@ -3723,6 +3794,7 @@ static rocke_kernel_def_t*
                 _emit_dgrad_tilde_cshuffle_epilogue(b,
                                                     spec,
                                                     atom,
+                                                    NULL,
                                                     &grid,
                                                     epi_accs_,
                                                     n_epi,
