@@ -210,6 +210,14 @@ typedef struct rocke_dgrad_conv_spec
      * per-column decode otherwise). Python DgradConvSpec.regt_addr_step; name
      * tag "_ras" (after "_regt"). Appended last. Default false. */
     bool regt_addr_step;
+    /* regt_prefetch: the register-prefetch form of the tap-outer K loop
+     * (reg_transpose and tap_outer_k only; Python DgradConvSpec.regt_prefetch).
+     * 0 = off, 3 = the only mode built: the (tap, chunk) nest flattened to one
+     * loop that issues the next tile's dY / W reads before the current tile's
+     * MMAs and stores them between two LDS-only barriers
+     * (rocke_lds_barrier_keep_vmem). gfx11 RDNA only. Name tag "_rtp<mode>"
+     * (after "_ras"). Appended last. Default 0. */
+    int regt_prefetch;
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */

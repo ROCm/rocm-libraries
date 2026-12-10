@@ -2103,6 +2103,7 @@ rocke_dgrad_conv_spec_t conv_dgrad_build_spec(const py::dict& d, std::deque<std:
     s.lds_k_outer = dict_bool(d, "lds_k_outer", s.lds_k_outer);
     s.reg_transpose = dict_bool(d, "reg_transpose", s.reg_transpose);
     s.regt_addr_step = dict_bool(d, "regt_addr_step", s.regt_addr_step);
+    s.regt_prefetch = dict_int(d, "regt_prefetch", s.regt_prefetch);
     s.chiplet_swizzle = dict_bool(d, "chiplet_swizzle", s.chiplet_swizzle);
     s.chiplet_wgm = dict_int(d, "chiplet_wgm", s.chiplet_wgm);
     s.chiplet_num_xcds = dict_int(d, "chiplet_num_xcds", s.chiplet_num_xcds);

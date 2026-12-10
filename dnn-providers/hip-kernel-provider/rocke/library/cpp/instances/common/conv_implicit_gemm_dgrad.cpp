@@ -24,6 +24,7 @@
 
 #include "rocke/arena.h" /* rocke_arena_strdup */
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder */
+#include "rocke/helper_helpers.asm.h" /* rocke_lds_barrier_keep_vmem */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_t, rocke_mmaop_t */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, rocke_c_warp_params, decode */
 #include "rocke/helper_rocke.helpers.distribution.h" /* tile distribution */
@@ -313,7 +314,7 @@ rocke_status_t
         n += w_;                                                      \
     } while(0)
     /* Flag order must match Python's kernel_name_join flags dict:
-     * async, kouter, regt, ras, spk, ukd, kp, tapk, noxcd, halo, hprio, hkp, hwo, tf32. C previously emitted spk before async, which only
+     * async, kouter, regt, ras, rtp, spk, ukd, kp, tapk, noxcd, halo, hprio, hkp, hwo, tf32. C previously emitted spk before async, which only
      * diverged for a spec setting both -- none exists -- but the K-outer flag
      * sits between them, so the order is now load-bearing. */
     if(s->async_dma)
@@ -326,6 +327,9 @@ rocke_status_t
         ROCKE_DGRAD_NAME_APPEND("_regt");
     if(s->regt_addr_step)
         ROCKE_DGRAD_NAME_APPEND("_ras");
+    /* The register-prefetch tap-outer loop (Python flag "rtp<mode>"). */
+    if(s->regt_prefetch > 0)
+        ROCKE_DGRAD_NAME_APPEND("_rtp%d", s->regt_prefetch);
     if(s->split_k > 1)
         ROCKE_DGRAD_NAME_APPEND("_spk%d", s->split_k);
     /* A different K-loop body; only tagged when set (Python flag "ukd"). */
@@ -576,6 +580,35 @@ static bool
     if(s->regt_addr_step && !s->reg_transpose)
     {
         snprintf(reason, reason_cap, "regt_addr_step applies to the reg_transpose path only");
+        return true;
+    }
+    /* Python _DGRAD_REGT_PREFETCH_MODES = (0, 3). */
+    if(s->regt_prefetch != 0 && s->regt_prefetch != 3)
+    {
+        snprintf(
+            reason, reason_cap, "regt_prefetch must be one of (0, 3) (got %d)", s->regt_prefetch);
+        return true;
+    }
+    if(s->regt_prefetch && !s->reg_transpose)
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "regt_prefetch is the reg_transpose K loop; set reg_transpose=True");
+        return true;
+    }
+    if(s->regt_prefetch && !s->tap_outer_k)
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "regt_prefetch on dgrad is the register-prefetch form of the "
+                 "tap-outer K loop; set tap_outer_k=True");
+        return true;
+    }
+    if(s->regt_prefetch && s->dy_halo)
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "regt_prefetch is not supported with dy_halo (the halo K loop is its own)");
         return true;
     }
     if(!s->reg_transpose)
@@ -939,6 +972,19 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     }
     if(_dgrad_reg_transpose_conflict(s, reason, reason_cap))
         return false;
+    /* The register-prefetch tap-outer loop is measured (and its LDS-only
+     * barriers written) for gfx11 RDNA. Mirrors Python
+     * _DGRAD_REGT_PREFETCH_TARGET_FAMILIES. */
+    if(s->regt_prefetch
+       && (tgt->target_family == NULL || strcmp(tgt->target_family, "gfx11_rdna") != 0))
+    {
+        snprintf(reason,
+                 reason_cap,
+                 "regt_prefetch on dgrad is enabled only on ('gfx11_rdna',) targets; got %s (%s)",
+                 arch,
+                 tgt->target_family ? tgt->target_family : "");
+        return false;
+    }
 
     /* Python _tap_outer_k_conflict (reasons verbatim): the tap-outer loop
      * has no fallback, so a problem it cannot compute is rejected. */
@@ -2632,6 +2678,29 @@ static rocke_value_t* _tap_w_descriptor_kouter(rocke_ir_builder_t* b_,
                                                void* user)
 {
     return _tap_w_descriptor(b_, col, row, out_valid, user);
+}
+
+/* Python _emit_tap_outer_prefetch_loop._masked: a tap-outer descriptor whose
+ * validity is ANDed with the tile's "inside the tap range" predicate (tile_ok
+ * when the descriptor has none). */
+struct tap_rtp_mask_t
+{
+    rocke_loads_descriptor_fn fn;
+    void* user;
+    rocke_value_t* tile_ok;
+};
+
+static rocke_value_t* _tap_rtp_masked_descriptor(rocke_ir_builder_t* b_,
+                                                 rocke_value_t* row,
+                                                 rocke_value_t* col,
+                                                 rocke_value_t** out_valid,
+                                                 void* user)
+{
+    tap_rtp_mask_t* m = (tap_rtp_mask_t*)user;
+    rocke_value_t* ok = NULL;
+    rocke_value_t* off = m->fn(b_, row, col, &ok, m->user);
+    *out_valid = ok == NULL ? m->tile_ok : rocke_b_land(b_, ok, m->tile_ok);
+    return off;
 }
 
 /* ---- dy_halo loader descriptor (Python _emit_dy_halo_loop halo_dy) ----
@@ -4684,68 +4753,213 @@ static rocke_kernel_def_t*
         tw.c_yxc = c_yxc;
         tw.w_k = NULL;
 
-        rocke_for_t tap_for
-            = rocke_b_scf_for_iter(b, c0, c_taps, c1, iter_args, num_accs, "tap", false, true);
-        rocke_b_region_enter(b, tap_for.body);
+        if(spec->regt_prefetch)
         {
-            rocke_value_t* tap = tap_for.iv;
-            rocke_value_t* ydot = rocke_b_div(b, tap, c_X);
-            rocke_value_t* ydot_x = rocke_b_mul(b, ydot, c_X);
-            rocke_value_t* xdot = rocke_b_sub(b, tap, ydot_x);
-            if(tap_dilated)
-            {
-                /* A dilated binary: tap (y, x) shifts the pixel by (pH - y*dH,
-                 * pW - x*dW), the dilation a kernarg. */
-                ydot = rocke_b_mul(b, ydot, ctx.p_dH);
-                xdot = rocke_b_mul(b, xdot, ctx.p_dW);
-            }
-            tdy.dh = rocke_b_sub(b, ctx.p_pH, ydot);
-            tdy.dw = rocke_b_sub(b, ctx.p_pW, xdot);
-            rocke_value_t* dh_wo = rocke_b_mul(b, tdy.dh, c_Wo);
-            rocke_value_t* dh_wo_dw = rocke_b_add(b, dh_wo, tdy.dw);
-            tdy.dy_tap = rocke_b_mul(b, dh_wo_dw, c_K);
-            rocke_value_t* tap_cs = rocke_b_mul(b, tap, c_cs);
-
-            rocke_iter_arg_t chunk_args[ROCKE_CONV_MAX_ACCS];
-            char chunk_names[ROCKE_CONV_MAX_ACCS][40];
-            for(int i = 0; i < num_accs; i++)
-            {
-                snprintf(chunk_names[i], sizeof(chunk_names[0]), "%s_t", iter_args[i].name);
-                chunk_args[i].name = chunk_names[i];
-                chunk_args[i].init = tap_for.iter_vars[i];
-            }
-            rocke_for_t chunk_for = rocke_b_scf_for_iter(
-                b, c0, c_kd, c_block_k, chunk_args, num_accs, "kb", false, true);
-            rocke_b_region_enter(b, chunk_for.body);
-            {
-                rocke_value_t* kb0 = chunk_for.iv;
+            /* Python _emit_tap_outer_prefetch_loop (regt_prefetch mode 3): the
+             * (tap, chunk) nest flattened to one loop over the Y*X*kd/tile_k
+             * K tiles; each step reads the next tile into registers, runs
+             * the current tile's MMAs out of LDS and stores the prefetched
+             * tile between two LDS-only barriers. reg_transpose is required
+             * (validator), so B is the register-transpose loader. */
+            rocke_value_t* p_c1 = rocke_b_const_i32(b, 1);
+            rocke_loads_descriptor_fn w_fn
+                = spec->lds_k_outer ? _tap_w_descriptor_kouter : _tap_w_descriptor;
+            tap_rtp_mask_t a_mask;
+            tap_rtp_mask_t b_mask;
+            /* Python _set_tile(yd, xd, kb0). */
+            auto set_tile = [&](rocke_value_t* yd, rocke_value_t* xd, rocke_value_t* kb0) {
+                rocke_value_t* ydot = yd;
+                rocke_value_t* xdot = xd;
+                if(tap_dilated)
+                {
+                    ydot = rocke_b_mul(b, ydot, ctx.p_dH);
+                    xdot = rocke_b_mul(b, xdot, ctx.p_dW);
+                }
+                tdy.dh = rocke_b_sub(b, ctx.p_pH, ydot);
+                tdy.dw = rocke_b_sub(b, ctx.p_pW, xdot);
+                rocke_value_t* dh_wo = rocke_b_mul(b, tdy.dh, c_Wo);
+                rocke_value_t* dh_wo_dw = rocke_b_add(b, dh_wo, tdy.dw);
+                tdy.dy_tap = rocke_b_mul(b, dh_wo_dw, c_K);
                 tdy.kb = grouped ? rocke_b_add(b, kb0, k_out_group_base) : kb0;
+                rocke_value_t* y_x = rocke_b_mul(b, yd, c_X);
+                rocke_value_t* tap_i = rocke_b_add(b, y_x, xd);
+                rocke_value_t* tap_cs = rocke_b_mul(b, tap_i, c_cs);
                 rocke_value_t* kb_yxc = rocke_b_mul(b, tdy.kb, c_yxc);
                 tw.w_k = rocke_b_add(b, kb_yxc, tap_cs);
-                /* Every global read of the tile before the first LDS write. */
-                rocke_ctl_staged_t a_staged;
-                b_staged_t b_staged;
-                rocke_coalesced_tile_loader_load_global(
-                    b, &a_sync_loader, tid, _tap_dy_descriptor, &tdy, dy_rsrc, NULL, &a_staged);
-                b_load_global(spec->lds_k_outer ? _tap_w_descriptor_kouter : _tap_w_descriptor,
-                              &tw,
-                              &b_staged);
-                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
-                b_store_lds(B_smem, &b_staged);
-                rocke_b_sync(b);
-                rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
-                emit_mfma_phase(chunk_for.iter_vars, new_accs);
-                rocke_b_sync(b);
-                rocke_b_scf_yield(b, new_accs, num_accs);
+            };
+            /* Python _fetch(yd, xd, kb0, tile_ok). */
+            auto fetch = [&](rocke_value_t* yd,
+                             rocke_value_t* xd,
+                             rocke_value_t* kb0,
+                             rocke_value_t* tile_ok,
+                             rocke_ctl_staged_t* a_st,
+                             rocke_regt_staged_t* b_st) {
+                set_tile(yd, xd, kb0);
+                a_mask.fn = _tap_dy_descriptor;
+                a_mask.user = &tdy;
+                a_mask.tile_ok = tile_ok;
+                b_mask.fn = w_fn;
+                b_mask.user = &tw;
+                b_mask.tile_ok = tile_ok;
+                rocke_coalesced_tile_loader_load_global(b,
+                                                        &a_sync_loader,
+                                                        tid,
+                                                        _tap_rtp_masked_descriptor,
+                                                        &a_mask,
+                                                        dy_rsrc,
+                                                        NULL,
+                                                        a_st);
+                /* The reads of a partially loading B tile are branched
+                 * (RegTransposeTileLoader guard) so they are not sunk behind
+                 * the MMAs into the store's branch. */
+                rocke_reg_transpose_tile_loader_load_global(
+                    b,
+                    &b_regt_loader,
+                    tid,
+                    _tap_rtp_masked_descriptor,
+                    &b_mask,
+                    w_rsrc,
+                    /*masked=*/true,
+                    NULL,
+                    NULL,
+                    rocke_reg_transpose_tile_loader_guard_applies(&b_regt_loader),
+                    b_st);
+            };
+            auto store = [&](const rocke_ctl_staged_t* a_st, const rocke_regt_staged_t* b_st) {
+                rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, a_st);
+                rocke_reg_transpose_tile_loader_store_lds(b, &b_regt_loader, B_smem, b_st);
+            };
+
+            std::unique_ptr<rocke_regt_staged_t> b_st(new rocke_regt_staged_t());
+            rocke_ctl_staged_t a_st;
+            {
+                rocke_value_t* ok0 = rocke_b_cmp_lt(b, c0, c_Y);
+                fetch(c0, c0, c0, ok0, &a_st, b_st.get());
+                store(&a_st, b_st.get());
+            }
+            rocke_b_sync(b);
+
+            rocke_iter_arg_t tile_args[ROCKE_CONV_MAX_ACCS + 3];
+            for(int i = 0; i < num_accs; i++)
+                tile_args[i] = iter_args[i];
+            tile_args[num_accs + 0].name = "tap_y";
+            tile_args[num_accs + 0].init = c0;
+            tile_args[num_accs + 1].name = "tap_x";
+            tile_args[num_accs + 1].init = c0;
+            tile_args[num_accs + 2].name = "tap_kb";
+            tile_args[num_accs + 2].init = c0;
+            rocke_value_t* yx = rocke_b_mul(b, c_Y, c_X);
+            rocke_value_t* n_k = rocke_b_mul(b, yx, c_kd);
+            rocke_for_t tile_for = rocke_b_scf_for_iter(b,
+                                                        c0,
+                                                        n_k,
+                                                        c_block_k,
+                                                        tile_args,
+                                                        num_accs + 3,
+                                                        "k_tap",
+                                                        /*unroll=*/false,
+                                                        /*elide_trailing_barrier=*/false);
+            rocke_b_region_enter(b, tile_for.body);
+            {
+                rocke_value_t* yd = tile_for.iter_vars[num_accs + 0];
+                rocke_value_t* xd = tile_for.iter_vars[num_accs + 1];
+                rocke_value_t* kb0 = tile_for.iter_vars[num_accs + 2];
+                /* Python _next: the chunk wraps into the next tap. */
+                rocke_value_t* nkb = rocke_b_add(b, kb0, c_block_k);
+                rocke_value_t* wrap_k = rocke_b_cmp_ge(b, nkb, c_kd);
+                nkb = rocke_b_select(b, wrap_k, c0, nkb);
+                rocke_value_t* inc_x = rocke_b_select(b, wrap_k, p_c1, c0);
+                rocke_value_t* nx = rocke_b_add(b, xd, inc_x);
+                rocke_value_t* wrap_x = rocke_b_cmp_ge(b, nx, c_X);
+                nx = rocke_b_select(b, wrap_x, c0, nx);
+                rocke_value_t* inc_y = rocke_b_select(b, wrap_x, p_c1, c0);
+                rocke_value_t* ny = rocke_b_add(b, yd, inc_y);
+                rocke_value_t* tile_ok = rocke_b_cmp_lt(b, ny, c_Y);
+                fetch(ny, nx, nkb, tile_ok, &a_st, b_st.get());
+                /* The prefetch pinned ahead of the MMAs ... */
+                rocke_b_sched_barrier(b, 0);
+                rocke_value_t* new_vals[ROCKE_CONV_MAX_ACCS + 3];
+                emit_mfma_phase(tile_for.iter_vars, new_vals);
+                /* ... and the transposes of the prefetched tile behind them. */
+                rocke_b_sched_barrier(b, 0);
+                rocke_lds_barrier_keep_vmem(b, arch);
+                store(&a_st, b_st.get());
+                rocke_lds_barrier_keep_vmem(b, arch);
+                new_vals[num_accs + 0] = ny;
+                new_vals[num_accs + 1] = nx;
+                new_vals[num_accs + 2] = nkb;
+                rocke_b_scf_yield(b, new_vals, num_accs + 3);
             }
             rocke_b_region_leave(b);
-            rocke_b_scf_yield(b, chunk_for.op->results, num_accs);
+            for(int i = 0; i < num_accs; i++)
+                final_accs[i] = tile_for.op->results[i];
+            num_final = num_accs;
         }
-        rocke_b_region_leave(b);
+        else
+        {
+            rocke_for_t tap_for
+                = rocke_b_scf_for_iter(b, c0, c_taps, c1, iter_args, num_accs, "tap", false, true);
+            rocke_b_region_enter(b, tap_for.body);
+            {
+                rocke_value_t* tap = tap_for.iv;
+                rocke_value_t* ydot = rocke_b_div(b, tap, c_X);
+                rocke_value_t* ydot_x = rocke_b_mul(b, ydot, c_X);
+                rocke_value_t* xdot = rocke_b_sub(b, tap, ydot_x);
+                if(tap_dilated)
+                {
+                    /* A dilated binary: tap (y, x) shifts the pixel by (pH - y*dH,
+                 * pW - x*dW), the dilation a kernarg. */
+                    ydot = rocke_b_mul(b, ydot, ctx.p_dH);
+                    xdot = rocke_b_mul(b, xdot, ctx.p_dW);
+                }
+                tdy.dh = rocke_b_sub(b, ctx.p_pH, ydot);
+                tdy.dw = rocke_b_sub(b, ctx.p_pW, xdot);
+                rocke_value_t* dh_wo = rocke_b_mul(b, tdy.dh, c_Wo);
+                rocke_value_t* dh_wo_dw = rocke_b_add(b, dh_wo, tdy.dw);
+                tdy.dy_tap = rocke_b_mul(b, dh_wo_dw, c_K);
+                rocke_value_t* tap_cs = rocke_b_mul(b, tap, c_cs);
 
-        for(int i = 0; i < tap_for.op->num_results; i++)
-            final_accs[i] = tap_for.op->results[i];
-        num_final = tap_for.op->num_results;
+                rocke_iter_arg_t chunk_args[ROCKE_CONV_MAX_ACCS];
+                char chunk_names[ROCKE_CONV_MAX_ACCS][40];
+                for(int i = 0; i < num_accs; i++)
+                {
+                    snprintf(chunk_names[i], sizeof(chunk_names[0]), "%s_t", iter_args[i].name);
+                    chunk_args[i].name = chunk_names[i];
+                    chunk_args[i].init = tap_for.iter_vars[i];
+                }
+                rocke_for_t chunk_for = rocke_b_scf_for_iter(
+                    b, c0, c_kd, c_block_k, chunk_args, num_accs, "kb", false, true);
+                rocke_b_region_enter(b, chunk_for.body);
+                {
+                    rocke_value_t* kb0 = chunk_for.iv;
+                    tdy.kb = grouped ? rocke_b_add(b, kb0, k_out_group_base) : kb0;
+                    rocke_value_t* kb_yxc = rocke_b_mul(b, tdy.kb, c_yxc);
+                    tw.w_k = rocke_b_add(b, kb_yxc, tap_cs);
+                    /* Every global read of the tile before the first LDS write. */
+                    rocke_ctl_staged_t a_staged;
+                    b_staged_t b_staged;
+                    rocke_coalesced_tile_loader_load_global(
+                        b, &a_sync_loader, tid, _tap_dy_descriptor, &tdy, dy_rsrc, NULL, &a_staged);
+                    b_load_global(spec->lds_k_outer ? _tap_w_descriptor_kouter : _tap_w_descriptor,
+                                  &tw,
+                                  &b_staged);
+                    rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
+                    b_store_lds(B_smem, &b_staged);
+                    rocke_b_sync(b);
+                    rocke_value_t* new_accs[ROCKE_CONV_MAX_ACCS];
+                    emit_mfma_phase(chunk_for.iter_vars, new_accs);
+                    rocke_b_sync(b);
+                    rocke_b_scf_yield(b, new_accs, num_accs);
+                }
+                rocke_b_region_leave(b);
+                rocke_b_scf_yield(b, chunk_for.op->results, num_accs);
+            }
+            rocke_b_region_leave(b);
+
+            for(int i = 0; i < tap_for.op->num_results; i++)
+                final_accs[i] = tap_for.op->results[i];
+            num_final = tap_for.op->num_results;
+        }
     }
     else if(spec->uniform_k_decode)
     {
