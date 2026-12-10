@@ -40,6 +40,13 @@ def test_prepare_flattens_regions() -> None:
     ]
 
 
+def test_prepare_accepts_bounds_up_to_int64_max() -> None:
+    int64Max = 2**63 - 1
+    data = _meshData(MeshRegions=[{"M": [int64Max, int64Max], "K": [1, int64Max]}])
+    LibraryIO.prepareLibraryLogicDict(data)
+    assert data["Library"]["meshRegions"] == [[int64Max, int64Max, -1, -1, -1, -1, 1, int64Max]]
+
+
 def test_prepare_without_regions_adds_nothing() -> None:
     data = _meshData()
     LibraryIO.prepareLibraryLogicDict(data)
@@ -58,6 +65,8 @@ def test_prepare_without_regions_adds_nothing() -> None:
         ([{"M": [True, 2]}], r"MeshRegions\[0\]\.M must be \[min, max\]"),
         ([{"K": [-2, 2]}], "-1 for unbounded"),
         ([{"M": [1, 2]}, {"N": [9, 3]}], r"MeshRegions\[1\]\.N min exceeds max"),
+        ([{"K": [1, 2**63]}], r"MeshRegions\[0\]\.K bounds must be at most 9223372036854775807"),
+        ([{"M": [2**63, -1]}], r"MeshRegions\[0\]\.M bounds must be at most 9223372036854775807"),
     ],
 )
 def test_prepare_rejects_malformed_regions(regions: Any, match: str) -> None:

@@ -657,12 +657,15 @@ def _validateTableSolutionIndices(table, solutions, sourcePath):
 
 #: ``MeshRegions`` dimension names, in the order of the mesh table key.
 MESH_REGION_DIMS = ("M", "N", "Batch", "K")
+#: Largest bound the runtime can hold; it reads each bound into an ``int64_t``.
+MESH_REGION_BOUND_MAX = 2**63 - 1
 
 
 def _parseMeshRegion(region: Any, position: int) -> List[int]:
     """Flatten one ``MeshRegions`` entry to ``[M_min, M_max, N_min, N_max, B_min, B_max, K_min, K_max]``.
 
-    Bounds are inclusive. An omitted dimension, or -1 on either side, is unbounded.
+    Bounds are inclusive and at most ``MESH_REGION_BOUND_MAX``. An omitted dimension, or -1
+    on either side, is unbounded.
 
     Raises:
         ValueError: If the entry is not a mapping of known dimensions to ``[min, max]``.
@@ -684,6 +687,9 @@ def _parseMeshRegion(region: Any, position: int) -> List[int]:
         lo, hi = bounds
         if lo < -1 or hi < -1:
             raise ValueError(f"{where}.{dim} bounds must be >= 0, or -1 for unbounded, got {bounds!r}")
+        if lo > MESH_REGION_BOUND_MAX or hi > MESH_REGION_BOUND_MAX:
+            raise ValueError(f"{where}.{dim} bounds must be at most {MESH_REGION_BOUND_MAX} "
+                             f"(INT64_MAX), got {bounds!r}")
         if lo != -1 and hi != -1 and lo > hi:
             raise ValueError(f"{where}.{dim} min exceeds max: {bounds!r}")
         flat += [lo, hi]
