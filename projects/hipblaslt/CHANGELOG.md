@@ -2,10 +2,11 @@
 
 Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hipBLASLt](https://rocm.docs.amd.com/projects/hipBLASLt/en/latest/index.html).
 
-## hipBLASLt 1.5.1
+## hipBLASLt 1.6.0 for ROCm 10.4.0
 
 ### Added
 
+* `hipblasLtGetBuildVersion(char* buf, size_t len)`, which copies the identity of the loaded library as a PEP 440 version: the hipBLASLt version, the ROCm package version it was built for and its git revision, for example `1.6.0+rocm10.4.0a20261210.gf4e24d58b`. It needs no handle or GPU and takes the buffer size; a null buffer or one too small returns `HIPBLAS_STATUS_INVALID_VALUE`, and 256 bytes (`HIPBLASLT_BUILD_VERSION_MAX_LENGTH`) always hold the string. The same string is `HIPBLASLT_BUILD_VERSION` in `hipblaslt-version.h`, and `hipblaslt-bench` and `hipblaslt-test` print it. `hipblasLtGetGitRevision` still returns only the git revision.
 * `hipblaslt-bench --partitions N --split_dim M|N|B`, which runs `testing_matmul` through the
   experimental `PartitionedGemm` (see Experimental) with the same data, reference and verification,
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
@@ -42,6 +43,8 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
 
 ### Changed
 
+* The hipBLASLt version is now computed from the ROCm version instead of being edited by hand. TheRock passes `ROCM_VERSION`, and `version-keyframes.txt` maps it to hipBLASLt's version: each ROCm minor release adds one to the minor (ROCm 10.4 gives 1.6.0), each ROCm patch release adds one to the patch, and the major changes only for an ABI break. A build that passes no `ROCM_VERSION` reports 1.5.1 with a CMake warning; a TheRock build without one stops at configure.
+* The shared library's file is now `libhipblaslt.so.<major>.<minor>.<patch>` (`libhipblaslt.so.1.6.0`) instead of `libhipblaslt.so.<major>.<minor>`. The SONAME is still `libhipblaslt.so.1`, so programs linked against hipBLASLt are unaffected.
 * The `FusedGemmA2A` TensileLite problem-type parameter and solution predicate are now `FusedA2A` (`Disabled`, `GemmA2A` or `A2AGemm`), and the `tensilelite-client` option `--fused-gemm-a2a=1` is now `--fused-a2a=GemmA2A`. Device libraries and client configuration files from before this change must be regenerated.
 * `tensilelite-client` now moves each remote peer's SDMA queue off KFD's recommended engine by default (`--fused-a2a-sdma-rotate`, default `-1`), in both fused modes. Remote peer queues need an even xGMI SDMA engine from KFD, and a nonzero rotation also needs 14 xGMI SDMA engines; on other nodes pass `--fused-a2a-sdma-rotate=0`.
 * The value of the `GemmA2AShape` solution predicate is now `[MacroTile0, pitch bits, width bits]` instead of `MacroTile0`: the size limits of a `FusedA2A: GemmA2A` solution follow the SDMA copy command of its architecture. Device libraries with such solutions from before this change must be regenerated.

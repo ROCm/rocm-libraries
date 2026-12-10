@@ -264,6 +264,7 @@ in [`clients/tests/src/`](clients/tests/src/). Files marked `unit/` are in
 | `maf_init_gtest.cpp` | `MafInitDevice_pre_checkin` | The `maf1_0` / `maf2_0` / `maf2_0_unit_scale` device fills on small buffers: sin/cos of the logical index with ld padding, batch strides and pointer-array batch indices, one rounding from double (BF16), interleaved batches all written, repeatable and distinct A/B/C/batch Gaussian streams, unit scale equal to `maf2_0` for non-block-scaled operands, and the 0.5 constant scale fill; no hipBLASLt kernels |
 | `heuristic_large_lda_gtest.cpp` | `HeuristicLargeLda` | `hipblasLtMatmulAlgoGetHeuristic` returns at least one algo for NN fp16 with `lda = ldc = ldd = m` of 2^26 and above, and no returned algo overflows the 32-bit buffer offset of A. Heuristic query only, no matrix memory; needs gfx950 and skips elsewhere. The searched logic library depends on the device's compute-unit count |
 | `cotenant_gtest.cpp` | `CotenantOptions`, `CotenantLds`, `CotenantScoped` | In-process cotenant helper (Linux only): option validation and LDS-reservation sizing (host-only), plus `Scoped` start/stop and argument-error cases that need a GPU and skip without one |
+| `auxiliary_gtest.cpp` | `AuxBuildVersion` | `hipblasLtGetBuildVersion`: the string matches `HIPBLASLT_BUILD_VERSION`, starts with the product version and ends with the git revision label (`g<revision>`); a null buffer, a zero length and a buffer one byte short are rejected without writing past the given length (guard bytes); a buffer of exactly the right size succeeds. No handle or GPU |
 | `unit/client_reporting_gtest.cpp` | `HostUnitClientReporting` | Google Test records fatal failures and skips and returns from the caller. A nonfatal failure lets the caller continue. |
 | `unit/benchmark_reporting_gtest.cpp` | `HostUnitBenchmarkReporting` | The same reports in benchmark mode write failures to stderr and skips to stdout, and preserve the caller’s return or continuation. |
 | `unit/client_process_gtest.cpp` | `HostUnitClientProcess` | Setting a process environment variable with and without overwrite, and removing it twice |
@@ -279,6 +280,13 @@ The sources in `clients/tests/unit/` also build a second, CPU-only client, `hipb
 ([PR #9733](https://github.com/ROCm/rocm-libraries/pull/9733)), so they can run on a machine with no
 GPU. Every tier selects them by their `HostUnit*` suite prefix. CI still runs them through
 `hipblaslt-test`: the CPU-only binary ships in the test artifact, but no lane executes it yet.
+
+How configure computes the hipBLASLt version from `ROCM_VERSION` and `version-keyframes.txt`, and
+builds the identity string (`cmake/hipblaslt_version.cmake`), is covered by the
+`hipblaslt.version-resolution` CTest (`cmake/hipblaslt_version_tests.cmake`), registered when
+`HIPBLASLT_BUILD_TESTING` is on. TheRock CI runs `hipblaslt-test`, not this CTest, so run
+`ctest -R version-resolution` in the build directory when you change version resolution or add a
+keyframe.
 
 That is a handful of test cases of genuinely hardware-independent logic, against a library of
 substantial size. It is not a meaningful unit-test suite; it is a few useful islands.

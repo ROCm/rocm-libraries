@@ -1,0 +1,13 @@
+# hipBLASLt version keyframes (https://github.com/ROCm/rocm-libraries/issues/17160).
+#
+# The build computes hipBLASLt's version from the ROCm version TheRock passes in
+# (ROCM_VERSION). Each row pins the hipBLASLt version for one ROCm version. After
+# a row, each later ROCm minor release adds 1 to the hipBLASLt minor (the patch is
+# the ROCm patch), and each later ROCm patch release adds 1 to the hipBLASLt patch.
+#
+# Add a row for a new ROCm major, or in the pull request that breaks the ABI: the
+# next hipBLASLt major, keyed on the ROCm version develop is building (TheRock's
+# version.json), for example "10.5  2.0". The SONAME follows the major.
+#
+# ROCm   hipBLASLt
+10.3     1.5
