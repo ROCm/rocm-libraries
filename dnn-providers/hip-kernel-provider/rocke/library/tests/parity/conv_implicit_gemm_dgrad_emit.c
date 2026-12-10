@@ -137,6 +137,148 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* The RDNA4 (gfx12 WMMA, wave32) dgrad paths: the WMMA cshuffle epilogues, the
+ * tap-outer K loop and its dY halo mode on WMMA, the dilated tap-outer loop and
+ * the register-transpose B load. gfx1201 unless noted; N=2 12x12 C=K=64 3x3
+ * pad 1, 64x64x32 tile, 2x2 warps, 16x16x16 atom, mem/cshuffle. Keep in
+ * lockstep with _rdna4_spec() in conv_implicit_gemm_dgrad_emit.py (which lists
+ * what each index covers). */
+static int make_cfg_rdna4(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    int Hi = 12, Wi = 12, C = 64, K = 64, Y = 3, X = 3, s = 1, pad = 1, dil = 1, groups = 1;
+    spec->tile_m = 64;
+    spec->tile_n = 64;
+    spec->tile_k = 32;
+    spec->warp_m = 2;
+    spec->warp_n = 2;
+    spec->warp_tile_m = 16;
+    spec->warp_tile_n = 16;
+    spec->warp_tile_k = 16;
+    spec->wave_size = 32;
+    spec->pipeline = "mem";
+    spec->epilogue = "cshuffle";
+    *arch = "gfx1201";
+    bool bf16 = false;
+    switch(idx)
+    {
+    case 71:
+        break;
+    case 72:
+        s = 2;
+        bf16 = true;
+        break;
+    case 73:
+        spec->tap_outer_k = true;
+        break;
+    case 74:
+        C = K = 128;
+        groups = 2;
+        spec->tap_outer_k = true;
+        bf16 = true;
+        spec->epilogue = "default";
+        break;
+    case 75:
+        Hi = Wi = 14;
+        pad = dil = 2;
+        spec->tap_outer_k = true;
+        break;
+    case 76:
+        spec->tap_outer_k = true;
+        spec->dy_halo = 2;
+        spec->halo_max_wo = 16;
+        spec->tile_m = 128;
+        break;
+    case 77:
+        Hi = 4;
+        Wi = 150;
+        spec->tap_outer_k = true;
+        spec->dy_halo = 1;
+        spec->halo_max_wo = 160;
+        bf16 = true;
+        break;
+    case 78:
+        s = 2;
+        spec->reg_transpose = true;
+        break;
+    case 79:
+        s = 2;
+        spec->reg_transpose = true;
+        spec->regt_addr_step = true;
+        bf16 = true;
+        break;
+    case 80:
+        C = K = 128;
+        groups = 2;
+        spec->reg_transpose = true;
+        spec->regt_addr_step = true;
+        break;
+    case 81:
+        Y = X = 1;
+        pad = 0;
+        spec->reg_transpose = true;
+        spec->regt_addr_step = true;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 4;
+        break;
+    case 82:
+        spec->reg_transpose = true;
+        spec->regt_addr_step = true;
+        spec->tap_outer_k = true;
+        break;
+    case 83:
+        spec->reg_transpose = true;
+        spec->tap_outer_k = true;
+        spec->dy_halo = 2;
+        spec->halo_max_wo = 16;
+        spec->tile_m = 128;
+        break;
+    case 84:
+        spec->reg_transpose = true;
+        spec->uniform_k_decode = true;
+        break;
+    case 85:
+        *arch = "gfx1200";
+        s = 2;
+        spec->reg_transpose = true;
+        spec->regt_addr_step = true;
+        break;
+    case 86:
+        *arch = "gfx950";
+        spec->reg_transpose = true;
+        spec->wave_size = 64;
+        spec->warp_tile_m = 32;
+        spec->warp_tile_n = 32;
+        break;
+    case 87:
+        spec->regt_addr_step = true;
+        break;
+    case 88:
+        Hi = Wi = 14;
+        pad = dil = 2;
+        spec->tap_outer_k = true;
+        spec->dy_halo = 2;
+        spec->halo_max_wo = 16;
+        break;
+    case 89:
+        C = 12;
+        spec->reg_transpose = true;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 8;
+        break;
+    default:
+        return -1;
+    }
+    spec->problem = rocke_conv_problem_make(2, Hi, Wi, C, K, Y, X, s, s, pad, pad, dil, dil);
+    spec->problem.groups = groups;
+    if(bf16)
+    {
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+    }
+    return 0;
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -155,6 +297,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
+    if(idx >= 71 && idx <= 89)
+        return make_cfg_rdna4(idx, spec, arch);
 
     switch(idx)
     {
