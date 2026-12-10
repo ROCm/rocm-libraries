@@ -398,5 +398,6 @@ def test_cluster_halfplr_pap_decodes_the_next_tile_at_the_loop_entry(_gp_gfx1250
     block = asm[re.search(r"^label_HalfPlrPrefetchAcrossPersistent:", asm, re.M).end():]
     ready = block[re.search(r"^label_PapRecordReady\w*:", block, re.M).end():]
     ready = ready[:re.search(r"^label_PersistentSkipPrefetch\w*:", ready, re.M).start()]
-    assert "tensor_load_to_lds" in ready
+    # The loads themselves are the last trip's (test_last_trip_issues_the_pap_group).
+    assert "undo the last trip's increment" in ready
     assert not re.search(r"v_rcp_iflag_f32|v_cvt_f32_u32|for PAP restore|swap: next \^ current", ready)

@@ -312,6 +312,8 @@ class StateValues:
   # The PAP loads held back to issue after the NLL's barrier while a PLR0 PAP
   # group is emitted (_papIssueAfterNllSyncTokens, PersistentLoop.prefetch).
   papDeferredIssue: Optional[Module]     = None
+  # The HalfPLR PAP block being emitted leaves its loads to the last trip.
+  papIssueInLastTrip: bool               = False
   # Diagnostic carried alongside overflowedResources == 9.
   rapStoreNeutralityMsg: str             = ""
   # (kernel body, empty module after endSummation): where the tile-close cluster
@@ -3563,6 +3565,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.addComment0("local write addresses: reset inc")
         module.add(self.localWriteResetOffsets(kernel,  False, tensorParametersA))
 
+      module.add(self.papDiscardPrimedZeroIterSlice(kernel))
+
       if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
           and not (tdmA and tdmB)
           and self.isPrefetchAcrossPersistentEnabled(kernel)):
@@ -3832,11 +3836,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(self.graAddresses(kernel, tP))
       module.add(self.graFinalOffsets(kernel, tP))
 
+    # The HalfPLR block can leave the loads to the last trip (halfPlrPapIssuesInLastTrip).
+    issueInLastTrip = self.states.papIssueInLastTrip
+
     def emitFirstPgrLoad(tP, skipWait):
       if emitTensorLoadUsesStagger(tP):
         module.add(self.calculateStagger(kernel, tP))
       moduleTmp = self.directToLdsM0Update(kernel, 0, tP, skipWait)
       module.add(replaceHolder(moduleTmp, 0))
+      if issueInLastTrip:
+        return
       deferred = self.states.papDeferredIssue
       # Held back to issue after the NLL's barrier; see _papIssueAfterNllSyncTokens.
       (deferred if deferred is not None else module).add(self.globalReadDo(kernel, 0, tP))
@@ -3945,10 +3954,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
         and not (kernel["enableTDMA"] and kernel["enableTDMB"])):
       module.add(self.papDtlSaveLdsBank(kernel, tensorParametersA, tensorParametersB))
-    self.states.ldsTensorTokenIdx = \
-        self._nextLdsToken(self.states.ldsTensorTokenIdx)
-    if self.states.dcpTokenGate:
-      self._dcpAdvanceTokens("Tensor")
+    if not issueInLastTrip:  # the last trip's loads already advanced the token
+      self.states.ldsTensorTokenIdx = \
+          self._nextLdsToken(self.states.ldsTensorTokenIdx)
+      if self.states.dcpTokenGate:
+        self._dcpAdvanceTokens("Tensor")
 
     module.addComment2("End setupPrefetchAcrossPersistentLoads")
     return module
@@ -13428,6 +13438,26 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
   def papTdmRestoreLdsBank(self, kernel, tPA, tPB) -> Module:
     assert False, "Should be overrided"
+
+  def papDiscardPrimedZeroIterSlice(self, kernel) -> Module:
+    """Without a no-load loop, a slice with no full DepthU iteration branches from
+    the loop head straight to the unrolled-loop end, past the first-PGR merge that
+    clears PersistentPrefetchState. A StreamK K range can be such a slice (only the
+    tile's partial last iteration, or with TailFolding an empty work unit), and PAP
+    still primes it, with its loads skipped (papZeroIterGuard).
+    Left set, the state sends the next tile through the primed path: it is decoded
+    from the stale PAP record and skips its own first PGR group. Discard it here,
+    before the bank restore, so the slice runs its tail as a cold one (bank 0). With
+    a no-load loop, openSumAtLeastUnroll discards it on the zero-iteration branch."""
+    mod = Module("PAP discard primed zero-iteration slice")
+    if not (self.isPrefetchAcrossPersistentEnabled(kernel) and kernel["SuppressNoLoadLoop"]
+            and self.papZeroIterGuard(kernel)):
+      return mod
+    mod.add(SCmpEQU32(src0=sgpr(self.loopCounterName(kernel, self.states.unrollIdx)), src1=0,
+                      comment="slice has no full DepthU iteration?"))
+    mod.add(SCMovB32(dst=sgpr("PersistentPrefetchState"), src=0,
+                     comment="discard primed PAP state: the loop head skips its merge"))
+    return mod
 
   def papDtlSaveLdsBank(self, kernel, tPA, tPB) -> Module:
     assert False, "Should be overrided"
