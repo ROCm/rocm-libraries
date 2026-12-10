@@ -515,3 +515,17 @@ def test_schedule_rejects_retired_gfx1250v0_logic() -> None:
     lib.data[2] = "gfx1250"
     with pytest.raises(ValueError, match="gfx1250-strict"):
         lib.schedule
+
+
+def test_library_rejects_external_uid_stubs() -> None:
+    """A stub has no kernel for Geko to bench, tune or export, so it is refused.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stub is accepted.
+    """
+    stub = {"SolutionIndex": 1, "ExternalUID": "0u3E"}
+    with pytest.raises(ValueError, match="lib.yaml: Geko does not support ExternalUID stubs.*1"):
+        _mk_lib(solutions=[_mk_lib().solutions[0], stub])

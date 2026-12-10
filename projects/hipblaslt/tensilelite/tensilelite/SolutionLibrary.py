@@ -34,6 +34,7 @@ from .SolutionStructs.Naming import getSolutionNameMin, getKernelNameMin
 from .SolutionStructs.CompactSolution import hydrateSolution
 from .MatchingTable import MatchingTable, NotExactlyRepresentable
 from .Common.Utilities import printWarning
+from .ExternalSolution import externalsState
 from .SolutionStructs.Problem import isFusedA2A, splitFusedA2ARow
 
 class SingleSolutionLibrary:
@@ -474,7 +475,8 @@ class MasterSolutionLibrary:
                           logicFile=None,
                           solutionClass=Contractions.Solution,
                           libraryOrder=None,
-                          placeholderName='TensileLibrary'):
+                          placeholderName='TensileLibrary',
+                          externalRefs=None):
 
         # functions for creating each "level" of the library
         def hardware(d, problemType, solutions, library, placeholderName):
@@ -523,6 +525,12 @@ class MasterSolutionLibrary:
 
         def selection(d, problemType, solutions, library, placeholderName):
             if d["LibraryType"] == "Matching":
+                if externalRefs:
+                    # Rows name stubs by SolutionIndex, so the lookup is by
+                    # index rather than by position, as it is for other files.
+                    # splitExternalStubs has already rejected a reused index.
+                    solutions = {s.index: s for s in solutions}
+                    solutions.update((ref.libraryLogicIndex, ref) for ref in externalRefs)
                 if d["Library"]["distance"] == "Equality":
                     predicate = Properties.Predicate(tag="EqualityMatching")
                 elif d["Library"]["distance"] == "Range":
@@ -655,9 +663,11 @@ class MasterSolutionLibrary:
                                                         logicFile,
                                                         solutionClass,
                                                         libraryOrder[placeholderIndex:],
-                                                        placeholderName)
+                                                        placeholderName,
+                                                        externalRefs)
             libraryOrder = libraryOrder[0:placeholderIndex]
             origSolutions = []
+            externalRefs = None
 
         problemType = Contractions.ProblemType.FromOriginalState(origData["ProblemType"])
         allSolutions = [solutionClass.FromSolutionStruct(
@@ -681,6 +691,13 @@ class MasterSolutionLibrary:
 
         solutions = {s.index: s for s in allSolutions}
         rv = cls(solutions, library)
+        # Stubs are checked against the ProblemType of their target's logic
+        # file, not the one each solution derives from it.
+        for s in allSolutions:
+            s.libraryProblemType = problemType
+        for ref in externalRefs or ():
+            ref.problemType = problemType
+            rv.externals.append(ref)
         if lazyLibrary and placeholderLibrary:
             rv.lazyLibraries[placeholderName] = lazyLibrary
             placeholderLibrary.filenamePrefix = placeholderName
@@ -719,6 +736,9 @@ class MasterSolutionLibrary:
 
     def __init__(self, solutions, library, version=None):
         self.lazyLibraries = {}
+        # ExternalSolution.ExternalSolutionRef of each stub this library's
+        # tables name.
+        self.externals = []
         self.solutions = solutions
         self.library = library
         self.version = version
@@ -728,6 +748,9 @@ class MasterSolutionLibrary:
             "solutions": state(self.solutions.values()),
             "library": state(self.library)
         }
+        externals = getattr(self, "externals", None)
+        if externals:
+            rv["externals"] = externalsState(externals)
 
         if self.version is not None:
             rv["version"] = self.version
@@ -758,9 +781,11 @@ class MasterSolutionLibrary:
 
         curIndex = max(startIndex, max(self.solutions.keys()) + 1 if self.solutions else 0)
         if self.lazyLibraries:
+            # A library of only ExternalUID stubs has no solutions.
             curIndex = max(
                 curIndex,
-                max(max(lib.solutions.keys()) for _, lib in self.lazyLibraries.items()) + 1)
+                max((max(lib.solutions.keys()) for lib in self.lazyLibraries.values() if lib.solutions),
+                    default=-1) + 1)
 
         #Merge separate library files
         for name, lib in other.lazyLibraries.items():
@@ -791,6 +816,7 @@ class MasterSolutionLibrary:
         other.library.remapSolutionIndices(reIndexMap)
 
         self.library.merge(other.library)
+        self.externals.extend(getattr(other, "externals", ()))
 
         return curIndex  #Next unused index
 

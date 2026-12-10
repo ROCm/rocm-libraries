@@ -43,6 +43,7 @@ from .SolutionStructs.Problem import ProblemType, isFusedA2A, problemTypeToEnum,
 from .Common import ParallelMap2
 from .Common.GlobalParameters import defaultSolution
 from .Common import assignParameterWithDefault
+from .ExternalSolution import rejectExternalStubs
 from .SolutionIdGen import claim_solution_uid
 from .CustomYamlLoader import load_yaml_stream
 from .ExecutionPolicy import normalize_execution_policy_with_defaults
@@ -296,6 +297,7 @@ def loadData(filename: str) -> list[Any]:
     Raises:
         AssertionError: When the YAML stream/document structure is invalid.
         RuntimeError: When the root element is not a sequence or mapping.
+        ValueError: When the file has ExternalUID stubs.
         SystemExit: When ``parseLibraryLogicList`` rejects the file via
             ``printExit``.
     """
@@ -303,6 +305,7 @@ def loadData(filename: str) -> list[Any]:
     normalized = False
     wasList = isinstance(data, list)
     data = convertToDict(data, filename)
+    rejectExternalStubs(data, filename, "TensileMergeLibrary")
     lib_type = data.get("LibraryType")
     if lib_type == "MeshBased":
         sys.exit(

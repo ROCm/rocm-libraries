@@ -224,3 +224,61 @@ whatever UID the source solution had. Geko's `merge_solutions`, which a tune
 runs and which can also run on its own, replaces only missing, zero,
 malformed, or colliding UIDs in the libraries it returns, after merging
 solutions with the same `SolutionNameMin`. It does not edit its input files.
+
+## Cross-file solutions
+
+A logic file can run a solution that another logic file holds, without building
+the kernel twice, through a stub: an entry of `Solutions` with only a
+`SolutionIndex` and an `ExternalUID`, the stored `SolutionUID` of the solution
+to run. The file's `ExactLogic` rows use the stub's `SolutionIndex` like any
+other. A stub is not a solution: it has no kernel and no UID of its own, and it
+is not in the UID map, in `MatchTable.yaml` or in a code object.
+
+```yaml
+Solutions:
+- SolutionIndex: 0
+  ExternalUID: 0uR2gHCZEn12
+ExactLogic:
+- - [416, 128, 1, 5120]
+  - [0, 24197.9]
+```
+
+`TensileCreateLibrary` loads every logic file and settles the SolutionUIDs
+first, and then resolves each stub to the solution of the same architecture
+with that stored UID. The build fails when:
+
+* an entry has both a `SolutionUID` and an `ExternalUID`, or a stub has any
+  other key, a bad `SolutionIndex`, or an `ExternalUID` that is malformed or `0u0`;
+* two entries of a file with stubs share a `SolutionIndex`;
+* the stub is in a file whose `LibraryType` is not `Matching` (any distance,
+  such as `Equality` or `GridBased`), or in a fallback architecture's file;
+* no solution of the architecture has the UID stored in its logic file (a UID
+  drawn for the build cannot be named);
+* the target's file has another `ProblemType`;
+* the target's file names chip IDs and one of the stub file's chip IDs neither
+  matches one of them nor falls back to one (`75a3` falls back to `75a0`, so a
+  `75a3` file can run a `75a0` solution, but not the reverse, and a file for any
+  chip cannot run a solution limited to one).
+
+A malformed stub fails as its file is read. The stubs of the last three cases
+are listed together, so one build reports all of them.
+
+`CUCount` is not compared. The stub's own file decides which CU counts its rows
+serve, as any logic file's `CUCount` does for its solutions.
+
+Each stub gets a library index after the largest index of every architecture's
+solutions, so the indices of real solutions do not change. The library file
+that holds the stub maps that index to the target's index under an `externals`
+key. At run time the stub's row runs the target solution from the code object of
+the file that holds it, through the master library the caller queries, so the
+target's file is loaded when it is first needed. The target's hardware
+predicate is not checked, because the stub's file already matched the device.
+`getSolutionByIndex`, the algo index and the UID that hipBLASLt reports are the
+target's, so a stub row is indistinguishable from the target to a caller.
+
+Tools that rewrite, renumber or copy solutions reject a file with stubs:
+`TensileMergeLibrary`, `TensileUpdateLibrary`, `TensileRetuneLibrary`,
+`find_exact.py` and Geko. `TensileLibLogicToYaml` refuses to extract a stub,
+`TensileLogic` validates only the real solutions, `TensileGenerateUID` never
+gives a stub a `SolutionUID`, and `test_solution_uid_uniqueness.py` fails on an
+entry with both fields and on a stub whose UID no logic file stores.

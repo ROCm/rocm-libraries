@@ -46,6 +46,7 @@ from timeit import default_timer as timer
 from typing import Collection, Dict, List, NamedTuple, Optional, Union
 
 from .. import LibraryIO
+from ..ExternalSolution import resolveExternalSolutionRefs
 from ..SolutionIdGen import draw_unused_solution_id, encode_solution_uid
 from ..Common import (
     CHeader,
@@ -1779,7 +1780,8 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
 
     Raises:
         ValueError: If a stored SolutionUID is zero or names two solution
-            indices of one architecture.
+            indices of one architecture, or if an ExternalUID stub is left
+            unresolved.
     """
     start = timer()
     print1("")
@@ -1913,6 +1915,9 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
         logicFiles, arguments, asmToolchain.assembler, isaInfoMap
     )
     uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
+    externalCount = resolveExternalSolutionRefs(masterLibraries, uidMappingPerArch)
+    if externalCount:
+        print1(f"# Resolved {externalCount} ExternalUID stubs")
     if arguments["GenSolTable"]:
         LibraryIO.write("MatchTable", buildMatchTable(masterLibraries))
     stop_glds = timer()

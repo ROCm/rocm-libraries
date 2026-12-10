@@ -23,6 +23,7 @@
 ################################################################################
 
 from . import LibraryIO
+from .ExternalSolution import rejectExternalStubs
 from .run import addCommonArguments, argUpdatedGlobalParameters
 
 from .Common.GlobalParameters import assignGlobalParameters, restoreDefaultGlobalParameters, globalParameters, __version__
@@ -40,6 +41,7 @@ import sys
 
 def UpdateLogic(filename, logicPath, outputPath):
     libYaml = LibraryIO.readYAML(filename)
+    rejectExternalStubs(libYaml, filename, "TensileUpdateLibrary")
     isDictFormat = isinstance(libYaml, dict)
     # parseLibraryLogicData mutates the original data, so make a copy
     fields = LibraryIO.parseLibraryLogicData(copy.deepcopy(libYaml), filename)

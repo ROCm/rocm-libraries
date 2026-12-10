@@ -500,6 +500,11 @@ def fetchDataFromLogic(yamlFilePath, folderPath, infoList, logicType="Equality")
     local2NewLocalTable = {}
     for info in infoList:
         solution = solutionList[info.localSolutionIndex]
+        if "ExternalUID" in solution:
+            raise ValueError(
+                f"{yamlFilePath}: SolutionIndex {info.localSolutionIndex} is an ExternalUID "
+                "stub, which find_exact cannot copy into a new logic file"
+            )
         if logicType == "GridBased":
             if solution["AssertFree0ElementMultiple"] != 1 or \
                solution["AssertFree1ElementMultiple"] != 1 or \
