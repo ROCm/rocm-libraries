@@ -63,9 +63,12 @@ namespace
     // T[m,j] of the trinary contraction below, in f32.
     constexpr uint64_t kIntermediateBytes = kM * kJ * sizeof(float);
 
-    bool isUnsupported(hiptensorStatus_t status)
+    // A device without contraction kernels for the compute type: the only reason to skip. Any
+    // other failure, NOT_SUPPORTED included, means the library refused a contraction it must
+    // accept.
+    bool isArchMismatch(hiptensorStatus_t status)
     {
-        return status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED;
+        return status == HIPTENSOR_STATUS_ARCH_MISMATCH;
     }
 
     struct PlanPreference
@@ -123,7 +126,7 @@ namespace
                                                      modeD,
                                                      HIPTENSOR_COMPUTE_DESC_32F);
             mApi.keep(op);
-            EXPECT_TRUE(status == HIPTENSOR_STATUS_SUCCESS || isUnsupported(status)) << status;
+            EXPECT_TRUE(status == HIPTENSOR_STATUS_SUCCESS || isArchMismatch(status)) << status;
             return status == HIPTENSOR_STATUS_SUCCESS ? op : nullptr;
         }
 
@@ -155,7 +158,7 @@ namespace
                                                             modeE,
                                                             HIPTENSOR_COMPUTE_DESC_32F);
             mApi.keep(op);
-            EXPECT_TRUE(status == HIPTENSOR_STATUS_SUCCESS || isUnsupported(status)) << status;
+            EXPECT_TRUE(status == HIPTENSOR_STATUS_SUCCESS || isArchMismatch(status)) << status;
             return status == HIPTENSOR_STATUS_SUCCESS ? op : nullptr;
         }
 
@@ -209,10 +212,6 @@ namespace
             {
                 hiptensorPlan_t plan   = nullptr;
                 auto            status = createPlan(op, limit, plan);
-                if(isUnsupported(status))
-                {
-                    return nullptr;
-                }
                 EXPECT_EQ(status, HIPTENSOR_STATUS_SUCCESS) << "limit " << limit;
                 if(status == HIPTENSOR_STATUS_SUCCESS)
                 {
@@ -258,11 +257,7 @@ TEST_F(ContractionWorkspaceTest, EstimateCoversRequiredWorkspace)
     ASSERT_NO_FATAL_FAILURE(plan = checkEstimatesCoverRequiredWorkspace(op, 0));
     if(plan == nullptr)
     {
-        if(!HasFailure())
-        {
-            GTEST_SKIP() << "No kernel for this contraction on this device";
-        }
-        return;
+        return; // the failure is recorded
     }
 
     // The plan runs with exactly the workspace it requires.
@@ -303,11 +298,7 @@ TEST_F(ContractionWorkspaceTest, TrinaryEstimateCoversRequiredWorkspace)
     ASSERT_NO_FATAL_FAILURE(plan = checkEstimatesCoverRequiredWorkspace(op, kIntermediateBytes));
     if(plan == nullptr)
     {
-        if(!HasFailure())
-        {
-            GTEST_SKIP() << "No kernel for this contraction on this device";
-        }
-        return;
+        return; // the failure is recorded
     }
 
     // The plan runs with exactly the workspace it requires, which holds T.
@@ -349,10 +340,6 @@ TEST_F(ContractionWorkspaceTest, TrinaryLimitSmallerThanIntermediateIsRefused)
 
     hiptensorPlan_t plan   = nullptr;
     auto            status = createPlan(op, estimate(op, HIPTENSOR_WORKSPACE_DEFAULT), plan);
-    if(isUnsupported(status))
-    {
-        GTEST_SKIP() << "No kernel for this contraction on this device";
-    }
     ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
 
     for(uint64_t limit : {uint64_t(0), kIntermediateBytes - 1})
