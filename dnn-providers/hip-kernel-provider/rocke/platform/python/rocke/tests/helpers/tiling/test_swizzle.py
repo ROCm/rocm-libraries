@@ -12,6 +12,7 @@ from rocke.analysis.lds.predict import (
 )  # noqa: F401  (the predictor is importable)
 from rocke.core.ir import F16
 from rocke.tiling.lds_conflict import NumBuilder
+from rocke.tiling.tensor_transforms import graph_bijective
 from rocke.tiling.swizzle import (
     XorSwizzle,
     conflict_free_swizzles,
@@ -113,10 +114,10 @@ def test_the_graph_equals_the_formula_and_is_a_bijection(key):
     for row in range(rows):
         for chunk in range(sw.chunks):
             assert graph.evaluate((row, chunk)) == (row, sw.physical_chunk(row, chunk))
-    # Exhaustive, not `graph_injective`: that analysis walks back from the outputs and cannot use the
-    # helper coordinates that the swizzle derives from `row`, so it answers False for a true bijection.
     images = {graph.evaluate((r, c)) for r in range(rows) for c in range(sw.chunks)}
     assert len(images) == rows * sw.chunks
+    # The build-time analysis proves the same (F12: forward propagation and the xor rule).
+    assert graph_bijective(graph, ((0, rows), (0, sw.chunks)))
 
 
 def test_the_graph_of_the_identity_swizzle_has_no_steps():

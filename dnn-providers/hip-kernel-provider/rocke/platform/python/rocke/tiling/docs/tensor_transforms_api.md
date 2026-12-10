@@ -70,6 +70,7 @@ modules, not re-exported by the door, so no author imports it.
 | `value_ranges` | The range every coordinate can take for given input ranges, in pure Python. | toolbox |
 | `required_checks` -> `BoundCheck`, `CheckReason` | Which side of which coordinate can leave its domain or its tensor bound and so needs a run-time check. The one decision home; it does not decide HOW a side is enforced. | toolbox |
 | `graph_injective` | Whether distinct in-domain inputs always reach distinct outputs (store safety). | toolbox |
+| `graph_bijective` | Whether the in-domain inputs map one to one onto the output box: no collision, no hole. | toolbox |
 | `address_of` / `transform_address_of` | A tensor's strides applied to a position (or to a graph's outputs) as one Python int: the golden every emitted address is tested against. | toolbox |
 | `emit_coords` | Every named coordinate of a graph as one emitted value. | toolbox |
 | `emit_addresses` | One `ElementAddress` per access, all accesses over one shared table. | toolbox |
@@ -232,6 +233,7 @@ def emit_accesses(b, graph, tensor, accesses: Sequence[tuple[Value | int, ...]],
 def value_ranges(graph, input_ranges: tuple[tuple[End, End], ...]) -> dict[str, tuple[End, End]]
 def required_checks(graph, tensor, input_ranges: tuple[tuple[End, End], ...]) -> tuple[BoundCheck, ...]
 def graph_injective(graph, input_ranges: tuple[tuple[End, End], ...]) -> bool
+def graph_bijective(graph, input_ranges: tuple[tuple[End, End], ...], codomain: tuple[int, ...] | None = None) -> bool
 def address_of(tensor, position: tuple[int, ...]) -> int             # one int per tensor axis
 def transform_address_of(graph, tensor, coords: tuple[int, ...]) -> int   # = address_of(tensor, graph.evaluate(coords))
 
@@ -288,10 +290,15 @@ A coordinate needs a run-time check exactly when its value range can leave one o
   `[0, T)`) is shown as the number the value's stated facts give, because the shifted form is internal.
 - When two failing ends meet on one side of one coordinate, the tighter is kept, so one compare enforces both;
   when which is tighter cannot be known at build time, it is an error (section 13).
-- `graph_injective` is conservative: `True` only when every input can be recovered from the outputs through
-  steps that lose no information on their in-domain ranges. `False` is a real collision (an `embed` whose
-  coefficients let two inputs meet -- a convolution's `h = ho + y` is one; a `broadcast` that drops a
-  coordinate) or one the ranges cannot rule out.
+- `graph_injective` is conservative: `True` only when every input can be recovered from the outputs. A
+  coordinate is recovered when it is an output or holds one value; backward, when the writes of its reader
+  are recovered and that step loses no information on its in-domain ranges; forward, when the reads of its
+  writer are recovered; and through an `xor`, whose first write equals its first read. `False` is a real
+  collision (an `embed` whose coefficients let two inputs meet -- a convolution's `h = ho + y` is one; a
+  `broadcast` that drops a coordinate) or one the ranges cannot rule out.
+- `graph_bijective` adds coverage: the graph is injective, each output range lies in `[0, codomain[i])`,
+  and the input count equals the box size. `codomain` defaults to the declared output domains; an output
+  without one (an `embed` result) needs `codomain`, else the answer is `False`.
 
 ---
 

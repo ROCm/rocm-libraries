@@ -74,6 +74,7 @@ __all__ = [
     "UniformPart",
     "VectorRun",
     "graph_injective",
+    "graph_bijective",
     "required_checks",
     "value_ranges",
 ]
@@ -989,9 +990,17 @@ def graph_injective(
     """Whether distinct in-domain inputs always reach distinct outputs (store safety).
 
     Decided at build time, conservatively: ``True`` only when every input can be recovered from
-    the outputs, walking back through steps that lose no information on their in-domain read
-    ranges. A ``False`` is either a real collision (an ``embed`` whose coefficients make two
-    inputs meet, a ``broadcast`` that drops a coordinate) or one the ranges cannot rule out.
+    the outputs. A coordinate is recovered when one of these holds:
+
+    - it is an output, or its in-domain range holds one value;
+    - backward: every write of the step that reads it is recovered, and the step loses no
+      information on its in-domain read ranges;
+    - forward: every read of the step that writes it is recovered (a write is a function of its
+      reads);
+    - ``xor``: its first write equals its first read, so either one recovers the other.
+
+    A ``False`` is either a real collision (an ``embed`` whose coefficients make two inputs meet,
+    a ``broadcast`` that drops a coordinate) or one the ranges cannot rule out.
     """
     ranges = _intervals(graph, input_ranges)
     _, conditioned = _conditioned_walk(graph, ranges, None)
@@ -999,18 +1008,72 @@ def graph_injective(
     known = {name for name, r in conditioned.items() if _size(r) == 1} | set(
         graph.outputs
     )
-    pending = list(graph.nodes)
     progress = True
     while progress:
         progress = False
-        for node in list(pending):
+        for node in graph.nodes:
+            new: set[str] = set()
+            if node.kind is TransformType.XOR and (
+                node.read[0] in known or node.write[0] in known
+            ):
+                new |= {node.read[0], node.write[0]}
             if all(w in known for w in node.write) and _step_injective(
                 node, conditioned
             ):
-                known.update(node.read)
-                pending.remove(node)
+                new |= set(node.read)
+            if all(r in known for r in node.read):
+                new |= set(node.write)
+            if not new <= known:
+                known |= new
                 progress = True
     return all(name in known for name in graph.inputs)
+
+
+def graph_bijective(
+    graph: TransformGraph,
+    input_ranges: tuple[tuple[End, End], ...],
+    codomain: tuple[int, ...] | None = None,
+) -> bool:
+    """Whether the in-domain inputs map one to one onto the output box (no collision, no hole).
+
+    ``codomain`` gives one length per output, in ``outputs(...)`` order; the default is each
+    output's declared domain. Decided at build time, conservatively: ``True`` only when
+
+    1. ``graph_injective`` is true for ``input_ranges``,
+    2. the value range of each output lies in ``[0, codomain[i])``, and
+    3. the number of inputs equals the number of points of the box.
+
+    An injective map from a finite set into a set of the same size is onto. A ``False`` is a
+    collision, a hole, an output outside the box, an unbounded input range, an output with no
+    declared domain (pass ``codomain``), or a case the ranges cannot decide.
+    """
+    ranges = _intervals(graph, input_ranges)
+    if codomain is None:
+        codomain = tuple(graph.edge(name).domain for name in graph.outputs)
+    elif len(codomain) != len(graph.outputs):
+        raise ValueError(
+            f"codomain has {len(codomain)} lengths; the graph has {len(graph.outputs)} "
+            f"outputs {tuple(graph.outputs)}"
+        )
+    if any(length is None for length in codomain):
+        return False
+    if any(
+        isinstance(length, bool) or not isinstance(length, int) or length < 1
+        for length in codomain
+    ):
+        raise ValueError(f"codomain lengths must be ints >= 1, got {codomain}")
+    sizes = [_size(r) for r in ranges]
+    if any(size is None for size in sizes):
+        return False
+    if prod(sizes) != prod(codomain):
+        return False
+    out_ranges = _value_ranges(graph, ranges)
+    for name, length in zip(graph.outputs, codomain):
+        r = out_ranges[name]
+        lo, last = _numeric_lo(r.lo), _numeric_last(r.hi)
+        if lo is None or last is None or lo < 0 or last > length - 1:
+            return False
+    return graph_injective(graph, input_ranges)
 
 
 def _size(r: Interval) -> int | None:

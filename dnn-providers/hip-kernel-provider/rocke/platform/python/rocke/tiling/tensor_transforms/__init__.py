@@ -33,6 +33,7 @@ returned, whose stated facts give its numbers -- or ``None``):
     ``required_checks`` -> ``BoundCheck`` / ``CheckReason``   which side of which coordinate
         can leave its domain or its tensor bound, and so needs a run-time check.
     ``graph_injective``   whether distinct in-domain inputs always reach distinct outputs.
+    ``graph_bijective``   whether the in-domain inputs map one to one onto the output box.
     ``address_of`` / ``transform_address_of`` (``address.py``)   a tensor's strides applied to
         a position (or to a graph's outputs for its inputs): the element address every emitted
         address is tested against.
@@ -89,6 +90,7 @@ from .graph import (
 from .ranges import (
     BoundCheck,
     CheckReason,
+    graph_bijective,
     graph_injective,
     required_checks,
     value_ranges,
@@ -123,6 +125,7 @@ __all__ = [
     "emit_bound_check",
     "emit_coords",
     "freeze",
+    "graph_bijective",
     "graph_injective",
     "inputs",
     "chain_graphs",
