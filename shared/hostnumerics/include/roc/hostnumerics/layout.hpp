@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <optional>
@@ -16,10 +15,61 @@
 #include <vector>
 
 #include <roc/hostnumerics/detail/layout_offset.hpp>
+#include <roc/hostnumerics/expected.hpp>
 #include <roc/hostnumerics/permutation.hpp>
 #include <roc/hostnumerics/shape.hpp>
 
 namespace roc::hostnumerics {
+namespace detail {
+enum class LayoutError {
+    ExtentOutOfRange,
+    ContiguousStrideOverflow,
+    OffsetMultiplyOverflow,
+    OffsetAddOverflow,
+    OrderRankMismatch,
+    CoordinateRankMismatch,
+    CoordinateOutOfRange,
+};
+
+// Rank failures carry the supplied and expected ranks in value and limit, with
+// no dimension. Coordinate and extent failures carry the dimension, value and
+// limit. Arithmetic overflows carry only the dimension.
+struct LayoutFailure {
+    LayoutError error;
+    std::optional<size_t> dimension;
+    std::optional<size_t> value;
+    std::optional<size_t> limit;
+
+    std::string message() const {
+        switch (error) {
+            case LayoutError::OrderRankMismatch:
+                return "Tensor layout order rank " + std::to_string(*value) +
+                       " does not match shape rank " + std::to_string(*limit) + ".";
+            case LayoutError::ExtentOutOfRange:
+                return "Tensor extent " + std::to_string(*value) + " in dimension " +
+                       std::to_string(*dimension) + " exceeds ptrdiff_t.";
+            case LayoutError::ContiguousStrideOverflow:
+                return "Tensor contiguous stride overflow in dimension " +
+                       std::to_string(*dimension) + ".";
+            case LayoutError::OffsetMultiplyOverflow:
+                return "Tensor layout offset multiplication overflow in dimension " +
+                       std::to_string(*dimension) + ".";
+            case LayoutError::OffsetAddOverflow:
+                return "Tensor layout offset addition overflow in dimension " +
+                       std::to_string(*dimension) + ".";
+            case LayoutError::CoordinateRankMismatch:
+                return "Tensor coordinate rank " + std::to_string(*value) +
+                       " does not match shape rank " + std::to_string(*limit) + ".";
+            case LayoutError::CoordinateOutOfRange:
+                return "Tensor coordinate " + std::to_string(*value) + " in dimension " +
+                       std::to_string(*dimension) + " is outside [0, " + std::to_string(*limit) +
+                       ").";
+        }
+        return "Unknown LayoutError failure.";
+    }
+};
+
+}  // namespace detail
 
 // Inclusive range of element offsets reachable through a Layout.
 struct ElementOffsetBounds {
@@ -95,7 +145,7 @@ class Layout {
                     LayoutFailure{LayoutError::ExtentOutOfRange, axis, dimensions[axis],
                                   static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max())});
             }
-            const auto next = detail::LayoutOffset::getOffsetMultiply(dimensions[axis], stride);
+            const auto next = getOffsetMultiply(dimensions[axis], stride);
             if (!next) {
                 return Unexpected(LayoutFailure{LayoutError::ContiguousStrideOverflow, axis,
                                                 std::nullopt, std::nullopt});
@@ -152,8 +202,30 @@ class Layout {
     // not fit ptrdiff_t, even when a later term would bring it back in range.
     detail::Expected<ptrdiff_t, detail::LayoutFailure> elementOffset(
         std::span<const size_t> indices) const noexcept {
-        return detail::LayoutOffset::getElementOffset(m_shape.dimensions(), m_strides, m_offset,
-                                                      indices);
+        using namespace detail;
+        if (indices.size() != m_shape.rank())
+            return Unexpected(LayoutFailure{LayoutError::CoordinateRankMismatch, std::nullopt,
+                                            indices.size(), m_shape.rank()});
+
+        const auto dimensions = m_shape.dimensions();
+        for (size_t dimension = 0; dimension < indices.size(); ++dimension) {
+            if (indices[dimension] >= dimensions[dimension])
+                return Unexpected(LayoutFailure{LayoutError::CoordinateOutOfRange, dimension,
+                                                indices[dimension], dimensions[dimension]});
+        }
+        ptrdiff_t result = m_offset;
+        for (size_t dimension = 0; dimension < indices.size(); ++dimension) {
+            const auto delta = getOffsetMultiply(indices[dimension], m_strides[dimension]);
+            if (!delta)
+                return Unexpected(LayoutFailure{LayoutError::OffsetMultiplyOverflow, dimension,
+                                                std::nullopt, std::nullopt});
+            const auto sum = getOffsetAdd(result, *delta);
+            if (!sum)
+                return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, dimension,
+                                                std::nullopt, std::nullopt});
+            result = *sum;
+        }
+        return result;
     }
 
     // Inclusive minimum and maximum reachable element offsets, for validating
@@ -170,12 +242,11 @@ class Layout {
         ptrdiff_t lower = m_offset;
         ptrdiff_t upper = lower;
         for (size_t axis = 0; axis < dimensions.size(); ++axis) {
-            const auto delta =
-                detail::LayoutOffset::getOffsetMultiply(dimensions[axis] - 1, m_strides[axis]);
+            const auto delta = getOffsetMultiply(dimensions[axis] - 1, m_strides[axis]);
             if (!delta)
                 return Unexpected(LayoutFailure{LayoutError::OffsetMultiplyOverflow, axis,
                                                 std::nullopt, std::nullopt});
-            const auto sum = detail::LayoutOffset::getOffsetAdd(*delta < 0 ? lower : upper, *delta);
+            const auto sum = getOffsetAdd(*delta < 0 ? lower : upper, *delta);
             if (!sum)
                 return Unexpected(LayoutFailure{LayoutError::OffsetAddOverflow, axis, std::nullopt,
                                                 std::nullopt});
