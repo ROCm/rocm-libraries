@@ -6,11 +6,14 @@
 What each family reads from here:
 
 - :func:`wmma_fwd_gate` (a wave32 target with TDM and the 16x16x32 fp16 /
-  bf16 WMMA atom, plus the padding a family takes: one for both axes, or a
-  column padding of its own): ``conv_direct_fwd_wmma``,
+  bf16 WMMA atom -- or, with ``register_staged``, a target without TDM that
+  has a register-staged layout in :mod:`kernels.common.conv_wmma_rdna` (gfx12
+  RDNA) and the 16x16x16 atom -- plus the padding a family takes: one for
+  both axes, or a column padding of its own): ``conv_direct_fwd_wmma``,
   ``conv_fwd_small_wmma`` (small C / small K),
   ``conv_direct_fwd_gstream_wmma`` (small groups) and
-  ``conv_direct_fwd_tapouter_wmma`` (large dilations);
+  ``conv_direct_fwd_tapouter_wmma`` (large dilations), each of them
+  register-staged on gfx12 RDNA;
 - :func:`wmma_fwd_limits_reason`, the end of a validator (scheduler, i32
   byte offsets, i32 block id): ``conv_direct_fwd_wmma``,
   ``conv_direct_fwd_gstream_wmma`` and ``conv_direct_fwd_tapouter_wmma``;
@@ -52,6 +55,7 @@ from kernels.common.conv_direct_grouped import (
     pad_w_reason,
     problem_dims_reason,
 )
+from kernels.common.conv_wmma_rdna import RDNA_STAGED_FAMILIES, rdna_wmma_reason
 
 __all__ = [
     "CH_PAD",
@@ -103,25 +107,39 @@ def wmma_fwd_gate(
     wave_size: int,
     *,
     per_axis_pad: bool = False,
+    register_staged: bool = False,
 ) -> tuple[str | None, ArchTarget | None]:
     """``(why, target)``: why kernel ``name`` cannot run ``p`` on ``arch`` at
     the spec's ``wave_size`` (``None`` when the target, the problem extents
     (:func:`problem_dims_reason`) and the padding qualify), and the resolved
     :class:`ArchTarget` so callers need not resolve it again. The target is
     ``None`` only when ``arch`` is unknown. ``per_axis_pad`` lets a kernel
-    that offsets columns by ``PAD_W`` take a column padding of its own."""
+    that offsets columns by ``PAD_W`` take a column padding of its own.
+    ``register_staged`` also admits a target without TDM whose family has a
+    register-staged layout (gfx12 RDNA, :mod:`kernels.common.conv_wmma_rdna`)
+    and the 16x16x16 atom: the kernel stages its tiles through registers
+    there."""
     try:
         target = ArchTarget.from_gfx(arch)
     except KeyError as e:
         return str(e), None
     if target.wave_size != 32 or wave_size != 32:
         return f"{name} is a wave32 kernel", target
-    if not target.memory.has_tdm:
+    staged = (
+        register_staged
+        and not target.memory.has_tdm
+        and target.target_family in RDNA_STAGED_FAMILIES
+    )
+    if not target.memory.has_tdm and not staged:
         return f"no TDM on {arch}", target
     if p.dtype not in ("fp16", "bf16"):
         return f"unsupported dtype {p.dtype!r}", target
     ab = wmma_ab_dtype(p.dtype)
-    if not target.mma.has_shape(
+    if staged:
+        why = rdna_wmma_reason(target, arch, p.dtype)
+        if why is not None:
+            return why, target
+    elif not target.mma.has_shape(
         family="wmma",
         a_dtype=ab,
         b_dtype=ab,
