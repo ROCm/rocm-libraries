@@ -86,6 +86,60 @@ def test_first_handle_runs_the_version_check():
     assert "checked: False True" in r.stdout, r.stdout
 
 
+_HELD_AFTER_FIRST_HANDLE = """
+    import ctypes, sys, warnings
+    import hipblaslt
+    from hipblaslt import _core, _loader
+
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+
+    def free():
+        f, t = ctypes.c_size_t(), ctypes.c_size_t()
+        assert hip.hipMemGetInfo(ctypes.byref(f), ctypes.byref(t)) == 0
+        return f.value
+
+    hip.hipFree(None)
+    raises = sys.argv[1] == "raises"
+    if raises:
+        # A build mismatch, with its warning turned into an error.
+        version, revision = _loader._built_version
+        _loader._built_version = (version, revision + "-other")
+        warnings.simplefilter("error", hipblaslt.HipblasLtLoadWarning)
+    before = free()
+    try:
+        _core.Handle().close()
+        assert not raises, "the version check didn't raise"
+    except hipblaslt.HipblasLtLoadWarning:
+        assert raises
+    held = before - free()
+    _core.Handle().close()  # the check ran once; a retry works
+    print("held:", held)
+    """
+
+
+def _held_after_first_handle(mode: str) -> int:
+    r = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(_HELD_AFTER_FIRST_HANDLE), mode],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert r.returncode == 0, r.stderr[-2000:]
+    return int(r.stdout.split("held:")[1])
+
+
+@pytest.mark.gpu
+def test_a_first_handle_whose_version_check_raises_is_released():
+    # A constructor that throws never runs its destructor, so without the cleanup the handle and
+    # its device memory leak. A normal first create and close leaves the library's one-time state
+    # held; the failing path must leave no more than that.
+    normal = _held_after_first_handle("normal")
+    failing = _held_after_first_handle("raises")
+    assert failing <= normal + (
+        1 << 20
+    ), f"held {failing} bytes, against {normal} normally"
+
+
 @pytest.mark.gpu
 def test_handle_closes_once_and_raises_after():
     h = c.Handle()
