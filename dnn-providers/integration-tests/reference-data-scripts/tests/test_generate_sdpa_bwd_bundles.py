@@ -42,6 +42,12 @@ FLYDSL_TOML = (
     / "config"
     / "hipkernel_flydsl_sdpa_bwd.toml"
 )
+LAYERNORM_FWD_TOML = (
+    SCRIPTS.parents[1]
+    / "hip-kernel-provider"
+    / "config"
+    / "hipkernel_LayernormFwd.toml"
+)
 ENGINE_TIER_YAML = (
     SCRIPTS.parents[1]
     / "hip-kernel-provider"
@@ -148,6 +154,22 @@ def test_asm_sdpa_toml_uses_dynamic_tolerance_tables():
         "sdpa_bwd_tolerance.half",
         "sdpa_bwd_tolerance.bfloat16",
     } <= sections
+
+
+def test_hipkernel_layernorm_fwd_toml_configures_single_precision_allowance():
+    entries = _toml_entries(LAYERNORM_FWD_TOML)
+    sections = [section for section, _, _ in entries]
+    assert "layernorm_fwd_tolerance.float" in sections
+    assert "layernorm_fwd_tolerance.half" not in sections
+    assert "layernorm_fwd_tolerance.bfloat16" not in sections
+    text = LAYERNORM_FWD_TOML.read_text(encoding="utf-8")
+    match = re.search(
+        r"^\[layernorm_fwd_tolerance\.float\]\s*\n\s*lambda\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*$",
+        text,
+        re.MULTILINE,
+    )
+    assert match is not None
+    assert float(match.group(1)) == pytest.approx(4.5)
 
 
 def test_calibration_has_no_stale_entries():
@@ -377,11 +399,13 @@ TOML_SECTION_KEYS = {
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
 }
 # [<op>_tolerance.<type>] and its optional per-arch table
-# [<op>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
+# [<op>_tolerance.<type>.<arch>]; 'summation_order' is for float tables of
+# accumulating operations only (batchnorm_inf and pointwise do not use it).
+_NO_SUMMATION_ORDER_OPS = {"batchnorm_inf_tolerance", "pointwise_tolerance"}
 _OP_TOLERANCE_SECTION = re.compile(
-    r"(?:conv_fwd|conv_dgrad|conv_wrw|matmul|reduction|resample_fwd|resample_bwd"
+    r"((?:conv_fwd|conv_dgrad|conv_wrw|matmul|reduction|resample_fwd|resample_bwd"
     r"|pointwise|batchnorm_inf|batchnorm_train|batchnorm_bwd|layernorm_fwd"
-    r"|layernorm_bwd|rmsnorm_fwd|rmsnorm_bwd|sdpa_fwd|sdpa_bwd)_tolerance"
+    r"|layernorm_bwd|rmsnorm_fwd|rmsnorm_bwd|sdpa_fwd|sdpa_bwd)_tolerance)"
     r"\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
 )
 _OP_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
@@ -396,9 +420,10 @@ def _section_keys(section):
     op = _OP_TOLERANCE_SECTION.fullmatch(section)
     if op is None:
         return None
-    return _OP_TOLERANCE_KEYS | (
-        {"summation_order"} if op.group(1) == "float" else set()
+    allow_summation = (
+        op.group(2) == "float" and op.group(1) not in _NO_SUMMATION_ORDER_OPS
     )
+    return _OP_TOLERANCE_KEYS | ({"summation_order"} if allow_summation else set())
 
 
 def _toml_entries(path):
@@ -540,6 +565,14 @@ _SYNTHETIC_OP_TOLERANCE = """\
         ("matmul_tolerance.half", "summation_order", "'summation_order'"),
         ("sdpa_bwd_tolerance.bfloat16.gfx90a", "summation_order", "'summation_order'"),
         ("batchnorm_inf_tolerance.float", "unknown_coeff", "'unknown_coeff'"),
+        ("batchnorm_inf_tolerance.float", "summation_order", "'summation_order'"),
+        (
+            "batchnorm_inf_tolerance.float.gfx942",
+            "summation_order",
+            "'summation_order'",
+        ),
+        ("pointwise_tolerance.float", "summation_order", "'summation_order'"),
+        ("pointwise_tolerance.float.gfx90a", "summation_order", "'summation_order'"),
     ],
 )
 def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
@@ -596,9 +629,12 @@ def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
 )
 def test_known_keys_check_accepts_every_op_tolerance_table(tmp_path, op_name):
     path = tmp_path / "engine.toml"
+    summation_line = (
+        "" if op_name in _NO_SUMMATION_ORDER_OPS else "summation_order = 4.0\n"
+    )
     path.write_text(
         f"[{op_name}.float]\n"
-        "summation_order = 4.0\n"
+        f"{summation_line}"
         "lambda = 1.0\n"
         "lambda_per_quartic_root_k = 0.5\n"
         "lambda_max = 10.0\n"

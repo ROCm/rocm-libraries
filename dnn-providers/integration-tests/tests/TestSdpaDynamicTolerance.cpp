@@ -6,8 +6,11 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <tuple>
 #include <variant>
 #include <vector>
@@ -17,7 +20,9 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesSdpa.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
+#include "ScalarTestUtils.hpp"
 #include "harness/TestSettings.hpp"
 #include "harness/ValidationSite.hpp"
 #include "harness/bundle/OutputComparison.hpp"
@@ -39,6 +44,8 @@ using hipdnn_data_sdk::utilities::Tensor;
 using hipdnn_integration_tests::FillRecipe;
 using hipdnn_integration_tests::TestSettings;
 using hipdnn_integration_tests::ValidationSite;
+using hipdnn_integration_tests::test_utils::createScalarTensorAttributes;
+using hipdnn_test_sdk::utilities::claimScratchDirectory;
 
 namespace
 {
@@ -48,22 +55,33 @@ tol::InputMoments freeUnitMoments()
     return tol::recipeMoments(FillRecipe::free(-1.0f, 1.0f));
 }
 
-flatbuffers::DetachedBuffer buildSdpaFwdGraph(DataType ioType,
-                                              DataType computeType,
-                                              const std::vector<int64_t>& qDims,
-                                              const std::vector<int64_t>& kDims,
-                                              const std::vector<int64_t>& vDims,
-                                              const std::vector<int64_t>& oDims,
-                                              std::optional<float> attnScaleValue = std::nullopt,
-                                              bool withStats = false,
-                                              bool withMax = false,
-                                              bool withSumExp = false,
-                                              bool causalMask = false,
-                                              bool causalBottomRight = false,
-                                              std::optional<int64_t> leftBound = std::nullopt,
-                                              std::optional<int64_t> rightBound = std::nullopt,
-                                              DiagonalAlignment alignment
-                                              = DiagonalAlignment::TOP_LEFT)
+TestSettings writeTempSettings(const std::string& folder, const std::string& tomlBody)
+{
+    const auto dir = claimScratchDirectory(folder);
+    const auto path = dir.path() / "settings.toml";
+    {
+        std::ofstream ofs(path);
+        ofs << "[meta]\nversion = 1\n\n" << tomlBody;
+    }
+    return TestSettings(path);
+}
+
+flatbuffers::DetachedBuffer
+    buildSdpaFwdGraph(DataType ioType,
+                      DataType computeType,
+                      const std::vector<int64_t>& qDims,
+                      const std::vector<int64_t>& kDims,
+                      const std::vector<int64_t>& vDims,
+                      const std::vector<int64_t>& oDims,
+                      flatbuffers::Optional<float> attnScaleValue = flatbuffers::nullopt,
+                      bool withStats = false,
+                      bool withMax = false,
+                      bool withSumExp = false,
+                      bool causalMask = false,
+                      bool causalBottomRight = false,
+                      flatbuffers::Optional<int64_t> leftBound = flatbuffers::nullopt,
+                      flatbuffers::Optional<int64_t> rightBound = flatbuffers::nullopt,
+                      DiagonalAlignment alignment = DiagonalAlignment::TOP_LEFT)
 {
     flatbuffers::FlatBufferBuilder b;
     const std::vector<int64_t> ones = {1, 1, 1, 1};
@@ -127,9 +145,9 @@ flatbuffers::DetachedBuffer buildSdpaFwdGraph(DataType ioType,
         causalMask,
         causalBottomRight,
         flatbuffers::nullopt,
-        attnScaleValue ? flatbuffers::Optional<float>(*attnScaleValue) : flatbuffers::nullopt,
-        leftBound ? flatbuffers::Optional<int64_t>(*leftBound) : flatbuffers::nullopt,
-        rightBound ? flatbuffers::Optional<int64_t>(*rightBound) : flatbuffers::nullopt,
+        attnScaleValue,
+        leftBound,
+        rightBound,
         flatbuffers::nullopt,
         alignment);
 
@@ -142,20 +160,20 @@ flatbuffers::DetachedBuffer buildSdpaFwdGraph(DataType ioType,
     return b.Release();
 }
 
-flatbuffers::DetachedBuffer buildSdpaBwdGraph(DataType ioType,
-                                              DataType computeType,
-                                              int64_t batch,
-                                              int64_t hq,
-                                              int64_t hkv,
-                                              int64_t sq,
-                                              int64_t skv,
-                                              int64_t dqk,
-                                              int64_t dv,
-                                              std::optional<float> attnScaleValue = std::nullopt,
-                                              bool causalMask = false,
-                                              std::optional<std::vector<int64_t>> dBiasDims
-                                              = std::nullopt,
-                                              bool withDSink = false)
+flatbuffers::DetachedBuffer
+    buildSdpaBwdGraph(DataType ioType,
+                      DataType computeType,
+                      int64_t batch,
+                      int64_t hq,
+                      int64_t hkv,
+                      int64_t sq,
+                      int64_t skv,
+                      int64_t dqk,
+                      int64_t dv,
+                      flatbuffers::Optional<float> attnScaleValue = flatbuffers::nullopt,
+                      bool causalMask = false,
+                      std::optional<std::vector<int64_t>> dBiasDims = std::nullopt,
+                      bool withDSink = false)
 {
     flatbuffers::FlatBufferBuilder b;
     const std::vector<int64_t> ones = {1, 1, 1, 1};
@@ -216,7 +234,7 @@ flatbuffers::DetachedBuffer buildSdpaBwdGraph(DataType ioType,
         causalMask,
         false,
         flatbuffers::nullopt,
-        attnScaleValue ? flatbuffers::Optional<float>(*attnScaleValue) : flatbuffers::nullopt,
+        attnScaleValue,
         flatbuffers::nullopt,
         flatbuffers::nullopt,
         DiagonalAlignment::TOP_LEFT,
@@ -250,7 +268,7 @@ TEST(TestSdpaDynamicTolerance, ForwardOutputsAndAbsentScaleDefaultToOne)
                                                   kvDims,
                                                   kvDims,
                                                   qDims,
-                                                  std::nullopt,
+                                                  flatbuffers::nullopt,
                                                   true,
                                                   true,
                                                   true);
@@ -569,7 +587,7 @@ TEST(TestSdpaDynamicTolerance, ForwardCausalSlidingWindowAndPagedEffectiveSeqKv)
 
     // Paged KV: kDims[2] = block_size = 16, tableDims = {2, 1, 8, 1} -> capacity = 128.
     // With max_seq_len_kv = 100 -> effectiveSeqKv = 100 (not 16!).
-    const auto buildPagedGraph = [&](std::optional<int32_t> maxSeqLenKv) {
+    const auto buildPagedGraph = [&](flatbuffers::Optional<int32_t> maxSeqLenKv) {
         flatbuffers::FlatBufferBuilder b;
         const std::vector<int64_t> ones = {1, 1, 1, 1};
         const std::vector<int64_t> pagedQDims = {2, 4, 32, 64};
@@ -585,46 +603,45 @@ TEST(TestSdpaDynamicTolerance, ForwardCausalSlidingWindowAndPagedEffectiveSeqKv)
             CreateTensorAttributesDirect(b, 4, "pt_k", DataType::INT32, &ones, &tableDims, false),
             CreateTensorAttributesDirect(b, 5, "pt_v", DataType::INT32, &ones, &tableDims, false),
         };
-        const auto sdpa = CreateSdpaAttributes(
-            b,
-            0,
-            1,
-            2,
-            3,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::Optional<int64_t>(4),
-            flatbuffers::Optional<int64_t>(5),
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            false,
-            false,
-            false,
-            false,
-            flatbuffers::nullopt,
-            0.125f,
-            flatbuffers::nullopt,
-            flatbuffers::nullopt,
-            maxSeqLenKv ? flatbuffers::Optional<int32_t>(*maxSeqLenKv) : flatbuffers::nullopt);
+        const auto sdpa = CreateSdpaAttributes(b,
+                                               0,
+                                               1,
+                                               2,
+                                               3,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::Optional<int64_t>(4),
+                                               flatbuffers::Optional<int64_t>(5),
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               false,
+                                               false,
+                                               false,
+                                               false,
+                                               flatbuffers::nullopt,
+                                               0.125f,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               maxSeqLenKv);
         const std::vector<flatbuffers::Offset<Node>> nodes = {
             CreateNodeDirect(
                 b, "sdpa_paged", DataType::FLOAT, NodeAttributes::SdpaAttributes, sdpa.Union()),
@@ -641,7 +658,7 @@ TEST(TestSdpaDynamicTolerance, ForwardCausalSlidingWindowAndPagedEffectiveSeqKv)
     };
 
     const auto pagedBoundedBuf = buildPagedGraph(100);
-    const auto pagedFullBuf = buildPagedGraph(std::nullopt);
+    const auto pagedFullBuf = buildPagedGraph(flatbuffers::nullopt);
     const fb::GraphWrapper pagedBoundedWrapper(pagedBoundedBuf.data(), pagedBoundedBuf.size());
     const fb::GraphWrapper pagedFullWrapper(pagedFullBuf.data(), pagedFullBuf.size());
 
@@ -670,7 +687,7 @@ TEST(TestSdpaDynamicTolerance, BackwardOutputsBroadcastBiasSinkAndSingleKeyCance
                                                    64,
                                                    64,
                                                    64,
-                                                   std::nullopt,
+                                                   flatbuffers::nullopt,
                                                    false,
                                                    std::vector<int64_t>{1, 1, 32, 64},
                                                    true);
@@ -683,7 +700,7 @@ TEST(TestSdpaDynamicTolerance, BackwardOutputsBroadcastBiasSinkAndSingleKeyCance
                                                   64,
                                                   64,
                                                   64,
-                                                  std::nullopt,
+                                                  flatbuffers::nullopt,
                                                   false,
                                                   std::vector<int64_t>{2, 4, 32, 64},
                                                   false);
@@ -1125,7 +1142,10 @@ TEST(TestSdpaDynamicTolerance, LoadsRealAsmSdpaSettingsAndAppliesCalibratedAllow
 {
     const auto tomlPath = std::filesystem::path(__FILE__).parent_path() / ".." / ".."
                           / "hip-kernel-provider" / "config" / "ASM_SDPA_ENGINE.toml";
-    ASSERT_TRUE(std::filesystem::exists(tomlPath));
+    if(!std::filesystem::exists(tomlPath))
+    {
+        GTEST_SKIP() << "Provider TOML not available in relocated test tree: " << tomlPath;
+    }
     const TestSettings settings(tomlPath);
 
     EXPECT_EQ(settings.toleranceOverrideCount(), 0U);
@@ -1240,6 +1260,283 @@ TEST(TestSdpaDynamicTolerance, CompareTensorHostBracketsForwardAndBackwardTolera
     checkBracket(bwdWrapper, 6, qDims);
     checkBracket(bwdWrapper, 7, kvDims);
     checkBracket(bwdWrapper, 8, kvDims);
+}
+
+TEST(TestSdpaDynamicTolerance, AsmSdpaAllowancesWidenCalibratedForwardAndBackwardPrecisions)
+{
+    const auto settings = writeTempSettings("sdpa_asm_allowances", R"(
+[sdpa_fwd_tolerance.bfloat16]
+lambda = 1.0
+
+[sdpa_bwd_tolerance.half]
+lambda = 4.5
+
+[sdpa_bwd_tolerance.bfloat16]
+lambda = 7.5
+)");
+
+    const auto fwdBf16Coeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::SDPA_FWD, "bfloat16", "gfx942:sramecc+:xnack-");
+    const auto bwdHalfCoeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "half", "gfx942:sramecc+:xnack-");
+    const auto bwdBf16Coeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "bfloat16", "gfx942:sramecc+:xnack-");
+    ASSERT_TRUE(fwdBf16Coeffs.lambda.has_value());
+    ASSERT_TRUE(bwdHalfCoeffs.lambda.has_value());
+    ASSERT_TRUE(bwdBf16Coeffs.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*fwdBf16Coeffs.lambda, 1.0);
+    EXPECT_DOUBLE_EQ(*bwdHalfCoeffs.lambda, 4.5);
+    EXPECT_DOUBLE_EQ(*bwdBf16Coeffs.lambda, 7.5);
+
+    const tol::InputMomentsLookup lookup
+        = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
+
+    const std::vector<int64_t> dims = {2, 4, 32, 64};
+    const auto fwdBuf = buildSdpaFwdGraph(
+        DataType::BFLOAT16, DataType::FLOAT, dims, dims, dims, dims, 0.125f, true);
+    const fb::GraphWrapper fwdWrapper(fwdBuf.data(), fwdBuf.size());
+    tol::DynamicToleranceDispatcher fwdSdkDisp(fwdWrapper, lookup, nullptr, "gfx942");
+    tol::DynamicToleranceDispatcher fwdAsmDisp(fwdWrapper, lookup, &settings, "gfx942");
+
+    const auto fwdSdkO = fwdSdkDisp.toleranceFor(3, DataType::BFLOAT16);
+    const auto fwdAsmO = fwdAsmDisp.toleranceFor(3, DataType::BFLOAT16);
+    const auto fwdSdkStats = fwdSdkDisp.toleranceFor(4, DataType::FLOAT);
+    const auto fwdAsmStats = fwdAsmDisp.toleranceFor(4, DataType::FLOAT);
+    ASSERT_TRUE(fwdSdkO.has_value());
+    ASSERT_TRUE(fwdAsmO.has_value());
+    ASSERT_TRUE(fwdSdkStats.has_value());
+    ASSERT_TRUE(fwdAsmStats.has_value());
+    EXPECT_GT(fwdAsmO->atol, fwdSdkO->atol);
+    EXPECT_DOUBLE_EQ(fwdAsmStats->atol, fwdSdkStats->atol);
+    EXPECT_DOUBLE_EQ(fwdAsmStats->rtol, fwdSdkStats->rtol);
+
+    for(const auto ioType : {DataType::HALF, DataType::BFLOAT16})
+    {
+        const auto bwdBuf
+            = buildSdpaBwdGraph(ioType, DataType::FLOAT, 2, 4, 2, 32, 64, 64, 64, 0.125f);
+        const fb::GraphWrapper bwdWrapper(bwdBuf.data(), bwdBuf.size());
+        tol::DynamicToleranceDispatcher bwdSdkDisp(bwdWrapper, lookup, nullptr, "gfx942");
+        tol::DynamicToleranceDispatcher bwdAsmDisp(bwdWrapper, lookup, &settings, "gfx942");
+        for(const int64_t uid : {6, 7, 8})
+        {
+            const auto sdkTol = bwdSdkDisp.toleranceFor(uid, ioType);
+            const auto asmTol = bwdAsmDisp.toleranceFor(uid, ioType);
+            ASSERT_TRUE(sdkTol.has_value());
+            ASSERT_TRUE(asmTol.has_value());
+            EXPECT_GT(asmTol->atol, sdkTol->atol);
+        }
+    }
+}
+
+TEST(TestSdpaDynamicTolerance, ExplicitDropoutMaskAndScaleModulateForwardAndBackwardScales)
+{
+    const std::vector<int64_t> qDims = {2, 2, 16, 64};
+    const std::vector<int64_t> statsDims = {2, 2, 16, 1};
+    const std::vector<int64_t> maskDims = {2, 2, 16, 16};
+    const std::vector<int64_t> ones = {1, 1, 1, 1};
+
+    const auto buildExplicitMaskFwd = [&](bool withMask, bool withScale, double scaleValue = 2.0) {
+        flatbuffers::FlatBufferBuilder b;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
+            CreateTensorAttributesDirect(b, 0, "q", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 1, "k", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 2, "v", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 3, "o", DataType::FLOAT, &ones, &qDims, false),
+        };
+        if(withMask)
+        {
+            tensors.push_back(CreateTensorAttributesDirect(
+                b, 10, "dropout_mask", DataType::FLOAT, &ones, &maskDims, false));
+        }
+        if(withScale)
+        {
+            tensors.push_back(
+                createScalarTensorAttributes(b, 11, scaleValue, DataType::FLOAT, "dropout_scale"));
+        }
+        SdpaAttributesBuilder sdpa(b);
+        sdpa.add_q_tensor_uid(0);
+        sdpa.add_k_tensor_uid(1);
+        sdpa.add_v_tensor_uid(2);
+        sdpa.add_o_tensor_uid(3);
+        if(withMask)
+        {
+            sdpa.add_dropout_mask_tensor_uid(10);
+        }
+        if(withScale)
+        {
+            sdpa.add_dropout_scale_tensor_uid(11);
+        }
+        sdpa.add_attn_scale_value(0.125f);
+        const auto sdpaOff = sdpa.Finish();
+        const std::vector<flatbuffers::Offset<Node>> nodes = {
+            CreateNodeDirect(b,
+                             "sdpa_mask_fwd",
+                             DataType::FLOAT,
+                             NodeAttributes::SdpaAttributes,
+                             sdpaOff.Union()),
+        };
+        const auto graph = CreateGraphDirect(b,
+                                             "sdpa_mask_fwd",
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             &tensors,
+                                             &nodes);
+        b.Finish(graph);
+        return b.Release();
+    };
+
+    const auto buildExplicitMaskBwd = [&](bool withMask, bool withScale, double scaleValue = 2.0) {
+        flatbuffers::FlatBufferBuilder b;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
+            CreateTensorAttributesDirect(b, 0, "q", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 1, "k", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 2, "v", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 3, "o", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 4, "do", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 5, "stats", DataType::FLOAT, &ones, &statsDims, false),
+            CreateTensorAttributesDirect(b, 6, "dq", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 7, "dk", DataType::FLOAT, &ones, &qDims, false),
+            CreateTensorAttributesDirect(b, 8, "dv", DataType::FLOAT, &ones, &qDims, false),
+        };
+        if(withMask)
+        {
+            tensors.push_back(CreateTensorAttributesDirect(
+                b, 10, "dropout_mask", DataType::FLOAT, &ones, &maskDims, false));
+        }
+        if(withScale)
+        {
+            tensors.push_back(
+                createScalarTensorAttributes(b, 11, scaleValue, DataType::FLOAT, "dropout_scale"));
+        }
+        SdpaBackwardAttributesBuilder bwd(b);
+        bwd.add_q_tensor_uid(0);
+        bwd.add_k_tensor_uid(1);
+        bwd.add_v_tensor_uid(2);
+        bwd.add_o_tensor_uid(3);
+        bwd.add_do_tensor_uid(4);
+        bwd.add_stats_tensor_uid(5);
+        bwd.add_dq_tensor_uid(6);
+        bwd.add_dk_tensor_uid(7);
+        bwd.add_dv_tensor_uid(8);
+        if(withMask)
+        {
+            bwd.add_dropout_mask_tensor_uid(10);
+        }
+        if(withScale)
+        {
+            bwd.add_dropout_scale_tensor_uid(11);
+        }
+        bwd.add_attn_scale_value(0.125f);
+        const auto bwdOff = bwd.Finish();
+        const std::vector<flatbuffers::Offset<Node>> nodes = {
+            CreateNodeDirect(b,
+                             "sdpa_mask_bwd",
+                             DataType::FLOAT,
+                             NodeAttributes::SdpaBackwardAttributes,
+                             bwdOff.Union()),
+        };
+        const auto graph = CreateGraphDirect(b,
+                                             "sdpa_mask_bwd",
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             &tensors,
+                                             &nodes);
+        b.Finish(graph);
+        return b.Release();
+    };
+
+    const tol::InputMomentsLookup maskLookup = [](int64_t uid) -> std::optional<tol::InputMoments> {
+        if(uid == 10)
+        {
+            return tol::recipeMoments(FillRecipe::values({1.0f, 0.0f}));
+        }
+        return freeUnitMoments();
+    };
+    const double unitRms = std::sqrt(1.0 / 3.0);
+    const double maskRms = std::sqrt(0.5);
+
+    // Forward: mask + scale (sqrt(0.5) * 2.0 = sqrt(2)), mask only (sqrt(0.5)), unpaired scale -> nullopt.
+    const auto fwdBothBuf = buildExplicitMaskFwd(true, true, 2.0);
+    const auto fwdMaskOnlyBuf = buildExplicitMaskFwd(true, false);
+    const auto fwdUnpairedScaleBuf = buildExplicitMaskFwd(false, true, 2.0);
+    const auto fwdNanScaleBuf
+        = buildExplicitMaskFwd(true, true, std::numeric_limits<double>::quiet_NaN());
+
+    const fb::GraphWrapper fwdBothWrap(fwdBothBuf.data(), fwdBothBuf.size());
+    const fb::GraphWrapper fwdMaskOnlyWrap(fwdMaskOnlyBuf.data(), fwdMaskOnlyBuf.size());
+    const fb::GraphWrapper fwdUnpairedWrap(fwdUnpairedScaleBuf.data(), fwdUnpairedScaleBuf.size());
+    const fb::GraphWrapper fwdNanScaleWrap(fwdNanScaleBuf.data(), fwdNanScaleBuf.size());
+
+    const auto fwdBothScale = tol::sdpaErrorScale(fwdBothWrap, maskLookup, 3);
+    const auto fwdMaskOnlyScale = tol::sdpaErrorScale(fwdMaskOnlyWrap, maskLookup, 3);
+    ASSERT_TRUE(fwdBothScale.has_value());
+    ASSERT_TRUE(fwdMaskOnlyScale.has_value());
+    EXPECT_DOUBLE_EQ(std::get<sdk::SdpaFwdToleranceParams>(*fwdBothScale).vEffectiveRms,
+                     unitRms * maskRms * 2.0);
+    EXPECT_DOUBLE_EQ(std::get<sdk::SdpaFwdToleranceParams>(*fwdMaskOnlyScale).vEffectiveRms,
+                     unitRms * maskRms);
+    EXPECT_FALSE(tol::sdpaErrorScale(fwdUnpairedWrap, maskLookup, 3).has_value());
+    EXPECT_FALSE(tol::sdpaErrorScale(fwdNanScaleWrap, maskLookup, 3).has_value());
+
+    // Backward: mask + scale modulates rmsDo; mask only; unpaired scale -> nullopt; non-finite -> nullopt.
+    const auto bwdBothBuf = buildExplicitMaskBwd(true, true, 2.0);
+    const auto bwdMaskOnlyBuf = buildExplicitMaskBwd(true, false);
+    const auto bwdUnpairedScaleBuf = buildExplicitMaskBwd(false, true, 2.0);
+    const auto bwdNanScaleBuf
+        = buildExplicitMaskBwd(true, true, std::numeric_limits<double>::quiet_NaN());
+
+    const fb::GraphWrapper bwdBothWrap(bwdBothBuf.data(), bwdBothBuf.size());
+    const fb::GraphWrapper bwdMaskOnlyWrap(bwdMaskOnlyBuf.data(), bwdMaskOnlyBuf.size());
+    const fb::GraphWrapper bwdUnpairedWrap(bwdUnpairedScaleBuf.data(), bwdUnpairedScaleBuf.size());
+    const fb::GraphWrapper bwdNanScaleWrap(bwdNanScaleBuf.data(), bwdNanScaleBuf.size());
+
+    const auto bwdBothScale = tol::sdpaErrorScale(bwdBothWrap, maskLookup, 8);
+    const auto bwdMaskOnlyScale = tol::sdpaErrorScale(bwdMaskOnlyWrap, maskLookup, 8);
+    ASSERT_TRUE(bwdBothScale.has_value());
+    ASSERT_TRUE(bwdMaskOnlyScale.has_value());
+    EXPECT_DOUBLE_EQ(std::get<sdk::SdpaBwdToleranceParams>(*bwdBothScale).rmsDo,
+                     unitRms * maskRms * 2.0);
+    EXPECT_DOUBLE_EQ(std::get<sdk::SdpaBwdToleranceParams>(*bwdMaskOnlyScale).rmsDo,
+                     unitRms * maskRms);
+    EXPECT_FALSE(tol::sdpaErrorScale(bwdUnpairedWrap, maskLookup, 8).has_value());
+    EXPECT_FALSE(tol::sdpaErrorScale(bwdNanScaleWrap, maskLookup, 8).has_value());
+
+    // Non-finite dropout_mask moments -> nullopt for both Fwd and Bwd.
+    const tol::InputMoments nonFiniteM{
+        1.0, 1.0, false, 0.0, 1.0, 0.0, std::numeric_limits<double>::infinity()};
+    const tol::InputMomentsLookup badMaskLookup
+        = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        return (uid == 10) ? nonFiniteM : freeUnitMoments();
+    };
+    EXPECT_FALSE(tol::sdpaErrorScale(fwdBothWrap, badMaskLookup, 3).has_value());
+    EXPECT_FALSE(tol::sdpaErrorScale(bwdBothWrap, badMaskLookup, 8).has_value());
+}
+
+TEST(TestSdpaDynamicTolerance, SdpaOutputTolerancePropagatesInvalidArgumentAndOverflow)
+{
+    sdk::SdpaFwdToleranceParams badFwd;
+    badFwd.headDimQk = 0;
+    EXPECT_THROW(tol::sdpaOutputTolerance(badFwd, DataType::FLOAT), std::invalid_argument);
+
+    sdk::SdpaFwdToleranceParams hugeFwd;
+    hugeFwd.headDimQk = 64;
+    hugeFwd.effectiveSeqKv = 64.0;
+    hugeFwd.vEffectiveRms = 1e15;
+    EXPECT_THROW(tol::sdpaOutputTolerance(hugeFwd, DataType::HALF), std::overflow_error);
+
+    sdk::SdpaBwdToleranceParams badBwd;
+    badBwd.seqQ = 0;
+    EXPECT_THROW(tol::sdpaOutputTolerance(badBwd, DataType::FLOAT), std::invalid_argument);
+
+    sdk::SdpaBwdToleranceParams hugeBwd;
+    hugeBwd.seqQ = 16;
+    hugeBwd.seqKv = 16;
+    hugeBwd.headDimQk = 64;
+    hugeBwd.headDimV = 64;
+    hugeBwd.rmsDo = 1e15;
+    EXPECT_THROW(tol::sdpaOutputTolerance(hugeBwd, DataType::HALF), std::overflow_error);
 }
 
 // NOLINTEND(readability-identifier-naming)

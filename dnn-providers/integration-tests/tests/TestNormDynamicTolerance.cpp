@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -279,7 +281,7 @@ flatbuffers::DetachedBuffer buildBnBwdGraph(const std::vector<int64_t>& ioDims,
 flatbuffers::DetachedBuffer buildBnInfReluBwdGraph(DataType ioType,
                                                    DataType dyVirtType,
                                                    DataType pwComputeType,
-                                                   std::optional<float> leakySlope,
+                                                   flatbuffers::Optional<float> leakySlope,
                                                    bool reverseNodeOrder = false)
 {
     flatbuffers::FlatBufferBuilder b;
@@ -302,17 +304,16 @@ flatbuffers::DetachedBuffer buildBnInfReluBwdGraph(DataType ioType,
     };
 
     const auto bnInf = CreateBatchnormInferenceAttributes(b, 0, 1, 2, 3, 4, 5);
-    const auto reluBwd = CreatePointwiseAttributes(
-        b,
-        PointwiseMode::RELU_BWD,
-        flatbuffers::nullopt,
-        flatbuffers::nullopt,
-        leakySlope.has_value() ? flatbuffers::Optional<float>(*leakySlope) : flatbuffers::nullopt,
-        flatbuffers::nullopt,
-        6,
-        5,
-        flatbuffers::nullopt,
-        7);
+    const auto reluBwd = CreatePointwiseAttributes(b,
+                                                   PointwiseMode::RELU_BWD,
+                                                   flatbuffers::nullopt,
+                                                   flatbuffers::nullopt,
+                                                   leakySlope,
+                                                   flatbuffers::nullopt,
+                                                   6,
+                                                   5,
+                                                   flatbuffers::nullopt,
+                                                   7);
     const auto bnBwd = CreateBatchnormBackwardAttributes(b, 7, 0, 1, 2, 3, 0, 8, 9, 10);
 
     const auto nInf = CreateNodeDirect(
@@ -537,16 +538,16 @@ flatbuffers::DetachedBuffer buildRmsFwdGraph(const std::vector<int64_t>& ioDims,
     return b.Release();
 }
 
-flatbuffers::DetachedBuffer buildRmsBwdGraph(const std::vector<int64_t>& ioDims,
-                                             const std::vector<int64_t>& scaleDims,
-                                             const std::vector<int64_t>& invRmsDims,
-                                             DataType ioType,
-                                             bool withDbias,
-                                             std::optional<PointwiseMode> prologueMode
-                                             = std::nullopt,
-                                             DataType dyVirtType = DataType::FLOAT,
-                                             std::optional<float> leakySlope = std::nullopt,
-                                             bool reverseNodeOrder = false)
+flatbuffers::DetachedBuffer
+    buildRmsBwdGraph(const std::vector<int64_t>& ioDims,
+                     const std::vector<int64_t>& scaleDims,
+                     const std::vector<int64_t>& invRmsDims,
+                     DataType ioType,
+                     bool withDbias,
+                     std::optional<PointwiseMode> prologueMode = std::nullopt,
+                     DataType dyVirtType = DataType::FLOAT,
+                     flatbuffers::Optional<float> leakySlope = flatbuffers::nullopt,
+                     bool reverseNodeOrder = false)
 {
     flatbuffers::FlatBufferBuilder b;
     const std::vector<int64_t> ones(ioDims.size(), 1);
@@ -590,9 +591,7 @@ flatbuffers::DetachedBuffer buildRmsBwdGraph(const std::vector<int64_t>& ioDims,
                                                   *prologueMode,
                                                   flatbuffers::nullopt,
                                                   flatbuffers::nullopt,
-                                                  leakySlope.has_value()
-                                                      ? flatbuffers::Optional<float>(*leakySlope)
-                                                      : flatbuffers::nullopt,
+                                                  leakySlope,
                                                   flatbuffers::nullopt,
                                                   7,
                                                   in1Uid,
@@ -794,11 +793,10 @@ TEST(TestNormDynamicTolerance, BatchnormBackwardSavedVsRecomputedAndThreeNodeRel
 
     // 3-node BatchnormInference -> Pointwise(RELU_BWD) -> BatchnormBackward (any node order).
     const auto chainFloatBuf = buildBnInfReluBwdGraph(
-        DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, std::nullopt);
+        DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, flatbuffers::nullopt);
     const auto chainBf16Buf = buildBnInfReluBwdGraph(
-        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, std::nullopt, true);
-    const auto chainLeakyBuf
-        = buildBnInfReluBwdGraph(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, 2.5f);
+        DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16, flatbuffers::nullopt, true);
+    = buildBnInfReluBwdGraph(DataType::BFLOAT16, DataType::FLOAT, DataType::FLOAT, 2.5f);
 
     const fb::GraphWrapper chainFloatWrapper(chainFloatBuf.data(), chainFloatBuf.size());
     const fb::GraphWrapper chainBf16Wrapper(chainBf16Buf.data(), chainBf16Buf.size());
@@ -989,7 +987,7 @@ TEST(TestNormDynamicTolerance, RmsNormForwardAndBackwardProloguesAndOverrideRout
                                                 false,
                                                 PointwiseMode::IDENTITY,
                                                 DataType::FLOAT,
-                                                std::nullopt,
+                                                flatbuffers::nullopt,
                                                 true);
     const fb::GraphWrapper idPrologueWrapper(idPrologueBuf.data(), idPrologueBuf.size());
     tol::DynamicToleranceDispatcher idPrologueDisp(idPrologueWrapper, lookup, nullptr, "");
@@ -1005,7 +1003,7 @@ TEST(TestNormDynamicTolerance, RmsNormForwardAndBackwardProloguesAndOverrideRout
                                                true,
                                                PointwiseMode::RELU_BWD,
                                                DataType::FLOAT,
-                                               std::nullopt);
+                                               flatbuffers::nullopt);
     const auto reluBf16Buf = buildRmsBwdGraph({2, 8, 16},
                                               {1, 1, 16},
                                               {2, 8, 1},
@@ -1013,7 +1011,7 @@ TEST(TestNormDynamicTolerance, RmsNormForwardAndBackwardProloguesAndOverrideRout
                                               true,
                                               PointwiseMode::RELU_BWD,
                                               DataType::BFLOAT16,
-                                              std::nullopt);
+                                              flatbuffers::nullopt);
     const auto reluLeakyBuf = buildRmsBwdGraph({2, 8, 16},
                                                {1, 1, 16},
                                                {2, 8, 1},
@@ -1165,14 +1163,17 @@ TEST(TestNormDynamicTolerance, CompareTensorHostBracketsAllNormalizationFamilies
     checkBracket(rmsBwdWrapper, 6, lnScaleDims);
 }
 
-TEST(TestNormDynamicTolerance, LoadsRealMiopenSettingsAndQuarantinesVariantTwoDefect)
+TEST(TestNormDynamicTolerance, LoadsRealMiopenSettingsAndQuarantinesVariantOneDefect)
 {
     const auto tomlPath = std::filesystem::path(__FILE__).parent_path() / ".." / ".."
                           / "miopen-provider" / "config" / "MIOPEN_ENGINE.toml";
-    ASSERT_TRUE(std::filesystem::exists(tomlPath));
+    if(!std::filesystem::exists(tomlPath))
+    {
+        GTEST_SKIP() << "Provider TOML not available in relocated test tree: " << tomlPath;
+    }
     const TestSettings settings(tomlPath);
 
-    EXPECT_EQ(settings.toleranceOverrideCount(), 2U);
+    EXPECT_EQ(settings.toleranceOverrideCount(), 3U);
     EXPECT_EQ(settings.skipEntryCount(), 2U);
 
     // Existing 3D BatchnormBackward override remains active.
@@ -1182,25 +1183,180 @@ TEST(TestNormDynamicTolerance, LoadsRealMiopenSettingsAndQuarantinesVariantTwoDe
     EXPECT_FLOAT_EQ(bnBwd3d->atol, 0.002f);
     EXPECT_FLOAT_EQ(bnBwd3d->rtol, 0.012f);
 
-    // Narrow 65x65 / 66x63 channels-first training shapes match the new override.
+    // Narrow 65x65 / 66x63 channels-first fp32/fp16 training shapes match 4e-3 / 4e-3.
     for(const auto* matchingName : {"standard_Batchnorm_Default.1_32_65_65_fp32_nchw",
-                                    "standard_Batchnorm_Default.1_32_65_65_bfp16_nchw",
+                                    "standard_Batchnorm_Variant2.1_32_65_65_fp16_nchw",
                                     "standard_Batchnorm_Default.1_64_65_65_fp32_nchw",
-                                    "standard_Batchnorm_Default.2_16_65_65_fp32_nchw",
+                                    "standard_Batchnorm_Default.2_16_65_65_fp16_nchw",
                                     "standard_Batchnorm_Default.1_32_66_63_fp32_nchw"})
     {
         const auto match = settings.findToleranceOverride(matchingName);
         ASSERT_TRUE(match.has_value()) << matchingName;
         EXPECT_FLOAT_EQ(match->atol, 4e-3f) << matchingName;
-        EXPECT_FLOAT_EQ(match->rtol, 8e-3f) << matchingName;
+        EXPECT_FLOAT_EQ(match->rtol, 4e-3f) << matchingName;
     }
 
-    // Clean shapes, channels-last, and backward do not match the quarantine override.
+    // Narrow 65x65 / 66x63 channels-first bfp16 training shapes match 4e-3 / 8e-3.
+    for(const auto* matchingBfp16Name : {"standard_Batchnorm_Default.1_32_65_65_bfp16_nchw",
+                                         "standard_Batchnorm_Variant2.1_64_65_65_bfp16_nchw",
+                                         "standard_Batchnorm_Default.2_16_65_65_bfp16_nchw",
+                                         "standard_Batchnorm_Default.1_32_66_63_bfp16_nchw"})
+    {
+        const auto match = settings.findToleranceOverride(matchingBfp16Name);
+        ASSERT_TRUE(match.has_value()) << matchingBfp16Name;
+        EXPECT_FLOAT_EQ(match->atol, 4e-3f) << matchingBfp16Name;
+        EXPECT_FLOAT_EQ(match->rtol, 8e-3f) << matchingBfp16Name;
+    }
+
+    // Clean shapes, channels-last, and backward do not match the quarantine overrides.
     for(const auto* cleanName : {"standard_Batchnorm_Default.1_32_64_64_fp32_nchw",
                                  "standard_Batchnorm_Default.1_32_65_65_fp32_nhwc",
                                  "standard_BatchnormBackward_Default.1_64_65_65_fp32_nchw"})
     {
         EXPECT_FALSE(settings.findToleranceOverride(cleanName).has_value()) << cleanName;
+    }
+}
+
+TEST(TestNormDynamicTolerance, LoadsRealHipkernelLayernormFwdSettingsAndAppliesAllowance)
+{
+    const auto tomlPath = std::filesystem::path(__FILE__).parent_path() / ".." / ".."
+                          / "hip-kernel-provider" / "config" / "hipkernel_LayernormFwd.toml";
+    if(!std::filesystem::exists(tomlPath))
+    {
+        GTEST_SKIP() << "Provider TOML not available in relocated test tree: " << tomlPath;
+    }
+    const TestSettings settings(tomlPath);
+
+    const auto floatCoeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "float", "");
+    const auto halfCoeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "half", "");
+    const auto bfp16Coeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "bfloat16", "");
+    ASSERT_TRUE(floatCoeffs.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*floatCoeffs.lambda, 4.5);
+    EXPECT_FALSE(halfCoeffs.lambda.has_value());
+    EXPECT_FALSE(bfp16Coeffs.lambda.has_value());
+
+    const tol::InputMomentsLookup lookup
+        = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
+    for(const auto ioType : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        const auto buf = buildLnFwdGraph({2, 4, 8}, 1, ioType, false, false);
+        const fb::GraphWrapper wrapper(buf.data(), buf.size());
+        tol::DynamicToleranceDispatcher sdkDisp(wrapper, lookup, nullptr, "");
+        tol::DynamicToleranceDispatcher engDisp(wrapper, lookup, &settings, "");
+        const auto sdkTol = sdkDisp.toleranceFor(4, ioType);
+        const auto engTol = engDisp.toleranceFor(4, ioType);
+        ASSERT_TRUE(sdkTol.has_value());
+        ASSERT_TRUE(engTol.has_value());
+        if(ioType == DataType::FLOAT)
+        {
+            EXPECT_GT(engTol->atol, sdkTol->atol);
+        }
+        else
+        {
+            EXPECT_DOUBLE_EQ(engTol->atol, sdkTol->atol);
+            EXPECT_DOUBLE_EQ(engTol->rtol, sdkTol->rtol);
+        }
+    }
+}
+
+TEST(TestNormDynamicTolerance, MiopenBatchnormQuarantineSplitsQuarantinedShapesByPrecision)
+{
+    const auto settings = writeTempSettings("norm_miopen_quarantine_split", R"(
+[[tolerance_overrides]]
+filters = [
+    "*_Batchnorm_*.1_32_65_65_fp32_nchw",
+    "*_Batchnorm_*.1_64_65_65_fp32_nchw",
+    "*_Batchnorm_*.2_16_65_65_fp32_nchw",
+    "*_Batchnorm_*.1_32_66_63_fp32_nchw",
+    "*_Batchnorm_*.1_32_65_65_fp16_nchw",
+    "*_Batchnorm_*.1_64_65_65_fp16_nchw",
+    "*_Batchnorm_*.2_16_65_65_fp16_nchw",
+    "*_Batchnorm_*.1_32_66_63_fp16_nchw",
+]
+atol = 4e-3
+rtol = 4e-3
+
+[[tolerance_overrides]]
+filters = [
+    "*_Batchnorm_*.1_32_65_65_bfp16_nchw",
+    "*_Batchnorm_*.1_64_65_65_bfp16_nchw",
+    "*_Batchnorm_*.2_16_65_65_bfp16_nchw",
+    "*_Batchnorm_*.1_32_66_63_bfp16_nchw",
+]
+atol = 4e-3
+rtol = 8e-3
+)");
+
+    for(const auto* narrowName : {"standard_Batchnorm_Default.1_32_65_65_fp32_nchw",
+                                  "standard_Batchnorm_Variant2.1_32_65_65_fp16_nchw",
+                                  "standard_Batchnorm_Default.1_32_66_63_fp16_nchw"})
+    {
+        const auto match = settings.findToleranceOverride(narrowName);
+        ASSERT_TRUE(match.has_value()) << narrowName;
+        EXPECT_FLOAT_EQ(match->atol, 4e-3f) << narrowName;
+        EXPECT_FLOAT_EQ(match->rtol, 4e-3f) << narrowName;
+    }
+
+    for(const auto* bfp16Name : {"standard_Batchnorm_Default.1_32_65_65_bfp16_nchw",
+                                 "standard_Batchnorm_Variant2.1_32_66_63_bfp16_nchw"})
+    {
+        const auto match = settings.findToleranceOverride(bfp16Name);
+        ASSERT_TRUE(match.has_value()) << bfp16Name;
+        EXPECT_FLOAT_EQ(match->atol, 4e-3f) << bfp16Name;
+        EXPECT_FLOAT_EQ(match->rtol, 8e-3f) << bfp16Name;
+    }
+
+    for(const auto* cleanName : {"standard_Batchnorm_Default.1_32_64_64_fp32_nchw",
+                                 "standard_Batchnorm_Default.1_32_65_65_fp32_nhwc",
+                                 "standard_BatchnormBackward_Default.1_64_65_65_fp32_nchw"})
+    {
+        EXPECT_FALSE(settings.findToleranceOverride(cleanName).has_value()) << cleanName;
+    }
+}
+
+TEST(TestNormDynamicTolerance, HipkernelLayernormFwdAllowanceWidensOnlyMatchingPrecision)
+{
+    const auto settings = writeTempSettings("norm_layernorm_fwd_allowance", R"(
+[layernorm_fwd_tolerance.float]
+lambda = 4.5
+)");
+    const auto floatCoeffs = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "float", "");
+    ASSERT_TRUE(floatCoeffs.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*floatCoeffs.lambda, 4.5);
+    EXPECT_FALSE(settings
+                     .opToleranceCoefficients(
+                         hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "half", "")
+                     .lambda.has_value());
+    EXPECT_FALSE(settings
+                     .opToleranceCoefficients(
+                         hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "bfloat16", "")
+                     .lambda.has_value());
+
+    const tol::InputMomentsLookup lookup
+        = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
+    for(const auto ioType : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        const auto buf = buildLnFwdGraph({2, 4, 8}, 1, ioType, false, false);
+        const fb::GraphWrapper wrapper(buf.data(), buf.size());
+        tol::DynamicToleranceDispatcher sdkDisp(wrapper, lookup, nullptr, "");
+        tol::DynamicToleranceDispatcher engDisp(wrapper, lookup, &settings, "");
+        const auto sdkTol = sdkDisp.toleranceFor(4, ioType);
+        const auto engTol = engDisp.toleranceFor(4, ioType);
+        ASSERT_TRUE(sdkTol.has_value());
+        ASSERT_TRUE(engTol.has_value());
+        if(ioType == DataType::FLOAT)
+        {
+            EXPECT_GT(engTol->atol, sdkTol->atol);
+        }
+        else
+        {
+            EXPECT_DOUBLE_EQ(engTol->atol, sdkTol->atol);
+            EXPECT_DOUBLE_EQ(engTol->rtol, sdkTol->rtol);
+        }
     }
 }
 
@@ -1270,6 +1426,242 @@ TEST(TestNormDynamicTolerance, DoubleComputeAndInvalidGraphFallbacks)
     b.Finish(graph);
     const fb::GraphWrapper auxPwWrapper(b.GetBufferPointer(), b.GetSize());
     EXPECT_FALSE(tol::batchnormErrorScale(auxPwWrapper, lookup, 7).has_value());
+}
+
+TEST(TestNormDynamicTolerance, BatchnormTrainingRunningStatsMomentsScalingAndValidation)
+{
+    const auto buildTrainWithMomentum = [](double momentumVal) {
+        flatbuffers::FlatBufferBuilder b;
+        const std::vector<int64_t> ioDims = {2, 4, 8, 8};
+        const std::vector<int64_t> chDims = {1, 4, 1, 1};
+        const std::vector<int64_t> ones = {1, 1, 1, 1};
+
+        const std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
+            CreateTensorAttributesDirect(b, 0, "x", DataType::FLOAT, &ones, &ioDims, false),
+            CreateTensorAttributesDirect(b, 1, "scale", DataType::FLOAT, &ones, &chDims, false),
+            CreateTensorAttributesDirect(b, 2, "bias", DataType::FLOAT, &ones, &chDims, false),
+            createScalarTensorAttributes(b, 3, 1e-5, DataType::FLOAT, "epsilon"),
+            CreateTensorAttributesDirect(b, 4, "y", DataType::FLOAT, &ones, &ioDims, false),
+            CreateTensorAttributesDirect(b, 5, "mean", DataType::FLOAT, &ones, &chDims, false),
+            CreateTensorAttributesDirect(b, 6, "inv_var", DataType::FLOAT, &ones, &chDims, false),
+            CreateTensorAttributesDirect(b, 7, "prev_mean", DataType::FLOAT, &ones, &chDims, false),
+            CreateTensorAttributesDirect(b, 8, "prev_var", DataType::FLOAT, &ones, &chDims, false),
+            createScalarTensorAttributes(b, 9, momentumVal, DataType::FLOAT, "momentum"),
+            CreateTensorAttributesDirect(
+                b, 10, "next_mean", DataType::FLOAT, &ones, &chDims, false),
+            CreateTensorAttributesDirect(b, 11, "next_var", DataType::FLOAT, &ones, &chDims, false),
+        };
+        const auto bn = CreateBatchnormAttributes(b, 0, 1, 2, 3, 0, 7, 8, 9, 4, 5, 6, 10, 11);
+        const std::vector<flatbuffers::Offset<Node>> nodes = {
+            CreateNodeDirect(
+                b, "bn_train", DataType::FLOAT, NodeAttributes::BatchnormAttributes, bn.Union()),
+        };
+        const auto graph = CreateGraphDirect(b,
+                                             "bn_running_stats",
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             &tensors,
+                                             &nodes);
+        b.Finish(graph);
+        return b.Release();
+    };
+
+    const auto xRecipe = FillRecipe::free(-2.0f, 2.0f);
+    const auto prevMeanRecipe = FillRecipe::free(-3.0f, 3.0f);
+    const auto prevVarRecipe = FillRecipe::free(0.5f, 4.0f);
+    const auto xM = tol::recipeMoments(xRecipe);
+    const auto prevMeanM = tol::recipeMoments(prevMeanRecipe);
+    const auto prevVarM = tol::recipeMoments(prevVarRecipe);
+    const auto unitM = freeUnitMoments();
+
+    const tol::InputMomentsLookup exactLookup
+        = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        if(uid == 0)
+        {
+            return xM;
+        }
+        if(uid == 7)
+        {
+            return prevMeanM;
+        }
+        if(uid == 8)
+        {
+            return prevVarM;
+        }
+        return unitM;
+    };
+
+    // 1. Dispatcher matches SDK calculateBatchnormTrainingOutputTolerance for NEXT_RUNNING_MEAN
+    // and NEXT_RUNNING_VARIANCE using prev_running_mean, prev_running_variance, and momentum.
+    const auto baseBuf = buildTrainWithMomentum(0.1);
+    const fb::GraphWrapper baseWrapper(baseBuf.data(), baseBuf.size());
+    tol::DynamicToleranceDispatcher baseDisp(baseWrapper, exactLookup, nullptr, "");
+    const auto nextMeanTol = baseDisp.toleranceFor(10, DataType::FLOAT);
+    const auto nextVarTol = baseDisp.toleranceFor(11, DataType::FLOAT);
+    const auto baseInvVarTol = baseDisp.toleranceFor(6, DataType::FLOAT);
+    ASSERT_TRUE(nextMeanTol.has_value());
+    ASSERT_TRUE(nextVarTol.has_value());
+    ASSERT_TRUE(baseInvVarTol.has_value());
+
+    bn_sdk::BatchnormTrainingToleranceParams expectedMeanParams;
+    expectedMeanParams.kind = bn_sdk::BatchnormOutputKind::NEXT_RUNNING_MEAN;
+    expectedMeanParams.nhw = 128;
+    expectedMeanParams.rmsX = std::sqrt(xM.meanSquare);
+    expectedMeanParams.varX = xM.variance;
+    expectedMeanParams.rmsScale = std::sqrt(unitM.meanSquare);
+    expectedMeanParams.rmsBias = std::sqrt(unitM.meanSquare);
+    expectedMeanParams.epsilonBn = static_cast<double>(1e-5f);
+    expectedMeanParams.momentum = static_cast<double>(0.1f);
+    expectedMeanParams.rmsPrevRunningMean = std::sqrt(prevMeanM.meanSquare);
+    const auto sdkNextMean
+        = bn_sdk::calculateBatchnormTrainingOutputTolerance<float>(expectedMeanParams);
+    EXPECT_DOUBLE_EQ(nextMeanTol->atol, sdkNextMean.atol);
+    EXPECT_DOUBLE_EQ(nextMeanTol->rtol, sdkNextMean.rtol);
+
+    bn_sdk::BatchnormTrainingToleranceParams expectedVarParams = expectedMeanParams;
+    expectedVarParams.kind = bn_sdk::BatchnormOutputKind::NEXT_RUNNING_VARIANCE;
+    expectedVarParams.rmsPrevRunningMean = 0.0;
+    expectedVarParams.rmsPrevRunningVariance = std::sqrt(prevVarM.meanSquare);
+    const auto sdkNextVar
+        = bn_sdk::calculateBatchnormTrainingOutputTolerance<float>(expectedVarParams);
+    EXPECT_DOUBLE_EQ(nextVarTol->atol, sdkNextVar.atol);
+    EXPECT_DOUBLE_EQ(nextVarTol->rtol, sdkNextVar.rtol);
+
+    // 2. Scaling X to [-100, 100] widens NEXT_RUNNING_VARIANCE dramatically while shrinking INV_VARIANCE.
+    const tol::InputMomentsLookup bigXLookup
+        = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        if(uid == 0)
+        {
+            return tol::recipeMoments(FillRecipe::free(-100.0f, 100.0f));
+        }
+        return exactLookup(uid);
+    };
+    tol::DynamicToleranceDispatcher bigXDisp(baseWrapper, bigXLookup, nullptr, "");
+    const auto bigXNextVar = bigXDisp.toleranceFor(11, DataType::FLOAT);
+    const auto bigXInvVar = bigXDisp.toleranceFor(6, DataType::FLOAT);
+    ASSERT_TRUE(bigXNextVar.has_value());
+    ASSERT_TRUE(bigXInvVar.has_value());
+    EXPECT_GT(bigXNextVar->atol, nextVarTol->atol * 100.0);
+    EXPECT_LT(bigXInvVar->atol, baseInvVarTol->atol);
+
+    // 3. Large prev_running_mean / prev_running_variance widens NEXT_RUNNING_MEAN / NEXT_RUNNING_VARIANCE
+    // even when momentum is small.
+    const auto smallMomBuf = buildTrainWithMomentum(0.01);
+    const fb::GraphWrapper smallMomWrapper(smallMomBuf.data(), smallMomBuf.size());
+    const tol::InputMomentsLookup largePrevLookup
+        = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        if(uid == 7)
+        {
+            return tol::recipeMoments(FillRecipe::free(-100.0f, 100.0f));
+        }
+        if(uid == 8)
+        {
+            return tol::recipeMoments(FillRecipe::free(100.0f, 200.0f));
+        }
+        return exactLookup(uid);
+    };
+    tol::DynamicToleranceDispatcher smallMomBaseDisp(smallMomWrapper, exactLookup, nullptr, "");
+    tol::DynamicToleranceDispatcher smallMomLargePrevDisp(
+        smallMomWrapper, largePrevLookup, nullptr, "");
+    EXPECT_GT(smallMomLargePrevDisp.toleranceFor(10, DataType::FLOAT)->atol,
+              smallMomBaseDisp.toleranceFor(10, DataType::FLOAT)->atol);
+    EXPECT_GT(smallMomLargePrevDisp.toleranceFor(11, DataType::FLOAT)->atol,
+              smallMomBaseDisp.toleranceFor(11, DataType::FLOAT)->atol);
+
+    // 4. Non-finite prev_running_mean / prev_running_variance or invalid momentum -> nullopt.
+    const tol::InputMoments nonFiniteM{
+        1.0, 1.0, false, 0.0, 1.0, 0.0, std::numeric_limits<double>::infinity()};
+    const tol::InputMomentsLookup badPrevMeanLookup
+        = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        return (uid == 7) ? nonFiniteM : exactLookup(uid);
+    };
+    const tol::InputMomentsLookup badPrevVarLookup
+        = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+        return (uid == 8) ? nonFiniteM : exactLookup(uid);
+    };
+    tol::DynamicToleranceDispatcher badPrevMeanDisp(baseWrapper, badPrevMeanLookup, nullptr, "");
+    tol::DynamicToleranceDispatcher badPrevVarDisp(baseWrapper, badPrevVarLookup, nullptr, "");
+    EXPECT_FALSE(badPrevMeanDisp.toleranceFor(10, DataType::FLOAT).has_value());
+    EXPECT_FALSE(badPrevVarDisp.toleranceFor(11, DataType::FLOAT).has_value());
+
+    for(const double badMomentum : {-0.1, 1.5, std::numeric_limits<double>::quiet_NaN()})
+    {
+        const auto badMomBuf = buildTrainWithMomentum(badMomentum);
+        const fb::GraphWrapper badMomWrapper(badMomBuf.data(), badMomBuf.size());
+        tol::DynamicToleranceDispatcher badMomDisp(badMomWrapper, exactLookup, nullptr, "");
+        EXPECT_FALSE(badMomDisp.toleranceFor(10, DataType::FLOAT).has_value());
+        EXPECT_FALSE(badMomDisp.toleranceFor(11, DataType::FLOAT).has_value());
+    }
+}
+
+TEST(TestNormDynamicTolerance, NormOutputTolerancePropagatesInvalidArgumentAndOverflow)
+{
+    // BatchNorm Inference
+    bn_sdk::BatchnormInferenceToleranceParams badBnInf;
+    badBnInf.rmsX = -1.0;
+    EXPECT_THROW(tol::batchnormOutputTolerance(badBnInf, DataType::FLOAT), std::invalid_argument);
+    bn_sdk::BatchnormInferenceToleranceParams hugeBnInf;
+    hugeBnInf.rmsScale = 1e15;
+    EXPECT_THROW(tol::batchnormOutputTolerance(hugeBnInf, DataType::HALF), std::overflow_error);
+
+    // BatchNorm Training
+    bn_sdk::BatchnormTrainingToleranceParams badBnTrain;
+    badBnTrain.nhw = 0;
+    EXPECT_THROW(tol::batchnormOutputTolerance(badBnTrain, DataType::FLOAT), std::invalid_argument);
+    bn_sdk::BatchnormTrainingToleranceParams badMomTrain;
+    badMomTrain.momentum = 1.5;
+    EXPECT_THROW(tol::batchnormOutputTolerance(badMomTrain, DataType::FLOAT),
+                 std::invalid_argument);
+    bn_sdk::BatchnormTrainingToleranceParams hugeBnTrain;
+    hugeBnTrain.nhw = 64;
+    hugeBnTrain.rmsScale = 1e15;
+    EXPECT_THROW(tol::batchnormOutputTolerance(hugeBnTrain, DataType::HALF), std::overflow_error);
+
+    // BatchNorm Backward
+    bn_sdk::BatchnormBackwardToleranceParams badBnBwd;
+    badBnBwd.nhw = 0;
+    EXPECT_THROW(tol::batchnormOutputTolerance(badBnBwd, DataType::FLOAT), std::invalid_argument);
+    bn_sdk::BatchnormBackwardToleranceParams hugeBnBwd;
+    hugeBnBwd.nhw = 64;
+    hugeBnBwd.rmsDy = 1e15;
+    EXPECT_THROW(tol::batchnormOutputTolerance(hugeBnBwd, DataType::HALF), std::overflow_error);
+
+    // LayerNorm Forward & Backward
+    ln_sdk::LayernormFwdToleranceParams badLnFwd;
+    badLnFwd.normalizedSize = 0;
+    EXPECT_THROW(tol::layernormOutputTolerance(badLnFwd, DataType::FLOAT), std::invalid_argument);
+    ln_sdk::LayernormFwdToleranceParams hugeLnFwd;
+    hugeLnFwd.normalizedSize = 64;
+    hugeLnFwd.rmsScale = 1e15;
+    EXPECT_THROW(tol::layernormOutputTolerance(hugeLnFwd, DataType::HALF), std::overflow_error);
+
+    ln_sdk::LayernormBwdToleranceParams badLnBwd;
+    badLnBwd.outerSize = 0;
+    EXPECT_THROW(tol::layernormOutputTolerance(badLnBwd, DataType::FLOAT), std::invalid_argument);
+    ln_sdk::LayernormBwdToleranceParams hugeLnBwd;
+    hugeLnBwd.normalizedSize = 64;
+    hugeLnBwd.outerSize = 16;
+    hugeLnBwd.rmsDy = 1e15;
+    EXPECT_THROW(tol::layernormOutputTolerance(hugeLnBwd, DataType::HALF), std::overflow_error);
+
+    // RMSNorm Forward & Backward
+    rms_sdk::RMSNormFwdToleranceParams badRmsFwd;
+    badRmsFwd.normalizedSize = 0;
+    EXPECT_THROW(tol::rmsnormOutputTolerance(badRmsFwd, DataType::FLOAT), std::invalid_argument);
+    rms_sdk::RMSNormFwdToleranceParams hugeRmsFwd;
+    hugeRmsFwd.normalizedSize = 64;
+    hugeRmsFwd.rmsScale = 1e15;
+    EXPECT_THROW(tol::rmsnormOutputTolerance(hugeRmsFwd, DataType::HALF), std::overflow_error);
+
+    rms_sdk::RMSNormBwdToleranceParams badRmsBwd;
+    badRmsBwd.outerSize = 0;
+    EXPECT_THROW(tol::rmsnormOutputTolerance(badRmsBwd, DataType::FLOAT), std::invalid_argument);
+    rms_sdk::RMSNormBwdToleranceParams hugeRmsBwd;
+    hugeRmsBwd.normalizedSize = 64;
+    hugeRmsBwd.outerSize = 16;
+    hugeRmsBwd.rmsDy = 1e15;
+    EXPECT_THROW(tol::rmsnormOutputTolerance(hugeRmsBwd, DataType::HALF), std::overflow_error);
 }
 
 // NOLINTEND(readability-identifier-naming)

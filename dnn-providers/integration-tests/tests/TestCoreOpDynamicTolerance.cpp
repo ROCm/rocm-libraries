@@ -8,6 +8,7 @@
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,7 @@ tol::InputMoments freeUnitMoments()
 
 } // namespace
 
-TEST(TestPhase1DynamicTolerance, MatmulPlainAndFusedBiasSwishWithSubFloatRoundingAndOverride)
+TEST(TestCoreOpDynamicTolerance, MatmulPlainAndFusedBiasSwishWithNarrowRoundingAndOverride)
 {
     constexpr int64_t A_UID = 0;
     constexpr int64_t B_UID = 1;
@@ -162,7 +163,7 @@ TEST(TestPhase1DynamicTolerance, MatmulPlainAndFusedBiasSwishWithSubFloatRoundin
     EXPECT_GT(fusedBf16Tol->atol, fusedFloatTol->atol);
 
     // Settings override via [matmul_tolerance.bfloat16] and arch-scoped sub-table.
-    const auto settings = writeTempSettings("phase1_matmul_override", R"(
+    const auto settings = writeTempSettings("core_op_matmul_override", R"(
 [matmul_tolerance.bfloat16]
 lambda = 5.0
 
@@ -180,7 +181,7 @@ lambda = 12.0
     EXPECT_GT(archTol->atol, genericTol->atol);
 }
 
-TEST(TestPhase1DynamicTolerance, MatmulRejectsConstantOperandsNonFloatComputeAndBlockScaleNode)
+TEST(TestCoreOpDynamicTolerance, MatmulRejectsConstantOperandsNarrowComputeAndBlockScaleNode)
 {
     constexpr int64_t A_RAW_UID = 0;
     constexpr int64_t SCALE_UID = 1;
@@ -269,7 +270,7 @@ TEST(TestPhase1DynamicTolerance, MatmulRejectsConstantOperandsNonFloatComputeAnd
     }
 }
 
-TEST(TestPhase1DynamicTolerance, ReductionCoversAllNineModesDoubleComputeAndSettingsOverride)
+TEST(TestCoreOpDynamicTolerance, ReductionCoversAllNineModesHighPrecisionComputeAndSettingsOverride)
 {
     constexpr int64_t IN_UID = 0;
     constexpr int64_t OUT_UID = 1;
@@ -355,7 +356,7 @@ TEST(TestPhase1DynamicTolerance, ReductionCoversAllNineModesDoubleComputeAndSett
     }
 
     // Settings override via [reduction_tolerance.float].
-    const auto settings = writeTempSettings("phase1_reduction_override", R"(
+    const auto settings = writeTempSettings("core_op_reduction_override", R"(
 [reduction_tolerance.float]
 summation_order = 16.0
 )");
@@ -375,23 +376,29 @@ summation_order = 16.0
     EXPECT_GT(overrideAddTol->atol, defaultAddTol->atol);
     EXPECT_GT(overrideAddTol->rtol, defaultAddTol->rtol);
 
-    // Constant-fill ADD/AVG falls back to nullopt.
+    // Constant-fill ADD, AVG, NORM1, and NORM2 fall back to nullopt, while non-constant NORM1/NORM2
+    // still succeed.
     const tol::InputMomentsLookup constLookup = [](int64_t) -> std::optional<tol::InputMoments> {
-        return tol::recipeMoments(FillRecipe::fixed(2.0f));
+        return tol::recipeMoments(FillRecipe::fixed(0.1f));
     };
-    tol::DynamicToleranceDispatcher constAddDisp(addWrapper, constLookup, nullptr, "");
-    EXPECT_FALSE(constAddDisp.toleranceFor(OUT_UID, DataType::FLOAT).has_value());
-
-    const auto avgBuf = buildReductionGraph(ReductionMode::AVG,
-                                            DataType::FLOAT,
-                                            DataType::FLOAT,
-                                            DataType::FLOAT,
-                                            {2, 4, 8, 8},
-                                            {2, 1, 1, 1});
-    const fb::GraphWrapper avgWrapper(avgBuf.data(), avgBuf.size());
-    tol::DynamicToleranceDispatcher constAvgDisp(avgWrapper, constLookup, nullptr, "");
-    EXPECT_FALSE(constAvgDisp.toleranceFor(OUT_UID, DataType::FLOAT).has_value());
-
+    for(const auto constMode :
+        {ReductionMode::ADD, ReductionMode::AVG, ReductionMode::NORM1, ReductionMode::NORM2})
+    {
+        const auto constBuf = buildReductionGraph(constMode,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  DataType::FLOAT,
+                                                  {2, 4, 8, 8},
+                                                  {2, 1, 1, 1});
+        const fb::GraphWrapper constWrapper(constBuf.data(), constBuf.size());
+        tol::DynamicToleranceDispatcher constDisp(constWrapper, constLookup, nullptr, "");
+        EXPECT_FALSE(constDisp.toleranceFor(OUT_UID, DataType::FLOAT).has_value());
+        if(constMode == ReductionMode::NORM1 || constMode == ReductionMode::NORM2)
+        {
+            tol::DynamicToleranceDispatcher nonConstDisp(constWrapper, lookup, nullptr, "");
+            EXPECT_TRUE(nonConstDisp.toleranceFor(OUT_UID, DataType::FLOAT).has_value());
+        }
+    }
     // Huge-K MUL (k * uC >= 0.05) falls back to nullopt.
     const auto hugeMulBuf = buildReductionGraph(ReductionMode::MUL,
                                                 DataType::FLOAT,
@@ -404,7 +411,7 @@ summation_order = 16.0
     EXPECT_FALSE(hugeMulDisp.toleranceFor(OUT_UID, DataType::FLOAT).has_value());
 }
 
-TEST(TestPhase1DynamicTolerance, ResampleForwardAndBackwardBorderWindowIndexAndSettingsOverride)
+TEST(TestCoreOpDynamicTolerance, ResampleForwardAndBackwardBorderWindowIndexAndSettingsOverride)
 {
     constexpr int64_t IN_UID = 0;
     constexpr int64_t OUT_UID = 1;
@@ -585,7 +592,7 @@ TEST(TestPhase1DynamicTolerance, ResampleForwardAndBackwardBorderWindowIndexAndS
     }
 
     // Settings overrides for both [resample_fwd_tolerance.float] and [resample_bwd_tolerance.float].
-    const auto settings = writeTempSettings("phase1_resample_override", R"(
+    const auto settings = writeTempSettings("core_op_resample_override", R"(
 [resample_fwd_tolerance.float]
 summation_order = 12.0
 
@@ -614,7 +621,7 @@ summation_order = 14.0
     EXPECT_GT(bwdOverrideTol->atol, bwdDefaultTol->atol);
 }
 
-TEST(TestPhase1DynamicTolerance, PointwiseStandaloneClassesLeakyReluSelectAndSettingsOverride)
+TEST(TestCoreOpDynamicTolerance, PointwiseStandaloneClassesLeakyReluSelectAndSettingsOverride)
 {
     constexpr int64_t IN0_UID = 0;
     constexpr int64_t IN1_UID = 1;
@@ -768,7 +775,7 @@ TEST(TestPhase1DynamicTolerance, PointwiseStandaloneClassesLeakyReluSelectAndSet
         }
 
         // Settings override via [pointwise_tolerance.float].
-        const auto settings = writeTempSettings("phase1_pointwise_override", R"(
+        const auto settings = writeTempSettings("core_op_pointwise_override", R"(
 [pointwise_tolerance.float]
 lambda = 10.0
 )");
@@ -779,8 +786,7 @@ lambda = 10.0
     }
 }
 
-TEST(TestPhase1DynamicTolerance,
-     PointwiseRejectsSingularitiesNonFiniteInputsMultiNodeAndBooleanOutput)
+TEST(TestCoreOpDynamicTolerance, PointwiseRejectsSingularitiesNonFiniteInputsMultiNodeAndMaskOutput)
 {
     constexpr int64_t IN0_UID = 0;
     constexpr int64_t IN1_UID = 1;
@@ -944,7 +950,7 @@ TEST(TestPhase1DynamicTolerance,
     }
 }
 
-TEST(TestPhase1DynamicTolerance, CompareTensorHostBracketsToleranceForAllFourFamilies)
+TEST(TestCoreOpDynamicTolerance, CompareTensorHostBracketsToleranceForAllFourFamilies)
 {
     const tol::InputMomentsLookup lookup
         = [](int64_t) -> std::optional<tol::InputMoments> { return freeUnitMoments(); };
@@ -975,11 +981,11 @@ TEST(TestPhase1DynamicTolerance, CompareTensorHostBracketsToleranceForAllFourFam
 
         EXPECT_FALSE(
             bundle::compareTensor(
-                outUid, outAttrs, expected, actualInside, compTol, ValidationSite::HOST, "phase1")
+                outUid, outAttrs, expected, actualInside, compTol, ValidationSite::HOST, "core_op")
                 .has_value());
         EXPECT_TRUE(
             bundle::compareTensor(
-                outUid, outAttrs, expected, actualOutside, compTol, ValidationSite::HOST, "phase1")
+                outUid, outAttrs, expected, actualOutside, compTol, ValidationSite::HOST, "core_op")
                 .has_value());
     };
 
@@ -1093,6 +1099,310 @@ TEST(TestPhase1DynamicTolerance, CompareTensorHostBracketsToleranceForAllFourFam
         const fb::GraphWrapper wrapper(b.GetBufferPointer(), b.GetSize());
         checkBracket(wrapper, 2, dims);
     }
+}
+
+TEST(TestCoreOpDynamicTolerance, PointwiseValidInputsMatchSdkAcrossRemainingModes)
+{
+    constexpr int64_t IN0_UID = 0;
+    constexpr int64_t IN1_UID = 1;
+    constexpr int64_t OUT_UID = 2;
+
+    const auto buildModeledPointwise = [](PointwiseMode mode,
+                                          bool hasIn1,
+                                          flatbuffers::Optional<float> eluAlpha
+                                          = flatbuffers::nullopt,
+                                          flatbuffers::Optional<float> softplusBeta
+                                          = flatbuffers::nullopt,
+                                          flatbuffers::Optional<float> swishBeta
+                                          = flatbuffers::nullopt) {
+        flatbuffers::FlatBufferBuilder b;
+        const std::vector<int64_t> dims = {2, 8};
+        const std::vector<int64_t> ones = {1, 1};
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
+            CreateTensorAttributesDirect(b, IN0_UID, "in0", DataType::FLOAT, &ones, &dims, false),
+            CreateTensorAttributesDirect(b, OUT_UID, "out", DataType::FLOAT, &ones, &dims, false),
+        };
+        if(hasIn1)
+        {
+            tensors.push_back(CreateTensorAttributesDirect(
+                b, IN1_UID, "in1", DataType::FLOAT, &ones, &dims, false));
+        }
+        const auto pw = CreatePointwiseAttributes(b,
+                                                  mode,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  IN0_UID,
+                                                  hasIn1 ? flatbuffers::Optional<int64_t>(IN1_UID)
+                                                         : flatbuffers::nullopt,
+                                                  flatbuffers::nullopt,
+                                                  OUT_UID,
+                                                  swishBeta,
+                                                  eluAlpha,
+                                                  softplusBeta);
+        const std::vector<flatbuffers::Offset<Node>> nodes = {
+            CreateNodeDirect(
+                b, "pw", DataType::FLOAT, NodeAttributes::PointwiseAttributes, pw.Union()),
+        };
+        const auto graph = CreateGraphDirect(
+            b, "pw", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
+        b.Finish(graph);
+        return b.Release();
+    };
+
+    const auto checkExactSdk = [&](PointwiseMode mode,
+                                   bool hasIn1,
+                                   const tol::InputMoments& in0M,
+                                   const tol::InputMoments& in1M,
+                                   pw_sdk::PointwiseErrorClass expectedClass,
+                                   double expectedScale,
+                                   flatbuffers::Optional<float> eluAlpha = flatbuffers::nullopt,
+                                   flatbuffers::Optional<float> softplusBeta = flatbuffers::nullopt,
+                                   flatbuffers::Optional<float> swishBeta = flatbuffers::nullopt) {
+        const auto buf = buildModeledPointwise(mode, hasIn1, eluAlpha, softplusBeta, swishBeta);
+        const fb::GraphWrapper wrapper(buf.data(), buf.size());
+        const tol::InputMomentsLookup lookup
+            = [&](int64_t uid) -> std::optional<tol::InputMoments> {
+            return (uid == IN0_UID) ? in0M : in1M;
+        };
+        tol::DynamicToleranceDispatcher disp(wrapper, lookup, nullptr, "");
+        const auto got = disp.toleranceFor(OUT_UID, DataType::FLOAT);
+        ASSERT_TRUE(got.has_value()) << static_cast<int>(mode);
+        const auto expected = pw_sdk::calculatePointwiseOutputTolerance<float>(
+            expectedClass, expectedScale, true, false);
+        EXPECT_DOUBLE_EQ(got->atol, expected.atol) << static_cast<int>(mode);
+        EXPECT_DOUBLE_EQ(got->rtol, expected.rtol) << static_cast<int>(mode);
+    };
+
+    const tol::InputMoments symUnit = tol::recipeMoments(FillRecipe::free(-1.0f, 1.0f));
+    const tol::InputMoments safePos = tol::recipeMoments(FillRecipe::free(0.5f, 2.0f));
+    const tol::InputMoments safeTan = tol::recipeMoments(FillRecipe::free(-0.5f, 0.5f));
+    const tol::InputMoments largeSym = tol::recipeMoments(FillRecipe::free(-10.0f, 10.0f));
+    const tol::InputMoments spLow = tol::recipeMoments(FillRecipe::free(-1.0f, 2.0f));
+    const tol::InputMoments spHigh = tol::recipeMoments(FillRecipe::free(0.0f, 15.0f));
+
+    // 1. DIV: m0 / min(|minVal|, |maxVal|) = 1.0 / 0.5 = 2.0
+    checkExactSdk(
+        PointwiseMode::DIV, true, symUnit, safePos, pw_sdk::PointwiseErrorClass::RATIONAL, 2.0);
+    // 2. RECIPROCAL: 1.0 / 0.5 = 2.0
+    checkExactSdk(PointwiseMode::RECIPROCAL,
+                  false,
+                  safePos,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::RATIONAL,
+                  2.0);
+    // 3. SQRT: sqrt(2.0)
+    checkExactSdk(PointwiseMode::SQRT,
+                  false,
+                  safePos,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::RATIONAL,
+                  std::sqrt(2.0));
+    // 4. RSQRT: 1 / sqrt(0.5)
+    checkExactSdk(PointwiseMode::RSQRT,
+                  false,
+                  safePos,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::RATIONAL,
+                  1.0 / std::sqrt(0.5));
+    // 5. LOG: max(|log(0.5)|, |log(2.0)|)
+    checkExactSdk(PointwiseMode::LOG,
+                  false,
+                  safePos,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_FWD,
+                  std::max(std::abs(std::log(0.5)), std::abs(std::log(2.0))));
+    // 6. TAN: tan(0.5)
+    checkExactSdk(PointwiseMode::TAN,
+                  false,
+                  safeTan,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_FWD,
+                  std::tan(0.5));
+    // 7. ADD_SQUARE: m0 + m1^2 = 1.0 + 4.0 = 5.0
+    checkExactSdk(PointwiseMode::ADD_SQUARE,
+                  true,
+                  symUnit,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::LINEAR,
+                  5.0);
+    // 8. ERF: bounded outputScale = 1.0
+    checkExactSdk(PointwiseMode::ERF,
+                  false,
+                  largeSym,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_FWD,
+                  1.0);
+    // 9. SIN: bounded outputScale = 1.0
+    checkExactSdk(PointwiseMode::SIN,
+                  false,
+                  largeSym,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_FWD,
+                  1.0);
+    // 10. ELU_FWD: explicit elu_alpha=2.0 -> max(1.0, 2.0) = 2.0; default -> max(0.5, 1.0) = 1.0
+    checkExactSdk(PointwiseMode::ELU_FWD,
+                  false,
+                  symUnit,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_FWD,
+                  2.0,
+                  2.0f);
+    checkExactSdk(PointwiseMode::ELU_FWD,
+                  false,
+                  safeTan,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_FWD,
+                  1.0);
+    // 11. SOFTPLUS_FWD: bx <= 20 branch, bx > 20 linear asymptote branch, and beta <= 0 fallback
+    checkExactSdk(PointwiseMode::SOFTPLUS_FWD,
+                  false,
+                  spLow,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::COMPOSITE_FWD,
+                  std::log1p(std::exp(4.0)) / 2.0,
+                  flatbuffers::nullopt,
+                  2.0f);
+    checkExactSdk(PointwiseMode::SOFTPLUS_FWD,
+                  false,
+                  spHigh,
+                  safePos,
+                  pw_sdk::PointwiseErrorClass::COMPOSITE_FWD,
+                  15.0,
+                  flatbuffers::nullopt,
+                  2.0f);
+    for(const float badBeta : {0.0f, -1.0f})
+    {
+        const auto badBuf = buildModeledPointwise(
+            PointwiseMode::SOFTPLUS_FWD, false, flatbuffers::nullopt, badBeta);
+        const fb::GraphWrapper badWrapper(badBuf.data(), badBuf.size());
+        const tol::InputMomentsLookup spLookup
+            = [&](int64_t) -> std::optional<tol::InputMoments> { return spLow; };
+        tol::DynamicToleranceDispatcher badDisp(badWrapper, spLookup, nullptr, "");
+        EXPECT_FALSE(badDisp.toleranceFor(OUT_UID, DataType::FLOAT).has_value());
+    }
+    // 12. ELU_BWD: max(1.0, |elu_alpha|) * m0 = 2.5 * 1.0 = 2.5
+    checkExactSdk(PointwiseMode::ELU_BWD,
+                  true,
+                  symUnit,
+                  symUnit,
+                  pw_sdk::PointwiseErrorClass::TRANSCENDENTAL_BWD,
+                  2.5,
+                  2.5f);
+    // 13. GELU_APPROX_TANH_BWD: 1.2 * m0 = 1.2
+    checkExactSdk(PointwiseMode::GELU_APPROX_TANH_BWD,
+                  true,
+                  symUnit,
+                  symUnit,
+                  pw_sdk::PointwiseErrorClass::COMPOSITE_BWD,
+                  1.2);
+    // 14. SOFTPLUS_BWD: m0 = 1.0
+    checkExactSdk(PointwiseMode::SOFTPLUS_BWD,
+                  true,
+                  symUnit,
+                  symUnit,
+                  pw_sdk::PointwiseErrorClass::COMPOSITE_BWD,
+                  1.0);
+    // 15. SWISH_BWD: max(1.0, |swish_beta|) * 1.2 * m0 = 2.0 * 1.2 * 1.0 = 2.4
+    checkExactSdk(PointwiseMode::SWISH_BWD,
+                  true,
+                  symUnit,
+                  symUnit,
+                  pw_sdk::PointwiseErrorClass::COMPOSITE_BWD,
+                  2.4,
+                  flatbuffers::nullopt,
+                  flatbuffers::nullopt,
+                  2.0f);
+}
+
+TEST(TestCoreOpDynamicTolerance, OutputTolerancePropagatesInvalidArgumentAndOverflow)
+{
+    namespace red_sdk = hipdnn_test_sdk::utilities::reduction;
+    namespace res_sdk = hipdnn_test_sdk::utilities::resample;
+
+    EXPECT_THROW(tol::matmulOutputTolerance(tol::MatmulErrorScale{0, 1.0, {}}, DataType::FLOAT),
+                 std::invalid_argument);
+    EXPECT_THROW(tol::matmulOutputTolerance(tol::MatmulErrorScale{16, -1.0, {}}, DataType::FLOAT),
+                 std::invalid_argument);
+    EXPECT_THROW(tol::matmulOutputTolerance(tol::MatmulErrorScale{16, 1e15, {}}, DataType::HALF),
+                 std::overflow_error);
+
+    EXPECT_THROW(
+        tol::reductionOutputTolerance(
+            tol::ReductionErrorScale{red_sdk::ReductionToleranceMode::ADD, 0, 1.0, true, false},
+            DataType::FLOAT),
+        std::invalid_argument);
+    EXPECT_THROW(
+        tol::reductionOutputTolerance(
+            tol::ReductionErrorScale{red_sdk::ReductionToleranceMode::ADD, 16, -1.0, true, false},
+            DataType::FLOAT),
+        std::invalid_argument);
+    EXPECT_THROW(
+        tol::reductionOutputTolerance(
+            tol::ReductionErrorScale{red_sdk::ReductionToleranceMode::ADD, 16, 1e15, true, false},
+            DataType::HALF),
+        std::overflow_error);
+
+    EXPECT_THROW(
+        tol::resampleOutputTolerance(
+            tol::ResampleErrorScale{true,
+                                    res_sdk::ResampleToleranceMode::AVGPOOL_EXCLUDE_PADDING,
+                                    0,
+                                    1,
+                                    1,
+                                    1.0,
+                                    true,
+                                    false},
+            DataType::FLOAT),
+        std::invalid_argument);
+    EXPECT_THROW(
+        tol::resampleOutputTolerance(
+            tol::ResampleErrorScale{false,
+                                    res_sdk::ResampleToleranceMode::AVGPOOL_EXCLUDE_PADDING,
+                                    9,
+                                    0,
+                                    1,
+                                    1.0,
+                                    true,
+                                    false},
+            DataType::FLOAT),
+        std::invalid_argument);
+    EXPECT_THROW(
+        tol::resampleOutputTolerance(
+            tol::ResampleErrorScale{true,
+                                    res_sdk::ResampleToleranceMode::AVGPOOL_EXCLUDE_PADDING,
+                                    9,
+                                    1,
+                                    9,
+                                    1e15,
+                                    true,
+                                    false},
+            DataType::HALF),
+        std::overflow_error);
+    EXPECT_THROW(
+        tol::resampleOutputTolerance(
+            tol::ResampleErrorScale{false,
+                                    res_sdk::ResampleToleranceMode::AVGPOOL_EXCLUDE_PADDING,
+                                    9,
+                                    4,
+                                    9,
+                                    1e15,
+                                    true,
+                                    false},
+            DataType::HALF),
+        std::overflow_error);
+
+    EXPECT_THROW(
+        tol::pointwiseOutputTolerance(
+            tol::PointwiseErrorScale{pw_sdk::PointwiseErrorClass::LINEAR, -1.0, true, false},
+            DataType::FLOAT),
+        std::invalid_argument);
+    EXPECT_THROW(
+        tol::pointwiseOutputTolerance(
+            tol::PointwiseErrorScale{pw_sdk::PointwiseErrorClass::LINEAR, 1e15, true, false},
+            DataType::HALF),
+        std::overflow_error);
 }
 
 // NOLINTEND(readability-identifier-naming)
