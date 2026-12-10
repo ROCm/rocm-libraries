@@ -706,7 +706,7 @@ def test_a_rocke_without_the_cu_table_is_a_refusal_and_num_cus_still_works(
     ("module", "seam"),
     [
         ("rocke.runtime.launcher", "use_runtime"),
-        ("rocke.runtime.launcher", "observe_launcher_calls"),
+        ("rocke.runtime.launcher", "observe_launches"),
         ("rocke.helpers.compile", "use_compiler"),
     ],
 )
@@ -720,6 +720,32 @@ def test_a_rocke_without_a_recording_seam_is_a_refusal_before_anything_is_record
     with pytest.raises(SystemExit, match=rf"has no {re.escape(f'{module}.{seam}')}"):
         with ab.capturing({}, dry_run=True):
             pytest.fail("the scope opened without the seam")
+
+
+def test_capturing_records_each_accepted_launch_and_launches_nothing():
+    """A launch the launcher accepts inside the scope is recorded once, from its
+    launch record, with the kernarg bytes its values pack to."""
+    import rocke.runtime.launcher as rlauncher
+
+    with ab.capturing({}, dry_run=True) as cap:
+        kernel = rlauncher.KernelLauncher(
+            hsaco=b"code object",
+            kernel_name="k",
+            signature=[{"name": "count", "type": "i32"}],
+        )
+        kernel({"count": 7}, config=rlauncher.LaunchConfig(grid=(2, 1, 1)))
+    [launch] = cap.launches
+    assert (launch["kernel"], launch["grid"], launch["slots"]) == ("k", [2, 1, 1], [])
+    assert base64.b64decode(launch["kernarg"]) == struct.pack("<i", 7)
+    assert base64.b64decode(launch["hsaco"]) == b"code object"
+
+
+def test_a_launch_that_bypasses_the_launcher_is_a_refusal():
+    """A launch that reaches the stand-in runtime without passing a launcher's
+    checks has no launch record to export: the scope refuses it when it ends."""
+    with pytest.raises(SystemExit, match=r"1 reached the runtime but 0 passed"):
+        with ab.capturing({}, dry_run=True) as cap:
+            cap.launch()
 
 
 def test_cu_count_defaults_to_the_device_and_a_mismatched_export_is_refused(

@@ -1,13 +1,12 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """``use_runtime`` routes the launcher module's runtime calls to another object,
-and ``observe_launcher_calls`` shows each launcher call to an observer.
+and ``observe_launches`` hands each launch a launcher accepts to an observer.
 
-A harness that records launches without a GPU (the dense attention A/B driver's
-dry run) hands the launcher a recorder for the length of a ``with`` block, and
-reads from the observed calls which argument each kernarg slot holds. These
-tests need no GPU: the recorder is a plain object with the methods the calls
-under test use.
+A harness that records launches without a GPU hands the launcher a recorder for
+the length of a ``with`` block and records each accepted launch from its launch
+record. These tests need no GPU: the recorder is a plain object with the
+methods the calls under test use.
 """
 
 from __future__ import annotations
@@ -31,10 +30,13 @@ class _Recorder:
         self.syncs += 1
 
     def load_module(self, blob: bytes) -> SimpleNamespace:
-        return SimpleNamespace(get_function=lambda name: name)
+        return SimpleNamespace(get_function=lambda name: name, unload=lambda: None)
 
     def launch_blocking(self, fn, grid, block, args, **_) -> None:
         self.launches.append(bytes(args))
+
+    def prepare_launch(self, fn, grid, block, args, **_):
+        return lambda: self.launches.append(bytes(args))
 
 
 _SIGNATURE = [{"name": "count", "type": "i32"}]
@@ -75,27 +77,72 @@ def test_another_thread_does_not_see_the_scope():
     assert seen == [None]
 
 
-def test_a_launcher_call_shows_the_observer_its_signature_and_values_then_launches():
+def test_a_call_hands_the_observer_its_launch_record_then_launches():
     recorder, seen = _Recorder(), []
     kernel = _recorded_launcher(recorder)
+    config = launcher.LaunchConfig(grid=(3, 1, 1), block=(64, 1, 1), shared_bytes=16)
     with launcher.use_runtime(recorder):
-        with launcher.observe_launcher_calls(lambda *call: seen.append(call)):
-            kernel({"count": 7}, config=_CONFIG)
-        kernel({"count": 8}, config=_CONFIG)
-    assert seen == [(tuple(_SIGNATURE), {"count": 7})]
+        with launcher.observe_launches(seen.append):
+            kernel({"count": 7}, config=config)
+        kernel({"count": 8}, config=config)
+    assert seen == [
+        launcher.LaunchRecord(
+            kernel_name="k",
+            hsaco=b"",
+            signature=tuple(_SIGNATURE),
+            values={"count": 7},
+            kernarg=recorder.launches[0],
+            grid=(3, 1, 1),
+            block=(64, 1, 1),
+            cluster=None,
+            shared_bytes=16,
+            stream=0,
+        )
+    ]
     assert len(recorder.launches) == 2
 
 
-def test_a_refused_launch_is_not_observed():
+def test_a_bind_is_observed_once_when_it_binds():
     recorder, seen = _Recorder(), []
     kernel = _recorded_launcher(recorder)
     with (
         launcher.use_runtime(recorder),
-        launcher.observe_launcher_calls(lambda *call: seen.append(call)),
+        launcher.observe_launches(seen.append),
+    ):
+        run = kernel.bind({"count": 5}, config=_CONFIG)
+        assert [record.values for record in seen] == [{"count": 5}]
+        run()
+        run()
+    assert len(seen) == 1
+    assert recorder.launches == [seen[0].kernarg] * 2
+
+
+@pytest.mark.parametrize("path", ["call", "bind"])
+def test_a_refused_launch_is_not_observed(path):
+    recorder, seen = _Recorder(), []
+    kernel = _recorded_launcher(recorder)
+    with (
+        launcher.use_runtime(recorder),
+        launcher.observe_launches(seen.append),
         pytest.raises(KeyError, match="missing kernel arg 'count'"),
     ):
-        kernel({}, config=_CONFIG)
+        getattr(kernel, "bind" if path == "bind" else "__call__")({}, config=_CONFIG)
     assert (seen, recorder.launches) == ([], [])
+
+
+def test_a_launch_of_an_unloaded_launcher_is_refused_unobserved():
+    """The last refusal of a launch (the kernel was unloaded) comes before the
+    observer sees it."""
+    recorder, seen = _Recorder(), []
+    kernel = _recorded_launcher(recorder)
+    kernel.unload()
+    with (
+        launcher.use_runtime(recorder),
+        launcher.observe_launches(seen.append),
+        pytest.raises(RuntimeError, match="was unloaded"),
+    ):
+        kernel({"count": 1}, config=_CONFIG)
+    assert seen == []
 
 
 def test_the_previous_observer_is_back_after_the_scope_and_after_a_raise():
@@ -104,24 +151,24 @@ def test_the_previous_observer_is_back_after_the_scope_and_after_a_raise():
     kernel = _recorded_launcher(recorder)
     with (
         launcher.use_runtime(recorder),
-        launcher.observe_launcher_calls(lambda *call: outer.append(call)),
+        launcher.observe_launches(outer.append),
     ):
         with (
             pytest.raises(RuntimeError, match="body failed"),
-            launcher.observe_launcher_calls(lambda *call: inner.append(call)),
+            launcher.observe_launches(inner.append),
         ):
             kernel({"count": 1}, config=_CONFIG)
             raise RuntimeError("body failed")
         kernel({"count": 2}, config=_CONFIG)
-    assert [values for _, values in inner] == [{"count": 1}]
-    assert [values for _, values in outer] == [{"count": 2}]
+    assert [record.values for record in inner] == [{"count": 1}]
+    assert [record.values for record in outer] == [{"count": 2}]
 
 
 def test_another_thread_does_not_see_the_observer():
     seen = []
-    with launcher.observe_launcher_calls(lambda *call: None):
+    with launcher.observe_launches(lambda record: None):
         worker = threading.Thread(
-            target=lambda: seen.append(launcher._launcher_call_observer.get())
+            target=lambda: seen.append(launcher._launch_observer.get())
         )
         worker.start()
         worker.join()

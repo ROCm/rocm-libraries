@@ -754,78 +754,54 @@ class _WorkspaceAddresses:
 
 
 class _Capture:
-    """Stands in for the HIP runtime while a tree's runner runs: ``load_module`` keeps
-    the code object, every launch is recorded (kernel name, code object, grid, block,
-    kernarg bytes, pointer slots) and nothing is launched."""
+    """Stands in for the HIP runtime while a tree's runner runs: every launch the
+    launcher accepts is recorded (kernel name, code object, grid, block, kernarg
+    bytes, pointer slots) from its :class:`~rocke.runtime.launcher.LaunchRecord`,
+    and nothing is launched. ``runtime_launches`` counts the launches that reached
+    the runtime, so :func:`capturing` can refuse one that bypassed the launcher."""
 
     def __init__(self, bases: dict[str, int]) -> None:
         self.bases = bases
         self.launches: list[dict[str, Any]] = []
         self.workspace: dict[int, int] = {}
-        self._call: dict[str, Any] = {}
+        self.runtime_launches = 0
 
-    def observe_call(
-        self, signature: Sequence[Mapping[str, Any]], values: Mapping[str, Any]
-    ) -> None:
-        """Keep the launcher call's signature and values: the launch that follows
-        reads from them which argument each kernarg slot holds."""
-        self._call = {"signature": signature, "values": dict(values)}
-
-    def load_module(self, blob: bytes) -> Any:
-        """A module whose ``get_function`` returns the code object and the name."""
-
-        class Module:
-            def get_function(self, name: str) -> tuple[bytes, str]:
-                return (bytes(blob), name)
-
-        return Module()
-
-    def launch_blocking(
-        self,
-        fn: tuple[bytes, str],
-        grid: Sequence[int],
-        block: Sequence[int],
-        args: bytes,
-        *,
-        shared_bytes: int = 0,
-        stream: int = 0,
-        **_: Any,
-    ) -> None:
-        """Record one launch: kernel, code object, geometry, kernarg, pointer slots."""
-        blob, name = fn
-        kernarg = bytes(args)
-        slots = locate_pointer_slots(
-            self._call["signature"],
-            self._call["values"],
-            kernarg,
-            self.bases,
-            self.workspace,
-        )
+    def record(self, launch: Any) -> None:
+        """Record one accepted launch (a ``LaunchRecord``)."""
         self.launches.append(
             {
-                "kernel": name,
-                "hsaco": base64.b64encode(blob).decode("ascii"),
-                "grid": list(grid),
-                "block": list(block),
-                "shared": int(shared_bytes),
-                "kernarg": base64.b64encode(kernarg).decode("ascii"),
-                "slots": slots,
+                "kernel": launch.kernel_name,
+                "hsaco": base64.b64encode(launch.hsaco).decode("ascii"),
+                "grid": list(launch.grid),
+                "block": list(launch.block),
+                "shared": launch.shared_bytes,
+                "kernarg": base64.b64encode(launch.kernarg).decode("ascii"),
+                "slots": locate_pointer_slots(
+                    launch.signature,
+                    launch.values,
+                    launch.kernarg,
+                    self.bases,
+                    self.workspace,
+                ),
             }
         )
 
-    def launch(
-        self,
-        fn: tuple[bytes, str],
-        grid: Sequence[int],
-        block: Sequence[int],
-        args: bytes,
-        *,
-        shared_bytes: int = 0,
-        stream: int = 0,
-        **_: Any,
-    ) -> None:
-        """An asynchronous launch is recorded like a blocking one."""
-        self.launch_blocking(fn, grid, block, args, shared_bytes=shared_bytes)
+    def load_module(self, blob: bytes) -> Any:
+        """A module whose ``get_function`` returns the kernel's name."""
+
+        class Module:
+            def get_function(self, name: str) -> str:
+                return name
+
+        return Module()
+
+    def launch_blocking(self, *_: Any, **__: Any) -> None:
+        """Nothing is launched; :meth:`record` has the launch."""
+        self.runtime_launches += 1
+
+    def launch(self, *_: Any, **__: Any) -> None:
+        """Nothing is launched; :meth:`record` has the launch."""
+        self.runtime_launches += 1
 
     def retain_for_stream(self, *_: Any) -> None:
         """Nothing is launched, so nothing needs to outlive the call."""
@@ -837,13 +813,14 @@ def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
     ``dry_run`` replace the compiler by a stand-in that returns a placeholder code
     object), for the length of the scope. Use it in a process of its own (the
     export command): launchers the runners cache inside the scope keep the
-    recorder's handles."""
+    recorder's handles. A launch that reached the runtime without passing a
+    launcher's checks cannot be recorded: that is a refusal when the scope ends."""
     import rocke.helpers.compile as rcompile
     import rocke.runtime.launcher as rlauncher
 
     seams = (
         (rlauncher, "use_runtime"),
-        (rlauncher, "observe_launcher_calls"),
+        (rlauncher, "observe_launches"),
         (rcompile, "use_compiler"),
     )
     missing = [
@@ -853,23 +830,30 @@ def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
     ]
     if missing:
         raise SystemExit(
-            f"cannot record this arm's launches: its rocke has no {', '.join(missing)}; "
-            "export the arm from a tree that has them"
+            f"cannot record this arm's launches: its rocke has no "
+            f"{', '.join(missing)}; export the arm from a tree that has them"
         )
     cap = _Capture(bases)
 
-    def stand_in(kernel: Any, **_: Any) -> types.SimpleNamespace:
-        return types.SimpleNamespace(
+    def stand_in(kernel: Any, **_: Any) -> Any:
+        return rcompile.KernelArtifact(
+            kernel=kernel,
+            ir_text="",
+            llvm_text="",
             hsaco=b"dry-run code object " + kernel.name.encode(),
-            kernel_name=kernel.name,
         )
 
     with contextlib.ExitStack() as scope:
         scope.enter_context(rlauncher.use_runtime(cap))
-        scope.enter_context(rlauncher.observe_launcher_calls(cap.observe_call))
+        scope.enter_context(rlauncher.observe_launches(cap.record))
         if dry_run:
             scope.enter_context(rcompile.use_compiler(stand_in))
         yield cap
+    if cap.runtime_launches != len(cap.launches):
+        raise SystemExit(
+            f"cannot record this arm's launches: {cap.runtime_launches} reached the "
+            f"runtime but {len(cap.launches)} passed a KernelLauncher's checks"
+        )
 
 
 def _arch_num_cus(arch: str) -> int:

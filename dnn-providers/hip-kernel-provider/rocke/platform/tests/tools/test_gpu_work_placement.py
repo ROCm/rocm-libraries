@@ -83,6 +83,9 @@ HOST_ONLY_IMPORTERS: Mapping[str, str] = {
     "platform/tests/runtime/test_cluster_launch.py": "patches the runtime's HIP calls",
     "platform/tests/runtime/test_use_runtime.py": "launches into a recorder (use_runtime)",
     "library/tests/test_aot_launch_zeroing.py": "inspects Runtime's signature only",
+    "library/tests/test_attention_dense_strided_ab_dryrun.py": (
+        "launches into the A/B harness's recording runtime (capturing)"
+    ),
 }
 
 
