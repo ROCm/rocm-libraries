@@ -29,8 +29,8 @@
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNoSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -1903,11 +1903,11 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-// Pins that neither engine advertises or performs plan saving. Remove or invert when RFC 0021
-// slot-program saving lands (split) or the merged dispatch handler implements save/restore.
-TEST_F(TestFlydslSdpaBwdSplitPacks, RefusesPlanSerialization)
+// The engine computes the plan serialization note: every handler of every slot's packs saves
+// and restores every launch.
+TEST_F(TestFlydslSdpaBwdSplitPacks, ReportsThePlanSerializationNote)
 {
-    expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+    expectEngineReportsPlanSerialization(loadedSet(ENGINE_NAME));
 }
 
 // The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
@@ -1919,6 +1919,75 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresItsNumericalNotes)
 
     ASSERT_TRUE(set.engine.numericalNotes.has_value());
     EXPECT_TRUE(set.engine.numericalNotes->empty());
+}
+
+TEST_F(TestFlydslSdpaBwdSplitPacks, ServesFloatUnequalHeadDimsOnPaddedRows)
+{
+    if(arch() != "gfx942" && arch() != "gfx950")
+    {
+        return;
+    }
+    const auto installed = installedKernels(loadedSet(ENGINE_NAME));
+    DeviceProperties properties;
+    properties.gcnArchName = arch();
+    properties.warpSize = 64;
+
+    struct Case
+    {
+        int64_t qk;
+        int64_t v;
+        int64_t expectedTile;
+    };
+    for(const auto& c : {Case{64, 32, 64}, Case{64, 96, 96}, Case{32, 24, 32}})
+    {
+        SCOPED_TRACE(std::to_string(c.qk) + "/" + std::to_string(c.v));
+        SdpaBwdSpec dense;
+        dense.dtype = DataType::FLOAT;
+        dense.batch = 2;
+        dense.heads = 4;
+        dense.kvHeads = 4;
+        dense.seqQ = 64;
+        dense.seqKv = 64;
+        dense.headDimQk = c.qk;
+        dense.headDimV = c.v;
+
+        const SdpaBwdSpec ragged = raggedOf(dense);
+
+        for(const auto& spec : {dense, ragged})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(spec), properties);
+            const auto context = fixture.context();
+            for(const size_t slotIndex : {size_t{0}, size_t{1}, size_t{2}})
+            {
+                const auto bound = matchesGraph(splitSymbols(SLOT_ORDER[slotIndex]), context);
+                ASSERT_TRUE(bound.has_value()) << slotName(SLOT_ORDER[slotIndex]);
+                bool matchedPadded = false;
+                bool matchedAny = false;
+                for(const auto& kernel : installed[slotIndex])
+                {
+                    if(!matchesKernel(splitSymbols(SLOT_ORDER[slotIndex]), context, kernel, *bound))
+                    {
+                        continue;
+                    }
+                    matchedAny = true;
+                    const auto* dtype = tryGetMetadataField<std::string>(kernel.metadata, "dtype");
+                    const auto* tile = tryGetMetadataField<int64_t>(kernel.metadata, "head_dim");
+                    const auto* padded = tryGetMetadataField<int64_t>(kernel.metadata, "padded");
+                    if(dtype != nullptr && *dtype == "fp32" && tile != nullptr && padded != nullptr
+                       && *padded == 1 && *tile == c.expectedTile)
+                    {
+                        matchedPadded = true;
+                    }
+                }
+                EXPECT_TRUE(matchedAny) << slotName(SLOT_ORDER[slotIndex]);
+                if(slotIndex > 0)
+                {
+                    EXPECT_TRUE(matchedPadded)
+                        << slotName(SLOT_ORDER[slotIndex]) << " tile " << c.expectedTile;
+                }
+            }
+        }
+    }
 }
 
 } // namespace

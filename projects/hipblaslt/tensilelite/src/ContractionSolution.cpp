@@ -86,6 +86,22 @@ namespace TensileLite
                                         - reinterpret_cast<intptr_t>(inputs.d));
         }
 
+        size_t checkedAdd(size_t a, size_t b)
+        {
+            if(b > std::numeric_limits<size_t>::max() - a)
+                throw std::runtime_error("Kernel launch size overflows size_t");
+            return a + b;
+        }
+
+        // Twinned with KernelWriterAssembly.py a2aTailCopy.
+        size_t a2aGemmTailWorkGroups(ContractionSolution::Problem const& problem)
+        {
+            const size_t rowBytes = problem.boundSize(0) / problem.world()
+                                    * static_cast<size_t>(problem.b().elementBytes());
+            const size_t rows = std::max<size_t>(1, FUSED_A2A_TAIL_COPY_BYTES / rowBytes);
+            return CeilDivide(problem.freeSizeB(0), rows);
+        }
+
         size_t checkedMultiply(size_t a, size_t b)
         {
             if(b != 0 && a > std::numeric_limits<size_t>::max() / b)
@@ -2020,6 +2036,37 @@ namespace TensileLite
             std::cout << "solution doesn't support configurable staggerU" << std::endl;
     }
 
+    bool ContractionSolution::pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const
+    {
+        if(!internalArgsSupport.pureGemmArgBit || problemType.groupedGemm)
+            return false;
+        // Features the pure-gemm pass has no copy of (the capability excludes them already).
+        if(problemType.useGradient || problemType.useE || problemType.useGateResidual
+           || problemType.useScaleCD || !problemType.useScaleAB.empty() || problemType.outputAmaxD
+           || problemType.outputPeerD || problem.getParams().deviceScalarAlpha())
+            return false;
+        if(problemType.useBeta)
+        {
+            // The kernel tests the bits of the beta kernarg, so -0.0 is not pure.
+            KernelArguments beta(false);
+            beta.append("beta", inputs.beta, problem.betaType());
+            auto const* bytes = static_cast<uint8_t const*>(beta.data());
+            for(size_t i = 0; i < beta.size(); i++)
+                if(bytes[i] != 0)
+                    return false;
+        }
+        if(problemType.useBias
+           && (problemType.stridedBatched ? inputs.bias : static_cast<void const*>(inputs.batchBias))
+                  != nullptr)
+            return false;
+        if(problemType.useScaleAlphaVec && inputs.scaleAlphaVec != nullptr)
+            return false;
+        if(problemType.activationType != ActivationType::None
+           && problem.getParams().activationEnum() != ActivationType::None)
+            return false;
+        return true;
+    }
+
     template <bool T_Debug, bool Legacy, typename KA>
     void ContractionSolution::kernelArgs(uint32_t                            gemmCount,
                                          uint32_t                            argType,
@@ -2270,6 +2317,15 @@ namespace TensileLite
             }
         }
 
+        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
+        {
+            if(enableCluster || sizeMapping.isPersistent() || rv.numWorkGroups.y != 1
+               || rv.numWorkGroups.z != 1)
+                throw std::runtime_error(
+                    "[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
+            rv.numWorkGroups.x = checkedAdd(rv.numWorkGroups.x, a2aGemmTailWorkGroups(problem));
+        }
+
         rv.clusterDim = sizeMapping.clusterDim;
 
         // The HIP driver rejects a cluster launch whose grid is not divisible by
@@ -2308,9 +2364,14 @@ namespace TensileLite
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
             }
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
+            uint32_t const   gemmCount = 1 | (pureGemmCall(problem, inputs) ? PureGemmArgBit : 0);
+            if(T_Debug)
+                std::cout << "PureGemmArgBit: " << ((gemmCount & PureGemmArgBit) ? 1 : 0)
+                          << " (capability " << internalArgsSupport.pureGemmArgBit << ")"
+                          << std::endl;
             if(problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             3,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2330,7 +2391,7 @@ namespace TensileLite
             }
             else
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             0,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2386,6 +2447,8 @@ namespace TensileLite
         {
             if(problemType.fusedA2A == FusedA2A::A2AGemm)
                 checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+            if(problemType.fusedA2A == FusedA2A::GemmA2A)
+                checkGemmA2AGsu(gsu);
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
             appendFusedSegment(rv.args,
                                inputs.fusedA2APeers,
@@ -3281,7 +3344,8 @@ namespace TensileLite
                     // Encode argType (high 2 bits) so the kernel can distinguish
                     // single/strided-batched (0) from general-batched POINTER_ARRAY (3).
                     // Matches the legacy generateSingleCall encoding used by the
-                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py).
+                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py), except
+                    // the pure-gemm bit 29: custom kernels never have SupportPureGemmArgBit.
                     uint32_t argType = (problem.batchMode()
                                         == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
                                            ? 3u
@@ -3499,8 +3563,13 @@ namespace TensileLite
                     break;
                 case CustomArgSemantic::FusedA2ASegment:
                 {
+                    if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
+                        throw std::runtime_error(
+                            "[fused-a2a] A2AGemm staging-keep requires a generated kernel");
                     if(problemType.fusedA2A == FusedA2A::A2AGemm)
                         checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+                    if(problemType.fusedA2A == FusedA2A::GemmA2A)
+                        checkGemmA2AGsu(gsu);
                     AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
                     appendFusedSegment(
                         rv.args,

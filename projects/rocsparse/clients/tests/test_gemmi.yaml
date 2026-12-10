@@ -32,6 +32,21 @@ Definitions:
   - &alpha_beta_range_checkin
     - { alpha:   2.0, beta:  0.0,  alphai:  0.5, betai:  0.5 }
 
+  # Check-in range plus alpha == 0 (host pointer mode scales C by beta without running the
+  # product): beta == 0 zero fills and beta != 0, 1 scales C. Both act on the logical entries
+  # of C only and leave its leading dimension padding alone.
+  - &alpha_beta_range_checkin_alpha_zero
+    - { alpha:   2.0, beta:  0.0,  alphai:  0.5, betai:  0.5 }
+    - { alpha:   0.0, beta:  0.0,  alphai:  0.0, betai:  0.0 }
+    - { alpha:   0.0, beta:  2.0,  alphai:  0.0, betai:  0.5 }
+
+  # k == 0 scales C by beta without running the product: beta == 0 zero fills C and beta != 0
+  # scales it. Both act on the logical entries of the padded C only. That beta == 0 overwrites C
+  # rather than multiplying it is checked with NaNs in the gemmi unit test.
+  - &alpha_beta_range_k_zero
+    - { alpha:   2.0, beta:  0.0,  alphai:  0.5, betai:  0.0 }
+    - { alpha:   2.0, beta:  2.0,  alphai:  0.5, betai:  0.5 }
+
   - &alpha_beta_range_nightly
     - { alpha:   0.0, beta:  0.0,  alphai:  1.5, betai:  0.5 }
     - { alpha:   2.0, beta:  0.67, alphai:  0.0, betai:  1.5 }
@@ -39,42 +54,6 @@ Definitions:
     - { alpha:  -0.5, beta:  0.5,  alphai:  1.0, betai: -0.5 }
 
 Tests:
-- name: gemmi_bad_arg
-  category: pre_checkin
-  function: gemmi_bad_arg
-  precision: *single_double_precisions_complex_real
-
-
-- name: gemmi
-  category: pre_checkin
-  function: gemmi
-  precision: *single_double_precisions_complex_real
-  M: [8]
-  N: [8]
-  K: [391]
-  alpha_beta: *alpha_beta_range_checkin
-  transA: [rocsparse_operation_none]
-  transB: [rocsparse_operation_transpose]
-  baseA: [rocsparse_index_base_one]
-  matrix: [rocsparse_matrix_random]
-  storage: [rocsparse_storage_mode_sorted]
-
-- name: gemmi_file
-  category: pre_checkin
-  function: gemmi
-  precision: *single_double_precisions_complex_real
-  M: 1
-  N: [73]
-  K: 1
-  alpha_beta: *alpha_beta_range_checkin
-  transA: [rocsparse_operation_none]
-  transB: [rocsparse_operation_transpose]
-  baseA: [rocsparse_index_base_zero]
-  matrix: [rocsparse_matrix_file_rocalution]
-  storage: [rocsparse_storage_mode_unsorted]
-  filename: [nos1,
-             nos7]
-
 - name: gemmi
   category: quick
   function: gemmi
@@ -83,6 +62,8 @@ Tests:
   N: [7]
   K: [173]
   alpha_beta: *alpha_beta_range_quick
+  ld_multiplier_A: [7]
+  ld_multiplier_C: [5]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_zero]
@@ -97,6 +78,8 @@ Tests:
   N: [19, 23, 27]
   K: 1
   alpha_beta: *alpha_beta_range_quick
+  ld_multiplier_A: [4]
+  ld_multiplier_C: [3]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_one]
@@ -114,6 +97,8 @@ Tests:
   N: [4]
   K: 1
   alpha_beta: *alpha_beta_range_quick
+  ld_multiplier_A: [1]
+  ld_multiplier_C: [1]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_one]
@@ -131,6 +116,8 @@ Tests:
   N: [3, 21]
   K: 1
   alpha_beta: *alpha_beta_range_quick
+  ld_multiplier_A: [1]
+  ld_multiplier_C: [1]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_zero]
@@ -138,6 +125,80 @@ Tests:
   storage: [rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted]
   filename: [Chevron2,
              qc2534]
+
+- name: gemmi_bad_arg
+  category: pre_checkin
+  function: gemmi_bad_arg
+  precision: *single_double_precisions_complex_real
+
+- name: gemmi
+  category: pre_checkin
+  function: gemmi
+  precision: *single_double_precisions_complex_real
+  M: [8]
+  N: [8]
+  K: [391]
+  alpha_beta: *alpha_beta_range_checkin_alpha_zero
+  ld_multiplier_A: [1]
+  ld_multiplier_C: [2]
+  transA: [rocsparse_operation_none]
+  transB: [rocsparse_operation_transpose]
+  baseA: [rocsparse_index_base_one]
+  matrix: [rocsparse_matrix_random]
+  storage: [rocsparse_storage_mode_sorted]
+
+- name: gemmi_file
+  category: pre_checkin
+  function: gemmi
+  precision: *single_double_precisions_complex_real
+  M: 1
+  N: [73]
+  K: 1
+  alpha_beta: *alpha_beta_range_checkin
+  ld_multiplier_A: [3]
+  ld_multiplier_C: [5]
+  transA: [rocsparse_operation_none]
+  transB: [rocsparse_operation_transpose]
+  baseA: [rocsparse_index_base_zero]
+  matrix: [rocsparse_matrix_file_rocalution]
+  storage: [rocsparse_storage_mode_unsorted]
+  filename: [nos1,
+             nos7]
+
+- name: gemmi_graph_test
+  category: pre_checkin
+  function: gemmi
+  precision: *single_double_precisions_complex_real
+  M: [42, 275]
+  N: [7, 19]
+  K: [50, 173]
+  alpha_beta: *alpha_beta_range_quick
+  ld_multiplier_A: [2]
+  ld_multiplier_C: [3]
+  transA: [rocsparse_operation_none]
+  transB: [rocsparse_operation_transpose]
+  baseA: [rocsparse_index_base_zero]
+  matrix: [rocsparse_matrix_random]
+  storage: [rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted]
+  graph_test: true
+
+# Zero inner dimension: only the scaling of the padded C is captured.
+- name: gemmi_graph_test
+  category: pre_checkin
+  function: gemmi
+  precision: *single_double_precisions_complex_real
+  M: [9]
+  N: [7]
+  K: [0]
+  alpha_beta: *alpha_beta_range_k_zero
+  ld_multiplier_A: [2]
+  ld_multiplier_C: [3]
+  transA: [rocsparse_operation_none]
+  transB: [rocsparse_operation_transpose]
+  baseA: [rocsparse_index_base_zero]
+  matrix: [rocsparse_matrix_random]
+  storage: [rocsparse_storage_mode_sorted]
+  graph_test: true
 
 - name: gemmi
   category: nightly
@@ -147,11 +208,13 @@ Tests:
   N: [2, 27]
   K: [1134, 3291]
   alpha_beta: *alpha_beta_range_nightly
+  ld_multiplier_A: [1]
+  ld_multiplier_C: [1]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_zero]
   matrix: [rocsparse_matrix_random]
-  storage: [rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted]
+  storage: [rocsparse_storage_mode_sorted]
 
 - name: gemmi_file
   category: nightly
@@ -161,6 +224,8 @@ Tests:
   N: [16, 22]
   K: 1
   alpha_beta: *alpha_beta_range_nightly
+  ld_multiplier_A: [1]
+  ld_multiplier_C: [1]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_one]
@@ -182,24 +247,11 @@ Tests:
   N: [12, 31]
   K: 1
   alpha_beta: *alpha_beta_range_nightly
+  ld_multiplier_A: [2]
+  ld_multiplier_C: [1]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_transpose]
   baseA: [rocsparse_index_base_zero]
   matrix: [rocsparse_matrix_file_rocalution]
-  storage: [rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted]
-  filename: [Chevron4]
-
-- name: gemmi_graph_test
-  category: pre_checkin
-  function: gemmi
-  precision: *single_double_precisions_complex_real
-  M: [42, 275]
-  N: [7, 19]
-  K: [50, 173]
-  alpha_beta: *alpha_beta_range_quick
-  transA: [rocsparse_operation_none]
-  transB: [rocsparse_operation_transpose]
-  baseA: [rocsparse_index_base_zero]
-  matrix: [rocsparse_matrix_random]
-  storage: [rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted]
-  graph_test: true
+  storage: [rocsparse_storage_mode_sorted]
+  filename: [Chevron3]

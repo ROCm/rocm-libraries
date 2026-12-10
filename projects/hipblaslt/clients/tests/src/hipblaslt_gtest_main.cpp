@@ -33,7 +33,7 @@
 #include "test_cleanup.hpp"
 #include "utility.hpp"
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
+#ifdef HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
 namespace hipblaslt_bench
 {
     int run_rank_child();
@@ -231,7 +231,7 @@ static void hipblaslt_gtest_run_child(int argc, char** argv)
 {
     if(argc < 2 || argv[1] == nullptr)
         return;
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
+#ifdef HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
     if(!strcmp(argv[1], "--a2a-rank-child"))
         std::exit(hipblaslt_bench::run_rank_child());
 #endif

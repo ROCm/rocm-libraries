@@ -41,6 +41,7 @@
 #include "mx_scale_format.hpp"
 #include "rocblaslt_fused_a2a_peers.hpp"
 #include "candidate_preparation.hpp"
+#include "gemm_scheduling_for_test.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
 #include "solution_lookup_miss_for_test.hpp"
@@ -48,8 +49,6 @@
 #include "rocblaslt_secure_env.hpp"
 #include "tensile_host.hpp"
 #include "tuning_scratch.hpp"
-
-#include <hipblaslt/hipblaslt-opt-in-features.h>
 
 #ifdef HIPBLASLT_USE_ROCROLLER
 #include "rocroller_host.hpp"
@@ -69,9 +68,8 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/Debug.hpp>
 #include <Tensile/EmbeddedLibrary.hpp>
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 #include <Tensile/FusedA2AKernArg.hpp>
-#endif
+#include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
 #include <Tensile/PlaceholderLibrary.hpp>
@@ -86,10 +84,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstring>
+#include <cerrno>
 #include <chrono>
 #include <complex>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <iomanip>
@@ -103,6 +104,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
 #include <cstdlib>
@@ -121,7 +123,6 @@
 
 #define INTERNAL_HIPHOSTMEM_SIZE 32768
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
 // Declared in rocblaslt-auxiliary.h, and defined here because this is the only
 // translation unit that may name the constant it forwards. Reporting the
 // kernel's own number is what keeps the flag region defined in one place; the
@@ -137,11 +138,10 @@ size_t rocblaslt_device_comm_flag_block_bytes(void)
 // the handle, so it cannot be fetched at runtime the way the block size above is.
 // That leaves two independent declarations of one number, which is what this
 // reconciles.
-static_assert(HIPBLASLT_DEVICE_COMM_MAX_WORLD == TensileLite::FUSED_A2A_MAX_RANKS,
+static_assert(HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD == TensileLite::FUSED_A2A_MAX_RANKS,
               "the communicator's maximum world and the kernarg ABI's rank slot count have "
               "diverged: peer slots would be allocated for ranks the kernel cannot address, or "
               "the kernel would scan slots the host never filled");
-#endif
 
 RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     trans_a,
                                                          hipblasOperation_t     trans_b,
@@ -721,7 +721,6 @@ namespace
         }
     }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     TensileLite::FusedA2A toTensileFusedA2A(RocblasltFusionInfo::Mode mode)
     {
         switch(mode)
@@ -745,15 +744,15 @@ namespace
     }
 
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
-    // for A2AGemm rank j's B, except this rank's own entry, which is its gather
+    // for A2AGemm rank j's B, except this rank's own entry, which is its staging
     // buffer.
-    std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD>
+    std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD>
         fusedA2ABufferTable(const RocblasltFusionInfo&         info,
                             const RocblasltContractionProblem& prob)
     {
         const size_t world
-            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_DEVICE_COMM_MAX_WORLD);
-        std::array<void*, HIPBLASLT_DEVICE_COMM_MAX_WORLD> table = {};
+            = std::min<size_t>(prob.fused_a2a_world, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD);
+        std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD> table = {};
         if(info.mode != RocblasltFusionInfo::Mode::A2AGemm)
         {
             if(info.a2aRecvPtrs != nullptr)
@@ -763,10 +762,9 @@ namespace
         for(size_t j = 0; j < world && j < info.a2aPeerBCount; ++j)
             table[j] = info.a2aPeerBPtrs[j];
         if(prob.fused_a2a_rank < world)
-            table[prob.fused_a2a_rank] = info.a2aGatherBuffer;
+            table[prob.fused_a2a_rank] = info.a2aStagingBuffer;
         return table;
     }
-#endif
 
     /// Shared scale-mode mapping for problem construction and updates.
     inline void setTensileScaleAB(const RocblasltContractionProblem&   prob,
@@ -1277,6 +1275,16 @@ namespace
         return hipblaslt_int4_encoding_to_string(static_cast<hipblasLtInt4Encoding_t>(encoding));
     }
 
+    int codeObjectRotationCopies();
+
+    // The bench options for the code object rotation the library runs with, so the
+    // logged command times the GEMM the same way; empty without rotation.
+    std::string benchIcacheRotateOption()
+    {
+        int const copies = codeObjectRotationCopies();
+        return copies > 0 ? "--icache_rotate " + std::to_string(copies) : std::string();
+    }
+
     inline void logBenchFromTensileDataGemm(const TensileLite::ContractionProblemGemm& problem,
                                             const TensileLite::ContractionInputs&      inputs,
                                             const int&     solutionIndex,
@@ -1396,6 +1404,7 @@ namespace
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.getParams().activationEnum()),
             flush ? "--flush" : "",
+            benchIcacheRotateOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
@@ -1770,6 +1779,7 @@ namespace
             "--activation_type",
             tensileActivationtType_to_bench_string(problem.gemms[0].getParams().activationEnum()),
             flush ? "--flush" : "",
+            benchIcacheRotateOption(),
             "--any_stride",
             "--rotating",
             rotatingBufferSize,
@@ -2469,15 +2479,14 @@ namespace
         tensileProblem.setScaleC(compute_type);
         tensileProblem.setScaleD(compute_type);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
-#endif
 
         // set Actvation
         tensileProblem.setActivationType(is_act_enabled(prob.epilogue)
@@ -2827,21 +2836,21 @@ namespace
         tensileProblem.setScaleC(compute_type);
         tensileProblem.setScaleD(compute_type);
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
         else
         {
             tensileProblem.setFusedA2A(TensileLite::FusedA2A::Disabled);
             tensileProblem.setFusedA2AExtent(0);
             tensileProblem.setWorld(1);
+            tensileProblem.setA2AStagingKeep(false);
         }
-#endif
 
         // set Actvation
         tensileProblem.setActivationType(is_act_enabled(prob.epilogue)
@@ -3151,22 +3160,23 @@ namespace
             inputs.beta           = static_cast<float>(std::get<hipblasLtHalf>(inputs.beta));
         }
 
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         // Device-side fused-A2A operands.
         RocblasltFusionInfo fusedInfo;
         if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         {
             const auto buffers     = fusedA2ABufferTable(fusedInfo, prob);
             inputs.fusedA2ACounter = prob.Synchronizer;
-            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(prob.fused_a2a_peer_flag,
-                                                                      buffers.data(),
-                                                                      prob.fused_a2a_world,
-                                                                      fusedInfo.commChannel,
-                                                                      fusedInfo.a2aSdmaQueues);
+            inputs.fusedA2APeers   = rocblaslt::buildFusedA2APeerFields(
+                prob.fused_a2a_peer_flag,
+                buffers.data(),
+                prob.fused_a2a_world,
+                fusedInfo.commChannel,
+                fusedInfo.a2aSdmaQueues,
+                fusedInfo.mode == RocblasltFusionInfo::Mode::GemmA2A ? prob.fused_a2a_direct
+                                                                       : nullptr);
             inputs.fusedA2AMyRank  = prob.fused_a2a_rank;
             inputs.fusedA2ADrain   = rocblaslt::fusedA2ADrainFor(fusedInfo.a2aCompletionMode);
         }
-#endif
 
         return inputs;
     }
@@ -3640,6 +3650,36 @@ namespace
         int                                                                                 device);
 #endif
 
+    // HIPBLASLT_ICACHE_ROTATE_COPIES=N, with N > 0, makes each adapter load every code object N
+    // more times and run each kernel launch from the next copy, so that no launch finds its
+    // code in the instruction cache. A workload that runs other kernels between its GEMMs
+    // starts them that way; a benchmark that runs one GEMM back to back does not.
+    // hipblaslt-bench sets it with --icache_rotate. Read once, through the secure accessor, so
+    // a process in a secure execution context ignores it.
+    int codeObjectRotationCopies()
+    {
+        // Each copy holds its own device memory for every code object loaded.
+        constexpr long kMaxCopies = 1024;
+        static int const copies = [] {
+            const char* env = rocblaslt_secure_getenv("HIPBLASLT_ICACHE_ROTATE_COPIES");
+            if(env == nullptr || *env == '\0')
+                return 0;
+            char* end = nullptr;
+            errno     = 0;
+            long const value = std::strtol(env, &end, 10);
+            if(errno != 0 || end == env || *end != '\0' || value < 0 || value > kMaxCopies)
+            {
+                std::ostringstream msg;
+                msg << "Ignoring HIPBLASLT_ICACHE_ROTATE_COPIES=" << env
+                    << ": expected an integer from 0 to " << kMaxCopies << std::endl;
+                log_error(__func__, msg.str());
+                return 0;
+            }
+            return static_cast<int>(value);
+        }();
+        return copies;
+    }
+
     // A shared_ptr that points at p's object without owning it, so copying and
     // destroying it never touches p's reference count.
     template <typename T>
@@ -3685,6 +3725,27 @@ namespace
                 // Allocate a new adapter using the current HIP device. It is
                 // owned here until published, so a throwing initialize frees it.
                 auto owned = std::make_unique<TensileLite::hip::SolutionAdapter>();
+
+                // Before initialize loads the first code object: only code objects
+                // loaded afterwards get rotation copies.
+                if(int const copies = codeObjectRotationCopies(); copies > 0)
+                {
+                    hipError_t const err = owned->setCodeObjectRotation(copies);
+                    if(err != hipSuccess)
+                    {
+                        std::ostringstream msg;
+                        msg << "Code object rotation is off: setCodeObjectRotation(" << copies
+                            << ") failed: " << hipGetErrorString(err) << std::endl;
+                        log_error(__func__, msg.str());
+                    }
+                    else if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
+                    {
+                        std::ostringstream msg;
+                        msg << "Code object rotation on device " << device << ": " << copies
+                            << " extra copies of each code object" << std::endl;
+                        log_info(__func__, msg.str());
+                    }
+                }
 
                 // Initialize the adapter and possibly the library
                 host.initialize(*owned, device);
@@ -4202,17 +4263,56 @@ inline bool onlineTunable(const RocblasltContractionProblem& prob)
     return tuningCacheKeyable(prob) && !prob.adaptive_sm_count && !isFusedAllToAll(prob);
 }
 
-// Apply the GemmPreference-supplied StreamK tile scheduling mode onto every
-// contraction problem currently carried by gemmData. Called from
-// rocblaslt_algo_get_heuristic_cpp before solution ranking so the SK5
-// arg-pack and the heuristic-selection paths see the same mode value.
-// Defined here because gemmData's concrete type (TensileDataGemm /
-// TensileDataGroupedGemm) only exists in this translation unit.
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_scheduling_for_test(
+    std::shared_ptr<void> gemmData, bool grouped, size_t index, int32_t* smCount, int32_t* mode)
+{
+    if(!gemmData || !smCount || !mode)
+        return false;
+    const TensileLite::ContractionProblemGemm* problem = nullptr;
+    if(grouped)
+    {
+        const auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        if(index >= data->problem.gemms.size())
+            return false;
+        problem = &data->problem.gemms[index];
+    }
+    else
+    {
+        if(index != 0)
+            return false;
+        problem = ExtractProblemGemm(gemmData);
+    }
+    *smCount = problem->getParams().smCountTarget();
+    *mode    = problem->getParams().streamKTileSchedulingMode();
+    return true;
+}
+
+extern "C" HIPBLASLT_EXPORT bool hipblaslt_gemm_argument_for_test(std::shared_ptr<void> gemmData,
+                                                                  const char*           name,
+                                                                  uint32_t*             value)
+{
+    if(!gemmData || !name || !value)
+        return false;
+    const auto data = std::static_pointer_cast<TensileDataGemm>(gemmData);
+    for(const auto& kernel : data->kernels)
+    {
+        const TensileLite::KernelArguments::const_iterator arg(kernel.args, name);
+        if(arg != kernel.args.end() && arg->second == sizeof(*value))
+        {
+            std::memcpy(value, arg->first, sizeof(*value));
+            return true;
+        }
+    }
+    return false;
+}
+
+// The concrete GEMM data types only exist here. A negative mode inherits the
+// setting resolved when the problem was created from its descriptor or defaults.
 void applyStreamKTileSchedulingMode(std::shared_ptr<void>  gemmData,
                                 rocblaslt::RocGemmType gemmType,
                                 int32_t                mode)
 {
-    if(!gemmData)
+    if(!gemmData || mode < 0)
         return;
     if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM)
     {
@@ -4335,14 +4435,100 @@ void initTensileGemmData(rocblaslt_handle       handle,
     throw std::runtime_error("Gemm problem type initialization not implemented.");
 }
 
+namespace
+{
+    TensileDataGemm makeDefaultDescData(hipDataType dataType, rocblaslt_compute_type typeCompute)
+    {
+        return {.problem = CreateTensileProblem(HIPBLAS_OP_N,
+                                                HIPBLAS_OP_N,
+                                                dataType,
+                                                dataType,
+                                                dataType,
+                                                dataType,
+                                                typeCompute,
+                                                1.0f,
+                                                1.0f,
+                                                false,
+                                                0)};
+    }
+
+    struct DescDataSlot
+    {
+        DescDataSlot(hipDataType dataType, rocblaslt_compute_type typeCompute)
+            : pristine(makeDefaultDescData(dataType, typeCompute))
+        {
+        }
+
+        const TensileDataGemm            pristine;
+        std::shared_ptr<TensileDataGemm> spare;
+    };
+
+    thread_local bool descDataSlotsDestroyed = false;
+
+    struct DescDataSlots
+    {
+        std::unordered_map<int, DescDataSlot> entries;
+
+        ~DescDataSlots()
+        {
+            descDataSlotsDestroyed = true;
+        }
+    };
+
+    DescDataSlots* descDataSlots()
+    {
+        // A caller's thread-local destructor can use descriptors after the slots are destroyed.
+        if(descDataSlotsDestroyed)
+            return nullptr;
+        thread_local DescDataSlots slots;
+        return &slots;
+    }
+}
+
+int acquireTensileGemmData(hipDataType            dataType,
+                           rocblaslt_compute_type typeCompute,
+                           std::shared_ptr<void>& gemmData)
+{
+    auto slots = descDataSlots();
+    if(!slots)
+    {
+        gemmData = std::make_shared<TensileDataGemm>(makeDefaultDescData(dataType, typeCompute));
+        return -1;
+    }
+
+    const int key  = (static_cast<int>(dataType) << 16) | static_cast<int>(typeCompute);
+    auto&     slot = slots->entries.try_emplace(key, dataType, typeCompute).first->second;
+    if(auto data = std::move(slot.spare))
+    {
+        // Assignment resets every field and lets the vectors reuse their allocations.
+        *data    = slot.pristine;
+        gemmData = std::move(data);
+    }
+    else
+    {
+        gemmData = std::make_shared<TensileDataGemm>(slot.pristine);
+    }
+    return key;
+}
+
+void releaseTensileGemmData(int poolKey, std::shared_ptr<void>& gemmData)
+{
+    if(gemmData.use_count() != 1)
+        return;
+    auto slots = descDataSlots();
+    if(!slots)
+        return;
+    auto it = slots->entries.find(poolKey);
+    if(it != slots->entries.end() && !it->second.spare)
+        it->second.spare = std::static_pointer_cast<TensileDataGemm>(std::move(gemmData));
+}
+
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob)
 {
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
     // Do not use rocRoller for a fused all-to-all
     RocblasltFusionInfo fusedInfo;
     if(rocblaslt_resolve_fused_a2a(prob, fusedInfo))
         return false;
-#endif
 
     // Do not use rocRoller for FP4 A + FP4 B with pre-swizzled (shuffled) scale layout
     bool isFp4A = (prob.a_type == static_cast<hipDataType>(HIP_R_4F_E2M1));
@@ -5299,13 +5485,8 @@ namespace
     // coordinate a search between them.
     bool isFusedAllToAll(const RocblasltContractionProblem& prob)
     {
-#if HIPBLASLT_HAS_GEMM_A2A_FUSION
         RocblasltFusionInfo info;
         return rocblaslt_resolve_fused_a2a(prob, info);
-#else
-        static_cast<void>(prob);
-        return false;
-#endif
     }
 
     /**
@@ -6388,7 +6569,20 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     {
 #ifdef HIPBLASLT_USE_ROCROLLER
         if(useRocRoller(handle, prob))
+        {
+            // rocRoller loads its kernels itself, not through the adapter that
+            // loads the copies, so every launch would run from one address and
+            // the time would not be of a cold instruction cache.
+            if(codeObjectRotationCopies() > 0)
+            {
+                log_error(__func__,
+                          "HIPBLASLT_ICACHE_ROTATE_COPIES does not apply to a GEMM that runs "
+                          "on the rocRoller backend; unset it, or set "
+                          "HIPBLASLT_USE_ROCROLLER=0 to run the GEMM on TensileLite");
+                return rocblaslt_status_not_implemented;
+            }
             return runRocRollerContractionProblem(handle, algo, prob);
+        }
 #endif
         std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
                                                library;
@@ -8034,7 +8228,10 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                     {
                         int gemmCount = 0;
                         memcpy(&gemmCount, arg, sizeof(int));
-                        gemmCount = gemmCount & 0x3FFFFFFF;
+                        // Device user args: the per-gemm epilogue is unknown on the host. These
+                        // calls come from the grouped path, which never sets the pure-gemm bit
+                        // (ContractionSolution::PureGemmArgBit); clearing it is only defensive.
+                        gemmCount = gemmCount & 0x1FFFFFFF;
                         gemmCount = gemmCount | (2 << 30);
                         memcpy(arg, &gemmCount, sizeof(int));
                     }
@@ -8537,7 +8734,8 @@ static rocblaslt_status
     rocblaslt_status                   status = rocblaslt_status_success;
     if(rankedAlready == nullptr)
     {
-        status = rankRocRollerSelectedTiles(prob, rankedStorage);
+        status
+            = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, rankedStorage);
         if(status != rocblaslt_status_success)
             return status;
     }
@@ -8554,6 +8752,15 @@ static rocblaslt_status
         log_info(__func__,
                  "no block-scaled rocRoller kernels for ",
                  handle->properties.gcnArchName);
+        return rocblaslt_status_success;
+    }
+    // Nothing ranked leaves nothing to look up, so the library is not loaded.
+    if(ranked.empty())
+    {
+        if(returnAlgoCount)
+            *returnAlgoCount = 0;
+        for(int i = 0; i < requestedAlgoCount; i++)
+            heuristicResultsArray[i].state = rocblaslt_status_invalid_value;
         return rocblaslt_status_success;
     }
     const auto needed = rocblaslt_mx_scale_need_for(prob.scaleAType, prob.scaleBType);
@@ -9046,7 +9253,8 @@ rocblaslt_status getAllSolutions(RocblasltContractionProblem&                   
     if(useRocRoller(handle, prob))
     {
         std::vector<RocRollerSelectedTile>             rankedTiles;
-        rocblaslt_status                               status = rankRocRollerSelectedTiles(prob, rankedTiles);
+        rocblaslt_status                               status
+            = rankRocRollerSelectedTiles(prob, handle->device, handle->properties, rankedTiles);
         if(status != rocblaslt_status_success)
             return status;
         std::vector<rocblaslt_matmul_heuristic_result> ranked(rankedTiles.size());
@@ -10047,6 +10255,33 @@ int getMXScaleFormatFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmu
 
     auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
     return solution ? solution->problemType.mxScaleFormat : -1;
+}
+
+uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
+{
+    int* solutionIndex = (int*)algo.data;
+
+    // A negative index is not a TensileLite solution. An index at or above
+    // JitKernelIndexBase is a JIT or a registered local kernel, and neither is in
+    // the shipped UID map, so a UID reported for it could not be looked up again.
+    if(*solutionIndex < 0 || *solutionIndex >= TensileLite::JitKernelIndexBase)
+        return 0;
+
+    std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                           library;
+    std::shared_ptr<hipDeviceProp_t>       deviceProp;
+    std::shared_ptr<TensileLite::Hardware> hardware;
+
+    auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+
+    // get_library_and_adapter can set the library and then fail to find the hardware.
+    if(!library || !hardware)
+        return 0;
+
+    auto solution = library->resolveSolutionByIndex(*hardware, *solutionIndex);
+    if(!solution)
+        return 0;
+    return solution->solutionUid;
 }
 
 /***************************************************************
