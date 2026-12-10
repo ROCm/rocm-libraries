@@ -76,8 +76,8 @@ TEST(TestGfx950ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
         {
             const auto& entry = entries[i];
             const bool expected = row.served[i] == '1';
-            const auto plan
-                = entry.isHelper() ? std::nullopt
+            const auto plan = entry.isHelper()
+                                  ? std::nullopt
                                   : wgrad::instancePlan(problem, *entry.instance, true);
             EXPECT_EQ(plan.has_value(), expected)
                 << entry.text("direct_variant") << " " << entry.text("instance_id") << " on "
@@ -205,11 +205,12 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
                                                     "vector_size_c",
                                                     "grouped"};
     const std::vector<std::string> tiledRequired{
-        "dtype",    "layout",   "wave_size",  "kernel_family", "direct_variant", "filter_h",
-        "filter_w", "stride_h", "stride_w",   "pad_h",         "pad_w",          "cpg",
-        "kpg",      "prefetch", "row_unroll", "rows_per_seg",  "target_blocks",  "unfold_n",
-        "wave_c16", "wave_k16", "waves_c",    "waves_k",       "pingpong",       "pp_tight",
-        "q_groups", "row_tail", "gpack",      "one_split",     "dw16"};
+        "dtype",        "layout",        "wave_size", "kernel_family", "direct_variant",
+        "filter_h",     "filter_w",      "stride_h",  "stride_w",      "pad_h",
+        "pad_w",        "cpg",           "kpg",       "prefetch",      "row_unroll",
+        "rows_per_seg", "target_blocks", "unfold_n",  "wave_c16",      "wave_k16",
+        "waves_c",      "waves_k",       "pingpong",  "pp_tight",      "q_groups",
+        "row_tail",     "gpack",         "one_split", "dw16"};
     for(const auto& [entry, required] :
         {std::pair{&implicit, implicitRequired}, std::pair{&tiled, tiledRequired}})
     {
