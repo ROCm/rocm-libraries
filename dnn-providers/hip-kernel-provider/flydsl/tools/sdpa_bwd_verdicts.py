@@ -316,7 +316,7 @@ def ceil_to(x, v):
     return -(-x // v) * v
 
 
-INT32_LIMIT = 2147483647  # the 32-bit byte offset bound of slabFits (DT-9)
+UINT32_BYTES_LIMIT = 1 << 32  # 4 GiB data-slab byte offset bound of slabFits (DT-9)
 # The rows the kernels address past a sequence's end (FlydslSdpaBwdCommon.hpp, addressedQueryRows / addressedKeyRows).
 DKDV_QUERY_TILE = 64
 DKDV_QUERY_PAD_TILES = 3
@@ -353,7 +353,11 @@ def layout_rule(dtype, extents, stride, dim, query):
     elem = 4 if dtype == "fp32" else 2
     rows = addressed_query_rows(seq) if query else addressed_key_rows(seq)
     reach = (rows - 1) * stride
-    if reach > INT32_LIMIT or (reach + padded) * elem > INT32_LIMIT:
+    if (reach + padded) * elem >= UINT32_BYTES_LIMIT:
+        return "DT-9"
+    # Key-axis gfx950 dK/dV D-tail store-suppression sentinel (seqlen_kv * stride_seq) is a 32-bit
+    # byte offset and must stay below 2^32 bytes (FlydslSdpaBwdCommon.hpp, checkTensorLayout).
+    if not query and seq * stride * elem >= UINT32_BYTES_LIMIT:
         return "DT-9"
     return ""
 
@@ -829,7 +833,7 @@ def build_rows(model=GFX11):
         b=1,
         hq=1,
         hk=1,
-        stride_qk=1024,
+        stride_qk=2048,
     )
 
     # (e) bias / dBias broadcast forms
