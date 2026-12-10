@@ -65,7 +65,10 @@ set_target_properties(hostnumerics-core
         VISIBILITY_INLINES_HIDDEN ON
 )
 
-add_library(hostnumerics STATIC src/comparison_metrics.cpp)
+add_library(hostnumerics STATIC
+    src/comparison_metrics.cpp
+    src/mx.cpp
+)
 add_library(roc::hostnumerics ALIAS hostnumerics)
 target_link_libraries(hostnumerics PUBLIC roc::hostnumerics-core)
 target_sources(hostnumerics
@@ -74,6 +77,7 @@ target_sources(hostnumerics
         BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
         FILES
             include/roc/hostnumerics/comparison.hpp
+            include/roc/hostnumerics/mx.hpp
 )
 set_target_properties(hostnumerics
     PROPERTIES
