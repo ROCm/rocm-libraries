@@ -54,14 +54,14 @@ rocblas_status rocsolver_sygvdx_hegvdx_strided_batched_impl(rocblas_handle handl
                                                             const rocblas_int ldz,
                                                             const rocblas_stride strideZ,
                                                             rocblas_int* info,
-                                                            const rocblas_int batch_count)
+                                                            const rocblas_int batch_count_arg)
 try
 {
     const char* name = (!rocblas_is_complex<T> ? "sygvdx_strided_batched" : "hegvdx_strided_batched");
     ROCSOLVER_ENTER_TOP(name, "--itype", itype, "--evect", evect, "--erange", erange, "--uplo",
                         uplo, "-n", n, "--lda", lda, "--strideA", strideA, "--ldb", ldb, "--strideB",
-                        strideB, "--vl", vl, "--vu", vu, "--il", il, "--iu", iu, "--strideW",
-                        strideW, "--ldz", ldz, "--strideZ", strideZ, "--batch_count", batch_count);
+                        strideB, "--vl", vl, "--vu", vu, "--il", il, "--iu", iu, "--strideW", strideW,
+                        "--ldz", ldz, "--strideZ", strideZ, "--batch_count", batch_count_arg);
 
     if(!handle)
         return rocblas_status_invalid_handle;
@@ -69,7 +69,7 @@ try
     // argument checking
     rocblas_status st
         = rocsolver_sygvdx_hegvdx_argCheck(handle, itype, evect, erange, uplo, n, A, lda, B, ldb,
-                                           vl, vu, il, iu, nev, W, Z, ldz, info, batch_count);
+                                           vl, vu, il, iu, nev, W, Z, ldz, info, batch_count_arg);
     if(st != rocblas_status_continue)
         return st;
 
@@ -78,64 +78,47 @@ try
     rocblas_int shiftB = 0;
     rocblas_int shiftZ = 0;
 
+    // split batch
+    rocblas_int const nsweep = ceildiv(batch_count_arg, MAX_BATCH_COUNT);
+    rocblas_int const batch_count_split = (nsweep == 0) ? 0 : ceildiv(batch_count_arg, nsweep);
+
     // memory workspace sizes:
-    // size for constants in rocblas calls
-    size_t size_scalars;
-    // size of reusable workspaces (and for calling TRSM, SYGST/HEGST, and SYEVX/HEEVX)
-    bool optim_mem;
-    size_t size_work1, size_work2, size_work3, size_work4, size_work5, size_work6_ifail;
-    // extra requirements for calling SYEVX/HEEVX
-    size_t size_tmpT, size_D, size_E, size_iblock, size_isplit, size_tau;
-    // extra requirements for calling POTRF and SYEVX/HEEVX
-    size_t size_work7_workArr;
-    // size of temporary info array
-    size_t size_iinfo;
-    rocsolver_sygvdx_hegvdx_getMemorySize<false, true, T, S>(
-        itype, evect, uplo, n, batch_count, &size_scalars, &size_tmpT, &size_work1, &size_work2,
-        &size_work3, &size_work4, &size_work5, &size_work6_ifail, &size_D, &size_E, &size_iblock,
-        &size_isplit, &size_tau, &size_work7_workArr, &size_iinfo, &optim_mem);
+    rocsolver_workspace_helper work_helper;
+    rocsolver_sygvdx_hegvdx_getMemorySize<false, true, T>(
+        handle, itype, evect, erange, uplo, n, A, shiftA, lda, strideA, B, shiftB, ldb, strideB, vl,
+        vu, il, iu, nev, W, strideW, Z, shiftZ, ldz, strideZ, info, batch_count_split, &work_helper);
 
     if(rocblas_is_device_memory_size_query(handle))
-        return rocblas_set_optimal_device_memory_size(
-            handle, size_scalars, size_tmpT, size_work1, size_work2, size_work3, size_work4,
-            size_work5, size_work6_ifail, size_D, size_E, size_iblock, size_isplit, size_tau,
-            size_work7_workArr, size_iinfo);
+        return rocblas_set_optimal_device_memory_size(handle, work_helper.get_total_size<T>());
 
     // memory workspace allocation
-    void *scalars, *tmpT, *work1, *work2, *work3, *work4, *work5, *work6_ifail, *D, *E, *iblock,
-        *isplit, *tau, *work7_workArr, *iinfo;
-    rocblas_device_malloc mem(handle, size_scalars, size_tmpT, size_work1, size_work2, size_work3,
-                              size_work4, size_work5, size_work6_ifail, size_D, size_E, size_iblock,
-                              size_isplit, size_tau, size_work7_workArr, size_iinfo);
+    rocblas_device_malloc mem(handle, work_helper.get_total_size<T>());
 
     if(!mem)
         return rocblas_status_memory_error;
 
-    scalars = mem[0];
-    tmpT = mem[1];
-    work1 = mem[2];
-    work2 = mem[3];
-    work3 = mem[4];
-    work4 = mem[5];
-    work5 = mem[6];
-    work6_ifail = mem[7];
-    D = mem[8];
-    E = mem[9];
-    iblock = mem[10];
-    isplit = mem[11];
-    tau = mem[12];
-    work7_workArr = mem[13];
-    iinfo = mem[14];
-    if(size_scalars > 0)
-        init_scalars(handle, (T*)scalars);
+    ROCBLAS_CHECK(work_helper.assign_buffer<T>(handle, mem[0]));
 
-    // execution
-    return rocsolver_sygvdx_hegvdx_template<false, true, T>(
-        handle, itype, evect, erange, uplo, n, A, shiftA, lda, strideA, B, shiftB, ldb, strideB, vl,
-        vu, il, iu, nev, W, strideW, Z, shiftZ, ldz, strideZ, info, batch_count, (T*)scalars,
-        (T*)tmpT, work1, work2, work3, work4, work5, (rocblas_int*)work6_ifail, (S*)D, (S*)E,
-        (rocblas_int*)iblock, (rocblas_int*)isplit, (T*)tau, work7_workArr, (rocblas_int*)iinfo,
-        optim_mem);
+    for(rocblas_int isweep = 0; isweep < nsweep; isweep++)
+    {
+        rocblas_int const bid = isweep * batch_count_split;
+        rocblas_int const batch_count = std::min(batch_count_arg - bid, batch_count_split);
+
+        auto const A_sweep = (A == nullptr) ? nullptr : A + bid * strideA;
+        auto const B_sweep = (B == nullptr) ? nullptr : B + bid * strideB;
+        auto const Z_sweep = (Z == nullptr) ? nullptr : Z + bid * strideZ;
+        auto const W_sweep = (W == nullptr) ? nullptr : W + bid * strideW;
+        auto const nev_sweep = (nev == nullptr) ? nullptr : nev + bid;
+        auto const info_sweep = (info == nullptr) ? nullptr : info + bid;
+
+        // execution
+        ROCBLAS_CHECK(rocsolver_sygvdx_hegvdx_template<false, true, T>(
+            handle, itype, evect, erange, uplo, n, A_sweep, shiftA, lda, strideA, B_sweep, shiftB,
+            ldb, strideB, vl, vu, il, iu, nev_sweep, W_sweep, strideW, Z_sweep, shiftZ, ldz,
+            strideZ, info_sweep, batch_count, &work_helper));
+    }
+
+    return rocblas_status_success;
 }
 catch(...)
 {

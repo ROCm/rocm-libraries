@@ -78,59 +78,26 @@ try
     rocblas_int batch_count = 1;
 
     // memory workspace sizes:
-    // size for constants in rocblas calls
-    size_t size_scalars;
-    // size of reusable workspaces (for calling SYTRD/HETRD, STEBZ, STEIN, and ORMTR/UNMTR)
-    size_t size_work1, size_work2, size_work3, size_work4, size_work5, size_work6_ifail;
-    // size for temporary arrays
-    size_t size_tmpT, size_D, size_E, size_iblock, size_isplit_map, size_tau, size_nev,
-        size_nsplit_workArr;
-
-    rocsolver_syevdx_heevdx_inplace_getMemorySize<false, T, S>(
-        evect, uplo, n, batch_count, &size_scalars, &size_tmpT, &size_work1, &size_work2,
-        &size_work3, &size_work4, &size_work5, &size_work6_ifail, &size_D, &size_E, &size_iblock,
-        &size_isplit_map, &size_tau, &size_nev, &size_nsplit_workArr);
+    rocsolver_workspace_helper work_helper;
+    rocsolver_syevdx_heevdx_inplace_getMemorySize<false, false, T>(
+        handle, evect, erange, uplo, n, A, shiftA, lda, strideA, vl, vu, il, iu, abstol, h_nev, W,
+        strideW, info, batch_count, &work_helper);
 
     if(rocblas_is_device_memory_size_query(handle))
-        return rocblas_set_optimal_device_memory_size(
-            handle, size_scalars, size_tmpT, size_work1, size_work2, size_work3, size_work4,
-            size_work5, size_work6_ifail, size_D, size_E, size_iblock, size_isplit_map, size_tau,
-            size_nev, size_nsplit_workArr);
+        return rocblas_set_optimal_device_memory_size(handle, work_helper.get_total_size<T>());
 
     // memory workspace allocation
-    void *scalars, *tmpT, *work1, *work2, *work3, *work4, *work5, *work6_ifail, *D, *E, *iblock,
-        *isplit_map, *tau, *d_nev, *nsplit_workArr;
-    rocblas_device_malloc mem(handle, size_scalars, size_tmpT, size_work1, size_work2, size_work3,
-                              size_work4, size_work5, size_work6_ifail, size_D, size_E, size_iblock,
-                              size_isplit_map, size_tau, size_nev, size_nsplit_workArr);
+    rocblas_device_malloc mem(handle, work_helper.get_total_size<T>());
 
     if(!mem)
         return rocblas_status_memory_error;
 
-    scalars = mem[0];
-    tmpT = mem[1];
-    work1 = mem[2];
-    work2 = mem[3];
-    work3 = mem[4];
-    work4 = mem[5];
-    work5 = mem[6];
-    work6_ifail = mem[7];
-    D = mem[8];
-    E = mem[9];
-    iblock = mem[10];
-    isplit_map = mem[11];
-    tau = mem[12];
-    d_nev = mem[13];
-    nsplit_workArr = mem[14];
-    if(size_scalars > 0)
-        init_scalars(handle, (T*)scalars);
+    ROCBLAS_CHECK(work_helper.assign_buffer<T>(handle, mem[0]));
 
     // execution
     return rocsolver_syevdx_heevdx_inplace_template<false, false, T>(
         handle, evect, erange, uplo, n, A, shiftA, lda, strideA, vl, vu, il, iu, abstol, h_nev, W,
-        strideW, info, batch_count, (T*)scalars, (T*)tmpT, work1, work2, work3, work4, work5,
-        (rocblas_int*)work6_ifail, (S*)D, (S*)E, (rocblas_int*)iblock, (rocblas_int*)isplit_map,
-        (T*)tau, (rocblas_int*)d_nev, nsplit_workArr);
+        strideW, info, batch_count, &work_helper);
 }
 catch(...)
 {

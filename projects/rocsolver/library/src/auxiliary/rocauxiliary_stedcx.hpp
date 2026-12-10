@@ -34,6 +34,7 @@
 #include "lapack_device_functions.hpp"
 #include "rocblas.hpp"
 #include "rocsolver/rocsolver.h"
+#include "rocsolver_workspace_helper.hpp"
 
 ROCSOLVER_BEGIN_NAMESPACE
 
@@ -165,36 +166,57 @@ ROCSOLVER_KERNEL void stedcx_select_kernel(const rocblas_evect evect,
 
 //--------------------------------------------------------------------------------------//
 /** This helper calculates required workspace size **/
-template <bool BATCHED, typename T, typename S>
-void rocsolver_stedcx_getMemorySize(const rocblas_evect evect,
+template <bool BATCHED, bool STRIDED, typename T, typename S, typename U>
+void rocsolver_stedcx_getMemorySize(rocblas_handle handle,
+                                    const rocblas_evect evect,
+                                    const rocblas_erange erange,
                                     const rocblas_int n,
+                                    const S vl,
+                                    const S vu,
+                                    const rocblas_int il,
+                                    const rocblas_int iu,
+                                    S* D,
+                                    const rocblas_stride strideD,
+                                    S* E,
+                                    const rocblas_stride strideE,
+                                    rocblas_int* nev,
+                                    S* W,
+                                    const rocblas_stride strideW,
+                                    U C,
+                                    const rocblas_int shiftC,
+                                    const rocblas_int ldc,
+                                    const rocblas_stride strideC,
+                                    rocblas_int* info,
                                     const rocblas_int batch_count,
-                                    size_t* size_tmpT,
-                                    size_t* size_work_stack,
-                                    size_t* size_tempvect,
-                                    size_t* size_tempgemm,
-                                    size_t* size_tmpz,
-                                    size_t* size_splits,
-                                    size_t* size_workArr)
+                                    rocsolver_workspace_helper* work_helper)
 {
     // if quick return no workspace needed
-    *size_tmpT = 0;
-    *size_work_stack = 0;
-    *size_tempvect = 0;
-    *size_tempgemm = 0;
-    *size_tmpz = 0;
-    *size_splits = 0;
-    *size_workArr = 0;
     if(n <= 1 || !batch_count)
         return;
 
+    // nested: 0 = stedc
+    work_helper->set_nested_capacity(1);
+
     // requirements for D&C solver
+    // NOTE: stedc has not been converted to rocsolver_workspace_helper yet. This nested node is a
+    // bridge that holds the workspace arrays of the original stedc; replace it with a direct call
+    // once stedc is converted.
+    rocsolver_workspace_helper* stedc_work = work_helper->add_nested();
+    size_t size_work_stack, size_tempvect, size_tempgemm, size_tmpz, size_splits, size_workArr;
     rocsolver_stedc_getMemorySize<BATCHED, T, S>(rocblas_evect_tridiagonal, n, batch_count,
-                                                 size_work_stack, size_tempvect, size_tempgemm,
-                                                 size_tmpz, size_splits, size_workArr);
+                                                 &size_work_stack, &size_tempvect, &size_tempgemm,
+                                                 &size_tmpz, &size_splits, &size_workArr);
+    // stedc workspace indices: 0 = work_stack, 1 = tempvect, 2 = tempgemm, 3 = tmpz, 4 = splits,
+    //                          5 = workArr
+    stedc_work->assign_sizes(
+        {size_work_stack, size_tempvect, size_tempgemm, size_tmpz, size_splits, size_workArr});
 
     // extra requirements for partial decomposition
-    *size_tmpT = sizeof(T) * (n * n) * batch_count;
+    // (tmpT receives the vectors from stedc and is read afterwards, so it is exclusive)
+    size_t size_tmpT = sizeof(T) * (n * n) * batch_count;
+
+    // workspace indices: 0 = tmpT (excl)
+    work_helper->assign_sizes({size_tmpT});
 }
 
 //--------------------------------------------------------------------------------------//
@@ -272,13 +294,7 @@ rocblas_status rocsolver_stedcx_template(rocblas_handle handle,
                                          const rocblas_stride strideC,
                                          rocblas_int* info,
                                          const rocblas_int batch_count,
-                                         T* tmpT,
-                                         S* work_stack,
-                                         S* tempvect,
-                                         S* tempgemm,
-                                         S* tmpz,
-                                         rocblas_int* splits,
-                                         S** workArr)
+                                         rocsolver_workspace_helper* work_helper)
 {
     ROCSOLVER_ENTER("stedcx", "evect:", evect, "erange:", erange, "n:", n, "vl:", vl, "vu:", vu,
                     "il:", il, "iu:", iu, "shiftC:", shiftC, "ldc:", ldc, "bc:", batch_count);
@@ -317,6 +333,20 @@ rocblas_status rocsolver_stedcx_template(rocblas_handle handle,
     }
     if(n <= 1)
         return rocblas_status_success;
+
+    // prepare workspace
+    // workspace indices: 0 = tmpT (excl)
+    // nested: 0 = stedc (bridge to the unconverted stedc)
+    // stedc workspace indices: 0 = work_stack, 1 = tempvect, 2 = tempgemm, 3 = tmpz, 4 = splits,
+    //                          5 = workArr
+    T* tmpT = work_helper->at<T>(0);
+    rocsolver_workspace_helper* stedc_work = work_helper->get_nested(0);
+    S* work_stack = stedc_work->at<S>(0);
+    S* tempvect = stedc_work->at<S>(1);
+    S* tempgemm = stedc_work->at<S>(2);
+    S* tmpz = stedc_work->at<S>(3);
+    rocblas_int* splits = stedc_work->at<rocblas_int>(4);
+    S** workArr = stedc_work->at<S*>(5);
 
     // Compute values and vectors with divide & conquer
     constexpr bool ISBATCHED = BATCHED || STRIDED;

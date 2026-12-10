@@ -1,5 +1,5 @@
 /* **************************************************************************
- * Copyright (C) 2020-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -71,6 +71,12 @@ const vector<vector<int>> large_matrix_size_range = {
     {300, 300, 310, 320, -15, -10, 20, 30, 0},
 };
 
+// for weekly_lapack large batch tests (one size below and one above SYEVDX_MIN_DC_SIZE)
+const vector<vector<int>> large_batch_matrix_size_range
+    = {{7, 7, 7, 7, -10, 10, 2, 5, 0}, {20, 20, 20, 20, -10, 10, 3, 15, 0}};
+const vector<vector<printable_char>> large_batch_type_range
+    = {{'1', 'V', 'I', 'U'}, {'3', 'V', 'A', 'L'}};
+
 template <typename T>
 Arguments sygvdx_setup_arguments(sygvdx_tuple tup, bool inplace)
 {
@@ -104,6 +110,7 @@ Arguments sygvdx_setup_arguments(sygvdx_tuple tup, bool inplace)
     return arg;
 }
 
+template <rocblas_int BATCH_COUNT = 3>
 class SYGVDX_HEGVDX : public ::TestWithParam<sygvdx_tuple>
 {
 protected:
@@ -122,7 +129,7 @@ protected:
            && arg.peek<rocblas_int>("n") == 0)
             testing_sygvdx_hegvdx_bad_arg<BATCHED, STRIDED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         if(arg.singular == 1)
             testing_sygvdx_hegvdx<BATCHED, STRIDED, T>(arg);
 
@@ -131,11 +138,23 @@ protected:
     }
 };
 
-class SYGVDX : public SYGVDX_HEGVDX
+class SYGVDX : public SYGVDX_HEGVDX<>
 {
 };
 
-class HEGVDX : public SYGVDX_HEGVDX
+class HEGVDX : public SYGVDX_HEGVDX<>
+{
+};
+
+// large batch
+
+int constexpr BCOUNT = 64 * 1024 + 1;
+
+class SYGVDX_LARGE_BATCH : public SYGVDX_HEGVDX<BCOUNT>
+{
+};
+
+class HEGVDX_LARGE_BATCH : public SYGVDX_HEGVDX<BCOUNT>
 {
 };
 
@@ -291,3 +310,55 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          HEGVDX_INPLACE,
                          Combine(ValuesIn(matrix_size_range), ValuesIn(type_range)));
+
+// large batch tests
+
+TEST_P(SYGVDX_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYGVDX_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(SYGVDX_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(SYGVDX_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(HEGVDX_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HEGVDX_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(HEGVDX_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(HEGVDX_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         SYGVDX_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_type_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         HEGVDX_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_type_range)));
