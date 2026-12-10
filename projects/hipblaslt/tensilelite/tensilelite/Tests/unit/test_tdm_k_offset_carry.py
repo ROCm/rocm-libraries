@@ -33,7 +33,7 @@ class _Writer(KernelWriterAssembly):
 
     def __init__(self, cached_constants=False):
         self.cached_constants = cached_constants
-        self.states = SimpleNamespace(persistentConstVgprs={"ItersPerTile": 0})
+        self.states = SimpleNamespace(persistentConstVgprs={"ItersPerTile": 0}, tileRegOverride={})
 
     @contextmanager
     def allocTmpSgpr(self, num, alignment=None, tag=None):

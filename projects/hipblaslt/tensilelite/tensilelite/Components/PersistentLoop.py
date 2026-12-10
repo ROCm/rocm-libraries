@@ -7,12 +7,21 @@ from contextlib import contextmanager
 from copy import deepcopy
 from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
-from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
+from rocisa.instruction import SOrB32, SXorB32, SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
+from ..ExecutionPolicy import isStreamK, isStreamKSpatialCluster
+from . import TileDecode
+from rocisa.register import RegisterPool
 import abc
+
+# PersistentPrefetchState: bit 0 first PGR group issued, bit 1 its LDS bank,
+# bit 2 the record holds the next tile (set by the NGLL decode leaf), bit 31 reserved.
+PAP_RECORD_READY_BIT = 2
+PAP_RECORD_READY = 1 << PAP_RECORD_READY_BIT
+
 
 class PersistentKernelState:
     """Emitter state and borrowed registers for the persistent loop lifecycle."""
@@ -29,6 +38,10 @@ class PersistentKernelState:
                 yield {name: base + i for i, name in enumerate(names)}
             finally:
                 self.vgprPool.checkIn(base)
+        elif self.papRecordNames(kernel):
+            # The record holds the current identity while the next tile is mapped
+            # in place; the restore then swaps the two (papRestoreCurrentTileIdentity).
+            yield {name: record for record, name in self.papRecordNames(kernel)}
         else:
             with self.allocTmpSgpr(len(names), alignment=1, tag="PAP tile identity") as tmp:
                 yield {name: tmp.idx + i for i, name in enumerate(names)}
@@ -42,10 +55,256 @@ class PersistentKernelState:
 
     def papRestoreCurrentTileIdentity(self, kernel, prevTile, subtile=False):
         module = Module("papRestoreCurrentTileIdentity")
+        if not subtile and self.papRecordNames(kernel):
+            for record, name in self.papRecordNames(kernel):
+                assert prevTile[name] == record
+                module.add(SXorB32(dst=sgpr(name), src0=sgpr(name), src1=sgpr(record), comment="swap: next ^ current"))
+                module.add(SXorB32(dst=sgpr(record), src0=sgpr(name), src1=sgpr(record), comment="PAP record: next %s" % name))
+                module.add(SXorB32(dst=sgpr(name), src0=sgpr(name), src1=sgpr(record), comment="restore current %s after PAP" % name))
+            return module
         move, register = (VReadfirstlaneB32, vgpr) if subtile else (SMovB32, sgpr)
         for name in self.papTileIdentityNames(kernel):
             module.add(move(dst=sgpr(name), src=register(prevTile[name]), comment="restore current %s after PAP" % name))
         return module
+
+    def tileReg(self, name):
+        """The register holding tile-identity field name: itself, or the PAP record
+        while the issue block programs the next tile from it (papTileRegisters)."""
+        return self.states.tileRegOverride.get(name, name)
+
+    @contextmanager
+    def papTileRegisters(self, kernel):
+        """Read the tile identity from the PAP record for the duration."""
+        assert not self.states.tileRegOverride, "nested tile override"
+        self.states.tileRegOverride = {name: record for record, name in self.papRecordNames(kernel)}
+        try:
+            yield
+        finally:
+            self.states.tileRegOverride = {}
+
+    def papRecordNames(self, kernel):
+        """[(record, identity)] SGPR names of the next-tile record, or [] without one.
+
+        PAP decodes the next tile to issue its first loads. The record keeps that
+        decode (the identity the borrow path already lists) until the next tile's
+        head, which copies it instead of decoding again. PersistentPrefetchState
+        bit 0 implies the record holds the tile that group belongs to.
+        Only StaticGrid has one: a queue's next item has its own reservation
+        path, and its PAP mapping does not apply the runtime WGM the head does.
+        Only TDM A+B PAP (gfx1250) has one: buffer-load and subtile PAP on other
+        targets keep the decode at the head. A kernel the record pushes past
+        MaxSgpr is generated again without it (papRecordDisabled).
+        """
+        if not self.papRecordPossible(kernel) or self.papRecordDisabled:
+            return []
+        processing = Component.TileProcessingStrategy.find(self)
+        return [("PapNext" + name, name) for name in processing.tileWork(kernel).borrowedIdentity(kernel)]
+
+    def papRecordPossible(self, kernel):
+        """Whether the kernel takes a next-tile record unless it runs out of SGPRs."""
+        return bool(self.isPrefetchAcrossPersistentEnabled(kernel) and kernel["WorkAssignment"] == "StaticGrid"
+                    and kernel["enableTDMA"] and kernel["enableTDMB"])
+
+    def papNgllDecodeUnsupportedReason(self, kernel):
+        """Why the next tile cannot be decoded ahead of the PAP issue, or None.
+
+        Each reason keeps the serial decode at the PAP issue (still once, through
+        the record); None selects the decode leaf and the record-driven issue. The
+        leaf heads the first NGLL sub-iteration, or with HalfPLR, which has no NGLL,
+        the unrolled loop's first trip (halfPlrPapDecodeLeaf).
+        """
+        if not self.papRecordNames(kernel):
+            return "no next-tile record (PAP off, a queue assignment, buffer-load PAP or no SGPRs)"
+        # HalfPLR and ReuseAcrossPersistent force SuppressNoLoadLoop. These HalfPLR main
+        # loops have no PAP block, so no loop entry for the leaf: subtile, custom schedule, RAP.
+        if kernel["HalfPLR"]:
+            hasLeafSite = not (kernel.get("UseSubtileImpl") or kernel["UseCustomMainLoopSchedule"]
+                               or kernel["ReuseAcrossPersistent"])
+        else:
+            hasLeafSite = kernel["PrefetchGlobalRead"] == 2 and not kernel["SuppressNoLoadLoop"]
+        if not hasLeafSite:
+            return "no no-global-load loop or HalfPLR loop entry to hide the decode in"
+        if isStreamKSpatialCluster(kernel):
+            return "the StreamK cluster tile mapping is not branch-free"
+        if kernel["SpaceFillingAlgo"]:
+            return "the space-filling walk has data-dependent control flow"
+        return None
+
+    def _papRecordDst(self, kernel):
+        rec = {name: record for record, name in self.papRecordNames(kernel)}
+        names = ["WorkGroup0", "WorkGroup1", "WorkGroup2", "StreamKLocalStart", "StreamKLocalEnd",
+                 "PersistentPhantomTile"]
+        return [rec[n] for n in names if n in rec]
+
+    def papDecodeLeaf(self, kernel):
+        """Decode the next tile into the record, built to hide in the NGLL's WMMA stream.
+
+        Pure: no EXEC write, branch, memory access or counter wait. The tile chain
+        (cursor -> wg0/wg1/batch[/K range]) and the tile-invariant WGM setup are
+        independent and join in the branch-free remap. It runs speculatively, also
+        when there is no next tile (the issue then skips and bit 0 stays clear), and
+        ends by setting PersistentPrefetchState bit 2: the record is ready.
+        """
+        processing = Component.TileProcessingStrategy.find(self)
+        dst = self._papRecordDst(kernel)
+        module = Module("PAP decode next tile in the NGLL")
+        if persistentSpatialCluster(kernel):
+            # The cluster decode divides by block counts with EXEC-free divides, and a
+            # persistent cluster kernel has no runtime WGM (ClusterAIDRemap is off).
+            with self.allocTmpSgpr(1, tag="PAP decode tile") as t:
+                module.add(processing.decodeTileInto(self, kernel, t.idx, dst))
+            module.add(SOrB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"),
+                              src1=PAP_RECORD_READY, comment="PAP record holds the next tile"))
+            return module
+        # Fifteen SGPRs and four VGPRs. The reciprocals of every divisor are
+        # tile-invariant, so the tile chain and the remap are SALU only:
+        # (a, nFirst, nFull, last, za, zl) live to the join, (z1, z2) through the
+        # tile chain, three more serve the reciprocals and the WGM setup, and four
+        # the tile chain and then the join.
+        vTmp = self.vgprPool.checkOut(4, "PAP decode reciprocals")
+        with self.allocTmpSgpr(6, alignment=1, tag="PAP decode WGM") as w, \
+             self.allocTmpSgpr(5, alignment=1, tag="PAP decode reciprocals") as r, \
+             self.allocTmpSgpr(4, alignment=1, tag="PAP decode tile") as t:
+            setup = tuple(range(w.idx, w.idx + 6))
+            z1, z2 = r.idx, r.idx + 1
+            # Program order sets the order of SCC writes, so work whose SCC writes wait
+            # on a VALU reciprocal goes after work that can run meanwhile: the WGM
+            # decode, the tile reciprocals, the band (on 1/|WGM|), the tile chain (on
+            # the tile reciprocals), then the short band's reciprocal, which waits
+            # for the band.
+            decode, band, lastReciprocal = TileDecode.wgmSetupParts(kernel, "WGM", (*setup, r.idx + 4), vTmp + 2)
+            module.add(decode)
+            module.add(TileDecode.tileReciprocals(z1, z2, r.idx + 2, vTmp, r.idx + 3))
+            module.add(band)
+            module.add(processing.decodeTileInto(self, kernel, t.idx, dst, rcp=(z1, z2)))
+            module.add(lastReciprocal)
+            module.add(TileDecode.wgmRemap(kernel, "WGM", dst[0], dst[1], setup,
+                                           (t.idx, t.idx + 1, t.idx + 2, z1, t.idx + 3)))
+        self.vgprPool.checkIn(vTmp)
+        module.add(SOrB32(dst=sgpr("PersistentPrefetchState"), src0=sgpr("PersistentPrefetchState"),
+                          src1=PAP_RECORD_READY, comment="PAP record holds the next tile"))
+        return module
+
+    def papDecodeLeafIfItFits(self, kernel):
+        """papDecodeLeaf, or None when the NGLL cannot spare its registers.
+
+        The leaf is tried with the register pools saved; a leaf that would push the
+        kernel past MaxSgpr, or its VGPR pool past MaxVgpr, is dropped and the issue
+        decodes serially instead, as it does when the NGLL is bypassed. The trial
+        catches its register overflows (scratch, and StreamK constants read back from
+        VGPRs) before they are reported, so it never sets overflowedResources and has
+        none to undo; AssertOnSgprOverflow does not raise inside it. A VGPR pool that
+        was already past MaxVgpr (a proposal register allocation settles) only fails
+        the trial if the leaf grows it.
+        """
+        saved = (deepcopy(self.sgprPool), deepcopy(self.vgprPool))
+        vgprLimit = max(self.states.regCaps["MaxVgpr"], self.vgprPool.size())
+        overflow = []
+        reject = self.setOverflowedResources
+
+        def registerOverflow(kernel, code):
+            if code not in (1, 2):
+                reject(kernel, code)
+            overflow.append(code)
+
+        assertOnSgprOverflow = self.db["AssertOnSgprOverflow"]
+        self.db["AssertOnSgprOverflow"] = False
+        self._reportTmpSgprOverflow = lambda num, tag: overflow.append(tag)
+        self.setOverflowedResources = registerOverflow
+        try:
+            leaf = self.papDecodeLeaf(kernel)
+        finally:
+            del self._reportTmpSgprOverflow
+            del self.setOverflowedResources
+            self.db["AssertOnSgprOverflow"] = assertOnSgprOverflow
+        if (overflow or self.sgprPool.size() > self.states.regCaps["MaxSgpr"]
+                or self.vgprPool.size() > vgprLimit):
+            self.sgprPool, self.vgprPool = saved
+            return None
+        return leaf
+
+    def papDecodeSerial(self, kernel):
+        """The issue block's decode when the NGLL did not run: the same tile, into the record.
+
+        The remap is DefaultWGM. A space-filling walk remaps WorkGroup0/1 in place, so
+        papNgllDecodeUnsupportedReason keeps such a kernel on the borrowing issue, which
+        never reaches here."""
+        from .WorkGroupMappingAlgos import DefaultWGM
+        assert not kernel["SpaceFillingAlgo"], "the serial PAP decode applies DefaultWGM, not a space-filling walk"
+        processing = Component.TileProcessingStrategy.find(self)
+        dst = self._papRecordDst(kernel)
+        module = Module("PAP decode next tile (serial)")
+        # StreamK's skTileIndex reads the magic shift back into sTmp+3: with three temps
+        # the pool hands that register out again for the magic number.
+        with self.allocTmpSgpr(4 if isStreamK(kernel) else 3, alignment=1, tag="PAP decode tile") as t:
+            module.add(processing.decodeTileInto(self, kernel, t.idx, dst))
+        module.add(DefaultWGM(self, kernel, "WGM", wg0=dst[0], wg1=dst[1]))
+        return module
+
+    def papWriteRecord(self, kernel):
+        """Copy the next tile's identity, mapped in place, into the record."""
+        module = Module("papWriteRecord")
+        for record, name in self.papRecordNames(kernel):
+            module.add(SMovB32(dst=sgpr(record), src=sgpr(name), comment="PAP record: next %s" % name))
+        return module
+
+    def papReadRecord(self, kernel):
+        """Primed head: take the tile identity PAP decoded."""
+        module = Module("papReadRecord")
+        for record, name in self.papRecordNames(kernel):
+            module.add(SMovB32(dst=sgpr(name), src=sgpr(record), comment="primed: %s from the PAP record" % name))
+        return module
+
+    def papBranchIfPrimed(self, kernel, label, comment="primed: decoded from the PAP record"):
+        module = Module("papBranchIfPrimed")
+        module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="primed by PAP?"))
+        module.add(SCBranchSCC1(labelName=label.getLabelName(), comment=comment))
+        return module
+
+    def papPrimedOrDecode(self, kernel, decode, primedExtra=None, tag="Tile"):
+        """Head: copy the record when PAP primed this tile, else run decode.
+
+        Without a record this is decode alone.
+        """
+        module = Module("papPrimedOrDecode")
+        if not self.papRecordNames(kernel):
+            module.add(decode)
+            return module
+        cold = Label(self.labels.getNameInc("PapCold%s" % tag), "")
+        decoded = Label(self.labels.getNameInc("PapDecoded%s" % tag), "")
+        module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="primed by PAP?"))
+        module.add(SCBranchSCC0(labelName=cold.getLabelName(), comment="cold tile: decode it"))
+        module.add(self.papReadRecord(kernel))
+        if primedExtra is not None:
+            module.add(primedExtra)
+        module.add(SBranch(labelName=decoded.getLabelName(), comment="primed tile is decoded"))
+        module.add(cold)
+        module.add(decode)
+        module.add(decoded)
+        self.papLendRecord(kernel)
+        return module
+
+    def papLendRecord(self, kernel):
+        """Lend the record's SGPRs to the rest of the tile setup, the head having read it.
+
+        The record is live from the next tile's decode (NGLL leaf or PAP issue) to the
+        head that reads it. The setup after the head is the kernel's SGPR peak and
+        reads no record, so its temporaries may use those registers. setupNewTile
+        takes them back (papReclaimRecord) before the code that writes the record.
+        """
+        for record, _ in self.papRecordNames(kernel):
+            self.addSgprVarToPool(record)
+
+    def papReclaimRecord(self, kernel):
+        """End of the tile setup: the record's SGPRs hold the record again."""
+        lent = [record for record, _ in self.papRecordNames(kernel)
+                if record in self.states.freeSgprVarPool]
+        pool = self.sgprPool.getPool()
+        held = sorted({pool[self.sgprs[record]].tag for record in lent
+                       if pool[self.sgprs[record]].status != RegisterPool.Status.Available})
+        assert not held, "PAP record SGPRs lent to the tile setup are still held by %s" % held
+        for record in lent:
+            self.removeSgprVarFromPool(record)
 
     def halfPlrPrefetchAcrossPersistentLabel(self):
       if not hasattr(self.states, "halfPlrPapLabel"):
@@ -83,6 +342,28 @@ class PersistentKernelState:
           labelName=self.halfPlrPrefetchAcrossPersistentEntryLabel(loopCopy).getLabelName(),
           comment="short branch to out-of-line PAP entry when LoopCounter == 1"))
       module.add(self.halfPlrPrefetchAcrossPersistentReturnLabel(loopCopy))
+      return module
+
+    def halfPlrPapDecodeLeaf(self, kernel):
+      """The decode leaf at the HalfPLR unrolled-loop entry, once per tile.
+
+      The PAP block before the last trip then reads the record instead of decoding
+      between two trips. A one-trip tile enters that block ahead of the leaf and
+      decodes there, serially; the leaf then decodes the same tile into the record
+      again and sets the ready bit, which the next head clears with the primed
+      state. The second decode is redundant, not wrong. The leaf stays after the
+      return label: moving it ahead of the branch would change every HalfPLR PAP
+      kernel to save one decode on one-trip tiles only.
+      (The backend keeps the leaf out of the first trip's WMMAs: the InitCIterWmma
+      peel starts its own block.)
+      """
+      module = Module("halfPlrPapDecodeLeaf")
+      if not kernel["HalfPLR"] or self.papNgllDecodeUnsupportedReason(kernel) is not None:
+        return module
+      leaf = self.papDecodeLeafIfItFits(kernel)
+      if leaf is not None:
+        self.states.papDecodeLeafEmitted = True
+        module.add(leaf)
       return module
 
     def emitHalfPlrPrefetchAcrossPersistentBlock(
@@ -513,17 +794,26 @@ class PersistentLoop(Component):
         processing = Component.TileProcessingStrategy.find(writer)
         assignment = Component.WorkAssignment.find(writer)
         skip = Label(writer.labels.getNameInc("PersistentSkipSubtilePrefetch" if subtile else "PersistentSkipPrefetch"), "")
+        fromRecord = not subtile and writer.papNgllDecodeUnsupportedReason(kernel) is None
         module.add(processing.prefetchEligibility(writer, kernel, skip))
         module.add(assignment.reserveNext(writer, kernel, skip))
-        module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="Next assignment data already issued?"))
-        module.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="Do not prefetch a reservation twice"))
+        if not fromRecord:
+            # The record-driven issue runs only in the NLL, after the head cleared the state.
+            module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="Next assignment data already issued?"))
+            module.add(SCBranchSCC1(labelName=skip.getLabelName(), comment="Do not prefetch a reservation twice"))
         if persistentSpatialCluster(kernel):
             module.add(assignment.persistentClusterPrefetchHandoff(writer, kernel))
         elif not skipBarrier:
             module.add(SBarrier(comment="Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
+        if fromRecord:
+            module.add(self.prefetchFromRecord(writer, kernel, tPA, tPB))
+            module.add(skip)
+            return module
         with writer.allocPapTileIdentity(kernel, subtile=subtile) as previous:
             module.add(writer.papCheckpointCurrentTileIdentity(kernel, previous, subtile=subtile))
             module.add(processing.prefetchAcrossPersistentSetupNextTile(writer, kernel, tPA, tPB, skipLroReset=True))
+            if subtile:
+                module.add(writer.papWriteRecord(kernel))
             rapOuter = writer.states.rapInPapNextTilePrefetch
             writer.states.rapInPapNextTilePrefetch = kernel["ReuseAcrossPersistent"]
             try:
@@ -535,6 +825,42 @@ class PersistentLoop(Component):
                 writer.states.rapInPapNextTilePrefetch = rapOuter
             module.add(writer.papRestoreCurrentTileIdentity(kernel, previous, subtile=subtile))
         module.add(skip)
+        return module
+
+    def prefetchFromRecord(self, writer, kernel, tPA, tPB):
+        """Issue the next tile's first PGR group from the record.
+
+        The NGLL leaf normally decoded the tile already (bit 2); on the path that
+        bypasses the NGLL the same decode runs here, still into the record. The
+        descriptor refresh, the next loop count and the issue read the record, so
+        the current tile's identity and loop counters are never borrowed.
+        """
+        module = Module("Persistent PAP issue from the record")
+        if writer.states.papDecodeLeafEmitted:
+            ready = Label(writer.labels.getNameInc("PapRecordReady"), "")
+            module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=PAP_RECORD_READY_BIT,
+                                   comment="NGLL decoded the next tile?"))
+            module.add(SCBranchSCC1(labelName=ready.getLabelName(), comment="record ready"))
+            module.add(writer.papDecodeSerial(kernel))
+            module.add(ready)
+        else:
+            module.add(writer.papDecodeSerial(kernel))
+        processing = Component.TileProcessingStrategy.find(writer)
+        with writer.papTileRegisters(kernel):
+            module.add(writer.papTdmUpdateDescriptor(kernel, tPA, tPB))
+            if kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
+                module.add(writer.papTdmUpdateDescriptor(kernel, tPA["MX"], tPB["MX"]))
+            if not writer.papZeroIterGuard(kernel):
+                # Only the zero-iteration skip of a K range reads the next loop count
+                # (the loop counter still holds the current tile's).
+                module.add(writer.setupPrefetchAcrossPersistentLoads(kernel, tPA, tPB, isOptNLL=True))
+            else:
+                with writer.allocTmpSgpr(1, tag="PAP next loop count") as count, \
+                     writer.allocTmpSgpr(3, tag="PAP next loop count scratch") as scratch:
+                    module.add(processing.calculateLoopNumIter(writer, kernel, count.idx, writer.states.unrollIdx, scratch))
+                    module.add(writer.setupPrefetchAcrossPersistentLoads(kernel, tPA, tPB, isOptNLL=True,
+                                                                         nextLoopCounter=count.idx))
+        module.add(writer.papTdmSaveLdsBank(kernel))
         return module
 
     def prefetchClassicLoads(self, writer, kernel, tPA, tPB):
