@@ -5,6 +5,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hipblaslt/hipblaslt.h>
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -47,9 +48,11 @@ namespace hipblaslt_py
     private:
         void free_nothrow() noexcept;
 
-        void*  d_      = nullptr;
-        size_t nbytes_ = 0;
-        bool   freed_  = false;
+        // free() runs without the GIL, so the ptr and freed properties can read these while it
+        // writes them.
+        std::atomic<void*> d_{nullptr};
+        size_t             nbytes_ = 0;
+        std::atomic<bool>  freed_{false};
         // Copies run without the GIL, so free() waits for one in flight to finish.
         mutable std::mutex   mu_;
         hipDataType          dtype_;
