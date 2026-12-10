@@ -8,10 +8,12 @@ Every output tensor of a bundle is compared element by element with its oracle
 ```
 
 One element outside the band fails the tensor. This document says where
-`atol` and `rtol` come from, and explains the dynamic tolerance that grades
-half, bfloat16 and float convolution outputs: forward, backward data (dgrad)
-and backward weights (wrw). That tolerance is a statistical acceptance band,
-not a bound: see "What kind of tolerance this is".
+`atol` and `rtol` come from, and explains the dynamic tolerances that grade
+half, bfloat16 and float outputs across convolution (forward, backward data,
+backward weights) and the remaining 16 modeled operations (matmul, reduction,
+resample, pointwise, batchnorm, layernorm, RMSNorm, and SDPA). Each dynamic
+tolerance is a statistical acceptance band, not a worst-case bound: see
+"What kind of tolerance this is".
 
 ## Where the numbers come from
 
@@ -22,7 +24,7 @@ applies:
 |---|---|---|
 | A `[[validator_overrides]]` entry | The tensors its glob names | The engine's TOML (see [File Formats](file-formats.md)) |
 | A `[[tolerance_overrides]]` entry | The tests its glob names | The engine's TOML |
-| The convolution dynamic tolerance | half, bfloat16 and float outputs of a graph with one `ConvolutionFwd`, `ConvolutionBwd` or `ConvolutionWrw` node that accumulates in float, whose pointwise nodes and intermediates are half, bfloat16, float or double | `src/harness/tolerance/ConvDynamicTolerance.hpp` |
+| The per-operation dynamic tolerance | half, bfloat16 and float outputs of a modeled graph (all 3 convolution directions plus matmul, reduction, resample, pointwise, batchnorm, layernorm, RMSNorm, and SDPA; see [Operation coverage](#operation-coverage)) | `src/harness/tolerance/DynamicToleranceDispatcher.hpp` |
 | The per-op default | Everything else; the loosest node of the graph wins, and the same value is used for `atol` and `rtol` | `TestTolerances.hpp` through `src/harness/tolerance/ToleranceResolver.hpp` |
 
 TOML overrides describe how far one engine may drift. They are never applied
@@ -1673,3 +1675,154 @@ documented instead. A
 errs more than the model describes, or that is wrong. Find the solver and the
 element that failed before you add one, and name the ticket that tracks the
 accuracy in its comment, as for any override.
+
+## Dynamic tolerances for the remaining operations
+
+The same statistical acceptance-band architecture introduced for convolution extends to all
+remaining operations with bundle suites on MI250 (`gfx90a`) and MI300-series (`gfx942`). Each
+model separates the SDK's conforming default (float or double accumulation with one final
+rounding, `lambda = 0` for half/bfloat16) from any engine-specific allowance placed in the
+engine's TOML under `[<op>_tolerance.<type>(.<arch>)]`.
+
+### Operation coverage
+
+All 25 `NodeAttributes` defined in the FlatBuffers schema are accounted for:
+
+| Category | `NodeAttributes` | Status | SDK header / Harness handler | TOML table(s) |
+|---|---|---|---|---|
+| Convolution (3) | `ConvolutionFwdAttributes`, `ConvolutionBwdAttributes`, `ConvolutionWrwAttributes` | Covered (prior) | `DynamicTolerancesConv.hpp` / `ConvDynamicTolerance.hpp` | `conv_fwd_tolerance`, `conv_dgrad_tolerance`, `conv_wrw_tolerance` |
+| Matmul (1) | `MatmulAttributes` (+ fused pointwise epilogues) | Covered | `DynamicTolerancesMatmul.hpp` / `MatmulDynamicTolerance.hpp` | `matmul_tolerance` |
+| Reduction (1) | `ReductionAttributes` (all 9 modes) | Covered | `DynamicTolerancesReduction.hpp` / `ReductionDynamicTolerance.hpp` | `reduction_tolerance` |
+| Resample (2) | `ResampleFwdAttributes`, `ResampleBwdAttributes` | Covered | `DynamicTolerancesResample.hpp` / `ResampleDynamicTolerance.hpp` | `resample_fwd_tolerance`, `resample_bwd_tolerance` |
+| Pointwise (1) | `PointwiseAttributes` (standalone & fused epilogue/prologue) | Covered | `DynamicTolerancesPointwise.hpp` / `PointwiseDynamicTolerance.hpp` | `pointwise_tolerance` |
+| BatchNorm (4) | `BatchnormInferenceAttributes`, `BatchnormInferenceAttributesVarianceExt`, `BatchnormAttributes`, `BatchnormBackwardAttributes` (+ fused epilogues & 3-node bwd) | Covered | `DynamicTolerancesBatchNorm.hpp` / `BatchnormDynamicTolerance.hpp` | `batchnorm_inf_tolerance`, `batchnorm_train_tolerance`, `batchnorm_bwd_tolerance` |
+| LayerNorm (2) | `LayernormAttributes`, `LayernormBackwardAttributes` | Covered | `DynamicTolerancesLayerNorm.hpp` / `LayernormDynamicTolerance.hpp` | `layernorm_fwd_tolerance`, `layernorm_bwd_tolerance` |
+| RMSNorm (2) | `RMSNormAttributes`, `RMSNormBackwardAttributes` (+ fused epilogues & 2-node prologue bwd) | Covered | `DynamicTolerancesRMSNorm.hpp` / `RMSNormDynamicTolerance.hpp` | `rmsnorm_fwd_tolerance`, `rmsnorm_bwd_tolerance` |
+| SDPA (2) | `SdpaAttributes` (incl. FP8-input descaling, `O`/`Stats`/`Max`/`Sum_exp`), `SdpaBackwardAttributes` (`dQ`/`dK`/`dV`/`dBias`/`dSink` + `FwdBwdChained`) | Covered | `DynamicTolerancesSdpa.hpp` / `SdpaDynamicTolerance.hpp` | `sdpa_fwd_tolerance`, `sdpa_bwd_tolerance` |
+| Deferred (1) | `BlockScaleDequantizeMatmulAttributes` | Deferred (`ToleranceResolver` default) | 126 bundles exist, but execution is restricted to `gfx950`/`gfx1250` hardware not available for calibration in this pass | — |
+| Out of scope (6) | `MoeGroupedMatmulAttributes`, `MoeGroupedMatmulWeightQuantizedAttributes`, `CustomOpAttributes`, `GdnAttributes`, `KdaAttributes`, `NONE` | No bundles (0 cases in tree) | Falls back to `ToleranceResolver` default | — |
+
+Non-modeled output types (`double`, integer, boolean, FP8 E4M3/E5M2 via `fp8StepTolerance`),
+operations with non-finite or singular inputs, and unsupported multi-node topologies fall back
+cleanly to `ToleranceResolver.hpp`.
+
+### Shared foundation
+
+- **`DynamicTolerancesCommon.hpp`** holds the shared `AbsRelTolerance`, `RoundingPoint`,
+  `DEFAULT_FLOAT_SUMMATION_ORDER`, `OpToleranceCoefficients`, NaN/Inf-rejecting
+  `validateToleranceRange<OutputType>()`, and internal validation/lambda resolution helpers
+  under `hipdnn_test_sdk::utilities::dynamic_tolerance_detail`. Legacy `calculate*Tolerance()`
+  bound functions remain untouched for backward compatibility.
+- **`DynamicToleranceCommon.hpp`** provides `InputMoments` (exact analytical `mean`, `variance`,
+  `meanSquare`, `maxAbs`, `minVal`, `maxVal` derived from the bundle fill recipe),
+  `FusedPointwiseEpilogueWalker` (with input-rounding and output-scale propagation across
+  fused bias/activation epilogues), and `DynamicToleranceDispatcher.hpp`, which routes each
+  output tensor to its op handler and looks up the engine's `[<op>_tolerance.<type>(.<arch>)]`
+  coefficients in `TestSettings.hpp`.
+
+### Per-family models, defaults, and engine allowances
+
+Every family uses the same structure as convolution: `rtol` prices output rounding (`2 * eps`,
+plus a float-only compute term where accumulation error scales with `|ref|`), `atol` prices
+the derived compute/accumulation walk (`c * sqrt(N) * u_c * sigma` with `c = 4` for float and
+`c = 1` for half/bfloat16 on pure dot/reduction walks, or `c = DEFAULT_FLOAT_SUMMATION_ORDER`
+on float-accumulated normalization reductions), plus `lambda * eps * sigma`, fused rounding points,
+and `minNormal`.
+
+- **Matmul & MatmulPointwise (`calculateMatmulOutputTolerance`):** Dot-product walk over `K`
+  with `sigma = sqrt(K * E[A^2] * E[B^2]) * outputScale`. Constant-operand or non-float-compute
+  graphs fall back to `ToleranceResolver`. Both `HIPBLASLT_ENGINE` and `MIOPEN_ENGINE` pass at
+  SDK defaults (`lambda = 0`), allowing deletion of the two obsolete `MatmulPointwise_Variant3`
+  bfloat16 swish `[[tolerance_overrides]]` entries.
+- **Reduction (`calculateReductionOutputTolerance`):** Selection modes (`MAX`, `MIN`, `AMAX`)
+  price exact copy (`0` when `sameInputOutputType`, `eps * maxAbs` on cast) plus `minNormal`.
+  Arithmetic modes (`ADD`, `AVG`, `MUL`, `NORM1`, `NORM2`, `MUL_NO_ZEROS`) scale with
+  `sqrt(K) * u_c` (supporting both float and double compute) and `rmsX` (or geometric scale for
+  `MUL`). All engines pass at SDK defaults (`lambda = 0`).
+- **ResampleFwd & ResampleBwd (`calculateResampleFwdOutputTolerance`,
+  `calculateResampleBwdOutputTolerance`):** `MAXPOOL` forward and non-overlapping backward
+  price selection copy (`0` / cast); overlapping `MAXPOOL` backward and `AVGPOOL` forward/backward
+  price the accumulation over the active window/overlap count (with partial-window `INCLUDE_PADDING`
+  vs `EXCLUDE_PADDING` handling). All engines pass at SDK defaults (`lambda = 0`).
+- **Pointwise & StandalonePointwise (`calculatePointwiseOutputTolerance`):** Classifies every
+  mode into five error classes (`BITWISE`, `EXACT_ARITH`, `COMPOUND_ARITH`, `TRANSCENDENTAL`,
+  `COMPOUND_TRANSCENDENTAL`) with fixed ULP budgets in compute precision (`u_c`) and singularity
+  guards (`DIV`/`RECIPROCAL` near zero, `LOG`/`SQRT`/`RSQRT` at `minVal <= 1e-3f`, `TAN` near
+  `pi/2`, `EXP` above `10.0`). All engines pass at SDK defaults (`lambda = 0`).
+- **BatchNorm (`calculateBatchnormInferenceOutputTolerance`,
+  `calculateBatchnormTrainingOutputTolerance`, `calculateBatchnormBwdOutputTolerance`):**
+  Covers `BatchnormInference`, `BatchnormInferenceVarianceExt`, `Batchnorm` training (`Y`,
+  `MEAN`, `INV_VARIANCE`, `NEXT_RUNNING_MEAN`, `NEXT_RUNNING_VARIANCE`), `BatchnormBackward`
+  (`DX`, `DSCALE`, `DBIAS`), fused pointwise epilogues, and the 3-node
+  `BatchnormInference -> Pointwise(relu_bwd) -> BatchnormBackward` pattern. Training variance
+  and normalized output include the Welford/two-pass conditioning factor
+  `kappa = sqrt(E[x^2] / (var_x + eps_bn))`. Conforming kernels pass at SDK defaults
+  (`lambda = 0`). In `MIOPEN_ENGINE.toml`, the existing 3D NCDHW `DSCALE` defect override is
+  preserved and a narrow `[[tolerance_overrides]]` (`atol = 4e-3`, `rtol = 8e-3`) quarantines
+  a `BatchNormFwdTrainSpatial` `variant = 2` NCHW spatial-size accuracy defect on `65x65` and
+  `66x63` shapes; shapes with `NHW <= 4` without saved stats fall back to `ToleranceResolver`.
+- **LayerNorm (`calculateLayernormFwdOutputTolerance`,
+  `calculateLayernormBwdOutputTolerance`):** Models forward `Y`, `MEAN`, `INV_VARIANCE` over the
+  inner normalized width `M` (with conditioning `kappa` and `M <= 4` fallback) and backward
+  `DX` (over `M`) and `DSCALE`/`DBIAS` (over the outer reduction `O`). In
+  `hipkernel_LayernormFwd.toml`, `[layernorm_fwd_tolerance.float]` sets `lambda = 4.5` (~5.4e-7
+  atol, ~185x tighter than the legacy fixed `1e-4` default) to cover hardware `rsqrtf` and
+  two-pass variance rounding at small `M` with high row counts (`32x32x6x6x6`, `M = 6`, 36,864
+  rows) while half and bfloat16 remain at `lambda = 0`. In `hipkernel_LayernormBwd.toml`, the
+  existing `[[validator_overrides]]` (`validator = "rms"`) entries on `*::DSCALE` and `*::DBIAS`
+  are kept, while `DX` uses dynamic `allclose` (calibration also verified that dynamic `allclose`
+  at `lambda = 0` passes all 14,694 clean `layernorm_bwd` outputs including `DSCALE`/`DBIAS`
+  with >= 2.00x headroom, compared to 296 failures under fixed `1e-4` allclose).
+- **RMSNorm (`calculateRMSNormFwdOutputTolerance`, `calculateRMSNormBwdOutputTolerance`):**
+  Models forward `Y` and `INV_RMS` (no mean-subtraction cancellation term) and backward `DX`,
+  `DSCALE`, `DBIAS`, plus fused epilogues and the 2-node `Pointwise(relu_bwd|identity) ->
+  RMSNormBackward` prologue pattern. All engines pass at SDK defaults (`lambda = 0`). The
+  existing three large-reduction pure-bf16 skips in `hipkernel_RmsNormBwd.toml` remain until
+  bundle test data derives `inv_rms` from `x`.
+- **SDPA Forward (`calculateSdpaFwdOutputTolerance`):** Models `O`, `STATS` (LSE), `MAX`, and
+  `SUM_EXP` from `headDimQk`, `headDimV`, effective sequence length `effectiveSeqKv`, logit
+  spread (distinguishing diffuse vs peaked softmax), and optional FP8 input descaling / P
+  quantization. FP8 outputs retain `fp8StepTolerance`, masked `LSE` retains
+  `allclose_matching_infinities`, and `Amax_O`/`Amax_S`, Philox dropout without `rng_dump`, and
+  `headDim > 128` fallback paths fall back to `ToleranceResolver`. `ASM_SDPA_ENGINE.toml` sets
+  `[sdpa_fwd_tolerance.bfloat16] lambda = 1.0` for AITER ASM bfloat16 P-quantization and `exp2`
+  rounding; float and half remain at `lambda = 0`.
+- **SDPA Backward (`calculateSdpaBwdOutputTolerance`):** Models `dQ`, `dK`, `dV`, `dBias`
+  (including broadcast reduction), and `dSink` across both standalone `SdpaBackward` and
+  `FwdBwdChained` graphs, capturing causal/peaked attention, single-key cancellation floor, and
+  query/key reduction lengths. In `ASM_SDPA_ENGINE.toml`, the 13 static tolerance-class
+  `[[tolerance_overrides]]` rows are replaced by `[sdpa_bwd_tolerance.half] lambda = 4.5` and
+  `[sdpa_bwd_tolerance.bfloat16] lambda = 7.5` (covering 16-bit P/dS MFMA rounding), while
+  keeping existing `[[test_skips]]` intact. `hipkernel_flydsl_sdpa_bwd.toml` is left unchanged
+  because the FlyDSL engines are disabled by default and were not part of this calibration pass.
+
+### Calibration summary across MI250 (`gfx90a`) and MI300-series (`gfx942`)
+
+Each family was calibrated across `MI250` (`gfx90a`) and `MI300-series` (`gfx942`) over six
+seeds (three fit seeds + three held-out unseen seeds), audited against both the active reference
+executor and a float64 recomputation, and scored on 4 axes (width vs size/K, false-fail rate,
+injected-bug detection, and slack/headroom). Every calibrated group passes with zero clean
+failures:
+
+| Family / Group | Clean Outputs | Fixed Default Fails (min / med slack) | Old SDK Bound Fails (min / med slack) | New Dynamic Fails (min / med slack) |
+|---|---|---|---|---|
+| Matmul `fp32` / `fp16` / `bf16` | 1,356 / 1,332 / 1,332 | 0 (10.3x / 24.7x), 0 (13.3x / 55.5x), 0 (2.64x / 329.5x) | 0 (11,560x / 26,334x), 0 (1,887x / 7,664x), 0 (3,030x / 344,368x) | **0** (2.53x / 5.39x), **0** (2.06x / 3.09x), **0** (2.02x / 2.15x) |
+| Reduction `fp32` / `fp16` | 504 / 444 | 0 (3.42x / 59.7x), 0 (exact) | — | **0** (3.37x / 18.1x), **0** (exact) |
+| Resample Fwd / Bwd (`fp32`/`fp16`/`bf16`) | 684 / 891 | 0 (exact) | — | **0** (exact) |
+| Pointwise `fp32` / `fp16` / `bf16` | 1,476 / 1,200 / 24 | 0 (121.0x / 282.2x), 0 (2.93x / 132.0x), 0 (exact) | 0 (17.3x / 39.8x), 0 (2.86x / 128.9x), 0 (exact) | **0** (12.4x / 30.7x), **0** (1.84x / 9.86x), **0** (exact) |
+| BatchNorm Inf / InfVar (`fp32`/`fp16`/`bf16`) | 6,472 / 6,000 | 0 (1.03x–1,761x) | 0 (1.82x–32.8x) | **0** (2.02x–7.12x) |
+| BatchNorm Train (`fp32`/`fp16`/`bf16`) | 48,732 / 3,432 / 3,464 | 0 (1.33x–84,893x) | **74** fails in `fp32` (0.04x min) | **0** (1.50x / 162.1x), **0** (2.04x / 2.88x), **0** (2.00x / 3.43x) |
+| BatchNorm Bwd (`fp32`/`fp16`/`bf16`) | 22,116 / 3,588 / 3,576 | 0 (3.65x–13,100x) | 0 (1.88x–229.8x) | **0** (4.04x / 72.6x), **0** (2.57x / 11.0x), **0** (2.01x / 3.00x) |
+| LayerNorm Fwd (`fp32`/`fp16`/`bf16`) | 7,848 / 2,752 / 2,760 | 0 (1.54x–1,132x) | 0 (2.59x–102.1x) | **0** (1.57x / 17.8x), **0** (2.03x / 2.29x), **0** (2.00x / 2.25x) |
+| LayerNorm Bwd (`fp32`/`fp16`/`bf16`) | 7,734 / 3,482 / 3,478 | **296** fails in `fp32` (0.12x min) | — | **0** (3.40x / 9.72x), **0** (2.06x / 2.73x), **0** (2.00x / 2.36x) |
+| RMSNorm Fwd (`fp32`/`fp16`/`bf16`) | 23,072 / 4,160 / 4,208 | 0 (2.50x–60,416x) | 0 (2.04x–77.1x) | **0** (3.63x / 28.3x), **0** (2.08x / 3.21x), **0** (2.11x / 3.32x) |
+| RMSNorm Bwd (`fp32`/`fp16`/`bf16`) | 10,126 / 944 / 888 | 0 (8.24x–29,242x) | — | **0** (2.02x / 7.67x), **0** (2.12x / 2.49x), **0** (exact) |
+| SDPA Fwd (`fp32`/`bf16`) | 126 / 1,206 | 0 (27.8x / 62.5x), 0 (3.84x / 6.41x) | 0 (exact), 0 (3.15x / 5.25x) | **0** (3.61x / 7.35x), **0** (1.41x / 3.17x) |
+| SDPA Bwd (`fp16`/`bf16`) | 1,116 / 11,286 | 0 (10.3x / 87.1x), **51** fails in `bf16` (0.79x min) | — | **0** (1.47x / 4.20x), **0** (1.01x / 5.74x) |
+
+Known blind spots follow directly from the allowance sizes: engines with nonzero `lambda`
+(`hipkernel:LayernormFwd` float `lambda = 4.5`, `ASM_SDPA_ENGINE` forward bf16 `lambda = 1.0`,
+backward half `lambda = 4.5` and bf16 `lambda = 7.5`) cannot detect single-element ULP bugs
+smaller than their own documented intermediate-rounding allowance, while structural defects
+(missing reduction terms, wrong masks/scales, wrong signs, io-type accumulation on conforming
+engines) remain detected at near-100% rates.
