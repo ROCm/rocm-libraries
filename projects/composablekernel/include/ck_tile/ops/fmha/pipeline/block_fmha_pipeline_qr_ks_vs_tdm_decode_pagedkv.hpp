@@ -95,6 +95,7 @@ struct BlockFmhaPipelineQRKSVSTdmDecodePagedKV
     // unpadded: the pipeline bounds its own reads of a page.
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
+    static constexpr bool kReadsVectorizedKVPages      = true;
     // Q and K tiles span the whole head dim
     static constexpr bool kQLoadOnce = true;
     static constexpr bool kKLoadOnce = true;

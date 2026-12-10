@@ -93,6 +93,8 @@ function(add_gtest_fwd test_group)
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
         if(GPU_TARGETS MATCHES "gfx125")
+            set_source_files_properties(test_fmha_fwd_qscale.cpp PROPERTIES LANGUAGE HIP)
+            target_sources(${name} PRIVATE test_fmha_fwd_qscale.cpp)
             if(type MATCHES "^(fp8|fp8bf16|mxfp8|mxfp8bf16)$")
                 target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_LSE)
                 if(NOT sources MATCHES "_${type}_[^;]*_bias_")
@@ -237,6 +239,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         test_qr_tdm_sched_config.cpp)
     add_qr_tdm_sched_gtest(test_ck_tile_fmha_qr_tdm_sched_schedule
         test_qr_tdm_sched_schedule.cpp)
+    add_qr_tdm_sched_gtest(test_ck_tile_fmha_fwd_pipeline_markers
+        test_fmha_fwd_pipeline_markers.cpp)
 
     add_test(NAME test_ck_tile_fmha_qr_tdm_sched_read_first
         COMMAND ${Python3_EXECUTABLE}

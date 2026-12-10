@@ -15,7 +15,6 @@
 #include <array>
 #include <cstring>
 #include <string>
-#include <string_view>
 #include <type_traits>
 
 // S[seqlen_q, seqlen_k] = Q[seqlen_q, hdim_q] @ K[seqlen_k, hdim_q]
@@ -87,9 +86,7 @@ struct FmhaFwdSplitKVKernel
     using FmhaMask         = ck_tile::remove_cvref_t<typename FmhaPipeline::FmhaMask>;
     static constexpr bool kHasMask = FmhaMask::IsMasking;
 
-    // Markers are described in fmha_fwd_kernel_path_markers.hpp. Unlike
-    // fmha_fwd_kernel.hpp there is no name-based fallback: a pipeline that
-    // wants these paths must declare them.
+    // Opt-in markers, described in fmha_fwd_kernel_path_markers.hpp.
     static constexpr bool kUsesUntransposedVKernelPath =
         detail::uses_untransposed_v_kernel_path_v<FmhaPipeline>;
     static constexpr bool kUsesTdmAffineDramPath =
@@ -113,9 +110,10 @@ struct FmhaFwdSplitKVKernel
                       (kIsPagedKV && !kIsGroupMode && !kHasSink && kUsesTdmAffineDramPath),
                   "vectorized paged kv: batch mode TDM pipelines, without sink");
     // the other TDM pipelines do not read the vectorized pages
-    static_assert(!kIsVectorizedLayout ||
-                      std::string_view{FmhaPipeline::name} == "qr_tdm_decode_pagedkv",
-                  "vectorized paged kv: qr_tdm_decode_pagedkv only");
+    static_assert(
+        !kIsVectorizedLayout ||
+            detail::pipeline_marker_v<detail::reads_vectorized_kv_pages_marker, FmhaPipeline>,
+        "vectorized paged kv: qr_tdm_decode_pagedkv only");
 
     // see FmhaFwdKernel::kKVCoherence. The vectorized paged (decode) instances take the hint for
     // every data type: a workgroup holds all q heads of its kv head and reads each K / V page once.

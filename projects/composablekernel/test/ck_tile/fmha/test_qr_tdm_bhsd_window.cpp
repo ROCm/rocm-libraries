@@ -63,7 +63,7 @@ struct WindowKernel
                                                              Lse,
                                                              false,
                                                              ck_tile::BlockAttentionQuantScaleEnum::NO_SCALE,
-                                           Scheduled && D == 64 ? 3 : -1,
+                                           Scheduled ? (D == 64 ? 3 : 1) : -1,
                                                              false,
                                                              false>;
     using Problem =
