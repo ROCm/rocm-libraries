@@ -133,6 +133,12 @@
 #         stem probe N1 16x16 C8 K64 4x4 stride 4 (X * C = 32): the
 #         register-prefetch regt loop, bf16 on the default loader, and a W
 #         padded problem, which both engines must reject.
+#   125-129 -- RDNA3 (gfx11-generic: scalar f32 global atomic, no packed
+#         16-bit one) on the same WMMA base (see _REGT_CFGS): reg_transpose,
+#         reg_transpose with regt_prefetch mode 3 (the gfx11 LDS-only barrier)
+#         and regt_addr_step, two-stage split-K over the register-transpose
+#         loader (fp16 dW) and over the default loader (bf16), and the
+#         atomic split-K into dW, which both engines must reject.
 #   (Grouped wgrad reaches the C++ engine only through stream-K. The
 #    async loop's copy carries no element type, only its zero-fill does. The stream-K
 #    partition and CTA pool are kernargs, so no case varies them. async_dma is
@@ -148,7 +154,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-124, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-129, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -322,6 +328,24 @@ _REGT_CFGS = {
         ),
         "gfx1201",
     ),
+    125: (dict(reg_transpose=True), "gfx11-generic"),
+    126: (
+        dict(reg_transpose=True, regt_prefetch=3, regt_addr_step=True),
+        "gfx11-generic",
+    ),
+    127: (dict(reg_transpose=True, split_k=2, two_stage=True), "gfx11-generic"),
+    128: (
+        dict(
+            split_k=2,
+            two_stage=True,
+            dtype_a="bf16",
+            dtype_b="bf16",
+            dtype_d="bf16",
+        ),
+        "gfx11-generic",
+    ),
+    # rejected: no packed 16-bit atomic for split-K straight into dW
+    129: (dict(reg_transpose=True, split_k=2), "gfx11-generic"),
 }
 
 

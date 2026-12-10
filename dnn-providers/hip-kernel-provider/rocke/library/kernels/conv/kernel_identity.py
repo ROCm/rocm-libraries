@@ -150,6 +150,7 @@ class KernelIdentity:
     # loops share this field): the register-prefetch K loop mode.
     #   fwd:   0 = off, 1 = single LDS buffer.
     #   wgrad: 0 = off, 3 = register-prefetch (modes 1 / 2 / 4 are not built).
+    #   dgrad: 0 = off, 3 = the register-prefetch tap-outer loop (gfx11 RDNA).
     # Left out of the hash at 0.
     regt_prefetch: int = 0
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction

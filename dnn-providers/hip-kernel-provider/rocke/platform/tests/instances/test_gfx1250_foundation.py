@@ -65,24 +65,26 @@ class TestGfx1250Arch(unittest.TestCase):
             async_lds_max_dwords=0,
         )
         cdna_async = dict(none, has_async_lds=True, has_async_global_lds=True)
+        # RDNA3: the scalar f32 atomic of the WMMA two-stage split-K wgrad, no
+        # packed 16-bit atomic. gfx12 RDNA: the float global atomics of the
+        # WMMA split-K wgrad (scalar f32 included).
+        rdna3 = dict(none, has_global_f32_atomic_add=True)
+        rdna4 = dict(rdna3, has_global_float_atomic_add=True)
         expected = {
             "gfx908": MemoryCapabilities(**none),
-            "gfx11-generic": MemoryCapabilities(**none),
-            "gfx1100": MemoryCapabilities(**none),
-            "gfx1101": MemoryCapabilities(**none),
-            "gfx1102": MemoryCapabilities(**none),
-            "gfx1103": MemoryCapabilities(**none),
-            "gfx1150": MemoryCapabilities(**none),
-            "gfx1151": MemoryCapabilities(**none),
-            "gfx1152": MemoryCapabilities(**none),
-            "gfx1153": MemoryCapabilities(**none),
-            "gfx1154": MemoryCapabilities(**none),
-            # gfx12 RDNA: the float global atomics of the WMMA split-K wgrad.
-            "gfx12-generic": MemoryCapabilities(
-                **none, has_global_float_atomic_add=True
-            ),
-            "gfx1200": MemoryCapabilities(**none, has_global_float_atomic_add=True),
-            "gfx1201": MemoryCapabilities(**none, has_global_float_atomic_add=True),
+            "gfx11-generic": MemoryCapabilities(**rdna3),
+            "gfx1100": MemoryCapabilities(**rdna3),
+            "gfx1101": MemoryCapabilities(**rdna3),
+            "gfx1102": MemoryCapabilities(**rdna3),
+            "gfx1103": MemoryCapabilities(**rdna3),
+            "gfx1150": MemoryCapabilities(**rdna3),
+            "gfx1151": MemoryCapabilities(**rdna3),
+            "gfx1152": MemoryCapabilities(**rdna3),
+            "gfx1153": MemoryCapabilities(**rdna3),
+            "gfx1154": MemoryCapabilities(**rdna3),
+            "gfx12-generic": MemoryCapabilities(**rdna4),
+            "gfx1200": MemoryCapabilities(**rdna4),
+            "gfx1201": MemoryCapabilities(**rdna4),
             "gfx1250": MemoryCapabilities(
                 **dict(none, has_async_global_lds=True, has_tdm=True),
                 has_scalar_data_prefetch=True,
@@ -90,6 +92,7 @@ class TestGfx1250Arch(unittest.TestCase):
                 has_cluster_launch=True,
                 has_multicast_load=True,
                 has_global_float_atomic_add=True,
+                has_global_f32_atomic_add=True,
             ),
             "gfx90a": MemoryCapabilities(**none),
             "gfx942": MemoryCapabilities(**dict(cdna_async, async_lds_max_dwords=1)),

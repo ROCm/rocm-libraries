@@ -712,8 +712,9 @@ def _resolve_wgrad(
         atomic_why = "the default epilogue emits no packed 16-bit atomic"
     atomic_ok = atomic_why == "ok"
     # Deliberately unmerged: the workspace is R copies of the true dW. WMMA
-    # arches without float global atomics have no two-stage path, so no
-    # workspace at all.
+    # arches without the scalar f32 global atomic have no two-stage path, so no
+    # workspace at all; RDNA3 has that atomic but not the packed 16-bit one, so
+    # the workspace is its only split-K reduction.
     ws_ok = (
         wgrad_two_stage_available(arch)
         and wgrad_workspace_nbytes(p, ws_replicas) <= MAX_WGRAD_WS_BYTES

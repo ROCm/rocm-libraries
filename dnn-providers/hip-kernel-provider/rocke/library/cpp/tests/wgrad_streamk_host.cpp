@@ -498,6 +498,11 @@ void check_wmma_split_k_validator()
                  "WMMA split_k atomic is enabled only on arches with validated float global "
                  "atomics (has_global_float_atomic_add; got gfx1151)")
           == 0);
+    /* Two-stage needs only the scalar f32 atomic (has_global_f32_atomic_add),
+     * which RDNA3 has without the packed 16-bit forms. */
+    s.two_stage = true;
+    CHECK(valid(s, "gfx1151"));
+    CHECK(valid(s, "gfx11-generic"));
 
     /* C=3, 3x3: wg_N = 27, an odd dW row. */
     rocke_conv_problem_t odd = rocke_conv_problem_default(2, 12, 12, 3, 96, 3, 3);

@@ -71,7 +71,9 @@ rejects rather than ignores:
 - The stride-1 knobs off their path: `tap_outer_k` and `dy_halo` outside the
   rules of their sections below.
 - `reg_transpose` / `regt_addr_step` outside the rules of their section below
-  (WMMA only, 16-bit B, synchronous loaders).
+  (WMMA only, 16-bit B, synchronous loaders), and `regt_prefetch` outside its
+  own (mode 3 only, with `reg_transpose` and `tap_outer_k`, not with
+  `dy_halo`, gfx11 RDNA only).
 
 A non-default `lds_k_pad` is tagged `kp<pad>` in the kernel name: it changes
 the `A` tile layout, so it must not share the default build's name.
@@ -431,6 +433,25 @@ validator reasons, builder) and in the `rocke_library_engine` dgrad binding
 (`conv_dgrad_lower_llvm`, `conv_dgrad_is_valid_spec`,
 `conv_dgrad_kernel_name`).
 
+## Register-prefetch tap-outer loop (`regt_prefetch`, RDNA3)
+
+`regt_prefetch=3` (`reg_transpose` and `tap_outer_k` only) is the
+register-prefetch form of the tap-outer K loop, the dgrad counterpart of the
+wgrad knob of the same name. The (tap, chunk) nest becomes one loop over the
+`Y*X*kd/tile_k` K tiles in the nest's order; the tap `(y, x)` and the chunk
+are carried and advanced with wraps (no per-tile division). Each step issues
+the next tile's `dY` and `W` global reads into registers (the `B` reads of a
+partially loading tile in their own branch, `guard`), runs the current tile's
+MMAs out of LDS, then stores the prefetched tile between two LDS-only barriers
+(`rocke.helpers.asm.lds_barrier_keep_vmem`), so the global latency hides behind
+the MMAs. The step past the last tile reads zero (masked to the out-of-range
+sentinel). Dilated binaries scale the tap by the `dH` / `dW` kernargs as the
+plain loop does. Mode 3 is the only mode (0 is off). Rejected without
+`reg_transpose` or `tap_outer_k`, with `dy_halo`, and off the gfx11 RDNA
+targets (`_DGRAD_REGT_PREFETCH_TARGET_FAMILIES`). Name tag `_rtp3`; identity
+field `regt_prefetch` (label tag `rtp3`). Mirrored in the C++ engine (spec
+field, kernel-name flag, validator reasons, builder, binding).
+
 ## RDNA4 AOT rows
 
 On gfx1200, gfx1201 and gfx12-generic (WMMA 16x16x16, wave32) the AOT grid
@@ -450,6 +471,16 @@ Of these rows only the kernels listed in `CACHE_DGRAD_RDNA4_KERNELS`
 (`../conv/rdna4_dgrad_kernels.py`) are built: the kernels that won, or were
 finalists for, a row of the RDNA4 dgrad benchmark corpus. Every other arch
 keeps its grid.
+
+## RDNA3 AOT rows
+
+On gfx11-generic (one binary for gfx1100 / gfx1101 / gfx1102 / gfx1151) the
+same rows are walked, plus the `regt_prefetch=3` twin of every
+register-transpose tap-outer row, and the register-transpose tap-outer and
+dilated tap-outer rows are walked on every tile. Only the kernels listed in
+`CACHE_DGRAD_RDNA3_KERNELS` (`../conv/rdna3_dgrad_kernels.py`, keyed by
+`_dgrad_rdna3_key`) are built: the kernels that won, or were finalists for, a
+row of the gfx1100 dgrad benchmark corpus.
 
 ## XCD-contiguous tile order (`xcd_tile_order`)
 

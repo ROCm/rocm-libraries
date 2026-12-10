@@ -1266,12 +1266,26 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
     if(sk > 1)
     {
         /* The two-stage scratch-atomic epilogue decodes the C fragment through
-         * ctx->atom on MFMA and through op.dst_layout() on WMMA, so every wave32 and
-         * wave64 target has it (Python wgrad_two_stage_available). */
-        /* WMMA split-K is enabled for every dW dtype where the arch catalog marks
-         * the float global atomics as run on a device. Mirrors Python
-         * wgrad_wmma_split_k_available. */
-        if(is_wmma_family && !target->memory.has_global_float_atomic_add)
+         * ctx->atom on MFMA and through op.dst_layout() on WMMA. Its scratch adds
+         * are scalar f32 global atomics, so a wave32 target needs only that
+         * atomic's catalog flag (Python wgrad_two_stage_available). */
+        const bool two_stage_split = s->two_stage;
+        if(two_stage_split && is_wmma_family && !target->memory.has_global_f32_atomic_add)
+        {
+            if(reason && reason_cap)
+                snprintf(reason,
+                         reason_cap,
+                         "two-stage wgrad on WMMA needs a validated scalar f32 global atomic "
+                         "(has_global_f32_atomic_add; got %s): the scratch epilogue adds f32 "
+                         "partials atomically",
+                         arch);
+            return false;
+        }
+        /* WMMA split-K straight into dW is enabled for every dW dtype where the
+         * arch catalog marks the float global atomics as run on a device. Mirrors
+         * Python wgrad_wmma_split_k_available; the two-stage reduction is gated
+         * above on the scalar f32 atomic alone. */
+        if(!two_stage_split && is_wmma_family && !target->memory.has_global_float_atomic_add)
         {
             if(reason && reason_cap)
                 snprintf(reason,
@@ -1641,14 +1655,18 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
     if(wgrad_reg_transpose_conflict(s, reason, reason_cap))
         return false;
     /* The register-prefetch loop (and the LDS-only barrier of mode 3) is
-     * written for gfx12 RDNA. Mirrors Python _REGT_PREFETCH_TARGET_FAMILIES. */
+     * written for gfx11 and gfx12 RDNA. Mirrors Python
+     * _REGT_PREFETCH_TARGET_FAMILIES. */
     if(s->regt_prefetch
-       && (target->target_family == NULL || strcmp(target->target_family, "gfx12_rdna") != 0))
+       && (target->target_family == NULL
+           || (strcmp(target->target_family, "gfx12_rdna") != 0
+               && strcmp(target->target_family, "gfx11_rdna") != 0)))
     {
         if(reason && reason_cap)
             snprintf(reason,
                      reason_cap,
-                     "regt_prefetch is enabled only on ('gfx12_rdna',) targets; got %s (%s)",
+                     "regt_prefetch is enabled only on ('gfx12_rdna', 'gfx11_rdna') targets; "
+                     "got %s (%s)",
                      arch,
                      target->target_family ? target->target_family : "");
         return false;

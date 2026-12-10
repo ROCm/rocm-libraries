@@ -103,6 +103,10 @@
  *  122-124 x_run on the stem probe N1 16x16 C8 K64 4x4 stride 4: the
  *         regt_prefetch mode-3 loop, bf16 on the default loader, and a W
  *         padded problem (rejected). Must match the Python _REGT_CFGS.
+ *  125-129 RDNA3 (gfx11-generic) on the same base: reg_transpose, with
+ *         regt_prefetch mode 3 and regt_addr_step, two-stage split-K over the
+ *         register-transpose loader and (bf16) over the default loader, and
+ *         the atomic split-K (rejected). Must match the Python _REGT_CFGS.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -424,6 +428,33 @@ static int make_regt_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
             spec->problem = rocke_conv_problem_make(1, 16, 16, 8, 64, 4, 4, 4, 4, 1, 1, 1, 1);
         }
         break;
+    case 125:
+        *arch = "gfx11-generic";
+        break;
+    case 126:
+        spec->regt_prefetch = 3;
+        spec->regt_addr_step = true;
+        *arch = "gfx11-generic";
+        break;
+    case 127:
+        spec->split_k = 2;
+        spec->two_stage = true;
+        *arch = "gfx11-generic";
+        break;
+    case 128:
+        spec->reg_transpose = false;
+        spec->split_k = 2;
+        spec->two_stage = true;
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        *arch = "gfx11-generic";
+        break;
+    case 129:
+        /* rejected: no packed 16-bit atomic for split-K straight into dW */
+        spec->split_k = 2;
+        *arch = "gfx11-generic";
+        break;
     default:
         return -1;
     }
@@ -434,7 +465,7 @@ static int make_regt_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, c
  * On success sets *spec and *arch. */
 static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const char** arch)
 {
-    if(idx >= 109 && idx <= 124)
+    if(idx >= 109 && idx <= 129)
         return make_regt_cfg(idx, spec, arch);
     if(idx >= 73 && idx <= 88)
         return make_cfg_tf32(idx, spec, arch);

@@ -138,6 +138,8 @@ static void check_facts_of(const char* gfx, const char* generic)
                       && m.has_global_prefetch == gm.has_global_prefetch
                       && m.has_cluster_launch == gm.has_cluster_launch
                       && m.has_multicast_load == gm.has_multicast_load
+                      && m.has_global_float_atomic_add == gm.has_global_float_atomic_add
+                      && m.has_global_f32_atomic_add == gm.has_global_f32_atomic_add
                       && t->limits.max_threads_per_block == g->limits.max_threads_per_block
                       && t->limits.vgprs == g->limits.vgprs && t->limits.agprs == g->limits.agprs
                       && t->limits.sgprs == g->limits.sgprs;

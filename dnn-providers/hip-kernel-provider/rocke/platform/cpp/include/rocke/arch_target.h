@@ -251,6 +251,10 @@ typedef struct rocke_memory_caps
      * epilogue; MFMA targets do not consult it. Mirrors
      * MemoryCapabilities.has_global_float_atomic_add. */
     bool has_global_float_atomic_add;
+    /* Scalar f32 global_atomic_add alone (no packed 16-bit forms). Gates the
+     * WMMA two-stage (f32 workspace) split-K wgrad; MFMA targets do not
+     * consult it. Mirrors MemoryCapabilities.has_global_f32_atomic_add. */
+    bool has_global_f32_atomic_add;
 } rocke_memory_caps_t;
 
 typedef struct rocke_resource_limits

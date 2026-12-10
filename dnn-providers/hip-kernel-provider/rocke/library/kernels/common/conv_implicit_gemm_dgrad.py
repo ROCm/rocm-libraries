@@ -63,6 +63,7 @@ from rocke.core.ir import (
     Type,
     Value,
 )
+from rocke.helpers.asm import lds_barrier_keep_vmem
 from rocke.helpers.atoms import MfmaAtom, mfma_atom
 from rocke.helpers.epilogues import CShuffleEpilogue, DirectEpilogue
 from rocke.helpers.geometry import WarpGrid
@@ -767,6 +768,21 @@ class DgradConvSpec:
     # Default False: byte-identical when off.
     regt_addr_step: bool = False
 
+    # Register-prefetch form of the tap-outer K loop (reg_transpose and
+    # tap_outer_k only; tag "rtp<mode>", WgradConvSpec.regt_prefetch's
+    # counterpart). The (tap, chunk) nest becomes one loop over the Y*X*kd /
+    # tile_k K tiles in the same order: each step issues the NEXT tile's dY
+    # and W global reads into registers, runs the current tile's MMAs out of
+    # LDS, then stores the prefetched tile between two LDS-only barriers
+    # (rocke.helpers.asm.lds_barrier_keep_vmem), so the global latency hides
+    # behind the MMAs. The tap and the chunk are carried and advanced with
+    # wraps; the step past the last tile reads zero.
+    #   0 -- off; 3 -- the loop above (the only mode; the number matches the
+    #   wgrad mode with the same barriers and pinned, guarded reads).
+    # gfx11 RDNA only (_DGRAD_REGT_PREFETCH_TARGET_FAMILIES).
+    # Default 0: byte-identical when off.
+    regt_prefetch: int = 0
+
     vector_size_a: Optional[int] = None
     vector_size_b: Optional[int] = None
     vector_size_c: Optional[int] = None
@@ -1129,6 +1145,7 @@ class DgradConvSpec:
                 # A different B load/store body; only tagged when set.
                 "regt": self.reg_transpose,
                 "ras": self.regt_addr_step,
+                f"rtp{self.regt_prefetch}": self.regt_prefetch > 0,
                 f"spk{self.split_k}": self.split_k > 1,
                 "spkauto": self.split_k == -1,
                 # A different K-loop body; only tagged when set.
@@ -1392,6 +1409,13 @@ def dgrad_reg_transpose_vec_b(spec: "DgradConvSpec") -> Tuple[int, str]:
     return v, ""
 
 
+# DgradConvSpec.regt_prefetch modes that are built (see the field), and the
+# target families its loop has been measured on (its LDS-only barriers are
+# written for them).
+_DGRAD_REGT_PREFETCH_MODES = (0, 3)
+_DGRAD_REGT_PREFETCH_TARGET_FAMILIES = ("gfx11_rdna",)
+
+
 def _reg_transpose_conflict(spec: "DgradConvSpec") -> str:
     """Why ``spec.reg_transpose`` cannot be honoured, or ``""`` if it can.
 
@@ -1400,6 +1424,22 @@ def _reg_transpose_conflict(spec: "DgradConvSpec") -> str:
     """
     if spec.regt_addr_step and not spec.reg_transpose:
         return "regt_addr_step applies to the reg_transpose path only"
+    if spec.regt_prefetch not in _DGRAD_REGT_PREFETCH_MODES:
+        return (
+            f"regt_prefetch must be one of {_DGRAD_REGT_PREFETCH_MODES} "
+            f"(got {spec.regt_prefetch})"
+        )
+    if spec.regt_prefetch and not spec.reg_transpose:
+        return "regt_prefetch is the reg_transpose K loop; set reg_transpose=True"
+    if spec.regt_prefetch and not spec.tap_outer_k:
+        return (
+            "regt_prefetch on dgrad is the register-prefetch form of the "
+            "tap-outer K loop; set tap_outer_k=True"
+        )
+    if spec.regt_prefetch and spec.dy_halo:
+        return (
+            "regt_prefetch is not supported with dy_halo (the halo K loop is its own)"
+        )
     if not spec.reg_transpose:
         return ""
     if spec.data.dtype_b not in ("bf16", "fp16"):
@@ -1918,6 +1958,15 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _regt_why = _reg_transpose_conflict(spec)
     if _regt_why:
         return False, _regt_why
+    if (
+        spec.regt_prefetch
+        and target.target_family not in _DGRAD_REGT_PREFETCH_TARGET_FAMILIES
+    ):
+        return False, (
+            f"regt_prefetch on dgrad is enabled only on "
+            f"{_DGRAD_REGT_PREFETCH_TARGET_FAMILIES} targets; got {arch} "
+            f"({target.target_family})"
+        )
     _tapk_why = _tap_outer_k_conflict(spec)
     if _tapk_why:
         return False, _tapk_why
@@ -3412,6 +3461,11 @@ def _build_tilde_dgrad(
         else:
             w_tap_fn = w_tap
 
+        if spec.regt_prefetch:
+            return _emit_tap_outer_prefetch_loop(
+                dy_tap, w_tap_fn, tap_cap, c_kd, c_cs, c_yxc, tap_dilated
+            )
+
         tap_for = b.scf_for_iter(c0, c_taps, c1, accs, iv_name="tap")
         with tap_for as (tap, tap_vars):
             ydot = b.div(tap, c_X)
@@ -3448,6 +3502,99 @@ def _build_tilde_dgrad(
                 b.scf_yield(*new_accs)
             b.scf_yield(*chunk_for.results)
         return list(tap_for.results)
+
+    def _emit_tap_outer_prefetch_loop(
+        dy_tap, w_tap_fn, tap_cap, c_kd, c_cs, c_yxc, tap_dilated
+    ) -> list[Value]:
+        """``tap_outer_k`` with ``regt_prefetch`` (mode 3): the (tap, chunk)
+        nest flattened to one loop over the Y*X*kd/tile_k K tiles, in the
+        nest's order. Each step issues the NEXT tile's dY and W global reads
+        into registers, runs the current tile's MMAs out of LDS, then stores
+        the prefetched tile between LDS-only barriers (which do not drain the
+        prefetch). The tap (y, x) and the chunk kb are carried and advanced
+        with wraps (no per-tile division); the tile after the last one reads
+        zero (masked to the out-of-range sentinel).
+        """
+        c1 = b.const_i32(1)
+
+        def _set_tile(yd: Value, xd: Value, kb0: Value) -> None:
+            ydot, xdot = yd, xd
+            if tap_dilated:
+                ydot = b.mul(ydot, params["p_dH"])
+                xdot = b.mul(xdot, params["p_dW"])
+            tap_cap["dh"] = b.sub(params["p_pH"], ydot)
+            tap_cap["dw"] = b.sub(params["p_pW"], xdot)
+            tap_cap["dy_tap"] = b.mul(
+                b.add(b.mul(tap_cap["dh"], c_Wo), tap_cap["dw"]), c_K
+            )
+            kb = b.add(kb0, k_out_group_base) if grouped else kb0
+            tap_cap["kb"] = kb
+            tap_cs = b.mul(b.add(b.mul(yd, c_X), xd), c_cs)
+            tap_cap["w_k"] = b.add(b.mul(kb, c_yxc), tap_cs)
+
+        def _masked(fn, tile_ok):
+            def desc(b_, row, col):
+                off, ok = fn(b_, row, col)
+                return off, (tile_ok if ok is None else b_.land(ok, tile_ok))
+
+            return desc
+
+        def _fetch(yd: Value, xd: Value, kb0: Value, tile_ok: Value):
+            _set_tile(yd, xd, kb0)
+            a_st = a_sync_loader.load_global(
+                b, tid=tid, descriptor=_masked(dy_tap, tile_ok), rsrc=dy_rsrc
+            )
+            # The reads of a partially loading B tile are branched
+            # (RegTransposeTileLoader guard) so they are not sunk behind the
+            # MMAs into the store's branch.
+            b_st = b_sync_loader.load_global(
+                b,
+                tid=tid,
+                descriptor=_masked(w_tap_fn, tile_ok),
+                rsrc=w_rsrc,
+                guard=b_sync_loader.guard_applies,
+            )
+            return a_st, b_st
+
+        def _store(staged) -> None:
+            a_sync_loader.store_lds(b, smem_dst=A_smem, staged=staged[0])
+            b_sync_loader.store_lds(b, smem_dst=B_smem, staged=staged[1])
+
+        def _next(yd: Value, xd: Value, kb0: Value):
+            nkb = b.add(kb0, c_block_k)
+            wrap_k = b.cmp_ge(nkb, c_kd)
+            nkb = b.select(wrap_k, c0, nkb)
+            nx = b.add(xd, b.select(wrap_k, c1, c0))
+            wrap_x = b.cmp_ge(nx, c_X)
+            nx = b.select(wrap_x, c0, nx)
+            ny = b.add(yd, b.select(wrap_x, c1, c0))
+            return ny, nx, nkb
+
+        n_acc = len(accs)
+        tile_iter = list(accs) + [("tap_y", c0), ("tap_x", c0), ("tap_kb", c0)]
+        _store(_fetch(c0, c0, c0, b.cmp_lt(c0, c_Y)))
+        b.sync()
+        tile_for = b.scf_for_iter(
+            c0,
+            b.mul(b.mul(c_Y, c_X), c_kd),
+            c_block_k,
+            tile_iter,
+            iv_name="k_tap",
+            elide_trailing_barrier=False,
+        )
+        with tile_for as (_k_tap, iter_vars):
+            nxt = _next(*iter_vars[n_acc:])
+            staged = _fetch(*nxt, b.cmp_lt(nxt[0], c_Y))
+            # The prefetch pinned ahead of the MMAs ...
+            b.sched_barrier(0)
+            new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
+            # ... and the transposes of the prefetched tile behind them.
+            b.sched_barrier(0)
+            lds_barrier_keep_vmem(b, arch)
+            _store(staged)
+            lds_barrier_keep_vmem(b, arch)
+            b.scf_yield(*new_accs, *nxt)
+        return list(tile_for.results)[:n_acc]
 
     def _emit_dy_halo_loop() -> list[Value]:
         """The ``dy_halo`` K loop. Returns the final accumulators.

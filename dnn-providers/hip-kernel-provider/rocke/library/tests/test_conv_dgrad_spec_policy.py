@@ -1115,13 +1115,13 @@ class TestWmmaStride1(unittest.TestCase):
         for j in valid[:: max(1, len(valid) // 8)]:
             self.assertEqual(ks.job_for_identity(j.identity).identity, j.identity)
 
-    def test_no_wmma_tap_outer_off_rdna4(self):
-        # gfx1250 and gfx11-generic (wave32, not in CACHE_DGRAD_WMMA_S1_ARCHS)
-        # build no tap-outer or regt dgrad jobs.
+    def test_no_wmma_tap_outer_off_rdna(self):
+        # gfx1250 (wave32, not in CACHE_DGRAD_WMMA_S1_ARCHS) builds no
+        # tap-outer or regt dgrad jobs.
         from kernels.conv import aot_jobs as ks
         from rocke.core.arch import ArchTarget
 
-        for arch in ("gfx1250", "gfx11-generic"):
+        for arch in ("gfx1250",):
             t = ArchTarget.from_gfx(arch)
             jobs = ks._dgrad_jobs(
                 arch,

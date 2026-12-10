@@ -143,14 +143,13 @@ class TestDgradRegTransposeIdentity(unittest.TestCase):
         self.assertNotIn("regt", base.label())
         self.assertNotEqual(base.stable_hash(), ident.stable_hash())
 
-    def test_grid_is_rdna4_only(self):
+    def test_grid_is_rdna_only(self):
         from kernels.conv.aot_jobs import _dgrad_jobs, _geometry_list
         from rocke.core.arch import ArchTarget
 
         for arch, want in (
             ("gfx1201", True),
             ("gfx12-generic", True),
-            ("gfx11-generic", False),
             ("gfx1250", False),
             ("gfx950", False),
         ):

@@ -162,12 +162,13 @@ class TestRegtPrefetch(unittest.TestCase):
         for kw in (dict(unroll_k=True), dict(register_prefetch=True)):
             with self.assertRaises(ValueError):
                 _wgrad(regt_prefetch=3, **kw).validate()
-        for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+        for arch in ("gfx1201", "gfx1200", "gfx12-generic", "gfx11-generic", "gfx1100"):
             self.assertEqual(
                 is_valid_wgrad_spec(_wgrad(regt_prefetch=3), arch), (True, "ok")
             )
-        # Measured (and its LDS-only barrier written) for gfx12 RDNA only.
-        for arch in ("gfx1250", "gfx11-generic"):
+        # Measured (and its LDS-only barrier written) for gfx11 / gfx12 RDNA
+        # only.
+        for arch in ("gfx1250",):
             ok, why = is_valid_wgrad_spec(_wgrad(regt_prefetch=3), arch)
             self.assertFalse(ok)
             self.assertIn("regt_prefetch", why)
@@ -422,13 +423,13 @@ class TestWgradRdna4Grid(unittest.TestCase):
         geos = _geometry_list(ArchTarget.from_gfx(arch), "fp16", "wgrad")
         return [g for g in geos if tuple(g[:6]) == geometry]
 
-    def test_regt_jobs_on_gfx12_rdna_only(self):
+    def test_regt_jobs_on_rdna_only(self):
         for arch, want in (
             ("gfx1201", True),
             ("gfx1200", True),
             ("gfx12-generic", True),
             ("gfx1250", False),
-            ("gfx11-generic", False),
+            ("gfx11-generic", True),
             ("gfx950", False),
         ):
             with self.subTest(arch=arch):

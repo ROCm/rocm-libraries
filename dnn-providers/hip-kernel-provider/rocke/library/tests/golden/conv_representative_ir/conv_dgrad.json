@@ -3,6 +3,22 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_d2_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 39888,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_d2_regt_rtp3_tapk_N1H10W10C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "622ff0b11dcee1e0f5578004c8e978b5f337eb370b3894ccb46210b699256f45",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 39323,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_regt_rtp3_tapk_N1H8W8C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "ed5b24fe0bfd35c3c8971d4718c708e1135155828379690e338762dab0fda7e8",
+          "status": "ok"
+        },
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
           "bytes": 48574,
@@ -168,6 +184,22 @@
     },
     "llvm22": {
       "cases": {
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_d2_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 40027,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_d2_regt_rtp3_tapk_N1H10W10C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "6d2181a46ee8d9084c46c5ca3e28e718d106dbb9d36889d392427b6199276bf5",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 39462,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_regt_rtp3_tapk_N1H8W8C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "e7e3b13eb6fbd905e7581477628b77d91fbd7ef9e0c43caf6db31f910b318053",
+          "status": "ok"
+        },
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
           "bytes": 48713,
@@ -333,6 +365,22 @@
     },
     "llvm23": {
       "cases": {
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_d2_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 40091,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_d2_regt_rtp3_tapk_N1H10W10C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "582e83bfa6b1e7d500de94e23e631aaeb5a981feca960cde07305dce0f534f1a",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 39526,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_regt_rtp3_tapk_N1H8W8C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "8a090efc0ab170f3063b2a5d69f32e149feaceb10bcb9785e5b6086bd162a628",
+          "status": "ok"
+        },
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
           "bytes": 48777,
@@ -498,6 +546,22 @@
     },
     "llvm24": {
       "cases": {
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_d2_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 40091,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_d2_regt_rtp3_tapk_N1H10W10C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "582e83bfa6b1e7d500de94e23e631aaeb5a981feca960cde07305dce0f534f1a",
+          "status": "ok"
+        },
+        "conv_dgrad/gfx11-generic/n1h8c64k64r3_g4_regt_rtp3_tapk": {
+          "arch": "gfx11-generic",
+          "bytes": 39526,
+          "family": "conv_dgrad",
+          "kernel_name": "irhash_dgrad_gfx11_g4_regt_rtp3_tapk_N1H8W8C64_K64Y3X3G4_t32x16x16_w2x1_a16x16x16_mem_cshuffle_regt_rtp3_tapk",
+          "sha256": "8a090efc0ab170f3063b2a5d69f32e149feaceb10bcb9785e5b6086bd162a628",
+          "status": "ok"
+        },
         "conv_dgrad/gfx1151/n1h8c16k32r3_s1": {
           "arch": "gfx1151",
           "bytes": 48777,

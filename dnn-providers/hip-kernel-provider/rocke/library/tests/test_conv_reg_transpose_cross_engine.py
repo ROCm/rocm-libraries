@@ -315,5 +315,38 @@ class TestXRunCrossEngine(_CrossEngine):
         )
 
 
+class TestRdna3WgradCrossEngine(_CrossEngine):
+    """gfx11 RDNA: register transpose with mode 3 (the gfx11 LDS-only
+    barrier) and two-stage split-K on the scalar f32 atomic."""
+
+    def test_identical_ir(self):
+        from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+
+        bf16 = ConvDataSpec(dtype_a="bf16", dtype_b="bf16", dtype_d="bf16")
+        self.assert_same(
+            (
+                dict(),
+                dict(regt_prefetch=3),
+                dict(regt_prefetch=3, regt_addr_step=True, data=bf16),
+                dict(split_k=2, two_stage=True, regt_prefetch=3),
+                dict(split_k=2, two_stage=True, reg_transpose=False, data=bf16),
+            ),
+            arch="gfx11-generic",
+        )
+
+    def test_rejected_alike(self):
+        self.assert_rejected_alike(
+            (
+                # No packed 16-bit atomic: split-K straight into dW is refused.
+                dict(split_k=2),
+                dict(split_k=2, reg_transpose=False),
+                dict(split_k=2, wmma_atomic_pair=True),
+            ),
+            arch="gfx11-generic",
+        )
+        # gfx1250 still refuses mode 3.
+        self.assert_rejected_alike((dict(regt_prefetch=3),), arch="gfx1250")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

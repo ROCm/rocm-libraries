@@ -40,6 +40,7 @@ Four epilogue paths are supported, selected automatically based on `spec.epilogu
 | Split-K direct atomic | `epilogue="default"`, `split_k > 1`, `dtype_d="fp32"` | `global_atomic_add` per MFMA-lane directly from accumulators |
 | Split-K cshuffle atomic | `epilogue="cshuffle"`, `split_k > 1` | LDS scatter + `global_atomic_add` / `global_atomic_add_pk_bf16` / `global_atomic_add_pk_f16` from LDS |
 | Split-K WMMA atomic | wave32 with `memory.has_global_float_atomic_add` (gfx1250, gfx12 RDNA), `epilogue="default"`, `split_k > 1` | One atomic per WMMA accumulator element: scalar `global_atomic_add` (fp32), or a packed `<2 x dtype>` atomic with a zero partner (bf16/fp16) |
+| Two-stage (f32 workspace) | `two_stage=True`, `split_k > 1`; on wave32 `memory.has_global_f32_atomic_add` (gfx11 RDNA, gfx12 RDNA, gfx1250) | Stage 1 adds f32 partials into the workspace with scalar `global_atomic_add`; Stage 2 folds the replicas and casts into dW |
 
 On MFMA targets, `epilogue="cshuffle"` is **required** for bf16/fp16 output when
 `split_k > 1`. The direct-atomic path emits zero-filled packed atomics at the
@@ -49,12 +50,36 @@ atomics. On WMMA arches whose `ArchTarget` sets
 `memory.has_global_float_atomic_add` (gfx1250 and the gfx12 RDNA targets) the `default` split-K epilogue
 places each value in its half of the pair itself, and `cshuffle` pairs through
 LDS from the WMMA fragment; the two-stage path decodes the WMMA fragment
-through `op.dst_layout()`. Other wave32 arches keep `split_k=1` and have no
-two-stage path.
+through `op.dst_layout()`. The two-stage path needs only the scalar f32
+atomic (`memory.has_global_f32_atomic_add`), which the gfx11 RDNA targets
+have without the packed 16-bit forms: there two-stage is the only split-K
+reduction. A wave32 arch with neither flag keeps `split_k=1`.
 
 ---
 
 ## Changelog
+
+### RDNA3 (gfx11) implicit-GEMM wgrad
+
+- Two-stage split-K on RDNA3: `MemoryCapabilities.has_global_f32_atomic_add`
+  (C++ `rocke_memory_caps_t.has_global_f32_atomic_add`) marks the scalar f32
+  global atomic alone. It is set on `gfx11-generic` (and so gfx1100 / gfx1101
+  / gfx1102 / gfx1151), `gfx12-generic` and gfx1250. `wgrad_two_stage_available`
+  reads it on wave32, so the two-stage (f32 workspace) path is admitted on
+  RDNA3, which has no packed 16-bit global atomic; split-K straight into dW
+  stays gated on `has_global_float_atomic_add`. The split-K planner picks the
+  workspace there for a free reduction (no RDNA3 `WgradSplitPolicy`: the
+  CK formula sizes the degree).
+- `regt_prefetch` mode 3 on gfx11 RDNA: the LDS-only barrier helper has a
+  gfx11 form (`s_waitcnt lgkmcnt(0)` + `s_barrier` as inline asm), so
+  `_REGT_PREFETCH_TARGET_FAMILIES` lists `gfx11_rdna` too.
+- AOT grid (`kernels/conv/aot_jobs.py`, `CACHE_RDNA3_ARCHS` = gfx11-generic):
+  the register-transpose kernels (widths 2 / 4 / 8, `ras` and plain decode,
+  `rtp3`, split-K two-stage only; no `apr` or `xrun`), the tile_k 128 axis for
+  their geometries, and M-outer two-stage split-K kernels, each built only
+  where `kernels/conv/rdna3_wgrad_kernels.py` lists it (the kernels that won,
+  or were finalists for, a row of the gfx1100 wgrad benchmark corpus). Other
+  targets' grids are unchanged.
 
 ### Register-transpose operand loads on RDNA4 (`reg_transpose`)
 
@@ -70,7 +95,7 @@ tagged in the kernel name and `KernelIdentity`.
   explicit `vector_size_a` / `vector_size_b` is taken exactly). WMMA only;
   rejected with `lds_k_outer`, `async_dma`, `prefetch_addr`,
   `prefetch_global_regs` and non-16-bit A/B.
-- `regt_prefetch` (tag `rtp<N>`, gfx12 RDNA only): the register-prefetch K
+- `regt_prefetch` (tag `rtp<N>`, gfx11 and gfx12 RDNA): the register-prefetch K
   loop of the `reg_transpose` loaders. Each K step issues the next tile's
   global reads into registers, runs the current tile's MMAs out of LDS, then
   transposes and stores the prefetched tile. Mode 3 makes both in-loop barriers

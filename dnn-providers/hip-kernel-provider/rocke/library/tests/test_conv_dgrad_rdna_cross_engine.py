@@ -237,5 +237,44 @@ class TestDgradRegTransposeCrossEngine(_CrossEngine):
         )
 
 
+class TestDgradRdna3CrossEngine(_CrossEngine):
+    """gfx11 RDNA: the RDNA4 paths on gfx11-generic, and the register-prefetch
+    tap-outer loop (regt_prefetch, gfx11 only)."""
+
+    def test_identical_ir(self):
+        rtp = dict(reg_transpose=True, tap_outer_k=True, regt_prefetch=3)
+        self.assert_same(
+            (
+                dict(tap_outer_k=True, reg_transpose=True, regt_addr_step=True),
+                dict(tap_outer_k=True, dy_halo=2, halo_max_wo=16, tile_m=128),
+                dict(rtp, regt_addr_step=True),
+                dict(
+                    rtp,
+                    problem=_cp(
+                        Hi=14, Wi=14, C=128, K=128, groups=2, pH=2, pW=2, dH=2, dW=2
+                    ),
+                    data=_bf16(),
+                    epilogue="default",
+                ),
+                dict(rtp, vector_size_b=2, tile_m=128),
+                dict(rtp, arch="gfx1100"),
+            ),
+            arch="gfx11-generic",
+        )
+
+    def test_rejected_alike(self):
+        rtp = dict(reg_transpose=True, tap_outer_k=True, regt_prefetch=3)
+        self.assert_rejected_alike(
+            (
+                dict(rtp, arch="gfx1201"),
+                dict(reg_transpose=True, regt_prefetch=3),
+                dict(tap_outer_k=True, regt_prefetch=3),
+                dict(rtp, regt_prefetch=1),
+                dict(rtp, dy_halo=2, halo_max_wo=16, tile_m=128),
+            ),
+            arch="gfx11-generic",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
