@@ -155,11 +155,12 @@ class KernelIdentity:
     # dgrad only (DgradConvSpec.uniform_k_decode): the per-tile reduction
     # decode K loop. Left out of the hash while False, like prefetch_addr.
     uniform_k_decode: bool = False
-    # wgrad (WgradConvSpec.reg_transpose): the register-transpose operand
-    # load. Left out of the hash while False, like prefetch_addr.
+    # wgrad and dgrad (WgradConvSpec / DgradConvSpec.reg_transpose): the
+    # register-transpose operand load (dgrad: the B tile only). Left out of
+    # the hash while False, like prefetch_addr.
     reg_transpose: bool = False
-    # wgrad regt_addr_step: the stepped micro-tile address decode. Left out
-    # of the hash while False.
+    # wgrad and dgrad regt_addr_step: the stepped micro-tile address decode.
+    # Left out of the hash while False.
     regt_addr_step: bool = False
     # wgrad wmma_atomic_pair: the paired-lane WMMA split-K atomic epilogue.
     # Left out of the hash while False.

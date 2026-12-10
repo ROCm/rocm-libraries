@@ -1244,6 +1244,8 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
+    if 71 <= idx <= 89:
+        return _rdna4_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1391,6 +1393,105 @@ def _split_k_cshuffle_spec(idx: int):
     )
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"
+
+
+# The RDNA4 (gfx12 WMMA, wave32) dgrad paths: the WMMA cshuffle epilogues, the
+# tap-outer K loop and its dY halo mode on WMMA, the dilated tap-outer loop and
+# the register-transpose B load (reg_transpose, regt_addr_step). gfx1201 unless
+# noted; N=2 12x12 C=K=64 3x3 pad 1, 64x64x32 tile, 2x2 warps, 16x16x16 atom,
+# mem/cshuffle. Keep in lockstep with make_cfg_rdna4() in
+# conv_implicit_gemm_dgrad_emit.c.
+#   71: plain stride 1 (the WMMA cshuffle epilogue)
+#   72: plain stride 2 (the WMMA tilde cshuffle epilogue), bf16
+#   73: tap_outer_k
+#   74: tap_outer_k, groups=2, bf16, default epilogue
+#   75: tap_outer_k, dilation 2 (pad 2): the dilation read at run time
+#   76: tap_outer_k + dy_halo=2, halo_max_wo=16, 128-row tile
+#   77: tap_outer_k + dy_halo=1, halo_max_wo=160, Wi=150, bf16
+#   78: reg_transpose, stride 2
+#   79: reg_transpose + regt_addr_step, stride 2, bf16
+#   80: reg_transpose + regt_addr_step, stride 1, groups=2
+#   81: reg_transpose (width 4) + regt_addr_step, pointwise (no step predicate)
+#   82: reg_transpose + regt_addr_step + tap_outer_k
+#   83: reg_transpose + tap_outer_k + dy_halo=2, halo_max_wo=16, 128-row tile
+#   84: reg_transpose + uniform_k_decode
+#   85: gfx1200, reg_transpose + regt_addr_step, stride 2
+#   86: rejected: reg_transpose on gfx950 (MFMA keeps the LDS transpose)
+#   87: rejected: regt_addr_step without reg_transpose
+#   88: rejected: dy_halo on a dilated problem
+#   89: rejected: reg_transpose width 8 does not divide cpg=12
+def _rdna4_spec(idx: int):
+    from kernels.common._conv_implicit_gemm_common import ConvDataSpec
+
+    bf16 = ConvDataSpec("bf16", "bf16", "bf16")
+    arch = "gfx1201"
+    prob = {}
+    if idx == 71:
+        kw = {}
+    elif idx == 72:
+        prob, kw = dict(sH=2, sW=2), dict(data=bf16)
+    elif idx == 73:
+        kw = dict(tap_outer_k=True)
+    elif idx == 74:
+        prob = dict(C=128, K=128, groups=2)
+        kw = dict(tap_outer_k=True, data=bf16, epilogue="default")
+    elif idx == 75:
+        prob, kw = dict(Hi=14, Wi=14, pH=2, pW=2, dH=2, dW=2), dict(tap_outer_k=True)
+    elif idx == 76:
+        kw = dict(tap_outer_k=True, dy_halo=2, halo_max_wo=16, tile_m=128)
+    elif idx == 77:
+        prob = dict(Hi=4, Wi=150)
+        kw = dict(tap_outer_k=True, dy_halo=1, halo_max_wo=160, data=bf16)
+    elif idx == 78:
+        prob, kw = dict(sH=2, sW=2), dict(reg_transpose=True)
+    elif idx == 79:
+        prob = dict(sH=2, sW=2)
+        kw = dict(reg_transpose=True, regt_addr_step=True, data=bf16)
+    elif idx == 80:
+        prob = dict(C=128, K=128, groups=2)
+        kw = dict(reg_transpose=True, regt_addr_step=True)
+    elif idx == 81:
+        prob = dict(Y=1, X=1, pH=0, pW=0)
+        kw = dict(reg_transpose=True, regt_addr_step=True, vector_size_b=4)
+    elif idx == 82:
+        kw = dict(reg_transpose=True, regt_addr_step=True, tap_outer_k=True)
+    elif idx == 83:
+        kw = dict(
+            reg_transpose=True, tap_outer_k=True, dy_halo=2, halo_max_wo=16, tile_m=128
+        )
+    elif idx == 84:
+        kw = dict(reg_transpose=True, uniform_k_decode=True)
+    elif idx == 85:
+        arch = "gfx1200"
+        prob, kw = dict(sH=2, sW=2), dict(reg_transpose=True, regt_addr_step=True)
+    elif idx == 86:
+        arch = "gfx950"
+        kw = dict(reg_transpose=True, wave_size=64, warp_tile_m=32, warp_tile_n=32)
+    elif idx == 87:
+        kw = dict(regt_addr_step=True)
+    elif idx == 88:
+        prob = dict(Hi=14, Wi=14, pH=2, pW=2, dH=2, dW=2)
+        kw = dict(tap_outer_k=True, dy_halo=2, halo_max_wo=16)
+    else:  # 89
+        prob, kw = dict(C=12), dict(reg_transpose=True, vector_size_b=8)
+    pk = dict(N=2, Hi=12, Wi=12, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+    pk.update(prob)
+    base = dict(
+        problem=_cp(**pk),
+        tile_m=64,
+        tile_n=64,
+        tile_k=32,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=16,
+        wave_size=32,
+        pipeline="mem",
+        epilogue="cshuffle",
+    )
+    base.update(kw)
+    return DgradConvSpec(**base), arch
 
 
 def main() -> int:

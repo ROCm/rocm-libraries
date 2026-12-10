@@ -227,6 +227,7 @@ def build_dgrad(
     tf32=False,
     epilogue="default",
     vector_size_c=None,
+    extra=None,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -261,6 +262,7 @@ def build_dgrad(
             epilogue=epilogue,
             vector_size_c=vector_size_c,
             **(halo or {}),
+            **(extra or {}),
         )
         return build_implicit_gemm_conv_dgrad(spec, arch=arch)
 
@@ -2348,6 +2350,45 @@ def cases():
             tile_k=32,
         ),
     )
+
+    # gfx12 RDNA (gfx1201) WMMA dgrad: the tap-outer K loop and its dY halo
+    # mode on WMMA, the dilated tap-outer loop, and the register-transpose B
+    # load with its stepped address decode on the tilde (stride-2) path.
+    # ConvProblem positional args, as above; 14th = groups.
+    dgrad_dil2 = (1, 10, 10, 64, 64, 3, 3, 1, 1, 2, 2, 2, 2, 4)
+    for key, problem, knobs in (
+        ("g4_tapk", dgrad_g4, dict(tap_outer_k=True)),
+        (
+            "g4_halo2",
+            dgrad_g4,
+            dict(tap_outer_k=True, halo={"dy_halo": 2, "halo_max_wo": 8}),
+        ),
+        ("g4_d2_tapk", dgrad_dil2, dict(tap_outer_k=True)),
+        (
+            "g4_s2_regt_ras",
+            dgrad_g4_s2,
+            dict(extra={"reg_transpose": True, "regt_addr_step": True}),
+        ),
+    ):
+        add(
+            "conv_dgrad",
+            f"conv_dgrad/gfx1201/n1h8c64k64r3_{key}",
+            "gfx1201",
+            build_dgrad(
+                f"irhash_dgrad_1201_{key}",
+                "gfx1201",
+                problem,
+                wave_size=32,
+                wtm=16,
+                wtn=16,
+                wtk=16,
+                tile_m=32,
+                tile_n=16,
+                tile_k=16,
+                epilogue="cshuffle",
+                **knobs,
+            ),
+        )
 
     # TF32 compute (fp32 storage, mma_dtype="tf32") on the implicit-GEMM fwd,
     # dgrad and wgrad: gfx942 issues the native XF32 MFMA, gfx950 the BF16x3
