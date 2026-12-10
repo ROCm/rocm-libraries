@@ -215,6 +215,18 @@ cross-correlation, packed NHWC fp16/bf16, fp32 accumulation, symmetric padding. 
 pointwise graphs are served by grouped instances: an instance is built against a 3x3
 probe, so it is never rocKE's pointwise GEMM.
 
+Each of X, W and Y may instead be packed NCHW (W as KCYX). The kernels still address NHWC:
+the engine transposes an NCHW input into an NHWC copy in the caller's workspace before the
+convolution and an NHWC output copy back into the graph's NCHW Y after it
+(`packs/ConvNchwTranspose.hpp`). The copies follow any split-C partial sums, each aligned to
+256 bytes. The transposes are the bundle's `gfx950_conv_fwd_aot_nchw_transpose.kdp.json`,
+HIP kernels compiled at pack time: a 64x64 tile and two narrow shapes for a matrix with
+one extent of at most 128 (a filter's Y*X, an image's channels), each in four vector
+widths. Each launch takes the widest serving width of the tile, or a narrow shape where the
+small extent holds the tile back (`selectVariant`). An instance serves an NCHW graph exactly when it
+serves the NHWC one and its archive ships those kernels. A tensor both layouts describe (one
+channel, or a 1x1 image or filter) is the same bytes either way and is not copied.
+
 An implicit-GEMM instance serves a graph when all of these hold (`aotInstanceLaunch` in
 `Gfx950ConvFwdGeometry.hpp`, `gfx950_conv_fwd_aot_serves` in the adapter). Both apply
 the exact-shape engine's capability check (`implicitGemmServes`,
