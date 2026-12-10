@@ -155,7 +155,13 @@ class TestDgradRegTransposeIdentity(unittest.TestCase):
             ("gfx950", False),
         ):
             target = ArchTarget.from_gfx(arch)
-            geo = _geometry_list(target, "fp16", "dgrad")[:40]
+            # The geometries of the listed RDNA4 regt kernels (the grid builds
+            # nothing else on these targets), and the first ones elsewhere.
+            geo = [
+                g
+                for g in _geometry_list(target, "fp16", "dgrad")
+                if g[:6] in _LISTED_REGT_TILES
+            ][:40] or _geometry_list(target, "fp16", "dgrad")[:40]
             family = "wmma" if target.wave_size == 32 else "mma"
             jobs = list(
                 _dgrad_jobs(
@@ -170,6 +176,65 @@ class TestDgradRegTransposeIdentity(unittest.TestCase):
                     self.assertTrue(j.identity.regt_addr_step)
                     self.assertEqual(j.identity.regt_prefetch, 0)
                     self.assertIn(j.identity.vector_size_b, (2, 4, 8))
+
+
+def _listed():
+    from kernels.conv.rdna4_dgrad_kernels import CACHE_DGRAD_RDNA4_KERNELS
+
+    return CACHE_DGRAD_RDNA4_KERNELS
+
+
+_LISTED_REGT_TILES = frozenset(tuple(k[:6]) for k in _listed() if k[11])
+
+
+class TestDgradRdna4KernelList(unittest.TestCase):
+    """The RDNA4 dgrad rows the grid builds are exactly CACHE_DGRAD_RDNA4_KERNELS."""
+
+    def test_entries_are_well_formed(self):
+        loops = {"tilde", "tapk", "tapk_dil", "halo"}
+        self.assertTrue(_listed())
+        for k in _listed():
+            with self.subTest(entry=k):
+                self.assertEqual(len(k), 14)
+                self.assertIn(k[10], loops)
+                self.assertIn(k[9], ("default", "cshuffle"))
+                if k[10] == "halo":
+                    self.assertGreater(k[12], 1)
+                    self.assertGreater(k[13], 0)
+                else:
+                    self.assertEqual(k[12:], (0, 0))
+                if k[10] == "tilde":
+                    # Only the register-transpose twins are new tilde rows.
+                    self.assertTrue(k[11])
+
+    def test_grid_builds_exactly_the_list(self):
+        from kernels.conv import aot_jobs as aj
+        from rocke.core.arch import ArchTarget
+
+        target = ArchTarget.from_gfx("gfx1201")
+        for dtype in ("fp16", "bf16"):
+            built = set()
+            for j in aj._dgrad_jobs(
+                "gfx1201", dtype, 32, "wmma", target, aj.CACHE_DGRAD_MAX_SUB_GEMMS
+            ):
+                cfg, caps = j.spec_kwargs, j.caps
+                if not (
+                    cfg.get("tap_outer_k")
+                    or cfg.get("reg_transpose")
+                    or caps.get("halo_filter")
+                ):
+                    continue
+                key = aj._dgrad_rdna4_key(cfg, caps)
+                self.assertIn(key, _listed())
+                built.add(key)
+                # Every listed register-transpose kernel takes the stepped
+                # decode except the halo ones.
+                if cfg.get("reg_transpose"):
+                    self.assertEqual(
+                        bool(cfg.get("regt_addr_step")), not caps.get("halo_filter")
+                    )
+            with self.subTest(dtype=dtype):
+                self.assertEqual(built, set(_listed()))
 
 
 if __name__ == "__main__":
