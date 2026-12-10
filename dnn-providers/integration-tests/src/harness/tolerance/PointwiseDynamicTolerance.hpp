@@ -378,50 +378,21 @@ inline std::optional<PointwiseErrorScale>
 }
 
 /// Computes the dynamic tolerance for a pointwise output tensor of `outputType`, or nullopt when
-/// `outputType` is not modeled or the SDK calculation throws a range/argument error.
+/// `outputType` is not modeled; SDK range/argument errors propagate.
 inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> pointwiseOutputTolerance(
     const PointwiseErrorScale& scale,
     hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
     const hipdnn_test_sdk::utilities::pointwise::PointwiseToleranceCoefficients& coeffs = {})
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
     namespace sdk = hipdnn_test_sdk::utilities::pointwise;
-    try
-    {
-        switch(outputType)
-        {
-        case DataType::HALF:
-            return sdk::calculatePointwiseOutputTolerance<hipdnn_data_sdk::types::half>(
-                scale.errorClass,
-                scale.outputScale,
-                scale.sameInputOutputType,
-                scale.computeInDouble,
-                coeffs);
-        case DataType::BFLOAT16:
-            return sdk::calculatePointwiseOutputTolerance<hipdnn_data_sdk::types::bfloat16>(
-                scale.errorClass,
-                scale.outputScale,
-                scale.sameInputOutputType,
-                scale.computeInDouble,
-                coeffs);
-        case DataType::FLOAT:
-            return sdk::calculatePointwiseOutputTolerance<float>(scale.errorClass,
-                                                                 scale.outputScale,
-                                                                 scale.sameInputOutputType,
-                                                                 scale.computeInDouble,
-                                                                 coeffs);
-        default:
-            return std::nullopt;
-        }
-    }
-    catch(const std::overflow_error&)
-    {
-        return std::nullopt;
-    }
-    catch(const std::invalid_argument&)
-    {
-        return std::nullopt;
-    }
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return sdk::calculatePointwiseOutputTolerance<OutputType>(scale.errorClass,
+                                                                  scale.outputScale,
+                                                                  scale.sameInputOutputType,
+                                                                  scale.computeInDouble,
+                                                                  coeffs);
+    });
 }
 
 } // namespace hipdnn_integration_tests::tolerance

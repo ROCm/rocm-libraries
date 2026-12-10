@@ -5,10 +5,8 @@
 
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <set>
-#include <stdexcept>
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
@@ -19,38 +17,6 @@
 
 namespace hipdnn_integration_tests::tolerance
 {
-
-namespace detail
-{
-
-/// Computes the element count of a tensor whose dims are non-null, non-empty, and positive;
-/// returns nullopt on missing/non-positive dims or uint64_t overflow.
-inline std::optional<uint64_t>
-    tensorElementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs)
-{
-    const auto* dims = attrs.dims();
-    if(dims == nullptr || dims->empty())
-    {
-        return std::nullopt;
-    }
-    uint64_t count = 1;
-    for(const int64_t extent : *dims)
-    {
-        if(extent <= 0)
-        {
-            return std::nullopt;
-        }
-        const auto extentU64 = static_cast<uint64_t>(extent);
-        if(count > std::numeric_limits<uint64_t>::max() / extentU64)
-        {
-            return std::nullopt;
-        }
-        count *= extentU64;
-    }
-    return count;
-}
-
-} // namespace detail
 
 /// Error scale of a standalone reduction output.
 struct ReductionErrorScale
@@ -167,69 +133,38 @@ inline std::optional<ReductionErrorScale>
         return std::nullopt;
     }
     if(inMoments->constant
-       && (mode == ReductionToleranceMode::ADD || mode == ReductionToleranceMode::AVG))
+       && (mode == ReductionToleranceMode::ADD || mode == ReductionToleranceMode::AVG
+           || mode == ReductionToleranceMode::NORM1 || mode == ReductionToleranceMode::NORM2))
     {
         return std::nullopt;
     }
 
-    const double rmsX = std::sqrt(inMoments->meanSquare);
-    if(!std::isfinite(rmsX))
+    const auto rmsX = detail::extractRms(*inMoments);
+    if(!rmsX.has_value())
     {
         return std::nullopt;
     }
-
     const bool sameInputOutputType = (inTensor->data_type() == outTensor->data_type());
-    return ReductionErrorScale{mode, k, rmsX, sameInputOutputType, computeInDouble};
+    return ReductionErrorScale{mode, k, *rmsX, sameInputOutputType, computeInDouble};
 }
 
 /// Computes the dynamic tolerance for a reduction output tensor of `outputType`, or nullopt when
-/// `outputType` is not modeled or the SDK calculation throws a range/argument error.
+/// `outputType` is not modeled; SDK range/argument errors propagate.
 inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> reductionOutputTolerance(
     const ReductionErrorScale& scale,
     hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
     const hipdnn_test_sdk::utilities::reduction::ReductionToleranceCoefficients& coeffs = {})
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
     namespace sdk = hipdnn_test_sdk::utilities::reduction;
-    try
-    {
-        switch(outputType)
-        {
-        case DataType::HALF:
-            return sdk::calculateReductionOutputTolerance<hipdnn_data_sdk::types::half>(
-                scale.mode,
-                scale.k,
-                scale.rmsX,
-                scale.sameInputOutputType,
-                scale.computeInDouble,
-                coeffs);
-        case DataType::BFLOAT16:
-            return sdk::calculateReductionOutputTolerance<hipdnn_data_sdk::types::bfloat16>(
-                scale.mode,
-                scale.k,
-                scale.rmsX,
-                scale.sameInputOutputType,
-                scale.computeInDouble,
-                coeffs);
-        case DataType::FLOAT:
-            return sdk::calculateReductionOutputTolerance<float>(scale.mode,
-                                                                 scale.k,
-                                                                 scale.rmsX,
-                                                                 scale.sameInputOutputType,
-                                                                 scale.computeInDouble,
-                                                                 coeffs);
-        default:
-            return std::nullopt;
-        }
-    }
-    catch(const std::overflow_error&)
-    {
-        return std::nullopt;
-    }
-    catch(const std::invalid_argument&)
-    {
-        return std::nullopt;
-    }
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return sdk::calculateReductionOutputTolerance<OutputType>(scale.mode,
+                                                                  scale.k,
+                                                                  scale.rmsX,
+                                                                  scale.sameInputOutputType,
+                                                                  scale.computeInDouble,
+                                                                  coeffs);
+    });
 }
 
 } // namespace hipdnn_integration_tests::tolerance

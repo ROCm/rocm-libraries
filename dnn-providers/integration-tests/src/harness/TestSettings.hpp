@@ -703,15 +703,18 @@ private:
     }
 
     // The keys of one table of coefficients: [<op>_tolerance.<output type>], or a table of one
-    // architecture under it. Only the keys of OpToleranceCoefficients exist, 'summation_order' for
-    // float only; anything else is a load error, so that a coefficient for a term the harness does
-    // not read cannot sit in a file unnoticed. A table-valued key that is not one of those keys is
-    // an arch table: it is handed to `archTables` when the caller takes them, and an error when it
-    // does not (no table nests under an arch table).
+    // architecture under it. Only the keys of OpToleranceCoefficients exist, 'summation_order' only
+    // for float tables of operations whose model includes a summation-order term (it is rejected
+    // for batchnorm_inf_tolerance and pointwise_tolerance); anything else is a load error, so that
+    // a coefficient for a term the harness does not read cannot sit in a file unnoticed. A
+    // table-valued key that is not one of those keys is an arch table: it is handed to
+    // `archTables` when the caller takes them, and an error when it does not (no table nests
+    // under an arch table).
     static hipdnn_test_sdk::utilities::OpToleranceCoefficients
         parseOpCoefficients(const toml::table& table,
                             const std::string& where,
                             bool isFloat,
+                            bool allowSummationOrder,
                             std::vector<std::pair<std::string, const toml::table*>>* archTables)
     {
         hipdnn_test_sdk::utilities::OpToleranceCoefficients parsed;
@@ -759,6 +762,11 @@ private:
                 {
                     throw std::runtime_error(where
                                              + " 'summation_order' is for float outputs only");
+                }
+                if(!allowSummationOrder)
+                {
+                    throw std::runtime_error(where
+                                             + " 'summation_order' is not used by this operation");
                 }
                 if(!std::isfinite(*number) || !(*number > 0.0))
                 {
@@ -835,9 +843,12 @@ private:
             }
 
             const bool isFloat = *typeIt == "float";
+            const bool allowSummationOrder = isFloat && kind != OpToleranceKind::BATCHNORM_INF
+                                             && kind != OpToleranceKind::POINTWISE;
             std::vector<std::pair<std::string, const toml::table*>> archTables;
             OpToleranceTable parsed;
-            parsed.coefficients = parseOpCoefficients(*typeTable, where, isFloat, &archTables);
+            parsed.coefficients
+                = parseOpCoefficients(*typeTable, where, isFloat, allowSummationOrder, &archTables);
             std::string typePath(tableName);
             typePath.append(".").append(typeName.str());
             const auto archTableName = [&typePath](const std::string& arch) {
@@ -849,8 +860,11 @@ private:
             {
                 parsed.archTables.emplace_back(
                     arch,
-                    parseOpCoefficients(
-                        *archTable, "TestSettings: " + archTableName(arch), isFloat, nullptr));
+                    parseOpCoefficients(*archTable,
+                                        "TestSettings: " + archTableName(arch),
+                                        isFloat,
+                                        allowSummationOrder,
+                                        nullptr));
             }
             // Every device that matches the longer of two names where one contains the other
             // matches the shorter too: the pair collides on each of them.

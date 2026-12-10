@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -380,6 +381,121 @@ inline bool isBackwardActivation(hipdnn_flatbuffers_sdk::data_objects::Pointwise
     }
 }
 
+template <typename T>
+struct TypeTag
+{
+    using type = T;
+};
+
+template <typename Fn>
+std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance>
+    dispatchOutputTolerance(hipdnn_flatbuffers_sdk::data_objects::DataType outputType, Fn&& fn)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    switch(outputType)
+    {
+    case DataType::HALF:
+        return std::forward<Fn>(fn)(TypeTag<hipdnn_data_sdk::types::half>{});
+    case DataType::BFLOAT16:
+        return std::forward<Fn>(fn)(TypeTag<hipdnn_data_sdk::types::bfloat16>{});
+    case DataType::FLOAT:
+        return std::forward<Fn>(fn)(TypeTag<float>{});
+    default:
+        return std::nullopt;
+    }
+}
+
+inline bool isSupportedNormCompute(hipdnn_flatbuffers_sdk::data_objects::DataType dt)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    return dt == DataType::FLOAT || dt == DataType::DOUBLE;
+}
+
+inline std::optional<uint64_t>
+    checkedDimProduct(const flatbuffers::Vector<int64_t>& dims, size_t start, size_t end)
+{
+    const auto count = static_cast<size_t>(dims.size());
+    if(start > end || end > count)
+    {
+        return std::nullopt;
+    }
+    uint64_t product = 1;
+    for(size_t i = start; i < end; ++i)
+    {
+        const int64_t extent = dims.Get(static_cast<flatbuffers::uoffset_t>(i));
+        if(extent <= 0)
+        {
+            return std::nullopt;
+        }
+        const auto extentU64 = static_cast<uint64_t>(extent);
+        if(product > std::numeric_limits<uint64_t>::max() / extentU64)
+        {
+            return std::nullopt;
+        }
+        product *= extentU64;
+    }
+    return product;
+}
+
+inline std::optional<uint64_t>
+    tensorElementCount(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& tensor)
+{
+    const auto* dims = tensor.dims();
+    if(dims == nullptr || dims->empty())
+    {
+        return std::nullopt;
+    }
+    return checkedDimProduct(*dims, 0, static_cast<size_t>(dims->size()));
+}
+
+inline std::optional<double>
+    extractPositiveScalar(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                          const std::set<int64_t>& produced,
+                          const InputMomentsLookup& momentsFor,
+                          int64_t uid)
+{
+    const auto moments = graphInputMoments(wrapper, produced, momentsFor, uid);
+    if(!moments.has_value() || !std::isfinite(moments->minVal) || moments->minVal <= 0.0)
+    {
+        return std::nullopt;
+    }
+    return moments->minVal;
+}
+
+inline std::optional<double> extractRms(const InputMoments& moments)
+{
+    if(!std::isfinite(moments.meanSquare) || moments.meanSquare < 0.0)
+    {
+        return std::nullopt;
+    }
+    const double rms = std::sqrt(moments.meanSquare);
+    if(!std::isfinite(rms))
+    {
+        return std::nullopt;
+    }
+    return rms;
+}
+
+inline void appendPrologueRoundingPoints(
+    std::vector<hipdnn_test_sdk::utilities::RoundingPoint>& roundingPoints,
+    hipdnn_flatbuffers_sdk::data_objects::DataType dyVirtType,
+    double dyVirtEps,
+    hipdnn_flatbuffers_sdk::data_objects::DataType pwComputeType,
+    double pwComputeEps,
+    double rmsDy,
+    double dyToOutSlope)
+{
+    using hipdnn_test_sdk::utilities::RoundingPoint;
+    if(isNarrowerThanFloat(dyVirtType))
+    {
+        roundingPoints.push_back(RoundingPoint{dyVirtEps, rmsDy, dyToOutSlope});
+    }
+    if(isNarrowerThanFloat(pwComputeType) && pwComputeType != dyVirtType)
+    {
+        roundingPoints.push_back(RoundingPoint{pwComputeEps, rmsDy, dyToOutSlope});
+    }
+}
+
 } // namespace detail
 
 /// Output of FusedPointwiseEpilogueWalker::walk().
@@ -444,7 +560,7 @@ public:
                 return std::nullopt;
             }
             const auto* attrs = node.attributes_as_PointwiseAttributes();
-            if(!detail::hasModeledSlope(*attrs))
+            if(attrs == nullptr || !detail::hasModeledSlope(*attrs))
             {
                 return std::nullopt;
             }

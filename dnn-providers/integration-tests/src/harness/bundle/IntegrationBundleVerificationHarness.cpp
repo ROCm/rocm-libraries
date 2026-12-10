@@ -1542,16 +1542,15 @@ VerificationOutcome
     // applied by gradingForTensor(), which reads the validator override first and so is
     // the only place that can log the check that actually graded this tensor.
     //
-    // A half, bfloat16 or float output of a convolution graph (forward, backward data or
-    // backward weights) is graded with the dynamic tolerance computed from the graph and its
-    // input statistics instead of the fixed per-op default. Inputs filled from a recipe take
-    // their statistics from the recipe, at no cost; inputs read from golden blobs are scanned on
-    // the host, once; a scalar baked into the graph is read from the graph (convErrorScale() asks
-    // this lookup only for the rest). The scale is that of one output, computed the first time
-    // the output is graded, and only when it needs it. The tolerance lookup gets the label of an
-    // output, not its uid (a uid is not stable between a C++ graph test and the bundle captured
-    // from it): the label names the output here, and an output that shares its label with
-    // another has the per-op default.
+    // A half, bfloat16 or float output of a modeled graph is graded with the dynamic tolerance
+    // computed from the graph and its input statistics by DynamicToleranceDispatcher instead of
+    // the fixed per-op default. Inputs filled from a recipe take their statistics from the recipe,
+    // at no cost; inputs read from golden blobs are scanned on the host, once; a scalar baked into
+    // the graph is read from the graph (the dispatcher asks this lookup only for the rest). The
+    // scale is that of one output, computed the first time the output is graded, and only when it
+    // needs it. The tolerance lookup gets the label of an output, not its uid (a uid is not
+    // stable between a C++ graph test and the bundle captured from it): the label names the
+    // output here, and an output that shares its label with another has the per-op default.
     std::map<int64_t, std::optional<tolerance::InputMoments>> momentsCache;
     const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
         const auto cached = momentsCache.find(uid);

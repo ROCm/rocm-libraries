@@ -9,7 +9,6 @@
 #include <limits>
 #include <optional>
 #include <set>
-#include <stdexcept>
 #include <type_traits>
 #include <variant>
 
@@ -118,16 +117,11 @@ inline std::optional<double>
                  int64_t uid)
 {
     const auto m = graphInputMoments(wrapper, produced, momentsFor, uid);
-    if(!m || m->meanSquare < 0.0 || !std::isfinite(m->meanSquare))
+    if(!m.has_value())
     {
         return std::nullopt;
     }
-    const double rms = std::sqrt(m->meanSquare);
-    if(!std::isfinite(rms))
-    {
-        return std::nullopt;
-    }
-    return rms;
+    return detail::extractRms(*m);
 }
 
 template <typename Attrs>
@@ -187,23 +181,60 @@ bool validateRaggedTensorBounds(
 }
 
 template <typename Attrs>
-std::optional<double> extractDropoutRmsScale(const Attrs& attrs)
+std::optional<double> extractDropoutRmsScale(
+    const Attrs& attrs,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+    const std::set<int64_t>& produced,
+    const InputMomentsLookup& momentsFor)
 {
-    if(!attrs.dropout_probability().has_value())
+    if(attrs.dropout_probability().has_value())
     {
-        return 1.0;
+        const auto p = static_cast<double>(*attrs.dropout_probability());
+        if(!std::isfinite(p) || p < 0.0 || p >= 1.0)
+        {
+            return std::nullopt;
+        }
+        if(p > 0.0)
+        {
+            if(!attrs.rng_dump_tensor_uid().has_value()
+               && !attrs.dropout_mask_tensor_uid().has_value())
+            {
+                return std::nullopt;
+            }
+            return 1.0 / std::sqrt(1.0 - p);
+        }
     }
-    const auto p = static_cast<double>(*attrs.dropout_probability());
-    if(!std::isfinite(p) || p < 0.0 || p >= 1.0)
+    if(attrs.dropout_mask_tensor_uid().has_value())
+    {
+        const auto maskRms
+            = sdpaInputRms(wrapper, produced, momentsFor, *attrs.dropout_mask_tensor_uid());
+        if(!maskRms)
+        {
+            return std::nullopt;
+        }
+        double scaleMag = 1.0;
+        if(attrs.dropout_scale_tensor_uid().has_value())
+        {
+            const auto scale = sdpaScalarMagnitude(
+                wrapper, produced, momentsFor, *attrs.dropout_scale_tensor_uid());
+            if(!scale)
+            {
+                return std::nullopt;
+            }
+            scaleMag = *scale;
+        }
+        const double result = *maskRms * scaleMag;
+        if(!std::isfinite(result))
+        {
+            return std::nullopt;
+        }
+        return result;
+    }
+    if(attrs.dropout_scale_tensor_uid().has_value())
     {
         return std::nullopt;
     }
-    if(p > 0.0 && !attrs.rng_dump_tensor_uid().has_value()
-       && !attrs.dropout_mask_tensor_uid().has_value())
-    {
-        return std::nullopt;
-    }
-    return (p > 0.0) ? (1.0 / std::sqrt(1.0 - p)) : 1.0;
+    return 1.0;
 }
 
 inline std::optional<uint64_t> checkedMulU64(uint64_t a, uint64_t b)
@@ -438,7 +469,7 @@ inline std::optional<SdpaErrorScale> extractSdpaFwdErrorScale(
 
     const auto band = extractSdpaBand(fwd);
     const auto scale = extractSdpaScale(fwd, wrapper, produced, momentsFor);
-    const auto dropoutScale = extractDropoutRmsScale(fwd);
+    const auto dropoutScale = extractDropoutRmsScale(fwd, wrapper, produced, momentsFor);
     if(!band || !scale || !dropoutScale)
     {
         return std::nullopt;
@@ -550,7 +581,7 @@ inline std::optional<SdpaErrorScale> extractSdpaBwdErrorScale(
 
     const auto band = extractSdpaBand(bwd);
     const auto scale = extractSdpaScale(bwd, wrapper, produced, momentsFor);
-    const auto dropoutScale = extractDropoutRmsScale(bwd);
+    const auto dropoutScale = extractDropoutRmsScale(bwd, wrapper, produced, momentsFor);
     if(!band || !scale || !dropoutScale)
     {
         return std::nullopt;
@@ -614,27 +645,6 @@ inline std::optional<SdpaErrorScale> extractSdpaBwdErrorScale(
                                                       *rmsV,
                                                       rmsDoEff,
                                                       hasWindowOrCausal}};
-}
-
-template <typename OutputType>
-hipdnn_test_sdk::utilities::AbsRelTolerance
-    sdpaOutputToleranceAs(const SdpaErrorScale& scale,
-                          const hipdnn_test_sdk::utilities::sdpa::SdpaToleranceCoefficients& coeffs)
-{
-    namespace sdk = hipdnn_test_sdk::utilities::sdpa;
-    return std::visit(
-        [&](const auto& params) {
-            using Params = std::decay_t<decltype(params)>;
-            if constexpr(std::is_same_v<Params, sdk::SdpaFwdToleranceParams>)
-            {
-                return sdk::calculateSdpaFwdOutputTolerance<OutputType>(params, coeffs);
-            }
-            else
-            {
-                return sdk::calculateSdpaBwdOutputTolerance<OutputType>(params, coeffs);
-            }
-        },
-        scale);
 }
 
 } // namespace sdpa_detail
@@ -765,38 +775,30 @@ inline std::optional<SdpaErrorScale>
 }
 
 /// Computes the dynamic tolerance for an SDPA forward or backward output tensor of `outputType`,
-/// or nullopt when `outputType` is not modeled or the SDK calculation throws a range/argument
-/// error.
+/// or nullopt when `outputType` is not modeled; SDK range/argument errors propagate.
 inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance>
     sdpaOutputTolerance(const SdpaErrorScale& scale,
                         hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
                         const hipdnn_test_sdk::utilities::sdpa::SdpaToleranceCoefficients& coeffs
                         = {})
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    try
-    {
-        switch(outputType)
-        {
-        case DataType::HALF:
-            return sdpa_detail::sdpaOutputToleranceAs<hipdnn_data_sdk::types::half>(scale, coeffs);
-        case DataType::BFLOAT16:
-            return sdpa_detail::sdpaOutputToleranceAs<hipdnn_data_sdk::types::bfloat16>(scale,
-                                                                                        coeffs);
-        case DataType::FLOAT:
-            return sdpa_detail::sdpaOutputToleranceAs<float>(scale, coeffs);
-        default:
-            return std::nullopt;
-        }
-    }
-    catch(const std::overflow_error&)
-    {
-        return std::nullopt;
-    }
-    catch(const std::invalid_argument&)
-    {
-        return std::nullopt;
-    }
+    namespace sdk = hipdnn_test_sdk::utilities::sdpa;
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return std::visit(
+            [&](const auto& params) -> hipdnn_test_sdk::utilities::AbsRelTolerance {
+                using Params = std::decay_t<decltype(params)>;
+                if constexpr(std::is_same_v<Params, sdk::SdpaFwdToleranceParams>)
+                {
+                    return sdk::calculateSdpaFwdOutputTolerance<OutputType>(params, coeffs);
+                }
+                else
+                {
+                    return sdk::calculateSdpaBwdOutputTolerance<OutputType>(params, coeffs);
+                }
+            },
+            scale);
+    });
 }
 
 } // namespace hipdnn_integration_tests::tolerance

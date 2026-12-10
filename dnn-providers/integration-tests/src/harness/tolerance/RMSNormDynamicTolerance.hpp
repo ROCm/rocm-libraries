@@ -10,7 +10,6 @@
 #include <limits>
 #include <optional>
 #include <set>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -35,12 +34,6 @@ using RMSNormErrorScale
 
 namespace rmsnorm_detail
 {
-
-inline bool isSupportedNormCompute(hipdnn_flatbuffers_sdk::data_objects::DataType dt)
-{
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    return dt == DataType::FLOAT || dt == DataType::DOUBLE;
-}
 
 /// Computes `{normalizedSize C, outerSize O}` from `xTensor`, optional `invRmsTensor`, and
 /// optional `scaleTensor`.
@@ -132,34 +125,6 @@ inline std::optional<std::pair<uint64_t, uint64_t>>
     return std::pair<uint64_t, uint64_t>{normSize, outerSize};
 }
 
-inline std::optional<double>
-    extractEpsilon(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
-                   const std::set<int64_t>& produced,
-                   const InputMomentsLookup& momentsFor,
-                   int64_t epsUid)
-{
-    const auto moments = graphInputMoments(wrapper, produced, momentsFor, epsUid);
-    if(!moments.has_value() || !std::isfinite(moments->minVal) || moments->minVal <= 0.0)
-    {
-        return std::nullopt;
-    }
-    return moments->minVal;
-}
-
-inline std::optional<double> extractRms(const InputMoments& moments)
-{
-    if(!std::isfinite(moments.meanSquare) || moments.meanSquare < 0.0)
-    {
-        return std::nullopt;
-    }
-    const double rms = std::sqrt(moments.meanSquare);
-    if(!std::isfinite(rms))
-    {
-        return std::nullopt;
-    }
-    return rms;
-}
-
 inline std::optional<RMSNormErrorScale>
     extractForwardScale(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
                         const InputMomentsLookup& momentsFor,
@@ -170,7 +135,7 @@ inline std::optional<RMSNormErrorScale>
     namespace sdk = hipdnn_test_sdk::utilities::rmsnorm;
 
     const auto& fwdNode = wrapper.getNode(primaryIndex);
-    if(!isSupportedNormCompute(fwdNode.compute_data_type()))
+    if(!detail::isSupportedNormCompute(fwdNode.compute_data_type()))
     {
         return std::nullopt;
     }
@@ -234,14 +199,15 @@ inline std::optional<RMSNormErrorScale>
 
     const auto xM = graphInputMoments(wrapper, produced, momentsFor, attrs->x_tensor_uid());
     const auto scaleM = graphInputMoments(wrapper, produced, momentsFor, attrs->scale_tensor_uid());
-    const auto epsRms = extractEpsilon(wrapper, produced, momentsFor, attrs->epsilon_tensor_uid());
+    const auto epsRms
+        = detail::extractPositiveScalar(wrapper, produced, momentsFor, attrs->epsilon_tensor_uid());
     if(!xM.has_value() || !scaleM.has_value() || !epsRms.has_value())
     {
         return std::nullopt;
     }
 
-    const auto rmsX = extractRms(*xM);
-    const auto rmsScale = extractRms(*scaleM);
+    const auto rmsX = detail::extractRms(*xM);
+    const auto rmsScale = detail::extractRms(*scaleM);
     if(!rmsX.has_value() || !rmsScale.has_value())
     {
         return std::nullopt;
@@ -256,7 +222,7 @@ inline std::optional<RMSNormErrorScale>
         {
             return std::nullopt;
         }
-        const auto extractedBias = extractRms(*biasM);
+        const auto extractedBias = detail::extractRms(*biasM);
         if(!extractedBias.has_value())
         {
             return std::nullopt;
@@ -333,7 +299,7 @@ inline std::optional<RMSNormErrorScale>
     using hipdnn_test_sdk::utilities::RoundingPoint;
 
     const auto& bwdNode = wrapper.getNode(bwdIndex);
-    if(!isSupportedNormCompute(bwdNode.compute_data_type()))
+    if(!detail::isSupportedNormCompute(bwdNode.compute_data_type()))
     {
         return std::nullopt;
     }
@@ -389,9 +355,9 @@ inline std::optional<RMSNormErrorScale>
         return std::nullopt;
     }
 
-    const auto rmsX = extractRms(*xM);
-    const auto rmsScale = extractRms(*scaleM);
-    const auto rmsInvRms = extractRms(*invRmsM);
+    const auto rmsX = detail::extractRms(*xM);
+    const auto rmsScale = detail::extractRms(*scaleM);
+    const auto rmsInvRms = detail::extractRms(*invRmsM);
     if(!rmsX.has_value() || !rmsScale.has_value() || !rmsInvRms.has_value())
     {
         return std::nullopt;
@@ -431,7 +397,7 @@ inline std::optional<RMSNormErrorScale>
         {
             return std::nullopt;
         }
-        const auto extractedDy = extractRms(*dyM);
+        const auto extractedDy = detail::extractRms(*dyM);
         if(!extractedDy.has_value())
         {
             return std::nullopt;
@@ -497,7 +463,7 @@ inline std::optional<RMSNormErrorScale>
         {
             return std::nullopt;
         }
-        const auto rmsDyIn = extractRms(*dyInM);
+        const auto rmsDyIn = detail::extractRms(*dyInM);
         if(!rmsDyIn.has_value())
         {
             return std::nullopt;
@@ -528,15 +494,13 @@ inline std::optional<RMSNormErrorScale>
             return std::nullopt;
         }
 
-        if(detail::isNarrowerThanFloat(dyVirtType))
-        {
-            roundingPoints.push_back(RoundingPoint{*dyVirtEps, rmsDy, dyToOutSlope});
-        }
-        if(detail::isNarrowerThanFloat(pwNode->compute_data_type())
-           && pwNode->compute_data_type() != dyVirtType)
-        {
-            roundingPoints.push_back(RoundingPoint{*pwComputeEps, rmsDy, dyToOutSlope});
-        }
+        detail::appendPrologueRoundingPoints(roundingPoints,
+                                             dyVirtType,
+                                             *dyVirtEps,
+                                             pwNode->compute_data_type(),
+                                             *pwComputeEps,
+                                             rmsDy,
+                                             dyToOutSlope);
     }
 
     sdk::RMSNormBwdToleranceParams params;
@@ -550,27 +514,6 @@ inline std::optional<RMSNormErrorScale>
     params.computeInDouble = (bwdNode.compute_data_type() == data::DataType::DOUBLE);
     params.roundingPoints = std::move(roundingPoints);
     return params;
-}
-
-template <typename OutputType>
-std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> rmsnormOutputToleranceAs(
-    const RMSNormErrorScale& scale,
-    const hipdnn_test_sdk::utilities::rmsnorm::RMSNormToleranceCoefficients& coeffs)
-{
-    namespace sdk = hipdnn_test_sdk::utilities::rmsnorm;
-    return std::visit(
-        [&](const auto& params) -> std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> {
-            using Params = std::decay_t<decltype(params)>;
-            if constexpr(std::is_same_v<Params, sdk::RMSNormFwdToleranceParams>)
-            {
-                return sdk::calculateRMSNormFwdOutputTolerance<OutputType>(params, coeffs);
-            }
-            else
-            {
-                return sdk::calculateRMSNormBwdOutputTolerance<OutputType>(params, coeffs);
-            }
-        },
-        scale);
 }
 
 } // namespace rmsnorm_detail
@@ -637,37 +580,29 @@ inline std::optional<RMSNormErrorScale>
 }
 
 /// Computes the dynamic tolerance for an RMS normalization output tensor of `outputType`, or
-/// nullopt when `outputType` is not modeled or the SDK calculation throws a range/argument error.
+/// nullopt when `outputType` is not modeled; SDK range/argument errors propagate.
 inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> rmsnormOutputTolerance(
     const RMSNormErrorScale& scale,
     hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
     const hipdnn_test_sdk::utilities::rmsnorm::RMSNormToleranceCoefficients& coeffs = {})
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    try
-    {
-        switch(outputType)
-        {
-        case DataType::HALF:
-            return rmsnorm_detail::rmsnormOutputToleranceAs<hipdnn_data_sdk::types::half>(scale,
-                                                                                          coeffs);
-        case DataType::BFLOAT16:
-            return rmsnorm_detail::rmsnormOutputToleranceAs<hipdnn_data_sdk::types::bfloat16>(
-                scale, coeffs);
-        case DataType::FLOAT:
-            return rmsnorm_detail::rmsnormOutputToleranceAs<float>(scale, coeffs);
-        default:
-            return std::nullopt;
-        }
-    }
-    catch(const std::overflow_error&)
-    {
-        return std::nullopt;
-    }
-    catch(const std::invalid_argument&)
-    {
-        return std::nullopt;
-    }
+    namespace sdk = hipdnn_test_sdk::utilities::rmsnorm;
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return std::visit(
+            [&](const auto& params) -> hipdnn_test_sdk::utilities::AbsRelTolerance {
+                using Params = std::decay_t<decltype(params)>;
+                if constexpr(std::is_same_v<Params, sdk::RMSNormFwdToleranceParams>)
+                {
+                    return sdk::calculateRMSNormFwdOutputTolerance<OutputType>(params, coeffs);
+                }
+                else
+                {
+                    return sdk::calculateRMSNormBwdOutputTolerance<OutputType>(params, coeffs);
+                }
+            },
+            scale);
+    });
 }
 
 } // namespace hipdnn_integration_tests::tolerance

@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <optional>
 #include <set>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -45,8 +44,6 @@ inline std::optional<MatmulErrorScale>
     int64_t bUid = 0;
     int64_t cUid = 0;
     std::set<int64_t> produced;
-    std::set<int64_t> consumed;
-
     for(uint32_t i = 0; i < wrapper.nodeCount(); ++i)
     {
         const auto& node = wrapper.getNode(i);
@@ -67,30 +64,15 @@ inline std::optional<MatmulErrorScale>
             bUid = attrs->b_tensor_uid();
             cUid = attrs->c_tensor_uid();
             produced.insert(cUid);
-            consumed.insert(aUid);
-            consumed.insert(bUid);
         }
         else if(node.attributes_type() == data::NodeAttributes::PointwiseAttributes)
         {
-            if(!detail::epsilonOf(node.compute_data_type()).has_value())
-            {
-                return std::nullopt;
-            }
             const auto* attrs = node.attributes_as_PointwiseAttributes();
-            if(attrs == nullptr || !detail::hasModeledSlope(*attrs)
-               || detail::isBackwardActivation(attrs->operation()))
+            if(attrs == nullptr)
             {
                 return std::nullopt;
             }
             produced.insert(attrs->out_0_tensor_uid());
-            consumed.insert(attrs->in_0_tensor_uid());
-            for(const auto operand : {attrs->in_1_tensor_uid(), attrs->in_2_tensor_uid()})
-            {
-                if(operand.has_value())
-                {
-                    consumed.insert(*operand);
-                }
-            }
         }
         else
         {
@@ -104,19 +86,6 @@ inline std::optional<MatmulErrorScale>
     }
 
     const auto& tensorMap = wrapper.getTensorMap();
-    for(const auto uid : produced)
-    {
-        if(consumed.count(uid) == 0)
-        {
-            continue;
-        }
-        const auto it = tensorMap.find(uid);
-        if(it == tensorMap.end() || !detail::epsilonOf(it->second->data_type()).has_value())
-        {
-            return std::nullopt;
-        }
-    }
-
     const auto aIt = tensorMap.find(aUid);
     const auto bIt = tensorMap.find(bUid);
     if(aIt == tensorMap.end() || bIt == tensorMap.end())
@@ -183,39 +152,18 @@ inline std::optional<MatmulErrorScale>
 }
 
 /// Computes the dynamic tolerance for a matmul output tensor of `outputType`, or nullopt when
-/// `outputType` is not modeled or the SDK calculation throws a range/argument error.
+/// `outputType` is not modeled; SDK range/argument errors propagate.
 inline std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> matmulOutputTolerance(
     const MatmulErrorScale& scale,
     hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
     const hipdnn_test_sdk::utilities::matmul::MatmulToleranceCoefficients& coeffs = {})
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
     namespace sdk = hipdnn_test_sdk::utilities::matmul;
-    try
-    {
-        switch(outputType)
-        {
-        case DataType::HALF:
-            return sdk::calculateMatmulOutputTolerance<hipdnn_data_sdk::types::half>(
-                scale.k, scale.sigma0, scale.roundingPoints, coeffs);
-        case DataType::BFLOAT16:
-            return sdk::calculateMatmulOutputTolerance<hipdnn_data_sdk::types::bfloat16>(
-                scale.k, scale.sigma0, scale.roundingPoints, coeffs);
-        case DataType::FLOAT:
-            return sdk::calculateMatmulOutputTolerance<float>(
-                scale.k, scale.sigma0, scale.roundingPoints, coeffs);
-        default:
-            return std::nullopt;
-        }
-    }
-    catch(const std::overflow_error&)
-    {
-        return std::nullopt;
-    }
-    catch(const std::invalid_argument&)
-    {
-        return std::nullopt;
-    }
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) {
+        using OutputType = typename decltype(tag)::type;
+        return sdk::calculateMatmulOutputTolerance<OutputType>(
+            scale.k, scale.sigma0, scale.roundingPoints, coeffs);
+    });
 }
 
 } // namespace hipdnn_integration_tests::tolerance

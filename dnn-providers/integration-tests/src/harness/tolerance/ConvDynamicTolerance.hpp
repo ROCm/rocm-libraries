@@ -199,9 +199,6 @@ inline std::optional<ConvErrorScale>
     uint32_t convIndex = 0;
     // Every tensor some node writes, as opposed to a graph input.
     std::set<int64_t> produced;
-    // Every tensor some node reads.
-    std::set<int64_t> consumed;
-    bool backwardActivation = false;
     for(uint32_t i = 0; i < wrapper.nodeCount(); ++i)
     {
         const auto& node = wrapper.getNode(i);
@@ -214,63 +211,24 @@ inline std::optional<ConvErrorScale>
             conv = found;
             convIndex = i;
             produced.insert(conv->result);
-            consumed.insert(conv->first);
-            consumed.insert(conv->second);
         }
         else if(node.attributes_type() == data::NodeAttributes::PointwiseAttributes)
         {
-            if(!detail::epsilonOf(node.compute_data_type()).has_value())
-            {
-                return std::nullopt;
-            }
             const auto* attrs = node.attributes_as_PointwiseAttributes();
-            if(!detail::hasModeledSlope(*attrs))
+            if(attrs == nullptr)
             {
                 return std::nullopt;
             }
-            backwardActivation
-                = backwardActivation || detail::isBackwardActivation(attrs->operation());
             produced.insert(attrs->out_0_tensor_uid());
-            consumed.insert(attrs->in_0_tensor_uid());
-            for(const auto operand : {attrs->in_1_tensor_uid(), attrs->in_2_tensor_uid()})
-            {
-                if(operand.has_value())
-                {
-                    consumed.insert(*operand);
-                }
-            }
         }
         else
         {
             return std::nullopt;
         }
     }
-    if(!conv.has_value()
-       || (backwardActivation && conv->type != data::NodeAttributes::ConvolutionBwdAttributes))
+    if(!conv.has_value())
     {
         return std::nullopt;
-    }
-
-    const auto& tensorMap = wrapper.getTensorMap();
-    const auto typeOf = [&](int64_t uid) -> std::optional<data::DataType> {
-        const auto it = tensorMap.find(uid);
-        if(it == tensorMap.end())
-        {
-            return std::nullopt;
-        }
-        return it->second->data_type();
-    };
-    for(const auto uid : produced)
-    {
-        if(consumed.count(uid) == 0)
-        {
-            continue;
-        }
-        const auto type = typeOf(uid);
-        if(!type.has_value() || !detail::epsilonOf(*type).has_value())
-        {
-            return std::nullopt;
-        }
     }
 
     const auto accumulationLength = detail::convAccumulationLength(wrapper, *conv);
@@ -346,56 +304,36 @@ inline std::optional<ConvErrorScale>
     }
 }
 
-namespace detail
-{
-
-template <typename OutputType>
-hipdnn_test_sdk::utilities::conv::AbsRelTolerance convOutputToleranceAs(
-    const ConvErrorScale& scale,
-    const hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients& coefficients)
-{
-    namespace sdk = hipdnn_test_sdk::utilities::conv;
-    return std::visit(
-        [&](const auto& s) -> sdk::AbsRelTolerance {
-            using Scale = std::decay_t<decltype(s)>;
-            if constexpr(std::is_same_v<Scale, sdk::ConvFpropErrorScale>)
-            {
-                return sdk::calculateConvFpropOutputTolerance<OutputType>(s, coefficients);
-            }
-            else if constexpr(std::is_same_v<Scale, sdk::ConvDgradErrorScale>)
-            {
-                return sdk::calculateConvDgradOutputTolerance<OutputType>(s, coefficients);
-            }
-            else
-            {
-                return sdk::calculateConvWrwOutputTolerance<OutputType>(s, coefficients);
-            }
-        },
-        scale);
-}
-
-} // namespace detail
-
 /// The dynamic tolerance for one output tensor, or nullopt when its type is not modeled
-/// (see hasDynamicToleranceFor()). `coefficients` are the ones an engine sets for the direction
-/// of the scale's convolution and the output type; an unset one keeps the SDK's value for them.
+/// (see hasDynamicToleranceFor()); SDK range/argument errors propagate. `coefficients` are the
+/// ones an engine sets for the direction of the scale's convolution and the output type; an unset
+/// one keeps the SDK's value for them.
 inline std::optional<hipdnn_test_sdk::utilities::conv::AbsRelTolerance> convOutputTolerance(
     const ConvErrorScale& scale,
     hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
     const hipdnn_test_sdk::utilities::conv::ConvToleranceCoefficients& coefficients = {})
 {
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    switch(outputType)
-    {
-    case DataType::HALF:
-        return detail::convOutputToleranceAs<hipdnn_data_sdk::types::half>(scale, coefficients);
-    case DataType::BFLOAT16:
-        return detail::convOutputToleranceAs<hipdnn_data_sdk::types::bfloat16>(scale, coefficients);
-    case DataType::FLOAT:
-        return detail::convOutputToleranceAs<float>(scale, coefficients);
-    default:
-        return std::nullopt;
-    }
+    namespace sdk = hipdnn_test_sdk::utilities::conv;
+    return detail::dispatchOutputTolerance(outputType, [&](auto tag) -> sdk::AbsRelTolerance {
+        using OutputType = typename decltype(tag)::type;
+        return std::visit(
+            [&](const auto& s) -> sdk::AbsRelTolerance {
+                using Scale = std::decay_t<decltype(s)>;
+                if constexpr(std::is_same_v<Scale, sdk::ConvFpropErrorScale>)
+                {
+                    return sdk::calculateConvFpropOutputTolerance<OutputType>(s, coefficients);
+                }
+                else if constexpr(std::is_same_v<Scale, sdk::ConvDgradErrorScale>)
+                {
+                    return sdk::calculateConvDgradOutputTolerance<OutputType>(s, coefficients);
+                }
+                else
+                {
+                    return sdk::calculateConvWrwOutputTolerance<OutputType>(s, coefficients);
+                }
+            },
+            scale);
+    });
 }
 
 } // namespace hipdnn_integration_tests::tolerance
