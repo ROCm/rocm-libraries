@@ -84,19 +84,24 @@ bool isAlternateWaveHeader(std::string const& label) {
 
 void markAlternateWaveLoopBlocks(std::vector<BasicBlock*> const& ordered,
                                  std::vector<char>& excluded) {
+    // The latch is the last block that branches back to the header. One walk
+    // records that block for every header, so the cost does not grow with the
+    // number of headers.
+    std::unordered_map<std::string, size_t> lastBranchTo;
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        for (IRBase& irNode : *ordered[i]) {
+            StinkyInstruction* inst = dyn_cast<StinkyInstruction>(&irNode);
+            if (inst == nullptr || !isBranch(*inst)) continue;
+            std::string target = getBranchTarget(*inst);
+            if (isAlternateWaveHeader(target)) lastBranchTo[std::move(target)] = i;
+        }
+    }
     for (size_t headerIdx = 0; headerIdx < ordered.size(); ++headerIdx) {
         std::string const& header = ordered[headerIdx]->getLabel();
         if (!isAlternateWaveHeader(header)) continue;
-        std::optional<size_t> latch;
-        for (size_t i = headerIdx; i < ordered.size(); ++i) {
-            for (IRBase& irNode : *ordered[i]) {
-                StinkyInstruction* inst = dyn_cast<StinkyInstruction>(&irNode);
-                if (inst == nullptr || !isBranch(*inst)) continue;
-                if (getBranchTarget(*inst) == header) latch = i;
-            }
-        }
-        if (!latch.has_value()) continue;
-        for (size_t i = headerIdx; i <= *latch; ++i) excluded[i] = 1;
+        auto const latch = lastBranchTo.find(header);
+        if (latch == lastBranchTo.end() || latch->second < headerIdx) continue;
+        for (size_t i = headerIdx; i <= latch->second; ++i) excluded[i] = 1;
     }
 }
 
