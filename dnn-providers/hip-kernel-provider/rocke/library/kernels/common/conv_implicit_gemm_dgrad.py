@@ -1094,6 +1094,9 @@ class DgradConvSpec:
         return p.sH == 1 and p.sW == 1
 
     def kernel_name(self) -> str:
+        _lfw_why = _lds_frag_window_type_reason(self.lds_frag_window)
+        if _lfw_why:
+            raise ValueError(_lfw_why)
         p = self.problem
         return kernel_name_join(
             self.name,
@@ -1340,13 +1343,18 @@ def _uniform_k_decode_conflict(spec: "DgradConvSpec") -> str:
     return ""
 
 
+def _lds_frag_window_type_reason(val: object) -> str:
+    """Type/sign check for ``DgradConvSpec.lds_frag_window`` (``""`` if ok)."""
+    if type(val) is not int or val < 0:
+        return f"lds_frag_window must be a non-negative int (got {val!r})"
+    return ""
+
+
 def _lds_frag_window_conflict(spec: "DgradConvSpec") -> str:
     """Why ``spec.lds_frag_window`` cannot be honoured, or ``""`` if it can."""
-    if type(spec.lds_frag_window) is not int or spec.lds_frag_window < 0:
-        return (
-            f"lds_frag_window must be a non-negative int "
-            f"(got {spec.lds_frag_window!r})"
-        )
+    why = _lds_frag_window_type_reason(spec.lds_frag_window)
+    if why:
+        return why
     if spec.lds_frag_window == 0:
         return ""
     if spec.pipeline == "wavelet":

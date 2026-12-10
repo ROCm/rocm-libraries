@@ -454,6 +454,29 @@ rocke_kernel_def_t* dgs_build_scalar(rocke_ir_builder_t* b,
             opts.sideeffect_set = true;
             if(spec->prune_zero_slots)
             {
+                std::vector<bool> is_carried((size_t)c.n_slots, false);
+                for(int slot : carried_slots)
+                    is_carried[(size_t)slot] = true;
+                for(int slot = 0; slot < c.n_slots; ++slot)
+                {
+                    if(is_carried[(size_t)slot])
+                        continue;
+                    for(int j = 0; j < BLOCK_W; ++j)
+                    {
+                        if(slots[(size_t)(slot * BLOCK_W + j)] != zero_f32)
+                        {
+                            rocke_i_set_err(b,
+                                            ROCKE_ERR_VALUE,
+                                            "prune_zero_slots dropped non-zero slot %d at back "
+                                            "edge (KH=%d, stride=%d, PAD=%d)",
+                                            slot,
+                                            KH,
+                                            stride,
+                                            PAD);
+                            return NULL;
+                        }
+                    }
+                }
                 for(int slot : carried_slots)
                 {
                     for(int j = 0; j < BLOCK_W; ++j)
@@ -871,12 +894,15 @@ static bool dgs_stream_reg_knobs_reason(const rocke_direct_depthwise_dgrad_strea
                                         char* reason,
                                         size_t reason_cap)
 {
-    if(spec->has_waves_per_eu && spec->waves_per_eu < 1)
+    if(spec->has_waves_per_eu
+       && (spec->waves_per_eu < 1
+           || spec->waves_per_eu > ROCKE_DCONV_DW_DGRAD_STREAM_MAX_WAVES_PER_EU))
     {
         if(reason && reason_cap > 0)
             snprintf(reason,
                      reason_cap,
-                     "waves_per_eu must be a positive int (got %d)",
+                     "waves_per_eu must be an int in 1..%d (got %d)",
+                     ROCKE_DCONV_DW_DGRAD_STREAM_MAX_WAVES_PER_EU,
                      spec->waves_per_eu);
         return true;
     }

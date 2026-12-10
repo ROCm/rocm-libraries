@@ -2524,7 +2524,7 @@ def _wgrad_pp_spec(idx: int):
 # ---------------------------------------------------------------------------
 # Register-reduction knobs on DirectDepthwiseSpatialSpec (dot2) and
 # DirectDepthwiseDgradStreamSpec (prune_zero_slots, waves_per_eu),
-# indices 371..385.
+# indices 371..387.
 # ---------------------------------------------------------------------------
 _REG_KNOB_CFG_BASE = 371
 
@@ -2706,6 +2706,31 @@ def _reg_knob_spec(idx: int):
                 block_w=8,
                 block_waves=1,
                 prune_zero_slots=True,
+            ),
+            "gfx950",
+        ),
+        # 15: dgrad stream cpl=2 + waves_per_eu=3 (stride=2 5x5 bf16, gfx950)
+        15: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(
+                    192, H=16, W=16, KH=5, KW=5, PAD=2, stride=2, dtype="bf16"
+                ),
+                block_w=8,
+                block_waves=1,
+                cpl=2,
+                waves_per_eu=3,
+            ),
+            "gfx950",
+        ),
+        # 16: must reject: waves_per_eu=9 (> 8)
+        16: (
+            "dw_dgrad_stream",
+            ds(
+                problem=_dwp(64, H=14, W=14, KH=3, KW=3, PAD=1, stride=1, dtype="bf16"),
+                block_w=8,
+                block_waves=1,
+                waves_per_eu=9,
             ),
             "gfx950",
         ),

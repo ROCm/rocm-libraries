@@ -931,6 +931,11 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
                      "NOT_YET_IMPLEMENTED: stage_ab_sequential is not supported with tap_outer_k");
             return false;
         }
+        if(s->async_dma)
+        {
+            snprintf(reason, reason_cap, "stage_ab_sequential is not supported with async_dma");
+            return false;
+        }
     }
 
     /* wavelet-specific checks (Python: spec.pipeline == "wavelet" block). */

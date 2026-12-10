@@ -312,9 +312,7 @@ the plain loop's.
 Rejected with `pipeline="wavelet"`, which has its own K loop. The field
 defaults `False`; the sweep driver and AOT job generator take the default value
 from `DgradConvSpec.default_uniform_k_decode(*, arch, wave_size, pipeline)` (on
-for gfx950 wave64 outside the wavelet pipeline), and `aot_jobs.py` also emits a
-plain-K-loop (`uniform_k_decode=False`) copy for `CACHE_DGRAD_NO_UKD_VARIANTS`
-on gfx950.
+for gfx950 wave64 outside the wavelet pipeline).
 
 ## Stride-1 record from kernargs
 

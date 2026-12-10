@@ -299,7 +299,7 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
     if(spec->dot2)
     {
         rocke_value_t* raw_w[ROCKE_DCONV_DW_MAX_KH][ROCKE_DCONV_DW_MAX_KW];
-        int r_const, s_const, k;
+        int r_const, s_const;
         for(r_const = 0; r_const < p->KH; ++r_const)
         {
             for(s_const = 0; s_const < p->KW; ++s_const)
@@ -321,18 +321,16 @@ rocke_kernel_def_t* rocke_build_direct_depthwise_spatial(
                 raw_w[r_const][s_const] = rocke_dconv_scalar_load(bld, dtype, b_rsrc, safe_w, c0);
             }
         }
-        rocke_value_t* zero_half
-            = (p->KW % 2) ? rocke_dconv_trunc_f32_elem(bld, is_bf16, zero_f32) : NULL;
-        for(r_const = 0; r_const < p->KH; ++r_const)
-        {
-            for(k = 0; k < n_pairs; ++k)
-            {
-                rocke_value_t* comps[2];
-                comps[0] = raw_w[r_const][2 * k];
-                comps[1] = (2 * k + 1 < p->KW) ? raw_w[r_const][2 * k + 1] : zero_half;
-                weights_pk[r_const][k] = rocke_b_vec_pack(bld, comps, 2, io_type);
-            }
-        }
+        rocke_dconv_pack_dot2_weights(bld,
+                                      is_bf16,
+                                      io_type,
+                                      &raw_w[0][0],
+                                      ROCKE_DCONV_DW_MAX_KW,
+                                      p->KH,
+                                      p->KW,
+                                      zero_f32,
+                                      &weights_pk[0][0],
+                                      (ROCKE_DCONV_DW_MAX_KW + 1) / 2);
     }
     else
     {

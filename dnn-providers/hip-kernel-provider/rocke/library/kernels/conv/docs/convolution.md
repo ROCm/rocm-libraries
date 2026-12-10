@@ -1112,7 +1112,7 @@ class DirectDepthwiseDgradStreamSpec:
     wave_size: int = 64
     cpl: int = 1            # channels per lane: 1, 2, 4 or 8
     prune_zero_slots: bool = False      # carry only statically non-zero slots (cpl == 1; tag _pzs)
-    waves_per_eu: Optional[int] = None  # optional occupancy hint >= 1 (tag _we<N>)
+    waves_per_eu: Optional[int] = None  # occupancy target 1..8 -> amdgpu-waves-per-eu="N,N" (also caps max occupancy; tag _we<N>)
 ```
 
 dY rows stream through a runtime loop, `KH` rows per iteration with a few rows
@@ -1139,8 +1139,8 @@ Grid: `(ceil(W / block_w), ceil(groups / block_ch), N)` with
 Parity gate: configs 179-185 in
 `library/tests/parity/conv_direct_grouped_emit.{c,py}` (scalar and `cpl` 2 / 4
 / 8, fp16 and bf16, stride 1 and 2, wave32 and wave64), 194-196 and 199-200
-(rejections), and 377-385 (`prune_zero_slots` / `waves_per_eu` across
-`gfx950`, `gfx942`, `gfx1250`, `fp32`, and rejections). The kernel offsets
+(rejections), and 377-387 (`prune_zero_slots` / `waves_per_eu` across
+`gfx950`, `gfx942`, `gfx1250`, `fp32`, `cpl=2`, and rejections). The kernel offsets
 columns by `PAD`, so it refuses a problem whose `PAD_W != PAD`.
 
 ## Direct Non-grouped Convolution

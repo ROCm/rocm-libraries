@@ -324,6 +324,32 @@ def _trunc_f32_elem(b: IRBuilder, dtype: str, val: Value) -> Value:
     return b.trunc_f32_to_f16(val)
 
 
+def _pack_dot2_weights(
+    b: IRBuilder,
+    dtype: str,
+    io_type,
+    raw_w: List[List[Value]],
+    zero_f32: Value,
+) -> List[List[Value]]:
+    """Pack KH x KW unwidened 16-bit weights into (s, s + 1) fdot2 tap pairs.
+
+    An odd KW pads the last pair of every row with a single shared 16-bit zero.
+    """
+    kw = len(raw_w[0]) if raw_w else 0
+    n_pairs = (kw + 1) // 2
+    zero_half = _trunc_f32_elem(b, dtype, zero_f32) if (kw % 2) else None
+    return [
+        [
+            b.vec_pack(
+                [row[2 * k], row[2 * k + 1] if 2 * k + 1 < kw else zero_half],
+                io_type,
+            )
+            for k in range(n_pairs)
+        ]
+        for row in raw_w
+    ]
+
+
 def _mfma(
     b: IRBuilder,
     dtype: str,
@@ -10101,7 +10127,9 @@ class DirectDepthwiseDgradStreamSpec:
     # Default-off register-reduction knobs:
     #   prune_zero_slots: carry only accumulator slot rows that are statically
     #     non-zero at the KH-group back edge (cpl == 1 only).
-    #   waves_per_eu: optional AMDGPU occupancy hint (>= 1).
+    #   waves_per_eu: optional AMDGPU occupancy target in 1..8; lowers to
+    #     "amdgpu-waves-per-eu"="N,N", which caps maximum occupancy as well as
+    #     setting the floor (not just a hint).
     prune_zero_slots: bool = False
     waves_per_eu: Optional[int] = None
 
@@ -10158,9 +10186,14 @@ def _dw_dgrad_stream_reg_knobs_reason(
     if why is not None:
         return why
     if spec.waves_per_eu is not None and (
-        type(spec.waves_per_eu) is not int or spec.waves_per_eu < 1
+        type(spec.waves_per_eu) is not int
+        or spec.waves_per_eu < 1
+        or spec.waves_per_eu > _DW_DGRAD_STREAM_MAX_WAVES_PER_EU
     ):
-        return f"waves_per_eu must be a positive int (got {spec.waves_per_eu!r})"
+        return (
+            f"waves_per_eu must be an int in 1..{_DW_DGRAD_STREAM_MAX_WAVES_PER_EU} "
+            f"(got {spec.waves_per_eu!r})"
+        )
     if spec.prune_zero_slots and spec.cpl > 1:
         return (
             f"NOT_YET_IMPLEMENTED: prune_zero_slots is only supported for cpl=1 "
@@ -10217,6 +10250,21 @@ def is_valid_depthwise_dgrad_stream_spec(
 #: A validity bound, not a spill model: which valid specs spill depends on the
 #: arch, and the AOT grid gates that (direct_aot_jobs._dw_dgrad_packed_spills).
 _DW_DGRAD_CPL_MAX_ACC = 192
+#: Maximum ``waves_per_eu`` accepted by ``DirectDepthwiseDgradStreamSpec``
+#: (mirrors the AMDGPU hardware ceiling of 8 waves per SIMD/EU).
+_DW_DGRAD_STREAM_MAX_WAVES_PER_EU = 8
+
+
+def _dw_dgrad_stream_carried_slots(kh: int, stride: int, pad: int) -> List[int]:
+    """Slots in ``[0, stride * kh)`` that remain non-zero at the KH-group back edge."""
+    n_slots = stride * kh
+    live = [False] * n_slots
+    for jj in range(kh):
+        for r in range(kh):
+            live[(jj * stride + r - pad) % n_slots] = True
+        for d in range(stride):
+            live[(jj * stride - pad + d) % n_slots] = False
+    return [s for s in range(n_slots) if live[s]]
 
 
 def build_direct_depthwise_dgrad_streaming(
@@ -10357,13 +10405,7 @@ def build_direct_depthwise_dgrad_streaming(
     if spec.prune_zero_slots:
         # Every slot in [0, n_slots) is flushed once per KH-group, so the set of
         # slots that remain non-zero at the back edge is completely static.
-        _live = [False] * n_slots
-        for _jj in range(p.KH):
-            for _r in range(p.KH):
-                _live[(_jj * stride + _r - p.PAD) % n_slots] = True
-            for _d in range(stride):
-                _live[(_jj * stride - p.PAD + _d) % n_slots] = False
-        carried_slots = [s for s in range(n_slots) if _live[s]]
+        carried_slots = _dw_dgrad_stream_carried_slots(p.KH, stride, p.PAD)
         slot_args = [
             (f"dgs_acc_s{slot}_w{j}", zero_f32)
             for slot in carried_slots
@@ -10519,6 +10561,15 @@ def build_direct_depthwise_dgrad_streaming(
         # in adjacent registers; the register copies needed to arrange that
         # cost VGPRs. The asm emits no instruction.
         if spec.prune_zero_slots:
+            _carried_set = set(carried_slots)
+            for _s in range(n_slots):
+                if _s not in _carried_set:
+                    for _j in range(BLOCK_W):
+                        if slots_flat[_slot_index(_s, _j)] is not zero_f32:
+                            raise AssertionError(
+                                f"prune_zero_slots dropped non-zero slot {_s} at back "
+                                f"edge (KH={p.KH}, stride={stride}, PAD={p.PAD})"
+                            )
             carried_out = [
                 b.inline_asm(
                     "",
@@ -11389,22 +11440,7 @@ def build_direct_depthwise_dgrad_windowed(
             ]
             for r in range(KH)
         ]
-        zero_half = None
-        if KW % 2:
-            zero_half = _trunc_f32_elem(b, p.dtype, zero_f32)
-        for r in range(KH):
-            weights.append(
-                [
-                    b.vec_pack(
-                        [
-                            raw_w[r][2 * k],
-                            raw_w[r][2 * k + 1] if 2 * k + 1 < KW else zero_half,
-                        ],
-                        io_type,
-                    )
-                    for k in range(N_PAIRS)
-                ]
-            )
+        weights = _pack_dot2_weights(b, p.dtype, io_type, raw_w, zero_f32)
     else:
         for r in range(KH):
             row: List[Value] = []
@@ -14136,24 +14172,7 @@ def build_direct_depthwise_spatial(
                 safe_w = b.select(w_valid, b.mul(w_off, c_half_bytes), oob_sentinel)
                 row_h.append(_scalar_load(b, p.dtype, b_rsrc, safe_w, c0))
             raw_w.append(row_h)
-        zero_half = _trunc_f32_elem(b, p.dtype, zero_f32) if (p.KW % 2) else None
-        for r_const in range(p.KH):
-            weights_pk.append(
-                [
-                    b.vec_pack(
-                        [
-                            raw_w[r_const][2 * k],
-                            (
-                                raw_w[r_const][2 * k + 1]
-                                if 2 * k + 1 < p.KW
-                                else zero_half
-                            ),
-                        ],
-                        io_type,
-                    )
-                    for k in range(n_pairs)
-                ]
-            )
+        weights_pk = _pack_dot2_weights(b, p.dtype, io_type, raw_w, zero_f32)
     else:
         for r_const in range(p.KH):
             row: List[Value] = []

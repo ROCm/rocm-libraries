@@ -72,7 +72,9 @@ typedef struct rocke_direct_depthwise_dgrad_stream_spec
     /* prune_zero_slots: carry only statically non-zero accumulator slots at
      * the KH-group back edge (cpl == 1 only). Default false. */
     bool prune_zero_slots; /* default false */
-    /* waves_per_eu: optional AMDGPU occupancy hint (>= 1 when has_waves_per_eu). */
+    /* waves_per_eu: optional AMDGPU occupancy target in 1..8 when
+     * has_waves_per_eu; lowers to "amdgpu-waves-per-eu"="N,N", which caps
+     * maximum occupancy as well as setting the floor. */
     bool has_waves_per_eu; /* default false */
     int waves_per_eu; /* ignored unless has_waves_per_eu */
 } rocke_direct_depthwise_dgrad_stream_spec_t;
@@ -84,6 +86,7 @@ typedef struct rocke_direct_depthwise_dgrad_stream_spec
  * (direct_aot_jobs._dw_dgrad_packed_spills). */
 #define ROCKE_DCONV_DW_DGRAD_CPL_MAX_ACC 192
 #define ROCKE_DCONV_DW_DGRAD_STREAM_MAX_PRELOAD_TAPS 200
+#define ROCKE_DCONV_DW_DGRAD_STREAM_MAX_WAVES_PER_EU 8
 
 rocke_direct_depthwise_dgrad_stream_spec_t rocke_direct_depthwise_dgrad_stream_spec_default(void);
 /* @property threads_per_block -> block_waves * wave_size */

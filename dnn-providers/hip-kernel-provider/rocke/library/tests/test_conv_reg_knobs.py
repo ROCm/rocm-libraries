@@ -3,23 +3,23 @@
 
 """Host-side unit tests for the opt-in convolution register-reduction knobs.
 
-Covers the three default-off codegen knob groups and the plain-K-loop
-``128x16x32`` dgrad AOT job support:
+Covers the three default-off codegen knob groups and the gfx950 depthwise-
+spatial ``dot2`` AOT grid entries:
 
-* ``DirectDepthwiseSpatialSpec.dot2`` (``_dot2``)
+* ``DirectDepthwiseSpatialSpec.dot2`` (``_dot2``) and ``direct_aot_jobs``
 * ``DirectDepthwiseDgradStreamSpec.prune_zero_slots`` / ``waves_per_eu``
   (``_pzs``, ``_we<N>``)
 * ``DgradConvSpec.lds_frag_window`` / ``stage_ab_sequential``
   (``_lfw<N>``, ``_seqab``)
-* ``aot_jobs.CACHE_DGRAD_NO_UKD_VARIANTS`` plain-K-loop
-  (``uniform_k_decode=False``) job generation for the ``128x16x32`` stem tile
 
 CPU-only: validates default-off tags, strict type/conflict checks,
-lowered LLVM IR codegen changes across supported arches, and AOT job plumbing.
+exhaustive ``prune_zero_slots`` liveness, lowered LLVM IR codegen changes
+across supported arches, and AOT job plumbing.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from dataclasses import replace
@@ -33,6 +33,7 @@ from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
     DirectDepthwiseDgradStreamSpec,
     DirectDepthwiseSpatialSpec,
+    _dw_dgrad_stream_carried_slots,
     build_direct_depthwise_dgrad_streaming,
     build_direct_depthwise_spatial,
     is_valid_depthwise_dgrad_stream_spec,
@@ -43,12 +44,11 @@ from kernels.common.conv_implicit_gemm_dgrad import (
     build_implicit_gemm_conv_dgrad,
     is_valid_dgrad_spec,
 )
-from kernels.conv import aot_jobs as aj
-from kernels.conv.kernel_identity import KernelIdentity
+from kernels.conv import direct_aot_jobs as daj
 
 _BAD_BOOLS = ("false", "True", 1, 0, None)
-_BAD_POS_INTS = (0, -1, True, False, 1.5, "3")
-_BAD_NONNEG_INTS = (-1, True, False, 1.5, "1")
+_BAD_WAVES_PER_EU = (0, -1, 9, 16, True, False, 1.5, "3")
+_BAD_NONNEG_INTS = (-1, True, False, 1.5, 0.0, "1", None)
 
 
 def _lower_py(kernel, arch: str = "gfx950") -> str:
@@ -219,6 +219,41 @@ class TestDirectDepthwiseSpatialDot2(unittest.TestCase):
         self.assertIn("llvm.amdgcn.fdot2", s2_ll)
         self.assertNotEqual(kw1_ll, s2_ll)
 
+    def test_gfx950_aot_grid_emits_dot2_for_16bit_only(self):
+        _, caps_list = daj.DIRECT_CAPABILITIES["direct_depthwise_spatial"]
+        wave_950 = ArchTarget.from_gfx("gfx950").wave_size
+        for dtype in ("fp16", "bf16"):
+            jobs = [
+                job
+                for caps in caps_list
+                for _, job in daj._caps_jobs(
+                    "gfx950", wave_950, "direct_depthwise_spatial", "fwd", caps, dtype
+                )[1]
+            ]
+            dot2_jobs = [j for j in jobs if json.loads(j.identity.knobs).get("dot2")]
+            plain_jobs = [j for j in jobs if "dot2" not in json.loads(j.identity.knobs)]
+            self.assertEqual(len(dot2_jobs), len(caps_list) * len(daj.DW_BLOCK_WAVES))
+            self.assertEqual(len(plain_jobs), len(dot2_jobs))
+            # Round-trip one 11x11 dot2 identity through direct_job_for_identity and IR build.
+            sample = next(j for j in dot2_jobs if j.identity.filter_h == 11)
+            rebuilt = daj.direct_job_for_identity(sample.identity)
+            self.assertEqual(rebuilt.identity, sample.identity)
+            kernel, _meta = daj.direct_kernel_for_job(rebuilt, "gfx950", dtype)
+            ll = _lower_py(kernel)
+            self.assertIn("llvm.amdgcn.fdot2", ll)
+
+        # Non-gfx950 arches and fp32 never emit dot2=True in the spatial grid.
+        for arch, dtype in (
+            ("gfx942", "bf16"),
+            ("gfx1250", "fp16"),
+            ("gfx950", "fp32"),
+        ):
+            knobs = list(
+                daj._knob_grid("direct_depthwise_spatial", arch, dtype, caps_list[0])
+            )
+            self.assertTrue(knobs)
+            self.assertTrue(all("dot2" not in k for k in knobs))
+
 
 class TestDirectDepthwiseDgradStreamRegKnobs(unittest.TestCase):
     def test_defaults_and_names(self):
@@ -242,7 +277,7 @@ class TestDirectDepthwiseDgradStreamRegKnobs(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertEqual(why, bool_flag_reason("prune_zero_slots", bad))
 
-        for bad in _BAD_POS_INTS:
+        for bad in _BAD_WAVES_PER_EU:
             spec = _stream_spec(waves_per_eu=bad)
             with self.subTest(bad_wpe=bad):
                 with self.assertRaisesRegex(ValueError, "waves_per_eu"):
@@ -250,7 +285,13 @@ class TestDirectDepthwiseDgradStreamRegKnobs(unittest.TestCase):
                 ok, why = is_valid_depthwise_dgrad_stream_spec(spec, "gfx950")
                 self.assertFalse(ok)
                 self.assertIn("waves_per_eu", why)
+                self.assertIn("1..8", why)
 
+        for good_wpe in (1, 8):
+            spec = _stream_spec(waves_per_eu=good_wpe)
+            spec.validate()
+            ok, _ = is_valid_depthwise_dgrad_stream_spec(spec, "gfx950")
+            self.assertTrue(ok)
         packed_pzs = _stream_spec(cpl=2, prune_zero_slots=True)
         with self.assertRaisesRegex(ValueError, "cpl=1"):
             packed_pzs.validate()
@@ -353,6 +394,79 @@ class TestDirectDepthwiseDgradStreamRegKnobs(unittest.TestCase):
             len(re.findall(r"%dgs_acc_s\d+_w\d+\S* = phi float", ll_f32)), 16
         )
 
+    def test_prune_zero_slots_carried_slots_cover_all_nonzero_back_edge_slots(self):
+        # Exhaustive host simulation over (KH, stride, PAD): run 4 KH-groups of
+        # the actual dX tap-accumulate / flush loop order and assert that
+        # _dw_dgrad_stream_carried_slots covers every slot non-zero at every
+        # group back edge and produces identical flushed sums when non-carried
+        # slots are zeroed on entry.
+        for kh in range(1, 12):
+            for stride in (1, 2, 3, 4):
+                n_slots = stride * kh
+                for pad in range(0, kh + 1):
+                    carried = _dw_dgrad_stream_carried_slots(kh, stride, pad)
+                    carried_set = set(carried)
+                    full_slots = [0] * n_slots
+                    pruned_slots = [0] * n_slots
+                    for grp in range(4):
+                        for s in range(n_slots):
+                            if s not in carried_set:
+                                pruned_slots[s] = 0
+                        for jj in range(kh):
+                            y = grp * kh + jj
+                            for r in range(kh):
+                                hi = y * stride + r - pad
+                                slot = hi % n_slots
+                                contrib = (y + 1) * 100 + r + 1
+                                full_slots[slot] += contrib
+                                pruned_slots[slot] += contrib
+                            for d in range(stride):
+                                hi_flush = y * stride - pad + d
+                                slot = hi_flush % n_slots
+                                self.assertEqual(
+                                    pruned_slots[slot],
+                                    full_slots[slot],
+                                    f"mismatch at KH={kh} stride={stride} PAD={pad} "
+                                    f"grp={grp} jj={jj} d={d}",
+                                )
+                                full_slots[slot] = 0
+                                pruned_slots[slot] = 0
+                        nonzero_at_back_edge = {
+                            s for s, val in enumerate(full_slots) if val != 0
+                        }
+                        self.assertTrue(
+                            nonzero_at_back_edge.issubset(carried_set),
+                            f"missed live slot at KH={kh} stride={stride} PAD={pad}: "
+                            f"nonzero={nonzero_at_back_edge} carried={carried_set}",
+                        )
+                        self.assertEqual(nonzero_at_back_edge, carried_set)
+
+        # Verify actual lowered IR across stride in {1, 2, 3} and varied KH/PAD:
+        # builder's own back-edge zero invariant passes and phi count matches.
+        for kh, stride, pad in (
+            (1, 1, 0),
+            (3, 1, 0),
+            (3, 1, 1),
+            (3, 2, 1),
+            (3, 3, 1),
+            (5, 2, 2),
+            (5, 3, 2),
+            (7, 2, 3),
+        ):
+            carried = _dw_dgrad_stream_carried_slots(kh, stride, pad)
+            spec = _stream_spec(
+                groups=64,
+                KH=kh,
+                KW=kh,
+                PAD=pad,
+                stride=stride,
+                block_w=4,
+                prune_zero_slots=True,
+            )
+            ll = _lower_py(build_direct_depthwise_dgrad_streaming(spec, arch="gfx950"))
+            phis = re.findall(r"%dgs_acc_s(\d+)_w0\S* = phi float", ll)
+            self.assertEqual(sorted(int(s) for s in phis), carried)
+
 
 class TestDgradConvRegKnobs(unittest.TestCase):
     def test_defaults_and_names(self):
@@ -364,6 +478,15 @@ class TestDgradConvRegKnobs(unittest.TestCase):
 
         on = replace(off, lds_frag_window=1, stage_ab_sequential=True)
         self.assertTrue(on.kernel_name().endswith("_lfw1_seqab"))
+
+    def test_kernel_name_rejects_invalid_lds_frag_window_type_and_sign(self):
+        for bad in _BAD_NONNEG_INTS:
+            spec = _dgrad_spec(lds_frag_window=bad)
+            with self.subTest(bad_lfw=bad):
+                with self.assertRaisesRegex(ValueError, "lds_frag_window"):
+                    spec.kernel_name()
+        # Valid non-negative int (even when >= k_atoms) remains nameable before validation.
+        self.assertTrue(_dgrad_spec(lds_frag_window=4).kernel_name().endswith("_lfw4"))
 
     def test_strict_type_and_conflict_refusals(self):
         for bad in _BAD_BOOLS:
@@ -586,46 +709,6 @@ class TestDgradConvRegKnobs(unittest.TestCase):
             )
         )
         self.assertEqual(_count_sb0(ll_tapk_lfw1) - _count_sb0(ll_tapk_base), 3)
-
-
-class TestGfx950DgradNoUkdAotJobs(unittest.TestCase):
-    """Pin AOT job generation for the plain-K-loop 128x16x32 stem dgrad tile."""
-
-    def test_emits_and_reproduces_bf16_and_fp16_plain_k_jobs_on_gfx950_only(self):
-        for dtype in ("bf16", "fp16"):
-            label = (
-                f"dgrad-implicit_gemm-{dtype}-2d-t128x16x32-w1x1-a16x16x32-"
-                f"v8x1x1-mem-default-grp-msg1024-wave64-gfx950-llvm22"
-            )
-            ident = KernelIdentity.from_label(label)
-            self.assertFalse(ident.uniform_k_decode)
-            job = aj.job_for_identity(ident)
-            self.assertEqual(job.identity, ident)
-            self.assertFalse(job.spec_kwargs["uniform_k_decode"])
-
-        # count_jobs matches walked _dgrad_jobs on gfx950, and non-gfx950 arches
-        # never emit a CACHE_DGRAD_NO_UKD_VARIANTS copy.
-        target_950 = ArchTarget.from_gfx("gfx950")
-        walked = sum(
-            1 for _ in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target_950, 1024)
-        )
-        self.assertEqual(
-            walked, aj.count_jobs(dtype="bf16", target=target_950, directions=["dgrad"])
-        )
-        geo6 = (128, 16, 32, 1, 1, 16)
-        for arch in ("gfx942", "gfx1250", "gfx1151", "gfx1201"):
-            self.assertFalse(
-                aj._dgrad_has_no_ukd_variant(
-                    arch,
-                    {},
-                    ArchTarget.from_gfx(arch).wave_size,
-                    "mem",
-                    "default",
-                    geo6,
-                    8,
-                    1,
-                )
-            )
 
 
 if __name__ == "__main__":

@@ -245,6 +245,10 @@ static int make_cfg_reg_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char
     case 83: /* must reject: negative lds_frag_window */
         spec->lds_frag_window = -1;
         return 0;
+    case 84: /* must reject: async_dma + seqab */
+        spec->async_dma = true;
+        spec->stage_ab_sequential = true;
+        return 0;
     default:
         return -1;
     }
@@ -268,7 +272,7 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
-    if(idx >= 71 && idx <= 83)
+    if(idx >= 71 && idx <= 84)
         return make_cfg_reg_knobs(idx, spec, arch);
 
     switch(idx)

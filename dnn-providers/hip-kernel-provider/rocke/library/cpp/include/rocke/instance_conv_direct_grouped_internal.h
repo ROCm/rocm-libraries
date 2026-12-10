@@ -1213,6 +1213,7 @@ rocke_kernel_def_t* rocke_dconv_dwcol_col_loop(rocke_dconv_dwcol_ctx_t* ctx);
  *    _buf_store_vN(b, dtype, ...)           rocke_dconv_buf_store_vN
  *    _trunc_f32(b, dtype, val)              rocke_dconv_trunc_f32
  *    _trunc_f32_elem(b, dtype, val)         rocke_dconv_trunc_f32_elem
+ *    _pack_dot2_weights(b, dtype, ...)      rocke_dconv_pack_dot2_weights
  *    _buf_load_half(b, dtype, ...)          rocke_dconv_buf_load_half
  *    the one-trip guarded scf.for_iter      rocke_dw_win_guarded (C++ only)
  *
@@ -1276,6 +1277,20 @@ void rocke_dconv_buf_store_vN(rocke_ir_builder_t* b,
 rocke_value_t* rocke_dconv_trunc_f32(rocke_ir_builder_t* b, bool bf16, rocke_value_t* val);
 /* Truncate one f32 value to the output dtype. */
 rocke_value_t* rocke_dconv_trunc_f32_elem(rocke_ir_builder_t* b, bool bf16, rocke_value_t* val);
+/* Pack KH x KW unwidened 16-bit weights into (s, s + 1) fdot2 tap pairs.
+ * `raw_w` has row stride `raw_stride` (>= KW); `out_pk` has row stride
+ * `out_stride` (>= (KW + 1) / 2). An odd KW pads every row's last pair with
+ * one shared 16-bit zero. */
+void rocke_dconv_pack_dot2_weights(rocke_ir_builder_t* b,
+                                   bool bf16,
+                                   const rocke_type_t* io_type,
+                                   rocke_value_t* const* raw_w,
+                                   int raw_stride,
+                                   int KH,
+                                   int KW,
+                                   rocke_value_t* zero_f32,
+                                   rocke_value_t** out_pk,
+                                   int out_stride);
 
 /* ===================================================================== *
  *  The rest of the fp32 / TF32 storage helpers (conv_direct_grouped_common.cpp;

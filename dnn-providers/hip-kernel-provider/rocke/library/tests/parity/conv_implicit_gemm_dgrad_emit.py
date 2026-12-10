@@ -1244,7 +1244,7 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
-    if 71 <= idx <= 83:
+    if 71 <= idx <= 84:
         return _reg_knob_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
@@ -1410,6 +1410,7 @@ def _split_k_cshuffle_spec(idx: int):
 #   81: must reject: pipeline='wavelet' with seqab
 #   82: must reject: wave32 WMMA with seqab
 #   83: must reject: lds_frag_window < 0
+#   84: must reject: async_dma with seqab
 def _reg_knob_spec(idx: int):
     if idx == 71:
         p = _cp(N=2, Hi=16, Wi=16, C=32, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1)
@@ -1530,6 +1531,10 @@ def _reg_knob_spec(idx: int):
     if idx == 83:
         # must reject: negative lds_frag_window
         base.update(lds_frag_window=-1)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 84:
+        # must reject: async_dma with stage_ab_sequential=True
+        base.update(async_dma=True, stage_ab_sequential=True)
         return DgradConvSpec(**base), "gfx950"
     raise SystemExit(f"unknown config index {idx}")
 

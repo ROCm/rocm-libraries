@@ -3225,6 +3225,25 @@ static int make_reg_knob_cfg(int idx,
         sdgs->block_waves = 1;
         sdgs->prune_zero_slots = true;
         return 0;
+    case 15: /* dgrad stream cpl=2 + waves_per_eu=3 (stride=2 5x5 bf16, gfx950) */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 16, 16, 192, 5, 2, 2, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->cpl = 2;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 3;
+        return 0;
+    case 16: /* must reject: waves_per_eu=9 (> 8) */
+        *kind = KIND_DW_DGRAD_STREAM;
+        *sdgs = rocke_direct_depthwise_dgrad_stream_spec_default();
+        sdgs->problem = mk_dw_problem(2, 14, 14, 64, 3, 1, 1, "bf16");
+        sdgs->block_w = 8;
+        sdgs->block_waves = 1;
+        sdgs->has_waves_per_eu = true;
+        sdgs->waves_per_eu = 9;
+        return 0;
     default:
         return -1;
     }

@@ -75,6 +75,7 @@
 #include "rocke/instance_conv_direct_wgrad_gather.h"
 #include "rocke/instance_conv_direct_wgrad_tiled.h"
 #include "rocke/instance_conv_fwd_small_wmma.h"
+#include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/instance_conv_winograd_gemm_wmma.h"
 #include "rocke/lower_llvm.h"
 
@@ -1224,6 +1225,46 @@ static void test_reg_knobs_spatial_and_stream(void)
           "stream validate accepted waves_per_eu=0");
     CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
           "stream is_valid accepted waves_per_eu=0");
+    CHECK(strstr(reason, "1..8") != NULL, "waves_per_eu=0 reason missing 1..8: %s", reason);
+    ds.waves_per_eu = -1;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) != ROCKE_OK,
+          "stream validate accepted waves_per_eu=-1");
+    CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid accepted waves_per_eu=-1");
+    ds.waves_per_eu = 9;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) != ROCKE_OK,
+          "stream validate accepted waves_per_eu=9");
+    CHECK(
+        strstr(reason, "1..8") != NULL, "waves_per_eu=9 validate reason missing 1..8: %s", reason);
+    CHECK(!rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid accepted waves_per_eu=9");
+    CHECK(
+        strstr(reason, "1..8") != NULL, "waves_per_eu=9 is_valid reason missing 1..8: %s", reason);
+    ds.waves_per_eu = 8;
+    CHECK(rocke_direct_depthwise_dgrad_stream_validate(&ds, reason, sizeof(reason)) == ROCKE_OK,
+          "stream validate refused waves_per_eu=8: %s",
+          reason);
+    CHECK(rocke_direct_depthwise_dgrad_stream_is_valid_spec(&ds, "gfx950", reason, sizeof(reason)),
+          "stream is_valid refused waves_per_eu=8: %s",
+          reason);
+
+    /* DgradConvSpec async_dma + stage_ab_sequential rejected by C++ validator. */
+    rocke_dgrad_conv_spec_t dg = rocke_dgrad_conv_spec_default();
+    dg.problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
+    dg.tile_m = 64;
+    dg.tile_n = 64;
+    dg.tile_k = 64;
+    dg.warp_m = 2;
+    dg.warp_n = 2;
+    dg.warp_tile_m = 32;
+    dg.warp_tile_n = 32;
+    dg.warp_tile_k = 16;
+    dg.pipeline = "mem";
+    dg.epilogue = "default";
+    dg.async_dma = true;
+    dg.stage_ab_sequential = true;
+    CHECK(!rocke_dgrad_conv_is_valid_spec(&dg, "gfx950", reason, sizeof(reason)),
+          "dgrad is_valid accepted async_dma + stage_ab_sequential");
 }
 
 int main(void)

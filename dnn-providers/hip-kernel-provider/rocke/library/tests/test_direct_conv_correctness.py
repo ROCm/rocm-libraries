@@ -306,6 +306,94 @@ _SPATIAL_SHAPES: List[_Shape] = [
     ),
 ]
 
+# DirectDepthwiseSpatialSpec with dot2=True (gfx950 only; forward direct conv
+# requires odd filter extents via forward_padding_reason, so spatial dot2 covers
+# odd KW from 1 (tail-only) to 11 across fp16/bf16, stride 1/2, block_waves 1/2,
+# and PF < KH row rotation; even-KW dot2 via the shared weight-packing helper is
+# covered on GPU by test_conv_dgrad_depthwise_windowed.py).
+_SPATIAL_DOT2_CASES: List[Tuple[_Shape, str, int]] = [
+    (
+        _Shape(
+            "sp_dot2_k1_N2H10W9_g4",
+            N=2,
+            H=10,
+            W=9,
+            groups=4,
+            cpg=1,
+            KH=1,
+            KW=1,
+            PAD=0,
+            stride=1,
+        ),
+        "bf16",
+        1,
+    ),
+    (
+        _Shape(
+            "sp_dot2_k3s2_N2H14W14_g3",
+            N=2,
+            H=14,
+            W=14,
+            groups=3,
+            cpg=1,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=2,
+        ),
+        "bf16",
+        1,
+    ),
+    (
+        _Shape(
+            "sp_dot2_k5_N2H12W12_g8",
+            N=2,
+            H=12,
+            W=12,
+            groups=8,
+            cpg=1,
+            KH=5,
+            KW=5,
+            PAD=2,
+            stride=1,
+        ),
+        "fp16",
+        2,
+    ),
+    (
+        _Shape(
+            "sp_dot2_k7s2_N2H13W11_g3",
+            N=2,
+            H=13,
+            W=11,
+            groups=3,
+            cpg=1,
+            KH=7,
+            KW=7,
+            PAD=3,
+            stride=2,
+        ),
+        "fp16",
+        1,
+    ),
+    (
+        _Shape(
+            "sp_dot2_k11_N2H16W16_g3",
+            N=2,
+            H=16,
+            W=16,
+            groups=3,
+            cpg=1,
+            KH=11,
+            KW=11,
+            PAD=5,
+            stride=1,
+        ),
+        "bf16",
+        1,
+    ),
+]
+
 
 # Shapes for DirectDepthwiseColSpec (cpg=kpg=1).  Geometry sweep, fp16 only --
 # the dtype axis is swept separately by _COL_DTYPE_SHAPES so a dtype failure
@@ -578,6 +666,8 @@ def _run_depthwise_one(
     spatial: bool = False,
     tiled: "dict | None" = None,
     wave_size: "int | None" = None,
+    dot2: bool = False,
+    block_waves: int = 1,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify one depthwise forward kernel.
 
@@ -637,7 +727,11 @@ def _run_depthwise_one(
         build = build_direct_depthwise_tiled
     elif spatial:
         spec = DirectDepthwiseSpatialSpec(
-            problem=p, name=f"test_direct_sp_dw_{shape.id}", wave_size=wave_size
+            problem=p,
+            name=f"test_direct_sp_dw_{shape.id}",
+            block_waves=block_waves,
+            wave_size=wave_size,
+            dot2=dot2,
         )
         ok, reason = is_valid_depthwise_spatial_spec(spec, arch=arch)
         if not ok:
@@ -923,6 +1017,29 @@ class TestDirectConvCorrectness(unittest.TestCase):
             with self.subTest(shape=s.id):
                 self._run_depthwise_spatial(s)
 
+    @unittest.skipUnless(
+        GPU_ARCH == "gfx950",
+        f"DirectDepthwiseSpatialSpec dot2 requires gfx950, got {GPU_ARCH!r}",
+    )
+    def test_depthwise_spatial_dot2(self):
+        ran = 0
+        for s, dtype, bwv in _SPATIAL_DOT2_CASES:
+            with self.subTest(shape=s.id, dtype=dtype, block_waves=bwv):
+                passed, reason = _run_depthwise_one(
+                    GPU_ARCH,
+                    s,
+                    dtype=dtype,
+                    spatial=True,
+                    dot2=True,
+                    block_waves=bwv,
+                )
+                self.assertTrue(
+                    passed,
+                    f"FAIL spatial dot2 {s.id} {dtype} bwv{bwv} on {GPU_ARCH}: {reason}",
+                )
+                ran += 1
+        self.assertGreater(ran, 0)
+
     def test_depthwise_tiled(self):
         for s, knobs in _TILED_CASES:
             with self.subTest(shape=s.id):
@@ -1130,6 +1247,92 @@ _DW_DGRAD_STREAM_SHAPES: List[_Shape] = [
     _Shape("dw_dgrad_stream_k3p0_N2H9W9_g96", N=2, H=9, W=9, groups=96, cpg=1, PAD=0),
 ]
 
+# DirectDepthwiseDgradStreamSpec with prune_zero_slots=True and waves_per_eu=3:
+# stride-2 5x5/7x7 (pruning dead carried slots), stride-1 3x3, non-"same" pad,
+# and degenerate KH=1 PAD=0 (0 carried accumulator slots).
+_DW_DGRAD_STREAM_REG_KNOB_CASES: List[Tuple[_Shape, str, int]] = [
+    (
+        _Shape(
+            "dw_dgrad_stream_pzs_k5s2_N2H16W16_g64",
+            N=2,
+            H=16,
+            W=16,
+            groups=64,
+            cpg=1,
+            KH=5,
+            KW=5,
+            PAD=2,
+            stride=2,
+        ),
+        "bf16",
+        1,
+    ),
+    (
+        _Shape(
+            "dw_dgrad_stream_pzs_k3s1_N2H14W14_g64",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            cpg=1,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+        ),
+        "fp16",
+        1,
+    ),
+    (
+        _Shape(
+            "dw_dgrad_stream_pzs_k7s2_N2H13W11_g64",
+            N=2,
+            H=13,
+            W=11,
+            groups=64,
+            cpg=1,
+            KH=7,
+            KW=7,
+            PAD=3,
+            stride=2,
+        ),
+        "bf16",
+        2,
+    ),
+    (
+        _Shape(
+            "dw_dgrad_stream_pzs_k5p4s2_N2H14W14_g64",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            cpg=1,
+            KH=5,
+            KW=5,
+            PAD=4,
+            stride=2,
+        ),
+        "fp16",
+        1,
+    ),
+    (
+        _Shape(
+            "dw_dgrad_stream_pzs_k1p0s1_N2H10W10_g64",
+            N=2,
+            H=10,
+            W=10,
+            groups=64,
+            cpg=1,
+            KH=1,
+            KW=1,
+            PAD=0,
+            stride=1,
+        ),
+        "fp16",
+        1,
+    ),
+]
+
 
 def _run_dgrad_one(arch: str, shape: _Shape, dtype: str) -> tuple[bool, str]:
     """Build, compile, launch, and verify the direct dgrad kernel of ``shape``.
@@ -1196,6 +1399,8 @@ def _run_dw_dgrad_one(
     dtype: str = "fp16",
     streaming: bool = False,
     block_waves: int = 1,
+    prune_zero_slots: bool = False,
+    waves_per_eu: "int | None" = None,
 ) -> Tuple[bool, str]:
     """Build, compile, launch, and verify a direct depthwise dgrad kernel.
 
@@ -1233,6 +1438,8 @@ def _run_dw_dgrad_one(
             problem=p,
             name=f"test_dw_dgrad_stream_{shape.id}",
             block_waves=block_waves,
+            prune_zero_slots=prune_zero_slots,
+            waves_per_eu=waves_per_eu,
         )
         build = build_direct_depthwise_dgrad_streaming
     else:
@@ -1331,6 +1538,27 @@ class TestDirectConvDgradWgradCorrectness(unittest.TestCase):
                         passed,
                         f"FAIL dw_dgrad_stream {s.id} bw{waves}wv on {GPU_ARCH}: {reason}",
                     )
+
+    def test_dw_dgrad_streaming_reg_knobs(self):
+        ran = 0
+        for s, dtype, waves in _DW_DGRAD_STREAM_REG_KNOB_CASES:
+            with self.subTest(shape=s.id, dtype=dtype, block_waves=waves):
+                passed, reason = _run_dw_dgrad_one(
+                    GPU_ARCH,
+                    s,
+                    dtype=dtype,
+                    streaming=True,
+                    block_waves=waves,
+                    prune_zero_slots=True,
+                    waves_per_eu=3,
+                )
+                self.assertTrue(
+                    passed,
+                    f"FAIL dw_dgrad_stream pzs+we3 {s.id} {dtype} bw{waves}wv "
+                    f"on {GPU_ARCH}: {reason}",
+                )
+                ran += 1
+        self.assertGreater(ran, 0)
 
 
 # ---------------------------------------------------------------------------
