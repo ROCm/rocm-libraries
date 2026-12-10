@@ -2,18 +2,26 @@
 # SPDX-License-Identifier: MIT
 """Host checks of ``_paged_kv_tail.spawn_results``, the process runner of the paged K/V
 guardrails: the cases ``process_of`` puts in one process run there in order, an exception
-fails only its own case, and a process that dies fails the cases it had not reported. The case
-function here touches no GPU, so these run in the CPU attention lane."""
+fails only its own case, a process that dies fails the cases it had not reported, and a test
+stops waiting for a hung case within its share of the run's per-test limit. The case function
+here touches no GPU, so these run in the CPU attention lane."""
 
 from __future__ import annotations
 
 import os
+import time
+from types import SimpleNamespace
 
-from ._paged_kv_tail import result, spawn_results
+import pytest
+
+from ._paged_kv_tail import result, result_wait_s, spawn_results
 
 
 def report_process(case):
-    """The case's process id, after its action: ``raise`` raises, ``exit`` ends the process."""
+    """The case's process id, after its action: ``raise`` raises, ``exit`` ends the process,
+    ``hang`` outlasts every wait here."""
+    if case["action"] == "hang":
+        time.sleep(600)
     if case["action"] == "raise":
         raise ValueError(f"case {case['id']} raised")
     if case["action"] == "exit":
@@ -62,3 +70,31 @@ def test_without_process_of_every_case_gets_its_own_process():
     cases = [{"id": str(index), "action": "return"} for index in range(2)]
     outcomes = _outcomes(cases)
     assert outcomes["0"][1] != outcomes["1"][1]
+
+
+@pytest.mark.parametrize(
+    ("per_test_limit", "wait"),
+    [(120.0, 90.0), (30.0, 22.5), (None, None)],
+    ids=["gpu-entry-limit", "cpu-entry-limit", "no-limit"],
+)
+def test_a_test_waits_three_quarters_of_the_runs_per_test_limit(per_test_limit, wait):
+    """A test that waits for a hung case fails under its own name before the run's per-test
+    limit (pytest-timeout's ``--timeout``) ends the whole session."""
+    options = {"timeout": per_test_limit}
+    config = SimpleNamespace(
+        getoption=lambda name, default=None: options.get(name, default)
+    )
+    assert result_wait_s(config) == wait
+
+
+def test_a_test_stops_waiting_for_a_hung_case():
+    jobs = {"hangs": (report_process, {"id": "hangs", "action": "hang"})}
+    started = time.monotonic()
+    for results in spawn_results(jobs, wait_s=1):
+        with pytest.raises(
+            pytest.fail.Exception,
+            match=r"^no result within 1 s of waiting: the kernel likely hangs on an "
+            r"out-of-bounds read$",
+        ):
+            result(results, "hangs")
+    assert time.monotonic() - started < 30

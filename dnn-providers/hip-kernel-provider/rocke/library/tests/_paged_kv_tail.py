@@ -21,18 +21,26 @@ that caused it and every later case of its process.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import dataclasses
 import importlib
 import multiprocessing as mp
 import threading
 import time
 import traceback
+from collections.abc import Mapping
 
 import numpy as np
 import pytest
 
 TOL = 4e-2  # repo-wide bf16 attention gate
 FAR_BLOCK = 100_000  # outside any cache here
-CASE_TIMEOUT_S = 300  # a case takes seconds
+CASE_TIMEOUT_S = (
+    300  # a case takes seconds; a slower one is likely hung, so its process ends
+)
+# The share of the run's per-test limit (pytest-timeout's --timeout; the GPU entries pass
+# ROCKE_TEST_ITEM_TIMEOUT_GPU) a test waits for its case's result, so a hung case fails the
+# test under its own name before that limit ends the whole session.
+RESULT_WAIT_SHARE = 0.75
 MAX_WORKERS = 8
 
 # The NaN bit pattern of each storage type ``poison`` writes. OCP e4m3 has its NaN at
@@ -42,6 +50,23 @@ NAN_BITS = {"bf16": 0x7FC0, "fp16": 0x7E00, "fp8e4m3": 0x7F, "fp8e4m3fnuz": 0x80
 
 class CaseTimeout(Exception):
     """A case gave no result in time: its kernel likely hangs on an out-of-bounds read."""
+
+
+@dataclasses.dataclass(frozen=True)
+class CaseResults:
+    """The spawned cases' futures by key, and how long :func:`result` waits for one
+    (None: until it is done)."""
+
+    futures: Mapping[str, cf.Future]
+    wait_s: float | None = None
+
+
+def result_wait_s(config) -> float | None:
+    """How long a test of a run with pytest ``config`` waits for its case's result:
+    :data:`RESULT_WAIT_SHARE` of the run's per-test limit, or None in a run without one.
+    """
+    limit = config.getoption("timeout", None)
+    return float(limit) * RESULT_WAIT_SHARE if limit else None
 
 
 def own_blocks(kv_lens, bs, num_blocks, rng):
@@ -101,14 +126,14 @@ def _run_cases(conn, fn_ref, keyed_cases):
         conn.close()
 
 
-def spawn_results(jobs, process_of=None):
+def spawn_results(jobs, process_of=None, wait_s=None):
     """Run ``{key: (fn, case)}`` (``fn`` a module-level function, the same for every case
     of one process) in fresh spawned processes, at most ``MAX_WORKERS`` at a time, and
-    yield ``{key: future}`` (read them with ``result``). ``process_of(case)`` names the
-    process of a case; the cases it puts in one process run there in order (by default
-    each case gets its own). A case gets ``CASE_TIMEOUT_S`` from its start; then its
-    process is killed, and the case and the later ones of that process fail. Use from a
-    module-scoped fixture.
+    yield their :class:`CaseResults` (read them with ``result``, which waits ``wait_s`` for
+    one). ``process_of(case)`` names the process of a case; the cases it puts in one
+    process run there in order (by default each case gets its own). A case gets
+    ``CASE_TIMEOUT_S`` from its start; then its process is killed, and the case and the
+    later ones of that process fail. Use from a module-scoped fixture.
     """
     for fn, _ in jobs.values():
         assert "." not in fn.__qualname__, f"{fn.__qualname__}: not module-level"
@@ -189,7 +214,7 @@ def spawn_results(jobs, process_of=None):
     thread = threading.Thread(target=schedule, daemon=True)
     thread.start()
     try:
-        yield futures
+        yield CaseResults(futures, wait_s)
     finally:
         stop.set()
         thread.join()
@@ -210,7 +235,8 @@ def spawn_selected(
     """``spawn_results`` of ``fn`` over the cases of the requesting module's selected tests
     that have a ``case`` parameter: ``case_of`` of each test's parameters (by default its
     ``case``), those ``keep`` accepts, keyed by the case's ``id``, in the processes
-    ``process_of`` names. Use from a module-scoped fixture.
+    ``process_of`` names; a test waits the run's :func:`result_wait_s` for its case. Use
+    from a module-scoped fixture.
     """
     cases = [
         case_of(item.callspec.params)
@@ -219,13 +245,19 @@ def spawn_selected(
         and "case" in getattr(getattr(item, "callspec", None), "params", {})
     ]
     jobs = {case["id"]: (fn, case) for case in cases if keep(case)}
-    yield from spawn_results(jobs, process_of)
+    yield from spawn_results(jobs, process_of, result_wait_s(request.config))
 
 
 def result(results, key):
-    """The case's return value; a fault in its process re-raises here, and a case past its
-    deadline fails the test."""
+    """The case's return value from ``results`` (:class:`CaseResults`); a fault in its
+    process re-raises here, and a case past its deadline, or not done within the wait,
+    fails the test."""
     try:
-        return results[key].result()
+        return results.futures[key].result(timeout=results.wait_s)
     except CaseTimeout as e:
         pytest.fail(f"{e}: the kernel likely read out of bounds")
+    except cf.TimeoutError:
+        pytest.fail(
+            f"no result within {results.wait_s:g} s of waiting: the kernel likely hangs "
+            "on an out-of-bounds read"
+        )
