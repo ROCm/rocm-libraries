@@ -472,7 +472,8 @@ std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
+    auto plan = wgrad::instancePlan(
+        matched.problem, *prepared.instance, wgrad::atomic16BitSplitKAllowed());
     if(!plan)
     {
         return std::nullopt;
