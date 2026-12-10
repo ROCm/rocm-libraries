@@ -437,8 +437,17 @@ the expected value when they do not match.
 The model is `models/pointwise/`. It has one `PointwiseAttributes` node. Its settings are the
 mode, the mode parameters, the data types of the inputs, the output and the computation, the
 rank, the layout, and the broadcast of one input. The mode decides the number of inputs. The
-model holds only the modes and data types that both references support. The pointwise pack
-has no C++ code.
+model generates only the modes and data types that the GPU reference supports, and it names the
+others as gaps in `exclusions:`. A gap with an axis value is a hybrid entry: the values are
+appended after the live values of their axes, marked `fringe`, and a one-term `forbid` keeps each
+out of every list (the data types fp64 and the four FP8 types, and the modes `div`,
+`add_square`, `cmp_eq`, `cmp_neq`, `cmp_ge`, `cmp_lt`, `cmp_le`, `gelu_bwd` and
+`gelu_approx_tanh_bwd`). The other excluded modes (`GEN_INDEX`, the logical modes and the swish,
+elu and softplus backward modes) are field-form entries that have no axis value, and some gaps
+are rule-form entries that forbid a combination. List them with
+`grep -n 'category: reference_unsupported' models/pointwise/model.yaml`; for a hybrid entry the
+match is its category line. A gap is not probed: no run checks that the reference refuses it.
+The pointwise pack has no C++ code.
 
 Two model features serve this pack:
 
@@ -465,8 +474,14 @@ The model is `models/conv-fwd/`. It has one `ConvolutionFwdAttributes` node. Its
 the spatial rank (1 to 3), the data types of the inputs and the output, the layout, the filter
 extents, the padding, the stride, the dilation, the groups and the size class. The output extents
 come from shape expressions. A rule forbids the settings that give an output extent below 1. The
-model holds only cross-correlation and the type tuples that both references support. The
-convolution forward pack has no C++ code.
+model generates only cross-correlation and the type tuples that the GPU reference supports. It
+names the others as gaps in `exclusions:`. The data types fp64, int8 and the four FP8 types, and
+int32 for the output only, are hybrid entries: each is appended after the live values of
+`dtype_in` and `dtype_out` (`dtype_out` only for int32), marked `fringe`, behind a one-term
+`forbid`. The convolution mode `CONVOLUTION` is a field-form entry, because the model has no
+axis for it. List the gaps with
+`grep -n 'category: reference_unsupported' models/conv-fwd/model.yaml`; for a hybrid entry the
+match is its category line. A gap is not probed. The convolution forward pack has no C++ code.
 
 A binding can be one list of integer expressions per value of an axis, for example
 `{by: spatial_rank, values: {s1: [S], s2: [S, S]}}`. The runner writes it into the graph as a

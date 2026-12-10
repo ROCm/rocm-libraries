@@ -44,6 +44,15 @@ axes:
       - {id: tan, usage: fringe}
       - {id: ceil, usage: fringe}
       - {id: floor, usage: fringe}
+      - {id: div, usage: fringe}
+      - {id: add_square, usage: fringe}
+      - {id: cmp_eq, usage: fringe}
+      - {id: cmp_neq, usage: fringe}
+      - {id: cmp_ge, usage: fringe}
+      - {id: cmp_lt, usage: fringe}
+      - {id: cmp_le, usage: fringe}
+      - {id: gelu_bwd, usage: fringe}
+      - {id: gelu_approx_tanh_bwd, usage: fringe}
 
   # Mode parameters. Without a value the graph leaves the attribute unset.
   - id: relu_params
@@ -83,8 +92,13 @@ axes:
       - {id: fp32, usage: common}
       - {id: fp16, usage: common}
       - {id: bf16, usage: common}
+      - {id: fp64, usage: fringe}
+      - {id: fp8_e4m3, usage: fringe}
+      - {id: fp8_e5m2, usage: fringe}
+      - {id: fp8_e4m3_fnuz, usage: fringe}
+      - {id: fp8_e5m2_fnuz, usage: fringe}
   - id: dtype_in1
-    parent: {mode: &two_input_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd, cmp_gt, binary_select]}
+    parent: {mode: &two_input_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd, cmp_gt, binary_select, div, add_square, cmp_eq, cmp_neq, cmp_ge, cmp_lt, cmp_le, gelu_bwd, gelu_approx_tanh_bwd]}
     base: fp32
     values: *float_types
   - id: dtype_out
@@ -94,6 +108,11 @@ axes:
       - {id: fp16, usage: common}
       - {id: bf16, usage: common}
       - {id: boolean, usage: common}
+      - {id: fp64, usage: fringe}
+      - {id: fp8_e4m3, usage: fringe}
+      - {id: fp8_e5m2, usage: fringe}
+      - {id: fp8_e4m3_fnuz, usage: fringe}
+      - {id: fp8_e5m2_fnuz, usage: fringe}
   - id: compute_dtype
     base: float
     values:
@@ -166,6 +185,11 @@ data_types:
   fp16: half
   bf16: bfloat16
   boolean: boolean
+  fp64: double
+  fp8_e4m3: fp8_e4m3
+  fp8_e5m2: fp8_e5m2
+  fp8_e4m3_fnuz: fp8_e4m3_fnuz
+  fp8_e5m2_fnuz: fp8_e5m2_fnuz
 
 variables:
   N: N_full
@@ -238,8 +262,11 @@ bindings:
              exp: exp, log: log, sqrt: sqrt, rsqrt: rsqrt, reciprocal: reciprocal, erf: erf,
              elu_fwd: elu_fwd, softplus_fwd: softplus_fwd, relu_bwd: relu_bwd,
              sigmoid_bwd: sigmoid_bwd, tanh_bwd: tanh_bwd, cmp_gt: cmp_gt,
-             binary_select: binary_select, sin: sin, tan: tan, ceil: ceil, floor: floor}
-  io_data_type: {by: dtype_in0, values: {fp32: float, fp16: half, bf16: bfloat16}}
+             binary_select: binary_select, sin: sin, tan: tan, ceil: ceil, floor: floor,
+             div: div, add_square: add_square, cmp_eq: cmp_eq, cmp_neq: cmp_neq, cmp_ge: cmp_ge,
+             cmp_lt: cmp_lt, cmp_le: cmp_le, gelu_bwd: gelu_bwd,
+             gelu_approx_tanh_bwd: gelu_approx_tanh_bwd}
+  io_data_type: {by: dtype_in0, values: {fp32: float, fp16: half, bf16: bfloat16, fp64: double, fp8_e4m3: fp8_e4m3, fp8_e5m2: fp8_e5m2, fp8_e4m3_fnuz: fp8_e4m3_fnuz, fp8_e5m2_fnuz: fp8_e5m2_fnuz}}
   compute_data_type: {by: compute_dtype, values: {float: float, half: half, bfloat16: bfloat16}}
   relu_lower_clip: {by: relu_params, values: {lower_clip: "0.1", clamp: "-0.25"}, default: "null"}
   relu_upper_clip: {by: relu_params, values: {upper_clip: "0.5", clamp: "0.25"}, default: "null"}
@@ -271,15 +298,51 @@ exclusions:
   - {field: PointwiseMode.LOGICAL_AND, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
   - {field: PointwiseMode.LOGICAL_OR, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
   - {field: PointwiseMode.LOGICAL_NOT, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
-  - {field: PointwiseMode.DIV, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.ADD_SQUARE, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_EQ, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_NEQ, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_GE, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_LT, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_LE, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.GELU_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.GELU_APPROX_TANH_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - field: PointwiseMode.DIV
+    id: MR-MODE-DIV
+    forbid: {mode: div}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.ADD_SQUARE
+    id: MR-MODE-ADD-SQUARE
+    forbid: {mode: add_square}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.CMP_EQ
+    id: MR-MODE-CMP-EQ
+    forbid: {mode: cmp_eq}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.CMP_NEQ
+    id: MR-MODE-CMP-NEQ
+    forbid: {mode: cmp_neq}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.CMP_GE
+    id: MR-MODE-CMP-GE
+    forbid: {mode: cmp_ge}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.CMP_LT
+    id: MR-MODE-CMP-LT
+    forbid: {mode: cmp_lt}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.CMP_LE
+    id: MR-MODE-CMP-LE
+    forbid: {mode: cmp_le}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.GELU_BWD
+    id: MR-MODE-GELU-BWD
+    forbid: {mode: gelu_bwd}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
+  - field: PointwiseMode.GELU_APPROX_TANH_BWD
+    id: MR-MODE-GELU-APPROX-TANH-BWD
+    forbid: {mode: gelu_approx_tanh_bwd}
+    category: reference_unsupported
+    reason: "the GPU reference does not implement it"
   - {field: PointwiseMode.SWISH_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
   - {field: PointwiseMode.ELU_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
   - {field: PointwiseMode.SOFTPLUS_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
@@ -288,20 +351,55 @@ exclusions:
   - {field: TensorAttributes.ragged_offset_tensor_uid, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
-  - {field: DataType.DOUBLE, category: reference_unsupported, reason: "the GPU reference has no fp64 pointwise plan"}
+  - field: DataType.DOUBLE
+    id: MR-DTYPE-FP64
+    forbid:
+      - {dtype_in0: fp64}
+      - {dtype_in1: fp64}
+      - {dtype_out: fp64}
+    category: reference_unsupported
+    reason: "the GPU reference has no fp64 pointwise plan"
   - {field: DataType.UINT8, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
   - {field: DataType.INT32, category: blocked_by_framework, needs: "int32 tensors and an integer fill for cmp_gt and binary_select", reason: "the GPU reference has int32 cmp_gt and binary_select only"}
   - {field: DataType.INT8, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
-  - {field: DataType.FP8_E4M3, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
-  - {field: DataType.FP8_E5M2, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
+  - field: DataType.FP8_E4M3
+    id: MR-DTYPE-FP8-E4M3
+    forbid:
+      - {dtype_in0: fp8_e4m3}
+      - {dtype_in1: fp8_e4m3}
+      - {dtype_out: fp8_e4m3}
+    category: reference_unsupported
+    reason: "the GPU reference has no FP8 pointwise plan"
+  - field: DataType.FP8_E5M2
+    id: MR-DTYPE-FP8-E5M2
+    forbid:
+      - {dtype_in0: fp8_e5m2}
+      - {dtype_in1: fp8_e5m2}
+      - {dtype_out: fp8_e5m2}
+    category: reference_unsupported
+    reason: "the GPU reference has no FP8 pointwise plan"
   - {field: DataType.FP8_E8M0, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP4_E2M1, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP6_E2M3, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP6_E3M2, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.INT4, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.INT64, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
-  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
-  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
+  - field: DataType.FP8_E4M3_FNUZ
+    id: MR-DTYPE-FP8-E4M3-FNUZ
+    forbid:
+      - {dtype_in0: fp8_e4m3_fnuz}
+      - {dtype_in1: fp8_e4m3_fnuz}
+      - {dtype_out: fp8_e4m3_fnuz}
+    category: reference_unsupported
+    reason: "the GPU reference has no FP8 pointwise plan"
+  - field: DataType.FP8_E5M2_FNUZ
+    id: MR-DTYPE-FP8-E5M2-FNUZ
+    forbid:
+      - {dtype_in0: fp8_e5m2_fnuz}
+      - {dtype_in1: fp8_e5m2_fnuz}
+      - {dtype_out: fp8_e5m2_fnuz}
+    category: reference_unsupported
+    reason: "the GPU reference has no FP8 pointwise plan"
   - id: P-BOOLEAN-OUT-ONLY-CMP
     forbid: {mode: &not_cmp_modes [add, sub, mul, max_op, min_op, relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, relu_bwd, sigmoid_bwd, tanh_bwd, binary_select, sin, tan, ceil, floor], dtype_out: boolean}
     category: reference_unsupported

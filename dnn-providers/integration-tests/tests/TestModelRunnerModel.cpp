@@ -30,13 +30,16 @@
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/Envelope.hpp"
 #include "model-runner/Generator.hpp"
+#include "model-runner/GraphTemplate.hpp"
 #include "model-runner/Model.hpp"
 #include "model-runner/ModelLoader.hpp"
+#include "model-runner/OpHooks.hpp"
 #include "model-runner/Positions.hpp"
 #include "model-runner/ShapeExpr.hpp"
 #include "model-runner/Tiers.hpp"
 #include "model-runner/detail/ShapesGenerator.hpp"
 #include "model-runner/detail/ShapesView.hpp"
+#include "model-runner/detail/Yaml.hpp"
 
 namespace mr = hipdnn_integration_tests::model_runner;
 
@@ -4207,14 +4210,25 @@ TEST(TestModelRunnerModel, InstalledModelsDeclareTheirReferenceGaps)
         std::set<std::string> ids;
     };
     const std::vector<InstalledGaps> expected = {
-        {"conv_fwd", {"C-TYPES"}},
-        {"pointwise",
-         {"P-BOOLEAN-OUT-ONLY-CMP",
-          "P-CMP-BOOLEAN-OUT",
-          "P-UNARY-TYPES",
-          "P-BINARY-TYPES",
-          "P-SELECT-ONE-TYPE",
-          "P-NATIVE-COMPUTE"}},
+        {"conv_fwd",
+         {"C-TYPES",
+          "MR-DTYPE-FP64",
+          "MR-DTYPE-INT32",
+          "MR-DTYPE-INT8",
+          "MR-DTYPE-FP8-E4M3",
+          "MR-DTYPE-FP8-E5M2",
+          "MR-DTYPE-FP8-E4M3-FNUZ",
+          "MR-DTYPE-FP8-E5M2-FNUZ"}},
+        {"pointwise", {"P-BOOLEAN-OUT-ONLY-CMP", "P-CMP-BOOLEAN-OUT",
+                       "P-UNARY-TYPES",          "P-BINARY-TYPES",
+                       "P-SELECT-ONE-TYPE",      "P-NATIVE-COMPUTE",
+                       "MR-DTYPE-FP64",          "MR-DTYPE-FP8-E4M3",
+                       "MR-DTYPE-FP8-E5M2",      "MR-DTYPE-FP8-E4M3-FNUZ",
+                       "MR-DTYPE-FP8-E5M2-FNUZ", "MR-MODE-DIV",
+                       "MR-MODE-ADD-SQUARE",     "MR-MODE-CMP-EQ",
+                       "MR-MODE-CMP-NEQ",        "MR-MODE-CMP-GE",
+                       "MR-MODE-CMP-LT",         "MR-MODE-CMP-LE",
+                       "MR-MODE-GELU-BWD",       "MR-MODE-GELU-APPROX-TANH-BWD"}},
         {"sdpa_fwd",
          {"MR-RAGGED-ONE-SIDE-NEEDS-LENGTHS",
           "MR-DESCALE-WITH-FP8",
@@ -4248,5 +4262,315 @@ TEST(TestModelRunnerModel, InstalledModelsDeclareTheirReferenceGaps)
             }
         }
         EXPECT_EQ(gapIds, installed.ids);
+    }
+}
+
+namespace
+{
+
+struct GapValue
+{
+    std::string op;
+    std::string id;
+    std::string field;
+    std::vector<std::pair<std::string, std::string>> axes;
+    std::vector<std::pair<std::string, std::string>> rendered;
+};
+
+GapValue convType(const std::string& id,
+                  const std::string& field,
+                  const std::string& value,
+                  const std::string& json,
+                  bool outputOnly = false)
+{
+    if(outputOnly)
+    {
+        return {"conv_fwd", id, field, {{"dtype_out", value}}, {{"/tensors/0/data_type", json}}};
+    }
+    return {"conv_fwd",
+            id,
+            field,
+            {{"dtype_in", value}, {"dtype_out", value}},
+            {{"/io_data_type", json},
+             {"/tensors/0/data_type", json},
+             {"/tensors/1/data_type", json},
+             {"/tensors/2/data_type", json}}};
+}
+
+GapValue pointwiseType(const std::string& id,
+                       const std::string& field,
+                       const std::string& value,
+                       const std::string& json)
+{
+    return {"pointwise",
+            id,
+            field,
+            {{"dtype_in0", value}, {"dtype_in1", value}, {"dtype_out", value}},
+            {{"/io_data_type", json},
+             {"/tensors/0/data_type", json},
+             {"/tensors/1/data_type", json},
+             {"/tensors/2/data_type", json}}};
+}
+
+GapValue pointwiseMode(const std::string& id, const std::string& field, const std::string& mode)
+{
+    return {"pointwise",
+            id,
+            field,
+            {{"mode", mode}},
+            {{"/nodes/0/inputs/operation", mode}, {"/tensors/2/data_type", "float"}}};
+}
+
+const std::vector<GapValue>& movedGapValues()
+{
+    static const std::vector<GapValue> values = {
+        convType("MR-DTYPE-FP64", "DataType.DOUBLE", "fp64", "double"),
+        convType("MR-DTYPE-INT32", "DataType.INT32", "int32", "int32", true),
+        convType("MR-DTYPE-INT8", "DataType.INT8", "int8", "int8"),
+        convType("MR-DTYPE-FP8-E4M3", "DataType.FP8_E4M3", "fp8_e4m3", "fp8_e4m3"),
+        convType("MR-DTYPE-FP8-E5M2", "DataType.FP8_E5M2", "fp8_e5m2", "fp8_e5m2"),
+        convType(
+            "MR-DTYPE-FP8-E4M3-FNUZ", "DataType.FP8_E4M3_FNUZ", "fp8_e4m3_fnuz", "fp8_e4m3_fnuz"),
+        convType(
+            "MR-DTYPE-FP8-E5M2-FNUZ", "DataType.FP8_E5M2_FNUZ", "fp8_e5m2_fnuz", "fp8_e5m2_fnuz"),
+        pointwiseType("MR-DTYPE-FP64", "DataType.DOUBLE", "fp64", "double"),
+        pointwiseType("MR-DTYPE-FP8-E4M3", "DataType.FP8_E4M3", "fp8_e4m3", "fp8_e4m3"),
+        pointwiseType("MR-DTYPE-FP8-E5M2", "DataType.FP8_E5M2", "fp8_e5m2", "fp8_e5m2"),
+        pointwiseType(
+            "MR-DTYPE-FP8-E4M3-FNUZ", "DataType.FP8_E4M3_FNUZ", "fp8_e4m3_fnuz", "fp8_e4m3_fnuz"),
+        pointwiseType(
+            "MR-DTYPE-FP8-E5M2-FNUZ", "DataType.FP8_E5M2_FNUZ", "fp8_e5m2_fnuz", "fp8_e5m2_fnuz"),
+        pointwiseMode("MR-MODE-DIV", "PointwiseMode.DIV", "div"),
+        pointwiseMode("MR-MODE-ADD-SQUARE", "PointwiseMode.ADD_SQUARE", "add_square"),
+        pointwiseMode("MR-MODE-CMP-EQ", "PointwiseMode.CMP_EQ", "cmp_eq"),
+        pointwiseMode("MR-MODE-CMP-NEQ", "PointwiseMode.CMP_NEQ", "cmp_neq"),
+        pointwiseMode("MR-MODE-CMP-GE", "PointwiseMode.CMP_GE", "cmp_ge"),
+        pointwiseMode("MR-MODE-CMP-LT", "PointwiseMode.CMP_LT", "cmp_lt"),
+        pointwiseMode("MR-MODE-CMP-LE", "PointwiseMode.CMP_LE", "cmp_le"),
+        pointwiseMode("MR-MODE-GELU-BWD", "PointwiseMode.GELU_BWD", "gelu_bwd"),
+        pointwiseMode("MR-MODE-GELU-APPROX-TANH-BWD",
+                      "PointwiseMode.GELU_APPROX_TANH_BWD",
+                      "gelu_approx_tanh_bwd"),
+    };
+    return values;
+}
+
+const mr::Model& installedModelOf(const std::string& op)
+{
+    static std::map<std::string, mr::Model> models;
+    auto it = models.find(op);
+    if(it == models.end())
+    {
+        it = models.emplace(op, mr::loadModel(mr::modelDirectory(op))).first;
+    }
+    return it->second;
+}
+
+bool forbidsExactly(const mr::ForbidRule& rule, int axis, int value)
+{
+    if(rule.terms.size() != 1 || rule.terms[0].first != axis)
+    {
+        return false;
+    }
+    const std::vector<bool>& marks = rule.terms[0].second;
+    return std::count(marks.begin(), marks.end(), true) == 1
+           && marks[static_cast<std::size_t>(value)];
+}
+
+// The axis index, then the value index; -1 for an axis or value that the model does not have.
+std::pair<int, int>
+    indicesOf(const mr::Model& model, const std::string& axis, const std::string& value)
+{
+    const int a = model.axisIndex(axis);
+    if(a < 0)
+    {
+        return {-1, -1};
+    }
+    const mr::Axis& found = model.axes[static_cast<std::size_t>(a)];
+    for(std::size_t v = 0; v < found.values.size(); ++v)
+    {
+        if(found.values[v].id == value)
+        {
+            return {a, static_cast<int>(v)};
+        }
+    }
+    return {a, -1};
+}
+
+std::vector<std::pair<std::string, std::string>> declaredForbid(const mr::detail::YamlNode& forbid)
+{
+    std::vector<const mr::detail::YamlNode*> maps;
+    if(forbid.isSeq())
+    {
+        for(const mr::detail::YamlNode& item : forbid.seq)
+        {
+            maps.push_back(&item);
+        }
+    }
+    else
+    {
+        maps.push_back(&forbid);
+    }
+    std::vector<std::pair<std::string, std::string>> pairs;
+    for(const mr::detail::YamlNode* item : maps)
+    {
+        for(const auto& [key, node] : item->map)
+        {
+            if(node.isSeq())
+            {
+                for(const mr::detail::YamlNode& element : node.seq)
+                {
+                    pairs.emplace_back(key, element.scalar);
+                }
+            }
+            else
+            {
+                pairs.emplace_back(key, node.scalar);
+            }
+        }
+    }
+    std::sort(pairs.begin(), pairs.end());
+    return pairs;
+}
+
+} // namespace
+
+TEST(TestModelRunnerInstalledModels, ReferenceGapValuesAreDeclaredByAOneTermRule)
+{
+    for(const GapValue& g : movedGapValues())
+    {
+        SCOPED_TRACE(g.op + " " + g.id);
+        const mr::Model& model = installedModelOf(g.op);
+        std::size_t records = 0;
+        for(const mr::ForbidRule& rule : model.rules)
+        {
+            if(rule.id != g.id)
+            {
+                continue;
+            }
+            ++records;
+            EXPECT_EQ(rule.terms.size(), 1u);
+            ASSERT_TRUE(rule.gap.has_value());
+            EXPECT_EQ(rule.gap->category, mr::ExclusionCategory::ReferenceUnsupported);
+            EXPECT_FALSE(rule.gap->reason.empty());
+        }
+        EXPECT_EQ(records, g.axes.size());
+        for(const auto& [axis, value] : g.axes)
+        {
+            const auto [a, v] = indicesOf(model, axis, value);
+            ASSERT_GE(a, 0) << axis;
+            ASSERT_GE(v, 0) << axis << "=" << value;
+            std::vector<std::string> declaring;
+            for(const mr::ForbidRule& rule : model.rules)
+            {
+                if(forbidsExactly(rule, a, v))
+                {
+                    declaring.push_back(rule.id);
+                }
+            }
+            EXPECT_EQ(declaring, std::vector<std::string>{g.id}) << axis << "=" << value;
+            EXPECT_TRUE(deadIn(model, axis, value)) << axis << "=" << value;
+        }
+        std::size_t entries = 0;
+        for(const mr::SchemaExclusion& entry : model.schemaExclusions)
+        {
+            if(entry.field == g.field)
+            {
+                ++entries;
+                EXPECT_EQ(entry.category, mr::ExclusionCategory::ReferenceUnsupported);
+            }
+        }
+        EXPECT_EQ(entries, 1u) << g.field;
+
+        const mr::detail::YamlNode document
+            = mr::detail::loadYamlFile(mr::modelDirectory(g.op) / "model.yaml");
+        const mr::detail::YamlNode* exclusions = document.find("exclusions");
+        ASSERT_NE(exclusions, nullptr);
+        const mr::detail::YamlNode* declaration = nullptr;
+        std::size_t declarations = 0;
+        for(const mr::detail::YamlNode& entry : exclusions->seq)
+        {
+            const mr::detail::YamlNode* field = entry.find("field");
+            if(field != nullptr && field->scalar == g.field)
+            {
+                ++declarations;
+                declaration = &entry;
+            }
+        }
+        ASSERT_EQ(declarations, 1u) << g.field;
+        const mr::detail::YamlNode* id = declaration->find("id");
+        ASSERT_NE(id, nullptr) << g.field;
+        EXPECT_EQ(id->scalar, g.id);
+        const mr::detail::YamlNode* forbid = declaration->find("forbid");
+        ASSERT_NE(forbid, nullptr) << g.field;
+        std::vector<std::pair<std::string, std::string>> expectedForbid = g.axes;
+        std::sort(expectedForbid.begin(), expectedForbid.end());
+        EXPECT_EQ(declaredForbid(*forbid), expectedForbid) << g.field;
+    }
+}
+
+TEST(TestModelRunnerInstalledModels, ReferenceGapValuesRenderTheirGraph)
+{
+    for(const GapValue& g : movedGapValues())
+    {
+        SCOPED_TRACE(g.op + " " + g.id);
+        const mr::Model& model = installedModelOf(g.op);
+        mr::Case c = model.baseCase();
+        for(const auto& [axis, value] : g.axes)
+        {
+            const auto [a, v] = indicesOf(model, axis, value);
+            ASSERT_GE(a, 0) << axis;
+            ASSERT_GE(v, 0) << axis << "=" << value;
+            c[static_cast<std::size_t>(a)] = v;
+        }
+        const mr::CaseScope scope(model, c);
+        const mr::OpHooks* hooks = mr::findOpHooks(model.operation);
+        const mr::CaseExtras extras = hooks != nullptr
+                                          ? hooks->extras(model, scope, mr::caseKeyOf(model, c))
+                                          : mr::CaseExtras{};
+        const nlohmann::json graph
+            = mr::GraphTemplate::load(mr::modelDirectory(g.op) / "model.graph-template.json")
+                  .expand(model, scope, extras.bindings);
+        for(const auto& [pointer, expected] : g.rendered)
+        {
+            EXPECT_EQ(graph.at(nlohmann::json::json_pointer(pointer)), nlohmann::json(expected))
+                << pointer;
+        }
+    }
+}
+
+TEST(TestModelRunnerInstalledModels, ReferenceGapValuesAreNeverGenerated)
+{
+    std::map<std::string, std::vector<std::pair<int, int>>> moved;
+    for(const GapValue& g : movedGapValues())
+    {
+        const mr::Model& model = installedModelOf(g.op);
+        for(const auto& [axis, value] : g.axes)
+        {
+            const auto [a, v] = indicesOf(model, axis, value);
+            ASSERT_GE(a, 0) << g.op << " " << axis;
+            ASSERT_GE(v, 0) << g.op << " " << axis << "=" << value;
+            moved[g.op].emplace_back(a, v);
+        }
+    }
+    for(const auto& [op, values] : moved)
+    {
+        const mr::Model& model = installedModelOf(op);
+        for(const char* name : GENERATORS)
+        {
+            SCOPED_TRACE(op + " " + name);
+            auto generator = mr::makeGenerator(name, model, model.baseCase());
+            mr::Case c;
+            std::uint64_t emitted = 0;
+            while(emitted < model.tierCounts[3] && generator->next(c))
+            {
+                ++emitted;
+                for(const auto& [axis, value] : values)
+                {
+                    ASSERT_NE(c[static_cast<std::size_t>(axis)], value) << mr::caseValues(model, c);
+                }
+            }
+            EXPECT_GT(emitted, 0u);
+        }
     }
 }

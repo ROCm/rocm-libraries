@@ -24,12 +24,25 @@ axes:
       - {id: fp32, usage: common}
       - {id: fp16, usage: common}
       - {id: bf16, usage: common}
+      - {id: fp64, usage: fringe}
+      - {id: int8, usage: fringe}
+      - {id: fp8_e4m3, usage: fringe}
+      - {id: fp8_e5m2, usage: fringe}
+      - {id: fp8_e4m3_fnuz, usage: fringe}
+      - {id: fp8_e5m2_fnuz, usage: fringe}
   - id: dtype_out
     base: fp32
     values:
       - {id: fp32, usage: common}
       - {id: fp16, usage: common}
       - {id: bf16, usage: common}
+      - {id: fp64, usage: fringe}
+      - {id: int32, usage: fringe}
+      - {id: int8, usage: fringe}
+      - {id: fp8_e4m3, usage: fringe}
+      - {id: fp8_e5m2, usage: fringe}
+      - {id: fp8_e4m3_fnuz, usage: fringe}
+      - {id: fp8_e5m2_fnuz, usage: fringe}
 
   # Strides of X, W and Y. packed is channels first. padded adds 8 elements to the innermost
   # extent of a channels-first tensor.
@@ -109,6 +122,13 @@ data_types:
   fp32: float
   fp16: half
   bf16: bfloat16
+  fp64: double
+  int32: int32
+  int8: int8
+  fp8_e4m3: fp8_e4m3
+  fp8_e5m2: fp8_e5m2
+  fp8_e4m3_fnuz: fp8_e4m3_fnuz
+  fp8_e5m2_fnuz: fp8_e5m2_fnuz
 
 variables:
   N: N_full
@@ -159,7 +179,7 @@ tensors:
     dtype: dtype_in
 
 bindings:
-  io_data_type: {by: dtype_in, values: {fp32: float, fp16: half, bf16: bfloat16}}
+  io_data_type: {by: dtype_in, values: {fp32: float, fp16: half, bf16: bfloat16, fp64: double, int8: int8, fp8_e4m3: fp8_e4m3, fp8_e5m2: fp8_e5m2, fp8_e4m3_fnuz: fp8_e4m3_fnuz, fp8_e5m2_fnuz: fp8_e5m2_fnuz}}
   pre_padding: {by: spatial_rank, values: {s1: [preW], s2: [preH, preW], s3: [preD, preH, preW]}}
   post_padding: {by: spatial_rank, values: {s1: [postW], s2: [postH, postW], s3: [postD, postH, postW]}}
   stride: {by: spatial_rank, values: {s1: [S], s2: [S, S], s3: [S, S, S]}}
@@ -177,12 +197,40 @@ exclusions:
   - {field: TensorAttributes.ragged_offset_tensor_uid, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
-  - {field: DataType.DOUBLE, category: reference_unsupported, reason: "no reference has an fp64 convolution"}
+  - field: DataType.DOUBLE
+    id: MR-DTYPE-FP64
+    forbid:
+      - {dtype_in: fp64}
+      - {dtype_out: fp64}
+    category: reference_unsupported
+    reason: "no reference has an fp64 convolution"
   - {field: DataType.UINT8, category: not_applicable, reason: "not a convolution data type"}
-  - {field: DataType.INT32, category: reference_unsupported, reason: "the output type of int8 convolution, which no reference has"}
-  - {field: DataType.INT8, category: reference_unsupported, reason: "no reference has an int8 convolution"}
-  - {field: DataType.FP8_E4M3, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
-  - {field: DataType.FP8_E5M2, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
+  - field: DataType.INT32
+    id: MR-DTYPE-INT32
+    forbid: {dtype_out: int32}
+    category: reference_unsupported
+    reason: "the output type of int8 convolution, which no reference has"
+  - field: DataType.INT8
+    id: MR-DTYPE-INT8
+    forbid:
+      - {dtype_in: int8}
+      - {dtype_out: int8}
+    category: reference_unsupported
+    reason: "no reference has an int8 convolution"
+  - field: DataType.FP8_E4M3
+    id: MR-DTYPE-FP8-E4M3
+    forbid:
+      - {dtype_in: fp8_e4m3}
+      - {dtype_out: fp8_e4m3}
+    category: reference_unsupported
+    reason: "no reference has an FP8 convolution"
+  - field: DataType.FP8_E5M2
+    id: MR-DTYPE-FP8-E5M2
+    forbid:
+      - {dtype_in: fp8_e5m2}
+      - {dtype_out: fp8_e5m2}
+    category: reference_unsupported
+    reason: "no reference has an FP8 convolution"
   - {field: DataType.FP8_E8M0, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.FP4_E2M1, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.FP6_E2M3, category: not_applicable, reason: "not a convolution data type"}
@@ -190,8 +238,20 @@ exclusions:
   - {field: DataType.INT4, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.INT64, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.BOOLEAN, category: not_applicable, reason: "not a convolution data type"}
-  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
-  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
+  - field: DataType.FP8_E4M3_FNUZ
+    id: MR-DTYPE-FP8-E4M3-FNUZ
+    forbid:
+      - {dtype_in: fp8_e4m3_fnuz}
+      - {dtype_out: fp8_e4m3_fnuz}
+    category: reference_unsupported
+    reason: "no reference has an FP8 convolution"
+  - field: DataType.FP8_E5M2_FNUZ
+    id: MR-DTYPE-FP8-E5M2-FNUZ
+    forbid:
+      - {dtype_in: fp8_e5m2_fnuz}
+      - {dtype_out: fp8_e5m2_fnuz}
+    category: reference_unsupported
+    reason: "no reference has an FP8 convolution"
   - id: C-TYPES
     forbid:
       - {dtype_in: fp32, dtype_out: [fp16, bf16]}
