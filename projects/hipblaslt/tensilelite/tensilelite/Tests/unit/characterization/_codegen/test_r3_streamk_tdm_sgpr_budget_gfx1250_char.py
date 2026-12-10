@@ -11,26 +11,25 @@ sub-module names:
    overflows, ``checkResources`` does not fail the build -- it rewrites the kernel
    body into ``s_endpgm // overflowed resources`` wrapped in ``.if 0``, so the
    kernel launches, writes nothing, and only shows up as a numerical mismatch in
-   a GPU test. This is the invariant that a held-too-long ``sgprWaveIdx`` broke:
-   holding that low-indexed SGPR across the unroll loop cost the PrefetchGL2=1 /
-   StreamKForceDPOnly=0 variant its last two free slots (105 -> 107).
+   a GPU test.
 
-2. **WaveIdx liveness.** No ``s[sgprWaveIdx]`` reference may appear after
-   ``.set sgprWaveIdx, UNDEF``. The emitter runs no assembler, so ``err == 0``
+2. **WaveIdx liveness.** ``.set sgprWaveIdx, UNDEF`` precedes the unroll loop and
+   no ``s[sgprWaveIdx]`` reference may appear after it. The emitter runs no
+   assembler, so ``err == 0``
    says nothing about symbol liveness -- an unaccounted-for parity consumer
    emitting a symbolic read past the undefine has to be caught explicitly here.
 
-Scoped to the wave-separated stagger path (``enableTDMA and enableTDMB and
+Scoped to the wave-separated TDM path (``enableTDMA and enableTDMB and
 NumWaves > 1``), since the plain TDM path legitimately reads WaveIdx once and
 then undefines it in the same prologue.
 
 Run for MX-FP8 and MX-FP4 inputs, matching the two GPU tests that regressed. Both
-currently land on the same pool sizes (93/97/101/105 of 106); FP4 is covered because
+currently land on the same pool sizes (83 to 97 of 106); FP4 is covered because
 it reaches them through a different allocation path -- different global-read widths,
 LDS layout and scale-block bookkeeping -- that could drift away from FP8.
 
-NOTE on the tight corner: PGL1/StrategyStreamK/PGR1/SIA0 sits at 105 of 106, i.e. one
-spare SGPR. The uniform-summation-order selector (bit 29 of
+NOTE on the tight corner: PAP1/PGL1/StrategyStreamK/PGR1/SIA0 sits at 97 of 106, i.e. nine
+spare SGPRs. The uniform-summation-order selector (bit 29 of
 ``MagicShiftItersPerTile``, which chooses between the historical global "first-E"
 Stream-K K-split mapping and the per-tile extra-iters mapping) deliberately does
 NOT consume one: it is tested in place with ``s_bitcmp1_b32`` at each of the three
@@ -38,8 +37,11 @@ divergence sites in ``Components/StreamK.py`` rather than held in a persistent
 register. On this VGPR-cache path the ``v_readfirstlane_b32`` target is a transient
 released before ``skTiles``/``skGrid`` are acquired, so it does not raise the peak
 either. The assertions below deliberately pin only ``<= MaxSgpr`` and
-``overflowedResources == 0``, never the exact sizes, but headroom here is one
-register: anything that adds two persistent SGPRs on this path will overflow.
+``overflowedResources == 0``, never the exact sizes.
+
+Only the PrefetchAcrossPersistent=0 / PrefetchGL2=0 variants are generated with the
+StaggerU code; those are the ones the stagger prologue and the WrapUA hoist are
+checked on.
 
 CPU-only: no GPU required.
 """
@@ -72,6 +74,7 @@ _DATA_DIR = os.path.join(
 # permutations with PrefetchGL2=0 only -- the count assertion would still pass while
 # the tight corner went untested.
 _FORK_AXES = (
+    ("PAP", "PrefetchAcrossPersistent", (0, 1)),
     ("PGL", "PrefetchGL2", (0, 1)),
     ("Strategy", "TileProcessingStrategy", ("StreamK", "DataParallel")),
     ("PGR", "PrefetchGlobalRead", (1, 2)),
@@ -93,10 +96,9 @@ _EXPECTED_VARIANTS = frozenset(
 # permutations are never emitted.
 _EXPECTED_KERNELS = len(_EXPECTED_VARIANTS)
 
-# The tightest variant: 105 of 106 SGPRs once WaveIdx is released before the loop,
-# 107 while it is held. If this one is ever missing from the sweep, the budget
-# assertion is running with spare headroom and proves nothing.
-_TIGHT_VARIANT = "PGL1/StrategyStreamK/PGR1/SIA0"
+# The tightest variant: 97 of 106 SGPRs. If this one is ever missing from the sweep,
+# the budget assertion is running with more spare headroom than the sweep can reach.
+_TIGHT_VARIANT = "PAP1/PGL1/StrategyStreamK/PGR1/SIA0"
 
 assert _TIGHT_VARIANT in _EXPECTED_VARIANTS, (
     f"_TIGHT_VARIANT {_TIGHT_VARIANT!r} is not in the _FORK_AXES product -- it went "
@@ -111,6 +113,9 @@ _CONFIGS = {
 
 _UNDEF_RE = re.compile(r"^\s*\.set\s+sgprWaveIdx\s*,\s*UNDEF\s*$", re.MULTILINE)
 _WAVEIDX_READ_RE = re.compile(r"s\[sgprWaveIdx\]")
+_STAGGER_PARITY_READ_RE = re.compile(
+    r"^\s*s_bitcmp1_b32 s\[sgprWaveIdx\].*// check wave parity", re.MULTILINE
+)
 _LOOP_BEGIN_RE = re.compile(r"^label_LoopBeginL:", re.MULTILINE)
 _LOOP_END_RE = re.compile(r"^label_LoopEndL:", re.MULTILINE)
 _SERIAL_RFL_RE = re.compile(
@@ -136,6 +141,7 @@ def _emit_with_reg_state(config_path, arch, limit):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
+    from tensilelite.SolutionStructs.Solution import staggerUUnsupported
     from tensilelite.create_library.run import (
         generateKernelObjectsFromSolutions,
         processKernelSource,
@@ -164,6 +170,10 @@ def _emit_with_reg_state(config_path, arch, limit):
                     "variant": _variant_key(lambda param: kernel[param]),
                     "waveSeparated": bool(
                         kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["NumWaves"] > 1
+                    ),
+                    "staggerUUnsupported": staggerUUnsupported(kernel),
+                    "runtimeStaggerU": bool(
+                        kernel["StaggerU"] or kernel["InternalSupportParams"]["SupportCustomStaggerU"]
                     ),
                     "poolSize": kwa.sgprPool.size(),
                     "maxSgpr": kwa.states.regCaps["MaxSgpr"],
@@ -270,13 +280,21 @@ def test_streamk_tdm_general_batch_dereferences_inputs_before_first_load(emitted
 
 
 def test_streamk_tdm_no_waveidx_read_after_undefine(emitted):
-    """No s[sgprWaveIdx] after UNDEF. Later parity uses ArgType bit 8 (or Serial remat)."""
+    """WaveIdx is released before the unroll loop and never read after UNDEF.
+
+    Later parity uses ArgType bit 8 (or Serial remat).
+    """
     for r in emitted:
         src, variant = r["src"], r["variant"]
         undef = _UNDEF_RE.search(src)
         assert undef is not None, (
             f"{variant}: sgprWaveIdx is never undefined, so it stays checked out "
             "across the whole kernel"
+        )
+        begin = _LOOP_BEGIN_RE.search(src)
+        assert begin is not None, f"{variant}: missing label_LoopBeginL"
+        assert undef.start() < begin.start(), (
+            f"{variant}: sgprWaveIdx is still checked out in the unroll loop"
         )
         trailing = src[undef.end():]
         leaked = _WAVEIDX_READ_RE.findall(trailing)
@@ -294,14 +312,26 @@ def test_streamk_tdm_stagger_prologue_keeps_cheap_parity_read(emitted):
     silently downgrade the prologue to the vgpr("Serial") recompute.
     """
     for r in emitted:
+        if r["staggerUUnsupported"]:
+            continue
         src, variant = r["src"], r["variant"]
         undef = _UNDEF_RE.search(src)
         assert undef is not None, f"{variant}: sgprWaveIdx is never undefined"
         prologue = src[: undef.end()]
-        assert "s_bitcmp1_b32 s[sgprWaveIdx]" in prologue, (
+        assert _STAGGER_PARITY_READ_RE.search(prologue), (
             f"{variant}: no direct s[sgprWaveIdx] parity read before the release; "
             "the stagger prologue lost its fast path"
         )
+
+
+def test_staggeru_code_follows_the_named_parameters(emitted):
+    """The StaggerU code is generated exactly where the named parameters allow StaggerU,
+    and derivation has turned the run-time StaggerU off everywhere else."""
+    for r in emitted:
+        variant = r["variant"]
+        assert r["staggerUUnsupported"] == (not variant.startswith("PAP0/PGL0/")), variant
+        assert ("sgprStaggerUIter" in r["src"]) == (not r["staggerUUnsupported"]), variant
+        assert not (r["staggerUUnsupported"] and r["runtimeStaggerU"]), variant
 
 
 def test_streamk_tdm_wrapua_hoisted_before_kloop(emitted):
@@ -316,9 +346,12 @@ def test_streamk_tdm_wrapua_hoisted_before_kloop(emitted):
         begin = _LOOP_BEGIN_RE.search(src)
         assert begin is not None, f"{variant}: missing label_LoopBeginL"
         prologue = src[: begin.start()]
-        assert "hoist: WrapUA = parity ? WrapUB" in prologue, (
-            f"{variant}: WrapUA wave-parity select was not hoisted before the K-loop"
-        )
+        if not r["staggerUUnsupported"]:
+            assert "hoist: WrapUA = parity ? WrapUB" in prologue, (
+                f"{variant}: WrapUA wave-parity select was not hoisted before the K-loop"
+            )
+        else:
+            assert "sgprWrapUA" not in src, f"{variant}: StaggerU code emitted"
         if variant == _TIGHT_VARIANT:
             assert r["poolSize"] <= 106, (
                 f"{variant}: poolSize={r['poolSize']} exceeds MaxSgpr 106"
@@ -353,12 +386,13 @@ def test_streamk_tdm_kloop_has_no_serial_readfirstlane(emitted):
             f"{variant}: in-loop Serial v_readfirstlane "
             f"(serial={serial_rfl}, get tId={get_tid})"
         )
-        assert "hoist: WrapUA = parity ? WrapUB" in src, (
-            f"{variant}: missing WrapUA hoist comment"
+        assert ("hoist: WrapUA = parity ? WrapUB" in src) == (not r["staggerUUnsupported"]), (
+            f"{variant}: WrapUA hoist comment"
         )
-        assert re.search(r"s_bitcmp1_b32 s\[sgprArgType\],\s*(?:8|0x8)\b", body), (
-            f"{variant}: MX/loop parity did not use s_bitcmp1 ArgType bit 8"
-        )
+        if not r["staggerUUnsupported"]:
+            assert re.search(r"s_bitcmp1_b32 s\[sgprArgType\],\s*(?:8|0x8)\b", body), (
+                f"{variant}: MX/loop parity did not use s_bitcmp1 ArgType bit 8"
+            )
         if variant == _TIGHT_VARIANT:
             assert r["poolSize"] <= 106, (
                 f"{variant}: poolSize={r['poolSize']} exceeds MaxSgpr 106"

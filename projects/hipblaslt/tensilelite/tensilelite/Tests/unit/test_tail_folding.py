@@ -507,7 +507,7 @@ def test_fold_step_from_inc_model(bpe):
 
 
 def test_rap_keeps_its_k_dim_shrink(tmp_path):
-    # ReuseAcrossPersistent folds on its own (StaggerU code present): its per-step K dim shrink stays.
+    # ReuseAcrossPersistent folds on its own: its per-step K dim shrink stays.
     import pathlib
     src = pathlib.Path(__file__).resolve().parents[1] / "common" / "gemm" / "gfx12" / "rap_gfx1250.yaml"
     config = yaml.safe_load(src.read_text())
