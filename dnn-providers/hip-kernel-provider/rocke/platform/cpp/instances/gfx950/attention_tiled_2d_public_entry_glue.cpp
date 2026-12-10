@@ -732,10 +732,10 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
 
     if(spec->use_softmax_mfma_interleave && spec->use_sched_barrier)
     {
-        /* Mirror the Python __post_init__ ValueError: the two levers steer the
-         * post-RA scheduler in opposite directions, so enabling both is a
-         * contract violation. Guard here before the ctx copy so C emission
-         * cannot diverge from the Python contract. */
+        /* The builder's own ValueError, not a spec __post_init__ rule: Python's
+         * build_unified_attention_2d_tiled raises it while it reads the
+         * scheduling levers. The two levers steer the post-RA scheduler in
+         * opposite directions, so enabling both is refused before the ctx copy. */
         rocke_g950_fail(b,
                         ROCKE_ERR_VALUE,
                         "use_softmax_mfma_interleave and use_sched_barrier are mutually "
