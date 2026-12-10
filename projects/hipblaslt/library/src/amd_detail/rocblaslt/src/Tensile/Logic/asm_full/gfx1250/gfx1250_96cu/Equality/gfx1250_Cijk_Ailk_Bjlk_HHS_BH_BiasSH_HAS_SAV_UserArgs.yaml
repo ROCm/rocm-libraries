@@ -870,9 +870,9 @@ Solutions:
 IndexOrder: [2, 3, 0, 1]
 ExactLogic:
 - - [64, 256, 1024, 257]
-  - [0, 148409.0]
+  - [0, 0.0]
 - - [64, 256, 1024, 2400]
-  - [1, 377723.0]
+  - [1, 0.0]
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency

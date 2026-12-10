@@ -1457,13 +1457,13 @@ Solutions:
 IndexOrder: [2, 3, 0, 1]
 ExactLogic:
 - - [369, 320, 1, 368]
-  - [0, 11153.6]
+  - [0, 0.0]
 - - [369, 2478, 1, 368]
-  - [1, 40491.7]
+  - [1, 0.0]
 - - [369, 2499, 1, 368]
-  - [2, 41544.9]
+  - [2, 0.0]
 - - [369, 2504, 1, 368]
-  - [3, 41225.7]
+  - [3, 0.0]
 RangeLogic: null
 TileSelectionIndices: null
 PerfMetric: DeviceEfficiency
