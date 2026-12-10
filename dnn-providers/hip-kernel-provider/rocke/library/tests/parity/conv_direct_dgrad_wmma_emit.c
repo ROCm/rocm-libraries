@@ -487,7 +487,7 @@ static int make_cfg(int idx, rocke_direct_dgrad_wmma_spec_t* s, const char** arc
         rdna_knobs(s, 1, 4, 8, 4, 16, 1, 16, 1);
         *arch = "gfx1201";
         return 0;
-    case 51: /* rejected by both engines: gfx11-generic (no register-staged layout) */
+    case 51: /* rejected by both engines: gfx11-generic, over the VGPR budget */
         s->problem = make_problem(3, 1, "bf16", 1);
         rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 1);
         *arch = "gfx11-generic";
@@ -495,6 +495,54 @@ static int make_cfg(int idx, rocke_direct_dgrad_wmma_spec_t* s, const char** arc
     case 52: /* rejected by both engines: gfx1250, ck 16 */
         s->problem = make_problem(3, 1, "bf16", 1);
         rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 1);
+        return 0;
+    case 53: /* gfx11 RDNA: as 39 on gfx1100 */
+        s->problem = make_problem(3, 1, "fp16", 1);
+        rdna_knobs(s, 1, 8, 2, 4, 16, 1, 16, 2);
+        *arch = "gfx1100";
+        return 0;
+    case 54: /* gfx11 RDNA: as 40 on gfx11-generic */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 2, 2, 8, 4, 16, 2);
+        *arch = "gfx11-generic";
+        return 0;
+    case 55: /* gfx11 RDNA: as 41 on gfx1151 */
+        s->problem = make_problem(3, 1, "bf16", 2);
+        rdna_knobs(s, 1, 8, 2, 2, 8, 2, 16, 2);
+        *arch = "gfx1151";
+        return 0;
+    case 56: /* gfx11 RDNA: as 42 on gfx1100 */
+        s->problem = make_problem(2, 0, "fp16", 2);
+        rdna_knobs(s, 1, 7, 2, 2, 14, 1, 16, 2);
+        *arch = "gfx1100";
+        return 0;
+    case 57: /* gfx11 RDNA: dilation 2x2 PAD 2, 32-wide 4x2 tiles, one slot, gfx11-generic */
+        s->problem = make_problem_ex(3, 2, "bf16", 1, 1, 64, 96, 2, 2);
+        rdna_knobs(s, 1, 8, 4, 2, 32, 1, 16, 1);
+        *arch = "gfx11-generic";
+        return 0;
+    case 58: /* gfx11 RDNA: as 44 on gfx11-generic */
+        s->problem = make_problem_ex(3, 1, "bf16", 1, 8, 8, 8, 1, 1);
+        rdna_knobs(s, 1, 8, 2, 2, 16, 2, 32, 1);
+        s->pack_groups = 4;
+        *arch = "gfx11-generic";
+        return 0;
+    case 59: /* gfx11 RDNA: as 45 on gfx1100 */
+        s->problem = make_problem(3, 1, "fp16", 1);
+        rdna_knobs(s, 1, 7, 4, 2, 28, 1, 16, 1);
+        s->prefetch = true;
+        s->sched = "iterative-ilp";
+        *arch = "gfx1100";
+        return 0;
+    case 60: /* gfx11 RDNA: as 46 on gfx11-generic */
+        s->problem = make_problem(3, 0, "bf16", 1);
+        rdna_knobs(s, 2, 4, 2, 4, 16, 1, 16, 2);
+        *arch = "gfx11-generic";
+        return 0;
+    case 61: /* gfx11 RDNA: as 47 on gfx1151 */
+        s->problem = make_problem(3, 1, "fp16", 1);
+        rdna_knobs(s, 1, 4, 2, 2, 8, 1, 16, 2);
+        *arch = "gfx1151";
         return 0;
     default:
         return -1;

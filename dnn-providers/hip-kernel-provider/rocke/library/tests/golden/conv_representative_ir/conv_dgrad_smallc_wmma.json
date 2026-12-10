@@ -3,6 +3,14 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_dgrad_smallc_wmma/gfx1100/bf16_3x3s1_c4": {
+          "arch": "gfx1100",
+          "bytes": 121275,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "90625f0b53d49b69fd762b9a0e5db494a7d61d7d0f0807d1d3e604ee6c2524a0",
+          "status": "ok"
+        },
         "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
           "arch": "gfx1201",
           "bytes": 67305,
@@ -25,6 +33,14 @@
     },
     "llvm22": {
       "cases": {
+        "conv_dgrad_smallc_wmma/gfx1100/bf16_3x3s1_c4": {
+          "arch": "gfx1100",
+          "bytes": 121414,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "27aa4d5d5026fa9f240021088fa6d0e01790532ce14bee8df0865716123cc217",
+          "status": "ok"
+        },
         "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
           "arch": "gfx1201",
           "bytes": 67444,
@@ -47,6 +63,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_dgrad_smallc_wmma/gfx1100/bf16_3x3s1_c4": {
+          "arch": "gfx1100",
+          "bytes": 121478,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "11e1f1890188ba81ac8f86ee981df61ecba47c4283faddcac6bc775ff53acf44",
+          "status": "ok"
+        },
         "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
           "arch": "gfx1201",
           "bytes": 67508,
@@ -76,6 +100,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_dgrad_smallc_wmma/gfx1100/bf16_3x3s1_c4": {
+          "arch": "gfx1100",
+          "bytes": 121478,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "11e1f1890188ba81ac8f86ee981df61ecba47c4283faddcac6bc775ff53acf44",
+          "status": "ok"
+        },
         "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
           "arch": "gfx1201",
           "bytes": 67508,

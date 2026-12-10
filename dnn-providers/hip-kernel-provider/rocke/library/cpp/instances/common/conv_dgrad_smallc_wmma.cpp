@@ -598,6 +598,8 @@ rocke_kernel_def_t* dsw_build_rdna(rocke_ir_builder_t* b,
         = rocke_rdna_wmma_op_id(b, dsw_dtype(spec), arch, "build_dgrad_smallc_wmma");
     if(wmma_op_id == NULL)
         return NULL;
+    /* rdna_wmma_atom(...).frag: 8 (gfx12) or 16 (gfx11, rows interleaved). */
+    const int FRAG = rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
 
     const int WAVE = spec->wave_size;
     const int WC = spec->waves_c;
@@ -811,6 +813,7 @@ rocke_kernel_def_t* dsw_build_rdna(rocke_ir_builder_t* b,
     g.b = b;
     g.io_type = io_type;
     g.wmma_op_id = wmma_op_id;
+    g.FRAG = FRAG;
     g.prefetch = spec->prefetch;
     g.TM = TM;
     g.TN = TN;
@@ -865,15 +868,35 @@ rocke_kernel_def_t* dsw_build_rdna(rocke_ir_builder_t* b,
                 px = rocke_b_add(b, v, l16);
             }
             /* f32 element i of the shared 2-byte allocation sits at index 2*i;
-             * the lane's 8 rows are contiguous. */
-            V x = ci(b, ZP);
-            V y = rocke_b_mul(b, px, x);
-            V z = rocke_b_mul(b, lhalf, c8);
-            V u = rocke_b_add(b, col0, z);
-            V zi = rocke_b_add(b, y, u);
-            V a = rocke_b_mul(b, zi, c2);
-            V idx[2] = {c0, a};
-            rocke_b_smem_store_vN(b, lds, idx, 2, accs[m * TN + tn], 8);
+             * gfx12: the lane's 8 rows are contiguous; gfx11: row 2 * e +
+             * lane half, stored one by one. */
+            V acc = accs[m * TN + tn];
+            if(FRAG == 8)
+            {
+                V x = ci(b, ZP);
+                V y = rocke_b_mul(b, px, x);
+                V z = rocke_b_mul(b, lhalf, c8);
+                V u = rocke_b_add(b, col0, z);
+                V zi = rocke_b_add(b, y, u);
+                V a = rocke_b_mul(b, zi, c2);
+                V idx[2] = {c0, a};
+                rocke_b_smem_store_vN(b, lds, idx, 2, acc, 8);
+                continue;
+            }
+            V zb;
+            {
+                V x = ci(b, ZP);
+                V y = rocke_b_mul(b, px, x);
+                V u = rocke_b_add(b, col0, lhalf);
+                zb = rocke_b_add(b, y, u);
+            }
+            for(int e = 0; e < 8; ++e)
+            {
+                V zi = rocke_b_add(b, zb, ci(b, 2 * e));
+                V a = rocke_b_mul(b, zi, c2);
+                V idx[2] = {c0, a};
+                rocke_b_smem_store_vN(b, lds, idx, 2, rocke_b_vec_extract(b, acc, e), 1);
+            }
         }
     }
     rocke_b_sync_lds_only(b);

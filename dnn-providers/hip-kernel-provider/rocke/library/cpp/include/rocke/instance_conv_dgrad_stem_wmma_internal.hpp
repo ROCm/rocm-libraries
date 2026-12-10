@@ -352,7 +352,7 @@ inline std::vector<V> k_loop(Gemm& g)
     return std::vector<V>(loop.op->results, loop.op->results + n_acc);
 }
 
-/* The register-staged GEMM both stem kernels share (no TDM, gfx12 RDNA).
+/* The register-staged GEMM both stem kernels share (no TDM, RDNA).
  * x_tasks / w_tasks: per lane (byte offset or OOB, chunk channel, LDS
  * offset) of every 8-channel dY run and every weight element it moves. */
 struct RdnaGemm
@@ -370,6 +370,9 @@ struct RdnaGemm
     V lane_k;
     std::vector<V> px_off;
     std::vector<V> wei_off;
+    /* rdna_wmma_atom(...).frag: 8 (gfx12, the lane halves split K) or 16
+     * (gfx11, K repeated, accumulator rows interleaved). */
+    int FRAG = 8;
 };
 
 /* _load_chunk(chunk): 16-byte dY loads, then single weight elements. */
@@ -432,7 +435,7 @@ inline V rdna_read(RdnaGemm& g, V base, V off, int k_off)
     V t = ci(b, k_off);
     V x = rocke_b_add(b, off, t);
     V addr = rocke_b_add(b, base, x);
-    return rocke_rdna_read_frag(b, g.lds, g.c0, addr, g.io_type);
+    return rocke_rdna_read_frag(b, g.lds, g.c0, addr, g.io_type, g.FRAG);
 }
 
 /* _frags(ks): TN B fragments, then TM A fragments. */
@@ -523,7 +526,8 @@ inline void rdna_chunk(RdnaGemm& g, V kc, std::vector<V>& accs)
 inline std::vector<V> rdna_k_loop(RdnaGemm& g)
 {
     rocke_ir_builder_t* b = g.b;
-    g.lane_k = rocke_b_mul(b, g.lhalf, g.c8); /* the lane halves hold k 0..7 / 8..15 */
+    /* gfx12: the lane halves hold k 0..7 / 8..15; gfx11: both all 16. */
+    g.lane_k = g.FRAG == 8 ? rocke_b_mul(b, g.lhalf, g.c8) : g.c0;
     g.px_off.assign(g.TN, NULL);
     for(int tn = 0; tn < g.TN; ++tn)
     {

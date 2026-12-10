@@ -29,8 +29,14 @@
 #      iterative-ilp
 #  rejected by both engines:
 #  13  gfx1201, a 3-deep ring
-#  14  gfx11-generic (no TDM and no register-staged layout)
+#  14  gfx942 (wave64)
 #  15  gfx1250, ck 16
+#  register-staged path on gfx11 RDNA (16 K-repeated halves per lane; the
+#  interleaved accumulator rows take the scalar shuffle stores):
+#  16  as 9, gfx1100
+#  17  as 10, gfx11-generic
+#  18  as 11 (16x16 patch, one LDS slot), gfx1151
+#  19  as 12 (14x14 patch, prefetch), gfx11-generic
 from _emit_common import run_emit
 from kernels.common.conv_dgrad_patch_wmma import (
     DgradPatchWmmaSpec,
@@ -120,8 +126,21 @@ def _spec(idx: int):
             "gfx12-generic",
         ),
         13: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False, stages=3)), "gfx1201"),
-        14: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False)), "gfx11-generic"),
+        14: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False)), "gfx942"),
         15: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 16, False)), "gfx1250"),
+        16: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False)), "gfx1100"),
+        17: (
+            S(problem=_p(4, dtype="fp16"), **_k(1, 4, 2, 4, 16, 2, 32, False)),
+            "gfx11-generic",
+        ),
+        18: (
+            S(problem=_p(16), **_k(2, 4, 3, 2, 16, 2, 32, False, stages=1)),
+            "gfx1151",
+        ),
+        19: (
+            S(problem=_p(14, H=56, W=56), **_k(2, 4, 3, 2, 16, 2, 32, True)),
+            "gfx11-generic",
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

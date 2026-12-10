@@ -144,14 +144,40 @@ static int make_cfg(int idx, rocke_dgrad_smallc_wmma_spec_t* s, const char** arc
         s->stages = 3;
         *arch = "gfx1201";
         return 0;
-    case 15: /* rejected by both engines: gfx11-generic */
+    case 15: /* rejected by both engines: gfx942 (wave64) */
         s->problem = make_problem(3, 1, 1, 4, "bf16");
         set_knobs(s, 1, 4, 3, 3, 8, 16, 32, 0);
-        *arch = "gfx11-generic";
+        *arch = "gfx942";
         return 0;
     case 16: /* rejected by both engines: gfx1250, ck 16 */
         s->problem = make_problem(3, 1, 1, 4, "bf16");
         set_knobs(s, 1, 4, 3, 3, 8, 16, 16, 0);
+        return 0;
+    case 17:
+        s->problem = make_problem(3, 1, 1, 4, "bf16");
+        set_knobs(s, 1, 4, 3, 3, 8, 16, 32, 0);
+        *arch = "gfx1100";
+        return 0;
+    case 18:
+        s->problem = make_problem(3, 1, 1, 4, "fp16");
+        set_knobs(s, 3, 4, 1, 3, 8, 16, 32, 0);
+        s->stages = 1;
+        *arch = "gfx11-generic";
+        return 0;
+    case 19:
+        s->problem = make_problem(3, 2, 1, 3, "bf16");
+        set_knobs(s, 1, 5, 2, 2, 16, 32, 32, 0);
+        *arch = "gfx1151";
+        return 0;
+    case 20:
+        s->problem = make_problem(7, 2, 3, 3, "fp16");
+        set_knobs(s, 2, 6, 5, 1, 8, 16, 32, 0);
+        *arch = "gfx11-generic";
+        return 0;
+    case 21:
+        s->problem = make_problem(3, 1, 1, 1, "bf16");
+        set_knobs(s, 1, 4, 1, 3, 8, 16, 16, 1);
+        *arch = "gfx1100";
         return 0;
     default:
         return -1;

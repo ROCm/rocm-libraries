@@ -3224,6 +3224,28 @@ def cases():
             wave_size=32,
         ),
     )
+    # ... and on gfx11 RDNA.
+    add(
+        "conv_direct_dgrad",
+        "conv_direct_dgrad/gfx1100/dw_dgrad_win_dot2_k5",
+        "gfx1100",
+        build_direct_depthwise_dgrad_win(
+            "irhash_dw_dgrad_win_1100_dot2_k5",
+            "gfx1100",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            KH=5,
+            PAD=2,
+            dtype="fp16",
+            block_w=8,
+            block_waves=4,
+            block_h=7,
+            dot2=True,
+            wave_size=32,
+        ),
+    )
 
     # --- conv_direct_nongrouped: non-grouped (groups == 1) direct conv ---
     # LDS halo-reuse tile, tap-shared activation fragments, fragment-order
@@ -3467,6 +3489,14 @@ def cases():
             f"{_fam}/gfx1201/{_case_id}",
             "gfx1201",
             build_dgrad_stem_wmma_case(_kind, _dtype, *_conv, arch="gfx1201", **_over),
+        )
+        # The same specs on gfx11 RDNA (scalar shuffle stores / Z stores of the
+        # interleaved accumulator rows).
+        add(
+            _fam,
+            f"{_fam}/gfx1100/{_case_id}",
+            "gfx1100",
+            build_dgrad_stem_wmma_case(_kind, _dtype, *_conv, arch="gfx1100", **_over),
         )
 
     # --- conv_direct_fwd_small{c,k}_wmma: wave32 WMMA forward of tiny channel
@@ -4214,7 +4244,7 @@ def cases():
 
     # The register-staged path (gfx12 RDNA: no TDM, register-staged dY and
     # transposed weight chunks, the 16x16x16 WMMA), so every flavor lowers it.
-    def build_direct_dgrad_wmma_rdna_case(prob_kw, **spec_kw):
+    def build_direct_dgrad_wmma_rdna_case(prob_kw, arch="gfx1201", **spec_kw):
         def _build():
             from kernels.common.conv_direct_dgrad_wmma import (
                 DirectDgradWmmaSpec,
@@ -4238,7 +4268,7 @@ def cases():
             shape.update(prob_kw)
             return build_direct_dgrad_wmma(
                 DirectDgradWmmaSpec(problem=DirectConvProblem(**shape), **spec_kw),
-                arch="gfx1201",
+                arch=arch,
             )
 
         return _build
@@ -4271,6 +4301,13 @@ def cases():
             "gfx1201",
             build_direct_dgrad_wmma_rdna_case(_prob, **_over),
         )
+        if _case_id != "bf16_w1x8_t4x4_st1":  # over gfx11's VGPR budget
+            add(
+                "conv_direct_dgrad_wmma",
+                f"conv_direct_dgrad_wmma/gfx1100/{_case_id}",
+                "gfx1100",
+                build_direct_dgrad_wmma_rdna_case(_prob, arch="gfx1100", **_over),
+            )
 
     # --- conv_direct_dgrad_pp_mfma: LDS-DMA ping-pong MFMA dgrad (gfx950) ---
     # buffer_load ... lds staging, two wave ranks with s_setprio ping-pong,

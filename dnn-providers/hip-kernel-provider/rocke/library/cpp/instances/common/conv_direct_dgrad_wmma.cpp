@@ -684,6 +684,10 @@ namespace
 
 struct dgw_ctx
 {
+    /* rdna_wmma_atom(...).frag without TDM: 8 (gfx12_rdna, the lane halves
+     * split K) or 16 (gfx11_rdna, K repeated, accumulator rows
+     * interleaved). */
+    int FRAG = 8;
     rocke_ir_builder_t* b;
     const rocke_direct_dgrad_wmma_spec_t* spec;
     rocke_dconv_params_t params;
@@ -912,7 +916,7 @@ rocke_value_t* read_b(dgw_ctx& c, rocke_value_t* stage_base, int tn, int tap_off
     rocke_value_t* x = rocke_b_add(b, c.px_off[tn], t);
     rocke_value_t* addr = rocke_b_add(b, stage_base, x);
     if(!c.TDM)
-        return rocke_rdna_read_frag(b, c.lds, c.c0, addr, c.io_type);
+        return rocke_rdna_read_frag(b, c.lds, c.c0, addr, c.io_type, c.FRAG);
     rocke_value_t* idx0[2] = {c.c0, addr};
     rocke_value_t* lo = rocke_b_smem_load_vN(b, c.lds, idx0, 2, c.io_type, 8);
     rocke_value_t* addr8 = rocke_b_add(b, addr, c.c8);
@@ -929,7 +933,7 @@ rocke_value_t* read_a(dgw_ctx& c, rocke_value_t* stage_base, int m, int row_off)
     rocke_value_t* x = rocke_b_add(b, c.wei_off[m], t);
     rocke_value_t* addr = rocke_b_add(b, stage_base, x);
     if(!c.TDM)
-        return rocke_rdna_read_frag(b, c.lds, c.c0, addr, c.io_type);
+        return rocke_rdna_read_frag(b, c.lds, c.c0, addr, c.io_type, c.FRAG);
     rocke_value_t* idx0[2] = {c.c0, addr};
     rocke_value_t* lo = rocke_b_ds_read_tr16_b128(b, c.lds, idx0, 2, c.io_type);
     rocke_value_t* o = ci(c, 8 * c.WPITCH);
@@ -1469,7 +1473,7 @@ void epilogue_staged(dgw_ctx& c, rocke_value_t* const* accs)
                         = rocke_b_vec_cast_f32_to(b, accs[(ph * c.TM + m) * c.TN + tn], c.io_type);
                     rocke_value_t* x = ci(c, EPW);
                     rocke_value_t* row = rocke_b_mul(b, px, x);
-                    rocke_rdna_stage_acc(b, c.lds, c.c0, row, col0, c.lhalf, val);
+                    rocke_rdna_stage_acc(b, c.lds, c.c0, row, col0, c.lhalf, val, c.FRAG != 8);
                 }
             }
         rocke_b_sync_lds_only(b);
@@ -2012,6 +2016,7 @@ rocke_kernel_def_t* rocke_build_direct_dgrad_wmma(rocke_ir_builder_t* b,
     {
         c.wmma_op_id = rocke_rdna_wmma_op_id(b, dgw_dtype(spec), arch, "build_direct_dgrad_wmma");
         c.KSTEP = ROCKE_RDNA_WMMA_K;
+        c.FRAG = rocke_rdna_wmma_frag(rocke_archtarget_from_gfx(arch));
     }
     if(c.wmma_op_id == NULL)
         return NULL;
@@ -2279,9 +2284,14 @@ rocke_kernel_def_t* rocke_build_direct_dgrad_wmma(rocke_ir_builder_t* b,
     /* ---- per-lane LDS read offsets. */
     if(!c.TDM)
     {
-        /* The lane halves hold k 0..7 / 8..15. */
-        rocke_value_t* x = ci(c, 8);
-        c.lane_k = rocke_b_mul(b, c.lhalf, x);
+        /* gfx12: the lane halves hold k 0..7 / 8..15; gfx11: both all 16. */
+        if(c.FRAG == 8)
+        {
+            rocke_value_t* x = ci(c, 8);
+            c.lane_k = rocke_b_mul(b, c.lhalf, x);
+        }
+        else
+            c.lane_k = c.c0;
     }
     c.px_off.assign(c.TN, NULL);
     for(int tn = 0; tn < c.TN; ++tn)

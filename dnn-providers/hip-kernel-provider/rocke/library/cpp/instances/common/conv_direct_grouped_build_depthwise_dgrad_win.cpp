@@ -429,13 +429,15 @@ bool rocke_direct_depthwise_dgrad_win_is_valid_spec(
     }
     /* conv_direct_grouped.DW_DGRAD_WIN_DOT2_ARCHES */
     if(spec->dot2 && strcmp(arch, "gfx950") != 0 && strcmp(arch, "gfx1200") != 0
-       && strcmp(arch, "gfx1201") != 0 && strcmp(arch, "gfx12-generic") != 0)
+       && strcmp(arch, "gfx1201") != 0 && strcmp(arch, "gfx12-generic") != 0
+       && strcmp(arch, "gfx1100") != 0 && strcmp(arch, "gfx1151") != 0
+       && strcmp(arch, "gfx11-generic") != 0)
     {
         if(reason != NULL && reason_cap > 0)
             snprintf(reason,
                      reason_cap,
-                     "dot2 needs one of ('gfx950', 'gfx1200', 'gfx1201', 'gfx12-generic') "
-                     "(got %s)",
+                     "dot2 needs one of ('gfx950', 'gfx1200', 'gfx1201', 'gfx12-generic', "
+                     "'gfx1100', 'gfx1151', 'gfx11-generic') (got %s)",
                      arch);
         return false;
     }
