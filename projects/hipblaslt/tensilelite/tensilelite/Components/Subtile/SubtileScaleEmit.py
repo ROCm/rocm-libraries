@@ -145,6 +145,20 @@ def _modTileRefusal(kernel, dim: int):
   if pt.get("UseE") or pt.get("UseGateResidual"):
     return ("the E and gate-residual accesses of a wave's mod tile are not implemented (UseE=%s, UseGateResidual=%s)"
             % (pt.get("UseE", False), pt.get("UseGateResidual", False)))
+  # The gradient's bias output (Gradient with UseBias) is written by the bias
+  # reduction store, through its own address register and SrdBias: it is not
+  # moved onto the mod tile either (the reduced bias of a mod tile's rows went
+  # to the rows of the pair part: wrong bias on the GPU, for "modtile" on M
+  # and on N).
+  if pt.get("Gradient") and pt.get("UseBias"):
+    return ("the gradient's bias store of a wave's mod tile is not implemented (Gradient=%s, UseBias=%s)"
+            % (pt.get("Gradient"), pt.get("UseBias")))
+  # The fused all-to-all stores (the direct store to the peer's buffer, the
+  # staged pushes) address D on their own.  FusedA2A needs a macrotile of 128
+  # or 256, which no odd count of three or more tiles gives, so this cannot
+  # be reached today; it is refused so that it stays so.
+  if pt.get("FusedA2A", "Disabled") != "Disabled":
+    return "the fused all-to-all stores (FusedA2A=%s) do not address a wave's mod tile" % pt.get("FusedA2A")
   # An epilogue vector indexed along a "modtile" dimension has to be read at
   # the mod tile's rows / columns.  Along M that is the address shift of
   # GlobalWriteBatch._modTileVectorDelta; along N there is no such shift (the

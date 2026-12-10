@@ -821,6 +821,44 @@ def test_modtile_rule_refuses_e_and_gate_accesses(pt):
     assert SSE.oddScaleSchemes(_vector_kernel((1, 5), (2, 1), **pt)) == ("perm", "perm")
 
 
+@pytest.mark.parametrize("dim,waveTile", [(0, (5, 4)), (1, (4, 5))])
+@pytest.mark.parametrize("useBias", [1, 2, 3])
+def test_modtile_rule_refuses_the_gradient_bias_store(dim, waveTile, useBias):
+    """The gradient's bias output is stored through its own address: not on a mod tile (wrong bias on the GPU for "modtile" on M and on N)."""
+    kernel = _mx_kernel(waveTile, (2, 2), dest="s", Gradient=True, UseBias=useBias, BiasSrc="D")
+    refusal = SSE.oddScaleSchemeRefusal(kernel, dim)
+    assert refusal == ("dimension %d has 5 tiles on 2 waves, but the gradient's bias store of a wave's mod tile is not implemented "
+                       "(Gradient=True, UseBias=%d)" % (dim, useBias))
+    # a bias that is read, and "perm", are not concerned
+    assert SSE.oddScaleSchemeRefusal(_mx_kernel((5, 4), (2, 2), dest="s", Gradient=False, UseBias=1), 0) is None
+    assert SSE.oddScaleSchemeRefusal(_mx_kernel((5, 4), (1, 2), dest="s", Gradient=True, UseBias=1, BiasSrc="D"), 0) is None
+
+
+def test_gradient_bias_with_modtile_is_rejected_by_validation(gp_gfx950, gfx950_iim, assembler, capsys):
+    from tensilelite.SolutionStructs.Solution import Solution
+    gradient = dict(_problem_type("s"), Gradient=True, UseBias=1, BiasSrc="D", BiasDataTypeList=["s"])
+    for mi, valid in ((_ODD_M5_2W, False), (_ODD_N5_2W, False), (_ODD_M5_1W, True), ([16, 16, 128, 1, 1, 4, 4, 2, 2], True)):
+        sol = Solution(_make_params(gfx950_iim, mi, 256, PrefetchGlobalRead=1, PrefetchLocalRead=1, ProblemType=gradient),
+                       True, True, False, assembler, gfx950_iim)
+        out = capsys.readouterr().out
+        assert bool(sol["Valid"]) == valid, out[-300:]
+        if not valid:
+            assert "the gradient's bias store of a wave's mod tile is not implemented" in out
+
+
+@pytest.mark.parametrize("fused", ["GemmA2A", "A2AGemm"])
+def test_modtile_rule_refuses_fused_a2a(fused):
+    """The fused all-to-all stores address D on their own; FusedA2A's macrotiles (128, 256) admit no "modtile" dimension, and the rule says so itself."""
+    for dim, waveTile in ((0, (5, 4)), (1, (4, 5))):
+        refusal = SSE.oddScaleSchemeRefusal(_mx_kernel(waveTile, (2, 2), FusedA2A=fused), dim)
+        assert refusal == ("dimension %d has 5 tiles on 2 waves, but the fused all-to-all stores (FusedA2A=%s) do not address "
+                           "a wave's mod tile" % (dim, fused))
+    assert SSE.oddScaleSchemeRefusal(_mx_kernel((5, 4), (2, 2), FusedA2A="Disabled"), 0) is None
+    assert SSE.oddScaleSchemeRefusal(_mx_kernel((1, 8), (8, 1), FusedA2A=fused), 0) is None      # "perm"
+    # no macrotile FusedA2A accepts has an odd count of three or more tiles per wave
+    assert not [(w, n) for w in (1, 2, 4, 8, 16) for n in range(3, 17, 2) if 16 * w * n in (128, 256)]
+
+
 def test_modtile_checks_are_not_assertions():
     """The checks hold with assertions compiled out (python -O): the modules are compiled at optimisation level 1 and run."""
     import tensilelite.Components.Subtile.Kernel as SK
