@@ -18,9 +18,9 @@ from repo_config_model import RepoEntry
 logger = logging.getLogger(__name__)
 _ZERO_SHA = "0" * 40
 _CHECKPOINT_SEARCH_LIMIT = 1000
+_PLAN_ARTIFACT_NAME = "mirror-plan"
+_PLAN_ARTIFACT_MEMBER = "mirror-plan.json"
 _MIRROR_JOB_PREFIX = "mirror / "
-_MIRROR_JOB_SEPARATOR = " / from "
-_MIRROR_JOB_THROUGH = " / through "
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,9 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=_CHECKPOINT_SEARCH_LIMIT,
         help="Maximum first-parent commits to inspect for checkpoints",
     )
+    parser.add_argument(
+        "--matrix-file", help="Optional path that persists the planner matrix JSON"
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args(argv)
@@ -91,6 +94,14 @@ def _run_git(args: List[str]) -> str:
     return result.stdout.strip()
 
 
+def _run_git_bytes(args: List[str]) -> bytes:
+    result = subprocess.run(["git", *args], capture_output=True, check=False)
+    if result.returncode != 0:
+        stderr = os.fsdecode(result.stderr)
+        raise RuntimeError(f"Git command failed: git {' '.join(args)}\n{stderr}")
+    return result.stdout
+
+
 def list_push_commits(before_sha: str, after_sha: str) -> List[str]:
     """Return pushed first-parent commits in source order."""
     if before_sha == _ZERO_SHA:
@@ -111,9 +122,11 @@ def list_push_commits(before_sha: str, after_sha: str) -> List[str]:
 
 
 def list_commit_changed_files(commit_sha: str) -> List[str]:
-    """Return paths changed from a commit's first parent."""
-    output = _run_git(["diff", "--name-only", f"{commit_sha}^1", commit_sha])
-    return output.splitlines() if output else []
+    """Return unquoted paths changed from a commit's first parent."""
+    output = _run_git_bytes(
+        ["diff", "--name-only", "-z", f"{commit_sha}^1", commit_sha]
+    )
+    return [os.fsdecode(path) for path in output.split(b"\0") if path]
 
 
 def resolve_pull_request(client: GitHubCLIClient, repo: str, commit_sha: str) -> int:
@@ -209,19 +222,40 @@ def sync_push_range(
         )
 
 
-def _parse_mirror_job_name(name: str) -> tuple[str, str, str] | None:
-    """Decode a matrix job's destination, exclusive start, and planned tip."""
-    if not name.startswith(_MIRROR_JOB_PREFIX) or _MIRROR_JOB_THROUGH not in name:
+def _parse_mirror_job_name(name: str) -> str | None:
+    """Decode the destination identity from a matrix job display name."""
+    if not name.startswith(_MIRROR_JOB_PREFIX):
         return None
-    queue, after_sha = name.removeprefix(_MIRROR_JOB_PREFIX).rsplit(
-        _MIRROR_JOB_THROUGH, 1
-    )
-    if _MIRROR_JOB_SEPARATOR not in queue:
-        return None
-    subtree, start_sha = queue.rsplit(_MIRROR_JOB_SEPARATOR, 1)
-    if len(start_sha) != 40 or len(after_sha) != 40:
-        return None
-    return subtree, start_sha, after_sha
+    subtree = name.removeprefix(_MIRROR_JOB_PREFIX)
+    return subtree or None
+
+
+def _parse_plan_manifest(
+    payload: dict, subtrees: List[str]
+) -> Dict[str, DestinationQueue]:
+    """Validate a persisted planner matrix and index it by destination."""
+    include = payload.get("include")
+    if not isinstance(include, list):
+        raise RuntimeError("Mirror plan artifact has no 'include' list")
+    valid_subtrees = set(subtrees)
+    queues: Dict[str, DestinationQueue] = {}
+    for item in include:
+        if not isinstance(item, dict):
+            raise RuntimeError("Mirror plan artifact contains a non-object queue")
+        subtree = item.get("subtree")
+        start_sha = item.get("start")
+        after_sha = item.get("after")
+        if (
+            subtree not in valid_subtrees
+            or not isinstance(start_sha, str)
+            or not isinstance(after_sha, str)
+            or len(start_sha) != 40
+            or len(after_sha) != 40
+            or subtree in queues
+        ):
+            raise RuntimeError("Mirror plan artifact contains an invalid queue")
+        queues[subtree] = DestinationQueue(subtree, start_sha, after_sha)
+    return queues
 
 
 def find_destination_queue_starts(
@@ -255,7 +289,8 @@ def find_destination_queue_starts(
 
     for run in runs:
         head_sha = run["head_sha"]
-        jobs = client.get_workflow_run_jobs(repo, int(run["id"]))
+        run_id = int(run["id"])
+        jobs = client.get_workflow_run_jobs(repo, run_id)
         has_complete_plan = any(
             job.get("name") == "Plan destination queues"
             and job.get("conclusion") == "success"
@@ -268,18 +303,31 @@ def find_destination_queue_starts(
 
         if starts is None:
             if has_complete_plan:
+                try:
+                    manifest = client.get_workflow_run_artifact_json(
+                        repo, run_id, _PLAN_ARTIFACT_NAME, _PLAN_ARTIFACT_MEMBER
+                    )
+                    expected = _parse_plan_manifest(manifest, subtrees)
+                except RuntimeError as error:
+                    logger.warning(
+                        f"Ignoring incomplete mirror plan run {run_id}: {error}"
+                    )
+                    continue
                 starts = {subtree: head_sha for subtree in subtrees}
+                jobs_by_subtree: Dict[str, List[dict]] = {}
                 for job in jobs:
-                    parsed = _parse_mirror_job_name(job.get("name", ""))
-                    if not parsed:
-                        continue
-                    subtree, start_sha, after_sha = parsed
-                    if subtree not in starts:
-                        continue
-                    if job.get("conclusion") == "success":
-                        starts[subtree] = after_sha
+                    subtree = _parse_mirror_job_name(job.get("name", ""))
+                    if subtree:
+                        jobs_by_subtree.setdefault(subtree, []).append(job)
+                for subtree, queue in expected.items():
+                    matching_jobs = jobs_by_subtree.get(subtree, [])
+                    if (
+                        len(matching_jobs) == 1
+                        and matching_jobs[0].get("conclusion") == "success"
+                    ):
+                        starts[subtree] = queue.after_sha
                     else:
-                        starts[subtree] = start_sha
+                        starts[subtree] = queue.start_exclusive_sha
                         unresolved_failures.add(subtree)
                 if not unresolved_failures:
                     return starts
@@ -287,19 +335,35 @@ def find_destination_queue_starts(
                 return {subtree: head_sha for subtree in subtrees}
             continue
 
-        for job in jobs:
-            parsed = _parse_mirror_job_name(job.get("name", ""))
-            if not parsed or job.get("conclusion") != "success":
-                continue
-            subtree, _, after_sha = parsed
-            if subtree not in unresolved_failures:
-                continue
-            current_start = starts[subtree]
-            if after_sha in rank and (
-                current_start not in rank or rank[after_sha] < rank[current_start]
-            ):
-                starts[subtree] = after_sha
-            unresolved_failures.remove(subtree)
+        if has_complete_plan:
+            try:
+                manifest = client.get_workflow_run_artifact_json(
+                    repo, run_id, _PLAN_ARTIFACT_NAME, _PLAN_ARTIFACT_MEMBER
+                )
+                expected = _parse_plan_manifest(manifest, subtrees)
+            except RuntimeError:
+                expected = {}
+            jobs_by_subtree: Dict[str, List[dict]] = {}
+            for job in jobs:
+                subtree = _parse_mirror_job_name(job.get("name", ""))
+                if subtree:
+                    jobs_by_subtree.setdefault(subtree, []).append(job)
+            for subtree in list(unresolved_failures):
+                queue = expected.get(subtree)
+                matching_jobs = jobs_by_subtree.get(subtree, [])
+                if (
+                    not queue
+                    or len(matching_jobs) != 1
+                    or matching_jobs[0].get("conclusion") != "success"
+                ):
+                    continue
+                current_start = starts[subtree]
+                if queue.after_sha in rank and (
+                    current_start not in rank
+                    or rank[queue.after_sha] < rank[current_start]
+                ):
+                    starts[subtree] = queue.after_sha
+                unresolved_failures.remove(subtree)
         if has_legacy_success:
             unresolved_failures.clear()
         if not unresolved_failures:
@@ -355,8 +419,10 @@ def build_destination_matrix(
     return matrix
 
 
-def output_destination_matrix(matrix: List[DestinationQueue], dry_run: bool) -> None:
-    """Emit a GitHub Actions matrix for independent destination jobs."""
+def output_destination_matrix(
+    matrix: List[DestinationQueue], dry_run: bool, matrix_file: Optional[str] = None
+) -> None:
+    """Emit and optionally persist the independent destination matrix."""
     value = json.dumps(
         {
             "include": [
@@ -370,6 +436,9 @@ def output_destination_matrix(matrix: List[DestinationQueue], dry_run: bool) -> 
         },
         separators=(",", ":"),
     )
+    if matrix_file:
+        with open(matrix_file, "w", encoding="utf-8") as output_file:
+            print(value, file=output_file)
     if dry_run:
         logger.info(f"[Dry-run] Would output matrix={value}")
         return
@@ -397,7 +466,7 @@ def main(argv: Optional[List[str]] = None) -> None:
             args.after,
             search_limit=args.checkpoint_search_limit,
         )
-        output_destination_matrix(matrix, args.dry_run)
+        output_destination_matrix(matrix, args.dry_run, args.matrix_file)
         return
 
     sync_push_range(

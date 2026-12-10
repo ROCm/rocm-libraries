@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -64,12 +66,27 @@ class ListPushCommitsTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "New-branch push"):
             sut.list_push_commits("0" * 40, self.commits[-1])
 
+    def test_changed_files_preserve_non_ascii_path(self):
+        path = "projects/composablekernel/café.hpp"
+        (self.repo / path).parent.mkdir(parents=True)
+        (self.repo / path).write_text("content\n")
+        git(self.repo, "add", path)
+        git(self.repo, "commit", "-m", "non-ascii path")
+        commit_sha = git(self.repo, "rev-parse", "HEAD")
+        with patch.object(
+            sut,
+            "_run_git_bytes",
+            wraps=lambda args: subprocess.check_output(["git", *args], cwd=self.repo),
+        ):
+            self.assertEqual(sut.list_commit_changed_files(commit_sha), [path])
+
 
 class WorkflowHistoryClientTest(unittest.TestCase):
     class Response:
-        def __init__(self, payload, next_url=None):
+        def __init__(self, payload=None, next_url=None, content=b""):
             self._payload = payload
             self.links = {"next": {"url": next_url}} if next_url else {}
+            self.content = content
 
         def json(self):
             return self._payload
@@ -124,15 +141,54 @@ class WorkflowHistoryClientTest(unittest.TestCase):
             jobs = client.get_workflow_run_jobs("ROCm/rocm-libraries", 12)
         self.assertEqual(jobs, [{"name": "plan"}, {"name": "mirror"}])
 
+    def test_downloads_plan_manifest_from_artifact(self):
+        client = sut.GitHubCLIClient(token="token")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("mirror-plan.json", '{"include":[]}')
+        with patch.object(
+            client,
+            "_get_paginated_object_field",
+            return_value=[
+                {
+                    "name": "mirror-plan",
+                    "expired": False,
+                    "archive_download_url": "download-url",
+                }
+            ],
+        ), patch.object(
+            client,
+            "_get_with_retries",
+            return_value=self.Response(content=buffer.getvalue()),
+        ):
+            manifest = client.get_workflow_run_artifact_json(
+                "ROCm/rocm-libraries", 12, "mirror-plan", "mirror-plan.json"
+            )
+        self.assertEqual(manifest, {"include": []})
+
+    def test_missing_plan_artifact_fails_closed(self):
+        client = sut.GitHubCLIClient(token="token")
+        with patch.object(client, "_get_paginated_object_field", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "expected exactly one"):
+                client.get_workflow_run_artifact_json(
+                    "ROCm/rocm-libraries", 12, "mirror-plan", "mirror-plan.json"
+                )
+
 
 class DestinationQueueTest(unittest.TestCase):
     SHAS = [character * 40 for character in "123"]
 
     @staticmethod
-    def _job(subtree, start, after, conclusion):
+    def _job(subtree, conclusion):
+        return {"name": f"mirror / {subtree}", "conclusion": conclusion}
+
+    @staticmethod
+    def _manifest(*queues):
         return {
-            "name": f"mirror / {subtree} / from {start} / through {after}",
-            "conclusion": conclusion,
+            "include": [
+                {"subtree": subtree, "start": start, "after": after}
+                for subtree, start, after in queues
+            ]
         }
 
     def test_completed_plan_snapshot_isolates_destination_progress(self):
@@ -140,19 +196,13 @@ class DestinationQueueTest(unittest.TestCase):
         client.get_workflow_runs.return_value = [{"id": 20, "head_sha": self.SHAS[1]}]
         client.get_workflow_run_jobs.return_value = [
             {"name": "Plan destination queues", "conclusion": "success"},
-            self._job(
-                "projects/composablekernel",
-                self.SHAS[0],
-                self.SHAS[2],
-                "success",
-            ),
-            self._job(
-                "projects/hipblaslt",
-                self.SHAS[0],
-                self.SHAS[2],
-                "failure",
-            ),
+            self._job("projects/composablekernel", "success"),
+            self._job("projects/hipblaslt", "failure"),
         ]
+        client.get_workflow_run_artifact_json.return_value = self._manifest(
+            ("projects/composablekernel", self.SHAS[0], self.SHAS[2]),
+            ("projects/hipblaslt", self.SHAS[0], self.SHAS[2]),
+        )
         with patch.object(sut, "_run_git", return_value="\n".join(reversed(self.SHAS))):
             starts = sut.find_destination_queue_starts(
                 client,
@@ -179,22 +229,16 @@ class DestinationQueueTest(unittest.TestCase):
         client.get_workflow_run_jobs.side_effect = [
             [
                 {"name": "Plan destination queues", "conclusion": "success"},
-                self._job(
-                    "projects/hipblaslt",
-                    self.SHAS[0],
-                    self.SHAS[2],
-                    "failure",
-                ),
+                self._job("projects/hipblaslt", "failure"),
             ],
             [
                 {"name": "Plan destination queues", "conclusion": "success"},
-                self._job(
-                    "projects/hipblaslt",
-                    "0" * 40,
-                    self.SHAS[1],
-                    "success",
-                ),
+                self._job("projects/hipblaslt", "success"),
             ],
+        ]
+        client.get_workflow_run_artifact_json.side_effect = [
+            self._manifest(("projects/hipblaslt", self.SHAS[0], self.SHAS[2])),
+            self._manifest(("projects/hipblaslt", "0" * 40, self.SHAS[1])),
         ]
         with patch.object(sut, "_run_git", return_value="\n".join(reversed(self.SHAS))):
             starts = sut.find_destination_queue_starts(
@@ -206,6 +250,30 @@ class DestinationQueueTest(unittest.TestCase):
                 ["projects/hipblaslt"],
             )
         self.assertEqual(starts["projects/hipblaslt"], self.SHAS[1])
+
+    def test_truncated_failed_worker_retains_manifest_start(self):
+        client = MagicMock()
+        client.get_workflow_runs.return_value = [{"id": 20, "head_sha": self.SHAS[1]}]
+        client.get_workflow_run_jobs.return_value = [
+            {"name": "Plan destination queues", "conclusion": "success"},
+            self._job("projects/composablekernel", "success"),
+            {"name": "mirror / projects/hipblas", "conclusion": "failure"},
+        ]
+        client.get_workflow_run_artifact_json.return_value = self._manifest(
+            ("projects/composablekernel", self.SHAS[0], self.SHAS[2]),
+            ("projects/hipblaslt", self.SHAS[0], self.SHAS[2]),
+        )
+        with patch.object(sut, "_run_git", return_value="\n".join(reversed(self.SHAS))):
+            starts = sut.find_destination_queue_starts(
+                client,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                ["projects/composablekernel", "projects/hipblaslt"],
+            )
+        self.assertEqual(starts["projects/composablekernel"], self.SHAS[2])
+        self.assertEqual(starts["projects/hipblaslt"], self.SHAS[0])
 
     def test_legacy_success_bootstraps_every_destination(self):
         client = MagicMock()
@@ -296,13 +364,17 @@ class DestinationQueueTest(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
             output = Path(tmpdir) / "output"
+            matrix_file = Path(tmpdir) / "mirror-plan.json"
             with patch.dict(os.environ, {"GITHUB_OUTPUT": os.fspath(output)}):
-                sut.output_destination_matrix(matrix, dry_run=False)
-            self.assertEqual(
-                output.read_text(),
+                sut.output_destination_matrix(
+                    matrix, dry_run=False, matrix_file=os.fspath(matrix_file)
+                )
+            expected = (
                 'matrix={"include":[{"subtree":"projects/composablekernel",'
-                f'"start":"{self.SHAS[0]}","after":"{self.SHAS[2]}"}}]}}\n',
+                f'"start":"{self.SHAS[0]}","after":"{self.SHAS[2]}"}}]}}\n'
             )
+            self.assertEqual(output.read_text(), expected)
+            self.assertEqual(matrix_file.read_text(), expected.removeprefix("matrix="))
 
 
 class ResolvePullRequestTest(unittest.TestCase):

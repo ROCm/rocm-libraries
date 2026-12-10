@@ -43,12 +43,16 @@ To apply labels:
     -d '{"labels": ["bug", "needs-review"]}'
 """
 
-import os
-import requests
-import time
+import io
+import json
 import logging
-from urllib.parse import quote, urlencode
+import os
+import time
+import zipfile
 from typing import List, Optional
+from urllib.parse import quote, urlencode
+
+import requests
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +401,49 @@ class GitHubCLIClient:
         return self._get_paginated_object_field(
             url, "jobs", f"Failed to fetch jobs for workflow run {run_id} in {repo}"
         )
+
+    def get_workflow_run_artifact_json(
+        self, repo: str, run_id: int, artifact_name: str, member_name: str
+    ) -> dict:
+        """Download one unexpired workflow artifact and decode a JSON member."""
+        query = urlencode({"name": artifact_name, "per_page": 100})
+        url = f"{self.api_url}/repos/{repo}/actions/runs/{run_id}/artifacts?{query}"
+        artifacts = self._get_paginated_object_field(
+            url,
+            "artifacts",
+            f"Failed to fetch artifacts for workflow run {run_id} in {repo}",
+        )
+        matches = [
+            artifact
+            for artifact in artifacts
+            if artifact.get("name") == artifact_name and not artifact.get("expired")
+        ]
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"Workflow run {run_id} has {len(matches)} usable {artifact_name!r} "
+                "artifacts; expected exactly one"
+            )
+        download_url = matches[0].get("archive_download_url")
+        if not download_url:
+            raise RuntimeError(
+                f"Workflow run {run_id} artifact {artifact_name!r} has no download URL"
+            )
+        response = self._get_with_retries(
+            download_url,
+            f"Failed to download {artifact_name!r} from workflow run {run_id}",
+        )
+        if not response:
+            raise RuntimeError(
+                f"Failed to download {artifact_name!r} from workflow run {run_id}"
+            )
+        try:
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                return json.loads(archive.read(member_name))
+        except (KeyError, json.JSONDecodeError, zipfile.BadZipFile) as error:
+            raise RuntimeError(
+                f"Workflow run {run_id} artifact {artifact_name!r} does not "
+                f"contain valid {member_name!r} JSON"
+            ) from error
 
     def get_squash_merge_commit(self, repo: str, pr_number: int) -> Optional[str]:
         """Get the squash merge commit SHA of a merged pull request."""

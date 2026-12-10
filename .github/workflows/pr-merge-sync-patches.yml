@@ -62,6 +62,7 @@ jobs:
           ACTIONS_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           SOURCE_TIP: ${{ steps.source.outputs.sha }}
+          MATRIX_FILE: ${{ runner.temp }}/mirror-plan.json
         run: |
           python .github/scripts/pr_merge_sync_push_range.py \
             --repo "$REPOSITORY" \
@@ -71,10 +72,19 @@ jobs:
             --branch "$GITHUB_REF_NAME" \
             --plan-matrix \
             --config ".github/repos-config.json" \
+            --matrix-file "$MATRIX_FILE" \
             --debug
 
+      - name: Persist destination queue plan
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mirror-plan
+          path: ${{ runner.temp }}/mirror-plan.json
+          if-no-files-found: error
+          retention-days: 90
+
   mirror:
-    name: mirror / ${{ matrix.subtree }} / from ${{ matrix.start }} / through ${{ matrix.after }}
+    name: mirror / ${{ matrix.subtree }}
     needs: plan
     if: ${{ needs.plan.outputs.matrix != '{"include":[]}' }}
     concurrency:
