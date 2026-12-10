@@ -34,6 +34,7 @@ from .common import (
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
+    f32_bias_refusal,
 )
 
 CANDIDATE_NAME = "attention_gfx942_dense"
@@ -357,12 +358,9 @@ def _make_spec(
         _tuned_waves_per_eu,
     )
 
-    # ``use_attn_bias`` is a bool: AttentionRequest refuses anything else.
-    if req.use_attn_bias and req.attn_bias_dtype.strip().lower() != "f32":
-        raise ValueError(
-            "gfx942 dense: the additive bias must be fp32, got "
-            f"attn_bias_dtype={req.attn_bias_dtype!r}"
-        )
+    refusal = f32_bias_refusal(req, "gfx942 dense")
+    if refusal is not None:
+        raise ValueError(refusal)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     head_size = int(req.hdim_q)
     dtype = req.dtype.lower()

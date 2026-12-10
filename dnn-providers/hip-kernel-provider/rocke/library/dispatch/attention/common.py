@@ -97,6 +97,20 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 ATTN_BIAS_DTYPES = ("f32", "q")
 
 
+def f32_bias_refusal(req: "AttentionRequest", owner: str) -> str | None:
+    """Why ``owner``'s kernels, which read an fp32 additive bias only, cannot take
+    ``req``'s bias, or None when ``req`` has no bias or an fp32 one.
+
+    ``req`` is a constructed :class:`AttentionRequest`, so ``attn_bias_dtype`` is
+    already exactly one of :data:`ATTN_BIAS_DTYPES`."""
+    if req.use_attn_bias and req.attn_bias_dtype != "f32":
+        return (
+            f"{owner}: the additive bias must be fp32, got "
+            f"attn_bias_dtype={req.attn_bias_dtype!r}"
+        )
+    return None
+
+
 _ATTENTION_MASK_ORDINALS = tuple(mask_type.value for mask_type in AttentionMaskType)
 
 
@@ -867,11 +881,10 @@ def _unified_path_coverage(
     to the arches and paths that implement it. The unified kernels take an
     fp32 bias only, which only the request can tell.
     """
-    if problem.use_additive_bias and str(req.attn_bias_dtype).strip().lower() != "f32":
-        return False, (
-            "unified attention takes an f32 additive bias only, got "
-            f"attn_bias_dtype={req.attn_bias_dtype!r}"
-        )
+    if problem.use_additive_bias:
+        refusal = f32_bias_refusal(req, "unified attention")
+        if refusal is not None:
+            return False, refusal
     base = replace(problem, emit_lse=False, use_additive_bias=False)
     ok, why = supports_native_unified_attention(base, arch=arch)
     if ok and (problem.use_additive_bias or problem.emit_lse):

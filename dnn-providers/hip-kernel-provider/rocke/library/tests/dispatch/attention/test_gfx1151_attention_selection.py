@@ -428,7 +428,7 @@ class TestRdnaAttentionSelection(unittest.TestCase):
         biased = dispatch_attention(_request(arch="gfx950", use_attn_bias=True))
         self.assertEqual(biased.candidate.name, "attention_unified_2d")
         with self.assertRaisesRegex(
-            ValueError, r"attention_unified_2d: [^;]*f32 additive bias only"
+            ValueError, r"attention_unified_2d: [^;]*additive bias must be fp32"
         ):
             dispatch_attention(
                 _request(arch="gfx950", use_attn_bias=True, attn_bias_dtype="q")
