@@ -35,6 +35,7 @@ extern "C" {
 #include "rocke/arena.h"
 #include "rocke/instance_conv_dgrad_patch_wmma.h"
 #include "rocke/instance_conv_dgrad_smallc_wmma.h"
+#include "rocke/instance_conv_dgrad_weight_flip.h"
 #include "rocke/instance_conv_direct_dgrad_pp_mfma.h"
 #include "rocke/instance_conv_direct_dgrad_wmma.h"
 #include "rocke/instance_conv_direct_dw_fwd_wmma.h"
@@ -2203,6 +2204,55 @@ std::vector<std::string> conv_fwd_split_k_reduce_verify(const py::dict& d, const
                              rocke_build_conv_fwd_split_k_reduce_new(&b, &s, arch.c_str()));
 }
 
+/* ================= conv_dgrad_weight_flip (W -> W' for dgrad via fwd) ========= */
+
+rocke_dgrad_weight_flip_spec_t conv_dgrad_weight_flip_build_spec(const py::dict& d,
+                                                                 std::deque<std::string>& store)
+{
+    rocke_dgrad_weight_flip_spec_t s = rocke_dgrad_weight_flip_spec_default();
+    s.block_size = dict_int(d, "block_size", s.block_size);
+    {
+        std::string v;
+        if(dict_str(d, "name", v))
+        {
+            store.push_back(v);
+            s.name = store.back().c_str();
+        }
+    }
+    return s;
+}
+
+std::string conv_dgrad_weight_flip_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_dgrad_weight_flip_spec_t s = conv_dgrad_weight_flip_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_dgrad_weight_flip_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_dgrad_weight_flip_lower_llvm");
+}
+
+std::string conv_dgrad_weight_flip_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_dgrad_weight_flip_serialize_ir",
+                                rocke_dgrad_weight_flip_spec_t,
+                                conv_dgrad_weight_flip_build_spec,
+                                rocke_build_conv_dgrad_weight_flip_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_dgrad_weight_flip_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_dgrad_weight_flip_verify",
+                             rocke_dgrad_weight_flip_spec_t,
+                             conv_dgrad_weight_flip_build_spec,
+                             rocke_build_conv_dgrad_weight_flip_new(&b, &s, arch.c_str()));
+}
+
 } // namespace
 
 void register_conv(py::module_& m)
@@ -2364,6 +2414,48 @@ void register_conv(py::module_& m)
          conv_fwd_split_k_reduce_lower_llvm,
          conv_fwd_split_k_reduce_serialize_ir,
          conv_fwd_split_k_reduce_verify);
+    /* ---- dgrad weight flip (W -> W', a stride-1 dgrad through the fwd kernels) ---- */
+    reg3("conv_dgrad_weight_flip",
+         conv_dgrad_weight_flip_lower_llvm,
+         conv_dgrad_weight_flip_serialize_ir,
+         conv_dgrad_weight_flip_verify);
+    m.def(
+        "conv_dgrad_weight_flip_is_valid_spec",
+        [](const py::dict& d, const std::string& arch) -> py::tuple {
+            require_arch(arch);
+            std::deque<std::string> store;
+            rocke_dgrad_weight_flip_spec_t s = conv_dgrad_weight_flip_build_spec(d, store);
+            char reason[256] = {0};
+            const bool ok = rocke_dgrad_weight_flip_is_valid_spec(&s, reason, sizeof(reason));
+            return py::make_tuple(ok, ok ? std::string("ok") : std::string(reason));
+        },
+        py::arg("spec"),
+        py::arg("arch"),
+        "C port of DgradWeightFlipSpec.validate: (ok, reason), reason 'ok' when accepted.");
+    m.def(
+        "conv_dgrad_weight_flip_grid",
+        [](const py::dict& d, long long groups, long long kpg, long long cpg, long long taps)
+            -> py::tuple {
+            std::deque<std::string> store;
+            rocke_dgrad_weight_flip_spec_t s = conv_dgrad_weight_flip_build_spec(d, store);
+            int gx = 0, gy = 0, gz = 0;
+            rocke_dgrad_weight_flip_grid(&s, groups, kpg, cpg, taps, &gx, &gy, &gz);
+            return py::make_tuple(gx, gy, gz);
+        },
+        py::arg("spec"),
+        py::arg("groups"),
+        py::arg("kpg"),
+        py::arg("cpg"),
+        py::arg("taps"),
+        "C port of dgrad_weight_flip_grid.");
+    m.def(
+        "conv_dgrad_weight_flip_supported",
+        [](long long kpg, long long cpg) -> bool {
+            return rocke_dgrad_weight_flip_supported(kpg, cpg);
+        },
+        py::arg("kpg"),
+        py::arg("cpg"),
+        "C port of dgrad_weight_flip_supported.");
     m.def(
         "conv_wgrad_workspace_bytes",
         [](const py::dict& d) -> size_t {
