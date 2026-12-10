@@ -138,11 +138,14 @@ def _configs():
     out += [f"tiles|{w}" for w in range(9)]
     out += [f"small|{d}" for d in (32, 64, 128)]
     out += ["xt|" + ",".join(map(str, s)) for s in _XT_SHAPES]
-    out += [f"writer|{n}" for n in range(4)]
+    out += [f"writer|{n}" for n in range(3)]
     out += ["choose|" + ",".join(map(str, s)) for s in _CHOOSE_SHAPES]
     out += ["dma|" + ",".join(map(str, s)) for s in _DMA_SHAPES]
     out += [f"plan|{a}|{int(s)}|{f}" for a, s, f in _PLAN_REQUESTS]
     out += ["abi|0", "access|0"]
+    # Appended configs: new entries go last so the recorded configs keep their
+    # indices (the native goldens are positional).
+    out += ["writer|3"]
     return tuple(out)
 
 

@@ -178,7 +178,7 @@ static std::vector<std::string> configs()
     for(const auto& s : XT_SHAPES)
         out.push_back("xt|" + std::to_string(s[0]) + "," + std::to_string(s[1]) + ","
                       + std::to_string(s[2]) + "," + std::to_string(s[3]));
-    for(int n = 0; n < 4; ++n)
+    for(int n = 0; n < 3; ++n)
         out.push_back("writer|" + std::to_string(n));
     for(int r : {32, 64, 128})
         for(int c : {16, 32, 64, 128, 192, 256})
@@ -190,6 +190,9 @@ static std::vector<std::string> configs()
         out.push_back(std::string("plan|") + p[0] + "|" + p[1] + "|" + p[2]);
     out.push_back("abi|0");
     out.push_back("access|0");
+    /* Appended configs: new entries go last so the recorded configs keep their
+     * indices (the native goldens are positional). */
+    out.push_back("writer|3");
     return out;
 }
 
