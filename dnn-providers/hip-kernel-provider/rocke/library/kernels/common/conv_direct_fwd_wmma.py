@@ -1562,9 +1562,7 @@ def build_direct_fwd_wmma(spec: DirectFwdWmmaSpec, arch: str = "gfx1250") -> Ker
                     )
                     val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
                     row = b.mul(px, b.const_i32(EPW))
-                    stage_acc(
-                        b, lds, c0, row, col0, lhalf, val, atom.rows_interleaved
-                    )
+                    stage_acc(b, lds, c0, row, col0, lhalf, val, atom.rows_interleaved)
             b.sync_lds_only()
             for j in range(0, total, THREADS):
                 v = b.add(tid, b.const_i32(j))
