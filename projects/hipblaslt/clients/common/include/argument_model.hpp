@@ -28,10 +28,11 @@
 
 #include "efficiency_monitor.hpp"
 #include "hipblaslt_arguments.hpp"
+#include "hipblaslt_bench_options.hpp"
 #include "uniform_check.hpp"
+#include <cstdint>
 #include <fstream>
 #include <hipblaslt_benchmark/benchmark_stats.hpp>
-#include <cstdint>
 #include <string>
 
 namespace ArgumentLogging
@@ -281,6 +282,10 @@ public:
 
         // Printing use_gpu_timer even if it is set to default value
         print("use_gpu_timer", arg.use_gpu_timer);
+
+        // Only with code object rotation on, so the columns of other runs do not change.
+        if(hipblaslt_bench_options::icache_rotate() > 0)
+            print("icache_rotate", hipblaslt_bench_options::icache_rotate());
 
         if(arg.timing)
             log_perf(name_list,
