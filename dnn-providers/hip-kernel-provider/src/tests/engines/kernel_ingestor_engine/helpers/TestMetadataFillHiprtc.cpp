@@ -29,6 +29,10 @@
  * skip when no device is present, as the other hipRTC tests do. A plan build is where a
  * compiler failure would surface, so a typo in the source would otherwise be found on the first
  * plan build of a GPU run.
+ *
+ * Those device cases are in the `StandardTestMetadataFillHiprtc` suite: the `Standard` prefix
+ * keeps them out of the host-only quick tier (HIP_KERNEL_PROVIDER_test_categories.yaml) and in
+ * the standard tier. The registration check is host-only and stays in `TestMetadataFillHiprtc`.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -59,14 +63,14 @@ void expectCompiles(const std::string& arch)
 
 } // namespace
 
-TEST(TestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx942)
+TEST(StandardTestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx942)
 {
     SKIP_IF_NO_DEVICES();
 
     expectCompiles("gfx942");
 }
 
-TEST(TestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx950)
+TEST(StandardTestMetadataFillHiprtc, EmbeddedSourceCompilesForGfx950)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -89,7 +93,7 @@ TEST(TestMetadataFillHiprtc, EmbeddedSourceAndContractAreRegistered)
 
 // A compiler failure is reported through the result, not thrown, because the cache turns it
 // into the refusal that names the kernel, the status and the log.
-TEST(TestMetadataFillHiprtc, ACompilerFailureComesBackAsAStatusNotAnException)
+TEST(StandardTestMetadataFillHiprtc, ACompilerFailureComesBackAsAStatusNotAnException)
 {
     SKIP_IF_NO_DEVICES();
 

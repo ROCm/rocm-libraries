@@ -16,7 +16,7 @@
  *        through the frontend on a gfx950 device: the block table, sequence lengths and query
  *        offsets each writes into the caller's workspace on every execute(), and a captured
  *        execute() that replays, while the plan is alive and after the plan and the handle
- *        that built it are destroyed.
+ *        that built it are destroyed, and a plan per device on a host with two or more gfx950 devices.
  *
  * The scenarios are UnifiedAttentionMetadataFillSupport.hpp's. Both graphs are 300 sequences,
  * GQA 8 / 2 at D128, so the identity block table has 300 * Skv / block_size entries: at least
@@ -75,6 +75,16 @@ protected:
     }
 };
 
+class IntegrationGpuGfx950AttentionUnifiedMetadataFillMultiDevice
+    : public MultiDeviceMetadataFillFixture
+{
+protected:
+    IntegrationGpuGfx950AttentionUnifiedMetadataFillMultiDevice()
+        : MultiDeviceMetadataFillFixture("gfx950-unified-fill-multi-device-")
+    {
+    }
+};
+
 } // namespace
 
 TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFill,
@@ -94,8 +104,25 @@ TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFillCapture,
     expectCapturedReplaysSurviveThePlanAndTheHandle();
 }
 
+TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFillMultiDevice, EachDeviceRunsItsOwnPlan)
+{
+    expectEachDeviceRunsItsOwnPlan();
+}
+
+TEST_P(IntegrationGpuGfx950AttentionUnifiedMetadataFillMultiDevice,
+       TwoDevicesRunTheirOwnPlansInterleaved)
+{
+    expectTwoDevicesRunTheirOwnPlansInterleaved();
+}
+
 namespace
 {
+
+std::vector<FillCase> multiDeviceCases()
+{
+    return {{"Unified2DBatch300", ENGINE_2D, prefillSpec(), hipStreamCaptureModeGlobal},
+            {"Unified3DBatch300", ENGINE_3D, decodeSpec(), hipStreamCaptureModeGlobal}};
+}
 
 std::vector<FillCase> reusedWorkspaceCases()
 {
@@ -117,6 +144,11 @@ std::vector<FillCase> captureCases()
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx950AttentionUnifiedMetadataFill,
                          ::testing::ValuesIn(reusedWorkspaceCases()),
+                         fillCaseName);
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuGfx950AttentionUnifiedMetadataFillMultiDevice,
+                         ::testing::ValuesIn(multiDeviceCases()),
                          fillCaseName);
 
 INSTANTIATE_TEST_SUITE_P(Standard,

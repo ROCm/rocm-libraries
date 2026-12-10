@@ -91,18 +91,26 @@ std::vector<EngineCase> engineCases()
 {
     constexpr auto BF16 = DataType::BFLOAT16;
     return {
+#if defined(HKP_TEST_UNIFIED_CAPTURE_GFX942ATTENTIONUNIFIED2D)
         {"Gfx942Unified2D",
          {"hipkernel:Gfx942AttentionUnified2D", "gfx942"},
          IngestorSdpaGraphSpec{BF16, 128, 2, 2, SdpaMask::BOUNDS_BOTTOM_RIGHT, 1, 384, 384}},
+#endif
+#if defined(HKP_TEST_UNIFIED_CAPTURE_GFX942ATTENTIONUNIFIED3D)
         {"Gfx942Unified3d",
          {"hipkernel:Gfx942AttentionUnified3d", "gfx942"},
          IngestorSdpaGraphSpec{BF16, 128, 32, 8, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 1, 512}},
+#endif
+#if defined(HKP_TEST_UNIFIED_CAPTURE_GFX950ATTENTIONUNIFIED2D)
         {"Gfx950Unified2D",
          {"hipkernel:Gfx950AttentionUnified2D", "gfx950"},
          IngestorSdpaGraphSpec{BF16, 128, 16, 16, SdpaMask::BOUNDS_TOP_LEFT, 1, 512, 512}},
+#endif
+#if defined(HKP_TEST_UNIFIED_CAPTURE_GFX950ATTENTIONUNIFIED3D)
         {"Gfx950Unified3D",
          {"hipkernel:Gfx950AttentionUnified3D", "gfx950"},
          IngestorSdpaGraphSpec{BF16, 128, 8, 2, SdpaMask::BOUNDS_BOTTOM_RIGHT, 2, 1, 512}},
+#endif
     };
 }
 

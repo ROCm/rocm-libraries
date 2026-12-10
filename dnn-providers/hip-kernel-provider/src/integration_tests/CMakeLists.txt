@@ -147,19 +147,28 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     endwhile()
     # Building and destroying a plan of each unified attention engine while another thread
     # holds a global-mode stream capture. One source for all four engines: it is compiled when
-    # the product offers any of them, and each case skips on a device its engine does not
-    # serve, so a single-architecture build still runs the cases for its own engines.
+    # the product offers any of them, and one define per offered engine tells it which cases to
+    # register, so an engine the product leaves out never has a case that fails plan creation.
+    # Each case still skips on a device its engine does not serve.
     set(_hkp_unified_capture_offered FALSE)
-    foreach(_engine IN ITEMS Gfx942AttentionUnified2D Gfx942AttentionUnified3d
-                             Gfx950AttentionUnified2D Gfx950AttentionUnified3D)
+    set(_hkp_unified_capture_engines
+        Gfx942AttentionUnified2D Gfx942AttentionUnified3d
+        Gfx950AttentionUnified2D Gfx950AttentionUnified3D)
+    set(_hkp_unified_capture_defines)
+    foreach(_engine IN LISTS _hkp_unified_capture_engines)
         hkp_product_offers_engine(_offers "hipkernel:${_engine}")
         if(_offers)
             set(_hkp_unified_capture_offered TRUE)
+            string(TOUPPER "${_engine}" _engine_upper)
+            list(APPEND _hkp_unified_capture_defines "HKP_TEST_UNIFIED_CAPTURE_${_engine_upper}=1")
         endif()
     endforeach()
     if(_hkp_unified_capture_offered AND HIPDNN_ENABLE_SDPA)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
             kernel_ingestor_engine/IntegrationGpuUnifiedAttentionPlanBuildCapture.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE ${_hkp_unified_capture_defines}
         )
     endif()
     # The packaged convolution suites follow the same rule as the knobs suite above, one
