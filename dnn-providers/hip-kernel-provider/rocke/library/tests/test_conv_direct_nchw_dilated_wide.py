@@ -426,11 +426,15 @@ def test_undilated_grids_take_no_new_knob():
             for knobs in daj._knob_grid(v, _ARCH, "fp16", c):
                 assert "row_bands" not in knobs
     assert DIRECT_NCHW_WGRAD in PER_AXIS_PAD_VARIANTS
-    # The wgrad caps rows with a column padding of their own: the 1 x R only.
+    # The wgrad caps rows with a column padding of their own: the dilated
+    # 1 x R and the undilated per-axis rows.
     per_axis = [
         c for c in daj.DIRECT_CAPABILITIES[DIRECT_NCHW_WGRAD][1] if c.PAD_W != c.PAD
     ]
-    assert per_axis and all(c.KH == 1 and c.dil_w > 1 for c in per_axis)
+    assert per_axis and all(
+        (c.KH == 1 and c.dil_w > 1) or c in daj._NCHW_WGRAD_PER_AXIS_CAPS
+        for c in per_axis
+    )
 
 
 def test_aot_count_delta():
@@ -457,10 +461,10 @@ def test_front_end():
     for forw in (1, 2, 4):
         p, _, _ = parse_miopen_cmd_direct(f"{one_d} -F {forw}")
         assert (p.PAD, p.PAD_W, p.KW, p.dil_w) == (0, 25, 11, 5)
-    # An undilated 1 x R wgrad keeps one padding for both axes.
+    # The undilated 1 x R wgrad takes its column padding too (Z1 rows).
     und = one_d.replace("-l 1 -j 5", "-l 1 -j 1").replace("-q 25", "-q 5")
-    with pytest.raises(ValueError, match="one padding"):
-        parse_miopen_cmd_direct(f"{und} -F 4")
+    p, _, _ = parse_miopen_cmd_direct(f"{und} -F 4")
+    assert (p.PAD, p.PAD_W, p.KW, p.dil_w) == (0, 5, 11, 1)
     aspp = (
         "convfp16 -n 16 -c 2048 -k 256 -H 65 -W 65 -y 3 -x 3 -p 36 -q 36 -u 1 -v 1 "
         "-l 36 -j 36 -g 1 -m conv"

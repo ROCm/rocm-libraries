@@ -1516,6 +1516,45 @@ _NCHW_WGRAD_TAIL_ONLY_CAPS: Tuple["DirectCaps", ...] = (
     DirectCaps(KH=3, PAD=0, stride=2, cpg=0, kpg=0),
 )
 
+# Native-NCHW wgrad rows with a padding of their own per axis (undilated):
+# the 1 x R / R x 1 filters of _NCHW_EXTRA_FILTER_CAPS but the 1 x 4 stride-2
+# one's 2-D form (its corpus rows are 1-D: H = 1, the row stride folded into
+# the column one by the front end). The row padding offsets the window's
+# rows, the column padding its halo columns (DirectNchwWgradSpec.halo_l), so
+# the kernel is unchanged. Each row carries only its own knobs
+# (_NCHW_WGRAD_PER_AXIS_KNOBS), for the shapes the corpus has on it: 1-D
+# signals (H = 1, one-row tiles as the dilated 1 x R rows, the c_tail /
+# c_mask forms for C 80 / K 1), the 17x17 Inception maps (w_tail, 32-wide
+# channel tiles for C / K 160) and the 8x8 ones (8-wide tiles).
+_NCHW_WGRAD_PER_AXIS_CAPS: Tuple["DirectCaps", ...] = (
+    DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, kw=3, pad_w=1),
+    DirectCaps(KH=1, PAD=0, stride=2, cpg=0, kpg=0, kw=4, pad_w=1),
+    DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, kw=7, pad_w=3),
+    DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, kw=11, pad_w=5),
+    DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=0, kw=1, pad_w=0),
+    DirectCaps(KH=7, PAD=3, stride=1, cpg=0, kpg=0, kw=1, pad_w=0),
+)
+_WG_1D = dict(tile_m=32, tile_c=32, waves_m=2, waves_c=2, tile_h=1)
+_WG_1D_KNOBS = tuple(dict(_WG_1D, tile_w=tw) for tw in (64, 128))
+_WG_17 = tuple(
+    dict(tile_m=32, tile_c=32, waves_m=2, waves_c=2, tile_h=th, tile_w=tw, w_tail=True)
+    for th, tw in ((2, 16), (4, 32))
+)
+_WG_8X8 = tuple(dict(tile_h=th, tile_w=8) for th in (4, 8))
+_NCHW_WGRAD_PER_AXIS_KNOBS: Dict[Tuple[int, ...], tuple] = {
+    (1, 3, 0, 1, 1): _WG_1D_KNOBS + _WG_8X8,
+    (1, 4, 0, 1, 2): _WG_1D_KNOBS,
+    (1, 7, 0, 3, 1): _WG_1D_KNOBS
+    + (
+        dict(_WG_1D, tile_w=64, c_tail=True),
+        dict(_WG_1D, tile_m=16, waves_m=1, tile_w=64, c_mask=True),
+    )
+    + _WG_17,
+    (1, 11, 0, 5, 1): _WG_1D_KNOBS,
+    (3, 1, 1, 0, 1): _WG_8X8,
+    (7, 1, 3, 0, 1): _WG_17,
+}
+
 # W / Wo tails of the native-NCHW families: per caps row (KH, KW, PAD, PAD_W,
 # stride), the knobs built a second time with ``w_tail`` (binaries that serve
 # W % 8 != 0 -- dgrad Wo, wgrad W or Wo -- and only those). A small set per
@@ -2058,9 +2097,10 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         + _nchw_dilated_caps(DIRECT_NCHW_DGRAD),
     ),
     # Native-NCHW wgrad (groups == 1, C/K runtime): X NCHW + dY NKHW straight
-    # in, dW KCYX straight out, no host transpose. Dilation 1, stride 1 or 2,
-    # one padding for both axes (DirectNchwWgradSpec.validate); "same" 3x3 /
-    # 5x5 plus the strided pointwise and 2x2 "valid" filters.
+    # in, dW KCYX straight out, no host transpose. Dilation 1, stride 1 or 2
+    # (DirectNchwWgradSpec.validate); "same" 3x3 / 5x5 plus the strided
+    # pointwise and 2x2 "valid" filters, the dilated rows and the 1 x R /
+    # R x 1 rows with a padding per axis.
     DIRECT_NCHW_WGRAD: (
         "wgrad",
         tuple(
@@ -2074,7 +2114,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # The 7x7 stride-2 stem: small-channel binaries only.
         + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_WGRAD]
         # Dilated "same" 3x3 (halo <= 8): their own knobs only.
-        + _nchw_dilated_caps(DIRECT_NCHW_WGRAD),
+        + _nchw_dilated_caps(DIRECT_NCHW_WGRAD)
+        # 1 x R / R x 1 with a padding per axis: their own knobs only.
+        + _NCHW_WGRAD_PER_AXIS_CAPS,
     ),
     # Native-NCHW depthwise forward (groups == C, one channel per group,
     # C/N/extents runtime): a VALU stencil per (n, c) plane, any padding
@@ -3383,6 +3425,10 @@ def _knob_grid(
             return
         if caps is not None and (caps.dil_h, caps.dil_w) != (1, 1):
             yield from _nchw_dilated_knobs(variant, caps)
+            return
+        if caps in _NCHW_WGRAD_PER_AXIS_CAPS:
+            key = (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride)
+            yield from _NCHW_WGRAD_PER_AXIS_KNOBS[key]
             return
         for lds_pad, stage_group in itertools.product((0, 8), (4, 8)):
             yield dict(lds_pad=lds_pad, stage_group=stage_group)

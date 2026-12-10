@@ -329,8 +329,9 @@ def parse_miopen_cmd_direct(cmd: str):
     # native-NCHW forward and dgrad (also strided) join that list, and the
     # native-NCHW depthwise forward and wgrad (any stride). The ungrouped
     # stride-1 1 x R with column dilation (and no row padding) is taken
-    # forward, dgrad and wgrad (the native-NCHW families); the dense wgrad
-    # otherwise stays on one padding.
+    # forward, dgrad and wgrad (the native-NCHW families), and so is every
+    # ungrouped undilated one (the native-NCHW wgrad too: its row and column
+    # paddings are its window's rows and halo columns).
     pad_w_ok = (
         (miopen_args.forw == 2 and cpg == 1 and kpg == 1 and sH == 1)
         or (miopen_args.forw in (1, 4) and cpg == 1 and kpg == 1 and not dilated)
@@ -344,9 +345,8 @@ def parse_miopen_cmd_direct(cmd: str):
             and miopen_args.Y == 1
             and miopen_args.pH == 0
             and miopen_args.dH == 1
-            and (miopen_args.forw != 4 or dilated)
         )
-        or (miopen_args.forw in (1, 2) and groups == 1 and not dilated)
+        or (miopen_args.forw in (1, 2, 4) and groups == 1 and not dilated)
     )
     if miopen_args.pH != miopen_args.pW and not pad_w_ok:
         raise ValueError(

@@ -188,8 +188,9 @@ DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
 # poly_view) and small-K WMMA forwards, and the native-NCHW forward, dgrad,
 # wgrad and depthwise forward and wgrad (their specs read PAD_W / KW; the
 # dense NCHW wgrad's caps rows with a column padding of their own are the
-# dilated 1 x R ones; the depthwise dgrad reads it, but no caps row of it has a
-# column padding of its own). Every other variant
+# dilated 1 x R ones and the undilated 1 x R / R x 1; the depthwise dgrad
+# reads it, but no caps row of it has a column padding of its own). Every
+# other variant
 # takes one padding for both axes. The cache selection
 # (direct_spec_for_problem) and the AOT identity lookup
 # (direct_aot_jobs.direct_job_for_identity) both read it.

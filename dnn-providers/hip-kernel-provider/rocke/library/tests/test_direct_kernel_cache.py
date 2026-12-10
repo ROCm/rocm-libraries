@@ -2519,7 +2519,14 @@ def test_native_nchw_wgrad_rows_drop_dead_knobs():
 
     rows = daj.DIRECT_CAPABILITIES["direct_nchw_wgrad"][1]
     # (The dilated 1 x R rows: test_conv_direct_nchw_dilated.py.)
-    small = [c for c in rows if c.KH in (1, 2) and (c.dil_h, c.dil_w) == (1, 1)]
+    # (The per-axis 1 x R rows: test_conv_direct_nchw_wgrad_per_axis.py.)
+    small = [
+        c
+        for c in rows
+        if c.KH in (1, 2)
+        and (c.dil_h, c.dil_w) == (1, 1)
+        and c not in daj._NCHW_WGRAD_PER_AXIS_CAPS
+    ]
     assert {(c.KH, c.PAD, c.stride) for c in small} == {(1, 0, 2), (2, 0, 2)}
     for c in small:
         grid = list(_knob_grid("direct_nchw_wgrad", _ARCH, "fp16", c))
@@ -2563,27 +2570,30 @@ def test_native_nchw_per_axis_rows_round_trip_through_the_identity():
     for variant, direction, c in _nchw_rows():
         if not (c.kw or c.pad_w >= 0) or (c.dil_h, c.dil_w) != (1, 1):
             continue  # (the dilated 1 x 3: test_conv_direct_nchw_dilated.py)
-        assert variant != "direct_nchw_wgrad"
         _, built = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
         job = built[0][1]
         daj.direct_job_for_identity(job.identity)
-        problem = daj.probe_problem(c, "fp16", variant)
         knobs = json.loads(job.identity.knobs)
+        # (The 7 x 1 wgrad row has w_tail binaries only: the knobs' probe.)
+        problem = daj.probe_problem(c, "fp16", variant, knobs)
         spec, why = direct_spec_for_problem(variant, problem, knobs, _ARCH, wave)
         assert spec is not None, (variant, c, why)
         seen += 1
-    assert seen == 12  # six filters, fwd and dgrad
+    assert seen == 18  # six filters, fwd, dgrad and wgrad
 
 
-def test_native_nchw_wgrad_per_axis_padding_rows_are_the_dilated_1d_ones():
-    """The dense NCHW wgrad reads PAD_W (PER_AXIS_PAD_VARIANTS), but its only
-    caps rows with a column padding of their own are the dilated 1 x R."""
+def test_native_nchw_wgrad_per_axis_padding_rows():
+    """The dense NCHW wgrad reads PAD_W (PER_AXIS_PAD_VARIANTS); its caps rows
+    with a column padding of their own are the dilated 1 x R and the
+    undilated 1 x R / R x 1 (_NCHW_WGRAD_PER_AXIS_CAPS)."""
     from kernels.conv import direct_aot_jobs as daj
 
     rows = daj.DIRECT_CAPABILITIES["direct_nchw_wgrad"][1]
     per_axis = [c for c in rows if c.PAD_W != c.PAD]
-    assert per_axis and all(c.KH == 1 and c.dil_w > 1 for c in per_axis)
-    c = per_axis[0]
+    dilated = [c for c in per_axis if c.dil_w > 1]
+    assert dilated and all(c.KH == 1 for c in dilated)
+    assert set(per_axis) - set(dilated) == set(daj._NCHW_WGRAD_PER_AXIS_CAPS)
+    c = dilated[0]
     problem = _problem(
         groups=1, cpg=64, kpg=64, H=1, W=64, KH=1, KW=c.KW, PAD=0, pad_w=c.pad_w,
         dil_w=c.dil_w,
@@ -2593,7 +2603,7 @@ def test_native_nchw_wgrad_per_axis_padding_rows_are_the_dilated_1d_ones():
     assert spec is not None, why
 
 
-def test_benchmark_parser_takes_per_axis_padding_for_nchw_fwd_dgrad_only():
+def test_benchmark_parser_takes_per_axis_padding_ungrouped():
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
     def cmd(forw, **kw):
@@ -2605,14 +2615,18 @@ def test_benchmark_parser_takes_per_axis_padding_for_nchw_fwd_dgrad_only():
             + " -l 1 -j 1 -m conv -I NHWC -O NHWC -f NHWC"
         )
 
-    for forw in (1, 2):
+    for forw in (1, 2, 4):
         problem, _, _ = parse_miopen_cmd_direct(cmd(forw))
         assert (problem.PAD, problem.PAD_W) == (0, 3)
     # strided too (1 x 4, stride 2) and with H > 1
     problem, _, _ = parse_miopen_cmd_direct(cmd(1, H=8, x=4, q=1, u=2, v=2))
     assert problem.PAD_W == 1
-    with pytest.raises(ValueError, match="one padding for both axes"):
-        parse_miopen_cmd_direct(cmd(4))  # wgrad
+    # wgrad: the R x 1 with a row padding, the 1-D 1 x 4 (-u 1 -v 2: one
+    # output row, the column stride is the problem's)
+    problem, _, _ = parse_miopen_cmd_direct(cmd(4, H=17, W=17, y=7, x=1, p=3, q=0))
+    assert (problem.PAD, problem.PAD_W, problem.KH, problem.KW) == (3, 0, 7, 1)
+    problem, _, _ = parse_miopen_cmd_direct(cmd(4, W=256, x=4, q=1, v=2))
+    assert (problem.stride, problem.PAD_W, problem.Ho, problem.Wo) == (2, 1, 1, 128)
     with pytest.raises(ValueError, match="one padding for both axes"):
         parse_miopen_cmd_direct(cmd(1, g=2))  # grouped
 
@@ -2687,6 +2701,8 @@ def test_native_nchw_w_tail_grid_probe_and_count():
     for variant, direction, c in _nchw_rows():
         if (c.dil_h, c.dil_w) != (1, 1):
             continue  # (the dilated rows: test_conv_direct_nchw_dilated.py)
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_PER_AXIS_CAPS:
+            continue  # (test_conv_direct_nchw_wgrad_per_axis.py)
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
         # (The grouped knobs that also carry w_tail: the P3 test.)
         tails = [k for k in grid if k.get("w_tail") and not k.get("grouped")]
@@ -2773,6 +2789,8 @@ def test_native_nchw_c_tail_grid_probe_and_count():
     wave = ArchTarget.from_gfx(_ARCH).wave_size
     counts, rows = {}, set()
     for variant, direction, c in _nchw_rows():
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_PER_AXIS_CAPS:
+            continue  # (test_conv_direct_nchw_wgrad_per_axis.py)
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
         # (The grouped knobs that also carry c_tail: the P3 test.)
         tails = [k for k in grid if k.get("c_tail") and not k.get("grouped")]
@@ -2896,6 +2914,8 @@ def test_native_nchw_small_channel_grid_probe_and_count():
     for variant, direction, c in _nchw_rows():
         if c.cpg or c.kpg:
             continue  # the smallk rows (K baked)
+        if variant == "direct_nchw_wgrad" and c in daj._NCHW_WGRAD_PER_AXIS_CAPS:
+            continue  # (test_conv_direct_nchw_wgrad_per_axis.py)
         key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
         small = list(daj._NCHW_SMALL_KNOBS[variant].get(key, ()))
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
