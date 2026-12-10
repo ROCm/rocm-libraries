@@ -92,6 +92,13 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnCreate(hipdnnHandle_t* handle);
  *
  * @param [in] handle        An instance of hipdnnHandle_t
  *
+ * On Linux, a handle destroyed after process exit has begun (for example by the destructor of an
+ * object with static storage duration) is not released and the call returns
+ * HIPDNN_STATUS_SUCCESS, so that it never calls into plugins whose static objects are already
+ * destroyed. On Windows the backend's exit handler runs when the backend DLL detaches, after the
+ * caller's static destructors, so such a call releases the handle normally while the plugins are
+ * still loaded.
+ *
  * @retval HIPDNN_STATUS_BAD_PARAM          The descriptor is not a valid (NULL) descriptor.
  * @retval HIPDNN_STATUS_SUCCESS            The destruction was successful
  *
@@ -153,6 +160,11 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateDescriptor(
  *
  * @param  [in]  descriptor  Instance of hipdnnBackendDescriptor_t previously created by
  *                           hipdnnBackendCreateDescriptor()
+ *
+ * On Linux, a descriptor destroyed after process exit has begun is not released and the call
+ * returns HIPDNN_STATUS_SUCCESS. On Windows the backend's exit handler runs when the backend DLL
+ * detaches, after the caller's static destructors, so such a call releases the descriptor
+ * normally while the plugins are still loaded.
  *
  * @retval  HIPDNN_STATUS_SUCCESS       The memory was destroyed successfully
  * @retval  HIPDNN_STATUS_ALLOC_FAILED   The destruction of memory failed.
@@ -231,7 +243,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendFinalize(hipdnnBackendDescript
  *                                         retrieve
  * @param  [in]   attributeName            The name of the attribute being get from the descriptor
  * @param  [in]   attributeType            The type of attribute
- * @param  [in]   requestedElementCount    Number of elements to output to arrayOfElements
+ * @param  [in]   requestedElementCount    Number of elements to output to arrayOfElements. Must not
+ *                                         be negative
  * @param  [out]  elementCount             Output pointer for the number of elements the descriptor
  *                                         attribute has. Note that hipdnnBackendGetAttribute() will
  *                                         only write the least of this and requestedElementCount
@@ -244,6 +257,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendFinalize(hipdnnBackendDescript
  * @retval  HIPDNN_STATUS_BAD_PARAM         One or more invalid or inconsistent argument values were encountered. Some examples include:
  *                                              attributeName is not a valid attribute for the descriptor.
  *                                              attributeType is not one of the valid types for the attribute.
+ *                                              requestedElementCount is negative.
  * @retval  HIPDNN_STATUS_PLUGIN_ERROR      An engine plugin failed to provide valid metadata.
  * @retval  HIPDNN_STATUS_NOT_INITIALIZED   The descriptor has not been successfully finalized using hipdnnBackendFinalize().
  *
@@ -277,7 +291,7 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  * @retval  HIPDNN_STATUS_BAD_PARAM         The function is called with arguments that correspond to invalid values. Some examples include:
  *                                              attributeName is not a settable attribute of descriptor.
  *                                              attributeType is incorrect for this attributeName.
- *                                              elementCount value is unexpected.
+ *                                              elementCount value is unexpected, for example negative.
  *                                              arrayOfElements contains values invalid for the attributeType.
  * @retval  HIPDNN_STATUS_NOT_SUPPORTED     The values to which the attributes are being set are not supported by the current version of hipDNN.
  *
@@ -362,6 +376,9 @@ HIPDNN_BACKEND_EXPORT void hipdnnPeekLastErrorString_ext(char* message, size_t m
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or serializedGraph is null.
  * @retval HIPDNN_STATUS_BAD_PARAM               graphByteSize is zero.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           The graph requires a newer engine plugin API version than
+ *                                               this build supports, or a node has a type that no backend
+ *                                               descriptor implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
  */
@@ -423,6 +440,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  *                                                 descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT  The requestedByteSize is smaller than the
  *                                                     JSON graph size.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED            The graph contains a non-finite floating-point
+ *                                                 value that JSON cannot represent.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR            An internal error occurred during serialization.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t
@@ -588,9 +607,24 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetSerializedBinaryContents_ex
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in
  *                                              the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or jsonGraph is null.
- * @retval HIPDNN_STATUS_BAD_PARAM               jsonByteSize is zero.
+ * @retval HIPDNN_STATUS_BAD_PARAM               jsonByteSize is zero, the text is not valid JSON, or
+ *                                              the graph data is invalid: a required key is
+ *                                              missing, an enum value is not a known name, or the
+ *                                              version stamp is malformed (a component that is
+ *                                              not an integer in the unsigned 32-bit range, or a
+ *                                              major component of zero).
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED          The version stamp is valid but names an engine
+ *                                              plugin API version newer than this build supports,
+ *                                              or a node has a type that no backend descriptor
+ *                                              implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
+ *
+ * A JSON graph without a version stamp is read as the baseline 1.0.0. The version rules above
+ * apply to JSON text only: binary graph import compares the stamp against the same newest
+ * supported version and does not keep it. The descriptor derives the stamp again from the graph
+ * whenever it serializes or finalizes the graph, so binary import does not reject a zero major
+ * component.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateAndDeserializeJsonGraph_ext(
     hipdnnBackendDescriptor_t* descriptor, const char* jsonGraph, size_t jsonByteSize);

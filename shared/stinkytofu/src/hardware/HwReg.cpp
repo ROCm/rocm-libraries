@@ -107,5 +107,10 @@ SubField schedModeDisableXdlArbStall(GfxArchID arch) {
     return {0, 0};
 }
 
+SubField modeScalarPrefetchEn(GfxArchID arch) {
+    if (isGfx125(arch)) return {/*offset=*/24, /*size=*/1};
+    return {0, 0};
+}
+
 }  // namespace HwReg
 }  // namespace stinkytofu

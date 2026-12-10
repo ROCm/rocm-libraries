@@ -12,9 +12,10 @@ gfx12-generic (the RDNA prefill and aiw engines), gfx90a, gfx942 and gfx950 (CDN
 
 The kernel (``kernels_src/kernels/head_pad/sdpa_head_pad.py``) copies an operand's rows into a
 workspace padded to a multiple of 8 elements, the tail zeroed, and back; a packed operand's
-sequences at their table entries, each for its per-batch length when the graph gives one. It is not an attention
-axis: the SDPA natives launch it around an attention launch only for a graph whose head dim is
-not a multiple of 8 (FlydslSdpaHeadPad.hpp), so no attention object changes. Its engine
+sequences at their table entries, or compactly at ``b * seq_len`` on either side, each for its
+per-batch length when the graph gives one, and it can write the compact token table. It is not an
+attention axis: the SDPA natives launch it around an attention launch only for a graph whose head
+dim is not a multiple of 8 (FlydslSdpaHeadPad.hpp), so no attention object changes. Its engine
 (``hipkernel:flydsl_sdpa_head_pad``) serves no graph; the descriptors exist so the packer packs
 the object and the natives can find it.
 """
@@ -23,7 +24,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -34,7 +34,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -50,11 +50,13 @@ _SEMANTIC_ARG_NAMES = (
     "DST",
     "ROW_OFF",
     "LEN",
+    "TABLE_OUT",
     "batch",
     "heads",
     "seq_len",
     "copy_units",
     "dst_units",
+    "compact",
     "src_stride_b",
     "src_stride_h",
     "src_stride_s",
@@ -62,35 +64,36 @@ _SEMANTIC_ARG_NAMES = (
     "dst_stride_h",
     "dst_stride_s",
 )
-_KERNARG_SEGMENT_SIZE = 104
+_KERNARG_SEGMENT_SIZE = 112
 _EXPECTED_SIGNATURE = (
     ("global_buffer", 8, 0),
     ("global_buffer", 8, 8),
     ("global_buffer", 8, 16),
     ("global_buffer", 8, 24),
-    ("by_value", 4, 32),
-    ("by_value", 4, 36),
+    ("global_buffer", 8, 32),
     ("by_value", 4, 40),
     ("by_value", 4, 44),
     ("by_value", 4, 48),
-    ("by_value", 8, 56),
+    ("by_value", 4, 52),
+    ("by_value", 4, 56),
+    ("by_value", 4, 60),
     ("by_value", 8, 64),
     ("by_value", 8, 72),
     ("by_value", 8, 80),
     ("by_value", 8, 88),
     ("by_value", 8, 96),
+    ("by_value", 8, 104),
 )
 
-# One thread per destination 16-bit unit, `block_threads` to a workgroup: a grid of
-# cdiv(seq_len * dst_units, block_threads) by batch * heads workgroups.
-_GRID_RULE = "row_units_over_block_threads_by_planes"
+# One thread per chunk of 8 destination 16-bit units, `block_threads` to a workgroup: a grid
+# of cdiv(seq_len * cdiv(dst_units, 8), block_threads) by heads by batch workgroups.
+_GRID_RULE = "row_chunks_over_block_threads_by_heads_by_batch"
 
 
-def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
+def _build_one(kernel_module, instance: Instance) -> bytes:
     import flydsl.compiler as flyc  # noqa: PLC0415  (after prepare())
     import flydsl.expr as fx  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     launch = kernel_module.build_sdpa_head_pad_module(
         block_threads=instance.knobs["block_threads"]
     )
@@ -102,27 +105,43 @@ def _build_one(kernel_module, instance: Instance, dump_dir: Path) -> bytes:
     # Placeholders only: every value is a runtime argument, and COMPILE_ONLY never
     # dispatches through the null pointers.
     null = flyc.from_c_void_p(fx.Uint8, 0)
-    flyc.compile(
-        launch, null, null, null, null, 1, 1, 1, 1, 8, 0, 0, 0, 0, 0, 0, fx.Stream(None)
+    cf = flyc.compile(
+        launch,
+        null,
+        null,
+        null,
+        null,
+        null,
+        1,
+        1,
+        1,
+        1,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        fx.Stream(None),
+        compile_only=True,
     )
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _compile(task: tuple) -> bytes:
     """One instance's code object, in a ``_parallel`` worker or this process."""
     from kernels.head_pad import sdpa_head_pad  # noqa: PLC0415
 
-    instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(sdpa_head_pad, instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    (instance,) = task
+    try:
+        return _build_one(sdpa_head_pad, instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
+def generate(arch: str, out_root: Path) -> Path:
     env.assert_flydsl_version()
     env.prepare(arch)
 
@@ -133,7 +152,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
     records: list[dict] = []
     blobs = compile_all(
         _compile,
-        [(instance, keep_ir) for instance in instances],
+        [(instance,) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
@@ -193,15 +212,9 @@ def main(argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep the IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

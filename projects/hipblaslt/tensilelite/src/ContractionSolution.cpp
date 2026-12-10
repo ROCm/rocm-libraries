@@ -27,6 +27,8 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
 #include <Tensile/MagicDivision.hpp>
+#include <Tensile/RocRollerStreamKGrid.hpp>
+#include <Tensile/RocRollerStreamKKernargs.hpp>
 #include <Tensile/RocRollerWgmKernargs.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 
@@ -40,6 +42,7 @@
 #include <Tensile/hip/HipHardware.hpp>
 
 #include <Tensile/UtilsOrigami.hpp>
+#include <array>
 #include <iostream>
 #include <optional>
 #if HIPBLASLT_ENABLE_MXDATAGENERATOR
@@ -58,14 +61,12 @@
 #include <mutex>
 #include <numeric>
 #include <random>
+#include <set>
 #include <stdexcept>
-#include <unordered_map>
+#include <string_view>
+#include <tuple>
 
 #include <sstream>
-
-#ifdef ENABLE_ROCTX
-#include <roctracer/roctx.h>
-#endif
 
 #define TENSILELITE_TO_STR(x) #x
 #define TENSILELITE_ENUMSTR(x) x, TENSILELITE_TO_STR(x)
@@ -83,6 +84,22 @@ namespace TensileLite
         {
             return static_cast<int64_t>(reinterpret_cast<intptr_t>(inputs.peerD)
                                         - reinterpret_cast<intptr_t>(inputs.d));
+        }
+
+        size_t checkedAdd(size_t a, size_t b)
+        {
+            if(b > std::numeric_limits<size_t>::max() - a)
+                throw std::runtime_error("Kernel launch size overflows size_t");
+            return a + b;
+        }
+
+        // Twinned with KernelWriterAssembly.py a2aTailCopy.
+        size_t a2aGemmTailWorkGroups(ContractionSolution::Problem const& problem)
+        {
+            const size_t rowBytes = problem.boundSize(0) / problem.world()
+                                    * static_cast<size_t>(problem.b().elementBytes());
+            const size_t rows = std::max<size_t>(1, FUSED_A2A_TAIL_COPY_BYTES / rowBytes);
+            return CeilDivide(problem.freeSizeB(0), rows);
         }
 
         size_t checkedMultiply(size_t a, size_t b)
@@ -160,177 +177,6 @@ namespace TensileLite
             throw std::runtime_error(
                 concatenate(name, " ", value, " does not fit its kernel argument type"));
         return value;
-    }
-
-    std::string toString(CustomArgSemantic arg)
-    {
-        static const std::array<std::string, static_cast<int>(CustomArgSemantic::COUNT)> CustomArgSemanticStrings = {
-            #define X_MACRO(name) TENSILELITE_TO_STR(name),
-            CustomArgSemantic_MACRO
-            #undef X_MACRO
-        };
-        return CustomArgSemanticStrings[static_cast<int>(arg)];
-    }
-
-    CustomArgSemantic fromStringCustomArgSemantic(std::string& str)
-    {
-        static const std::map<std::string, CustomArgSemantic> CustomArgSemanticMap = {
-            #define X_MACRO(name) {TENSILELITE_TO_STR(name), CustomArgSemantic::name},
-            CustomArgSemantic_MACRO
-            #undef X_MACRO
-        };
-
-        auto it = CustomArgSemanticMap.find(str);
-        if (it == CustomArgSemanticMap.end())
-            throw std::runtime_error(concatenate("Invalid CustomArgSemantic value: ", str));
-        return it->second;
-    }
-
-    std::ostream& operator<<(std::ostream& stream, const CustomArgSemantic& t)
-    {
-        return stream << toString(t);
-    }
-
-    std::istream& operator>>(std::istream& stream, CustomArgSemantic& t)
-    {
-        std::string strValue;
-        stream >> strValue;
-        t = fromStringCustomArgSemantic(strValue);
-        return stream;
-    }
-
-    std::string toString(CustomArgDefinition arg)
-    {
-        auto s = toString(arg.type) + " " + toString(arg.semantic);
-        if(arg.padding > 0)
-            s += " padding:" + std::to_string(arg.padding);
-        return s;
-    }
-
-    std::ostream& operator<<(std::ostream& stream, const CustomArgDefinition& t)
-    {
-        return stream << toString(t);
-    }
-
-    std::istream& operator>>(std::istream& stream, CustomArgDefinition& t)
-    {
-        std::string strType;
-        std::string strSemantic;
-        stream >> strType >> strSemantic;
-        t.type = fromStringCustomArgType(strType);
-        t.semantic = fromStringCustomArgSemantic(strSemantic);
-        return stream;
-    }
-
-    std::string toString(CustomGridSize size)
-    {
-        switch(size)
-        {
-        case CustomGridSize::One:              return "One";
-        case CustomGridSize::TilesX:           return "TilesX";
-        case CustomGridSize::TilesY:           return "TilesY";
-        case CustomGridSize::Batch:            return "Batch";
-        case CustomGridSize::TilesXY:          return "TilesXY";
-        case CustomGridSize::TilesXYBatch:     return "TilesXYBatch";
-        case CustomGridSize::StreamKWithBatch: return "StreamKWithBatch";
-        case CustomGridSize::StreamKNoBatch:   return "StreamKNoBatch";
-        case CustomGridSize::PersistentGrid: return "PersistentGrid";
-        case CustomGridSize::PersistentWithBatch: return "PersistentWithBatch";
-        case CustomGridSize::PersistentNoBatch: return "PersistentNoBatch";
-        case CustomGridSize::TilesXYBatchGSU:  return "TilesXYBatchGSU";
-        case CustomGridSize::TilesYGSU:        return "TilesYGSU";
-        case CustomGridSize::ComputeUnits:     return "ComputeUnits";
-        case CustomGridSize::CustomGridSize_Count:
-            break;
-        }
-
-        throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", static_cast<int>(size)));
-    }
-
-    CustomGridSize fromStringCustomGridSize(std::string& str)
-    {
-        static const std::unordered_map<std::string, CustomGridSize> lookup = {
-            {"One",              CustomGridSize::One},
-            {"TilesX",           CustomGridSize::TilesX},
-            {"TilesY",           CustomGridSize::TilesY},
-            {"Batch",            CustomGridSize::Batch},
-            {"TilesXY",          CustomGridSize::TilesXY},
-            {"TilesXYBatch",     CustomGridSize::TilesXYBatch},
-            {"StreamKWithBatch", CustomGridSize::StreamKWithBatch},
-            {"StreamKNoBatch",   CustomGridSize::StreamKNoBatch},
-            {"PersistentGrid", CustomGridSize::PersistentGrid},
-            {"PersistentWithBatch", CustomGridSize::PersistentWithBatch},
-            {"PersistentNoBatch", CustomGridSize::PersistentNoBatch},
-            {"TilesXYBatchGSU",  CustomGridSize::TilesXYBatchGSU},
-            {"TilesYGSU",        CustomGridSize::TilesYGSU},
-            {"ComputeUnits",     CustomGridSize::ComputeUnits},
-        };
-
-        auto it = lookup.find(str);
-        if(it != lookup.end())
-            return it->second;
-
-        throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", str));
-    }
-
-    std::ostream& operator<<(std::ostream& stream, const CustomGridSize& t)
-    {
-        return stream << toString(t);
-    }
-
-    std::istream& operator>>(std::istream& stream, CustomGridSize& t)
-    {
-        std::string strValue;
-        stream >> strValue;
-        t = fromStringCustomGridSize(strValue);
-        return stream;
-    }
-
-    std::string toString(CustomWorkspaceType type)
-    {
-        switch(type)
-        {
-        case CustomWorkspaceType::None:
-            return "None";
-        case CustomWorkspaceType::SplitK:
-            return "SplitK";
-        case CustomWorkspaceType::StreamK:
-            return "StreamK";
-        case CustomWorkspaceType::StreamKWithReduction:
-            return "StreamKWithReduction";
-        case CustomWorkspaceType::CustomWorkspaceType_Count:
-            break;
-        }
-
-        throw std::runtime_error(concatenate("Invalid CustomWorkspaceType value: ", static_cast<int>(type)));
-    }
-
-    CustomWorkspaceType fromStringCustomWorkspaceType(std::string& str)
-    {
-        if(str == toString(CustomWorkspaceType::None))
-            return CustomWorkspaceType::None;
-        else if(str == toString(CustomWorkspaceType::SplitK))
-            return CustomWorkspaceType::SplitK;
-        else if(str == toString(CustomWorkspaceType::StreamK))
-            return CustomWorkspaceType::StreamK;
-        else if(str == toString(CustomWorkspaceType::StreamKWithReduction))
-            return CustomWorkspaceType::StreamKWithReduction;
-        else
-            throw std::runtime_error(concatenate("Invalid CustomWorkspaceType value: ", str));
-        return CustomWorkspaceType::CustomWorkspaceType_Count;
-    }
-
-    std::ostream& operator<<(std::ostream& stream, const CustomWorkspaceType& t)
-    {
-        return stream << toString(t);
-    }
-
-    std::istream& operator>>(std::istream& stream, CustomWorkspaceType& t)
-    {
-        std::string strValue;
-        stream >> strValue;
-        t = fromStringCustomWorkspaceType(strValue);
-        return stream;
     }
 
     enum class KERNELARGTYPE
@@ -728,20 +574,33 @@ namespace TensileLite
             // DataParallel argument layout v1 never uses these scheduling fields.
             // The flat space is in padded tiles here too, so that a solution with
             // a K unit keeps one convention across every path it can take.
-            uint32_t magicShift = 0;
-            const uint32_t magic = magicNumberAlg2(
-                static_cast<uint32_t>(
-                    StreamK::paddedItersPerTile(itersPerTile, solution.skKGranularity())),
-                &magicShift);
-            if(solution.internalArgsSupport.perTileExtraIters
-               && problem.getParams().uniformSummationOrder() != 0)
-                magicShift |= StreamK::Slot2Bits::UniformSummationOrderBit;
+            StreamK::Static::KernelArguments magicDivision;
+            StreamK::Static::calculateMagicDivision(
+                magicDivision,
+                itersPerTile,
+                solution.skKGranularity(),
+                solution.internalArgsSupport.perTileExtraIters
+                    && problem.getParams().uniformSummationOrder() != 0);
             args.template append<uint32_t>("itersPerTile", itersPerTile);
-            args.template append<uint32_t>("magicNumberItersPerTile", magic);
-            args.template append<uint32_t>("magicShiftItersPerTile", magicShift);
+            args.template append<uint32_t>("magicNumberItersPerTile", magicDivision.magicNumber);
+            args.template append<uint32_t>("magicShiftItersPerTile", magicDivision.magicShift);
             args.template append<uint32_t>("SKItersPerWG", 0);
             args.template append<uint32_t>("skGrid", grid);
             args.template append<uint32_t>("skTiles", 0);
+        }
+
+        // The decomposition the launch runs. Launches not built by
+        // resolveStreamKSettings() (grouped GEMM) carry none.
+        StreamK::Dynamic::KernelArguments
+            launchDynamicSplit(ContractionSolution const&          solution,
+                               PersistentLaunchSettings const&     launch,
+                               ContractionSolution::Problem const& problem,
+                               Hardware const&                     hardware)
+        {
+            return launch.dynamicSplit
+                       ? *launch.dynamicSplit
+                       : solution.streamKDynamicDecomposition(
+                           problem, hardware, problem.getNumTiles(solution.sizeMapping, 1));
         }
     }
 
@@ -1062,24 +921,22 @@ namespace TensileLite
                 gsu = 1;
             }
 
-            // Dynamic Stream-K uses a different kernel argument layout from Stream-K 3.
+            // Dynamic Stream-K uses a different kernel argument layout from Static StreamK.
             if(sizeMapping.hasDynamicAssignment())
             {
                 assert(dynamic_cast<AMDGPU const*>(hardware) != nullptr);
 
                 auto itersPerTile = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
-                auto tiles = problem.getNumTiles(sizeMapping, 1);
-                const auto dynamicStreamkItems
-                    = StreamK::Dynamic::items(*hardware, tiles, itersPerTile, skKGranularity());
+                // SKTiles, SKSplit and work items, debug overrides included.
+                const auto dynamicStreamkItems = StreamK::Dynamic::calculateKernelArgs(
+                    *hardware, launchDynamicSplit(*this, launch, problem, *hardware), launch.grid);
 
                 args.template append<uint32_t>("ItersPerTile", itersPerTile);
                 args.template append<uint32_t>("TotalItems", dynamicStreamkItems.totalItems);
                 args.template append<uint32_t>("SKTiles", dynamicStreamkItems.tiles);
                 args.template append<uint32_t>("SKSplit", dynamicStreamkItems.split);
                 args.template append<uint32_t>("SKItersPerWI", dynamicStreamkItems.itersPerWI);
-                args.template append<uint32_t>("SKGrid", launch.grid);
-                StreamK::Dynamic::assertGridCoversQueues(
-                    *hardware, launch.grid, dynamicStreamkItems.totalItems);
+                args.template append<uint32_t>("SKGrid", dynamicStreamkItems.grid);
             }
             else if(sizeMapping.hasHybridAssignment())
             {
@@ -1101,9 +958,8 @@ namespace TensileLite
 
                 if(effectiveDynamic)
                 {
-                    const auto dynamicStreamkItems
-                        = StreamK::Dynamic::items(
-                            *hardware, sk3_tiles, sk3_itersPerTile, skKGranularity());
+                    const auto dynamicStreamkItems = StreamK::Dynamic::calculateKernelArgs(
+                        *hardware, launchDynamicSplit(*this, launch, problem, *hardware), launch.grid);
 
                     // Slot 2 aliases MagicShiftItersPerTile on the static
                     // sub-path, whose top three bits are abit(31), the SK5 mode
@@ -1115,7 +971,7 @@ namespace TensileLite
                     TENSILE_ASSERT_EXC((dynamicStreamkItems.tiles
                                         & StreamK::Slot2Bits::TileReservedMask)
                                            == 0u
-                                       && "SK5 SK4 skTiles collides with mode/magic bits");
+                                       && "Hybrid dynamic skTiles collides with mode/magic bits");
                     uint32_t packedSkTiles
                         = dynamicStreamkItems.tiles | StreamK::Slot2Bits::HybridModeBit;
 
@@ -1128,70 +984,34 @@ namespace TensileLite
                     args.template append<uint32_t>("SKSplit", dynamicStreamkItems.split);
                     args.template append<uint32_t>("SKItersPerWI",
                                                    dynamicStreamkItems.itersPerWI);
-                    args.template append<uint32_t>("SKGrid", launch.grid);
-                    StreamK::Dynamic::assertGridCoversQueues(
-                        *hardware, launch.grid, dynamicStreamkItems.totalItems);
+                    args.template append<uint32_t>("SKGrid", dynamicStreamkItems.grid);
                 }
                 else
                 {
-                    // SK5-off mirrors standalone SK3 arg packing.
-                    // The device divides the flat iteration space by the padded
-                    // tile length, so that is what the magic division encodes;
-                    // ItersPerTile itself stays the real count.
-                    const size_t sk3_paddedIters
-                        = StreamK::paddedItersPerTile(sk3_itersPerTile, skKGranularity());
-                    uint32_t magicNumberItersPerTile;
-                    uint32_t magicShiftItersPerTile;
-                    magicNumberItersPerTile
-                        = magicNumberAlg2(sk3_paddedIters, &magicShiftItersPerTile);
-                    // Bit 30 = SK5 mode bit, bit 29 = uniform summation order.
-                    // Both are stolen from the always-zero 5..30 window of
-                    // magicNumberAlg2's shift field; bit 31 stays the "add"
-                    // indicator.
-                    assert((magicShiftItersPerTile & StreamK::Slot2Bits::ShiftReservedMask) == 0u);
-                    // Same host rule as the standalone SK3 packer: capability
-                    // AND mode, so a kernel without the runtime gate never sees
-                    // the bit.
-                    if(internalArgsSupport.perTileExtraIters
-                       && problem.getParams().uniformSummationOrder() != 0)
-                        magicShiftItersPerTile |= StreamK::Slot2Bits::UniformSummationOrderBit;
-
-                    uint32_t sk3_skItersPerWG;
-                    uint32_t sk3_skTiles;
-                    if(launch.reduction == origami::reduction_t::parallel)
-                    {
-                        uint32_t skSplit
-                            = static_cast<uint32_t>(launch.grid / sk3_tiles);
-                        const uint32_t kGranP = static_cast<uint32_t>(skKGranularity());
-                        sk3_skItersPerWG
-                            = kGranP
-                              * (static_cast<uint32_t>(sk3_paddedIters) / kGranP / skSplit);
-                        sk3_skTiles = skSplit;
-                    }
-                    else
-                    {
-                        const StreamK::Static::Split sk3_split = StreamK::Static::computeSplit(
-                            sk3_tiles,
-                            sk3_itersPerTile,
-                            launch.grid,
-                            pAMDGPU->skFullTiles,
-                            false,
-                            skKGranularity());
-                        sk3_skTiles      = sk3_split.args.skTiles;
-                        sk3_skItersPerWG = sk3_split.args.itersPerWG;
-                    }
+                    // The Hybrid static sub-path mirrors standalone static arg packing.
+                    // Bit 30 (Hybrid mode) stays clear.
+                    const auto staticStreamkArgs = StreamK::Static::calculateKernelArgs(
+                        sk3_tiles,
+                        sk3_itersPerTile,
+                        launch.grid,
+                        launch.reduction,
+                        pAMDGPU->skFullTiles,
+                        internalArgsSupport.perTileExtraIters
+                            && problem.getParams().uniformSummationOrder() != 0,
+                        streamKUniformOrderDataParallel(
+                            problem, *hardware, sk3_tiles, launch.grid, &effectiveDynamic),
+                        skKGranularity());
 
                     args.template append<uint32_t>("ItersPerTile",
                                                    sk3_itersPerTile);
                     args.template append<uint32_t>("MagicNumberItersPerTile",
-                                                   magicNumberItersPerTile);
+                                                   staticStreamkArgs.magicNumber);
                     args.template append<uint32_t>("MagicShiftItersPerTile",
-                                                   magicShiftItersPerTile);
+                                                   staticStreamkArgs.magicShift);
                     args.template append<uint32_t>("SKItersPerWG",
-                                                   sk3_skItersPerWG);
-                    args.template append<uint32_t>("skGrid",
-                                                   static_cast<uint32_t>(launch.grid));
-                    args.template append<uint32_t>("skTiles", sk3_skTiles);
+                                                   staticStreamkArgs.itersPerWG);
+                    args.template append<uint32_t>("skGrid", staticStreamkArgs.grid);
+                    args.template append<uint32_t>("skTiles", staticStreamkArgs.skTiles);
                 }
             }
             else
@@ -1209,78 +1029,47 @@ namespace TensileLite
                 // ItersPerTile argument below stays the real count: the kernel
                 // compares StreamKLocalEnd against it to decide which workgroup
                 // owns the tile's tail loop.
-                const size_t paddedItersPerTile
-                    = StreamK::paddedItersPerTile(itersPerTile, skKGranularity());
-                auto     totalIters   = tiles * paddedItersPerTile;
+                AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(hardware);
+                assert(launch.reduction == origami::reduction_t::parallel
+                       || (pAMDGPU != nullptr && pAMDGPU->computeUnitCount != 0));
 
-                uint32_t magicNumberItersPerTile;
-                uint32_t magicShiftItersPerTile;
-                magicNumberItersPerTile
-                    = magicNumberAlg2(paddedItersPerTile, &magicShiftItersPerTile);
-
-                // MagicShiftItersPerTile wire format:
-                //   31    = magicNumberAlg2's "add" indicator (abit)
-                //   30    = SK5 hybrid mode bit (SK5 path only)
-                //   29    = distribute extra K iterations within each tile
-                //   28..6 = zero
-                //   5..0  = shift amount
-                // magicNumberAlg2 returns p - 32 with p <= 64 (the loop's post
-                // test permits exit at p == 64), so the shift never exceeds 32
-                // and bits 6..30 are always clear here.
-                //
-                // Set iff the kernel has the runtime gate AND the mode is on:
-                // without the capability term, a solution whose assembly
-                // predates the gate (custom kernels, older logic) would receive
-                // a bit it misreads.
-                assert((magicShiftItersPerTile & StreamK::Slot2Bits::ShiftReservedMask) == 0u);
-                if(StreamK::usePerTileSplit(*this, problem, launch, tiles, itersPerTile))
-                    magicShiftItersPerTile |= StreamK::Slot2Bits::UniformSummationOrderBit;
+                // The uniform-summation-order bit is set iff the kernel has the
+                // runtime gate AND the mode is on: without the capability term, a
+                // solution whose assembly predates the gate (custom kernels, older
+                // logic) would receive a bit it misreads.
+                auto staticStreamkArgs = StreamK::Static::calculateKernelArgs(
+                    tiles,
+                    itersPerTile,
+                    launch.grid,
+                    launch.reduction,
+                    pAMDGPU ? pAMDGPU->skFullTiles : 0,
+                    StreamK::usePerTileSplit(*this, problem, launch, tiles, itersPerTile),
+                    streamKUniformOrderDataParallel(
+                        problem, *hardware, tiles, launch.grid, nullptr),
+                    skKGranularity());
+                // A spatial cluster launch supplies its own two-tile split.
+                if(usesStreamKSpatialCluster()
+                   && launch.reduction != origami::reduction_t::parallel)
+                {
+                    staticStreamkArgs.itersPerWG = launch.clusterSchedule.split.args.itersPerWG;
+                    staticStreamkArgs.skTiles    = launch.clusterSchedule.split.args.skTiles;
+                }
 
                 args.template append<uint32_t>("itersPerTile", itersPerTile);
-                args.template append<uint32_t>("magicNumberItersPerTile", magicNumberItersPerTile);
-                args.template append<uint32_t>("magicShiftItersPerTile", magicShiftItersPerTile);
+                args.template append<uint32_t>("magicNumberItersPerTile", staticStreamkArgs.magicNumber);
+                args.template append<uint32_t>("magicShiftItersPerTile", staticStreamkArgs.magicShift);
 
                 // Hand-written custom kernels still use totalIters; Tensile-generated
                 // kernels follow the legacy non-custom layout.
                 if(!customKernel.name.empty() && !customKernel.generated)
                 {
-                    args.template append<uint32_t>("totalIters", totalIters);
+                    args.template append<uint32_t>("totalIters", staticStreamkArgs.totalIters);
                 }
 
-                // Stream-K 3 uses the two-tile ABI.
-                if(launch.reduction == origami::reduction_t::parallel)
-                {
-                    uint32_t skSplit
-                        = launch.grid / tiles; // skTiles is skSplit in parallel reduction path
-                    // Rounded down to a whole K unit, like the two-tile split:
-                    // the device lays partials out at p*W and hands the
-                    // remainder out a unit at a time (StreamK.py skAssignIters).
-                    const uint32_t kGranP = static_cast<uint32_t>(skKGranularity());
-                    uint32_t skItersPerWG = kGranP * (paddedItersPerTile / kGranP / skSplit);
-
-                    args.template append<uint32_t>("SKItersPerWG", skItersPerWG);
-                    args.template append<uint32_t>("skGrid", launch.grid);
-                    args.template append<uint32_t>("skTiles", skSplit);
-                }
-                else
-                {
-                    AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(hardware);
-                    assert(pAMDGPU != nullptr && pAMDGPU->computeUnitCount != 0);
-
-                    const StreamK::Static::Split split
-                        = usesStreamKSpatialCluster()
-                              ? launch.clusterSchedule.split
-                              : StreamK::Static::computeSplit(tiles,
-                                                              itersPerTile,
-                                                              launch.grid,
-                                                              pAMDGPU->skFullTiles,
-                                                              false,
-                                                              skKGranularity());
-
-                    args.template append<uint32_t>("SKItersPerWG", split.args.itersPerWG);
-                    args.template append<uint32_t>("skGrid", launch.grid);
-                    args.template append<uint32_t>("skTiles", split.args.skTiles);
-                }
+                // Static StreamK uses the two-tile ABI.
+                args.template append<uint32_t>("SKItersPerWG", staticStreamkArgs.itersPerWG);
+                args.template append<uint32_t>("skGrid", staticStreamkArgs.grid);
+                args.template append<uint32_t>("skTiles", staticStreamkArgs.skTiles);
             }
         }
 
@@ -1857,9 +1646,9 @@ namespace TensileLite
         if(pAMDGPU->fixedStaggerUStrideShift != std::numeric_limits<size_t>::max())
             defaultStaggerUStrideShift = pAMDGPU->fixedStaggerUStrideShift;
 
-        // Uniform summation order can keep mapping 1 only when the kernel can
-        // apply row-uniform staggering. Persistent kernels also require the
-        // per-tile iteration capability; otherwise disable staggering.
+        // Uniform summation order runs only with StaggerU off: mapping,
+        // stagger and stride shift are all forced to 0 (this includes
+        // StaggerUMapping=1, which previously was allowed).
         //
         // The placement of this clamp is load-bearing. It must sit AFTER the
         // TENSILE_FIXED_STAGGERU* overrides directly above, or an env override
@@ -1868,15 +1657,9 @@ namespace TensileLite
         // this mode's zeros for concurrent callers who did not request it.
         if(problem.getParams().uniformSummationOrder() != 0)
         {
-            const bool rowUniformStaggerCapable
-                = internalArgsSupport.staggerU
-                  && (!sizeMapping.isPersistent() || internalArgsSupport.perTileExtraIters);
-            if(!(rowUniformStaggerCapable && defaultStaggerUMapping == 1))
-            {
-                defaultStaggerUMapping     = 0;
-                defaultStaggerU            = 0;
-                defaultStaggerUStrideShift = 0;
-            }
+            defaultStaggerUMapping     = 0;
+            defaultStaggerU            = 0;
+            defaultStaggerUStrideShift = 0;
         }
 
         // Mapping should be in this range: [0, 1, 2, 3, 4]
@@ -1887,6 +1670,16 @@ namespace TensileLite
         assert(defaultStaggerUStrideShift <= 31);
 
         return std::make_tuple(defaultStaggerUMapping, defaultStaggerU, defaultStaggerUStrideShift);
+    }
+
+    std::tuple<size_t, size_t, size_t> ContractionSolution::calculateGroupedAutoStaggerU(
+        std::vector<Problem> const& problems, Hardware const* hardware, int32_t autoWGM) const
+    {
+        const auto uso = std::find_if(problems.begin(), problems.end(), [](Problem const& p) {
+            return p.getParams().uniformSummationOrder() != 0;
+        });
+        return calculateAutoStaggerU(
+            uso != problems.end() ? *uso : problems[0], hardware, 0, autoWGM);
     }
 
     uint32_t ContractionSolution::calculateAutoGSU(Problem const&  problem,
@@ -2232,15 +2025,46 @@ namespace TensileLite
             // an out-of-range value spills into neighbouring bits.
             size_t           sum          = (staggerUMapping & 0x7) << 13;
             size_t           sus          = staggerMask1 & (staggerUStrideShift << 8);
-            size_t           su           = mask8 & staggerU;
+            size_t           su           = kInternalArg0StaggerUMask & staggerU;
             if(Debug::Instance().disableStaggerU())
                 su = 0;
             su           = su | sus;
             su           = su | sum;
-            internalArg0 = internalArg0 | (su << 16);
+            internalArg0 = internalArg0 | (su << kInternalArg0StaggerUShift);
         }
         else if(T_Debug && Debug::Instance().disableStaggerU())
             std::cout << "solution doesn't support configurable staggerU" << std::endl;
+    }
+
+    bool ContractionSolution::pureGemmCall(Problem const& problem, ContractionInputs const& inputs) const
+    {
+        if(!internalArgsSupport.pureGemmArgBit || problemType.groupedGemm)
+            return false;
+        // Features the pure-gemm pass has no copy of (the capability excludes them already).
+        if(problemType.useGradient || problemType.useE || problemType.useGateResidual
+           || problemType.useScaleCD || !problemType.useScaleAB.empty() || problemType.outputAmaxD
+           || problemType.outputPeerD || problem.getParams().deviceScalarAlpha())
+            return false;
+        if(problemType.useBeta)
+        {
+            // The kernel tests the bits of the beta kernarg, so -0.0 is not pure.
+            KernelArguments beta(false);
+            beta.append("beta", inputs.beta, problem.betaType());
+            auto const* bytes = static_cast<uint8_t const*>(beta.data());
+            for(size_t i = 0; i < beta.size(); i++)
+                if(bytes[i] != 0)
+                    return false;
+        }
+        if(problemType.useBias
+           && (problemType.stridedBatched ? inputs.bias : static_cast<void const*>(inputs.batchBias))
+                  != nullptr)
+            return false;
+        if(problemType.useScaleAlphaVec && inputs.scaleAlphaVec != nullptr)
+            return false;
+        if(problemType.activationType != ActivationType::None
+           && problem.getParams().activationEnum() != ActivationType::None)
+            return false;
+        return true;
     }
 
     template <bool T_Debug, bool Legacy, typename KA>
@@ -2493,6 +2317,15 @@ namespace TensileLite
             }
         }
 
+        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
+        {
+            if(enableCluster || sizeMapping.isPersistent() || rv.numWorkGroups.y != 1
+               || rv.numWorkGroups.z != 1)
+                throw std::runtime_error(
+                    "[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
+            rv.numWorkGroups.x = checkedAdd(rv.numWorkGroups.x, a2aGemmTailWorkGroups(problem));
+        }
+
         rv.clusterDim = sizeMapping.clusterDim;
 
         // The HIP driver rejects a cluster launch whose grid is not divisible by
@@ -2520,7 +2353,7 @@ namespace TensileLite
                 = calculateAutoWGM(problem, &hardware, launch.grid);
             auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
                 = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
-            if(T_Debug)
+            if constexpr(T_Debug)
             {
                 std::cout << "OCCUPANCY: " << sizeMapping.CUOccupancy << std::endl;
                 std::cout << "WGM: " << autoWGM << ", WGMXCC: " << autoWGMXCC
@@ -2531,9 +2364,14 @@ namespace TensileLite
                           << ", StaggerUStrideShift: " << autoStaggerUStrideShift << std::endl;
             }
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
+            uint32_t const   gemmCount = 1 | (pureGemmCall(problem, inputs) ? PureGemmArgBit : 0);
+            if(T_Debug)
+                std::cout << "PureGemmArgBit: " << ((gemmCount & PureGemmArgBit) ? 1 : 0)
+                          << " (capability " << internalArgsSupport.pureGemmArgBit << ")"
+                          << std::endl;
             if(problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             3,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2553,7 +2391,7 @@ namespace TensileLite
             }
             else
             {
-                kernelArgs<T_Debug, false>( 1,
+                kernelArgs<T_Debug, false>( gemmCount,
                                             0,
                                             rv.args,
                                             usesStreamKSpatialCluster()
@@ -2609,6 +2447,8 @@ namespace TensileLite
         {
             if(problemType.fusedA2A == FusedA2A::A2AGemm)
                 checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+            if(problemType.fusedA2A == FusedA2A::GemmA2A)
+                checkGemmA2AGsu(gsu);
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
             appendFusedSegment(rv.args,
                                inputs.fusedA2APeers,
@@ -2663,6 +2503,81 @@ namespace TensileLite
         return rv;
     }
 
+    StreamK::ArgumentSlots
+        ContractionSolution::calculateStreamKArgs(StreamK::WorkAssignment mode,
+                                                  Hardware const&         hardware,
+                                                  Problem const&          problem,
+                                                  StreamKSettings const&  launch,
+                                                  dim3 const&             tiles,
+                                                  uint32_t                itersPerTile) const
+    {
+        AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
+        assert(pAMDGPU);
+
+        const size_t numTiles = tiles.x * tiles.y * tiles.z;
+        // Capability AND mode: a kernel without the runtime gate never sees the bit.
+        const bool uniformSummationOrder
+            = internalArgsSupport.perTileExtraIters && problem.getParams().uniformSummationOrder() != 0;
+        const size_t kGranularity = skKGranularity();
+
+        const bool isHybridDynamic
+            = mode == StreamK::WorkAssignment::Hybrid && streamK5EffectiveDynamic(problem, hardware);
+
+        if(mode != StreamK::WorkAssignment::DynamicWorkQueue && !isHybridDynamic)
+            return {StreamK::Static::calculateKernelArgs(
+                numTiles,
+                itersPerTile,
+                launch.grid,
+                launch.reduction,
+                pAMDGPU->skFullTiles,
+                uniformSummationOrder,
+                streamKUniformOrderDataParallel(
+                    problem,
+                    hardware,
+                    numTiles,
+                    launch.grid,
+                    mode == StreamK::WorkAssignment::Hybrid ? &isHybridDynamic : nullptr),
+                kGranularity)};
+
+        auto dynamicStreamkArgs = StreamK::Dynamic::calculateKernelArgs(
+            hardware, streamKDynamicDecomposition(problem, hardware, numTiles), launch.grid);
+        if(isHybridDynamic)
+        {
+            TENSILE_ASSERT_EXC(
+                (dynamicStreamkArgs.tiles & StreamK::Slot2Bits::TileReservedMask) == 0u
+                && "Hybrid dynamic skTiles collides with mode/magic bits");
+            dynamicStreamkArgs.tiles |= StreamK::Slot2Bits::HybridModeBit;
+        }
+        return {dynamicStreamkArgs};
+    }
+
+    StreamK::ArgumentCache const&
+        ContractionSolution::getStreamKArgs(std::optional<StreamK::ArgumentCache>& cache,
+                                            StreamK::WorkAssignment                mode,
+                                            Hardware const&                        hardware,
+                                            Problem const&                         problem,
+                                            StreamKSettings const&                 launch,
+                                            dim3 const&                            tiles) const
+    {
+        if(!cache.has_value())
+        {
+            TENSILE_ASSERT_EXC(sizeMapping.depthU != 0 && "custom kernel has no DepthU");
+            const auto itersPerTile
+                = static_cast<uint32_t>(std::max(size_t{1}, problem.getItersPerTile(sizeMapping)));
+            return cache.emplace(StreamK::ArgumentCache{
+                mode, calculateStreamKArgs(mode, hardware, problem, launch, tiles, itersPerTile)});
+        }
+
+        if(mode != cache.value().family)
+            throw std::runtime_error(concatenate("Custom kernel ",
+                                                 customKernel.name,
+                                                 " mixes StreamK argument families: ",
+                                                 toString(cache.value().family),
+                                                 " and ",
+                                                 toString(mode)));
+        return cache.value();
+    }
+
     template <bool T_Debug>
     KernelInvocation ContractionSolution::generateCustomCall(ContractionSolution::Problem const& problem,
                                                 ContractionInputs const&            inputs,
@@ -2695,6 +2610,19 @@ namespace TensileLite
             throw std::runtime_error(
                 concatenate("Solution ", kernelName, " has uninitialized customKernel metadata"));
 
+        // Resolved once, and only for a kernel that reads it: the launch geometry
+        // and the numWGs kernarg are the same value by construction, and so is
+        // the workspace sized from it. The grid itself lives in StreamK.cpp.
+        std::optional<uint32_t> rrSKGridValue;
+
+        auto rrSKGrid = [&]() -> uint32_t {
+            if(!rrSKGridValue)
+                rrSKGridValue = rocRollerStreamKCheckedGrid(problem, hardware);
+            return *rrSKGridValue;
+        };
+        if(usesRocRollerStreamK())
+            rrSKGrid();
+
         dim3 tiles;
         calculateTiles(tiles, problem);
 
@@ -2705,76 +2633,16 @@ namespace TensileLite
         // for small/low-tile problems).
         size_t adaptiveGlobalAccumulation = problem.getAccumulation(hardware, sizeMapping, gsu);
 
-        const uint32_t itersPerTile = launch.grid > 0
-            ? static_cast<uint32_t>(max(size_t(1), problem.getItersPerTile(sizeMapping))) : 0;
-        // Legacy/custom scheduling adapter. DataParallel version-1 descriptors use only
-        // ItersPerTile and PersistentGrid and never compute iteration splits.
-        uint32_t skTotalIters              = 0;
-        uint32_t skMagicNumberItersPerTile = 0;
-        uint32_t skMagicShiftItersPerTile  = 0;
-        uint32_t skItersPerWG              = 0;
-        uint32_t skTotalTiles              = 0;
-        if(launch.grid > 0 && internalArgsSupport.persistentLoopArgsVersion == 0)
-        {
-            size_t numTiles = tiles.x * tiles.y * tiles.z;
-            // Flat space and its tile division are measured in padded tiles; see
-            // the SK3 packer.
-            const uint32_t paddedItersPerTile
-                = static_cast<uint32_t>(StreamK::paddedItersPerTile(itersPerTile, skKGranularity()));
-            skTotalIters    = static_cast<uint32_t>(numTiles * paddedItersPerTile);
-            skMagicNumberItersPerTile
-                = magicNumberAlg2(paddedItersPerTile, &skMagicShiftItersPerTile);
-
-            bool twoTileStreamK = sizeMapping.isStreamK()
-                                  || customKernel.workspaceType == CustomWorkspaceType::StreamK
-                                  || customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
-
-            if(twoTileStreamK) // Two-tile K partitioning
-            {
-                if(launch.reduction == origami::reduction_t::parallel)
-                {
-                    uint32_t skSplit = static_cast<uint32_t>(launch.grid / numTiles);
-                    // Same K-unit quantisation as the other parallel-reduction packer.
-                    const uint32_t kGranP = static_cast<uint32_t>(skKGranularity());
-                    skItersPerWG
-                        = kGranP * (paddedItersPerTile / kGranP / max(skSplit, uint32_t(1)));
-                    skTotalTiles = skSplit;
-                }
-                else
-                {
-                    int  fullTiles = pAMDGPU->skFullTiles;
-                    bool bigEnough = numTiles > launch.grid;
-
-                    // skTotalTiles is the number of Stream-K tiles to complete.
-                    // Two-tile SK gives each WG an even number of Stream-K iterations,
-                    // followed by an even number of data-parallel tiles.
-                    skTotalTiles   = static_cast<uint32_t>(launch.grid);
-                    if(numTiles % launch.grid != 0)
-                    {
-                        // If tiles are not evenly divisible, determine the number of
-                        // Stream-K tiles and cap it at the total tile count.
-                        size_t skT = bigEnough ? launch.grid * fullTiles + numTiles % launch.grid : numTiles;
-                        skTotalTiles = static_cast<uint32_t>(min(skT, numTiles));
-                    }
-                    skItersPerWG = skTotalTiles * paddedItersPerTile / max(uint32_t(1), static_cast<uint32_t>(launch.grid));
-                }
-            }
-        }
-
         rv.workGroupSize.x = customKernel.threads.x;
         rv.workGroupSize.y = customKernel.threads.y;
         rv.workGroupSize.z = customKernel.threads.z;
 
-        if(T_Debug)
+        if constexpr(T_Debug)
         {
             std::cout << "Wavefront size: " << pAMDGPU->wavefrontSize << std::endl;
             std::cout << "Threads: " << customKernel.threads.x << ", " << customKernel.threads.y << ", " << customKernel.threads.z << std::endl;
             std::cout << "Work group size: " << rv.workGroupSize.x << ", " << rv.workGroupSize.y << ", " << rv.workGroupSize.z << std::endl;
             std::cout << "Macrotile: " << customKernel.macrotile.x << ", " << customKernel.macrotile.y << ", " << customKernel.macrotile.z << std::endl;
-        }
-
-        if(T_Debug)
-        {
             std::cout << "Tiles: " << tiles.x << ", " << tiles.y << ", " << tiles.z << std::endl;
         }
 
@@ -2821,6 +2689,9 @@ namespace TensileLite
                     break;
                 case CustomGridSize::ComputeUnits:
                     dim = static_cast<size_t>(computeUnits);
+                    break;
+                case CustomGridSize::RocRollerStreamKGrid:
+                    dim = static_cast<size_t>(rrSKGrid());
                     break;
                 default:
                     throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", static_cast<int>(size)));
@@ -2882,7 +2753,7 @@ namespace TensileLite
             rv.numWorkGroups.z = 1;
         }
 
-        if(T_Debug)
+        if constexpr(T_Debug)
         {
             std::cout << "Num work groups: " << rv.numWorkGroups.x << ", " << rv.numWorkGroups.y << ", " << rv.numWorkGroups.z << std::endl;
         }
@@ -2970,8 +2841,12 @@ namespace TensileLite
             return s;
         };
 
-        if(T_Debug)
+        if constexpr(T_Debug)
+        {
             std::cout << "Custom call arguments:" << std::endl;
+        }
+
+        std::optional<StreamK::ArgumentCache> streamK;
 
         // rocRoller workgroup-mapping kernels read M, N, the macrotile, and
         // WGM. hipBLASLt supplies DEFAULT_WGM (2). Computed only if a custom
@@ -2993,10 +2868,34 @@ namespace TensileLite
             return *wgmKernargs;
         };
 
+        // rocRoller Stream-K kernels read M, N, K, the macrotile and the grid.
+        // Same memoisation: computed only if a custom kernel argument asks for
+        // one of these semantics.
+        std::optional<RocRollerStreamKKernargs> skKernargs;
+        auto skKernarg = [&]() -> RocRollerStreamKKernargs const& {
+            if(!skKernargs)
+            {
+                if(problem.problemSizes().size() < 3)
+                    throw std::runtime_error(
+                        "rocRoller Stream-K kernargs need M, N and K problem sizes");
+                skKernargs = evaluateRocRollerStreamKKernargs(
+                    static_cast<int64_t>(problem.problemSizes()[0]),
+                    static_cast<int64_t>(problem.problemSizes()[1]),
+                    static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
+                    customKernel.macrotile.x,
+                    customKernel.macrotile.y,
+                    customKernel.macrotile.z,
+                    rrSKGrid());
+            }
+            return *skKernargs;
+        };
+
         for(auto arg : customKernel.args)
         {
-            if(T_Debug)
+            if constexpr(T_Debug)
+            {
                 std::cout << "Type: " << toString(arg.type) << " Semantic: " << toString(arg.semantic) << std::endl;
+            }
 
             switch(arg.semantic)
             {
@@ -3036,6 +2935,18 @@ namespace TensileLite
                         problem.problemSizes().size() >= 3
                             ? problem.problemSizes()[problem.problemSizes().size() - 3]
                             : 1,
+                        arg.type);
+                    break;
+                // rocRoller sizes A's scale tensor {M, K / block} and reads the
+                // second extent; the division truncates as it does there.
+                case CustomArgSemantic::SizeSumScaleA:
+                    if(problem.mxBlockA() == 0)
+                        throw std::runtime_error(
+                            "SizeSumScaleA needs an MX block size for A");
+                    rv.args.appendCustomType(
+                        "SizeSumScaleA",
+                        problem.problemSizes()[problem.problemSizes().size() - 1]
+                            / problem.mxBlockA(),
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideA0:
@@ -3433,7 +3344,8 @@ namespace TensileLite
                     // Encode argType (high 2 bits) so the kernel can distinguish
                     // single/strided-batched (0) from general-batched POINTER_ARRAY (3).
                     // Matches the legacy generateSingleCall encoding used by the
-                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py).
+                    // assembly kernel's ArgType branch (cf. KernelWriterAssembly.py), except
+                    // the pure-gemm bit 29: custom kernels never have SupportPureGemmArgBit.
                     uint32_t argType = (problem.batchMode()
                                         == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
                                            ? 3u
@@ -3477,30 +3389,86 @@ namespace TensileLite
 
                 // ---- DataParallel scheduling args ----
                 case CustomArgSemantic::ItersPerTile:
-                    rv.args.template append<uint32_t>("ItersPerTile", itersPerTile);
+                    TENSILE_ASSERT_EXC((launch.grid == 0 || sizeMapping.depthU != 0)
+                                       && "custom kernel has no DepthU");
+                    rv.args.template append<uint32_t>(
+                        "ItersPerTile",
+                        launch.grid > 0 ? static_cast<uint32_t>(std::max(
+                                              size_t{1}, problem.getItersPerTile(sizeMapping)))
+                                        : 0u);
                     break;
                 case CustomArgSemantic::PersistentGrid:
                     rv.args.template append<uint32_t>("PersistentGrid", static_cast<uint32_t>(launch.grid));
                     break;
                 // ---- Legacy/custom scheduling adapter ----
+                case CustomArgSemantic::TotalIters:
+                    rv.args.template append<uint32_t>("TotalIters", getStreamKArgsHelper<StreamK::WorkAssignment::StaticGrid>(streamK, hardware, problem, launch, tiles).totalIters);
+                    break;
+                // ---- Static StreamK ----
                 case CustomArgSemantic::MagicNumberItersPerTile:
-                    rv.args.template append<uint32_t>("MagicNumberItersPerTile", skMagicNumberItersPerTile);
+                    rv.args.template append<uint32_t>("MagicNumberItersPerTile", getStreamKArgsHelper<StreamK::WorkAssignment::StaticGrid>(streamK, hardware, problem, launch, tiles).magicNumber);
                     break;
                 case CustomArgSemantic::MagicShiftItersPerTile:
-                    rv.args.template append<uint32_t>("MagicShiftItersPerTile", skMagicShiftItersPerTile);
-                    break;
-                case CustomArgSemantic::TotalIters:
-                    rv.args.template append<uint32_t>("TotalIters", skTotalIters);
+                    rv.args.template append<uint32_t>("MagicShiftItersPerTile", getStreamKArgsHelper<StreamK::WorkAssignment::StaticGrid>(streamK, hardware, problem, launch, tiles).magicShift);
                     break;
                 case CustomArgSemantic::SKItersPerWG:
-                    rv.args.template append<uint32_t>("SKItersPerWG", skItersPerWG);
+                    rv.args.template append<uint32_t>("SKItersPerWG", getStreamKArgsHelper<StreamK::WorkAssignment::StaticGrid>(streamK, hardware, problem, launch, tiles).itersPerWG);
                     break;
                 case CustomArgSemantic::SKGrid:
                     rv.args.template append<uint32_t>("SKGrid", static_cast<uint32_t>(launch.grid));
                     break;
                 case CustomArgSemantic::SKTilesAndSplit:
-                    rv.args.appendCustomType(toString(arg.semantic), skTotalTiles, arg.type);
+                    rv.args.appendCustomType(toString(arg.semantic), getStreamKArgsHelper<StreamK::WorkAssignment::StaticGrid>(streamK, hardware, problem, launch, tiles).skTiles, arg.type);
                     break;
+                // ---- Dynamic StreamK (work queue) ----
+                case CustomArgSemantic::TotalItems:
+                    rv.args.template append<uint32_t>("TotalItems", getStreamKArgsHelper<StreamK::WorkAssignment::DynamicWorkQueue>(streamK, hardware, problem, launch, tiles).totalItems);
+                    break;
+                case CustomArgSemantic::SKTiles:
+                    rv.args.template append<uint32_t>("SKTiles", getStreamKArgsHelper<StreamK::WorkAssignment::DynamicWorkQueue>(streamK, hardware, problem, launch, tiles).tiles);
+                    break;
+                case CustomArgSemantic::SKSplit:
+                    rv.args.template append<uint32_t>("SKSplit", getStreamKArgsHelper<StreamK::WorkAssignment::DynamicWorkQueue>(streamK, hardware, problem, launch, tiles).split);
+                    break;
+                case CustomArgSemantic::SKItersPerWI:
+                    rv.args.template append<uint32_t>("SKItersPerWI", getStreamKArgsHelper<StreamK::WorkAssignment::DynamicWorkQueue>(streamK, hardware, problem, launch, tiles).itersPerWI);
+                    break;
+                // ---- Hybrid StreamK ----
+                case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
+                {
+                    auto const& words          = getStreamKArgsHelper<StreamK::WorkAssignment::Hybrid>(streamK, hardware, problem, launch, tiles);
+                    const auto* dynamicStreamk = std::get_if<StreamK::Dynamic::KernelArguments>(&words);
+                    rv.args.template append<uint32_t>("HybridMagicNumberItersPerTileOrTotalItems", dynamicStreamk ? dynamicStreamk->totalItems : std::get<StreamK::Static::KernelArguments>(words).magicNumber);
+                    break;
+                }
+                case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
+                {
+                    auto const& words          = getStreamKArgsHelper<StreamK::WorkAssignment::Hybrid>(streamK, hardware, problem, launch, tiles);
+                    const auto* dynamicStreamk = std::get_if<StreamK::Dynamic::KernelArguments>(&words);
+                    rv.args.template append<uint32_t>("HybridMagicShiftItersPerTileOrSKTiles", dynamicStreamk ? dynamicStreamk->tiles : std::get<StreamK::Static::KernelArguments>(words).magicShift);
+                    break;
+                }
+                case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
+                {
+                    auto const& words          = getStreamKArgsHelper<StreamK::WorkAssignment::Hybrid>(streamK, hardware, problem, launch, tiles);
+                    const auto* dynamicStreamk = std::get_if<StreamK::Dynamic::KernelArguments>(&words);
+                    rv.args.template append<uint32_t>("HybridSKItersPerWGOrSKSplit", dynamicStreamk ? dynamicStreamk->split : std::get<StreamK::Static::KernelArguments>(words).itersPerWG);
+                    break;
+                }
+                case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
+                {
+                    auto const& words          = getStreamKArgsHelper<StreamK::WorkAssignment::Hybrid>(streamK, hardware, problem, launch, tiles);
+                    const auto* dynamicStreamk = std::get_if<StreamK::Dynamic::KernelArguments>(&words);
+                    rv.args.template append<uint32_t>("HybridSKGridOrSKItersPerWI", dynamicStreamk ? dynamicStreamk->itersPerWI : std::get<StreamK::Static::KernelArguments>(words).grid);
+                    break;
+                }
+                case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
+                {
+                    auto const& words          = getStreamKArgsHelper<StreamK::WorkAssignment::Hybrid>(streamK, hardware, problem, launch, tiles);
+                    const auto* dynamicStreamk = std::get_if<StreamK::Dynamic::KernelArguments>(&words);
+                    rv.args.appendCustomType(toString(arg.semantic), dynamicStreamk ? dynamicStreamk->grid : std::get<StreamK::Static::KernelArguments>(words).skTiles, arg.type);
+                    break;
+                }
 
                 // ---- Packed batch dimension divisors ----
                 // arg.index comes from the kernel's custom.config, so it is untrusted;
@@ -3595,8 +3563,13 @@ namespace TensileLite
                     break;
                 case CustomArgSemantic::FusedA2ASegment:
                 {
+                    if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
+                        throw std::runtime_error(
+                            "[fused-a2a] A2AGemm staging-keep requires a generated kernel");
                     if(problemType.fusedA2A == FusedA2A::A2AGemm)
                         checkA2AGemmBufAligned(inputs.fusedA2APeers, inputs.fusedA2AMyRank);
+                    if(problemType.fusedA2A == FusedA2A::GemmA2A)
+                        checkGemmA2AGsu(gsu);
                     AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
                     appendFusedSegment(
                         rv.args,
@@ -3655,7 +3628,50 @@ namespace TensileLite
                 case CustomArgSemantic::RR_MagicShiftAndSignWgmMainBlock:
                     rv.args.appendCustomType("RR_MagicShiftAndSignWgmMainBlock", wgmKernarg().magicShiftAndSignWgmMainBlock, arg.type);
                     break;
+                // ceil(size / tile) as int64. A 32-bit declaration would truncate.
+                case CustomArgSemantic::RR_NumTilesM:
+                    if(arg.type != CustomArgType::int64)
+                        throw std::runtime_error("RR_NumTilesM needs an int64 kernel argument");
+                    rv.args.appendCustomType("RR_NumTilesM", wgmKernarg().numTilesM, arg.type);
+                    break;
+                case CustomArgSemantic::RR_NumTilesN:
+                    if(arg.type != CustomArgType::int64)
+                        throw std::runtime_error("RR_NumTilesN needs an int64 kernel argument");
+                    rv.args.appendCustomType("RR_NumTilesN", wgmKernarg().numTilesN, arg.type);
+                    break;
 
+                // rocRoller Stream-K. The work decomposition is hoisted into
+                // kernargs; see RocRollerStreamKKernargs.hpp.
+                case CustomArgSemantic::RR_SKNumTilesN:
+                    rv.args.appendCustomType("RR_SKNumTilesN", skKernarg().numTilesN, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumWGs:
+                    rv.args.appendCustomType("RR_SKNumWGs", skKernarg().numWGs, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumSKTiles:
+                    rv.args.appendCustomType("RR_SKNumSKTiles", skKernarg().numSKTiles, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumSKTilesPerWG:
+                    rv.args.appendCustomType("RR_SKNumSKTilesPerWG", skKernarg().numSKTilesPerWG, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumDPTiles:
+                    rv.args.appendCustomType("RR_SKNumDPTiles", skKernarg().numDPTiles, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKNumDPTilesPerWG:
+                    rv.args.appendCustomType("RR_SKNumDPTilesPerWG", skKernarg().numDPTilesPerWG, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicMultipleIters:
+                    rv.args.appendCustomType("RR_SKMagicMultipleIters", skKernarg().magicMultipleIters, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicShiftsIters:
+                    rv.args.appendCustomType("RR_SKMagicShiftsIters", skKernarg().magicShiftsIters, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
+                    rv.args.appendCustomType("RR_SKMagicMultipleNumTilesN", skKernarg().magicMultipleNumTilesN, arg.type);
+                    break;
+                case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
+                    rv.args.appendCustomType("RR_SKMagicShiftsNumTilesN", skKernarg().magicShiftsNumTilesN, arg.type);
+                    break;
                 default:
                     throw std::runtime_error(concatenate("Invalid kernel argument type: ", arg));
             }
@@ -3820,7 +3836,7 @@ namespace TensileLite
             auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
                 = calculateAutoWGM(problems[0], &hardware, 0);
             auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-                = calculateAutoStaggerU(problems[0], &hardware, 0, autoWGM);
+                = calculateGroupedAutoStaggerU(problems, &hardware, autoWGM);
             AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problems[0], &hardware);
 
             if(internalArgsSupport.useUniversalArgs)
@@ -4032,6 +4048,7 @@ namespace TensileLite
         }
         //Pass along code object dependency
         rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
 
         return rv;
     }
@@ -4054,6 +4071,7 @@ namespace TensileLite
         rv.workGroupSize.z = 1;
 
         rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
 
         return rv;
     }
@@ -4177,8 +4195,28 @@ namespace TensileLite
 
         if(!problemType.useScaleAB.empty()) // GSU dep
         {
-            args.template append<void const*>("scaleA", inputs.scaleA);
-            args.template append<void const*>("scaleB", inputs.scaleB);
+            auto scaleA = inputs.scaleA;
+            auto scaleB = inputs.scaleB;
+            if(problemType.useScaleAB == "Scalar")
+            {
+                // Only Half-to-Float8 narrowing consumes the Scalar scale in
+                // the main kernel. Null selects unit scale in conversion;
+                // other conversions still need their original scales here.
+                auto preScaledBeforeNarrowing
+                    = [](rocisa::DataType storage, rocisa::DataType compute) {
+                          return storage == rocisa::DataType::Half
+                                 && (compute == rocisa::DataType::Float8
+                                     || compute == rocisa::DataType::BFloat8
+                                     || compute == rocisa::DataType::Float8_fnuz
+                                     || compute == rocisa::DataType::BFloat8_fnuz);
+                      };
+                if(preScaledBeforeNarrowing(problem.a().dataType(), problem.computeInputTypeA()))
+                    scaleA = nullptr;
+                if(preScaledBeforeNarrowing(problem.b().dataType(), problem.computeInputTypeB()))
+                    scaleB = nullptr;
+            }
+            args.template append<void const*>("scaleA", scaleA);
+            args.template append<void const*>("scaleB", scaleB);
         }
         if(problemType.useScaleCD) // GSU dep
         {
@@ -4414,6 +4452,7 @@ namespace TensileLite
 
         //@TODO determine if this is needed, may not end up in the same code object file
         rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
 
         if(problemType.stochasticRounding)
         {
@@ -4514,7 +4553,7 @@ namespace TensileLite
             }
         }
 
-        if constexpr(std::is_same<KA, KernelArguments>::value)
+        if constexpr(!std::is_same<KA, KernelArgumentsCounter>::value)
         {
             numWorkGroups.y = 1;
             numWorkGroups.z = 1;
@@ -4590,6 +4629,7 @@ namespace TensileLite
             rv.args.append<uint8_t*>("argsPtr", d_args + problems.size() * sizeof(uint32_t));
             rv.args.append<uint32_t>("gemm_count", problems.size());
             rv.codeObjectFile = codeObjectFilename.load();
+            rv.isHelperKernel = true;
         }
 
         return rv;
@@ -4632,6 +4672,7 @@ namespace TensileLite
         rv.args.append<uint8_t*>("argsPtr", d_args + problems.size() * sizeof(uint32_t));
         rv.args.append<uint32_t>("gemm_count", problems.size());
         rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
 
         return rv;
     }
@@ -4857,6 +4898,7 @@ namespace TensileLite
 
         //@TODO determine if this is needed, may not end up in the same code object file
         rv.codeObjectFile = codeObjectFilename.load();
+        rv.isHelperKernel = true;
 
         return rv;
     }
@@ -4966,7 +5008,8 @@ namespace TensileLite
                              bool*                         outFixedGridUsed      = nullptr,
                              bool*                         outTreeBoundsFallback = nullptr,
                              bool*                         outClusterDPGridClamp = nullptr,
-                             size_t*                       outSelectedGrid       = nullptr);
+                             size_t*                       outSelectedGrid       = nullptr,
+                             StreamK::Dynamic::KernelArguments const* dynamicSplit = nullptr);
     }
 
     void ContractionSolution::validatePersistentLoopArgsVersion() const
@@ -5035,6 +5078,15 @@ namespace TensileLite
             case CustomArgSemantic::SKItersPerWG:
             case CustomArgSemantic::SKGrid:
             case CustomArgSemantic::SKTilesAndSplit:
+            case CustomArgSemantic::TotalItems:
+            case CustomArgSemantic::SKTiles:
+            case CustomArgSemantic::SKSplit:
+            case CustomArgSemantic::SKItersPerWI:
+            case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
+            case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
+            case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
+            case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
+            case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
             case CustomArgSemantic::AddressWorkspace:
             case CustomArgSemantic::AddressFlags:
             case CustomArgSemantic::AddressSynchronizer:
@@ -5102,6 +5154,9 @@ namespace TensileLite
                                    ContractionSolution::Inputs const&  inputs,
                                    Hardware const&                     hardware) const
     {
+        if(problemType.fusedA2A != problem.fusedA2A())
+            throw std::runtime_error("[fused-a2a] solution is " + ToString(problemType.fusedA2A)
+                                     + ", problem is " + ToString(problem.fusedA2A()));
         calculateAutoGSU(problem, &hardware);
         if(Debug::Instance().printWinningKernelName())
             std::cout << "Running kernel: " << this->KernelName()
@@ -5263,9 +5318,7 @@ namespace TensileLite
             // resolveStreamKSettings() produces what solve() launches: it runs
             // the same reduction selection, the same getPersistentGridImpl() call and
             // the same workspace-insufficient DP fallback requiredWorkspaceSize()
-            // reports on, and additionally applies StreamK::reconcileReduction()
-            // (see the note there for the SK4 / SK5-dynamic caveat, where query
-            // and launch can still differ).
+            // reports on, and additionally applies StreamK::reconcileReduction().
             launch = resolveStreamKSettings(
                 problem, hardware, sizeMapping.hasHybridAssignment() ? &effectiveDynamic : nullptr);
 
@@ -5796,19 +5849,21 @@ namespace TensileLite
                 const bool effectiveDynamic = (sizeMapping.hasHybridAssignment())
                                                   ? streamK5EffectiveDynamic(problem, hardware)
                                                   : false;
-                // getSKReduction() decides here for every StreamK mode, unlike
-                // resolveStreamKSettings() / computeStreamKDecisions(), which pin
-                // SK4 and SK5-dynamic to tree, so this query can report the
-                // parallel size while the launch runs tree. That cannot overrun
-                // the caller's buffer: the launch reserves partial tiles only
-                // when they fit the workspace it is given and otherwise falls
-                // back to DP, so an under-report costs the partial-tile path,
-                // not memory safety. Absent a fixed grid (persistentFixedGrid == 0) the
-                // reconcile below erases the divergence for these modes anyway --
-                // they take the work-item branch of getPersistentGridImpl(), which
-                // ignores the strategy and yields skGrid <= tiles, so splitk < 2
-                // demotes the query to tree too. Under persistentFixedGrid the grid is
-                // the user's and the divergence can persist.
+                // The dynamic path reserves one partial tile per part of a split
+                // tile and none for whole tiles (see streamKDynamicSizesPartials()).
+                if(streamKDynamicSizesPartials(effectiveDynamic))
+                {
+                    const StreamK::Dynamic::KernelArguments dyn
+                        = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
+                    return size + partialTileSize(dyn.partialSlots());
+                }
+                // Only handwritten dynamic kernels get here. getSKReduction()
+                // decides here, while resolveStreamKSettings() /
+                // computeStreamKDecisions() pin dynamic launches to tree, so the
+                // query can report the parallel size while the launch runs tree.
+                // That cannot overrun the caller's buffer: the launch reserves
+                // partial tiles only when they fit the workspace it is given and
+                // otherwise falls back to DP.
                 auto   reductionStrat = getSKReduction(problem, hardware);
                 size_t skGrid = getPersistentGridImpl(*this,
                                               problem,
@@ -5838,7 +5893,9 @@ namespace TensileLite
                         size += idealWorkspace;
                 }
                 else if(StreamK::straddlesTiles(itersPerTile, skGrid, tiles) && !streamKDP
-                        && !forceDPOnly)
+                        && !forceDPOnly
+                        && !streamKUniformOrderDataParallel(
+                            problem, hardware, tiles, skGrid, &effectiveDynamic))
                 {
                     // The workspace holds the partial tiles only. The per-XCD
                     // work-queue counters live at the base of the flag buffer
@@ -5850,6 +5907,16 @@ namespace TensileLite
                         size += idealWorkspace;
                 }
             }
+        }
+        else if(workspaceType == CustomWorkspaceType::RocRollerStreamK)
+        {
+            // One partial tile per workgroup, reserved unconditionally: unlike
+            // Tensile's Stream-K, rocRoller emits partials whenever tiles >=
+            // grid, so there is no `tiles % grid` exemption to test. The grid
+            // comes from the same helper the launch uses.
+            size += sizeMapping.macroTile.x * sizeMapping.macroTile.y
+                    * sizeMapping.workspaceSizePerElemC
+                    * rocRollerStreamKGrid(problem, hardware);
         }
         else if(workspaceType == CustomWorkspaceType::SplitK)
         {
@@ -6256,6 +6323,63 @@ namespace TensileLite
         return !customKernel.name.empty() && !customKernel.generated;
     }
 
+    bool ContractionSolution::streamKUniformOrderDataParallel(Problem const&  problem,
+                                                              Hardware const& hardware,
+                                                              size_t          tiles,
+                                                              size_t          grid,
+                                                              bool const* effectiveDynamicHint) const
+    {
+        // Cheap arithmetic first, so most launches never resolve the sub-mode.
+        if(!StreamK::Static::uniformOrderDataParallel(
+               problem.getParams().uniformSummationOrder() != 0, tiles, grid))
+            return false;
+        // Only the generated static two-tile kernel is known to run skTiles = 0 as
+        // a whole-tile loop; atomic fixup is refused under uniform summation order
+        // anyway.
+        if(!sizeMapping.isStreamK() || sizeMapping.streamKAtomic != 0
+           || usesStreamKSpatialCluster() || handwrittenCustomKernel())
+            return false;
+        if(sizeMapping.hasStaticAssignment())
+            return true;
+        if(!sizeMapping.hasHybridAssignment())
+            return false;
+        const bool effectiveDynamic = effectiveDynamicHint != nullptr
+                                          ? *effectiveDynamicHint
+                                          : streamK5EffectiveDynamic(problem, hardware);
+        return !effectiveDynamic;
+    }
+
+    bool ContractionSolution::usesRocRollerStreamK() const
+    {
+        if(!handwrittenCustomKernel())
+            return false;
+        if(customKernel.grid.x == CustomGridSize::RocRollerStreamKGrid
+           || customKernel.grid.y == CustomGridSize::RocRollerStreamKGrid
+           || customKernel.grid.z == CustomGridSize::RocRollerStreamKGrid
+           || customKernel.workspaceType == CustomWorkspaceType::RocRollerStreamK)
+            return true;
+        for(auto const& arg : customKernel.args)
+        {
+            switch(arg.semantic)
+            {
+            case CustomArgSemantic::RR_SKNumTilesN:
+            case CustomArgSemantic::RR_SKNumWGs:
+            case CustomArgSemantic::RR_SKNumSKTiles:
+            case CustomArgSemantic::RR_SKNumSKTilesPerWG:
+            case CustomArgSemantic::RR_SKNumDPTiles:
+            case CustomArgSemantic::RR_SKNumDPTilesPerWG:
+            case CustomArgSemantic::RR_SKMagicMultipleIters:
+            case CustomArgSemantic::RR_SKMagicShiftsIters:
+            case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
+            case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
+                return true;
+            default:
+                break;
+            }
+        }
+        return false;
+    }
+
     StreamKSettings ContractionSolution::resolveClusteredStreamKSettings(
         Problem const& problem, Hardware const& hardware) const
     {
@@ -6268,8 +6392,8 @@ namespace TensileLite
 
         StreamKSettings launch;
         launch.tileProcessingStrategy = TileProcessingStrategy::StreamK;
-        launch.workAssignment = WorkAssignment::StaticGrid;
-        launch.effectiveWorkAssignment = WorkAssignment::StaticGrid;
+        launch.workAssignment = StreamK::WorkAssignment::StaticGrid;
+        launch.effectiveWorkAssignment = StreamK::WorkAssignment::StaticGrid;
         launch.argsVersion = 2;
         launch.reduction = getSKReduction(problem, hardware);
         launch.smCountTarget = problem.getParams().smCountTarget();
@@ -6499,15 +6623,13 @@ namespace TensileLite
         sk.tileProcessingStrategy = TileProcessingStrategy::StreamK;
         sk.workAssignment = sizeMapping.workAssignment;
         sk.effectiveWorkAssignment = sizeMapping.hasDynamicAssignment() || effectiveDynamic
-                                        ? WorkAssignment::DynamicWorkQueue : WorkAssignment::StaticGrid;
+                                        ? StreamK::WorkAssignment::DynamicWorkQueue : StreamK::WorkAssignment::StaticGrid;
         sk.totalTiles = tiles;
         sk.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
 
-        // Pinning SK4 and SK5-resolved-dynamic to tree is a launch-site rule:
-        // requiredWorkspaceSize() always asks getSKReduction() and has no such
-        // special case, so a dynamic-queue launch can be sized for parallel and
-        // then run tree -- see the note there on why that is not a memory-safety
-        // problem.
+        // Pinning dynamic launches to tree is a launch-site rule: for handwritten
+        // dynamic kernels requiredWorkspaceSize() asks getSKReduction(), so the
+        // query can size parallel while the launch runs tree -- see the note there.
         if(sizeMapping.hasDynamicAssignment())
             sk.reduction = origami::reduction_t::tree;
         else if(sizeMapping.hasHybridAssignment())
@@ -6516,26 +6638,42 @@ namespace TensileLite
         else
             sk.reduction = getSKReduction(problem, hardware);
         sk.smCountTarget             = problem.getParams().smCountTarget();
+        if(StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic))
+            sk.dynamicSplit = streamKDynamicDecomposition(problem, hardware, tiles);
         sk.grid = getPersistentGridImpl(*this,
                                 problem,
                                 hardware,
                                 tiles,
                                 sk.reduction,
                                 sizeMapping.hasHybridAssignment() ? &effectiveDynamic : nullptr,
-                                nullptr, nullptr, &sk.clusterGridClamp, &sk.selectedGrid);
+                                nullptr, nullptr, &sk.clusterGridClamp, &sk.selectedGrid,
+                                sk.dynamicSplit ? &*sk.dynamicSplit : nullptr);
         // Same reconciliation, same helper, same triple as
         // requiredWorkspaceSize(). Must run before the workspace-fit fallback
         // below so that fallback sees the reduction the launch will use.
         sk.reduction = StreamK::reconcileReduction(sk.reduction, sk.grid, tiles);
 
+        // The dynamic path reserves one partial tile per part of a split tile and
+        // none for whole tiles, so it never falls back to grid = tiles (see
+        // streamKDynamicSizesPartials()).
+        if(streamKDynamicSizesPartials(effectiveDynamic))
+        {
+            sk.workspaceBytes = partialTileSize(sk.dynamicSplit->partialSlots());
+            return sk;
+        }
+
         const bool streamKDP   = Debug::Instance().useStreamKDataParrallel();
         const bool forceDPOnly = sizeMapping.isPersistentDataParallel();
+        // An all-data-parallel uniform-summation-order launch has no partial
+        // tiles, so it neither reserves partials nor falls back to grid = tiles.
+        const bool uniformOrderDP = streamKUniformOrderDataParallel(
+            problem, hardware, tiles, sk.grid, &effectiveDynamic);
         const size_t itersPerTile
             = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
         if(sk.grid > 0
            && (sk.reduction == origami::reduction_t::parallel
                || (StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP
-                   && !forceDPOnly)))
+                   && !forceDPOnly && !uniformOrderDP)))
         {
             // The workspace holds the partial tiles only. The per-XCD work-queue
             // counters live at the base of the flag buffer (AddressFlags), not
@@ -6563,7 +6701,8 @@ namespace TensileLite
         {
             if(sk.reduction == origami::reduction_t::parallel && tiles > 0)
                 sk.workspaceBytes = requiredWorkspaceSizeGsu(problem, hardware, sk.grid / tiles);
-            else if(StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP)
+            else if(StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP
+                    && !uniformOrderDP)
                 sk.workspaceBytes = partialTileSize(sk.grid);
         }
         return sk;
@@ -6629,6 +6768,27 @@ namespace TensileLite
             tally.tokens[tally.distinct] = token;
             tally.counts[tally.distinct] = 1;
             ++tally.distinct;
+        }
+
+        // HIPBLASLT_USO_BYPASS_REFUSALS: names each bypassed refusal once per kernel and clause.
+        // token may be null (an untagged refusal).
+        void reportBypassedUniformSummationOrderRefusal(std::string const& kernel,
+                                                        char const*        token,
+                                                        std::string_view   where)
+        {
+            const std::string_view tag = token != nullptr ? token : "Untagged";
+            std::string            key;
+            key.append(where).append(1, '|').append(tag).append(1, '|').append(kernel);
+
+            static std::mutex            mutex;
+            static std::set<std::string> reported;
+            std::lock_guard<std::mutex>  lock(mutex);
+            if(!reported.insert(std::move(key)).second)
+                return;
+            std::cerr << "hipBLASLt warning: HIPBLASLT_USO_BYPASS_REFUSALS bypassed the "
+                         "uniform summation order "
+                      << where << " refusal " << tag << " for kernel " << kernel
+                      << " (the first refusal found; later checks were not evaluated)" << std::endl;
         }
 
         // Statically-knowable reasons a StreamK launch cannot be shown
@@ -6814,11 +6974,20 @@ namespace TensileLite
         const std::string obstacle      = uniformSummationOrderLaunchObstacle(
             problem, hardware, launch, resolvedGA, gsu, nullptr, false, &obstacleToken);
 
+        // A refusal HIPBLASLT_USO_BYPASS_REFUSALS bypasses is tallied as admitted.
+        const bool bypassed
+            = !obstacle.empty() && Debug::Instance().bypassUniformSummationOrderRefusals();
         if(Debug::Instance().printNoSolutionUniformSummationOrder())
         {
             ++uniformSummationOrderTally().examined;
-            if(!obstacle.empty())
+            if(!obstacle.empty() && !bypassed)
                 uniformSummationOrderTallyRecord(obstacleToken);
+        }
+
+        if(bypassed)
+        {
+            reportBypassedUniformSummationOrderRefusal(kernelName, obstacleToken, "selection");
+            return true;
         }
 
         return obstacle.empty();
@@ -6894,10 +7063,42 @@ namespace TensileLite
             return detail;
         };
 
-        if(handwrittenCustomKernel() && !customKernel.uniformSummationOrder)
+        // rocRoller Stream-K is not USO compliant when its grid splits output
+        // tiles. A data-parallel rocRoller kernel declares uniformSummationOrder.
+        if(usesRocRollerStreamK())
+        {
+            uint32_t grid = 0;
+            try
+            {
+                grid = rocRollerStreamKGrid(problem, hardware);
+            }
+            catch(RocRollerStreamKBatchError const&)
+            {
+                return refuse("RocRollerStreamKBatch",
+                              "rocRoller Stream-K launches a single batch");
+            }
+            catch(std::runtime_error const&)
+            {
+                return refuse("RocRollerStreamKGrid",
+                              "rocRoller Stream-K grid is not available");
+            }
+            const bool uneven = problem.problemSizes().size() >= 3
+                                && rocRollerStreamKSplitsTilesUnevenly(
+                                    static_cast<int64_t>(problem.problemSizes()[0]),
+                                    static_cast<int64_t>(problem.problemSizes()[1]),
+                                    static_cast<uint32_t>(customKernel.macrotile.x),
+                                    static_cast<uint32_t>(customKernel.macrotile.y),
+                                    grid);
+            if(uneven)
+                return refuse("RocRollerStreamKSplit",
+                              "rocRoller Stream-K splits output tiles unevenly");
+        }
+        else if(handwrittenCustomKernel() && !customKernel.uniformSummationOrder)
+        {
             return refuse("CustomKernel",
                           "custom kernel " + customKernel.name
                               + " is not supported under uniform summation order");
+        }
 
         if(sizeMapping.isStreamK())
         {
@@ -6971,7 +7172,9 @@ namespace TensileLite
                               itersPerTile,
                               launch.grid,
                               pAMDGPU != nullptr ? pAMDGPU->skFullTiles : 1,
-                              sizeMapping.isPersistentDataParallel(),
+                              sizeMapping.isPersistentDataParallel()
+                                  || streamKUniformOrderDataParallel(
+                                      problem, hardware, tiles, launch.grid, &effectiveDynamic),
                               skKGranularity());
 
                     // Capability AND the mode bit: the packer only sets
@@ -7010,18 +7213,17 @@ namespace TensileLite
                     return refuse("SynchronizerNull",
                                   "the StreamK Synchronizer/Flags pointer is null");
 
-                // The dynamic-queue variants are row-uniform only while every output
-                // tile stays data-parallel, i.e. the packed SKTiles is 0.
+                // The dynamic-queue variants are row-uniform while every output
+                // tile stays whole (SKTiles 0) or every tile splits alike.
                 if(sizeMapping.hasDynamicAssignment() || effectiveDynamic)
                 {
-                    AMDGPU const*  pAMDGPU       = dynamic_cast<AMDGPU const*>(&hardware);
-                    const int      overrideTiles = pAMDGPU != nullptr ? pAMDGPU->skTiles : -1;
-                    const uint32_t skTiles
-                        = overrideTiles > -1 ? static_cast<uint32_t>(overrideTiles) : 0u;
-                    if(skTiles != 0)
+                    const StreamK::Dynamic::KernelArguments dyn
+                        = launchDynamicSplit(*this, launch, problem, hardware);
+                    if(!StreamK::Dynamic::isRowUniform(dyn, tiles))
                         return refuse("DynamicQueueSKTiles",
                                       "the dynamic-queue StreamK path is packing SKTiles="
-                                          + std::to_string(skTiles) + " rather than 0");
+                                          + std::to_string(dyn.tiles) + " of "
+                                          + std::to_string(tiles) + " tiles");
                 }
             }
             else
@@ -7048,14 +7250,14 @@ namespace TensileLite
                               + " with GSU=" + std::to_string(gsu) + " is not row-uniform");
 
         // Recomputes exactly what generateSingleCall() packs. The clamp in
-        // calculateAutoStaggerU() permits nonzero staggering only with mapping
-        // 1 and the required kernel capabilities. Check the resolved result too.
+        // calculateAutoStaggerU() forces StaggerU off under uniform summation
+        // order. Check the resolved result too.
         const int32_t autoWGM = std::get<0>(calculateAutoWGM(problem, &hardware, launch.grid));
         const auto   resolvedStaggerUParams
             = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
         const size_t resolvedStaggerUMapping = std::get<0>(resolvedStaggerUParams);
         const size_t resolvedStaggerU        = std::get<1>(resolvedStaggerUParams);
-        if(resolvedStaggerU != 0 && resolvedStaggerUMapping != 1)
+        if(resolvedStaggerU != 0)
             return refuse("ResolvedStaggerU",
                           "the resolved StaggerU is " + std::to_string(resolvedStaggerU)
                               + " with mapping " + std::to_string(resolvedStaggerUMapping));
@@ -7097,12 +7299,20 @@ namespace TensileLite
         if(problem.getParams().uniformSummationOrder() == 0)
             return;
 
-        // Dynamic work queue currently processes full tiles only
-        if(launch.effectiveWorkAssignment == WorkAssignment::DynamicWorkQueue)
+        char const*       obstacleToken = nullptr;
+        const std::string reason        = uniformSummationOrderLaunchObstacle(problem,
+                                                                       hardware,
+                                                                       launch,
+                                                                       resolvedGlobalAccumulation,
+                                                                       gsu,
+                                                                       synchronizer,
+                                                                       true,
+                                                                       &obstacleToken);
+        if(!reason.empty() && Debug::Instance().bypassUniformSummationOrderRefusals())
+        {
+            reportBypassedUniformSummationOrderRefusal(kernelName, obstacleToken, "launch");
             return;
-
-        const std::string reason = uniformSummationOrderLaunchObstacle(
-            problem, hardware, launch, resolvedGlobalAccumulation, gsu, synchronizer, true);
+        }
         if(!reason.empty())
         {
             throw UniformSummationOrderError(
@@ -7113,6 +7323,135 @@ namespace TensileLite
 
     namespace
     {
+        // The grid static StreamK selects for reductionStrat: a fixed grid, the
+        // persistentDynamicGrid algorithm (origami select_grid_size, whose own
+        // workspace check returns tiles), or the CU-count settings. Static
+        // StreamK adjusts it further per launch (getPersistentGridImpl(),
+        // resolveStreamKSettings()); the dynamic split derives its parts from it
+        // (ContractionSolution::streamKDynamicDecomposition()).
+        size_t selectStaticGrid(ContractionSolution const&    self,
+                                ContractionProblemGemm const& problem,
+                                Hardware const&               hardware,
+                                origami::reduction_t          reductionStrat,
+                                bool*                         outFixedGridUsed)
+        {
+            AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
+
+            assert(pAMDGPU != nullptr && pAMDGPU->computeUnitCount != 0);
+            size_t cuCount = pAMDGPU->computeUnitCount;
+
+            // User-specified grid size for persistent execution.
+            if(pAMDGPU->persistentFixedGrid > 0)
+            {
+                if(outFixedGridUsed)
+                    *outFixedGridUsed = true;
+                return pAMDGPU->persistentFixedGrid;
+            }
+            else if(pAMDGPU->persistentDynamicGrid > 0)
+            {
+                size_t z = 1;
+                for(size_t i = 0; i < problem.boundIndices().size(); ++i)
+                {
+                    z *= problem.boundSize(i);
+                }
+                size_t x     = 1;
+                size_t y     = 1;
+                size_t batch = 1;
+                for(size_t i = 0; i < problem.freeIndicesA().size(); i++)
+                {
+                    x *= problem.freeSizeA(i);
+                }
+                for(size_t i = 0; i < problem.freeIndicesB().size(); i++)
+                {
+                    y *= problem.freeSizeB(i);
+                }
+                for(size_t i = 0; i < problem.batchIndices().size(); ++i)
+                {
+                    batch *= problem.batchSize(i);
+                }
+                hip::HipAMDGPU const* hipAMDGPU
+                    = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
+
+                // Fold both CU budgets into origami_problem.num_cus (the single
+                // source of truth select_grid_size derives its budget from).
+                // smCountTarget and persistentMaxCUs each use 0 to mean "no cap"; take the
+                // tighter (minimum) positive cap so the analytical path honors both.
+                auto   smt       = problem.getParams().smCountTarget(); // int, 0 = no cap
+                auto   maxCUs       = pAMDGPU->persistentMaxCUs;                   // int, 0 = no cap
+                size_t budget    = 0;                                  // 0 = use all CUs
+                if(smt > 0)
+                    budget = static_cast<size_t>(smt);
+                if(maxCUs > 0)
+                    budget = (budget == 0) ? static_cast<size_t>(maxCUs)
+                                           : std::min(budget, static_cast<size_t>(maxCUs));
+
+                origami::problem_t origami_problem = {
+                    .size        = {x, y, z},
+                    .batch       = batch,
+                    // CU budget hint; 0 = use all CUs.
+                    .num_cus     = budget,
+                    .a_transpose = problem.transA() ? origami::transpose_t::T
+                                                    : origami::transpose_t::N,
+                    .b_transpose = problem.transB() ? origami::transpose_t::T
+                                                    : origami::transpose_t::N,
+                    .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
+                    .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
+                    .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
+                };
+                if(Debug::Instance().printPropertyEvaluation() && self.sizeMapping.CUOccupancy <= 0)
+                {
+                    std::cerr << "TensileLite::DEBUG: sizeMapping.CUOccupancy="
+                              << self.sizeMapping.CUOccupancy
+                              << " (<=0) for kernel '" << self.kernelName
+                              << "'; clamping to 1 for origami grid selection.\n";
+                }
+                // The config Origami ranked this kernel with, and the launch's own workspace
+                // and reduction.
+                origami::config_t origami_config = makeOrigamiConfig(self);
+                // The spatial-cluster schedule re-cuts this grid and checks its own
+                // (unpadded) workspace requirement, so the per-WG tile check must not
+                // turn the exact size it reports into a whole-tile grid.
+                origami_config.workspace_size = self.usesStreamKSpatialCluster()
+                                                    ? std::numeric_limits<size_t>::max()
+                                                    : problem.workspaceSize();
+                origami_config.workspace_size_per_elem_c
+                    = self.sizeMapping.isPersistentDataParallel()
+                          ? static_cast<size_t>(
+                                DataTypeInfo::Get(self.problemType.computeType).elementSize)
+                          : self.sizeMapping.workspaceSizePerElemC;
+                // The existing grid predictor was calibrated with this model
+                // for whole-tile launches. This adapter preserves its grid policy;
+                // the DataParallel launch itself has no reduction strategy.
+                origami_config.reduction_strategy = self.sizeMapping.isPersistentDataParallel()
+                                                        ? origami::reduction_t::tree
+                                                        : reductionStrat;
+
+                TENSILE_ASSERT_EXC(hipAMDGPU->analyticalHardware != nullptr);
+
+                return origami::streamk::select_grid_size(
+                    origami_problem,
+                    *(hipAMDGPU->analyticalHardware),
+                    origami_config,
+                    static_cast<origami::grid_selection_t>(pAMDGPU->persistentDynamicGrid));
+            }
+            // Limit the CUs persistent execution uses to the hardware or specified maximum,
+            // whichever is minimum.
+            else if(pAMDGPU->persistentMaxCUs > 0)
+            {
+                return std::min(cuCount, static_cast<size_t>(pAMDGPU->persistentMaxCUs));
+            }
+
+            // Multiply the cuCount with a constant factor (c), and launch
+            // c * cuCount number of persistent workgroups.
+            else if(pAMDGPU->persistentGridMultiplier > 1)
+            {
+                return cuCount * pAMDGPU->persistentGridMultiplier;
+            }
+
+            // If no option is specified, launch exactly cuCount worth of workgroups.
+            return cuCount;
+        }
+
         size_t getPersistentGridImpl(ContractionSolution const& self,
                              ContractionProblemGemm const& problem,
                              Hardware const&               hardware,
@@ -7122,7 +7461,8 @@ namespace TensileLite
                              bool*                         outFixedGridUsed,
                              bool*                         outTreeBoundsFallback,
                              bool*                         outClusterDPGridClamp,
-                             size_t*                       outSelectedGrid)
+                             size_t*                       outSelectedGrid,
+                             StreamK::Dynamic::KernelArguments const* dynamicSplit)
         {
             if(outFixedGridUsed)
                 *outFixedGridUsed = false;
@@ -7154,150 +7494,33 @@ namespace TensileLite
                 return sk5DynamicValue;
             };
 
-            size_t     grid    = tiles; // Fallback
-
-            // If K==0, run kernel as DP with Alpha=0 to skip main loop and apply beta*c
-            size_t z = 1;
-            for(size_t i = 0; i < problem.boundIndices().size(); ++i)
-            {
-                z *= problem.boundSize(i);
-            }
-            if(z == 0)
-                grid = tiles;
+            // The dynamic decomposition, from the caller when it has one, else
+            // computed at most once.
+            std::optional<StreamK::Dynamic::KernelArguments> dynamicSplitValue;
+            auto dynamicDecomposition = [&]() -> StreamK::Dynamic::KernelArguments const& {
+                if(dynamicSplit != nullptr)
+                    return *dynamicSplit;
+                if(!dynamicSplitValue)
+                    dynamicSplitValue = self.streamKDynamicDecomposition(problem, hardware, tiles);
+                return *dynamicSplitValue;
+            };
 
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
 
             assert(pAMDGPU != nullptr && pAMDGPU->computeUnitCount != 0);
             size_t cuCount = pAMDGPU->computeUnitCount;
 
-            // User-specified grid size for persistent execution.
-            if(pAMDGPU->persistentFixedGrid > 0)
+            size_t grid = 0;
+            if(pAMDGPU->persistentFixedGrid == 0 && pAMDGPU->persistentDynamicGrid > 0
+               && (self.sizeMapping.hasDynamicAssignment() || sk5DynamicSubMode()))
             {
-                grid = pAMDGPU->persistentFixedGrid;
-                if(outFixedGridUsed)
-                    *outFixedGridUsed = true;
+                // Use all CUs (up to StreamK::Dynamic::MaxOccupancy workgroups
+                // each), capped by the work items.
+                grid = dynamicDecomposition().grid;
             }
-            else if(pAMDGPU->persistentDynamicGrid > 0)
-            {
-                if(self.sizeMapping.hasDynamicAssignment() || sk5DynamicSubMode())
-                {
-                    // Limit workgroups per CU to 3
-                    // TODO Verify this limit is best
-                    const size_t occupancy
-                        = std::max(self.sizeMapping.CUOccupancy, static_cast<int>(1));
-                    auto kernelOccupancy = std::min(occupancy, size_t{3});
-                    auto maxGrid         = cuCount * kernelOccupancy;
-                    if(pAMDGPU->persistentMaxCUs > 0)
-                    {
-                        maxGrid = std::min(maxGrid, static_cast<size_t>(pAMDGPU->persistentMaxCUs));
-                    }
-                    // TODO Calculate total work items when dynamic queue works with stream-k
-                    // For now, all work items are full tiles
-                    auto workItems = tiles;
-                    // Select grid to use all CUs, unless number of work items is less
-                    grid = std::min(workItems, maxGrid);
-                }
-                else
-                {
-                    size_t x     = 1;
-                    size_t y     = 1;
-                    size_t batch = 1;
-                    for(size_t i = 0; i < problem.freeIndicesA().size(); i++)
-                    {
-                        x *= problem.freeSizeA(i);
-                    }
-                    for(size_t i = 0; i < problem.freeIndicesB().size(); i++)
-                    {
-                        y *= problem.freeSizeB(i);
-                    }
-                    for(size_t i = 0; i < problem.batchIndices().size(); ++i)
-                    {
-                        batch *= problem.batchSize(i);
-                    }
-                    hip::HipAMDGPU const* hipAMDGPU
-                        = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
-
-                    // Fold both CU budgets into origami_problem.num_cus (the single
-                    // source of truth select_grid_size derives its budget from).
-                    // smCountTarget and persistentMaxCUs each use 0 to mean "no cap"; take the
-                    // tighter (minimum) positive cap so the analytical path honors both.
-                    auto   smt       = problem.getParams().smCountTarget(); // int, 0 = no cap
-                    auto   maxCUs       = pAMDGPU->persistentMaxCUs;                   // int, 0 = no cap
-                    size_t budget    = 0;                                  // 0 = use all CUs
-                    if(smt > 0)
-                        budget = static_cast<size_t>(smt);
-                    if(maxCUs > 0)
-                        budget = (budget == 0) ? static_cast<size_t>(maxCUs)
-                                               : std::min(budget, static_cast<size_t>(maxCUs));
-
-                    origami::problem_t origami_problem = {
-                        .size        = {x, y, z},
-                        .batch       = batch,
-                        // CU budget hint; 0 = use all CUs.
-                        .num_cus     = budget,
-                        .a_transpose = problem.transA() ? origami::transpose_t::T
-                                                        : origami::transpose_t::N,
-                        .b_transpose = problem.transB() ? origami::transpose_t::T
-                                                        : origami::transpose_t::N,
-                        .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
-                        .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
-                        .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
-                    };
-                    if(Debug::Instance().printPropertyEvaluation() && self.sizeMapping.CUOccupancy <= 0)
-                    {
-                        std::cerr << "TensileLite::DEBUG: sizeMapping.CUOccupancy="
-                                  << self.sizeMapping.CUOccupancy
-                                  << " (<=0) for kernel '" << self.kernelName
-                                  << "'; clamping to 1 for origami grid selection.\n";
-                    }
-                    // The config Origami ranked this kernel with, and the launch's own workspace
-                    // and reduction.
-                    origami::config_t origami_config = makeOrigamiConfig(self);
-                    // The spatial-cluster schedule re-cuts this grid and checks its own
-                    // (unpadded) workspace requirement, so the per-WG tile check must not
-                    // turn the exact size it reports into a whole-tile grid.
-                    origami_config.workspace_size = self.usesStreamKSpatialCluster()
-                                                        ? std::numeric_limits<size_t>::max()
-                                                        : problem.workspaceSize();
-                    origami_config.workspace_size_per_elem_c
-                        = self.sizeMapping.isPersistentDataParallel()
-                              ? static_cast<size_t>(
-                                    DataTypeInfo::Get(self.problemType.computeType).elementSize)
-                              : self.sizeMapping.workspaceSizePerElemC;
-                    // The existing grid predictor was calibrated with this model
-                    // for whole-tile launches. This adapter preserves its grid policy;
-                    // the DataParallel launch itself has no reduction strategy.
-                    origami_config.reduction_strategy = self.sizeMapping.isPersistentDataParallel()
-                                                            ? origami::reduction_t::tree
-                                                            : reductionStrat;
-
-                    TENSILE_ASSERT_EXC(hipAMDGPU->analyticalHardware != nullptr);
-
-                    grid = origami::streamk::select_grid_size(
-                        origami_problem,
-                        *(hipAMDGPU->analyticalHardware),
-                        origami_config,
-                        static_cast<origami::grid_selection_t>(pAMDGPU->persistentDynamicGrid));
-                }
-            }
-            // Limit the CUs persistent execution uses to the hardware or specified maximum,
-            // whichever is minimum.
-            else if(pAMDGPU->persistentMaxCUs > 0)
-            {
-                grid = std::min(cuCount, static_cast<size_t>(pAMDGPU->persistentMaxCUs));
-            }
-
-            // Multiply the cuCount with a constant factor (c), and launch
-            // c * cuCount number of persistent workgroups.
-            else if(pAMDGPU->persistentGridMultiplier > 1)
-            {
-                grid = cuCount * pAMDGPU->persistentGridMultiplier;
-            }
-
-            // If no option is specified, launch exactly cuCount worth of workgroups.
             else
             {
-                grid = cuCount;
+                grid = selectStaticGrid(self, problem, hardware, reductionStrat, outFixedGridUsed);
             }
 
             if(self.usesStreamKSpatialCluster())
@@ -7318,13 +7541,8 @@ namespace TensileLite
                         throw std::runtime_error(
                             "DataParallel cluster padded tile count exceeds the 32-bit scheduling limit");
                     size_t clusters = std::max(grid / geometry.clusterSize, size_t{1});
-                    // PrefetchAcrossPersistent issues the next tile's multicast loads
-                    // while partners may still read LDS, so it keeps one block per cluster.
-                    if(self.sizeMapping.prefetchAcrossPersistent)
-                    {
-                        clusters = blocks;
-                        if(outClusterDPGridClamp) *outClusterDPGridClamp = true;
-                    }
+                    // PAP releases the next tile's LDS bank across the cluster
+                    // before prefetching, so it uses the same persistent grid.
                     grid = checkedMultiply(std::max(std::min(clusters, blocks), size_t{1}),
                                            geometry.clusterSize);
                 }
@@ -7382,9 +7600,13 @@ namespace TensileLite
 
             // Under uniform-summation-order + static two-tile packing, snap the chain output
             // g0 onto an admissible uniform grid. F-star is never-upward
-            // (g0 > tiles). When g0 < tiles, snap up to tiles (all-full): mixed
-            // GridDividesTiles (tiles % g0 == 0) is two-tile DP+SK that gfx950
-            // does not store (workspace skipped, SK D rows stay poison). Must
+            // (g0 > tiles). When g0 < tiles, keep g0 and run all data-parallel
+            // (skTiles = 0, see streamKUniformOrderDataParallel) so workgroups
+            // still loop over several whole tiles. The mixed two-tile DP+SK split
+            // is not an option there: ragged grids are not row-uniform, and
+            // GridDividesTiles (tiles % g0 == 0) is a split gfx950 does not store
+            // (workspace skipped, SK D rows stay poison). Kernels that cannot
+            // take that path snap up to tiles (all-full) as before. Must
             // run before the magic-division guard below so that guard still
             // validates the final grid (a snap after it can emit out-of-range
             // itersPerWG). Same ABI predicate as checkUniformSummationOrder.
@@ -7469,7 +7691,9 @@ namespace TensileLite
                         }
                         grid = tiles * FStar;
                     }
-                    else if(g0 < tiles)
+                    else if(g0 < tiles
+                            && !self.streamKUniformOrderDataParallel(
+                                problem, hardware, tiles, g0, &effectiveDynamic))
                     {
                         grid = tiles;
                     }
@@ -7488,12 +7712,7 @@ namespace TensileLite
             // before outSelectedGrid.
             if(grid > 0 && StreamK::Dynamic::usesQueue(self.sizeMapping, sk5DynamicSubMode()))
             {
-                const size_t totalItems = StreamK::Dynamic::items(hardware,
-                                                             tiles,
-                                                             problem.getItersPerTile(
-                                                                 self.sizeMapping),
-                                                             self.skKGranularity())
-                                              .totalItems;
+                const size_t totalItems = dynamicDecomposition().totalItems;
                 const size_t minGrid = std::min(totalItems, StreamK::Dynamic::bakedQueueCount(hardware));
                 if(grid < minGrid)
                 {
@@ -7526,23 +7745,18 @@ namespace TensileLite
                 *outSelectedGrid = grid;
 
             // Tree-fixup uses scalarUInt24DivideAndRemainder (dividend < 2^24, divisor < 2^16).
-            // If we exceed those bounds, fall back to DP.
+            // If we exceed those bounds, fall back to DP. The dynamic split
+            // checks the same bounds and keeps every tile whole past them.
             if(reductionStrat == origami::reduction_t::tree)
             {
-                size_t itersPerTile = problem.getItersPerTile(self.sizeMapping);
-                size_t itersPerWG   = tiles * itersPerTile / grid;
+                const size_t itersPerTile = problem.getItersPerTile(self.sizeMapping);
                 // numWorkItems = grid * threadsPerWorkGroup
-                // the largest grid this fallback can express is
-                // UINT32_MAX / threadsPerWorkGroup -- 2^24 tiles at 256 threads
-                // but 2^25 at 128 and 2^22 at 1024.
                 const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
                                                     * self.sizeMapping.workGroupSize.y
                                                     * self.sizeMapping.workGroupSize.z;
-                const size_t maxTiles = (size_t{std::numeric_limits<uint32_t>::max()} + 1)
-                                        / std::max(threadsPerWorkGroup, size_t{1});
+                const size_t maxTiles = StreamK::treeFixupMaxTiles(threadsPerWorkGroup);
 
-                if(itersPerTile >= 65536 || itersPerWG >= 65536
-                   || (tiles * itersPerTile) >= maxTiles)
+                if(StreamK::exceedsTreeFixupBounds(tiles, itersPerTile, grid, threadsPerWorkGroup))
                 {
                     const size_t occupancy
                     = std::max(self.sizeMapping.CUOccupancy, static_cast<int>(1));
@@ -7577,6 +7791,10 @@ namespace TensileLite
             //     which this clamp does not: clamping a grid whose flags are
             //     never written is only conservative, and widening the grid
             //     here would be a grid decision, not an allocation one.
+            //   - a uniform-summation-order all-data-parallel launch packs
+            //     skTiles = 0 (streamKUniformOrderDataParallel), so every tile
+            //     is whole and no flag is ever written; clamping it would only
+            //     throw away workgroups it chose to keep
             //
             // Clamping outside those cases would shrink a grid that has no flag
             // region to overrun, and against the data-parallel fallbacks it
@@ -7585,15 +7803,29 @@ namespace TensileLite
             // return the launch to the K-split it was escaping. grid defaults
             // to the CU count, well inside the bound on a 256-CU gfx950, but
             // TENSILE_STREAMK_GRID_MULTIPLIER scales it with no cap of its own.
+            //
+            // Resolves the hybrid WorkAssignment's arm only for a launch that could be
+            // all data-parallel under uniform summation order.
+            auto uniformOrderDataParallel = [&]() -> bool {
+                if(!StreamK::Static::uniformOrderDataParallel(
+                       problem.getParams().uniformSummationOrder() != 0, tiles, grid))
+                    return false;
+                const bool effectiveDynamic = sk5DynamicSubMode();
+                return self.streamKUniformOrderDataParallel(
+                    problem, hardware, tiles, grid, &effectiveDynamic);
+            };
             const bool usesFlagRegion = self.sizeMapping.streamKAtomic == 0
                                         && !self.sizeMapping.isPersistentDataParallel()
                                         && reductionStrat != origami::reduction_t::parallel
-                                        && grid > 0 && (tiles % grid) != 0;
+                                        && grid > 0 && (tiles % grid) != 0
+                                        && !uniformOrderDataParallel();
 
             // SK4 and the SK4 sub-path of SK5 start their flags after the
             // per-XCD work-queue counters, so they index fewer entries than the
             // region holds. The rest index from 0 and keep all of them;
             // tightening every path would cost them grid they are entitled to.
+            // On these paths StreamK::Dynamic::computeSplit() keeps skTiles * skSplit
+            // within it; the grid bound is a backstop.
             size_t flagEntries = StreamKFlagElements;
             // The && short-circuits, so a launch that never reaches the flags
             // does not pay for resolving the SK5 sub-mode.
@@ -7653,6 +7885,81 @@ namespace TensileLite
         return size;
     }
 
+    StreamK::Dynamic::KernelArguments ContractionSolution::streamKDynamicDecomposition(
+        Problem const& problem, Hardware const& hardware, size_t tiles) const
+    {
+        StreamK::Dynamic::SplitInputs in;
+        in.totalTiles   = tiles;
+        in.itersPerTile = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
+        in.kGranularity = skKGranularity();
+        // Handwritten kernels size their workspace from their own metadata, which
+        // holds no split partials, so they keep every tile whole, overrides included.
+        const bool    handwritten = handwrittenCustomKernel();
+        AMDGPU const* pAMDGPU     = dynamic_cast<AMDGPU const*>(&hardware);
+        if(pAMDGPU != nullptr)
+        {
+            in.maxGrid = StreamK::Dynamic::maxGrid(*pAMDGPU, sizeMapping.CUOccupancy);
+            if(!handwritten)
+            {
+                in.overrideTiles = pAMDGPU->skTiles;
+                in.overrideSplit = pAMDGPU->skSplit;
+            }
+        }
+        // Split only arrival-fixup kernels (see InternalArgsSupport::arrivalFixup)
+        // with a dynamic path; this decomposition runs only on that path. Atomic
+        // kernels have no dynamic fixup to sum the parts with, and grouped GEMM
+        // keeps every tile whole.
+        in.uniformSummationOrder = problem.getParams().uniformSummationOrder() != 0;
+        const bool dynamicPath
+            = sizeMapping.hasDynamicAssignment() || sizeMapping.hasHybridAssignment();
+        // Atomic partials add in arrival order; the fixup adds parts in part
+        // order, which keeps uniform summation order.
+        in.allowSplit = internalArgsSupport.arrivalFixup && sizeMapping.streamKAtomic == 0
+                        && !handwritten && dynamicPath
+                        && !problem.groupedGemm() && !Debug::Instance().useStreamKDataParrallel();
+        in.unevenParts = internalArgsSupport.dynamicUnevenParts;
+        // Arrival counters (and per-part flags) start after the queue counters.
+        const size_t prefixEntries = StreamK::Dynamic::queueRegionBytes(hardware) / sizeof(int);
+        in.flagSlots
+            = prefixEntries < StreamKFlagElements ? StreamKFlagElements - prefixEntries : 0;
+        in.workspaceBytes   = problem.workspaceSize();
+        in.partialTileBytes = partialTileSize(1);
+        // Without a hip AMDGPU and its analytical hardware there is no origami
+        // input for the static grid, so every tile stays whole.
+        auto const* hipAMDGPU = dynamic_cast<hip::HipAMDGPU const*>(&hardware);
+        if(in.allowSplit && hipAMDGPU != nullptr && hipAMDGPU->analyticalHardware != nullptr)
+        {
+            // Static StreamK's tree-reduction grid, through the fallback that
+            // keeps its tiles whole: the tree-fixup bounds
+            // (getPersistentGridImpl()). computeSplit() checks the partials
+            // of the split it keeps against the workspace.
+            const size_t grid = selectStaticGrid(
+                *this, problem, hardware, origami::reduction_t::tree, nullptr);
+            const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
+                                               * sizeMapping.workGroupSize.y
+                                               * sizeMapping.workGroupSize.z;
+            in.staticGrid = StreamK::exceedsTreeFixupBounds(
+                                tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                ? tiles
+                                : grid;
+        }
+        return StreamK::Dynamic::computeSplit(in);
+    }
+
+    StreamK::Dynamic::KernelArguments ContractionSolution::resolveStreamKDynamicSplit(
+        Problem const& problem, Hardware const& hardware, size_t tiles, bool effectiveDynamic) const
+    {
+        if(!StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic))
+            return {};
+        return streamKDynamicDecomposition(problem, hardware, tiles);
+    }
+
+    bool ContractionSolution::streamKDynamicSizesPartials(bool effectiveDynamic) const
+    {
+        return StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic)
+               && !handwrittenCustomKernel();
+    }
+
     // Single source of truth for the StreamK launch decisions. The reduction, grid,
     // and workspace/DP fallback computed here are the values solve() launches with:
     // solve() reads them straight out of the returned snapshot into StreamKSettings
@@ -7664,14 +7971,13 @@ namespace TensileLite
     //   * the reserve-or-not workspace rule below duplicates the one in
     //     ContractionSolution::requiredWorkspaceSize(), which is what the caller
     //     allocates from;
-    //   * skTiles/skSplit/totalItems duplicate the kernel-arg packing in makeArgs().
+    //   * skTiles/skSplit/totalItems duplicate the kernel-arg packing in makeArgs();
+    //     the dynamic path reads streamKDynamicDecomposition(), as makeArgs() does.
     //
-    // The partials-workspace guard reserves iff (reduction==parallel ||
+    // The partials-workspace guard reserves partialTileSize(dynamicPartialsSlots)
+    // when the dynamic path splits tiles, and otherwise iff (reduction==parallel ||
     // StreamK::straddlesTiles(itersPerTile, grid, tiles)), sized as
-    // partialTileSize(grid); the reservation does not depend on
-    // dynamicPartialsSlots. The
-    // dynamicPartialsSlots field is still populated (skTiles*skSplit, computed
-    // locally) purely for reporting.
+    // partialTileSize(grid).
     StreamK::Decisions
         ContractionSolution::computeStreamKDecisions(Problem const&  problem,
                                                      Hardware const& hardware) const
@@ -7716,8 +8022,8 @@ namespace TensileLite
         d.effectiveDynamic = effectiveDynamic;
 
         // Reduction strategy. SK4 and SK5-resolved-dynamic are unconditionally tree;
-        // everything else asks getSKReduction(). Note requiredWorkspaceSize() always
-        // asks getSKReduction() and has no such special case -- see the note above.
+        // everything else asks getSKReduction(). requiredWorkspaceSize() asks
+        // getSKReduction() for handwritten dynamic kernels -- see the note there.
         origami::reduction_t reduction;
         if(sizeMapping.hasDynamicAssignment())
             reduction = origami::reduction_t::tree;
@@ -7726,6 +8032,12 @@ namespace TensileLite
                                          : getSKReduction(problem, hardware);
         else
             reduction = getSKReduction(problem, hardware);
+
+        const bool isDynamic = StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic);
+        d.isDynamic          = isDynamic;
+
+        const StreamK::Dynamic::KernelArguments dyn
+            = resolveStreamKDynamicSplit(problem, hardware, tiles, effectiveDynamic);
 
         // Grid -- reuses getPersistentGridImpl (same call solve() makes), and captures the
         // fixed-grid / tree-bounds fallbacks plus the pre-tree-bounds "selected"
@@ -7744,7 +8056,8 @@ namespace TensileLite
                                                  &fixedGridUsed,
                                                  &treeBounds,
                                                  &clusterDPClamp,
-                                                 &selectedGrid);
+                                                 &selectedGrid,
+                                                 isDynamic ? &dyn : nullptr);
         d.selectedGrid            = selectedGrid;
         d.skGridPreFallback       = gridInitial;
         d.fixedGridUsed           = fixedGridUsed;
@@ -7767,9 +8080,10 @@ namespace TensileLite
         const bool forceDPOnly = sizeMapping.isPersistentDataParallel();
         d.streamKDP            = streamKDP;
         d.forceDPOnly          = forceDPOnly;
-
-        const bool isDynamic = StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic);
-        d.isDynamic          = isDynamic;
+        // Same predicate the packers and resolveStreamKSettings() use on the
+        // same pre-fallback grid; it keeps the workspace guard from firing.
+        const bool uniformOrderDP = streamKUniformOrderDataParallel(
+            problem, hardware, tiles, grid, &effectiveDynamic);
 
         d.numQueues           = StreamK::Dynamic::bakedQueueCount(hardware);
         d.givenWorkspaceBytes = problem.workspaceSize();
@@ -7778,16 +8092,23 @@ namespace TensileLite
         // on; also reused by the skTiles / skSplit mirror further down.
         const size_t itersPerTile = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
 
-        // Workspace / DP fallback. Reserve iff (reduction==parallel ||
-        // the grid can straddle a tile), sized by grid (not by dynamicSlots).
-        // This is the same reserve-or-not rule requiredWorkspaceSize()
-        // implements independently, so the two must be changed together.
+        // Workspace / DP fallback. The dynamic path reserves one partial tile per
+        // part of a split tile, already fitted to the workspace, and none for
+        // whole tiles (see streamKDynamicSizesPartials()); otherwise reserve iff
+        // (reduction==parallel || the grid can straddle a tile), sized by grid.
+        // requiredWorkspaceSize() and resolveStreamKSettings() apply the grid rule
+        // separately, so change all three together.
         size_t idealWorkspace = 0;
         bool   needPartials   = false;
-        if(grid > 0
-           && (reduction == origami::reduction_t::parallel
-               || (StreamK::straddlesTiles(itersPerTile, grid, tiles) && !streamKDP
-                   && !forceDPOnly)))
+        if(streamKDynamicSizesPartials(effectiveDynamic))
+        {
+            needPartials   = dyn.partialSlots() > 0;
+            idealWorkspace = partialTileSize(dyn.partialSlots());
+        }
+        else if(grid > 0
+                && (reduction == origami::reduction_t::parallel
+                    || (StreamK::straddlesTiles(itersPerTile, grid, tiles) && !streamKDP
+                        && !forceDPOnly && !uniformOrderDP)))
         {
             needPartials = true;
             // The workspace holds the partial tiles only. The per-XCD work-queue
@@ -7812,31 +8133,25 @@ namespace TensileLite
         // makeArgs, using the FINAL (post-fallback) grid and reduction.
         if(isDynamic)
         {
-            d.slots.words
-                = StreamK::Dynamic::items(hardware, tiles, itersPerTile, skKGranularity());
-        }
-        else if(reduction == origami::reduction_t::parallel && tiles > 0)
-        {
-            const uint32_t skSplit = static_cast<uint32_t>(grid / tiles);
-
-            StreamK::Static::KernelArguments staticStreamkArgs;
-            staticStreamkArgs.skTiles = skSplit; // parallel path packs skTiles = skSplit
-
-            const size_t granularity = skKGranularity();
-            const size_t paddedIters = StreamK::paddedItersPerTile(itersPerTile, granularity);
-            staticStreamkArgs.itersPerWG
-                = static_cast<uint32_t>(granularity * (paddedIters / granularity / skSplit));
-            d.slots.words = staticStreamkArgs;
+            d.slots.words = dyn;
         }
         else
         {
             // Reuse the shared static-split helper rather than repeating its
-            // arithmetic: makeArgs() packs skTiles from exactly this call, so the
-            // report cannot drift from the launch.
+            // arithmetic: the launch packs skTiles from exactly this call, so the
+            // report cannot drift from it.
             AMDGPU const*            pAMDGPU   = dynamic_cast<AMDGPU const*>(&hardware);
             const int                fullTiles = pAMDGPU ? pAMDGPU->skFullTiles : 1;
-            const StreamK::Static::Split split = StreamK::Static::computeSplit(
-                tiles, itersPerTile, grid, fullTiles, forceDPOnly, skKGranularity());
+            const StreamK::Static::Split split
+                = (reduction == origami::reduction_t::parallel && tiles > 0)
+                      ? StreamK::Static::computeParallelReductionSplit(
+                          tiles, itersPerTile, grid, skKGranularity())
+                      : StreamK::Static::computeSplit(tiles,
+                                                      itersPerTile,
+                                                      grid,
+                                                      fullTiles,
+                                                      forceDPOnly || uniformOrderDP,
+                                                      skKGranularity());
 
             StreamK::Static::KernelArguments staticStreamkArgs;
             staticStreamkArgs.skTiles    = split.args.skTiles;
@@ -7845,11 +8160,8 @@ namespace TensileLite
         }
         d.setGrid(grid);
 
-        // Informational only (see field doc): skTiles*skSplit slot count for the
-        // dynamic path. It does NOT feed the allocation guard above.
-        if(auto const* dynamicStreamkArgs
-           = std::get_if<StreamK::Dynamic::KernelArguments>(&d.slots.words))
-            d.dynamicPartialsSlots = size_t{dynamicStreamkArgs->tiles} * dynamicStreamkArgs->split;
+        // Sizes the workspace above on the dynamic path.
+        d.dynamicPartialsSlots = dyn.partialSlots();
 
         d.partialsPresent = d.skTiles() > 0;
         return d;
@@ -7871,12 +8183,12 @@ namespace TensileLite
         };
         // Which fallback (if any) turned the initially-selected grid into the
         // final launch grid. Reported alongside selectedGrid vs grid().
-        // Ordered latest-clamp-wins, i.e. the reverse of the order they are applied:
-        // the workspace-DP fallback runs last (in computeStreamKDecisions, after
-        // getPersistentGridImpl returns); inside getPersistentGridImpl the ForceDPOnly cluster
-        // multicast clamp runs after the tree-bounds fallback, which in turn runs
-        // after the persistentFixedGrid override. So the first matching branch below names
-        // the clamp that actually produced grid().
+        // Ordered latest-clamp-wins for the non-cluster path: the workspace-DP
+        // fallback runs last (in computeStreamKDecisions, after getPersistentGridImpl
+        // returns), and the tree-bounds fallback runs after the persistentFixedGrid
+        // override. clusterDPMulticast is set only by spatial-cluster StreamK when its
+        // cluster-sized physical grid differs from selectedGrid; that sizing runs
+        // before the path's own tree-bounds and workspace fallbacks.
         const char* gridChangedBy = "none";
         if(d.workspaceDPFallbackFired)
             gridChangedBy = "workspaceDP";
@@ -7984,9 +8296,9 @@ namespace TensileLite
         field(11, "selected", std::to_string(d.selectedGrid));
         field(11, "final", std::to_string(d.grid()));
         field(11, "changedBy", gridChangedBy);
-        // preFallback is only interesting when a clamp inside getPersistentGridImpl
-        // (tree-bounds fixup, or the ForceDPOnly cluster multicast) already moved
-        // the grid away from what was selected, before the workspace-DP fallback.
+        // preFallback is only interesting when the tree-bounds fixup inside
+        // getPersistentGridImpl, or spatial-cluster grid sizing, already moved the
+        // grid away from what was selected, before the workspace-DP fallback.
         if(d.skGridPreFallback != d.selectedGrid)
             field(11, "preFallback", std::to_string(d.skGridPreFallback));
 
