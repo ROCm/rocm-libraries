@@ -668,11 +668,12 @@ bool rocke_gfx942_attn2d_page_rsrc_i64(const rocke_gfx942_attn2d_build_ctx_t* ct
 }
 
 /* K_PAGE_COPIES / V_PAGE_COPIES: the bf16/fp16 async loaders take page copies;
- * the register V loaders, HBM-direct V, the K slice ring and fp8 keep their own
- * addressing. The C port has no HBM-direct K path. */
+ * the register V loaders, HBM-direct K and V, the K slice ring and fp8 keep their
+ * own addressing. */
 static bool rocke__k_page_copies(const rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
-    return rocke__kv_pages(ctx) && !(ctx->K_SLICED_ACTIVE || ctx->FP8_MFMA_QK || ctx->KV_FP8);
+    return rocke__kv_pages(ctx)
+           && !(ctx->K_SLICED_ACTIVE || ctx->K_HBM_DIRECT || ctx->FP8_MFMA_QK || ctx->KV_FP8);
 }
 
 static bool rocke__v_page_copies(const rocke_gfx942_attn2d_build_ctx_t* ctx)

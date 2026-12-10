@@ -1134,6 +1134,10 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->kv_cache_policy = "all";
         s->use_k_hbm_direct = true;
         break;
+    case 60: /* cfg57 with V from global memory too: neither K nor V takes page copies. */
+        make_spec(57, s);
+        s->use_v_hbm_direct = true;
+        break;
     default:
         return -1;
     }

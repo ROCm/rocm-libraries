@@ -456,6 +456,9 @@ _CONFIGS = {
         "use_k_hbm_direct": True,
     },
 }
+# cfg60: cfg57 with V read from global memory too: neither K nor V takes page
+# copies.
+_CONFIGS[60] = {**_CONFIGS[57], "use_v_hbm_direct": True}
 
 # Configs both engines must reject, with the reason each one pins: run_diff
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
