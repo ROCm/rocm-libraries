@@ -91,6 +91,8 @@
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
 #include <hipdnn_plugin_sdk/EnginePluginTypeTraits.hpp>
 #include <hipdnn_plugin_sdk/PluginApi.h>
+#include <hipdnn_plugin_sdk/PluginCache.hpp>
+#include <hipdnn_plugin_sdk/PluginCacheApi.h>
 #include <hipdnn_plugin_sdk/PluginHelpers.hpp>
 #include <hipdnn_plugin_sdk/PluginLastErrorManager.hpp>
 #include <hipdnn_plugin_sdk/SharedContainerManager.hpp>
@@ -253,6 +255,12 @@ hipdnnPluginStatus_t hipdnnPluginSetLoggingCallback(hipdnnCallback_t callback)
         hipdnn_plugin_sdk::logging::initializeCallbackLogging(pluginName, callback);
         LOG_API_SUCCESS(apiName, "");
     });
+}
+
+// Engine API 1.8.0: installs the backend's cache callbacks for plugin_cache::get() and put().
+hipdnnPluginStatus_t hipdnnPluginSetCacheCallbacks(const hipdnnPluginCacheCallbacks_t* callbacks)
+{
+    return hipdnn_plugin_sdk::plugin_cache::detail::setCacheCallbacks(callbacks);
 }
 
 hipdnnPluginStatus_t hipdnnPluginSetLogLevel(hipdnnSeverity_t level)

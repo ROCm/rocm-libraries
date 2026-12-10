@@ -32,8 +32,11 @@
  *
  * Incremented when backward-compatible features are added.
  * Plugins with older minor versions can still be loaded.
+ *
+ * 1.8.0 introduced hipdnnPluginSetCacheCallbacks() (PluginCacheApi.h), the optional plugin
+ * cache callback set (RFC 0026).
  */
-#define HIPDNN_ENGINE_API_VERSION_MINOR 7
+#define HIPDNN_ENGINE_API_VERSION_MINOR 8
 
 /**
  * @brief Patch version of the engine plugin C ABI

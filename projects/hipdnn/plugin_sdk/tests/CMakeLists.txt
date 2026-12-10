@@ -43,6 +43,7 @@ add_executable(hipdnn_plugin_sdk_tests
     TestArchMatch.cpp
     TestDeviceQuery.cpp
     TestPluginDataTypeHelpers.cpp
+    TestPluginCache.cpp
     TestPluginException.cpp
     TestPluginHelpers.cpp
     TestPluginLastErrorManager.cpp
