@@ -9,6 +9,8 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesCommon.hpp>
@@ -190,6 +192,351 @@ float calculateSdpaFwdTolerance(double qMin,
     validateToleranceRange<OutputType>(totalTolerance);
 
     return static_cast<float>(totalTolerance);
+}
+
+using hipdnn_test_sdk::utilities::AbsRelTolerance;
+using hipdnn_test_sdk::utilities::DEFAULT_FLOAT_SUMMATION_ORDER;
+using hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+using SdpaToleranceCoefficients = hipdnn_test_sdk::utilities::OpToleranceCoefficients;
+
+/**
+ * @brief Output tensor categories modeled for SDPA forward output tolerances.
+ */
+enum class SdpaOutputKind : uint8_t
+{
+    O,
+    STATS,
+    MAX,
+    SUM_EXP
+};
+
+/**
+ * @brief Output tensor categories modeled for SDPA backward output tolerances.
+ */
+enum class SdpaBwdOutputKind : uint8_t
+{
+    DQ,
+    DK,
+    DV,
+    DBIAS,
+    DSINK
+};
+
+/**
+ * @brief Physical parameters driving SDPA forward per-element output tolerance.
+ */
+struct SdpaFwdToleranceParams
+{
+    SdpaOutputKind kind = SdpaOutputKind::O;
+    uint64_t headDimQk = 1;
+    double effectiveSeqKv = 1.0;
+    double logitSpread = 1.0;
+    double vEffectiveRms = 1.0;
+    bool hasFp8SoftmaxQuantization = false;
+};
+
+/**
+ * @brief Physical parameters driving SDPA backward per-element output tolerance.
+ */
+struct SdpaBwdToleranceParams
+{
+    SdpaBwdOutputKind kind = SdpaBwdOutputKind::DQ;
+    uint64_t seqQ = 1;
+    uint64_t seqKv = 1;
+    uint64_t headDimQk = 1;
+    uint64_t headDimV = 1;
+    uint64_t gqaGroupSize = 1;
+    uint64_t batchSize = 1;
+    uint64_t dBiasBroadcastFactor = 1;
+    double scale = 1.0;
+    double rmsQ = 1.0;
+    double rmsK = 1.0;
+    double rmsV = 1.0;
+    double rmsDo = 1.0;
+    bool hasWindowOrCausal = false;
+};
+
+/**
+ * @brief Per-element tolerance for an SDPA forward output stored as half, bfloat16, or float,
+ * with float accumulation, graded against a float-accumulating reference.
+ *
+ * @tparam OutputType half, bfloat16, or float.
+ * @param params Physical parameters describing the SDPA forward output and input moments.
+ * @param coeffs Engine-set tolerance coefficients.
+ * @return atol and rtol for an allclose comparison.
+ * @throws std::invalid_argument if parameters are invalid, kind is unsupported, or coeffs are
+ *         invalid.
+ * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
+ *         non-finite.
+ */
+template <typename OutputType>
+AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& params,
+                                                const SdpaToleranceCoefficients& coeffs = {})
+{
+    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+        coeffs, "calculateSdpaFwdOutputTolerance");
+
+    if(params.headDimQk == 0 || !std::isfinite(params.effectiveSeqKv) || params.effectiveSeqKv < 1.0
+       || !std::isfinite(params.logitSpread) || params.logitSpread < 0.0
+       || !std::isfinite(params.vEffectiveRms) || params.vEffectiveRms < 0.0)
+    {
+        throw std::invalid_argument(
+            "calculateSdpaFwdOutputTolerance: headDimQk must be >= 1, effectiveSeqKv must be "
+            "finite and >= 1.0, and logitSpread and vEffectiveRms must be finite and not "
+            "negative.");
+    }
+
+    constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
+    constexpr double SOFTMAX_LOG_FACTOR = 4.0;
+    constexpr double FP8_P_QUANT_STEP = 0.0625;
+    const double u32 = std::ldexp(1.0, -24);
+    const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
+    const double c = coeffs.summationOrder.value_or(
+        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+    const double lambda
+        = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, params.effectiveSeqKv, coeffs);
+    const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+
+    const auto dqk = static_cast<double>(params.headDimQk);
+    const double sEff = params.effectiveSeqKv;
+    const double sigmaS = params.logitSpread;
+    const double rmsV = params.vEffectiveRms;
+    const double deltaS = c * std::sqrt(dqk) * u32 * std::max(sigmaS, 1.0);
+    const double logS = std::log2(sEff + 1.0);
+    const double logSkv = std::log(std::max(2.0, sEff));
+    const double nEff
+        = std::max(1.0, 1.0 + (sEff - 1.0) * std::exp(-sigmaS * std::sqrt(2.0 * logSkv)));
+    const double sigmaO = rmsV / std::sqrt(nEff);
+    const double sqrtSEffU32 = std::sqrt(sEff) * u32;
+
+    AbsRelTolerance tol;
+    switch(params.kind)
+    {
+    case SdpaOutputKind::O:
+    {
+        const double alpha = std::min(1.0, 1.0 / std::sqrt(nEff));
+        const double fp8PTerm = params.hasFp8SoftmaxQuantization ? (FP8_P_QUANT_STEP * rmsV) : 0.0;
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * sqrtSEffU32;
+        }
+        tol.atol = alpha * deltaS * rmsV + SOFTMAX_LOG_FACTOR * logS * u32 * rmsV
+                   + c * sqrtSEffU32 * sigmaO + fp8PTerm + lamEps * rmsV + minNormal;
+        break;
+    }
+    case SdpaOutputKind::STATS:
+    {
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * u32;
+        }
+        tol.atol = deltaS + SOFTMAX_LOG_FACTOR * logS * u32 + lamEps + minNormal;
+        break;
+    }
+    case SdpaOutputKind::MAX:
+    {
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        tol.atol = deltaS + lamEps + minNormal;
+        break;
+    }
+    case SdpaOutputKind::SUM_EXP:
+    {
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps + c * sqrtSEffU32 + u32;
+        tol.atol = (c * sqrtSEffU32 + deltaS + lamEps) * nEff + minNormal;
+        break;
+    }
+    default:
+        throw std::invalid_argument("calculateSdpaFwdOutputTolerance: unsupported SdpaOutputKind.");
+    }
+
+    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
+    {
+        throw std::overflow_error(
+            "calculateSdpaFwdOutputTolerance: the computed tolerance overflowed or is not a "
+            "number.");
+    }
+
+    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    return tol;
+}
+
+/**
+ * @brief Per-element tolerance for an SDPA backward output stored as half, bfloat16, or float,
+ * with float accumulation, graded against a float-accumulating reference.
+ *
+ * @tparam OutputType half, bfloat16, or float.
+ * @param params Physical parameters describing the SDPA backward output and input moments.
+ * @param coeffs Engine-set tolerance coefficients.
+ * @return atol and rtol for an allclose comparison.
+ * @throws std::invalid_argument if parameters are invalid, kind is unsupported, or coeffs are
+ *         invalid.
+ * @throws std::overflow_error if atol exceeds OutputType::max(), atol is NaN, or rtol is
+ *         non-finite.
+ */
+template <typename OutputType>
+AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& params,
+                                                const SdpaToleranceCoefficients& coeffs = {})
+{
+    hipdnn_test_sdk::utilities::detail::validateModeledOutputType<OutputType>();
+    hipdnn_test_sdk::utilities::detail::validateOpToleranceCoefficients(
+        coeffs, "calculateSdpaBwdOutputTolerance");
+
+    const auto validNonNeg = [](double v) { return std::isfinite(v) && v >= 0.0; };
+    if(params.seqQ == 0 || params.seqKv == 0 || params.headDimQk == 0 || params.headDimV == 0
+       || params.gqaGroupSize == 0 || params.batchSize == 0 || params.dBiasBroadcastFactor == 0
+       || !validNonNeg(params.scale) || !validNonNeg(params.rmsQ) || !validNonNeg(params.rmsK)
+       || !validNonNeg(params.rmsV) || !validNonNeg(params.rmsDo))
+    {
+        throw std::invalid_argument(
+            "calculateSdpaBwdOutputTolerance: dimensions, group/batch/broadcast factors must be "
+            ">= 1, and scale, rmsQ, rmsK, rmsV, and rmsDo must be finite and not negative.");
+    }
+
+    constexpr double OUTPUT_ROUNDING_MARGIN = 2.0;
+    constexpr double CAUSAL_DV_COL_CAP = 1.65;
+    constexpr double CAUSAL_DK_COL_CAP = 2.0;
+    const double u32 = std::ldexp(1.0, -24);
+    const auto eps = static_cast<double>(std::numeric_limits<OutputType>::epsilon());
+    const auto minNormal = static_cast<double>(std::numeric_limits<OutputType>::min());
+    const double c = coeffs.summationOrder.value_or(
+        hipdnn_test_sdk::utilities::detail::defaultSummationOrder<OutputType>());
+    const double cFloat = coeffs.summationOrder.value_or(DEFAULT_FLOAT_SUMMATION_ORDER);
+
+    const auto sq = static_cast<double>(params.seqQ);
+    const auto skv = static_cast<double>(params.seqKv);
+    const auto dqk = static_cast<double>(params.headDimQk);
+    const auto dv = static_cast<double>(params.headDimV);
+    const auto g = static_cast<double>(params.gqaGroupSize);
+    const auto b = static_cast<double>(params.batchSize);
+    const double absScale = std::abs(params.scale);
+    const double sigmaS = absScale * std::sqrt(dqk) * params.rmsQ * params.rmsK;
+    const double rmsDp = std::sqrt(dv) * params.rmsDo * params.rmsV;
+    const double dsCancel = cFloat * std::sqrt(dv) * u32 * rmsDp;
+
+    double nPeaked = 1.0;
+    double nEffRow = 1.0;
+    double dsSig = 0.0;
+    if(params.seqKv > 1)
+    {
+        const double logSkv = std::log(std::max(2.0, skv));
+        nPeaked = 1.0 + (skv - 1.0) * std::exp(-sigmaS * std::sqrt(2.0 * logSkv));
+        nEffRow = params.hasWindowOrCausal ? std::min(nPeaked, 2.0) : std::max(2.0, nPeaked);
+        dsSig = std::sqrt(1.0 / nEffRow) * (1.0 - 1.0 / std::max(nEffRow, 2.0)) * rmsDp;
+    }
+
+    AbsRelTolerance tol;
+    switch(params.kind)
+    {
+    case SdpaBwdOutputKind::DV:
+    {
+        double sig = 0.0;
+        if(params.seqKv == 1)
+        {
+            sig = std::sqrt(sq * g) * params.rmsDo;
+        }
+        else
+        {
+            const double colL2 = params.hasWindowOrCausal
+                                     ? std::sqrt(std::min(sq, CAUSAL_DV_COL_CAP) * g)
+                                     : std::sqrt((sq * g) / std::max(1.0, nPeaked));
+            sig = std::max(colL2, std::sqrt((sq * g) / skv)) * params.rmsDo;
+        }
+        const double sk = std::sqrt(sq * g) * u32;
+        const double lambda
+            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, sq * g, coeffs);
+        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * sk;
+        }
+        tol.atol = (c * sk + lamEps) * sig + minNormal;
+        break;
+    }
+    case SdpaBwdOutputKind::DQ:
+    {
+        const double sig = dsSig * params.rmsK * absScale;
+        const double cancelAtol = dsCancel * params.rmsK * absScale;
+        const double sk = std::sqrt(skv) * u32;
+        const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, skv, coeffs);
+        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * sk;
+        }
+        tol.atol = (c * sk + lamEps) * sig + cancelAtol + minNormal;
+        break;
+    }
+    case SdpaBwdOutputKind::DK:
+    {
+        const double colRows
+            = (params.seqKv == 1)
+                  ? sq
+                  : (params.hasWindowOrCausal ? std::min(sq, CAUSAL_DK_COL_CAP)
+                                              : std::max(1.0, sq / std::max(1.0, nEffRow)));
+        const double sig = std::sqrt(colRows * g) * dsSig * params.rmsQ * absScale;
+        const double cancelAtol = std::sqrt(sq * g) * dsCancel * params.rmsQ * absScale;
+        const double sk = std::sqrt(sq * g) * u32;
+        const double lambda
+            = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, sq * g, coeffs);
+        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * sk;
+        }
+        tol.atol = (c * sk + lamEps) * sig + cancelAtol + minNormal;
+        break;
+    }
+    case SdpaBwdOutputKind::DBIAS:
+    {
+        const auto kDb = static_cast<double>(params.dBiasBroadcastFactor);
+        const double sig = std::sqrt(kDb) * std::max(dsSig, dsCancel);
+        const double sk = std::sqrt(kDb) * u32;
+        const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDb, coeffs);
+        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * sk;
+        }
+        tol.atol = (c * sk + lamEps) * sig + minNormal;
+        break;
+    }
+    case SdpaBwdOutputKind::DSINK:
+    {
+        const double kDs = b * sq;
+        const double sig = std::sqrt(kDs) * rmsDp / std::max(1.0, nEffRow);
+        const double sk = std::sqrt(kDs) * u32;
+        const double lambda = hipdnn_test_sdk::utilities::detail::resolveOpLambda(0.0, kDs, coeffs);
+        const double lamEps = (lambda == 0.0) ? 0.0 : lambda * eps;
+        tol.rtol = OUTPUT_ROUNDING_MARGIN * eps;
+        if constexpr(std::is_same_v<OutputType, float>)
+        {
+            tol.rtol += c * sk;
+        }
+        tol.atol = (c * sk + lamEps) * sig + minNormal;
+        break;
+    }
+    default:
+        throw std::invalid_argument(
+            "calculateSdpaBwdOutputTolerance: unsupported SdpaBwdOutputKind.");
+    }
+
+    if(std::isnan(tol.atol) || !std::isfinite(tol.rtol))
+    {
+        throw std::overflow_error(
+            "calculateSdpaBwdOutputTolerance: the computed tolerance overflowed or is not a "
+            "number.");
+    }
+
+    hipdnn_test_sdk::utilities::validateToleranceRange<OutputType>(tol.atol);
+    return tol;
 }
 
 } // namespace hipdnn_test_sdk::utilities::sdpa
