@@ -25,10 +25,9 @@ namespace hipblaslt_py
         // The SolutionUID (getUidFromAlgo), the identity to save. 0 means there is none.
         uint64_t solution_uid = 0;
         // The workspace matmul_is_algo_supported() last reported for it, or None if it hasn't
-        // been checked. A solution listed rather than recommended must be checked before
-        // matmul() runs it, since nothing else says what workspace it needs.
+        // been checked or the check said no. matmul() checks the solution against its own
+        // problem whatever this says.
         std::optional<size_t> checked_workspace;
-        bool                  listed = false;
     };
 
     struct HeuristicResult
@@ -41,8 +40,7 @@ namespace hipblaslt_py
     // A result for `raw`, with its catalog index and UID read through `handle`.
     HeuristicResult to_result(Handle&                                 handle,
                               const hipblasLtMatmulHeuristicResult_t& raw,
-                              std::optional<int>                      heuristic_rank,
-                              bool                                    listed);
+                              std::optional<int>                      heuristic_rank);
 
     // Storage for one scalar in the descriptor's scale type.
     struct Scalar

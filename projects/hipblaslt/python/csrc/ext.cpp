@@ -30,7 +30,7 @@ namespace
         std::vector<HeuristicResult> out;
         out.reserve(raw.size());
         for(const auto& r : raw)
-            out.push_back(to_result(handle, r, std::nullopt, true));
+            out.push_back(to_result(handle, r, std::nullopt));
         return out;
     }
 
@@ -78,9 +78,9 @@ namespace
         return hipblaslt_ext::getUidFromAlgo(handle.raw(), algo.algo);
     }
 
-    // The workspace `algo` needs for the problem, or None if it doesn't support it. hipBLASLt
-    // updates the problem saved inside the algo, so `algo` is changed in place, and it records
-    // the answer, which matmul() then requires.
+    // The workspace `algo` needs for the problem, or None if it doesn't support it. The header
+    // says the call may update the algo, so it gets the Algo itself, not a copy, and the answer
+    // is recorded on it.
     std::optional<size_t> matmul_is_algo_supported(Handle&       handle,
                                                    MatmulDesc&   desc,
                                                    nb::handle    alpha,
@@ -91,11 +91,12 @@ namespace
                                                    MatrixLayout& d,
                                                    Algo&         algo)
     {
-        const char* caller    = "matmul_is_algo_supported";
-        Scalar      alpha_s   = scalar(alpha, desc.scale_type(), "alpha", caller);
-        Scalar      beta_s    = scalar(beta, desc.scale_type(), "beta", caller);
-        size_t      workspace = 0;
-        auto        status    = hipblaslt_ext::matmulIsAlgoSupported(handle.raw(),
+        const char* caller = "matmul_is_algo_supported";
+        check_scale_type(desc, caller);
+        Scalar alpha_s   = scalar(alpha, desc.scale_type(), "alpha", caller);
+        Scalar beta_s    = scalar(beta, desc.scale_type(), "beta", caller);
+        size_t workspace = 0;
+        auto   status    = hipblaslt_ext::matmulIsAlgoSupported(handle.raw(),
                                                            desc.raw(),
                                                            alpha_s.ptr(),
                                                            a.raw(),
@@ -163,6 +164,6 @@ void init_ext(nb::module_& m)
             nb::arg("d_layout"),
             nb::arg("algo"),
             "Bytes of workspace the solution needs for this problem, or None if it doesn't "
-            "support it. Updates algo in place, as hipBLASLt does, and records the answer on it "
-            "for matmul().");
+            "support it. Updates algo in place, as hipBLASLt may, and records the answer on it as "
+            "checked_workspace. matmul() checks again against its own problem.");
 }

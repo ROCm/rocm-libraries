@@ -110,7 +110,7 @@ with hb.Handle() as handle:
 
 ## Every solution, and finding one again
 
-The heuristic offers a short list. `hipblaslt.all_algos_for()` lists every solution hipBLASLt has for the problem type, and `hipblaslt._core.ext` has the underlying calls one-for-one. A listed solution has to be checked against the problem before it runs, which also says what workspace it needs. Save a solution by its `solution_uid`, not its `solution_index`: the index is a position in the library's catalog and moves when kernels are retuned.
+The heuristic offers a short list. `hipblaslt.all_algos_for()` lists every solution hipBLASLt has for the problem type, and `hipblaslt._core.ext` has the underlying calls one-for-one. `ext.matmul_is_algo_supported()` says whether a solution fits a problem and what workspace it needs, and `matmul()` checks the same thing before it runs one. Save a solution by its `solution_uid`, not its `solution_index`: the index is a position in the library's catalog and moves when kernels are retuned.
 
 ```python
 import numpy as np
@@ -146,7 +146,7 @@ with hb.Handle() as handle:
     np.testing.assert_allclose(d.to_numpy(), a.astype(np.float32) @ b, rtol=2e-2, atol=2e-2)
 ```
 
-`matmul()` refuses a listed solution that hasn't been checked, and holds a checked one to the workspace the check reported. A kernel registered at runtime has no UID (its `solution_uid` is 0), so it can't be found this way; register it again to use it.
+`matmul()` refuses a solution that doesn't support its problem, and holds it to the workspace hipBLASLt reports for that problem. A kernel registered at runtime has no UID (its `solution_uid` is 0), so it can't be found this way; register it again to use it.
 
 ## Which libhipblaslt gets loaded
 
