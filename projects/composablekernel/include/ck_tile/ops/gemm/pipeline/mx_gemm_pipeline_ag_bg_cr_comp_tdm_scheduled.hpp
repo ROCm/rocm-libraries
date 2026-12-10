@@ -1012,8 +1012,8 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                 constexpr index_t pool  = kClusterX * kClusterY * kThreads;
                 const index_t thread =
                     kHasCluster ? (cluster_wx + cluster_wy * kClusterX) * kThreads + tid : tid;
-                // A partial last tile has fewer K steps than the k_steps rows prefetched for it;
-                // a partial M/N tile has lines past the end.
+                // The K tail has fewer K steps than the kKSteps scale rows prefetched for it; a
+                // partial M/N tile has lines past the end.
                 const index_t k_step = integer_divide_nonnegative<Policy::kAtomK>(k_ahead);
 
                 const auto address = [&](auto cat, index_t index) -> const uint8_t* {
@@ -1049,13 +1049,14 @@ struct MxGemmPipelineAgBgCrCompTDMScheduled
                         constexpr index_t lines_per_row = is_a ? a_lines_per_row : b_lines_per_row;
                         const index_t row_bytes         = is_a ? a_scale_stride : b_scale_stride;
                         const index_t mn0               = is_a ? cluster_m0 : cluster_n0;
-                        const index_t row =
-                            k_step + integer_divide_nonnegative<lines_per_row>(index);
+                        // The helpers clamp a K tail's rows past K (GetGl2ScaleRow) and an
+                        // edge's lines past the scales' end (GetGl2ScaleOffset).
+                        const index_t row = Policy::template GetGl2ScaleRow<Problem>(
+                            k_step, k_atoms, integer_divide_nonnegative<lines_per_row>(index));
                         const index_t offset =
                             mn0 * 4 + integer_modulo_nonnegative<lines_per_row>(index) * line;
-                        // A partial tile's rows past K, or an edge's lines past M or N.
                         const index_t element =
-                            min(row * row_bytes + offset, k_atoms * row_bytes - 1);
+                            Policy::GetGl2ScaleOffset(row, k_atoms, row_bytes, offset);
                         return Bytes(ScaleDramWindow<is_a>()) + static_cast<uint32_t>(element);
                     }
                 };
