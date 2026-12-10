@@ -1696,7 +1696,8 @@ small-C stem rows (`_NCHW_SMALL_KNOBS`; the 7x7 stride-2 stem row,
 "same" 3x3 rows (`_NCHW_GROUPED_KNOBS`)
 (`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`); the activation
 layout a variant reads is `kernels.conv.direct_variants.variant_layout`. The
-C++ twin covers every knob but `w_tail` / `c_tail` / `c_mask` / `grouped` (not mirrored yet); the byte-identity gate is
+C++ twin covers every knob (the coverage knobs, dilation and `row_bands`
+included); the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_fwd_emit.{c,py}`, the GPU numeric test
 `library/tests/test_conv_direct_nchw_fwd.py`.
 
@@ -1755,16 +1756,18 @@ those), and `grouped` builds on the "same" 3x3 rows (`_NCHW_GROUPED_KNOBS`)
 (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_dgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
-knob but `w_tail` / `c_tail` / `c_mask` / `grouped` (not mirrored yet); the byte-identity gate is
+knob (the coverage knobs, dilation, wide halos and `row_bands` included);
+the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_dgrad_emit.{c,py}`, the GPU numeric
 test `library/tests/test_conv_direct_nchw_dgrad.py`.
 
 ## Direct Depthwise Forward, Native NCHW (gfx950)
 
 `library/kernels/common/conv_direct_nchw_dw_fwd.py`, spec
-`DirectNchwDwFwdSpec`, builder `build_direct_conv_nchw_dw_fwd`. AOT-buildable,
-**Python only** (no C++ twin, no parity emitter yet) and **not wired into
-runtime dispatch**; reach it through the AOT sweep (variant
+`DirectNchwDwFwdSpec`, builder `build_direct_conv_nchw_dw_fwd` (C++ twin
+`instance_conv_direct_nchw_dw.h`, byte-identity gate
+`library/tests/parity/conv_direct_nchw_dw_emit.{c,py}`). AOT-buildable and
+**not wired into runtime dispatch**; reach it through the AOT sweep (variant
 `direct_nchw_dw_fwd`). Depthwise only (`groups == C`, one input and one output
 channel per group), fp16 / bf16, stride 1 or 2, no dilation, any padding (the
 column padding may differ from the row padding).
@@ -1789,8 +1792,8 @@ numpy model of one workgroup; its GPU case compares with torch).
 `DirectNchwDwDgradSpec` / `DirectNchwDwWgradSpec`, builders
 `build_direct_conv_nchw_dw_dgrad` / `build_direct_conv_nchw_dw_wgrad`
 (variants `direct_nchw_dw_dgrad` / `direct_nchw_dw_wgrad`). Same scope and
-status as the depthwise forward above (Python only, AOT-buildable, not
-dispatch-wired, runtime batch / channels / extents).
+status as the depthwise forward above (C++ twin and parity pair shared with
+it, AOT-buildable, not dispatch-wired, runtime batch / channels / extents).
 
 The dgrad is the forward's builder with stride-phase gather index math: a
 workgroup tiles dX, stages the dY window its tile reads, and every dX pixel
@@ -1816,7 +1819,9 @@ workgroup; GPU cases against torch).
 `library/kernels/common/conv_direct_nchw_patch.py`, specs
 `DirectNchwPatchFwdSpec` / `DirectNchwPatchDgradSpec` /
 `DirectNchwPatchWgradSpec` (variants `direct_nchw_patch_fwd` / `_dgrad` /
-`_wgrad`). Python only, AOT-buildable, not dispatch-wired. Serves the filters
+`_wgrad`; C++ twin `instance_conv_direct_nchw_patch.h`, byte-identity gate
+`library/tests/parity/conv_direct_nchw_patch_emit.{c,py}`). AOT-buildable, not
+dispatch-wired. Serves the filters
 that tile the input in whole stride steps, `KH = mH * S` and `KW = mW * S`
 with `m` 1 or 2: the 4x4 s4 / 16x16 s16 stems (C3) and the 1 x 16 stride-8
 audio layers (column padding 4; their stride (1, 8) is folded into 8 by the
@@ -1911,7 +1916,8 @@ one-at-a-time variations of the rest of the knob space, plus a few `w_tail` /
 (`_NCHW_GROUPED_KNOBS`) (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_wgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
-knob but `w_tail` / `c_tail` / `c_mask` / `grouped` (not mirrored yet); the byte-identity gate is
+knob (the coverage knobs, dilation, per-axis padding and wide halos
+included); the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_wgrad_emit.{c,py}`, the GPU numeric
 test `library/tests/test_conv_direct_nchw_wgrad.py`.
 
