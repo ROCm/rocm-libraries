@@ -585,6 +585,25 @@ namespace
         EXPECT_NE(err.find("Synchronizer hipErrorInvalidValue"), std::string::npos) << err;
     }
 
+    // A log file that can't be written makes every log write throw; teardown
+    // must still free everything and return. Run on its own, like HandleErrorLog.
+    class HandleUnwritableLog : public HandleFaults
+    {
+    };
+
+    TEST_F(HandleUnwritableLog, DISABLED_DestroyStillFreesEverything)
+    {
+        env.set("HIPBLASLT_LOG_LEVEL", "1");
+        env.set("HIPBLASLT_LOG_FILE", "/dev/full");
+        checkNumerics(true);
+        hipblasLtHandle_t handle = createTracked();
+        ASSERT_NE(handle, nullptr);
+        arm();
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        disarm();
+        EXPECT_TRUE(state().live.empty());
+    }
+
     // Run by hipblaslt-test with HIP_VISIBLE_DEVICES=-1; disabled otherwise,
     // because a visible device makes creation succeed.
     TEST(HandleNoDevice, DISABLED_CreateReturnsStatus)

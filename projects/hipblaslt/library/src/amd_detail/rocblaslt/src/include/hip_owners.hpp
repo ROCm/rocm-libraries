@@ -21,6 +21,8 @@ namespace rocblaslt
     void logReleaseError(const char* what, hipError_t err) noexcept;
 
     // Makes `device` current until destroyed, then restores the device that was.
+    // Best effort: a failed hipGetDevice or hipSetDevice is skipped and its
+    // error cleared, so the free runs on whichever device is current.
     class DeviceGuard
     {
     public:

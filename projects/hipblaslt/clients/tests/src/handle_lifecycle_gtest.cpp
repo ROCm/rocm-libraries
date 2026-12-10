@@ -168,6 +168,16 @@ namespace
         EXPECT_TRUE(exitedCleanly(status)) << detail << "; its output is above";
     }
 
+    TEST(HandleLifecycle, smoke_DestroyWithAnUnwritableLogFile)
+    {
+        std::string detail;
+        const int   status = runFaultsHelper(
+            {"--gtest_filter=HandleUnwritableLog.*", "--gtest_also_run_disabled_tests"},
+            {},
+            detail);
+        EXPECT_TRUE(exitedCleanly(status)) << detail << "; its output is above";
+    }
+
     TEST(HandleLifecycle, smoke_CreateWithNoVisibleDeviceReturnsStatus)
     {
         std::string detail;

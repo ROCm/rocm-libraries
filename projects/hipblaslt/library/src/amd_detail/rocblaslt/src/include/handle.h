@@ -130,6 +130,7 @@ struct _rocblaslt_handle
     // release_all()'s check-numerics step: the teardown drain and tail
     // report, and the flag and mirror frees.
     hipError_t release_check_numerics() noexcept;
+    void report_check_numerics_tail(uint32_t first_nan, uint32_t call_id_snapshot, uint32_t every);
 
     // device id
     int device;

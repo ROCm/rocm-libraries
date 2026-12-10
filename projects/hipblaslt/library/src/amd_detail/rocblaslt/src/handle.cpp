@@ -53,7 +53,13 @@ namespace
     {
         if(err == hipSuccess)
             return;
-        log_error("hipblasLtCreate", what, hipGetErrorName(err));
+        try
+        {
+            log_error("hipblasLtCreate", what, hipGetErrorName(err));
+        }
+        catch(...)
+        {
+        }
         throw get_rocblaslt_status_for_hip_status(err);
     }
 } // namespace
@@ -307,21 +313,41 @@ hipError_t _rocblaslt_handle::release_check_numerics() noexcept
     const uint32_t call_id_snapshot
         = check_numerics_call_id.load(std::memory_order_relaxed);
 
-    const uint32_t first_nan
-        = hipblaslt_drain_check_numerics_window(check_numerics_flag.get<uint32_t>(),
-                                                check_numerics,
-                                                1u,
-                                                call_id_snapshot,
-                                                every,
-                                                check_numerics_scan_from,
-                                                check_numerics_scan_until,
-                                                "handle teardown",
-                                                check_numerics_stop_on_first,
-                                                &check_numerics_short_circuit);
+    // The reports write to the log stream, which throws when it is a file that
+    // can't be written; the frees must run anyway.
+    uint32_t first_nan = 0;
+    try
+    {
+        first_nan = hipblaslt_drain_check_numerics_window(check_numerics_flag.get<uint32_t>(),
+                                                          check_numerics,
+                                                          1u,
+                                                          call_id_snapshot,
+                                                          every,
+                                                          check_numerics_scan_from,
+                                                          check_numerics_scan_until,
+                                                          "handle teardown",
+                                                          check_numerics_stop_on_first,
+                                                          &check_numerics_short_circuit);
+    }
+    catch(...)
+    {
+    }
     const hipError_t mirror_err = check_numerics_flag_host.release();
     const hipError_t flag_err   = check_numerics_flag.release();
-    const hipError_t freed      = mirror_err != hipSuccess ? mirror_err : flag_err;
+    try
+    {
+        report_check_numerics_tail(first_nan, call_id_snapshot, every);
+    }
+    catch(...)
+    {
+    }
+    return mirror_err != hipSuccess ? mirror_err : flag_err;
+}
 
+void _rocblaslt_handle::report_check_numerics_tail(uint32_t first_nan,
+                                                   uint32_t call_id_snapshot,
+                                                   uint32_t every)
+{
     // Tail report: the slice of [scan_from..min(call_id, scan_until)] that
     // never had a scanner fire. Under STOP_ON_FIRST we report the deliberately
     // skipped post-NaN range instead so the user isn't told to chase calls
@@ -371,7 +397,6 @@ hipError_t _rocblaslt_handle::release_check_numerics() noexcept
                       << std::endl;
         }
     }
-    return freed;
 }
 
 _rocblaslt_attribute::~_rocblaslt_attribute()
