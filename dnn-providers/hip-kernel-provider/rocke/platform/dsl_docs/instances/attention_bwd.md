@@ -143,11 +143,14 @@ pair (`library/tests/parity/attention_bwd_*_emit.{py,c}` and
   engines on every parity config, refusals included (CPU, not in CI).
 * The ctest `rocke_native_golden_ll` runs the installed C++ emitters against
   the differential golden that `rocke_differential_golden_ll` checks the Python
-  emitters against, at every golden LLVM flavor. CI runs both, so a Python
-  builder that changes without its twin fails CI.
+  emitters against, at every golden LLVM flavor. Both are standard-tier entries
+  (not quick), so a Python builder that changes without its twin fails the
+  standard tier.
 * `test_attention_bwd_ir_cpp_parity.py`: the C++ lowerer gives the Python
-  `.ll` for every kernel the dispatcher can select (CPU, with `rocke_engine`
-  built; it is in no ctest list, so it runs locally only).
+  `.ll` for every kernel the dispatcher can select (CPU, through the C++
+  engine's shared library; the standard-tier entry
+  `rocke_library_engine_parity_pytest` runs it on every Linux build, and it
+  skips where the build installs no shared library).
 
 **Not ported.** The recorded resource-gate refusals stay Python-only:
 `RESOURCE_REFUSED` (`_attention_bwd_refusals.py`) and `DQ_RESOURCE_REFUSED`
@@ -2310,8 +2313,8 @@ Runtime and aux values:
 | Gate | Where it runs | Proves | Does not prove |
 |---|---|---|---|
 | Byte identity (`platform/tools/check_byte_identity.py`, at llvm20, llvm22, llvm23, and llvm24) | CPU, with the engine built from source (not in CI) | the C++ and Python engines emit the same LLVM IR, and refuse the same configs, for every dual-engine family, the 20 backward parity families included (0.3) | numerics; the Python-only refusal tables and routing (0.3) |
-| Native golden (`ctest -R rocke_native_golden_ll`; `platform/tests/instances/differential/check_native_golden.py`) | CPU, in CI (quick and ffm-quick tiers), from the installed tree | each installed C++ backward emitter gives the blessed `.ll` for every config the golden blesses and refuses every other config, at llvm20, llvm22, llvm23 and llvm24; with `rocke_differential_golden_ll` (Python == golden) that is C++ == Python | refusal messages (the golden holds none; byte identity compares them) |
-| Lowerer parity (`tests/test_attention_bwd_ir_cpp_parity.py`) | CPU, with `rocke_engine` built; in no ctest list, so local only | the C++ lowerer gives the Python `.ll` for every kernel the dispatcher can select (tuned tables, defaults, unified page tiles, `_KNOB_CASES`) at every golden flavor | that the C++ builders match (the two rows above) |
+| Native golden (`ctest -R rocke_native_golden_ll`; `platform/tests/instances/differential/check_native_golden.py`) | CPU, from the installed tree, in the standard tier (not quick) | each installed C++ backward emitter gives the blessed `.ll` for every config the golden blesses and refuses every other config, at llvm20, llvm22, llvm23 and llvm24; with `rocke_differential_golden_ll` (Python == golden) that is C++ == Python | refusal messages (the golden holds none; byte identity compares them) |
+| Lowerer parity (`tests/test_attention_bwd_ir_cpp_parity.py`) | CPU, through the C++ engine's shared library; the standard-tier entry `rocke_library_engine_parity_pytest` on every Linux build | the C++ lowerer gives the Python `.ll` for every kernel the dispatcher can select (tuned tables, defaults, unified page tiles, `_KNOB_CASES`) at every golden flavor | that the C++ builders match (the two rows above) |
 | Backward IR goldens (`tests/test_attention_bwd_ir_golden.py`, `tests/test_attention_dense_bwd_ir.py`) | CPU, every flavor in every run | the LLVM IR of the main, split dQ, aux, unified and dense kernels on their targets equals the blessed hashes, for the default of every problem base and every registered knob value switched on (the uncovered values are listed and kept exact); a refactor that should be byte-identical is | that the IR is correct (numerics) |
 | Barrier-fence parity (`tests/parity/barrier_fence_emit.py` with `tests/test_barrier_fence_parity_emit.py`; `platform/tests/core/test_barrier_fence.{py,cpp}`) | CPU; the cross-engine part with `rocke_engine` built | each barrier gets exactly its fence emission in both engines; the serialized IR keeps the fence; the C++ engine lowers the serialized backward kernels to the Python bytes | that LLVM keeps LDS accesses on their side of a barrier (next row) |
 | Fence in the code object (`tests/test_attention_bwd_barrier_fence.py`) | compile (comgr + `llvm-objdump`) | LDS bytes read and written between consecutive prologue barriers are the same in the ISA as in the IR; the unfenced kernel shows the crossing (negative control) | |
