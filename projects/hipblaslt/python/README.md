@@ -106,7 +106,7 @@ with hb.Handle() as handle:
     np.testing.assert_allclose(d.to_numpy(), a @ b, rtol=1e-5, atol=1e-5)
 ```
 
-`matmul()` passes alpha and beta in the descriptor's scale type (`float`, `double` or `int32`), refuses a workspace smaller than the solution needs, and checks that each operand matches its layout's type and is big enough for it. `Algo.heuristic_rank` is the solution's position in the heuristic's results, not hipBLASLt's catalog index.
+`matmul()` passes alpha and beta in the descriptor's scale type (`float`, `double` or `int32`), and refuses a descriptor whose scale type isn't the one its compute type reads them as. It refuses a workspace smaller than the solution needs, and checks that each operand matches its layout's type and is big enough for it. Pointer attributes, such as the bias pointer, aren't checked. `Algo.heuristic_rank` is the solution's position in the heuristic's results, not hipBLASLt's catalog index.
 
 ## Which libhipblaslt gets loaded
 

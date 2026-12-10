@@ -43,8 +43,9 @@ _WORKSPACE_BYTES = 64 * 1024 * 1024
 def gemm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Return a @ b, computed by hipBLASLt with its heuristic's top pick.
 
-    Takes two 2-D C-contiguous arrays of the same type: float32, float16, bfloat16 or float64.
-    For anything more (a chosen solution, epilogues, scales, other types), use hipblaslt._core.
+    Takes two 2-D arrays of the same type: float32, float16, bfloat16 or float64. Arrays that
+    aren't C-contiguous are copied first. For anything more (a chosen solution, epilogues,
+    scales, other types), use hipblaslt._core.
     """
     if a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[0]:
         raise ValueError(f"gemm: shapes {a.shape} and {b.shape} can't be multiplied")
@@ -58,6 +59,10 @@ def gemm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     dtype, compute, scale = _SUPPORTED[a.dtype]
     m, k = a.shape
     n = b.shape[1]
+    if 0 in (m, n, k):
+        # NumPy's answer; hipBLASLt has no solution for an empty problem.
+        return np.zeros((m, n), a.dtype)
+    a, b = np.ascontiguousarray(a), np.ascontiguousarray(b)
 
     # hipBLASLt is column-major. A row-major (m, k) array is the column-major (k, m) matrix
     # a^T, so computing d^T = b^T @ a^T in column-major writes d in row-major with no copies.

@@ -78,13 +78,13 @@ class Problem:
         self.lc = c.MatrixLayout(self.t, m, n, m)
         self.ld = c.MatrixLayout(self.t, m, n, m)
         if self.dtype == np.float64:
-            compute, scale = (
-                compute or c.ComputeType.COMPUTE_64F,
-                scale or c.DataType.R_64F,
-            )
+            compute = c.ComputeType.COMPUTE_64F if compute is None else compute
+            scale = c.DataType.R_64F if scale is None else scale
         self.acc = np.float64 if self.dtype == np.float64 else np.float32
+        # COMPUTE_16F is 0, so "compute or ..." would replace it.
         self.desc = c.MatmulDesc(
-            compute or c.ComputeType.COMPUTE_32F, scale or c.DataType.R_32F
+            c.ComputeType.COMPUTE_32F if compute is None else compute,
+            c.DataType.R_32F if scale is None else scale,
         )
         ops = {"N": c.Operation.N, "T": c.Operation.T}
         self.desc.set_attribute(c.MatmulDescAttr.TRANSA, ops[op_a])
@@ -296,4 +296,180 @@ def test_gemm_matches_numpy(dtype):
         dtype,
         acc,
         17,
+    )
+
+
+# --- What matmul() refuses before hipBLASLt sees the call -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "compute,scale",
+    [
+        (c.ComputeType.COMPUTE_32F, c.DataType.R_64F),
+        (c.ComputeType.COMPUTE_64F, c.DataType.R_32F),
+        (c.ComputeType.COMPUTE_16F, c.DataType.R_32F),
+        (c.ComputeType.COMPUTE_32F, c.DataType.R_32I),
+        (c.ComputeType.COMPUTE_32I, c.DataType.R_32F),
+    ],
+    ids=lambda x: x.name,
+)
+def test_a_scale_type_the_compute_type_doesnt_read_is_refused(handle, compute, scale):
+    # hipBLASLt accepts these descriptors and reads alpha and beta at the compute type's width,
+    # so each pair gives 100% wrong results with no error.
+    p = Problem(np.float32, 16, 16, 16, compute=compute, scale=scale)
+    r = Problem(np.float32, 16, 16, 16).heuristic(handle)[0]
+    with pytest.raises(
+        ValueError, match="reads alpha and beta at the compute type's width"
+    ):
+        p.run(handle, r)
+
+
+def test_int32_scales_are_passed_as_int32(handle):
+    # int8 inputs, an int32 output, and COMPUTE_32I with R_32I: the result is exact. Written as a
+    # float, alpha = 3 would be read as a huge integer.
+    rng = np.random.default_rng(7)
+    m, n, k = 32, 16, 64
+    a = rng.integers(-8, 8, (m, k), dtype=np.int8)
+    b = rng.integers(-8, 8, (k, n), dtype=np.int8)
+    i8, i32 = c.DataType.R_8I, c.DataType.R_32I
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32I, i32)
+    la, lb = c.MatrixLayout(i8, m, k, m), c.MatrixLayout(i8, k, n, k)
+    ld = c.MatrixLayout(i32, m, n, m)
+    pref = c.Preference()
+    pref.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+    results = c.heuristic(handle, desc, la, lb, ld, ld, pref)
+    assert results, "no int8 solution with an int32 output"
+    r = results[0]
+    ws = (
+        c.DeviceArray.empty([r.workspace_size], c.DataType.R_8I)
+        if r.workspace_size
+        else None
+    )
+    da, db = hipblaslt.from_numpy(_stored(a)), hipblaslt.from_numpy(_stored(b))
+    dd = c.DeviceArray.empty([n, m], i32)
+    c.matmul(handle, desc, 3, da, la, db, lb, 0, dd, ld, dd, ld, r, ws)
+    np.testing.assert_array_equal(
+        dd.to_numpy().T, 3 * (a.astype(np.int32) @ b.astype(np.int32))
+    )
+
+
+def test_alpha_can_be_a_numpy_scalar(handle):
+    p = Problem(np.float32, 16, 16, 16, seed=8)
+    r = p.heuristic(handle)[0]
+    for alpha in (np.float32(2.0), np.int64(2), np.float64(2.0)):
+        p.check(p.run(handle, r, alpha=alpha), alpha=2.0)
+
+
+def test_alpha_that_doesnt_fit_is_refused(handle):
+    p = Problem(np.float32, 8, 8, 8)
+    r = p.heuristic(handle)[0]
+    with pytest.raises(ValueError, match="doesn't fit in a float32"):
+        p.run(handle, r, alpha=1e300)
+    with pytest.raises(ValueError, match="too large"):
+        p.run(handle, r, alpha=10**400)
+
+
+def _refused(handle, p, r, match, **kw):
+    with pytest.raises(ValueError, match=match):
+        p.run(handle, r, **kw)
+
+
+def test_b_and_c_must_match_their_layouts(handle):
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.db = c.DeviceArray.empty([16, 16], c.DataType.R_16F)
+    _refused(handle, p, r, "B is a DataType.R_16F DeviceArray")
+    p = Problem(np.float32, 16, 16, 16)
+    p.dc = c.DeviceArray.empty([16, 16], c.DataType.R_64F)
+    _refused(handle, p, r, "C is a DataType.R_64F DeviceArray")
+
+
+def test_a_pointer_array_batch_is_refused(handle):
+    # Over an ordinary buffer, hipBLASLt would read the matrix's elements as device pointers.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.la.set_attribute(c.MatrixLayoutAttr.BATCH_MODE, c.BatchMode.POINTER_ARRAY)
+    _refused(handle, p, r, "A's layout uses batch mode BatchMode.POINTER_ARRAY")
+
+
+def test_a_swizzled_order_is_refused(handle):
+    # Tiled orders pad to whole tiles, which the size check doesn't model.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    swizzled = next(o for o in c.Order if o not in (c.Order.COL, c.Order.ROW))
+    p.lb.set_attribute(c.MatrixLayoutAttr.ORDER, swizzled)
+    _refused(handle, p, r, "B's layout has order")
+
+
+def test_the_size_check_counts_the_batch(handle):
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.ld.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, 2)
+    p.ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, 16 * 16)
+    _refused(handle, p, r, "D's layout reaches 2048 bytes")
+
+
+def test_the_size_check_counts_the_leading_dimension(handle):
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.ld = c.MatrixLayout(c.DataType.R_32F, 16, 16, 32)
+    _refused(handle, p, r, "D's layout reaches 1984 bytes")
+
+
+def test_the_size_check_follows_row_order(handle):
+    # ROW order: 2 rows of 8, leading dimension 8, needs 16 elements. Sized as column-major it
+    # would need 58 and refuse this exact buffer.
+    la = c.MatrixLayout(c.DataType.R_32F, 2, 8, 8)
+    la.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+    p = Problem(np.float32, 2, 8, 8)
+    r = p.heuristic(handle)[0]
+    p.la, p.da = la, c.DeviceArray.empty([16], c.DataType.R_32F)
+    try:
+        p.run(handle, r)
+    except ValueError as e:
+        assert "layout reaches" not in str(e), e
+    except hipblaslt.HipblasLtError:
+        pass  # hipBLASLt's own answer about the problem, after the size check passed
+
+
+def test_a_leading_dimension_smaller_than_the_matrix_is_refused(handle):
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.ld = c.MatrixLayout(c.DataType.R_32F, 16, 16, 8)
+    _refused(handle, p, r, "leading dimension of 8, smaller than the 16")
+
+
+def test_a_layout_past_2_to_the_64_bytes_is_refused(handle):
+    # Without overflow checks this wraps around to 8 bytes and passes an 8-byte buffer.
+    p = Problem(np.float64, 1, 1, 1)
+    r = p.heuristic(handle)[0]
+    ld = c.MatrixLayout(c.DataType.R_64F, 1, 1, 1)
+    ld.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, 2**30 + 1)
+    ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, 2**31)
+    p.ld = ld
+    _refused(handle, p, r, "more than 2\\^64 bytes")
+
+
+def test_heuristic_needs_at_least_one_result(handle):
+    p = Problem(np.float32, 8, 8, 8)
+    with pytest.raises(ValueError, match="max_results must be at least 1"):
+        p.heuristic(handle, max_results=0)
+
+
+@pytest.mark.parametrize("shape", [(0, 3), (2, 0)])
+def test_gemm_of_an_empty_product_is_zeros(shape):
+    a = np.ones((shape[0], 4), np.float32)
+    b = np.ones((4, shape[1]), np.float32)
+    np.testing.assert_array_equal(hipblaslt.gemm(a, b), np.zeros(shape, np.float32))
+    np.testing.assert_array_equal(
+        hipblaslt.gemm(np.ones((2, 0), np.float32), np.ones((0, 3), np.float32)),
+        np.zeros((2, 3), np.float32),
+    )
+
+
+def test_gemm_copies_a_strided_input():
+    a = np.random.default_rng(9).uniform(-1, 1, (16, 32)).astype(np.float32)
+    b = np.random.default_rng(10).uniform(-1, 1, (16, 16)).astype(np.float32)
+    np.testing.assert_allclose(
+        hipblaslt.gemm(a[:, ::2], b), a[:, ::2] @ b, rtol=1e-4, atol=1e-4
     )

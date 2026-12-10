@@ -310,14 +310,15 @@ void init_device_array(nb::module_& m)
                     throw nb::value_error(
                         ("empty: DeviceArray doesn't support " + type_name(dtype) + " yet")
                             .c_str());
-                size_t count = 1;
+                size_t bytes = it->second.itemsize;
                 for(int64_t d : shape)
                 {
                     if(d < 0)
                         throw nb::value_error("empty: a shape can't have negative dimensions");
-                    count *= static_cast<size_t>(d);
+                    if(__builtin_mul_overflow(bytes, static_cast<size_t>(d), &bytes))
+                        throw nb::value_error("empty: that shape needs more than 2^64 bytes");
                 }
-                return new DeviceArray(count * it->second.itemsize, dtype, std::move(shape));
+                return new DeviceArray(bytes, dtype, std::move(shape));
             },
             nb::arg("shape"),
             nb::arg("dtype"),
