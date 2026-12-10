@@ -266,6 +266,20 @@ def test_fused_spec_geometry_and_rejects():
         )
 
 
+def test_fused_spec_refuses_targets_without_atom_or_async_lds():
+    from kernels.common.conv_winograd_fused_1d_wmma import build_fused_wino_1d
+
+    s = _fspec(q=2, fk=2, grid_blocks=4)
+    assert s.reason("gfx1250") is None
+    # RDNA: 16x16x16 WMMA only and register-staged loads; refused up front
+    # instead of failing inside the builder.
+    for arch in ("gfx1201", "gfx11-generic"):
+        assert "16x16x32" in s.reason(arch)
+        with pytest.raises(ValueError, match="16x16x32"):
+            build_fused_wino_1d(s, arch=arch)
+    assert s.reason("gfx950") == "wave32 only"
+
+
 @pytest.mark.parametrize(
     "kw",
     [

@@ -97,6 +97,14 @@ bool rocke_winograd_fused_1d_is_valid_spec(const rocke_winograd_fused_1d_spec_t*
                                            char* reason,
                                            size_t reason_cap);
 
+/* FusedWino1DSpec.reason(arch): the same checks against the build target
+ * `arch` (its wave size, the 16x16x32 fp16 WMMA atom, the async global->LDS
+ * copy and its LDS). The builder runs it after the gfx1250 check above. */
+bool rocke_winograd_fused_1d_is_valid_spec_for_arch(const rocke_winograd_fused_1d_spec_t* spec,
+                                                    const char* arch,
+                                                    char* reason,
+                                                    size_t reason_cap);
+
 /* build_fused_wino_1d(spec, arch) into an already-initialised builder. */
 rocke_kernel_def_t* rocke_build_winograd_fused_1d(rocke_ir_builder_t* b,
                                                   const rocke_winograd_fused_1d_spec_t* spec,
