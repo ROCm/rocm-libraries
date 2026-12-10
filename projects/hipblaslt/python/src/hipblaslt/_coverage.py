@@ -20,7 +20,9 @@ __all__ = [
 # Values the bindings deliberately don't bind, keyed by the C enum's name. Only two kinds belong
 # here: sentinels that grow whenever a value is added, and values the header marks "not supported
 # yet". hipDataType and hipblasComputeType_t also list the HIP types hipBLASLt doesn't accept,
-# because those enums belong to HIP and hipBLAS, not to hipBLASLt.
+# because those enums belong to HIP and hipBLAS, not to hipBLASLt. Those entries follow
+# hipBLASLt's sources, not its headers, so no test notices when it starts accepting one: the change
+# that adds support for a type or compute type removes its entry here, and binds it.
 _SENTINEL = "a sentinel; it grows whenever a value is added"
 _NOT_YET = 'the header marks it "Not supported yet"'
 _COMPLEX = "a complex type; hipBLASLt doesn't accept complex matrices"
