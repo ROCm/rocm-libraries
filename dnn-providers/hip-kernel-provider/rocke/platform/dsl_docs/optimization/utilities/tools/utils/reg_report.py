@@ -6,8 +6,9 @@
 Standalone stdlib-only CLI (intentionally independent of the ``rocke`` package).
 Reads ELF notes via ``llvm-readelf --notes`` and disassembles via
 ``llvm-objdump -d -l`` to report allocated resources, a static occupancy ceiling
-matched to LLVM's AMDGPU occupancy model, peak live VGPR/AGPR counts from
-backward CFG liveness, and top defining source lines when debug info is present.
+matched to LLVM's AMDGPU occupancy model (with hardware LDS allocation
+granules), peak live VGPR/AGPR counts from backward CFG liveness, and top
+defining source lines when debug info is present.
 """
 
 from __future__ import annotations
@@ -25,15 +26,16 @@ from typing import NamedTuple
 BUNDLE_MAGIC = b"__CLANG_OFFLOAD_BUNDLE__"
 ELF_MAGIC = b"\x7fELF"
 ROCM_DEFAULT_ROOT = Path("/opt/rocm")
-# LLVM occupancy-model limits per CU/SIMD for CDNA3 (gfx942) and CDNA4
-# (gfx950), verified against ROCm 7.1 `llc -pass-remarks-analysis=kernel-resource-usage`
-# (AMD LLVM 20): LDS bytes/CU (64 KiB / 160 KiB, unrounded `lds_per_cu // lds`;
-# newer LLVM versions may round LDS to hardware allocation granules), unified
-# VGPR+AGPR file (512/SIMD, granule 8), SGPR file (800/SIMD -> 8 waves <=100,
-# 7 waves 101..108), 8 waves/SIMD, 4 SIMDs/CU, wave64, max 1024 threads/wg.
-# Agrees with rocke.benchmark.perf.occupancy on VGPR+AGPR and LDS wgs/CU while
-# staying standalone stdlib-only and adding the 101..108 SGPR ceiling.
+# Hardware / upstream LLVM AMDGPU occupancy-model limits per CU/SIMD for CDNA3
+# (gfx942) and CDNA4 (gfx950): LDS bytes/CU (64 KiB / 160 KiB) rounded up to
+# hardware allocation granules (512 B on gfx942, 1280 B on gfx950, matching
+# upstream LLVM's ``LDSAllocationGranularity``), unified VGPR+AGPR file
+# (512/SIMD, granule 8), SGPR file (800/SIMD -> 8 waves <=100, 7 waves
+# 101..108), 8 waves/SIMD, 4 SIMDs/CU, wave64, max 1024 threads/wg.
+# Older AMD LLVM 20 divided LDS unrounded; current LLVM rounds up to
+# LDS_GRANULE before computing workgroups/CU.
 LDS_PER_CU = {"gfx942": 65536, "gfx950": 163840}
+LDS_GRANULE = {"gfx942": 512, "gfx950": 1280}
 VGPR_POOL, VGPR_GRANULE, SGPR_POOL = 512, 8, 800
 MAX_WAVES, SIMDS_PER_CU, WAVE_SIZE, MAX_WORKGROUP_SIZE = 8, 4, 64, 1024
 NREG, VMASK = 1024, (1 << 512) - 1  # bits 0..511 = v*, 512..1023 = a*
@@ -392,7 +394,9 @@ def compute_occupancy(arch: str, meta: dict[str, int], workgroup_size: int):
     if lds == 0:
         lds_wgs, l_w = None, MAX_WAVES
     else:
-        lds_wgs = LDS_PER_CU[arch] // lds
+        gran = LDS_GRANULE[arch]
+        lds_alloc = ((lds + gran - 1) // gran) * gran
+        lds_wgs = LDS_PER_CU[arch] // lds_alloc
         l_w = min(MAX_WAVES, math.ceil(lds_wgs * waves_wg / SIMDS_PER_CU))
     limits = {"vgpr": v_w, "sgpr": s_w, "lds": l_w, "workgroup": wg_w}
     waves = min(limits.values())

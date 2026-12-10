@@ -12,18 +12,25 @@ from unittest import mock
 
 import pytest
 
-_TEST_FILE = Path(__file__).resolve()
+from rocke.assets import dsl_docs_dir
 
 
 def _script_path() -> Path:
-    for candidate in (
-        _TEST_FILE.parents[2]
-        / "dsl_docs/optimization/utilities/tools/utils/reg_report.py",
-        _TEST_FILE.with_name("reg_report.py"),
-    ):
-        if candidate.is_file():
-            return candidate
-    raise FileNotFoundError("reg_report.py not found in source or installed test tree")
+    # Installed tests stage the CLI beside this module; checkouts use dsl_docs.
+    staged = Path(__file__).resolve().with_name("reg_report.py")
+    if staged.is_file():
+        return staged
+    candidate = (
+        dsl_docs_dir()
+        / "optimization"
+        / "utilities"
+        / "tools"
+        / "utils"
+        / "reg_report.py"
+    )
+    if candidate.is_file():
+        return candidate
+    raise FileNotFoundError(f"reg_report.py not found at {staged} or {candidate}")
 
 
 @pytest.fixture(scope="module")
@@ -380,13 +387,23 @@ def test_occupancy_ceiling_and_binding_resources_gfx942_and_gfx950(rr):
         occ_agpr["bound_by"],
     ) == (7, 28, ["vgpr"])
 
-    # Exact llc-verified LDS boundaries: 40000 B gives 1 wg/CU on gfx942 vs 4 on gfx950;
-    # on gfx950, 32768 -> 5, 32769 -> 4, 54613 -> 3, 54614 -> 2 (exact 163840 // lds).
+    # Compiler/hardware LDS boundaries with allocation granules (gfx942: 512 B,
+    # gfx950: 1280 B): 40000 B gives 1 wg/CU on gfx942 vs 4 on gfx950.
     occ_942 = rr.compute_occupancy("gfx942", _meta(group_segment_fixed_size=40000), 256)
     occ_950 = rr.compute_occupancy("gfx950", _meta(group_segment_fixed_size=40000), 256)
     assert (occ_942["workgroups_per_cu"], occ_942["bound_by"]) == (1, ["lds"])
     assert (occ_950["workgroups_per_cu"], occ_950["bound_by"]) == (4, ["lds"])
-    for lds_b, expected_wgs in ((32768, 5), (32769, 4), (54613, 3), (54614, 2)):
+    for lds_b, expected_wgs in ((21504, 3), (21505, 2), (32768, 2), (32769, 1)):
+        got = rr.compute_occupancy("gfx942", _meta(group_segment_fixed_size=lds_b), 256)
+        assert (got["workgroups_per_cu"], got["bound_by"]) == (expected_wgs, ["lds"])
+    for lds_b, expected_wgs in (
+        (32000, 5),
+        (32001, 4),
+        (32768, 4),
+        (53760, 3),
+        (53761, 2),
+        (54613, 2),
+    ):
         got = rr.compute_occupancy("gfx950", _meta(group_segment_fixed_size=lds_b), 256)
         assert (got["workgroups_per_cu"], got["bound_by"]) == (expected_wgs, ["lds"])
 
@@ -590,6 +607,39 @@ def test_loud_errors_on_bad_inputs_and_missing_tools(rr, tmp_path, monkeypatch, 
     for bad_wg in (0, -64, 512, 4096):
         with pytest.raises(rr.ReportError, match="workgroup_size must be in 1..256"):
             rr.compute_occupancy("gfx950", _meta(max_flat_workgroup_size=256), bad_wg)
+
+    # Subprocess tool failure, missing ELF sections/entries, non-integer metadata,
+    # zero/oversized max_flat_workgroup_size, and missing/empty disassembly refused.
+    with mock.patch.object(
+        rr.subprocess,
+        "run",
+        side_effect=rr.subprocess.CalledProcessError(
+            1, ["/fake/llvm-readelf"], stderr="corrupt ELF"
+        ),
+    ):
+        with pytest.raises(rr.ReportError, match="llvm-readelf failed: corrupt ELF"):
+            rr._run(["/fake/llvm-readelf", "--notes", "bad.hsaco"])
+    with pytest.raises(rr.ReportError, match="no amdhsa.target"):
+        rr.parse_notes("Displaying notes found in: .note\namdhsa.kernels:\n...\n")
+    with pytest.raises(rr.ReportError, match="no amdhsa.kernels"):
+        rr.parse_notes("amdhsa.target: amdgcn-amd-amdhsa--gfx950\n...\n")
+    with pytest.raises(rr.ReportError, match="non-integer metadata"):
+        rr.parse_notes(_notes("gfx950", [{"vgpr_count": "not_an_int"}]))
+    with pytest.raises(rr.ReportError, match="invalid max_flat_workgroup_size 0"):
+        rr.parse_notes(_notes("gfx950", [{"max_flat_workgroup_size": 0}]))
+    for bad_max_wg in (0, 2048):
+        with pytest.raises(
+            rr.ReportError, match=f"invalid max_flat_workgroup_size {bad_max_wg}"
+        ):
+            rr.compute_occupancy(
+                "gfx950", _meta(max_flat_workgroup_size=bad_max_wg), 64
+            )
+    with pytest.raises(rr.ReportError, match="no kernel entries"):
+        rr.parse_notes(_notes("gfx950", []))
+    with pytest.raises(rr.ReportError, match="kernel 'missing' not found or empty"):
+        rr.parse_disassembly(_asm(["s_endpgm"], kernel="k"), "missing")
+    with pytest.raises(rr.ReportError, match="kernel 'k' not found or empty"):
+        rr.parse_disassembly(_asm([], kernel="k"), "k")
 
 
 def test_cli_mocked_pipeline_and_conservative_warning_output(rr, tmp_path, capsys):
