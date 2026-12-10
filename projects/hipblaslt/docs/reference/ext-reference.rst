@@ -283,9 +283,9 @@ Two settings are easy to miss:
 
 * Grouped kernels for one ``HIP_R_16F`` input and one 8-bit float input, such as
   ``HIP_R_8F_E4M3_FNUZ``, compute in FP16. To select them, use the compute type
-  ``HIPBLAS_COMPUTE_32F_FAST_16F``, which makes hipBLASLt use FP16 math for such
-  inputs. With ``HIPBLAS_COMPUTE_32F``, it uses 8-bit math, and the heuristic
-  doesn't return these kernels.
+  ``HIPBLAS_COMPUTE_32F_FAST_16F``, which makes hipBLASLt multiply such inputs as
+  FP16. With ``HIPBLAS_COMPUTE_32F``, it multiplies them as 8-bit floats, and the
+  heuristic doesn't return these kernels.
 * On gfx950, grouped kernels for MX block-scaled FP8 and FP4 inputs use
   pre-swizzled scales. To select them, set the A and B scale modes to
   ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``, through
