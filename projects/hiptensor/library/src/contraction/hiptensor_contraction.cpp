@@ -315,6 +315,32 @@ inline auto toVoidVec(std::unordered_map<std::size_t, hiptensor::ContractionSolu
     return result;
 }
 
+// The actor-critic table names a kernel from the data types, the rank and the default stride
+// order only. Keeps it if it is one of the candidates, which can all run the problem; otherwise
+// takes the first candidate, without timing any.
+static hiptensor::ContractionSolution*
+    runnableActorCriticWinner(hiptensor::ContractionSolution*                     winner,
+                              std::vector<hiptensor::ContractionSolution*> const& candidates,
+                              char const*                                         apiFuncName)
+{
+    if(winner != nullptr
+       && std::find(candidates.begin(), candidates.end(), winner) != candidates.end())
+    {
+        return winner;
+    }
+
+    using hiptensor::Logger;
+    auto& logger = Logger::instance();
+    char  msg[512];
+    snprintf(msg,
+             sizeof(msg),
+             "Actor-critic kernel %s cannot run the problem, using %s",
+             winner != nullptr ? winner->kernelName().c_str() : "(none)",
+             candidates.front()->kernelName().c_str());
+    logger->logHeuristics(apiFuncName, msg);
+    return candidates.front();
+}
+
 hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t              handle,
                                               const hiptensorOperationDescriptor_t desc,
                                               const hiptensorPlanPreference_t      planPref,
@@ -967,8 +993,35 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
 
     candidates = toContractionSolutionVec(solutionQ.solutions());
 
-    // Measure timing for solution selection
+    // Measure timing for solution selection, filtering the candidates included
     SelectionTimer selectionTimer;
+
+    // Only the kernels that can run the problem within the workspace limit are candidates, so
+    // that no other is selected, taken from the Plan Cache or tried by Plan Cache autotuning.
+    hiptensor::ContractionProblem problem{hiptensor::getTensorLengths(desc->mDescA),
+                                          hiptensor::getTensorStrides(desc->mDescA),
+                                          desc->mModeA,
+                                          hiptensor::getTensorLengths(desc->mDescB),
+                                          hiptensor::getTensorStrides(desc->mDescB),
+                                          desc->mModeB,
+                                          hiptensor::getTensorLengths(desc->mDescC),
+                                          hiptensor::getTensorStrides(desc->mDescC),
+                                          desc->mModeC,
+                                          hiptensor::getTensorLengths(desc->mDescD),
+                                          hiptensor::getTensorStrides(desc->mDescD),
+                                          desc->mModeD,
+                                          {desc->mOpA, desc->mOpB, desc->mOpC}};
+    if(auto status = hiptensor::keepRunnableSolutions(candidates, {problem}, workspaceSizeLimit);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "No kernel can run the contraction within the workspace limit (%s)",
+                 hiptensorGetErrorString(status));
+        logger->logError("hiptensorInitContractionPlan", msg);
+        return status;
+    }
+    pref->mCandidates.assign(candidates.begin(), candidates.end());
 
     // Launch selection algorithm
     hiptensor::ContractionSolution* winner = nullptr;
@@ -1065,6 +1118,11 @@ hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handl
                                                      desc->mModeD,
                                                      desc->mDescCompute,
                                                      workspaceSizeLimit);
+            winner
+                = runnableActorCriticWinner(result == HIPTENSOR_STATUS_SUCCESS ? winner : nullptr,
+                                            candidates,
+                                            "hiptensorInitContractionPlan");
+            result = HIPTENSOR_STATUS_SUCCESS;
         }
     }
 
@@ -1675,10 +1733,12 @@ hiptensorStatus_t
 //     (BILINEAR / BILINEAR_UNARY when descD is provided, SCALE / SCALE_COMPLEX
 //     when descD is null).  The same kernel handles both steps by varying
 //     alpha/beta and the tensor arguments.
-//  3. Selects a single winner kernel via bruteForceModel (DEFAULT) or
-//     actorCriticModel (ACTOR_CRITIC), using the step 2 problem shape
+//  3. Keeps the kernels that can run both steps within the workspace left
+//     after T.
+//  4. Selects a single winner kernel among them via bruteForceModel (DEFAULT)
+//     or actorCriticModel (ACTOR_CRITIC), using the step 2 problem shape
 //     (T * C -> E, with bias D in the bilinear case).
-//  4. Stores the winner in pref->mSolution for use by
+//  5. Stores the winner in pref->mSolution for use by
 //     hiptensorContractTrinary().
 //
 // The single winner solution is used for both step 1 (T = A*B) and
@@ -1758,9 +1818,12 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
     auto DDataType   = desc->mDescD ? desc->mDescD->mType : hiptensor::NONE_TYPE;
     auto EDataType   = desc->mDescE->mType;
 
+    // The same kernel runs both steps, so its types must match step 1 (A * B -> T) and step 2
+    // (T * C + D -> E).
     auto solutionQ = hiptensor::ContractionSolutionRegistry::Query{allCandidates}
                          .query((hiptensor::ContractionOpId_t)desc->mContractionOpId)
-                         .query(ADataType, BDataType, DDataType, EDataType, computeType);
+                         .query(ADataType, BDataType, DDataType, EDataType, computeType)
+                         .query(tDataType, CDataType, DDataType, EDataType, computeType);
 
     bool hasUnaryOp = (desc->mOpA != HIPTENSOR_OP_IDENTITY) || (desc->mOpB != HIPTENSOR_OP_IDENTITY)
                       || (desc->mOpC != HIPTENSOR_OP_IDENTITY)
@@ -1772,12 +1835,53 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
 
     auto candidates = toContractionSolutionVec(solutionQ.solutions());
 
+    // Measure timing for solution selection, filtering the candidates included
+    SelectionTimer selectionTimer;
+
+    // The winner runs both steps (see hiptensorContractTrinary), so only the kernels that can
+    // run both within the workspace left after T are candidates.
+    hiptensor::ContractionProblem step1{hiptensor::getTensorLengths(desc->mDescA),
+                                        hiptensor::getTensorStrides(desc->mDescA),
+                                        desc->mModeA,
+                                        hiptensor::getTensorLengths(desc->mDescB),
+                                        hiptensor::getTensorStrides(desc->mDescB),
+                                        desc->mModeB,
+                                        intermediateDesc.mLengths,
+                                        intermediateDesc.mStrides,
+                                        modeT,
+                                        intermediateDesc.mLengths,
+                                        intermediateDesc.mStrides,
+                                        modeT,
+                                        {desc->mOpA, desc->mOpB, HIPTENSOR_OP_IDENTITY}};
+    hiptensor::ContractionProblem step2{intermediateDesc.mLengths,
+                                        intermediateDesc.mStrides,
+                                        modeT,
+                                        hiptensor::getTensorLengths(desc->mDescC),
+                                        hiptensor::getTensorStrides(desc->mDescC),
+                                        desc->mModeC,
+                                        hiptensor::getTensorLengths(desc->mDescD),
+                                        hiptensor::getTensorStrides(desc->mDescD),
+                                        desc->mModeD,
+                                        hiptensor::getTensorLengths(desc->mDescE),
+                                        hiptensor::getTensorStrides(desc->mDescE),
+                                        desc->mModeE,
+                                        {HIPTENSOR_OP_IDENTITY, desc->mOpC, desc->mOpD}};
+    if(auto status = hiptensor::keepRunnableSolutions(candidates, {step1, step2}, kernelWsLimit);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "No kernel can run both steps within the workspace limit (%s)",
+                 hiptensorGetErrorString(status));
+        logger->logError("contractionTrinaryInitPlan", msg);
+        return status;
+    }
+    pref->mCandidates.assign(candidates.begin(), candidates.end());
+
     // --- Select a single winner kernel ---
     // The winner is chosen using the step 2 problem shape (T * C -> E
     // with bias D).  The same kernel is reused for step 1 at execution
     // time with different alpha/beta and tensor arguments.
-    SelectionTimer selectionTimer;
-
     hiptensor::ContractionSolution* winner = nullptr;
     auto                            result = HIPTENSOR_STATUS_INTERNAL_ERROR;
 
@@ -1876,6 +1980,11 @@ hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t            
                                                      desc->mModeE,
                                                      computeType,
                                                      kernelWsLimit);
+            winner
+                = runnableActorCriticWinner(result == HIPTENSOR_STATUS_SUCCESS ? winner : nullptr,
+                                            candidates,
+                                            "contractionTrinaryInitPlan");
+            result = HIPTENSOR_STATUS_SUCCESS;
         }
     }
 
