@@ -24,12 +24,14 @@ its own scale. test_mx_storage.py fills an allocation independently.
         .def_static("allocate", &MxTensor::allocate, "shape"_a, "data_type"_a, "scale_type"_a,
                     "leading_dimension"_a, "block_axis"_a, "block_size"_a,
                     R"doc(
-Allocate zero-filled data with strides [1, leading_dimension], including
-padding through its final column, and zero-filled scales. A leading_dimension
-of None uses the row count. Data types Float4E2M1, Float6E2M3, Float6E3M2,
-Float8E4M3 and Float8E5M2 accept E8M0 or E8M0Zero scales; Float4E2M1 also
-accepts E4M3 or E5M3. Invalid ranks, axes, block sizes, leading dimensions,
-type pairs and storage-size overflow raise RuntimeError.
+Allocate data with strides [1, leading_dimension], including padding through
+its final column, and scales. Both start as zero bits. Data and E4M3, E5M3 and
+E8M0Zero scales decode them as zero; E8M0 decodes a zero byte as 2^-127, its
+smallest scale. A leading_dimension of None uses the row count. Data types
+Float4E2M1, Float6E2M3, Float6E3M2, Float8E4M3 and Float8E5M2 accept E8M0 or
+E8M0Zero scales; Float4E2M1 also accepts E4M3 or E5M3. Invalid ranks, axes,
+block sizes, leading dimensions, type pairs and storage-size overflow raise
+RuntimeError.
 )doc")
         .def_ro("data", &MxTensor::data)
         .def_ro("scales", &MxTensor::scales)
