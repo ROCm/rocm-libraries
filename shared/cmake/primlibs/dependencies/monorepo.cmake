@@ -240,9 +240,13 @@ macro(fetch_monorepo_dep_impl)
     # TODO: remove this once all monorepo dependencies stop throwing warnings
     override_variable(ROCM_DISABLE_CHECKS ON)
     # Don't generate developer targets
+    override_variable(BUILD_ADDRESS_SANITIZER OFF)
     override_variable(BUILD_BENCHMARK OFF)
+    override_variable(BUILD_DOCS OFF)
     override_variable(BUILD_EXAMPLE OFF)
+    override_variable(BUILD_FORTRAN_WRAPPER OFF)
     override_variable(BUILD_TEST OFF)
+    override_variable(CODE_COVERAGE OFF)
 
     cmake_language(
       CALL "configure_${arg_fetch_PACKAGE}" "${dep_source_dir}"
