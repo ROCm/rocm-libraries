@@ -1432,6 +1432,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata, const Targ
             return std::nullopt;
         }
     }
+    // The windowed depthwise kernel's MFMA (Toeplitz) form is built with gfx950 atoms and
+    // ds_read_tr: gfx942's engine refuses it, as the forward engine refuses its win kernel.
+    if(target.arch == GFX942.arch && *variant == DirectVariant::DEPTHWISE_WIN && knobs.mfma != 0)
+    {
+        return std::nullopt;
+    }
     // A transpose writes the plain layout; only a reorganize helper is keyed on fold_k32.
     if((*variant == DirectVariant::TRANSPOSE || *variant == DirectVariant::TRANSPOSE_RTC)
        && knobs.foldK32 != 0)
