@@ -419,6 +419,7 @@
           "r069_3d_i16x112x112_n2c3k64_f3x7x7_fp16_cf",
           "r070_3d_i32x28x28_n2c64k64g64_f3x3x3_fp16_cf",
           "r071_2d_i50x50_n16c256k12_f1x1_fp32_cf",
+          "r072_2d_i80x80_n2c512k128_f1x1_fp32_cf",
           "r073_2d_i28x28_n56c256k2_f1x1_fp32_cf",
           "r074_2d_i40x40_n2c1024k2048_f1x1_fp32_cf",
           "r075_2d_i10x10_n16c256k256_f3x3_fp32_cf",
@@ -1286,35 +1287,6 @@
             "linux"
           ],
           "gfx942": [
-            "linux"
-          ]
-        }
-      },
-      {
-        "cases": [
-          "r072_2d_i80x80_n2c512k128_f1x1_fp32_cf"
-        ],
-        "support": {
-          "gfx1101": [
-            "linux",
-            "windows"
-          ],
-          "gfx1151": [
-            "linux"
-          ],
-          "gfx1200": [
-            "linux"
-          ],
-          "gfx1201": [
-            "windows"
-          ],
-          "gfx90a": [
-            "linux"
-          ],
-          "gfx942": [
-            "linux"
-          ],
-          "gfx950": [
             "linux"
           ]
         }

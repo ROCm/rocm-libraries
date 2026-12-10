@@ -33,8 +33,12 @@ summation_order = 9.0
 [conv_fwd_tolerance.half]
 lambda = 12.0
 
-# Backward data, float: Winograd at short reductions (ALMIOPEN-3243).
+# Backward data, float: Winograd at short reductions (lambda = 15.0) and Winograd summation order
+# on longer reductions (summation_order = 9.0, matching [conv_fwd_tolerance.float], e.g.
+# ConvBinWinogradRxSf3x2 on gfx1151 r072, where c needed reaches ~4.59 in tolerances.md;
+# ALMIOPEN-3243).
 [conv_dgrad_tolerance.float]
+summation_order = 9.0
 lambda = 15.0
 
 # Backward data, float, on gfx90a: Winograd as above (ALMIOPEN-3243).

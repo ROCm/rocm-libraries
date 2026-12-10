@@ -624,22 +624,38 @@ own, in 22 min:
 | gfx90a (MI250) | 2,598 | 706 | 0 | 0 |
 | gfx942 (MI325X) | 2,598 | 706 | 0 | 0 |
 
-Those temporary per-A `[[tolerance_overrides]]` classes have since been removed from
-`MIOPEN_ENGINE.toml` in favor of #16835's convolution dynamic tolerance and MIOpen's
-`[conv_dgrad_tolerance.*]` allowances (§6), so dgrad bundles now grade under the
-dynamic tolerance.
+**Post-#16835 dynamic-tolerance verification.** Those temporary per-A
+`[[tolerance_overrides]]` classes have since been replaced in `MIOPEN_ENGINE.toml`
+by #16835's convolution dynamic tolerance and MIOpen's `[conv_dgrad_tolerance.*]`
+allowances (§6, including `[conv_dgrad_tolerance.float]` `summation_order = 9.0`
+matching `[conv_fwd_tolerance.float]` for Winograd under `ALMIOPEN-3243`), plus
+one narrow `[[tolerance_overrides]]` entry for `F21large` fp16 probes
+(`*_ConvolutionBwd_Default.*_f21large_*_fp16_*`, `atol = 36.0`, `rtol = 0.01`,
+keeping `[conv_dgrad_tolerance.half.gfx90a]` at `lambda = 46.0`). All bundle
+levels verified under the dynamic tolerance pass:
 
-Quick alone (4 cases) runs in under 30 s on either architecture: all four plain
-cases execute and pass.
+| Architecture (OS) | Engine | Levels (cases) | OK | Skipped | Failed | Claims |
+|---|---|---|---|---|---|---|
+| gfx90a (MI250, Linux) | `MIOPEN_ENGINE` | all 4 (3,304) | 2,598 | 706 | 0 | 2,197/2,197 |
+| gfx90a (MI250, Linux) | `MIOPEN_ENGINE_DETERMINISTIC` | all 4 (3,304) | 2,598 | 706 | 0 | 2,197/2,197 |
+| gfx942 (MI325X, Linux) | `MIOPEN_ENGINE` | all 4 (3,304) | 2,598 | 706 | 0 | 2,197/2,197 |
+| gfx942 (MI325X, Linux) | `MIOPEN_ENGINE_DETERMINISTIC` | all 4 (3,304) | 2,598 | 706 | 0 | 2,197/2,197 |
+| gfx1151 (Windows) | `MIOPEN_ENGINE` | quick, standard, comprehensive (2,098) | 1,700 | 398 | 0 | 1,479/1,479 |
+
+Quick alone (4 plain cases, 0 fused cases) runs in under 30 s on either
+architecture: all four plain cases execute and pass.
 
 Every skip is a graph the MIOpen plugin declines ("does not support this graph"):
 the mixed-type (F20), mixed-layout (F15), non-packed channels-last (part of F16),
 above-2³¹-element (X3) and the other graphs listed above. Before the plugin's
 decline rules (ALMIOPEN-3008) these probes were accepted and then failed or
 computed wrongly; they now show as skips, so a regression of a decline shows as an
-`unclaimed_support` or a failure. Claims are harvested from these runs: 2,197
-claim cases on each of gfx90a and gfx942 (linux), every claim case that executed;
-the other 35 claim cases are fused (`dact`), which no engine executes.
+`unclaimed_support` or a failure. Claims are harvested from the post-#16835 runs:
+2,197/2,197 executed claim cases for both `MIOPEN_ENGINE` and
+`MIOPEN_ENGINE_DETERMINISTIC` on each of `gfx90a` and `gfx942` (Linux) across all
+four levels, and 1,479/1,479 executed claim cases for `MIOPEN_ENGINE` on `gfx1151`
+(Windows) across quick, standard, and comprehensive; the remaining 35 claim cases
+are fused (`dact`), which no engine executes.
 
 ---
 
