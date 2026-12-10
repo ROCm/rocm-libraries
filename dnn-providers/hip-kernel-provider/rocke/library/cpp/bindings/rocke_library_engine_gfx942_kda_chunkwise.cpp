@@ -3,8 +3,8 @@
 /*
  * library/cpp/bindings/rocke_library_engine_gfx942_kda_chunkwise.cpp --
  * pybind11 bindings for the gfx942 chunkwise KDA kernel family (prep, fused,
- * scan). Mirrors library/kernels/gfx942/kda_chunkwise.py, including ordinary
- * Python truthiness on boolean spec flags (e.g. has_initial_state=1).
+ * scan). Mirrors library/kernels/gfx942/kda_chunkwise.py, enforcing strict
+ * exact-bool and exact-int trust boundaries on spec fields.
  *
  * register_gfx942_kda_chunkwise(m) adds:
  *   gfx942_kda_chunk_{prep,fused,scan}_{lower_llvm,serialize_ir,verify}
@@ -46,19 +46,14 @@ py::object dict_get(const py::dict& d, const char* key, size_t& recognized)
 
 int read_int(const char* key, py::handle v)
 {
-    if(!PyLong_Check(v.ptr()))
+    if(!PyLong_CheckExact(v.ptr()))
         throw py::type_error(std::string(key) + " must be an int");
     return v.cast<int>();
 }
 
-// Mirror library/kernels/gfx942/kda_chunkwise.py: ordinary Python truthiness
-// (e.g. has_initial_state=1 is accepted identically to Python).
-bool read_truthy(py::handle v)
+bool read_bool(const char* owner, const char* key, py::handle v)
 {
-    const int r = PyObject_IsTrue(v.ptr());
-    if(r < 0)
-        throw py::error_already_set();
-    return r != 0;
+    return rocke_bind::spec_flag(owner, key, v);
 }
 
 py::object read_str(const char* key, py::handle v, const char*& out)
@@ -145,13 +140,13 @@ struct FusedSpec
             strings[0] = read_str("dtype", v, spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkFusedSpec");
         if(auto v = dict_get(d, "has_initial_state", recognized))
-            spec.has_initial_state = read_truthy(v);
+            spec.has_initial_state = read_bool("KdaChunkFusedSpec", "has_initial_state", v);
         if(auto v = dict_get(d, "store_final_state", recognized))
-            spec.store_final_state = read_truthy(v);
+            spec.store_final_state = read_bool("KdaChunkFusedSpec", "store_final_state", v);
         if(auto v = dict_get(d, "prefetch_inputs", recognized))
-            spec.prefetch_inputs = read_truthy(v);
+            spec.prefetch_inputs = read_bool("KdaChunkFusedSpec", "prefetch_inputs", v);
         if(auto v = dict_get(d, "overlay_lds", recognized))
-            spec.overlay_lds = read_truthy(v);
+            spec.overlay_lds = read_bool("KdaChunkFusedSpec", "overlay_lds", v);
         if(auto v = dict_get(d, "name", recognized))
             strings[1] = read_str("name", v, spec.name);
         if(recognized != d.size())
@@ -175,9 +170,9 @@ struct ScanSpec
             strings[0] = read_str("dtype", v, spec.dtype);
         parse_tile_attr(d, recognized, spec.tile, "KdaChunkScanSpec");
         if(auto v = dict_get(d, "has_initial_state", recognized))
-            spec.has_initial_state = read_truthy(v);
+            spec.has_initial_state = read_bool("KdaChunkScanSpec", "has_initial_state", v);
         if(auto v = dict_get(d, "store_final_state", recognized))
-            spec.store_final_state = read_truthy(v);
+            spec.store_final_state = read_bool("KdaChunkScanSpec", "store_final_state", v);
         if(auto v = dict_get(d, "min_occupancy", recognized))
             spec.min_occupancy = read_int("min_occupancy", v);
         if(auto v = dict_get(d, "name", recognized))

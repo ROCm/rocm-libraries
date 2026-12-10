@@ -85,7 +85,18 @@ from typing import Tuple
 
 from rocke.core.ir import BF16, F32, I8, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.atoms import MfmaAtom
-from rocke.helpers.spec import SignatureBuilder, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    kernel_name_join,
+    require_annotated_bool_fields,
+)
+
+
+def _require_int_fields(owner: object, *names: str) -> None:
+    for name in names:
+        if type(getattr(owner, name)) is not int:
+            raise TypeError(f"{name} must be an int")
+
 
 # Cumulative log decay is kept in the log2 domain so exp2 is a bare v_exp_f32.
 LOG2E = 1.4426950408889634
@@ -287,6 +298,20 @@ class KdaTileSpec:
     scan_atom_m: int = 16
     waves_per_eu: int = 0  # 0 = leave the occupancy hint off
 
+    def __post_init__(self) -> None:
+        _require_int_fields(
+            self,
+            "chunk",
+            "block_size",
+            "pad_dk",
+            "pad_c",
+            "pad_cb",
+            "tile_atom_m",
+            "solve_block",
+            "scan_atom_m",
+            "waves_per_eu",
+        )
+
     @property
     def wave_size(self) -> int:
         return 64
@@ -326,6 +351,9 @@ class KdaChunkPrepSpec:
     dtype: str = "bf16"
     tile: KdaTileSpec = KdaTileSpec()
     name: str = "rocke_kda_chunk_prep"
+
+    def __post_init__(self) -> None:
+        _require_int_fields(self, "head_k", "head_v")
 
     @property
     def atom(self) -> MfmaAtom:
@@ -1522,6 +1550,10 @@ class KdaChunkFusedSpec:
     overlay_lds: bool = False
     name: str = "rocke_kda_chunk_fused"
 
+    def __post_init__(self) -> None:
+        _require_int_fields(self, "head_k", "head_v")
+        require_annotated_bool_fields(self)
+
     @property
     def prep(self) -> KdaChunkPrepSpec:
         """The per-chunk tile builder whose emission this kernel reuses."""
@@ -2282,6 +2314,10 @@ class KdaChunkScanSpec:
     min_occupancy: int = 1
     name: str = "rocke_kda_chunk_scan"
 
+    def __post_init__(self) -> None:
+        _require_int_fields(self, "head_k", "head_v", "min_occupancy")
+        require_annotated_bool_fields(self)
+
     @property
     def atom(self) -> MfmaAtom:
         return KdaChunkPrepSpec(
@@ -2634,6 +2670,24 @@ def kda_chunk_scan_spec_to_dict(spec: KdaChunkScanSpec) -> dict:
     }
 
 
+def _lower_kernel_python(kernel: KernelDef, *, arch: str) -> str:
+    """Lower ``kernel`` via the native Python lowerer regardless of ``ROCKE_BACKEND``."""
+    import os
+
+    from rocke.core.backend import BACKEND_ENV, BACKEND_PYTHON
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    prev = os.environ.get(BACKEND_ENV)
+    os.environ[BACKEND_ENV] = BACKEND_PYTHON
+    try:
+        return lower_kernel_to_llvm(kernel, arch=arch)
+    finally:
+        if prev is None:
+            os.environ.pop(BACKEND_ENV, None)
+        else:
+            os.environ[BACKEND_ENV] = prev
+
+
 def lower_kda_chunk_prep(
     spec: KdaChunkPrepSpec,
     *,
@@ -2643,11 +2697,10 @@ def lower_kda_chunk_prep(
 ):
     """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         k = build_kda_chunk_prep(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
+        ll = _lower_kernel_python(k, arch=arch)
         ir = ""
         if wi:
             from rocke.core.ir_serialize import serialize
@@ -2680,11 +2733,10 @@ def lower_kda_chunk_fused(
 ):
     """Lower a :class:`KdaChunkFusedSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         k = build_kda_chunk_fused(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
+        ll = _lower_kernel_python(k, arch=arch)
         ir = ""
         if wi:
             from rocke.core.ir_serialize import serialize
@@ -2717,11 +2769,10 @@ def lower_kda_chunk_scan(
 ):
     """Lower a :class:`KdaChunkScanSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
-    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         k = build_kda_chunk_scan(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
+        ll = _lower_kernel_python(k, arch=arch)
         ir = ""
         if wi:
             from rocke.core.ir_serialize import serialize

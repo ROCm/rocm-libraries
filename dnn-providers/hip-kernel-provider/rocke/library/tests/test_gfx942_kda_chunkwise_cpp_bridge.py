@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import asdict
 
@@ -51,8 +52,8 @@ _LOWERERS = {
     "scan": lower_kda_chunk_scan,
 }
 
-_VALID_INDICES = list(range(16))
-_INVALID_INDICES = list(range(16, len(_CONFIGS)))
+_VALID_INDICES = list(range(18))
+_INVALID_INDICES = list(range(18, len(_CONFIGS)))
 
 
 def test_required_binding_symbols_present():
@@ -66,7 +67,7 @@ def test_valid_configs_binding_and_backend_routing(index):
     kind, spec, arch = _CONFIGS[index]
     fields = asdict(spec)
 
-    # Pure Python reference oracle.
+    # Pure Python parity reference.
     py_kernel = _BUILDERS[kind](spec, arch=arch)
     py_ir = serialize(py_kernel)
     py_ll = lower_kernel_to_llvm(py_kernel, arch=arch)
@@ -133,78 +134,101 @@ def test_scan_non_positive_min_occupancy_rejected_identically(min_occupancy):
     assert str(routed_exc.value) == expected
 
 
-def test_truthy_flag_parity_fused_and_scan():
-    """Ordinary Python truthiness (e.g. has_initial_state=1) must match Python identically."""
-    fused_int = KdaChunkFusedSpec(
-        has_initial_state=1,  # type: ignore[arg-type]
-        store_final_state=0,  # type: ignore[arg-type]
-        prefetch_inputs=0,  # type: ignore[arg-type]
-        overlay_lds=0,  # type: ignore[arg-type]
-    )
-    fused_bool = KdaChunkFusedSpec(
-        has_initial_state=True,
-        store_final_state=False,
-        prefetch_inputs=False,
-        overlay_lds=False,
-    )
-    py_fused = build_kda_chunk_fused(fused_int, arch="gfx942")
-    py_fused_ir = serialize(py_fused)
-    py_fused_ll = lower_kernel_to_llvm(py_fused, arch="gfx942")
+def test_valid_configs_produce_distinct_artifacts():
+    """Every valid parity config must emit distinct serialized IR and LLVM IR."""
+    ir_hashes = {}
+    ll_hashes = {}
+    for index in _VALID_INDICES:
+        kind, spec, arch = _CONFIGS[index]
+        res = _LOWERERS[kind](spec, arch=arch, backend="cpp", want_ir=True)
+        ir_h = hashlib.sha256(res.ir_text.encode()).hexdigest()
+        ll_h = hashlib.sha256(res.llvm_text.encode()).hexdigest()
+        assert (
+            ir_h not in ir_hashes
+        ), f"config {index} duplicates serialized IR of config {ir_hashes[ir_h]}"
+        assert (
+            ll_h not in ll_hashes
+        ), f"config {index} duplicates LLVM IR of config {ll_hashes[ll_h]}"
+        ir_hashes[ir_h] = index
+        ll_hashes[ll_h] = index
 
-    # Pass raw int flags directly through the dict AND via lower_kda_chunk_fused.
-    fused_dict = asdict(fused_int)
-    assert (
-        fused_dict["has_initial_state"] == 1
-        and type(fused_dict["has_initial_state"]) is int
-    )
-    assert (
-        native.gfx942_kda_chunk_fused_serialize_ir(fused_dict, "gfx942") == py_fused_ir
-    )
-    assert native.gfx942_kda_chunk_fused_lower_llvm(fused_dict, "gfx942") == py_fused_ll
-    for mode in ("cpp", "both"):
-        res = lower_kda_chunk_fused(
-            fused_int, arch="gfx942", backend=mode, want_ir=True
-        )
-        assert res.backend == mode
-        assert res.ir_text == py_fused_ir
-        assert res.llvm_text == py_fused_ll
-    assert (
-        lower_kda_chunk_fused(
-            fused_bool, arch="gfx942", backend="cpp", want_ir=True
-        ).llvm_text
-        == py_fused_ll
-    )
 
-    scan_int = KdaChunkScanSpec(
-        has_initial_state=1,  # type: ignore[arg-type]
-        store_final_state=0,  # type: ignore[arg-type]
-    )
-    scan_bool = KdaChunkScanSpec(
-        has_initial_state=True,
-        store_final_state=False,
-    )
-    py_scan = build_kda_chunk_scan(scan_int, arch="gfx942")
-    py_scan_ir = serialize(py_scan)
-    py_scan_ll = lower_kernel_to_llvm(py_scan, arch="gfx942")
+def test_explicit_python_backend_overrides_env(monkeypatch):
+    """Explicit backend='python' must force Python lowering even under ROCKE_BACKEND=cpp."""
+    import rocke.core.backend as backend_mod
 
-    scan_dict = asdict(scan_int)
-    assert (
-        scan_dict["has_initial_state"] == 1
-        and type(scan_dict["has_initial_state"]) is int
-    )
-    assert native.gfx942_kda_chunk_scan_serialize_ir(scan_dict, "gfx942") == py_scan_ir
-    assert native.gfx942_kda_chunk_scan_lower_llvm(scan_dict, "gfx942") == py_scan_ll
-    for mode in ("cpp", "both"):
-        res = lower_kda_chunk_scan(scan_int, arch="gfx942", backend=mode, want_ir=True)
-        assert res.backend == mode
-        assert res.ir_text == py_scan_ir
-        assert res.llvm_text == py_scan_ll
-    assert (
-        lower_kda_chunk_scan(
-            scan_bool, arch="gfx942", backend="cpp", want_ir=True
-        ).llvm_text
-        == py_scan_ll
-    )
+    monkeypatch.setenv("ROCKE_BACKEND", "cpp")
+
+    def _forbid_cpp(*_args, **_kwargs):
+        raise AssertionError("C++ engine must not run when backend='python'")
+
+    monkeypatch.setattr(backend_mod, "_lower_via_cpp_engine", _forbid_cpp)
+
+    for kind, spec in (
+        ("prep", KdaChunkPrepSpec()),
+        ("fused", KdaChunkFusedSpec()),
+        ("scan", KdaChunkScanSpec()),
+    ):
+        res = _LOWERERS[kind](spec, arch="gfx942", backend="python", want_ir=True)
+        assert res.backend == "python"
+        assert res.ir_text
+        assert res.llvm_text
+        assert os.environ["ROCKE_BACKEND"] == "cpp"
+
+
+@pytest.mark.parametrize("bad_flag", ["false", 1, 0, None])
+@pytest.mark.parametrize(
+    "field_name",
+    ["has_initial_state", "store_final_state", "prefetch_inputs", "overlay_lds"],
+)
+def test_strict_bool_trust_boundary_fused(field_name, bad_flag):
+    """Both Python KdaChunkFusedSpec and C++ binding must reject non-bool flags identically."""
+    with pytest.raises(ValueError) as py_exc:
+        KdaChunkFusedSpec(**{field_name: bad_flag})  # type: ignore[arg-type]
+
+    fields = asdict(KdaChunkFusedSpec())
+    fields[field_name] = bad_flag
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx942_kda_chunk_fused_serialize_ir(fields, "gfx942")
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+
+@pytest.mark.parametrize("bad_flag", ["false", 1, 0, None])
+@pytest.mark.parametrize("field_name", ["has_initial_state", "store_final_state"])
+def test_strict_bool_trust_boundary_scan(field_name, bad_flag):
+    """Both Python KdaChunkScanSpec and C++ binding must reject non-bool flags identically."""
+    with pytest.raises(ValueError) as py_exc:
+        KdaChunkScanSpec(**{field_name: bad_flag})  # type: ignore[arg-type]
+
+    fields = asdict(KdaChunkScanSpec())
+    fields[field_name] = bad_flag
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx942_kda_chunk_scan_serialize_ir(fields, "gfx942")
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+
+def test_strict_int_trust_boundary_rejects_bool():
+    """Both Python specs and C++ bindings must reject bool passed for int fields."""
+    with pytest.raises(TypeError, match="min_occupancy must be an int"):
+        KdaChunkScanSpec(min_occupancy=True)  # type: ignore[arg-type]
+    scan_fields = asdict(KdaChunkScanSpec())
+    scan_fields["min_occupancy"] = True
+    with pytest.raises(TypeError, match="min_occupancy must be an int"):
+        native.gfx942_kda_chunk_scan_serialize_ir(scan_fields, "gfx942")
+
+    with pytest.raises(TypeError, match="head_k must be an int"):
+        KdaChunkPrepSpec(head_k=True)  # type: ignore[arg-type]
+    prep_fields = asdict(KdaChunkPrepSpec())
+    prep_fields["head_k"] = True
+    with pytest.raises(TypeError, match="head_k must be an int"):
+        native.gfx942_kda_chunk_prep_serialize_ir(prep_fields, "gfx942")
+
+    with pytest.raises(TypeError, match="chunk must be an int"):
+        KdaTileSpec(chunk=True)  # type: ignore[arg-type]
+    tile_fields = asdict(KdaChunkPrepSpec())
+    tile_fields["tile"]["chunk"] = True
+    with pytest.raises(TypeError, match="chunk must be an int"):
+        native.gfx942_kda_chunk_prep_serialize_ir(tile_fields, "gfx942")
 
 
 def test_binding_rejects_unexpected_fields():
@@ -219,8 +243,8 @@ def test_binding_rejects_unexpected_fields():
         native.gfx942_kda_chunk_prep_serialize_ir(bad_tile, "gfx942")
 
 
-def test_active_env_backend_not_python_when_requested():
-    env_backend = os.environ.get("ROCKE_BACKEND")
-    if env_backend in ("cpp", "both"):
-        res = lower_kda_chunk_prep(KdaChunkPrepSpec(), arch="gfx942", want_ir=True)
-        assert res.backend == env_backend
+@pytest.mark.parametrize("mode", ["cpp", "both"])
+def test_active_env_backend_not_python_when_requested(monkeypatch, mode):
+    monkeypatch.setenv("ROCKE_BACKEND", mode)
+    res = lower_kda_chunk_prep(KdaChunkPrepSpec(), arch="gfx942", want_ir=True)
+    assert res.backend == mode
