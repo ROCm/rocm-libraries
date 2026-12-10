@@ -534,6 +534,120 @@ def test_the_search_needs_enough_graphs_for_its_folds():
         )
 
 
+def _padded_rows(graphs: int, count: int = 400) -> pd.DataFrame:
+    """`count` rows dealt over `graphs` graphs; the target follows a dim padded to 64, which
+    the pad template explains, so cross-validation selects a prefix."""
+    rng = np.random.default_rng(0)
+    dim = rng.integers(1, 1000, count)
+    other = rng.integers(1, 1000, count)
+    return pd.DataFrame(
+        {
+            "benchmark": [f"b{i % graphs}" for i in range(count)],
+            "g.q.dims[2]": dim,
+            "g.q.dims[3]": other,
+            "tflops": np.ceil(dim / 64) * 64 * 0.01 + other * 0.001 + 1.0,
+        }
+    )
+
+
+def _padded_search(frame: pd.DataFrame) -> dict:
+    return search_features(
+        frame,
+        columns=["g.q.dims[2]", "g.q.dims[3]"],
+        target="tflops",
+        objective="max",
+        groups=frame["benchmark"],
+        boost_rounds=50,
+    )
+
+
+@pytest.mark.parametrize("graphs", [5, 9])
+def test_a_search_with_one_gate_graph_keeps_the_baseline_and_writes_its_report(
+    monkeypatch, tmp_path, graphs
+):
+    """The graphs are dealt round-robin into 5 folds, so 5 to 9 graphs put one graph in the
+    gate fold, where a gain has no standard error: the search keeps the baseline, says why,
+    and writes its whole report rather than an infinite standard error the JSON writer
+    refuses after `recipe.json`."""
+    frame = _padded_rows(graphs)
+    report = _padded_search(frame)
+    paths = feature_search.write_search(report, tmp_path / "out")
+    assert all(path.is_file() for path in paths.values())
+    assert report["scored_graphs"] == {"selection": graphs - 1, "gate": 1}
+    assert report["chosen"] == "baseline" and report["gate"] is None
+    assert report["decision"] == (
+        "baseline: the gate folds hold 1 graph(s) the loss scores; a gain needs at least 2"
+    )
+    assert report["recipe"] == ["$g.q.dims[2]", "$g.q.dims[3]"]
+    # These rows do reach the gate when one graph is allowed to score there: the case the
+    # minimum exists for.
+    monkeypatch.setattr(feature_search, "MIN_SCORED_GRAPHS", 1)
+    unguarded = _padded_search(frame)
+    assert unguarded["selected"] is not None
+    assert unguarded["gate"]["graphs"] == 1
+
+
+def test_a_catalog_graph_counts_for_the_gate_only_with_a_problem_of_two_rows():
+    measured = _losses([1, 2, 3, 4, 5])
+    # Graph 0 has a problem of two rows; graph 1 has two problems of one row each.
+    loss = feature_search._Loss(
+        "regret", measured, "max", np.array([0, 0, 1, 1, 2]), np.array([0, 0, 1, 2, 3])
+    )
+    assert loss.scored(np.arange(5)) == 1
+    estimate = feature_search._Loss(
+        "relative_error", measured, "max", np.array([0, 0, 1, 1, 2]), None
+    )
+    assert estimate.scored(np.arange(5)) == 3
+
+
+def test_the_gate_fits_the_mlp_ensemble_the_run_asked_for_on_whole_graphs(monkeypatch):
+    """The gate's MLP is the ensemble `generate` trains: the caller's options, members
+    included, the refit's own seed, and the graphs of its training rows for early stopping.
+    """
+    seen = {}
+
+    class Ensemble:
+        def predict(self, matrix):
+            return np.zeros(len(matrix))
+
+    def fit_mlp(matrix, label, **options):
+        seen.update(options, rows=len(matrix))
+        return Ensemble(), {}
+
+    monkeypatch.setattr("uhd_gen.mlp.fit_mlp", fit_mlp)
+    options = {"hidden": (8,), "epochs": 2, "members": 3}
+    trainer = feature_search._Trainer(10, options, seed=5)
+    groups = np.array([0, 0, 1, 1, 2, 2])
+    train, test = np.array([0, 1, 2, 3]), np.array([4, 5])
+    predicted = trainer.predict(
+        "mlp_data", np.ones((6, 2)), np.zeros(6), groups, train, test, seed=1005
+    )
+    assert len(predicted) == 2
+    assert {key: seen[key] for key in options} == options
+    assert seen["seed"] == 1005 and seen["rows"] == 4
+    np.testing.assert_array_equal(seen["groups"], groups[train])
+
+
+def test_the_gate_refits_lightgbm_with_each_refits_seed_and_rounds(monkeypatch):
+    import lightgbm
+
+    calls = []
+    real = lightgbm.train
+
+    def train(params, data, num_boost_round):
+        calls.append((params["seed"], num_boost_round))
+        return real(params, data, num_boost_round=num_boost_round)
+
+    monkeypatch.setattr(lightgbm, "train", train)
+    trainer = feature_search._Trainer(3, None, seed=7)
+    matrix = np.random.default_rng(0).random((40, 2))
+    label, groups = matrix.sum(axis=1), np.arange(40)
+    rows = np.arange(40)
+    trainer.predict("tree_data", matrix, label, groups, rows, rows, seed=1007)
+    trainer.predict("tree_data", matrix, label, groups, rows, rows)
+    assert calls == [(1007, 3), (7, 3)]
+
+
 def test_a_search_for_another_adapter_is_refused():
     frame = _rows(count=40)
     with pytest.raises(ValueError, match="linear_data"):
@@ -1040,6 +1154,59 @@ def test_a_baseline_file_is_what_the_search_adds_to(tmp_path):
     assert code == 0
     assert report["baseline"]["features"] == 2
     assert report["recipe"][:2] == ["$g.q.dims[3]", "$g.q.dims[2]"]
+
+
+def test_a_baseline_tile_feature_is_not_offered_again(monkeypatch):
+    """A `--dim-tile` pair puts a tile count in the proposal; the tile template must not
+    offer the same expression a second time."""
+    _scripted(monkeypatch, cv_gain=-0.01, gate_gain=1.0)
+    frame = _catalog_rows(graphs=60)
+    columns = ["t.y.dims[0]", "t.y.dims[1]", "kernel.bm"]
+    tile = {"ceil_div": ["$t.y.dims[0]", "$kernel.bm"]}
+
+    def offered(baseline):
+        return search_features(
+            frame,
+            columns=columns,
+            target="tflops",
+            objective="max",
+            groups=frame["benchmark"],
+            problems=frame["benchmark"] + "|" + frame["device"],
+            baseline=baseline,
+            boost_rounds=20,
+            feature_evaluator=_evaluator_path(),
+        )["candidates"]["offered"]
+
+    plain = ["$" + name for name in columns]
+    assert offered([*plain, tile]) == offered(plain) - 1
+
+
+def test_a_baseline_reading_an_optional_feature_bare_is_scored_through_its_default(
+    tmp_path,
+):
+    """`train` reads every optional feature of a recipe through value_or_default, so a
+    baseline that reads one bare is scored the same way: the rows that leave it unbound
+    take its default instead of failing the evaluator."""
+    frame = _optional_rows()
+    names = [c for c in frame.columns if c not in ("benchmark", "device", "tflops")]
+    frame["features"] = [
+        json.dumps({name: row[name] for name in names if pd.notna(row[name])})
+        for _, row in frame.iterrows()
+    ]
+    assert frame[DROPOUT].isna().any()
+    baseline = tmp_path / "baseline.json"
+    recipe = ["$graph.nodes[0].x.dims[0]", "$" + DROPOUT]
+    baseline.write_text(json.dumps(recipe), "utf-8")
+    code, report = _run_search(
+        _csv(tmp_path, frame),
+        tmp_path / "out",
+        *("--loss", "relative_error", "--baseline", baseline),
+        *("--feature-evaluator", _evaluator_path()),
+    )
+    assert code == 0
+    assert report["rows"] == len(frame)
+    # The recipe keeps the baseline as written; `train` guards it the same way.
+    assert report["recipe"][:2] == recipe
 
 
 def test_knobs_let_the_tile_template_read_a_kernel_field(tmp_path):

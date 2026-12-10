@@ -129,16 +129,17 @@ Composition compose(const ProblemCorpus& corpus)
     return composition;
 }
 
+/// These cases judge what the anchored draws and the declared mixture make of a corpus over every
+/// categorical combination: 432 for the shipped convolution, its weighted forms among them, and
+/// up to 1024 sampled for the largest declarations, each under test::shortWalk.
+using test::shortWalk;
+
 } // namespace
 
 TEST(TestCorpusRealism, MostOfTheShippedConvolutionCorpusLooksLikeRealLayers)
 {
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 11;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(300, 11), ACCEPT_EVERYTHING));
 
     ASSERT_GT(composition.total, 0U);
     // Logged so the actual realism figure is visible, not just pass/fail.
@@ -154,12 +155,8 @@ TEST(TestCorpusRealism, MostOfTheShippedConvolutionCorpusLooksLikeRealLayers)
 TEST(TestCorpusRealism, TheCorpusStillContainsShapesNobodyDeclared)
 {
     // A corpus of only anchors teaches only the anchors; §5.4 keeps an exploration share.
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 12;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(300, 12), ACCEPT_EVERYTHING));
 
     EXPECT_LT(composition.realistic, 0.98)
         << "the corpus is entirely anchored and covers nothing unexpected";
@@ -169,12 +166,8 @@ TEST(TestCorpusRealism, TheCorpusStillContainsShapesNobodyDeclared)
 TEST(TestCorpusRealism, EverySourceContributes)
 {
     // Any source silently dropping to zero would leave the row count unchanged.
-    ExplorationRequest request;
-    request.pointsPerCombination = 200;
-    request.seed = 13;
-
     const auto composition
-        = compose(exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING));
+        = compose(exploreProblemSpace(shippedConvolution(), shortWalk(200, 13), ACCEPT_EVERYTHING));
 
     EXPECT_GT(composition.fromArchetypes, 0);
     EXPECT_GT(composition.fromNeighbourhood, 0);
@@ -185,20 +178,21 @@ TEST(TestCorpusRealism, TheAnchoredShapesAreTheRealisticOnes)
 {
     // Ensures the realism comes from the archetype and neighbourhood draws, not luck.
     const auto metadata = shippedConvolution();
-    ExplorationRequest request;
     // Weighted values (asymmetric padding, a sliced layout, half compute) split one unweighted
     // combination's budget (detail::firstPassTargets) rather than repeating it, so the draws
     // are judged per unweighted combination, the unit the budget is set for: a weighted slice
-    // of a dozen draws takes a run of a few archetypes, too few to judge alone.
-    request.pointsPerCombination = 200;
-    request.seed = 14;
+    // of a dozen draws takes a run of a few archetypes, too few to judge alone. Each weighted
+    // value is judged too, over its draws in every combination, so a form whose anchors go
+    // wrong cannot hide in pools the default forms carry.
+    const auto corpus = exploreProblemSpace(metadata, shortWalk(200, 14), ACCEPT_EVERYTHING);
 
-    const auto corpus = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING);
-
-    std::map<std::string, std::pair<size_t, size_t>> byUnweighted; // anchored, realistic
+    using Tallies = std::map<std::string, std::pair<size_t, size_t>>; // anchored, realistic
+    Tallies byUnweighted;
+    Tallies byWeightedValue;
     for(const auto& combination : corpus.combinations)
     {
         ProblemPoint unweighted;
+        std::vector<std::string> weightedValues;
         for(const auto& [name, value] : combination.categorical)
         {
             const auto* parameter = metadata.find(name);
@@ -206,36 +200,58 @@ TEST(TestCorpusRealism, TheAnchoredShapesAreTheRealisticOnes)
             {
                 unweighted[name] = value;
             }
+            else
+            {
+                weightedValues.push_back(name + "=" + asText(value));
+            }
         }
         const auto anchored
             = static_cast<size_t>(combination.fromArchetypes + combination.fromNeighbourhood);
-        auto& tally = byUnweighted[detail::describe(unweighted)];
+        std::pair<size_t, size_t> tally;
         for(size_t i = 0; i < anchored && i < combination.problems.size(); ++i)
         {
             ++tally.first;
             tally.second += looksLikeALayer(combination.problems[i]) ? 1 : 0;
         }
-    }
-    for(const auto& [unweighted, tally] : byUnweighted)
-    {
-        if(tally.first == 0)
+        for(const auto& key : weightedValues)
         {
-            continue;
+            byWeightedValue[key].first += tally.first;
+            byWeightedValue[key].second += tally.second;
         }
-        EXPECT_GT(static_cast<double>(tally.second) / static_cast<double>(tally.first), 0.9)
-            << unweighted << ": anchored draws are not realistic (" << tally.second << " of "
-            << tally.first << ")";
+        auto& pooled = byUnweighted[detail::describe(unweighted)];
+        pooled.first += tally.first;
+        pooled.second += tally.second;
+    }
+    for(const auto* tallies : {&byUnweighted, &byWeightedValue})
+    {
+        for(const auto& [slice, tally] : *tallies)
+        {
+            if(tally.first == 0)
+            {
+                continue;
+            }
+            EXPECT_GT(static_cast<double>(tally.second) / static_cast<double>(tally.first), 0.9)
+                << slice << ": anchored draws are not realistic (" << tally.second << " of "
+                << tally.first << ")";
+        }
+    }
+    // Every weighted value has draws to judge, not only the defaults.
+    for(const auto& parameter : metadata.parameters)
+    {
+        for(const auto& value :
+            parameter.weights.empty() ? std::vector<ParameterValue>{} : parameter.enumerable())
+        {
+            EXPECT_GT(byWeightedValue[parameter.name + "=" + asText(value)].first, 0U)
+                << parameter.name << "=" << asText(value) << " has no anchored draw";
+        }
     }
 }
 
 TEST(TestCorpusRealism, TheCorpusIsNotJustTheArchetypesRepeated)
 {
     // Realism alone could be met by repeating a few archetypes.
-    ExplorationRequest request;
-    request.pointsPerCombination = 300;
-    request.seed = 15;
-
-    const auto corpus = exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING);
+    const auto corpus
+        = exploreProblemSpace(shippedConvolution(), shortWalk(300, 15), ACCEPT_EVERYTHING);
 
     std::set<std::string> distinct;
     for(const auto& point : corpus.problems())
@@ -250,11 +266,8 @@ TEST(TestCorpusRealism, TheAnchoredGeometriesCoverStridePaddingAndDilation)
 {
     // Measured over anchored draws only: exploration varies these axes freely and would pass
     // without any realistic strided or dilated layer.
-    ExplorationRequest request;
-    request.pointsPerCombination = 400;
-    request.seed = 31;
-
-    const auto corpus = exploreProblemSpace(shippedConvolution(), request, ACCEPT_EVERYTHING);
+    const auto corpus
+        = exploreProblemSpace(shippedConvolution(), shortWalk(400, 31), ACCEPT_EVERYTHING);
 
     std::set<int64_t> strides;
     std::set<int64_t> paddings;
@@ -335,14 +348,11 @@ TEST(TestCorpusRealism, EveryDeclaredArchetypeSetIsActuallyDrawnFrom)
         }
 
         // Each assertion is about whether a source contributes at all, not how much: 20 points a
-        // combination still draws from the archetypes (38 and up) and their neighbourhood (108 and
-        // up) of every shipped declaration at this seed, at a third of the 60-point cost.
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 21;
-
+        // combination, under a short walk the anchored draws do not depend on, still draw from
+        // the archetypes (40 and up) and their neighbourhood (53 and up) of every shipped
+        // declaration at this seed.
         const auto composition
-            = compose(exploreProblemSpace(*parsed.metadata, request, ACCEPT_EVERYTHING));
+            = compose(exploreProblemSpace(*parsed.metadata, shortWalk(20, 21), ACCEPT_EVERYTHING));
         EXPECT_GT(composition.fromArchetypes, 0)
             << parsed.metadata->operation << " declares " << parsed.metadata->archetypes.size()
             << " archetypes and drew from none of them";
@@ -477,70 +487,6 @@ TEST(TestCorpusRealism, EveryShippedMirrorKeepsItsArchetypesProportion)
 class TestShippedSdpaRealism : public ::testing::TestWithParam<std::string>
 {
 };
-
-TEST_P(TestShippedSdpaRealism, CorpusCoversHeadDimsLayoutsAndSequenceRelationsAModelUses)
-{
-    // The corpus must hold real heads (a head_dim drawn log-uniformly from 1 puts 43% of rows at
-    // D <= 16, none of them a real head), every declared layout, and cross attention
-    // (seqlen_q > seqlen_k).
-    const auto metadata = test::shippedOperation(GetParam());
-
-    // The first pass draws a number of points for each live combination of the unweighted
-    // parameters (is_causal, alignment, form, and dtype in the backward and generate_stats in the
-    // forward). The forward weights dtype, which splits the budget where an unweighted one
-    // multiplies it, so the default 50 points give it about 3600 rows; the backward's 20 give
-    // about 2400. Both hold the shares below over seeds 0 to 20 (measured floors in the comment
-    // there) at a fraction of the cost of a larger first pass.
-    ExplorationRequest request;
-    request.seed = 9;
-    request.pointsPerCombination = GetParam() == "sdpa_fwd" ? 50 : 20;
-    const auto problems = exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING).problems();
-    ASSERT_GT(problems.size(), GetParam() == "sdpa_fwd" ? 2500U : 1200U);
-
-    size_t wide = 0;
-    size_t square = 0;
-    size_t cross = 0;
-    int64_t narrowest = INT64_MAX;
-    std::set<std::string> layouts;
-    for(const auto& point : problems)
-    {
-        const auto headDim = at(point, "head_dim");
-        narrowest = std::min(narrowest, headDim);
-        wide += headDim >= 32 ? 1 : 0;
-        const auto q = at(point, "seqlen_q");
-        const auto k = at(point, "seqlen_k");
-        square += q == k ? 1 : 0;
-        if(q > k)
-        {
-            ++cross;
-            // A causal mask over more queries than keys is anchored top-left, where every
-            // query row keeps a key.
-            if(std::get<bool>(point.at("is_causal")))
-            {
-                EXPECT_EQ(std::get<std::string>(point.at("alignment")), "top_left")
-                    << "a bottom-right causal mask with more queries than keys";
-            }
-        }
-        layouts.insert(std::get<std::string>(point.at("layout")));
-    }
-    const auto share = [&problems](size_t count) {
-        return static_cast<double>(count) / static_cast<double>(problems.size());
-    };
-
-    // Measured over seeds 0 to 20 no lower than 0.85 and 0.28 (sdpa_fwd, 50 points) and 0.74 and
-    // 0.30 (sdpa_bwd, 20 points), so one pair of floors holds for both. The wide floor is set well
-    // above the 0.57 a log-uniform head_dim from 1 would leave at most and below the measured
-    // shares. The first pass spreads over about 180 combinations of a few points each, whose
-    // anchored quota (the mixture's share of a combination's own count, the archetypes' D of 64
-    // and 128 among it) is small, so the share is lower than the declared mixture alone would give.
-    constexpr double SDPA_WIDE_SHARE = 0.7;
-    constexpr double SDPA_SQUARE_SHARE = 0.1;
-    EXPECT_GE(narrowest, 8) << "the declared head_dim range";
-    EXPECT_GT(share(wide), SDPA_WIDE_SHARE) << "most rows should be heads of D >= 32";
-    EXPECT_GT(share(square), SDPA_SQUARE_SHARE) << "prefill is the dominant case";
-    EXPECT_GT(cross, 0U) << "no cross attention";
-    EXPECT_EQ(layouts, (std::set<std::string>{"bhsd", "bshd", "kv_bhsd", "qkv_packed", "sbhd"}));
-}
 
 TEST_P(TestShippedSdpaRealism, ArchetypesAnchorCrossAttentionAndTheHeadWidthsOfRealModels)
 {

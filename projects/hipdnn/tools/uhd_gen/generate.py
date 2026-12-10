@@ -1126,6 +1126,9 @@ def collect_graph(
             "stddevMs": result.get("stddev_ms"),
             "iters": result.get("iterations"),
             "knob_settings": json.dumps(candidate["knob_settings"], sort_keys=True),
+            # The revision the plugin computed the problem features at (RFC 0019 §6.9):
+            # recorded for whoever trains on the row, never checked here.
+            "feature_semantics_revision": first.get("feature_semantics_revision"),
         }
         if not result["is_valid"]:
             # Not timed, so no timings: a bench that wrote zeros for them would otherwise
@@ -2266,11 +2269,16 @@ def _search_recipe(
     tree: Path,
     stage: Path,
     proposal: list,
+    proposal_omitted: list,
     immediate: bool,
 ) -> dict:
     """What `--feature-search` adds to `proposal` on the training rows (never the evaluation
     slice), for the label of the run's one metric: the recipe, the proposals omitted, and the
-    summary the manifest records. The report and `recipe.json` are written under `stage`.
+    summary the manifest records. The search reads the proposal as `train` reads it (its
+    optional features guarded for the metric) and records the proposal's omissions: it reads
+    no column the proposal does not, and the recipe keeps every proposal entry, so an entry
+    the search alone leaves out (an `optional_categorical` column the proposal reads) would
+    name a column the recipe reads. The report and `recipe.json` are written under `stage`.
     """
     from .feature_search import (
         catalog_values_from_tree,
@@ -2280,7 +2288,7 @@ def _search_recipe(
     )
 
     declared, target = label[0], label[1]
-    columns, identifiers, guards, omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         train_frame, published, kmd_fields, knobs, declared, args.feature_evaluator
     )
     report = search_features(
@@ -2301,11 +2309,12 @@ def _search_recipe(
         catalog_source=str(tree),
         seed=args.seed,
         max_candidates=args.max_candidates,
-        omitted=omitted,
+        omitted=proposal_omitted,
         feature_evaluator=args.feature_evaluator,
         adapter=args.adapter,
         boost_rounds=args.num_boost_round,
         mlp_options=_mlp_options(args),
+        metric=declared,
     )
     paths = write_search(report, stage / "feature_search")
     return {
@@ -2360,6 +2369,47 @@ def _feature_signature(
             f"features are not published by this engine: {sorted(unknown)}"
         )
     return signature, omitted, withheld
+
+
+def _recipe(
+    args: argparse.Namespace,
+    train_frame: pd.DataFrame,
+    published: set,
+    kmd_fields: list | None,
+    knobs: list,
+    immediate: bool,
+    label: tuple,
+    grouping,
+    tree: Path,
+    stage: Path,
+) -> tuple[list, list, list, dict | None]:
+    """The recipe the run trains, the proposals omitted, the KMD fields withheld, and the
+    search (None without `--feature-search`). The search adds to the proposal, `--dim-tile`
+    pairs included, records the proposal's omissions, and keeps the proposal whenever the
+    gate does not pass."""
+    search = None
+    if args.feature_search:
+        proposal, proposal_omitted, _ = _feature_signature(
+            args, train_frame, published, kmd_fields, knobs, immediate
+        )
+        search = _search_recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            label,
+            grouping,
+            tree,
+            stage,
+            proposal,
+            proposal_omitted,
+            immediate,
+        )
+    signature, omitted, withheld = _feature_signature(
+        args, train_frame, published, kmd_fields, knobs, immediate, search
+    )
+    return signature, omitted, withheld, search
 
 
 def _promote_all(
@@ -2650,27 +2700,17 @@ def run_generate(args: argparse.Namespace) -> int:
             raise ValueError(
                 "multiple observed architectures require an explicit --arch promotion target"
             )
-        search = None
-        if args.feature_search:
-            # The search adds to the proposal and keeps it whenever the gate does not pass.
-            proposal, _, _ = _feature_signature(
-                args, train_frame, published, kmd_fields, knobs, immediate
-            )
-            search = _search_recipe(
-                args,
-                train_frame,
-                published,
-                kmd_fields,
-                knobs,
-                labels[0],
-                grouping,
-                tree,
-                stage,
-                proposal,
-                immediate,
-            )
-        signature, omitted, withheld = _feature_signature(
-            args, train_frame, published, kmd_fields, knobs, immediate, search
+        signature, omitted, withheld, search = _recipe(
+            args,
+            train_frame,
+            published,
+            kmd_fields,
+            knobs,
+            immediate,
+            labels[0],
+            grouping,
+            tree,
+            stage,
         )
         enforce_device_coverage(signature, coverage)
         write_json(stage / "features.json", signature)

@@ -48,8 +48,10 @@ from .features import (
     derive_categorical_encoding,
     evaluate_feature_rows,
     feature_reference,
+    parse_signature_entry,
+    signature_references,
 )
-from .optional import guarded_read
+from .optional import guarded_read, safe_signature
 from .proposal import presence_flag, search_inputs, settle_omissions
 
 logger = logging.getLogger(__name__)
@@ -84,6 +86,9 @@ GATE_Z = 2.0
 GATE_REPEATS = 2
 GATE_REFIT_Z = 1.0
 GATE_SEED_STRIDE = 1000
+#: A gain has a standard error only over at least this many graphs the loss scores, in the
+#: selection folds and in the gate's; with fewer the search keeps the baseline.
+MIN_SCORED_GRAPHS = 2
 #: The adapters a search is scored for, spelled as `generate --adapter` spells them.
 #: `linear_data` is absent: it fits a per-problem slowdown that no recipe search scores.
 SEARCH_ADAPTERS = ("tree_data", "mlp_data")
@@ -665,6 +670,16 @@ class _Loss:
         self.kind, self.measured, self.objective = kind, measured, objective
         self.graphs, self.problems = graphs, problems
 
+    def scored(self, rows: np.ndarray) -> int:
+        """How many graphs among `rows` the loss scores: a catalog ranker's graph needs a
+        problem with two rows there."""
+        graphs = self.graphs[rows]
+        if self.kind == "relative_error":
+            return len(np.unique(graphs))
+        problems = self.problems[rows]
+        found, counts = np.unique(problems, return_counts=True)
+        return len(np.unique(graphs[np.isin(problems, found[counts > 1])]))
+
     def per_graph(self, rows: np.ndarray, predicted: np.ndarray) -> np.ndarray:
         """The mean loss of each graph among `rows` (ordered by graph id) from `predicted`,
         the log target predicted on them."""
@@ -705,14 +720,19 @@ def _paired(baseline: np.ndarray, candidate: np.ndarray) -> tuple[float, float]:
 
 
 def _baseline_values(
-    frame: pd.DataFrame, baseline: list, executable: str | None
+    frame: pd.DataFrame, baseline: list, metric: str | None, executable: str | None
 ) -> np.ndarray:
-    """The baseline recipe on every row, through the shared evaluator, with the categorical
-    encoding `train` derives from the same rows."""
-    encoding = derive_categorical_encoding(
-        frame, [entry[1:] for entry in baseline if isinstance(entry, str)]
+    """The baseline recipe on every row as `train` reads it: every optional feature a valid
+    graph of `metric` may leave unbound through value_or_default (`safe_signature`), and the
+    categorical encoding `train` derives from every reference, through the shared evaluator.
+    """
+    guarded, _ = safe_signature(
+        [parse_signature_entry(entry) for entry in baseline], metric, executable
     )
-    _, values = evaluate_feature_rows(frame, baseline, encoding, executable)
+    encoding = derive_categorical_encoding(
+        frame, [reference[1:] for reference in signature_references(guarded)]
+    )
+    _, values = evaluate_feature_rows(frame, guarded, encoding, executable)
     return np.asarray(values, dtype=np.float64).reshape(len(frame), len(baseline))
 
 
@@ -762,6 +782,7 @@ def search_features(
     boost_rounds: int = DEFAULT_BOOST_ROUNDS,
     mlp_options: dict | None = None,
     guards: dict[str, object] | None = None,
+    metric: str | None = None,
 ) -> dict:
     """Search what to add to `baseline` over the training rows `frame`; the report, whose
     `recipe` is the features signature: `baseline` itself, or `baseline` plus the derived
@@ -777,9 +798,12 @@ def search_features(
     direction; without it the loss is the relative error of the predicted target. Every
     model fits the log of the target.
 
-    `baseline` defaults to the base columns and presence flags. `seed` deals the folds and
-    seeds every fit. `adapter` is the model the recipe will train, and the gate fits it;
-    LightGBM ranks and cross-validates the candidates whatever the adapter."""
+    `baseline` defaults to the base columns and presence flags; it is read as `train` reads
+    the recipe for a model of `metric` (every optional feature through value_or_default).
+    `seed` deals the folds and seeds every fit. `adapter` is the model the recipe will train,
+    and the gate fits it; LightGBM ranks and cross-validates the candidates whatever the
+    adapter. A gain needs MIN_SCORED_GRAPHS graphs the loss scores in the selection folds
+    and in the gate's; with fewer the search keeps the baseline and says why."""
     from .train_uhd import TREE_PARAMS
 
     started = time.monotonic()
@@ -833,7 +857,7 @@ def search_features(
         base_matrix = np.column_stack([c.values for c in anchors])
     else:
         baseline = list(baseline)
-        base_matrix = _baseline_values(frame, baseline, feature_evaluator)
+        base_matrix = _baseline_values(frame, baseline, metric, feature_evaluator)
     in_baseline = {_canonical(entry) for entry in baseline}
     offered = [
         c
@@ -844,6 +868,8 @@ def search_features(
     fold_of = _folds(group_ids, seed, FOLDS)
     selection = np.flatnonzero(~np.isin(fold_of, GATE_FOLDS))
     gate = np.flatnonzero(np.isin(fold_of, GATE_FOLDS))
+    scored_graphs = {"selection": loss.scored(selection), "gate": loss.scored(gate)}
+    too_few = min(scored_graphs.values()) < MIN_SCORED_GRAPHS
     trainer = _Trainer(boost_rounds, mlp_options, seed)
     logger.info(
         "feature search: %d row(s), %d graph(s), baseline %d feature(s), %d candidate(s) "
@@ -856,7 +882,7 @@ def search_features(
     )
 
     ranking, gains, ladder, selected, gate_report = [], [], [], None, None
-    if offered:
+    if offered and not too_few:
         # Rank the candidates by their gain in one fit on the selection folds. A catalog
         # ranker's fit reads the label less its problem's mean: what orders one problem's
         # rows, not what tells big problems from small ones, which the regret never sees.
@@ -987,6 +1013,12 @@ def search_features(
         )
     if not offered:
         decision = "baseline: no candidate to add"
+    elif too_few:
+        where = "gate" if scored_graphs["gate"] < MIN_SCORED_GRAPHS else "selection"
+        decision = (
+            f"baseline: the {where} folds hold {scored_graphs[where]} graph(s) the loss "
+            f"scores; a gain needs at least {MIN_SCORED_GRAPHS}"
+        )
     elif not ranking:
         decision = "baseline: no candidate has any gain"
     elif selected is None:
@@ -1017,6 +1049,7 @@ def search_features(
         "seed": seed,
         "folds": FOLDS,
         "gate_folds": list(GATE_FOLDS),
+        "scored_graphs": scored_graphs,
         "model": {
             "screen": "tree_data",
             "cross_validation": "tree_data",
@@ -1107,6 +1140,7 @@ def write_search(report: dict, directory: Path) -> dict[str, Path]:
 def search_summary(report: dict, paths: dict[str, Path]) -> dict:
     """What `generation_manifest.json` records of a search: what it chose and why."""
     return {
+        "schema": report["schema"],
         "report": str(paths["report"]),
         "recipe": str(paths["recipe"]),
         "loss": report["loss"],

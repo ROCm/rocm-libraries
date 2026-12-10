@@ -211,6 +211,19 @@ fitted on it models the wrong engine behaviour without any number looking wrong.
 `(benchmark, device)` identity) the model was fitted on — for every role whose corpus has a
 `benchmark` column, so a later standalone `evaluate` proves its holdout from content.
 
+Each row records `feature_semantics_revision`, the revision of the plugin build that published
+its features: an engine-estimate row in its binding, a catalog sweep row in a column of that
+name, taken from the candidate page. Rows from a build before revision 2, or imported without
+a binding or that column, record none. `train` does not refuse rows for their revision: the
+model records the evaluator's revision, `train_manifest.json` counts the rows per revision
+under `rows_feature_semantics_revisions` (`unrecorded` for rows that record none), a warning
+names rows recorded at another revision than the evaluator's, and rows that record none are
+noted, not judged. Whether such rows are fit to train on is the caller's decision: they are
+when the features the model reads did not change between the revisions
+(`restamp_semantics.py`'s `REVISION_CHANGES`). One graph's rows must still publish one work
+count, so a corpus mixing rows of one graph from two revisions whose count differs is refused
+like any other work disagreement.
+
 ### `promote` arguments
 
 | Argument | Required | Description |
@@ -671,6 +684,11 @@ existed — is revision 1, and so is an evaluator whose responses carry none. On
 `features_signature` are subject to it: a
 signature-less ranker reads no published feature.
 
+**Re-stamping across a revision.** A bump expires every model, including those whose inputs
+it did not change. `restamp` rebinds such a model to the new revision instead of a retrain,
+with proof its inputs held; see [Re-stamping a model](#re-stamping-a-model). The runtime rule
+stays exact equality.
+
 An explicit computed expression using a device field that never varied in the
 training corpus is rejected. Automatic feature proposals omit such expressions
 and retain the raw device field — which training then drops on the same evidence,
@@ -782,19 +800,41 @@ the old one are unavailable until they are restamped or retrained. The report's
 `predict_engine` models installed beside the ranker
 (`l1_models_to_restamp_or_retrain`).
 
-### Re-stamping an L1 model
+### Re-stamping a model
 
-Any edit to an engine's selector inputs changes its selector revision, and the loader then
-refuses every L1 model recording the old one, including after edits that cannot move a
-prediction. `restamp` rebinds such a model instead of a retrain, and only with proof:
+The loader refuses a model whose recorded revisions are not the build's exactly: an L1 model
+whose `trained_against.selector_revision` is not its engine's selector revision, and any model
+with a `features_signature` whose `trained_against.feature_semantics_revision` (absent: 1) is
+not the build's `FEATURE_SEMANTICS_REVISION`. Every edit to an engine's selector inputs, and
+every feature semantics bump, therefore expires models, including after edits that cannot move
+a prediction. `restamp` rebinds such a model instead of a retrain, and only with proof:
 
 ```bash
-python -m uhd_gen restamp <tree>/.../predict_engine/<arch>/<metric>/heuristic.uhd.json \
-    --selector-before <document at the model's revision> \
-    --selector-after <document of this build> \
-    [--rows-before <L1 corpus at the old revision> --rows-after <L1 corpus at the new one>] \
-    [--report FILE] [--write]
+python -m uhd_gen restamp <model .uhd.json> \
+    [--selector-before <document at the model's revision> \
+     --selector-after <document of this build>] \
+    [--semantics-to REVISION] \
+    [--rows-before <corpus at the old revision> --rows-after <corpus at the new one>] \
+    [--arch ARCH] [--max-median-change 0.03] [--outlier-change 0.10] \
+    [--max-outlier-fraction 0.05] [--min-graphs 30] [--feature-evaluator PATH] \
+    [--force --reason TEXT] [--report FILE] [--write]
 ```
+
+It judges two axes, each a revision member:
+
+- **Selector** (`selector_revision`), when both selector documents are given; the model must
+  be an L1 `predict_engine` model.
+- **Feature semantics** (`feature_semantics_revision`), when the model has a
+  `features_signature` and records another revision than `--semantics-to` (default: this
+  uhd_gen's newest, which follows `FeatureSemantics.hpp`).
+
+Every axis that moved is judged before anything is written, and the model is written once,
+only when all of them pass: it is never half re-stamped. When no axis moved, the model is
+already current and nothing is written. `--rows-before`/`--rows-after` and `--min-graphs`
+serve both proofs that need rows: an engine's L1 corpora for selector parity, the model's
+graphs for feature identity.
+
+#### The selector axis
 
 The selector documents come from the build. For an engine built from a UED (FlyDSL, rocKE,
 any kernel-ingestor engine) the hip-kernel-provider census writes
@@ -831,15 +871,86 @@ examples, then what to do instead, in this order:
    launched or how fast, stop hashing it (engineSelectorDocument() in the plugin SDK's
    `MakeEngine.hpp`, or the native engine's input list); every engine of that kind then
    moves once.
-4. **Edit the revision by hand**: when the judgment rests on something neither document
-   shows; the printed step names both revisions and both documents to attach to the pull
-   request.
+4. **Force**: when the judgment rests on something neither document shows and you will own
+   it in review, re-stamp with
+   `python -m uhd_gen restamp <model> ... --force --reason "<why>" --write` (see below); the
+   printed step names the full command and both documents to attach to the pull request.
+   When force itself is refused (`breaks`), the only remedies are retraining or fixing the
+   engine (its descriptor revision, or the withdrawn knob).
 
-A pass sets `trained_against.selector_revision` and appends `{from, to, proof, changes}` (and
-`parity`) to `trained_against["x-restamps"]`, which the loader, `hkp_pack` and uhd_gen ignore;
-without `--write` it only judges. `--report` writes the verdict as
-`uhd_gen.restamp_report/2`, and the exit status is 1 on a refusal. The runtime rule is
-unchanged: the loaded model must match the engine's revision exactly.
+#### The feature semantics axis
+
+`REVISION_CHANGES` in `restamp_semantics.py` lists, for each revision of
+`FeatureSemantics.hpp`, the published features whose values it may have changed (revision 2:
+`graph.flops`, `graph.nodes[i].flops`, `graph.flops_by_type.SdpaBackwardAttributes` and
+`.ResampleBwdAttributes`, `graph.logical_bytes`, `graph.arithmetic_intensity`). A model reads
+such a feature through its `features_signature` or its label: a `tflops` label is
+`graph.flops` over time.
+
+The proof is `unread` when the model reads none of them; it needs no rows. Otherwise it is
+`measured-identity`: an operator's attestation over the corpora they supply, not a proof
+over the model's training graphs (the tool records each corpus's row revisions, not the
+corpora themselves, and does not check that they cover what the model was trained on). A
+published feature is a function of the graph alone, so two corpora of
+the model's graphs (any collection or dataset rows, each with a `features` map, as an object
+or JSON text, or flattened columns), collected by a build at each revision, must publish
+every changed feature the model reads identically (relative 1e-12, absent on both sides
+counting as equal). Only a shared graph that publishes at least one of them, on either side,
+is evidence: at least `--min-graphs` (at least 1) such graphs are needed, and each changed
+feature the model reads must be published on one of them, so rows that publish nothing the
+model reads prove nothing. An engine whose graphs never hold what the revision changed (an
+RMSNorm or a dense SDPA forward engine under revision 2) passes; one whose values moved is
+refused, naming a graph, and must be retrained. A revision step `REVISION_CHANGES` does not
+describe is refused rather than assumed harmless, and a model is never re-stamped backwards.
+The identity summary records the revisions each corpus's bindings name (`revisions`), and a
+warning names rows not collected at the revision the proof assumes; it does not refuse on
+them.
+
+#### `--force --reason`
+
+The last resort before retraining, for a refusal the operator judges harmless for the model:
+`python -m uhd_gen restamp <model> ... --force --reason "<why>" --write` re-stamps what is not
+proven harmless (a change no rule covers, failed or missing parity, a moved feature value, too
+few graphs, missing rows, an undescribed revision step) when the model still loads, recording
+`proof: "forced"`, the reason and what was not proven in `x-restamps`, so it runs again until
+it is retrained; its estimates may not hold for this build. `--reason` is required. It never
+overrides an input error (a model that is not L1 for the selector axis, no recorded selector
+revision, documents of another engine or UED, a `--selector-before` at another revision, a
+backwards semantics target, unreadable files), and it refuses, writing nothing, when the
+stamped model would still not load or its engine withdrew a dial:
+
+- the selector axis's after document is a UED engine's, and the model's `trained_against`,
+  at the new selector revision, fails the loader's provenance check against that document's
+  UED, KMD(s) and UMDs (a breaking descriptor revision);
+- the after document lacks a knob the before document has, engine-wide or in a slot of the
+  same name (a knob removed or renamed is breaking, RFC 0019 §8.1, whether or not the UED
+  revision was bumped); an added knob is additive and does not block;
+- the model's `features_signature` (and `categorical_encoding`) does not hash to its
+  `features_hash` under the build's evaluator (`--feature-evaluator`, found as for `train`
+  otherwise; force is refused when none is found);
+- a forced feature semantics target is not the revision that evaluator computes (the check
+  `promote` and the loader make).
+
+The text report then says first that the model was re-stamped without proof, the reason,
+what was not proven, and to retrain.
+
+#### What is written
+
+A pass sets each moved revision and appends one entry per axis to
+`trained_against["x-restamps"]`, which the loader, `hkp_pack` and uhd_gen's provenance checks
+ignore: `{member: "selector_revision", from, to, proof, changes[, parity]}` and
+`{member: "feature_semantics_revision", from, to, proof, compared[, identity]}`. A forced axis
+records `proof: "forced"`, its `reason` and `unproven` (what was not proven) beside them; a
+forced semantics axis that measured nothing lists the changed features the model reads as
+`reads` instead of `compared`.
+Without `--write` it only judges. A `train_manifest.json` beside the model that records this
+model (`uhd_id`) and its provenance takes the new `trained_against` too (and `uhd_sha256`
+when it hashed the model as it was), so `promote` still accepts the pair.
+`--report` writes the verdict as
+`uhd_gen.restamp_report/3` (the selector axis's fields at the top level, the semantics axis
+under `semantics`, and `forced`, `reason`, `unproven`, `breaks`, `problems`), and the exit
+status is 1 on a refusal. The runtime rule is unchanged: the loaded model must match the
+build's revisions exactly.
 
 ### Feature exclusions, `feature-search`, and overriding
 
@@ -875,7 +986,12 @@ python -m uhd_gen feature-search --input train.csv --target tflops \
 The **baseline** is the recipe the run would use without the search: `generate`'s proposal
 (dimension-to-tile pairs from `--dim-tile` included), or for `feature-search` every published
 column past the exclusion rules plus the presence flags (`--baseline recipe.json` names another).
-The search never removes a baseline feature.
+The search never removes a baseline feature, and scores the baseline as `train` reads it: every
+optional feature a valid graph may leave unbound through its default (for `generate`, as the
+run's metric decides; `feature-search` guards them all), so rows that leave one unbound are
+scored, not refused. Under `generate`, `omitted_proposals` lists the proposal's omissions (with
+`--dim-tile`, a grid divided by a `$device.cu_count` that does not vary included): the search
+reads no column the proposal does not, and the recipe keeps every proposal entry.
 
 The **candidates** it may add are `jsonexpr` expressions over the published columns every row
 binds and the optional features (see "Optional features are read through a default") some rows
@@ -887,8 +1003,9 @@ the column's default: every candidate over it reads it as `{"value_or_default": 
 optional names need the guard follows the run's metric, as `hipdnn_uhd_features --lint`
 decides; `uhd_gen feature-search`, which names no metric, guards them all). The fill
 `d / (ceil_div(d, m) * m)` of an optional dim is read as 1 where the dim is unbound. An optional
-column that holds strings cannot take a default and is left out (`omitted_proposals` reason
-`optional_categorical`). The templates are: padding (`ceil_div(d, m) * m`,
+column that holds strings cannot take a default, so no candidate reads it (standalone
+`feature-search` lists it under `exclusions` with the reason `optional_categorical`). The
+templates are: padding (`ceil_div(d, m) * m`,
 `d / (ceil_div(d, m) * m)`, `d % m`, for m in 8..128), ratios of dims of different tensor roles,
 stride order (`{">": ["$q.strides[1]", "$q.strides[2]"]}`, for each adjacent pair before a
 tensor's innermost stride), grid counts (`ceil_div(d, t)` of one non-innermost axis times the
@@ -910,7 +1027,10 @@ regret within each problem (a graph on a device, the row ranked first by the pre
 mean absolute relative error of the predicted metric. Every model fits the log of the target,
 and losses are averaged per graph, so a graph measured on two boards counts once. The training
 graphs are dealt into 5 folds by `--seed`; fold 4 is the **gate** and takes no part in the
-selection:
+selection. A gain has a standard error only over at least two graphs the loss scores (for a
+catalog ranker, a graph with a problem of two rows), so with fewer in the selection folds or
+in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
+the decision says which, and the report records `scored_graphs`:
 
 1. One LightGBM fit (`train`'s parameters, `--num-boost-round` rounds) on folds 0-3 with the
    baseline and every candidate ranks the candidates by gain; those with none are dropped. For a
@@ -935,11 +1055,12 @@ and the same rows and seed give the same recipe. Folds hold whole graphs: by def
 its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
 The output directory (`feature_search/` beside the model for `generate`, whose
-`generation_manifest.json` records a summary under `feature_search`: the decision, the
-selected prefix, the gate and the features added) holds `recipe.json`, a features-signature
-array; `feature_search_report.json`, with the candidate counts per template, the exclusions,
-the gain ranking, every ladder step's cross-validated loss, gain and standard error, the gate's
-losses, gain and standard error, and the decision; and a Markdown summary.
+`generation_manifest.json` records a summary under `feature_search`: the report's `schema`
+(`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
+added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
+candidate counts per template, the exclusions, the gain ranking, every ladder step's
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error, and
+the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as
@@ -1218,7 +1339,9 @@ KMD or UMD to be trained against, and one that names them is refused. It must in
 its prediction binding, which names the selection logic the measurements were taken under.
 The binding's `provider_build` (the loaded plugin's name, version and API version) is a
 diagnostic, never a compatibility key: measurements from two builds reporting one selector
-revision are repeats of each other. A model recording a different revision, or none, is
+revision are repeats of each other. So is its `feature_semantics_revision`, the revision the
+published features were computed at, which collected rows record and `train` counts. A model
+recording a different selector revision, or none, is
 refused -- the engine stays applicable and reports UNAVAILABLE naming both revisions.
 Start a fresh consumer process after installing a model: a compiled model is cached
 for the lifetime of the engine that owns it.

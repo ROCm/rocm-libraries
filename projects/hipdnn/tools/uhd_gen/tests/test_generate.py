@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 pd = pytest.importorskip("pandas")
+np = pytest.importorskip("numpy")
 from uhd_gen.generate import (
     _catalog_label,
     collect_graph,
@@ -136,6 +137,19 @@ def test_timing_must_resolve_exact_enrolled_identity(
         timed["results"][0]["kernel_features"] = {"kernel.tile_m": 64}
     with pytest.raises(ValueError, match=refusal):
         _collect(monkeypatch, tmp_path, [_sweep(page, timed["results"][0])])
+
+
+@pytest.mark.parametrize("reported", [2, None])
+def test_catalog_rows_record_the_revision_their_page_reports(
+    monkeypatch, tmp_path, reported
+):
+    """RFC 0019 §6.9: the plugin's candidate page names the feature semantics revision its
+    problem features were computed at; each catalog row records it, or none."""
+    page = _page()
+    if reported is not None:
+        page["feature_semantics_revision"] = reported
+    row = _collect(monkeypatch, tmp_path, [_sweep(page)])[0][0]
+    assert row["feature_semantics_revision"] == reported
 
 
 def test_incomplete_enumeration_is_not_a_training_corpus(monkeypatch, tmp_path):
@@ -1292,9 +1306,10 @@ def test_the_search_never_sees_the_evaluation_benchmarks(
     assert groups.tolist() == frame["benchmark"].astype(str).tolist()
 
 
-def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra):
+def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra, unbound=False):
     """`generate --feature-search` over a tree whose KDP kernels carry tile values, with a
-    bench that also publishes two tensor uids (one optional) and an optional attribute.
+    bench that also publishes two tensor uids (one optional) and an optional attribute
+    (`unbound`: only on the graphs whose dim is even, as an SDPA binds its attn_mask).
     Returns what `search_features` was called with (its frame and keywords), the columns the
     bench published and the metric asked for.
     """
@@ -1326,10 +1341,11 @@ def _spied_feature_search(monkeypatch, tmp_path, evaluator, *extra):
             {
                 # The matcher binds -1 to an absent optional tensor.
                 "graph.nodes[0].in_1.uid": -1 if size % 2 else 5,
-                "graph.nodes[0].swish_beta": 1.0 + size / 10,
                 "engine7.bias.uid": 3,
             }
         )
+        if not (unbound and size % 2):
+            response["features"]["graph.nodes[0].swish_beta"] = 1.0 + size / 10
         return response
 
     monkeypatch.setattr("uhd_gen.generate._run_json", publishing)
@@ -1354,6 +1370,7 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     monkeypatch, tmp_path, evaluator
 ):
     from uhd_gen.feature_search import catalog_values_from_tree
+    from uhd_gen.optional import optional_features
     from uhd_gen.proposal import search_inputs
 
     frame, options, published, metric, tree = _spied_feature_search(
@@ -1398,7 +1415,7 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     assert options["catalog_source"] == str(tree)
     # What the search may read is what the proposal rules leave: the identifiers only as
     # presence flags, the optional ones with the default an unbound row takes.
-    columns, identifiers, guards, omitted = search_inputs(
+    columns, identifiers, guards, _ = search_inputs(
         frame, published, None, [], metric, evaluator
     )
     assert identifiers == ["engine7.bias.uid", "graph.nodes[0].in_1.uid"]
@@ -1406,10 +1423,36 @@ def test_feature_search_forwards_the_callers_options_to_the_search(
     assert options["columns"] == columns
     assert options["presence_columns"] == identifiers
     assert options["guards"] == guards
-    assert options["omitted"] == omitted
+    # The omissions it records are the proposal's.
+    _, proposal_omitted = feature_recipe(
+        frame, published, None, None, [], [], optional_features(evaluator)
+    )
+    assert options["omitted"] == proposal_omitted
+    # The proposal is read as `train` reads it, for the run's metric.
+    assert options["metric"] == metric
     # The search adds to the recipe generate proposes without it.
     proposal = [entry for entry in options["baseline"] if isinstance(entry, str)]
     assert "$graph.flops" in proposal and "$graph.nodes[0].dy.dims[0]" in proposal
+
+
+def test_a_search_scores_a_proposed_optional_feature_some_graphs_leave_unbound(
+    monkeypatch, tmp_path, evaluator
+):
+    """The proposal reads an optional attribute bare, and `train` reads it through
+    value_or_default. The search scores the proposal the same way, so a corpus where some
+    graphs leave the attribute unbound is searched and trained rather than refused by the
+    evaluator; the recipe keeps the proposal's entry as written."""
+    frame, options, _, metric, _ = _spied_feature_search(
+        monkeypatch, tmp_path, evaluator, unbound=True
+    )
+    assert frame["graph.nodes[0].swish_beta"].isna().any()
+    assert frame["graph.nodes[0].swish_beta"].notna().any()
+    assert "$graph.nodes[0].swish_beta" in options["baseline"]
+    assert options["metric"] == metric
+    manifest = json.loads(
+        (tmp_path / "out" / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    assert "$graph.nodes[0].swish_beta" in manifest["features_signature"]
 
 
 def test_feature_search_without_options_searches_for_the_tree_with_the_runs_seed(
@@ -1561,7 +1604,9 @@ def test_feature_search_trains_on_its_recipe_and_records_the_report(
     assert manifest["features_signature"] == recipe
     assert searched["features"] == len(recipe)
     # The search adds to the proposal, and says whether the gate let it.
-    assert searched["chosen"] in ("baseline", "searched") and searched["decision"]
+    assert searched["schema"] == "uhd_gen.feature_search/2"
+    assert (searched["chosen"] == "searched") == bool(searched["added"])
+    assert searched["decision"]
     assert len(recipe) == searched["baseline_features"] + len(searched["added"])
     # The model trained on the searched recipe, and nothing a rule excludes entered it.
     assert json.loads((output / "features.json").read_text(encoding="utf-8")) == recipe
@@ -1576,6 +1621,192 @@ def test_feature_search_trains_on_its_recipe_and_records_the_report(
     assert reasons["$graph.tensors[0].dims[0]"] == "positional_tensor"
     assert reasons["$graph.nodes[0].attn_scale_value"] == "caller_value"
     assert reasons["$device.total_global_mem"] == "board_identity"
+
+
+def _catalog_train_frame(graphs=40):
+    """A catalog's training rows: each graph (an extent M) on one board, timed with four
+    `block_m` configurations. M is padded to the block, so the fill orders a problem's rows.
+    An optional attribute is unbound on every third graph."""
+    rows = []
+    for graph in range(graphs):
+        extent = 40 + 37 * graph
+        for tile in (16, 32, 64, 128):
+            padded = -(-extent // tile) * tile
+            rows.append(
+                {
+                    "benchmark": f"graph-{graph}",
+                    "device": "board",
+                    "graph.nodes[0].x.dims[0]": extent,
+                    "graph.nodes[0].swish_beta": (
+                        None if graph % 3 == 0 else 1.0 + graph / 10
+                    ),
+                    "device.cu_count": 120,
+                    "kernel.block_m": tile,
+                    "tflops": extent / (padded * (1 + tile / 256)),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _catalog_recipe(monkeypatch, tmp_path, evaluator, *extra):
+    """generate's recipe for a catalog ranker (`_recipe`, as `run_generate` calls it) with
+    `--feature-search`: the training rows, what `search_features` was called with, and the
+    recipe, omissions and search the run would record."""
+    import uhd_gen.feature_search as feature_search
+    from uhd_gen.evaluate import resolve_grouping
+    from uhd_gen.generate import _recipe
+
+    frame = _catalog_train_frame()
+    published = set(frame.columns) - {"benchmark", "device", "tflops"}
+    args = _generate_arguments(
+        "--role",
+        "sort_kernel_catalog",
+        "--feature-search",
+        "--num-boost-round",
+        "20",
+        "--feature-evaluator",
+        evaluator,
+        *extra,
+    )
+    seen = []
+    real = feature_search.search_features
+
+    def spy(train, **options):
+        seen.append(options)
+        return real(train, **options)
+
+    monkeypatch.setattr("uhd_gen.feature_search.search_features", spy)
+    signature, omitted, _, search = _recipe(
+        args,
+        frame,
+        published,
+        ["block_m"],
+        ["block_m"],
+        False,
+        ("tflops", "tflops"),
+        resolve_grouping(frame),
+        _ued_tree(tmp_path / "descriptors"),
+        tmp_path / "stage",
+    )
+    [options] = seen
+    return frame, options, signature, omitted, search
+
+
+def test_a_catalog_ranker_search_is_scored_by_the_regret_within_each_problem(
+    monkeypatch, tmp_path, evaluator
+):
+    from uhd_gen.evaluate import problem_keys, resolve_grouping
+
+    frame, options, _, _, search = _catalog_recipe(monkeypatch, tmp_path, evaluator)
+    # A problem is a graph on a device, as `evaluate` groups one.
+    assert (
+        options["problems"].tolist()
+        == problem_keys(frame, resolve_grouping(frame)).tolist()
+    )
+    assert search["summary"]["loss"] == "regret"
+    # The proposal reads the optional attribute bare, as `train` is handed it; the search
+    # scores it through its default on the graphs that leave it unbound.
+    assert "$graph.nodes[0].swish_beta" in options["baseline"]
+    assert frame["graph.nodes[0].swish_beta"].isna().any()
+
+
+def test_dim_tiles_join_the_proposal_the_search_adds_to_and_their_omissions_are_kept(
+    monkeypatch, tmp_path, evaluator
+):
+    _, options, signature, omitted, _ = _catalog_recipe(
+        monkeypatch,
+        tmp_path,
+        evaluator,
+        "--dim-tile",
+        "graph.nodes[0].x.dims[0]=kernel.block_m",
+    )
+    grid = {"ceil_div": ["$graph.nodes[0].x.dims[0]", "$kernel.block_m"]}
+    remainder = {"%": ["$graph.nodes[0].x.dims[0]", "$kernel.block_m"]}
+    assert grid in options["baseline"] and remainder in options["baseline"]
+    assert signature[: len(options["baseline"])] == options["baseline"]
+    # One board: the grid per CU would read a device field that never varies, so the
+    # proposal omits it, and the searched run records that as the proposal does.
+    assert {
+        "expression": {"/": [grid, "$device.cu_count"]},
+        "constant_device_fields": ["device.cu_count"],
+    } in omitted
+
+
+def test_a_searched_run_records_the_proposals_omissions_not_the_searchs(
+    monkeypatch, tmp_path, evaluator
+):
+    """The search reads no column the proposal does not and keeps every proposal entry, so
+    an exclusion only the search makes (an optional column holding strings, which the
+    proposal reads as written) would name a column the recipe reads: the run records the
+    proposal's omissions, and the search's own exclusions stay out of the manifest."""
+    import uhd_gen.generate
+    from uhd_gen.optional import optional_features
+
+    real = uhd_gen.generate.search_inputs
+    excluded = {
+        "expression": "$graph.nodes[0].swish_beta",
+        "reason": "optional_categorical",
+    }
+
+    def search_inputs(*arguments):
+        columns, identifiers, guards, omitted = real(*arguments)
+        return columns, identifiers, guards, [*omitted, excluded]
+
+    monkeypatch.setattr(uhd_gen.generate, "search_inputs", search_inputs)
+    frame, options, signature, omitted, _ = _catalog_recipe(
+        monkeypatch, tmp_path, evaluator
+    )
+    assert "$graph.nodes[0].swish_beta" in signature
+    assert excluded not in options["omitted"] and excluded not in omitted
+    _, proposal_omitted = feature_recipe(
+        frame,
+        set(frame.columns) - {"benchmark", "device", "tflops"},
+        None,
+        ["block_m"],
+        ["block_m"],
+        [],
+        optional_features(evaluator),
+    )
+    assert omitted == proposal_omitted
+
+
+def _passing_gate(monkeypatch):
+    """Script the search's scores so the gate passes: cross-validation prefers every prefix,
+    and on the gate the candidate's per-graph loss is the baseline's less 0.1."""
+    import uhd_gen.feature_search as feature_search
+
+    widths = []
+    noise = np.linspace(-0.01, 0.01, 50)
+
+    def cross_validate(trainer, loss, matrix, label, fold_of):
+        widths.append(matrix.shape[1])
+        return np.full(50, 0.5) - 0.1 * (matrix.shape[1] > widths[0])
+
+    def predict(self, adapter, matrix, label, groups, train, test, seed=None):
+        return np.full(len(test), float(matrix.shape[1]))
+
+    def per_graph(self, rows, predicted):
+        base = np.full(50, 0.5)
+        return base if int(predicted[0]) == widths[0] else base - 0.1 + noise
+
+    monkeypatch.setattr(feature_search, "_cross_validate", cross_validate)
+    monkeypatch.setattr(feature_search._Trainer, "predict", predict)
+    monkeypatch.setattr(feature_search._Loss, "per_graph", per_graph)
+
+
+def test_a_search_that_passes_its_gate_is_the_recipe_the_run_trains(
+    monkeypatch, tmp_path, evaluator
+):
+    _passing_gate(monkeypatch)
+    _, options, signature, omitted, search = _catalog_recipe(
+        monkeypatch, tmp_path, evaluator
+    )
+    summary = search["summary"]
+    assert summary["chosen"] == "searched" and summary["added"], summary["decision"]
+    assert signature == search["recipe"]
+    assert signature[: len(options["baseline"])] == options["baseline"]
+    assert len(signature) == len(options["baseline"]) + len(summary["added"])
+    assert omitted == search["omitted"]
 
 
 @pytest.mark.parametrize(

@@ -59,7 +59,7 @@ OperationMetadata tinyConv()
       ],
       "neighbourhood": {
         "C": { "kind": "multiple", "of": 8, "steps": [-2, -1, 0, 1, 2] },
-        "H": { "kind": "scale", "factors": [0.5, 1, 2], "keep": [1] },
+        "H": { "kind": "scale", "factors": [0.5, 1, 2] },
         "W": { "kind": "mirror", "of": "H", "ratios": [1, 2] },
         "R": { "kind": "values", "values": [1, 3, 5, 7] }
       },
@@ -296,10 +296,12 @@ TEST(TestWorkloadSampling, PerturbationActuallyMoves)
     EXPECT_GT(filters.size(), 1U);
 }
 
-TEST(TestWorkloadSampling, AKeptValueStaysWhileTheRestMoves)
+TEST(TestWorkloadSampling, AHeldValueStaysWhileTheRestMoves)
 {
-    // A one-row sequence stays one row high; its length, mirroring H, still spreads.
-    const auto metadata = tinyConv();
+    // A one-row sequence stays one row high; its length, mirroring H, still spreads. Held here
+    // only: the other tests move H from the same anchors.
+    auto metadata = tinyConv();
+    metadata.neighbourhood.at("H").hold = {1};
     std::mt19937_64 rng(8);
 
     const ProblemPoint anchor{{"C", int64_t{64}},

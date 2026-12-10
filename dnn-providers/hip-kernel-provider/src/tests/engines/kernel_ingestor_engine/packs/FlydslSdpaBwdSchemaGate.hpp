@@ -45,10 +45,11 @@
  * provider's ApplicabilityManager declines it the same way for an engine registered below the
  * floor, and Container registers a descriptor-backed engine at its UED's `sdk_version`. The
  * matcher tests (FlydslSdpaBwdTestGraphs.hpp) leave graphs unstamped, so they never see either
- * gate; the cases here stamp what the backend stamps (ragged tensors and non-default
- * alignment 1.3.0, a ragged offset multiplier 1.4.0, forward cumulative lengths 1.6.0,
- * and backward determinism 1.7.0). They ask the builder and the manager over the engine's
- * loaded descriptor set, on the architecture the shard was packed for.
+ * gate; the cases here stamp 1.3.0 for ragged tensors at the default multiplier and for a
+ * non-default alignment, 1.4.0 for a ragged offset multiplier (two multiplier-8 cases stamp
+ * 1.3.0 on purpose), 1.6.0 for forward cumulative lengths, and 1.7.0 for backward determinism.
+ * They ask the builder and the manager over the engine's loaded descriptor set, on the
+ * architecture the shard was packed for.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
@@ -216,22 +217,9 @@ inline flatbuffers::FlatBufferBuilder buildStampedCumulativeLengthForwardGraph()
     });
 }
 
-/// A padded graph whose tensors named in @p names are ragged, each with an offset tensor of
-/// its own and the multiplier @p multiplier. A ragged Q brings ragged stats packed (H, T).
 inline SdpaBwdSpec raggedSpec(const std::vector<std::string>& names, int64_t multiplier)
 {
-    return SdpaBwdSpec{}.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
+    return raggedOf(SdpaBwdSpec{}, names, multiplier);
 }
 
 inline std::optional<std::pair<uint32_t, uint32_t>> stampOf(uint32_t major, uint32_t minor)
@@ -249,25 +237,29 @@ struct Case
     bool served;
 };
 
-/// Backward graphs and their verdicts after schema admission. Ragged tensors, multipliers,
-/// and non-default alignment exercise 1.3.0 and 1.4.0; determinism exercises 1.7.0.
+/// What each stamp and the matcher decide for every field 1.3.0, 1.4.0, and 1.7.0 let through:
+/// ragged tensors at multiplier 8 (stamped 1.3.0 or 1.4.0) and at the default 1 (1.3.0), a
+/// non-default alignment (1.3.0), determinism (1.7.0), and one graph per field the matcher
+/// declines (misaligned, ragged stats beside a dense Q, a ragged bias, a multiplier below 1).
 inline std::vector<Case> cases()
 {
     std::vector<Case> all;
     all.push_back({"dense, unstamped", SdpaBwdSpec{}, std::nullopt, true});
     all.push_back({"deterministic backward at 1.7.0", deterministicSpec(), stampOf(1, 7), true});
-    all.push_back(
-        {"ragged k, dk, dv at 1.3.0", raggedSpec({"k", "dk", "dv"}, 1), stampOf(1, 3), true});
-    all.push_back({"ragged q, k, v at 1.3.0, multiplier 2",
-                   raggedSpec({"q", "k", "v"}, 2),
+    all.push_back({"ragged k, dk, dv, multiplier 8, stamped 1.3.0",
+                   raggedSpec({"k", "dk", "dv"}, 8),
                    stampOf(1, 3),
                    true});
-    all.push_back({"ragged q, k, v at 1.4.0, multiplier 2",
-                   raggedSpec({"q", "k", "v"}, 2),
+    all.push_back({"ragged q, k, v, multiplier 8, stamped 1.3.0",
+                   raggedSpec({"q", "k", "v"}, 8),
+                   stampOf(1, 3),
+                   true});
+    all.push_back({"ragged q, k, v at 1.4.0, multiplier 8",
+                   raggedSpec({"q", "k", "v"}, 8),
                    stampOf(1, 4),
                    true});
-    all.push_back({"ragged q, o, do, dq at 1.4.0, multiplier 2",
-                   raggedSpec({"q", "o", "do", "dq"}, 2),
+    all.push_back({"ragged q, o, do, dq at 1.4.0, multiplier 8",
+                   raggedSpec({"q", "o", "do", "dq"}, 8),
                    stampOf(1, 4),
                    true});
     all.push_back({"alignment 32 at 1.3.0",
@@ -279,17 +271,21 @@ inline std::vector<Case> cases()
                    stampOf(1, 3),
                    false});
     all.push_back({"ragged stats beside a dense Q at 1.4.0",
-                   raggedSpec({"k"}, 2).withEdit([](SdpaBwdGraph& g) { addRagged(g, "stats"); }),
+                   raggedSpec({"k"}, 8).withEdit([](SdpaBwdGraph& g) { addRagged(g, "stats"); }),
                    stampOf(1, 4),
                    false});
     all.push_back({"ragged bias at 1.4.0",
-                   raggedSpec({"k"}, 2).withEdit([](SdpaBwdGraph& g) {
+                   raggedSpec({"k"}, 8).withEdit([](SdpaBwdGraph& g) {
                        addBias(g, {g.batch, g.heads, g.seqQ, g.seqKv});
                        g.tensor("bias").raggedOffsetUid = sdpa_bwd_uid::RAGGED_OFFSET_K;
                    }),
                    stampOf(1, 4),
                    false});
     all.push_back({"multiplier 0 at 1.4.0", raggedSpec({"k"}, 0), stampOf(1, 4), false});
+    all.push_back({"ragged k at the default multiplier 1 at 1.3.0",
+                   raggedSpec({"k"}, 1),
+                   stampOf(1, 3),
+                   true});
     return all;
 }
 
@@ -391,6 +387,10 @@ inline std::optional<std::string>
     gateIsInvisible(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set, const std::string& arch)
 {
     if(auto failure = missingSchemaDecline(set, arch, raggedSpec({"k"}, 1), 3, "1.2.0"))
+    {
+        return failure;
+    }
+    if(auto failure = missingSchemaDecline(set, arch, raggedSpec({"k"}, 8), 4, "1.3.0"))
     {
         return failure;
     }

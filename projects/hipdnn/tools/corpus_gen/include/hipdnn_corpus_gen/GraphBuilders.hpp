@@ -139,6 +139,47 @@ struct PointwiseScalars
     flatbuffers::Optional<float> softplusBeta = flatbuffers::nullopt;
 };
 
+namespace detail
+{
+/// A virtual fp32 intermediate shaped like @p like: one node's output, the next node's input.
+inline TensorSpec intermediateLike(const TensorSpec& like, int64_t uid, const char* name)
+{
+    TensorSpec spec = like;
+    spec.uid = uid;
+    spec.name = name;
+    spec.dataType = fb::DataType::FLOAT;
+    spec.isVirtual = true;
+    return spec;
+}
+
+/// The fp32 activation node that ends a fused graph: @p in to @p out, with @p scalars.
+inline flatbuffers::Offset<fb::Node> activationNode(flatbuffers::FlatBufferBuilder& builder,
+                                                    fb::PointwiseMode mode,
+                                                    const PointwiseScalars& scalars,
+                                                    int64_t in,
+                                                    int64_t out)
+{
+    const auto act = fb::CreatePointwiseAttributes(builder,
+                                                   mode,
+                                                   scalars.reluLowerClip,
+                                                   scalars.reluUpperClip,
+                                                   scalars.reluLowerClipSlope,
+                                                   flatbuffers::nullopt, // axis
+                                                   in,
+                                                   flatbuffers::nullopt, // in_1
+                                                   flatbuffers::nullopt, // in_2
+                                                   out,
+                                                   scalars.swishBeta,
+                                                   scalars.eluAlpha,
+                                                   scalars.softplusBeta);
+    return fb::CreateNodeDirect(builder,
+                                "activation",
+                                fb::DataType::FLOAT,
+                                fb::NodeAttributes::PointwiseAttributes,
+                                act.Union());
+}
+} // namespace detail
+
 /// @brief Forward convolution.
 ///
 /// No group count: the frontend derives it as `x.dims[1] / w.dims[1]`, so a depthwise
@@ -207,20 +248,13 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
     {
         return {};
     }
-    const auto intermediate = [&y](int64_t uid, const char* name) {
-        TensorSpec spec = y;
-        spec.uid = uid;
-        spec.name = name;
-        spec.dataType = fb::DataType::FLOAT;
-        spec.isVirtual = true;
-        return spec;
-    };
     // A stage with nothing after it writes y; every earlier output is virtual.
     const bool scaleLast = !epilogue.bias.has_value() && !activation;
     const bool biasLast = !activation;
-    const TensorSpec convOut = intermediate(CONV_OUT_UID, "conv_out");
-    const TensorSpec scaleOut = scaleLast ? y : intermediate(SCALE_OUT_UID, "scale_out");
-    const TensorSpec biasOut = biasLast ? y : intermediate(BIAS_OUT_UID, "bias_out");
+    const TensorSpec convOut = detail::intermediateLike(y, CONV_OUT_UID, "conv_out");
+    const TensorSpec scaleOut
+        = scaleLast ? y : detail::intermediateLike(y, SCALE_OUT_UID, "scale_out");
+    const TensorSpec biasOut = biasLast ? y : detail::intermediateLike(y, BIAS_OUT_UID, "bias_out");
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{
@@ -292,25 +326,8 @@ inline GraphBytes convolutionBiasActivation(const TensorSpec& x,
     }
     if(activation)
     {
-        const auto& scalars = epilogue.activationScalars;
-        const auto activate = fb::CreatePointwiseAttributes(builder,
-                                                            *epilogue.activation,
-                                                            scalars.reluLowerClip,
-                                                            scalars.reluUpperClip,
-                                                            scalars.reluLowerClipSlope,
-                                                            flatbuffers::nullopt, // axis
-                                                            next,
-                                                            flatbuffers::nullopt, // in_1
-                                                            flatbuffers::nullopt, // in_2
-                                                            y.uid,
-                                                            scalars.swishBeta,
-                                                            scalars.eluAlpha,
-                                                            scalars.softplusBeta);
-        nodes.push_back(fb::CreateNodeDirect(builder,
-                                             "activation",
-                                             fb::DataType::FLOAT,
-                                             fb::NodeAttributes::PointwiseAttributes,
-                                             activate.Union()));
+        nodes.push_back(detail::activationNode(
+            builder, *epilogue.activation, epilogue.activationScalars, next, y.uid));
     }
     return detail::finish(builder, "conv_bias_activation", types, tensors, nodes);
 }
@@ -398,27 +415,21 @@ inline GraphBytes
 /// @brief A matmul followed by a bias add, an activation, or both in that order.
 ///
 /// Intermediates are virtual fp32 and every node computes in fp32. At least one of @p bias
-/// and @p activation is required.
+/// and @p activation is required; @p activationScalars parameterise the activation.
 inline GraphBytes matmulEpilogue(const TensorSpec& a,
                                  const TensorSpec& b,
                                  const std::optional<TensorSpec>& bias,
                                  const std::optional<fb::PointwiseMode>& activation,
                                  const TensorSpec& c,
-                                 const GraphTypes& types)
+                                 const GraphTypes& types,
+                                 const PointwiseScalars& activationScalars = {})
 {
     constexpr int64_t MATMUL_OUT_UID = 101;
     constexpr int64_t BIAS_OUT_UID = 102;
-    const auto intermediate = [&c](int64_t uid, const char* name) {
-        TensorSpec spec = c;
-        spec.uid = uid;
-        spec.name = name;
-        spec.dataType = fb::DataType::FLOAT;
-        spec.isVirtual = true;
-        return spec;
-    };
     // The last node writes c; every earlier output is virtual.
-    const auto matmulOut = (bias || activation) ? intermediate(MATMUL_OUT_UID, "matmul_out") : c;
-    const auto biasOut = activation ? intermediate(BIAS_OUT_UID, "bias_out") : c;
+    const auto matmulOut
+        = (bias || activation) ? detail::intermediateLike(c, MATMUL_OUT_UID, "matmul_out") : c;
+    const auto biasOut = activation ? detail::intermediateLike(c, BIAS_OUT_UID, "bias_out") : c;
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<fb::TensorAttributes>> tensors{detail::addTensor(builder, a),
@@ -463,21 +474,8 @@ inline GraphBytes matmulEpilogue(const TensorSpec& a,
     }
     if(activation)
     {
-        const auto act = fb::CreatePointwiseAttributes(builder,
-                                                       *activation,
-                                                       flatbuffers::nullopt,
-                                                       flatbuffers::nullopt,
-                                                       flatbuffers::nullopt,
-                                                       flatbuffers::nullopt, // axis
-                                                       next,
-                                                       flatbuffers::nullopt, // in_1
-                                                       flatbuffers::nullopt, // in_2
-                                                       c.uid);
-        nodes.push_back(fb::CreateNodeDirect(builder,
-                                             "activation",
-                                             fb::DataType::FLOAT,
-                                             fb::NodeAttributes::PointwiseAttributes,
-                                             act.Union()));
+        nodes.push_back(
+            detail::activationNode(builder, *activation, activationScalars, next, c.uid));
     }
     return detail::finish(builder, "matmul_epilogue", types, tensors, nodes);
 }
@@ -1187,45 +1185,9 @@ struct BatchnormRunningStats
     TensorSpec nextVariance;
 };
 
-namespace detail
-{
-/// A virtual fp32 intermediate shaped like @p like: one node's output, the next node's input.
-inline TensorSpec intermediateLike(const TensorSpec& like, int64_t uid, const char* name)
-{
-    TensorSpec spec = like;
-    spec.uid = uid;
-    spec.name = name;
-    spec.dataType = fb::DataType::FLOAT;
-    spec.isVirtual = true;
-    return spec;
-}
-
-/// The activation node that ends a fused batchnorm: @p in to @p out, parameters unset.
-inline flatbuffers::Offset<fb::Node> activationNode(flatbuffers::FlatBufferBuilder& builder,
-                                                    fb::PointwiseMode mode,
-                                                    int64_t in,
-                                                    int64_t out)
-{
-    const auto act = fb::CreatePointwiseAttributes(builder,
-                                                   mode,
-                                                   flatbuffers::nullopt,
-                                                   flatbuffers::nullopt,
-                                                   flatbuffers::nullopt,
-                                                   flatbuffers::nullopt, // axis
-                                                   in,
-                                                   flatbuffers::nullopt, // in_1
-                                                   flatbuffers::nullopt, // in_2
-                                                   out);
-    return fb::CreateNodeDirect(builder,
-                                "activation",
-                                fb::DataType::FLOAT,
-                                fb::NodeAttributes::PointwiseAttributes,
-                                act.Union());
-}
-} // namespace detail
-
 /// @brief BatchNorm training forward, optionally with running statistics and a trailing
-/// activation (then batchnorm writes a virtual fp32 tensor and the activation writes @p y).
+/// activation (then batchnorm writes a virtual fp32 tensor and the activation, with
+/// @p activationScalars, writes @p y).
 /// `peer_stats_tensor_uid` stays empty: a peer-reduced batchnorm is a different problem.
 inline GraphBytes
     batchnormForwardTraining(const TensorSpec& x,
@@ -1237,7 +1199,8 @@ inline GraphBytes
                              const TensorSpec& invVariance,
                              const GraphTypes& types,
                              const std::optional<BatchnormRunningStats>& running = std::nullopt,
-                             const std::optional<fb::PointwiseMode>& activation = std::nullopt)
+                             const std::optional<fb::PointwiseMode>& activation = std::nullopt,
+                             const PointwiseScalars& activationScalars = {})
 {
     const auto bnOut = activation ? detail::intermediateLike(y, 101, "bn_out") : y;
 
@@ -1296,13 +1259,15 @@ inline GraphBytes
                              node.Union())};
     if(activation)
     {
-        nodes.push_back(detail::activationNode(builder, *activation, bnOut.uid, y.uid));
+        nodes.push_back(
+            detail::activationNode(builder, *activation, activationScalars, bnOut.uid, y.uid));
     }
     return detail::finish(builder, "batchnorm_training", types, tensors, nodes);
 }
 
 /// @brief BatchNorm inference: statistics are inputs, not outputs. With @p activation,
-/// batchnorm writes a virtual fp32 tensor and the activation writes @p y.
+/// batchnorm writes a virtual fp32 tensor and the activation, with @p activationScalars,
+/// writes @p y.
 inline GraphBytes batchnormInference(const TensorSpec& x,
                                      const TensorSpec& mean,
                                      const TensorSpec& invVariance,
@@ -1311,7 +1276,8 @@ inline GraphBytes batchnormInference(const TensorSpec& x,
                                      const TensorSpec& y,
                                      const GraphTypes& types,
                                      const std::optional<fb::PointwiseMode>& activation
-                                     = std::nullopt)
+                                     = std::nullopt,
+                                     const PointwiseScalars& activationScalars = {})
 {
     const auto bnOut = activation ? detail::intermediateLike(y, 101, "bn_out") : y;
 
@@ -1345,7 +1311,8 @@ inline GraphBytes batchnormInference(const TensorSpec& x,
                              node.Union())};
     if(activation)
     {
-        nodes.push_back(detail::activationNode(builder, *activation, bnOut.uid, y.uid));
+        nodes.push_back(
+            detail::activationNode(builder, *activation, activationScalars, bnOut.uid, y.uid));
     }
     return detail::finish(builder, "batchnorm_inference", types, tensors, nodes);
 }

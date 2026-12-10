@@ -110,7 +110,7 @@
         "scale_bias",
         "scale_bias_activation"
       ],
-      "description": "The stages after the convolution: bias_activation conv -> ADD -> activation, activation conv -> activation (MIOpen's two fused shapes), bias conv -> ADD, scale_bias conv -> MUL -> ADD (a batchnorm folded into its convolution), scale_bias_activation conv -> MUL -> ADD -> activation. The scale and the bias are per-channel [1, K, ...]. Every forward hip-kernel engine but NARROW and WINOGRAD_ND takes the chain (ConvEpilogueMatch). bias and scale_bias are drawn with mode NONE and the others with an activation."
+      "description": "The stages after the convolution: bias_activation conv -> ADD -> activation, activation conv -> activation (MIOpen's two fused shapes), bias conv -> ADD, scale_bias conv -> MUL -> ADD (a batchnorm folded into its convolution), scale_bias_activation conv -> MUL -> ADD -> activation. The scale and the bias are per-channel [1, K, ...]. bias and scale_bias are drawn with mode NONE and the others with an activation."
     },
     "mode": {
       "type": "enum",
@@ -129,11 +129,11 @@
         "ABS"
       ],
       "weights": {
-        "NONE": 2.5,
+        "NONE": 6.6667,
         "SOFTPLUS_FWD": 0.5,
         "ABS": 0.5
       },
-      "description": "The activation: a FlatBuffers PointwiseMode enumerator name with its parameters unset, or RELU6 (RELU_FWD clipped to [0, 6], MobileNetV2) or LEAKY_RELU (RELU_FWD with a 0.1 slope below zero, YOLO), which set them. NONE is the fusions that end without one (bias, scale_bias); its weight gives them about a fifth of the operation, as each fusion with an activation has. MIOpen's fused builder takes only the RELU family."
+      "description": "The activation: a FlatBuffers PointwiseMode enumerator name with its parameters unset, or RELU6 (RELU_FWD with an upper clip of 6, MobileNetV2) or LEAKY_RELU (RELU_FWD with a 0.1 slope below zero, YOLO), each of which sets its one parameter. NONE is the fusions that end without one (bias, scale_bias); its weight, 20/3 against the activations' 10, gives each of them a fifth of the operation, as each fusion with an activation has. MIOpen's fused builder declines LEAKY_RELU, GELU_FWD, GELU_APPROX_TANH_FWD and SWISH_FWD; its fusion solvers decide the rest."
     },
     "spatial": {
       "type": "enum",
@@ -183,7 +183,7 @@
         "channels_first",
         "channels_last"
       ],
-      "description": "NCHW/NCDHW (filter KCRS) or NHWC/NDHWC (filter KRSC) memory order."
+      "description": "NCHW/NCDHW/NCW or NHWC/NDHWC/NWC memory order of the activations; the filter is KCRS or KRSC in the same order unless storage is filter_other_layout."
     },
     "padding": {
       "type": "enum",
@@ -324,7 +324,7 @@
       ]
     }
   },
-  "// regime_label": "The population a problem is reported, held out and grown under: the filter's shape, the grouping and the rank. kernel: pointwise (1x1, and 1 deep in 3-D: a GEMM over channels), patch (stride equal to the filter, a non-overlapping patchify such as a ViT or ConvNeXt stem or a 2x2 downsample), small (3 or less on each side, 3x3 and its separable halves), large (5x5 and wider, the stems and large-kernel depthwise). grouping: depthwise (one channel per group, MobileNet, ConvNeXt, X3D), grouped (ResNeXt), dense. rank: the spatial facet. Every engine family splits along these lines -- implicit GEMM against direct and Winograd kernels, depthwise and grouped kernels of their own, 3-D kernels -- so a model's accuracy is read, and its corpus grown, per label rather than over one unlabelled population.",
+  "// regime_label": "The population a problem is reported, held out and grown under: the filter's shape, the grouping and the rank. kernel: pointwise (1x1, and 1 deep in 3-D: a GEMM over channels), patch (stride equal to the filter and dilation 1 on every axis: a non-overlapping patchify such as a ViT or ConvNeXt stem or a 2x2 downsample; a dilated filter at that stride reaches past its stride and is not one), small (3 or less on each side, 3x3 and its separable halves), large (5x5 and wider, the stems and large-kernel depthwise). grouping: depthwise (one channel per group, MobileNet, ConvNeXt, X3D), grouped (ResNeXt), dense. rank: the spatial facet. Every engine family splits along these lines -- implicit GEMM against direct and Winograd kernels, depthwise and grouped kernels of their own, 3-D kernels -- so a model's accuracy is read, and its corpus grown, per label rather than over one unlabelled population.",
   "regime_label": [
     {
       "name": "kernel",
@@ -358,24 +358,13 @@
           "label": "patch",
           "when": {
             "and": [
-              {
-                ">": [
-                  "$q.R",
-                  1
-                ]
-              },
-              {
-                "==": [
-                  "$q.stride_h",
-                  "$q.R"
-                ]
-              },
-              {
-                "==": [
-                  "$q.stride_w",
-                  "$q.S"
-                ]
-              }
+              {"or": [{">": ["$q.R", 1]}, {">": ["$q.S", 1]}, {">": ["$q.T", 1]}]},
+              {"==": ["$q.stride_d", "$q.T"]},
+              {"==": ["$q.stride_h", "$q.R"]},
+              {"==": ["$q.stride_w", "$q.S"]},
+              {"==": ["$q.dilation_d", 1]},
+              {"==": ["$q.dilation_h", 1]},
+              {"==": ["$q.dilation_w", 1]}
             ]
           }
         },
@@ -497,7 +486,7 @@
       {"name": "yStrides", "kind": "expr", "value": [{"*": [{"*": [{"*": ["$let.out_c", "$let.out_d"]}, "$let.out_h"]}, "$let.out_w"]}, {"if": [{"==": ["$let.last", 1]}, 1, {"*": [{"*": ["$let.out_d", "$let.out_h"]}, "$let.out_w"]}]}, {"when": {"==": ["$let.deep", 1]}, "value": {"if": [{"==": ["$let.last", 1]}, {"*": [{"*": ["$let.out_h", "$let.out_w"]}, "$let.out_c"]}, {"*": ["$let.out_h", "$let.out_w"]}]}}, {"when": {"==": ["$let.flat", 0]}, "value": {"if": [{"==": ["$let.last", 1]}, {"*": ["$let.out_w", "$let.out_c"]}, "$let.out_w"]}}, {"if": [{"==": ["$let.last", 1]}, "$let.out_c", 1]}]},
       {"name": "biasDims", "kind": "expr", "value": [1, "$q.K", {"when": {"==": ["$let.deep", 1]}, "value": 1}, {"when": {"==": ["$let.flat", 0]}, "value": 1}, 1]},
       {"name": "biasStrides", "kind": "strides_of", "of": "biasDims"},
-      {"name": "scaleDims", "kind": "expr", "value": [1, "$q.K", {"when": {"==": ["$let.deep", 1]}, "value": 1}, {"when": {"==": ["$let.flat", 0]}, "value": 1}, 1]},
+      {"name": "scaleDims", "kind": "same_as", "of": "biasDims"},
       {"name": "scaleStrides", "kind": "strides_of", "of": "scaleDims"},
       {"name": "prePadding", "kind": "expr", "value": [{"when": {"==": ["$let.deep", 1]}, "value": "$q.pad_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$q.pad_h"}, "$q.pad_w"]},
       {"name": "postPadding", "kind": "expr", "value": [{"when": {"==": ["$let.deep", 1]}, "value": "$let.post_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$let.post_h"}, "$let.post_w"]},
@@ -4155,7 +4144,7 @@
         1.5,
         2
       ],
-      "keep": [
+      "hold": [
         1
       ]
     },
@@ -4176,9 +4165,9 @@
     "neighbourhood": 0.6,
     "exploration": 0.2
   },
-  "// archetypes": "Correlated tuples from real networks (RFC 0019.13 \u00a712.2). Realism is a joint fact: C=3 is a real convolution beside K=64, a 7x7 filter and a 224x224 image, and meaningless beside K=905. Each archetype fixes one coherent geometry -- filter size, dilation and padding together -- and varies stride inside it, because padding is chosen to suit the filter and dilation while stride is chosen independently of both. Between them these cover stride 1/2/4/5/14/16, padding 0 through 18, dilation 1 through 4 and DeepLab's atrous 6/12/18, filters from 1x1 through 31x31 including the factorised 1xn and nx1, and group counts from 1 through depthwise. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is the 2-D convolution one row high, the form cuDNN and MIOpen take a 1-D convolution in.",
-  "// neighbourhood": "How a draw may drift and stay a layer. R, S, stride, padding and dilation are all deliberately absent: they form one coupled geometry, and moving any of them alone breaks the pairing the archetypes exist to record -- a 7x7 that drifts to 3x3 while pad stays 3, or a 16x16 patch projection whose stride falls to 1, is valid and is in no network. Coverage of those axes comes from declaring more geometries, not from perturbing one. W repeats the 1 ratio because most images are square and a uniform draw over {1, 1.33, 2} would say otherwise. H keeps 1: a sequence is one row high at any length, so its neighbours move W, its length, and never grow a second row.",
+  "// archetypes": "Correlated tuples from real networks (RFC 0019.13 \u00a712.2). Realism is a joint fact: C=3 is a real convolution beside K=64, a 7x7 filter and a 224x224 image, and meaningless beside K=905. Each archetype fixes one coherent geometry -- filter size, dilation and padding together -- and varies stride inside it, because padding is chosen to suit the filter and dilation while stride is chosen independently of both. Between them these cover stride 1/2/4/5/14/16, padding 0 through 18, dilation 1 through 4 and DeepLab's atrous 6/12/18, filters from 1x1 through 31x31 including the factorised 1xn and nx1, and group counts from 1 through depthwise. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is declared one row high: it anchors both the 2-D problem one row high, the form cuDNN and MIOpen take a 1-D convolution in, and the rank-3 1-D problem.",
+  "// neighbourhood": "How a draw may drift and stay a layer. R, S, stride, padding and dilation are all deliberately absent: they form one coupled geometry, and moving any of them alone breaks the pairing the archetypes exist to record -- a 7x7 that drifts to 3x3 while pad stays 3, or a 16x16 patch projection whose stride falls to 1, is valid and is in no network. Coverage of those axes comes from declaring more geometries, not from perturbing one. W repeats the 1 ratio because most images are square and a uniform draw over {1, 1.33, 2} would say otherwise. H holds 1: a sequence is one row high at any length, so its neighbours move W, its length, and never grow a second row. W still mirrors a held H by the image aspect ratios, so a one-row anchor's length moves only up: it stays three times in five and otherwise grows 1.33x or 2x.",
   "// mixture": "Anchors alone memorise a handful of shapes; the wide net alone put 0.04% of ten thousand draws anywhere near a real layer. The exploration share is \u00a75.1's 20% floor -- an engine still has to answer for problems nobody wrote down. It stays at the floor rather than below it: the bounds, not a smaller share, keep exploration among geometry a network could run.",
-  "// spatial": "spatial and layout are axes of the problem: 3-D problems add a depth to every tensor and to the geometry, 1-D problems drop the height, and channels_last stores activations NHWC/NDHWC/NWC and the filter KRSC. 2-D and 1-D problems pin every depth parameter to its identity, and 1-D problems every height parameter (H, R, pad_h, stride_h, dilation_h) too. padding, conv_mode, compute and storage are weighted toward the form every engine serves, so they split a combination's budget rather than multiply it, and each has a model_shape_defaults entry so a shape file without the column still loads.",
+  "// spatial": "spatial and layout are axes of the problem: 3-D problems add a depth to every tensor and to the geometry, 1-D problems drop the height, and channels_last stores activations NHWC/NDHWC/NWC and, unless storage is filter_other_layout, the filter KRSC. 2-D and 1-D problems pin every depth parameter to its identity, and 1-D problems every height parameter (H, R, pad_h, stride_h, dilation_h) too. padding, conv_mode, compute and storage are weighted toward the form every engine serves, so they split a combination's budget rather than multiply it, and each has a model_shape_defaults entry so a shape file without the column still loads.",
   "// bounds": "Bounds on the geometry the search proposes. They take in the UHD pipeline's conv-geometry limits (v1 and v2), so this declaration is their one definition: filters up to 11 on each side and 11 deep (AlexNet's stem; the pipeline's v2 allows 32, and 99.9% of 78k real convolutions keep every filter dimension at 16 or under), strides up to 4, dilations up to 8. Larger real geometry -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections, wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide convolution -- comes from the archetypes alone: a range bounds the search's window, not a declared layer. Unbounded, exploration drew filters hundreds or thousands wide with padding to match (a 4x21x1403 filter padded 650), which implicit GEMM accepts as the catch-all engine and then runs for minutes, read by the pipeline as hung kernels, and 82% of a swept MIOpen gfx950 corpus were convolutions whose outputs read only padding. Padding is held to \"same\", half the dilated filter's reach rounded up: no real layer pads more. The dilated filter fits the padded input, not the bare one, which would refuse DeepLab's rate-18 branch on its 33x33 map. A stride is held to the dilated filter's extent, except on an axis the filter is one tap wide (a 1x1 downsample): a longer stride skips input no tap reads. A 3-D problem has a depth or a depth filter above 1; with both 1 it is the 2-D problem written in five-dimensional tensors, which the 2-D archetypes, whose depth is 1, otherwise filled 3-D's half of the corpus with."
 }

@@ -83,7 +83,16 @@ parameter repeated widens it. Examples:
   and every layout they admit, is
   declared: whether an engine serves it is the engine oracle's decision, not the declaration's.
 - `pointwise` for an fp16 ADD kernel: `--keep q.dtype=fp16 --keep q.mode=ADD`
-  (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP).
+  (`mode` uses the FlatBuffers enumerator names ADD, MUL, SUB, DIV, MAX_OP, MIN_OP). Two
+  names of the declarations' own are forward activations, read only by the forward activation
+  readers (`conv_bias_activation`, `matmul_epilogue`, the batchnorm forward activations and
+  a unary pointwise node): `RELU6`, `RELU_FWD` with an upper clip of 6, and `LEAKY_RELU`,
+  `RELU_FWD` with a 0.1 slope below zero; the binary and activation-backward readers refuse
+  them.
+- An activation-free form reads `mode` `RELU_FWD` in `matmul_epilogue`, `batchnorm_inference`
+  and `batchnorm_fwd_training` but `NONE` in `conv_bias_activation`: there
+  `--keep q.mode=RELU_FWD` drops `bias` and `scale_bias`, and keeping them as well takes
+  `--keep q.mode=NONE`.
 
 Keep facets to what the engine **declares** it supports (its UMD/KMD constraints), not to what
 is convenient: every facet narrows the regimes the evaluation can see, and a regime missing
@@ -180,21 +189,21 @@ pack-coverage engine adds its entry there on its branch.
   `--seed` are the set's identity, so changing any of them is a new set and a full
   re-collection. So is the build: the manifest's `tool_version` names the hipDNN version and
   commit corpus_gen was built at, and a build with another sampler or search makes another set
-  at the same flags. The `--model-shapes` and `--kdp-root` inputs steer it too: their shapes
-  join the set and every combination's search starts from them, so other inputs make another
-  sweep.
+  at the same flags; `--threads` is not part of it: any thread count makes the same set. The
+  `--model-shapes` and `--kdp-root` inputs steer the set: their shapes join it and every
+  combination's search starts from them, so other inputs make another sweep.
 - Each set's evaluation slice ([data.md](data.md)) is held out of training through
   `uhd_gen generate --eval-benchmarks`; a closed shape set uses `--recall` instead.
 - Every declaration labels its regimes (`regime_label`, the manifest's `regime` column), so
   coverage, the evaluation slice, sizing and growth read and aim per regime: SDPA by phase,
   context and grouping; convolutions by kernel (`pointwise`, `patch` where the stride equals the
-  filter, `small` up to 3, `large`), grouping (`depthwise`, `grouped`, `dense`) and rank
-  (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by shape (`skinny` with M or N of 16 or
-  less, `deep_k` with K four times the larger or more, `regular`); the layer and RMS norms by
-  rows (`few`, 64 or fewer) and width (`narrow` to 512, `wide` from 8192, `mid`); batchnorm by
-  rank and plane (`small`, 196 points or fewer); pooling by rank and window (`global`,
-  `local`); pointwise by size; reductions by rows and columns. An unlabelled corpus is one
-  regime, which sizing skips and a floor cannot spread.
+  filter and the dilation is 1 on every axis, `small` up to 3, `large`), grouping (`depthwise`,
+  `grouped`, `dense`) and rank (`1d`, `2d`, `3d`), as `small_depthwise_2d`; the matmuls by
+  shape (`skinny` with M or N of 16 or less, `deep_k` with K four times the larger or more,
+  `regular`); the layer and RMS norms by rows (`few`, 64 or fewer) and width (`narrow` to 512,
+  `wide` from 8192, `mid`); batchnorm by rank and plane (`small`, 196 points or fewer); pooling
+  by rank and window (`global`, `local`); pointwise by size; reductions by rows and columns. An
+  unlabelled corpus is one regime, which sizing skips and a floor cannot spread.
 - `--regime-quota` / `--regime-quotas` ask at least n problems in a named regime (a sizing's
   quotas use these); `--regime-floor n` asks n in every regime the operation declares and
   reports a regime the engine does not serve as short, without failing. A regime is reported
@@ -215,10 +224,12 @@ pack-coverage engine adds its entry there on its branch.
   wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide
   convolution -- come from archetypes only. Convolution `dtype` is `fp32`, `fp16` and `bf16`: no
   convolution engine serves fp8 or int8.
-- A convolution problem is also drawn across the forms its graph can take beyond the geometry,
-  each weighted toward the form every engine serves so it splits a combination's budget rather
-  than multiplying it, and each with a `model_shape_defaults` entry so a shape file without the
-  column still loads:
+- A convolution problem is also drawn across the forms its graph can take beyond the geometry.
+  `padding`, `conv_mode`, `compute` and `storage` (and `mode` in `conv_bias_activation`) are
+  weighted toward the form every engine serves, so each splits a combination's budget rather
+  than multiplying it; `padding`, `conv_mode`, `compute` and `storage` each have a
+  `model_shape_defaults` entry, so a shape file without the column still loads. `spatial` `1d`
+  and the `fusion` values are unweighted: each is combinations of its own.
   - `spatial` `1d`: rank-3 `[N, C, W]` tensors, the 1-D graph hipDNN takes. The same layer one
     row high (the form cuDNN and MIOpen take a 1-D convolution in) stays a `2d` problem.
   - `padding` `asymmetric`: one more pad after, on each axis whose total stays at most "same"
@@ -232,9 +243,15 @@ pack-coverage engine adds its entry there on its branch.
     per-channel), and `mode` `RELU6`, `LEAKY_RELU`, `GELU_APPROX_TANH_FWD`, `SOFTPLUS_FWD` and
     `ABS` beside the six unparameterised activations.
 
-  MIOpen and the AOT engines decline asymmetric padding, `CONVOLUTION` and `half` compute, and
-  MIOpen's fused builder all but its two shapes and the ReLU family: a corpus they draw files
-  those combinations empty, as it does any combination the engine does not serve.
+  MIOpen and the AOT engines decline asymmetric padding, `CONVOLUTION` and `half` compute.
+  MIOpen's `conv_fwd`, `conv_bwd_data` and `conv_bwd_weights` also decline
+  `filter_other_layout`, and `channel_slice` in a backward graph with a channels-last
+  non-packed tensor and in a forward graph with more than one group (depthwise included) or
+  3-D channels-last. Its fused builder declines `channel_slice` always, every fusion but
+  `bias_activation` and `activation`, and the activations `LEAKY_RELU`, `GELU_FWD`,
+  `GELU_APPROX_TANH_FWD` and `SWISH_FWD`; MIOpen's fusion solvers decide the others. A corpus
+  they draw files those combinations empty, as it does any combination the engine does not
+  serve.
 - Anchor scaling, the default, keeps the declared archetype/neighbourhood mixture at a large
   `--count`; `--no-anchor-scaling` fixes the quotas at the first pass's, and the anchored share
   then falls as exploration fills the set (`matmul` at `--count 2000`: 0.24 against 0.73, its
@@ -275,21 +292,25 @@ pack-coverage engine adds its entry there on its branch.
   none of is short there (`delivered` 0 of `asked`) without failing the run, so
   `--form-floor 1` against an engine is also a per-form coverage check.
 - A graph's name is the operation, its regime and every parameter in alphabetical order
-  (`..._seqlen_k512_seqlen_q1_value_head_dimsame_windownone`), with one limit: a name longer
-  than 200 characters (`MAX_GRAPH_NAME`, `GraphIdentity.hpp`) keeps its leading parameters and
-  ends in `_` and a 16-hex hash of the full name. Every default `sdpa_fwd` name and about two
-  in five `sdpa_bwd` names are cut that way and do not show their last parameters (`seqlen_q`,
-  `seqlen_k`, `window`, ...), so read a problem's parameters from its `q.<parameter>` manifest
-  columns, never from the name. The `.fb` file, `results/<name>.csv` and `--problem-id` follow
+  (`..._seqlen_k512_seqlen_q1_sink_dtypefp32_value_head_dimsame_windownone`), with one limit: a
+  name longer than 200 characters (`MAX_GRAPH_NAME`, `GraphIdentity.hpp`) keeps its leading
+  parameters and ends in `_` and a 16-hex hash of the full name. Nearly every SDPA name is cut
+  that way (every default `sdpa_fwd` name, 6717 of 6757 default `sdpa_bwd` names) and does not
+  show its last parameters (`seqlen_q`, `sink_dtype`, `window`, ...), so read a problem's
+  parameters from its `q.<parameter>` manifest columns, never from the name. The `.fb` file,
+  `results/<name>.csv` and `--problem-id` follow
   the name; the `benchmark` key (the content key, `graph_key` in `hipdnn_bench`) does not: a
   `plain`-form, BSHD, `inv_sqrt_d`, no-window problem has the key of the same graph built
   without those facets. Join sets by `benchmark`, never by name.
-- A `--model-shapes` CSV with no `form`, `layout`, `scale`, `window` or `value_head_dim`
-  column reads as `plain`, `bshd`, `inv_sqrt_d`, `none` and `same`: the operation file's
-  `model_shape_defaults`, one list for all five. `manifest.json`'s
-  `reports.model_shapes[].defaulted` maps each such parameter to the number of rows that took
-  its default. Any other missing column, `alignment` or `generate_stats` included, and a listed
-  column left empty in a row, still refuses the row.
+- A `--model-shapes` CSV may leave out a column the operation file's `model_shape_defaults`
+  lists; every row reads that parameter's default. SDPA defaults `form`, `layout`, `scale`,
+  `window`, `value_head_dim` and `sink_dtype` to `plain`, `bshd`, `inv_sqrt_d`, `none`, `same`
+  and `fp32`; the convolutions default `padding`, `conv_mode`, `compute` and `storage` to
+  `symmetric`, `CROSS_CORRELATION`, `float` and `packed`, and not `layout`, so a convolution
+  file needs its `layout` column. `manifest.json`'s `reports.model_shapes[].defaulted` maps each
+  such parameter to the number of rows that took its default. Any other missing column,
+  `alignment` or `generate_stats` included, and a listed column left empty in a row, still
+  refuses the row. A recorded sink row with no `sink_dtype` column becomes a FLOAT-sink graph.
 - `--include-extremes` takes the served point at each end of every numeric parameter first;
   `--ceiling` is the largest extent searched. Every manifest records `served_extent` (how far
   the search reached; a maximum near the ceiling is marked `at_search_ceiling`).
