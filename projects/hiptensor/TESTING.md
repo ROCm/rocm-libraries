@@ -220,7 +220,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 
 > **Parallel runs:** append `-j$(nproc)` to any tier command to run test binaries concurrently, e.g. `ctest -L '^standard$' -j$(nproc)`. The `bench` tier is the exception — run it serially so concurrent binaries do not contend for the GPU and skew timings.
 
-**Test shape scale:** The `quick` tier runs a minimal representative shape per rank (e.g., one small tensor shape). The `standard` tier adds more data-type coverage. `comprehensive` and `full` expand both type coverage and tensor shapes. Bench configs use larger, production-representative shapes (e.g., `[256,20,128,128]`) with 5 hot runs and 1 cold run for stable timing.
+**Test shape scale:** The `quick` tier runs a minimal representative shape per rank (e.g., one small tensor shape). The `standard` tier adds more data-type coverage. `comprehensive` and `full` expand both type coverage and tensor shapes. Bench configs use the published problem sets and size sweeps described under Performance and Benchmarking Testing, with 5 hot runs and 1 cold run for stable timing.
 
 **Test duration expectations:**
 - Individual `quick` test case: seconds.
@@ -250,6 +250,27 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 | Gating approach | Manual nightly review |
 | GPU profiling | Not currently integrated |
 
+**Problem set** (`test/{01_contraction,02_elementwise,03_reduction}/configs/bench/`, one config per suite, about 1,360 cases):
+
+| Suite | Configs | Problems |
+|---|---|---|
+| Canonical contractions | `canonical`, `canonical_fp64` | A GEMM size sweep across the caches, skinny shapes (mn ≫ k, k ≫ mn), 1 to 4 modes per M, N and K, odd extents; scale contractions (no C) for f32 and f16 |
+| GEMM-transposed contractions | `gemm_transposed`, `gemm_transposed_fp64` | Contractions that flatten to one GEMM with K stride-1 in A, in B or in both, or N stride-1 in D |
+| TCCG | `tccg`, `tccg_fp64` | The 48 contractions of the TCCG benchmark (CCSD(T), CCSD, AO-MO, TTM-like) |
+| Random contractions | `rand`, `rand_fp64` | 24 of the rand1000 contractions (tensornetwork.org), at evenly spaced ranks of arithmetic intensity |
+| CCSD(T) triples | `ccsdt`, `ccsdt_outer` | The 27 NWChem triples contractions, f64 and cf64: the 18 that contract a mode (d1, d2), and the 9 outer products (s1) |
+| Small extents | `small_extent` | Many modes of extent 2 to 12 per M, N and K, as in quantum chemistry |
+| Unary operators | `unary_ops` | Canonical and TCCG contractions with unary operators |
+| Permutations | `permute_rank<r>_<permutation>` | The 19 HPTT permutations (ranks 2 to 6), each at its 3 HPTT sizes |
+| Elementwise binary and trinary | `binary_rank{3,5}`, `trinary_rank{3,5}` | Identity, stride-1-kept, reversed and general output permutations, at a size larger than the L2 cache and one that fits in it |
+| Reductions | `reduction_rank{2,3,4,6}` | Of the fastest, slowest, middle or several modes, and of all modes, at two sizes; sums (and maxima at rank 3) |
+
+- Every contraction suite runs with the generic `contraction_bench` client, whose problems pair `Lengths` with explicit `Modes`, so tensor-benchmark runs the same problems on cuTENSOR (those cuTENSOR supports). Config comments give each problem's index string and source.
+- Types: f16, bf16 and f32 (canonical and TCCG also f16 and bf16 with f32 compute) in a config; f64, cf32 and cf64 in its `_fp64` config. Elementwise operations and reductions: f16, f16 with f32 compute, f32 and f64.
+- Sizes are capped per call: at most 140 GFLOP and 64 Mi elements in the largest tensor in the f16/bf16/f32 configs, and 16 GFLOP (real) and 32 Mi elements in the `_fp64` configs. A published problem over a cap has all its extents multiplied by the largest factor that fits, then stride-1 extents of 64 or more rounded down to a multiple of 16; this keeps its index structure and, nearly, its extent ratios. The 24 random contractions are those at evenly spaced ranks of arithmetic intensity (FLOPs per element moved) among the 1,000. Problems that fit in the caches need cache flushing (`hiptensor_bench.py --flush-mb`) to measure memory bandwidth; so do 16-bit elementwise operations and reductions on GPUs with a large memory-side cache.
+- A GPU skips the cases it does not support, so a run reports fewer: the contraction clients run f16 and bf16 with 16-bit compute only on RDNA GPUs, and RDNA GPUs run no f32, f64 or complex contractions. On gfx90a the full set reports about 1,150 results, in about 15 minutes with kernel selection and 2 more for a rerun of the contractions with the plan cache file.
+- `bench-quick` labels a regression subset (about 180 cases: `canonical`, `permute_rank3_021`, `binary_rank3` and `reduction_rank2`). Run it with `ctest -L '^bench-quick$'` from `<prefix>/bin/hiptensor/bench`, or `hiptensor_bench.py run --label bench-quick`.
+
 **Gating:**
 
 | Gating Level | Status | Notes |
@@ -263,7 +284,7 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 
 - No per-architecture performance baseline stored in a queryable format (SQLite, dashboard, etc.).
 - No automated regression threshold enforced in CI.
-- Trinary contraction and unary-ops contraction variants are not in the bench tier: trinary contraction has bench configs (`test/01_contraction/configs/bench/trinary_*_test_params.yaml`) that are not registered in `_HIPTENSOR_BENCH_TESTS` (`test/CMakeLists.txt`), and unary-ops has no bench configs.
+- Trinary contraction is not in the bench tier: `contraction_bench` runs bilinear and scale contractions only.
 
 ---
 
@@ -435,11 +456,10 @@ There is no client-side known-bug list (analogous to `known_bugs.yaml` in other 
 | Kernel selection (ActorCritic/DefaultPatient) has no unit test — requires a live device | Medium | Medium | Covered by integration tests; slow feedback |
 | Code coverage not measured in CI | Medium | Medium | None |
 | `interface_test` commented out and not built | Low | Medium | None |
-| Trinary and unary-ops contraction variants are not in the bench tier (trinary configs exist but are unregistered; unary-ops has none) | Low | Low | Not performance-gated |
+| Trinary contraction is not in the bench tier | Low | Low | Not performance-gated |
 | `clang-format` and static analysis not enforced in CI | Low | Low | Manual enforcement in code review |
 | No sanitizer (ASAN/TSAN) gate in CI | Low | High if hit | None; ASAN can be built manually |
 | Thread-safety coverage is one FP32 problem per operation at four threads; no TSAN run of the host code | Low | High if hit | `concurrency_test` catches races that crash or corrupt a result |
-| Permute `bench` configs exceed device memory on smaller GPUs: the binary aborts with a HIP out-of-memory error partway through (gfx908 and gfx1100 already in the FP32 entries; gfx90a in the FP64 entries at ranks 2 and 4, which are listed last so the other types complete) | Low | Medium | Bench results on those targets are incomplete; run bench on MI300-class GPUs |
 | `test/02_elementwise/configs/code_coverage/` is unused (elementwise coverage reads `emulation/quick`) | Low | Low | Documented in the Coverage section |
 
 ---

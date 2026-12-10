@@ -625,57 +625,52 @@ set(_HIPTENSOR_DEVICE_TESTS
 )
 
 # Bench (performance) tests encoded as "binary|config". Same encoding as
-# _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: it has no
-# trinary/unary contraction variants, and its elementwise configs are flat
-# (no permutation/binary_op/trinary_op subdirs). Paths are relative to the
-# bench config root (bin/hiptensor/configs/bench/). Bench runs use different
-# run-count flags (see the bench family below).
+# _HIPTENSOR_DEVICE_TESTS, but the bench config set is distinct: one config per
+# problem suite (see TESTING.md), every contraction suite run by the generic
+# contraction_bench client, and flat elementwise configs (no
+# permutation/binary_op/trinary_op subdirs). Paths are relative to the bench
+# config root (bin/hiptensor/configs/bench/). Bench runs use different run-count
+# flags (see the bench family below).
 set(_HIPTENSOR_BENCH_TESTS
-  "bilinear_contraction_test_m1n1k1|01_contraction/bilinear_test_params_rank1.yaml"
-  "bilinear_contraction_test_m2n2k2|01_contraction/bilinear_test_params_rank2.yaml"
-  "bilinear_contraction_test_m3n3k3|01_contraction/bilinear_test_params_rank3.yaml"
-  "bilinear_contraction_test_m4n4k4|01_contraction/bilinear_test_params_rank4.yaml"
-  "bilinear_contraction_test_m5n5k5|01_contraction/bilinear_test_params_rank5.yaml"
-  "bilinear_contraction_test_m6n6k6|01_contraction/bilinear_test_params_rank6.yaml"
-  "complex_bilinear_contraction_test_m1n1k1|01_contraction/complex_bilinear_test_params_rank1.yaml"
-  "complex_bilinear_contraction_test_m2n2k2|01_contraction/complex_bilinear_test_params_rank2.yaml"
-  "complex_bilinear_contraction_test_m3n3k3|01_contraction/complex_bilinear_test_params_rank3.yaml"
-  "complex_bilinear_contraction_test_m4n4k4|01_contraction/complex_bilinear_test_params_rank4.yaml"
-  "complex_bilinear_contraction_test_m5n5k5|01_contraction/complex_bilinear_test_params_rank5.yaml"
-  "complex_bilinear_contraction_test_m6n6k6|01_contraction/complex_bilinear_test_params_rank6.yaml"
-  "scale_contraction_test_m1n1k1|01_contraction/scale_test_params_rank1.yaml"
-  "scale_contraction_test_m2n2k2|01_contraction/scale_test_params_rank2.yaml"
-  "scale_contraction_test_m3n3k3|01_contraction/scale_test_params_rank3.yaml"
-  "scale_contraction_test_m4n4k4|01_contraction/scale_test_params_rank4.yaml"
-  "scale_contraction_test_m5n5k5|01_contraction/scale_test_params_rank5.yaml"
-  "scale_contraction_test_m6n6k6|01_contraction/scale_test_params_rank6.yaml"
-  "complex_scale_contraction_test_m1n1k1|01_contraction/complex_scale_test_params_rank1.yaml"
-  "complex_scale_contraction_test_m2n2k2|01_contraction/complex_scale_test_params_rank2.yaml"
-  "complex_scale_contraction_test_m3n3k3|01_contraction/complex_scale_test_params_rank3.yaml"
-  "complex_scale_contraction_test_m4n4k4|01_contraction/complex_scale_test_params_rank4.yaml"
-  "complex_scale_contraction_test_m5n5k5|01_contraction/complex_scale_test_params_rank5.yaml"
-  "complex_scale_contraction_test_m6n6k6|01_contraction/complex_scale_test_params_rank6.yaml"
-  "rank2_elementwise_permute_test|02_elementwise/rank2_test_params.yaml"
-  "rank2_elementwise_binary_op_test|02_elementwise/rank2_binary_op_test_params.yaml"
-  "rank2_elementwise_trinary_op_test|02_elementwise/rank2_trinary_op_test_params.yaml"
-  "rank3_elementwise_permute_test|02_elementwise/rank3_test_params.yaml"
-  "rank3_elementwise_binary_op_test|02_elementwise/rank3_binary_op_test_params.yaml"
-  "rank3_elementwise_trinary_op_test|02_elementwise/rank3_trinary_op_test_params.yaml"
-  "rank4_elementwise_permute_test|02_elementwise/rank4_test_params.yaml"
-  "rank4_elementwise_binary_op_test|02_elementwise/rank4_binary_op_test_params.yaml"
-  "rank4_elementwise_trinary_op_test|02_elementwise/rank4_trinary_op_test_params.yaml"
-  "rank5_elementwise_permute_test|02_elementwise/rank5_test_params.yaml"
-  "rank5_elementwise_binary_op_test|02_elementwise/rank5_binary_op_test_params.yaml"
-  "rank5_elementwise_trinary_op_test|02_elementwise/rank5_trinary_op_test_params.yaml"
-  "rank6_elementwise_permute_test|02_elementwise/rank6_test_params.yaml"
-  "rank6_elementwise_binary_op_test|02_elementwise/rank6_binary_op_test_params.yaml"
-  "rank6_elementwise_trinary_op_test|02_elementwise/rank6_trinary_op_test_params.yaml"
-  "rank1_reduction_test|03_reduction/rank1_test_params.yaml"
-  "rank2_reduction_test|03_reduction/rank2_test_params.yaml"
-  "rank3_reduction_test|03_reduction/rank3_test_params.yaml"
-  "rank4_reduction_test|03_reduction/rank4_test_params.yaml"
-  "rank5_reduction_test|03_reduction/rank5_test_params.yaml"
-  "rank6_reduction_test|03_reduction/rank6_test_params.yaml"
+  "contraction_bench|01_contraction/canonical.yaml"
+  "contraction_bench|01_contraction/canonical_fp64.yaml"
+  "contraction_bench|01_contraction/gemm_transposed.yaml"
+  "contraction_bench|01_contraction/gemm_transposed_fp64.yaml"
+  "contraction_bench|01_contraction/tccg.yaml"
+  "contraction_bench|01_contraction/tccg_fp64.yaml"
+  "contraction_bench|01_contraction/rand.yaml"
+  "contraction_bench|01_contraction/rand_fp64.yaml"
+  "contraction_bench|01_contraction/ccsdt.yaml"
+  "contraction_bench|01_contraction/ccsdt_outer.yaml"
+  "contraction_bench|01_contraction/small_extent.yaml"
+  "contraction_bench|01_contraction/unary_ops.yaml"
+  "rank3_elementwise_binary_op_test|02_elementwise/binary_rank3.yaml"
+  "rank5_elementwise_binary_op_test|02_elementwise/binary_rank5.yaml"
+  "rank2_elementwise_permute_test|02_elementwise/permute_rank2_10.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_021.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_102.yaml"
+  "rank3_elementwise_permute_test|02_elementwise/permute_rank3_210.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_0321.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_1032.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_2031.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_2130.yaml"
+  "rank4_elementwise_permute_test|02_elementwise/permute_rank4_3210.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_04213.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_13042.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_20413.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_32140.yaml"
+  "rank5_elementwise_permute_test|02_elementwise/permute_rank5_43210.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_032541.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_204153.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_320514.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_325104.yaml"
+  "rank6_elementwise_permute_test|02_elementwise/permute_rank6_543210.yaml"
+  "rank3_elementwise_trinary_op_test|02_elementwise/trinary_rank3.yaml"
+  "rank5_elementwise_trinary_op_test|02_elementwise/trinary_rank5.yaml"
+  "rank2_reduction_test|03_reduction/reduction_rank2.yaml"
+  "rank3_reduction_test|03_reduction/reduction_rank3.yaml"
+  "rank4_reduction_test|03_reduction/reduction_rank4.yaml"
+  "rank6_reduction_test|03_reduction/reduction_rank6.yaml"
 )
 
 # Helper: append one add_test + set_tests_properties to the main install
@@ -872,7 +867,8 @@ foreach(_hiptensor_family "ffm-quick|emulation/quick" "ffm-full|emulation/full")
 endforeach()
 
 # bench: performance runs. Uses the "bench" config category and performance
-# run-count flags (more hot runs for stable timings). Named "<binary> bench".
+# run-count flags (more hot runs for stable timings). Named
+# "<binary> <config> bench", as a client runs several configs.
 # scripts/performance/hiptensor_bench.py runs these entries with its own timing,
 # flushing and clock options.
 #
@@ -885,12 +881,14 @@ foreach(_hiptensor_bench IN LISTS _HIPTENSOR_BENCH_TESTS)
     string(REPLACE "|" ";" _hiptensor_bench_fields "${_hiptensor_bench}")
     list(GET _hiptensor_bench_fields 0 _hiptensor_bench_bin)
     list(GET _hiptensor_bench_fields 1 _hiptensor_bench_cfg)
+    get_filename_component(_hiptensor_bench_stem "${_hiptensor_bench_cfg}" NAME_WE)
+    set(_hiptensor_bench_name "${_hiptensor_bench_bin} ${_hiptensor_bench_stem} bench")
     set(_hiptensor_cmd "\"../../${_hiptensor_bench_bin}\" -y ../configs/bench/${_hiptensor_bench_cfg}")
     # Disable validation on bench runs: the CPU reference check is far slower
     # than the kernel itself and would dominate the timing loop.
     string(APPEND _hiptensor_cmd " -v OFF --hot_runs 5 --cold_runs 1")
-    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "add_test(\"${_hiptensor_bench_bin} bench\" ${_hiptensor_cmd})\n")
-    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "set_tests_properties(\"${_hiptensor_bench_bin} bench\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
+    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "add_test(\"${_hiptensor_bench_name}\" ${_hiptensor_cmd})\n")
+    file(APPEND "${INSTALL_BENCH_TEST_FILE}" "set_tests_properties(\"${_hiptensor_bench_name}\" PROPERTIES SKIP_REGULAR_EXPRESSION \"HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device\")\n")
 endforeach()
 
 # Bake YAML-driven category labels into each install-tree

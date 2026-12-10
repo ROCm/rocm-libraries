@@ -1,0 +1,72 @@
+---
+# canonical.yaml in f64, cf32 and cf64, every extent scaled down by one factor per problem to a
+# shorter call.
+# Each Lengths entry is paired with the Modes entry at the same position (A, B, C/D; first
+# mode stride-1). Comments give each problem as C-A-B index strings.
+Log Level:       [ HIPTENSOR_LOG_LEVEL_ERROR ]
+Tensor Data Types:
+  - [ HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F ]
+  - [ HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F, HIPTENSOR_C_32F ]
+  - [ HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F, HIPTENSOR_C_64F ]
+Algorithm Types:
+  - HIPTENSOR_ALGO_DEFAULT
+Operators:
+  - [HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY, HIPTENSOR_OP_IDENTITY]
+Worksize Prefs:
+  - HIPTENSOR_WORKSPACE_DEFAULT
+Alphas:
+  - [1]
+Betas:
+  - [1]
+Lengths:
+  # GEMM size sweep: ab-ac-bc
+  - [[256, 256], [256, 256], [256, 256]]
+  # GEMM size sweep: ab-ac-bc
+  - [[512, 512], [512, 512], [512, 512]]
+  # GEMM size sweep: ab-ac-bc
+  - [[1024, 1024], [1024, 1024], [1024, 1024]]
+  # GEMM size sweep: ab-ac-bc
+  - [[2000, 2000], [2000, 2000], [2000, 2000]]
+  # mn >> k: ab-ac-bc
+  - [[4096, 64], [4096, 64], [4096, 4096]]
+  # mn >> k: ab-ac-bc
+  - [[8192, 128], [2048, 128], [8192, 2048]]
+  # k >> mn: ab-ac-bc
+  - [[80, 372735], [80, 372735], [80, 80]]
+  # k >> mn: ab-ac-bc
+  - [[256, 65536], [256, 65536], [256, 256]]
+  # 2 modes each: abcd-abef-cdef
+  - [[63, 31, 63, 31], [63, 31, 63, 31], [63, 31, 63, 31]]
+  # 2 modes each: abcd-abef-cdef
+  - [[44, 44, 44, 44], [44, 44, 44, 44], [44, 44, 44, 44]]
+  # 3 modes each: abcdef-abcghi-defghi
+  - [[15, 15, 7, 15, 15, 7], [15, 15, 7, 15, 15, 7], [15, 15, 7, 15, 15, 7]]
+  # 3 modes each: abcdef-abcghi-defghi
+  - [[12, 12, 12, 12, 12, 12], [12, 12, 12, 12, 12, 12], [12, 12, 12, 12, 12, 12]]
+  # 4 modes each: abcdefgh-abcdijkl-efghijkl
+  - [[7, 7, 7, 3, 7, 7, 7, 3], [7, 7, 7, 3, 7, 7, 7, 3], [7, 7, 7, 3, 7, 7, 7, 3]]
+  # 4 modes each: abcdefgh-abcdijkl-efghijkl
+  - [[6, 6, 6, 6, 6, 6, 6, 6], [6, 6, 6, 6, 6, 6, 6, 6], [6, 6, 6, 6, 6, 6, 6, 6]]
+  # odd extents: ab-ac-bc
+  - [[1000, 1000], [1000, 1000], [1000, 1000]]
+Strides:
+  - []
+Modes:
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 2], [1, 2], [0, 1]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[0, 1, 4, 5], [2, 3, 4, 5], [0, 1, 2, 3]]
+  - [[0, 1, 2, 6, 7, 8], [3, 4, 5, 6, 7, 8], [0, 1, 2, 3, 4, 5]]
+  - [[0, 1, 2, 6, 7, 8], [3, 4, 5, 6, 7, 8], [0, 1, 2, 3, 4, 5]]
+  - [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 8, 9, 10, 11], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 1, 2, 3, 8, 9, 10, 11], [4, 5, 6, 7, 8, 9, 10, 11], [0, 1, 2, 3, 4, 5, 6, 7]]
+  - [[0, 2], [1, 2], [0, 1]]
+Memory Layout:
+  - HIPTENSOR_MEMORY_LAYOUT_COLUMN_MAJOR
+...
