@@ -125,11 +125,34 @@ build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases pins --tier standard \
 ```
 
 `--cases` is required, except with `--fuzz`, which refuses it. A run holds one kind of case:
-`generated` or `pins`. `--cases pins`
+`generated`, `pins` or `model-reference-gaps`. `--cases pins`
 runs the hand-written pins of the tier and the tiers below it (with `--increment`, only the
 tier's own pins) and nothing generated. It refuses `--generator`, `--shapes`, `--max-changes` and
 `--narrow`, which act on generated cases only; each refusal prints a line that names the option
 and `--cases`.
+
+### List the model-reference gap cases
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases model-reference-gaps --list
+```
+
+`--cases model-reference-gaps` builds cases for the gaps that `exclusions:` declares with the
+category `reference_unsupported` (`src/model-runner/Gaps.cpp`). It has no tier: `--tier`,
+`--increment` and `--probe` are refused, as are the generated-only options. Each row ends with
+`gaps=<ids>`, the gap records that the case breaks. The order of the cases of a record, and the
+cap of 100 cases per record, are in `docs/model-runner.md`.
+
+### Check the model-reference gaps against an engine
+
+```bash
+build/bin/hipdnn_model_runner_tests --op sdpa_fwd --cases model-reference-gaps \
+    --engine ASM_SDPA_ENGINE --test-article <plugin> --test-config <engine TOML>
+```
+
+Without `--list` the run is a plan-stage probe of every gap case: `PASS` when the engine declines
+the case outside its envelope, `FAIL` when it accepts it (`gap_accepted`) or declines it inside its
+envelope. With `--engine GPU_REF`, a `gap_accepted` line says that the gap has narrowed.
 
 ### Narrow to one engine's claimed cases
 
@@ -197,7 +220,9 @@ every other line is one case. Each case line carries (fields are omitted when em
 `key`, `verdict`, `cause`, `ticket` (the matching defect-skip's ticket), `engine`, `gpu`, `i` (the
 position), `pin` (the pin id, if the case came from a pin), `wall_ms`, `validate_refused` (true when
 `validate()` rejected the graph; never set with `--no-validate`), `decline_stage`, `probe`,
-`envelope` (`inside`/`outside`/absent), `detail` (why the verdict landed where it did) and `values`
+`envelope` (`inside`/`outside`/absent), `gaps` (the ids of the gap records that a
+`--cases model-reference-gaps` case breaks, joined by commas), `detail` (why the verdict landed
+where it did) and `values`
 (the case's `axis=value` pairs). Before each case runs, the runner also writes a started line
 carrying `started:true`, `i`, `key` and `values`, so a crash still names the case.
 
@@ -340,8 +365,9 @@ reference doc's [Engine TOML](../../docs/model-runner.md#engine-toml) section.
 
 Adding an operation means creating a `models/` folder for it (the new op's `--op` name with every
 `_` after the first character turned into `-`, as in the table above) with a `model.yaml`, a
-`model.graph-template.json` and a `fingerprint.txt`, then registering its CTests (a generated and
-a pins CTest per tier) with `hipdnn_add_model_runner_test()`. See the reference doc's
-[Files](../../docs/model-runner.md#files) section for what each file must hold and its
+`model.graph-template.json` and a `fingerprint.txt`, then registering its CTests (a generated, a
+pins and, at the standard tier, a gaps CTest per call) with `hipdnn_add_model_runner_test()`.
+See the reference doc's [Files](../../docs/model-runner.md#files) section for what each file must
+hold and its
 [Schema coverage](../../docs/model-runner.md#schema-coverage) section for the tool that checks a
 model against the operation's schema before you ship it.

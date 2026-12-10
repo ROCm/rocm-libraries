@@ -29,6 +29,7 @@
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/CaseScope.hpp"
 #include "model-runner/Envelope.hpp"
+#include "model-runner/Gaps.hpp"
 #include "model-runner/Generator.hpp"
 #include "model-runner/GraphTemplate.hpp"
 #include "model-runner/Model.hpp"
@@ -1366,6 +1367,25 @@ pins:
                                "pins: [{id: P, tier: quick, reason: r, values: {mask_kind: band}}]",
                                "unit"),
                  std::runtime_error);
+}
+
+TEST(TestModelRunnerTiers, APinThatBreaksAGapIsRefused)
+{
+    const mr::Model model = mr::parseModel(modelText() + R"MODEL(
+exclusions:
+  - id: X-GAP
+    forbid: {heads: one, mask: present}
+    category: reference_unsupported
+    reason: "r"
+)MODEL",
+                                           "unit");
+    const auto load = [&](const std::string& values) {
+        return mr::parsePins(
+            model, "pins: [{id: P, tier: quick, reason: r, values: " + values + "}]", "unit");
+    };
+    EXPECT_EQ(load("{heads: one}").size(), 1u);
+    EXPECT_EQ(load("{mask: present}").size(), 1u);
+    EXPECT_THAT(errorOf([&] { load("{heads: one, mask: present}"); }), HasSubstr("X-GAP"));
 }
 
 TEST(TestModelRunnerTiers, PinEnginesParsePlainListPerGpuAndPerGpuPlatformForms)
@@ -4546,4 +4566,295 @@ TEST(TestModelRunnerInstalledModels, ReferenceGapValuesAreNeverGenerated)
             EXPECT_GT(emitted, 0u);
         }
     }
+}
+
+namespace
+{
+
+// Axes t0, t1, ... each hold the base value `base` and then counts[i] values v0, v1, .... The rule
+// record GAP-REC is a reference_unsupported exclusion that marks every v value of every axis, in
+// the order v0, v1, ... or, when `order` is not empty, in the order that order[i] lists for axis
+// i. `legality` is the text of extra entries under `rules:`; `extraAxes` is the text of extra
+// axes after t0, t1, ....
+std::string gapModelText(const std::vector<int>& counts,
+                         const std::string& legality = "",
+                         const std::string& extraAxes = "",
+                         const std::vector<std::vector<int>>& order = {})
+{
+    std::string axes;
+    std::string forbid;
+    for(std::size_t i = 0; i < counts.size(); ++i)
+    {
+        const std::string id = "t" + std::to_string(i);
+        std::string marked;
+        axes += "  - id: " + id + "\n    base: base\n    values: [{id: base, usage: common}";
+        for(int v = 0; v < counts[i]; ++v)
+        {
+            axes += ", {id: v" + std::to_string(v) + ", usage: common}";
+            const int listed = order.empty() ? v : order[i][static_cast<std::size_t>(v)];
+            marked += (v == 0 ? "" : ", ") + ("v" + std::to_string(listed));
+        }
+        axes += "]\n";
+        forbid += (i == 0 ? "" : ", ") + id + ": [" + marked + "]";
+    }
+    return "operation: Unit\naxes:\n" + axes + extraAxes
+           + (legality.empty() ? "" : "rules:\n" + legality)
+           + "exclusions:\n  - id: GAP-REC\n    forbid: {" + forbid
+           + "}\n    category: reference_unsupported\n    reason: \"r\"\n"
+             "tiers: {quick: 9, standard: 9, comprehensive: 9, full: 9}\n"
+             "generation: {seed: 0, generator_version: 6}\n";
+}
+
+// One digit per axis: the position of the case's value among the marked values.
+std::string positionsOf(const mr::GapCase& gapCase)
+{
+    std::string text;
+    for(const int v : gapCase.values)
+    {
+        text += std::to_string(v - 1);
+    }
+    return text;
+}
+
+std::vector<std::string> positionsOf(const std::vector<mr::GapCase>& cases)
+{
+    std::vector<std::string> out;
+    for(const mr::GapCase& gapCase : cases)
+    {
+        out.push_back(positionsOf(gapCase));
+    }
+    return out;
+}
+
+void expectEachBreaksOnlyTheRecord(const mr::Model& model, const std::vector<mr::GapCase>& cases)
+{
+    for(const mr::GapCase& gapCase : cases)
+    {
+        EXPECT_EQ(gapCase.gaps, std::vector<std::string>{"GAP-REC"}) << positionsOf(gapCase);
+        for(const mr::ForbidRule& rule : model.rules)
+        {
+            if(!rule.gap)
+            {
+                EXPECT_FALSE(mr::ruleMatches(rule, gapCase.values))
+                    << rule.id << " " << positionsOf(gapCase);
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST(TestModelRunnerGaps, OneTermRecordGivesOneCasePerMarkedValue)
+{
+    const mr::Model model = mr::parseModel(gapModelText({2}), "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    EXPECT_EQ(positionsOf(cases), (std::vector<std::string>{"0", "1"}));
+    expectEachBreaksOnlyTheRecord(model, cases);
+    EXPECT_TRUE(summary.empty());
+}
+
+TEST(TestModelRunnerGaps, ThreeTermRecordOrdersUncoveredPairsFirst)
+{
+    const mr::Model pairModel = mr::parseModel(gapModelText({3, 3}), "unit");
+    std::vector<std::string> pairSummary;
+    const std::vector<mr::GapCase> pairCases = mr::modelReferenceGapCases(pairModel, pairSummary);
+    ASSERT_EQ(pairCases.size(), 9u);
+    const std::vector<std::string> pairPositions = positionsOf(pairCases);
+    EXPECT_EQ(std::vector<std::string>(pairPositions.begin(), pairPositions.begin() + 5),
+              (std::vector<std::string>{"00", "10", "20", "01", "02"}));
+    EXPECT_TRUE(pairSummary.empty());
+
+    const mr::Model model = mr::parseModel(gapModelText({3, 3, 3}), "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    const std::vector<std::string> expected
+        = {"000", "100", "200", "010", "020", "001", "002", "011", "012",
+           "021", "022", "101", "102", "110", "120", "201", "202", "210",
+           "220", "111", "112", "121", "122", "211", "212", "221", "222"};
+    EXPECT_EQ(positionsOf(cases), expected);
+    expectEachBreaksOnlyTheRecord(model, cases);
+    EXPECT_TRUE(summary.empty());
+
+    std::vector<std::string> again;
+    EXPECT_EQ(positionsOf(mr::modelReferenceGapCases(model, again)), expected);
+}
+
+TEST(TestModelRunnerGaps, CapStopsARecordAtOneHundredCases)
+{
+    const mr::Model model = mr::parseModel(gapModelText({11, 11}), "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    EXPECT_EQ(cases.size(), mr::GAP_COMBINATION_CAP);
+    expectEachBreaksOnlyTheRecord(model, cases);
+    EXPECT_EQ(summary, std::vector<std::string>{"record GAP-REC: 100 of 121 combinations covered"});
+}
+
+TEST(TestModelRunnerGaps, IllegalExtraIsSkippedAndTakesNoCapSlot)
+{
+    const mr::Model model = mr::parseModel(
+        gapModelText({11, 11}, "  - id: LEGAL\n    forbid: {t0: v1, t1: v2}\n"), "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    EXPECT_EQ(cases.size(), mr::GAP_COMBINATION_CAP);
+    expectEachBreaksOnlyTheRecord(model, cases);
+    EXPECT_EQ(
+        summary,
+        std::vector<std::string>{
+            "record GAP-REC: 100 of 121 combinations covered; 1 skipped (break a legality rule)"});
+}
+
+TEST(TestModelRunnerGaps, UnbuildableBaseFailsByName)
+{
+    const mr::Model model = mr::parseModel(
+        gapModelText({2, 2}, "  - id: LEGAL\n    forbid: {t0: v0, t1: v0}\n"), "unit");
+    std::vector<std::string> summary;
+    EXPECT_THAT(errorOf([&] { mr::modelReferenceGapCases(model, summary); }),
+                AllOf(HasSubstr("GAP-REC"), HasSubstr("t0=v0,t1=v0")));
+}
+
+TEST(TestModelRunnerGaps, ValuesComeInTheOrderTheEntryListsThem)
+{
+    const mr::Model model
+        = mr::parseModel(gapModelText({3, 3}, "", "", {{2, 0, 1}, {1, 0, 2}}), "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    EXPECT_EQ(positionsOf(cases),
+              (std::vector<std::string>{"21", "01", "11", "20", "22", "00", "02", "10", "12"}));
+    expectEachBreaksOnlyTheRecord(model, cases);
+    EXPECT_TRUE(summary.empty());
+}
+
+TEST(TestModelRunnerGaps, ASearchFindsACaseThatOneRepairPathMisses)
+{
+    const std::string axis = "  - id: x\n    base: x0\n"
+                             "    values: [{id: x0, usage: common}, {id: x1, usage: common}, "
+                             "{id: x2, usage: common}]\n";
+    const mr::Model model = mr::parseModel(gapModelText({1, 1},
+                                                        "  - id: L1\n    forbid: {t0: v0, x: x0}\n"
+                                                        "  - id: L2\n    forbid: {t1: v0, x: x1}\n",
+                                                        axis),
+                                           "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    ASSERT_EQ(cases.size(), 1u);
+    EXPECT_EQ(positionsOf(cases[0]), "001");
+    expectEachBreaksOnlyTheRecord(model, cases);
+    EXPECT_TRUE(summary.empty());
+}
+
+TEST(TestModelRunnerGaps, MandatoryCasesOverTheCapAreKeptAndReported)
+{
+    const mr::Model model = mr::parseModel(gapModelText({101, 1}), "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    EXPECT_EQ(cases.size(), 101u);
+    EXPECT_EQ(summary,
+              std::vector<std::string>{"record GAP-REC: 101 of 101 combinations covered; the base "
+                                       "and one-at-a-time cases alone are over the cap of 100"});
+}
+
+TEST(TestModelRunnerGaps, EveryUnbuildableRecordIsNamedInOneMessage)
+{
+    const auto axis = [](const std::string& id) {
+        return "  - id: " + id
+               + "\n    base: base\n"
+                 "    values: [{id: base, usage: common}, {id: v0, usage: common}]\n";
+    };
+    const auto record = [](const std::string& id, const std::string& a, const std::string& b) {
+        return "  - id: " + id + "\n    forbid: {" + a + ": v0, " + b
+               + ": v0}\n    category: reference_unsupported\n    reason: \"r\"\n";
+    };
+    const mr::Model model = mr::parseModel(
+        "operation: Unit\naxes:\n" + axis("t0") + axis("t1") + axis("t2") + axis("t3")
+            + "rules:\n  - id: LEGAL-A\n    forbid: {t0: v0, t1: v0}\n"
+              "  - id: LEGAL-B\n    forbid: {t2: v0, t3: v0}\n"
+              "exclusions:\n"
+            + record("REC-A", "t0", "t1") + record("REC-B", "t2", "t3")
+            + "tiers: {quick: 9, standard: 9, comprehensive: 9, full: 9}\n"
+              "generation: {seed: 0, generator_version: 6}\n",
+        "unit");
+    std::vector<std::string> summary;
+    EXPECT_THAT(errorOf([&] { mr::modelReferenceGapCases(model, summary); }),
+                AllOf(HasSubstr("REC-A: cannot build the case t0=v0,t1=v0"),
+                      HasSubstr("REC-B: cannot build the case t2=v0,t3=v0")));
+}
+
+TEST(TestModelRunnerGaps, AParentOfAFixedAxisMayChangeWhileSeveralValuesHoldIt)
+{
+    const mr::Model model = mr::parseModel(
+        R"MODEL(
+operation: Unit
+axes:
+  - id: par
+    base: A
+    values: [{id: A, usage: common}, {id: B, usage: common}, {id: C, usage: common}]
+  - id: child
+    parent: {par: [A, B, C]}
+    base: off
+    values: [{id: off, usage: common}, {id: on, usage: common}]
+rules:
+  - id: L1
+    forbid: {child: on, par: A}
+  - id: L2
+    forbid: {child: on, par: B}
+exclusions:
+  - id: GAP-REC
+    forbid: {child: on}
+    category: reference_unsupported
+    reason: "r"
+tiers: {quick: 9, standard: 9, comprehensive: 9, full: 9}
+generation: {seed: 0, generator_version: 6}
+)MODEL",
+        "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    ASSERT_EQ(cases.size(), 1u);
+    EXPECT_EQ(cases[0].values, (mr::Case{2, 1}));
+}
+
+TEST(TestModelRunnerGaps, ASearchMayChangeAnAxisAgainAndFindsAnOtherwiseHiddenParent)
+{
+    const mr::Model model = mr::parseModel(
+        R"MODEL(
+operation: Unit
+axes:
+  - id: g
+    base: off
+    values: [{id: off, usage: common}, {id: on, usage: common}]
+  - id: p
+    base: on
+    values: [{id: on, usage: common}, {id: off, usage: common}]
+  - id: x
+    parent: {p: on}
+    base: A
+    values: [{id: A, usage: common}, {id: B, usage: common}, {id: C, usage: common}]
+  - id: y
+    parent: {x: [A, C]}
+    base: sole
+    values: [{id: sole, usage: common}]
+  - id: z
+    parent: {x: [A, B]}
+    base: sole
+    values: [{id: sole, usage: common}]
+rules:
+  - id: L1
+    forbid: {g: on, x: C}
+  - id: L2
+    forbid: {g: on, y: sole}
+  - id: L3
+    forbid: {g: on, z: sole}
+exclusions:
+  - id: GAP-REC
+    forbid: {g: on}
+    category: reference_unsupported
+    reason: "r"
+tiers: {quick: 9, standard: 9, comprehensive: 9, full: 9}
+generation: {seed: 0, generator_version: 6}
+)MODEL",
+        "unit");
+    std::vector<std::string> summary;
+    const std::vector<mr::GapCase> cases = mr::modelReferenceGapCases(model, summary);
+    ASSERT_EQ(cases.size(), 1u);
+    EXPECT_EQ(cases[0].values, (mr::Case{1, 1, mr::INACTIVE, mr::INACTIVE, mr::INACTIVE}));
 }

@@ -9,6 +9,9 @@
 # carries only its own tier's label, so `ctest -L comprehensive` runs only the comprehensive
 # tests. The category names are not tier names, so the shared parser does not add the labels of
 # the tiers above; each category lists its one label.
+# The gaps targets (hipdnn_model_runner_<op>[_<engine>]_gaps_standard) and the schema checks
+# (hipdnn_model_runner_<op>_schema_check) have no tier of their own: they carry the labels of the
+# standard tier and above.
 test_categories:
   model_runner_quick:
     description: "Model runner quick tier"
@@ -30,3 +33,13 @@ test_categories:
     labels: ["full"]
     test_patterns:
       - "hipdnn_model_runner_.+_full$"
+  model_runner_gaps:
+    description: "Model runner model-reference-gaps targets, standard tier and above"
+    labels: ["standard", "comprehensive", "full"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_gaps_standard$"
+  model_runner_schema_check:
+    description: "Model runner schema-coverage checks, standard tier and above"
+    labels: ["standard", "comprehensive", "full"]
+    test_patterns:
+      - "hipdnn_model_runner_.+_schema_check$"

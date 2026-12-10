@@ -84,12 +84,15 @@ endfunction()
 # Adds two CTests. The generated test runs `--op <op> --tier <tier> --cases generated --generator
 # <generator>` (default generator: settings_stepwise_near_base); the pins test, named
 # hipdnn_model_runner_<op>[_<engine>]_pins_<tier>, runs `--op <op> --tier <tier> --cases pins`.
-# Each runs its whole tier. Without ENGINE the tests list the cases (--list). With ENGINE they
-# run the cases against the engine. PLUGIN_TARGET gives --test-article, TEST_CONFIG gives
-# --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml gives each test the
-# label of its tier, and only that one. The other labels are model_runner, <op>, the case kind
-# (generated or pins) and, with ENGINE, the engine name with each character outside [A-Za-z0-9_.-]
-# changed to '_'. The install-tree entries have the same labels.
+# Each runs its whole tier. A call with TIER standard adds a third test, named
+# hipdnn_model_runner_<op>[_<engine>]_gaps_standard, that runs `--op <op> --cases
+# model-reference-gaps` (a gaps run has no tier). Without ENGINE the tests list the cases
+# (--list). With ENGINE they run the cases against the engine. PLUGIN_TARGET gives --test-article,
+# TEST_CONFIG gives --test-config, and EXTRA_ARGS follow them. test_categories_model_runner.yaml
+# gives each test its tier labels: a generated or pins test the label of its tier only, a gaps
+# test the labels standard, comprehensive and full. The other labels are model_runner, <op>, the
+# case kind (generated, pins or gaps) and, with ENGINE, the engine name with each character
+# outside [A-Za-z0-9_.-] changed to '_'. The install-tree entries have the same labels.
 # They go to bin/<INSTALL_SUBDIR>/ (default hipdnn_integration_tests_ctest). The TOML is
 # installed next to them, or to CONFIG_INSTALL_DIR (relative to the install prefix) when given.
 # ~~~
@@ -151,14 +154,21 @@ function(hipdnn_add_model_runner_test)
     endif()
 
     set(_kinds generated pins)
-    set(_common_args --op ${ARG_OP} --tier ${ARG_TIER})
+    if(ARG_TIER STREQUAL "standard")
+        list(APPEND _kinds gaps)
+    endif()
     foreach(_kind IN LISTS _kinds)
+        set(_common_args --op ${ARG_OP} --tier ${ARG_TIER})
         if(_kind STREQUAL "generated")
             set(_test_name "${_test_stem}_${ARG_TIER}")
             set(_kind_args --cases generated --generator ${ARG_GENERATOR})
-        else()
+        elseif(_kind STREQUAL "pins")
             set(_test_name "${_test_stem}_pins_${ARG_TIER}")
             set(_kind_args --cases pins)
+        else()
+            set(_test_name "${_test_stem}_gaps_${ARG_TIER}")
+            set(_common_args --op ${ARG_OP})
+            set(_kind_args --cases model-reference-gaps)
         endif()
         set(_test_args ${_common_args} ${_kind_args} ${_args})
         set(_test_install_args ${_common_args} ${_kind_args} ${_install_args})
@@ -169,4 +179,25 @@ function(hipdnn_add_model_runner_test)
         _hipdnn_model_runner_stage_install("${_test_name}" "${_install_bin}"
             "${_test_install_args}" "${_test_labels}" "${ARG_INSTALL_SUBDIR}")
     endforeach()
+endfunction()
+
+# ~~~
+# hipdnn_add_model_runner_schema_check(OP <op>)
+#
+# Adds the CTest hipdnn_model_runner_<op>_schema_check. It runs
+# scripts/model_runner/schema_coverage.py --op <op> from the source tree and needs no GPU. The
+# test exists in the build tree only. test_categories_model_runner.yaml gives it the labels
+# standard, comprehensive and full; the others are model_runner, <op> and schema_check.
+# ~~~
+function(hipdnn_add_model_runner_schema_check)
+    cmake_parse_arguments(ARG "" "OP" "" ${ARGN})
+    if(NOT ARG_OP)
+        message(FATAL_ERROR "hipdnn_add_model_runner_schema_check: OP is required")
+    endif()
+    set(_test_name "hipdnn_model_runner_${ARG_OP}_schema_check")
+    add_test(NAME ${_test_name}
+        COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/model_runner/schema_coverage.py"
+                --op ${ARG_OP})
+    _hipdnn_model_runner_label_test(${_test_name} "model_runner;${ARG_OP};schema_check" _labels)
 endfunction()

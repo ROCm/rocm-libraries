@@ -92,6 +92,10 @@ std::string toJsonLine(const CaseRecord& record)
     {
         appendField(out, "envelope", record.envelope);
     }
+    if(!record.gaps.empty())
+    {
+        appendField(out, "gaps", record.gaps);
+    }
     if(!record.detail.empty())
     {
         appendField(out, "detail", record.detail);

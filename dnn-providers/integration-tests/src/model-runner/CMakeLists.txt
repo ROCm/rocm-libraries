@@ -14,6 +14,7 @@ add_library(hipdnn_model_runner_core STATIC
     EngineStages.cpp
     Envelope.cpp
     Fuzz.cpp
+    Gaps.cpp
     Generator.cpp
     GraphTemplate.cpp
     Ledger.cpp

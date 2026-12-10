@@ -62,6 +62,8 @@ struct RuleGap
 {
     ExclusionCategory category = ExclusionCategory::ReferenceUnsupported;
     std::string reason;
+    // For each term of the record, the values that it marks, in the order the entry lists them.
+    std::vector<std::vector<int>> declaredValues;
 };
 
 // A case breaks the rule when every term matches: the axis is held and its value is marked. A rule

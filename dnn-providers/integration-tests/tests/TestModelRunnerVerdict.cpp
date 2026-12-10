@@ -259,6 +259,16 @@ TEST(TestModelRunnerVerdict, RecordCarriesDeclineStageAndProbe)
     EXPECT_NE(line.find(R"("probe":"plan")"), std::string::npos);
 }
 
+TEST(TestModelRunnerVerdict, RecordWritesGapsOnlyWhenSet)
+{
+    mr::CaseRecord record;
+    EXPECT_EQ(record.gaps, "");
+    EXPECT_EQ(mr::toJsonLine(record).find("gaps"), std::string::npos);
+    record.gaps = "MR-A,MR-B";
+    const std::string line = mr::toJsonLine(record);
+    EXPECT_NE(line.find(R"("gaps":"MR-A,MR-B")"), std::string::npos);
+}
+
 TEST(TestModelRunnerVerdict, EnvelopeTableInside)
 {
     expectVerdict(mr::verdictOf(acceptedAndCompared(), INSIDE), "PASS", "accepted", false);

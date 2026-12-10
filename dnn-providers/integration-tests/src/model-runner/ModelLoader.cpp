@@ -145,6 +145,39 @@ Condition readCondition(const Model& model, const YamlNode& node, const std::str
     return condition;
 }
 
+// The values that each axis of a condition map marks, in the order the map lists them, without
+// repeats. One list per axis, in the order of the map.
+std::vector<std::vector<int>>
+    declaredValues(const Model& model, const YamlNode& node, const std::string& where)
+{
+    std::vector<std::vector<int>> out;
+    for(const auto& [axisId, values] : node.map)
+    {
+        const Axis& axis = model.axes[static_cast<std::size_t>(requireAxis(model, axisId, where))];
+        std::vector<int> order;
+        const auto add = [&](const YamlNode& item) {
+            const int v = requireValue(axis, item.asScalar(where), where);
+            if(std::find(order.begin(), order.end(), v) == order.end())
+            {
+                order.push_back(v);
+            }
+        };
+        if(values.isSeq())
+        {
+            for(const YamlNode& item : values.seq)
+            {
+                add(item);
+            }
+        }
+        else
+        {
+            add(values);
+        }
+        out.push_back(std::move(order));
+    }
+    return out;
+}
+
 ShapeExpr readExpr(const YamlNode& node, const std::string& where)
 {
     try
@@ -844,8 +877,11 @@ void readExclusions(Model& model, const YamlNode& node, const std::string& where
                         entryWhere
                         + ": the forbid of a hybrid entry must name exactly one axis in each map");
                 }
-                gapRules.push_back(
-                    {id, std::move(terms), RuleGap{exclusion.category, exclusion.reason}});
+                gapRules.push_back({id,
+                                    std::move(terms),
+                                    RuleGap{exclusion.category,
+                                            exclusion.reason,
+                                            declaredValues(model, item, entryWhere)}});
             };
             if(forbid->isSeq())
             {

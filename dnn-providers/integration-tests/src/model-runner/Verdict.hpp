@@ -21,6 +21,8 @@ namespace hipdnn_integration_tests::model_runner
 //   late_decline                PASS: the engine ranked the case, then declined it at plan build.
 //                               FAIL for a case inside the envelope
 //   probe_accepted              PASS: a probe run stopped after the engine accepted the case
+//   gap_accepted                FAIL: a probe run found the engine accepting a case of a declared
+//                               model-reference gap
 //   mismatch                    FAIL: the outputs do not match the oracle
 //   unclaimed_support_mismatch  FAIL: as mismatch, for a case outside the envelope
 //   envelope_declined           FAIL: the engine declined a case inside the envelope at ranking
@@ -58,6 +60,10 @@ struct VerdictContext
         Outside
     };
     Envelope envelope = Envelope::None;
+    // The case breaks a declared model-reference gap.
+    bool gapCase = false;
+    // The engine under test is the GPU reference.
+    bool gpuReferenceEngine = false;
 };
 
 // inside or outside; empty for VerdictContext::Envelope::None.

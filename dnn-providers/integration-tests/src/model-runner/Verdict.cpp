@@ -151,6 +151,13 @@ VerdictResult verdictOf(const CaseOutcome& outcome, const VerdictContext& contex
                 "",
                 false};
     }
+    if(outcome.probed && !outcome.engineErrored && context.gapCase)
+    {
+        return failed("gap_accepted",
+                      context.gpuReferenceEngine
+                          ? "the GPU reference accepts a declared gap: the gap has narrowed"
+                          : "engine accepts a case of a declared model-reference gap");
+    }
     if(outcome.probed && !outcome.engineErrored)
     {
         return {"PASS", "probe_accepted", "", "", false};

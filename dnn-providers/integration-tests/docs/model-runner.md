@@ -18,7 +18,7 @@ so an edit to an installed file takes effect without a rebuild.
 | `model.graph-template.json` | The graph, with `${case....}` placeholders that the runner fills |
 | `fingerprint.txt` | The hash of `model.yaml`, `pins.yaml`, `model.graph-template.json`, the shape group file and the generator version, with carriage returns removed. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
-| `pins.yaml` | Optional. Hand-written cases that `--cases pins` runs from their tier up. A pin that is an exact case of a real model carries `real_model: true` (default `false`); the runner reads the key, and `--shapes` does not act on pins |
+| `pins.yaml` | Optional. Hand-written cases that `--cases pins` runs from their tier up. A pin that is an exact case of a real model carries `real_model: true` (default `false`); the runner reads the key, and `--shapes` does not act on pins. A pin may not set a value or a combination that an `exclusions:` entry declares as a gap: loading the pins refuses it and names the entry (the planned must-refuse pins are the only exception and do not exist yet) |
 | `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
 
 `model.yaml` also holds `exclusions`: what the model declines to test, each entry with a category
@@ -53,15 +53,60 @@ hipdnn_model_runner_tests --op sdpa_fwd --cases generated --tier quick \
     --report-dir <dir>
 ```
 
-- `--cases generated|pins` is required (except with `--fuzz`, which does not take it) and selects
-  the one kind of case that the run holds. There is no default and no value that runs both kinds,
-  so `--start`, `--count`, `--list` and the shards always count positions inside that one kind.
+- `--cases generated|pins|model-reference-gaps` is required (except with `--fuzz`, which does not
+  take it) and selects the one kind of case that the run holds. There is no default and no value
+  that runs two kinds, so `--start`, `--count`, `--list` and the shards always count positions
+  inside that one kind.
   `generated` runs the cases of the generator. `pins` runs the pins of `pins.yaml`: the pins of
   the tier and of the tiers below it, or with `--increment` only the pins of the tier itself;
   position 0 is the first of them. With `--cases pins` the options `--generator`, `--shapes`,
   `--max-changes` and `--narrow` are refused, because they act on generated cases only; the
-  benchmark (`--generator` without `--tier`) needs `--cases generated`. Each refusal stops the run
-  before any case runs and prints a line that names the refused option and `--cases`.
+  benchmark (`--generator` without `--tier`) needs `--cases generated`.
+  `model-reference-gaps` holds cases of the gaps that the model declares on purpose: the rule
+  records of `exclusions:` whose category is `reference_unsupported`, which the model never
+  generates because the GPU reference cannot check them. It has no tier, so `--tier` (given in
+  any form, also with an empty value) and `--increment` are refused as well as the generated-only
+  options above, and so is `--probe`. Each refusal stops the run before any case runs and prints
+  a line that names the refused option and `--cases`.
+  The cases of one record are built as follows. A record that names one axis gives one case per
+  value it marks. A record that names several axes gives first the base case (every axis at its
+  first marked value), then one case for each other marked value of each axis (the other axes at
+  their first marked value), and then extra combinations of marked values until the record holds
+  `GAP_COMBINATION_CAP` cases, 100 (the base case and the one-at-a-time cases count; the cap is
+  per record). The base case and the one-at-a-time cases are never cut: a record that has more
+  than 100 of them gets all of them and no extra combination, and its summary line says so. The
+  values of an axis come in the order that the entry lists them. The extra combinations come in
+  a fixed order: first those that put two values together that no earlier case of the record puts
+  together, then all others; each group in odometer order (the first axis changes slowest). An
+  extra combination for which no case is found is skipped and takes no place under the cap.
+  Each case is built from the plain base of the model with the record itself lifted: the case
+  breaks that record and no other rule, legality rule or gap record, so `--list` normally ends
+  each row with the one id of its record (`gaps=` lists the ids of every gap record that the case
+  breaks, joined by commas). The other settings come from a deterministic search that changes
+  the settings of the first rule that the case breaks, tries the choices in a fixed order, never
+  visits a case twice and goes back when a choice leads nowhere; it ends at the first case that
+  breaks no rule, or when every case that it can reach was visited. The search tries only the
+  builder's ordered changes and their repairs, so in a model with a deep chain of dependent axes
+  it can miss a legal case; such a case is reported as not found (a base or one-at-a-time case
+  then stops the run by name, an extra combination is counted as skipped). An exact solver
+  checked the shipped models: the only base or one-at-a-time cases that are not found are the ten
+  `P-NATIVE-COMPUTE` cases of the pointwise model, which no legal case holds. When some
+  combinations of a record are left out, or the base and one-at-a-time cases are over the cap,
+  one line `record <id>: <n> of <m> combinations covered` (with `; <k> skipped (break a legality
+  rule)` when some were skipped, and `; the base and one-at-a-time cases alone are over the cap
+  of 100` when they are over the cap) is printed after the cases: on stderr for `--list`, so
+  `--list-file` stays clean, and on stdout, before the `MR-SUMMARY` lines, for a run. A base or
+  one-at-a-time case for which the search finds no case stops the run with one message that names
+  every such case and its record. An operation with no gap record lists nothing.
+  Without `--list` the run is always a plan-stage probe (`--probe` is refused for this kind): for
+  each case the engine is asked whether it would accept it, and nothing runs. `MR-RUN` shows
+  `probe=plan`, an empty `tier=` and `base=plain` (the engine's named base does not apply), and
+  each record carries `probe: plan` and `gaps`. A case
+  that the engine declines outside its envelope is `PASS` (`declined`); a case that it declines
+  inside its envelope is `FAIL`; a case that it accepts is `FAIL` with the cause `gap_accepted`.
+  With `--engine GPU_REF` an accepted case means that the gap has narrowed: the GPU reference
+  can now check what the model leaves out. A `[[defect_skips]]` match gives `SKIPPED`. The exit
+  code is 1 when any case fails. A field-form entry has no record, so no case.
 - `--tier quick|standard|comprehensive|full` runs the cases of that tier. Each tier holds the
   cases of the tiers below it. `--increment` runs only the cases that the tier below does not hold.
 - `--generator settings_stepwise_near_base|shapes_at_base|random` selects the case
@@ -199,6 +244,7 @@ they write no ledger delta.
 | The oracle supports it | PASS or FAIL from the comparison | PASS. FAIL when the ledger lists the key, a pin names the engine, or the case is inside the engine's envelope |
 | The oracle does not support it | FAIL, or SKIPPED by a `cause = "reference"` skip | As in the row above |
 | Too large for `--oracle cpu`, or for the machine (`over_capacity`) | NOT_CHECKED_SIZE | As in the row above |
+| A probed case of a declared model-reference gap (`--cases model-reference-gaps`) | FAIL (`gap_accepted`) | As in the row above |
 | A `[[defect_skips]]` entry matches | SKIPPED | SKIPPED |
 
 An envelope, `models/<op>/envelopes/<engine>.yaml`, holds the cases that an engine claims to
@@ -419,8 +465,15 @@ targets: a generated target (`--cases generated`, named
 and a pins target (`--cases pins`, named `hipdnn_model_runner_<op>[_<engine>]_pins_<tier>`). Each
 runs its whole tier and carries only its own tier's label, so `ctest -L comprehensive` runs only
 the comprehensive targets. The other labels are `model_runner`, the operation, the engine and the
-kind (`generated` or `pins`), so `ctest -L pins` runs every pins target. A pins target of an
-operation with no `pins.yaml` runs no case and passes. Run one runner process per GPU at a time:
+kind (`generated`, `pins` or `gaps`), so `ctest -L pins` runs every pins target. A pins target of
+an operation with no `pins.yaml` runs no case and passes. The call with `TIER standard` also adds
+a gaps target (`--cases model-reference-gaps`, no `--tier`, named
+`hipdnn_model_runner_<op>[_<engine>]_gaps_standard`): one per operation and engine, also for an
+operation with no gap record, where it runs no case and passes. With the GPU reference as the
+engine it fails when the GPU reference accepts a gap case. The gaps targets and the schema checks
+carry the labels `standard`, `comprehensive` and `full`. A schema check
+(`hipdnn_model_runner_<op>_schema_check`, one per operation, no GPU, build tree only) runs
+`scripts/model_runner/schema_coverage.py --op <op>`. Run one runner process per GPU at a time:
 two runner processes on one GPU gave wrong results for one engine.
 
 ## SDPA forward
@@ -441,6 +494,8 @@ CTests:
 | `hipdnn_model_runner_sdpa_fwd_ASM_SDPA_ENGINE_<tier>` | `ASM_SDPA_ENGINE` | all four |
 | `hipdnn_model_runner_sdpa_fwd_hipkernel_Gfx942AttentionDense_<tier>` | `hipkernel:Gfx942AttentionDense` | all four |
 | `hipdnn_model_runner_sdpa_fwd_<engine>_pins_<tier>` | the pins of each engine above | as above |
+| `hipdnn_model_runner_sdpa_fwd_<engine>_gaps_standard` | the gaps against each engine above | standard |
+| `hipdnn_model_runner_sdpa_fwd_schema_check` | none | standard and above |
 
 The engine tests need `HIPDNN_ENABLE_SDPA=ON`. `ASM_SDPA_ENGINE` also needs the target
 `asm_kernel_kpack`. `hipkernel:Gfx942AttentionDense` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
@@ -463,7 +518,8 @@ out of every list (the data types fp64 and the four FP8 types, and the modes `di
 elu and softplus backward modes) are field-form entries that have no axis value, and some gaps
 are rule-form entries that forbid a combination. List them with
 `grep -n 'category: reference_unsupported' models/pointwise/model.yaml`; for a hybrid entry the
-match is its category line. A gap is not probed: no run checks that the reference refuses it.
+match is its category line. The rule-form and hybrid gaps are probed by `--cases
+model-reference-gaps`; a field-form entry has no case.
 The pointwise pack has no C++ code.
 
 Two model features serve this pack:
@@ -482,6 +538,8 @@ CTests:
 | `hipdnn_model_runner_pointwise_hipkernel_StandalonePointwise_<tier>` | `hipkernel:StandalonePointwise` | all four |
 | `hipdnn_model_runner_pointwise_MIOPEN_ENGINE_<tier>` | `MIOPEN_ENGINE` | all four |
 | `hipdnn_model_runner_pointwise_<engine>_pins_<tier>` | the pins of each engine above | as above |
+| `hipdnn_model_runner_pointwise_<engine>_gaps_standard` | the gaps against each engine above | standard |
+| `hipdnn_model_runner_pointwise_schema_check` | none | standard and above |
 
 `hipkernel:StandalonePointwise` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`. `MIOPEN_ENGINE` needs
 the `miopen-provider` component.
@@ -499,7 +557,9 @@ int32 for the output only, are hybrid entries: each is appended after the live v
 `forbid`. The convolution mode `CONVOLUTION` is a field-form entry, because the model has no
 axis for it. List the gaps with
 `grep -n 'category: reference_unsupported' models/conv-fwd/model.yaml`; for a hybrid entry the
-match is its category line. A gap is not probed. The convolution forward pack has no C++ code.
+match is its category line. The rule-form and hybrid gaps are probed by `--cases
+model-reference-gaps`; a field-form entry has no case. The convolution forward pack has no C++
+code.
 
 A binding can be one list of integer expressions per value of an axis, for example
 `{by: spatial_rank, values: {s1: [S], s2: [S, S]}}`. The runner writes it into the graph as a
@@ -517,6 +577,8 @@ CTests:
 | `hipdnn_model_runner_conv_fwd_MIOPEN_ENGINE_<tier>` | `MIOPEN_ENGINE` | all four |
 | `hipdnn_model_runner_conv_fwd_hipkernel_Gfx950ConvFwdAot_<tier>` | `hipkernel:Gfx950ConvFwdAot` | all four |
 | `hipdnn_model_runner_conv_fwd_<engine>_pins_<tier>` | the pins of each engine above | as above |
+| `hipdnn_model_runner_conv_fwd_<engine>_gaps_standard` | the gaps against each engine above | standard |
+| `hipdnn_model_runner_conv_fwd_schema_check` | none | standard and above |
 
 `hipkernel:Gfx950ConvFwdAot` needs `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`,
 `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, gfx950 in `GPU_TARGETS` and the DVC outputs of
@@ -548,5 +610,7 @@ CTests:
 | `hipdnn_model_runner_sdpa_bwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
 | `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_<tier>` | `ASM_SDPA_ENGINE` | all four |
 | `hipdnn_model_runner_sdpa_bwd_GPU_REF_pins_<tier>` and `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_pins_<tier>` | the pins of each engine above | as above |
+| `hipdnn_model_runner_sdpa_bwd_<engine>_gaps_standard` | the gaps against each engine above | standard |
+| `hipdnn_model_runner_sdpa_bwd_schema_check` | none | standard and above |
 
 The engine tests need `HIPDNN_ENABLE_SDPA=ON` and the target `asm_kernel_kpack`.

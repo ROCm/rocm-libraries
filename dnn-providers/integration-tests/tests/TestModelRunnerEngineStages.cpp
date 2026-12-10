@@ -187,4 +187,40 @@ TEST(TestModelRunnerEngineStages, AnyExecuteFailureIsAnEngineError)
     }
 }
 
+TEST(TestModelRunnerEngineStages, AcceptedGapCaseFailsAndDeclinedPasses)
+{
+    VerdictContext inside = INSIDE;
+    inside.gapCase = true;
+    VerdictContext outside = OUTSIDE;
+    outside.gapCase = true;
+
+    CaseOutcome accepted;
+    accepted.graphBuilt = true;
+    accepted.accepted = true;
+    accepted.probed = true;
+    for(const VerdictContext& context : {inside, outside})
+    {
+        const auto result = verdictOf(accepted, context);
+        EXPECT_EQ(result.verdict, "FAIL");
+        EXPECT_EQ(result.cause, "gap_accepted");
+        EXPECT_TRUE(result.fails);
+        EXPECT_THAT(result.detail, ::testing::HasSubstr("engine accepts a case of a declared"));
+    }
+    VerdictContext gpuReference = outside;
+    gpuReference.gpuReferenceEngine = true;
+    EXPECT_THAT(verdictOf(accepted, gpuReference).detail,
+                ::testing::HasSubstr("the gap has narrowed"));
+    EXPECT_EQ(verdictOf(accepted, INSIDE).cause, "probe_accepted");
+
+    CaseOutcome declined;
+    declined.graphBuilt = true;
+    declined.declineStage = CaseOutcome::DeclineStage::Ranking;
+    declined.declineReason = "not applicable";
+    EXPECT_EQ(verdictOf(declined, outside).verdict, "PASS");
+    EXPECT_EQ(verdictOf(declined, outside).cause, "declined");
+    EXPECT_FALSE(verdictOf(declined, outside).fails);
+    EXPECT_EQ(verdictOf(declined, inside).verdict, "FAIL");
+    EXPECT_EQ(verdictOf(declined, inside).cause, "envelope_declined");
+}
+
 // NOLINTEND(readability-identifier-naming)

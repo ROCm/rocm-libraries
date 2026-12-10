@@ -504,6 +504,10 @@ if(HIPDNNINTEGRATIONTESTS_ENABLE_MODEL_RUNNER)
                 EXTRA_ARGS --oracle cpu)
         endforeach()
     endforeach()
+    # One schema-coverage check per operation, in the build tree only.
+    foreach(_mr_op sdpa_fwd pointwise conv_fwd sdpa_bwd)
+        hipdnn_add_model_runner_schema_check(OP ${_mr_op})
+    endforeach()
     # GPU_REF has a narrow_only pointwise envelope: --narrow narrows the run, and the verdict
     # uses no envelope.
     add_test(NAME hipdnn_model_runner_pointwise_GPU_REF_narrow_only

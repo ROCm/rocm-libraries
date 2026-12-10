@@ -44,6 +44,8 @@ struct CaseRecord
     std::string probe;
     // inside or outside the engine's envelope for this GPU; empty when there is no envelope.
     std::string envelope;
+    // ids of the declared model-reference gaps the case breaks, joined by commas.
+    std::string gaps;
 };
 
 // One JSON object on one line, without the trailing newline.

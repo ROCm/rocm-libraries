@@ -33,6 +33,7 @@
 #include "model-runner/EngineConfig.hpp"
 #include "model-runner/Envelope.hpp"
 #include "model-runner/Fuzz.hpp"
+#include "model-runner/Gaps.hpp"
 #include "model-runner/Generator.hpp"
 #include "model-runner/Ledger.hpp"
 #include "model-runner/Model.hpp"
@@ -60,6 +61,7 @@ enum class CaseKind
 {
     Generated,
     Pins,
+    ModelReferenceGaps,
 };
 
 struct Options
@@ -118,7 +120,8 @@ std::optional<Options> parseOptions(int argc, char** argv)
         "hipdnn_model_runner_tests", "", argparse::default_arguments::help);
     parser.add_argument("--op").required().help("operation model to use, for example _selftest");
     parser.add_argument("--tier").help("quick, standard, comprehensive or full");
-    parser.add_argument("--cases").help("the kind of cases to run: generated or pins");
+    parser.add_argument("--cases").help(
+        "the kind of cases to run: generated, pins or model-reference-gaps");
     parser.add_argument("--fuzz").flag().help("run fuzz cases: case i comes from (model, seed, i)");
     parser.add_argument("--seed").scan<'u', std::uint64_t>().help(
         "fuzz seed; with --tier and --generator settings_stepwise_near_base or shapes_at_base, "
@@ -213,9 +216,13 @@ std::optional<Options> parseOptions(int argc, char** argv)
         {
             options.cases = CaseKind::Pins;
         }
+        else if(cases == "model-reference-gaps")
+        {
+            options.cases = CaseKind::ModelReferenceGaps;
+        }
         else
         {
-            std::cerr << "--cases must be generated or pins\n";
+            std::cerr << "--cases must be generated, pins or model-reference-gaps\n";
             return std::nullopt;
         }
     }
@@ -229,13 +236,32 @@ std::optional<Options> parseOptions(int argc, char** argv)
     }
     else if(!options.cases)
     {
-        std::cerr << "--cases is required: generated or pins\n";
+        std::cerr << "--cases is required: generated, pins or model-reference-gaps\n";
         return std::nullopt;
     }
     else
     {
-        if(*options.cases == CaseKind::Pins)
+        if(*options.cases != CaseKind::Generated)
         {
+            const bool gaps = *options.cases == CaseKind::ModelReferenceGaps;
+            const char* const kind = gaps ? "model-reference-gaps" : "pins";
+            if(gaps && parser.is_used("--tier"))
+            {
+                std::cerr << "--tier does not apply: --cases model-reference-gaps has no tier\n";
+                return std::nullopt;
+            }
+            if(gaps && parser.get<bool>("--increment"))
+            {
+                std::cerr << "--increment does not apply: --cases model-reference-gaps has no "
+                             "tier\n";
+                return std::nullopt;
+            }
+            if(gaps && parser.is_used("--probe"))
+            {
+                std::cerr << "--probe does not apply: --cases model-reference-gaps is always a "
+                             "plan-stage probe\n";
+                return std::nullopt;
+            }
             const std::pair<const char*, bool> generatedOnly[] = {
                 {"--generator", parser.is_used("--generator")},
                 {"--shapes", parser.is_used("--shapes")},
@@ -246,12 +272,12 @@ std::optional<Options> parseOptions(int argc, char** argv)
             {
                 if(used)
                 {
-                    std::cerr << name
-                              << " applies to --cases generated; --cases pins does not take it\n";
+                    std::cerr << name << " applies to --cases generated; --cases " << kind
+                              << " does not take it\n";
                     return std::nullopt;
                 }
             }
-            if(options.tier.empty())
+            if(!gaps && options.tier.empty())
             {
                 std::cerr << "--cases pins needs --tier\n";
                 return std::nullopt;
@@ -394,6 +420,11 @@ std::optional<Options> parseOptions(int argc, char** argv)
         std::cerr << "--probe needs --tier and does not take --fuzz or --list\n";
         return std::nullopt;
     }
+    if(options.cases == CaseKind::ModelReferenceGaps)
+    {
+        options.executor.probe = mr::ProbeStage::Plan;
+        options.probeName = "plan";
+    }
     if(options.narrow
        && (options.fuzz || options.list || options.tier.empty() || options.executor.engine.empty()))
     {
@@ -485,7 +516,7 @@ std::optional<Options> parseOptions(int argc, char** argv)
         }
         return options;
     }
-    if(options.tier.empty())
+    if(options.tier.empty() && *options.cases == CaseKind::Generated)
     {
         if(!options.selection.count)
         {
@@ -632,7 +663,11 @@ std::size_t tierIndexOf(std::string_view tier)
     return static_cast<std::size_t>(at - mr::TIER_NAMES.begin());
 }
 
-void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, const std::string& pin)
+void writeRow(std::ostream& out,
+              const mr::Model& model,
+              const mr::Case& c,
+              const std::string& pin,
+              const std::string& gaps)
 {
     const std::uint64_t key = mr::caseKeyOf(model, c);
     out << mr::caseName(model, c, key) << ' ' << mr::toHex16(key) << ' '
@@ -641,22 +676,42 @@ void writeRow(std::ostream& out, const mr::Model& model, const mr::Case& c, cons
     {
         out << " pin=" << pin;
     }
+    if(!gaps.empty())
+    {
+        out << " gaps=" << gaps;
+    }
     out << '\n';
 }
 
-// Calls `visit` for every selected position of the run, in order, with its case and pin id. A run
-// holds one kind of case: with --cases generated the positions are those of `generated`; with
-// --cases pins they are the indices into `pinOrder`, which holds indices into `pins`.
+// Calls `visit` for every selected position of the run, in order, with its case, its pin id and
+// the ids of the gaps it breaks. A run holds one kind of case: with --cases generated the
+// positions are those of `generated`; with --cases pins they are the indices into `pinOrder`,
+// which holds indices into `pins`; with --cases model-reference-gaps they are the indices into
+// `gapCases`.
 void forEachSelected(
     const Options& options,
     const mr::Model& model,
     const mr::Case& base,
     const std::vector<mr::Pin>& pins,
     const std::vector<std::size_t>& pinOrder,
+    const std::vector<mr::GapCase>& gapCases,
     const mr::PositionRange& generated,
     const mr::Selection& selection,
-    const std::function<void(std::uint64_t, const mr::Case&, const std::string&)>& visit)
+    const std::function<
+        void(std::uint64_t, const mr::Case&, const std::string&, const std::string&)>& visit)
 {
+    if(*options.cases == CaseKind::ModelReferenceGaps)
+    {
+        for(std::uint64_t j = 0; j < gapCases.size() && !selection.pastEnd(j); ++j)
+        {
+            if(selection.selects(j))
+            {
+                const mr::GapCase& gapCase = gapCases[static_cast<std::size_t>(j)];
+                visit(j, gapCase.values, "", mr::gapIdsText(gapCase));
+            }
+        }
+        return;
+    }
     if(*options.cases == CaseKind::Pins)
     {
         for(std::uint64_t j = 0; j < pinOrder.size() && !selection.pastEnd(j); ++j)
@@ -664,7 +719,7 @@ void forEachSelected(
             if(selection.selects(j))
             {
                 const mr::Pin& pin = pins[pinOrder[static_cast<std::size_t>(j)]];
-                visit(j, pin.values, pin.id);
+                visit(j, pin.values, pin.id, "");
             }
         }
         return;
@@ -688,7 +743,7 @@ void forEachSelected(
                 }
                 if(selection.selects(j))
                 {
-                    visit(j, c, "");
+                    visit(j, c, "", "");
                 }
                 return true;
             },
@@ -755,7 +810,11 @@ public:
         return _anyFailed;
     }
 
-    void run(std::uint64_t j, const mr::Case& c, const std::string& pin, bool pinRequiresEngine)
+    void run(std::uint64_t j,
+             const mr::Case& c,
+             const std::string& pin,
+             bool pinRequiresEngine,
+             const std::string& gaps)
     {
         const auto begin = std::chrono::steady_clock::now();
         const std::uint64_t key = mr::caseKeyOf(_model, c);
@@ -769,6 +828,7 @@ public:
         record.pin = pin;
         record.values = mr::caseValues(_model, c);
         record.probe = _options.probeName;
+        record.gaps = gaps;
         if(_records.is_open())
         {
             _records << mr::startedJsonLine(j, record.key, record.values) << "\n" << std::flush;
@@ -778,6 +838,8 @@ public:
             }
         }
         mr::VerdictContext context;
+        context.gapCase = !gaps.empty();
+        context.gpuReferenceEngine = _options.executor.engine == "GPU_REF";
         if(!_envelopeFile.empty())
         {
             context.envelope = mr::insideEnvelope(_envelopeRules, _envelopeLimits, _model, c)
@@ -952,7 +1014,7 @@ int runFuzz(const Options& options)
             {
                 sampler.caseAt(state.seed, i, c);
                 listOut << "i=" << i << ' ';
-                writeRow(listOut, model, c, "");
+                writeRow(listOut, model, c, "", "");
             }
         }
         listOut.flush();
@@ -1013,7 +1075,7 @@ int runFuzz(const Options& options)
             continue;
         }
         sampler.caseAt(state.seed, i, c);
-        runner.run(i, c, "", false);
+        runner.run(i, c, "", false, "");
         state.lastFinished = i;
         mr::saveFuzzState(state, statePath);
     }
@@ -1082,7 +1144,7 @@ int run(const Options& options)
     {
         return runFuzz(options);
     }
-    if(options.tier.empty())
+    if(options.tier.empty() && *options.cases == CaseKind::Generated)
     {
         return runBenchmark(options);
     }
@@ -1103,8 +1165,14 @@ int run(const Options& options)
     selection.shard = mr::shardFromEnvironment();
     std::vector<mr::Pin> pins;
     std::vector<std::size_t> pinOrder;
+    std::vector<mr::GapCase> gapCases;
+    std::vector<std::string> gapSummary;
     mr::PositionRange generated;
-    if(*options.cases == CaseKind::Pins)
+    if(*options.cases == CaseKind::ModelReferenceGaps)
+    {
+        gapCases = mr::modelReferenceGapCases(loaded, gapSummary);
+    }
+    else if(*options.cases == CaseKind::Pins)
     {
         pins = mr::loadPins(loaded, dir);
         pinOrder = mr::pinsOfTier(pins, options.tier, options.increment);
@@ -1134,16 +1202,22 @@ int run(const Options& options)
             }
         }
         std::ostream& listOut = options.listFile.empty() ? std::cout : listFile;
-        forEachSelected(options,
-                        model,
-                        base,
-                        pins,
-                        pinOrder,
-                        generated,
-                        selection,
-                        [&](std::uint64_t, const mr::Case& c, const std::string& pin) {
-                            writeRow(listOut, model, c, pin);
-                        });
+        forEachSelected(
+            options,
+            model,
+            base,
+            pins,
+            pinOrder,
+            gapCases,
+            generated,
+            selection,
+            [&](std::uint64_t, const mr::Case& c, const std::string& pin, const std::string& gaps) {
+                writeRow(listOut, model, c, pin, gaps);
+            });
+        for(const std::string& line : gapSummary)
+        {
+            std::cerr << line << "\n";
+        }
         listOut.flush();
         if(!listOut)
         {
@@ -1165,8 +1239,10 @@ int run(const Options& options)
     }
     std::cout << "MR-RUN op=" << options.op << " tier=" << options.tier
               << " generator=" << options.generator << " engine=" << options.executor.engine
-              << " gpu=" << runner.gpuArch()
-              << " base=" << (config.base().empty() ? "plain" : config.base())
+              << " gpu=" << runner.gpuArch() << " base="
+              << (*options.cases == CaseKind::ModelReferenceGaps || config.base().empty()
+                      ? "plain"
+                      : config.base())
               << " envelope=" << runner.envelopeName();
     if(options.narrow)
     {
@@ -1177,16 +1253,22 @@ int run(const Options& options)
         std::cout << " probe=" << options.probeName;
     }
     std::cout << "\n";
-    forEachSelected(options,
-                    model,
-                    base,
-                    pins,
-                    pinOrder,
-                    generated,
-                    selection,
-                    [&](std::uint64_t j, const mr::Case& c, const std::string& pin) {
-                        runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin]);
-                    });
+    forEachSelected(
+        options,
+        model,
+        base,
+        pins,
+        pinOrder,
+        gapCases,
+        generated,
+        selection,
+        [&](std::uint64_t j, const mr::Case& c, const std::string& pin, const std::string& gaps) {
+            runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin], gaps);
+        });
+    for(const std::string& line : gapSummary)
+    {
+        std::cout << line << "\n";
+    }
     runner.printSummary();
     if(probe)
     {
@@ -1217,7 +1299,9 @@ int main(int argc, char** argv)
     {
         return EXIT_USAGE;
     }
-    const bool needsGpu = !options->list && (options->fuzz || !options->tier.empty());
+    const bool needsGpu = !options->list
+                          && (options->fuzz || !options->tier.empty()
+                              || *options->cases == CaseKind::ModelReferenceGaps);
     if(needsGpu)
     {
         int deviceCount = 0;
