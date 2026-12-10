@@ -47,6 +47,7 @@ add_subdirectory(59_megakernel_epilogues)
 add_subdirectory(60_megakernel_attention)
 add_subdirectory(61_megakernel_router)
 add_subdirectory(62_megakernel_moe)
+add_subdirectory(63_megakernel_head)
 add_subdirectory(64_megakernel_icache)
 add_subdirectory(66_megakernel_small_m_gemm)
 
