@@ -81,4 +81,32 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, SplitKMultiTile)
     EXPECT_EQ(ran > 0, this->SplitKSupported(K, 2));
 }
 
+// Persistent batched GEMM: the two workgroups loop over 2 x 3 tiles of every batch, and with
+// split-K over the K splits too, so batch and split boundaries lie between work items of one
+// workgroup.
+TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, IntBatched)
+{
+    this->RunBatched(
+        2 * TypeParam::TileM, 3 * TypeParam::TileN, 2 * TypeParam::TileK, Init::Int, 3);
+}
+TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, RandomBatched)
+{
+    this->RunBatched(TypeParam::TileM, TypeParam::TileN, 3 * TypeParam::TileK, Init::Random, 5);
+}
+TYPED_TEST(TestCkTileGemmPipelineCompTDMV3Persistent, SplitKBatched)
+{
+    const ck_tile::index_t M = 2 * TypeParam::TileM;
+    const ck_tile::index_t N = 3 * TypeParam::TileN;
+    const ck_tile::index_t K = 5 * TypeParam::TileK + 32;
+    int ran                  = 0;
+    for(ck_tile::index_t k_batch : {2, 3})
+    {
+        if(!this->ExpectSupported(M, N, K, k_batch))
+            continue;
+        this->RunBatched(M, N, K, Init::Sparse, 3, k_batch);
+        ++ran;
+    }
+    EXPECT_EQ(ran > 0, this->SplitKSupported(K, 2));
+}
+
 } // namespace
