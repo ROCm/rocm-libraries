@@ -51,6 +51,7 @@ add_subdirectory(63_megakernel_head)
 add_subdirectory(64_megakernel_icache)
 add_subdirectory(65_megakernel_xgpu)
 add_subdirectory(66_megakernel_small_m_gemm)
+add_subdirectory(67_megakernel_decoder_layer)
 
 # Collect the tile_example_* executables configured above. Each example
 # directory decides for itself which targets a given architecture gets, so the
