@@ -3,7 +3,7 @@
 
 """The extern "C" entries translated against an existing hand header (the
 hand ABI, tr.regen --hand-abi), here the reviewed instance_batched_transpose.h
-of PR #14538 (fixtures/hand_abi/) put into a copy of the tree.
+from the batched 2D transpose hand port (fixtures/hand_abi/) put into a copy of the tree.
 
 - An (ok, reason) Python result behind `bool f(..., char* reason, size_t
   reason_cap)` writes the reason into the buffer and returns ok, as the

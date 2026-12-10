@@ -27,6 +27,10 @@ builders are cataloged separately in [`../instances/index.md`](../instances/inde
 - [`portable_ir_production_readiness.md`](portable_ir_production_readiness.md) —
   assessment of that path against production requirements: measured evidence,
   gap analysis, and the acceptance plan for the implementation story.
+- [`python_cpp_translator_rfc.md`](python_cpp_translator_rfc.md) — RFC for the
+  experimental Python-to-C++ kernel-builder translator (porting assistant).
+- [`python_cpp_translator_architecture.html`](python_cpp_translator_architecture.html) —
+  interactive pipeline overview for the Python-to-C++ translator.
 
 ## Addressing and layout
 
