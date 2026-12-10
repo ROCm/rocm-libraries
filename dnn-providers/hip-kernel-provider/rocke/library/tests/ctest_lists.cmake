@@ -726,6 +726,9 @@ set(_ROCKE_LIBRARY_GPU_TEST_RELPATHS
     # The gfx942 attention band (tiled 2D/3D, 4-warp, dense) without torch;
     # skips off a gfx942 device.
     "tests/library/tests/test_attention_band_gfx942_numpy_numeric.py"
+    # Every forward family against keep() for every mask mode, without torch;
+    # skips off a gfx942 / gfx950 device.
+    "tests/library/tests/test_attention_fwd_band_keep_numeric.py"
     "tests/library/tests/test_attention_scalar_block_table_numeric.py"
     "tests/library/tests/test_attention_dense_bias_gfx942_gpu.py"
     "tests/library/tests/test_attention_dense_bias_gfx950_gpu.py"
