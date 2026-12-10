@@ -509,8 +509,8 @@ suites:
       is enforced. It is more than a report: its HIPBLASLT_LOG_MASK and HIPBLASLT_CHECK_NUMERICS
       passes fail the job, so it moves with the rest of Math CI rather than retiring. The job is
       not required, so the merge gate for those two modes is the DebugEnvMatmul_pre_checkin cases
-      in hipblaslt-test, in TheRock's standard tier. A coverage floor still means little until the
-      library is unit-testable.
+      in hipblaslt-test, in TheRock's standard tier and Math CI's unfiltered precheckin. A coverage
+      floor still means little until the library is unit-testable.
     covers: [api_path.core_c_api, device.gfx950]
     tickets: [AIHPBLAS-5033]
     workstreams: [consolidate]

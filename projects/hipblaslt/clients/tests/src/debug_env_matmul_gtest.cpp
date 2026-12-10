@@ -183,6 +183,7 @@ namespace
         ASSERT_FALSE(ec) << ec.message();
         // A log left by an earlier process with this pid would satisfy the check below.
         std::filesystem::remove_all(dir, ec);
+        ASSERT_FALSE(ec) << "cannot clear " << dir << ": " << ec.message();
         std::filesystem::create_directories(dir, ec);
         ASSERT_FALSE(ec) << ec.message();
         std::filesystem::path const log = dir / "hipblaslt-log.txt";
