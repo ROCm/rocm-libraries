@@ -201,6 +201,8 @@ const char* frameCheckName(FrameCheck check)
         return "not a cache entry";
     case FrameCheck::UNSUPPORTED_FORMAT:
         return "unsupported format";
+    case FrameCheck::UNSUPPORTED_FLAGS:
+        return "unsupported flags";
     case FrameCheck::BAD_CHECKSUM:
         return "checksum mismatch";
     case FrameCheck::NAMESPACE_MISMATCH:
