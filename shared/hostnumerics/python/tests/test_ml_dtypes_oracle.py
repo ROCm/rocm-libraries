@@ -80,12 +80,20 @@ class MlDtypesOracleTests(unittest.TestCase):
                 self.assert_same_float_values(observed, expected)
 
     def test_int4_codes_in_a_reversed_gapped_view(self):
-        values = np.array([-8, 1, -3, 2, 7], dtype=ml_dtypes.int4)[::-2]
-        tensor = hv.copy_from_numpy(values, layout="preserve")
-        self.assertEqual(tensor.strides, [-2])
-        self.assertEqual(tensor.offset, 4)
-        self.assertEqual(tensor.storage, bytes.fromhex("08 0d 07"))
-        np.testing.assert_array_equal(hv.decode_to_numpy(tensor), [7, -3, -8])
+        codes = np.array([8, 1, 13, 2, 7], dtype=np.uint8)
+        for dtype, decoded_dtype in (
+            (ml_dtypes.int4, np.int8),
+            (ml_dtypes.uint4, np.uint8),
+        ):
+            with self.subTest(dtype=dtype):
+                values = codes.view(dtype)[::-2]
+                tensor = hv.copy_from_numpy(values, layout="preserve")
+                self.assertEqual(tensor.strides, [-2])
+                self.assertEqual(tensor.offset, 4)
+                self.assertEqual(tensor.storage, bytes.fromhex("08 0d 07"))
+                decoded = hv.decode_to_numpy(tensor)
+                self.assertEqual(decoded.dtype, decoded_dtype)
+                np.testing.assert_array_equal(decoded, values.astype(decoded_dtype))
 
 
 if __name__ == "__main__":

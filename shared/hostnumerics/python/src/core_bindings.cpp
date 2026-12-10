@@ -31,6 +31,7 @@ void registerCoreBindings(nb::module_& module) {
         .value("Int16", ScalarType::Int16)
         .value("Int32", ScalarType::Int32)
         .value("Int64", ScalarType::Int64)
+        .value("UInt4", ScalarType::UInt4)
         .value("UInt8", ScalarType::UInt8)
         .value("UInt16", ScalarType::UInt16)
         .value("UInt32", ScalarType::UInt32)
