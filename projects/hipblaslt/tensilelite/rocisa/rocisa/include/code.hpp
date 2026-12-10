@@ -901,10 +901,9 @@ namespace rocisa
 
         inline void setIdx(const std::string& value, int offset) const
         {
-            std::map<std::string, int> m = getVgprIdx();
-            // std::cout << name.substr(4) << ": " << m[value.substr(4)] + offset << "\n";
             // use substr to skip prefix "vgpr"
-            rocIsa::getInstance().setVgprIdx(name.substr(4), m[value.substr(4)] + offset);
+            const int idx = rocIsa::getInstance().lookupVgprIdx(value.substr(4));
+            rocIsa::getInstance().setVgprIdx(name.substr(4), idx + offset);
         }
 
         std::string toString() const override

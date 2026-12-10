@@ -892,7 +892,7 @@ namespace rocisa
 
         void setNameIdx() const
         {
-            nameIdx = rocIsa::getInstance().getVgprIdx()[name];
+            nameIdx = rocIsa::getInstance().lookupVgprIdx(name);
         }
 
         int getTotalIdx() const
