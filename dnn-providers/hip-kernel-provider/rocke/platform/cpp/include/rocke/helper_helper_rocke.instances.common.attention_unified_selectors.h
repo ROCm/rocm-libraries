@@ -174,13 +174,13 @@ bool rocke_unified_attn_enable_single_batch_combo(const rocke_unified_attention_
 bool rocke_unified_attn_enable_transposed_subflags(const rocke_unified_attention_problem_t* p,
                                                    const char* arch);
 /* Python: _enable_d128_small_tile(problem, arch) -- d128 occupancy lever
- * (T=block_size + nw=2 -> 2 WG/CU). DEFAULT-ON for the gfx950 single-batch
- * d128 no-FP8 combo; HIPDNN_GFX950_D128_SMALL_TILE=0 force-disables. */
+ * (T=block_size + nw=2 -> 2 WG/CU), for the gfx950 single-batch d128 no-FP8
+ * combo. */
 bool rocke_unified_attn_enable_d128_small_tile(const rocke_unified_attention_problem_t* p,
                                                const char* arch);
 /* Python: _enable_softmax_mfma_interleave(problem, arch) -- d128 softmax<->MFMA
- * interleave (iglp_opt(1)) + nw=4. DEFAULT-ON for the gfx950 single-batch d128
- * no-FP8 combo; HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE=0 force-disables. */
+ * interleave (iglp_opt(1)) + nw=4, for the gfx950 single-batch d128 no-FP8
+ * combo. */
 bool rocke_unified_attn_enable_softmax_mfma_interleave(const rocke_unified_attention_problem_t* p,
                                                        const char* arch);
 /* Python: _enable_v_double_buffer(problem, arch) -- short single-batch combo prefill. */
@@ -204,16 +204,14 @@ bool rocke_unified_attn_enable_fp8_mfma_qk(const rocke_unified_attention_problem
                                            int tile_size,
                                            int num_warps);
 
-/* True when env var ``name``, stripped and case-folded as the Python knobs read
- * it, is one of the off keywords (0, off, disable, disabled, no, false). */
-bool rocke_unified_attn_env_is_off(const char* name);
 /* Python: _enable_i64_kv_addr(problem) -- the paged KV cache exceeds the i32
  * buffer range. */
 bool rocke_unified_attn_enable_i64_kv_addr(const rocke_unified_attention_problem_t* p);
 
 /* --------------------------------------------- gfx942 flash / 4-warp selectors *
- * Mirrors of the Python gfx942 flash-family selectors. Several read HIPDNN_GFX942_*
- * env knobs with Python's parsing (stripped, case-folded, same keyword sets). */
+ * Mirrors of the Python gfx942 flash-family selectors. Where Python reads a
+ * HIPDNN_GFX942_* development knob, these take its unset default: the engine
+ * reads no process environment. */
 
 /* Python: _gfx942_4warp_fast(problem, arch) -- a cohort routed to the 4-warp GQA
  * builder (D256 bf16 causal, or D128 sliding window). */
@@ -226,8 +224,7 @@ bool rocke_unified_attn_enable_gfx942_fp16_flash(const rocke_unified_attention_p
  * transposed flash path. */
 bool rocke_unified_attn_enable_gfx942_bf16_flash(const rocke_unified_attention_problem_t* p,
                                                  const char* arch);
-/* Python: _enable_gfx942_d128_smalltile_doublek(problem, arch). Reads
- * HIPDNN_GFX942_D128_SMALLTILE_DK. */
+/* Python: _enable_gfx942_d128_smalltile_doublek(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_d128_smalltile_doublek(
     const rocke_unified_attention_problem_t* p, const char* arch);
 /* Python: _gfx942_bf16_wide_tile_size(problem, arch). */
@@ -239,27 +236,24 @@ void rocke_unified_attn_gfx942_bf16_wide_geometry(const rocke_unified_attention_
                                                   const char* arch,
                                                   int* num_warps,
                                                   bool* use_k_single_buffer);
-/* Python: _gfx942_bf16_wide_use_cfvst(problem). Reads HIPDNN_GFX942_BF16_CFVST. */
+/* Python: _gfx942_bf16_wide_use_cfvst(problem). */
 bool rocke_unified_attn_gfx942_bf16_wide_use_cfvst(const rocke_unified_attention_problem_t* p);
-/* Python: _gfx942_flash_use_cfvst(problem). Reads HIPDNN_GFX942_FLASH_WIDE. */
+/* Python: _gfx942_flash_use_cfvst(problem). */
 bool rocke_unified_attn_gfx942_flash_use_cfvst(const rocke_unified_attention_problem_t* p);
 /* Python: _gfx942_flash_use_single_buffer(problem). */
 bool rocke_unified_attn_gfx942_flash_use_single_buffer(const rocke_unified_attention_problem_t* p);
-/* Python: _enable_gfx942_flash_mask_limit(problem, arch). Reads
- * HIPDNN_GFX942_FLASH_MLIM. */
+/* Python: _enable_gfx942_flash_mask_limit(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_flash_mask_limit(const rocke_unified_attention_problem_t* p,
                                                        const char* arch);
-/* Python: _enable_gfx942_flash_k_sliced_ring(problem, arch). Reads
- * HIPDNN_GFX942_K_SLICED_RING. */
+/* Python: _enable_gfx942_flash_k_sliced_ring(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_flash_k_sliced_ring(
     const rocke_unified_attention_problem_t* p, const char* arch);
 /* Python: _select_gfx942_flash_ring_depth(problem, arch). */
 int rocke_unified_attn_select_gfx942_flash_ring_depth(const rocke_unified_attention_problem_t* p,
                                                       const char* arch);
-/* Python: _select_gfx942_flash_k_slice_hd(problem). Reads HIPDNN_GFX942_K_SLICE_HD. */
+/* Python: _select_gfx942_flash_k_slice_hd(problem). */
 int rocke_unified_attn_select_gfx942_flash_k_slice_hd(const rocke_unified_attention_problem_t* p);
-/* Python: _select_gfx942_flash_num_warps(problem, arch). Reads
- * HIPDNN_GFX942_FLASH_WIDE. */
+/* Python: _select_gfx942_flash_num_warps(problem, arch). */
 int rocke_unified_attn_select_gfx942_flash_num_warps(const rocke_unified_attention_problem_t* p,
                                                      const char* arch);
 /* Python: _enable_gfx942_flash_q_direct(problem, arch). */
@@ -268,8 +262,8 @@ bool rocke_unified_attn_enable_gfx942_flash_q_direct(const rocke_unified_attenti
 /* Python: _gfx942_flash_kv_cache_policy(problem). */
 const char*
     rocke_unified_attn_gfx942_flash_kv_cache_policy(const rocke_unified_attention_problem_t* p);
-/* Python: _enable_gfx942_flash_k_sliced_ldsseq(problem, arch). Reads
- * HIPDNN_GFX942_K_LDSSEQ. */
+/* Python: _enable_gfx942_flash_k_sliced_ldsseq(problem, arch). Python's slot
+ * order is opt-in, so this is false for every problem. */
 bool rocke_unified_attn_enable_gfx942_flash_k_sliced_ldsseq(
     const rocke_unified_attention_problem_t* p, const char* arch);
 

@@ -3,8 +3,10 @@
 /*
  * Host-only test pinning the C++ tiled-2D selectors to the values the Python
  * selectors (library/kernels/common/attention_unified.py) return for the same
- * problem and arch. Each case targets one selector branch; the expected values
- * were taken from the Python selectors.
+ * problem and arch, with Python's development knobs unset. Each case targets one
+ * selector branch; the expected values were taken from the Python selectors.
+ * Every check runs twice: with those knobs unset, then with each set to a
+ * non-default value, because the engine reads no process environment.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -187,43 +189,38 @@ static void set_env(const char* name, const char* value)
 #endif
 }
 
-/* Unset every HIPDNN_GFX942_* knob the selectors read. */
-static void clear_gfx942_env(void)
+/* Each development knob the Python selectors read, with a value that changes
+ * Python's choice for some problem below. */
+static const struct
 {
-    static const char* const knobs[] = {"HIPDNN_GFX942_FLASH_MLIM",
-                                        "HIPDNN_GFX942_K_SLICED_RING",
-                                        "HIPDNN_GFX942_K_SLICE_HD",
-                                        "HIPDNN_GFX942_K_LDSSEQ",
-                                        "HIPDNN_GFX942_D128_SMALLTILE_DK",
-                                        "HIPDNN_GFX942_BF16_CFVST",
-                                        "HIPDNN_GFX942_FLASH_WIDE"};
+    const char* name;
+    const char* non_default;
+} k_python_selector_knobs[] = {
+    {"HIPDNN_GFX942_FLASH_MLIM", "0"},
+    {"HIPDNN_GFX942_K_SLICED_RING", "0"},
+    {"HIPDNN_GFX942_K_SLICE_HD", "8"},
+    {"HIPDNN_GFX942_K_LDSSEQ", "ck"},
+    {"HIPDNN_GFX942_D128_SMALLTILE_DK", "0"},
+    {"HIPDNN_GFX942_BF16_CFVST", "0"},
+    {"HIPDNN_GFX942_FLASH_WIDE", "0"},
+    {"HIPDNN_GFX942_3D_WKV", "0"},
+    {"HIPDNN_GFX950_D128_SMALL_TILE", "0"},
+    {"HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE", "0"},
+};
+
+/* Unset every knob (``set`` false) or set each to its non-default value. */
+static void set_python_selector_knobs(bool set)
+{
     size_t i;
 
-    for(i = 0; i < sizeof(knobs) / sizeof(knobs[0]); ++i)
-        set_env(knobs[i], NULL);
+    for(i = 0; i < sizeof(k_python_selector_knobs) / sizeof(k_python_selector_knobs[0]); ++i)
+        set_env(k_python_selector_knobs[i].name,
+                set ? k_python_selector_knobs[i].non_default : NULL);
 }
 
 static void test_gfx942(void)
 {
-    static const struct
-    {
-        const char* value;
-        int num_warps;
-    } wide[] = {
-        {NULL, 4},
-        {"4", 4},
-        {"2", 2},
-        {"0", 1},
-        {"off", 1},
-        {"disabled", 1},
-        {" DISABLE ", 1},
-        {"garbage", 4},
-        {"8", 4},
-    };
     selector_case_t c;
-    size_t i;
-
-    set_env("HIPDNN_GFX942_FLASH_WIDE", NULL);
 
     /* 4-warp GQA route: D128 sliding window (new cohort) and D256. */
     c = make_case("route D128 SWA bs16", "gfx942", 32, 1, 32, NA, NA);
@@ -280,17 +277,10 @@ static void test_gfx942(void)
     c.p.use_additive_bias = true;
     run_case(&c);
 
-    for(i = 0; i < sizeof(wide) / sizeof(wide[0]); ++i)
-    {
-        char name[64];
-        snprintf(
-            name, sizeof(name), "FLASH_WIDE=%s", wide[i].value != NULL ? wide[i].value : "<unset>");
-        set_env("HIPDNN_GFX942_FLASH_WIDE", wide[i].value);
-        c = make_case(name, "gfx942", 64, wide[i].num_warps, 32, NA, NA);
-        c.p.dtype = "fp16";
-        run_case(&c);
-    }
-    set_env("HIPDNN_GFX942_FLASH_WIDE", NULL);
+    /* fp16 flash takes the wide geometry's 4 warps. */
+    c = make_case("fp16 D128 flash", "gfx942", 64, 4, 32, NA, NA);
+    c.p.dtype = "fp16";
+    run_case(&c);
 }
 
 /* ------------------------------------------------------------------ bias */
@@ -343,56 +333,31 @@ static rocke_unified_attention_problem_t flash_problem(char id)
 
 static void test_gfx942_flash(void)
 {
-    /* Values from the Python selectors for the same problem and env. */
+    /* Values from the Python selectors for the same problem. */
     static const struct
     {
-        const char* env;
-        const char* value;
         char id;
         int bf16_flash, smalltile_dk, wide_tile, wide_nw, wide_single_k, wide_cfvst;
         int flash_cfvst, flash_single, mask_limit, ring, ring_depth, k_slice_hd, flash_nw;
     } rows[] = {
-        {NULL, NULL, 'A', 1, 0, 64, 2, 1, 0, 1, 0, 1, 0, 3, 32, 2},
-        {NULL, NULL, 'B', 1, 1, 32, 2, 0, 0, 1, 0, 1, 0, 3, 32, 2},
-        {NULL, NULL, 'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
-        {NULL, NULL, 'D', 0, 0, 64, 2, 1, 0, 1, 0, 0, 0, 3, 32, 4},
-        {NULL, NULL, 'E', 0, 0, 64, 2, 1, 0, 1, 0, 1, 1, 2, 32, 4},
-        {NULL, NULL, 'F', 0, 0, 64, 2, 1, 0, 0, 1, 0, 0, 2, 32, 2},
-        {NULL, NULL, 'G', 0, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
-        {"HIPDNN_GFX942_FLASH_MLIM", "d64", 'A', 1, 0, 64, 2, 1, 0, 1, 0, 0, 0, 3, 32, 2},
-        {"HIPDNN_GFX942_FLASH_MLIM", "d64", 'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
-        {"HIPDNN_GFX942_FLASH_MLIM", "d64", 'E', 0, 0, 64, 2, 1, 0, 1, 0, 0, 1, 2, 32, 4},
-        {"HIPDNN_GFX942_K_SLICED_RING", "0", 'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 0, 3, 16, 4},
-        {"HIPDNN_GFX942_K_SLICED_RING", "0", 'E', 0, 0, 64, 2, 1, 0, 1, 0, 1, 0, 2, 32, 4},
-        {"HIPDNN_GFX942_K_SLICE_HD", "008", 'A', 1, 0, 64, 2, 1, 0, 1, 0, 1, 0, 3, 8, 2},
-        {"HIPDNN_GFX942_K_SLICE_HD", "008", 'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 8, 4},
-        {"HIPDNN_GFX942_K_SLICE_HD", "64", 'A', 1, 0, 64, 2, 1, 0, 1, 0, 1, 0, 3, 64, 2},
-        {"HIPDNN_GFX942_K_SLICE_HD", "64", 'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
-        {"HIPDNN_GFX942_K_SLICE_HD", "12", 'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
-        {"HIPDNN_GFX942_D128_SMALLTILE_DK", " OFF ", 'B', 1, 0, 64, 2, 1, 0, 1, 0, 1, 0, 3, 32, 2},
-        {"HIPDNN_GFX942_BF16_CFVST", "0", 'C', 1, 0, 64, 4, 0, 0, 1, 0, 1, 1, 3, 16, 4},
-        {"HIPDNN_GFX942_FLASH_WIDE", "0", 'A', 1, 0, 64, 2, 1, 0, 0, 1, 1, 0, 3, 32, 2},
-        {"HIPDNN_GFX942_FLASH_WIDE", "0", 'C', 1, 0, 64, 4, 0, 1, 0, 1, 1, 0, 3, 16, 4},
-        {"HIPDNN_GFX942_FLASH_WIDE", "0", 'E', 0, 0, 64, 2, 1, 0, 0, 1, 1, 0, 2, 32, 1},
+        {'A', 1, 0, 64, 2, 1, 0, 1, 0, 1, 0, 3, 32, 2},
+        {'B', 1, 1, 32, 2, 0, 0, 1, 0, 1, 0, 3, 32, 2},
+        {'C', 1, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
+        {'D', 0, 0, 64, 2, 1, 0, 1, 0, 0, 0, 3, 32, 4},
+        {'E', 0, 0, 64, 2, 1, 0, 1, 0, 1, 1, 2, 32, 4},
+        {'F', 0, 0, 64, 2, 1, 0, 0, 1, 0, 0, 2, 32, 2},
+        {'G', 0, 0, 64, 4, 0, 1, 1, 0, 1, 1, 3, 16, 4},
     };
     size_t i;
 
-    clear_gfx942_env();
     for(i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
     {
         rocke_unified_attention_problem_t p = flash_problem(rows[i].id);
-        char name[96];
+        char name[16];
         int nw = -1;
         bool single_k = false;
 
-        if(rows[i].env != NULL)
-            set_env(rows[i].env, rows[i].value);
-        snprintf(name,
-                 sizeof(name),
-                 "flash %c %s=%s",
-                 rows[i].id,
-                 rows[i].env != NULL ? rows[i].env : "<default>",
-                 rows[i].value != NULL ? rows[i].value : "");
+        snprintf(name, sizeof(name), "flash %c", rows[i].id);
         rocke_unified_attn_gfx942_bf16_wide_geometry(&p, "gfx942", &nw, &single_k);
         check_int(name,
                   "bf16_flash",
@@ -440,8 +405,6 @@ static void test_gfx942_flash(void)
                   "flash_num_warps",
                   rocke_unified_attn_select_gfx942_flash_num_warps(&p, "gfx942"),
                   rows[i].flash_nw);
-        if(rows[i].env != NULL)
-            set_env(rows[i].env, NULL);
     }
 
     /* The D128 sliding-window cohort routes to the 4-warp builder. */
@@ -614,42 +577,28 @@ static void test_gfx942_spec(void)
     /* Values from Python's attention_spec_builder._tiled_spec_from_problem. */
     static const struct
     {
-        const char* ldsseq_env;
         char id;
         int nw, tile, mw, x8, tqk, mlim, cfvst, single_k, ring, depth, kslice, ldsseq, qdirect,
             policy_all, regpv;
     } rows[] = {
-        {NULL, 'A', 4, 64, 32, 1, 1, 1, 1, 0, 1, 2, 32, 0, 0, 1, 0},
-        {NULL, 'B', 1, 32, 32, 0, 0, 0, 0, 0, 0, 3, 32, 0, 0, 0, 0},
-        {NULL, 'C', 4, 64, 32, 1, 1, 1, 1, 0, 1, 3, 16, 0, 1, 1, 0},
-        {NULL, 'D', 2, 64, 32, 1, 1, 1, 0, 1, 0, 3, 32, 0, 0, 1, 0},
-        {NULL, 'E', 2, 32, 32, 1, 1, 1, 0, 0, 0, 3, 32, 0, 0, 1, 0},
-        {NULL, 'F', 2, 64, 16, 0, 0, 0, 0, 0, 0, 3, 32, 0, 0, 0, 1},
-        {NULL, 'G', 4, 64, 32, 1, 1, 1, 1, 0, 0, 3, 16, 0, 1, 1, 0},
-        {"ck", 'C', 4, 64, 32, 1, 1, 1, 1, 0, 1, 3, 16, 1, 1, 1, 0},
-        {"ck", 'A', 4, 64, 32, 1, 1, 1, 1, 0, 1, 2, 32, 0, 0, 1, 0},
+        {'A', 4, 64, 32, 1, 1, 1, 1, 0, 1, 2, 32, 0, 0, 1, 0},
+        {'B', 1, 32, 32, 0, 0, 0, 0, 0, 0, 3, 32, 0, 0, 0, 0},
+        {'C', 4, 64, 32, 1, 1, 1, 1, 0, 1, 3, 16, 0, 1, 1, 0},
+        {'D', 2, 64, 32, 1, 1, 1, 0, 1, 0, 3, 32, 0, 0, 1, 0},
+        {'E', 2, 32, 32, 1, 1, 1, 0, 0, 0, 3, 32, 0, 0, 1, 0},
+        {'F', 2, 64, 16, 0, 0, 0, 0, 0, 0, 3, 32, 0, 0, 0, 1},
+        {'G', 4, 64, 32, 1, 1, 1, 1, 0, 0, 3, 16, 0, 1, 1, 0},
     };
-    static const struct
-    {
-        const char* value;
-        int bf16_d64, fp16_d128;
-    } ldsseq[] = {{"ck", 1, 0}, {" On ", 1, 0}, {"0", 0, 0}, {"2", 0, 0}};
     size_t i;
 
-    clear_gfx942_env();
     for(i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
     {
         rocke_unified_attention_problem_t p = spec_problem(rows[i].id);
         rocke_attention_tiled_2d_spec_t s;
-        char name[48];
+        char name[24];
 
-        set_env("HIPDNN_GFX942_K_LDSSEQ", rows[i].ldsseq_env);
         s = rocke_unified_attn_tiled_spec_from_problem(&p, "gfx942");
-        snprintf(name,
-                 sizeof(name),
-                 "gfx942 spec %c%s",
-                 rows[i].id,
-                 rows[i].ldsseq_env != NULL ? " ldsseq" : "");
+        snprintf(name, sizeof(name), "gfx942 spec %c", rows[i].id);
         check_int(name, "num_warps", s.num_warps, rows[i].nw);
         check_int(name, "tile_size", s.has_tile_size ? s.tile_size : -2, rows[i].tile);
         check_int(name, "block_m_per_warp", s.block_m_per_warp, rows[i].mw);
@@ -673,21 +622,14 @@ static void test_gfx942_spec(void)
         check_spec_flag(name, "use_register_pv", s.use_register_pv, rows[i].regpv);
         check_spec_flag(name, "use_mfma_32x32", s.use_mfma_32x32, false);
     }
-    for(i = 0; i < sizeof(ldsseq) / sizeof(ldsseq[0]); ++i)
     {
+        /* Python's LdsSeq slot order is opt-in, so no problem selects it. */
         rocke_unified_attention_problem_t c = spec_problem('C');
-        rocke_unified_attention_problem_t a = spec_problem('A');
-        set_env("HIPDNN_GFX942_K_LDSSEQ", ldsseq[i].value);
-        check_gate(ldsseq[i].value,
-                   "k_sliced_ldsseq bf16 D64",
+        check_gate("C",
+                   "k_sliced_ldsseq",
                    rocke_unified_attn_enable_gfx942_flash_k_sliced_ldsseq(&c, "gfx942"),
-                   ldsseq[i].bf16_d64 != 0);
-        check_gate(ldsseq[i].value,
-                   "k_sliced_ldsseq fp16 D128 (depth 2)",
-                   rocke_unified_attn_enable_gfx942_flash_k_sliced_ldsseq(&a, "gfx942"),
-                   ldsseq[i].fp16_d128 != 0);
+                   false);
     }
-    set_env("HIPDNN_GFX942_K_LDSSEQ", NULL);
     {
         rocke_unified_attention_problem_t c = spec_problem('C');
         rocke_unified_attention_problem_t f = spec_problem('F');
@@ -859,7 +801,6 @@ static void test_3d_selectors(void)
     };
     size_t i;
 
-    set_env("HIPDNN_GFX942_3D_WKV", NULL);
     for(i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
     {
         rocke_unified_attention_problem_t p = decode_3d();
@@ -928,16 +869,6 @@ static void test_3d_selectors(void)
         rocke_unified_attention_3d_tiled_spec_t s;
 
         check_int("3d", "pre_bump_segments", rocke_unified_attn_pre_bump_segments(&p), 16);
-        set_env("HIPDNN_GFX942_3D_WKV", " Off ");
-        check_gate("3d WKV off",
-                   "wide_kv_load",
-                   rocke_unified_attn_enable_gfx942_3d_wide_kv_load(&p, "gfx942"),
-                   false);
-        check_gate("3d WKV off",
-                   "kv_lds_swizzle",
-                   rocke_unified_attn_kv_lds_swizzle_3d(&p, "gfx942"),
-                   false);
-        set_env("HIPDNN_GFX942_3D_WKV", NULL);
         check_gate("3d gfx1250",
                    "waves_per_eu",
                    rocke_unified_attn_select_3d_waves_per_eu(&p, "gfx1250", &wpe),
@@ -1069,13 +1000,20 @@ static void test_bias(void)
 
 int main(void)
 {
-    test_shared_and_gfx950();
-    test_gfx942();
-    test_bias();
-    test_gfx942_flash();
-    test_fp8_mfma_qk();
-    test_gfx942_spec();
-    test_3d_selectors();
+    int pass;
+
+    for(pass = 0; pass < 2; ++pass)
+    {
+        set_python_selector_knobs(pass == 1);
+        test_shared_and_gfx950();
+        test_gfx942();
+        test_bias();
+        test_gfx942_flash();
+        test_fp8_mfma_qk();
+        test_gfx942_spec();
+        test_3d_selectors();
+    }
+    set_python_selector_knobs(false);
 
     if(g_failures != 0)
     {

@@ -122,6 +122,9 @@ checkout) is documented in the example READMEs that use it (e.g.
 These tune or diagnose specific kernel paths. **Leave unset** unless you are
 working on that path; they are read at the relevant builder/instance and several
 are diagnostics that intentionally change emission. None affect the default build.
+The `HIPDNN_GFX9*` attention knobs are read by the Python library tree only: the
+C++ engine's selectors read no environment and always take each knob's unset
+default.
 
 | Family | Variables | Area |
 |---|---|---|

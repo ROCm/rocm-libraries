@@ -5,7 +5,9 @@
 ``rocke_engine.<arch>_attn_tiled_spec_from_problem`` runs the C++ selectors and
 spec assembly; ``attention_unified._tiled_spec_from_problem`` is the reference.
 Every field both specs carry must match, and where Python raises (spec
-validation, LDS budget) C++ must raise the same exception type."""
+validation, LDS budget) C++ must raise the same exception type. Python's
+reference has its development knobs unset; C++ runs with one set, since it reads
+no environment (``_python_selector_knobs``)."""
 
 from __future__ import annotations
 
@@ -21,19 +23,12 @@ from kernels.common.attention_unified import (
 )
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-# Every HIPDNN_GFX942_* knob the gfx942 selectors read, one setting each.
-_GFX942_ENVS = (
-    {},
-    {"HIPDNN_GFX942_FLASH_WIDE": "0"},
-    {"HIPDNN_GFX942_FLASH_WIDE": "2"},
-    {"HIPDNN_GFX942_FLASH_MLIM": "d64"},
-    {"HIPDNN_GFX942_K_SLICED_RING": "0"},
-    {"HIPDNN_GFX942_K_SLICE_HD": "8"},
-    {"HIPDNN_GFX942_K_LDSSEQ": " Ck "},
-    {"HIPDNN_GFX942_BF16_CFVST": "0"},
-    {"HIPDNN_GFX942_D128_SMALLTILE_DK": "0"},
+from ._python_selector_knobs import (
+    KNOB_SETTINGS,
+    knob_set,
+    knob_setting_id,
+    unset_knobs,
 )
-_3D_ENVS = ({}, {"HIPDNN_GFX942_3D_WKV": " Off "})
 
 
 @pytest.fixture(scope="module")
@@ -43,8 +38,7 @@ def engine():
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    for name in {k for env in _GFX942_ENVS + _3D_ENVS for k in env}:
-        monkeypatch.delenv(name, raising=False)
+    unset_knobs(monkeypatch)
     return monkeypatch
 
 
@@ -97,16 +91,19 @@ def _outcome(fn, *args):
         return None, type(e)
 
 
-def _check_spec(engine, arch, problems, keys=None, dim="2d"):
+def _check_spec(engine, arch, problems, keys=None, dim="2d", knobs=None):
+    """Python's spec with the knobs unset against C++'s with ``knobs`` set."""
     if dim == "3d":
         hook = getattr(engine, f"{arch}_attn_tiled_3d_spec_from_problem")
         py_fn = _tiled_3d_spec_from_problem
     else:
         hook = getattr(engine, f"{arch}_attn_tiled_spec_from_problem")
         py_fn = _tiled_spec_from_problem
-    for p in problems:
-        py, py_err = _outcome(py_fn, p, arch)
-        cpp, cpp_err = _outcome(hook, asdict(p), arch)
+    problems = list(problems)
+    references = [_outcome(py_fn, p, arch) for p in problems]
+    with knob_set(knobs or {}):
+        results = [_outcome(hook, asdict(p), arch) for p in problems]
+    for p, (py, py_err), (cpp, cpp_err) in zip(problems, references, results):
         assert py_err == cpp_err, (p, py_err, cpp_err)
         if py is None:
             continue
@@ -116,13 +113,9 @@ def _check_spec(engine, arch, problems, keys=None, dim="2d"):
         assert not diff, (p, diff)
 
 
-@pytest.mark.parametrize(
-    "env", _GFX942_ENVS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items())
-)
-def test_gfx942_2d_spec_matches_python(engine, clean_env, env):
-    for name, value in env.items():
-        clean_env.setenv(name, value)
-    _check_spec(engine, "gfx942", _problems_2d())
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS, ids=knob_setting_id)
+def test_gfx942_2d_spec_matches_python(engine, clean_env, knobs):
+    _check_spec(engine, "gfx942", _problems_2d(), knobs=knobs)
 
 
 def test_gfx942_2d_hook_serves_only_gfx942(engine):
@@ -303,12 +296,10 @@ def _problems_3d():
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 @pytest.mark.parametrize(
-    "env", _3D_ENVS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items())
+    "knobs", ({}, {"HIPDNN_GFX942_3D_WKV": "0"}), ids=knob_setting_id
 )
-def test_3d_spec_matches_python(engine, clean_env, arch, env):
-    for name, value in env.items():
-        clean_env.setenv(name, value)
-    _check_spec(engine, arch, _problems_3d(), dim="3d")
+def test_3d_spec_matches_python(engine, clean_env, arch, knobs):
+    _check_spec(engine, arch, _problems_3d(), dim="3d", knobs=knobs)
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])

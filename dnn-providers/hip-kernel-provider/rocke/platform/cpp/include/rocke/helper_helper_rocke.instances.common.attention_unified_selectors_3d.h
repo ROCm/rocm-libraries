@@ -54,8 +54,7 @@ bool rocke_unified_attn_select_3d_waves_per_eu(const rocke_unified_attention_pro
                                                const char* arch,
                                                int* waves_per_eu);
 
-/* Python: _enable_gfx942_3d_wide_kv_load(problem, arch). Reads
- * HIPDNN_GFX942_3D_WKV. */
+/* Python: _enable_gfx942_3d_wide_kv_load(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_3d_wide_kv_load(const rocke_unified_attention_problem_t* p,
                                                       const char* arch);
 

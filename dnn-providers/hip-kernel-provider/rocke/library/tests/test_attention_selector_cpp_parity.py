@@ -5,7 +5,9 @@
 Two levels:
 
 * Every public C++ tiled-2D selector, one by one, against the Python selector of
-  the same name, on gfx942, gfx950 and gfx1250 and under each env knob C++ reads.
+  the same name, on gfx942, gfx950 and gfx1250. Python's development knobs stay
+  unset for the reference; C++ also runs with each one set, since it reads no
+  environment (``_python_selector_knobs``).
 * The assembled spec (``<arch>_attn_tiled_spec_from_problem``) against
   ``_tiled_spec_from_problem``, on every field both specs carry, and the tiled-3D
   spec (``<arch>_attn_tiled_3d_spec_from_problem``) against
@@ -21,7 +23,6 @@ from __future__ import annotations
 
 import inspect
 import itertools
-import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 
@@ -30,7 +31,12 @@ import pytest
 from kernels.common.attention_unified import UnifiedAttentionProblem
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
-_ENV_PREFIXES = ("HIPDNN_GFX942_", "HIPDNN_GFX950_")
+from ._python_selector_knobs import (
+    KNOB_SETTINGS,
+    knob_set,
+    knob_setting_id,
+    unset_knobs,
+)
 
 
 @pytest.fixture(scope="module")
@@ -40,9 +46,7 @@ def engine():
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for k in list(os.environ):
-        if k.startswith(_ENV_PREFIXES):
-            monkeypatch.delenv(k)
+    unset_knobs(monkeypatch)
 
 
 def _problem(**kw) -> UnifiedAttentionProblem:
@@ -129,20 +133,6 @@ def _grid(
 
 _SELECTOR_ARCHES = ("gfx942", "gfx950", "gfx1250")
 
-# The env knobs the C++ selectors read, one setting each (default env first).
-_SELECTOR_ENVS = (
-    {},
-    {"HIPDNN_GFX942_FLASH_MLIM": "d128"},
-    {"HIPDNN_GFX942_FLASH_MLIM": "0"},
-    {"HIPDNN_GFX942_K_SLICED_RING": "off"},
-    {"HIPDNN_GFX942_FLASH_WIDE": "2"},
-    {"HIPDNN_GFX942_K_SLICE_HD": "64"},
-    {"HIPDNN_GFX942_BF16_CFVST": "0"},
-    {"HIPDNN_GFX942_D128_SMALLTILE_DK": "0"},
-    {"HIPDNN_GFX950_D128_SMALL_TILE": "0"},
-    {"HIPDNN_GFX950_D128_SOFTMAX_INTERLEAVE": "0"},
-)
-
 
 def _python_selectors(keys):
     """Map each binding key to ``au._<key>`` and whether it takes ``arch``."""
@@ -158,13 +148,15 @@ def _python_selectors(keys):
     return out
 
 
-def _check_selectors(engine, problems):
+def _check_selectors(engine, problems, knobs=None):
+    """C++'s selectors with ``knobs`` set against Python's with every knob unset."""
     mapping = None
     bad = []
     for p in problems:
         d = asdict(p)
         for arch in _SELECTOR_ARCHES:
-            got = engine.unified_attention_tiled_2d_selectors(d, arch)
+            with knob_set(knobs or {}):
+                got = engine.unified_attention_tiled_2d_selectors(d, arch)
             if mapping is None:
                 mapping = _python_selectors(got)
             for key, (fn, takes_arch) in mapping.items():
@@ -201,15 +193,12 @@ def test_selectors_match_python(engine):
     _check_selectors(engine, _selector_problems())
 
 
-@pytest.mark.parametrize(
-    "env", _SELECTOR_ENVS[1:], ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items())
-)
-def test_selectors_follow_env(engine, monkeypatch, env):
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
+@pytest.mark.parametrize("knobs", KNOB_SETTINGS[1:], ids=knob_setting_id)
+def test_selectors_ignore_python_knobs(engine, knobs):
     _check_selectors(
         engine,
         _grid(heads=((32, 8), (16, 16), (32, 4)), biases=("none", "alibi")),
+        knobs=knobs,
     )
 
 

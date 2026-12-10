@@ -10,7 +10,6 @@
  * platform/python/rocke/helpers/attention.py) on the same inputs.
  */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h"
@@ -61,18 +60,6 @@ static int g_failures = 0;
     } while(0)
 
 /* bf16 D128 GQA 32/8 decode, 4 seqs, bs16, max_seqlen_k 8192 (num_2d = 40). */
-static void set_env(const char* name, const char* value)
-{
-#ifdef _WIN32
-    _putenv_s(name, value != NULL ? value : "");
-#else
-    if(value != NULL)
-        setenv(name, value, 1);
-    else
-        unsetenv(name);
-#endif
-}
-
 static rocke_unified_attention_problem_t decode_problem(void)
 {
     rocke_unified_attention_problem_t p = rocke_unified_attention_problem_default();
@@ -250,7 +237,6 @@ static void test_supports_tiled_3d(void)
     static const char* const k_i64_3d
         = "gfx942 tiled 3D does not support i64 KV addressing (paged KV cache past what its "
           "K/V loader reads) yet";
-    set_env("HIPDNN_GFX942_3D_WKV", NULL);
     p.num_kv_blocks = 65534;
     CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx942", reason, sizeof(reason)));
     p.num_kv_blocks = 65536;
@@ -262,11 +248,6 @@ static void test_supports_tiled_3d(void)
         !rocke_unified_attention_supports_tiled_3d(&p, "gfx942:sramecc+", reason, sizeof(reason)));
     CHECK(rocke_unified_attention_supports_tiled_3d(&p, "gfx950", reason, sizeof(reason)));
     CHECK_EQ_STR(reason, "supported");
-    set_env("HIPDNN_GFX942_3D_WKV", "0");
-    p.num_kv_blocks = 65535;
-    CHECK(!rocke_unified_attention_supports_tiled_3d(&p, "gfx942", reason, sizeof(reason)));
-    CHECK_EQ_STR(reason, k_i64_3d);
-    set_env("HIPDNN_GFX942_3D_WKV", NULL);
     p.num_kv_blocks = 0;
 
     p.use_fp8 = true;
@@ -295,29 +276,9 @@ static void check_tiled_2d(const rocke_unified_attention_problem_t* p,
     CHECK_EQ_STR(reason, want_reason);
 }
 
-/* The gfx942 cases below depend on these flash knobs; run with the defaults. */
-static void clear_gfx942_flash_env(void)
-{
-    static const char* const knobs[] = {"HIPDNN_GFX942_FLASH_MLIM",
-                                        "HIPDNN_GFX942_K_SLICED_RING",
-                                        "HIPDNN_GFX942_K_SLICE_HD",
-                                        "HIPDNN_GFX942_D128_SMALLTILE_DK",
-                                        "HIPDNN_GFX942_BF16_CFVST",
-                                        "HIPDNN_GFX942_FLASH_WIDE"};
-    for(size_t i = 0; i < sizeof(knobs) / sizeof(knobs[0]); ++i)
-    {
-#ifdef _WIN32
-        _putenv_s(knobs[i], "");
-#else
-        unsetenv(knobs[i]);
-#endif
-    }
-}
-
 /* One case per outcome; reasons and verdicts are Python's for the same problem. */
 static void test_supports_tiled_2d(void)
 {
-    clear_gfx942_flash_env();
     rocke_unified_attention_problem_t p = decode_problem();
     check_tiled_2d(&p, "gfx950", true, "supported");
     check_tiled_2d(&p, "gfx942", true, "supported");

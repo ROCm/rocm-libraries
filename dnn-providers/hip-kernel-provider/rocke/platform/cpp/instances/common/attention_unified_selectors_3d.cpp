@@ -262,10 +262,6 @@ bool rocke_unified_attn_enable_gfx942_3d_wide_kv_load(const rocke_unified_attent
     {
         return false;
     }
-    if(rocke_unified_attn_env_is_off("HIPDNN_GFX942_3D_WKV"))
-    {
-        return false;
-    }
     /* At head size 256 the wide feed's loads serialize under some compilers. */
     return p->head_size <= 128;
 }

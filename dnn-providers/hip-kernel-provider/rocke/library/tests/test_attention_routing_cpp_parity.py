@@ -30,6 +30,8 @@ from kernels.common.attention_unified import (
 )
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
+from ._python_selector_knobs import unset_knobs
+
 _ARCHES = (
     "gfx942",
     "gfx950",
@@ -47,6 +49,11 @@ _HEADS = ((8, 8), (32, 8), (24, 8), (32, 2), (40, 2))
 @pytest.fixture(scope="module")
 def engine():
     return import_or_skip_until("rocke_engine", BUILD_VARIANT)
+
+
+@pytest.fixture(autouse=True)
+def _unset_python_selector_knobs(monkeypatch):
+    unset_knobs(monkeypatch)
 
 
 def _problem(**kw) -> UnifiedAttentionProblem:
@@ -232,20 +239,6 @@ def test_scalar_gate_matches_python(engine):
         assert (ok, reason) == (py_ok, py_reason), (p, arch)
 
 
-# One setting per gfx942 flash env knob the 2D gate reads.
-_GFX942_ENVS = (
-    {"HIPDNN_GFX942_FLASH_MLIM": "0"},
-    {"HIPDNN_GFX942_FLASH_MLIM": " D64 "},
-    {"HIPDNN_GFX942_K_SLICED_RING": "off"},
-    {"HIPDNN_GFX942_FLASH_WIDE": "0"},
-    {"HIPDNN_GFX942_FLASH_WIDE": "2"},
-    {"HIPDNN_GFX942_BF16_CFVST": "false"},
-    {"HIPDNN_GFX942_D128_SMALLTILE_DK": "Disabled"},
-    {"HIPDNN_GFX942_K_SLICE_HD": "32"},
-    {"HIPDNN_GFX942_K_SLICE_HD": " 008"},
-)
-
-
 def _expected_tiled_2d(p: UnifiedAttentionProblem, arch: str):
     """The exact (ok, reason) the C++ 2D gate must return."""
     canon = _canonical_arch_for_selection(arch)
@@ -329,15 +322,6 @@ def _check_tiled_2d(engine, problems, arches):
 def test_tiled_2d_gate_matches_python(engine):
     _check_tiled_2d(engine, _tiled_2d_shapes(), ("gfx942", "gfx950"))
     _check_tiled_2d(engine, _gate_problems(), _ARCHES)
-
-
-@pytest.mark.parametrize(
-    "env", _GFX942_ENVS, ids=lambda e: ",".join(f"{k}={v}" for k, v in e.items())
-)
-def test_tiled_2d_gate_follows_gfx942_env(engine, monkeypatch, env):
-    for name, value in env.items():
-        monkeypatch.setenv(name, value)
-    _check_tiled_2d(engine, _tiled_2d_shapes(), ("gfx942",))
 
 
 def test_tiled_2d_admitted_problems_build(engine):
