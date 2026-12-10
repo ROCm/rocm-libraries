@@ -1611,6 +1611,25 @@ def test_modtile_guard_is_the_only_guard_of_its_dimension(gp_gfx950, gfx950_iim,
     assert guarded >= 2
 
 
+def test_modtile_vector_load_is_not_split_over_a_batch(gp_gfx950, gfx950_iim, assembler, monkeypatch):
+    """The address is on the mod tile for one load only: a vector along M whose loads were split over a batch is an error, not a wrong read."""
+    from tensilelite.Components import GlobalWriteBatch as GWB
+    real = GWB.GlobalWriteBatchWriter._emitElt0EpilogueLoads
+    split = []
+    def narrow(self, module, addrCalc, mask, elementIdx, bufferOOB, loadInputCode, factor_gwvw, preamble=False):
+        # what a vector along N gets: width 1, the rest of the batch loaded separately
+        if not self.factorDim and self.ss.cfg.gwvw > 1:
+            split.append(factor_gwvw)
+            factor_gwvw = 1
+        return real(self, module, addrCalc, mask, elementIdx, bufferOOB, loadInputCode, factor_gwvw, preamble)
+    monkeypatch.setattr(GWB.GlobalWriteBatchWriter, "_emitElt0EpilogueLoads", narrow)
+    with pytest.raises(SSE.OddScaleSchemeError, match="the Bias loads of a mod tile's rows are split over a batch"):
+        _emit(gfx950_iim, assembler, _ODD_M5_2W, ProblemType=_vector_problem_type({"UseBias": 1}))
+    assert split
+    # a "perm" kernel has no mod tile: the same split is not its concern
+    _emit(gfx950_iim, assembler, _ODD_M5_1W, ProblemType=_vector_problem_type({"UseBias": 1}))
+
+
 def _generate_on(writer, gfx950_iim, assembler, mi, **over):
     """processKernelSource of one kernel on a given kernel writer (as _emit does on a fresh one)."""
     import shutil
