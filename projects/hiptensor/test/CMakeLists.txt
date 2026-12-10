@@ -506,6 +506,7 @@ endif()
 set(_HIPTENSOR_HOST_TESTS
   api_attribute_test
   batched_contraction_test
+  brute_force_selection_test
   create_plan_args_test
   compute_descriptor_test
   concurrency_test
@@ -712,6 +713,9 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
         foreach(_hiptensor_host IN LISTS _HIPTENSOR_HOST_TESTS)
             _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
         endforeach()
+        # It measures the free device memory, which other tests running at the same time change.
+        file(APPEND "${INSTALL_TEST_FILE}"
+             "set_tests_properties(\"brute_force_selection_test ${_hiptensor_suffix}\" PROPERTIES RUN_SERIAL TRUE)\n")
         # --help of the shared test main() lists the Google Test flags after the hipTensor options.
         file(APPEND "${INSTALL_TEST_FILE}" "add_test(\"test_help ${_hiptensor_suffix}\" \"../util_test\" --help)\n")
         file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(\"test_help ${_hiptensor_suffix}\" PROPERTIES PASS_REGULAR_EXPRESSION \"--gtest_filter\")\n")
