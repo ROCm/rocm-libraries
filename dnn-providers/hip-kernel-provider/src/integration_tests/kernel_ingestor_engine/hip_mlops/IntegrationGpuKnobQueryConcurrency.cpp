@@ -245,6 +245,10 @@ TEST_F(IntegrationGpuKnobQueryConcurrency, ConcurrentKnobQueriesOnLayernormGraph
     std::vector<Knob> referenceKnobs;
     result = graph.get_knobs_for_engine(engineId, referenceKnobs);
     ASSERT_TRUE(result.is_good()) << result.err_msg;
+    ASSERT_FALSE(referenceKnobs.empty())
+        << SERVING_ENGINE_NAME
+        << " publishes a local_size knob for layernorm forward; with no "
+           "knobs the per-knob comparison compares nothing";
 
     const Graph& sharedGraph = graph;
     FailureRecorder failures;
