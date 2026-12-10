@@ -150,13 +150,15 @@
       "Linux gfx94X CI test jobs (4 shards), PR 16862 run 48574982676, 2026-12-10": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_flag_wait_ordering",
-        "rocke_hip_source_identity",
         "rocke_library_conv_pytest",
         "rocke_library_sdpa_pytest",
         "rocke_platform_gpu_pytest",
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other",
         "rocke_welford_wave_prologue_geometry"
+      ],
+      "Linux gfx94X CI test jobs (4 shards, installed provider), PR 16862 run on b4e006c174d, 2026-12-10": [
+        "rocke_hip_source_identity"
       ]
     },
     "seconds": {
@@ -209,7 +211,7 @@
       "rocke_golden_static": 30.12,
       "rocke_gpu_checked_value": 0.0,
       "rocke_hip_lowering_parity": 8.75,
-      "rocke_hip_source_identity": 108.44,
+      "rocke_hip_source_identity": 59.54,
       "rocke_intexpr": 0.0,
       "rocke_ir_serialize_roundtrip": 0.04,
       "rocke_ir_types": 0.0,
@@ -842,6 +844,7 @@
       "rocke_conv_reference_unit_pytest": 151,
       "rocke_ctest_shard_pytest": 100,
       "rocke_hip_lowering_parity": 832,
+      "rocke_hip_source_identity": 130,
       "rocke_library_attention_bias_gpu_pytest": 185,
       "rocke_library_attention_builds_pytest": 128,
       "rocke_library_attention_cache_key_pytest": 152,
