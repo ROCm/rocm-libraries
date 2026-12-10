@@ -155,3 +155,32 @@ def test_a_resolution_on_the_other_reduction_is_refused(monkeypatch):
     )
     with pytest.raises(ValueError, match="workspace reduction"):
         resolve_wgrad_identity_split_k(_identity(split_k=2), _LONG_K)
+
+
+def test_helper_identities_take_the_flavor_of_the_pipeline_launching_them():
+    """A helper is built alongside the instance that launches it: its identity
+    (its cache key) names that flavor, not the module default."""
+    from kernels.conv.direct_aot_jobs import (
+        DirectCaps,
+        _helper_identity,
+        wgrad_reduce_identity,
+    )
+    from kernels.conv.direct_variants import DIRECT_WGRAD_FOLD
+
+    reduce_default = wgrad_reduce_identity("gfx950", 64, 8, "bf16", dtype_d="bf16")
+    for flavor in ("llvm22", "llvm24"):
+        reduce = wgrad_reduce_identity(
+            "gfx950", 64, 8, "bf16", dtype_d="bf16", llvm_flavor=flavor
+        )
+        assert reduce.llvm_flavor == flavor
+        assert reduce.knobs == reduce_default.knobs
+        fold = _helper_identity(
+            "gfx950",
+            64,
+            DIRECT_WGRAD_FOLD,
+            DirectCaps(KH=3, PAD=1, stride=1, cpg=1, kpg=1),
+            {"taps": 9, "out": "bf16"},
+            "bf16",
+            llvm_flavor=flavor,
+        )
+        assert fold.llvm_flavor == flavor

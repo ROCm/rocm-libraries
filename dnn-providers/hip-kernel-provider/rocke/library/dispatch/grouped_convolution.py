@@ -726,14 +726,16 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
         from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
         from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
 
-        reduce_id = wgrad_reduce_identity(
-            identity.arch,
-            identity.wave_size,
-            identity.ws_replicas or _DEFAULT_WS_REPLICAS,
-            identity.dtype_d,
-            dtype_d=identity.dtype_d,
+        return (
+            wgrad_reduce_identity(
+                identity.arch,
+                identity.wave_size,
+                identity.ws_replicas or _DEFAULT_WS_REPLICAS,
+                identity.dtype_d,
+                dtype_d=identity.dtype_d,
+                llvm_flavor=identity.llvm_flavor,
+            ),
         )
-        return (dataclasses.replace(reduce_id, llvm_flavor=identity.llvm_flavor),)
     if identity.algorithm in DIRECT_WGRAD_FOLDED:
         from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
 
@@ -741,15 +743,17 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
         fold_knobs = direct_wgrad_fold_knobs(
             identity.algorithm, caps.KH, caps.KW, caps.cpg
         )
-        fold_id = _helper_identity(
-            identity.arch,
-            identity.wave_size,
-            DIRECT_WGRAD_FOLD,
-            caps,
-            fold_knobs,
-            identity.dtype_a,
+        return (
+            _helper_identity(
+                identity.arch,
+                identity.wave_size,
+                DIRECT_WGRAD_FOLD,
+                caps,
+                fold_knobs,
+                identity.dtype_a,
+                llvm_flavor=identity.llvm_flavor,
+            ),
         )
-        return (dataclasses.replace(fold_id, llvm_flavor=identity.llvm_flavor),)
     if identity.algorithm not in DIRECT_MFMA_DGRAD:
         return ()
     return tuple(
