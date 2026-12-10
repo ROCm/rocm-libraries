@@ -1444,6 +1444,7 @@
     'MIArchVgpr',
     'MXLoadInst',
     'MXScaleFormat',
+    'MXScaleVgprInterleaveExtraVgpr',
     'MacroTile',
     'MagicDivAlg',
     'MatrixInstruction',
@@ -2255,6 +2256,14 @@
       'len': 5,
       'type': 'list',
     }),
+    'MXScaleVgprInterleaveExtraVgpr': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
     'MacroTile': dict({
       'head': list([
         list([
@@ -2386,11 +2395,11 @@
     }),
     'NonTemporalGate': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 8,
+      'len': 9,
       'type': 'list',
     }),
     'NonTemporalMXSA': dict({
@@ -2652,8 +2661,9 @@
       'head': list([
         0,
         1,
+        2,
       ]),
-      'len': 2,
+      'len': 3,
       'type': 'list',
     }),
     'SFCWGM': dict({

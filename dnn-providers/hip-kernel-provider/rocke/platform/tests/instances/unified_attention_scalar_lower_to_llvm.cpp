@@ -66,7 +66,9 @@ static rocke_unified_attention_problem_t make_problem(void)
     return p;
 }
 
-/* The entry under test: no target in the signature. */
+/* The entry under test: no target in the signature. Both this path and
+ * lower_for_target pass the same explicit flavor: a host test must not need an
+ * installed COMGR to choose one. */
 static rocke_status_t lower_through_wrapper(
     kind_t kind, const rocke_unified_attention_problem_t* p, char** ll, char* err, size_t err_cap)
 {
@@ -74,13 +76,13 @@ static rocke_status_t lower_through_wrapper(
     {
     case KIND_2D:
         return rocke_unified_attention_2d_scalar_lower_to_llvm(
-            p, NULL, ROCKE_LLVM_FLAVOR_AUTO, ll, err, err_cap);
+            p, NULL, ROCKE_LLVM_FLAVOR_LLVM20, ll, err, err_cap);
     case KIND_3D:
         return rocke_unified_attention_3d_scalar_lower_to_llvm(
-            p, NULL, NUM_SEGMENTS, ROCKE_LLVM_FLAVOR_AUTO, ll, err, err_cap);
+            p, NULL, NUM_SEGMENTS, ROCKE_LLVM_FLAVOR_LLVM20, ll, err, err_cap);
     case KIND_REDUCE:
         return rocke_unified_attention_reduce_scalar_lower_to_llvm(
-            p, NUM_SEGMENTS, NULL, ROCKE_LLVM_FLAVOR_AUTO, ll, err, err_cap);
+            p, NUM_SEGMENTS, NULL, ROCKE_LLVM_FLAVOR_LLVM20, ll, err, err_cap);
     }
     return ROCKE_ERR_VALUE;
 }
@@ -115,7 +117,7 @@ static rocke_status_t lower_for_target(kind_t kind,
         rocke_ir_builder_free(&b);
         return ROCKE_ERR_VALUE;
     }
-    st = rocke_lower_kernel_to_llvm_ex(k, ROCKE_LLVM_FLAVOR_AUTO, arch, ll, err, err_cap);
+    st = rocke_lower_kernel_to_llvm_ex(k, ROCKE_LLVM_FLAVOR_LLVM20, arch, ll, err, err_cap);
     rocke_ir_builder_free(&b);
     return st;
 }

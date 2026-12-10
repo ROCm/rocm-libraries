@@ -178,3 +178,17 @@ def test_teardown_ignores_unrecorded_modules(fresh):
     C._group_by_parameter_set([_Item(bwd, "test_a", "p1")])
     C.pytest_runtest_teardown(_Item(other, "test_c", "p1"), None)
     assert bwd.build.cache_info().currsize == 12
+
+
+def test_a_module_naming_memo_modules_bounds_their_memos_too(fresh):
+    """A backward test module that calls another module's tests without collecting
+    them (``MEMO_MODULES``, as test_attention_bwd_exhaustive_sample.py does) has
+    those modules' memos recorded and bounded with its own."""
+    driven = _module("test_attention_bwd_driven", memo_entries=12)
+    sampler = _module("test_attention_bwd_sampler", memo_entries=None)
+    sampler.MEMO_MODULES = (driven,)
+    last = _Item(sampler, "test_cover", "p1")
+    C._group_by_parameter_set([last])
+    assert C._memo_modules == {sampler: [driven.build]}
+    C.pytest_runtest_teardown(last, None)
+    assert driven.build.cache_info().currsize == 0

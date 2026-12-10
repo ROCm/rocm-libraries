@@ -102,51 +102,63 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
         file(WRITE "${_unlabelled_operations_dir}/pointwise.opmeta.json" "${_pointwise}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
                      "${_operations_dir}/pointwise.opmeta.json")
+        # matmul with two archetypes that name one and the same point: whichever is drawn first
+        # takes it, and every draw of the other repeats a point its combination already judged.
+        set(_twin_operations_dir "${CMAKE_CURRENT_BINARY_DIR}/twin_operations")
+        file(READ "${_operations_dir}/matmul.opmeta.json" _matmul)
+        string(JSON _archetype_count LENGTH "${_matmul}" archetypes)
+        foreach(_twin IN ITEMS twin_first twin_second)
+            string(JSON _matmul SET "${_matmul}" archetypes ${_archetype_count}
+                   "{\"name\": \"${_twin}\", \"values\": {\"M\": [3000], \"N\": [3000], \"K\": [3000]}}")
+            math(EXPR _archetype_count "${_archetype_count} + 1")
+        endforeach()
+        file(WRITE "${_twin_operations_dir}/matmul.opmeta.json" "${_matmul}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                     "${_operations_dir}/matmul.opmeta.json")
         foreach(_run IN ITEMS
                 "without_engine|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,4|0|4"
                 # No --operations: the declarations staged beside the tool.
                 "default_operations|--without-engine,--operation,matmul,--count,4|0|4"
                 "empty|--without-engine,--operations,${_operations_dir},--operation,matmul,--count,4,--keep,q.M=-7|2|0"
                 # With quotas and no --count, the corpus is the quotas alone. The first pass still
-                # runs before the quota is filled, and the forward's default one is about 3000
-                # problems (50 for each of about 60 live combinations of the unweighted
+                # runs before the quota is filled, and the forward's default one is about 3700
+                # problems (50 for each of about 74 live combinations of the unweighted
                 # parameters, the form among them), seconds to tens of seconds depending on the
-                # host: --per-combination 10 shortens it to about 600 problems.
+                # host: --per-combination 10 shortens it to about 750 problems.
                 "regime_quota|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--regime-quota,decode_short_mha=3|0|3"
-                # One form axis of eight labels: one graph under each, and nothing else. Each
+                # One form axis of ten labels: one graph under each, and nothing else. Each
                 # label is a value of the manifest's own `form` column and a reported quota. The
                 # small --per-combination is as for regime_quota.
-                "form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--form-floor,1|0|8|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,sink"
-                # The backward declares seven of them: no sink token. One graph of each form
-                # needs no full first pass; --per-combination 2 delivers all seven at the default
-                # seed and at seeds 2 to 6.
-                "form_floor_sdpa_bwd|--without-engine,--operations,${_operations_dir},--operation,sdpa_bwd,--per-combination,2,--form-floor,1|0|7|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias"
-                # Both floors at once, narrowed to one form so that the seven other forms are
+                "form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,10,--form-floor,1|0|10|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,sink,alibi,paged"
+                # The backward declares eleven: no paging, and the gradients of a learned bias
+                # and sink. One graph of each form needs no full first pass; --per-combination 2
+                # delivers all eleven at the default seed and at seeds 2 to 6.
+                "form_floor_sdpa_bwd|--without-engine,--operations,${_operations_dir},--operation,sdpa_bwd,--per-combination,2,--form-floor,1|0|11|plain,scale_unset,scale_tensor,dropout,padded,ragged,bias,dbias,sink,dsink,alibi"
+                # Both floors at once, narrowed to one form so that the nine other forms are
                 # short: one graph fills a regime's floor and the form's, so `requested` is the
-                # graphs plus the larger of the two shortfalls (CorpusGenRun.cmake), 24 + 7, not
-                # the floors' sum, 24 + 8. All 24 regimes are served, cross attention (more
+                # graphs plus the larger of the two shortfalls (CorpusGenRun.cmake), 24 + 9, not
+                # the floors' sum, 24 + 10. All 24 regimes are served, cross attention (more
                 # queries than keys) among them.
                 "regime_and_form_floor|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-floor,1,--form-floor,1,--keep,q.form=padded|0|24|padded"
                 # A sweep with no share still delivers the regimes the quotas name.
                 "regime_quota_without_sweep|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--regime-quota,decode_short_mha=3,--sweep-share,0|0|3"
                 # A keep on enum facets narrows the categorical combinations before the search's
-                # bound: of sdpa_fwd's 53760, the 8 of is_causal x alignment x generate_stats, 2 of
+                # bound: of sdpa_fwd's product, the 8 of is_causal x alignment x generate_stats, 2 of
                 # them empty by the declaration and none left unexplored, as manifest.json reports
                 # them (total:constraint_empty:not_explored), and the declared weights of the
                 # weighted facets.
-                "keep_narrows_combinations|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--count,20,--keep,q.form=plain,--keep,q.layout=bshd,--keep,q.scale=inv_sqrt_d,--keep,q.window=none,--keep,q.dtype=fp16,--keep,q.value_head_dim=same|0|20||8:2:0|reports.categorical_weights.sdpa_fwd.layout.bshd=2.0,reports.categorical_weights.sdpa_fwd.scale.inv_sqrt_d=2.0,reports.categorical_weights.sdpa_fwd.window.none=3.0"
+                "keep_narrows_combinations|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--count,20,--keep,q.form=plain,--keep,q.layout=bshd,--keep,q.scale=inv_sqrt_d,--keep,q.window=none,--keep,q.dtype=fp16,--keep,q.value_head_dim=same,--keep,q.sink_dtype=fp32|0|20||8:2:0|reports.categorical_weights.sdpa_fwd.layout.bshd=2.0,reports.categorical_weights.sdpa_fwd.scale.inv_sqrt_d=2.0,reports.categorical_weights.sdpa_fwd.window.none=3.0"
                 # Past the bound of 1024 the sample holds combinations that can hold a problem
-                # only: of the 53760, 19460 are empty by the declaration, and 33276 of the 34300
+                # only: of the 201600, 162728 are empty by the declaration, and 37848 of the 38872
                 # that are not are left out.
-                "combinations_past_the_bound|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,20|0|20||53760:19460:33276"
-                # The cut to --count holds every form at about an even share (an eighth), though
+                "combinations_past_the_bound|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,2,--count,20|0|20||201600:162728:37848"
+                # The cut to --count holds every form at about an even share (a tenth), though
                 # fewer combinations can hold some forms than others. The weighted dtype splits
                 # the first pass's budget rather than multiplying it, so --per-combination 30
-                # gives the cut the first pass of about 1800 problems it had at 10 with three
-                # unweighted dtypes. At 10 the default seed's cut still held every form at 40 of
-                # 400 or more but scale_unset (42), 6 above the 9% floor (36); 30 keeps the floor
-                # from resting on one seed's margin.
-                "count_cut_keeps_forms_even|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,30,--count,400|0|400|||||9:plain:scale_unset:scale_tensor:dropout:padded:ragged:bias:sink"
+                # gives the cut a first pass of a few thousand problems. At the default seed the
+                # cut held 31 to 47 of 400 per form (sink fewest); the 7% floor (28) keeps it
+                # from resting on that seed's margin.
+                "count_cut_keeps_forms_even|--without-engine,--operations,${_operations_dir},--operation,sdpa_fwd,--per-combination,30,--count,400|0|400|||||7:plain:scale_unset:scale_tensor:dropout:padded:ragged:bias:sink:alibi:paged"
                 # Anchor scaling, the default, holds the declared mixture (80% archetypes and
                 # neighbourhood) at a count far above the first pass; --no-anchor-scaling leaves
                 # the first pass's fixed quotas to be diluted by exploration. anchored_share
@@ -165,14 +177,22 @@ if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
                 # 3-D convolution archetypes are never admitted, and the reason says the keep
                 # may be why.
                 "keep_leaves_out_an_archetype|--without-engine,--operations,${_operations_dir},--operation,conv_fwd,--keep,q.spatial=2d,--keep,q.dtype=fp32,--count,20|0|20|||reports.anchored_share.conv_fwd.archetypes.video_3x3x3.admitted=0|||archetype video_3x3x3 was never admitted .[0-9]+ drawn.: every draw broke a declared constraint .--keep may have left out every combination it fits."
+                # Two archetypes name one point in the one combination the keeps leave: the seed
+                # draws twin_first first, so it is admitted and every draw of twin_second repeats
+                # a point already judged. The manifest counts the repeats outside `drawn`, and
+                # the warning says that is why, not that no combination fits it.
+                "an_archetype_whose_point_another_drew|--without-engine,--operations,${_twin_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--count,20|0|20|||reports.anchored_share.matmul.archetypes.twin_first.admitted=1,reports.anchored_share.matmul.archetypes.twin_second.admitted=0,reports.anchored_share.matmul.archetypes.twin_second.drawn=0,reports.anchored_share.matmul.archetypes.twin_second.repeated>=1|||archetype twin_second was never admitted .0 drawn.: every draw repeated a point its combination had already judged"
                 # An archetype whose draws the recorded shapes already hold is
                 # in the corpus under them: counted held, not admitted. The
                 # search starts from the recorded shapes as well as its
-                # skeleton: 76 seeds checked without them, 82 with them.
-                # reports.search splits the oracle queries. Anchor scaling is off so the
-                # sweep's search runs: scaled quotas fill this one combination from the
+                # skeleton: they reach it as pooled shapes, which only a
+                # --model-shapes or --kdp-root input gives
+                # (TestProblemSpace.TheWalkStartsFromThePointsOtherSourcesHold
+                # covers what the walk does with them). reports.search splits
+                # the oracle queries. Anchor scaling is off so the sweep's search
+                # runs: scaled quotas fill this one combination from the
                 # archetypes and their neighbourhoods, and nothing is searched.
-                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100,--no-anchor-scaling|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.seed_checks>=82,reports.search.matmul.seeds_accepted>=82,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
+                "archetype_held_by_model_shapes|--without-engine,--operations,${_operations_dir},--operation,matmul,--keep,q.dtype=fp16,--keep,q.a_layout=row,--keep,q.b_layout=row,--model-shapes,${_bert_shapes},--count,100,--no-anchor-scaling|0|100|||reports.anchored_share.matmul.archetypes.bert_base_projection.admitted=0,reports.anchored_share.matmul.archetypes.bert_base_projection.held>=1,reports.search.matmul.searched=1,reports.search.matmul.pooled_shapes=6,reports.search.matmul.seeds_accepted>=1,reports.search.matmul.walk_checks>=1,reports.search.matmul.oracle_queries>=1"
                 # A quota and a small --count: the archetypes kept through
                 # the cut fit in the room the quota leaves, so the corpus is
                 # --count and the quota is delivered. Five graphs need no full
