@@ -1,0 +1,22 @@
+{
+  "version": "1.1",
+  "id": "35681313-09f4-50ad-85cf-0aeb0a98f523",
+  "name": "hipkernel:flydsl_sdpa_bwd_decode",
+  "sdk_version": "1.3.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_bwd_decode.graph_match"
+  },
+  "slots": [
+    {
+      "name": "decode",
+      "metadata": "188f417f-0725-5717-bd31-7961e49075cb",
+      "sort_kernel_catalog": {
+        "default": "a017908e-e411-524d-ad46-3e1e05e2453d"
+      },
+      "knobs": []
+    }
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

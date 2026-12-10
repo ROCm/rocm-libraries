@@ -10,7 +10,6 @@
     "default": "5c419b88-8ce4-5bb5-89c0-c572c5849290"
   },
   "predict_engine": {
-    "default": "d9ea0851-b585-536e-8e0f-8ea0d00971c2",
     "gfx1100": [
       "986f1d35-0ad1-4b9f-a7f6-2dbae25c4990"
     ],

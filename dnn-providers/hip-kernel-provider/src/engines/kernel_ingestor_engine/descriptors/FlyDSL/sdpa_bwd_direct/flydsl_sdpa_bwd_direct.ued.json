@@ -1,0 +1,54 @@
+{
+  "version": "1.1",
+  "id": "56a4bddf-652d-5192-80bd-5958edcc4109",
+  "name": "hipkernel:flydsl_sdpa_bwd_direct",
+  "sdk_version": "1.3.0",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_bwd_direct.graph_match"
+  },
+  "slots": [
+    {
+      "name": "dkdv",
+      "metadata": "84865080-8e6f-54dd-a8e2-21ca623c4742",
+      "knobs": [
+        "head_dim",
+        "padded",
+        "hints",
+        "floor",
+        "dform",
+        "num_waves",
+        "mfma_rows",
+        "dkv_shards",
+        "block_q",
+        "waves_per_eu",
+        "tight_registers",
+        "num_stream_buffers",
+        "gqa_pack",
+        "block_threads",
+        "block_kv"
+      ]
+    },
+    {
+      "name": "dq",
+      "metadata": "e27aaefc-c024-576a-869c-499d81cabc67",
+      "knobs": [
+        "head_dim",
+        "padded",
+        "hints",
+        "floor",
+        "dform",
+        "num_waves",
+        "block_m",
+        "block_n",
+        "mfma_rows",
+        "waves_per_eu",
+        "store_db",
+        "bias_stage",
+        "block_threads"
+      ]
+    }
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ]
+}

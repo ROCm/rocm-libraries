@@ -234,8 +234,8 @@ inline constexpr std::array<const char*, 5> FLYDSL_SDPA_ENGINES
 
 /// The architectures the FlyDSL SDPA forward engines have objects for, from the descriptors'
 /// content list as CMake expands it (gfx11-generic and gfx12-generic into their member
-/// architectures). Exact names, not prefixes: an architecture FlyDSL ships nothing for, such as
-/// gfx1250, is not on it.
+/// architectures). Exact names, not prefixes: an architecture outside these engine families,
+/// such as gfx1250, is not on this lane's list and has its own provider tests.
 inline std::vector<std::string> flydslSdpaArches()
 {
     // Through a pointer: with no FlyDSL content the macro is "", and initializing a string

@@ -320,13 +320,20 @@ bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::Descr
 
     // The graph-aware format supports these backward SDPA slot sequences. Otherwise
     // every slot must support the generic multi-kernel format.
-    const bool split = set.engine.name == "hipkernel:flydsl_sdpa_bwd_split" && set.slots.size() == 3
-                       && set.slots[0].name == "prep" && set.slots[1].name == "dkdv"
-                       && set.slots[2].name == "dq";
-    if(split && std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
-           const std::string_view name = slot.name;
-           return supportsPacks(slot.packs, &name);
-       }))
+    const bool split = (set.engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+                        || set.engine.name == "hipkernel:flydsl_sdpa_bwd_selective")
+                       && set.slots.size() == 3 && set.slots[0].name == "prep"
+                       && set.slots[1].name == "dkdv" && set.slots[2].name == "dq";
+    const bool direct = set.engine.name == "hipkernel:flydsl_sdpa_bwd_direct"
+                        && set.slots.size() == 2 && set.slots[0].name == "dkdv"
+                        && set.slots[1].name == "dq";
+    const bool decode = set.engine.name == "hipkernel:flydsl_sdpa_bwd_decode"
+                        && set.slots.size() == 1 && set.slots[0].name == SDPA_BWD_DECODE_SLOT;
+    if((split || direct || decode)
+       && std::all_of(set.slots.begin(), set.slots.end(), [&](const auto& slot) {
+              const std::string_view name = slot.name;
+              return supportsPacks(slot.packs, &name);
+          }))
     {
         return true;
     }
@@ -342,7 +349,8 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
         = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
 
     auto engine = set.engine;
-    if(engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+    if((engine.name == "hipkernel:flydsl_sdpa_bwd_split"
+        || engine.name == "hipkernel:flydsl_sdpa_bwd_selective")
        && std::any_of(set.slots.begin(), set.slots.end(), [](const auto& slot) {
               return std::any_of(slot.packs.begin(), slot.packs.end(), [](const auto& pack) {
                   return std::any_of(pack.kernels.begin(), pack.kernels.end(), [](const auto& k) {
@@ -350,6 +358,11 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
                   });
               });
           }))
+    {
+        engine.advertiseWorkspaceLimit = true;
+    }
+    if(engine.name == "hipkernel:flydsl_sdpa_gfx1250"
+       || engine.name == "hipkernel:flydsl_sdpa_bwd_decode")
     {
         engine.advertiseWorkspaceLimit = true;
     }

@@ -24,6 +24,7 @@ sys.path.insert(0, str(FLYDSL / "tools"))
 sys.path.insert(0, str(FLYDSL))
 import check_shards  # noqa: E402
 import gen_descriptors as gd  # noqa: E402
+from generators._flydsl_env import FLYDSL_VERSION  # noqa: E402
 
 ARCH = "gfx950"
 PREP, DSINK = "sdpa_bwd_prep", "sdpa_bwd_dsink_reduce"
@@ -82,7 +83,7 @@ def _write(content: Path, op: str, rows: list[dict]) -> None:
     manifest = {
         "op": op,
         "arch": ARCH,
-        "toolchain": {"inputs_sha256": "synthetic"},
+        "toolchain": {"inputs_sha256": "synthetic", "flydsl_version": FLYDSL_VERSION},
         "instances": rows,
     }
     (folder / gd.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
@@ -107,7 +108,7 @@ def _entries(
 
 def _pack(entries: list[gd.KernelEntry]) -> tuple[gd.OpDescriptors, dict]:
     # A slot op takes the split engine's UED id; these tests check packs, not that id.
-    op = gd.OpDescriptors(PREP, gd._fields_for_op(entries), ued="split-engine-id")
+    op = gd.OpDescriptors(PREP, gd._fields_for_op(entries, ARCH), ued="split-engine-id")
     return op, gd._arch_documents(entries, op, ARCH)
 
 

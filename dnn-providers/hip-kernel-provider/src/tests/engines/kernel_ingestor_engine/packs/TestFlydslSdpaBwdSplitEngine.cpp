@@ -1145,6 +1145,1769 @@ TEST(TestFlydslSdpaBwdSplitKernel, ReadsTheFloorAsG1AsANumberOrAsAnInteger)
     EXPECT_TRUE(matchesKernel(splitSymbols(Slot::DKDV), fixture.context(), row, *bound));
 }
 
+TEST(TestFlydslSdpaBwdSplitKernel, LongCausalScheduleKeepsIncumbentAtContractBoundaries)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto spec = dimsSpec(1, 32, 32768, 32768, 128);
+    spec.dtype = DataType::BFLOAT16;
+    spec.kvHeads = 8;
+    spec = spec.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.causalMask = true;
+        graph.attributes.attnScaleValue = 0.08838834764831845F;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                const auto width = tensor.dims[3];
+                tensor.strides = {heads * seq * width, width, heads * width, 1};
+            }
+        }
+    });
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto rowSpec = plainRow(128);
+        rowSpec.dtype = "bf16";
+        rowSpec.causal = 1;
+        rowSpec.blockQ = 32;
+        rowSpec.gqaPack = 0;
+        const auto incumbent = makeRow(slot, rowSpec);
+        auto deleted1 = incumbent;
+        deleted1.metadata["gfx1250_long_causal_bshd"] = int64_t{1};
+        auto deleted4 = incumbent;
+        deleted4.metadata["gfx1250_long_causal_bshd"] = int64_t{4};
+        auto ring56 = incumbent;
+        ring56.metadata["gfx1250_long_causal_bshd"] = int64_t{56};
+        if(slot == Slot::DQ)
+        {
+            ring56.metadata["block_m"] = int64_t{64};
+            ring56.metadata["block_n"] = int64_t{32};
+            ring56.metadata["block_threads"] = int64_t{128};
+        }
+        const auto& pack = splitSymbols(slot);
+        const GraphFixture positive(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(pack, positive.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_FALSE(matchesKernel(pack, positive.context(), deleted1, *bound));
+        EXPECT_FALSE(matchesKernel(pack, positive.context(), deleted4, *bound));
+        EXPECT_TRUE(matchesKernel(pack, positive.context(), ring56, *bound));
+    }
+
+    const auto& pack = splitSymbols(Slot::DKDV);
+    auto rowSpec = plainRow(128);
+    rowSpec.dtype = "bf16";
+    rowSpec.causal = 1;
+    rowSpec.blockQ = 32;
+    auto row = makeRow(Slot::DKDV, rowSpec);
+    for(const auto& [length, heads] : std::array<std::pair<int64_t, int64_t>, 4>{
+            {{2048, 32}, {2113, 28}, {2593, 36}, {3329, 32}}})
+    {
+        auto crossover = spec;
+        crossover.seqQ = crossover.seqKv = length;
+        crossover.heads = heads;
+        crossover.kvHeads = 4;
+        const GraphFixture fixture(buildSdpaBwdGraph(crossover), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        for(const int64_t policy : {2, 6, 7, 14, 56})
+        {
+            SCOPED_TRACE(length);
+            SCOPED_TRACE(policy);
+            row.metadata["gfx1250_long_causal_bshd"] = policy;
+            const bool eligible
+                = policy == 2 || (policy == 6 && length != 3329) || (policy == 7 && length == 2048);
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), row, *bound), eligible);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, WideD256SchedulesRequireTheMeasuredPackedContract)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto spec = dimsSpec(1, 64, 32768, 32768, 256);
+    spec.dtype = DataType::BFLOAT16;
+    spec = spec.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.causalMask = true;
+        graph.attributes.attnScaleValue = 0.0625F;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                const auto width = tensor.dims[3];
+                tensor.strides = {heads * seq * width, width, heads * width, 1};
+            }
+        }
+    });
+    auto rowSpec = plainRow(256);
+    rowSpec.dtype = "bf16";
+    rowSpec.causal = 1;
+    auto row = makeRow(Slot::DQ, rowSpec);
+    row.metadata["gfx1250_long_causal_bshd"] = int64_t{16};
+    row.metadata["block_m"] = int64_t{32};
+    row.metadata["block_n"] = int64_t{16};
+    row.metadata["block_threads"] = int64_t{128};
+    const auto& pack = splitSymbols(Slot::DQ);
+    const auto matches = [&](const auto& graphSpec) {
+        const GraphFixture fixture(buildSdpaBwdGraph(graphSpec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        return bound && matchesKernel(pack, fixture.context(), row, *bound);
+    };
+    EXPECT_TRUE(matches(spec));
+    auto shorter = spec;
+    shorter.seqQ = shorter.seqKv = 32704;
+    EXPECT_TRUE(matches(shorter));
+    auto grouped = spec;
+    grouped.heads = 32;
+    grouped.kvHeads = 2;
+    EXPECT_TRUE(matches(grouped));
+    grouped.seqQ = grouped.seqKv = 8192;
+    EXPECT_TRUE(matches(grouped));
+    grouped.seqQ = grouped.seqKv = 4096;
+    EXPECT_FALSE(matches(grouped));
+    grouped.seqKv = 32768;
+    EXPECT_TRUE(matches(grouped));
+    grouped.seqQ = 4097;
+    grouped.seqKv = 16385;
+    EXPECT_TRUE(matches(grouped));
+    auto secondRectangle = grouped;
+    secondRectangle.heads = 24;
+    secondRectangle.seqQ = 6144;
+    secondRectangle.seqKv = 24576;
+    EXPECT_TRUE(matches(secondRectangle));
+    secondRectangle.heads = 32;
+    EXPECT_TRUE(matches(secondRectangle));
+    grouped.seqQ = grouped.seqKv = 8192;
+    EXPECT_FALSE(matches(grouped.withEdit(
+        [](SdpaBwdGraph& graph) { graph.attributes.causalMaskBottomRight = true; })));
+    grouped.seqQ = 1024;
+    grouped.seqKv = 131072;
+    EXPECT_TRUE(matches(grouped));
+    auto bottomRight = grouped.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    });
+    EXPECT_TRUE(matches(bottomRight));
+    bottomRight.seqQ = 1025;
+    EXPECT_TRUE(matches(bottomRight));
+    EXPECT_TRUE(matches(spec.withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = denseStrides(dq.dims);
+    })));
+    row.metadata["block_n"] = int64_t{32};
+    EXPECT_FALSE(matches(spec));
+
+    row.metadata["gfx1250_long_causal_bshd"] = int64_t{26};
+    row.metadata["block_m"] = int64_t{64};
+    row.metadata["block_n"] = int64_t{16};
+    row.metadata["block_threads"] = int64_t{512};
+    grouped.seqQ = grouped.seqKv = 4096;
+    EXPECT_TRUE(matches(grouped));
+    grouped.seqQ = grouped.seqKv = 8192;
+    EXPECT_FALSE(matches(grouped));
+    EXPECT_FALSE(matches(bottomRight));
+
+    rowSpec.blockQ = 16;
+    rowSpec.blockKv = 64;
+    rowSpec.blockThreads = 512;
+    auto producer = makeRow(Slot::DKDV, rowSpec);
+    producer.metadata["gfx1250_long_causal_bshd"] = int64_t{27};
+    const auto& producerPack = splitSymbols(Slot::DKDV);
+    const auto matchesProducer = [&](const auto& graphSpec) {
+        const GraphFixture fixture(buildSdpaBwdGraph(graphSpec), arch);
+        const auto bound = matchesGraph(producerPack, fixture.context());
+        return bound && matchesKernel(producerPack, fixture.context(), producer, *bound);
+    };
+    auto mha = spec;
+    mha.seqQ = mha.seqKv = 2048;
+    EXPECT_TRUE(matchesProducer(mha));
+    EXPECT_FALSE(matchesProducer(spec));
+    EXPECT_FALSE(matchesProducer(grouped));
+    grouped.seqQ = grouped.seqKv = 16384;
+    EXPECT_TRUE(matchesProducer(grouped));
+    producer.metadata["block_kv"] = int64_t{16};
+    EXPECT_FALSE(matchesProducer(grouped));
+
+    producer.metadata["block_q"] = int64_t{32};
+    producer.metadata["block_threads"] = int64_t{128};
+    producer.metadata["gfx1250_long_causal_bshd"] = int64_t{19};
+    EXPECT_FALSE(matchesProducer(bottomRight));
+    bottomRight.seqQ = 1024;
+    EXPECT_FALSE(matchesProducer(bottomRight));
+    producer.metadata["gfx1250_long_causal_bshd"] = int64_t{8};
+    EXPECT_TRUE(matchesProducer(bottomRight));
+
+    auto explicitGqa = grouped;
+    explicitGqa.batch = 4;
+    explicitGqa.heads = 20;
+    explicitGqa.kvHeads = 4;
+    explicitGqa.seqQ = explicitGqa.seqKv = 1025;
+    explicitGqa = explicitGqa.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.causalMask = false;
+        graph.attributes.rightBound = 0;
+    });
+    EXPECT_TRUE(matchesProducer(explicitGqa));
+    EXPECT_TRUE(matchesProducer(
+        explicitGqa.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound = 512; })));
+    EXPECT_TRUE(matchesProducer(explicitGqa.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    })));
+    EXPECT_TRUE(matchesProducer(explicitGqa.withEdit([](SdpaBwdGraph& graph) {
+        auto& dk = graph.tensor("dk");
+        dk.strides = denseStrides(dk.dims);
+    })));
+    auto explicitRectangle = explicitGqa;
+    explicitRectangle.seqKv = 2048;
+    EXPECT_TRUE(matchesProducer(explicitRectangle));
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, FloatWmmaRejectsUnqualifiedShapesAndStatsLayout)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    for(const int64_t width : {32, 64, 128})
+    {
+        auto spec = dimsSpec(64, width == 128 ? 8 : 16, 512, 512, width);
+        spec.dtype = DataType::FLOAT;
+        spec = spec.withEdit([](SdpaBwdGraph& graph) {
+            for(auto& tensor : graph.tensors)
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2], d = tensor.dims[3];
+                tensor.strides = tensor.name == "stats"
+                                     ? denseStrides(tensor.dims)
+                                     : decltype(tensor.strides){h * s * d, d, h * d, 1};
+            }
+        });
+        auto rowSpec = plainRow(width);
+        rowSpec.dtype = "fp32";
+        std::vector<DescriptorSet> sets(1);
+        auto& set = sets.front();
+        set.engine.name = "hipkernel:flydsl_sdpa_bwd_split";
+        const GraphFixture qualified(buildSdpaBwdGraph(spec), arch);
+        const auto prefers
+            = [&] { return shouldPreferQualifiedGfx1250SplitBackward(qualified.context(), sets); };
+        EXPECT_FALSE(prefers());
+        for(const auto slot : {Slot::DKDV, Slot::DQ})
+        {
+            auto row = makeRow(slot, rowSpec);
+            row.metadata["gfx1250_long_causal_bshd"]
+                = int64_t{width == 32 ? 1002 : (width == 128 ? 1001 : 1000)};
+            row.metadata["block_threads"] = int64_t{64};
+            if(slot == Slot::DKDV)
+            {
+                row.metadata["block_q"] = int64_t{32};
+                row.metadata["block_kv"] = int64_t{32};
+            }
+            else
+            {
+                row.metadata["block_m"] = int64_t{32};
+                row.metadata["block_n"] = int64_t{width == 128 ? 16 : 32};
+            }
+            const auto& pack = splitSymbols(slot);
+            const auto matches = [&](const auto& graphSpec) {
+                const GraphFixture fixture(buildSdpaBwdGraph(graphSpec), arch);
+                const auto bound = matchesGraph(pack, fixture.context());
+                return bound && matchesKernel(pack, fixture.context(), row, *bound);
+            };
+            EXPECT_TRUE(matches(spec));
+            auto shorter = spec;
+            shorter.seqQ = shorter.seqKv = 480;
+            EXPECT_FALSE(matches(shorter));
+            EXPECT_FALSE(matches(spec.withEdit(
+                [](SdpaBwdGraph& graph) { graph.tensor("stats").strides = {8192, 1, 16, 1}; })));
+            auto& installedSlot = set.slots.emplace_back();
+            installedSlot.name = slot == Slot::DKDV ? "dkdv" : "dq";
+            auto& installed = installedSlot.packs.emplace_back();
+            installed.arch = {"gfx1250"};
+            installed.kernels.emplace_back().metadata = row.metadata;
+            EXPECT_EQ(prefers(), slot == Slot::DQ && width != 128);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, LengthMaskedScheduleKeepsOtherLayoutsOnIncumbent)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(4, 8, 128, 217, 128);
+    dims.kvHeads = 1;
+    const auto spec = withCausal(dims).withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                tensor.strides = {heads * seq * 128, 128, heads * 128, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+        addSeqLens(graph);
+    });
+    const auto nonPacked = spec.withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = denseStrides(dq.dims);
+    });
+    auto unmeasured = spec;
+    unmeasured.seqKv = 218;
+    const std::array<const SdpaBwdSpec*, 3> cases{&spec, &nonPacked, &unmeasured};
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto row = causalRow(128);
+        row.blockThreads = slot == Slot::DKDV ? 128 : 256;
+        row.blockQ = 64;
+        row.blockKv = 32;
+        const auto generic = makeRow(slot, row);
+        auto tuned = generic;
+        tuned.metadata["gfx1250_long_causal_bshd"] = int64_t{5001};
+        const auto& pack = splitSymbols(slot);
+        for(const auto* candidate : cases)
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*candidate), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), tuned, *bound), candidate == &spec);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D64MqaC4RequiresQualifiedPaddedLayout)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(4, 8, 1023, 1024, 64);
+    dims.dtype = DataType::BFLOAT16;
+    dims.kvHeads = 1;
+    const auto dense = dims.withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 64, 64, h * 64, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.125F;
+    });
+    for(const bool causal : {false, true})
+    {
+        const auto spec = causal ? withCausal(dense) : dense;
+        const auto padded = withPaddedVarlen(spec);
+        auto otherBatch = padded;
+        otherBatch.batch = 1;
+        auto oddKv = otherBatch;
+        oddKv.seqQ = 1024;
+        oddKv.seqKv = 1023;
+        const auto nonPacked = padded.withEdit([](SdpaBwdGraph& graph) {
+            auto& dq = graph.tensor("dq");
+            dq.strides = denseStrides(dq.dims);
+        });
+        auto row = causal ? causalRow(64) : plainRow(64);
+        row.dtype = "bf16";
+        row.blockThreads = 128;
+        row.blockQ = row.blockKv = 32;
+        row.grid = GRID_DKDV_BLOCKS_FIRST;
+        const auto generic = makeRow(Slot::DKDV, row);
+        auto split = generic;
+        split.metadata["gfx1250_long_causal_bshd"] = int64_t{causal ? 41 : 40};
+        auto split2 = split;
+        split2.metadata["gfx1250_long_causal_bshd"] = int64_t{causal ? 45 : 44};
+        auto split8 = split;
+        split8.metadata["gfx1250_long_causal_bshd"] = int64_t{causal ? 43 : 42};
+        auto wrongGrid = split;
+        wrongGrid.metadata["grid"] = std::string(GRID_DKDV_HEADS_FIRST);
+        const auto& pack = splitSymbols(Slot::DKDV);
+        const std::array<const SdpaBwdSpec*, 5> cases{
+            &padded, &spec, &nonPacked, &otherBatch, &oddKv};
+        for(const auto* candidate : cases)
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*candidate), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+            const bool singleBatch = candidate == (causal ? &oddKv : &otherBatch);
+            const bool splitFits = candidate == &padded || singleBatch;
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), split, *bound), splitFits);
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), split2, *bound), splitFits);
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), split8, *bound), singleBatch);
+            EXPECT_FALSE(matchesKernel(pack, fixture.context(), wrongGrid, *bound));
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, HalfD256MqaKeepsOtherGeometryOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(1, 8, 1023, 1024, 256);
+    dims.kvHeads = 1;
+    const auto padded = withPaddedVarlen(withCausal(dims)).withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.dims.size() == 4 && tensor.dims[3] == 256)
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 256, 256, h * 256, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.0625F;
+    });
+    auto neighbor = padded;
+    neighbor.kvHeads = 2;
+    auto row = causalRow(256);
+    row.blockQ = 16;
+    row.blockKv = 32;
+    row.grid = GRID_DKDV_BLOCKS_FIRST;
+    const auto generic = makeRow(Slot::DKDV, row);
+    const auto& pack = splitSymbols(Slot::DKDV);
+    for(const auto* spec : std::array<const SdpaBwdSpec*, 2>{&padded, &neighbor})
+    {
+        const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+        for(int64_t policy : {47, 48, 49})
+        {
+            auto candidate = generic;
+            candidate.metadata["gfx1250_long_causal_bshd"] = policy;
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), candidate, *bound), spec == &padded);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, HalfTransposeRequiresDenseAlignedBshd)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(1, 32, 2048, 2048, 128);
+    dims.kvHeads = 8;
+    const auto packed = withCausal(dims).withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 128, 128, h * 128, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+        graph.attributes.leftBound = 4096;
+    });
+    const auto transposedDq = packed.withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = denseStrides(dq.dims);
+    });
+    const auto padded = packed.withEdit([](SdpaBwdGraph& graph) { addSeqLens(graph); });
+    auto rectangle = packed;
+    rectangle.seqKv = 4096;
+    auto dense = packed.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound.reset(); });
+    auto longGrouped = dense;
+    longGrouped.seqQ = longGrouped.seqKv = 4096;
+    auto longWindowed = packed;
+    longWindowed.seqQ = longWindowed.seqKv = 4096;
+    auto mha = dense;
+    mha.kvHeads = mha.heads;
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto row = causalRow(128);
+        row.blockThreads = 256;
+        row.blockQ = 32;
+        row.blockKv = 64;
+        const auto generic = makeRow(slot, row);
+        auto tuned = generic;
+        tuned.metadata["gfx1250_long_causal_bshd"] = int64_t{20};
+        if(slot == Slot::DQ)
+        {
+            tuned.metadata["block_m"] = int64_t{64};
+            tuned.metadata["block_n"] = int64_t{32};
+        }
+        auto lowVgpr = tuned;
+        lowVgpr.metadata["gfx1250_long_causal_bshd"] = int64_t{29};
+        auto ring = tuned;
+        ring.metadata["gfx1250_long_causal_bshd"] = int64_t{58};
+        auto lowVgprRing = tuned;
+        lowVgprRing.metadata["gfx1250_long_causal_bshd"] = int64_t{59};
+        const auto& pack = splitSymbols(slot);
+        for(const auto* spec :
+            std::array<const SdpaBwdSpec*, 4>{&packed, &transposedDq, &padded, &rectangle})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), tuned, *bound), spec != &padded);
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), ring, *bound),
+                      slot == Slot::DKDV && spec != &padded);
+            EXPECT_FALSE(matchesKernel(pack, fixture.context(), lowVgprRing, *bound));
+        }
+        for(const auto* spec :
+            std::array<const SdpaBwdSpec*, 4>{&dense, &longGrouped, &longWindowed, &mha})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), tuned, *bound));
+            EXPECT_FALSE(matchesKernel(pack, fixture.context(), lowVgpr, *bound));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), ring, *bound),
+                      slot == Slot::DKDV && (spec == &dense || spec == &longWindowed));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), lowVgprRing, *bound),
+                      slot == Slot::DKDV && (spec == &longGrouped || spec == &mha));
+        }
+        const auto bhsdLong = longGrouped.withEdit([](SdpaBwdGraph& graph) {
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor.name != "stats")
+                {
+                    tensor.strides = denseStrides(tensor.dims);
+                }
+            }
+        });
+        const GraphFixture bhsdFixture(buildSdpaBwdGraph(bhsdLong), arch);
+        const auto bhsdBound = matchesGraph(pack, bhsdFixture.context());
+        ASSERT_TRUE(bhsdBound);
+        EXPECT_FALSE(matchesKernel(pack, bhsdFixture.context(), ring, *bhsdBound));
+        EXPECT_EQ(matchesKernel(pack, bhsdFixture.context(), lowVgprRing, *bhsdBound),
+                  slot == Slot::DKDV);
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, PinnedD256ProducerPreservesShortIncumbent)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto graph = [&](int64_t length) {
+        auto dims = dimsSpec(1, 16, length, length, 256);
+        dims.dtype = DataType::BFLOAT16;
+        dims.kvHeads = 2;
+        return withCausal(dims).withEdit([](SdpaBwdGraph& g) {
+            g.attributes.attnScaleValue = 0.0625F;
+            for(auto& tensor : g.tensors)
+            {
+                if(tensor.name != "stats")
+                {
+                    const auto h = tensor.dims[1], s = tensor.dims[2];
+                    tensor.strides = {h * s * 256, 256, h * 256, 1};
+                }
+            }
+        });
+    };
+    auto spec = causalRow(256);
+    spec.dtype = "bf16";
+    spec.blockThreads = 128;
+    spec.blockQ = 32;
+    spec.blockKv = 16;
+    auto tuned = makeRow(Slot::DKDV, spec);
+    auto incumbent = tuned;
+    tuned.metadata["gfx1250_long_causal_bshd"] = int64_t{36};
+    incumbent.metadata["gfx1250_long_causal_bshd"] = int64_t{8};
+    const auto& pack = splitSymbols(Slot::DKDV);
+    for(const int64_t length : {2048, 4096, 8192, 16384})
+    {
+        SCOPED_TRACE(length);
+        const GraphFixture fixture(buildSdpaBwdGraph(graph(length)), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), incumbent, *bound));
+        EXPECT_EQ(matchesKernel(pack, fixture.context(), tuned, *bound), length >= 8192);
+    }
+    auto bhsd = dimsSpec(1, 16, 8193, 8193, 256);
+    bhsd.dtype = DataType::BFLOAT16;
+    bhsd.kvHeads = 2;
+    const GraphFixture bhsdLong(buildSdpaBwdGraph(withCausal(bhsd)), arch);
+    const auto bhsdLongBound = matchesGraph(pack, bhsdLong.context());
+    ASSERT_TRUE(bhsdLongBound);
+    EXPECT_TRUE(matchesKernel(pack, bhsdLong.context(), tuned, *bhsdLongBound));
+    bhsd.seqQ = bhsd.seqKv = 4096;
+    const GraphFixture bhsdShort(buildSdpaBwdGraph(withCausal(bhsd)), arch);
+    const auto bhsdShortBound = matchesGraph(pack, bhsdShort.context());
+    ASSERT_TRUE(bhsdShortBound);
+    EXPECT_FALSE(matchesKernel(pack, bhsdShort.context(), tuned, *bhsdShortBound));
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, HalfPlainTransposeRequiresPackedHeadMajorOperands)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packed = dimsSpec(4, 48, 1024, 1024, 128).withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.attnScaleValue = 1.3F;
+    });
+    const auto mixedPitch = packed.withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = {48 * 1024 * 128, 128, 48 * 128, 1};
+    });
+    auto neighbor = packed;
+    neighbor.seqQ = neighbor.seqKv = 2048;
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto row = plainRow(128);
+        row.blockThreads = 256;
+        row.blockQ = 32;
+        row.blockKv = 64;
+        auto tuned = makeRow(slot, row);
+        tuned.metadata["gfx1250_long_causal_bshd"] = int64_t{20};
+        if(slot == Slot::DQ)
+        {
+            tuned.metadata["block_m"] = int64_t{64};
+            tuned.metadata["block_n"] = int64_t{32};
+        }
+        const auto& pack = splitSymbols(slot);
+        for(const auto* spec : std::array<const SdpaBwdSpec*, 3>{&packed, &mixedPitch, &neighbor})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), tuned, *bound));
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D64DqTdmRequiresPackedDenseLayout)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(2, 32, 512, 512, 64);
+    dims.dtype = DataType::BFLOAT16;
+    dims.kvHeads = 4;
+    const auto packed = withCausal(dims).withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 64, 64, h * 64, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.125F;
+    });
+    auto mha = packed;
+    mha.kvHeads = mha.heads;
+    auto unmeasuredGqa = packed;
+    unmeasuredGqa.kvHeads = 16;
+    const auto transposedDv = packed.withEdit([](SdpaBwdGraph& graph) {
+        auto& dv = graph.tensor("dv");
+        dv.strides = denseStrides(dv.dims);
+    });
+    const auto windowed
+        = packed.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound = 128; });
+    auto row = causalRow(64);
+    row.dtype = "bf16";
+    row.blockThreads = 128;
+    const auto generic = makeRow(Slot::DQ, row);
+    auto tdm = generic;
+    tdm.metadata["block_m"] = int64_t{64};
+    tdm.metadata["block_n"] = int64_t{32};
+    tdm.metadata["gfx1250_long_causal_bshd"] = int64_t{21};
+    auto shortProducer = makeRow(Slot::DKDV, row);
+    shortProducer.metadata["block_q"] = int64_t{64};
+    shortProducer.metadata["block_kv"] = int64_t{32};
+    shortProducer.metadata["block_threads"] = int64_t{64};
+    shortProducer.metadata["gfx1250_long_causal_bshd"] = int64_t{22};
+    auto longProducer = makeRow(Slot::DKDV, row);
+    longProducer.metadata["block_q"] = int64_t{32};
+    longProducer.metadata["block_kv"] = int64_t{64};
+    longProducer.metadata["gfx1250_long_causal_bshd"] = int64_t{23};
+    const auto& pack = splitSymbols(Slot::DQ);
+    const auto& producerPack = splitSymbols(Slot::DKDV);
+    for(const auto* spec :
+        std::array<const SdpaBwdSpec*, 5>{&packed, &mha, &unmeasuredGqa, &transposedDv, &windowed})
+    {
+        const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), tdm, *bound));
+        const auto producerBound = matchesGraph(producerPack, fixture.context());
+        ASSERT_TRUE(producerBound);
+        EXPECT_EQ(matchesKernel(producerPack, fixture.context(), shortProducer, *producerBound),
+                  spec != &mha && spec != &unmeasuredGqa);
+        EXPECT_FALSE(matchesKernel(producerPack, fixture.context(), longProducer, *producerBound));
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D64RecoveryKeepsUnmeasuredShapesOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packed = [](SdpaBwdGraph& graph) {
+        graph.attributes.attnScaleValue = 0.125F;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 64, 64, h * 64, 1};
+            }
+        }
+    };
+    const auto rectangle = dimsSpec(2, 10, 1024, 77, 64).withEdit(packed);
+    const auto unmeasured = dimsSpec(2, 10, 1024, 79, 64).withEdit(packed);
+    auto gqa = dimsSpec(1, 64, 512, 512, 64);
+    gqa.kvHeads = 8;
+    const auto window = withCausal(gqa).withEdit(packed).withEdit(
+        [](SdpaBwdGraph& graph) { graph.attributes.leftBound = 256; });
+    const auto wider
+        = window.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound = 257; });
+    auto bf16 = dimsSpec(8, 16, 2048, 2048, 64);
+    bf16.dtype = DataType::BFLOAT16;
+    bf16.kvHeads = 2;
+    const auto plain = bf16.withEdit(packed);
+    const auto strided = plain.withEdit([](SdpaBwdGraph& graph) {
+        auto& dk = graph.tensor("dk");
+        dk.strides = denseStrides(dk.dims);
+    });
+    for(const auto* spec : std::array<const SdpaBwdSpec*, 6>{
+            &rectangle, &unmeasured, &window, &wider, &plain, &strided})
+    {
+        SCOPED_TRACE(spec == &rectangle    ? "rectangular"
+                     : spec == &unmeasured ? "unmeasured tail"
+                     : spec == &window     ? "windowed"
+                     : spec == &wider      ? "unmeasured window"
+                     : spec == &plain      ? "BF16 packed"
+                                           : "BF16 strided gradient");
+        const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+        const bool isBf16 = spec == &plain || spec == &strided;
+        for(const auto slot : {Slot::DKDV, Slot::DQ})
+        {
+            const auto& pack = splitSymbols(slot);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            auto row = spec == &window || spec == &wider ? causalRow(64) : plainRow(64);
+            row.dtype = isBf16 ? "bf16" : "f16";
+            row.blockThreads = slot == Slot::DKDV && !isBf16 ? 256 : 128;
+            row.blockQ = 32;
+            row.blockKv = 64;
+            auto kernel = makeRow(slot, row);
+            kernel.source.kind = KernelSourceKind::KPACK;
+            kernel.source.symbol = slot == Slot::DKDV ? "fmha_bwd_dkdv_gfx1250_kernel_0"
+                                                      : "fmha_bwd_dq_gfx1250_kernel_0";
+            if(slot == Slot::DQ)
+            {
+                kernel.metadata["block_m"] = int64_t{64};
+                kernel.metadata["block_n"] = int64_t{32};
+            }
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), kernel, *bound));
+            if(isBf16 && slot == Slot::DQ)
+            {
+                kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{33};
+                EXPECT_FALSE(matchesKernel(pack, fixture.context(), kernel, *bound));
+                kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{21};
+                EXPECT_TRUE(matchesKernel(pack, fixture.context(), kernel, *bound));
+            }
+            else
+            {
+                kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{isBf16 ? 32 : 31};
+                EXPECT_TRUE(matchesKernel(pack, fixture.context(), kernel, *bound));
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D32PairedTdmKeepsOtherRectanglesAndLayoutsOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    for(const bool bf16 : {true, false})
+    {
+        auto dims = dimsSpec(4, 6, 512, 256, 32);
+        dims.dtype = bf16 ? DataType::BFLOAT16 : DataType::HALF;
+        const auto packLayout = [](SdpaBwdGraph& graph) {
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor.name != "stats")
+                {
+                    const auto h = tensor.dims[1], s = tensor.dims[2];
+                    tensor.strides = {h * s * 32, 32, h * 32, 1};
+                }
+            }
+            graph.attributes.attnScaleValue = 0.17677669529663687F;
+        };
+        const auto packed = (bf16 ? dims : withCausal(dims)).withEdit(packLayout);
+        dims.seqKv = 288;
+        const auto unmeasured = (bf16 ? dims : withCausal(dims)).withEdit(packLayout);
+        const auto strided = packed.withEdit([](SdpaBwdGraph& graph) {
+            auto& dv = graph.tensor("dv");
+            dv.strides = denseStrides(dv.dims);
+        });
+        auto row = bf16 ? plainRow(32) : causalRow(32);
+        row.dtype = bf16 ? "bf16" : "f16";
+        row.blockThreads = 128;
+        row.blockQ = 32;
+        row.blockKv = 64;
+        auto kernel = makeRow(Slot::DKDV, row);
+        const auto& pack = splitSymbols(Slot::DKDV);
+        for(const auto* spec : std::array<const SdpaBwdSpec*, 3>{&packed, &unmeasured, &strided})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{0};
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), kernel, *bound));
+            kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{34};
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), kernel, *bound), spec == &packed);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, Bf16PlainTransposeKeepsUnqualifiedLayoutsOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    for(auto dims : {dimsSpec(8, 32, 8192, 8192, 64),
+                     dimsSpec(16, 16, 512, 4097, 128),
+                     dimsSpec(5, 6, 1024, 1023, 128)})
+    {
+        const auto width = dims.headDimQk;
+        dims.dtype = DataType::BFLOAT16;
+        const auto packLayout = [width](SdpaBwdGraph& graph) {
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor.name != "stats")
+                {
+                    const auto h = tensor.dims[1], s = tensor.dims[2];
+                    tensor.strides = {h * s * width, width, h * width, 1};
+                }
+            }
+            graph.attributes.attnScaleValue = width == 64 ? 0.125F : 0.08838834764831843F;
+        };
+        const auto packed = dims.withEdit(packLayout);
+        const auto strided = packed.withEdit([](SdpaBwdGraph& graph) {
+            auto& dv = graph.tensor("dv");
+            dv.strides = denseStrides(dv.dims);
+        });
+        ++dims.seqKv;
+        const auto neighbor = dims.withEdit(packLayout);
+        for(const auto slot : {Slot::DKDV, Slot::DQ})
+        {
+            auto row = plainRow(width);
+            row.dtype = "bf16";
+            row.blockQ = 32;
+            row.blockKv = 64;
+            row.blockThreads = slot == Slot::DKDV && width == 64 ? 128 : 256;
+            auto kernel = makeRow(slot, row);
+            if(slot == Slot::DQ)
+            {
+                kernel.metadata["block_m"] = int64_t{width == 64 ? 128 : 64};
+                kernel.metadata["block_n"] = int64_t{32};
+            }
+            const auto& pack = splitSymbols(slot);
+            for(const auto* spec : std::array<const SdpaBwdSpec*, 3>{&packed, &strided, &neighbor})
+            {
+                const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+                const auto bound = matchesGraph(pack, fixture.context());
+                ASSERT_TRUE(bound);
+                kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{0};
+                EXPECT_TRUE(matchesKernel(pack, fixture.context(), kernel, *bound));
+                kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{35};
+                EXPECT_EQ(matchesKernel(pack, fixture.context(), kernel, *bound),
+                          spec == &packed || (slot == Slot::DKDV && width == 128));
+            }
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, ExpandedD128LongSquareKeepsNonpackedGraphsOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packLayout = [](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 128, 128, h * 128, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+    };
+    auto mha = dimsSpec(1, 10, 24577, 24577, 128);
+    mha.dtype = DataType::BFLOAT16;
+    auto gqa = dimsSpec(2, 16, 8193, 8193, 128);
+    gqa.dtype = DataType::BFLOAT16;
+    gqa.kvHeads = 2;
+    const auto matched = [&](const SdpaBwdSpec& spec, Slot slot, const KernelDefinition& kernel) {
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+        const auto& symbols = splitSymbols(slot);
+        const auto bound = matchesGraph(symbols, fixture.context());
+        return bound && matchesKernel(symbols, fixture.context(), kernel, *bound);
+    };
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto row = plainRow(128);
+        row.dtype = "bf16";
+        row.blockQ = 32;
+        row.blockKv = 64;
+        row.blockThreads = slot == Slot::DQ ? 128 : 256;
+        auto plain = makeRow(slot, row);
+        plain.metadata["gfx1250_long_causal_bshd"] = int64_t{slot == Slot::DQ ? 62 : 35};
+        plain.metadata["block_m"] = int64_t{64};
+        plain.metadata["block_n"] = int64_t{32};
+        if(slot == Slot::DQ)
+        {
+            auto halfMha = mha;
+            halfMha.dtype = DataType::HALF;
+            auto halfRow = row;
+            halfRow.dtype = "f16";
+            halfRow.blockThreads = 256;
+            halfRow.padded = 1;
+            auto halfDq = makeRow(slot, halfRow);
+            halfDq.metadata["gfx1250_long_causal_bshd"] = int64_t{61};
+            halfDq.metadata["block_m"] = int64_t{64};
+            halfDq.metadata["block_n"] = int64_t{32};
+            halfDq.metadata["floor"] = std::string("g1");
+            EXPECT_FALSE(matched(halfMha.withEdit(packLayout), slot, halfDq));
+        }
+        EXPECT_TRUE(matched(mha.withEdit(packLayout), slot, plain));
+        EXPECT_TRUE(matched(mha, slot, plain));
+        auto shortMha = mha;
+        shortMha.seqQ = shortMha.seqKv = 8191;
+        EXPECT_TRUE(matched(shortMha.withEdit(packLayout), slot, plain));
+
+        row.blockThreads = 256;
+        row.causal = 1;
+        auto causal = makeRow(slot, row);
+        causal.metadata["gfx1250_long_causal_bshd"] = int64_t{1};
+        const auto explicitMask = gqa.withEdit(packLayout).withEdit([](SdpaBwdGraph& graph) {
+            graph.attributes.rightBound = 0;
+        });
+        EXPECT_FALSE(matched(explicitMask, slot, causal));
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D128PlainRecoveryKeepsUnqualifiedSequenceOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(2, 64, 8192, 8192, 128);
+    dims.dtype = DataType::BFLOAT16;
+    dims.kvHeads = 8;
+    const auto packed = dims.withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 128, 128, h * 128, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+    });
+    auto longer = packed;
+    longer.seqQ = longer.seqKv = 12288;
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto row = plainRow(128);
+        row.dtype = "bf16";
+        row.blockThreads = slot == Slot::DKDV ? 256 : 128;
+        row.blockQ = 32;
+        row.blockKv = 64;
+        const auto generic = makeRow(slot, row);
+        auto candidate = generic;
+        candidate.metadata["block_m"] = int64_t{64};
+        candidate.metadata["block_n"] = int64_t{32};
+        candidate.metadata["gfx1250_long_causal_bshd"] = int64_t{slot == Slot::DKDV ? 17 : 24};
+        const auto& pack = splitSymbols(slot);
+        for(const auto* spec : std::array<const SdpaBwdSpec*, 2>{&packed, &longer})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound);
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), candidate, *bound),
+                      slot == Slot::DKDV && spec == &packed);
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D128ShortGqaProducersRequireQualifiedGeometry)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto dims = dimsSpec(1, 64, 512, 512, 128);
+    dims.dtype = DataType::BFLOAT16;
+    dims.kvHeads = 4;
+    const auto packed = withCausal(dims).withEdit([](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 128, 128, h * 128, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+    });
+    const auto windowed
+        = packed.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound = 256; });
+    auto longer = packed;
+    longer.seqQ = longer.seqKv = 2048;
+    auto wider = packed;
+    wider.heads = 128;
+    wider.kvHeads = 8;
+    wider.seqQ = wider.seqKv = 1024;
+    auto ratio8 = packed;
+    ratio8.kvHeads = 8;
+    auto longerRatio8 = ratio8;
+    longerRatio8.seqQ = longerRatio8.seqKv = 1024;
+    auto q64Shape = longerRatio8;
+    q64Shape.heads = 40;
+    auto shorterQ64 = q64Shape;
+    shorterQ64.seqQ = shorterQ64.seqKv = 512;
+    auto prefix = q64Shape;
+    prefix.heads = 32;
+    prefix.seqQ = 256;
+    prefix.seqKv = 4096;
+    const auto shiftedPrefix = prefix.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    });
+    const auto strided = packed.withEdit([](SdpaBwdGraph& graph) {
+        auto& dk = graph.tensor("dk");
+        dk.strides = denseStrides(dk.dims);
+    });
+    auto row = causalRow(128);
+    row.dtype = "bf16";
+    row.blockThreads = 128;
+    row.blockQ = 32;
+    row.blockKv = 32;
+    const auto generic = makeRow(Slot::DKDV, row);
+    auto headPacked = generic;
+    headPacked.metadata["gfx1250_long_causal_bshd"] = int64_t{37};
+    auto headPacked8 = generic;
+    headPacked8.metadata["gfx1250_long_causal_bshd"] = int64_t{38};
+    auto narrow = generic;
+    narrow.metadata["gfx1250_long_causal_bshd"] = int64_t{25};
+    auto q64 = generic;
+    q64.metadata["block_q"] = int64_t{64};
+    q64.metadata["grid"] = std::string(GRID_DKDV_BLOCKS_FIRST);
+    q64.metadata["gfx1250_long_causal_bshd"] = int64_t{39};
+    const auto& pack = splitSymbols(Slot::DKDV);
+    for(const auto* spec : std::array<const SdpaBwdSpec*, 11>{&packed,
+                                                              &wider,
+                                                              &windowed,
+                                                              &longer,
+                                                              &ratio8,
+                                                              &longerRatio8,
+                                                              &strided,
+                                                              &q64Shape,
+                                                              &shorterQ64,
+                                                              &prefix,
+                                                              &shiftedPrefix})
+    {
+        const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
+        EXPECT_FALSE(matchesKernel(pack, fixture.context(), narrow, *bound));
+        EXPECT_FALSE(matchesKernel(pack, fixture.context(), headPacked, *bound));
+        EXPECT_FALSE(matchesKernel(pack, fixture.context(), headPacked8, *bound));
+        EXPECT_EQ(matchesKernel(pack, fixture.context(), q64, *bound),
+                  spec == &q64Shape || spec == &prefix);
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel,
+     SplitQPolicy64MatchesLowCtaHighQWorkAndDeclinesHighCtaOrOversized)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const PackSymbols dkdvC2{"hipkernel:flydsl_sdpa_bwd_split",
+                             "hipkernel.flydsl_sdpa_bwd_split.graph_match",
+                             "",
+                             "hipkernel.flydsl_sdpa_bwd_split.dkdv.kernel_match",
+                             "",
+                             "hipkernel.flydsl_sdpa_bwd_split.dkdv_c2.dispatch",
+                             "",
+                             "",
+                             ""};
+    const auto makeSplitQRow = [](int64_t tile, bool causal) {
+        auto row = causal ? causalRow(tile) : plainRow(tile);
+        row.dtype = "bf16";
+        row.blockQ = 32;
+        row.blockKv = tile == 64 ? 32 : 64;
+        row.blockThreads = tile == 64 ? 128 : 256;
+        row.grid = GRID_DKDV_BLOCKS_FIRST;
+        auto kernel = makeRow(Slot::DKDV, row);
+        kernel.metadata["gfx1250_long_causal_bshd"] = int64_t{64};
+        return kernel;
+    };
+    const auto makeBf16
+        = [](int64_t b, int64_t hq, int64_t hkv, int64_t sq, int64_t sk, int64_t d, bool causal) {
+              auto spec = dimsSpec(b, hq, sq, sk, d);
+              spec.dtype = DataType::BFLOAT16;
+              spec.kvHeads = hkv;
+              return causal ? withCausal(spec) : spec;
+          };
+    const auto check = [&](const SdpaBwdSpec& spec, const KernelDefinition& kernel) {
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(dkdvC2, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return bound && matchesKernel(dkdvC2, fixture.context(), kernel, *bound);
+    };
+
+    // Positive D64 GQA/MQA cases (both plain and causal).
+    for(const bool causal : {false, true})
+    {
+        const auto row64 = makeSplitQRow(64, causal);
+        const auto mqaShort = makeBf16(1, 8, 1, 1024, 1024, 64, causal);
+        const auto mqaLong = makeBf16(4, 16, 1, 4096, 4096, 64, causal);
+        const auto gqaLong = makeBf16(2, 64, 4, 4096, 4096, 64, causal);
+        EXPECT_TRUE(check(mqaShort, row64));
+        EXPECT_TRUE(check(mqaLong, row64));
+        EXPECT_TRUE(check(gqaLong, row64));
+
+        // Workspace bytes for arbitrary B, Hkv, Skv, D with 4 splits.
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(gqaLong), arch);
+            const auto bound = matchesGraph(dkdvC2, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(dispatchHandler(dkdvC2).workspaceBytes(fixture.context(), *bound, row64),
+                      size_t{64} * 1024 * 1024);
+        }
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(mqaShort), arch);
+            const auto bound = matchesGraph(dkdvC2, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(dispatchHandler(dkdvC2).workspaceBytes(fixture.context(), *bound, row64),
+                      size_t{2} * 1024 * 1024);
+        }
+
+        // Negative D64 cases: high-CTA MHA, low Q-work, oversized workspace, wrong grid.
+        EXPECT_FALSE(check(makeBf16(4, 32, 32, 2048, 2048, 64, causal), row64));
+        EXPECT_FALSE(check(makeBf16(1, 4, 4, 512, 512, 64, causal), row64));
+        EXPECT_FALSE(check(makeBf16(2, 64, 4, 4096, 4097, 64, causal), row64));
+        auto wrongGrid = row64;
+        wrongGrid.metadata["grid"] = std::string(GRID_DKDV_HEADS_FIRST);
+        EXPECT_FALSE(check(mqaShort, wrongGrid));
+    }
+
+    // Positive D128 long-Q / short-KV plain + low-CTA causal GQA.
+    {
+        const auto row128Plain = makeSplitQRow(128, false);
+        const auto longQShortKv = makeBf16(1, 12, 12, 32760, 512, 128, false);
+        EXPECT_TRUE(check(longQShortKv, row128Plain));
+        const GraphFixture fixture(buildSdpaBwdGraph(longQShortKv), arch);
+        const auto bound = matchesGraph(dkdvC2, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(dispatchHandler(dkdvC2).workspaceBytes(fixture.context(), *bound, row128Plain),
+                  size_t{24} * 1024 * 1024);
+
+        // Negative D128 plain: saturated MHA (kvCtas == 256, Hq < 4*Hkv), oversized partials (> 64 MiB).
+        EXPECT_FALSE(check(makeBf16(1, 16, 16, 1024, 1024, 128, false), row128Plain));
+        EXPECT_FALSE(check(makeBf16(1, 32, 4, 8192, 8192, 128, false), row128Plain));
+    }
+    {
+        const auto row128Causal = makeSplitQRow(128, true);
+        EXPECT_TRUE(check(makeBf16(1, 32, 4, 1024, 1024, 128, true), row128Causal));
+        // High-CTA MHA causal and oversized GQA causal (> 64 MiB partials) are declined.
+        EXPECT_FALSE(check(makeBf16(2, 32, 32, 2048, 2048, 128, true), row128Causal));
+        EXPECT_FALSE(check(makeBf16(1, 32, 4, 8192, 8192, 128, true), row128Causal));
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, HalfD256PairedRelayKeepsUnqualifiedGraphsOnFallback)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packedBshd = [](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1], s = tensor.dims[2];
+                tensor.strides = {h * s * 256, 256, h * 256, 1};
+            }
+        }
+        graph.attributes.attnScaleValue = 0.0625F;
+    };
+    const auto plain = dimsSpec(4, 6, 1023, 1024, 256).withEdit(packedBshd);
+    const auto causal = withCausal(dimsSpec(5, 6, 1024, 1023, 256)).withEdit(packedBshd);
+    auto gqaDims = dimsSpec(1, 16, 2048, 2048, 256);
+    gqaDims.kvHeads = 8;
+    const auto gqa = withCausal(gqaDims).withEdit(
+        [](SdpaBwdGraph& graph) { graph.attributes.attnScaleValue = 0.125F; });
+    const auto shifted = causal.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+    });
+    const auto strided = plain.withEdit([](SdpaBwdGraph& graph) {
+        auto& dv = graph.tensor("dv");
+        dv.strides = denseStrides(dv.dims);
+    });
+    const auto unmeasured = withCausal(dimsSpec(5, 6, 1024, 1024, 256)).withEdit(packedBshd);
+    const auto& pack = splitSymbols(Slot::DKDV);
+    for(const auto* spec :
+        std::array<const SdpaBwdSpec*, 6>{&plain, &causal, &gqa, &shifted, &strided, &unmeasured})
+    {
+        const GraphFixture fixture(buildSdpaBwdGraph(*spec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        auto row = (spec == &plain || spec == &strided) ? plainRow(256) : causalRow(256);
+        row.blockQ = 32;
+        row.blockKv = 16;
+        row.blockThreads = 128;
+        const auto fallback = makeRow(Slot::DKDV, row);
+        auto relay = fallback;
+        relay.metadata["gfx1250_long_causal_bshd"] = int64_t{30};
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), fallback, *bound));
+        EXPECT_TRUE(matchesKernel(pack, fixture.context(), relay, *bound));
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, Q1DecodeRequiresPackedDenseContractAndMatchingObjects)
+{
+    const PackSymbols decode{"hipkernel:flydsl_sdpa_bwd_decode",
+                             "hipkernel.flydsl_sdpa_bwd_decode.graph_match",
+                             "",
+                             "hipkernel.flydsl_sdpa_bwd_decode.kernel_match",
+                             "hipkernel.flydsl_sdpa_bwd_decode.score",
+                             "hipkernel.flydsl_sdpa_bwd_decode.dispatch",
+                             "",
+                             "",
+                             ""};
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto spec = dimsSpec(1, 32, 1, 512, 128);
+    spec.kvHeads = 8;
+    spec.dtype = DataType::BFLOAT16;
+    spec = spec.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.attnScaleValue = 0.08838834764831843F;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
+                tensor.strides = {h * s * 128, 128, h * 128, 1};
+            }
+        }
+    });
+    const GraphFixture packed(buildSdpaBwdGraph(spec), arch);
+    const auto bound = matchesGraph(decode, packed.context());
+    ASSERT_TRUE(bound.has_value());
+    KernelDefinition row;
+    row.metadata = {{"heads_q", int64_t{32}},
+                    {"heads_kv", int64_t{8}},
+                    {"keys", int64_t{512}},
+                    {"width", int64_t{128}},
+                    {"tiles", int64_t{16}},
+                    {"producer_threads", int64_t{128}}};
+    EXPECT_TRUE(matchesKernel(decode, packed.context(), row, *bound));
+    EXPECT_EQ(dispatchHandler(decode).workspaceBytes(packed.context(), *bound, row),
+              32 * 16 * 128 * sizeof(float));
+    row.metadata["tiles"] = int64_t{48};
+    EXPECT_FALSE(matchesKernel(decode, packed.context(), row, *bound));
+    for(const auto& unsupported : {withCausal(spec), spec.withEdit([](SdpaBwdGraph& graph) {
+                                       auto& dk = graph.tensor("dk");
+                                       dk.strides = denseStrides(dk.dims);
+                                   })})
+    {
+        const GraphFixture fixture(buildSdpaBwdGraph(unsupported), arch);
+        EXPECT_FALSE(matchesGraph(decode, fixture.context()).has_value());
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, RelayKeepsUnqualifiedShapesOnIncumbent)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    const auto packed = [](int64_t heads, int64_t seq, int64_t batch = 1, int64_t kv = 0) {
+        auto spec = dimsSpec(batch, heads, seq, seq, 128);
+        spec.kvHeads = kv == 0 ? heads : kv;
+        spec.dtype = DataType::BFLOAT16;
+        return spec.withEdit([](SdpaBwdGraph& graph) {
+            graph.attributes.attnScaleValue = 0.08838834764831845F;
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor.name != "stats")
+                {
+                    const auto h = tensor.dims[1];
+                    const auto s = tensor.dims[2];
+                    const auto d = tensor.dims[3];
+                    tensor.strides = {h * s * d, d, h * d, 1};
+                }
+            }
+        });
+    };
+    const auto layoutMismatch = packed(40, 17160).withEdit([](SdpaBwdGraph& graph) {
+        auto& dq = graph.tensor("dq");
+        dq.strides = denseStrides(dq.dims);
+    });
+    auto grouped = packed(40, 17160);
+    grouped.kvHeads = 8;
+    auto row = plainRow(128);
+    row.dtype = "bf16";
+    row.blockQ = 32;
+    row.gqaPack = 0;
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        const auto incumbent = makeRow(slot, row);
+        auto causal = row;
+        causal.causal = 1;
+        const auto causalIncumbent = makeRow(slot, causal);
+        const auto& pack = splitSymbols(slot);
+        const auto check = [&](const SdpaBwdSpec& spec,
+                               bool expected,
+                               bool masked = false,
+                               bool expectsPaired = false,
+                               bool expectsProducerRing = false,
+                               bool expectsDqRing = false) {
+            SCOPED_TRACE(::testing::Message()
+                         << "B=" << spec.batch << " H=" << spec.heads << " Hkv=" << spec.kvHeads
+                         << " Sq=" << spec.seqQ << " Skv=" << spec.seqKv << " causal=" << masked);
+            const auto& base = masked ? causalIncumbent : incumbent;
+            auto relay = base;
+            relay.metadata["gfx1250_long_causal_bshd"] = masked ? int64_t{15} : int64_t{13};
+            const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+            const auto bound = matchesGraph(pack, fixture.context());
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), base, *bound));
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound), expected);
+            relay.metadata["gfx1250_long_causal_bshd"] = masked ? int64_t{18} : int64_t{17};
+            relay.metadata["block_kv"] = int64_t{64};
+            relay.metadata["block_threads"] = int64_t{256};
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound),
+                      slot == Slot::DKDV && expectsPaired);
+            relay.metadata["gfx1250_long_causal_bshd"] = int64_t{56};
+            if(slot == Slot::DQ)
+            {
+                relay.metadata["block_m"] = int64_t{64};
+                relay.metadata["block_n"] = int64_t{32};
+                relay.metadata["block_threads"] = int64_t{128};
+            }
+            EXPECT_EQ(matchesKernel(pack, fixture.context(), relay, *bound),
+                      slot == Slot::DKDV ? expectsProducerRing : expectsDqRing);
+        };
+        check(packed(32, 13376), true, false, false, true, true);
+        check(packed(32, 17556), true);
+        check(packed(40, 48360), true, false, true, false, true);
+        check(packed(40, 75600), true, false, true, false, true);
+        check(packed(9, 62208), true, false, false, true, true);
+        auto rectangle = packed(9, 62208);
+        rectangle.seqQ = 985;
+        check(rectangle, false, false, true, true, true);
+        rectangle.seqQ = 984;
+        check(rectangle, false, false, false, true, true);
+        rectangle.seqQ = 1024;
+        check(rectangle, false, false, true, true, true);
+        check(packed(64, 16384, 2, 8), true, false, false, true, true);
+        check(packed(64, 32768, 2, 8), true, false, true, true, true);
+        check(packed(64, 8192, 16, 8), true, false, false, true, true);
+        check(packed(40, 13376), false, false, false, true, true);
+        check(packed(40, 75601), false, false, false, true, true);
+        check(layoutMismatch, false, false, false, true, true);
+        check(grouped, false, false, false, true, true);
+        check(packed(64, 8192, 2, 8), false, false, true, true, true);
+        check(packed(64, 16384, 2, 4), false, false, false, true, true);
+        const auto wrongBatchPitch = packed(64, 32768, 2, 8).withEdit([](SdpaBwdGraph& graph) {
+            graph.tensor("dq").strides[0] += 128;
+        });
+        check(wrongBatchPitch, false, false, false, true, true);
+        check(withCausal(packed(64, 8192, 2, 8)), false, true, false, true, true);
+        check(withCausal(packed(64, 16384, 2, 8)), false, true, false, true, true);
+        check(withCausal(packed(64, 32768, 2, 8)), false, true, false, true, true);
+        check(withCausal(packed(32, 1024, 1, 8)), false, true, false, true, true);
+        check(withCausal(packed(32, 1024)), false, true, false, true, true);
+        check(withCausal(packed(32, 1025)), false, true, false, true, true);
+        check(withCausal(packed(64, 32768, 1, 8)), false, true, false, true, true);
+        check(withCausal(packed(64, 4096, 1, 4)), false, true, false, true, true);
+        check(withCausal(packed(128, 2048, 1, 8)), false, true, false, true, true);
+        check(withCausal(packed(128, 16384, 1, 8)), false, true, false, true, true);
+        check(withCausal(packed(64, 8192, 1, 8)), false, true, false, true, true);
+        check(withCausal(wrongBatchPitch), false, true, false, true, true);
+        check(withWindow(packed(64, 8192, 2, 8)), false, true, false, true, true);
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel,
+     GeneralExact16BitPoliciesAcceptBroadLayoutsAndRejectTrueInvariants)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+
+    struct PolicyCase
+    {
+        const char* name;
+        DataType dtype;
+        const char* rowDtype;
+        int64_t tile;
+        bool causal;
+        int64_t dkdvPolicy;
+        int64_t dkdvBlockQ;
+        int64_t dkdvBlockKv;
+        int64_t dkdvThreads;
+        int64_t dqPolicy;
+        int64_t dqBlockM;
+        int64_t dqBlockN;
+        int64_t dqThreads;
+    };
+
+    constexpr std::array<PolicyCase, 13> cases{{
+        {"bf16_d128_causal",
+         DataType::BFLOAT16,
+         "bf16",
+         128,
+         true,
+         56,
+         32,
+         64,
+         256,
+         56,
+         64,
+         32,
+         128},
+        {"bf16_d128_plain_ring",
+         DataType::BFLOAT16,
+         "bf16",
+         128,
+         false,
+         56,
+         32,
+         64,
+         256,
+         56,
+         64,
+         32,
+         128},
+        {"bf16_d128_plain_split",
+         DataType::BFLOAT16,
+         "bf16",
+         128,
+         false,
+         35,
+         32,
+         64,
+         256,
+         62,
+         64,
+         32,
+         128},
+        {"bf16_d64_plain_low_occ",
+         DataType::BFLOAT16,
+         "bf16",
+         64,
+         false,
+         22,
+         64,
+         32,
+         64,
+         21,
+         64,
+         32,
+         128},
+        {"bf16_d64_causal_low_occ",
+         DataType::BFLOAT16,
+         "bf16",
+         64,
+         true,
+         22,
+         64,
+         32,
+         64,
+         21,
+         64,
+         32,
+         128},
+        {"bf16_d256_causal",
+         DataType::BFLOAT16,
+         "bf16",
+         256,
+         true,
+         8,
+         32,
+         16,
+         128,
+         16,
+         32,
+         16,
+         128},
+        {"bf16_d256_plain",
+         DataType::BFLOAT16,
+         "bf16",
+         256,
+         false,
+         8,
+         32,
+         16,
+         128,
+         16,
+         32,
+         16,
+         128},
+        {"f16_d128_plain", DataType::HALF, "f16", 128, false, 20, 32, 64, 256, 20, 64, 32, 256},
+        {"f16_d128_causal_ring",
+         DataType::HALF,
+         "f16",
+         128,
+         true,
+         58,
+         32,
+         64,
+         256,
+         20,
+         64,
+         32,
+         256},
+        {"f16_d64_plain", DataType::HALF, "f16", 64, false, 31, 32, 64, 256, 31, 64, 32, 128},
+        {"f16_d64_causal", DataType::HALF, "f16", 64, true, 31, 32, 64, 256, 31, 64, 32, 128},
+        {"f16_d256_plain", DataType::HALF, "f16", 256, false, 30, 32, 16, 128, 0, 0, 0, 0},
+        {"f16_d256_causal", DataType::HALF, "f16", 256, true, 30, 32, 16, 128, 0, 0, 0, 0},
+    }};
+
+    const auto toBshd = [](SdpaBwdGraph& graph) {
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
+                const auto d = tensor.dims[3];
+                tensor.strides = {h * s * d, d, h * d, 1};
+            }
+        }
+    };
+
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        auto base = dimsSpec(2, 8, 97, 193, c.tile);
+        base.dtype = c.dtype;
+        base.kvHeads = 1; // MQA, rectangular, odd-S, BHSD default strides.
+        base = base.withEdit([](SdpaBwdGraph& g) { g.attributes.attnScaleValue = 0.37F; });
+        const auto positiveBase = c.causal ? withCausal(base) : base;
+        const auto positiveBshd = positiveBase.withEdit(toBshd);
+
+        for(const auto slot : {Slot::DKDV, Slot::DQ})
+        {
+            if(slot == Slot::DQ && c.dqPolicy == 0)
+            {
+                continue;
+            }
+            auto rowSpec = c.causal ? causalRow(c.tile) : plainRow(c.tile);
+            rowSpec.dtype = c.rowDtype;
+            rowSpec.blockQ = c.dkdvBlockQ;
+            rowSpec.blockKv = c.dkdvBlockKv;
+            rowSpec.blockThreads = slot == Slot::DKDV ? c.dkdvThreads : c.dqThreads;
+            auto row = makeRow(slot, rowSpec);
+            row.metadata["gfx1250_long_causal_bshd"]
+                = slot == Slot::DKDV ? c.dkdvPolicy : c.dqPolicy;
+            if(slot == Slot::DQ)
+            {
+                row.metadata["block_m"] = c.dqBlockM;
+                row.metadata["block_n"] = c.dqBlockN;
+            }
+            const auto& pack = splitSymbols(slot);
+            const auto matches = [&](const SdpaBwdSpec& spec) {
+                const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+                const auto bound = matchesGraph(pack, fixture.context());
+                return bound && matchesKernel(pack, fixture.context(), row, *bound);
+            };
+
+            // Positive: BHSD, BSHD, MQA, rectangular, odd-S, non-canonical scale.
+            EXPECT_TRUE(matches(positiveBase));
+            EXPECT_TRUE(matches(positiveBshd));
+            if(c.causal)
+            {
+                // right_bound=0 without causal_mask=true, bottom-right, sliding window.
+                EXPECT_TRUE(
+                    matches(base.withEdit([](SdpaBwdGraph& g) { g.attributes.rightBound = 0; })));
+                EXPECT_TRUE(matches(positiveBase.withEdit([](SdpaBwdGraph& g) {
+                    g.attributes.diagonalAlignment = data_objects::DiagonalAlignment::BOTTOM_RIGHT;
+                })));
+                EXPECT_TRUE(matches(
+                    positiveBase.withEdit([](SdpaBwdGraph& g) { g.attributes.leftBound = 32; })));
+            }
+
+            // Negative: true kernel/ABI invariants must still reject.
+            EXPECT_FALSE(matches(withHeadDims(positiveBase, c.tile, c.tile - 8)));
+            EXPECT_FALSE(matches(withDropout(positiveBase)));
+            EXPECT_FALSE(matches(withBias(base, false)));
+            EXPECT_FALSE(matches(withPaddedVarlen(positiveBase)));
+            EXPECT_FALSE(matches(withScale(positiveBase)));
+        }
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, D64OccupancyCrossoverYieldsPolicy32ToPolicy22)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+
+    const auto& pack = splitSymbols(Slot::DKDV);
+    const auto check = [&](int64_t batch,
+                           int64_t heads,
+                           int64_t kvHeads,
+                           int64_t seqQ,
+                           int64_t seqKv,
+                           bool causal,
+                           bool expectPolicy32) {
+        SCOPED_TRACE(::testing::Message()
+                     << "B=" << batch << " H=" << heads << " Hkv=" << kvHeads << " Sq=" << seqQ
+                     << " Skv=" << seqKv << " causal=" << causal);
+        auto spec = dimsSpec(batch, heads, seqQ, seqKv, 64);
+        spec.dtype = DataType::BFLOAT16;
+        spec.kvHeads = kvHeads;
+        if(causal)
+        {
+            spec = withCausal(spec);
+        }
+        auto rowSpec = causal ? causalRow(64) : plainRow(64);
+        rowSpec.dtype = "bf16";
+        rowSpec.blockQ = 32;
+        rowSpec.blockKv = 64;
+        rowSpec.blockThreads = 128;
+        auto pol32 = makeRow(Slot::DKDV, rowSpec);
+        pol32.metadata["gfx1250_long_causal_bshd"] = int64_t{32};
+
+        auto pol22Spec = rowSpec;
+        pol22Spec.blockQ = 64;
+        pol22Spec.blockKv = 32;
+        pol22Spec.blockThreads = 64;
+        auto pol22 = makeRow(Slot::DKDV, pol22Spec);
+        pol22.metadata["gfx1250_long_causal_bshd"] = int64_t{22};
+
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_EQ(matchesKernel(pack, fixture.context(), pol32, *bound), expectPolicy32);
+        EXPECT_EQ(matchesKernel(pack, fixture.context(), pol22, *bound), !expectPolicy32);
+    };
+
+    for(const bool causal : {false, true})
+    {
+        // Low KV-owner CTAs (< 128 for MHA, < 256 for GQA >= 4x): policy 32 yields to policy 22.
+        check(1, 8, 8, 512, 512, causal, false); // MHA: 1 * 8 * 8 = 64 CTAs < 128
+        check(1, 16, 2, 1024, 4096, causal, false); // GQA 8x: 1 * 2 * 64 = 128 CTAs < 256
+        check(2, 8, 1, 97, 193, causal, false); // MQA 8x: 2 * 1 * 4 = 8 CTAs < 256
+
+        // Sufficient KV-owner CTAs (>= 128 for MHA, >= 256 for GQA >= 4x): policy 32 wins.
+        check(2, 8, 8, 512, 512, causal, true); // MHA: 2 * 8 * 8 = 128 CTAs >= 128
+        check(2, 16, 2, 1024, 4096, causal, true); // GQA 8x: 2 * 2 * 64 = 256 CTAs >= 256
+        check(4, 32, 8, 1024, 1024, causal, true); // GQA 4x: 4 * 8 * 16 = 512 CTAs >= 256
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, NativeMixedWidthKeepsUnqualifiedGraphsOnIncumbent)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+    auto spec = withHeadDims(dimsSpec(2, 64, 8192, 8192, 192), 192, 128);
+    spec.dtype = DataType::BFLOAT16;
+    spec = spec.withEdit([](SdpaBwdGraph& graph) {
+        graph.attributes.attnScaleValue = 0.07216878364870323F;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor.name != "stats")
+            {
+                const auto heads = tensor.dims[1];
+                const auto seq = tensor.dims[2];
+                const auto width = tensor.dims[3];
+                tensor.strides = {heads * seq * width, width, heads * width, 1};
+            }
+        }
+    });
+    auto row = plainRow(192);
+    row.dtype = "bf16";
+    row.padded = 1;
+    row.floorValue = "g1";
+    const auto& pack = splitSymbols(Slot::DKDV);
+    const auto check = [&](const SdpaBwdSpec& graph,
+                           bool expected,
+                           bool masked = false,
+                           bool expectIncumbent = true) {
+        auto producer = row;
+        producer.causal = masked ? 1 : 0;
+        const auto incumbent = makeRow(Slot::DKDV, producer);
+        auto candidate = incumbent;
+        candidate.metadata["head_dim_v"] = int64_t{128};
+        candidate.metadata["gfx1250_long_causal_bshd"] = int64_t{5};
+        const GraphFixture fixture(buildSdpaBwdGraph(graph), arch);
+        const auto bound = matchesGraph(pack, fixture.context());
+        if(!bound.has_value())
+        {
+            EXPECT_FALSE(expected);
+            return;
+        }
+        if(expectIncumbent)
+        {
+            EXPECT_TRUE(matchesKernel(pack, fixture.context(), incumbent, *bound));
+        }
+        EXPECT_EQ(matchesKernel(pack, fixture.context(), candidate, *bound), expected);
+    };
+    check(spec, true);
+    check(withHeadDims(spec, 192, 160), false);
+    auto neighboringLength = spec;
+    neighboringLength.seqQ = neighboringLength.seqKv = 8128;
+    check(neighboringLength, true);
+    auto bhSd = withHeadDims(dimsSpec(2, 64, 8192, 8192, 192), 192, 128);
+    bhSd.dtype = DataType::BFLOAT16;
+    check(bhSd, true);
+    check(withDropout(spec), false, false, false);
+    check(withBias(spec, false), false, false, false);
+    check(withPaddedVarlen(spec), false);
+    check(withScale(spec), false);
+
+    const auto& dqPack = splitSymbols(Slot::DQ);
+    const auto checkDq
+        = [&](const SdpaBwdSpec& graph, bool masked, bool expected, bool expectIncumbent = true) {
+              auto dqRow = row;
+              dqRow.causal = masked ? 1 : 0;
+              const auto dqBase = makeRow(Slot::DQ, dqRow);
+              auto dq = dqBase;
+              dq.metadata["head_dim_v"] = int64_t{128};
+              dq.metadata["gfx1250_long_causal_bshd"] = int64_t{57};
+              dq.metadata["block_m"] = int64_t{64};
+              dq.metadata["block_n"] = int64_t{32};
+              dq.metadata["block_threads"] = int64_t{128};
+              const GraphFixture fixture(buildSdpaBwdGraph(graph), arch);
+              const auto bound = matchesGraph(dqPack, fixture.context());
+              if(!bound.has_value())
+              {
+                  EXPECT_FALSE(expected);
+                  return;
+              }
+              if(expectIncumbent)
+              {
+                  EXPECT_TRUE(matchesKernel(dqPack, fixture.context(), dqBase, *bound));
+              }
+              EXPECT_EQ(matchesKernel(dqPack, fixture.context(), dq, *bound), expected);
+          };
+    checkDq(spec, false, true);
+    checkDq(neighboringLength, false, true);
+    checkDq(bhSd, false, true);
+    checkDq(withCausal(spec), true, true);
+    checkDq(withCausal(withHeadDims(spec, 192, 160)), true, false);
+    checkDq(withDropout(spec), false, false, false);
+    checkDq(withBias(spec, false), false, false, false);
+    checkDq(withPaddedVarlen(spec), false, false);
+    checkDq(withScale(spec), false, false);
+}
+
 TEST(TestFlydslSdpaBwdSplitKernel, TheTailFloorOfTheLargestTileFollowsTheDtypesLadder)
 {
     RowSpec sixteen = plainRow(512);
@@ -3460,6 +5223,82 @@ TEST(TestFlydslSdpaBwdSplitGfx11Rows, EveryTableClassHasUniqueEnrolledKnobTuples
     }
     EXPECT_TRUE(failures.empty()) << failures.size() << " of " << classes.size()
                                   << " classes:" << report;
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, Policy63BiasRequiresGfx1250AndValidGeometry)
+{
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+
+    auto spec = withBias(dimsSpec(2, 8, 256, 256, 64), true);
+    spec.dtype = DataType::BFLOAT16;
+
+    auto rowSpec = biasRow(64);
+    rowSpec.dtype = "bf16";
+    rowSpec.biasStageResolved = "direct_only";
+    rowSpec.padded = 0;
+    rowSpec.blockThreads = 128;
+    rowSpec.blockQ = 32;
+    rowSpec.blockKv = 32;
+    rowSpec.blockM = 64;
+    rowSpec.storeDb = 1;
+    rowSpec.reduceSymbol = REDUCE_SYMBOL;
+
+    for(const auto slot : {Slot::DKDV, Slot::DQ})
+    {
+        auto slotRowSpec = rowSpec;
+        if(slot == Slot::DKDV)
+        {
+            slotRowSpec.grid = GRID_DKDV_BLOCKS_FIRST;
+        }
+        auto row = makeRow(slot, slotRowSpec);
+        row.metadata["gfx1250_long_causal_bshd"] = int64_t{63};
+        if(slot == Slot::DQ)
+        {
+            row.metadata["block_n"] = int64_t{32};
+        }
+
+        const GraphFixture gfx1250Fixture(buildSdpaBwdGraph(spec), arch);
+        const auto bound = matchesGraph(splitSymbols(slot), gfx1250Fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_TRUE(matchesKernel(splitSymbols(slot), gfx1250Fixture.context(), row, *bound));
+
+        auto nonGfx1250 = arch;
+        nonGfx1250.gcnArchName = "gfx942";
+        const GraphFixture otherArchFixture(buildSdpaBwdGraph(spec), nonGfx1250);
+        const auto otherBound = matchesGraph(splitSymbols(slot), otherArchFixture.context());
+        ASSERT_TRUE(otherBound.has_value());
+        EXPECT_FALSE(
+            matchesKernel(splitSymbols(slot), otherArchFixture.context(), row, *otherBound));
+
+        const auto dropoutSpec = withDropout(spec, DataType::INT64);
+        const GraphFixture dropoutFixture(buildSdpaBwdGraph(dropoutSpec), arch);
+        const auto dropoutBound = matchesGraph(splitSymbols(slot), dropoutFixture.context());
+        ASSERT_TRUE(dropoutBound.has_value());
+        EXPECT_FALSE(
+            matchesKernel(splitSymbols(slot), dropoutFixture.context(), row, *dropoutBound));
+    }
+}
+
+TEST(TestFlydslSdpaBwdSplitKernel, DirectGraphMatcherDeclinesUnsupportedShapes)
+{
+    registerNativeIngestorSymbols();
+    const auto directMatch = hipdnn_plugin_sdk::ingestor::GraphMatchRegistry::tryResolve(
+        "hipkernel.flydsl_sdpa_bwd_direct.graph_match");
+    ASSERT_NE(directMatch, nullptr);
+
+    auto arch = testDeviceProperties();
+    arch.gcnArchName = "gfx1250";
+    arch.warpSize = 32;
+
+    const auto biasSpec = withBias(dimsSpec(2, 8, 256, 256, 64), false);
+    const GraphFixture biasFixture(buildSdpaBwdGraph(biasSpec), arch);
+    EXPECT_FALSE(directMatch(biasFixture.context()).has_value());
+
+    const auto dropoutSpec = withDropout(dimsSpec(2, 8, 256, 256, 64), DataType::INT64);
+    const GraphFixture dropoutFixture(buildSdpaBwdGraph(dropoutSpec), arch);
+    EXPECT_FALSE(directMatch(dropoutFixture.context()).has_value());
 }
 
 } // namespace

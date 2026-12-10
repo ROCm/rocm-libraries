@@ -19,7 +19,7 @@
 # -control-* siblings, so a control cannot land in a different tier from the entry it
 # watches. The base census stays in quick, and through the cascade in every tier, because a
 # census run is host-only and filtered to one suite. Three census groups are not basic:
-# - the gfx12 FlyDSL SDPA backward suites (gfx1200/gfx1201 TestFlydslSdpaBwd*), which read the
+# - the gfx12 FlyDSL SDPA backward suites (gfx1200/gfx1201/gfx1250 TestFlydslSdpaBwd*), which read the
 #   staged shard and the verdict content, and TestShippedEnginePredictors, which loads every
 #   trained L1 the product shard ships, run from standard up (every hipDNN PR);
 # - the FlyDSL SDPA knob-tuple suites (any suite whose name ends in `KnobTuples`) sweep every
@@ -42,7 +42,7 @@ test_categories:
       - "hip-kernel-provider-flydsl-sdpa-bwd-host"
     exclude_tests:
       - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
-      - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"
+      - "hip-kernel-provider-hkp-census-gfx12(0[01]|50)-TestFlydslSdpaBwd.*"
       - "hip-kernel-provider-hkp-census-.*-TestShippedEnginePredictors.*"
     labels:
       - "unit_test"
@@ -58,7 +58,7 @@ test_categories:
       - "hip-kernel-provider-flydsl-sdpa-bwd-host"
     exclude_tests:
       - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
-      - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"
+      - "hip-kernel-provider-hkp-census-gfx12(0[01]|50)-TestFlydslSdpaBwd.*"
       - "hip-kernel-provider-hkp-census-.*-TestShippedEnginePredictors.*"
     labels:
       - "ffm-full"
@@ -68,7 +68,7 @@ test_categories:
     test_patterns:
       - "hip-kernel-provider-hkp-pack"
       - "hip-kernel-provider-flydsl-drift-guards"
-      - "hip-kernel-provider-hkp-census-gfx120[01]-TestFlydslSdpaBwd.*"
+      - "hip-kernel-provider-hkp-census-gfx12(0[01]|50)-TestFlydslSdpaBwd.*"
       - "hip-kernel-provider-hkp-census-.*-TestShippedEnginePredictors.*"
     labels:
       - "unit_test"

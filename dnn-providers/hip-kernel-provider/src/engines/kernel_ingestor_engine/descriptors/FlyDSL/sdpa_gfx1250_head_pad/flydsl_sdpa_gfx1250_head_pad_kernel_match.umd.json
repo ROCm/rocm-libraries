@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "b5f9d687-ba93-5be0-bb3e-394085b00b8a",
+  "name": "flydsl sdpa_gfx1250_head_pad: kernel variant fits the graph",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.flydsl_sdpa_head_pad.kernel_match"
+}

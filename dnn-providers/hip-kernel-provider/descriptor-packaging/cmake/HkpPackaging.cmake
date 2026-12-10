@@ -2746,6 +2746,7 @@ endfunction()
 # suppresses both the pin and the control that watches it.
 # ---------------------------------------------------------------------------
 function(_hkp_add_census_entry _target _suite _arch _shard _cases)
+    cmake_path(NORMAL_PATH _shard)
     set(_name "hip-kernel-provider-hkp-census-${_arch}-${_suite}")
     # HIPDNN_DESCRIPTOR_RUNTIME_DIR and HIPDNN_DESCRIPTOR_PATH are pinned empty because
     # descriptorSearchDirectories() APPENDS them to the explicit root rather than being

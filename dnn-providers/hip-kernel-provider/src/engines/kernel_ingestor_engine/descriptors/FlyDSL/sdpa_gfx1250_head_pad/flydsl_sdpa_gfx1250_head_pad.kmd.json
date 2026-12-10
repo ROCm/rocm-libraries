@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "id": "d438acb9-b178-577a-afa5-2660ed1462cc",
+  "name": "flydsl sdpa_gfx1250_head_pad variant fields",
+  "fields": [
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "block_threads",
+      "type": "int",
+      "default_value": 256
+    }
+  ]
+}

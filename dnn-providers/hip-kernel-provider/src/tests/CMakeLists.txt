@@ -590,6 +590,31 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250}
+            SUITES TestFlydslSdpaGfx1250Packs
+            EXPECTED_CASES
+                CumulativeLengthsReachTheMatcher
+                InstalledCatalogCoversIndependentPairsAndArbitraryGqa
+                InstalledCatalogPreservesScaleDropoutBiasPaddingAndHeadPadCoverage
+                InstalledCatalogServesExpandedBiasInBothBiasPrecisions
+                InstalledFloatCatalogBoundsEachWidthIndependently
+                InstalledMlaCatalogCoversRuntimeWidthsAndRejectsOutOfTierPairs
+        )
+    endif()
+    if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill}
+            SUITES TestFlydslSdpaGfx1250PrefillPacks
+            EXPECTED_CASES
+                InstalledPerformanceCohortsHonorExactPairsRatiosAndMasks
+        )
+    endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
@@ -607,10 +632,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
     endif()
     # The split engine's slots are ops of their own (prep, dkdv, dq); its descriptor-only
-    # engine folder has none. The census reads a shard only for an arch where all three slots
-    # ship, and the suite keys its inventory on the arch the entry names: its own content for
-    # gfx950, gfx942 and gfx90a, gfx11-generic content for every gfx11 member, gfx12-generic content for every gfx12 member. The merged engine's census above
-    # is registered only where merged content ships (gfx950).
+    # engine folder has none. Register only where all three slots ship. The census uses
+    # concrete inventories on gfx950, gfx942, gfx90a and gfx1250 and generic inventories
+    # on the other RDNA members. The merged engine above ships only on gfx950.
     set(_hkp_split_arches)
     foreach(_arch IN LISTS HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_dq)
         if(_arch IN_LIST HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_prep
@@ -632,6 +656,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryServedRowsSlotCatalogsHaveUniqueEnrolledKnobTuples
                 DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor
                 ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMatcherRejects
+                SerializationRequiresPacksForEverySlot
                 ReportsThePlanSerializationNote
                 TheChunkContractKeepsAnAlignedBiasOffDirectRowsWithAStagedAlternative
                 PrepVecTailIsOneOnTheCdna9RowsAndTheKmdDefaultElsewhere
@@ -640,6 +665,16 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 DeclaresItsNumericalNotes
                 ServesFloatUnequalHeadDimsOnPaddedRows
         )
+        if("gfx1250" IN_LIST _hkp_split_arches)
+            hkp_register_census_tests(
+                TARGET hip_kernel_provider_census_tests
+                PACK_NAME product
+                ARCHES gfx1250
+                SUITES TestFlydslSdpaBwdGfx1250FixedSchedules
+                EXPECTED_CASES
+                    ServesExplicitAlignmentAtItsSchemaFloor
+            )
+        endif()
     endif()
     # The host half of the split engine's parity cases checks the gfx11, gfx12, gfx90a and gfx942
     # shards against the matcher contract. The suite is compiled into the census binary whatever GPU_TARGETS
@@ -722,11 +757,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsServedOrDeclinedAsTheMatcherContractStates/AppliesTheDefaultScaleWhenTheGraphGivesNone
         )
     endif()
-    # The head dims past 256 are a suite of their own (TestFlydslSdpaBwdParityGraphsGfx12Wide), which
-    # skips off gfx12, so only the gfx12 members get an entry.
+    # The generic RDNA4 wide ladder is not the concrete gfx1250 catalog. The
+    # latter's width boundaries are pinned by its split-pack probes.
     set(_hkp_parity_gfx12_arches)
     foreach(_arch IN LISTS _hkp_parity_split_arches)
-        if(_arch MATCHES "^gfx12")
+        if(_arch MATCHES "^gfx12" AND NOT _arch STREQUAL "gfx1250")
             list(APPEND _hkp_parity_gfx12_arches ${_arch})
         endif()
     endforeach()
@@ -784,7 +819,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         set(_hkp_flydsl_model_arches "")
         foreach(_hkp_op rmsnorm rmsnorm_bwd sdpa_aiw sdpa_cdna sdpa_cdna_decode sdpa_cdna_dualwave
-                        sdpa_rdna sdpa_rdna_decode sdpa_bwd_merged sdpa_bwd_split)
+                        sdpa_rdna sdpa_rdna_decode sdpa_gfx1250 sdpa_gfx1250_prefill
+                        sdpa_bwd_merged sdpa_bwd_split)
             list(APPEND _hkp_flydsl_model_arches ${HIPKERNELPROVIDER_FLYDSL_ARCHS_${_hkp_op}})
         endforeach()
         list(REMOVE_DUPLICATES _hkp_flydsl_model_arches)

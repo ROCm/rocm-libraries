@@ -15,6 +15,10 @@
 #include "engines/asm_sdpa_engine/plans/SdpaFwdPlanBuilder.hpp"
 #endif
 
+#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+#include "engines/gfx1250_sdpa_engine/AlgorithmEngine.hpp"
+#endif
+
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 #include <filesystem>
 
@@ -88,6 +92,24 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
              // no cu_seq_len fields, and both decline alignments that are not a multiple of
              // 16 bytes.
              Version{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION}},
+#endif
+#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+            {engineNameToId(gfx1250_sdpa_engine::SPLIT_KV_ENGINE_NAME),
+             gfx1250_sdpa_engine::SPLIT_KV_ENGINE_NAME,
+             [](const device::IDevicePropertyProvider& devicePropertyProvider)
+                 -> std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>> {
+                 return gfx1250_sdpa_engine::makeEngine(gfx1250_sdpa_engine::Direction::FORWARD,
+                                                        devicePropertyProvider);
+             },
+             builtInEnginesGraphSchema()},
+            {engineNameToId(gfx1250_sdpa_engine::GROUPED_BACKWARD_ENGINE_NAME),
+             gfx1250_sdpa_engine::GROUPED_BACKWARD_ENGINE_NAME,
+             [](const device::IDevicePropertyProvider& devicePropertyProvider)
+                 -> std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>> {
+                 return gfx1250_sdpa_engine::makeEngine(gfx1250_sdpa_engine::Direction::BACKWARD,
+                                                        devicePropertyProvider);
+             },
+             builtInEnginesGraphSchema()},
 #endif
         };
 

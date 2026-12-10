@@ -26,6 +26,8 @@ import pytest
 FLYDSL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLYDSL))
 from generators import _manifest  # noqa: E402
+from generators import gen_sdpa_gfx1250_bwd  # noqa: E402
+from generators import gen_sdpa_rdna_decode_gfx1250  # noqa: E402
 from generators._ops import OP_KERNEL_DIRS  # noqa: E402
 
 GENERATORS = FLYDSL / "generators"
@@ -39,7 +41,14 @@ SHARED_KERNEL_PACKAGES = {"common"}
 def _arch_for(op: str) -> str:
     from generators._instances import instances_for  # noqa: PLC0415
 
-    for arch in ("gfx11-generic", "gfx12-generic", "gfx950", "gfx942", "gfx90a"):
+    for arch in (
+        "gfx11-generic",
+        "gfx12-generic",
+        "gfx950",
+        "gfx942",
+        "gfx90a",
+        "gfx1250",
+    ):
         try:
             if instances_for(op, arch):
                 return arch
@@ -64,7 +73,26 @@ def test_every_generator_has_a_registry_row_and_every_row_a_generator() -> None:
     generators = {
         path.stem.removeprefix("gen_") for path in GENERATORS.glob("gen_*.py")
     }
+    # The concrete backward entry point generates the three existing slots as a unit.
+    generators.remove("sdpa_gfx1250_bwd")
+    assert set(gen_sdpa_gfx1250_bwd.OPS) <= generators
+    # The concrete decode entry point emits the existing decode op only on gfx1250.
+    generators.remove("sdpa_rdna_decode_gfx1250")
+    assert gen_sdpa_rdna_decode_gfx1250.OP in generators
     assert generators == set(OP_KERNEL_DIRS)
+
+
+def test_gfx1250_decode_source_does_not_restamp_generic_decode(tmp_path: Path) -> None:
+    root = _copy_tree(tmp_path)
+    op = gen_sdpa_rdna_decode_gfx1250.OP
+    generic = _manifest.inputs_digest(op, "gfx12-generic", root)
+    concrete = gen_sdpa_rdna_decode_gfx1250.cohort_digest(root)
+    _touch(
+        root
+        / "kernels_src/kernels/attention_gfx1250_decode/flash_attn_decode_gfx1250.py"
+    )
+    assert gen_sdpa_rdna_decode_gfx1250.cohort_digest(root) != concrete
+    assert _manifest.inputs_digest(op, "gfx12-generic", root) == generic
 
 
 def test_generators_import_only_what_the_closure_walk_sees() -> None:
@@ -114,6 +142,12 @@ def test_an_op_imports_kernels_only_from_its_declared_directories(op: str) -> No
                 continue
             parts = module.split(".")
             if len(parts) == 3 and f"{parts[1]}/{parts[2]}.py" in files:
+                continue
+            if (
+                len(parts) == 2
+                and names
+                and all(f"{parts[1]}/{name}.py" in files for name in names)
+            ):
                 continue
             packages = {parts[1]} if len(parts) > 1 else set(names)
             assert packages <= allowed, (
@@ -189,7 +223,12 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         # verify_layout lives here; the helper-op generators call it too.
         (
             "generators/_sdpa_rdna_build.py",
-            {"sdpa_rdna", "sdpa_rdna_decode", "sdpa_dropout_mask", "sdpa_head_pad"},
+            {
+                "sdpa_rdna",
+                "sdpa_rdna_decode",
+                "sdpa_dropout_mask",
+                "sdpa_head_pad",
+            },
         ),
         ("generators/gen_rmsnorm.py", {"rmsnorm"}),
         ("generators/_codeobject.py", set(OP_KERNEL_DIRS)),
@@ -209,6 +248,8 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_cdna_dualwave",
                 "sdpa_cdna_decode",
                 "sdpa_dropout_mask",
+                "sdpa_gfx1250",
+                "sdpa_gfx1250_dropout_mask",
                 "sdpa_bwd_prep",
                 "sdpa_bwd_dkdv",
                 "sdpa_bwd_dq",
@@ -217,6 +258,10 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_bwd_dbias_reduce",
                 "sdpa_bwd_dsink_reduce",
             },
+        ),
+        (
+            "kernels_src/kernels/attention_gfx1250_prefill/fmha_buffer_managers.py",
+            {"sdpa_gfx1250", "sdpa_gfx1250_prefill"},
         ),
         # The backward kernels import its null-safe u64 loader, so every backward op reads the aiw directory.
         (
@@ -235,12 +280,12 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         # The mask writer's own directory restamps it alone.
         (
             "kernels_src/kernels/dropout_mask/sdpa_dropout_mask.py",
-            {"sdpa_dropout_mask"},
+            {"sdpa_dropout_mask", "sdpa_gfx1250_dropout_mask"},
         ),
         # The head-dim padding copy's directory restamps it alone.
         (
             "kernels_src/kernels/head_pad/sdpa_head_pad.py",
-            {"sdpa_head_pad"},
+            {"sdpa_head_pad", "sdpa_gfx1250_head_pad"},
         ),
         (
             "kernels_src/kernels/attention_bwd_rdna/fmha_bwd_dkdv_gfx11.py",

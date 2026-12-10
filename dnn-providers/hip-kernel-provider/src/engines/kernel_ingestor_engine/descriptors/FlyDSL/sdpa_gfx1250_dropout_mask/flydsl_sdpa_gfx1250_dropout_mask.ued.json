@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "id": "e4640dc2-0b6b-5647-8659-9104863cb7a2",
+  "name": "hipkernel:flydsl_sdpa_gfx1250_dropout_mask",
+  "graph_match": {
+    "native": "hipkernel.flydsl_sdpa_dropout_mask.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "7896b253-cb13-5092-9f52-1561d77ab863"
+  },
+  "metadata": "6f241704-a81a-5573-8813-2b595e2db23a",
+  "knobs": [
+    "block_threads"
+  ]
+}

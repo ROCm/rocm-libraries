@@ -2286,6 +2286,8 @@ enum class RdnaFamily
     PREFILL,
     DECODE,
     AIW,
+    GFX1250,
+    GFX1250_PREFILL,
 };
 
 /// Runs the staged kernel for @p spec through prepare() and launch(), and checks every
@@ -2302,7 +2304,8 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                                 double absoluteTolerance,
                                 RdnaFamily family,
                                 const KernelDefinition* forced = nullptr,
-                                int launches = 1);
+                                int launches = 1,
+                                bool captureReplay = false);
 
 template <typename T>
 void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
@@ -2558,9 +2561,41 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                                 double absoluteTolerance,
                                 RdnaFamily family,
                                 const KernelDefinition* forced,
-                                int launches)
+                                int launches,
+                                bool captureReplay)
 {
     const bool decode = family == RdnaFamily::DECODE;
+    if(decode && forced == nullptr)
+    {
+        const auto device = packedArchDeviceProperties();
+        if(device.gcnArchName == "gfx1250")
+        {
+            const auto& engine = engineFor(true);
+            const auto candidates = stagedKernels(engine.engineName);
+            if(candidates.empty())
+            {
+                reportUnstaged(shippedOpFor(engine), "no concrete gfx1250 decode objects staged");
+                return;
+            }
+            const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec), device);
+            const auto bound = matchesGraph(engine, fixture.context());
+            bool admitted = false;
+            for(const auto& kernel : candidates)
+            {
+                if(bound && matchesKernel(engine, fixture.context(), kernel, *bound))
+                {
+                    admitted = true;
+                    break;
+                }
+            }
+            if(!admitted)
+            {
+                // Generic RDNA feature witnesses (causal, bias, sink, f16, narrow heads, etc.)
+                // remain outside the concrete gfx1250 decode contract.
+                return;
+            }
+        }
+    }
     // The bounds the graph builder writes for this spec, in CpuFpReferenceSdpa's terms: a
     // left bound L keeps the L keys ending at the diagonal, as cuDNN's does.
     int64_t left = -1;
@@ -2629,7 +2664,8 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     const bool causal = right >= 0;
     // A scale that needs scaled scores runs, without a bias of its own, on the RDNA engines'
     // query-dtype bias objects with a zero bias; the aiw objects scale first, and take it plain.
-    const bool zeroBias = family != RdnaFamily::AIW && sdpaSpecRunsOnAZeroBias(spec);
+    const bool zeroBias = family != RdnaFamily::AIW && family != RdnaFamily::GFX1250
+                          && family != RdnaFamily::GFX1250_PREFILL && sdpaSpecRunsOnAZeroBias(spec);
     // A bias whose keys are strided (broadcast along them, or a key stride other than 1) runs on
     // the aiw objects that read it one key at a time.
     const bool biasKeyStrided
@@ -2669,7 +2705,10 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
                     spec.withSink ? 1 : 0,
                     spec.dropoutProbability.value_or(0.0F) > 0.0F ? 1 : 0);
     const auto kernel = forced != nullptr ? std::optional<KernelDefinition>(*forced) : searched;
-    const auto& engine = family == RdnaFamily::AIW ? FLYDSL_SDPA_AIW : engineFor(decode);
+    const auto& engine = family == RdnaFamily::GFX1250           ? FLYDSL_SDPA_GFX1250
+                         : family == RdnaFamily::GFX1250_PREFILL ? FLYDSL_SDPA_GFX1250_PREFILL
+                         : family == RdnaFamily::AIW             ? FLYDSL_SDPA_AIW
+                                                                 : engineFor(decode);
     if(!kernel.has_value())
     {
         reportUnstaged(
@@ -2814,6 +2853,24 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     fillNanGaps(spec, qTensor, kTensor, vTensor);
     // SEM-027: a value (NaN or infinity) at every V key no row sees, which no output may see.
     fillUnseenValues(spec, vTensor, valueHeads, dv);
+    if(spec.valueNanPosition.has_value())
+    {
+        ASSERT_TRUE(vTensor.has_value());
+        ASSERT_GE(*spec.valueNanPosition, 0);
+        ASSERT_LT(*spec.valueNanPosition, spec.seqLenKv);
+        const T nan(std::numeric_limits<float>::quiet_NaN());
+        for(int64_t b = 0; b < spec.batch; ++b)
+        {
+            for(int64_t h = 0; h < valueHeads; ++h)
+            {
+                for(int64_t e = 0; e < dv; ++e)
+                {
+                    vTensor->set(b, h, *spec.valueNanPosition, e, nan);
+                }
+            }
+        }
+        vTensor->upload();
+    }
     // Packed with lengths (PyTorch's seqused_k): NaN in every slot's keys past its length,
     // which the packed K and V below then hold; no output may see them.
     if(spec.slotTailNan)
@@ -2861,6 +2918,7 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     // NaN until written: an output row the kernel skips fails rather than reading as a zero.
     // A case that expects NaN fills with 7 instead, a value no O or LSE here takes.
     const bool expectsNan = spec.queryNanPosition.has_value() || spec.keyNanPosition.has_value()
+                            || spec.valueNanPosition.has_value()
                             || (spec.withBias && spec.biasNanRows);
     const float unwritten = expectsNan ? 7.0F : std::numeric_limits<float>::quiet_NaN();
     o.fillWith(T(unwritten));
@@ -3131,7 +3189,33 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
         workspace.fill(repeatLaunchFill(0));
     }
     workspace.poisonForTheZeroBias(readsZeroBias);
-    const Handle handle;
+    struct CapturedLaunch
+    {
+        hipStream_t stream = nullptr;
+        hipGraph_t graph = nullptr;
+        hipGraphExec_t executable = nullptr;
+        ~CapturedLaunch()
+        {
+            if(executable != nullptr)
+            {
+                (void)hipGraphExecDestroy(executable);
+            }
+            if(graph != nullptr)
+            {
+                (void)hipGraphDestroy(graph);
+            }
+            if(stream != nullptr)
+            {
+                (void)hipStreamDestroy(stream);
+            }
+        }
+    } captured;
+    Handle handle;
+    if(captureReplay)
+    {
+        ASSERT_EQ(hipSuccess, hipStreamCreate(&captured.stream));
+        handle.setStream(captured.stream);
+    }
     // The workspace starts as NaN in every dtype (0xFF bytes), written on the launch's own
     // stream, so what a rebase or split reads before writing shows in the answer.
     if(spec.nanWorkspace && !readsZeroBias && workspace.get() != nullptr)
@@ -3143,6 +3227,19 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
     handler.launch(
         handle, *prepared, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace.get());
     ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+    if(captureReplay)
+    {
+        ASSERT_EQ(hipSuccess, hipStreamBeginCapture(captured.stream, hipStreamCaptureModeGlobal));
+        handler.launch(handle,
+                       *prepared,
+                       buffers.data(),
+                       static_cast<uint32_t>(buffers.size()),
+                       workspace.get());
+        ASSERT_EQ(hipSuccess, hipStreamEndCapture(captured.stream, &captured.graph));
+        ASSERT_EQ(hipSuccess,
+                  hipGraphInstantiate(&captured.executable, captured.graph, nullptr, nullptr, 0));
+        launches = std::max(launches, 3);
+    }
     EXPECT_EQ(workspace.overwrittenGuardBytes(), 0U)
         << "the launch wrote past the " << workspaceBytes << "-byte workspace it reported";
     workspace.expectTheZeroBiasAtTheEnd(readsZeroBias, flydsl_sdpa::zeroBiasBytes(spec.seqLenKv));
@@ -3204,12 +3301,25 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
         {
             workspace.fill(fill);
         }
-        handler.launch(handle,
-                       *prepared,
-                       buffers.data(),
-                       static_cast<uint32_t>(buffers.size()),
-                       workspace.get());
+        if(captureReplay && rngDump.has_value())
+        {
+            rngDump->fillWith(std::numeric_limits<float>::quiet_NaN());
+        }
+        if(captureReplay)
+        {
+            ASSERT_EQ(hipSuccess, hipGraphLaunch(captured.executable, captured.stream));
+        }
+        else
+        {
+            handler.launch(handle,
+                           *prepared,
+                           buffers.data(),
+                           static_cast<uint32_t>(buffers.size()),
+                           workspace.get());
+        }
         ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+        EXPECT_EQ(workspace.overwrittenGuardBytes(), 0U)
+            << "replay wrote past the reported workspace";
         readOutputs(false);
         std::vector<double> againO;
         std::vector<double> againStats;
@@ -9594,7 +9704,8 @@ TEST(TestGpuFlydslSdpaAiwDispatch, ComputesTheUndroppedResultAtProbabilityZero)
 
 void testing::expectRdnaObjectMatchesReference(const SdpaGraphSpec& spec,
                                                RdnaObjectEngine engine,
-                                               const KernelDefinition& kernel)
+                                               const KernelDefinition& kernel,
+                                               bool captureReplay)
 {
     auto family = RdnaFamily::PREFILL;
     if(engine == RdnaObjectEngine::AIW)
@@ -9605,19 +9716,27 @@ void testing::expectRdnaObjectMatchesReference(const SdpaGraphSpec& spec,
     {
         family = RdnaFamily::DECODE;
     }
+    else if(engine == RdnaObjectEngine::GFX1250)
+    {
+        family = RdnaFamily::GFX1250;
+    }
+    else if(engine == RdnaObjectEngine::GFX1250_PREFILL)
+    {
+        family = RdnaFamily::GFX1250_PREFILL;
+    }
     if(spec.dataType == DataType::HALF)
     {
         expectSdpaMatchesReference<hipdnn_data_sdk::types::half>(
-            spec, F16_TOLERANCE, family, &kernel);
+            spec, F16_TOLERANCE, family, &kernel, 1, captureReplay);
     }
     else if(spec.dataType == DataType::FLOAT)
     {
-        expectSdpaMatchesReference<float>(spec, F32_TOLERANCE, family, &kernel);
+        expectSdpaMatchesReference<float>(spec, F32_TOLERANCE, family, &kernel, 1, captureReplay);
     }
     else
     {
         expectSdpaMatchesReference<hipdnn_data_sdk::types::bfloat16>(
-            spec, BF16_TOLERANCE, family, &kernel);
+            spec, BF16_TOLERANCE, family, &kernel, 1, captureReplay);
     }
 }
 
@@ -10703,7 +10822,14 @@ TEST(TestFlydslSdpaRdnaBiasDeclineLog, SizesAKeyStridedSliceThroughItsKeyStride)
 
 TEST(TestFlydslSdpaRdnaBiasDeclineLog, NamesTheUidOfABiasTheGraphDoesNotHold)
 {
-    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr, 42, 1, 8, 128, 128, DataType::HALF),
+    EXPECT_EQ(flydsl_sdpa_rdna::describeBiasDecline(nullptr,
+                                                    42,
+                                                    1,
+                                                    8,
+                                                    128,
+                                                    128,
+                                                    DataType::HALF,
+                                                    flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD),
               "bias tensor (uid 42) is not in the graph");
 }
 

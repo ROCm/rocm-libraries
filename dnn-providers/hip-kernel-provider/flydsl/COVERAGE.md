@@ -20,6 +20,9 @@ from FlyDSL's own CDNA kernels, and on gfx950 **SDPA backward** (§9, 2,699 obje
 computed by one of its objects; everything else is **declined**, so another
 engine gets the plan.
 
+Concrete **gfx1250 forward attention** is covered separately in [§10](#10-sdpa-forward-on-gfx1250):
+the general engine, the AITER-derived prefill engine and their two helpers.
+
 That last point is the design rule this whole file exists to document. The
 kernels are pre-built HSACO — [`FlydslRmsNormNative.cpp`](../src/engines/kernel_ingestor_engine/packs/FlydslRmsNormNative.cpp)
 cannot change what they compute, only decide whether they are the right thing to
@@ -2447,7 +2450,8 @@ Approved for this integration.
 
 ## 9. SDPA backward — `hipkernel:flydsl_sdpa_bwd_merged` and `hipkernel:flydsl_sdpa_bwd_split`
 
-Split and merged ship for gfx950; split alone also ships for gfx942, gfx90a, gfx11-generic and gfx12-generic. Both engines share one graph matcher
+Split and merged ship for gfx950; split alone also ships for gfx942, gfx90a, gfx11-generic and
+gfx12-generic, with a locally generated cohort for concrete gfx1250. Both engines share one graph matcher
 ([`FlydslSdpaBwdCommon.hpp`](../src/engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp)),
 a pure function of the graph that either computes the problem or says why it declines; what
 belongs to one engine (tile routing, bias staging, workspace bounds) is that engine's.
@@ -2457,7 +2461,12 @@ belongs to one engine (tile routing, bias staging, workspace bounds) is that eng
 | `hipkernel:flydsl_sdpa_bwd_merged` | one: dK, dV, dQ and, on a bias graph, dBias in one grid, with no prep kernel | `sdpa_bwd_merged` (325) |
 | `hipkernel:flydsl_sdpa_bwd_split` | three, in order, one per slot: prep (Delta and the statistics), dK/dV, dQ (and dBias) | `sdpa_bwd_prep` (86), `sdpa_bwd_dkdv` (1,329), `sdpa_bwd_dq` (954); `sdpa_bwd_split` carries the descriptors only |
 
-Backward rows exist for gfx950, gfx942, gfx90a, gfx11-generic and gfx12-generic (the merged engine on gfx950 only). The table's split columns cover gfx950 and gfx11-generic; gfx12-generic's envelope is in 9.4; on gfx942 and gfx90a the split engine serves head dims up to 512, as on gfx950. What the engines serve, in one place (rule IDs and decline causes are in 9.1 and 9.2). In the last column, AOTriton's entry is `yes` where its backward test suite parametrizes the feature and `untested` where it does not; `?` marks a cell this document does not establish.
+The table's split columns cover gfx950 and gfx11-generic; gfx12-generic's envelope is in §9.4,
+and the concrete gfx1250 training cases are in [§10.8](#108-forwardbackward-pairs-on-gfx1250).
+On gfx942 and gfx90a the split engine serves head dims up to 512, as on gfx950. Rule IDs and
+decline causes are in §9.1 and §9.2. In the last column, AOTriton's entry is `yes` where its
+backward test suite parametrizes the feature and `untested` where it does not; `?` marks a cell
+this document does not establish.
 
 | Variant | Split gfx950 | Split gfx11 | Merged gfx950 | Also served by: FlyDSL forward / cuDNN / AOTriton |
 |---|---|---|---|---|
@@ -2658,3 +2667,140 @@ The split engine ships for gfx12-generic (RDNA4: gfx1200, gfx1201) from the same
 A graph takes the smallest rung each kernel has, so head dim 300 runs dK/dV at 320 and dQ at 384, and head dim 448 runs dK/dV at 448 and dQ at 512. Above 512 the matcher declines (DT-4). The bias, dropout, `padding_mask`, ragged and tail-zero behaviour is gfx11-generic's. The tail-zero objects are scan-only, as on gfx11-generic.
 
 Both members are verified on device. The split engine carries support claims for gfx1201 over every SdpaBackward bundle tier (4,786 cases) and for gfx1200 over the quick, standard and comprehensive tiers and part of the full tier (2,166 cases); the in-tree device suites, every shipped object (`Full/`) and the integration lane pass on both. AOTriton runs gfx1200 as experimental, so gfx1200 is verified for correctness only; the performance tuning is measured on gfx1201.
+
+## 10. SDPA forward on gfx1250
+
+The AOTriton-derived dense engine uses Triton 3.9.0 to generate prebuilt
+objects. The concrete gfx1250 FlyDSL payloads use the pinned FlyDSL 0.6.0
+distribution. They are not `gfx12-generic` payloads and are not used on
+`gfx1250-strict`.
+
+| Engine | Objects | Algorithm |
+|---|---:|---|
+| `hipkernel:aotriton_sdpa_gfx1250` | 241 | Vendored AOTriton gfx1250 Triton forward, retaining the upstream tile LUT and causal persistence |
+| `hipkernel:flydsl_sdpa_gfx1250` | 244 | gfx1250 16x16x32 BF16/FP16 WMMA, online softmax; FLOAT VALU and exact FP32 WMMA routes |
+| `hipkernel:flydsl_sdpa_gfx1250_prefill` | 76 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
+| `hipkernel:flydsl_sdpa_rdna_decode` | 2 | Concrete split-KV for dense, unmasked BF16 Q1 with equal D128/D256, baked scale and no Stats |
+| Head-padding helper | 1 | 16-bit-unit copies, also preserving FLOAT bit patterns |
+| RNG-dump helper | 1 | Philox4x32-10 keep-mask writer |
+
+### 10.1 General engine
+
+- BF16 and FP16 have runtime Q/K and V head-width buckets at 64, 128, 256
+  and 512. Each pair of positive multiples of eight through 512 is served,
+  including equal widths and V wider than Q/K. The shared head-pad wrapper
+  serves original widths off eight. An absorbed-MLA tier supports runtime
+  Q/K widths from 520 through 1024 (multiples of eight), with V/O fixed at
+  512. Exact 576/512 and 1024/512 variants remain.
+- FLOAT has independent runtime Q/K and V/O widths through 512. The 512
+  bucket serves unmasked and banded attention without additive bias or
+  dropout; bias and dropout remain limited to 256. FLOAT sinks are not covered.
+- Query heads must divide into each of K's and V's head groups independently.
+  GQA ratios need not tile a power of two; the AITER packing restrictions do
+  not apply to this engine.
+- Dense operands have logical `[B,H,S,D]` shape with independent physical
+  batch/head/sequence strides and unit D stride. Padded sequences use the
+  existing per-batch length contract; packed sequences use the shared ragged
+  offset and used-length contract. Packed LSE follows the query offsets.
+- Unmasked, top-left and bottom-right causal, and two-sided bands use the
+  existing SDPA bound semantics. Additive bias is in FLOAT or the query dtype,
+  with broadcasting, including expanded zero-stride axes, and independent
+  key stride. Sink logits use the existing dtype and head-stride contract.
+- The scale defaults to 1 and may be a baked value or host pass-by-value
+  scalar, including zero, negative and subnormal values in the shared accepted
+  range. Scores are scaled before the online maximum.
+- LSE is natural-log FLOAT with its declared strides. Fully masked and padded
+  rows produce O=0 and LSE=-inf. Dropout leaves LSE undropped and uses the
+  existing Philox counter/word/threshold convention; the optional RNG dump
+  contains the same keep bits.
+
+Dropout objects cover widths through 256 without sinks. Packed+bias,
+dropout+sinks and the other combinations the shared FlyDSL graph matcher
+declines are not widened merely because individual features exist.
+Schema-only caller paging, cumulative SDPA attributes, FP8, ALiBi, block
+sparsity, custom dropout masks/scales, Max/Sum_exp and non-AUTO implementation
+remain declined.
+
+Buffer-relative K/V and FLOAT-Q offsets must fit signed 32-bit byte spans.
+The gfx1250 query-tile bias objects advance the bias base in 64-bit
+arithmetic and require only the tile-relative span to fit signed 32-bit
+bytes. Older whole-plane bias objects retain their per-head span guard.
+Descriptor span, alias and alignment checks do not validate the caller's
+actual allocation size: the device-buffer API carries a pointer and UID,
+not an allocation extent.
+
+Device-backed Philox seed and offset pointers participate in alignment and
+exact-base output-alias checks. Host pass-by-value storage is not treated as
+device memory.
+
+### 10.2 AITER-derived performance engine
+
+The source is pinned to AITER
+`88f8a553860199ee1194e6d92a5fb547417ab861`. The cohort has BF16/FP16
+head pairs 64/64, 128/128, 192/128 and 256/256, GQA ratios 1/4/8, and plain
+or masked variants. FLOAT-sink variants are catalogued at masked 128/128.
+The Q tile is 256 packed rows, or 128 for V=256; every workgroup has 256
+threads and reserves 320 KiB LDS.
+
+The dense BHSD route for BF16/FP16 B=1, Hq=16, Hkv=4, D=256 and
+equal Q/KV lengths 768–1024 in steps of 32 uses the same grid and TDM
+pipeline. With a top-left causal mask, 16-byte tensor alignment, baked
+scale 1/16, and no sink, each CTA has 32 query positions and shares a
+64-key tile across the four query heads. Stats can be requested or omitted.
+The complete prefix skips V masking; the diagonal uses one visibility
+predicate per eight-row V fragment. Other graphs retain the generic
+prefill variants.
+
+It serves dense and compact packed sequences, unequal sequence lengths,
+either diagonal and two-sided bounds. Q/K/V/O rows must preserve 16-byte
+alignment; their core strides and sequence-local byte spans fit signed32.
+LSE uses element-aligned declared strides, and a null LSE pointer suppresses
+stores. Reverse Q-tile ordering is derived from explicit maximum length and
+GQA arguments, not hidden GPU launch arguments.
+
+V fragments outside the keys visible to this workgroup's valid queries are
+zeroed before PV for both transports: P=0 alone cannot suppress NaN or
+infinity. Geometrically keyless rows select O=0 explicitly, including
+sink-denominator rows beside another query's visible non-finite values.
+
+Bias, dropout, padded/used-length sequences, independent K/V head groups and
+non-FLOAT sinks are declined by this engine. The general engine serves the
+corresponding existing forward contract. The two algorithms are separate
+engines, so selection and benchmarking compare real implementations rather
+than a hidden algorithm switch.
+
+The gfx1250 split backward FlyDSL pack, source-built FP32 backward, and
+[AOTriton-derived dense backward engine](../README.md#aotriton-gfx1250-attention)
+consume saved forward O and natural-log LSE on their applicable graphs.
+
+### 10.3 Reproduction and publication
+
+The manifests record the concrete target, compiler distribution hashes,
+source pins and observed ROCm SDK version; [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
+contains the FlyDSL commands. Descriptor and shard checks validate each
+shipped concrete payload and its ordered argument layouts. It uses the
+`ingestor` remote. Until this artifact set is published there, regenerate it
+or use the local DVC cache; a remote pull cannot obtain unpublished objects.
+
+### 10.8 Forward/backward pairs on gfx1250
+
+Forward acceptance alone is not a training support claim. A training case
+requires a backward plan for the same dtype, dimensions, head mapping, bias,
+mask, and saved forward state.
+
+The concrete split catalog has 36 prep, 302 dK/dV and 284 dQ rows. Its
+base padded ladder serves widths through 256 and resumes at widths above 384
+through 512, subject to layout and feature checks. The 512 bucket has no
+bias or dropout; widths 257–384 are not a complete split plan. The
+gfx12-generic 320/384/448 rungs are not fallbacks for this engine on gfx1250.
+Some guarded schedules specialize unequal widths or exact geometries within
+those bounds. Check other enabled backward engines separately rather than
+inferring their coverage from this catalog.
+
+| Graph family | Forward | Backward and paired status |
+|---|---|---|
+| Dense FP16/BF16 with shared K/V head mapping, no bias | General FlyDSL, within its forward limits | Split FlyDSL where the backward matcher also accepts the graph. |
+| FP16/BF16 with independent K/V head counts | General FlyDSL | Concrete gfx1250 split rows cover dense, bias-free graphs when Hq is divisible by both Hk and Hv and both head widths fit the 64/128 tile bands. Separate dK and dV launches use their own head counts. Ragged or biased independent K/V graphs and widths outside the catalog remain declined. |
+| FP16/BF16 with FP32 additive bias | General FlyDSL | Concrete gfx1250 split rows cover dense unmasked graphs with shared K/V mapping and head widths in the 64/128 tile bands. They load FP32 bias directly and can reduce broadcast FP32 dBias when the output stride and scratch fit. Masked, padded, ragged, or independent-K/V combinations are not covered. |
+| FP32 backward with independent K/V grouping or supported bias | Use a matching FP32 forward plan and save Stats | The source-built grouped backward engine covers compatible FP32 graphs; it is not a fallback for FP16/BF16 operands. |
+| Native paged forward | BF16/FP16, equal Q/K/V widths of 64, 128 or 256, at most 64 queries; requires both INT32 K/V page tables and both device length tensors | Forward-only in the native split-KV engine; larger query tiles, other head widths and paged training remain unsupported. |

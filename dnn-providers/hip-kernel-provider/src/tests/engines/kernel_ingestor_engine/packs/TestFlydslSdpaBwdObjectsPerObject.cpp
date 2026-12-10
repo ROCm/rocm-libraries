@@ -224,6 +224,147 @@ int64_t floorOf(const KernelDefinition& kernel)
     return std::stoll(text);
 }
 
+// Witnesses for length-masked schedules. Keep the qualified storage geometry,
+// but vary the active extents so that the reference also checks padded writes.
+void applyLengthFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
+{
+    const bool causal = c.mask != BwdMask::NONE;
+    const bool bf16 = c.dtype == DataType::BFLOAT16;
+    struct Witness
+    {
+        int64_t policy, batch, heads, kvHeads, q, k;
+        bool bf16, causal;
+    };
+    constexpr Witness witnesses[] = {
+        {5001, 4, 8, 1, 128, 217, false, true},
+        {5002, 4, 9, 9, 113, 211, false, false},
+        {5005, 1, 8, 1, 2048, 2048, true, true},
+        {5007, 4, 8, 1, 512, 256, true, false},
+        {5013, 1, 8, 1, 113, 203, false, false},
+        {5026, 4, 8, 8, 2048, 2048, true, false},
+        {5028, 1, 8, 1, 256, 512, true, true},
+        {21, 1, 8, 8, 1024, 1023, true, false},
+        {22, 1, 8, 8, 1024, 1023, true, false},
+        {23, 1, 8, 1, 256, 512, true, true},
+        {46, 1, 8, 1, 1023, 1024, true, false},
+        {47, 1, 8, 1, 1023, 1024, false, true},
+        {48, 1, 8, 1, 1023, 1024, false, true},
+        {49, 1, 8, 1, 1023, 1024, false, true},
+        {50, 1, 8, 1, 1023, 1024, false, true},
+        {51, 4, 8, 1, 128, 217, true, false},
+        {52, 4, 8, 1, 128, 217, true, false},
+        {6005, 4, 8, 8, 1024, 1024, true, false},
+    };
+    if(policy == 5028 && slot == ObjectSlot::DKDV)
+    {
+        c.batch = 4;
+        c.heads = 8;
+        c.kvHeads = 1;
+        c.seqQ = 1023;
+        c.seqKv = 1024;
+    }
+    else if(policy >= 40 && policy <= 45)
+    {
+        c.batch = 1;
+        c.heads = 8;
+        c.kvHeads = 1;
+        c.seqQ = causal ? 1024 : 1023;
+        c.seqKv = causal ? 1023 : 1024;
+    }
+    else
+    {
+        const auto witness
+            = std::find_if(std::begin(witnesses), std::end(witnesses), [&](const Witness& row) {
+                  return row.policy == policy && row.bf16 == bf16 && row.causal == causal;
+              });
+        if(witness == std::end(witnesses))
+        {
+            return;
+        }
+        c.batch = witness->batch;
+        c.heads = witness->heads;
+        c.kvHeads = witness->kvHeads;
+        c.seqQ = witness->q;
+        c.seqKv = witness->k;
+    }
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headMajorStats = true;
+    c.mask = causal ? BwdMask::TOP_LEFT : BwdMask::NONE;
+    c.tailRowsZero = true;
+    for(int64_t b = 0; b < c.batch; ++b)
+    {
+        c.lengthsQ.push_back(static_cast<int32_t>(std::min(c.seqQ - 1, 97 + 5 * b)));
+        c.lengthsKv.push_back(static_cast<int32_t>(std::min(c.seqKv - 1, 113 + 7 * b)));
+    }
+}
+
+// Dense witnesses for guarded schedules with a bounded reference shape.
+void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
+{
+    if(c.padded())
+    {
+        return;
+    }
+    const bool causal = c.mask != BwdMask::NONE;
+    struct Witness
+    {
+        int64_t policy, b, h, hk, q, k;
+        bool causal;
+        int64_t width = 0; // Zero matches either width if the policy uses the same shape.
+    };
+    constexpr Witness witnesses[] = {
+        {1, 1, 32, 32, 512, 512, true},         {2, 1, 28, 4, 2048, 2048, true},
+        {3, 1, 28, 4, 2048, 2048, true},        {4, 1, 32, 8, 32768, 32768, true},
+        {5, 2, 64, 64, 8192, 8192, false},      {5, 2, 64, 64, 8192, 8192, true},
+        {6, 1, 32, 4, 2048, 2048, true},        {7, 1, 32, 4, 2048, 2048, true},
+        {8, 1, 16, 2, 2048, 2048, true},        {9, 1, 28, 4, 2048, 2048, true},
+        {15, 2, 64, 8, 8192, 8192, true},       {16, 1, 32, 2, 8192, 8192, true},
+        {18, 1, 32, 8, 512, 512, true},         {19, 1, 32, 2, 8192, 8192, true},
+        {20, 1, 28, 28, 512, 512, true},        {20, 4, 48, 48, 1024, 1024, false},
+        {21, 2, 32, 4, 512, 512, true},         {22, 2, 32, 4, 512, 512, true},
+        {25, 1, 64, 4, 512, 512, true},         {26, 1, 16, 2, 2048, 2048, true},
+        {27, 1, 64, 64, 2048, 2048, true},      {28, 1, 16, 2, 512, 512, true},
+        {29, 1, 28, 28, 2048, 2048, true},      {30, 5, 6, 6, 1024, 1023, true},
+        {30, 4, 6, 6, 1023, 1024, false},       {31, 5, 6, 6, 1024, 1024, true},
+        {31, 2, 10, 10, 1024, 77, false},       {32, 8, 16, 2, 2048, 2048, false},
+        {32, 8, 16, 2, 8192, 8192, true},       {33, 8, 16, 2, 2048, 2048, false},
+        {34, 4, 6, 6, 512, 256, true},          {34, 4, 6, 6, 512, 256, false},
+        {35, 8, 32, 32, 8192, 8192, false, 64}, {35, 5, 6, 6, 1024, 1023, false, 128},
+        {36, 1, 16, 2, 8192, 8192, true},       {37, 1, 64, 4, 512, 512, true},
+        {38, 1, 64, 8, 512, 512, true},         {39, 1, 40, 8, 1024, 1024, true},
+        {56, 1, 32, 32, 512, 512, true},        {57, 2, 64, 64, 16384, 16384, false},
+        {57, 2, 64, 64, 32768, 32768, true},    {58, 1, 32, 8, 512, 512, true},
+        {59, 1, 32, 8, 4096, 4096, true},       {64, 1, 16, 2, 512, 512, false},
+        {64, 1, 16, 2, 512, 512, true},
+    };
+    const auto witness
+        = std::find_if(std::begin(witnesses), std::end(witnesses), [&](const Witness& row) {
+              return row.policy == policy && row.causal == causal
+                     && (row.width == 0 || row.width == c.headDim);
+          });
+    if(witness == std::end(witnesses) || slot == ObjectSlot::PREP)
+    {
+        return;
+    }
+    c.batch = witness->b;
+    c.heads = witness->h;
+    c.kvHeads = witness->hk;
+    c.seqQ = witness->q;
+    c.seqKv = witness->k;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headMajorStats = true;
+    c.mask = causal ? BwdMask::TOP_LEFT : BwdMask::NONE;
+    c.repeatReferenceHeads = true;
+    if(policy == 5 || policy == 57)
+    {
+        c.headDimV = 128;
+    }
+    if(c.seqQ >= 4096 || c.seqKv >= 4096)
+    {
+        c.data = BwdData::PERIODIC_KEYS_SPARSE_DO;
+    }
+}
+
 /// Launches per case of a padded dropout dq or dkdv object: 20 launches on poisoned outputs
 /// (every launch poisoned, the poison byte alternating per launch). An object the compiler leaves
 /// with a launch-dependent dropout-lane store shows as a bitwise difference between launches.
@@ -235,10 +376,19 @@ std::vector<BwdCase>
     objectCases(ObjectSlot slot, const KernelDefinition& kernel, ObjectSelection selection)
 {
     const auto tile = intField(kernel, "head_dim");
-    std::vector<int64_t> widths{tile};
-    if(intField(kernel, "padded") == 1)
+    const auto policy = intField(kernel, "gfx1250_long_causal_bshd");
+    const bool runtimeFp32 = policy >= 1110 && policy <= 1113;
+    const bool fixedFp32 = (policy >= 1000 && policy <= 1002) || (policy >= 1010 && policy <= 1012)
+                           || (policy >= 1100 && policy <= 1102);
+    const bool d203 = policy == 1103;
+    std::vector<int64_t> widths{d203 ? 203 : tile};
+    // These guarded padded objects require their exact logical tile width.
+    if(!d203 && policy != 5 && policy != 57 && policy != 6005 && intField(kernel, "padded") == 1)
     {
-        widths = {floorOf(kernel) + 1};
+        // The runtime FP32 rows divide their buckets at half the tile width,
+        // even though the encoded floor for the padded donor is g1.
+        const auto floor = runtimeFp32 && tile > 32 ? tile / 2 : floorOf(kernel);
+        widths = {floor + 1};
         if(selection == ObjectSelection::EVERY && widths.front() != tile)
         {
             widths.push_back(tile);
@@ -267,7 +417,10 @@ std::vector<BwdCase>
         if(slot != ObjectSlot::PREP)
         {
             // prep has no class: it takes whatever graph the other two run.
-            c.mask = intField(kernel, "causal") == 1 ? BwdMask::BOTTOM_RIGHT : BwdMask::NONE;
+            if(intField(kernel, "causal") == 1)
+            {
+                c.mask = runtimeFp32 ? BwdMask::TOP_LEFT : BwdMask::BOTTOM_RIGHT;
+            }
             c.dropout = intField(kernel, "has_dropout") == 1 ? 0.2F : 0.0F;
             if(selection == ObjectSelection::EVERY && c.dropout > 0.0F
                && intField(kernel, "padded") == 1
@@ -311,6 +464,45 @@ std::vector<BwdCase>
             c.biasOverBatch = true;
             c.biasOverHead = true;
         }
+        if(fixedFp32)
+        {
+            c.layout = BwdLayout::SEQ_MAJOR;
+            c.headMajorStats = true;
+            // The fixed S512 rows require B64 MHA. The alternate-length rows
+            // use their measured S256 (D32/D64) or S64 (D128) geometry.
+            c.batch = 64;
+            c.heads = width == 128 ? 8 : 16;
+            c.seqQ = c.seqKv = 512;
+            if(policy >= 1010 && policy <= 1012)
+            {
+                c.seqQ = c.seqKv = width == 128 ? 64 : 256;
+                c.batch = width == 32 ? 256 : 64;
+                c.heads = width == 32 ? 16 : 8;
+            }
+            else if(policy == 1100 || policy == 1102)
+            {
+                c.batch = 2;
+                c.heads = 4;
+                c.seqQ = c.seqKv = 128;
+            }
+            c.kvHeads = c.heads;
+            c.repeatReferenceHeads = true;
+        }
+        if(d203)
+        {
+#if !defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+            continue;
+#else
+            c.batch = 1;
+            c.heads = 10;
+            c.kvHeads = 2;
+            c.seqQ = 143;
+            c.seqKv = 579;
+            c.tightPitch = true;
+#endif
+        }
+        applyLengthFixture(c, slot, policy);
+        applyDenseFixture(c, slot, policy);
         cases.push_back(std::move(c));
     }
     return cases;

@@ -2723,6 +2723,7 @@ SDPA_BWD_GFX11_TARGET = "gfx11-generic"
 SDPA_BWD_CDNA9_TARGETS = ("gfx942", "gfx90a")
 SDPA_BWD_GFX11_KINDS = ("prep", "dkdv", "dq", "dbias_reduce")
 SDPA_BWD_GFX11_SPLIT_KINDS = ("prep", "dkdv", "dq")
+SDPA_BWD_GFX1250_TARGET = "gfx1250"
 # The head-dim rungs of gfx11-generic (``_sdpa_bwd_spec.GENERIC_LADDER``, held equal by ``tests/test_sdpa_bwd_spec.py``: this module imports no generator module).
 SDPA_BWD_GFX11_LADDER = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
 # gfx12-generic: the same table grammar and rows as gfx11-generic, plus the wide rungs (``_sdpa_bwd_spec.GFX12_LADDER`` for 16-bit,
@@ -8095,6 +8096,1365 @@ def _sdpa_bwd_tables(arch: str) -> dict | None:
     }.get(arch)
 
 
+GFX1250_BWD_FP16_TRANSPOSE_POLICY = 20
+GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY = 61
+GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY = 62
+GFX1250_BWD_EXACT_BIAS_POLICY = 63
+GFX1250_BWD_SPLIT_Q_POLICY = 64
+GFX1250_BWD_SPLIT_Q_F16_POLICY = 65
+GFX1250_BWD_SPLIT_Q_SPLITS = 4
+GFX1250_BWD_SPLIT_Q_MERGE = "c2_runtime_bf16_merge"
+GFX1250_BWD_SPLIT_Q_F16_MERGE = "c2_runtime_f16_merge"
+GFX1250_BWD_D64_DQ_TDM_POLICY = 21
+GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY = 22
+GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY = 23
+GFX1250_BWD_D128_DQ_TDM_POLICY = 24
+GFX1250_BWD_D128_NARROW_DKDV_POLICY = 25
+GFX1250_BWD_D256_DQ_WIDE_POLICY = 26
+GFX1250_BWD_D256_DKDV_Q16_POLICY = 27
+GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY = 28
+GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY = 29
+GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY = 30
+GFX1250_BWD_FP16_D64_RELAY_POLICY = 31
+GFX1250_BWD_BF16_D64_TDM_POLICY = 32
+GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY = 33
+GFX1250_BWD_D32_PAIRED_TDM_POLICY = 34
+GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY = 35
+GFX1250_BWD_D256_PINNED_PRODUCER_POLICY = 36
+GFX1250_BWD_D128_HEAD_PACKED_POLICY = 37
+GFX1250_BWD_D128_HEAD_PACKED8_POLICY = 38
+GFX1250_BWD_D128_Q64_DKDV_POLICY = 39
+# (policy, exact-length donor policy, number of partials).
+GFX1250_BWD_D64_MQA_SCHEDULES = (
+    (40, 5007, 4),
+    (41, 5028, 4),
+    (42, 5007, 8),
+    (43, 5028, 8),
+    (44, 5007, 2),
+    (45, 5028, 2),
+)
+GFX1250_BWD_D64_MQA_SPLITS = {
+    policy: splits for policy, _, splits in GFX1250_BWD_D64_MQA_SCHEDULES
+}
+GFX1250_BWD_D64_MQA_MERGES = {
+    policy: f"c{splits}_d64_merge"
+    for policy, splits in GFX1250_BWD_D64_MQA_SPLITS.items()
+}
+GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY = 46
+GFX1250_BWD_FP16_D256_MQA_C1_POLICY = 47
+GFX1250_BWD_FP16_D256_MQA_C4_POLICY = 48
+GFX1250_BWD_FP16_D256_MQA_C8_POLICY = 49
+GFX1250_BWD_FP16_D256_MQA_DQ_POLICY = 50
+GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY = 51
+GFX1250_BWD_BF16_D256_MQA_DQ_POLICY = 52
+GFX1250_BWD_FP16_D256_MQA_MERGES = {
+    GFX1250_BWD_FP16_D256_MQA_C4_POLICY: "c4_d256_f16_merge",
+    GFX1250_BWD_FP16_D256_MQA_C8_POLICY: "c8_d256_f16_merge",
+}
+GFX1250_BWD_D256_MQA_SCHEDULES = {
+    "dkdv": (
+        (GFX1250_BWD_FP16_D256_MQA_C1_POLICY, "f16", 1),
+        *((policy, "f16", 1) for policy in GFX1250_BWD_FP16_D256_MQA_MERGES),
+        (GFX1250_BWD_BF16_D256_MQA_DKDV_POLICY, "bf16", 0),
+    ),
+    "dq": (
+        (GFX1250_BWD_FP16_D256_MQA_DQ_POLICY, "f16", 1),
+        (GFX1250_BWD_BF16_D256_MQA_DQ_POLICY, "bf16", 0),
+    ),
+}
+# Policy: (operand type, WMMA rung, physical head width, causal).
+GFX1250_BWD_DIRECT_SCHEDULES = {
+    53: ("f16", 64, 59, 0),
+    54: ("bf16", 128, 111, 1),
+    55: ("f16", 256, 203, 0),
+}
+GFX1250_BWD_D128_TDM_RING_POLICY = 56
+GFX1250_BWD_D192_MIXED_DQ_POLICY = 57
+GFX1250_BWD_FP16_D128_RING_DONORS = {
+    58: GFX1250_BWD_FP16_TRANSPOSE_POLICY,
+    59: GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+}
+
+GFX1250_BWD_FP32_WMMA = {1102: 32, 1100: 64, 1101: 128, 1103: 256}
+GFX1250_BWD_FP32_BIAS_WMMA = {1121: 64, 1122: 128}
+GFX1250_BWD_FP32_BIAS_MERGE = "c2_runtime_fp32_merge"
+GFX1250_BWD_FP32_HEAD_MERGES = {
+    1103: "c5_d203_fp32_merge",
+    1121: GFX1250_BWD_FP32_BIAS_MERGE,
+    1122: GFX1250_BWD_FP32_BIAS_MERGE,
+}
+GFX1250_BWD_FP32_RUNTIME_WMMA = {1110: 32, 1111: 64, 1112: 128, 1113: 256}
+
+
+# Exact head-width objects can still consume per-batch sequence lengths.
+GFX1250_BWD_LENGTH_MASK_SCHEDULES = (
+    (5001, "f16", 128, 1, (4, 64, 32)),
+    (5002, "f16", 128, 0, (4, 64, 32)),
+    (5005, "bf16", 128, 1, (4, 64, 32)),
+    (5007, "bf16", 64, 0, (4, 32, 64)),
+    (5013, "f16", 128, 0, (8, 32, 64)),
+    (5026, "bf16", 128, 0, (8, 32, 64)),
+    (5028, "bf16", 64, 1, (4, 32, 64)),
+)
+
+
+_GFX1250_BWD_RUNGS = (16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256)
+GFX1250_BWD_GRIDS = {
+    "prep": "qblocks_by_heads_by_seqs",
+    "dkdv": "kvblocks_by_kheads_by_seqs",
+    "dq": "qheads_by_qblocks_by_seqs",
+    "dv": "kvblocks_by_vheads_by_seqs",
+}
+
+
+def _gfx1250_bwd_shapes(kind: str, paired_features: bool):
+    if kind == "prep":
+        yield "plain", 0, -1, "auto", -1
+        return
+    for cls in ("bias", "causal", "plain"):
+        for dropout in (0, 1):
+            yield cls, dropout, -1, "auto", 1 if cls == "bias" else -1
+            if not paired_features:
+                continue
+            if cls == "bias":
+                yield cls, dropout, 1, "auto", 1
+                if kind == "dq":
+                    yield cls, dropout, 1, "auto", 0
+            elif kind == "dkdv":
+                yield cls, dropout, -1, "dk", -1
+                yield cls, dropout, -1, "dv", -1
+            else:
+                yield cls, dropout, -1, "dq", -1
+
+
+def _gfx1250_bwd_base_instances(kind: str) -> list[Instance]:
+    """Qualified padded catalog; keep lexical rung order for stable packing."""
+    instances = []
+    floor_by_tile = dict(
+        zip(_GFX1250_BWD_RUNGS, (0, *_GFX1250_BWD_RUNGS[:-1]), strict=True)
+    )
+    for dtype in (*DTYPES, "fp32"):
+        for tile in sorted(_GFX1250_BWD_RUNGS, key=str):
+            priority = PRIORITY_SPECIALIZED + 1 + 2 * ((256 - tile) // 16)
+            paired_features = dtype in DTYPES and tile in (64, 128)
+            for cls, dropout, bias_f32, u2, store_db in _gfx1250_bwd_shapes(
+                kind, paired_features
+            ):
+                bias = cls == "bias"
+                knobs = dict(
+                    head_dim=tile,
+                    head_dim_v=tile,
+                    causal=int(cls == "causal"),
+                    has_bias=int(bias),
+                    has_dropout=dropout,
+                    padded=1,
+                    hints=1,
+                    floor=str(floor_by_tile[tile]) if kind == "prep" else "g1",
+                    dform="bk",
+                )
+                if kind == "prep":
+                    knobs.update(sink=0)
+                elif kind == "dkdv":
+                    if dtype == "fp32":
+                        waves = 8 if tile >= 192 else 4
+                        block_q, block_kv = (16 if 96 <= tile <= 160 else 32), 16
+                    else:
+                        waves = 4 if tile <= 64 else 8 if tile <= 128 else 16
+                        block_q = 32 if tile in (16, 32, 80) else 16
+                        block_kv = 128 if tile == 80 else 64
+                    knobs.update(
+                        num_waves=waves,
+                        mfma_rows=-1,
+                        dkv_shards=-1,
+                        block_q=block_q,
+                        waves_per_eu=-1,
+                        tight_registers=-1,
+                        num_stream_buffers=-1,
+                        gqa_pack=0,
+                        bias_f32=bias_f32,
+                        u2=u2,
+                        block_threads=32 * waves,
+                        block_kv=block_kv,
+                    )
+                else:
+                    if dtype == "fp32":
+                        waves = 8 if tile >= 224 else 4
+                        block_m, block_n, wpe = (32 if tile <= 96 else 16), 16, -1
+                    else:
+                        waves = 16 if tile == 16 or tile >= 192 else 8
+                        block_m = (
+                            256
+                            if tile == 16
+                            else 64 if tile in (128, 160, 256) else 128
+                        )
+                        block_n, wpe = (32 if tile <= 96 else 16), 2
+                    # Saved split plans use these historical ELF entry names.
+                    reduce_symbol = (
+                        "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0"
+                        if dtype == "fp32" or bias_f32 == 1
+                        else "fmha_bwd_dbias_reduce_gfx11_kernel_0"
+                    )
+                    knobs.update(
+                        num_waves=waves,
+                        block_m=block_m,
+                        block_n=block_n,
+                        mfma_rows=-1,
+                        waves_per_eu=wpe,
+                        store_db=store_db,
+                        bias_stage="none" if bias else "auto",
+                        bias_f32=bias_f32,
+                        u2=u2,
+                        reduce_symbol=reduce_symbol if store_db == 1 else "",
+                        block_threads=32 * waves,
+                        bias_stage_resolved="direct" if bias else "na",
+                    )
+                knobs["grid"] = GFX1250_BWD_GRIDS["dv" if u2 == "dv" else kind]
+                instances.append(
+                    Instance(
+                        f"sdpa_bwd_{kind}", dtype, priority + (store_db == 0), knobs
+                    )
+                )
+    for tile, prep_floor in ((320, "256"), (384, "320")):
+        priority = PRIORITY_SPECIALIZED + 1 + 2 * ((256 - tile) // 16)
+        instances.extend(
+            replace(
+                instance,
+                priority=priority,
+                knobs={
+                    **instance.knobs,
+                    "head_dim": tile,
+                    "head_dim_v": tile,
+                    "floor": prep_floor if kind == "prep" else "g1",
+                    **({"block_kv": 32} if kind == "dkdv" else {}),
+                },
+            )
+            for instance in tuple(instances)
+            if instance.dtype in DTYPES
+            and instance.knobs["head_dim"] == 256
+            and not instance.knobs["has_bias"]
+            and not instance.knobs["has_dropout"]
+        )
+    return instances
+
+
+def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
+    """Concrete padded ladder and qualified problem-specific schedules."""
+    if kind not in ("prep", "dkdv", "dq"):
+        return []
+    instances = _gfx1250_bwd_base_instances(kind)
+    # The corpus has plain/causal widths above 384. Use the 256 schedule
+    # at a 512 capacity; the generator checks actual LDS and launch geometry.
+    instances.extend(
+        replace(
+            instance,
+            knobs={
+                **instance.knobs,
+                "head_dim": 512,
+                "head_dim_v": 512,
+                "floor": "384",
+            },
+        )
+        for instance in tuple(instances)
+        if instance.knobs["head_dim"] == 256
+        and not instance.knobs["has_bias"]
+        and not instance.knobs["has_dropout"]
+    )
+    if kind in ("dkdv", "dq"):
+        anchor = next(
+            instance
+            for instance in instances
+            if instance.dtype == "bf16"
+            and instance.knobs["head_dim"] == 128
+            and instance.knobs["causal"] == 1
+            and not instance.knobs["has_bias"]
+            and not instance.knobs["has_dropout"]
+            and instance.knobs["floor"] == "g1"
+        )
+        geometry = (
+            dict(block_q=32, block_kv=64)
+            if kind == "dkdv"
+            else dict(block_m=64, block_n=32)
+        )
+        instances.append(
+            replace(
+                anchor,
+                priority=max(instance.priority for instance in instances) + 1,
+                knobs=anchor.knobs
+                | geometry
+                | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=1),
+            )
+        )
+        long_row = instances[-1]
+        instances.append(
+            replace(
+                long_row,
+                priority=long_row.priority + 1,
+                knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 3},
+            )
+        )
+        if kind == "dkdv":
+            instances.append(
+                replace(
+                    long_row,
+                    knobs=long_row.knobs
+                    | dict(
+                        num_waves=4,
+                        block_threads=128,
+                        block_kv=32,
+                        gfx1250_long_causal_bshd=GFX1250_BWD_D128_NARROW_DKDV_POLICY,
+                    ),
+                )
+            )
+            instances.append(
+                replace(
+                    long_row,
+                    priority=long_row.priority + 2,
+                    knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 2},
+                )
+            )
+            for policy in (6, 7):
+                instances.append(
+                    replace(
+                        long_row,
+                        priority=long_row.priority + policy - 3,
+                        knobs=long_row.knobs | {"gfx1250_long_causal_bshd": policy},
+                    )
+                )
+            instances.append(
+                replace(
+                    long_row,
+                    priority=long_row.priority + 1,
+                    knobs=long_row.knobs | {"gfx1250_long_causal_bshd": 9},
+                )
+            )
+        if kind == "dq":
+            instances.append(
+                replace(
+                    long_row,
+                    priority=long_row.priority + 2,
+                    knobs=long_row.knobs
+                    | dict(num_waves=4, block_threads=128, gfx1250_long_causal_bshd=4),
+                )
+            )
+            wide = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and row.knobs["causal"]
+                and row.knobs["floor"] == "g1"
+                and not row.knobs["has_bias"]
+                and not row.knobs["has_dropout"]
+            )
+            instances.append(
+                replace(
+                    wide,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=wide.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        block_m=32,
+                        block_n=16,
+                        num_waves=4,
+                        block_threads=128,
+                        gfx1250_long_causal_bshd=16,
+                    ),
+                )
+            )
+            instances.append(
+                replace(
+                    wide,
+                    priority=instances[-1].priority,
+                    knobs=wide.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        block_m=64,
+                        block_n=16,
+                        num_waves=16,
+                        block_threads=512,
+                        gfx1250_long_causal_bshd=GFX1250_BWD_D256_DQ_WIDE_POLICY,
+                    ),
+                )
+            )
+            wide_plain = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and not row.knobs["causal"]
+                and row.knobs["floor"] == "g1"
+                and not row.knobs["has_bias"]
+                and not row.knobs["has_dropout"]
+            )
+            instances.append(
+                replace(
+                    wide_plain,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=wide_plain.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        block_m=32,
+                        block_n=16,
+                        num_waves=4,
+                        block_threads=128,
+                        gfx1250_long_causal_bshd=16,
+                    ),
+                )
+            )
+        else:
+            for causal in (0, 1):
+                mixed = next(
+                    row
+                    for row in instances
+                    if row.dtype == "bf16"
+                    and row.knobs["head_dim"] == 192
+                    and row.knobs["causal"] == causal
+                    and row.knobs["floor"] == "g1"
+                    and not row.knobs["has_bias"]
+                    and not row.knobs["has_dropout"]
+                )
+                instances.append(
+                    replace(
+                        mixed,
+                        priority=max(row.priority for row in instances) + 1,
+                        knobs=mixed.knobs
+                        | dict(
+                            head_dim_v=128,
+                            num_waves=4,
+                            block_threads=128,
+                            block_q=32,
+                            block_kv=64,
+                            gfx1250_long_causal_bshd=5,
+                        ),
+                    )
+                )
+            wide = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and row.knobs["causal"] == 1
+                and row.knobs["floor"] == "g1"
+                and not row.knobs["has_dropout"]
+                and not row.knobs["has_bias"]
+            )
+            instances.append(
+                replace(
+                    wide,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=wide.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        num_waves=4,
+                        block_threads=128,
+                        block_q=32,
+                        block_kv=16,
+                        gfx1250_long_causal_bshd=8,
+                    ),
+                )
+            )
+            instances.append(
+                replace(
+                    instances[-1],
+                    knobs=instances[-1].knobs | {"gfx1250_long_causal_bshd": 19},
+                )
+            )
+            instances.append(
+                replace(
+                    instances[-1],
+                    knobs=instances[-1].knobs
+                    | dict(
+                        num_waves=16,
+                        block_threads=512,
+                        block_q=16,
+                        block_kv=64,
+                        gfx1250_long_causal_bshd=GFX1250_BWD_D256_DKDV_Q16_POLICY,
+                    ),
+                )
+            )
+            wide_plain = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and row.knobs["causal"] == 0
+                and row.knobs["floor"] == "g1"
+                and not row.knobs["has_dropout"]
+                and not row.knobs["has_bias"]
+            )
+            instances.append(
+                replace(
+                    wide_plain,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=wide_plain.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        num_waves=4,
+                        block_threads=128,
+                        block_q=32,
+                        block_kv=16,
+                        gfx1250_long_causal_bshd=8,
+                    ),
+                )
+            )
+            for causal in (0, 1):
+                wide_fp16 = next(
+                    row
+                    for row in instances
+                    if row.dtype == "f16"
+                    and row.knobs["head_dim"] == 256
+                    and row.knobs["causal"] == causal
+                    and row.knobs["floor"] == "g1"
+                    and not row.knobs["has_dropout"]
+                    and not row.knobs["has_bias"]
+                )
+                instances.append(
+                    replace(
+                        wide_fp16,
+                        priority=max(row.priority for row in instances) + 1,
+                        knobs=wide_fp16.knobs
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            num_waves=4,
+                            block_threads=128,
+                            block_q=32,
+                            block_kv=16,
+                            gfx1250_long_causal_bshd=GFX1250_BWD_FP16_D256_PAIRED_RELAY_POLICY,
+                        ),
+                    )
+                )
+        plain = next(
+            row
+            for row in instances
+            if row.dtype == "bf16"
+            and row.knobs["head_dim"] == 128
+            and row.knobs["floor"] == "g1"
+            and not row.knobs["causal"]
+            and not row.knobs["has_bias"]
+            and not row.knobs["has_dropout"]
+        )
+        exact = (
+            dict(block_q=32, block_kv=64, num_waves=8, block_threads=256)
+            if kind == "dkdv"
+            else dict(block_m=64, block_n=32, num_waves=4, block_threads=128)
+        )
+        instances.append(
+            replace(
+                plain,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=plain.knobs
+                | exact
+                | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=13),
+            )
+        )
+        instances.append(
+            replace(
+                anchor,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=anchor.knobs
+                | exact
+                | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=15),
+            )
+        )
+        if kind == "dkdv":
+            for row, policy in ((plain, 17), (anchor, 18)):
+                instances.append(
+                    replace(
+                        row,
+                        priority=max(incumbent.priority for incumbent in instances) + 1,
+                        knobs=row.knobs
+                        | exact
+                        | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=policy),
+                    )
+                )
+            instances.append(
+                replace(
+                    instances[-1],
+                    priority=instances[-1].priority + 1,
+                    knobs=instances[-1].knobs
+                    | {
+                        "gfx1250_long_causal_bshd": GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY
+                    },
+                )
+            )
+        else:
+            for row in (plain, anchor):
+                instances.append(
+                    replace(
+                        row,
+                        priority=max(incumbent.priority for incumbent in instances) + 1,
+                        knobs=row.knobs
+                        | exact
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            gfx1250_long_causal_bshd=GFX1250_BWD_D128_DQ_TDM_POLICY,
+                        ),
+                    )
+                )
+        fp16_transpose = (
+            dict(block_q=32, block_kv=64, num_waves=8, block_threads=256)
+            if kind == "dkdv"
+            else dict(block_m=64, block_n=32, num_waves=8, block_threads=256)
+        )
+        for causal in (0, 1):
+            base = next(
+                row
+                for row in instances
+                if row.dtype == "f16"
+                and row.knobs["head_dim"] == 128
+                and row.knobs["floor"] == "g1"
+                and row.knobs["causal"] == causal
+                and not any(row.knobs[k] for k in ("has_bias", "has_dropout"))
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | fp16_transpose
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        gfx1250_long_causal_bshd=GFX1250_BWD_FP16_TRANSPOSE_POLICY,
+                    ),
+                )
+            )
+            if kind == "dkdv" and causal:
+                instances.append(
+                    replace(
+                        instances[-1],
+                        priority=instances[-1].priority + 1,
+                        knobs=instances[-1].knobs
+                        | {
+                            "gfx1250_long_causal_bshd": GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY
+                        },
+                    )
+                )
+        if kind == "dq":
+            for causal in (0, 1):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == "bf16"
+                    and row.knobs["head_dim"] == 64
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and not any(row.knobs[k] for k in ("has_bias", "has_dropout"))
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=max(row.priority for row in instances) + 1,
+                        knobs=base.knobs
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            block_m=64,
+                            block_n=32,
+                            num_waves=4,
+                            block_threads=128,
+                            gfx1250_long_causal_bshd=GFX1250_BWD_D64_DQ_TDM_POLICY,
+                        ),
+                    )
+                )
+        else:
+            for policy, waves, block_q, causal in (
+                (GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY, 2, 64, 0),
+                (GFX1250_BWD_D64_DKDV_TDM_SHORT_POLICY, 2, 64, 1),
+                (GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY, 4, 32, 1),
+            ):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == "bf16"
+                    and row.knobs["head_dim"] == 64
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and not any(row.knobs[k] for k in ("has_bias", "has_dropout"))
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=max(row.priority for row in instances) + 1,
+                        knobs=base.knobs
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            block_q=block_q,
+                            block_kv=waves * 16,
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=policy,
+                        ),
+                    )
+                )
+        for policy, dtype, width, causal, geometry in GFX1250_BWD_LENGTH_MASK_SCHEDULES:
+            waves, block_q, block_kv = geometry
+            if kind == "dq" and policy == 5013:
+                continue  # It uses the dQ from schedule 5002.
+            base = next(
+                row
+                for row in instances
+                if row.dtype == dtype
+                and row.knobs["head_dim"] == width
+                and row.knobs["padded"] == 1
+                and row.knobs["floor"] == "g1"
+                and row.knobs["causal"] == causal
+                and not any(row.knobs[k] for k in ("has_bias", "has_dropout"))
+            )
+            if kind == "dkdv":
+                tile = dict(
+                    num_waves=waves,
+                    block_threads=32 * waves,
+                    block_q=block_q,
+                    block_kv=block_kv,
+                )
+            else:
+                tile = dict(
+                    num_waves=8,
+                    block_threads=256,
+                    block_m=128 if width == 64 else 64,
+                    block_n=32,
+                )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | tile
+                    | dict(padded=0, floor="tail", gfx1250_long_causal_bshd=policy),
+                )
+            )
+        if kind == "dkdv":
+            base = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and row.knobs["floor"] == "g1"
+                and not any(row.knobs[k] for k in ("causal", "has_bias", "has_dropout"))
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | dict(
+                        num_waves=8,
+                        block_threads=256,
+                        block_q=16,
+                        block_kv=32,
+                        gfx1250_long_causal_bshd=6005,
+                    ),
+                )
+            )
+        for width, policy in ((32, 1002), (64, 1000), (128, 1001)):
+            base = next(
+                row
+                for row in instances
+                if row.dtype == "fp32"
+                and row.knobs["head_dim"] == width
+                and row.knobs["floor"] == "g1"
+                and not any(row.knobs[k] for k in ("causal", "has_bias", "has_dropout"))
+            )
+            tile = (
+                dict(block_q=32, block_kv=32)
+                if kind == "dkdv"
+                else dict(block_m=32, block_n=16 if width == 128 else 32)
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | tile
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        num_waves=2,
+                        block_threads=64,
+                        gfx1250_long_causal_bshd=policy,
+                    ),
+                )
+            )
+            wmma = instances[-1]
+            instances.append(
+                replace(
+                    wmma,
+                    knobs=wmma.knobs | {"gfx1250_long_causal_bshd": policy + 10},
+                )
+            )
+    if kind in ("dkdv", "dq"):
+        for causal in (0, 1):
+            for dtype in ("f16", "bf16"):
+                if kind == "dq" and dtype == "bf16" and causal:
+                    continue  # The existing D64 dQ TDM row covers causal.
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == dtype
+                    and row.knobs["head_dim"] == 64
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and not any(row.knobs[k] for k in ("has_bias", "has_dropout"))
+                )
+                waves = 8 if kind == "dkdv" and dtype == "f16" else 4
+                geometry = (
+                    dict(block_q=32, block_kv=64)
+                    if kind == "dkdv"
+                    else dict(block_m=64, block_n=32, waves_per_eu=2)
+                )
+                policy = (
+                    GFX1250_BWD_FP16_D64_RELAY_POLICY
+                    if dtype == "f16"
+                    else (
+                        GFX1250_BWD_BF16_D64_TDM_POLICY
+                        if kind == "dkdv"
+                        else GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY
+                    )
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=max(row.priority for row in instances) + 1,
+                        knobs=base.knobs
+                        | geometry
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=policy,
+                        ),
+                    )
+                )
+    if kind == "dkdv":
+        for dtype, causal in (("bf16", 0), ("f16", 1)):
+            base = next(
+                row
+                for row in instances
+                if row.dtype == dtype
+                and row.knobs["head_dim"] == 32
+                and row.knobs["floor"] == "g1"
+                and row.knobs["causal"] == causal
+                and not any(row.knobs[k] for k in ("has_bias", "has_dropout"))
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        block_q=32,
+                        block_kv=64,
+                        num_waves=4,
+                        block_threads=128,
+                        gfx1250_long_causal_bshd=GFX1250_BWD_D32_PAIRED_TDM_POLICY,
+                    ),
+                )
+            )
+    if kind in ("dkdv", "dq"):
+        for width in (64, 128):
+            base = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == width
+                and row.knobs["floor"] == "g1"
+                and not any(row.knobs[k] for k in ("causal", "has_bias", "has_dropout"))
+            )
+            geometry = (
+                dict(block_q=32, block_kv=64)
+                if kind == "dkdv"
+                else dict(block_m=128 if width == 64 else 64, block_n=32)
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | geometry
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        gfx1250_long_causal_bshd=GFX1250_BWD_BF16_PLAIN_TRANSPOSE_POLICY,
+                    ),
+                )
+            )
+    if kind in ("dkdv", "dq"):
+        for dtype in DTYPES:
+            for width in (64, 128):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == dtype
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["has_bias"] == 1
+                    and row.knobs["bias_f32"] == -1
+                    and not row.knobs["has_dropout"]
+                )
+                if kind == "dkdv":
+                    instances.append(
+                        replace(
+                            base,
+                            priority=max(row.priority for row in instances) + 1,
+                            knobs=base.knobs
+                            | dict(
+                                block_q=32,
+                                block_kv=32 if width == 64 else 64,
+                                padded=0,
+                                floor="tail",
+                                gfx1250_long_causal_bshd=GFX1250_BWD_EXACT_BIAS_POLICY,
+                            ),
+                        )
+                    )
+                else:
+                    base_prio = max(row.priority for row in instances) + 1
+                    for store_db in (1, 0):
+                        instances.append(
+                            replace(
+                                base,
+                                priority=base_prio + (store_db == 0),
+                                knobs=base.knobs
+                                | dict(
+                                    block_m=64,
+                                    block_n=32,
+                                    num_waves=4 if width == 64 else 8,
+                                    block_threads=128 if width == 64 else 256,
+                                    padded=0,
+                                    floor="tail",
+                                    store_db=store_db,
+                                    reduce_symbol=(
+                                        base.knobs["reduce_symbol"]
+                                        if store_db == 1
+                                        else ""
+                                    ),
+                                    gfx1250_long_causal_bshd=GFX1250_BWD_EXACT_BIAS_POLICY,
+                                ),
+                            )
+                        )
+    if kind == "dkdv":
+        base = next(
+            row for row in instances if row.knobs.get("gfx1250_long_causal_bshd") == 19
+        )
+        instances.append(
+            replace(
+                base,
+                priority=base.priority + 1,
+                knobs=base.knobs
+                | {"gfx1250_long_causal_bshd": GFX1250_BWD_D256_PINNED_PRODUCER_POLICY},
+            )
+        )
+        base = next(
+            row
+            for row in instances
+            if row.knobs.get("gfx1250_long_causal_bshd")
+            == GFX1250_BWD_D128_NARROW_DKDV_POLICY
+        )
+        instances.append(
+            replace(
+                base,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=base.knobs
+                | {"gfx1250_long_causal_bshd": GFX1250_BWD_D128_HEAD_PACKED_POLICY},
+            )
+        )
+        instances.append(
+            replace(
+                instances[-1],
+                priority=instances[-1].priority + 1,
+                knobs=base.knobs
+                | {"gfx1250_long_causal_bshd": GFX1250_BWD_D128_HEAD_PACKED8_POLICY},
+            )
+        )
+        instances.append(
+            replace(
+                base,
+                priority=instances[-1].priority + 1,
+                knobs=base.knobs
+                | dict(
+                    block_q=64,
+                    gfx1250_long_causal_bshd=GFX1250_BWD_D128_Q64_DKDV_POLICY,
+                ),
+            )
+        )
+        base_priority = max(row.priority for row in instances)
+        for policy, donor_policy, splits in GFX1250_BWD_D64_MQA_SCHEDULES:
+            base = next(
+                row
+                for row in instances
+                if row.knobs.get("gfx1250_long_causal_bshd") == donor_policy
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=base_priority
+                    + {2: 0, 4: 1 + base.knobs["causal"], 8: 3}[splits],
+                    knobs=base.knobs
+                    | dict(block_kv=32, gfx1250_long_causal_bshd=policy),
+                )
+            )
+    elif kind == "dq":
+        base = next(
+            row
+            for row in instances
+            if row.knobs.get("gfx1250_long_causal_bshd") == 5007
+        )
+        instances.append(
+            replace(
+                base,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=base.knobs
+                | dict(
+                    block_m=64,
+                    num_waves=4,
+                    block_threads=128,
+                    gfx1250_long_causal_bshd=GFX1250_BWD_D64_MQA_SHORT_DQ_POLICY,
+                ),
+            )
+        )
+    for policy, dtype, causal in GFX1250_BWD_D256_MQA_SCHEDULES.get(kind, ()):
+        base = next(
+            row
+            for row in instances
+            if row.dtype == dtype
+            and row.knobs["head_dim"] == 256
+            and row.knobs["causal"] == causal
+            and row.knobs["padded"] == 1
+            and row.knobs["floor"] == "g1"
+            and not (row.knobs["has_bias"] or row.knobs["has_dropout"])
+            and row.knobs["u2"] == "auto"
+        )
+        if kind == "dkdv":
+            waves = 8 if dtype == "f16" else 4
+            geometry = dict(block_q=16, block_kv=4 * waves, num_waves=waves)
+        else:
+            waves = 4
+            geometry = dict(block_m=32, block_n=16, num_waves=waves)
+        instances.append(
+            replace(
+                base,
+                priority=max(row.priority for row in instances) + 1,
+                knobs=base.knobs
+                | geometry
+                | dict(
+                    padded=0,
+                    floor="tail",
+                    block_threads=32 * waves,
+                    gfx1250_long_causal_bshd=policy,
+                ),
+            )
+        )
+    if kind in ("dkdv", "dq"):
+        for policy, (dtype, tile, _, causal) in GFX1250_BWD_DIRECT_SCHEDULES.items():
+            base = next(
+                row
+                for row in instances
+                if row.dtype == dtype
+                and row.knobs["head_dim"] == row.knobs["head_dim_v"] == tile
+                and row.knobs["causal"] == causal
+                and row.knobs["padded"] == 1
+                and row.knobs["floor"] == "g1"
+                and row.knobs["u2"] == "auto"
+                and not any(
+                    row.knobs.get(key)
+                    for key in ("gfx1250_long_causal_bshd", "has_bias", "has_dropout")
+                )
+            )
+            instances.append(
+                replace(base, knobs=base.knobs | {"gfx1250_long_causal_bshd": policy})
+            )
+        runtime_priority = min(row.priority for row in instances) - 1
+        for policy, width in GFX1250_BWD_FP32_WMMA.items():
+            if kind == "dq" and width == 128:
+                continue
+            base = next(
+                row
+                for row in instances
+                if row.dtype == "fp32"
+                and row.knobs["head_dim"] == width
+                and row.knobs["floor"] == "g1"
+                and not any(
+                    row.knobs[key] for key in ("causal", "has_bias", "has_dropout")
+                )
+            )
+            waves = 1 if kind == "dq" and width == 64 else 2
+            geometry = (
+                dict(block_q=32, block_kv=32)
+                if kind == "dkdv"
+                else dict(block_m=waves * 16, block_n=32 if width == 32 else 16)
+            )
+            instances.append(
+                replace(
+                    base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=base.knobs
+                    | geometry
+                    | dict(
+                        padded=int(width == 256),
+                        floor="g1" if width == 256 else "tail",
+                        num_waves=waves,
+                        block_threads=waves * 32,
+                        gfx1250_long_causal_bshd=policy,
+                    ),
+                )
+            )
+        for policy, width in GFX1250_BWD_FP32_RUNTIME_WMMA.items():
+            for causal in (0, 1):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == "fp32"
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and not any(row.knobs[key] for key in ("has_bias", "has_dropout"))
+                )
+                waves = 1 if kind == "dq" and width == 64 else 2
+                geometry = (
+                    dict(block_q=32, block_kv=32)
+                    if kind == "dkdv"
+                    else dict(block_m=waves * 16, block_n=32 if width == 32 else 16)
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=runtime_priority,
+                        knobs=base.knobs
+                        | geometry
+                        | dict(
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=policy,
+                        ),
+                    )
+                )
+        for policy, width in GFX1250_BWD_FP32_BIAS_WMMA.items():
+            bias_base = next(
+                row
+                for row in instances
+                if row.dtype == "fp32"
+                and row.knobs["head_dim"] == width
+                and row.knobs["floor"] == "g1"
+                and row.knobs["causal"] == 0
+                and row.knobs["has_bias"] == 1
+                and not row.knobs["has_dropout"]
+                and (kind != "dq" or row.knobs.get("has_dbias", 0) == 0)
+            )
+            waves = 4 if kind == "dq" and width == 64 else 2
+            geometry = (
+                dict(block_q=32, block_kv=32)
+                if kind == "dkdv"
+                else dict(block_m=waves * 16, block_n=32 if width == 64 else 16)
+            )
+            instances.append(
+                replace(
+                    bias_base,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=bias_base.knobs
+                    | geometry
+                    | dict(
+                        num_waves=waves,
+                        block_threads=waves * 32,
+                        gfx1250_long_causal_bshd=policy,
+                    ),
+                )
+            )
+    if kind in ("dkdv", "dq"):
+        donors = (17, 18) if kind == "dkdv" else (13, 15)
+        priority = max(row.priority for row in instances) + 1
+        for donor in donors:
+            row = next(
+                r for r in instances if r.knobs.get("gfx1250_long_causal_bshd") == donor
+            )
+            instances.append(
+                replace(
+                    row,
+                    priority=priority,
+                    knobs=row.knobs
+                    | {"gfx1250_long_causal_bshd": GFX1250_BWD_D128_TDM_RING_POLICY},
+                )
+            )
+    if kind == "dkdv":
+        priority = max(row.priority for row in instances) + 1
+        for policy, donor in GFX1250_BWD_FP16_D128_RING_DONORS.items():
+            row = next(
+                r
+                for r in instances
+                if r.knobs.get("gfx1250_long_causal_bshd") == donor
+                and r.knobs["causal"]
+            )
+            instances.append(
+                replace(
+                    row,
+                    priority=priority,
+                    knobs=row.knobs | {"gfx1250_long_causal_bshd": policy},
+                )
+            )
+    if kind == "dq":
+        priority = max(row.priority for row in instances) + 1
+        for causal in (0, 1):
+            row = next(
+                r
+                for r in instances
+                if r.dtype == "bf16"
+                and r.knobs["head_dim"] == 192
+                and r.knobs["padded"] == 1
+                and r.knobs["floor"] == "g1"
+                and r.knobs["causal"] == causal
+                and not (r.knobs["has_bias"] or r.knobs["has_dropout"])
+            )
+            instances.append(
+                replace(
+                    row,
+                    priority=priority,
+                    knobs=row.knobs
+                    | dict(
+                        block_m=64,
+                        block_n=32,
+                        num_waves=4,
+                        block_threads=128,
+                        head_dim_v=128,
+                        gfx1250_long_causal_bshd=GFX1250_BWD_D192_MIXED_DQ_POLICY,
+                    ),
+                )
+            )
+    if kind == "dq":
+        base = next(
+            row
+            for row in instances
+            if row.dtype == "f16"
+            and row.knobs["head_dim"] == 128
+            and row.knobs["floor"] == "g1"
+            and not any(row.knobs[k] for k in ("causal", "has_bias", "has_dropout"))
+        )
+        instances.append(
+            replace(
+                base,
+                priority=base.priority + 1,
+                knobs=base.knobs
+                | dict(
+                    block_n=32,
+                    gfx1250_long_causal_bshd=GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY,
+                ),
+            )
+        )
+        ring = next(
+            row
+            for row in instances
+            if row.knobs.get("gfx1250_long_causal_bshd")
+            == GFX1250_BWD_D128_TDM_RING_POLICY
+            and row.knobs["causal"] == 0
+        )
+        instances.append(
+            replace(
+                ring,
+                knobs=ring.knobs
+                | {"gfx1250_long_causal_bshd": GFX1250_BWD_LONG_PLAIN_D128_RING_POLICY},
+            )
+        )
+    if kind == "dkdv":
+        priority = max(row.priority for row in instances) + 1
+        for width in (64, 128):
+            waves = 4 if width == 64 else 8
+            block_kv = 32 if width == 64 else 64
+            for causal in (0, 1):
+                base = next(
+                    row
+                    for row in instances
+                    if row.dtype == "bf16"
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["padded"] == 1
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == causal
+                    and row.knobs["u2"] == "auto"
+                    and not any(row.knobs[key] for key in ("has_bias", "has_dropout"))
+                )
+                instances.append(
+                    replace(
+                        base,
+                        priority=priority,
+                        knobs=base.knobs
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            block_q=32,
+                            block_kv=block_kv,
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=GFX1250_BWD_SPLIT_Q_POLICY,
+                        ),
+                    )
+                )
+        for dtype, policy in (
+            ("bf16", GFX1250_BWD_SPLIT_Q_POLICY),
+            ("f16", GFX1250_BWD_SPLIT_Q_F16_POLICY),
+        ):
+            for width in (64, 128):
+                waves = 4 if width == 64 else 8
+                block_kv = 32 if width == 64 else 64
+                bias_base = next(
+                    row
+                    for row in instances
+                    if row.dtype == dtype
+                    and row.knobs["head_dim"] == width
+                    and row.knobs["floor"] == "g1"
+                    and row.knobs["causal"] == 0
+                    and row.knobs["has_bias"] == 1
+                    and row.knobs["bias_f32"] == -1
+                    and not row.knobs["has_dropout"]
+                )
+                instances.append(
+                    replace(
+                        bias_base,
+                        priority=max(row.priority for row in instances) + 1,
+                        knobs=bias_base.knobs
+                        | dict(
+                            padded=0,
+                            floor="tail",
+                            block_q=32,
+                            block_kv=block_kv,
+                            num_waves=waves,
+                            block_threads=waves * 32,
+                            gfx1250_long_causal_bshd=policy,
+                        ),
+                    )
+                )
+    pruned_policies = frozenset(
+        {
+            1,
+            4,
+            15,
+            18,
+            19,
+            GFX1250_BWD_D64_DKDV_TDM_LONG_POLICY,
+            GFX1250_BWD_D128_NARROW_DKDV_POLICY,
+            GFX1250_BWD_D128_CAUSAL_INTERVAL_POLICY,
+            GFX1250_BWD_FP16_DKDV_LOW_VGPR_POLICY,
+            GFX1250_BWD_BF16_D64_DQ_SYNC_POLICY,
+            GFX1250_BWD_D128_HEAD_PACKED_POLICY,
+            GFX1250_BWD_D128_HEAD_PACKED8_POLICY,
+            GFX1250_BWD_LONG_PLAIN_D128_DQ_POLICY,
+            GFX1250_BWD_D128_DQ_TDM_POLICY,
+        }
+    )
+    return [
+        instance
+        for instance in instances
+        if instance.knobs.get("gfx1250_long_causal_bshd") not in pruned_policies
+    ]
+
+
 def _sdpa_bwd_instances(kind: str, arch: str) -> list[Instance]:
     """The ``sdpa_bwd_<kind>`` table of @p arch: each row spelled by its builder family (``_sdpa_bwd_spec.family``), none for an arch without content.
 
@@ -8110,6 +9470,8 @@ def _sdpa_bwd_instances(kind: str, arch: str) -> list[Instance]:
 
     The standalone dBias reduce rows (``dbias_reduce``) of an RDNA-family arch are the dQ op's companions, no instance.
     """
+    if arch == SDPA_BWD_GFX1250_TARGET:
+        return _sdpa_bwd_gfx1250_instances(kind)
     tables = _sdpa_bwd_tables(arch)
     if tables is None or kind not in tables:
         return []
@@ -8194,6 +9556,503 @@ def sdpa_bwd_tailzero_instances(arch: str) -> list[Instance]:
     ]
 
 
+def sdpa_gfx1250_instances(arch: str) -> list[Instance]:
+    """Broad runtime tiers; independent QK/V widths use the masked pair path."""
+    if arch != "gfx1250":
+        return []
+    instances = []
+    for dtype in DTYPES:
+        for width in (64, 128, 256, 512):
+            for causal in SDPA_CAUSAL:
+                # A bias may be FLOAT or the query dtype; sinks may accompany bias,
+                # but the existing sink/dropout intersection remains unsupported.
+                for has_bias, bias_q in ((0, 0), (1, 0), (1, 1)):
+                    for has_sink in (0, 1):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250",
+                                dtype,
+                                20 - width // 64,
+                                {
+                                    "head_dim": None,
+                                    "causal": causal,
+                                    "block_m": 32,
+                                    "block_n": 32,
+                                    "dv_split": max(1, width // 128),
+                                    "has_bias": has_bias,
+                                    "head_dim_max": width,
+                                    "hd_pair": int(width > 64),
+                                    "bias_q": bias_q,
+                                    "head_dim_v": None,
+                                    "has_sink": has_sink,
+                                    "has_dropout": 0,
+                                    "v_mask": 1,
+                                    "q_resident": int(width == 64),
+                                },
+                            )
+                        )
+                # Existing dropout supports equal and independent paired widths through 256.
+                if width <= 256:
+                    for has_bias, bias_q in ((0, 0), (1, 0), (1, 1)):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250",
+                                dtype,
+                                20 - width // 64,
+                                {
+                                    "head_dim": None,
+                                    "causal": causal,
+                                    "block_m": 32,
+                                    "block_n": 32,
+                                    "dv_split": max(1, width // 128),
+                                    "has_bias": has_bias,
+                                    "head_dim_max": width,
+                                    "hd_pair": int(width > 64),
+                                    "bias_q": bias_q,
+                                    "head_dim_v": None,
+                                    "has_sink": 0,
+                                    "has_dropout": 1,
+                                    "v_mask": 1,
+                                    "q_resident": 0,
+                                },
+                            )
+                        )
+        # Keep the exact MLA objects preferred. The generic 1024 tier masks only Q/K;
+        # V and O must be 512 wide, including for the runtime tier.
+        for width, baked in ((576, 576), (1024, 1024), (1024, None)):
+            for causal in SDPA_CAUSAL:
+                for has_bias, bias_q in ((0, 0), (1, 0), (1, 1)):
+                    for has_sink in (0, 1):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250",
+                                dtype,
+                                (
+                                    PRIORITY_SPECIALIZED
+                                    if baked is not None
+                                    else PRIORITY_GENERIC
+                                ),
+                                {
+                                    "head_dim": baked,
+                                    "causal": causal,
+                                    "block_m": 32,
+                                    "block_n": 32,
+                                    "dv_split": 4,
+                                    "has_bias": has_bias,
+                                    "head_dim_max": width,
+                                    "hd_pair": 1,
+                                    "bias_q": bias_q,
+                                    "head_dim_v": 512,
+                                    "has_sink": has_sink,
+                                    "has_dropout": 0,
+                                    "v_mask": 0,
+                                    "q_resident": 0,
+                                },
+                            )
+                        )
+    # D256 causal prefill: keep Q resident and compute the full V width once
+    # rather than repeating QK and softmax in two output-column workgroups.
+    instances.extend(
+        replace(
+            row,
+            priority=row.priority + 1,
+            knobs=row.knobs | {"dv_split": 1, "q_resident": 1},
+        )
+        for row in tuple(instances)
+        if row.dtype == "bf16"
+        and row.knobs["head_dim_max"] == 256
+        and row.knobs["causal"]
+        and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
+    )
+    wide_transport = next(
+        row
+        for row in instances
+        if row.dtype == "bf16"
+        and row.knobs["head_dim_max"] == 256
+        and row.knobs["causal"]
+        and row.knobs["q_resident"]
+        and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
+    )
+    instances.append(
+        replace(
+            wide_transport,
+            priority=wide_transport.priority + 1,
+            knobs=wide_transport.knobs | {"wide_transport": 1},
+        )
+    )
+    for dtype in DTYPES:
+        for width in (64, 192):
+            capacity = 256 if width == 192 else width
+            donor = next(
+                row
+                for row in instances
+                if row.dtype == dtype
+                and row.knobs["head_dim"] is None
+                and row.knobs["head_dim_max"] == capacity
+                and row.knobs["head_dim_v"] is None
+                and row.knobs["causal"]
+                and row.knobs["q_resident"] == int(width == 64 or dtype == "bf16")
+                and not any(
+                    row.knobs.get(k)
+                    for k in ("has_bias", "has_sink", "has_dropout", "wide_transport")
+                )
+            )
+            knobs = {"wide_transport": 1}
+            if width == 192:
+                knobs.update(
+                    head_dim=192, head_dim_max=192, head_dim_v=128, v_mask=0, dv_split=1
+                )
+            instances.append(
+                replace(donor, priority=donor.priority + 1, knobs=donor.knobs | knobs)
+            )
+    # Keep the packed fast path first. These exact direct rows are the
+    # workspace-cap fallback when head packing cannot fit.
+    for dtype, width, causal in (("f16", 64, 0), ("bf16", 128, 1), ("f16", 256, 0)):
+        donor = next(
+            row
+            for row in instances
+            if row.dtype == dtype
+            and row.knobs["head_dim"] is None
+            and row.knobs["head_dim_v"] is None
+            and row.knobs["head_dim_max"] == width
+            and row.knobs["causal"] == causal
+            and not any(row.knobs[k] for k in ("has_bias", "has_sink", "has_dropout"))
+        )
+        instances.append(
+            replace(donor, priority=0, knobs=donor.knobs | {"direct_odd": 1})
+        )
+    for width in SDPA_RDNA_F32_TIERS:
+        for causal in SDPA_CAUSAL:
+            for has_bias in SDPA_HAS_BIAS:
+                for has_dropout in (0, 1):
+                    instances.append(
+                        Instance(
+                            "sdpa_gfx1250",
+                            "f32",
+                            20 - width // 64,
+                            {
+                                "head_dim": None,
+                                "causal": causal,
+                                "block_m": 32,
+                                "block_n": 32,
+                                "dv_split": max(1, width // 64),
+                                "has_bias": has_bias,
+                                "head_dim_max": width,
+                                "hd_pair": 0,
+                                "bias_q": 0,
+                                "head_dim_v": None,
+                                "has_sink": 0,
+                                "has_dropout": has_dropout,
+                                "v_mask": 1,
+                                "q_resident": 0,
+                            },
+                        )
+                    )
+    # Unmasked FP32 with exact widths uses true K=4 WMMA for both products.
+    for capacity, block_m, block_n in (
+        (16, 32, 64),
+        (32, 32, 64),
+        (64, 16, 32),
+        (128, 16, 32),
+    ):
+        instances.append(
+            Instance(
+                "sdpa_gfx1250",
+                "f32",
+                PRIORITY_SPECIALIZED,
+                {
+                    "head_dim": capacity,
+                    "causal": 0,
+                    "block_m": block_m,
+                    "block_n": block_n,
+                    "dv_split": 1,
+                    "has_bias": 0,
+                    "head_dim_max": capacity,
+                    "hd_pair": 0,
+                    "bias_q": 0,
+                    "head_dim_v": capacity,
+                    "has_sink": 0,
+                    "has_dropout": 0,
+                    "v_mask": 0,
+                    "q_resident": 0,
+                    "fp32_wmma": 1,
+                },
+            )
+        )
+    instances.append(
+        Instance(
+            "sdpa_gfx1250",
+            "f32",
+            PRIORITY_SPECIALIZED,
+            {
+                "head_dim": None,
+                "causal": 0,
+                "block_m": 64,
+                "block_n": 64,
+                "dv_split": 2,
+                "has_bias": 0,
+                "head_dim_max": 256,
+                "hd_pair": 0,
+                "bias_q": 0,
+                "head_dim_v": None,
+                "has_sink": 0,
+                "has_dropout": 0,
+                "v_mask": 1,
+                "q_resident": 0,
+                "fp32_wmma": 1,
+                "direct_odd": 1,
+            },
+        )
+    )
+    # Dense, unbiased FP32 only. Stream K to LDS and stage one 64-column V tile.
+    for causal in SDPA_CAUSAL:
+        instances.append(
+            Instance(
+                "sdpa_gfx1250",
+                "f32",
+                12,
+                {
+                    "head_dim": None,
+                    "causal": causal,
+                    "block_m": 32,
+                    "block_n": 32,
+                    "dv_split": 8,
+                    "has_bias": 0,
+                    "head_dim_max": 512,
+                    "hd_pair": 0,
+                    "bias_q": 0,
+                    "head_dim_v": None,
+                    "has_sink": 0,
+                    "has_dropout": 0,
+                    "v_mask": 1,
+                    "q_resident": 0,
+                },
+            )
+        )
+    _assert_unique(instances)
+    return instances
+
+
+def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
+    """A small exact AITER cohort; the broad engine supplies runtime coverage."""
+    if arch != "gfx1250":
+        return []
+    instances = []
+    for dtype in DTYPES:
+        for qk_width, v_width in ((64, 64), (128, 128), (192, 128), (256, 256)):
+            query_tiles = 1 if v_width == 256 else 2
+            block_n = 64
+            for gqa_ratio in (1, 4, 8):
+                for masked in (0, 1):
+                    for has_sink in (
+                        (0, 1) if masked and (qk_width, v_width) == (128, 128) else (0,)
+                    ):
+                        instances.append(
+                            Instance(
+                                "sdpa_gfx1250_prefill",
+                                dtype,
+                                PRIORITY_SPECIALIZED,
+                                {
+                                    "head_dim": qk_width,
+                                    "head_dim_v": v_width,
+                                    "head_dim_max": qk_width,
+                                    "gqa_ratio": gqa_ratio,
+                                    "query_tiles": query_tiles,
+                                    "causal": masked,
+                                    "has_bias": 0,
+                                    "has_sink": has_sink,
+                                    "has_dropout": 0,
+                                    "block_m": 128 * query_tiles,
+                                    "block_n": block_n,
+                                    "block_threads": 256,
+                                },
+                            )
+                        )
+    # Keep every existing fallback. One runtime-length causal specialization
+    # per dtype outranks it only in the native matcher's dense aligned region.
+    instances.extend(
+        replace(row, priority=row.priority + 1, knobs=row.knobs | {"aligned_causal": 1})
+        for row in tuple(instances)
+        if row.knobs["head_dim"] == 256
+        and row.knobs["gqa_ratio"] == 4
+        and row.knobs["causal"]
+    )
+    # A short dense top-left prefix can fit in one KV tile even when physical
+    # KV is much longer. Keep the proven D128 family and the measured D64/D256 cohorts.
+    instances.extend(
+        replace(
+            row,
+            priority=row.priority + 1,
+            knobs=row.knobs
+            | {
+                "query_tiles": 1,
+                "block_m": 128,
+                "block_n": 128 if row.knobs["head_dim"] <= 128 else 64,
+                "single_kv_tile": 1,
+            },
+        )
+        for row in tuple(instances)
+        if row.knobs["causal"]
+        and not row.knobs.get("aligned_causal")
+        and not row.knobs["has_sink"]
+        and (
+            row.knobs["head_dim"] == 128
+            or (row.knobs["head_dim"], row.knobs["gqa_ratio"], row.dtype)
+            in ((64, 1, "f16"), (256, 8, "bf16"))
+        )
+    )
+    # A smaller streaming tile reduces register pressure for dense D128 causal prefill.
+    instances.extend(
+        replace(
+            row,
+            priority=row.priority + 1,
+            knobs=row.knobs | {"query_tiles": 1, "block_m": 128, "block_n": 64},
+        )
+        for row in tuple(instances)
+        if row.knobs["head_dim"] == 128
+        and row.knobs["causal"]
+        and not row.knobs["has_sink"]
+        and not row.knobs.get("single_kv_tile")
+    )
+    # The native matcher restricts these M256/N128 rows to the measured
+    # tuples. Within that region they outrank the M128/N64 causal fallback.
+    instances.extend(
+        replace(
+            row,
+            priority=row.priority + 2,
+            knobs=row.knobs | {"block_n": 128, "carry_zero": 1},
+        )
+        for row in tuple(instances)
+        if row.dtype == "bf16"
+        and row.knobs["head_dim"] == 128
+        and row.knobs["query_tiles"] == 2
+        and row.knobs["gqa_ratio"] in (1, 4)
+        and not row.knobs["has_sink"]
+    )
+    causal_gqa8 = next(
+        row
+        for row in instances
+        if row.dtype == "bf16"
+        and row.knobs["head_dim"] == 128
+        and row.knobs["query_tiles"] == 2
+        and row.knobs["gqa_ratio"] == 8
+        and row.knobs["causal"]
+        and not row.knobs["has_sink"]
+    )
+    instances.extend(
+        replace(
+            causal_gqa8,
+            priority=causal_gqa8.priority + 2,
+            knobs=causal_gqa8.knobs
+            | {"gqa_ratio": ratio, "block_n": 128, "carry_zero": 1},
+        )
+        for ratio in (8, 16)
+    )
+    _assert_unique(instances)
+    return instances
+
+
+def sdpa_gfx1250_head_pad_instances(arch: str) -> list[Instance]:
+    return (
+        [replace(row, op="sdpa_gfx1250_head_pad") for row in sdpa_head_pad_instances()]
+        if arch == "gfx1250"
+        else []
+    )
+
+
+def sdpa_gfx1250_dropout_mask_instances(arch: str) -> list[Instance]:
+    return (
+        [
+            replace(row, op="sdpa_gfx1250_dropout_mask")
+            for row in sdpa_dropout_mask_instances()
+        ]
+        if arch == "gfx1250"
+        else []
+    )
+
+
+def sdpa_bwd_decode_instances(arch: str) -> list[Instance]:
+    if arch != "gfx1250":
+        return []
+    # Heads Q/KV, key length, width, producer waves, keys per wave, stream Q/dO.
+    schedules = (
+        (16, 2, 2048, 256, 2, 8, 1),
+        (16, 2, 16384, 256, 4, 8, 0),
+        (16, 16, 2048, 256, 2, 8, 1),
+        (32, 4, 512, 128, 4, 8, 1),
+        (32, 4, 1024, 128, 4, 8, 1),
+        (32, 4, 16384, 128, 4, 16, 1),
+        (32, 4, 32768, 128, 4, 8, 1),
+        (32, 8, 512, 128, 4, 8, 1),
+        (32, 8, 4096, 128, 2, 8, 1),
+        (32, 8, 16384, 128, 4, 8, 1),
+        (32, 8, 32768, 128, 4, 8, 0),
+        (64, 4, 1024, 128, 4, 8, 1),
+        (64, 4, 16384, 128, 4, 16, 1),
+        (64, 4, 32768, 128, 4, 8, 1),
+        (64, 8, 512, 128, 4, 8, 1),
+        (64, 8, 4096, 128, 4, 8, 1),
+        (64, 8, 16384, 128, 4, 16, 1),
+        (64, 8, 32768, 128, 4, 8, 1),
+        (128, 8, 16384, 128, 4, 8, 1),
+        (128, 8, 32768, 128, 4, 8, 1),
+    )
+    dense = [
+        Instance(
+            "sdpa_bwd_decode",
+            "bf16",
+            0,
+            dict(
+                heads_q=h,
+                heads_kv=k,
+                keys=s,
+                width=d,
+                tiles=s // (w * p),
+                producer_threads=w * 32,
+                streamed_q=stream,
+            ),
+        )
+        for h, k, s, d, w, p, stream in schedules
+    ]
+    # Padded B4/H9 MHA, plain or top-left causal; use longer tiles on causal
+    # rows to reduce scratch without giving up a repeatable latency win.
+    odd = [
+        Instance(
+            "sdpa_bwd_decode",
+            dtype,
+            0,
+            dict(
+                heads_q=9,
+                heads_kv=9,
+                keys=147,
+                width=width,
+                tiles=10 if causal else 37,
+                producer_threads=128,
+                streamed_q=0,
+                causal=causal,
+            ),
+        )
+        for dtype, width, causal in (
+            ("bf16", 59, 0),
+            ("bf16", 111, 0),
+            ("bf16", 111, 1),
+            ("f16", 59, 0),
+            ("f16", 59, 1),
+            ("f16", 111, 0),
+            ("f16", 111, 1),
+        )
+    ]
+    # A negative width identifies a runtime-width object and its FP32
+    # partial pitch. Exact D59/D111 rows remain preferred at equal fit.
+    generic = [
+        replace(row, priority=-1, knobs=row.knobs | {"width": -pitch})
+        for row in odd
+        if row.knobs["width"] == 111
+        for pitch in (32, 64, 96, 128)
+    ]
+    return dense + odd + generic
+
+
 OPS = {
     "rmsnorm": rmsnorm_instances,
     "rmsnorm_bwd": rmsnorm_bwd_instances,
@@ -8205,9 +10064,14 @@ OPS = {
     "sdpa_aiw": sdpa_aiw_instances,
     "sdpa_dropout_mask": sdpa_dropout_mask_instances,
     "sdpa_head_pad": sdpa_head_pad_instances,
+    "sdpa_gfx1250": sdpa_gfx1250_instances,
+    "sdpa_gfx1250_prefill": sdpa_gfx1250_prefill_instances,
+    "sdpa_gfx1250_head_pad": sdpa_gfx1250_head_pad_instances,
+    "sdpa_gfx1250_dropout_mask": sdpa_gfx1250_dropout_mask_instances,
     "sdpa_bwd_prep": sdpa_bwd_prep_instances,
     "sdpa_bwd_dkdv": sdpa_bwd_dkdv_instances,
     "sdpa_bwd_dq": sdpa_bwd_dq_instances,
+    "sdpa_bwd_decode": sdpa_bwd_decode_instances,
     "sdpa_bwd_merged": sdpa_bwd_merged_instances,
     "sdpa_bwd_dbias_reduce": sdpa_bwd_dbias_reduce_instances,
     "sdpa_bwd_dsink_reduce": sdpa_bwd_dsink_reduce_instances,
@@ -8221,6 +10085,11 @@ _PER_TARGET_OPS = (
         "sdpa_cdna_decode",
         "sdpa_aiw",
         "sdpa_rdna",
+        "sdpa_gfx1250",
+        "sdpa_gfx1250_prefill",
+        "sdpa_gfx1250_head_pad",
+        "sdpa_gfx1250_dropout_mask",
+        "sdpa_bwd_decode",
     }
     | {f"sdpa_bwd_{kind}" for kind in SDPA_BWD_KINDS}
     | {"sdpa_bwd_tailzero"}
