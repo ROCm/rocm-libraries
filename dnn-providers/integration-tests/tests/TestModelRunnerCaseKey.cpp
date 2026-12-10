@@ -28,6 +28,24 @@ TEST(TestModelRunnerCaseKey, KeyHashesSortedAxisValueLines)
     EXPECT_NE(caseKey({{"a", "1"}, {"b", "2"}}), caseKey({{"a", "2"}, {"b", "1"}}));
 }
 
+TEST(TestModelRunnerCaseKey, KeyIncludesInlineFillLinesInTensorIdOrder)
+{
+    const std::vector<std::pair<std::string, std::string>> axes = {{"a", "1"}, {"b", "2"}};
+    const std::uint64_t none = caseKey(axes);
+    EXPECT_EQ(caseKey(axes, {}), none);
+
+    const std::string hi1 = R"({"hi":1,"kind":"free"})";
+    const std::string hi3 = R"({"hi":3,"kind":"free"})";
+    const std::string hi4 = R"({"hi":4,"kind":"free"})";
+    EXPECT_EQ(caseKey(axes, {{"Q", hi3}, {"K", hi1}}),
+              fnv1a64("a=1\nb=2\n#fill K=" + hi1 + "\n#fill Q=" + hi3 + "\n"));
+    const std::uint64_t one = caseKey(axes, {{"Q", hi3}});
+    EXPECT_NE(one, none);
+    EXPECT_NE(caseKey(axes, {{"Q", hi4}}), one);
+    EXPECT_NE(caseKey(axes, {{"K", hi3}}), one);
+    EXPECT_NE(caseKey(axes, {{"Q", hi3}, {"K", hi3}}), one);
+}
+
 TEST(TestModelRunnerCaseKey, HexHasSixteenLowercaseDigits)
 {
     EXPECT_EQ(toHex16(0), "0000000000000000");

@@ -440,47 +440,61 @@ void readBindings(Model& model,
     }
 }
 
-// A fill is a binding per tensor id. Its values are JSON objects; a case without a value gets
-// the default fill.
-void readFills(Model& model, const YamlNode& node, const std::string& where)
+// The fill profiles: per axis, per value of the axis, a recipe per tensor id. A recipe is the
+// JSON text of a bundle case's `inputs` entry. A value without a profile leaves the default fill.
+void readFillProfiles(Model& model, const YamlNode& node, const std::string& where)
 {
-    readBindings(model, node, where, model.fills);
-    for(Binding& f : model.fills)
+    if(!node.isMap())
     {
-        const std::string fWhere = where + "." + f.id;
-        if(findTensor(model, f.id) == nullptr)
+        throw std::runtime_error(where + ": must be a map");
+    }
+    std::map<std::string, std::string> axisOfTensor;
+    for(const auto& [axisId, profiles] : node.map)
+    {
+        const std::string axisWhere = where + "." + axisId;
+        const int a = requireAxis(model, axisId, axisWhere);
+        const Axis& axis = model.axes[static_cast<std::size_t>(a)];
+        if(!profiles.isMap())
         {
-            throw std::runtime_error(fWhere + ": no tensor with this id");
+            throw std::runtime_error(axisWhere + ": must be a map");
         }
-        bool hasList = false;
-        for(const auto& list : f.listByValue)
+        FillProfileSet set;
+        set.axis = a;
+        set.byValue.resize(axis.values.size());
+        for(const auto& [profileId, tensors] : profiles.map)
         {
-            hasList = hasList || list.has_value();
-        }
-        if(f.expr || hasList)
-        {
-            throw std::runtime_error(fWhere + ": a fill needs JSON values, not expressions");
-        }
-        if(!f.fallback)
-        {
-            f.fallback = "null";
-        }
-        std::vector<std::string> texts = {*f.fallback};
-        for(const auto& v : f.byValue)
-        {
-            if(v)
+            const std::string profileWhere = axisWhere + "." + profileId;
+            const auto v = static_cast<std::size_t>(requireValue(axis, profileId, profileWhere));
+            if(!tensors.isMap())
             {
-                texts.push_back(*v);
+                throw std::runtime_error(profileWhere + ": must be a map");
             }
-        }
-        for(const std::string& text : texts)
-        {
-            const nlohmann::json recipe = nlohmann::json::parse(text, nullptr, false);
-            if(!recipe.is_object() && !recipe.is_null())
+            if(tensors.map.empty())
             {
-                throw std::runtime_error(fWhere + ": '" + text + "' is not a JSON object or null");
+                throw std::runtime_error(profileWhere + ": needs a tensor");
             }
+            FillRecipes recipes;
+            for(const auto& [tensorId, recipe] : tensors.map)
+            {
+                const std::string tensorWhere = profileWhere + "." + tensorId;
+                if(findTensor(model, tensorId) == nullptr)
+                {
+                    throw std::runtime_error(tensorWhere + ": no tensor with this id");
+                }
+                const auto [owner, added] = axisOfTensor.emplace(tensorId, axisId);
+                if(!added && owner->second != axisId)
+                {
+                    throw std::runtime_error(tensorWhere + ": tensor " + tensorId
+                                             + " is filled by axes " + owner->second + " and "
+                                             + axisId);
+                }
+                const std::string& text = recipe.asScalar(tensorWhere);
+                canonicalFillRecipe(text, tensorWhere);
+                recipes.emplace(tensorId, text);
+            }
+            set.byValue[v] = std::move(recipes);
         }
+        model.fillProfiles.push_back(std::move(set));
     }
 }
 
@@ -1220,9 +1234,14 @@ Model parseModel(const std::string& text, const std::string& where, const ModelF
     {
         readBindings(model, *bindings, where + ": bindings", model.bindings);
     }
-    if(const YamlNode* fills = root.find("fills"); fills != nullptr)
+    if(root.find("fills") != nullptr)
     {
-        readFills(model, *fills, where + ": fills");
+        throw std::runtime_error(where
+                                 + ": fills is not a key of a model: the key is fill_profiles");
+    }
+    if(const YamlNode* profiles = root.find("fill_profiles"); profiles != nullptr)
+    {
+        readFillProfiles(model, *profiles, where + ": fill_profiles");
     }
     if(root.find("schema_exclusions") != nullptr)
     {

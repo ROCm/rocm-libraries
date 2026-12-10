@@ -663,18 +663,25 @@ std::size_t tierIndexOf(std::string_view tier)
     return static_cast<std::size_t>(at - mr::TIER_NAMES.begin());
 }
 
+// The input ranges that a pin gives itself; none for a case that is not a pin.
+const mr::FillRecipes& pinFillOf(const mr::Pin* pin)
+{
+    static const mr::FillRecipes NONE;
+    return pin != nullptr ? pin->fill : NONE;
+}
+
 void writeRow(std::ostream& out,
               const mr::Model& model,
               const mr::Case& c,
-              const std::string& pin,
+              const mr::Pin* pin,
               const std::string& gaps)
 {
-    const std::uint64_t key = mr::caseKeyOf(model, c);
+    const std::uint64_t key = mr::caseKeyOf(model, c, pinFillOf(pin));
     out << mr::caseName(model, c, key) << ' ' << mr::toHex16(key) << ' '
         << mr::caseValues(model, c);
-    if(!pin.empty())
+    if(pin != nullptr)
     {
-        out << " pin=" << pin;
+        out << " pin=" << pin->id;
     }
     if(!gaps.empty())
     {
@@ -683,11 +690,11 @@ void writeRow(std::ostream& out,
     out << '\n';
 }
 
-// Calls `visit` for every selected position of the run, in order, with its case, its pin id and
-// the ids of the gaps it breaks. A run holds one kind of case: with --cases generated the
-// positions are those of `generated`; with --cases pins they are the indices into `pinOrder`,
-// which holds indices into `pins`; with --cases model-reference-gaps they are the indices into
-// `gapCases`.
+// Calls `visit` for every selected position of the run, in order, with its case, its pin (null
+// for a case that is not a pin) and the ids of the gaps it breaks. A run holds one kind of case:
+// with --cases generated the positions are those of `generated`; with --cases pins they are the
+// indices into `pinOrder`, which holds indices into `pins`; with --cases model-reference-gaps
+// they are the indices into `gapCases`.
 void forEachSelected(
     const Options& options,
     const mr::Model& model,
@@ -697,8 +704,8 @@ void forEachSelected(
     const std::vector<mr::GapCase>& gapCases,
     const mr::PositionRange& generated,
     const mr::Selection& selection,
-    const std::function<
-        void(std::uint64_t, const mr::Case&, const std::string&, const std::string&)>& visit)
+    const std::function<void(std::uint64_t, const mr::Case&, const mr::Pin*, const std::string&)>&
+        visit)
 {
     if(*options.cases == CaseKind::ModelReferenceGaps)
     {
@@ -707,7 +714,7 @@ void forEachSelected(
             if(selection.selects(j))
             {
                 const mr::GapCase& gapCase = gapCases[static_cast<std::size_t>(j)];
-                visit(j, gapCase.values, "", mr::gapIdsText(gapCase));
+                visit(j, gapCase.values, nullptr, mr::gapIdsText(gapCase));
             }
         }
         return;
@@ -719,7 +726,7 @@ void forEachSelected(
             if(selection.selects(j))
             {
                 const mr::Pin& pin = pins[pinOrder[static_cast<std::size_t>(j)]];
-                visit(j, pin.values, pin.id, "");
+                visit(j, pin.values, &pin, "");
             }
         }
         return;
@@ -743,7 +750,7 @@ void forEachSelected(
                 }
                 if(selection.selects(j))
                 {
-                    visit(j, c, "", "");
+                    visit(j, c, nullptr, "");
                 }
                 return true;
             },
@@ -812,12 +819,14 @@ public:
 
     void run(std::uint64_t j,
              const mr::Case& c,
-             const std::string& pin,
+             const mr::Pin* pinOfCase,
              bool pinRequiresEngine,
              const std::string& gaps)
     {
         const auto begin = std::chrono::steady_clock::now();
-        const std::uint64_t key = mr::caseKeyOf(_model, c);
+        const std::string pin = pinOfCase != nullptr ? pinOfCase->id : std::string();
+        const mr::FillRecipes& pinFill = pinFillOf(pinOfCase);
+        const std::uint64_t key = mr::caseKeyOf(_model, c, pinFill);
         mr::CaseRecord record;
         record.op = _options.op;
         record.name = mr::caseName(_model, c, key);
@@ -854,7 +863,7 @@ public:
         }
         else
         {
-            const mr::CaseOutcome outcome = _executor.run(c, key, record.name);
+            const mr::CaseOutcome outcome = _executor.run(c, key, record.name, pinFill);
             context.inLedger = _ledger.contains(record.key);
             context.pinRequiresEngine = pinRequiresEngine;
             verdict = mr::verdictOf(outcome, context);
@@ -1014,7 +1023,7 @@ int runFuzz(const Options& options)
             {
                 sampler.caseAt(state.seed, i, c);
                 listOut << "i=" << i << ' ';
-                writeRow(listOut, model, c, "", "");
+                writeRow(listOut, model, c, nullptr, "");
             }
         }
         listOut.flush();
@@ -1075,7 +1084,7 @@ int runFuzz(const Options& options)
             continue;
         }
         sampler.caseAt(state.seed, i, c);
-        runner.run(i, c, "", false, "");
+        runner.run(i, c, nullptr, false, "");
         state.lastFinished = i;
         mr::saveFuzzState(state, statePath);
     }
@@ -1211,7 +1220,7 @@ int run(const Options& options)
             gapCases,
             generated,
             selection,
-            [&](std::uint64_t, const mr::Case& c, const std::string& pin, const std::string& gaps) {
+            [&](std::uint64_t, const mr::Case& c, const mr::Pin* pin, const std::string& gaps) {
                 writeRow(listOut, model, c, pin, gaps);
             });
         for(const std::string& line : gapSummary)
@@ -1262,8 +1271,8 @@ int run(const Options& options)
         gapCases,
         generated,
         selection,
-        [&](std::uint64_t j, const mr::Case& c, const std::string& pin, const std::string& gaps) {
-            runner.run(j, c, pin, !pin.empty() && pinNamesEngine[pin], gaps);
+        [&](std::uint64_t j, const mr::Case& c, const mr::Pin* pin, const std::string& gaps) {
+            runner.run(j, c, pin, pin != nullptr && pinNamesEngine[pin->id], gaps);
         });
     for(const std::string& line : gapSummary)
     {

@@ -619,8 +619,9 @@ bindings:
   padding_mask: {by: sequence_lengths, values: {uniform: "false", variable: "true"}}
   alibi_mask: {by: alibi, values: {present: "true"}, default: "false"}
 
-fills:
-  V: {by: v_values, values: {positive: '{"kind": "free", "lo": 0, "hi": 1}'}}
+fill_profiles:
+  v_values:
+    positive: {V: '{"kind": "free", "lo": 0, "hi": 1}'}
 
 # The order of the rules in `rules:` affects which test cases are generated: when a case
 # breaks a rule, the generator repairs it starting from the first rule that it breaks. An

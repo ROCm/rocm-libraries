@@ -275,17 +275,15 @@ bindings:
   elu_alpha: {by: elu_alpha, values: {other: "0.5"}, default: "null"}
   softplus_beta: {by: softplus_beta, values: {other: "2"}, default: "null"}
 
-# Input fill recipes, as the "inputs" metadata of a bundle case holds them. A tensor without
-# a recipe gets the default fill.
-fills:
-  In0:
-    by: mode
-    values:
-      log: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
-      sqrt: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
-      rsqrt: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
-      reciprocal: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
-  Mask: {by: mode, values: {binary_select: '{"kind": "values", "repeat": true, "values": [1, 0, 0, 1, 1, 0, 1]}'}}
+# Input fill recipes per value of an axis and tensor, as the "inputs" metadata of a bundle case
+# holds them. A value without a profile gets the default fill.
+fill_profiles:
+  mode:
+    log: &in0_positive {In0: '{"kind": "free", "lo": 0.25, "hi": 2.0}'}
+    sqrt: *in0_positive
+    rsqrt: *in0_positive
+    reciprocal: *in0_positive
+    binary_select: {Mask: '{"kind": "values", "repeat": true, "values": [1, 0, 0, 1, 1, 0, 1]}'}
 
 # The order of the rules in `rules:` affects which test cases are generated: when a case
 # breaks a rule, the generator repairs it starting from the first rule that it breaks. An

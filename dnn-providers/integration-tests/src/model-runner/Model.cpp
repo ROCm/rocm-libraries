@@ -4,9 +4,13 @@
 #include "model-runner/Model.hpp"
 
 #include <functional>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
+#include "harness/input-init/InputFillRecipes.hpp"
 #include "model-runner/CaseKey.hpp"
 #include "model-runner/CaseScope.hpp"
 
@@ -382,6 +386,11 @@ std::size_t settingChanges(const Model& model, const Case& c, const Case& base)
 
 std::uint64_t caseKeyOf(const Model& model, const Case& c)
 {
+    return caseKeyOf(model, c, FillRecipes{});
+}
+
+std::uint64_t caseKeyOf(const Model& model, const Case& c, const FillRecipes& pinFill)
+{
     std::vector<std::pair<std::string, std::string>> pairs;
     pairs.reserve(model.axes.size());
     for(std::size_t a = 0; a < model.axes.size(); ++a)
@@ -392,7 +401,63 @@ std::uint64_t caseKeyOf(const Model& model, const Case& c)
                                model.axes[a].values[static_cast<std::size_t>(c[a])].id);
         }
     }
-    return caseKey(std::move(pairs));
+    return caseKey(std::move(pairs), pinFill);
+}
+
+namespace
+{
+
+void addRecipes(const Model& model,
+                const Case& c,
+                const FillRecipes& recipes,
+                std::map<std::int64_t, const std::string*>& out)
+{
+    for(const auto& [tensorId, text] : recipes)
+    {
+        for(const TensorDef& tensor : model.tensors)
+        {
+            if(tensor.id == tensorId && conditionHolds(tensor.when, c))
+            {
+                out[tensor.uid] = &text;
+            }
+        }
+    }
+}
+
+} // namespace
+
+std::map<std::int64_t, const std::string*>
+    fillRecipesOf(const Model& model, const Case& c, const FillRecipes& pinFill)
+{
+    std::map<std::int64_t, const std::string*> out;
+    for(const FillProfileSet& set : model.fillProfiles)
+    {
+        const int value = c[static_cast<std::size_t>(set.axis)];
+        if(value != INACTIVE && set.byValue[static_cast<std::size_t>(value)].has_value())
+        {
+            addRecipes(model, c, *set.byValue[static_cast<std::size_t>(value)], out);
+        }
+    }
+    addRecipes(model, c, pinFill, out);
+    return out;
+}
+
+std::string canonicalFillRecipe(const std::string& text, const std::string& where)
+{
+    const nlohmann::json recipe = nlohmann::json::parse(text, nullptr, false);
+    if(!recipe.is_object())
+    {
+        throw std::runtime_error(where + ": '" + text + "' is not a JSON object");
+    }
+    try
+    {
+        static_cast<void>(parseInputFillSpec(recipe));
+    }
+    catch(const std::invalid_argument& e)
+    {
+        throw std::runtime_error(where + ": " + e.what());
+    }
+    return recipe.dump();
 }
 
 std::string caseName(const Model& model, const Case& c, std::uint64_t key)

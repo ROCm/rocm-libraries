@@ -156,6 +156,17 @@ struct Binding
     std::optional<ShapeExpr> expr;
 };
 
+// Fill recipes by tensor id. Each value is the JSON text of a bundle case's `inputs` entry.
+using FillRecipes = std::map<std::string, std::string>;
+
+// The fill profiles of one axis: per value of the axis, the recipes it sets, or nothing for a
+// value that leaves the default fill.
+struct FillProfileSet
+{
+    int axis = -1;
+    std::vector<std::optional<FillRecipes>> byValue;
+};
+
 struct NamedBase
 {
     std::string id;
@@ -206,9 +217,7 @@ struct Model
     std::vector<Variable> variables;
     std::vector<TensorDef> tensors;
     std::vector<Binding> bindings;
-    // Input fill recipes: a binding per tensor id whose value is a fill recipe in JSON, or null
-    // for the default fill.
-    std::vector<Binding> fills;
+    std::vector<FillProfileSet> fillProfiles;
     // Data-type value id to the graph JSON data-type name.
     std::map<std::string, std::string> dataTypes;
     std::vector<NamedBase> namedBases;
@@ -280,6 +289,21 @@ bool settingDiffers(const Model& model, const Case& c, const Case& base, int set
 std::size_t settingChanges(const Model& model, const Case& c, const Case& base);
 
 std::uint64_t caseKeyOf(const Model& model, const Case& c);
+
+// The key of a case that carries inline fill recipes. A case without them has the key that
+// caseKeyOf(model, c) gives.
+std::uint64_t caseKeyOf(const Model& model, const Case& c, const FillRecipes& pinFill);
+
+// The recipe text of each tensor that the case fills, by tensor uid: the recipes of the profile
+// that each held axis value names, then `pinFill`. A tensor that the case does not hold is
+// skipped. The texts point into `model` and `pinFill`.
+std::map<std::int64_t, const std::string*>
+    fillRecipesOf(const Model& model, const Case& c, const FillRecipes& pinFill);
+
+// The compact JSON text of `text` with object keys sorted. Throws std::runtime_error naming
+// `where` when `text` is not a JSON object or when the input fill parser of the harness refuses
+// it (an unknown kind, an unknown key, a malformed `values` list).
+std::string canonicalFillRecipe(const std::string& text, const std::string& where);
 
 // <operation>.<dtype value>_<key16>
 std::string caseName(const Model& model, const Case& c, std::uint64_t key);

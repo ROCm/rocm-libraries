@@ -39,6 +39,9 @@ struct Pin
     // Engines that must accept the pin.
     std::vector<PinEngine> engines;
     Case values;
+    // The pin's own input ranges by tensor id, as compact JSON with sorted keys. Empty when the
+    // pin sets none. A fill profile that the pin names is part of `values`, not of this map.
+    FillRecipes fill;
 };
 
 // Reads <dir>/pins.yaml; no file gives no pins. Partial pins take plain-base values.

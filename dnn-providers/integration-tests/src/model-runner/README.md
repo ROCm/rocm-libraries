@@ -39,7 +39,12 @@ repeating it.
   and/or platforms; an absent list means every GPU, or every platform. `real_model: true` marks a
   pin that is an exact case of a real model; the runner reads the key, and `--shapes` and
   `--narrow` act on generated cases only, never on pins (see the
-  [options](../../docs/model-runner.md)).
+  [options](../../docs/model-runner.md)). A pin can name a fill profile or give its own input
+  ranges; only a pin's own ranges enter its case key (see
+  [Fill profiles](../../docs/model-runner.md#fill-profiles)).
+- **Fill profile** — a group of input ranges, one per tensor (for example query and key from -3
+  to 3), used together as one value. A model lists profiles as the values of a setting; a pin
+  names one or gives its own.
 - **Envelope** — `models/<op>/envelopes/<engine>.yaml`: the cases one engine claims to accept, per
   GPU and, with an optional `platforms:` list (absent means every platform), per platform.
   `--narrow` uses it to generate only cases inside the claim; for most envelopes it also

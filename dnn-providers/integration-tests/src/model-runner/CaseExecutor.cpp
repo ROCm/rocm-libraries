@@ -420,7 +420,10 @@ const std::string& CaseExecutor::gpuArch() const
     return _state->arch;
 }
 
-CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::string& name)
+CaseOutcome CaseExecutor::run(const Case& c,
+                              std::uint64_t key,
+                              const std::string& name,
+                              const FillRecipes& pinFill)
 {
     State& s = *_state;
     CaseOutcome out;
@@ -435,14 +438,9 @@ CaseOutcome CaseExecutor::run(const Case& c, std::uint64_t key, const std::strin
         {
             extras = s.hooks->extras(_model, scope, key);
         }
-        for(const Binding& fill : _model.fills)
+        for(const auto& [uid, text] : fillRecipesOf(_model, c, pinFill))
         {
-            const std::string recipe = scope.binding(fill);
-            const TensorDef* tensor = findTensor(_model, fill.id);
-            if(recipe != "null" && scope.tensor(*tensor).has_value())
-            {
-                extras.inputs.try_emplace(tensor->uid, nlohmann::json::parse(recipe));
-            }
+            extras.inputs.try_emplace(uid, nlohmann::json::parse(*text));
         }
         const nlohmann::json graph = s.graphTemplate.expand(_model, scope, extras.bindings);
         if(!itd::buildGraphBuffer(graph, bundle->graphBuffer))

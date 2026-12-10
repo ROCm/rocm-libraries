@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "model-runner/CaseKey.hpp"
+#include "model-runner/OpHooks.hpp"
 #include "model-runner/detail/Yaml.hpp"
 
 namespace hipdnn_integration_tests::model_runner
@@ -119,6 +120,81 @@ std::vector<PinEngine> parsePinEngines(const YamlNode& engines, const std::strin
     return result;
 }
 
+// Sets, in `partial`, the axis whose value is the fill profile `name`.
+void setNamedFill(const Model& model,
+                  const std::string& name,
+                  Case& partial,
+                  const std::string& where)
+{
+    int found = -1;
+    std::size_t foundValue = 0;
+    for(const FillProfileSet& set : model.fillProfiles)
+    {
+        const Axis& axis = model.axes[static_cast<std::size_t>(set.axis)];
+        for(std::size_t v = 0; v < axis.values.size(); ++v)
+        {
+            if(axis.values[v].id != name || !set.byValue[v].has_value())
+            {
+                continue;
+            }
+            if(found >= 0)
+            {
+                throw std::runtime_error(where + ": '" + name + "' is a profile of axes "
+                                         + model.axes[static_cast<std::size_t>(found)].id + " and "
+                                         + axis.id + "; set the axis under values:");
+            }
+            found = set.axis;
+            foundValue = v;
+        }
+    }
+    if(found < 0)
+    {
+        throw std::runtime_error(where + ": unknown fill profile '" + name + "'");
+    }
+    if(partial[static_cast<std::size_t>(found)] != INACTIVE)
+    {
+        throw std::runtime_error(where + ": axis " + model.axes[static_cast<std::size_t>(found)].id
+                                 + " is set twice");
+    }
+    partial[static_cast<std::size_t>(found)] = static_cast<int>(foundValue);
+}
+
+// The recipes of a pin's own `fill:` map, in canonical form, checked against the pin's case.
+FillRecipes readInlineFill(const Model& model,
+                           const YamlNode& node,
+                           const Case& c,
+                           const std::string& where)
+{
+    FillRecipes recipes;
+    for(const auto& [tensorId, recipe] : node.map)
+    {
+        const std::string tensorWhere = where + ".fill." + tensorId;
+        const TensorDef* tensor = findTensor(model, tensorId);
+        if(tensor == nullptr)
+        {
+            throw std::runtime_error(tensorWhere + ": no tensor with this id");
+        }
+        if(!conditionHolds(tensor->when, c))
+        {
+            throw std::runtime_error(tensorWhere + ": tensor " + tensorId + " is not in this case");
+        }
+        for(const FillProfileSet& set : model.fillProfiles)
+        {
+            const int value = c[static_cast<std::size_t>(set.axis)];
+            if(value != INACTIVE && set.byValue[static_cast<std::size_t>(value)].has_value()
+               && set.byValue[static_cast<std::size_t>(value)]->count(tensorId) != 0)
+            {
+                const Axis& axis = model.axes[static_cast<std::size_t>(set.axis)];
+                throw std::runtime_error(tensorWhere + ": tensor " + tensorId
+                                         + " is already filled by " + axis.id + "="
+                                         + axis.values[static_cast<std::size_t>(value)].id);
+            }
+        }
+        recipes.emplace(tensorId, canonicalFillRecipe(recipe.asScalar(tensorWhere), tensorWhere));
+    }
+    return recipes;
+}
+
 } // namespace
 
 std::vector<Pin> parsePins(const Model& model, const std::string& text, const std::string& where)
@@ -186,7 +262,21 @@ std::vector<Pin> parsePins(const Model& model, const std::string& text, const st
                 partial[static_cast<std::size_t>(a)] = index;
             }
         }
+        const YamlNode* fill = entry.find("fill");
+        if(fill != nullptr && fill->isScalar())
+        {
+            setNamedFill(model, fill->scalar, partial, pinWhere);
+        }
+        else if(fill != nullptr && !(fill->isMap() && !fill->map.empty()))
+        {
+            throw std::runtime_error(pinWhere
+                                     + ": fill must be a profile name or a map of recipes");
+        }
         pin.values = completeFromPlainBase(model, partial, pinWhere);
+        if(fill != nullptr && fill->isMap())
+        {
+            pin.fill = readInlineFill(model, *fill, pin.values, pinWhere);
+        }
         pins.push_back(std::move(pin));
     }
     return pins;

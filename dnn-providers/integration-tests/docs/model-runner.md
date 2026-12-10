@@ -18,7 +18,7 @@ so an edit to an installed file takes effect without a rebuild.
 | `model.graph-template.json` | The graph, with `${case....}` placeholders that the runner fills |
 | `fingerprint.txt` | The hash of `model.yaml`, `pins.yaml`, `model.graph-template.json`, the shape group file and the generator version, with carriage returns removed. The runner stops when it does not match |
 | `ledger.support.json` | Per engine and GPU: the case keys that the engine accepted and got right |
-| `pins.yaml` | Optional. Hand-written cases that `--cases pins` runs from their tier up. A pin that is an exact case of a real model carries `real_model: true` (default `false`); the runner reads the key, and `--shapes` does not act on pins. A pin may not set a value or a combination that an `exclusions:` entry declares as a gap: loading the pins refuses it and names the entry (the planned must-refuse pins are the only exception and do not exist yet) |
+| `pins.yaml` | Optional. Hand-written cases that `--cases pins` runs from their tier up. A pin that is an exact case of a real model carries `real_model: true` (default `false`); the runner reads the key, and `--shapes` does not act on pins. A pin may not set a value or a combination that an `exclusions:` entry declares as a gap: loading the pins refuses it and names the entry (the planned must-refuse pins are the only exception and do not exist yet). A pin can name a fill profile or give its own input ranges (see [Fill profiles](#fill-profiles)); only a pin's own ranges enter its case key |
 | `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
 
 `model.yaml` also holds `exclusions`: what the model declines to test, each entry with a category
@@ -44,6 +44,57 @@ These optional `model.yaml` keys are for the shapes generator:
   An entry may carry `min_tier: <quick|standard|comprehensive|full>`: the group's cases are left
   out of the tiers below it and come in from that tier on, so they are in every higher tier too.
   Without it the group's cases come in at any tier whose cost limit admits them.
+
+## Fill profiles
+
+A fill profile is a group of input ranges, one per tensor (for example query and key from -3 to
+3), used together as one value. `model.yaml` lists profiles under `fill_profiles:` as the values
+of an axis that the model declares in `axes:`:
+
+```yaml
+fill_profiles:
+  mode:
+    log: &positive {In0: '{"kind": "free", "lo": 0.25, "hi": 2.0}'}
+    sqrt: *positive
+```
+
+The keys are an axis id, one of its value ids, and a tensor id. A recipe is the JSON text of a
+bundle case's `inputs` entry. The loader checks every recipe, in a profile or in a pin. Text that
+is not a JSON object is refused with `'<text>' is not a JSON object`. An object is checked with
+the parser that reads a bundle's `inputs`, and an object that parser rejects (an unknown `kind`
+or key, a malformed `values` list) is refused with the parser's own message, after the path of
+the recipe. The loader does not check that `lo` is below `hi`. A value without a profile gets the
+default fill. A profile does not add values and does not change which cases the generators make;
+it only sets the input ranges of the cases that hold the value. A tensor that a case does not
+hold is skipped. One tensor cannot be filled by profiles of two axes. The old `fills:` key is
+refused by name.
+
+A pin has one optional `fill:` key, in one of two forms:
+
+```yaml
+pins:
+  - {id: wide-qk, tier: standard, reason: "...", fill: qk_wide3}
+  - id: own-ranges
+    tier: standard
+    reason: "..."
+    fill:
+      Q: '{"kind": "free", "lo": -3, "hi": 3}'
+      dO: '{"kind": "free", "lo": -0.5, "hi": 0.5}'
+```
+
+A name selects a profile of any axis, and is the same as setting that axis under `values:`; the
+pin must not also set that axis, and the name must belong to one axis only. A map gives recipes
+by tensor id; it cannot be mixed with a name. Each tensor of a map must be in the pin's case and
+must not already be filled by a profile of the pin's values. Rules read axis values, so they do
+not see a map.
+
+A pin that names a profile has the key of the generated case with the same values. A pin with a
+map is a different test (other input data): its key also hashes one line
+`#fill <tensor id>=<recipe>` per tensor, in tensor id order, with each recipe printed compactly
+with sorted object keys. Spaces and key order in the recipe do not change the key, but a
+different range does. Write a number the same way every time (`3`, not `3.0`): the key follows
+the printed text. `--list` rows, record values and the `MR` line keep their format; find a pin's
+map through its `pin=<id>` column and `pins.yaml`.
 
 ## Running
 
@@ -526,9 +577,9 @@ Two model features serve this pack:
 
 - A tensor's `dims` can be one list per value of an axis, for example
   `{by: rank, values: {r3: [N, C, W], r4: [N, C, H, W]}}`.
-- `fills` gives an input fill recipe per tensor and per value of an axis. A recipe is the JSON
-  of a bundle case's `inputs` entry. For example, `log` and `sqrt` read inputs from 0.25 to 2.
-  A case without a recipe gets the default fill.
+- `fill_profiles` gives an input fill recipe per tensor and per value of an axis (see
+  [Fill profiles](#fill-profiles)). For example, `log` and `sqrt` read inputs from 0.25 to 2. A
+  case without a recipe gets the default fill.
 
 CTests:
 

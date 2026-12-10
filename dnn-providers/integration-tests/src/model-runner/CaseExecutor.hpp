@@ -119,7 +119,10 @@ public:
 
     // `name` is the case name; the TOML tolerance and validator filters match it. The tolerance
     // entries of the EngineConfig are matched on `c`, the architecture and the platform.
-    CaseOutcome run(const Case& c, std::uint64_t key, const std::string& name);
+    // `pinFill` holds the input ranges that a pin gives itself, by tensor id; `key` is the key
+    // of the case with them (caseKeyOf with the same `pinFill`).
+    CaseOutcome
+        run(const Case& c, std::uint64_t key, const std::string& name, const FillRecipes& pinFill);
 
     // The GPU architecture name of device 0, for example gfx942.
     const std::string& gpuArch() const;

@@ -594,8 +594,9 @@ tensors:
     dtype: {value: fp32}
 variables:
   perm: {by: rank, values: {r1: "1", r2: "21"}}
-fills:
-  X: {by: kind, values: {positive: '{"kind": "free", "lo": 0.5, "hi": 1}'}}
+fill_profiles:
+  kind:
+    positive: {X: '{"kind": "free", "lo": 0.5, "hi": 1}'}
 bindings:
   stride: {by: rank, values: {r1: ["2"], r2: ["1", "2 * 3"]}}
 tiers: {quick: 1, standard: 1, comprehensive: 1, full: 4}
@@ -615,13 +616,15 @@ generation: {seed: 0, generator_version: 2}
     ASSERT_TRUE(x1.has_value());
     EXPECT_EQ(x1->dims, (std::vector<std::int64_t>{6}));
 
-    ASSERT_EQ(model.fills.size(), 1u);
-    EXPECT_EQ(mr::CaseScope(model, c).binding(model.fills[0]), "null");
+    ASSERT_EQ(model.fillProfiles.size(), 1u);
+    EXPECT_TRUE(mr::fillRecipesOf(model, c, {}).empty());
     c[1] = 1;
-    EXPECT_EQ(nlohmann::json::parse(mr::CaseScope(model, c).binding(model.fills[0]))["lo"], 0.5);
+    const auto recipes = mr::fillRecipesOf(model, c, {});
+    ASSERT_EQ(recipes.size(), 1u);
+    EXPECT_EQ(nlohmann::json::parse(*recipes.at(1))["lo"], 0.5);
 
     std::string badFill = text;
-    badFill.replace(badFill.find("  X: {by: kind"), 4, "  Y:");
+    badFill.replace(badFill.find("{X: '"), 4, "{Y: ");
     EXPECT_THROW(mr::parseModel(badFill, "unit"), std::runtime_error);
     std::string notJson = text;
     notJson.replace(notJson.find("'{\"kind\""), 1, "'x");
@@ -629,6 +632,261 @@ generation: {seed: 0, generator_version: 2}
     std::string missingDims = text;
     missingDims.replace(missingDims.find("r1: [\"6\"], "), 11, "");
     EXPECT_THROW(mr::parseModel(missingDims, "unit"), std::runtime_error);
+}
+
+namespace
+{
+
+const char* const FILL_PROFILES = R"YAML(
+fill_profiles:
+  range:
+    wide:
+      Q: &wide '{"kind": "free", "lo": -3, "hi": 3}'
+      K: *wide
+    bias_neg: {Bias: '{"kind": "free", "lo": -4, "hi": 0}'}
+  mode:
+    v_pos: {V: '{"kind": "free", "lo": 0, "hi": 1}'}
+)YAML";
+
+const char* const WIDE_RECIPE = R"({"kind": "free", "lo": -3, "hi": 3})";
+const char* const V_RECIPE = R"({"kind": "free", "lo": 0, "hi": 1})";
+const char* const BIAS_RECIPE = R"({"kind": "free", "lo": -4, "hi": 0})";
+
+// Tensors Q, K, V (uids 1 to 3) and Bias (uid 4, held with bias=present); axes bias, range and
+// mode. `wide` is a value of range and of mode, `bias_neg` needs a bias. `fillSection` is
+// placed after the tensors.
+std::string fillModelText(const std::string& fillSection)
+{
+    return std::string(R"MODEL(
+operation: Unit
+axes:
+  - id: bias
+    base: absent
+    values: [{id: absent, usage: common}, {id: present, usage: common}]
+  - id: range
+    base: unit
+    values: [{id: unit, usage: common}, {id: wide, usage: rare}, {id: bias_neg, usage: rare}]
+  - id: mode
+    base: plain
+    values: [{id: plain, usage: common}, {id: v_pos, usage: rare}, {id: wide, usage: rare}]
+rules:
+  - id: MR-FILL-BIAS-NEEDS-BIAS
+    forbid: {range: bias_neg, bias: absent}
+data_types: {fp32: float}
+tensors:
+  - {id: Q, uid: 1, dims: ["4"], strides: ["1"], dtype: {value: fp32}}
+  - {id: K, uid: 2, dims: ["4"], strides: ["1"], dtype: {value: fp32}}
+  - {id: V, uid: 3, dims: ["4"], strides: ["1"], dtype: {value: fp32}}
+  - {id: Bias, uid: 4, when: {bias: present}, dims: ["4"], strides: ["1"], dtype: {value: fp32}}
+)MODEL") + fillSection
+           + R"MODEL(
+tiers: {quick: 1, standard: 1, comprehensive: 1, full: 4}
+generation: {seed: 0, generator_version: 6}
+)MODEL";
+}
+
+int valueOf(const mr::Model& model, const std::string& axis, const std::string& value)
+{
+    const mr::Axis& a = model.axes[static_cast<std::size_t>(model.axisIndex(axis))];
+    for(std::size_t v = 0; v < a.values.size(); ++v)
+    {
+        if(a.values[v].id == value)
+        {
+            return static_cast<int>(v);
+        }
+    }
+    return -1;
+}
+
+mr::Case fillCase(const mr::Model& model,
+                  const std::vector<std::pair<std::string, std::string>>& values)
+{
+    mr::Case c = model.baseCase();
+    for(const auto& [axisId, valueId] : values)
+    {
+        c[static_cast<std::size_t>(model.axisIndex(axisId))] = valueOf(model, axisId, valueId);
+    }
+    return c;
+}
+
+std::map<std::int64_t, std::string>
+    recipeTexts(const mr::Model& model, const mr::Case& c, const mr::FillRecipes& pinFill = {})
+{
+    std::map<std::int64_t, std::string> out;
+    for(const auto& [uid, text] : mr::fillRecipesOf(model, c, pinFill))
+    {
+        out[uid] = *text;
+    }
+    return out;
+}
+
+using RecipeTexts = std::map<std::int64_t, std::string>;
+
+} // namespace
+
+TEST(TestModelRunnerModel, FillProfilesGiveTheRecipesOfTheCaseValue)
+{
+    const mr::Model model = mr::parseModel(fillModelText(FILL_PROFILES), "unit");
+    EXPECT_EQ(recipeTexts(model, model.baseCase()), RecipeTexts{});
+
+    EXPECT_EQ(recipeTexts(model, fillCase(model, {{"range", "wide"}})),
+              (RecipeTexts{{1, WIDE_RECIPE}, {2, WIDE_RECIPE}}));
+    EXPECT_EQ(recipeTexts(model, fillCase(model, {{"range", "wide"}, {"mode", "v_pos"}})),
+              (RecipeTexts{{1, WIDE_RECIPE}, {2, WIDE_RECIPE}, {3, V_RECIPE}}));
+    EXPECT_EQ(recipeTexts(model, fillCase(model, {{"mode", "plain"}})), RecipeTexts{});
+
+    EXPECT_EQ(recipeTexts(model, fillCase(model, {{"range", "bias_neg"}, {"bias", "present"}})),
+              (RecipeTexts{{4, BIAS_RECIPE}}));
+    EXPECT_EQ(recipeTexts(model, fillCase(model, {{"range", "bias_neg"}})), RecipeTexts{})
+        << "a tensor whose condition fails is skipped";
+}
+
+TEST(TestModelRunnerModel, FillProfilesRejectBadModels)
+{
+    const auto errorWith
+        = [](const std::string& section) { return errorOf(fillModelText(section)); };
+    EXPECT_THAT(errorWith("fill_profiles: [range]"), HasSubstr("fill_profiles: must be a map"));
+    EXPECT_THAT(errorWith("fill_profiles: {range: wide}"), HasSubstr("range: must be a map"));
+    EXPECT_THAT(errorWith("fill_profiles: {range: {wide: Q}}"), HasSubstr("wide: must be a map"));
+    EXPECT_THAT(errorWith("fill_profiles: {range: {wide: {}}}"), HasSubstr("needs a tensor"));
+    EXPECT_THAT(errorWith("fill_profiles: {nope: {wide: {Q: '{}'}}}"),
+                HasSubstr("unknown axis 'nope'"));
+    EXPECT_THAT(errorWith("fill_profiles: {range: {huge: {Q: '{}'}}}"),
+                HasSubstr("axis range has no value 'huge'"));
+    EXPECT_THAT(errorWith("fill_profiles: {range: {wide: {Z: '{}'}}}"),
+                HasSubstr("no tensor with this id"));
+    const std::vector<std::pair<std::string, std::string>> notObjects = {
+        {"'[1, 2]'", "[1, 2]"}, {"'null'", "null"}, {"x", "x"}, {"'{\"kind\": '", "{\"kind\": "}};
+    for(const auto& [yaml, text] : notObjects)
+    {
+        EXPECT_THAT(errorWith("fill_profiles: {range: {wide: {Q: " + yaml + "}}}"),
+                    HasSubstr("'" + text + "' is not a JSON object"))
+            << yaml;
+    }
+    EXPECT_THAT(
+        errorWith(R"(fill_profiles: {range: {wide: {Q: '{"kind": "typo"}'}}})"),
+        AllOf(HasSubstr("fill_profiles.range.wide.Q"), HasSubstr("unknown fill kind \"typo\"")));
+    EXPECT_THAT(errorWith(R"(fill_profiles: {range: {wide: {Q: '{"kind": "free", "low": 1}'}}})"),
+                HasSubstr("kind free has unknown key \"low\""));
+    EXPECT_THAT(errorWith(R"(fill_profiles: {range: {wide: {Q: '{"kind": "values"}'}}})"),
+                HasSubstr("kind values needs a non-empty \"values\" array"));
+    EXPECT_THAT(errorWith("fill_profiles: {range: {wide: {Q: '{}'}}, mode: {v_pos: {Q: '{}'}}}"),
+                HasSubstr("tensor Q is filled by axes range and mode"));
+    EXPECT_NO_THROW(mr::parseModel(
+        fillModelText("fill_profiles: {range: {wide: {Q: '{}'}, bias_neg: {Q: '{}'}}}"), "unit"));
+    EXPECT_THAT(errorWith(std::string(FILL_PROFILES) + "fills: {Q: {by: range, values: {}}}\n"),
+                HasSubstr("fills is not a key of a model: the key is fill_profiles"));
+}
+
+TEST(TestModelRunnerTiers, PinNamesAFillProfile)
+{
+    const mr::Model model = mr::parseModel(fillModelText(FILL_PROFILES), "unit");
+    const auto load = [&](const std::string& pin) {
+        return mr::parsePins(model, "pins: [{id: P, tier: quick, reason: r, " + pin + "}]", "unit");
+    };
+    const std::vector<mr::Pin> named = load("fill: wide");
+    const std::vector<mr::Pin> valued = load("values: {range: wide}");
+    ASSERT_EQ(named.size(), 1u);
+    ASSERT_EQ(valued.size(), 1u);
+    EXPECT_EQ(named[0].values, valued[0].values);
+    EXPECT_EQ(named[0].values, fillCase(model, {{"range", "wide"}}));
+    EXPECT_TRUE(named[0].fill.empty());
+    EXPECT_EQ(mr::caseKeyOf(model, named[0].values, named[0].fill),
+              mr::caseKeyOf(model, valued[0].values));
+
+    const std::vector<mr::Pin> withBias = load("fill: bias_neg, values: {bias: present}");
+    ASSERT_EQ(withBias.size(), 1u);
+    EXPECT_EQ(withBias[0].values, fillCase(model, {{"range", "bias_neg"}, {"bias", "present"}}));
+
+    EXPECT_THAT(errorOf([&] { load("fill: wide, values: {range: wide}"); }),
+                HasSubstr("axis range is set twice"));
+    EXPECT_THAT(errorOf([&] { load("fill: nope"); }), HasSubstr("unknown fill profile 'nope'"));
+    EXPECT_THAT(errorOf([&] { load("fill: unit"); }), HasSubstr("unknown fill profile 'unit'"));
+    EXPECT_THAT(errorOf([&] { load("fill: bias_neg"); }),
+                HasSubstr("breaks rule MR-FILL-BIAS-NEEDS-BIAS"));
+
+    std::string sharedProfiles = FILL_PROFILES;
+    sharedProfiles.insert(sharedProfiles.find("  mode:\n") + 8, "    wide: {V: '{}'}\n");
+    const mr::Model shared = mr::parseModel(fillModelText(sharedProfiles), "unit");
+    EXPECT_EQ(errorOf([&] {
+                  mr::parsePins(
+                      shared, "pins: [{id: P, tier: quick, reason: r, fill: wide}]", "unit");
+              }),
+              "unit: pin P: 'wide' is a profile of axes range and mode; set the axis under "
+              "values:");
+}
+
+TEST(TestModelRunnerTiers, PinGivesInlineFillRecipes)
+{
+    const mr::Model model = mr::parseModel(fillModelText(FILL_PROFILES), "unit");
+    const auto load = [&](const std::string& pin) {
+        return mr::parsePins(model, "pins: [{id: P, tier: quick, reason: r, " + pin + "}]", "unit");
+    };
+    const std::vector<mr::Pin> plain = load("values: {mode: v_pos}");
+    const std::vector<mr::Pin> inlined
+        = load(R"(values: {mode: v_pos}, fill: {Q: '{"kind": "free", "lo": -3, "hi": 3}', )"
+               R"(K: '{"kind":"free","lo":-1,"hi":1}'})");
+    ASSERT_EQ(inlined.size(), 1u);
+    EXPECT_EQ(inlined[0].values, plain[0].values);
+    EXPECT_EQ(inlined[0].fill,
+              (mr::FillRecipes{{"K", R"({"hi":1,"kind":"free","lo":-1})"},
+                               {"Q", R"({"hi":3,"kind":"free","lo":-3})"}}));
+    EXPECT_EQ(recipeTexts(model, inlined[0].values, inlined[0].fill),
+              (RecipeTexts{{1, R"({"hi":3,"kind":"free","lo":-3})"},
+                           {2, R"({"hi":1,"kind":"free","lo":-1})"},
+                           {3, V_RECIPE}}));
+
+    const std::uint64_t withoutFill = mr::caseKeyOf(model, plain[0].values);
+    const std::uint64_t withFill = mr::caseKeyOf(model, inlined[0].values, inlined[0].fill);
+    EXPECT_NE(withFill, withoutFill);
+
+    const std::vector<mr::Pin> reordered
+        = load(R"(values: {mode: v_pos}, fill: {K: '{"hi": 1,   "kind": "free", "lo": -1}', )"
+               R"(Q: '{"lo": -3, "hi": 3, "kind": "free"}'})");
+    EXPECT_EQ(mr::caseKeyOf(model, reordered[0].values, reordered[0].fill), withFill);
+    const std::vector<mr::Pin> other
+        = load(R"(values: {mode: v_pos}, fill: {Q: '{"kind": "free", "lo": -3, "hi": 4}', )"
+               R"(K: '{"kind":"free","lo":-1,"hi":1}'})");
+    EXPECT_NE(mr::caseKeyOf(model, other[0].values, other[0].fill), withFill);
+
+    const auto errorOfPin = [&](const std::string& fill, const std::string& values = "{}") {
+        return errorOf([&] { load("values: " + values + ", fill: " + fill); });
+    };
+    for(const char* fill : {"[wide]", "{}"})
+    {
+        EXPECT_THAT(errorOfPin(fill), HasSubstr("fill must be a profile name or a map of recipes"))
+            << fill;
+    }
+    EXPECT_THAT(errorOfPin("{Z: '{}'}"), HasSubstr("no tensor with this id"));
+    EXPECT_THAT(errorOfPin("{Bias: '{}'}"), HasSubstr("tensor Bias is not in this case"));
+    EXPECT_EQ(errorOfPin("{Bias: '{}'}", "{bias: present}"), "no error");
+    EXPECT_THAT(errorOfPin("{Q: '{}'}", "{range: wide}"),
+                HasSubstr("tensor Q is already filled by range=wide"));
+    const std::vector<std::pair<std::string, std::string>> notObjects
+        = {{"'[1]'", "[1]"}, {"'null'", "null"}, {"x", "x"}};
+    for(const auto& [yaml, text] : notObjects)
+    {
+        EXPECT_THAT(errorOfPin("{Q: " + yaml + "}"),
+                    HasSubstr("'" + text + "' is not a JSON object"))
+            << yaml;
+    }
+    EXPECT_THAT(errorOfPin(R"({Q: '{"kind": "typo"}'})"),
+                AllOf(HasSubstr("pin P.fill.Q"), HasSubstr("unknown fill kind \"typo\"")));
+    EXPECT_THAT(errorOfPin(R"({Q: '{"kind": "free", "low": 1}'})"),
+                HasSubstr("kind free has unknown key \"low\""));
+    EXPECT_THAT(errorOf([&] { load("fill: wide, fill: {Q: '{}'}"); }),
+                HasSubstr("duplicate key 'fill'"))
+        << "a name and a map cannot both be given";
+}
+
+TEST(TestModelRunnerModel, AnAxisIdMayStartWithHash)
+{
+    const std::string text = fillModelText("");
+    std::string renamed = text;
+    renamed.replace(renamed.find("id: bias\n"), 9, "id: \"#fill Q\"\n");
+    renamed.replace(renamed.find("bias: absent"), 12, "\"#fill Q\": absent");
+    renamed.replace(renamed.find("when: {bias: present}"), 21, "when: {\"#fill Q\": present}");
+    EXPECT_NO_THROW(mr::parseModel(renamed, "unit"));
 }
 
 TEST(TestModelRunnerGenerators, TwoGenerationsGiveIdenticalListsOfValidCases)
@@ -1604,10 +1862,7 @@ TEST(TestModelRunnerInstalledModels, QuickTierOfEveryModelHasValidCasesWithShape
                 {
                     ASSERT_NO_THROW(scope.binding(b)) << b.id;
                 }
-                for(const mr::Binding& f : model.fills)
-                {
-                    ASSERT_NO_THROW(scope.binding(f)) << f.id;
-                }
+                ASSERT_NO_THROW(mr::fillRecipesOf(model, c, {})) << mr::caseValues(model, c);
             }
         }
     }
@@ -1654,19 +1909,6 @@ std::string shapeModelText(const std::string& shapeKeys = SHAPE_KEYS)
     return text;
 }
 
-int valueOf(const mr::Model& model, const std::string& axis, const std::string& value)
-{
-    const mr::Axis& a = model.axes[static_cast<std::size_t>(model.axisIndex(axis))];
-    for(std::size_t v = 0; v < a.values.size(); ++v)
-    {
-        if(a.values[v].id == value)
-        {
-            return static_cast<int>(v);
-        }
-    }
-    return -1;
-}
-
 bool deadIn(const mr::Model& model, const std::string& axis, const std::string& value)
 {
     return model.dead[static_cast<std::size_t>(model.axisIndex(axis))]
@@ -1686,6 +1928,41 @@ TEST(TestModelRunnerInstalledModels, SdpaBwdJoinsItsDataTypesInEveryTier)
         EXPECT_EQ(tierModel.settingOfAxis[dtypeIo], tierModel.settingOfAxis[biasDtype])
             << mr::TIER_NAMES[t];
     }
+}
+
+TEST(TestModelRunnerInstalledModels, ShippedFillProfilesKeepTheirRecipes)
+{
+    using Profiles = std::map<std::string, std::map<std::string, mr::FillRecipes>>;
+    const auto profilesOf = [](const char* op) {
+        const mr::Model model = mr::loadModel(mr::modelDirectory(op));
+        Profiles out;
+        for(const mr::FillProfileSet& set : model.fillProfiles)
+        {
+            const mr::Axis& axis = model.axes[static_cast<std::size_t>(set.axis)];
+            for(std::size_t v = 0; v < axis.values.size(); ++v)
+            {
+                if(set.byValue[v].has_value())
+                {
+                    out[axis.id][axis.values[v].id] = *set.byValue[v];
+                }
+            }
+        }
+        return out;
+    };
+
+    const std::string in0 = R"({"kind": "free", "lo": 0.25, "hi": 2.0})";
+    const std::string mask
+        = R"({"kind": "values", "repeat": true, "values": [1, 0, 0, 1, 1, 0, 1]})";
+    const std::string v = R"({"kind": "free", "lo": 0, "hi": 1})";
+    EXPECT_EQ(profilesOf("pointwise"),
+              (Profiles{{"mode",
+                         {{"log", {{"In0", in0}}},
+                          {"sqrt", {{"In0", in0}}},
+                          {"rsqrt", {{"In0", in0}}},
+                          {"reciprocal", {{"In0", in0}}},
+                          {"binary_select", {{"Mask", mask}}}}}}));
+    EXPECT_EQ(profilesOf("sdpa_bwd").at("v_values"),
+              (std::map<std::string, mr::FillRecipes>{{"positive", {{"V", v}}}}));
 }
 
 TEST(TestModelRunnerInstalledModels, SdpaBwdQuickGivesEveryDataTypeCombinationItsFeatures)
