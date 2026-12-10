@@ -202,6 +202,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 rank3_input.onnx
                 int64_input.onnx
                 fixed_batch.onnx
+                fixed_output_batch.onnx
                 missing_features_hash.onnx
                 wrong_features_hash.onnx
                 wrong_metric.onnx

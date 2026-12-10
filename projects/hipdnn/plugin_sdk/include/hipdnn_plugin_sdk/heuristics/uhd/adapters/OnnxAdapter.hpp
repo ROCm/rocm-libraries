@@ -375,9 +375,9 @@ inline std::string OnnxAdapter::build(const uint8_t* buffer, size_t size, OnnxAd
     adapter._numFeatures = static_cast<size_t>(shape[1]);
 
     if(!onnx_detail::rank2RealTensor(session.GetOutputTypeInfo(0), shape, adapter._outputIsFloat)
-       || shape[1] != 1)
+       || shape[0] >= 0 || shape[1] != 1)
     {
-        return "the output must be a float or double tensor of shape [N, 1]";
+        return "the output must be a float or double tensor of shape [N, 1], N symbolic";
     }
 
     const Ort::AllocatorWithDefaultOptions allocator;

@@ -119,6 +119,12 @@ def build_models():
         # Metadata for the 2-feature signature, but the graph takes 3 features.
         "wrong_width.onnx": standard(GOOD_PROPS, width=3),
         "fixed_batch.onnx": standard(GOOD_PROPS, batch=1),
+        "fixed_output_batch.onnx": model(
+            [tree_node(["X"], "Y")],
+            [tensor("X", double, ["N", 2])],
+            [tensor("Y", double, [1, 1])],
+            GOOD_PROPS,
+        ),
         "missing_features_hash.onnx": standard(with_props(features_hash=None)),
         "wrong_features_hash.onnx": standard(
             with_props(features_hash="sha256:0123456789abcdef")

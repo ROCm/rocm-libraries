@@ -209,6 +209,7 @@ TEST(TestOnnxAdapter, RefusesAModelOutsideTheContract)
         {"rank3_input.onnx", "[N, F]"},
         {"int64_input.onnx", "float or double"},
         {"fixed_batch.onnx", "[N, F]"},
+        {"fixed_output_batch.onnx", "[N, 1]"},
         {"missing_features_hash.onnx", "features hash"},
         {"wrong_features_hash.onnx", "features hash mismatch"},
         {"wrong_metric.onnx", "predicts 'time'"},
