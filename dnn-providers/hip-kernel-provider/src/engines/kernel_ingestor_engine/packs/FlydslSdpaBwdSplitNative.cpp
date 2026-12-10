@@ -2680,6 +2680,51 @@ bool matchesLengthMaskSchedule(Slot slot,
         context, facts, a, bf16 ? data_objects::DataType::BFLOAT16 : data_objects::DataType::HALF);
 }
 
+bool matchesGeneralExact16Bit(const MatchContext& context,
+                              const GraphFacts& facts,
+                              std::string_view dtype,
+                              int64_t tile,
+                              bool causal)
+{
+    if(context.graph.nodeCount() != 1
+       || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
+       || facts.dtype != dtype || facts.graphClass != (causal ? CLASS_CAUSAL : CLASS_PLAIN)
+       || facts.headDimQk != tile || facts.headDimV != tile
+       || facts.numVHeads != facts.numKvHeads || facts.dropout || facts.dbias)
+    {
+        return false;
+    }
+    const auto& node = context.graph.getNodeWrapper(0);
+    if(node.attributesType() != data_objects::NodeAttributes::SdpaBackwardAttributes)
+    {
+        return false;
+    }
+    const auto& a = node.attributesAs<data_objects::SdpaBackwardAttributes>();
+    if(a.padding_mask() || a.seq_len_q_tensor_uid().has_value()
+       || a.seq_len_kv_tensor_uid().has_value() || a.alibi_mask()
+       || a.attn_mask_tensor_uid().has_value() || a.scale_tensor_uid().has_value())
+    {
+        return false;
+    }
+    for(const auto uid : {a.q_tensor_uid(),
+                          a.k_tensor_uid(),
+                          a.v_tensor_uid(),
+                          a.o_tensor_uid(),
+                          a.do_tensor_uid(),
+                          a.dq_tensor_uid(),
+                          a.dk_tensor_uid(),
+                          a.dv_tensor_uid(),
+                          a.stats_tensor_uid()})
+    {
+        const auto* t = flydsl_sdpa::findTensor(context, uid);
+        if(t == nullptr || t->ragged_offset_tensor_uid().has_value())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Kernel match
 // ---------------------------------------------------------------------------
@@ -2839,8 +2884,15 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             // On the short recovered relay shapes, keep the incumbent dQ.
             const bool recoveredRing
                 = SLOT == Slot::DKDV && causal && matchesRecoveredD128(context, *facts, true, SLOT);
+            const bool generalCausal
+                = causal && matchesGeneralExact16Bit(context, *facts, "bf16", 128, true)
+                  && (SLOT == Slot::DKDV
+                          ? !matchesLongCausalBshd(context, *facts, true)
+                                && !matchesD128CausalIntervals(context, *facts)
+                                && !isD128ShortVisiblePrefix(*facts)
+                          : !matchesRecoveredD128(context, *facts, true, Slot::DQ));
             if(SLOT == Slot::PREP || row->tile != 128 || row->padded != 0
-               || !(intervalRing || recoveredRing || plainPrefix
+               || !(intervalRing || recoveredRing || plainPrefix || generalCausal
                     || (causal && matchesAdditionalD128CausalRing(context, *facts))
                     || ((alignedGqa || plainTail || plainMha)
                         && matchesRelayBshd(context, *facts, causal)))
@@ -2912,7 +2964,12 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                || row->blockKv != 16 || blockThreadsOf(SLOT, *row) != 128
                || !(matchesQualifiedD256(context, *facts, schedule)
                     || (schedule == D256Schedule::NarrowProducer
-                        && matchesExplicitCausalD256Gqa(context, *facts))))
+                        && (matchesExplicitCausalD256Gqa(context, *facts)
+                            || (matchesGeneralExact16Bit(context, *facts, "bf16", 256, true)
+                                && !matchesQualifiedD256(
+                                    context, *facts, D256Schedule::WideProducer)
+                                && !matchesQualifiedD256(
+                                    context, *facts, D256Schedule::Q16Producer))))))
             {
                 return false;
             }
@@ -2922,7 +2979,9 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             if(SLOT != Slot::DQ || row->tile != 256 || row->padded != 0 || row->blockM != 32
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 16
                || blockThreadsOf(SLOT, *row) != 128
-               || !matchesQualifiedD256(context, *facts, D256Schedule::Dq))
+               || !(matchesQualifiedD256(context, *facts, D256Schedule::Dq)
+                    || (matchesGeneralExact16Bit(context, *facts, "bf16", 256, true)
+                        && !matchesQualifiedD256(context, *facts, D256Schedule::DqWide))))
             {
                 return false;
             }
@@ -3028,7 +3087,8 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                || blockThreadsOf(SLOT, *row) != 256
                || !(matchesFp16Transpose(context, *facts)
                     || (SLOT == Slot::DKDV && row->causal == 0
-                        && matchesExpandedD128Square(context, *facts, false)))
+                        && matchesExpandedD128Square(context, *facts, false))
+                    || matchesGeneralExact16Bit(context, *facts, "f16", 128, row->causal != 0))
                || (SLOT == Slot::DKDV
                        ? row->blockQ != 32 || row->blockKv != 64
                        : row->blockM != 64
@@ -3064,7 +3124,8 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                || blockThreadsOf(SLOT, *row) != 128 || row->blockM != 64
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
                || !(matchesD64Tdm(context, *facts, *policy)
-                    || matchesLengthMaskSchedule(SLOT, context, *facts, *policy)))
+                    || matchesLengthMaskSchedule(SLOT, context, *facts, *policy)
+                    || matchesGeneralExact16Bit(context, *facts, "bf16", 64, row->causal != 0)))
             {
                 return false;
             }
@@ -3086,6 +3147,14 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case FP16_D64_RELAY_POLICY:
         case BF16_D64_TDM_POLICY:
         case BF16_D64_DQ_SYNC_POLICY:
+        {
+            const bool generalD64
+                = *policy == FP16_D64_RELAY_POLICY
+                      ? matchesGeneralExact16Bit(context, *facts, "f16", 64, row->causal != 0)
+                      : (*policy == BF16_D64_TDM_POLICY
+                         && matchesGeneralExact16Bit(context, *facts, "bf16", 64, row->causal != 0)
+                         && !matchesD64Tdm(context, *facts, D64_DKDV_TDM_SHORT_POLICY)
+                         && !matchesD64Tdm(context, *facts, D64_DKDV_TDM_LONG_POLICY));
             if(SLOT == Slot::PREP || row->tile != 64 || row->padded != 0
                || (*policy == BF16_D64_TDM_POLICY && SLOT != Slot::DKDV)
                || (*policy == BF16_D64_DQ_SYNC_POLICY && SLOT != Slot::DQ)
@@ -3095,11 +3164,12 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                                     != (*policy == FP16_D64_RELAY_POLICY ? 256 : 128)
                        : row->blockM != 64 || blockThreadsOf(SLOT, *row) != 128
                              || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32)
-               || !matchesRecoveredD64(context, *facts, *policy))
+               || !(matchesRecoveredD64(context, *facts, *policy) || generalD64))
             {
                 return false;
             }
             break;
+        }
         case D32_PAIRED_TDM_POLICY:
             if(SLOT != Slot::DKDV || row->tile != 32 || row->padded != 0 || row->blockQ != 32
                || row->blockKv != 64 || blockThreadsOf(SLOT, *row) != 128
@@ -3112,7 +3182,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             if((SLOT != Slot::DKDV && SLOT != Slot::DQ) || row->tile != facts->headDimQk
                || row->padded != 0
                || !(matchesBf16PlainTranspose(context, *facts)
-                    || (SLOT == Slot::DKDV && matchesExpandedD128Square(context, *facts, false))))
+                    || (SLOT == Slot::DKDV
+                        && (matchesExpandedD128Square(context, *facts, false)
+                            || (row->tile == 128
+                                && matchesGeneralExact16Bit(context, *facts, "bf16", 128, false))))))
             {
                 return false;
             }
@@ -3139,7 +3212,10 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             if(SLOT != Slot::DQ || row->tile != 128 || row->padded != 0 || row->blockM != 64
                || facts->dtype != "bf16" || blockThreadsOf(SLOT, *row) != 128
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 32
-               || !matchesExpandedD128Square(context, *facts, false))
+               || !(matchesExpandedD128Square(context, *facts, false)
+                    || (matchesGeneralExact16Bit(context, *facts, "bf16", 128, false)
+                        && !matchesBf16PlainTranspose(context, *facts)
+                        && !matchesRecoveredD128(context, *facts, false, Slot::DQ))))
             {
                 return false;
             }
