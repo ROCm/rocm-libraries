@@ -110,7 +110,7 @@ def test_copy_to_host_needs_a_writable_array():
     # Writing into a read-only array would change memory the caller was told is immutable.
     out = np.zeros(0, np.float32)
     out.setflags(write=False)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="incompatible function arguments"):
         _empty().copy_to_host(out)
 
 
