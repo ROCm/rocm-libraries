@@ -324,14 +324,16 @@ CASES = [
     for shape in _SHAPES
     for arch in shape["arches"]
 ]
-# Each case runs with the NaN-filled spare block and with a block id far outside the cache
-# (``_paged_kv_tail.poison``).
-POISON_MODES = ("nan", "far")
+# Each case runs with the NaN-filled spare block, with a block id far outside the cache, and
+# with the -1 and INT32_MAX tail entries callers leave in a table (``_paged_kv_tail.poison``):
+# no kernel may dereference a table entry past a sequence's own pages, a next-tile prefetch
+# of the page id included.
+POISON_MODES = ("nan", "far", "negative_one", "int32_max")
 
 
 def _poisoned(case, poison):
-    """The job of ``case`` under ``poison``: both poisonings of a case launch one kernel, so
-    they run in one process (``process``), which compiles it once."""
+    """The job of ``case`` under ``poison``: every poisoning of a case launches one kernel,
+    so they run in one process (``process``), which compiles it once."""
     return dict(case, poison=poison, id=f"{case['id']}_{poison}", process=case["id"])
 
 
@@ -349,7 +351,7 @@ def results(request):
     )
 
 
-# Both poisonings of a case share a CI shard, so its kernel compiles in one shard only.
+# Every poisoning of a case shares a CI shard, so its kernel compiles in one shard only.
 @pytest.mark.rocke_shard_group("case")
 @pytest.mark.parametrize("poison", POISON_MODES)
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])

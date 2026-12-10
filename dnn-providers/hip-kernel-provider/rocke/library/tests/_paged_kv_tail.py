@@ -5,17 +5,18 @@
 A kernel's last KV tile spans keys past the sequence. They are masked to P = 0, but 0 * NaN is NaN,
 so their K/V has to come from the sequence's own blocks. ``poison`` surrounds each sequence with
 hostile data: NaN in the cache slots after its last key, and block-table entries past its own
-blocks (in every row, also of shorter sequences) that point to a NaN block or to a block id far
-outside the cache. The two modes catch different reads. "nan" catches a read that does not fault:
-the NaN it reads reaches O through P @ V. "far" catches a read that faults or hangs, and a
-non-faulting one only if the memory it reads happens to hold a NaN: a finite value read from far
-outside the cache is multiplied by P = 0 and leaves O unchanged. The caches are host arrays in the kernel's storage (raw bits for bf16 and fp8),
-so the NaN is written as the storage type's NaN pattern. A fault poisons the HIP context and an
-out-of-bounds read can also hang, so ``spawn_results`` runs the cases in fresh processes, a few
-at a time (each process holds its own HIP context), each case with its own deadline. Cases that
-launch the same kernel, as the NaN and the far poisoning of one shape do, may share a process,
-which then compiles the kernel once; they run one after another, and a fault fails the case
-that caused it and every later case of its process.
+blocks (in every row, also of shorter sequences) that point to a NaN block, to a block id far
+outside the cache, or to -1 or INT32_MAX (the tail values callers leave in a table). The modes
+catch different reads. "nan" catches a read that does not fault: the NaN it reads reaches O
+through P @ V. The out-of-cache ids catch a read that faults or hangs, and a non-faulting one
+only if the memory it reads happens to hold a NaN: a finite value read from outside the cache is
+multiplied by P = 0 and leaves O unchanged. The caches are host arrays in the kernel's storage
+(raw bits for bf16 and fp8), so the NaN is written as the storage type's NaN pattern. A fault
+poisons the HIP context and an out-of-bounds read can also hang, so ``spawn_results`` runs the
+cases in fresh processes, a few at a time (each process holds its own HIP context), each case
+with its own deadline. Cases that launch the same kernel, as the poisonings of one shape do, may
+share a process, which then compiles the kernel once; they run one after another, and a fault
+fails the case that caused it and every later case of its process.
 """
 
 from __future__ import annotations
@@ -83,12 +84,18 @@ def own_blocks(kv_lens, bs, num_blocks, rng):
     return table
 
 
+# The block id each poisoning other than "nan" pads the table with: the tail values callers
+# leave in a table ("negative_one", "int32_max"), which address far outside any cache.
+TAIL_BLOCK_IDS = {"negative_one": -1, "int32_max": (1 << 31) - 1}
+
+
 def poison(k, v, table, kv_lens, bs, mode, storage):
     """Return the block table padded with hostile entries ("nan": the NaN-filled spare block;
-    "far": a block id outside the cache), after filling the unused slots after each sequence's
-    last key with NaN ("nan" only). ``k`` and ``v`` are ``[num_blocks, bs, H, D]`` host arrays
-    in ``storage`` (a key of :data:`NAN_BITS`), changed in place. "far" detects a read
-    that faults or hangs, not one that reads a finite value (times P = 0 it leaves O
+    "far": a block id outside the cache; "negative_one" and "int32_max": the id
+    :data:`TAIL_BLOCK_IDS` names), after filling the unused slots after each sequence's last
+    key with NaN ("nan" only). ``k`` and ``v`` are ``[num_blocks, bs, H, D]`` host arrays in
+    ``storage`` (a key of :data:`NAN_BITS`), changed in place. The out-of-cache ids detect a
+    read that faults or hangs, not one that reads a finite value (times P = 0 it leaves O
     unchanged); "nan" detects the reads that do not fault."""
     spare = k.shape[0] - 1
     if mode == "nan":
@@ -101,7 +108,7 @@ def poison(k, v, table, kv_lens, bs, mode, storage):
                     bits[table[i, (kl - 1) // bs], kl % bs :] = nan
     # Large pages: keep the far block's byte offset below 2**31, where i32 offsets would wrap.
     far = min(FAR_BLOCK, ((1 << 31) - 1) // k[0].nbytes)
-    pad = spare if mode == "nan" else far
+    pad = {"nan": spare, "far": far, **TAIL_BLOCK_IDS}[mode]
     table = table.copy()
     for i, kl in enumerate(kv_lens):
         table[i, (kl + bs - 1) // bs :] = pad
