@@ -2684,13 +2684,14 @@ TEST(TestFlydslSdpaBwdSplitKernel,
         int64_t dqThreads;
     };
 
-    constexpr std::array<PolicyCase, 12> cases{{
+    constexpr std::array<PolicyCase, 13> cases{{
         {"bf16_d128_causal", DataType::BFLOAT16, "bf16", 128, true, 56, 32, 64, 256, 56, 64, 32, 128},
         {"bf16_d128_plain_ring", DataType::BFLOAT16, "bf16", 128, false, 56, 32, 64, 256, 56, 64, 32, 128},
         {"bf16_d128_plain_split", DataType::BFLOAT16, "bf16", 128, false, 35, 32, 64, 256, 62, 64, 32, 128},
         {"bf16_d64_plain_low_occ", DataType::BFLOAT16, "bf16", 64, false, 22, 64, 32, 64, 21, 64, 32, 128},
         {"bf16_d64_causal_low_occ", DataType::BFLOAT16, "bf16", 64, true, 22, 64, 32, 64, 21, 64, 32, 128},
         {"bf16_d256_causal", DataType::BFLOAT16, "bf16", 256, true, 8, 32, 16, 128, 16, 32, 16, 128},
+        {"bf16_d256_plain", DataType::BFLOAT16, "bf16", 256, false, 8, 32, 16, 128, 16, 32, 16, 128},
         {"f16_d128_plain", DataType::HALF, "f16", 128, false, 20, 32, 64, 256, 20, 64, 32, 256},
         {"f16_d128_causal_ring", DataType::HALF, "f16", 128, true, 58, 32, 64, 256, 20, 64, 32, 256},
         {"f16_d64_plain", DataType::HALF, "f16", 64, false, 31, 32, 64, 256, 31, 64, 32, 128},

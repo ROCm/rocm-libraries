@@ -2982,7 +2982,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                || !(matchesQualifiedD256(context, *facts, schedule)
                     || (schedule == D256Schedule::NarrowProducer
                         && (matchesExplicitCausalD256Gqa(context, *facts)
-                            || (matchesGeneralExact16Bit(context, *facts, "bf16", 256, true)
+                            || (matchesGeneralExact16Bit(context, *facts, "bf16", 256, row->causal != 0)
                                 && !matchesQualifiedD256(
                                     context, *facts, D256Schedule::WideProducer)
                                 && !matchesQualifiedD256(
@@ -2997,7 +2997,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 16
                || blockThreadsOf(SLOT, *row) != 128
                || !(matchesQualifiedD256(context, *facts, D256Schedule::Dq)
-                    || (matchesGeneralExact16Bit(context, *facts, "bf16", 256, true)
+                    || (matchesGeneralExact16Bit(context, *facts, "bf16", 256, row->causal != 0)
                         && !matchesQualifiedD256(context, *facts, D256Schedule::DqWide))))
             {
                 return false;

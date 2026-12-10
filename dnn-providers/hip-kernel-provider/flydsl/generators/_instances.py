@@ -8395,6 +8395,32 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                     ),
                 )
             )
+            wide_plain = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and not row.knobs["causal"]
+                and row.knobs["floor"] == "g1"
+                and not row.knobs["has_bias"]
+                and not row.knobs["has_dropout"]
+            )
+            instances.append(
+                replace(
+                    wide_plain,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=wide_plain.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        block_m=32,
+                        block_n=16,
+                        num_waves=4,
+                        block_threads=128,
+                        gfx1250_long_causal_bshd=16,
+                    ),
+                )
+            )
         else:
             for causal in (0, 1):
                 mixed = next(
@@ -8464,6 +8490,32 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
                         block_q=16,
                         block_kv=64,
                         gfx1250_long_causal_bshd=GFX1250_BWD_D256_DKDV_Q16_POLICY,
+                    ),
+                )
+            )
+            wide_plain = next(
+                row
+                for row in instances
+                if row.dtype == "bf16"
+                and row.knobs["head_dim"] == 256
+                and row.knobs["causal"] == 0
+                and row.knobs["floor"] == "g1"
+                and not row.knobs["has_dropout"]
+                and not row.knobs["has_bias"]
+            )
+            instances.append(
+                replace(
+                    wide_plain,
+                    priority=max(row.priority for row in instances) + 1,
+                    knobs=wide_plain.knobs
+                    | dict(
+                        padded=0,
+                        floor="tail",
+                        num_waves=4,
+                        block_threads=128,
+                        block_q=32,
+                        block_kv=16,
+                        gfx1250_long_causal_bshd=8,
                     ),
                 )
             )
