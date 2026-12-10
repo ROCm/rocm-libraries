@@ -11,8 +11,11 @@
 #include <miopen/subbuffers.hpp>
 #include <miopen/tensor_layout.hpp>
 
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace miopen {
 namespace solver {
@@ -166,28 +169,42 @@ struct UniversalTransposeSolver : TransposePseudoSolver
         return MakeSolution(ctx.GetStream(), problem.input);
     }
 
-    static Invoker MakeLazyInvoker()
+    static constexpr const char* KernelName = "UniversalTranspose";
+
+    class Fallback
     {
+    public:
+        explicit Fallback(Invoker prepared)
+            : invoker(std::move(prepared)), state(invoker ? nullptr : std::make_shared<State>())
+        {
+        }
+
+        const Invoker& Prepare(const Handle& handle, const TensorDescriptor& input) const
+        {
+            if(invoker)
+                return invoker;
+
+            std::call_once(state->once, [&] {
+                const auto sln = MakeSolution(handle, input);
+                // MakeSolution always installs the universal transpose factory.
+                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+                state->invoker =
+                    handle.PrepareInvoker(sln.invoker_factory.value(), sln.construction_params);
+            });
+            return state->invoker;
+        }
+
+    private:
         struct State
         {
             std::once_flag once;
             Invoker invoker;
         };
 
-        // Copies of this invoker must share the same preparation state.
-        return [state = std::make_shared<State>()](const Handle& handle,
-                                                   const AnyInvokeParams& any_params) {
-            std::call_once(state->once, [&] {
-                const auto& params = any_params.CastTo<TransposeInvokeParams>();
-                const auto sln     = MakeSolution(handle, params.in_desc);
-                // MakeSolution always installs the universal transpose factory.
-                // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-                state->invoker =
-                    handle.PrepareInvoker(*sln.invoker_factory, sln.construction_params);
-            });
-            state->invoker(handle, any_params);
-        };
-    }
+        Invoker invoker;
+        // Runtime dispatch and explicit preparation share state across copies of the invoker.
+        std::shared_ptr<State> state;
+    };
 
 private:
     static ConvSolution MakeSolution(const Handle& handle, const TensorDescriptor& input)
@@ -215,7 +232,7 @@ private:
             transposeKernel.l_wk = {local_size, 1, 1};
 
             transposeKernel.kernel_file  = "UniversalTranspose.cpp";
-            transposeKernel.kernel_name  = "UniversalTranspose";
+            transposeKernel.kernel_name  = KernelName;
             transposeKernel.comp_options = build_params.GenerateFor(kbp::HIP{});
 
             return transposeKernel;
@@ -224,50 +241,52 @@ private:
         sln.construction_params.emplace_back(create_kernel("uint32_t"));
         sln.construction_params.emplace_back(create_kernel("uint64_t"));
 
-        sln.invoker_factory = [](const std::vector<Kernel>& kernels) {
-            return [kernels](const Handle& handle, const AnyInvokeParams& any_params) {
-                const auto& params = any_params.CastTo<TransposeInvokeParams>();
-
-                uint64_t max_index =
-                    std::max(params.in_desc.GetElementSpace(), params.out_desc.GetElementSpace());
-
-                // Limit using uint32_t indices to about 4M elements as this seems to be the limit
-                // for where it helps performance
-                constexpr uint64_t u32_threshold = 4ull * 1024ull * 1024ull;
-                if(max_index <= u32_threshold)
-                {
-                    const auto& lens        = GetNCDHW<uint32_t>(params.in_desc.GetLengths());
-                    const auto& in_strides  = GetNCDHW<uint32_t>(params.in_desc.GetStrides());
-                    const auto& out_strides = GetNCDHW<uint32_t>(params.out_desc.GetStrides());
-
-                    // clang-format off
-                    handle.Run(kernels[0])(
-                        params.in, params.out,
-                        lens[0],        lens[1],        lens[2],        lens[3],        lens[4],
-                        in_strides[0],  in_strides[1],  in_strides[2],  in_strides[3],  in_strides[4],
-                        out_strides[0], out_strides[1], out_strides[2], out_strides[3], out_strides[4]
-                    );
-                    // clang-format on
-                }
-                else
-                {
-                    const auto& lens        = GetNCDHW<uint64_t>(params.in_desc.GetLengths());
-                    const auto& in_strides  = GetNCDHW<uint64_t>(params.in_desc.GetStrides());
-                    const auto& out_strides = GetNCDHW<uint64_t>(params.out_desc.GetStrides());
-
-                    // clang-format off
-                    handle.Run(kernels[1])(
-                        params.in, params.out,
-                        lens[0],        lens[1],        lens[2],        lens[3],        lens[4],
-                        in_strides[0],  in_strides[1],  in_strides[2],  in_strides[3],  in_strides[4],
-                        out_strides[0], out_strides[1], out_strides[2], out_strides[3], out_strides[4]
-                    );
-                    // clang-format on
-                }
-            };
-        };
-
+        sln.invoker_factory = MakeInvoker;
         return sln;
+    }
+
+public:
+    static Invoker MakeInvoker(const std::vector<Kernel>& kernels)
+    {
+        return [kernels](const Handle& handle, const AnyInvokeParams& any_params) {
+            const auto& params = any_params.CastTo<TransposeInvokeParams>();
+            uint64_t max_index =
+                std::max(params.in_desc.GetElementSpace(), params.out_desc.GetElementSpace());
+
+            // Limit using uint32_t indices to about 4M elements as this seems to be the limit
+            // for where it helps performance
+            constexpr uint64_t u32_threshold = 4ull * 1024ull * 1024ull;
+            if(max_index <= u32_threshold)
+            {
+                const auto& lens        = GetNCDHW<uint32_t>(params.in_desc.GetLengths());
+                const auto& in_strides  = GetNCDHW<uint32_t>(params.in_desc.GetStrides());
+                const auto& out_strides = GetNCDHW<uint32_t>(params.out_desc.GetStrides());
+
+                // clang-format off
+                handle.Run(kernels[0])(
+                    params.in, params.out,
+                    lens[0],        lens[1],        lens[2],        lens[3],        lens[4],
+                    in_strides[0],  in_strides[1],  in_strides[2],  in_strides[3],  in_strides[4],
+                    out_strides[0], out_strides[1], out_strides[2], out_strides[3], out_strides[4]
+                );
+                // clang-format on
+            }
+            else
+            {
+                const auto& lens        = GetNCDHW<uint64_t>(params.in_desc.GetLengths());
+                const auto& in_strides  = GetNCDHW<uint64_t>(params.in_desc.GetStrides());
+                const auto& out_strides = GetNCDHW<uint64_t>(params.out_desc.GetStrides());
+
+                // clang-format off
+                handle.Run(kernels[1])(
+                    params.in, params.out,
+                    lens[0],        lens[1],        lens[2],        lens[3],        lens[4],
+                    in_strides[0],  in_strides[1],  in_strides[2],  in_strides[3],  in_strides[4],
+                    out_strides[0], out_strides[1], out_strides[2], out_strides[3], out_strides[4]
+                );
+                // clang-format on
+            }
+        };
     }
 };
 
@@ -818,6 +837,77 @@ private:
     std::vector<ProblemTensorTransposeInvoke> outputs;
 };
 
+struct PackedTransposeInvoker
+{
+    Invoker packed;
+    UniversalTransposeSolver::Fallback universal;
+    std::vector<std::size_t> in_strides;
+    std::vector<std::size_t> out_strides;
+    bool workspace_strides_match;
+
+    void operator()(const Handle& handle, const AnyInvokeParams& any_params) const
+    {
+        const auto& params = any_params.CastTo<TransposeInvokeParams>();
+        if(params.in_desc.GetStrides() == in_strides && params.out_desc.GetStrides() == out_strides)
+            packed(handle, any_params);
+        else
+            universal.Prepare(handle, params.in_desc)(handle, any_params);
+    }
+};
+
+template <class Problem, class InvokeParams>
+struct TransposingInvoker
+{
+    using Copy = std::tuple<ProblemTensorTransposeDescriptor<Problem, InvokeParams>, Invoker>;
+
+    Invoker inner;
+    std::vector<Copy> inputs;
+    std::vector<Copy> outputs;
+    std::size_t inner_ws_size;
+    InvokeParams (*convert_from_api)(const AnyInvokeParams&);
+    AnyInvokeParams (*convert_for_inner)(const InvokeParams&);
+
+    void Prepare(const Handle& handle, const Problem& problem) const
+    {
+        const auto prepare = [&](const auto& copies) {
+            for(const auto& [desc, invoker] : copies)
+            {
+                const auto* packed = invoker.template target<PackedTransposeInvoker>();
+                if(packed == nullptr)
+                    continue;
+                const auto& original = (problem.*(desc.cdescriptor))();
+                // The workspace strides are derived from the tensor lengths. Only the
+                // caller's strides can change when the invoker is reused.
+                const auto& strides = desc.is_input ? packed->in_strides : packed->out_strides;
+                if(!packed->workspace_strides_match || original.GetStrides() != strides)
+                    packed->universal.Prepare(handle, original);
+            }
+        };
+        prepare(inputs);
+        prepare(outputs);
+    }
+
+    void operator()(const Handle& handle, const AnyInvokeParams& any_params) const
+    {
+        const auto invoke_params = convert_from_api(any_params);
+        auto transposed_params   = invoke_params;
+
+        handle.ResetKernelTime();
+
+        // Allocate transpose buffers after the inner solver's workspace.
+        SegmentedGpuBuffer allocator{handle, invoke_params.workspace, inner_ws_size};
+        ProblemTensorTransposeGroup transpose_group{
+            handle, allocator, inputs, outputs, invoke_params, transposed_params};
+
+        MIOPEN_LOG_I2("Executing the inner solver invoker");
+        const auto time = handle.GetKernelTime();
+        inner(handle, convert_for_inner(transposed_params));
+        handle.AccumKernelTime(time);
+        // Lazy output preparation can throw; run only after a successful inner invocation.
+        transpose_group.RunOutputs();
+    }
+};
+
 /// Helper base that provides the correct GetSolution override based on whether
 /// the solver Base is tunable or non-tunable. Tunable solvers have
 /// GetSolution(ctx, problem, config) while non-tunable solvers have
@@ -1042,8 +1132,11 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
         const auto old_kernels_end   = sln.construction_params.size();
         const auto transpose_solvers = Derived::GetPackedTransposeSolvers();
 
-        std::vector<std::tuple<TransposeDescriptor, InvokerFactory>> in_transpose_ifs,
-            out_transpose_ifs;
+        using TransposeFactory =
+            std::function<Invoker(const std::vector<Kernel>&, std::size_t&, std::size_t*)>;
+        std::vector<std::pair<TransposeDescriptor, TransposeFactory>> transpose_factories;
+        std::vector<KernelInfo> optional_kernels;
+        std::optional<std::size_t> first_packed_kernel;
 
         for(auto transpose : Derived::GetTransposes(problem))
         {
@@ -1064,22 +1157,26 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                 continue;
             }
 
-            const auto add_transpose = [&](const ConvSolution& transpose_sln) {
-                const auto kernels_begin = sln.construction_params.size();
-                sln.construction_params.insert(sln.construction_params.end(),
-                                               transpose_sln.construction_params.begin(),
-                                               transpose_sln.construction_params.end());
-                const auto kernels_end = sln.construction_params.size();
-                return
-                    [kernels_begin, kernels_end, factory = transpose_sln.invoker_factory.value()](
-                        const std::vector<Kernel>& kernels) {
-                        return factory(
-                            {kernels.begin() + kernels_begin, kernels.begin() + kernels_end});
-                    };
+            const auto add_kernels = [](auto& manifest, const ConvSolution& transpose_sln) {
+                manifest.insert(manifest.end(),
+                                transpose_sln.construction_params.begin(),
+                                transpose_sln.construction_params.end());
             };
 
             const auto transpose_problem = TransposeProblem{src_descriptor, layout.c_str(), to};
-            InvokerFactory transpose_invoker_factory;
+            const auto add_universal = [&](auto& manifest) {
+                add_kernels(manifest, UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
+            };
+
+            const auto take_universal = [](const std::vector<Kernel>& kernels, std::size_t& next) {
+                if(kernels.size() - next < 2 ||
+                   kernels[next].name != UniversalTransposeSolver::KernelName ||
+                   kernels[next + 1].name != UniversalTransposeSolver::KernelName)
+                    MIOPEN_THROW(miopenStatusInvalidValue, "Invalid universal transpose kernels");
+                const auto begin = kernels.begin() + next;
+                next += 2;
+                return UniversalTransposeSolver::MakeInvoker({begin, begin + 2});
+            };
 
             const auto labels = tensor_layout_get_default(src_descriptor.GetNumDims());
             if(!labels.empty() &&
@@ -1090,40 +1187,73 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
                 const auto packed_problem = TransposeProblem{packed_src, layout.c_str(), to};
                 if(const auto* solver = FindApplicableSolver(packed_problem, transpose_solvers))
                 {
-                    const auto packed_factory =
-                        add_transpose((*solver)->GetSolution(ctx, packed_problem));
-                    // Select using the actual descriptors: a cached packed invoker can be
-                    // reused with padded tensors. Do not prepare the fallback on the packed path.
-                    transpose_invoker_factory =
-                        [packed_factory,
-                         in_strides  = packed_src.GetStrides(),
-                         out_strides = packed_problem.GetOutputDescriptor().GetStrides()](
-                            const std::vector<Kernel>& kernels) {
-                            return [universal = UniversalTransposeSolver::MakeLazyInvoker(),
-                                    packed    = packed_factory(kernels),
-                                    in_strides,
-                                    out_strides](const Handle& handle,
-                                                 const AnyInvokeParams& any_params) {
-                                const auto& params = any_params.CastTo<TransposeInvokeParams>();
-                                if(params.in_desc.GetStrides() == in_strides &&
-                                   params.out_desc.GetStrides() == out_strides)
-                                    packed(handle, any_params);
-                                else
-                                    universal(handle, any_params);
-                            };
-                        };
+                    const auto packed_sln = (*solver)->GetSolution(ctx, packed_problem);
+                    if(!packed_sln.invoker_factory)
+                        MIOPEN_THROW(miopenStatusInternalError, "Missing packed transpose factory");
+
+                    const auto packed_count = packed_sln.construction_params.size();
+                    auto in_strides         = packed_src.GetStrides();
+                    auto out_strides        = packed_problem.GetOutputDescriptor().GetStrides();
+                    const bool in_match     = src_descriptor.GetStrides() == in_strides;
+                    const bool out_match    = dst_descriptor.GetStrides() == out_strides;
+                    const bool workspace_strides_match = transpose.is_input ? out_match : in_match;
+                    const bool needs_fallback = !in_match || !out_match;
+                    if(ctx.attach_strided_transpose_kernels && needs_fallback)
+                        add_universal(optional_kernels);
+                    if(!first_packed_kernel)
+                        first_packed_kernel = sln.construction_params.size();
+                    add_kernels(sln.construction_params, packed_sln);
+
+                    transpose_factories.emplace_back(
+                        transpose,
+                        [packed_factory = packed_sln.invoker_factory.value(),
+                         packed_count,
+                         in_strides = std::move(in_strides),
+                         out_strides = std::move(out_strides),
+                         workspace_strides_match,
+                         needs_fallback,
+                         take_universal](const std::vector<Kernel>& kernels,
+                                         std::size_t& next,
+                                         std::size_t* next_optional) {
+                            Invoker universal;
+                            // Historical eager manifests placed each fallback before its packed
+                            // counterpart. New manifests keep the original core prefix intact.
+                            if(next < kernels.size() &&
+                               kernels[next].name == UniversalTransposeSolver::KernelName)
+                                universal = take_universal(kernels, next);
+                            else if(next_optional != nullptr && needs_fallback)
+                                universal = take_universal(kernels, *next_optional);
+                            if(kernels.size() - next < packed_count)
+                                MIOPEN_THROW(miopenStatusInvalidValue,
+                                             "Missing packed transpose kernels");
+                            const auto begin = kernels.begin() + next;
+                            next += packed_count;
+                            return PackedTransposeInvoker{
+                                packed_factory({begin, begin + packed_count}),
+                                UniversalTransposeSolver::Fallback{std::move(universal)},
+                                in_strides,
+                                out_strides,
+                                workspace_strides_match};
+                        });
+                    continue;
                 }
             }
-            if(!transpose_invoker_factory)
-                transpose_invoker_factory =
-                    add_transpose(UniversalTransposeSolver{}.GetSolution(ctx, transpose_problem));
-
-            (transpose.is_input ? in_transpose_ifs : out_transpose_ifs)
-                .emplace_back(transpose, std::move(transpose_invoker_factory));
+            add_universal(sln.construction_params);
+            transpose_factories.emplace_back(
+                transpose, [take_universal](const auto& kernels, auto& next, auto*) {
+                    return take_universal(kernels, next);
+                });
         }
 
-        if(in_transpose_ifs.size() + out_transpose_ifs.size() == 0)
+        if(transpose_factories.empty())
             return sln;
+
+        // Keep name and position of every core kernel stable for older lazy readers. The tail
+        // follows transpose order from the saved problem, independent of runtime overrides.
+        const auto core_end = sln.construction_params.size();
+        sln.construction_params.insert(sln.construction_params.end(),
+                                       std::make_move_iterator(optional_kernels.begin()),
+                                       std::make_move_iterator(optional_kernels.end()));
 
         // Inner solver workspace is used as the starting offset for SegmentedGpuBuffer.
         // The allocator carves out transpose buffers starting after the inner solver's region.
@@ -1132,58 +1262,36 @@ struct TransposingSolver : TransposingSolverGetSolution<Derived, Base, Problem, 
         const auto inner_ws_size = Inner{}.GetWorkspaceSize(ctx, transposed_problem);
         const auto total_ws_size = this->GetWorkspaceSize(ctx, problem);
         sln.invoker_factory =
-            [old_factory, old_kernels_end, in_transpose_ifs, out_transpose_ifs, inner_ws_size](
-                const std::vector<Kernel>& kernels) {
-                const auto inner_kernels =
-                    std::vector<Kernel>{kernels.begin(), kernels.begin() + old_kernels_end};
-                std::vector<std::tuple<TransposeDescriptor, Invoker>> in_transpose_invokers,
-                    out_transpose_invokers;
+            [old_factory,
+             old_kernels_end,
+             transpose_factories,
+             inner_ws_size,
+             first_packed_kernel,
+             core_end](const std::vector<Kernel>& kernels) {
+                if(kernels.size() < core_end)
+                    MIOPEN_THROW(miopenStatusInvalidValue, "Missing core solution kernels");
+                const bool legacy_eager =
+                    first_packed_kernel &&
+                    kernels[*first_packed_kernel].name == UniversalTransposeSolver::KernelName;
+                auto next_optional = core_end;
+                auto* optional_cursor =
+                    !legacy_eager && kernels.size() > core_end ? &next_optional : nullptr;
+                using Wrapper = TransposingInvoker<Problem, InvokeParams>;
+                std::vector<typename Wrapper::Copy> inputs, outputs;
+                auto next = old_kernels_end;
+                for(const auto& [transpose, factory] : transpose_factories)
+                    (transpose.is_input ? inputs : outputs)
+                        .emplace_back(transpose, factory(kernels, next, optional_cursor));
+                if(next != (legacy_eager ? kernels.size() : core_end) ||
+                   (!legacy_eager && next_optional != kernels.size()))
+                    MIOPEN_THROW(miopenStatusInvalidValue, "Unexpected transpose kernels");
 
-                std::transform(in_transpose_ifs.begin(),
-                               in_transpose_ifs.end(),
-                               std::back_inserter(in_transpose_invokers),
-                               [&](const auto& params) {
-                                   return std::make_tuple(std::get<0>(params),
-                                                          std::get<1>(params)(kernels));
-                               });
-
-                std::transform(out_transpose_ifs.begin(),
-                               out_transpose_ifs.end(),
-                               std::back_inserter(out_transpose_invokers),
-                               [&](const auto& params) {
-                                   return std::make_tuple(std::get<0>(params),
-                                                          std::get<1>(params)(kernels));
-                               });
-
-                auto invoker = old_factory(inner_kernels);
-
-                return [invoker, in_transpose_invokers, out_transpose_invokers, inner_ws_size](
-                           const Handle& handle, const AnyInvokeParams& any_params) {
-                    const auto invoke_params = Derived::ConvertFromApiParams(any_params);
-                    auto transposed_params   = invoke_params;
-
-                    handle.ResetKernelTime();
-
-                    // Start allocating transpose buffers after the inner solver's workspace.
-                    // SegmentedGpuBuffer third parameter is the starting OFFSET, not size.
-                    SegmentedGpuBuffer allocator{handle, invoke_params.workspace, inner_ws_size};
-
-                    ProblemTensorTransposeGroup transposeGroup{handle,
-                                                               allocator,
-                                                               in_transpose_invokers,
-                                                               out_transpose_invokers,
-                                                               invoke_params,
-                                                               transposed_params};
-
-                    // Use Derived::ConvertForInnerSolver to convert params if needed
-                    MIOPEN_LOG_I2("Executing the inner solver invoker");
-                    const auto time = handle.GetKernelTime();
-                    invoker(handle, Derived::ConvertForInnerSolver(transposed_params));
-                    handle.AccumKernelTime(time);
-                    // Lazy output preparation can throw; run it outside the destructor and
-                    // only after a successful inner invocation.
-                    transposeGroup.RunOutputs();
-                };
+                return Wrapper{old_factory({kernels.begin(), kernels.begin() + old_kernels_end}),
+                               std::move(inputs),
+                               std::move(outputs),
+                               inner_ws_size,
+                               Derived::ConvertFromApiParams,
+                               Derived::ConvertForInnerSolver};
             };
 
         sln.workspace_sz = total_ws_size;

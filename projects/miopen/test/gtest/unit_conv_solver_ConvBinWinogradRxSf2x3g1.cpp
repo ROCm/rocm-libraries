@@ -28,12 +28,21 @@
 
 #include "conv_common.hpp"
 #include "cpu_conv.hpp"
+#include "find_db.hpp"
 #include "tensor_holder.hpp"
 #include "verify.hpp"
 #include "workspace.hpp"
 
+#include <miopen/solution.hpp>
+#include <miopen/utility/transposing_solver.hpp>
+
+#include <algorithm>
 #include <future>
+#include <memory>
+#include <type_traits>
 #include <utility>
+
+MIOPEN_LIB_ENV_VAR(MIOPEN_ENABLE_LOGGING)
 
 namespace {
 
@@ -600,3 +609,186 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          testing::Values(ActivationPadding::None,
                                          ActivationPadding::Input,
                                          ActivationPadding::Output));
+
+class GPU_TransposedBinWinogradRxSf2x3g1Preparation_FP32
+    : public testing::TestWithParam<ActivationPadding>
+{
+protected:
+    void SetUp() override
+    {
+        if(!IsTestSupportedByDevice(GetTestParamsFloat().supported_devs) || get_handle_xnack())
+            GTEST_SKIP();
+        if(GetParam() == ActivationPadding::Input)
+            x = PaddedActivation();
+        else
+            y = PaddedActivation();
+    }
+
+    static miopen::TensorDescriptor PaddedActivation()
+    {
+        const std::vector<std::size_t> lengths{2, 64, 6, 8};
+        const std::vector<std::size_t> strides{6 * 8 * 72, 1, 8 * 72, 72};
+        return {miopenFloat, miopenTensorNHWC, lengths, strides};
+    }
+
+    static auto FallbackKernels(const miopen::Handle& handle)
+    {
+        const miopen::ExecutionContext ctx{&handle};
+        return miopen::solver::UniversalTransposeSolver{}
+            .GetSolution(ctx, {PaddedActivation(), "NHWC", "NCHW"})
+            .construction_params;
+    }
+
+    static void ExpectFallbackPrograms(const miopen::Handle& handle, bool expected)
+    {
+        for(const auto& kernel : FallbackKernels(handle))
+            EXPECT_EQ(handle.HasProgram(kernel.kernel_file, kernel.comp_options), expected)
+                << kernel.comp_options;
+    }
+
+    void CheckExplicitCompile(bool seed_packed)
+    {
+        miopen::Handle handle;
+        const auto compile = [&](miopen::TensorDescriptor& in, miopen::TensorDescriptor& out) {
+            return miopenConvolutionForwardCompileSolution(
+                &handle, &w, &in, &conv, &out, solver_id.Value());
+        };
+        ExpectFallbackPrograms(handle, false);
+        if(seed_packed)
+        {
+            const auto config = [&](const auto& in, const auto& out) {
+                return miopen::conv::ProblemDescription{
+                    in, w, out, conv, miopen::conv::Direction::Forward}
+                    .MakeNetworkConfig();
+            };
+            const auto packed_config = config(packed, packed);
+            ASSERT_EQ(packed_config.ToString(), config(x, y).ToString());
+            ASSERT_EQ(compile(packed, packed), miopenStatusSuccess);
+            ASSERT_TRUE(handle.GetInvoker(packed_config, solver_id));
+            ExpectFallbackPrograms(handle, false);
+        }
+        // Examine the handle before any dispatch: using a lazy fallback on first run
+        // must not make this explicit-preparation test pass.
+        ASSERT_EQ(compile(x, y), miopenStatusSuccess);
+        ExpectFallbackPrograms(handle, true);
+    }
+
+    miopen::ConvolutionDescriptor conv{{1, 1}, {1, 1}, {1, 1}};
+    miopen::TensorDescriptor packed{miopenFloat, miopenTensorNHWC, {2, 64, 6, 8}};
+    miopen::TensorDescriptor w{miopenFloat, miopenTensorNHWC, {64, 64, 3, 3}};
+    miopen::TensorDescriptor x = packed;
+    miopen::TensorDescriptor y = packed;
+    const miopen::solver::Id solver_id{"TransposedConvBinWinogradRxSf2x3g1"};
+};
+
+TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Preparation_FP32, PaddedCompileCold)
+{
+    CheckExplicitCompile(false);
+}
+
+TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Preparation_FP32, PaddedCompileWithPackedInvoker)
+{
+    CheckExplicitCompile(true);
+}
+
+TEST_P(GPU_TransposedBinWinogradRxSf2x3g1Preparation_FP32, AttachedFind2ReplayWithoutFallbackLookup)
+{
+    const miopen::ScopedFindDb no_find_db;
+    const ScopedEnvironment<std::string> only_solver(MIOPEN_DEBUG_FIND_ONLY_SOLVER,
+                                                     solver_id.ToString());
+    const ScopedEnvironment<std::string> find_mode(MIOPEN_FIND_MODE, "normal");
+    miopen::Handle find_handle;
+    miopenProblem_t raw_problem = nullptr;
+    ASSERT_EQ(miopenCreateConvProblem(&raw_problem, &conv, miopenProblemDirectionForward),
+              miopenStatusSuccess);
+    const std::unique_ptr<std::remove_pointer_t<miopenProblem_t>, decltype(&miopenDestroyProblem)>
+        problem{raw_problem, miopenDestroyProblem};
+    ASSERT_EQ(miopenSetProblemTensorDescriptor(problem.get(), miopenTensorConvolutionX, &x),
+              miopenStatusSuccess);
+    ASSERT_EQ(miopenSetProblemTensorDescriptor(problem.get(), miopenTensorConvolutionW, &w),
+              miopenStatusSuccess);
+    ASSERT_EQ(miopenSetProblemTensorDescriptor(problem.get(), miopenTensorConvolutionY, &y),
+              miopenStatusSuccess);
+    miopenFindOptions_t raw_options = nullptr;
+    ASSERT_EQ(miopenCreateFindOptions(&raw_options), miopenStatusSuccess);
+    const std::unique_ptr<std::remove_pointer_t<miopenFindOptions_t>,
+                          decltype(&miopenDestroyFindOptions)>
+        options{raw_options, miopenDestroyFindOptions};
+    ASSERT_EQ(miopenSetFindOptionAttachBinaries(options.get(), 1), miopenStatusSuccess);
+
+    using SolutionPtr =
+        std::unique_ptr<std::remove_pointer_t<miopenSolution_t>, decltype(&miopenDestroySolution)>;
+    miopenSolution_t raw_solution = nullptr;
+    std::size_t count             = 0;
+    ASSERT_EQ(
+        miopenFindSolutions(&find_handle, problem.get(), options.get(), &raw_solution, &count, 1),
+        miopenStatusSuccess);
+    SolutionPtr solution{raw_solution, miopenDestroySolution};
+    ASSERT_EQ(count, 1);
+    ASSERT_TRUE(solution);
+    uint64_t found_id = 0;
+    ASSERT_EQ(miopenGetSolutionSolverId(solution.get(), &found_id), miopenStatusSuccess);
+    ASSERT_EQ(found_id, solver_id.Value());
+    std::size_t blob_size = 0;
+    ASSERT_EQ(miopenGetSolutionSize(solution.get(), &blob_size), miopenStatusSuccess);
+    ASSERT_GT(blob_size, 0);
+    std::vector<char> blob(blob_size);
+    ASSERT_EQ(miopenSaveSolution(solution.get(), blob.data()), miopenStatusSuccess);
+    solution.reset();
+
+    raw_solution = nullptr;
+    ASSERT_EQ(miopenLoadSolution(&raw_solution, blob.data(), blob.size()), miopenStatusSuccess);
+    solution.reset(raw_solution);
+    ASSERT_TRUE(solution);
+    const auto& kernels    = miopen_get_object(*solution).GetKernels();
+    const auto is_fallback = [](const auto& kernel) {
+        return kernel.kernel_name == "UniversalTranspose";
+    };
+    ASSERT_GT(kernels.size(), 2);
+    EXPECT_EQ(std::count_if(kernels.begin(), kernels.end() - 2, is_fallback), 0);
+    EXPECT_TRUE(is_fallback(kernels[kernels.size() - 2]));
+    EXPECT_TRUE(is_fallback(kernels.back()));
+
+    miopen::Handle replay_handle;
+    ExpectFallbackPrograms(replay_handle, false);
+    std::size_t workspace_size = 0;
+    ASSERT_EQ(miopenGetSolutionWorkspaceSize(solution.get(), &workspace_size), miopenStatusSuccess);
+    const Workspace workspace{workspace_size};
+    auto in      = tensor<float>{x};
+    auto weights = tensor<float>{w};
+    auto out     = tensor<float>{y};
+    in.generate([](auto, auto, auto, auto) { return 1.0f; });
+    weights.generate([](auto, auto, auto, auto) { return 1.0f; });
+    std::fill(out.data.begin(), out.data.end(), -1.0f);
+    const auto input_dev   = replay_handle.Write(in.data);
+    const auto weights_dev = replay_handle.Write(weights.data);
+    const auto output_dev  = replay_handle.Write(out.data);
+    const miopenTensorArgument_t args[]{{miopenTensorConvolutionX, nullptr, input_dev.get()},
+                                        {miopenTensorConvolutionW, nullptr, weights_dev.get()},
+                                        {miopenTensorConvolutionY, nullptr, output_dev.get()}};
+    const ScopedEnvironment<bool> enable_logging(MIOPEN_ENABLE_LOGGING, true);
+    const ScopedEnvironment<int> log_level(MIOPEN_LOG_LEVEL, 6);
+    testing::internal::CaptureStderr();
+    const auto status = miopenRunSolution(
+        &replay_handle, solution.get(), 3, args, workspace.ptr(), workspace.size());
+    const auto log = testing::internal::GetCapturedStderr();
+    ASSERT_EQ(status, miopenStatusSuccess);
+    EXPECT_EQ(log.find("Preparing kernel: UniversalTranspose"), std::string::npos) << log;
+    ExpectFallbackPrograms(replay_handle, false);
+
+    cpu_convolution_forward(conv.GetSpatialDimension(),
+                            in,
+                            weights,
+                            out,
+                            conv.GetConvPads(),
+                            conv.GetConvStrides(),
+                            conv.GetConvDilations(),
+                            conv.GetGroupCount());
+    const auto actual = replay_handle.Read<float>(output_dev, out.data.size());
+    for(std::size_t i = 0; i < actual.size(); ++i)
+        EXPECT_NEAR(actual[i], out.data[i], 0.001f) << "element " << i;
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_TransposedBinWinogradRxSf2x3g1Preparation_FP32,
+                         testing::Values(ActivationPadding::Input, ActivationPadding::Output));
