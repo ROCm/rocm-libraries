@@ -611,25 +611,6 @@ size_t workspaceBytesOf(const SdpaBwdSpec& spec, const RowSpec& row)
     return dispatchHandler(MERGED).workspaceBytes(fixture.context(), *bound, makeRow(row));
 }
 
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
-}
-
 // ---------------------------------------------------------------------------
 // graph_match
 // ---------------------------------------------------------------------------
@@ -2344,10 +2325,10 @@ std::vector<RepeatCell> repeatLaunchCells(DataType dtype, int64_t headDim)
     return cells;
 }
 
-/// Launches the cells REPEAT_LAUNCHES times on @p engine on NaN-poisoned outputs: each launch is
-/// bit-for-bit the first, and the first is within the engine tolerance of the reference. All
-/// cells, or with @p smoke the dense multi-tile one, the dropout one and the bias with dBias one:
-/// the dense, the Philox and the dBias-reduce paths.
+/// Launches the cells REPEAT_LAUNCHES times on @p engine on poisoned outputs (the poison byte
+/// alternates per launch): each launch is bit-for-bit the first, and the first is within the
+/// engine tolerance of the reference. All cells, or with @p smoke the dense multi-tile one, the
+/// dropout one and the bias with dBias one: the dense, the Philox and the dBias-reduce paths.
 void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headDim, bool smoke)
 {
     constexpr std::array<std::string_view, 3> SMOKE_CELLS{
