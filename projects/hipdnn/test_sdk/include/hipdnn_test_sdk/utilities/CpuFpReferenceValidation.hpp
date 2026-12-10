@@ -207,14 +207,19 @@ public:
             // Integer values must be equal
             if(refValue != implValue)
             {
-                unsigned long long absDiff = 1;
-                if constexpr(!std::is_same_v<T, bool>)
-                {
-                    using U = std::make_unsigned_t<T>;
-                    const U high = static_cast<U>(refValue < implValue ? implValue : refValue);
-                    const U low = static_cast<U>(refValue < implValue ? refValue : implValue);
-                    absDiff = static_cast<U>(high - low);
-                }
+                const unsigned long long absDiff = [&]() -> unsigned long long {
+                    if constexpr(std::is_same_v<T, bool>)
+                    {
+                        return 1;
+                    }
+                    else
+                    {
+                        using U = std::make_unsigned_t<T>;
+                        const U high = static_cast<U>(refValue < implValue ? implValue : refValue);
+                        const U low = static_cast<U>(refValue < implValue ? refValue : implValue);
+                        return static_cast<U>(high - low);
+                    }
+                }();
 
                 // Log error and mark as failed
                 HIPDNN_SDK_LOG_ERROR("Validation failed for integer values at indices "

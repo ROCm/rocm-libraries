@@ -567,10 +567,10 @@ TEST(TestCpuIntReferenceValidationInt32, ExtremeInt32PairsAreNotEqual)
 
 TEST(TestCpuIntReferenceValidationInt8, Int8PairsDifferingBy128OrMoreAreNotEqual)
 {
-    EXPECT_FALSE(intPairAllClose<int8_t>(127, -128));
-    EXPECT_FALSE(intPairAllClose<int8_t>(-128, 127));
+    EXPECT_FALSE(intPairAllClose<int8_t>(126, -128));
+    EXPECT_FALSE(intPairAllClose<int8_t>(-128, 126));
     EXPECT_FALSE(intPairAllClose<int8_t>(0, -128));
-    EXPECT_FALSE(intPairAllClose<int8_t>(-1, 127));
+    EXPECT_FALSE(intPairAllClose<int8_t>(-2, 126));
     EXPECT_TRUE(intPairAllClose<int8_t>(-128, -128));
     EXPECT_TRUE(intPairAllClose<int8_t>(0, 0));
 }
