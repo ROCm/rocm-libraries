@@ -105,6 +105,10 @@ add_hiptensor_unit_test(create_plan_args_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/create_plan_args_test.cpp
     )
+add_hiptensor_unit_test(tensor_size_limit_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tensor_size_limit_test.cpp
+    )
 add_hiptensor_unit_test(tensor_descriptor_test
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/tensor_descriptor_test.cpp

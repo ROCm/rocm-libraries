@@ -26,21 +26,26 @@
 
 #include "ck_backend.hpp"
 
+#include "ck_tensor_limits.hpp"
 #include "contraction/contraction_solution.hpp"
 #include "data_types.hpp"
 #include "hiptensor_options.hpp"
 
 // Plan creation and workspace estimates of the CK solution code (hiptensor_contraction.cpp).
+// On failure, `reason` describes the cause (left untouched for an early parameter or device
+// check, which already reports its own status without a free-text reason).
 hiptensorStatus_t contractionInitPlan(const hiptensorHandle_t              handle,
                                       hiptensorPlan_t                      plan,
                                       const hiptensorOperationDescriptor_t desc,
                                       const hiptensorPlanPreference_t      pref,
-                                      uint64_t                             workspaceSizeLimit);
+                                      uint64_t                             workspaceSizeLimit,
+                                      std::string&                         reason);
 hiptensorStatus_t contractionTrinaryInitPlan(const hiptensorHandle_t              handle,
                                              hiptensorPlan_t                      plan,
                                              const hiptensorOperationDescriptor_t desc,
                                              const hiptensorPlanPreference_t      pref,
-                                             uint64_t workspaceSizeLimit);
+                                             uint64_t                             workspaceSizeLimit,
+                                             std::string&                         reason);
 hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t              handle,
                                               const hiptensorOperationDescriptor_t desc,
                                               const hiptensorPlanPreference_t      planPref,
@@ -204,7 +209,15 @@ namespace hiptensor
                     auto plan = context.plan;
                     auto desc = plan->mOpDesc;
 
-                    auto status = HIPTENSOR_STATUS_SUCCESS;
+                    // The kernels would compute wrong results or fail for tensors they cannot
+                    // address, so no plan is created for them.
+                    auto status = hiptensor::checkCkTensorLimits(*desc, "hiptensorCreatePlan");
+                    if(status != HIPTENSOR_STATUS_SUCCESS)
+                    {
+                        reason = "a tensor is too large for the CK kernels to address";
+                        return status;
+                    }
+
                     switch(problem.kind)
                     {
                     case OpKind::Permute:
@@ -221,7 +234,8 @@ namespace hiptensor
                                                          plan,
                                                          desc,
                                                          plan->mPref,
-                                                         context.workspaceSizeLimit);
+                                                         context.workspaceSizeLimit,
+                                                         reason);
                         }
                         break;
                     case OpKind::ContractionTrinary:
@@ -232,13 +246,17 @@ namespace hiptensor
                                                                 plan,
                                                                 desc,
                                                                 plan->mPref,
-                                                                context.workspaceSizeLimit);
+                                                                context.workspaceSizeLimit,
+                                                                reason);
                         }
                         break;
                     }
                     if(status != HIPTENSOR_STATUS_SUCCESS)
                     {
-                        reason = "the CK kernels do not support the problem";
+                        if(reason.empty())
+                        {
+                            reason = "the CK kernels do not support the problem";
+                        }
                         return status;
                     }
 

@@ -524,6 +524,7 @@ set(_HIPTENSOR_HOST_TESTS
   reduction_cpu_impl_test
   tensor_descriptor_test
   reduction_mode_test
+  tensor_size_limit_test
   util_test
   yaml_test
 )

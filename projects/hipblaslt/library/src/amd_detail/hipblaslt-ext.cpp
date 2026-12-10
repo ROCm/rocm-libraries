@@ -38,6 +38,7 @@
 #include <hipblaslt/hipblaslt-types.h>
 #include <iostream>
 #include <rocblaslt.h>
+#include <stdexcept>
 
 namespace
 {
@@ -324,6 +325,18 @@ namespace hipblaslt_ext
     GemmEpilogue::GemmEpilogue()
         : pimpl(std::make_unique<GemmEpilogueImpl>())
     {
+        // Gemm::setProblem and detail::GemmEpilogueAccess read it as RocGemmEpilogueV2.
+        using Roc = rocblaslt::RocGemmEpilogueV2;
+        static_assert(sizeof(GemmEpilogueImpl) == sizeof(Roc));
+        static_assert(sizeof(hipblasLtEpilogue_t) == sizeof(rocblaslt_epilogue));
+        static_assert(offsetof(GemmEpilogueImpl, bias_data_type) == offsetof(Roc, bias_data_type));
+        static_assert(offsetof(GemmEpilogueImpl, aux_data_type) == offsetof(Roc, aux_data_type));
+        static_assert(offsetof(GemmEpilogueImpl, aux_ld) == offsetof(Roc, aux_ld));
+        static_assert(offsetof(GemmEpilogueImpl, aux_stride) == offsetof(Roc, aux_stride));
+        static_assert(offsetof(GemmEpilogueImpl, scaling_a_type) == offsetof(Roc, scaling_a_type));
+        static_assert(offsetof(GemmEpilogueImpl, scaling_b_type) == offsetof(Roc, scaling_b_type));
+        static_assert(offsetof(GemmEpilogueImpl, act0) == offsetof(Roc, act0));
+        static_assert(offsetof(GemmEpilogueImpl, act1) == offsetof(Roc, act1));
     }
 
     GemmEpilogue::~GemmEpilogue() = default;
@@ -828,6 +841,20 @@ namespace hipblaslt_ext
         return m_gemm_count;
     }
 
+    void GemmInstance::setStreamKTileSchedulingMode(hipblasLtStreamKTileSchedulingMode_t mode)
+    {
+        switch(mode)
+        {
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF:
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_ON:
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO:
+            m_streamk_tile_scheduling_mode = mode;
+            break;
+        default:
+            throw std::invalid_argument("StreamK tile scheduling mode must be OFF, ON, or AUTO");
+        }
+    }
+
     hipblasStatus_t GemmInstance::algoGetHeuristic(
         const int                                      requestedAlgoCount,
         const GemmPreference&                          pref,
@@ -948,6 +975,7 @@ namespace hipblaslt_ext
         auto                    gemmType = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
         auto                    rocalgo  = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
         rocblaslt::RocTuningV2* tuning   = nullptr;
+        applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
         auto                    status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
@@ -982,6 +1010,7 @@ namespace hipblaslt_ext
         auto gemmType  = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
         auto rocalgo   = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
         auto roctuning = reinterpret_cast<const rocblaslt::RocTuningV2*>(tuning.pimpl.get());
+        applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
         auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
@@ -1756,6 +1785,12 @@ namespace hipblaslt_ext
         return rocblaslt_get_solution_name_from_algo((rocblaslt_handle)handle, *rocalgo);
     }
 
+    uint64_t getUidFromAlgo(hipblasLtHandle_t handle, const hipblasLtMatmulAlgo_t& algo)
+    {
+        auto rocalgo = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
+        return rocblaslt_get_solution_uid_from_algo((rocblaslt_handle)handle, *rocalgo);
+    }
+
     std::string getKernelNameFromAlgo(hipblasLtHandle_t handle, hipblasLtMatmulAlgo_t& algo)
     {
         auto rocalgo = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
@@ -1843,24 +1878,21 @@ namespace hipblaslt_ext
                                                       (rocblaslt_matrix_layout)matD);
                status != HIPBLAS_STATUS_SUCCESS)
                 return status;
-        if(getIndexFromAlgo(heuristicResultsArray[0].algo) != 0)
-        {
-            rocblaslt_status status = rocblaslt_matmul_is_algo_supported((rocblaslt_handle)handle,
-                                                                         (rocblaslt_matmul_desc)matmulDesc,
-                                                                         alpha,
-                                                                         (rocblaslt_matrix_layout)matA,
-                                                                         (rocblaslt_matrix_layout)matB,
-                                                                         beta,
-                                                                         (rocblaslt_matrix_layout)matC,
-                                                                         (rocblaslt_matrix_layout)matD,
-                                                                         (rocblaslt_matmul_algo*)&heuristicResultsArray[0].algo,
-                                                                         &heuristicResultsArray[0].workspaceSize);
-            if(rocblaslt_status_success == status)
-                (*returnAlgoCount)++;
-            if(workspaceSize != nullptr)
-                *workspaceSize = heuristicResultsArray[0].workspaceSize;
-            return (hipblasStatus_t)status;
-        }
-        return HIPBLAS_STATUS_SUCCESS;
+        rocblaslt_status status = rocblaslt_matmul_is_algo_supported(
+            (rocblaslt_handle)handle,
+            (rocblaslt_matmul_desc)matmulDesc,
+            alpha,
+            (rocblaslt_matrix_layout)matA,
+            (rocblaslt_matrix_layout)matB,
+            beta,
+            (rocblaslt_matrix_layout)matC,
+            (rocblaslt_matrix_layout)matD,
+            (rocblaslt_matmul_algo*)&heuristicResultsArray[0].algo,
+            &heuristicResultsArray[0].workspaceSize);
+        if(rocblaslt_status_success == status)
+            (*returnAlgoCount)++;
+        if(workspaceSize != nullptr)
+            *workspaceSize = heuristicResultsArray[0].workspaceSize;
+        return (hipblasStatus_t)status;
     }
 } // End of namespace hipblasltext

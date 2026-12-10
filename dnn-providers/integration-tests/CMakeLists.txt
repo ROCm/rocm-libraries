@@ -354,32 +354,45 @@ target_compile_options(${GOLDEN_DATA_TESTS_EXE}
 
 clang_tidy_check(${GOLDEN_DATA_TESTS_EXE})
 
-# This check needs no plugin: --benchmark-reference with a mode that never
-# runs a reference must be refused before any engine loads. PASS_REGULAR_EXPRESSION
-# replaces the exit-code check, and the refusal message is printed only on that
-# exit. A device-less runner passes, as the binary skips itself before parsing, so
-# the entry is also staged into the installed CTest file below, which the GPU jobs
-# run.
+# These checks need no plugin: a command line the binary must refuse before any engine loads.
+# PASS_REGULAR_EXPRESSION replaces the exit-code check, and the refusal message is printed only
+# on that exit. A device-less runner passes, as the binary skips itself before parsing, so
+# the entries are also staged into the installed CTest file below, which the GPU jobs run.
+#   - --benchmark-reference with a mode that never runs a reference
+#   - --reference-compute with a value that is not a compute policy
 set(HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST hipdnn_integration_tests_benchmark_reference_refusal)
-set(HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_ARGS --benchmark-reference --skip-graph-validation)
-set(HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_PASS
+set(HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST hipdnn_integration_tests_reference_compute_refusal)
+set(HIPDNN_IT_CLI_REFUSAL_TESTS
+    ${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}
+    ${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}
+)
+# Per test: <test>_ARGS (the command line) and <test>_PASS (the refusal message, or the device
+# skip message).
+set(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}_ARGS --benchmark-reference --skip-graph-validation)
+set(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}_PASS
     "--benchmark-reference cannot be combined with --skip-graph-validation|No HIP devices available"
 )
-add_test(
-    NAME ${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}
-    COMMAND ${INTEGRATION_TESTS_EXE} ${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_ARGS}
+set(${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}_ARGS --reference-compute half)
+set(${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}_PASS
+    "--reference-compute must be 'float' or 'graph'|No HIP devices available"
 )
-set_tests_properties(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST} PROPERTIES
-    PASS_REGULAR_EXPRESSION "${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_PASS}"
-)
-if(TEST_ENVIRONMENT)
-    set_tests_properties(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST} PROPERTIES
-        ENVIRONMENT "${TEST_ENVIRONMENT}")
-endif()
-if(TEST_ENVIRONMENT_MODIFICATION)
-    set_tests_properties(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST} PROPERTIES
-        ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
-endif()
+foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
+    add_test(
+        NAME ${_refusal_test}
+        COMMAND ${INTEGRATION_TESTS_EXE} ${${_refusal_test}_ARGS}
+    )
+    set_tests_properties(${_refusal_test} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${${_refusal_test}_PASS}"
+    )
+    if(TEST_ENVIRONMENT)
+        set_tests_properties(${_refusal_test} PROPERTIES
+            ENVIRONMENT "${TEST_ENVIRONMENT}")
+    endif()
+    if(TEST_ENVIRONMENT_MODIFICATION)
+        set_tests_properties(${_refusal_test} PROPERTIES
+            ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+    endif()
+endforeach()
 
 # YAML test categorization has to be decided before the first add_*_test_target() call below:
 # _add_test_target_internal() (dnn-providers/cmake/Tests.cmake) skips the raw, unlabeled
@@ -560,29 +573,31 @@ if(HIPDNN_IT_YAML_CATEGORIZATION_ENABLED)
         endforeach()
     endif()
 
-    # The refusal check, next to the GTest suites. It is the only pre-registered check
+    # The refusal checks, next to the GTest suites. They are the only pre-registered checks
     # staged here: the others run python scripts from the source tree. Labelled from
-    # test_categories_external.yaml, which matches it by exact name only.
-    set(_refusal_install_cmd
-        "add_test(\"${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}\" \"../hipdnn_integration_tests${CMAKE_EXECUTABLE_SUFFIX}\""
-    )
-    foreach(_refusal_arg IN LISTS HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_ARGS)
-        string(APPEND _refusal_install_cmd " \"${_refusal_arg}\"")
+    # test_categories_external.yaml, which matches them by exact name only.
+    foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
+        set(_refusal_install_cmd
+            "add_test(\"${_refusal_test}\" \"../hipdnn_integration_tests${CMAKE_EXECUTABLE_SUFFIX}\""
+        )
+        foreach(_refusal_arg IN LISTS ${_refusal_test}_ARGS)
+            string(APPEND _refusal_install_cmd " \"${_refusal_arg}\"")
+        endforeach()
+        string(APPEND _refusal_install_cmd ")\n")
+        set(_refusal_install_properties
+            "PASS_REGULAR_EXPRESSION \"${${_refusal_test}_PASS}\"")
+        # Unescaped, as the GTest suites above write theirs: ctest splits the quoted list.
+        if(TEST_ENVIRONMENT)
+            string(APPEND _refusal_install_properties " ENVIRONMENT \"${TEST_ENVIRONMENT}\"")
+        endif()
+        if(TEST_ENVIRONMENT_MODIFICATION)
+            string(APPEND _refusal_install_properties
+                   " ENVIRONMENT_MODIFICATION \"${TEST_ENVIRONMENT_MODIFICATION}\"")
+        endif()
+        file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}"
+             "\n${_refusal_install_cmd}"
+             "set_tests_properties(\"${_refusal_test}\" PROPERTIES ${_refusal_install_properties})\n")
     endforeach()
-    string(APPEND _refusal_install_cmd ")\n")
-    set(_refusal_install_properties
-        "PASS_REGULAR_EXPRESSION \"${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_PASS}\"")
-    # Unescaped, as the GTest suites above write theirs: ctest splits the quoted list.
-    if(TEST_ENVIRONMENT)
-        string(APPEND _refusal_install_properties " ENVIRONMENT \"${TEST_ENVIRONMENT}\"")
-    endif()
-    if(TEST_ENVIRONMENT_MODIFICATION)
-        string(APPEND _refusal_install_properties
-               " ENVIRONMENT_MODIFICATION \"${TEST_ENVIRONMENT_MODIFICATION}\"")
-    endif()
-    file(APPEND "${HIPDNN_IT_CTEST_INSTALL_FILE}"
-         "\n${_refusal_install_cmd}"
-         "set_tests_properties(\"${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}\" PROPERTIES ${_refusal_install_properties})\n")
     apply_ctest_category_labels("${HIPDNN_IT_CTEST_CATEGORIES_YAML}" "${HIPDNN_IT_CTEST_INSTALL_FILE}")
 
     # Install the generated (category-labeled) CTestTestfile so
