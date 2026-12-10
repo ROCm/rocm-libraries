@@ -214,3 +214,54 @@ non-transpose, and :math:`alpha` and :math:`beta` are scalars.
 For complete details on supported data type combinations, including specific
 compute types, scale types, and bias configurations, see the
 :ref:`hipBLASLt API reference page <api-reference>`.
+
+.. _hipblaslt-grouped-gemm-type-support:
+
+Grouped GEMM data types
+=======================
+
+Grouped GEMM runs only kernels built for grouped GEMM, and they cover fewer data
+type combinations than the ones listed for ``hipblasLtMatmul``. This applies to
+``hipblaslt_ext::GroupedGemm`` and to ``hipblasLtMatmul`` with grouped layouts
+(``HIPBLASLT_BATCH_MODE_GROUPED``). The following table lists every combination
+that has grouped GEMM kernels, by GPU architecture, with the transposes
+(``opA`` and ``opB``) they cover.
+
+A combination, transpose, or architecture that the table doesn't list has no
+grouped GEMM kernels. For it, the grouped heuristic query succeeds but returns no
+algorithms, which means that the combination isn't supported on that
+architecture. The table covers data types, compute types, and transposes only.
+Other problem settings, such as the epilogue, can still leave a listed
+combination without an algorithm.
+
+``gfx1250-strict`` is a gfx1250 GPU running in strict mode, which loads its own
+library.
+
+..
+   The table data is generated from the logic files with GroupedGemm: true by
+   projects/hipblaslt/scripts/generate_grouped_gemm_type_table.py. Rerun it after
+   changing grouped logic; the logic-corpus CI lane fails when the data is stale.
+
+.. datatemplate:yaml:: /data/reference/grouped-gemm-support.yaml
+
+    .. list-table::
+        :header-rows: 1
+
+        *
+            - Architecture
+            - Atype
+            - Btype
+            - Ctype/Dtype
+            - computeType
+            - opA, opB
+            - Notes
+    {% for row in data.combinations %}
+        *
+            - {{ row.architecture }}
+            - ``{{ row.a_type }}``
+            - ``{{ row.b_type }}``
+            - ``{{ row.cd_type }}``
+            - ``{{ row.compute_type }}``
+            - {{ row.transposes }}
+            - {{ row.notes }}
+    {% endfor %}

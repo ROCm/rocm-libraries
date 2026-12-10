@@ -122,6 +122,12 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/"
         "test_solution_uid_uniqueness.py",
         "projects/hipblaslt/tensilelite/tensilelite/SolutionIdGen.py",
+        # The grouped GEMM docs table, its generator, and the test that checks
+        # the table against the corpus.
+        "projects/hipblaslt/docs/data/reference/grouped-gemm-support.yaml",
+        "projects/hipblaslt/scripts/generate_grouped_gemm_type_table.py",
+        "projects/hipblaslt/tensilelite/tensilelite/Tests/unit/"
+        "test_grouped_gemm_type_table.py",
         "projects/hipblaslt/tensilelite/tox.ini",
         ".github/workflows/component-ci-logic-corpus.yml",
         ".github/actions/setup-rocm-linux/**",

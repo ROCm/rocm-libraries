@@ -262,6 +262,12 @@ Grouped GEMM
 
 ``hipblasLtExt`` supports grouped GEMM. It shares the same class with normal GEMM.
 
+Grouped GEMM supports fewer data type combinations than normal GEMM, and which
+ones depends on the GPU architecture. See
+:ref:`hipblaslt-grouped-gemm-type-support` for the list. If the grouped heuristic
+returns no algorithms for a combination, that combination isn't supported on that
+architecture.
+
 After the problem is set, you can check the problem type using the function ``getGemmType()``.
 
 .. code-block:: c++

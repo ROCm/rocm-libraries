@@ -67,11 +67,13 @@ jobs:
           # scripts/, and what the rocisa build reads outside tensilelite/ (the
           # root CMake modules, origami and stinkytofu). Parent-directory files
           # such as tox.ini are included with them. .github/scripts lists the
-          # changed files.
+          # changed files. docs/data holds the grouped GEMM type table that a
+          # corpus test compares with the logic.
           sparse-checkout: |
             .github/actions
             .github/scripts
             cmake
+            projects/hipblaslt/docs/data
             projects/hipblaslt/library/src/amd_detail/rocblaslt/src/Tensile/Logic
             projects/hipblaslt/scripts
             projects/hipblaslt/tensilelite
