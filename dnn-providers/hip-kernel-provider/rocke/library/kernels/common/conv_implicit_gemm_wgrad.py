@@ -1891,15 +1891,21 @@ def wgrad_two_stage_available(arch: str) -> bool:
 
     The scratch-store epilogue decodes the result fragment through the MFMA atom
     on wave64 and through the WMMA result layout (``op.dst_layout()``) on wave32. Its
-    f32 scratch adds are global float atomics, so a wave32 target needs the
-    same catalog flag as the WMMA split-K atomics
-    (:func:`wgrad_wmma_split_k_available`: gfx1250). is_valid_wgrad_spec
-    rejects a two-stage spec wherever this is False, so a caller choosing
-    between the split paths can ask the same question before it builds.
+    scratch adds are scalar f32 global atomics and nothing else, so a wave32
+    target needs only the catalog flag of that one atomic
+    (``MemoryCapabilities.has_global_f32_atomic_add``: gfx11, gfx12, gfx1250),
+    not the packed 16-bit forms of the WMMA split-K atomics
+    (:func:`wgrad_wmma_split_k_available`). On RDNA3, which has the scalar f32
+    atomic but no packed 16-bit one, it is the only split-K reduction; it
+    accumulates in f32, so it needs no degree cap. is_valid_wgrad_spec rejects
+    a two-stage spec wherever this is False, so a caller choosing between the
+    split paths can ask the same question before it builds.
     """
     family = _wgrad_mma_family(arch)
     if family == "wmma":
-        return wgrad_wmma_split_k_available(arch)
+        from rocke.core.arch import ArchTarget
+
+        return ArchTarget.from_gfx(arch).memory.has_global_f32_atomic_add
     return family == "mma"
 
 
@@ -2403,18 +2409,24 @@ def is_valid_wgrad_spec(spec: WgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _effective_two_stage = spec.two_stage and _is_atomic
     # The two-stage scratch-atomic epilogue decodes the WMMA result through
     # op.dst_layout() and the MFMA one through the atom; its f32 scratch adds need
-    # the arch's float global atomics on wave32 (wgrad_two_stage_available).
+    # the arch's scalar f32 global atomic on wave32 (wgrad_two_stage_available).
     # Reject it here, where every pre-filter (dispatch support(), the sweep
     # drivers, benchmarks) can see it.
     if _effective_two_stage and not wgrad_two_stage_available(arch):
         return False, (
-            f"two-stage wgrad on WMMA needs validated float global atomics "
-            f"(has_global_float_atomic_add; got {arch}): the scratch epilogue "
+            f"two-stage wgrad on WMMA needs a validated scalar f32 global atomic "
+            f"(has_global_f32_atomic_add; got {arch}): the scratch epilogue "
             f"adds f32 partials atomically"
         )
-    # WMMA split-K is enabled for every dW dtype where the arch catalog marks
-    # the float global atomics as run on a device.
-    if _is_atomic and family == "wmma" and not wgrad_wmma_split_k_available(arch):
+    # WMMA split-K straight into dW is enabled for every dW dtype where the
+    # arch catalog marks the float global atomics as run on a device. The
+    # two-stage reduction is gated above on the scalar f32 atomic alone.
+    if (
+        _is_atomic
+        and not _effective_two_stage
+        and family == "wmma"
+        and not wgrad_wmma_split_k_available(arch)
+    ):
         return False, (
             f"WMMA split_k atomic is enabled only on arches with validated float "
             f"global atomics (has_global_float_atomic_add; got {arch})"

@@ -2278,22 +2278,66 @@ class TestWgradTwoStageOnWmma(unittest.TestCase):
             self.assertTrue(ok, f"two-stage on gfx1250 WMMA ({dtype_d}): {why}")
             build_implicit_gemm_conv_wgrad(spec, arch="gfx1250")
 
-    def test_two_stage_rejected_without_float_atomics(self):
-        # gfx1151 has no validated float global atomics: a clean ValueError a
-        # caller can handle, never an exception out of the epilogue emitter.
+    def test_two_stage_admitted_on_rdna3(self):
+        # RDNA3 (gfx11) has the scalar f32 global atomic the scratch epilogue
+        # adds with, but no packed 16-bit one: two-stage is admitted there,
+        # split-K straight into dW is not.
         from kernels.common.conv_implicit_gemm_wgrad import (
             build_implicit_gemm_conv_wgrad,
             is_valid_wgrad_spec,
             wgrad_two_stage_available,
         )
 
-        self.assertFalse(wgrad_two_stage_available("gfx1151"))
+        for arch in ("gfx1151", "gfx11-generic", "gfx1100"):
+            self.assertTrue(wgrad_two_stage_available(arch), arch)
+            for dtype_d in ("fp32", "fp16", "bf16"):
+                spec = self._gfx1250_spec(
+                    split_k=4, two_stage=True, warp_tile_k=16, dtype_d=dtype_d
+                )
+                ok, why = is_valid_wgrad_spec(spec, arch)
+                self.assertTrue(ok, f"two-stage on {arch} ({dtype_d}): {why}")
+            ok, why = is_valid_wgrad_spec(
+                self._gfx1250_spec(split_k=4, warp_tile_k=16), arch
+            )
+            self.assertFalse(ok)
+            self.assertIn("has_global_float_atomic_add", why)
         spec = self._gfx1250_spec(split_k=4, two_stage=True, warp_tile_k=16)
-        ok, why = is_valid_wgrad_spec(spec, "gfx1151")
-        self.assertFalse(ok)
-        self.assertIn("has_global_float_atomic_add", why)
-        with self.assertRaises(ValueError):
-            build_implicit_gemm_conv_wgrad(spec, arch="gfx1151")
+        build_implicit_gemm_conv_wgrad(spec, arch="gfx11-generic")
+
+    def test_two_stage_rejected_without_f32_atomic(self):
+        # A wave32 target whose catalog has no scalar f32 global atomic: a
+        # clean ValueError a caller can handle, never an exception out of the
+        # epilogue emitter. No catalogued target lacks it, so the flag is
+        # cleared on a copy of the gfx11 target.
+        import dataclasses
+        from unittest import mock
+
+        from kernels.common.conv_implicit_gemm_wgrad import (
+            build_implicit_gemm_conv_wgrad,
+            is_valid_wgrad_spec,
+            wgrad_two_stage_available,
+        )
+        from rocke.core.arch import ArchTarget
+
+        real = ArchTarget.from_gfx
+
+        def from_gfx(gfx):
+            t = real(gfx)
+            if gfx != "gfx1151":
+                return t
+            return dataclasses.replace(
+                t,
+                memory=dataclasses.replace(t.memory, has_global_f32_atomic_add=False),
+            )
+
+        spec = self._gfx1250_spec(split_k=4, two_stage=True, warp_tile_k=16)
+        with mock.patch.object(ArchTarget, "from_gfx", staticmethod(from_gfx)):
+            self.assertFalse(wgrad_two_stage_available("gfx1151"))
+            ok, why = is_valid_wgrad_spec(spec, "gfx1151")
+            self.assertFalse(ok)
+            self.assertIn("has_global_f32_atomic_add", why)
+            with self.assertRaises(ValueError):
+                build_implicit_gemm_conv_wgrad(spec, arch="gfx1151")
 
     def test_split_k_atomic_still_valid_on_wmma(self):
         # The gate is two-stage-specific: the packed atomic epilogue DOES have a
@@ -2313,11 +2357,18 @@ class TestWgradTwoStageOnWmma(unittest.TestCase):
             wgrad_two_stage_available,
         )
 
-        # gfx12 RDNA (gfx1200 / gfx1201) has the float global atomics too.
-        for arch in ("gfx942", "gfx950", "gfx1250", "gfx1201", "gfx1200"):
+        # gfx12 RDNA (gfx1200 / gfx1201) has the float global atomics too, and
+        # RDNA3 (gfx11) the scalar f32 one the scratch epilogue needs.
+        for arch in (
+            "gfx942",
+            "gfx950",
+            "gfx1250",
+            "gfx1201",
+            "gfx1200",
+            "gfx1151",
+            "gfx11-generic",
+        ):
             self.assertTrue(wgrad_two_stage_available(arch), arch)
-        for arch in ("gfx1151", "gfx11-generic"):
-            self.assertFalse(wgrad_two_stage_available(arch), arch)
 
     def test_16bit_split_k_atomic_arch_scope(self):
         # WMMA split-K is admitted only where the arch catalog marks the float

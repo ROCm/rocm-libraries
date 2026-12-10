@@ -782,11 +782,13 @@ def test_wmma_fp16_atomic_degree_is_capped_for_accuracy():
 
 
 @pytest.mark.parametrize("arch", ["gfx1151", "gfx11-generic"])
-def test_wmma_auto_without_float_atomics_runs_unsplit(arch):
+def test_wmma_without_packed_atomics_splits_through_the_workspace(arch):
     # A wave32 arch whose catalog has no has_global_float_atomic_add: the dW
     # row is even (the layout admits the packed pair), but the target cannot
-    # run the WMMA atomic epilogue. An auto request runs unsplit instead of
+    # run the WMMA atomic epilogue. An atomic request runs unsplit instead of
     # handing is_valid_wgrad_spec a degree it rejects; a forced degree raises.
+    # It does have the scalar f32 atomic (has_global_f32_atomic_add), so a
+    # free reduction splits through the f32 workspace (two-stage).
     # Small even dW grid (16 x 36) over a deep reduction: the CK formula splits.
     p = ConvProblem(N=64, Hi=64, Wi=64, C=4, K=16, Y=3, X=3, pH=1, pW=1)
     kw = {
@@ -808,7 +810,7 @@ def test_wmma_auto_without_float_atomics_runs_unsplit(arch):
     with pytest.raises(ValueError, match="has_global_float_atomic_add"):
         resolve_conv_split_k("wgrad", p, allow_unsplit=False, **kw)
     free = resolve_conv_split_k("wgrad", p, **{**kw, "reduction": "auto"})
-    assert (free.split_k, free.two_stage) == (1, False)
+    assert free.two_stage and free.split_k == r.requested
 
 
 # A deep reduction into a small output: forward splits on gfx1250, dgrad splits
