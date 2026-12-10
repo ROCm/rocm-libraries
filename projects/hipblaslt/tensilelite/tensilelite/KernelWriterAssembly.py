@@ -8661,9 +8661,6 @@ class KernelWriterAssembly(KernelWriter):
         imod.add(SAddU32(dst=sgpr("StaggerUIter"), src0=sgpr("StaggerUIter"), \
                 src1=(pf), \
                 comment="Subtract (PGR-1); StaggerUIter now contains target iteration to wrap"))
-      if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
-        imod.add(SMovB32(dst=sgpr("StaggerUIter"), src=hex(0xFFFFFFFF),
-                         comment="no wrap iteration"))
     return imod
 
   ##############################################################################
