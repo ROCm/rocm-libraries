@@ -45,8 +45,9 @@ The backward is three kernels, the same split MIOpen's
 All three are AOT-generic: ``M``, ``N`` and ``P`` are runtime kernargs, so
 one compiled binary per tuning config serves every shape. ``dwdb`` /
 ``dwdb_reduce`` vector-load ``vec`` columns at a time, so the dispatcher
-must only admit them for ``N % vec == 0``; ``dx`` has a masked tail and
-takes any ``N``.
+only admits them for ``N % vec == 0`` and :func:`layernorm2d_bwd_grid`
+refuses any other launch; ``dx`` has a masked tail and takes any ``N``.
+:func:`check_buffers` validates the ``Mean`` / ``Rstd`` / ``WS`` sizes.
 """
 
 from __future__ import annotations
@@ -264,13 +265,28 @@ def _build_dx(spec: LayerNorm2DBwdSpec) -> KernelDef:
 
     if spec.fast_reduce:
         t_dyg, t_dygx = block_lds_reduce_pair_with_wave_prologue(
-            b, s_dyg, s_dygx, lds_a, lds_c, tid, block_size=BS,
-            combine_a="sum", combine_c="sum", wave_size=spec.wave_size,
+            b,
+            s_dyg,
+            s_dygx,
+            lds_a,
+            lds_c,
+            tid,
+            block_size=BS,
+            combine_a="sum",
+            combine_c="sum",
+            wave_size=spec.wave_size,
         )
     else:
         t_dyg, t_dygx = block_lds_reduce_pair(
-            b, s_dyg, s_dygx, lds_a, lds_c, tid, block_size=BS,
-            combine_a="sum", combine_c="sum",
+            b,
+            s_dyg,
+            s_dygx,
+            lds_a,
+            lds_c,
+            tid,
+            block_size=BS,
+            combine_a="sum",
+            combine_c="sum",
         )
 
     inv_n = b.fdiv(b.const_f32(1.0), b.sitofp_f32(cols))
@@ -461,7 +477,10 @@ def _build_dwdb_reduce(spec: LayerNorm2DBwdSpec) -> KernelDef:
                 store_vec(b, DW, e0, pack_f32_to(b, total, dtype=spec.dtype), n=VEC)
             with else_ctx:
                 store_vec(
-                    b, DB, b.sub(e0, cols), pack_f32_to(b, total, dtype=spec.dtype),
+                    b,
+                    DB,
+                    b.sub(e0, cols),
+                    pack_f32_to(b, total, dtype=spec.dtype),
                     n=VEC,
                 )
 
@@ -473,10 +492,57 @@ def _build_dwdb_reduce(spec: LayerNorm2DBwdSpec) -> KernelDef:
 # --------------------------------------------------------------------- #
 
 
+def check_launch(
+    spec: LayerNorm2DBwdSpec, *, rows: int, cols: int, splits: int = 1
+) -> None:
+    """Host-validate the runtime extents ``spec.part`` is launched with."""
+    if int(rows) < 1 or int(cols) < 1:
+        raise ValueError(f"rows and cols must be >= 1 (rows={rows}, cols={cols})")
+    if int(splits) < 1:
+        raise ValueError(f"row split P must be >= 1 (splits={splits})")
+    if spec.part != "dx" and int(cols) % spec.vec != 0:
+        raise ValueError(
+            f"{spec.part} needs cols % vec == 0 (cols={cols}, vec={spec.vec}): "
+            "its vector accesses have no masked tail"
+        )
+
+
+def check_buffers(
+    *,
+    rows: int,
+    cols: int,
+    splits: int,
+    mean_len: int,
+    rstd_len: int,
+    workspace_bytes: int,
+) -> None:
+    """Host-validate the buffer sizes whose device bounds the kernels trust:
+    ``Mean`` / ``Rstd`` hold one f32 per row, and ``WS`` holds ``P * 2 * N``
+    f32 partials when ``P > 1``."""
+    if int(mean_len) < int(rows) or int(rstd_len) < int(rows):
+        raise ValueError(
+            f"mean/rstd need >= rows={rows} elements "
+            f"(mean={mean_len}, rstd={rstd_len})"
+        )
+    need = layernorm2d_bwd_workspace_bytes(cols=cols, splits=splits)
+    if int(workspace_bytes) < need:
+        raise ValueError(
+            f"workspace needs >= {need} bytes for P={splits}, N={cols} "
+            f"(got {workspace_bytes})"
+        )
+
+
 def layernorm2d_bwd_grid(
     spec: LayerNorm2DBwdSpec, *, rows: int, cols: int, splits: int = 1
 ) -> Tuple[int, int, int]:
-    """Launch grid of ``spec.part`` for an ``(rows, cols)`` problem."""
+    """Launch grid of ``spec.part`` for an ``(rows, cols)`` problem.
+
+    Raises ``ValueError`` for a launch the kernels cannot serve safely: a
+    non-positive extent or row split, or ``cols % vec != 0`` for the
+    column-reduction parts (their ``vec``-wide loads and stores have no
+    masked tail, so the last thread would touch memory past ``N``).
+    """
+    check_launch(spec, rows=rows, cols=cols, splits=splits)
     per_cta = spec.block_size * spec.vec
     if spec.part == "dx":
         return (int(rows), 1, 1)
