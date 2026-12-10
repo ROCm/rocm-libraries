@@ -16,7 +16,7 @@ engine of its own (256, §5.6). Every target also ships the keep-mask writer and
 padding copy (one object each); §6.2 has the per-target ledger.
 **SDPA forward on CDNA** (§7) is three engines -- the generic kernel's prefill, gfx950's
 dual-wave kernel and the split-KV decode -- built per arch for gfx950, gfx942 and gfx90a
-from FlyDSL's own CDNA kernels, and on gfx950 **SDPA backward** (§9, 2,707 object files; the split engine also on gfx942, gfx90a and gfx11-generic, 509 each, and on gfx12-generic, 674). Every graph a pack accepts is
+from FlyDSL's own CDNA kernels, and on gfx950 **SDPA backward** (§9, 2,700 object files; the split engine also on gfx942 and gfx90a, 509 each, on gfx11-generic, 533, and on gfx12-generic, 674). Every graph a pack accepts is
 computed by one of its objects; everything else is **declined**, so another
 engine gets the plan.
 
@@ -276,9 +276,9 @@ Tiers (`HIP_KERNEL_PROVIDER_test_categories.yaml`, matched on the GTest full nam
 
 | Tier | Runs |
 |---|---|
-| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and two host checks that read the staged shard and so run from standard: the `TestFlydslSdpaBwdPhiloxForward*` suite (it also reads the loaded aiw pack set) and the gfx1200/gfx1201 `TestFlydslSdpaBwd*` census entries (`HKP_PACK_test_categories_external.yaml`) |
-| standard | Quick plus the FlyDSL device suites: `Standard*` instantiations and the unprefixed `TestGpuFlydsl*` / `IntegrationGpuFlydsl*` cases. Excludes `Comprehensive*` and `Full*` |
-| comprehensive (nightly) | Standard plus the `Comprehensive*` instantiations. Excludes `Full*` |
+| quick | Host unit tests only. Excludes every FlyDSL device suite (`TestGpuFlydsl*` and `IntegrationGpuFlydsl*`, bare or behind any instantiation prefix), every `Standard*`, `Comprehensive*` and `Full*` instantiation, and four host checks that read the staged shard: `TestFlydslSdpaBwdPhiloxForward*`, gfx1200/gfx1201 `TestFlydslSdpaBwd*` and `TestShippedEnginePredictors` run from standard, and the `TestFlydslSdpa*KnobTuples` census entries run from comprehensive (`HKP_PACK_test_categories_external.yaml`) |
+| standard | Quick plus the FlyDSL device suites: `Standard*` instantiations and the unprefixed `TestGpuFlydsl*` / `IntegrationGpuFlydsl*` cases, plus the standard-tier external host suites above. Excludes `Comprehensive*`, `Full*` and the `TestFlydslSdpa*KnobTuples` census entries |
+| comprehensive (nightly) | Standard plus the `Comprehensive*` instantiations and the `TestFlydslSdpa*KnobTuples` census entries. Excludes `Full*` |
 | full | Everything not disabled |
 
 A FlyDSL device suite that is parameterized takes its tier from the instantiation prefix, one
@@ -416,7 +416,7 @@ and
 | causal variant: a right bound is applied, or not | query heads, and the GQA/MQA group size |
 | schedule: tile (`block_m` 64 or 128, `block_n` 32), output-column split (`dv_split`), head-dim pairs (`hd_pair`) | every operand's (batch, sequence, head) stride |
 | whether an additive bias is applied (`has_bias`) | the bias's (batch, head, query, key) strides — 0 on a broadcast axis |
-| whether an attention sink is added (`has_sink`) | the sink's head stride, and its dtype (bit 32 of the stride argument for the FLOAT sink hipDNN passes, kernel modification 31; the objects also read a 16-bit sink, which hipDNN does not pass yet) |
+| whether an attention sink is added (`has_sink`) | the sink's head stride, and its dtype (bit 32 of the stride argument set for a FLOAT sink, kernel modification 31, clear for a 16-bit sink in the query's dtype, modification 33; hipDNN passes either) |
 | | softmax scale |
 | | `right_bound`, `left_bound`, diagonal alignment |
 | | whether to write the LSE output, and its strides |
@@ -553,7 +553,7 @@ One SDPA-forward node, and:
 | Any `right_bound` ≥ −1 and `left_bound` ≥ 1 or −1 at either named `diagonal_alignment`, or the deprecated causal booleans (not both) | The kernel applies the reference's two-sided rule (`CpuFpReferenceSdpa` `isMasked`) directly. `left_bound` follows cuDNN: `L` keeps the `L` keys ending at the diagonal, so the kernel is handed `L − 1`; `left_bound` 0 keeps none and declines. A boolean sets `right_bound` 0 unless the graph sets one: `causal_mask` at the stored `diagonal_alignment` (bottom-right when it says so), `causal_mask_bottom_right` always bottom-right. An alignment the schema does not name declines, boolean or not. |
 | Scale: `attn_scale_value` (finite, \|scale\| ≤ 2²⁰: zero and negative included), a pass-by-value scalar tensor, or absent | Absent is 1.0, cuDNN's default, which hipDNN's references apply too. Every FlyDSL SDPA family serves the same range (`FlydslSdpaShared.hpp` `isServableScale`, `MAX_SOFTMAX_SCALE`), as PyTorch and AOTriton take any scale: at most 2²⁰ in magnitude, beyond which each family overflows f32 at a different point, so all decline alike; NaN and ±inf decline. The RDNA prefill and decode objects without a bias keep their running max over unscaled scores and fold the scale into the exponent, which holds only for a positive, normal scale (`rawScoresServe`): a negative one reverses the order and turns a masked score's −inf into +inf, and zero (or a subnormal one, which flushes to it) turns it into NaN. Their bias objects scale first and mask after, so a graph without a bias whose scale -- a value or a constant tensor -- is zero, negative or subnormal runs on the query-dtype bias objects, reading a zero bias the engine writes into its workspace on the launch stream, at stride 0 on every axis (`runsOnAZeroBias`; packed sequences too). No object changed: such a graph pays what a bias object costs over its plain twin (§6.2), where scaling before the max in the plain objects would have cost every positive-scale graph a multiply per score. Where no bias twin serves the graph (the 576/512 and 512/512 decode objects; and on gfx11 a `head_dim` of 264-504 past one 16-row tile, since the bias objects of the decode tier up to 512 take one tile, §5.4) such a graph declines. The aiw objects scale every score before the max (correction (b)) and take any such scale on their plain objects. A pass-by-value scale is read from host memory at launch, after the object was chosen: one outside the range is refused there, and so is a zero, negative or subnormal one on a plain RDNA object (a bias object or an aiw object takes it). |
 | Stats, if requested: a named f32 `[B, H, Sq, 1]` device tensor, 4-byte aligned, positive strides on its axes longer than 1, no two elements at one address | The kernel writes the natural-log LSE of the scaled scores there, through its strides. |
-| Bias (`attn_mask`), if present: an f32 device tensor, or one in the query's dtype, declaring 16-byte alignment, of rank 1–4 whose dims, right-aligned to `[B, H, Sq, Skv]`, are each that extent or 1; positive strides on real axes; one (batch, head) slice under 2³⁰ elements | Added to the scaled scores before the mask, as the reference does; a size-1 or absent axis broadcasts. The kernel reads it through a 32-bit buffer descriptor with 32-bit offsets. |
+| Bias (`attn_mask`), if present: an f32 device tensor, or one in the query's dtype, declaring 16-byte alignment, of rank 1–4 whose dims, right-aligned to `[B, H, Sq, Skv]`, are each that extent or 1; positive strides on real axes; one (batch, head) slice under 2³⁰ elements | Added to the scaled scores before the mask, as the reference does; a size-1 or absent axis broadcasts. The kernel reads it through a 32-bit buffer descriptor with 32-bit offsets. A declined bias is logged by the graph match the RDNA prefill, decode and aiw engines share: `flydsl_sdpa_rdna declined the graph [bias]`, naming the slice's elements against the 2³⁰ − 1 limit when that check failed, and the bias operand when another bias check did. Pinned by `TestFlydslSdpaRdnaBiasDeclineLog`. |
 | `Sq`, `Skv` < 2²⁹; one (batch, kv head) slice of K or V under 2 GiB (and of Q, for f32); grid under 2³¹ workgroups, and under 2³² work-items on each axis (workgroups times workgroup size) | int32 mask arithmetic, and 32-bit bounds-checked buffer descriptors. HIP rejects a launch whose work-items on an axis pass the dispatch packet's 32-bit grid size. |
 
 Any sequence length is correct: K and V reads past `seq_len_kv` return zero and
@@ -563,24 +563,22 @@ queries than keys — gets O = 0 and LSE = −inf, as the reference defines it.
 
 **Graph schema.** Before a matcher runs, the ingestor declines a graph whose schema floor
 (hipDNN's `computeMinimumEnginePluginApiVersion`) is above the engine's UED `sdk_version`.
-Every FlyDSL SDPA forward engine (RDNA, aiw and CDNA alike) claims **1.6.0**, the newest version
-the SDK defines (`K_MAX_SUPPORTED_API_VERSION`), so ragged graphs reach the matchers; each
-field the schema added up to it is gated:
+Every FlyDSL SDPA forward engine (RDNA, aiw and CDNA alike) declares **1.6.0**
+(`K_CU_SEQ_LEN_MIN_API_VERSION`). The matchers handle the graph properties through that floor:
 
 | Schema | Field | Gate |
 |---|---|---|
 | 1.1.0 | graph `is_override_shape_enabled` | declined (`usesUnreadSchemaFields`): no matcher sees the execute-time shapes |
 | 1.2.0 | tensor `is_runtime_pass_by_value` | the scale tensor must be one (`isServableScaleTensor`); a Philox seed or offset may be (`isServablePhiloxTensor`); every other tensor declines one where it is read (operands, LSE, bias, sink, lengths, offset tables, RNG dump) |
 | 1.3.0 | tensor `ragged_offset_tensor_uid` | Q/K/V/O: compact THD or cuDNN's packed form, else declined (§5.9, §7.10); the LSE: packed through Q's table or dense; every other tensor declines it |
-| 1.3.0 | tensor `alignment` | `declaresAlignment` wherever a device tensor is read: Q/K/V/O and the bias 16 bytes, LSE, lengths, offset tables, RNG dump and the (FLOAT) sink 4, seed and offset on the device 8 |
+| 1.3.0 | tensor `alignment` | `declaresAlignment` wherever a device tensor is read: Q/K/V/O and the bias 16 bytes, LSE, lengths, offset tables, RNG dump and the (FLOAT) sink 4 (a 16-bit sink 2), seed and offset on the device 8 |
 | 1.4.0 | tensor `ragged_offset_multiplier` | a ragged tensor's must be its own sequence stride (`isPackedThrough`); on a tensor that is not ragged anything but 1 declines (`usesUnreadSchemaFields`) |
 | 1.6.0 | SDPA `cu_seq_len_q` / `cu_seq_len_kv` | declined in the CDNA and RDNA matchers before the varlen rules read the graph: the kernels read per-batch lengths (`seq_len_*`), not cumulative ones |
 
-`TestFlydslSdpaGraphSchema` pins the claim to the SDK's newest version: an SDK that adds one
-fails it until the new fields are reviewed here. RMSNorm stays at 1.2.0 (§2), and the two
-backward engines at 1.4.0, the schema that introduced the last field they read: `cu_seq_len_*`
-exists on the forward node only. **Through
-hipDNN's backend:** the provider declares engine plugin API 1.6.0, the SDK's newest
+`TestFlydslSdpaGraphSchema` pins the forward declarations to 1.6.0. RMSNorm declares 1.2.0 (§2).
+The two backward engines declare 1.7.0: both handle a deterministic request and decline an RNG dump;
+only the split engine with the gfx950 sink twin serves a sink gradient.
+**Through hipDNN's backend:** the provider declares engine plugin API 1.7.0
 (`src/core/PluginPublic.cpp`), so the backend routes it ragged graphs; its schema guard
 (`src/core/GraphSchema.hpp`) declines a graph for every engine whose declared schema is below
 the graph's floor: built-in engines declare theirs in `Container.cpp`, ingestor engines their
@@ -589,6 +587,19 @@ UED's `sdk_version` (the rocKE gfx942/gfx950 attention engines 1.0.0, gfx1151 1.
 baseline, the FlyDSL SDPA engines among them.
 The reference branch's four BSHD ragged bundles pass end to end on these engines against
 their golden tensors.
+
+A bias's slice limit follows its byte size: 2³⁰ − 1 elements for a 16-bit bias, 2²⁹ − 1 for an
+f32 one, so the 32-bit byte count of its buffer view never wraps (`biasSliceElementLimit`,
+`TestFlydslSdpaRdnaF32BiasLimit`). The decode engine's own graph match
+(`flydslSdpaRdnaDecodeGraphMatches`) holds the GQA group's span, the group's heads plus a
+slice's rows and keys, to the same limit and logs `flydsl_sdpa_rdna declined the graph [bias]`
+with the span, once per graph
+(`TestFlydslSdpaRdnaDecodeBiasDeclineLog`). A bias over packed sequences declines on every RDNA
+engine with the same head and "packed sequences do not support an additive bias"
+(`TestFlydslSdpaRdnaPackedBiasDeclineLog`). A graph whose output uids (`o`, the LSE, the RNG
+dump) share one with an input, a ragged table or one another declines on every forward engine
+(`hasAliasedOutputUid`, `TestFlydslSdpaRdnaOutputUids`); K and V may share one, as both are
+only read.
 
 ### 5.3 Against common SDPA feature requirements
 
@@ -610,7 +621,7 @@ their golden tensors.
 | — | `Dv ≠ Dqk` | **served**: **any pair** of multiples of 8 up to 256, V narrower or wider, on the prefill engine's pair tiers (kernel modification 32; every mask, the LSE, padding and packed sequences, no sink), on gfx11 and gfx12, with a bias (f32 or the query's dtype) on gfx11's pair-tier bias objects (on gfx12 §5.6's padded tiers serve a pair with a mask); un-absorbed MLA prefill (Q/K 192, V 128) on its exact objects, with a bias too; absorbed MLA (Q/K 576, V 512) on the decode objects, which tile any number of rows, so absorbed chunked prefill runs there too (no bias). The 576/512 objects are built for absorbed MLA's one KV head, but the matcher only requires K's and V's head counts to match. On gfx12, any pair up to 512 on §5.6's padded tiers too, with or without a mask |
 | 14 | additive bias | **served**: f32 or the query's dtype, broadcast over any of B, H, Sq, Skv; with every mask, the LSE output and every head dim the plain objects serve (specialized and generic tiers), on the prefill and the decode objects; with a sink at `head_dim` 64 and 128 (prefill and decode, both bias dtypes); on the MLA 192/128 prefill objects and the pair tiers (gfx11); on the generic decode tier up to 512 for one 16-row tile; not on the exact wide decode objects (576/512, 512/512) |
 | — | dropout | **served** (§5.10): on gfx11 by the RDNA prefill objects' dropout twins (`head_dim` 64/96/128/256) and the generic tiers' dropout builds (every multiple of 8 up to 256), on gfx12 by §5.6's objects (`head_dim` 64/128/256, and on the padded 96, 160 and 224 tiers every multiple of 8 up to 224, Q/K and V widths of their own up to the tier, MLA 192/128 included); bf16/f16, causal or not (and f32 on both targets, every multiple of 8 up to 256, by §5.11's objects), with or without an additive bias (f32 or the query's dtype, its keys contiguous or strided), padded or not, packed or not (packed without a bias, §5.10 "Packed"), no sink; the decode objects decline it; on gfx12, padded with a bottom-right window or band declines (§5.10) |
-| — | attention sink | **served** at `head_dim` 64 and 128 (gpt-oss), prefill and decode, with every mask and the LSE output, with or without an additive bias (f32 or the query's dtype): one FLOAT logit per query head (cuDNN's and hipDNN's dtype, SEM-022; kernel modification 31, aiw README modification 11), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, a key with no value in each row's softmax (kernel modification 21); bit 32 of the sink stride argument names it and the logit is read as f32. A BFLOAT16 or HALF sink declines (§5.4): the objects could read one, but hipDNN's sink is FLOAT. A row no key reaches gets O = 0 and LSE = the sink (its f32 bits); with a bias, the sink and the bias share the natural-log domain, so a sink far above a row the bias holds at its lowest finite value takes the whole softmax. On gfx12, §5.6's sink objects also take either additive mask. The GPU tests check every sink case against their own reference and hipDNN's CPU reference (`CpuFpReferenceSdpa`), and `IntegrationGpuFlydslSdpaFrontend` serves a FLOAT sink with a bf16 and an fp16 query end to end through the frontend `Graph` API against the CPU reference graph executor |
+| — | attention sink | **served** at `head_dim` 64 and 128 (gpt-oss), prefill and decode, with every mask and the LSE output, with or without an additive bias (f32 or the query's dtype): one logit per query head, FLOAT (cuDNN's and hipDNN's usual dtype) or BFLOAT16 or HALF equal to the query's dtype (SEM-022; kernel modifications 31 and 33, aiw README modifications 11 and 12), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, a key with no value in each row's softmax (kernel modification 21); bit 32 of the sink stride argument is set for a FLOAT sink, which is read as f32, and clear for a 16-bit sink, read in the query's dtype and widened exactly. A 16-bit sink in the dtype the query is not, and a sink in any other dtype, declines (§5.4). A row no key reaches gets O = 0 and LSE = the sink (its f32 bits); with a bias, the sink and the bias share the natural-log domain, so a sink far above a row the bias holds at its lowest finite value takes the whole softmax. On gfx12, §5.6's sink objects also take either additive mask. The GPU tests check every sink case against their own reference and hipDNN's CPU reference (`CpuFpReferenceSdpa`), and `IntegrationGpuFlydslSdpaFrontend` serves a FLOAT sink with a bf16 and an fp16 query end to end through the frontend `Graph` API against the CPU reference graph executor |
 
 ### 5.4 What is still missing, and what closing it takes
 
@@ -624,7 +635,7 @@ at `check_support()`, never at `execute()`.
 | Bias on the wide decode (576/512, 512/512) objects | small per class | A `has_bias` variant of each class, built and checked against the reference as the generic tiers' were; not built until a model needs them. |
 | A prefill schedule for absorbed MLA; a pair with a sink, or past 256, on gfx11 | medium; small per class; **large** past 256 | 192/128 prefill (modification 20), the pair tiers to 256 (modification 32), their bias objects and the 576/512 and 512/512 decode objects ship; on gfx12 §5.6's padded tiers serve any pair to 512, with a mask too. Chunked prefill at 576/512 runs on the decode objects' 16-row tiles; a prefill schedule at that width would share each K/V tile across more rows. A sink on the pair tiers is a `has_sink` row each, not built until a model needs it. A pair past 256 on gfx11 (E5b) is a kernel change, not a row: the prefill kernel's K and V tiles at 512 need 66 KB of LDS, past the 64 KiB a workgroup has, its key tile cannot shrink below 32, and the decode kernel's generic path takes no V width of its own. Kept a decline until a model needs it. A pair on the decode engine runs on the prefill pair tiers meanwhile. |
 | A head dim 264-504 with a bias (or a zero, negative or subnormal scale) past one 16-row tile, on gfx11 | **large** | The generic decode tier up to 512 serves these at any query length without a bias, but its bias objects take one 16-row tile of query rows times the GQA group: row tiles on a bias object hold a row index through the KV loop, which spills at 128 and up, and the tier's bias objects already spill 31-32 VGPRs on gfx11. A prefill tier past 256 is the same LDS limit as the pairs above. gfx12 (§5.6's padded tiers) and CDNA (the 512 bucket's bias objects) serve these graphs. |
-| BFLOAT16 / HALF sinks (SEM-022 extension) | small, future | The sink objects already read a 16-bit sink in either dtype (kernel modifications 33 and 12, CDNA 41); hipDNN's sink is FLOAT, as cuDNN's, so every matcher declines a 16-bit one until the frontend and the references take the extension (a follow-up). |
+| A 16-bit sink in the dtype the query is not (SEM-022 extension) | small, future | The sink objects read it (bit 33 of the RDNA stride argument, kernel modifications 33 and 12; CDNA `sink_on` 3, modification 41), but hipDNN's sink is FLOAT or the query's dtype, so every matcher declines it. A BFLOAT16 or HALF sink equal to the query's dtype is served on every family that serves a FLOAT sink (§5.4, §7.5). |
 | FP8, paged KV, block masks, ALiBi, softcap | out of scope | Not planned for these engines (fp32 I/O is served, §5.11). The references define ALiBi in cuDNN's form (top-left causal, SEM-021) and softcap's math (SEM-020, which no graph can express yet). |
 | **Backward** | out of scope here | These engines are inference-only. LSE is emitted so a backward can be added without an ABI break. |
 | **Other architectures** | see below | The objects are `gfx11-generic` and `gfx12-generic` builds, so every RDNA3 / RDNA3.5 / RDNA4 part is served. |
@@ -983,13 +994,21 @@ table, the sequence extent still the longest sequence.
   Q and O ragged through one INT32 `[B + 1, 1, 1, 1]` device table, K and V through one (the
   same one for self-attention, or another), each tensor's `ragged_offset_multiplier` its own
   sequence stride, so the stored offsets count tokens (AOTriton's and AITER's `cu_seqlens`),
-  and each token's heads within one sequence stride (token-major; a head-major packing
-  declines). The kernel reads sequence b's rows from `offset[b]` to `offset[b + 1]` and
-  ignores the batch stride. The offsets are the caller's to keep non-decreasing from 0 with no
-  sequence past the extent, as the reference requires; the kernel does not check them.
-- **The LSE under packing** must be packed through Q's table too (`[T, H]`, any token and
-  head stride): a dense `[B, H, S, 1]` LSE needs each sequence's batch base, which the stacked
-  launch does not have, so it declines. No LSE is fine.
+  and token-major or head-major (`sequenceStride >= headDim`) Q/K/V/O layouts. The kernel reads sequence b's rows from `offset[b]` to `offset[b + 1]` and
+  ignores the batch stride, which no matcher reads on a packed operand: a zero, negative or
+  unaligned one is served, and its batch extent is still checked against the graph's. The
+  offsets are the caller's to keep non-decreasing from 0 with no sequence past the extent, as
+  the reference requires; for head-major packed Q/K/V/O, the caller must also keep
+  `head_stride >= total_tokens * seq_stride` (since total tokens live on device, the full bound
+  is not validated on the host; when `B > 1` and `S == 1`, the host overlap check steps
+  `SEQ_AXIS` as extent 2, so `H > 1` operands still require `head_stride >= D + seq_stride`, or
+  `head_stride >= 1 + seq_stride` for packed LSE, even if runtime `total_tokens <= 1`).
+- **The LSE under packing** must be packed through Q's table too, token-major `[T, H]` or
+  head-major `(H, T)` (a head's tokens one run apart, the sequence stride 1, any positive
+  sequence stride accepted, one query row included; `isPackedStatsThrough`). Heads whose runs
+  overlap decline (`LseHeadSeqOverlap`), and so does a separate table for the LSE
+  (`LseThroughTheKeyTable`). A dense `[B, H, S, 1]` LSE needs each sequence's batch base,
+  which the stacked launch does not have, so it declines. No LSE is fine.
 - **Not served packed:** a mask (laid out by batch), on every family. Dropout is served packed
   wherever the family drops (§5.10, "Packed"). On aiw, a
   bottom-right mask other than plain causal (resolved per sequence only for causal, as under
@@ -1071,9 +1090,11 @@ table, the sequence extent still the longest sequence.
   offset[b]`, fail these cases. What stays declined, each with a decline case
   (`Packed/...FieldDeclines`): INT64 tables (`Int64Offsets`), a table or length batch stride
   other than 1 (`OffsetsAtAStrideOfTwo`, `LengthsAtAStrideOfTwo`), offsets that count
-  elements rather than tokens (`*CountingElements`), and head-major packing of Q/K/V/O or the
-  LSE (`HeadMajorPacking`, `HeadMajorLse`): the kernels read int32 token offsets at
-  consecutive entries and token-major rows. All of this holds for a valid table: the caller
+  elements rather than tokens (`*CountingElements`), packed Q/K/V/O with `sequenceStride < headDim` (`OverlappingQuerySequenceStride`),
+  an LSE through another table than Q's or whose heads overlap
+  (`LseThroughTheKeyTable`, `LseHeadSeqOverlap`): the kernels read int32 token offsets at
+  consecutive entries (head-major packed Q/K/V/O with `sequenceStride >= headDim` is accepted
+  alongside token-major). All of this holds for a valid table: the caller
   must keep each origin plus its length inside the allocation, with no two sequences
   overlapping. The engines never read the table values on the host, so this is not checked.
 - **Tested** on gfx1201 (`TestGpuFlydslSdpaAiwDispatch.Packs*`, `...PutsEachPacked*`): the
@@ -1369,8 +1390,11 @@ its engine estimate is the `default` slot the loader disables, and autotune meas
 order. Each installed model records the selector revision it was trained against, which
 digests the engine's kernel catalog and ranker: a change to an SDPA catalog, its kernel
 fields or a ranker makes those models refused at run time, so such a change retrains or
-re-stamps them in the same pull request. `TestFlydslModelBinding` (the census) fails the
-build on a stale stamp. The RMSNorm engines (`rmsnorm`, `rmsnorm_bwd`) keep their trained
+re-stamps them in the same pull request (`python -m uhd_gen restamp`, which the failure
+names, or by hand when the tool refuses and its steps say so). `TestShippedEnginePredictors`
+(the engine-predictor census) fails the build on a stale L1 stamp, and
+`TestFlydslModelBinding` on a ranker the loader refuses.
+The RMSNorm engines (`rmsnorm`, `rmsnorm_bwd`) keep their trained
 models; their catalog is unchanged.
 
 ### 6.1 Runtime features audited against compiled-out builds
@@ -1388,7 +1412,7 @@ models; their catalog is unchanged.
 | Head-dim pairs (`hd_pair`) | a schedule, not a feature: the partial-score exchange through LDS, behind the barrier that already publishes V | compile-time by the rule; objects without it compile to identical code | baked, replaces `dv_split` above 128 |
 | Per-batch lengths (padding, modification 26) | a flag test and two scalar loads per workgroup, under the flag only | tried as a branch on the length pointers and as a branchless read: both cost short launches 2–8%; behind a bit of the LSE flag word, within noise but for one object (§5.8) | runtime |
 | Idle-wave skip (rows past `seq_len_q`) | one branch per KV tile | removing it gains a few percent on small f16 non-causal prefill (`head_dim` 64) and nothing elsewhere, and roughly doubles every partly empty tile the decode objects do not take — K and V with different head counts, chunked prefill of fewer than 128 rows, a bias on a generic head_dim | kept, re-measured with the decode family in place |
-| Sink dtype (FLOAT, the query's, or the other 16-bit one; SEM-022 and kernel modification 33), sink objects only | two 16-bit loads and a select where the sink's logit is read, once per row or workgroup in the epilogue (or the decode merge), in arguments the objects already had | VGPRs and LDS unchanged on 215 of the 216 sink objects (a gfx950 bias-and-sink object uses one fewer VGPR); against the objects before it, within noise on every shape, sign not repeating (§5.8, §7.5); objects without a sink byte-identical | runtime |
+| Sink dtype (FLOAT, the query's, or the other 16-bit one, the last unused by hipDNN; SEM-022 and kernel modification 33), sink objects only | two 16-bit loads and a select where the sink's logit is read, once per row or workgroup in the epilogue (or the decode merge), in arguments the objects already had | VGPRs and LDS unchanged on 215 of the 216 sink objects (a gfx950 bias-and-sink object uses one fewer VGPR); against the objects before it, within noise on every shape, sign not repeating (§5.8, §7.5); objects without a sink byte-identical | runtime |
 
 ### 6.2 Instance ledger
 
@@ -1420,14 +1444,14 @@ shard, so the shipped count per arch is the same as the authored count.
 | SDPA forward, dropout with a bias | an f32-bias and a query-dtype-bias object beside each of the 16 dropout twins (`has_dropout` with `has_bias`, `bias_q`), on the bias schedule (at 256 a two-way column split); no spill | 32 | shipped, `gfx11-generic` only; the 429 above byte-identical |
 | SDPA decode, a generic tier up to 512 | dtype (2) × causal (2); every multiple of 8 up to 512 (kernel modification 30 lifts the generic decode cap from 256), the output columns split four ways (`dv_split` 4), K and V columns past the runtime head_dim read as zeros past the slice; no bias, no sink; the gfx11 f16 objects spill 1 VGPR, allowed for this class (§5.1) | 4 | shipped, both RDNA targets; the 461 above byte-identical |
 | SDPA dropout keep-mask writer (§5.10) | the RNG dump's writer (`sdpa_dropout_mask`, its own op and engine, which serves no graph): one object, every value at runtime | 1 | shipped, `gfx11-generic` and `gfx12-generic`; every attention object byte-identical (no attention digest moved) |
-| SDPA forward and decode, a FLOAT sink (SEM-022) | not an axis: the sink objects read a FLOAT sink or one in the query's dtype, named by bit 32 of their sink stride argument (kernel modification 31), the logit widened to f32 exactly | ±0 | shipped, both RDNA targets; the 24 prefill and 24 decode sink objects change, every other object byte-identical (§5.8) |
-| SDPA forward and decode, a 16-bit sink in the other dtype (not passed by hipDNN yet: its sink is FLOAT, §5.4) | not an axis: bit 33 of the sink stride argument names a 16-bit sink in the dtype the query is not (kernel modification 33), the same element reinterpreted and widened exactly | ±0 | shipped, both RDNA targets; the sink objects change, every other object byte-identical (§5.8) |
+| SDPA forward and decode, a FLOAT sink or one in the query's dtype (SEM-022; hipDNN passes both) | not an axis: the sink objects read a FLOAT sink or one in the query's dtype, named by bit 32 of their sink stride argument (kernel modification 31), the logit widened to f32 exactly | ±0 | shipped, both RDNA targets; the 24 prefill and 24 decode sink objects change, every other object byte-identical (§5.8) |
+| SDPA forward and decode, a 16-bit sink in the other dtype (not passed by hipDNN: its sink is FLOAT or the query's dtype, so the matchers decline it, §5.4) | not an axis: bit 33 of the sink stride argument names a 16-bit sink in the dtype the query is not (kernel modification 33), the same element reinterpreted and widened exactly | ±0 | shipped, both RDNA targets; the sink objects change, every other object byte-identical (§5.8) |
 | SDPA forward, pair tiers (any Q/K and V head dims that differ) | dtype (2) × causal (2) × largest head {64, 128, 256}, `v_mask` (kernel modification 32): V's width a runtime width of its own, carried in the head_dim argument's high 16 bits; the generic tiers' schedules; no bias, sink or dropout; no spill (the generic tiers' registers) | 12 | shipped, both RDNA targets; the 466 above byte-identical (every RDNA prefill and decode object) |
 | SDPA forward, pair tiers with a bias | an f32-bias and a query-dtype-bias object beside each of the 12 pair tiers (`v_mask` with `has_bias`, `bias_q`), on the generic tiers' bias schedules; no spill | 24 | shipped, `gfx11-generic` only (on gfx12 §5.6's padded tiers serve a pair with a mask); every existing object byte-identical |
 | SDPA decode, the generic tier up to 512 with a bias | an f32-bias and a query-dtype-bias object beside each of its 4 objects (`has_bias`, `bias_q`), one 16-row tile; gfx11 spills 31-32 VGPRs, allowed per class (`gen_sdpa_rdna_decode.py`), gfx12 none | 8 | shipped, both RDNA targets; every existing object byte-identical |
 | SDPA forward, dropout on the generic tiers (AOTriton's dropout widths) | dtype (2) × causal (2) × tier {64, 96, 160, 256} × {no bias, an f32 one, one in the query's dtype}, `has_dropout` on the generic tiers (`head_dim` 0), each tier's plain schedule; no spill (156-244 VGPRs) | 48 | shipped, `gfx11-generic` only; every existing object byte-identical |
 | SDPA forward, exact f32 (§5.11) | tier {64, 128, 256} × causal (2) × {no bias, an f32 one} × {no dropout, dropout}, `dtype` f32 on the generic tiers (kernel modification 34); no spill (151-241 VGPRs) | 24 | shipped, both RDNA targets; every existing object byte-identical |
-| SDPA head-dim padding copy (§7.12) | the copy a head dim off 8 runs through (`sdpa_head_pad`, its own op and engine, which serves no graph): one object, every value at runtime | 1 | shipped, `gfx11-generic` and `gfx12-generic`; no attention object changes |
+| SDPA head-dim padding copy (§7.12) | the copy a head dim off 8 runs through (`sdpa_head_pad`, its own op and engine, which serves no graph): one object, every value at runtime | 1 | shipped, `gfx90a`, `gfx942`, `gfx950`, `gfx11-generic` and `gfx12-generic`; no attention object changes |
 | **Total, gfx11-generic** | | **583** | |
 | SDPA prefill schedules (§5.1) | not an axis: `block_m` 64 for `head_dim` 64, non-causal 128 without a bias and the generic tier up to 64, and head-dim pairs (`hd_pair`) for 256 and the generic tiers above 128, replace the schedules of the same classes | ±0 | shipped; the 66 objects whose schedule did not change rebuilt byte-identical with kernel modification 18 in the source |
 | **gfx12-generic** | the same table but its 16-bit dropout objects and the pair tiers' bias objects, built from the same sources for RDNA4 | **461** | shipped; GPU suites pass on gfx1201 |
@@ -1436,8 +1460,8 @@ shard, so the shipped count per arch is the same as the authored count.
 | SDPA forward, AOTriton's kernel, dropout (§5.10) | a dropout twin (`has_dropout`, AOTriton's `ENABLE_DROPOUT`, Philox per score) of dtype (2) × causal (2) × `head_dim` {64, 128, 256}, no mask, no sink; 256 spills 4–6 VGPRs over its plain twin, allowed per class | 12 | shipped, `gfx12-generic` only; the 120 above byte-identical (the kernel's argument list already carried dropout) |
 | SDPA forward, AOTriton's kernel, head dims past 256 (§5.6) | padded tiers up to 384 and 512 (the tuning table's 384 and 512 schedules) × dtype (2) × causal (2) × {plain, a mask in Q's dtype, an f32 one}; they spill 62-141 VGPRs, allowed per class (§5.8) | 24 | shipped, `gfx12-generic` only; the 132 above byte-identical |
 | SDPA forward, AOTriton's kernel, a sink with a mask (§5.6) | a mask in Q's dtype and an f32 one beside each of the 8 sink objects (`has_sink` with `has_bias`, `bias_f32`); `head_dim` 128 spills 2-4 VGPRs, within the mask objects' allowances | 16 | shipped, `gfx12-generic` only; the 156 above byte-identical |
-| SDPA forward, AOTriton's kernel, a FLOAT sink (SEM-022) | not an axis: the sink objects read a FLOAT sink or one in the query's dtype, named by bit 32 of their sink stride argument (README modification 11) | ±0 | shipped, `gfx12-generic` only; the 24 sink objects change, the other 172 byte-identical (§5.8) |
-| SDPA forward, AOTriton's kernel, a 16-bit sink in the other dtype (not passed by hipDNN yet: its sink is FLOAT, §5.4) | not an axis: bit 33 of the sink stride argument (README modification 12) | ±0 | shipped, `gfx12-generic` only; the sink objects change, every other object byte-identical (§5.8) |
+| SDPA forward, AOTriton's kernel, a FLOAT sink or one in the query's dtype (SEM-022; hipDNN passes both) | not an axis: the sink objects read a FLOAT sink or one in the query's dtype, named by bit 32 of their sink stride argument (README modification 11) | ±0 | shipped, `gfx12-generic` only; the 24 sink objects change, the other 172 byte-identical (§5.8) |
+| SDPA forward, AOTriton's kernel, a 16-bit sink in the other dtype (not passed by hipDNN: its sink is FLOAT or the query's dtype, so the matchers decline it, §5.4) | not an axis: bit 33 of the sink stride argument (README modification 12) | ±0 | shipped, `gfx12-generic` only; the sink objects change, every other object byte-identical (§5.8) |
 | SDPA forward, AOTriton's kernel, dropout with a mask | a mask in Q's dtype and an f32 one beside each of the 12 dropout twins (`has_dropout` with `has_bias`, `bias_f32`); 256 spills 34-52 VGPRs, allowed per class (`_DROPOUT_BIAS_SPILL_ALLOWANCE`), 64 and 128 none | 24 | shipped, `gfx12-generic` only; the 172 above byte-identical |
 | SDPA forward, AOTriton's kernel, dropout with a strided mask and at `head_dim` 96 | a build reading the mask one key at a time (`bias_kstrided`) beside each of the 24 dropout-with-mask objects, ranked below it (256 spills 45-70 VGPRs, allowed per class, `_DROPOUT_BIAS_KSTRIDED_SPILL_ALLOWANCE`); and the padded 96 tier's dropout builds, plain and with either mask (no spill) | 36 | shipped, `gfx12-generic` only; every existing object byte-identical |
 | SDPA forward, AOTriton's kernel, dropout at 136-224 | the padded 160 and 224 tiers' dropout builds × dtype (2) × causal (2) × {no mask, a mask in Q's dtype, an f32 one}; 224 spills 23-29 VGPRs, allowed per class (`_DROPOUT_PADDED_SPILL_ALLOWANCE`, now keyed by tier with the measured counts), 160 none | 24 | shipped, `gfx12-generic` only; every existing object byte-identical |
@@ -1457,8 +1481,8 @@ shard, so the shipped count per arch is the same as the authored count.
 | SDPA forward, CDNA, dropout with a bias (§7.9) | dtype (2) × causal (2) × `head_dim` {64, 128, 256}, `has_dropout` × `has_bias` (vectorized), each dropout object's tier | 12 per arch | shipped; every existing object byte-identical |
 | SDPA forward, CDNA, exact 512/512 prefill | dtype (2) × causal (2), `head_dim` = `head_dim_v` 512, O split four ways (`dv_split` 4, modification 16), Q streamed past 256; K chunked by 256 on gfx942 and gfx90a (modification 18) | 4 per arch | shipped; every existing object byte-identical; the decode engine's wide objects serve 512/512 too (both candidates, autotune picks) |
 | SDPA dropout keep-mask writer (§7.9, §5.10) | the RNG dump's writer, one object per arch | 1 per arch | shipped; every attention object byte-identical |
-| SDPA forward and decode, CDNA, a FLOAT sink (SEM-022) | not an axis: the runtime `sink_on` names the sink's dtype, FLOAT or the query's (modification 36), the logit widened to f32 exactly | ±0 | shipped; the 24 prefill and 8 decode sink objects per arch change, every other object (the dual-wave ones included) byte-identical (§7.5) |
-| SDPA forward and decode, CDNA, a 16-bit sink in the other dtype (not passed by hipDNN yet: its sink is FLOAT, §5.4) | not an axis: `sink_on` 3 (`SINK_OTHER_16BIT`, modification 41) names a 16-bit sink in the dtype the query is not | ±0 | shipped; the sink objects change, every other object byte-identical (§7.5) |
+| SDPA forward and decode, CDNA, a FLOAT sink or one in the query's dtype (SEM-022; hipDNN passes both) | not an axis: the runtime `sink_on` names the sink's dtype, FLOAT or the query's (modification 36), the logit widened to f32 exactly | ±0 | shipped; the 24 prefill and 8 decode sink objects per arch change, every other object (the dual-wave ones included) byte-identical (§7.5) |
+| SDPA forward and decode, CDNA, a 16-bit sink in the other dtype (not passed by hipDNN: its sink is FLOAT or the query's dtype, so the matchers decline it, §5.4) | not an axis: `sink_on` 3 (`SINK_OTHER_16BIT`, modification 41) names a 16-bit sink in the dtype the query is not | ±0 | shipped; the sink objects change, every other object byte-identical (§7.5) |
 | SDPA forward, CDNA, head dims 264-504 | dtype (2) × causal (2): a 512 bucket (`qk_mask`) whose V follows Q/K's runtime width while O splits four ways (modification 39), on the exact 512/512 objects' tiles; only the column slices that hold the graph's width launch; no spill | 4 per arch | shipped; every existing object byte-identical |
 | SDPA forward, CDNA, pair buckets (any Q/K and V head dims that differ) | dtype (2) × causal (2) × bucket {64, 128, 256, 512}, `v_mask` (modification 40): V's width a runtime width of its own, carried in the head-dim argument's high 16 bits; each bucket's default tier (gfx942 and gfx90a's 64 without three waves per SIMD); no bias, sink, dropout or f32; no spill | 16 per arch | shipped; every existing object byte-identical |
 | SDPA forward, CDNA, dropout on the buckets (with a bias, at `head_dim` 96 and with V heads of their own, §7.9) | dtype (2) × bucket {64, 128, 256} × causal (2) × {plain, a vectorized bias, a bias read one key at a time}, `has_dropout` on the bucket objects (`qk_mask`), ranked as the bucket (the strided build below it), so the exact dropout objects stay first where they apply; no spill (gfx942's and gfx90a's 64, gfx90a's 128 and gfx950's causal 128 on the exact dropout objects' tiles) | 36 per arch | shipped; every existing object byte-identical |
@@ -1584,7 +1608,7 @@ baked field at a time (§7.3).
 | gfx950 d128 causal: whether any diagonal is served (`any_diagonal`) | |
 | whether an additive bias is added (`has_bias`) | the bias's (batch, head, query) strides |
 | whether the bias is read one key at a time (`bias_kstrided`, generic bucket objects) | its key stride, and whether it is f32 or in the query's dtype |
-| whether an attention sink is added (`has_sink`) | the sink's head stride, and its dtype (`sink_on` 2 for the FLOAT sink hipDNN passes, modification 36; the objects also read a 16-bit sink, modification 41, which hipDNN does not pass yet) |
+| whether an attention sink is added (`has_sink`) | the sink's head stride, and its dtype (`sink_on` 2 for a FLOAT sink and 1 for a 16-bit sink in the query's dtype, both of which hipDNN passes, modifications 36 and 41; `sink_on` 3, the other 16-bit dtype, is unused) |
 | whether attention probabilities are dropped (`has_dropout`, generic prefill objects) | the probability (as the keep threshold and the scale), the Philox seed and offset |
 | decode: keys split, the GQA group packed into rows (`split_kv`, `pack_gqa`); O's columns split (`dv_split`); K staged in column chunks (`k_chunk`) | how many splits |
 
@@ -1603,6 +1627,39 @@ costs a few percent; so that tier ships twice too -- `any_diagonal` 1 for every
 diagonal, and `any_diagonal` 0, the plain build, admitted only at offset 0: causal
 self-attention, and top-left causal with fewer queries than keys. At `head_dim` 64
 the two measured the same, and only `any_diagonal` 1 ships.
+
+Several kernels of one engine can serve the same graph (a wider tile beside the exact one, a
+key-aligned object beside the any-length one, a vectorized bias beside a key-strided one), so
+the runtime needs each candidate to have a distinct knob tuple. The forward engines whose
+kernels collide enrol the graph-determined fields that tell those kernels apart as knobs, in the
+generator's `FORWARD_ALTERNATIVE_KNOBS`:
+
+| Engine | Added knobs |
+|---|---|
+| `sdpa_cdna` | `head_dim`, `head_dim_v`, `qk_mask`, `kv_align`, `bias_kstrided` |
+| `sdpa_cdna_dualwave` | `any_diagonal` |
+| `sdpa_aiw` | `head_dim`, `head_dim_max`, `bias_kstrided` |
+| `sdpa_rdna` | `head_dim`, `head_dim_max` |
+| `sdpa_rdna_decode` | `head_dim` |
+
+Each set is the smallest that separates every pair on every shipped arch; no feature field
+(`has_dropout`, `v_mask`) is needed. On `sdpa_aiw`, `sdpa_rdna` and `sdpa_rdna_decode`
+`head_dim_v` separates the same pairs as `head_dim` (every kernel's kdp carries both, the exact
+objects at their baked widths and the generic ones at 0/0), and `head_dim` is the one enrolled.
+`sdpa_cdna_decode` has no entry: its tuning knobs already tell apart the candidates of every graph
+of the census, which `TestFlydslSdpaCdnaDecodeKnobTuples` checks. The fields stay in the kernel
+matchers, and the unique ids, bindings and objects do not change. Tested: the
+`Test<Engine>KnobTuples` suites (`TestFlydslSdpaCdnaKnobTuples`,
+`TestFlydslSdpaCdnaDualwaveKnobTuples`,
+`TestFlydslSdpaCdnaDecodeKnobTuples`, `TestFlydslSdpaAiwKnobTuples`,
+`TestFlydslSdpaRdnaKnobTuples`, `TestFlydslSdpaRdnaDecodeKnobTuples`), each with
+`EveryGraphsCandidatesHaveDistinctKnobTuples` (every graph class of the census, per arch; their
+census entries run in the comprehensive tier and full, the other census entries in quick), and
+`flydsl/tests/test_sdpa_fwd_enumeration.py`, which also sweeps a grid of graphs over the shipped
+instance tables of all six forward ops (the aiw schedule from `fmha_tuning_gfx1201.plan`; no DVC
+content) and asserts that no graph enumerates two kernels with one enrolled tuple and that every
+instance serves some graph. The CDNA census covers head dims up to 1024, so the 768/512 objects
+(gfx90a, gfx942) and the 1024/512 ones (gfx950) are in it.
 
 Each tensor is passed as FlyDSL's
 `fx.Tensor`: an 8-byte pointer followed by a 40-byte by-value layout (four i32
@@ -1625,12 +1682,14 @@ One SDPA-forward node, and:
 | Key length a multiple of 64, for a `kv_align` 64 object | That object does not mask the last KV tile. |
 | Stats, if requested: a named f32 `[B, H, Sq, 1]` device tensor, each axis longer than 1 at a positive stride, every element within 32-bit offsets | The kernels write the natural-log LSE of the scaled scores. The generic kernel and its merge take its strides (modification 20); the dual-wave kernel writes one packed `[B, H, Sq]`, so a strided LSE runs on gfx950's generic companions. A row no key reaches gets −inf (or the sink); a row whose softmax sum is NaN (a NaN or +inf score) gets NaN, as PyTorch's does, and a decode split left NaN carries NaN into the merged O and LSE rather than being skipped (modification 29). |
 | Bias (`attn_mask`), if present: in the query's dtype or f32, declaring 16-byte alignment, rank 1–4 right-aligned to `[B, H, Sq, Skv]`, any axis broadcast (extent 1, absent, or stride 0), every stride a non-negative int32; one (batch, head) slice, `(Sq − 1) · stride_q + (Skv − 1) · stride_k + 1` elements, within 32-bit byte offsets | Added to the scaled scores, as PyTorch adds a float `attn_mask`. The vectorized bias objects -- both kernels' (the generic one's by modification 12) -- read a bias in the query's dtype whose keys are contiguous, every stride a multiple of 8 elements, the query stride at least `Skv` (or 0) and the key length a multiple of 4: rows move as 16-byte vectors and keys in runs of 4, and a run straddling the view's end could read as zero. Every other bias -- f32, broadcast along the keys, a key length or row pitch off those vectors, rows that overlap -- runs on the generic kernel's strided bias objects (`bias_kstrided`, modification 31), bucket objects at 64, 128 and 256 that read it one key at a time at a runtime key stride and element type; they read the others too, ranked below. A bias build softmaxes over `q·k · scale + bias`, as PyTorch, hipDNN's CPU reference and the RDNA kernels do (modification 28): a bias that masks whole KV tiles with −inf is served, a row it masks with −inf on every key gets O = 0 and LSE −inf, and a row masked on every key with the dtype's lowest *finite* value (f32's −FLT_MAX included: the strided objects keep their scores halved, modification 31) averages V uniformly over the keys the causal mask leaves. |
-| Attention sink, if present: one FLOAT logit per query head (SEM-022; a 16-bit sink declines), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, a device operand aligned to its element, its head stride positive (unless one head) with `(Hq − 1) × stride` 16-bit halves (two per FLOAT element) within int32, at `head_dim` 64 or 128; with any bias | Served by the generic kernel's `has_sink` objects (modification 19), with a bias by their bias builds (prefill tiers only: the decode tier packs the GQA group into rows, which addresses no per-head bias); the dual-wave kernel builds none. A sink with a bias only the strided objects read (f32, broadcast along the keys, off the 16-byte rows) runs on strided builds of those sink-and-bias tiers (`bias_kstrided`, modification 31), ranked below the vectorized ones. The sink joins against the max over the row's scores and itself, prefill and decode merge alike, so a sink far above the scores gives O ≈ 0 and LSE = the sink, as PyTorch and the RDNA kernels do (modification 29). The native passes the FLOAT sink with `sink_on` 2 (modification 36); the objects also read a 16-bit one (`sink_on` 1 and 3, modification 41), which hipDNN does not pass yet (§5.4). |
+| Attention sink, if present: one logit per query head, FLOAT or BFLOAT16 or HALF equal to the query's dtype (SEM-022; any other dtype declines), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, a device operand aligned to its element, its head stride positive (unless one head) with `(Hq − 1) × stride` 16-bit halves (two per FLOAT element, one per 16-bit element) within int32, at `head_dim` 64 or 128; with any bias | Served by the generic kernel's `has_sink` objects (modification 19), with a bias by their bias builds (prefill tiers only: the decode tier packs the GQA group into rows, which addresses no per-head bias); the dual-wave kernel builds none. A sink with a bias only the strided objects read (f32, broadcast along the keys, off the 16-byte rows) runs on strided builds of those sink-and-bias tiers (`bias_kstrided`, modification 31), ranked below the vectorized ones. The sink joins against the max over the row's scores and itself, prefill and decode merge alike, so a sink far above the scores gives O ≈ 0 and LSE = the sink, as PyTorch and the RDNA kernels do (modification 29). The native passes a FLOAT sink with `sink_on` 2 (modification 36) and a 16-bit sink in the query's dtype with `sink_on` 1 (modification 41); the objects' `sink_on` 3, a 16-bit sink in the other dtype, is never passed (§5.4). |
 | Padding, if present: both per-batch lengths, with or without `padding_mask` (§7.8) | Served on the generic prefill and decode objects (modification 32); the dual-wave and `kv_align` 64 objects decline it, and so do the decode objects under a top-left causal mask. |
 | Dropout, if present: a probability in [0, 1) with an INT64 device or INT64/INT32 by-value seed and offset (§7.9); above 0 without a sink, padded or not, packed or not (packed without a bias), with or without a bias the vectorized objects read | Above 0, served by the generic `has_dropout` objects (modification 33) at `head_dim` 64, 128, 256, packed too, and their bias builds; 0 is the undropped result every object computes. |
 | Packed THD, if present: compact, Q/O and K/V ragged through INT32 `[B + 1, 1, 1, 1]` token tables, the LSE packed through Q's, optionally with both per-batch lengths or `seq_len_kv` alone; without a bias, with or without dropout (§7.10) | Served on the generic prefill objects (modification 34), with dropout on their `has_dropout` objects; the dual-wave, decode and `kv_align` 64 objects decline it. |
+| A bias view past 32-bit byte offsets: one (batch, head) slice over 2147483647 bytes (an f32 bias over 2 GiB) | Declined, with the reason logged: `flydsl_sdpa declined the graph [bias]`, naming the view's bytes against the 32-bit limit when this check failed, and the bias operand when another bias check did. Serving such a bias takes 64-bit offsets and is deferred. Pinned by `TestFlydslSdpaCdnaBiasDeclineLog.NamesTheViewBytesWhereThe32BitSizeCheckFailed`, `GivesAGenericReasonForABiasThatFailsAnotherCheck` and `LogsNoBiasDeclineForAViewWithinThe32BitLimit`. |
 | Declined outright: the dropout mask-and-scale form (the RNG dump of a dropping graph is served, §7.9), paged KV, block masks, FP8 descales, ALiBi, the split max / sum-exp stats, a non-`AUTO` implementation | The objects are built without them. |
 | Batch pitch and grid within int32; under 2³² work-items on each launch axis (workgroups times workgroup size) | 32-bit addressing; HIP rejects a launch whose work-items on an axis pass the dispatch packet's 32-bit grid size. |
+| A bias over packed sequences; output uids that alias an input, a ragged table or one another | Declined, the bias with the reason logged (`flydsl_sdpa declined the graph [bias]`: packed sequences do not support an additive bias; `TestFlydslSdpaCdnaPackedBiasDeclineLog`); the uids by `hasAliasedOutputUid`, shared with the RDNA engines (`TestFlydslSdpaCdnaOutputUids`). K and V may share a uid. |
 
 ### 7.3 What comes next, and the rule it follows
 
@@ -1654,7 +1713,7 @@ against the coverage it buys. In order:
 | ~~fp32 I/O~~ | Done on the generic prefill objects (modification 35, §7.11): exact f32 MFMA on every arch, the 64, 128 and 256 buckets (and the exact 256 on gfx942 and gfx90a), with dropout, a bias (the strided builds) and both, and a zero or negative scale on the zero bias: every case AOTriton's fp32 forward suite runs on CDNA. A sink and split decode in f32 follow when a model needs them. |
 | Paged KV | The generic kernel takes a block table, passed unused today. |
 | ~~Additive bias~~ | Done: the dual-wave kernel's at `head_dim` 64 and 128 on gfx950 (modification 8), and the generic kernel's (modification 12) at 64, 128 and 256 on gfx90a, gfx942 and gfx950; a bias that masks whole tiles or rows gives what PyTorch gives (modification 28); on the bucket objects, so at every multiple of 8 up to 256; and an f32 bias, one broadcast along the keys and rows off the 16-byte vectors on strided bucket objects at 64, 128 and 256 that read it one key at a time (modification 31). |
-| ~~Attention sinks~~ | Done on the generic kernel at head dims 64 and 128 (modification 19), a baked axis like the bias: a per-query-head FLOAT logit (modification 36, `sink_on` at runtime; the objects also read 16-bit ones, modification 41, not passed yet), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, in the softmax's denominator and the LSE, taken against the max over the scores and the sink (modification 29); with a bias the vectorized objects read, on the sink tiers' bias builds, and with one only the strided objects read, on their strided builds. The GPU tests check every sink case against their own reference and hipDNN's CPU reference. |
+| ~~Attention sinks~~ | Done on the generic kernel at head dims 64 and 128 (modification 19), a baked axis like the bias: a per-query-head logit, FLOAT or 16-bit in the query's dtype (modifications 36 and 41, `sink_on` 2 or 1 at runtime; the other 16-bit dtype is not passed), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, in the softmax's denominator and the LSE, taken against the max over the scores and the sink (modification 29); with a bias the vectorized objects read, on the sink tiers' bias builds, and with one only the strided objects read, on their strided builds. The GPU tests check every sink case against their own reference and hipDNN's CPU reference. |
 | ~~Other head dims~~ | Done for every multiple of 8 up to 256, as on RDNA (modification 17): bucket objects at 64, 128 and 256 (and on gfx90a also 96, 160, 192 and 224, modification 26) whose Q, K and V follow the graph's head dim, the K and V loads bounded in 8-column halves. |
 | ~~Decode: KV split and GQA packing~~ | Done on the generic kernel (modifications 14, 15): one workgroup per (batch, row tile, KV head) with the group's query heads as rows, the keys split over the grid's y by a count the engine picks from the shape and the device's compute units, and a merge kernel in the same object. Without a bias. |
 | ~~V head dim ≠ Q/K (MLA prefill)~~ | Done on the generic kernel (modification 13): V's own strides, a baked `head_dim_v`, and a runtime Q/K width masked to zero past it within a 256 bucket. Absorbed MLA (576/512, one KV head) and 512/512 ship on gfx950 (modification 16: O split by columns, Q streamed). gfx942 takes them with K staged in 256-column chunks, three passes per KV tile (modification 18). |
@@ -1672,7 +1731,7 @@ above (§7.6), and repeated as features land.
 | The objects are what the pinned toolchain produces | [REGEN.md](REGEN.md) §2 |
 | Each object has its family's argument layout, workgroup size and arch, fits the arch's LDS, and spills no registers but where a class's spill is explicitly allowed and recorded (`vgpr_spills`) | `_sdpa_cdna_build.py` (all three generators), before the object is written |
 | The vendored kernels match FlyDSL but for their recorded modifications | `tools/diff_upstream.py` ([REGEN.md](REGEN.md) §5) |
-| Each engine's shard ships no two objects of one build, one top-ranked serve-all object per graph class, and each object with its family's signature | `TestFlydslSdpaCdnaPacks`, `TestFlydslSdpaCdnaDualwavePacks`, `TestFlydslSdpaCdnaDecodePacks`, and the shard census that runs them |
+| Each engine's shard ships no two objects of one build, one top-ranked serve-all object per graph class, and each object with its family's signature | `TestFlydslSdpaCdnaPacks`, `TestFlydslSdpaCdnaDualwavePacks`, `TestFlydslSdpaCdnaDecodePacks`, the knob-tuple suites of §7.1, and the shard census that runs them |
 | A generic-kernel companion outranks its class's default exactly where its rule prefers it | `TestFlydslSdpaCdnaKernelMatch` |
 | The accept/decline rules above, the causal and scale bindings, and candidate selection, including `kv_align`, the 512 bucket, the pair buckets and the column slices a launch runs | `TestFlydslSdpaCdnaGraphAccepts`, `TestFlydslSdpaCdnaGraphDeclines`, `TestFlydslSdpaCdnaBinding`, `TestFlydslSdpaCdnaKernelMatch` |
 | Each arch's shard ships the 512 bucket and the four pair buckets per dtype and causal flag, plain, the pair buckets narrower first | `TestFlydslSdpaCdnaPacks.ShipsTheWideAndPairBuckets` |
@@ -2173,7 +2232,7 @@ Compact THD is served on the generic prefill objects, which read the row-offset 
 objects serve (§5.9, `servablePackedVarlen`): 0 new objects. Q and O are ragged through one INT32
 `[B + 1, 1, 1, 1]` device table, and K and V through one (the same one or another). Each table holds
 cumulative token counts from 0. Each multiplier is the tensor's own sequence stride, so the offsets
-count tokens. The layout is token-major.
+count tokens. The layout is token-major or head-major (`sequenceStride >= headDim`).
 
 | | Generic prefill | Split decode | Dual-wave (gfx950) |
 |---|---|---|---|
@@ -2184,11 +2243,12 @@ count tokens. The layout is token-major.
   count, clamped in the kernel to `[0, S]`. Nothing is read or written past the sequence's last
   token, because the next sequence's tokens begin there. A bottom-right diagonal sits at each
   sequence's own `Skv_b − Sq_b`, as under padding.
-- **The LSE** must be packed through Q's own table, `[T, H]` in any stride. A dense LSE would need
-  each sequence's batch base, which a packed launch does not index, so it declines. So does a
-  ragged LSE beside dense operands.
+- **The LSE** must be packed through Q's own table, `[T, H]` or head-major `(H, T)` (a positive
+  sequence stride, the heads' runs not overlapping), in any stride. A separate table for the LSE
+  declines. A dense LSE would need each sequence's batch base, which a packed launch does not
+  index, so it declines. So does a ragged LSE beside dense operands.
 - **Declined, as on the aiw objects:** an operand left dense beside ragged ones; Q and O, or K and
-  V, through different tables; offsets that do not count tokens; head-major packing; INT64,
+  V, through different tables; offsets that do not count tokens; `sequenceStride < headDim`; INT64,
   virtual, by-value or misaligned tables; `seq_len_q` alone, or `padding_mask` alone, with
   packing; packing with a bias. Packing with dropout is served on the generic prefill dropout
   objects (§7.9).
@@ -2296,31 +2356,65 @@ changed.
   head dim zeroed, so the padding adds exactly 0 to every score and nothing past a row reaches
   one. The engine's object runs on the copies; O's first Dv columns are copied back. The copy is
   the `sdpa_head_pad` op's object (`kernels_src/kernels/head_pad/`, one per target), launched
-  by the natives on the attention launch's stream, three times before it and once after; it
-  moves 16-bit units, so f32 is two per element. Packed operands are copied through their own
-  token tables, as the attention kernels read them: each sequence from its table entry, for its
-  per-batch length when the graph gives one (`seq_len_q` for Q and O, `seq_len_kv` for K and V,
-  so origins in any order and with gaps, §5.9), else for the table's difference. Only a
-  sequence's own tokens are read or written; a tensor bound as both a query-side and a key-side
-  operand with different lengths declines.
+  by the natives on the attention launch's stream, three times before it (Q, K, V) and once or twice after (O,
+  and a rebased Q's LSE); it
+  moves 16-bit units, so f32 is two per element. The head-pad objects are built with ROCm 10.2.0,
+  as the backward objects are; the unedited kernel rebuilt there differs from the 7.13.0 objects it
+  replaced only in the ELF `.comment` section.
+- **Packed origins.** A packed operand is copied from its own token table, as the attention
+  kernels read it: each sequence from its table entry, for its per-batch length when the graph
+  gives one (`seq_len_q` for Q and O, `seq_len_kv` for K and V), else for the table's difference.
+  Origins in any order and with gaps, past the token count included, are served by rebasing:
+  the copy-in packs the sequences densely, sequence `b` at token `b * S`, and writes the compact
+  table `[0, S, ..., B * S]` to the workspace, and the engine's graph reads that table in place of
+  the graph's. Only the sides whose lengths the graph gives are rebased (K and V with
+  `seq_len_kv` alone; Q, O and the LSE too with `seq_len_q`); a side with no length keeps its
+  table, sizes its workspace for `B * S` tokens, and copies for the table's difference, so the
+  caller must keep `ragged_offset[b] + len[b] <= B * S` (in tokens) for every batch `b`
+  (out-of-range origins are undefined behavior). When Q is rebased, the engine writes the LSE to
+  token-major scratch, ragged through Q's compact table, and a copy writes it back through the
+  graph's own Q table. Only a sequence's own tokens are read or written; a tensor bound as both
+  a query-side and a key-side operand with different lengths declines. A packed graph whose
+  Q/K/V/O strides fail the engines' `sequenceStride >= headDim` rule is declined at a head dim
+  off 8, as it is at multiples of 8, because the length binding is read from the graph's own
+  operands; head-major packed Q/K/V/O with `sequenceStride >= headDim` and a head-major `(H, T)`
+  LSE are copied as token-major ones are.
+  Tested: `TestFlydslSdpaHeadPad.RebasesExactlyTheSidesWhoseLengthsTheGraphGives`,
+  `GivesQAndKSharingATableTablesOfTheirOwnWhenTheirSequencesDiffer`,
+  `TheRebasedFormTwoGraphStillMatchesTheEngines` (LSE at 1, 2 and 4 heads),
+  `FormTwoWithOriginsPastTheTokenCountLaunchesInsideItsWorkspace`,
+  `FormThreeWithKeyOriginsPastTheTokenCountLaunchesInsideItsWorkspace`,
+  `ServesAHeadMajorPackedGraph`; on CDNA devices
+  `TestGpuFlydslSdpaCdnaDispatch.PacksGappedOriginsPastTheTokenCountAtAHeadDimOffEight`,
+  `PacksGappedOriginsPastTheTokenCountWithLengthsOnBothSides`,
+  `PacksGappedKeyOriginsPastTheTokenCountAtAHeadDimOffEight`,
+  `PacksGappedOriginsInF32AtAHeadDimFourModEight` and
+  `PacksGappedOriginsWithTwoAndFourHeadsAndTheLse`.
 - **Matching.** The engine's graph match, kernel match, score, workspace and prepare see a padded
   graph: Q/K/V/O at the padded width, in the padded layout, declaring 16-byte alignment, a packed
   operand's multiplier its new sequence stride; every other field is the graph's own. The scale
   is the graph's (a value, a tensor or cuDNN's default of 1), never recomputed from a width. The
-  bias, sink, lengths, dropout bits, RNG dump and LSE do not depend on the head dim, so they are
-  served as at the padded width. So every feature the padded width has on a family is served at
+  bias, sink, lengths, dropout bits and RNG dump do not depend on the head dim, so they are
+  served as at the padded width; the LSE does too, held as a scratch tensor where Q is rebased and
+  the LSE is copyable (otherwise the engines decline the graph). So every feature the padded width has on a family is served at
   the odd width, and CDNA's pitch rule (§7.2) holds for the copies, not the graph's operands.
-  The operands must be copyable: device tensors, head-dim stride 1, other strides positive, O's
-  elements distinct, a packed operand's offsets counting tokens. A shard without the copy's
-  object serves no such graph.
-- **Workspace.** The four copies, each 256-byte aligned, then the engine's own workspace, last,
-  where it is alone (its zero bias stays at the end).
+  The operands must be copyable: device tensors, head-dim stride 1, other strides positive (a
+  packed operand's batch stride is never read), O's elements distinct, a packed operand's offsets
+  counting tokens, at most 65535 batches and 65535 heads, each its own axis of the copy's
+  grid (`(x, heads, batch)`; gfx1201 does not launch rows past 65535, so a larger graph is
+  declined with the reason logged), and match-time bounds on each `(batch, head)` plane's
+  copy threads (`<= INT32_LIMIT`) and workspace element count (`<= INT64_MAX / (2 * units)`).
+  A shard without the copy's object serves no such graph.
+- **Workspace.** The four copies, each 256-byte aligned, then the LSE scratch and the compact
+  tables where a side is rebased, then the engine's own workspace, last, where it is alone (its
+  zero bias stays at the end) (`TestFlydslSdpaHeadPad.LaysOutTheWorkspaceWithTheLseScratchAndTheCompactTables`).
 - **Unchanged for every other graph.** With both head dims multiples of 8 the wrappers call the
   engine's own functions with the graph's own context, and its handler's workspace, prepared
   dispatch and launch are the engine's (`TestFlydslSdpaHeadPad.AGraphOnMultiplesOfEightReachesTheEngineUntouched`).
 - **Not padded:** the decode, dual-wave and RDNA decode engines decline these graphs; the prefill
   objects serve every query length.
-- **Cost:** the four copies (the padded width's bytes of Q, K, V and O moved twice) and their
+- **Cost:** the four operand copies (the padded width's bytes of Q, K, V and O moved twice), the
+  LSE copy-out where Q is rebased, and their
   launches, against the same graph at the next multiple of 8 on the same GPU (the fastest object
   each, bf16, with and without a causal mask, D 7, 23, 53, 113 and 241 against 8, 24, 56, 120 and
   256). At B1 H16/4 S2048 the odd width takes 1.05-1.17x the time on gfx1100, 1.06-1.38x on
@@ -2360,7 +2454,7 @@ belongs to one engine (tile routing, bias staging, workspace bounds) is that eng
 | Engine | Launches | Ops (rows) |
 |---|---|---|
 | `hipkernel:flydsl_sdpa_bwd_merged` | one: dK, dV, dQ and, on a bias graph, dBias in one grid, with no prep kernel | `sdpa_bwd_merged` (325) |
-| `hipkernel:flydsl_sdpa_bwd_split` | three, in order, one per slot: prep (Delta and the statistics), dK/dV, dQ (and dBias) | `sdpa_bwd_prep` (86), `sdpa_bwd_dkdv` (1,329), `sdpa_bwd_dq` (962); `sdpa_bwd_split` carries the descriptors only |
+| `hipkernel:flydsl_sdpa_bwd_split` | three, in order, one per slot: prep (Delta and the statistics), dK/dV, dQ (and dBias) | `sdpa_bwd_prep` (86), `sdpa_bwd_dkdv` (1,329), `sdpa_bwd_dq` (955); `sdpa_bwd_split` carries the descriptors only |
 
 Backward rows exist for gfx950, gfx942, gfx90a, gfx11-generic and gfx12-generic (the merged engine on gfx950 only). The table's split columns cover gfx950 and gfx11-generic; gfx12-generic's envelope is in 9.4; on gfx942 and gfx90a the split engine serves head dims up to 512, as on gfx950. What the engines serve, in one place (rule IDs and decline causes are in 9.1 and 9.2). In the last column, AOTriton's entry is `yes` where its backward test suite parametrizes the feature and `untested` where it does not; `?` marks a cell this document does not establish.
 
@@ -2370,7 +2464,7 @@ Backward rows exist for gfx950, gfx942, gfx90a, gfx11-generic and gfx12-generic 
 | f32 | yes | yes | no (DT-2) | yes / no / yes |
 | Head dims, Dqk = Dv | up to 512 | up to 256 | 64 to 256 in steps of 32 (no f16 160), or both up to 32 | up to 512 / up to 256 on SM9x / up to 512 |
 | Dqk != Dv | yes (DT-5) | yes, up to 256 | only both up to 32 | yes / ? / yes |
-| Head dim not a multiple of 8 (4 for f32) | padded pitch only (DT-8, LY-3) | padded pitch only | padded pitch, up to 32 | yes, at any pitch / no / padded pitch only |
+| Head dim not a multiple of 8 (4 for f32) | padded pitch only (DT-8, LY-3); 16-bit outputs element-exact | padded pitch only | padded pitch, up to 32; 16-bit outputs element-exact | yes, at any pitch / no / padded pitch only |
 | GQA, any group size | yes | yes | yes | yes / yes / yes |
 | `Hk != Hv` (no bias, not f32, not ragged) | head dims 64, 128 | head dims 1 to 128 | no | yes / ? / untested |
 | Causal, top-left or bottom-right; window (not a `left_bound` of 0, MW-9; not with bottom-right alignment under `padding_mask`, MW-13) | yes | yes | yes | yes / yes (not `Sq > Skv` with bottom-right or a window and no `padding_mask`) / causal and a top-left window |
@@ -2387,22 +2481,24 @@ Backward rows exist for gfx950, gfx942, gfx90a, gfx11-generic and gfx12-generic 
 | Dropout mask tensor (DR-7) | no | no | no | no / yes / untested |
 | `padding_mask` with both `seq_len` tensors; ragged offsets | yes | yes | yes | yes / yes / yes |
 | `seq_len` tensors without `padding_mask`; `seq_len_kv` alone over ragged Q (PV-2) | no | no | no | yes / no / untested |
-| Attention sink, dSink | no: the backward node has no sink input | no | no | sink at head dims 64, 128 / ? / untested |
+| Attention sink without dSink (SK-0) | yes, f16, bf16 or f32 | yes, f16, bf16 or f32 | yes, f16 or bf16: the merged kernel reads the caller's sink-inclusive LSE, which already holds the sink | sink at head dims 64, 128 / ? / untested |
+| dSink with its sink (SK-0, SK-5) | yes, f16 or bf16, gfx950 sink twin | no | no (SK-0) | ? / ? / untested |
 
-Neither engine's plans can be serialized: the merged engine's dispatch handler does not
-implement plan saving, and the split engine is slotted (RFC 0021). A
+Plans of both engines can be saved and loaded (RFC 0009), a gfx950 split plan of a dSink graph
+included: its prep stage saves the sink twin as `prep` and the dSink reduce kernel as
+`dsink_reduce`, under a contract of its own that also holds the sink and dSink tensor uids. A
 broadcast dBias is summed by the dBias reduce kernel, launched as the `dbias_reduce` entry of
 the row's `sources` (RFC 0017 §15.1). On gfx950 (and for the fp32 combined bias rows of gfx942 and gfx90a) that entry names the row's own object and the
 reduce symbol, a second kernel of the same code object; on gfx11-generic (and for the 16-bit rows of gfx942 and gfx90a) it names a standalone object
 (the generator op `sdpa_bwd_dbias_reduce` builds 3 standalone pins, the
-fp32 family has its own); the dSink reduce is the generator op `sdpa_bwd_dsink_reduce` (2
-pins). Neither ships content: the reduce kernels ride inside the objects that launch them. The 16-bit families cover bf16 and f16;
-fp32 is a native f32 MFMA family. The 32 gfx950 prep objects with a sink are for sink support in a future addition; the matcher does not select them today. A graph none of the shipped rows can compute is
+fp32 family has its own). The dSink reduce is the generator op `sdpa_bwd_dsink_reduce` (2
+pins, bf16 and f16); it ships as a companion of the prep op and is the second launch of the prep sink pack. The 16-bit families cover bf16 and f16;
+fp32 is a native f32 MFMA family. A graph none of the shipped rows can compute is
 declined with a named cause (data type, operand layout, mask, workspace overflow), so
 another engine gets the plan where one exists (on gfx11 the split engine is the only SDPA
 backward engine). The kernels and how the shipped objects are pinned are in
 [`kernels_src/kernels/attention_bwd_cdna/`](kernels_src/kernels/attention_bwd_cdna/README.md);
-the split ops also carry a 509-object-file set on each of gfx11-generic, gfx942 and gfx90a (prep 33, dK/dV 238, dQ 230 and 8 companions of the dQ op: 3 standalone dBias reduce objects and 5 tail-zero objects); the gfx11-generic set is built from [`kernels_src/kernels/attention_bwd_rdna/`](kernels_src/kernels/attention_bwd_rdna/README.md). gfx12-generic ships the split set of 666 rows and the same 8 companions (§9.4).
+the split ops also carry a 509-object-file set on each of gfx942 and gfx90a (prep 33, dK/dV 238, dQ 230 and 8 companions of the dQ op: 3 standalone dBias reduce objects and 5 tail-zero objects); gfx11-generic carries a 533-object-file set (prep 33, dK/dV 250, dQ 242 and the same 8 companions), built from [`kernels_src/kernels/attention_bwd_rdna/`](kernels_src/kernels/attention_bwd_rdna/README.md). gfx12-generic ships the split set of 666 rows and the same 8 companions (§9.4).
 
 **Regeneration needs only this tree.** The backward objects regenerate from the tree and the pulled content alone
 ([REGEN.md](REGEN.md) §2-§3): each pin is a row of `tests/data/sdpa_bwd_reference.csv` (gfx11-generic: `sdpa_bwd_gfx11_reference.csv`; gfx12-generic: `sdpa_bwd_gfx12_reference.csv`),
@@ -2420,15 +2516,19 @@ the decline cause in brackets is the one a refused graph reports.
 | Feature | Accepted | Declined |
 |---|---|---|
 | Data type | f16 or bf16 on every tensor (DT-1); f32 on the split engine only (DT-2) | FP8 and mixed types, and f32 on the merged engine (DT-2, DT-3) [data_type] |
-| Heads | unequal Dqk and Dv (DT-5); any GQA group size (DT-6); head dims that are not a multiple of 8 (4 for f32) when the smallest stride is at least the rounded-up dim (DT-8); on the split engine, V with a head count of its own, `Hk != Hv` (SH-1, see 9.2) | max(Dqk, Dv) above 512 (DT-4) [head_size]; a query head count that is not a multiple of the key or value heads (DT-6, SH-1) [gqa]; `Hk != Hv` on the merged engine, or with a bias, fp32 data or a ragged tensor (SH-1) [shape] |
-| Layout | packed Q/K/V views and shared dQ/dK/dV buffers (LY-4) | alignment below 16 bytes (LY-1) [operand]; overlapping outputs (LY-5), strides that are not multiples of 8 elements (LY-3), a per-head slab of any data tensor, bias, dBias or the stats beyond 32-bit byte offsets (DT-9: the rows the kernels address past the sequence count: `Sq` rounded up to 64 plus 192 on the query axis, the larger of 256 and `Skv` rounded up to 128 on the key axis) [layout] |
+| Heads | unequal Dqk and Dv (DT-5); any GQA group size (DT-6); head dims that are not a multiple of 8 (4 for f32) when the smallest stride is at least the rounded-up dim (DT-8), the fp32 slab bound being `ceil4(D)` on every arch; on the split engine, V with a head count of its own, `Hk != Hv` (SH-1, see 9.2) | max(Dqk, Dv) above 512 (DT-4) [head_size]; a query head count that is not a multiple of the key or value heads (DT-6, SH-1) [gqa]; `Hk != Hv` on the merged engine, or with a bias, fp32 data or a ragged tensor (SH-1) [shape] |
+| Layout | packed Q/K/V views and shared dQ/dK/dV buffers (LY-4) | alignment below 16 bytes (LY-1) [operand]; overlapping outputs (LY-5), strides that are not multiples of 8 elements (4 for f32) on any operand, outputs included (LY-3; the inputs need the pitch for their 16-byte loads, and 16-bit gfx950 dQ/dK/dV stores touch no byte in the pitch gap or past the last element), a per-head slab of any data tensor reaching 2^32 bytes (unsigned 32-bit byte offsets), or of bias, dBias or the stats reaching 2^31 bytes (DT-9: the rows the kernels address past the sequence count: `Sq` rounded up to 64 plus 192 on the query axis, the larger of 256 and `Skv` rounded up to 128 on the key axis, and the key-axis store-suppression sentinel `Skv * stride_seq * element_bytes` reaching 2^32 bytes) [layout] |
 | Mask | causal flags (MW-2); windows in cuDNN's convention (MW-5 to MW-8); top-left and bottom-right alignment (MW-4) | both deprecated causal flags (MW-1); a bound below -1 (MW-3); any `left_bound` of 0 (MW-9) [mask]; a window with bottom-right alignment under `padding_mask` (MW-13); ALiBi (MW-12) [alibi_mask] |
-| Padding and ragged | `padding_mask` with both `seq_len` tensors (PV-1; rows past the lengths are zeroed, see 9.3); ragged offsets on Q, K, V, O, dO, dQ, dK, dV and stats, each with an INT32 `[B + 1, 1, 1, 1]` device offset tensor and its multiplier, with `padding_mask` and both `seq_len` tensors (PV-3, SS-4, SS-5; gap rows are neither iterated nor written, see 9.3) | the flag without the tensors or the reverse (PV-2); ragged offsets without `padding_mask` (PV-3); ragged offsets on the bias or dBias (PV-8) [varlen] |
+| Padding and ragged | `padding_mask` with both `seq_len` tensors (PV-1; rows past the lengths are zeroed, see 9.3); ragged offsets on Q, K, V, O, dO, dQ, dK, dV and stats, each with an INT32 `[B + 1, 1, 1, 1]` device offset tensor and a `ragged_offset_multiplier` of at least 1 (1 and 3 included), with `padding_mask` and both `seq_len` tensors (PV-3, SS-4, SS-5; gap rows are neither iterated nor written, see 9.3). Precondition: batch b of a ragged tensor starts at `offset[b] * ragged_offset_multiplier` elements; the caller must provide aligned sequence starts, so that start keeps the tensor's declared alignment (16 bytes by default). The offset values are device data, so neither graph build nor execute validates them; a violation is undefined: wrong results without an error, or a fault (cuDNN's requirement too, in `cudnn-frontend` develop, `docs/operations/Attention.md`, after v1.33.0: "the caller must still provide aligned sequence starts through the ragged offsets") | a `ragged_offset_multiplier` below 1, or other than 1 on a tensor with no offset tensor (PV-3) [varlen]; a ragged data tensor (Q, K, V, O, dO, dQ, dK, dV; stats exempt) whose sequence-axis stride is not a positive multiple of the vector width, 8 for 16-bit and 4 for f32, whatever the sequence extent, a one-row sequence included (PV-3) [layout]; the flag without the tensors or the reverse (PV-2); ragged offsets without `padding_mask` (PV-3); ragged offsets on the bias or dBias (PV-8) [varlen] |
 | Bias | bias of rank 1 to 4 (BI-1); a bias broadcast over batch or head with dBias (BI-3); a bias in Q's dtype, and on the split engine an f32 bias beside f16 or bf16 Q/K/V with an f32 dBias (BI-2); a bias row pitch that is not a multiple of 16 bytes (split engine, 9.2) | dBias without a bias (BI-6) or with a row-broadcast bias (BI-4) [dbias]; a dBias stride that is not a multiple of 16 bytes (BI-9) [layout]; bias with a causal or window mask (MW-10) [mask]; bias with `padding_mask` (PV-10) [varlen]; on the merged engine, an f32 bias [attn_mask] and a bias layout outside the LDS staging contract, which includes an unaligned pitch (BI-8) [bias] |
 | Dropout | probability in [0, 1) with an INT64 seed and offset on the device or an INT32 or INT64 one pass-by-value, an INT32 one sign-extended to 64 bits (DR-1 to DR-6); probability 0 is no dropout, both engines serve it with the plain rows and the CPU and GPU references compute it as no dropout, and a seed or offset it names is gated as above and not read (DR-9); padded and packed (ragged) graphs, where the mask follows SEM-015's counter layout (GQA-packed dK/dV objects are dense only); with a bottom-right causal mask (MW-11) | probability outside [0, 1) (DR-2); a device INT32 seed or offset, which the kernels would read 8 bytes of, as the forward engine declines it (DR-4); a dropout mask, scale or inverse-scale tensor (DR-7) [dropout] |
 | Stats | the f32 `[B, H, Sq, 1]` stats tensor through its actual strides; padded dense strides are served (SS-1), which AOTriton's dense stats are not; ragged stats packed (H, T) or (T, H) with its own offset when Q is ragged (SS-4, SS-5) | alignment below 16 bytes (SS-3), stricter than the forward's f32 check, so a graph the forward serves with a 4 or 8 byte stats alignment declines [operand]; a negative stride or overlapping elements, or a head's rows beyond 32-bit byte offsets (SS-1) [layout]; ragged stats beside a dense Q or the reverse (SS-4) [varlen]; ragged strides that are neither packed form (SS-5) [layout] |
 | Scale | `attn_scale_value` or a pass-by-value scale tensor, zero and negative included (SC-1, SC-4) | a device scale tensor (SC-2); both forms (SC-3); a non-finite value or one above 2^20 (SC-5) [scale] |
-| Launch grid | x under 2^31 workgroups and under 2^32 work-items (workgroups times workgroup size); y and z at most 65535 | an x extent past either bound; a y or z extent past 65535 |
+| Sink and dSink | on either engine: a sink in the I/O dtype (f16 or bf16 with a dSink), rank 1 `[Hq]` or rank 4 `[1, Hq, 1, 1]`, a device operand with unit head stride and 16-byte alignment (SK-1, SK-2). A sink alone, of any dtype the frontend allows (FLOAT, or the I/O dtype), on an f32 graph too, needs no kernel: the caller's LSE already holds it (dQ, dK and dV depend on the sink only through that LSE), so the merged kernel, which reads the caller's LSE and recomputes Delta from O and dO, and the split engine's plain prep rows serve the graph unchanged, the sink tensor never read. With a dSink of the sink's shape and dtype (SK-3), on the split engine only, the prep sink twin and the `dsink_reduce` kernel run, a second launch of the prep sink pack | a dSink on the merged engine (SK-0); a sink of neither FLOAT nor the I/O dtype, a FLOAT sink or any sink on an f32 graph with a dSink (SK-1); a sink or dSink that is virtual, pass-by-value, ragged, of another shape, strided or under-aligned (SK-2); a dSink of another dtype or dims than the sink (SK-3); a dSink without a sink (SK-4); a dSink with `head_dim_v` in (192, 224], where the twin has no row (SK-5) [sink] |
+| rng_dump | none | a `rng_dump` tensor on either engine (RN-1): the kernels regenerate the Philox mask and write no dump [rng_dump] |
+| Deterministic algorithm | `is_deterministic_algorithm` true or false on either engine (DE-1): every output has one writer and `dsink_reduce` sums in a fixed order, so the kernels are bitwise run-to-run | none |
+| `max_total_seq_len_q` and `_kv` | accepted and ignored on either engine (MT-1): the packed buffers' token span, which the kernels do not need | none |
+| Launch grid | x under 2^31 workgroups and under 2^32 work-items (workgroups times workgroup size, with batch folded onto x on the merged engine); y at most 65535 (including dBias reduce-planes and tail-zero planes); z (batch on the split engine) at most 65536 | an x extent past either bound; y above 65535 (including dBias reduce-planes and tail-zero planes); z above 65536 on the split engine |
 
 Six accepted forms are ones cuDNN's backward node rejects: dropout with a bottom-right
 causal mask (MW-11); bottom-right causal alignment or a window with `Sq > Skv` and no
@@ -2443,7 +2543,7 @@ device scale tensor (SC-2) and a window with bottom-right alignment under `paddi
 that decline is no gap. No other hipDNN engine serves SDPA backward on gfx950, gfx11 or gfx12
 (asm_sdpa's backward builder is gfx942 only).
 
-The engines differ on those head dims. The gfx950 split engine serves every head dim up to 512 (a dim that is not a multiple of 8 only with a padded pitch, LY-3, DT-8). The merged engine serves Dqk = Dv at 64 to 256 in steps of 32, or both dims up to 32, and nothing above 256. The gfx11 split engine serves up to 256; the gfx12 split engine serves up to 512 (§9.4).
+The engines differ on those head dims. The gfx950 split engine serves every head dim up to 512 (a dim that is not a multiple of 8 (4 for f32) only with a padded pitch, LY-3, DT-8). The merged engine serves Dqk = Dv at 64 to 256 in steps of 32, or both dims up to 32, and nothing above 256. The gfx11 split engine serves up to 256; at head dims 1 to 16 (Dqk and Dv each within 16) in 16-bit its small-Sq rows (`block_m=16` dQ, `block_q=16` dK/dV) are selected for `Sq <= 128`, where they run a backward graph faster than the policy-tile rows (time relative to the policy-tile rows, gfx1101 at 16 CUs: 0.16x up to Sq 16, 0.80x at 128, 1.09x at 256). The gfx12 split engine serves up to 512 (§9.4).
 
 Dropout follows hipDNN's SDPA dropout contract, not cuDNN's random stream: the kernel
 regenerates the mask with Philox from seed and offset, and the gradient is correct only when
@@ -2476,6 +2576,8 @@ A graph the forward engines serve can still decline in the backward, deliberatel
 
 On gfx12-generic the forward runs and the split backward engine serves the graphs within the envelope of §9.4.
 
+The gfx950 16-bit element-exact tail stores (`store_o_chunk_exact` and `store_run_exact` in `fmha_dualwave_gfx950.py`, emitted inline as MLIR) have no host model; the device Tail suite (`TestFlydslSdpaBwdTail.cpp`) verifies them.
+
 **Rows and head dims.** The new rows are exact tiles on gfx950 and padded `g1` tiles on
 gfx11-generic, for f16 and bf16, with and without baked dropout.
 
@@ -2486,7 +2588,7 @@ gfx11-generic, for f16 and bf16, with and without baked dropout.
 
 New table rows: gfx950 79 (dQ 16-bit direct 7, dQ f32 bias 16, dK/dV f32 bias 8, dK-only 16, dV-only 16, dQ V-head 16),
 gfx11-generic 72 (the same without the 16-bit direct rows), and one V-head tail-zero object per arch
-(`tailzero_hv`; its f16 and bf16 entries name the same bytes). The gfx950 tables hold 2,702 rows and ship 2,707 object files (5 tail-zero companions); the gfx11-generic tables hold 501 rows and ship 509 (8 companions).
+(`tailzero_hv`; its f16 and bf16 entries name the same bytes). The gfx950 tables hold 2,695 rows and ship 2,700 object files (5 tail-zero companions); the gfx11-generic tables hold 525 rows and ship 533 (8 companions).
 
 A graph at other head dims is declined by the ingestor, with a coverage line in the engine's log. Head dims
 outside the rows above, with an f32 bias or `Hk != Hv`, are graphs the forward serves and the backward does not
@@ -2509,8 +2611,8 @@ split engine's id sorts first. Merged admits a subset of split's graphs, so it r
 (workspace or tail-zero proof) and otherwise only when selected explicitly. The order rests on the id hash; renaming an
 engine reopens it.
 
-**Known costs.** The new rows are inside the nondeterminism policy (REGEN.md): seven gfx950 rows (V-head) are `dual_object` and
-ship their pins. Residual resource cells, none with a correctness effect:
+**Known costs.** The new rows are inside the nondeterminism policy (REGEN.md): the gfx950 V-head rows in its list are `dual_object` and
+ship their pins. Some regenerated gfx950 rows have lower occupancy or more spills than before the tail-store and complexity-budget changes; the cost is accepted and has no correctness effect. Residual resource cells, none with a correctness effect:
 
 | Arch | Rows | Cost |
 |---|---|---|
@@ -2522,12 +2624,9 @@ ship their pins. Residual resource cells, none with a correctness effect:
 
 ### 9.3 Known issues
 
-- **Neither engine's plans can be serialized.** The merged engine's dispatch handler does
-  not implement plan saving (SDK default `supportsSaving()` is false), and an object computing a
-  broadcast dBias uses a second (reduce) launch. The split engine is slotted, and RFC 0021 defers saving a
-  slot program, so a save of its plan is refused.
-- **gfx11-generic is verified on device on gfx1101 (V710) only.** The support claims keyed to
-  gfx1100 have not run on a gfx1100 device. The other members it ships to (gfx1100, gfx1102,
+- **gfx11-generic is verified on device on gfx1101 (V710) and gfx1100.** On gfx1100 the
+  provider's device tests, the split engine's reference integration entry and its quick external
+  entry ran, the last two with inputs filled on the host. The other members it ships to (gfx1102,
   gfx1103, gfx1150 to gfx1153) run the same object and have no device run of their own.
 - **Padded graphs.** With `padding_mask`, a launch after the gradient launches zeroes the
   dense dQ rows at or past `seq_len_q` and the dense dK/dV rows at or past `seq_len_kv`, on
