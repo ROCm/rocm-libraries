@@ -26,6 +26,7 @@
 
 #include "rocke/arch_target.h"
 #include "rocke/error.hpp"
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_body.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_counted.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_sched.h"
@@ -72,7 +73,6 @@ static const Strs WS_BOUNDS = {"clamp", "buffer"};
 static const Ints DKV_CELL_VECS = {1, 4};
 static const Ints NARROW_VECS = {1, 2, 4};
 static const Strs ASM_CLUSTERS = {"k_step", "gemm"};
-static const int ASM_TAIL_NOP_MAX = 15;
 static const Strs STATS_LOADS = {"at_use", "step_top"};
 static const Strs LOOP_SYNCS = {"full", "lds_only", "counted"};
 static const Strs STEP_ORDERS = {"qtile_outer", "head_outer"};
@@ -272,37 +272,25 @@ const rocke_attn_bwd_arch_facts_t& arch_facts(const std::string& arch)
     std::lock_guard<std::mutex> lock(mu);
     if(built[idx])
         return cache[idx];
-    const rocke_arch_target_t* t = rocke_arch_target_from_gfx(arch.c_str());
-    if(t == NULL)
-        throw ckc::KeyError(py_repr(arch));
-    bool mfma = false;
-    for(int i = 0; i < t->mma.num_ops; ++i)
-        if(strcmp(t->mma.ops[i].family, "mma") == 0)
-            mfma = true;
-    int agprs = t->limits.agprs;
+    /* py: c = _attn_caps.attn_arch_caps(arch) -- the one capability table */
+    rocke_attn_arch_caps_t c;
+    char err[ROCKE_ERR_MSG_CAP];
+    if(!rocke_attn_arch_caps(arch.c_str(), &c, err, sizeof err))
+        throw ckc::ValueError(err);
+    bool mfma = strcmp(c.matrix_path, "mfma") == 0;
     bool wide = false;
     if(mfma)
         for(const std::string& dt : BWD_DTYPES)
-        {
-            int n = rocke_mma_catalog_enumerate(
-                &t->mma, "mma", dt.c_str(), dt.c_str(), "fp32", 16, 16, NULL, 0, NULL);
-            std::vector<const rocke_mma_op_t*> ops((size_t)(n > 0 ? n : 0));
-            if(n > 0)
-                rocke_mma_catalog_enumerate(
-                    &t->mma, "mma", dt.c_str(), dt.c_str(), "fp32", 16, 16, ops.data(), n, NULL);
-            for(const rocke_mma_op_t* op : ops)
-                if(op->k == 32 && op->wave_size == t->wave_size)
-                    wide = true;
-        }
+            wide = wide || rocke_attn_wide_k_atom_available(c.arch, dt.c_str());
     rocke_attn_bwd_arch_facts_t f;
-    f.arch = t->gfx;
-    f.wave_size = t->wave_size;
-    f.matrix_path = mfma ? "mfma" : "wmma";
-    f.lds_capacity_bytes = t->lds_capacity_bytes;
-    f.arch_vgprs = t->limits.vgprs - agprs;
-    f.agprs = agprs;
-    f.has_tr_read = t->memory.has_ds_read_tr;
-    f.has_lds_dma = t->memory.has_async_lds;
+    f.arch = c.arch;
+    f.wave_size = c.wave_size;
+    f.matrix_path = c.matrix_path;
+    f.lds_capacity_bytes = c.lds_capacity_bytes;
+    f.arch_vgprs = c.arch_vgprs;
+    f.agprs = c.agprs;
+    f.has_tr_read = rocke_attn_caps_has_tr_read_b64(&c);
+    f.has_lds_dma = c.n_lds_dma_dwords > 0;
     f.wide_k_atom = wide;
     cache[idx] = f;
     built[idx] = true;
@@ -498,10 +486,10 @@ void spec_init(rocke_attn_bwd_spec_t& s)
     check_in("ws_layout", s.ws_layout, WS_LAYOUTS);
     check_in("asm_cluster", s.asm_cluster, ASM_CLUSTERS);
     int nop = s.asm_tail_nop;
-    if(nop != NONE && !(0 <= nop && nop <= ASM_TAIL_NOP_MAX))
+    if(nop != NONE && !(0 <= nop && nop <= ROCKE_ATTN_ASM_TAIL_NOP_MAX))
         throw ckc::ValueError("asm_tail_nop=" + std::to_string(nop)
-                              + " must be None or an int in [0, " + std::to_string(ASM_TAIL_NOP_MAX)
-                              + "]");
+                              + " must be None or an int in [0, "
+                              + std::to_string(ROCKE_ATTN_ASM_TAIL_NOP_MAX) + "]");
     check_in("stage_order", s.stage_order, STAGE_ORDERS);
     check_in("loop_sync", s.loop_sync, LOOP_SYNCS);
     check_in("step_order", s.step_order, STEP_ORDERS);

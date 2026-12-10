@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h" /* ROCKE_ATTN_ASM_TAIL_NOP_MAX */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 static bool live(rocke_ir_builder_t* b)
@@ -749,9 +750,10 @@ bool rocke_attn_bwd_mma_agpr_asm_steps(rocke_ir_builder_t* b,
         return false;
     }
     int nop = has_tail_nop ? tail_nop : g->caps.asm_tail_nop;
-    if(!(0 <= nop && nop <= 15))
+    if(!(0 <= nop && nop <= ROCKE_ATTN_ASM_TAIL_NOP_MAX))
     {
-        rocke_i_set_err(b, ROCKE_ERR_VALUE, "s_nop count %d outside [0, 15]", nop);
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "s_nop count %d outside [0, %d]", nop, ROCKE_ATTN_ASM_TAIL_NOP_MAX);
         return false;
     }
     if(!(0 <= lead_wait && lead_wait <= 16))

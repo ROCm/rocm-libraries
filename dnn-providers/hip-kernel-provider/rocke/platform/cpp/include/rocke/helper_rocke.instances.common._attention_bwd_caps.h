@@ -44,6 +44,7 @@
 #include <stdint.h>
 
 #include "rocke/arch_target.h" /* rocke_mma_op_t */
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h" /* lead wait states */
 #include "rocke/ir.h"
 
 #ifdef __cplusplus
@@ -150,8 +151,9 @@ rocke_status_t
 
 /* ------------------------------------------------------- asm MFMA route */
 
-/* ASM_MFMA_VALU_LEAD_WAIT_STATES. */
-#define ROCKE_ATTN_BWD_ASM_MFMA_VALU_LEAD_WAIT_STATES 2
+/* ASM_MFMA_VALU_LEAD_WAIT_STATES, re-exported from the attention capability
+ * table as Python's _attention_bwd_caps re-exports it. */
+#define ROCKE_ATTN_BWD_ASM_MFMA_VALU_LEAD_WAIT_STATES ROCKE_ATTN_ASM_MFMA_VALU_LEAD_WAIT_STATES
 
 /* AGPR_ASM_TAIL_NOP.get(atom_k): the s_nop count, or -1 for a K the mapping
  * does not hold (Python None). */

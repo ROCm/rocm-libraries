@@ -16,6 +16,7 @@
  *   attn_arch_caps(arch).max_lds_dma_dwords rocke_attn_max_lds_dma_dwords
  *     .has_tr_read_b64                      rocke_attn_caps_has_tr_read_b64
  *   attn_arch_caps(arch)                    rocke_attn_arch_caps
+ *   attn_atoms(arch, dtype)                 rocke_attn_atoms
  *   wide_k_atom_available(arch, dtype)      rocke_attn_wide_k_atom_available
  *   check_lds_bytes                         rocke_attn_check_lds_bytes
  *   check_lds_dma_width                     rocke_attn_check_lds_dma_width
@@ -27,9 +28,8 @@
  *
  * The architectural facts come from the arch catalog (rocke/arch_target.h),
  * as in Python. Each Python ValueError becomes a false return with the
- * Python message written to an optional (err, err_cap) buffer. The atom
- * enumeration (attn_atoms / select_attn_atom) is not ported: C callers query
- * the MMA catalog directly.
+ * Python message written to an optional (err, err_cap) buffer.
+ * select_attn_atom is not ported: C callers pick their K from rocke_attn_atoms.
  */
 #ifndef ROCKE_HELPER_ROCKE_HELPERS_ATTENTION_ARCH_CAPS_H
 #define ROCKE_HELPER_ROCKE_HELPERS_ATTENTION_ARCH_CAPS_H
@@ -71,6 +71,22 @@ typedef struct rocke_attn_arch_caps
 /* attn_arch_caps(arch). False (and the Python message) for an arch with no
  * attention capability row. */
 bool rocke_attn_arch_caps(const char* arch, rocke_attn_arch_caps_t* out, char* err, size_t err_cap);
+
+/* Room for every 16x16 fp32-accumulating atom of one arch and dtype. */
+#define ROCKE_ATTN_ATOMS_MAX 8
+
+/* attn_atoms(arch, dtype): the 16x16 MMA atoms with fp32 accumulation, of the
+ * arch's wave size and with an A fragment, by increasing K, written to out
+ * (ROCKE_ATTN_ATOMS_MAX room) and counted in *count. dtype is a catalog dtype
+ * name ("fp16", "bf16", ...). The ops are borrowed from the static arch
+ * catalog. False (and the Python message) for an arch with no capability row
+ * or no such atom. */
+bool rocke_attn_atoms(const char* arch,
+                      const char* dtype,
+                      const rocke_mma_op_t* out[ROCKE_ATTN_ATOMS_MAX],
+                      int* count,
+                      char* err,
+                      size_t err_cap);
 
 /* AttnArchCaps.max_lds_dma_dwords / .has_tr_read_b64. */
 int rocke_attn_caps_max_lds_dma_dwords(const rocke_attn_arch_caps_t* caps);

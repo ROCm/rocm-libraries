@@ -281,28 +281,15 @@ int elem_bytes(const char* dtype)
 
 std::vector<const rocke_mma_op_t*> atoms(const std::string& arch, const std::string& dtype)
 {
+    /* py: _gate(arch); _caps.attn_atoms(arch, _norm_dtype(dtype)) */
     const rocke_attn_bwd_caps_t& caps = arch_caps(arch);
     std::string dt = norm_dtype(dtype);
-    const char* family = strcmp(caps.matrix_path, "mfma") == 0 ? "mma" : "wmma";
-    const rocke_arch_target_t* t = rocke_arch_target_from_gfx(caps.arch);
-    rocke_mma_scale_filter_t* any_scale = NULL;
-    int n = rocke_mma_catalog_enumerate(
-        &t->mma, family, dt.c_str(), dt.c_str(), "fp32", 16, 16, NULL, 0, any_scale);
-    std::vector<const rocke_mma_op_t*> ops((size_t)(n > 0 ? n : 0));
-    if(n > 0)
-        rocke_mma_catalog_enumerate(
-            &t->mma, family, dt.c_str(), dt.c_str(), "fp32", 16, 16, ops.data(), n, any_scale);
-    std::vector<const rocke_mma_op_t*> out;
-    for(const rocke_mma_op_t* op : ops)
-        if(op->wave_size == caps.wave_size && op->srcs[0].frag_len > 0)
-            out.push_back(op);
-    /* sorted(..., key=k): stable */
-    std::stable_sort(out.begin(), out.end(), [](const rocke_mma_op_t* a, const rocke_mma_op_t* b) {
-        return a->k < b->k;
-    });
-    if(out.empty())
-        throw ckc::ValueError("no 16x16 " + dt + " MMA atom on " + arch);
-    return out;
+    const rocke_mma_op_t* found[ROCKE_ATTN_ATOMS_MAX];
+    int count = 0;
+    char err[ROCKE_ATTN_BWD_ERR_CAP];
+    if(!rocke_attn_atoms(caps.arch, dt.c_str(), found, &count, err, sizeof err))
+        throw ckc::ValueError(err);
+    return std::vector<const rocke_mma_op_t*>(found, found + count);
 }
 
 const rocke_mma_op_t* select_atom(const std::string& arch, const std::string& dtype, int k)

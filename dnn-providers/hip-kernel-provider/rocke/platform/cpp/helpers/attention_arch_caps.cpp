@@ -133,25 +133,60 @@ bool rocke_attn_caps_has_tr_read_b64(const rocke_attn_arch_caps_t* caps)
     return false;
 }
 
-bool rocke_attn_wide_k_atom_available(const char* arch, const char* dtype)
+bool rocke_attn_atoms(const char* arch,
+                      const char* dtype,
+                      const rocke_mma_op_t* out[ROCKE_ATTN_ATOMS_MAX],
+                      int* count,
+                      char* err,
+                      size_t err_cap)
 {
+    *count = 0;
     rocke_attn_arch_caps_t caps;
-    if(!rocke_attn_arch_caps(arch, &caps, NULL, 0) || !dtype)
+    if(!rocke_attn_arch_caps(arch, &caps, err, err_cap))
         return false;
     const rocke_arch_target_t* t = rocke_arch_target_from_gfx(arch);
     const char* family = strcmp(caps.matrix_path, "mfma") == 0 ? "mma" : "wmma";
-    /* Python: attn_atoms -- the 16x16 fp32-accumulating atoms of the arch's
-     * wave size with an A fragment -- then any(op.k == 32). */
     enum
     {
         k_cap = 64
     };
     const rocke_mma_op_t* ops[k_cap];
-    int n = rocke_mma_catalog_enumerate(&t->mma, family, dtype, dtype, "fp32", 16, 16, ops, k_cap);
+    int n = dtype ? rocke_mma_catalog_enumerate(
+                        &t->mma, family, dtype, dtype, "fp32", 16, 16, ops, k_cap)
+                  : 0;
     if(n > k_cap)
         n = k_cap;
     for(int i = 0; i < n; ++i)
-        if(ops[i]->k == 32 && ops[i]->wave_size == caps.wave_size && ops[i]->srcs[0].frag_len > 0)
+    {
+        const rocke_mma_op_t* op = ops[i];
+        if(op->wave_size != caps.wave_size || op->srcs[0].frag_len <= 0)
+            continue;
+        if(*count == ROCKE_ATTN_ATOMS_MAX)
+            return fail(err, err_cap, "more than %d 16x16 atoms on %s", ROCKE_ATTN_ATOMS_MAX, arch);
+        /* sorted(..., key=lambda op: op.k): stable insertion */
+        int at = *count;
+        while(at > 0 && out[at - 1]->k > op->k)
+        {
+            out[at] = out[at - 1];
+            --at;
+        }
+        out[at] = op;
+        ++*count;
+    }
+    if(*count == 0)
+        return fail(err, err_cap, "no 16x16 %s MMA atom on %s", dtype ? dtype : "None", arch);
+    return true;
+}
+
+bool rocke_attn_wide_k_atom_available(const char* arch, const char* dtype)
+{
+    /* Python: any(op.k == 32 for op in attn_atoms(arch, dtype)). */
+    const rocke_mma_op_t* atoms[ROCKE_ATTN_ATOMS_MAX];
+    int count = 0;
+    if(!rocke_attn_atoms(arch, dtype, atoms, &count, NULL, 0))
+        return false;
+    for(int i = 0; i < count; ++i)
+        if(atoms[i]->k == 32)
             return true;
     return false;
 }
