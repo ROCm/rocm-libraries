@@ -317,6 +317,8 @@ add_kernels_for_embedding(
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/batchnorm/ReductionFunctions.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/batchnorm/StaticUnroll.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/types/VectorTypes.hpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/FixedWidthTypes.hpp"
+          "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/TypeTraits.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelActivation.hpp"
           "${HKP_HIP_MLOPS_INGESTOR_DIR}/include/common/HipKernelMath.hpp"
     KEYS kernels/ResampleFwd.cpp
@@ -334,6 +336,8 @@ add_kernels_for_embedding(
          ReductionFunctions.hpp
          StaticUnroll.hpp
          VectorTypes.hpp
+         FixedWidthTypes.hpp
+         TypeTraits.hpp
          HipKernelActivation.hpp
          HipKernelMath.hpp
 )

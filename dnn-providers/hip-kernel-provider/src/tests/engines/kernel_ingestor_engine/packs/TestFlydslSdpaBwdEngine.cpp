@@ -36,6 +36,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
 
 /**
  * @file TestFlydslSdpaBwdEngine.cpp
@@ -608,25 +609,6 @@ size_t workspaceBytesOf(const SdpaBwdSpec& spec, const RowSpec& row)
         throw std::logic_error("test graph is declined by graph_match");
     }
     return dispatchHandler(MERGED).workspaceBytes(fixture.context(), *bound, makeRow(row));
-}
-
-/// @p spec padded, with the tensors named in @p names ragged (multiplier @p multiplier), each
-/// with an offset tensor of its own; a ragged Q brings ragged stats packed (H, T).
-SdpaBwdSpec
-    raggedOf(const SdpaBwdSpec& spec, const std::vector<std::string>& names, int64_t multiplier = 1)
-{
-    return spec.withEdit([names, multiplier](SdpaBwdGraph& g) {
-        addSeqLens(g);
-        for(const auto& name : names)
-        {
-            addRagged(g, name, multiplier);
-            if(name == "q")
-            {
-                addRagged(g, "stats");
-                g.tensor("stats").strides = {int64_t{1} << 20, g.batch * g.seqQ, 1, 1};
-            }
-        }
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2031,9 +2013,8 @@ KernelDefinition sourcesRow(const RowSpec& row,
                             = recordedSignature(reduceSlots()))
 {
     auto kernel = makeRow(row);
-    const auto tree = std::filesystem::temp_directory_path().string();
-    kernel.originDirectory = tree;
-    kernel.treeRoot = tree;
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     KernelSource merged;
     merged.kind = KernelSourceKind::KPACK;
     merged.library = "there-is-no-archive-here.kpack";
@@ -2344,10 +2325,10 @@ std::vector<RepeatCell> repeatLaunchCells(DataType dtype, int64_t headDim)
     return cells;
 }
 
-/// Launches the cells REPEAT_LAUNCHES times on @p engine on NaN-poisoned outputs: each launch is
-/// bit-for-bit the first, and the first is within the engine tolerance of the reference. All
-/// cells, or with @p smoke the dense multi-tile one, the dropout one and the bias with dBias one:
-/// the dense, the Philox and the dBias-reduce paths.
+/// Launches the cells REPEAT_LAUNCHES times on @p engine on poisoned outputs (the poison byte
+/// alternates per launch): each launch is bit-for-bit the first, and the first is within the
+/// engine tolerance of the reference. All cells, or with @p smoke the dense multi-tile one, the
+/// dropout one and the bias with dBias one: the dense, the Philox and the dBias-reduce paths.
 void expectRepeatLaunches(std::string_view engine, DataType dtype, int64_t headDim, bool smoke)
 {
     constexpr std::array<std::string_view, 3> SMOKE_CELLS{

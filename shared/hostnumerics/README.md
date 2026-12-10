@@ -34,6 +34,9 @@ stages.
   indices that reference validation checks.
 - [Tensor layouts](include/roc/hostnumerics/layout.hpp), which map coordinates
   to element offsets, and the Python `Layout` docstrings.
+- [Tensors](include/roc/hostnumerics/tensor.hpp), which keep a scalar type, layout
+  and shared storage together, with [C++](tests/tensor_tutorial_test.cpp)
+  and [Python](python/tests/test_tensor_api.py) tutorials.
 - [Physical layouts](include/roc/hostnumerics/reshape_permutation.hpp), described by tiling or by padding,
   reshaping, and permuting factors, with a [compiled tutorial](tests/reshape_permutation_test.cpp).
 - [AMD GPU MX scale layouts](include/roc/hostnumerics/amd_gpu_layout/mx.hpp),
