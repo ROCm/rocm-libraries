@@ -58,6 +58,9 @@ struct Problem
     std::array<bwd::Strides, COUNT> strides;
     std::array<int64_t, COUNT> uids;
     std::array<size_t, COUNT> bytes;
+    int64_t biasUid = bwd::NO_UID;
+    grouped_backward::BiasStrides biasStrides{};
+    size_t biasBytes = 0;
 };
 
 std::optional<size_t> spanBytes(int batch, int heads, int seq, int width, bwd::Strides s)
@@ -94,7 +97,7 @@ std::optional<Problem> match(const MatchContext& context)
        || p->batch > std::numeric_limits<int>::max() || p->numVHeads != p->numKvHeads
        || p->seqLenQ < 1 || p->seqLenQ > MAX_SEQUENCE || p->seqLenKv < 1
        || p->seqLenKv > MAX_SEQUENCE || p->numHeads > MAX_HEADS || p->numKvHeads < 1
-       || p->masked || p->biasUid != bwd::NO_UID || p->dbiasUid != bwd::NO_UID
+       || p->masked || p->dbiasUid != bwd::NO_UID
        || p->paddingMask || p->ragged.any() || p->dropoutP != 0
        || p->scaleSource != bwd::ScaleSource::VALUE || !std::isfinite(p->scaleValue)
        || p->scaleValue == 0.0F)
@@ -118,7 +121,7 @@ std::optional<Problem> match(const MatchContext& context)
        || a.dropout_mask_tensor_uid().has_value() || a.dropout_scale_tensor_uid().has_value()
        || a.dropout_scale_inv_tensor_uid().has_value() || a.seq_len_q_tensor_uid().has_value()
        || a.seq_len_kv_tensor_uid().has_value()
-       || a.attn_mask_tensor_uid().has_value() || a.dbias_tensor_uid().has_value())
+       || a.dbias_tensor_uid().has_value())
         return std::nullopt;
     const auto row = [](bwd::Strides s) { return RowStrides{s.seq, s.head, s.batch}; };
     const Geometry g{static_cast<int>(p->seqLenQ), static_cast<int>(p->seqLenKv),
@@ -149,6 +152,52 @@ std::optional<Problem> match(const MatchContext& context)
     std::sort(sorted.begin(), sorted.end());
     if(std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end())
         return std::nullopt;
+    if(p->biasUid != bwd::NO_UID)
+    {
+        if(a.attn_mask_tensor_uid().value_or(bwd::NO_UID) != p->biasUid
+           || std::find(problem.uids.begin(), problem.uids.end(), p->biasUid)
+                  != problem.uids.end())
+            return std::nullopt;
+        const auto* biasTensor = dense_sdpa::findTensor(context, p->biasUid);
+        if(biasTensor == nullptr || biasTensor->data_type() != fb::DataType::FLOAT
+           || biasTensor->dims() == nullptr || biasTensor->strides() == nullptr
+           || biasTensor->dims()->size() != biasTensor->strides()->size()
+           || biasTensor->dims()->size() < 1 || biasTensor->dims()->size() > 4)
+            return std::nullopt;
+        const uint32_t rank = biasTensor->dims()->size();
+        const uint32_t lead = 4 - rank;
+        std::array<int64_t, 4> bDims{};
+        std::array<int64_t, 4> bStrides{};
+        for(uint32_t axis = 0; axis < 4; ++axis)
+        {
+            bDims[axis] = axis < lead ? 1 : biasTensor->dims()->Get(axis - lead);
+            bStrides[axis] = axis < lead ? 0 : biasTensor->strides()->Get(axis - lead);
+        }
+        if((bDims[0] != g.batch && bDims[0] != 1) || (bDims[1] != g.heads && bDims[1] != 1)
+           || (bDims[2] != g.seq && bDims[2] != 1) || bDims[3] != g.cols)
+            return std::nullopt;
+        size_t biasElements = 1;
+        constexpr auto limit = static_cast<size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+        for(uint32_t axis = 0; axis < 4; ++axis)
+        {
+            if(bStrides[axis] < 0)
+                return std::nullopt;
+            size_t tail = 0;
+            if(__builtin_mul_overflow(static_cast<size_t>(bDims[axis] - 1),
+                                      static_cast<size_t>(bStrides[axis]),
+                                      &tail)
+               || __builtin_add_overflow(biasElements, tail, &biasElements)
+               || biasElements > limit / sizeof(float))
+                return std::nullopt;
+        }
+        problem.biasUid = p->biasUid;
+        problem.biasStrides = grouped_backward::BiasStrides{
+            bDims[0] > 1 ? bStrides[0] : 0,
+            bDims[1] > 1 ? bStrides[1] : 0,
+            bDims[2] > 1 ? bStrides[2] : 0,
+            bDims[3] > 1 ? bStrides[3] : 0};
+        problem.biasBytes = biasElements * sizeof(float);
+    }
     return problem;
 }
 
@@ -540,6 +589,19 @@ public:
                 badParam("invalid grouped backward operand address");
             ends[i] = start + bytes;
         }
+        const float* bias = nullptr;
+        uintptr_t biasStart = 0;
+        uintptr_t biasEnd = 0;
+        if(_problem.biasUid != bwd::NO_UID)
+        {
+            bias = static_cast<const float*>(
+                hipdnn_plugin_sdk::findDeviceBuffer(_problem.biasUid, deviceBuffers, count).ptr);
+            biasStart = reinterpret_cast<uintptr_t>(bias);
+            if(biasStart == 0 || biasStart % alignof(float) != 0
+               || biasStart > std::numeric_limits<uintptr_t>::max() - _problem.biasBytes)
+                badParam("invalid grouped backward bias address");
+            biasEnd = biasStart + _problem.biasBytes;
+        }
         const auto raw = reinterpret_cast<uintptr_t>(workspace);
         if(raw > std::numeric_limits<uintptr_t>::max() - _layout.bytes())
             badParam("invalid grouped backward workspace address");
@@ -552,6 +614,14 @@ public:
                 if((isOutput(i) || isOutput(j))
                    && address < ends[j] && reinterpret_cast<uintptr_t>(b[j]) < ends[i])
                     badParam("grouped backward gradient aliases another operand");
+        }
+        if(bias != nullptr)
+        {
+            if(raw < biasEnd && biasStart < raw + _layout.bytes())
+                badParam("grouped backward workspace aliases bias");
+            for(size_t i = DQ; i < b.size(); ++i)
+                if(biasStart < ends[i] && reinterpret_cast<uintptr_t>(b[i]) < biasEnd)
+                    badParam("grouped backward gradient aliases bias");
         }
 
         const auto stream = handle.getStream();
@@ -603,13 +673,15 @@ public:
             auto operands = b;
             for(size_t i = 0; i < b.size(); ++i)
                 operands[i] += batch * _problem.strides[i].batch;
-            enqueue(stream, blas, operands, scratch, pointers);
+            const float* batchBias
+                = bias != nullptr ? bias + batch * _problem.biasStrides.batch : nullptr;
+            enqueue(stream, blas, operands, batchBias, scratch, pointers);
         }
         bindStream.reset();
     }
 
 private:
-    void enqueue(hipStream_t stream, rocblas_handle blas, const Buffers& b,
+    void enqueue(hipStream_t stream, rocblas_handle blas, const Buffers& b, const float* bias,
                  const Scratch& scratch, float** pointers) const
     {
         auto g = _problem.g;
@@ -662,8 +734,9 @@ private:
                           "grouped QK^T");
                 checkBlas(gemm(blas, tile, 1, _layout, matrices, pointers, false, false),
                           "grouped dO V^T");
-                checkHip(grouped_backward::derivative(stream, tile, q, scratch.p, scratch.ds,
-                                                      scratch.delta, b[LSE]),
+                checkHip(grouped_backward::derivative(stream, tile, q, k, scratch.p, scratch.ds,
+                                                      scratch.delta, b[LSE], bias,
+                                                      _problem.biasStrides),
                          "compute grouped P and dS");
                 checkBlas(gemm(blas, tile, 2, _layout, matrices, pointers, q != 0, false),
                           "grouped dV");

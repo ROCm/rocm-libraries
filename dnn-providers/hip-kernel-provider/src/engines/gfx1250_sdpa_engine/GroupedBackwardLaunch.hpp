@@ -12,6 +12,11 @@ struct RowStrides
     int64_t seq, head, batch;
 };
 
+struct BiasStrides
+{
+    int64_t batch = 0, head = 0, row = 0, col = 0;
+};
+
 struct Geometry
 {
     int seq, cols, heads, kvHeads, dqk, dv, batch;
@@ -55,8 +60,9 @@ hipError_t buildPointers(hipStream_t stream, const Geometry& g, GemmMatrices mat
 hipError_t pack(hipStream_t stream, const Geometry& g, int queryBegin, const float* q,
                 const float* dout, const float* o, const float* lse, float* packedQ,
                 float* packedDo, float* delta);
-hipError_t derivative(hipStream_t stream, const Geometry& g, int queryBegin, float* p, float* ds,
-                      const float* delta, const float* lse);
+hipError_t derivative(hipStream_t stream, const Geometry& g, int queryBegin, int keyBegin,
+                      float* p, float* ds, const float* delta, const float* lse,
+                      const float* bias = nullptr, BiasStrides biasStrides = {});
 hipError_t scatter(hipStream_t stream, const Geometry& g, int queryBegin, const float* packedDq,
                    const float* lse, float* dq);
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::grouped_backward

@@ -595,7 +595,10 @@ void orderApplicableSdpa(const Handle& handle, const Graph& graph, std::vector<i
             const bool widerWin = p.headSize == 128
                                   && shape == std::array<int64_t, 4>{257, 513, 8, 8}
                                   && q->strides()->Get(2) == 128 && k->strides()->Get(2) == 128;
-            if(p.batch == 1 && (legacyWin || widerWin))
+            const bool fp32ReadOnlyBias = p.dataType == fb::DataType::FLOAT
+                                          && attrs.attn_mask_tensor_uid().has_value()
+                                          && !attrs.dbias_tensor_uid().has_value();
+            if((p.batch == 1 && (legacyWin || widerWin)) || fp32ReadOnlyBias)
             {
                 const auto preview = previewBackward(context, MAX_WORKSPACE);
                 measuredFast = preview && preview->preferredTier == BackwardTier::Grouped;

@@ -153,7 +153,10 @@ inline void validateBuffers(const FlydslSdpaRdnaBinding& binding,
                                        aligned(binding.k, VECTOR_BYTES),
                                        aligned(binding.v, VECTOR_BYTES),
                                        aligned(binding.bias, VECTOR_BYTES),
-                                       aligned(binding.sink, sizeof(float)),
+                                       aligned(binding.sink,
+                                               binding.sinkFloat
+                                                   ? sizeof(float)
+                                                   : static_cast<size_t>(BYTES_PER_ELEMENT)),
                                        aligned(binding.seqLenQ, sizeof(int32_t)),
                                        aligned(binding.seqLenKv, sizeof(int32_t)),
                                        aligned(binding.raggedOffsetQ, sizeof(int32_t)),

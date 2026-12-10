@@ -230,44 +230,59 @@ bool matchesDirectFp32Wmma(const MatchContext& context,
                            const FlydslSdpaRdnaBinding& binding,
                            const KernelDefinition& kernel)
 {
-    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    const auto& q = requireTensor(context, binding.q);
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    const auto& o = requireTensor(context, binding.o);
+    auto p = problemFor(q, k);
+    p.numVHeads = v.dims()->Get(HEAD_AXIS);
+    p.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
     const auto tile = candidateTile(kernel);
+    const bool exactFp32Wmma
+        = p.headDim == p.headDimV && p.numKvHeads == p.numVHeads
+          && (p.headDim == 16 || p.headDim == 32 || p.headDim == 64 || p.headDim == 128);
     if(p.dataType != data_objects::DataType::FLOAT || binding.rightBound != UNBOUNDED
-       || p.headDim < 193 || p.headDim > 232 || p.batch > 2 || p.numHeads < 8 || p.numHeads > 12
-       || p.seqLenQ < 96 || p.seqLenQ > 192 || p.seqLenKv < 512 || p.seqLenKv > 704
-       || p.numKvHeads <= 0 || (p.numHeads / p.numKvHeads != 4 && p.numHeads / p.numKvHeads != 5)
-       || !tile || tile->blockM != 64 || tile->blockN != 64 || tile->dvSplit != 2
-       || tile->wavesPerRowTile != 1 || integerMetadata(kernel, CAUSAL_FIELD) != 0
+       || p.headDim < 1 || p.headDim > 256 || p.headDimV < 1 || p.headDimV > 256
+       || std::max(p.headDim, p.headDimV) <= 64 || exactFp32Wmma || p.numKvHeads <= 0
+       || p.numHeads % p.numKvHeads != 0
+       || p.numVHeads <= 0 || p.numHeads % p.numVHeads != 0 || !tile || tile->blockM != 64
+       || tile->blockN != 64 || tile->dvSplit != 2 || tile->wavesPerRowTile != 1
+       || integerMetadata(kernel, CAUSAL_FIELD) != 0
        || integerMetadata(kernel, HEAD_DIM_FIELD) != GENERIC_HEAD_DIM
        || integerMetadata(kernel, HEAD_DIM_V_FIELD) != GENERIC_HEAD_DIM
        || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != 256
        || integerMetadata(kernel, V_MASK_FIELD) != 1
+       || integerMetadata(kernel, HAS_BIAS_FIELD) != 0
+       || integerMetadata(kernel, HAS_DROPOUT_FIELD) != 0
+       || integerMetadata(kernel, HAS_SINK_FIELD) != 0
        || flydsl_sdpa::stringMetadata(kernel, "dtype") != "f32")
     {
         return false;
     }
-    const auto packed = [&](int64_t uid, int64_t heads, int64_t seq, bool bshd) {
-        const auto& t = requireTensor(context, uid);
-        const auto width = p.headDim;
-        const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
-        const std::array<int64_t, 4> strides{
-            heads * seq * width, bshd ? width : seq * width, bshd ? heads * width : width, 1};
-        return t.data_type() == p.dataType && t.dims() && t.strides()
-               && std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
-               && std::equal(
-                   t.strides()->begin(), t.strides()->end(), strides.begin(), strides.end());
-    };
-    for(const auto bshd : {false, true})
-    {
-        if(packed(binding.q, p.numHeads, p.seqLenQ, bshd)
-           && packed(binding.o, p.numHeads, p.seqLenQ, bshd)
-           && packed(binding.k, p.numKvHeads, p.seqLenKv, bshd)
-           && packed(binding.v, p.numKvHeads, p.seqLenKv, bshd))
-        {
-            return candidateGrid(p, *tile).has_value();
-        }
-    }
-    return false;
+    const auto validTensor
+        = [&](const data_objects::TensorAttributes& t, int64_t heads, int64_t seq, int64_t width) {
+              const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
+              if(t.data_type() != p.dataType || !t.dims() || !t.strides()
+                 || t.dims()->size() != dims.size() || t.strides()->size() != dims.size()
+                 || !std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
+                 || t.strides()->Get(HEAD_DIM_AXIS) != 1)
+              {
+                  return false;
+              }
+              for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
+              {
+                  if(dims[static_cast<size_t>(axis)] > 1 && t.strides()->Get(axis) <= 0)
+                  {
+                      return false;
+                  }
+              }
+              return flydsl_sdpa_gfx1250::tensorSpanFits(t);
+          };
+    return validTensor(q, p.numHeads, p.seqLenQ, p.headDim)
+           && validTensor(o, p.numHeads, p.seqLenQ, p.headDimV)
+           && validTensor(k, p.numKvHeads, p.seqLenKv, p.headDim)
+           && validTensor(v, p.numVHeads, p.seqLenKv, p.headDimV)
+           && candidateGrid(p, *tile).has_value();
 }
 
 bool matchesDirectOdd(const MatchContext& context,
@@ -933,8 +948,7 @@ public:
         void* bias = optionalBuffer(binding.bias, deviceBuffers, numDeviceBuffers);
         void* sink = optionalBuffer(binding.sink, deviceBuffers, numDeviceBuffers);
         // The head stride, with bit 32 set for the FLOAT sink (kernel modification 31).
-        const int64_t sinkStride
-            = rdnaSinkStrideArgument(binding.sinkStride, binding.sink != NO_SINK);
+        const int64_t sinkStride = rdnaSinkStrideArgument(binding.sinkStride, binding.sinkFloat);
         // Each batch's lengths under padding; null (the launch's lengths) for a dense graph.
         // seq_len_kv alone over packed sequences: the query lengths are Q's table one entry on
         // (queryLengthsArgument).

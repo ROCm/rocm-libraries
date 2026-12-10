@@ -65,7 +65,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
     if(binding.padded() || binding.bias != NO_BIAS || binding.dropsOut()
-       || binding.rngDump != NO_RNG_DUMP)
+       || binding.rngDump != NO_RNG_DUMP || (binding.sink != NO_SINK && !binding.sinkFloat))
     {
         return std::nullopt;
     }
@@ -263,7 +263,7 @@ bool kernelMatches(const MatchContext& context,
     }
     const auto binding = flydslSdpaRdnaBinding(bound);
     if(binding.padded() || binding.bias != NO_BIAS || binding.dropsOut()
-       || binding.rngDump != NO_RNG_DUMP)
+       || binding.rngDump != NO_RNG_DUMP || (binding.sink != NO_SINK && !binding.sinkFloat))
     {
         return false;
     }

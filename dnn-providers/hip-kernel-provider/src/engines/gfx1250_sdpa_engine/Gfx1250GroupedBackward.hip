@@ -134,10 +134,13 @@ __global__ __launch_bounds__(THREADS) void packKernel(Geometry g,
 
 __global__ __launch_bounds__(THREADS) void derivativeKernel(Geometry g,
                                                             int queryBegin,
+                                                            int keyBegin,
                                                             float* p,
                                                             float* ds,
                                                             const float* delta,
-                                                            const float* lse)
+                                                            const float* lse,
+                                                            const float* bias,
+                                                            BiasStrides biasStrides)
 {
     const int row = blockIdx.x;
     int token, head;
@@ -147,10 +150,26 @@ __global__ __launch_bounds__(THREADS) void derivativeKernel(Geometry g,
     const float norm = lse[offset(g.lse, batch, token, head)];
     const bool live = !isinf(norm);
     const float d = delta[packedRow];
+    const int64_t biasRowBase
+        = bias != nullptr
+              ? batch * biasStrides.batch + head * biasStrides.head + token * biasStrides.row
+              : 0;
     for(int col = threadIdx.x; col < g.cols; col += THREADS)
     {
         const int i = packedRow * g.cols + col;
-        const float probability = live ? expf(fmaf(g.scale, p[i], -norm)) : 0.0F;
+        float probability = 0.0F;
+        if(live)
+        {
+            if(bias != nullptr)
+            {
+                const float bval = bias[biasRowBase + (keyBegin + col) * biasStrides.col];
+                probability = expf(fmaf(g.scale, p[i], bval - norm));
+            }
+            else
+            {
+                probability = expf(fmaf(g.scale, p[i], -norm));
+            }
+        }
         p[i] = probability;
         ds[i] = live ? probability * (ds[i] - d) : 0.0F;
     }
@@ -229,11 +248,12 @@ hipError_t pack(hipStream_t stream, const Geometry& g, int queryBegin, const flo
     return hipGetLastError();
 }
 
-hipError_t derivative(hipStream_t stream, const Geometry& g, int queryBegin, float* p, float* ds,
-                      const float* delta, const float* lse)
+hipError_t derivative(hipStream_t stream, const Geometry& g, int queryBegin, int keyBegin,
+                      float* p, float* ds, const float* delta, const float* lse,
+                      const float* bias, BiasStrides biasStrides)
 {
     derivativeKernel<<<dim3(g.rows(), g.batch), THREADS, 0, stream>>>(
-        g, queryBegin, p, ds, delta, lse);
+        g, queryBegin, keyBegin, p, ds, delta, lse, bias, biasStrides);
     return hipGetLastError();
 }
 

@@ -287,7 +287,7 @@ TEST(TestFlydslSdpaGfx1250Graph, Fp32WmmaDeclinesRowDependentMaskAndHeadPadding)
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, kernel));
 }
 
-TEST(TestFlydslSdpaGfx1250Graph, DirectFp32WmmaRequiresPackedUnmaskedWideHeads)
+TEST(TestFlydslSdpaGfx1250Graph, DirectFp32WmmaServesPlainUnequalAndNonExactHeads)
 {
     SdpaGraphSpec spec;
     spec.dataType = DataType::FLOAT;
@@ -314,13 +314,75 @@ TEST(TestFlydslSdpaGfx1250Graph, DirectFp32WmmaRequiresPackedUnmaskedWideHeads)
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, masked, kernel));
     auto strided = spec;
     strided.keySequenceStride = 224;
-    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, strided, kernel));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, strided, kernel));
     auto differentValue = spec;
     differentValue.valueHeadDim = 203;
-    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, differentValue, kernel));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, differentValue, kernel));
     auto longKv = spec;
     longKv.seqLenKv = 705;
-    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, longKv, kernel));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, longKv, kernel));
+
+    // Plain FP32 unequal-D pairs with max(D, Dv) > 64 (e.g. 192, 128) match direct FP32 WMMA
+    // in both BSHD and BHSD, while small <=64 pairs (64, 32), causal, bias, exact equal-width,
+    // and >256 decline.
+    for(const auto& [qk, v] : std::array{std::pair{192, 128}, std::pair{64, 32}})
+    {
+        for(const auto layout : {SdpaLayout::BSHD, SdpaLayout::BHSD})
+        {
+            SdpaGraphSpec pairSpec;
+            pairSpec.dataType = DataType::FLOAT;
+            pairSpec.mask = SdpaMask::NONE;
+            pairSpec.layout = layout;
+            pairSpec.batch = 2;
+            pairSpec.heads = 8;
+            pairSpec.kvHeads = 2;
+            pairSpec.seqLenQ = 128;
+            pairSpec.seqLenKv = 128;
+            pairSpec.headDim = qk;
+            pairSpec.valueHeadDim = v;
+            EXPECT_EQ(supports(FLYDSL_SDPA_GFX1250, pairSpec, kernel), std::max(qk, v) > 64);
+
+            auto causalSpec = pairSpec;
+            causalSpec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+            EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, causalSpec, kernel));
+
+            auto biasSpec = pairSpec;
+            biasSpec.withBias = true;
+            EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, biasSpec, kernel));
+        }
+    }
+
+    SdpaGraphSpec exactSpec;
+    exactSpec.dataType = DataType::FLOAT;
+    exactSpec.mask = SdpaMask::NONE;
+    exactSpec.headDim = 128;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, exactSpec, kernel));
+    exactSpec.headDim = 64;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, exactSpec, kernel));
+    exactSpec.headDim = 264;
+    EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, exactSpec, kernel));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, SixteenBitSinkFallsThroughFromPrefillToGeneral)
+{
+    for(const auto type : {DataType::BFLOAT16, DataType::HALF})
+    {
+        SdpaGraphSpec spec;
+        spec.dataType = type;
+        spec.headDim = 128;
+        spec.heads = 8;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 256;
+        spec.seqLenKv = 256;
+        spec.withSink = true;
+        spec.sinkDataType = type;
+        EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+
+        spec.sinkDataType = DataType::FLOAT;
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+        EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+    }
 }
 
 TEST(TestFlydslSdpaGfx1250Graph, IndependentHeadsAndAllRuntimeHeadPairsRemainSupported)
@@ -963,6 +1025,35 @@ TEST(TestFlydslSdpaGfx1250Buffers, DevicePhiloxCannotAliasAnyOutput)
             buffers[input].ptr = storage[input].data();
         }
     }
+}
+
+TEST(TestFlydslSdpaGfx1250Buffers, SixteenBitSinkRequiresTwoByteAlignment)
+{
+    using namespace flydsl_sdpa_rdna;
+    alignas(16) std::array<std::array<uint64_t, 2>, 5> storage{};
+    FlydslSdpaRdnaBinding binding;
+    binding.q = 1;
+    binding.k = 2;
+    binding.v = 3;
+    binding.o = 4;
+    binding.sink = 5;
+    binding.sinkFloat = false;
+    std::array<hipdnnPluginDeviceBuffer_t, 5> buffers{};
+    for(size_t i = 0; i < 4; ++i)
+    {
+        buffers[i].uid = static_cast<int64_t>(i + 1);
+        buffers[i].ptr = storage[i].data();
+    }
+    buffers[4].uid = 5;
+    // 2-byte aligned, not 4-byte aligned: valid for 16-bit sink, rejected for FLOAT sink.
+    buffers[4].ptr = reinterpret_cast<uint8_t*>(storage[4].data()) + 2;
+    EXPECT_NO_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+        binding, buffers.data(), static_cast<uint32_t>(buffers.size())));
+
+    binding.sinkFloat = true;
+    EXPECT_THROW(flydsl_sdpa_gfx1250::validateBuffers(
+                     binding, buffers.data(), static_cast<uint32_t>(buffers.size())),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
 TEST(TestFlydslSdpaGfx1250Buffers, PhiloxValidationUsesOnlyActiveDeviceSources)
