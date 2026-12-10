@@ -23715,7 +23715,7 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   def addStore(self, kernel, ss, tc: str, addrCalc, sumIdx, tmpS01, edge, elementIdx=None, batchIdx=None,
                wsOffset=0, overrideAfterPrimerRows=0, comment="addStore", forceSlc: bool = False,
-               peerD: bool = False, recv=None):
+               peerD: bool = False, recv=None, rowIncEmitted: bool = False):
     """
     Add stores for the element with addrCalc and sumIdx.
     tmpS01 is a single :temp sGPR
@@ -23729,8 +23729,11 @@ class KernelWriterAssembly(KernelWriter):
     with a system-scope store so that another device sees the data.
     recv (fused-A2A direct stores, tc == 'D' only): (address VGPR, immediate offset) of the
     same data into states.fusedA2ADirect.srdRecv, scope:SCOPE_SYS th:TH_STORE_RT.
+    rowIncEmitted (tc == 'Bias' only): the caller has already advanced SrdBias to this
+    element's row (a guarded store keeps the advance outside of its skip branch).
     """
     assert recv is None or tc == 'D'
+    assert not rowIncEmitted or tc == 'Bias'
     module = Module("addStore sumIdx %s"%(str(sumIdx)))
     if self.do["GlobalWrite"]:
       # perform vector stores here, so no VI indexing.
@@ -23824,7 +23827,7 @@ class KernelWriterAssembly(KernelWriter):
         else:
           addr0 = vgpr(addrCalc.addrBiasVgpr,2)
           addr1 = ""
-        if ss.optSrdIncForRow and addrCalc.rowInc:
+        if ss.optSrdIncForRow and addrCalc.rowInc and not rowIncEmitted:
           module.add(addrCalc.incrementToNextRow(kernel, tc, ss, tmpS01, bpeType=self.states.bpeCinternal))
         dataType     = kernel["ProblemType"]["ComputeDataType"]
         globalOffset = addrCalc.globalOffsetInternal

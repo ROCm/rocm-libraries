@@ -2755,10 +2755,17 @@ class GlobalWriteBatchWriter:
       biasReductionModule = Module("biasReductionModule")
       if self.storeBiasD == 1:
         vgprIdx = self.ss.elementSumIdx[elementIdx] - self.parentWriter.states.c.startVgprValu
-        biasReductionModule.add(self.parentWriter.addStore(self.kernel, self.ss, 'Bias', addrCalc, "ValuC+%d"%vgprIdx, self.tmpS01, self.edge, comment="store Bias"))
-        if self._biasStoreNeedsWaitStates():
-          # The conversion to the destination type that follows packs in place.
-          biasReductionModule.add(SNop(1, "2 wait states required when next inst writes vgprs held by previous dwordx3/x4 store inst"))
+        if isSubtileNonEdge and not self._fusedFullTileNoGuards():
+          # The subtile NonEdge path also runs for a workgroup whose macrotile is cut by
+          # the problem: the D store of a block is skipped or exec-masked, and the
+          # gradient's bias output (one value per element of D) needs the same.
+          biasReductionModule.add(self._emitSubtileGuardedBiasStore(addrCalc, "ValuC+%d"%vgprIdx,
+                                                                    blockIdxM=element[1], blockIdxN=element[0]))
+        else:
+          biasReductionModule.add(self.parentWriter.addStore(self.kernel, self.ss, 'Bias', addrCalc, "ValuC+%d"%vgprIdx, self.tmpS01, self.edge, comment="store Bias"))
+          if self._biasStoreNeedsWaitStates():
+            # The conversion to the destination type that follows packs in place.
+            biasReductionModule.add(SNop(1, "2 wait states required when next inst writes vgprs held by previous dwordx3/x4 store inst"))
 
       if isActivationInsertAfter:
         if self.ss.emitGateResidual and \
@@ -4310,6 +4317,61 @@ class GlobalWriteBatchWriter:
       targetModule.add(SCBranchSCC0(labelName=skipLabel.getLabelName(),
                                      comment=f"quick-exit: M OOB at blockIdxM={blockIdxM}, skip store"))
       return skipLabel
+
+  def _emitSubtileGuardedBiasStore(self, addrCalc, sumReg, blockIdxM: int, blockIdxN: int):
+    """The gradient's bias store (BiasSrc D) of one element in the UseSubtileImpl NonEdge path.
+
+    The store writes one compute-type value per element of D into the bias workspace
+    (addressed with SizeI as the column stride), from the same lanes as an fp32 D store
+    of this block.  A block that lies outside the problem must not be stored (its rows
+    alias the first rows of the next column, its columns lie behind the workspace), and
+    a block the problem cuts must be stored under the same exec mask as D.
+
+    The guard is local to this store: the D stores of a 16-bit destination are deferred
+    and paired, so their skip branches cannot enclose it.  The SrdBias row advance stays
+    in front of the branch, because it is relative and every later store depends on it.
+    """
+    kw = self.parentWriter
+    module = Module("subtileGuardedBiasStore")
+    if self.ss.optSrdIncForRow and addrCalc.rowInc:
+      module.add(addrCalc.incrementToNextRow(self.kernel, 'Bias', self.ss, self.tmpS01, bpeType=kw.states.bpeCinternal))
+    store = kw.addStore(self.kernel, self.ss, 'Bias', addrCalc, sumReg, self.tmpS01, self.edge,
+                        comment="store Bias", rowIncEmitted=True)
+    guardMSgpr = kw.states.subtileM32ValidBlocksSgpr
+    guardNSgpr = kw.states.subtileN16ValidBlocksSgpr
+    if guardMSgpr is None and guardNSgpr is None:
+      module.add(store)
+      return module
+    skipLabel = Label(kw.labels.getNameInc(f"subtile_skip_bias_M{blockIdxM}_N{blockIdxN}"),
+                      f"skip OOB bias store blockIdxM={blockIdxM} blockIdxN={blockIdxN}")
+    if guardNSgpr is not None:
+      nGuardCmp = blockIdxN * 16 if kw.states.storeAlign8 else blockIdxN
+      module.add(_scmpGtU32(kw, sgpr("SubtileNGuard"), nGuardCmp,
+                            comment=f"bias: clamped > {nGuardCmp}? (N OOB -> skip store)"))
+      module.add(SCBranchSCC0(labelName=skipLabel.getLabelName(),
+                              comment=f"bias: N OOB at blockIdxN={blockIdxN}"))
+    if guardMSgpr is not None:
+      module.add(_scmpGtU32(kw, sgpr("SubtileMGuard"), blockIdxM,
+                            comment=f"bias: numValidMBlocks > {blockIdxM}? (M OOB -> skip store)"))
+      module.add(SCBranchSCC0(labelName=skipLabel.getLabelName(),
+                              comment=f"bias: M OOB at blockIdxM={blockIdxM}"))
+    useAlign8 = kw.states.storeAlign8 and guardMSgpr is not None and guardNSgpr is not None
+    if useAlign8:
+      # One MI tile per element with 4 (wave64) or 8 (wave32) rows per lane group:
+      # the layout of the regular fp32 D store, whatever the destination type.
+      tmpInrSgpr = self._epilogScratchSgpr(2*self.laneSGPRC)
+      rowScaleShift = 1 if self.wavelen == 32 else 2
+      self._emitAlign8ExecMask(module, tmpInrSgpr, tmpInrSgpr+1*self.laneSGPRC, blockIdxM, blockIdxN,
+                               mGuardOffset=1, rowScaleShift=rowScaleShift)
+      module.add(self.getEdgeMovInstType()(EXEC(), sgpr(tmpInrSgpr, self.laneSGPRC), "apply exec mask (bias)"))
+      self._epilogScratchFree(tmpInrSgpr)
+    module.add(store)
+    if self._biasStoreNeedsWaitStates():
+      module.add(SNop(1, "2 wait states required when next inst writes vgprs held by previous dwordx3/x4 store inst"))
+    if useAlign8:
+      module.add(self.getEdgeMovInstType()(EXEC(), -1, "restore exec (bias)"))
+    module.add(skipLabel)
+    return module
 
   def _biasStoreNeedsWaitStates(self) -> bool:
     """A bias store wider than 8 bytes whose data registers the next instruction may write.
