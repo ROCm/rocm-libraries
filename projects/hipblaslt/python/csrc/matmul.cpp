@@ -3,11 +3,13 @@
 //
 // The heuristic query and the low-level matmul. Three quiet failures are checked here, before
 // hipBLASLt sees the call:
-//   - alpha and beta are passed in the descriptor's scale type (hipBLASLt reads them through a
-//     void*, so a float passed for a double scale computes garbage);
+//   - alpha and beta are passed in the descriptor's scale type, and the scale type must be the
+//     one the compute type implies: hipBLASLt reads them through a void* at the compute type's
+//     width, so any other scale type is read as the wrong number;
 //   - the workspace must be at least as big as the chosen solution needs, and the size passed to
 //     hipBLASLt is always the buffer's own;
-//   - each operand must match its layout's data type and be big enough for the layout.
+//   - each operand must match its layout's data type and be big enough for the layout, with the
+//     layout limited to what that size check understands (strided batches, COL or ROW order).
 #include "descriptors.hpp"
 #include "device_array.hpp"
 #include "init.hpp"
@@ -109,22 +111,96 @@ namespace
         }
     };
 
+    // The scale type hipBLASLt reads alpha and beta as, for a compute type, or none if the
+    // bindings don't know it.
+    std::optional<hipDataType> scale_type_for(hipblasComputeType_t compute)
+    {
+        switch(compute)
+        {
+        case HIPBLAS_COMPUTE_16F:
+            return HIP_R_16F;
+        case HIPBLAS_COMPUTE_32F:
+        case HIPBLAS_COMPUTE_32F_FAST_16F:
+        case HIPBLAS_COMPUTE_32F_FAST_16BF:
+        case HIPBLAS_COMPUTE_32F_FAST_TF32:
+        case HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT:
+            return HIP_R_32F;
+        case HIPBLAS_COMPUTE_64F:
+        case HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT:
+            return HIP_R_64F;
+        case HIPBLAS_COMPUTE_32I:
+            return HIP_R_32I;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    std::string name_of(nb::handle enum_value)
+    {
+        return nb::cast<std::string>(nb::str(enum_value));
+    }
+
+    void check_scale_type(const MatmulDesc& desc, const char* caller)
+    {
+        auto want = scale_type_for(desc.compute_type());
+        if(!want)
+            throw nb::value_error((std::string(caller) + ": compute type "
+                                   + name_of(nb::cast(desc.compute_type()))
+                                   + " isn't supported yet")
+                                      .c_str());
+        if(*want != desc.scale_type())
+            throw nb::value_error(
+                (std::string(caller) + ": hipBLASLt reads alpha and beta at the compute type's "
+                 + "width, so " + name_of(nb::cast(desc.compute_type())) + " needs scale type "
+                 + name_of(nb::cast(*want)) + ", not " + name_of(nb::cast(desc.scale_type())))
+                    .c_str());
+    }
+
+    // A Python number (int, float, or a NumPy scalar) as a double. Strings, bools and complex
+    // numbers are refused.
+    double number(nb::handle value, const std::string& what)
+    {
+        PyObject* o = value.ptr();
+        auto*     n = Py_TYPE(o)->tp_as_number;
+        if(PyBool_Check(o) || PyUnicode_Check(o) || PyBytes_Check(o)
+           || !(PyIndex_Check(o) || PyFloat_Check(o) || (n && n->nb_float)))
+            throw nb::type_error((what + " must be a number").c_str());
+        double v;
+        if(PyIndex_Check(o))
+        {
+            PyObject* i = PyNumber_Index(o);
+            if(!i)
+                throw nb::python_error();
+            v = PyLong_AsDouble(i);
+            Py_DECREF(i);
+        }
+        else
+            v = PyFloat_AsDouble(o);
+        if(v == -1.0 && PyErr_Occurred())
+        {
+            PyErr_Clear();
+            throw nb::value_error((what + " is too large").c_str());
+        }
+        return v;
+    }
+
     Scalar scalar(nb::handle value, hipDataType scale_type, const char* name)
     {
-        if(PyBool_Check(value.ptr()) || !(PyFloat_Check(value.ptr()) || PyLong_Check(value.ptr())))
-            throw nb::type_error((std::string("matmul: ") + name + " must be a number").c_str());
-        Scalar s{};
+        const std::string what = std::string("matmul: ") + name;
+        double            v    = number(value, what);
+        Scalar            s{};
         switch(scale_type)
         {
         case HIP_R_32F:
-            s.f32 = static_cast<float>(nb::cast<double>(value));
+            s.f32 = static_cast<float>(v);
+            if(std::isfinite(v) && !std::isfinite(s.f32))
+                throw nb::value_error((what + " doesn't fit in a float32").c_str());
             return s;
         case HIP_R_64F:
-            s.f64 = nb::cast<double>(value);
+            s.f64 = v;
             return s;
         case HIP_R_32I:
         {
-            double v = nb::cast<double>(value);
             if(v != std::floor(v) || v < std::numeric_limits<int32_t>::min()
                || v > std::numeric_limits<int32_t>::max())
                 throw nb::value_error(
@@ -161,26 +237,54 @@ namespace
                                    + " DeviceArray, but its layout is "
                                    + nb::cast<std::string>(nb::str(nb::cast(type))))
                                       .c_str());
+        const std::string where = std::string("matmul: ") + name + "'s layout ";
+        int32_t           mode  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE);
+        if(mode != HIPBLASLT_BATCH_MODE_STRIDED)
+            throw nb::value_error((where + "uses batch mode "
+                                   + name_of(nb::cast(static_cast<hipblasLtBatchMode_t>(mode)))
+                                   + "; matmul() supports only STRIDED batches")
+                                      .c_str());
+        int32_t order = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
+        if(order != HIPBLASLT_ORDER_COL && order != HIPBLASLT_ORDER_ROW)
+            throw nb::value_error((where + "has order "
+                                   + name_of(nb::cast(static_cast<hipblasLtOrder_t>(order)))
+                                   + "; matmul() supports only COL and ROW")
+                                      .c_str());
         uint64_t rows   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS);
         uint64_t cols   = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS);
         int64_t  ld     = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
         int32_t  batch  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
         int64_t  stride = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
-        int32_t  order  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
+        if(batch < 1 || ld < 0 || stride < 0)
+            throw nb::value_error((where + "has a batch count below 1, or a negative leading "
+                                   + "dimension or batch stride")
+                                      .c_str());
         if(rows == 0 || cols == 0)
             return;
         uint64_t outer = order == HIPBLASLT_ORDER_ROW ? rows : cols;
         uint64_t inner = order == HIPBLASLT_ORDER_ROW ? cols : rows;
-        // The last element of the last batch, plus one.
-        uint64_t elements = static_cast<uint64_t>(ld) * (outer - 1) + inner;
-        if(batch > 1)
-            elements += static_cast<uint64_t>(stride) * static_cast<uint64_t>(batch - 1);
-        size_t itemsize = host_itemsize(type);
-        if(itemsize && elements * itemsize > arr.nbytes())
-            throw nb::value_error((std::string("matmul: ") + name + "'s layout reaches "
-                                   + std::to_string(elements * itemsize) + " bytes, but its "
-                                   + "DeviceArray has " + std::to_string(arr.nbytes()))
+        if(outer > 1 && static_cast<uint64_t>(ld) < inner)
+            throw nb::value_error((where + "has a leading dimension of " + std::to_string(ld)
+                                   + ", smaller than the " + std::to_string(inner)
+                                   + " elements it spans")
                                       .c_str());
+        // The last element of the last batch, plus one, in bytes, checked for overflow.
+        uint64_t itemsize = host_itemsize(type);
+        uint64_t bytes = 0, term = 0;
+        bool     overflow = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &bytes)
+                        || __builtin_add_overflow(bytes, inner, &bytes);
+        if(batch > 1)
+            overflow = overflow
+                       || __builtin_mul_overflow(
+                           static_cast<uint64_t>(stride), static_cast<uint64_t>(batch - 1), &term)
+                       || __builtin_add_overflow(bytes, term, &bytes);
+        overflow = overflow || __builtin_mul_overflow(bytes, itemsize, &bytes);
+        if(itemsize && (overflow || bytes > arr.nbytes()))
+            throw nb::value_error(
+                (where + "reaches "
+                 + (overflow ? std::string("more than 2^64") : std::to_string(bytes))
+                 + " bytes, but its DeviceArray has " + std::to_string(arr.nbytes()))
+                    .c_str());
     }
 
     void matmul(Handle&                handle,
@@ -206,6 +310,7 @@ namespace
         if(mode != HIPBLASLT_POINTER_MODE_HOST)
             throw nb::value_error(
                 "matmul: alpha and beta are Python numbers, so POINTER_MODE must be HOST");
+        check_scale_type(desc, "matmul");
         Scalar alpha_s = scalar(alpha, desc.scale_type(), "alpha");
         Scalar beta_s  = scalar(beta, desc.scale_type(), "beta");
 
