@@ -6314,7 +6314,6 @@ class KernelWriterAssembly(KernelWriter):
     moduleLoadGeneralBatch = Module("computeLoadSrd-GeneralBatch")
     moduleLoadStridedBatch = Module("computeLoadSrd-StridedBatch")
     use64bShadowLimit = self.states.use64bShadowLimitMX if tc in ["MXSA", "MXSB"] else self.states.use64bShadowLimit
-    isgfx950 = kernel["ISA"][:2] == (9, 5)
     # An MX scale tensor uses the swizzled SRD-limit math when MXScaleFormat
     # selects a swizzled layout: HostPreSwizzle (gfx950) or InMemorySwizzle
     # (gfx1250 TDM-populated). NoSwizzle MX scales fall through to the
@@ -13334,7 +13333,7 @@ class KernelWriterAssembly(KernelWriter):
     shiftK = Module("shiftK")
     m = (u) % (self.states.numVgprBuffer) # local to use for MACs
 
-    isgfx950 = kernel["ISA"][:2] == (9, 5)
+    isgfx950 = self.states.archCaps["HasUnpackedMXScale"]
     miInputTypeA     = kernel["ProblemType"]["F32XdlMathOp"] if kernel["EnableF32XdlMathOp"] else kernel["ProblemType"]["MacDataTypeA"]
     miInputTypeB     = kernel["ProblemType"]["F32XdlMathOp"] if kernel["EnableF32XdlMathOp"] else kernel["ProblemType"]["MacDataTypeB"]
     # calculate constant

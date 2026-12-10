@@ -645,6 +645,14 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // Solution.py guards decide which concrete layout is in use.
     rv["HasMXScaleSwizzle"]            = checkInList(isaVersion, {{9, 5, 0}, {12, 5, 0}});
 
+    // gfx950 stores MX (micro-scaling) block-scale operands UNPACKED -- one scale per VGPR --
+    // so the tail-loop K-edge mask zeroes whole scale registers (a plain v_cndmask to 0) and the
+    // MX local-read uses the per-element layout. gfx1250 PACKS multiple scales per register
+    // (InMemorySwizzle), needing a bit-shift fill to mask only the out-of-range sub-elements and a
+    // different local-read. True for gfx950 ((9,5)); mirrors the old kernel["ISA"][:2] == (9,5)
+    // in KernelWriterAssembly's shiftK and LocalRead.
+    rv["HasUnpackedMXScale"]          = isaVersion[0] == 9 && isaVersion[1] == 5;
+
     // Explicit cache fences and VMEM flags for inter-workgroup synchronization.
     // MTypeNC determines whether L2 writeback/device-scope invalidation is needed.
     rv["HasInvWbDevFences"]            = checkInList(isaVersion, {{12, 5, 0}});
