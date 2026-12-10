@@ -391,6 +391,9 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
                                        Rpp32f* stdDevRangeTensor, Rpp32u kernelSize,
                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                        RppLayoutParams layoutParams, rpp::Handle& handle) {
+    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
+        return RPP_ERROR_INVALID_ARGUMENTS;
+
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     // n == 1 skips this team so the intra-image region isn't nested. At most n threads: extra
     // ones would only spin.
@@ -450,7 +453,7 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
                                               negRangeExp2Factor, rangeLut, roi, intraThreads);
                 break;
             default:
-                break;  // rejected by the dispatch layer
+                break;  // unreachable: kernelSize is checked before the loop
         }
     }
     return RPP_SUCCESS;
