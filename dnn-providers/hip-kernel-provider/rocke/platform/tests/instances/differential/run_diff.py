@@ -708,6 +708,7 @@ REFUSAL_COMPARED_FAMILIES = frozenset(
         "buffer_load_vN",
         "buffer_store_vN",
         "coalesced_loader_async",
+        "gfx942_kda_chunkwise",
         "img2col",
         "tensor_view_buffer",
     }
