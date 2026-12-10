@@ -1,0 +1,215 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Tests for the wgrad AOT tools (tools/enumerate_conv_wgrad_aot_instances.py,
+tools/make_conv_wgrad_aot_config.py) and the hipkernel:Gfx950ConvWgradAot bundle
+they wrote.
+
+The bundle checks read the committed KDPs alone. The round trips read the
+DVC-tracked instance lists and skip when they are not pulled."""
+
+import collections
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+
+_HERE = Path(__file__).resolve().parent
+_TOOLS = _HERE.parent / "tools"
+sys.path.insert(0, str(_TOOLS))
+
+import enumerate_conv_wgrad_aot_instances as enumerate_tool  # noqa: E402
+import launch_surface  # noqa: E402
+import make_conv_wgrad_aot_config as tool  # noqa: E402
+
+_REPO = launch_surface.find_repo_root(_TOOLS)
+_ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
+_CONFIGS = _HERE.parent / "configs"
+_BUNDLE = (
+    _REPO / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
+    "/descriptors/rocKE/gfx950_conv_wgrad_aot"
+)
+_DTYPES = ("fp16", "bf16")
+_JOBS = min(16, os.cpu_count() or 1)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _rocke():
+    """rocKE bound, at the flavor the catalog is lowered for."""
+    before = list(sys.path)
+    flavor = os.environ.get("ROCKE_LLVM_FLAVOR")
+    tool._bind_rocke(_ROCKE)
+    from builders.common.convolution_backward_filter import PACKAGED_LLVM_FLAVOR
+
+    os.environ["ROCKE_LLVM_FLAVOR"] = PACKAGED_LLVM_FLAVOR
+    try:
+        yield
+    finally:
+        sys.path[:] = before
+        if flavor is None:
+            os.environ.pop("ROCKE_LLVM_FLAVOR", None)
+        else:
+            os.environ["ROCKE_LLVM_FLAVOR"] = flavor
+
+
+def _kdps() -> list:
+    paths = sorted(_BUNDLE.glob("*.kdp.json"))
+    assert paths, _BUNDLE
+    return paths
+
+
+def _kernels():
+    for path in _kdps():
+        for kernel in json.loads(path.read_text())["kernelDescriptors"]:
+            yield path, kernel
+
+
+def _kmd_defaults() -> dict:
+    kmd = json.loads((_BUNDLE / "gfx950_conv_wgrad_aot.kmd.json").read_text())
+    return {f["name"]: f.get("default_value") for f in kmd["fields"]}
+
+
+def _instance_lists() -> list:
+    paths = [_CONFIGS / tool_name for tool_name in _list_names()]
+    missing = [str(p) for p in paths if not p.exists()]
+    if missing:
+        pytest.skip(f"DVC-tracked instance list(s) not pulled: {missing}")
+    return paths
+
+
+def _list_names() -> list:
+    return [enumerate_tool.INSTANCE_LIST.format(dtype=dtype) for dtype in _DTYPES]
+
+
+def test_every_kernel_id_is_the_uuid5_of_its_instance_id():
+    """``--stabilize-ids`` ran on every KDP: a kernel's id is derived, never
+    hand-assigned, so a re-generation reproduces it."""
+    for path, kernel in _kernels():
+        instance_id = kernel["kernel_source"]["spec"]["instance_id"]
+        assert kernel["id"] == tool.kernel_uuid(instance_id), (path.name, instance_id)
+
+
+def test_every_kernel_is_named_for_its_family_and_instance():
+    for _, kernel in _kernels():
+        spec = kernel["kernel_source"]["spec"]
+        template = (
+            tool.IMPLICIT_VARIANT_NAME
+            if spec.get("kernel_family", 0) == 0
+            else tool._DIRECT_VARIANT_NAMES[spec["direct_variant"]]
+        )
+        assert kernel["name"] == template.format(
+            dtype=spec["dtype"], instance_id=spec["instance_id"]
+        )
+
+
+def test_instance_ids_are_unique_and_every_spec_is_packageable():
+    from builders.common.convolution_backward_filter import (
+        Gfx950ConvWgradAotSpec,
+        supports_gfx950_conv_wgrad_aot,
+    )
+
+    seen = {}
+    for path, kernel in _kernels():
+        spec = Gfx950ConvWgradAotSpec(**kernel["kernel_source"]["spec"])
+        assert seen.setdefault(spec.instance_id, path) == path, spec.instance_id
+        ok, why = supports_gfx950_conv_wgrad_aot(spec)
+        assert ok, (spec.direct_variant, spec.instance_id, why)
+    assert len(seen) == 2 * 178
+
+
+def test_knob_tuples_are_unique_within_every_dtype_family_and_capability():
+    """GenericPlanBuilder refuses a graph whose matched catalog repeats a UED knob
+    tuple; instances that can meet in one graph share (dtype, family, capability)."""
+    defaults = _kmd_defaults()
+    capability = (
+        "dtype",
+        "kernel_family",
+        "filter_h",
+        "filter_w",
+        "stride_h",
+        "stride_w",
+        "pad_h",
+        "pad_w",
+        "dilation_h",
+        "dilation_w",
+        "cpg",
+        "kpg",
+    )
+    partitions = collections.defaultdict(list)
+    for _, kernel in _kernels():
+        values = dict(defaults, **kernel["metadata"])
+        if values["kernel_family"] == 2:
+            continue  # helpers are never matched
+        partitions[tuple(values[k] for k in capability)].append(
+            tuple(values[k] for k in tool.engine_knobs())
+        )
+    assert partitions
+    for key, tuples in partitions.items():
+        assert len(tuples) == len(set(tuples)), key
+
+
+def test_the_packaged_fold_states_its_native_out():
+    """The packaged fold writes dW at its native dtype; the AOT cache's fold
+    (no ``out``) writes fp32 and is another binary with another key."""
+    from benchmarks.common.kernel_cache import KernelIdentity
+
+    folded = [
+        i
+        for i in enumerate_tool.read_rocke_catalog("wgrad")
+        if i["algorithm"] in ("direct_wgrad_dw", "direct_wgrad_gather")
+    ]
+    assert folded
+    for identity in folded:
+        (helper,) = enumerate_tool.helper_identities(identity)
+        knobs = json.loads(helper["knobs"])
+        assert knobs["out"] == identity["dtype_a"]
+        assert helper["llvm_flavor"] == identity["llvm_flavor"]
+        without_out = dict(helper, knobs=json.dumps({"taps": knobs["taps"]}))
+        assert (
+            KernelIdentity.from_dict(helper).stable_hash()
+            != KernelIdentity.from_dict(without_out).stable_hash()
+        )
+
+
+def test_enumerate_writes_the_committed_instance_lists(tmp_path):
+    committed = _instance_lists()
+    assert enumerate_tool.main(["--output-dir", str(tmp_path)]) == 0
+    for path in committed:
+        assert (tmp_path / path.name).read_text() == path.read_text(), (
+            f"{path.name} is stale: rerun tools/enumerate_conv_wgrad_aot_instances.py "
+            "and `dvc add` it"
+        )
+
+
+def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
+    """make_conv_wgrad_aot_config -> generate.py -> --stabilize-ids writes the
+    committed KDPs byte for byte."""
+    instances = _instance_lists()
+    config = tmp_path / "wgrad_aot.yaml"
+    argv = ["--output", str(config), "--jobs", str(_JOBS), "--instances"]
+    assert tool.main(argv + [str(p) for p in instances]) == 0
+    out = tmp_path / "out"
+    subprocess.run(
+        [
+            sys.executable,
+            str(_HERE.parent / "generate.py"),
+            "--config",
+            str(config),
+            "--output-dir",
+            str(out),
+            "--force",
+        ],
+        check=True,
+        capture_output=True,
+        cwd=_HERE.parent,
+    )
+    written = sorted((out / "descriptors/rocKE/gfx950_conv_wgrad_aot").glob("*.kdp.json"))
+    assert [p.name for p in written] == [p.name for p in _kdps()]
+    for path in written:
+        assert tool.stabilize_ids(path) > 0
+        assert path.read_text() == (_BUNDLE / path.name).read_text(), path.name
