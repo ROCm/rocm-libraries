@@ -41,6 +41,7 @@ namespace hipblaslt_py
 
     void DeviceArray::free_nothrow() noexcept
     {
+        freed_ = true;
         if(d_)
         {
             hipFree(d_);
@@ -50,6 +51,7 @@ namespace hipblaslt_py
 
     void DeviceArray::free()
     {
+        freed_ = true;
         if(d_)
         {
             void* p = d_;
@@ -60,7 +62,7 @@ namespace hipblaslt_py
 
     void* DeviceArray::raw() const
     {
-        if(!d_ && nbytes_ > 0)
+        if(freed_)
             throw HipblasLtError("this DeviceArray has been freed");
         return d_;
     }
@@ -91,9 +93,9 @@ namespace
 {
     using namespace hipblaslt_py;
 
-    // The NumPy dtype name each supported hipDataType holds, and its size. ml_dtypes names
-    // (bfloat16, float8_*) arrive as a same-width unsigned view plus the name, since nanobind
-    // only accepts NumPy's own scalar types.
+    // The NumPy dtype name each supported hipDataType holds, and its size. An ml_dtypes array
+    // (bfloat16, float8_*) arrives with its own DLPack type code where NumPy, ml_dtypes and
+    // nanobind support those codes, and otherwise as a same-width unsigned view plus its name.
     struct HostType
     {
         const char* name;
@@ -123,30 +125,85 @@ namespace
         return dtype == HIP_R_8I && name == "uint8";
     }
 
-    std::string numpy_name(const nb::dlpack::dtype& d)
+    // The types that may arrive as an unsigned view plus a name.
+    bool is_ml_dtypes_name(const std::string& name)
     {
-        using nb::dlpack::dtype_code;
-        std::string base;
-        switch(static_cast<dtype_code>(d.code))
-        {
-        case dtype_code::Float:
-            base = "float";
-            break;
-        case dtype_code::Int:
-            base = "int";
-            break;
-        case dtype_code::UInt:
-            base = "uint";
-            break;
-        case dtype_code::Bool:
-            return "bool";
-        default:
-            return "other";
-        }
-        return base + std::to_string(d.bits);
+        return name == "bfloat16" || name.rfind("float8_", 0) == 0;
     }
 
-    using HostArray = nb::ndarray<nb::numpy, nb::c_contig, nb::device::cpu>;
+    std::string numpy_name(const nb::dlpack::dtype& d)
+    {
+        // DLPack's codes, by number, so older nanobind releases without the fp8 names compile.
+        switch(d.code)
+        {
+        case 0:
+            return "int" + std::to_string(d.bits);
+        case 1:
+            return "uint" + std::to_string(d.bits);
+        case 2:
+            return "float" + std::to_string(d.bits);
+        case 4:
+            return d.bits == 16 ? "bfloat16" : "an unknown bfloat";
+        case 6:
+            return "bool";
+        case 10:
+            return "float8_e4m3fn";
+        case 11:
+            return "float8_e4m3fnuz";
+        case 12:
+            return "float8_e5m2";
+        case 13:
+            return "float8_e5m2fnuz";
+        default:
+            return "an unsupported type (DLPack code " + std::to_string(d.code) + ")";
+        }
+    }
+
+    std::string a_or_an(const std::string& word)
+    {
+        if(word.rfind("an ", 0) == 0)
+            return word;
+        bool vowel = !word.empty() && std::string("aeiou").find(word[0]) != std::string::npos;
+        return (vowel ? "an " : "a ") + word;
+    }
+
+    // Any CPU array. The checks below refuse what can't be copied as is, with a message that
+    // says why, rather than nanobind's generic one.
+    using HostArray = nb::ndarray<nb::ro, nb::device::cpu>;
+    using HostOut   = nb::ndarray<nb::device::cpu>;
+
+    template <typename A>
+    bool c_contiguous(const A& arr)
+    {
+        for(size_t i = 0; i < arr.ndim(); ++i)
+            if(arr.shape(i) == 0)
+                return true;
+        int64_t expected = 1;
+        for(size_t i = arr.ndim(); i-- > 0;)
+        {
+            if(arr.shape(i) != 1 && arr.stride(i) != expected)
+                return false;
+            expected *= static_cast<int64_t>(arr.shape(i));
+        }
+        return true;
+    }
+
+    template <typename A>
+    std::vector<int64_t> shape_of(const A& arr)
+    {
+        std::vector<int64_t> s;
+        for(size_t i = 0; i < arr.ndim(); ++i)
+            s.push_back(static_cast<int64_t>(arr.shape(i)));
+        return s;
+    }
+
+    std::string shape_text(const std::vector<int64_t>& s)
+    {
+        std::string out = "(";
+        for(size_t i = 0; i < s.size(); ++i)
+            out += (i ? ", " : "") + std::to_string(s[i]);
+        return out + (s.size() == 1 ? ",)" : ")");
+    }
 
     std::string type_name(hipDataType dtype)
     {
@@ -154,11 +211,16 @@ namespace
     }
 
     // Check a host array against a DeviceArray's type, before any HIP call.
-    void check_host_array(const HostArray&                  arr,
+    template <typename A>
+    void check_host_array(const A&                          arr,
                           hipDataType                       dtype,
                           const std::optional<std::string>& host_dtype,
                           const char*                       what)
     {
+        if(!c_contiguous(arr))
+            throw nb::type_error((std::string(what) + ": the array must be C-contiguous; "
+                                  + "pass np.ascontiguousarray(a) to copy it first")
+                                     .c_str());
         auto it = host_types().find(dtype);
         if(it == host_types().end())
             throw nb::value_error(
@@ -169,6 +231,10 @@ namespace
         if(host_dtype)
         {
             // An ml_dtypes array, passed as its same-width unsigned view.
+            if(!is_ml_dtypes_name(*host_dtype))
+                throw nb::value_error((std::string(what) + ": host_dtype names an ml_dtypes type "
+                                       + "(bfloat16 or float8_*), not " + *host_dtype)
+                                          .c_str());
             std::string wire = "uint" + std::to_string(want.itemsize * 8);
             if(got != wire)
                 throw nb::value_error((std::string(what) + ": host_dtype is given, so the array "
@@ -177,13 +243,22 @@ namespace
             got = *host_dtype;
         }
         if(got != want.name && !also_accepted(dtype, got))
-            throw nb::value_error((std::string(what) + ": a " + got + " array can't go into a "
-                                   + type_name(dtype) + " DeviceArray, which holds " + want.name)
+            throw nb::value_error((std::string(what) + ": " + a_or_an(got) + " array can't go into "
+                                   + a_or_an(type_name(dtype)) + " DeviceArray, which holds "
+                                   + want.name)
                                       .c_str());
     }
 
-    // Contiguity is enforced by the binding (nb::c_contig with noconvert), so a strided array
-    // raises a TypeError instead of being copied silently.
+    template <typename A>
+    void check_shape(const A& arr, const DeviceArray& self, const char* what)
+    {
+        auto got = shape_of(arr);
+        if(got != self.shape())
+            throw nb::value_error((std::string(what) + ": the host array's shape is "
+                                   + shape_text(got) + ", and this DeviceArray's is "
+                                   + shape_text(self.shape()))
+                                      .c_str());
+    }
 } // namespace
 
 void init_device_array(nb::module_& m)
@@ -193,30 +268,36 @@ void init_device_array(nb::module_& m)
             "from_numpy",
             [](HostArray arr, hipDataType dtype, std::optional<std::string> host_dtype) {
                 check_host_array(arr, dtype, host_dtype, "from_numpy");
-                std::vector<int64_t> shape(arr.shape_ptr(), arr.shape_ptr() + arr.ndim());
-                auto                 da = std::make_unique<DeviceArray>(arr.nbytes(), dtype, shape);
-                da->copy_from_host(arr.data(), arr.nbytes());
+                auto da = std::make_unique<DeviceArray>(arr.nbytes(), dtype, shape_of(arr));
+                {
+                    nb::gil_scoped_release release;
+                    da->copy_from_host(arr.data(), arr.nbytes());
+                }
                 return da.release();
             },
             nb::arg("arr").noconvert(),
             nb::arg("dtype"),
             nb::arg("host_dtype") = nb::none(),
             nb::rv_policy::take_ownership,
-            "Copy a C-contiguous NumPy array to the device. Its dtype must match `dtype`. For an "
-            "ml_dtypes array, pass its same-width unsigned view and its dtype name as `host_dtype` "
-            "(hipblaslt.from_numpy does this).")
+            "Copy a C-contiguous NumPy array to the device. Its dtype must match `dtype`. An "
+            "ml_dtypes array can also be passed as its same-width unsigned view with its dtype "
+            "name as `host_dtype` (hipblaslt.from_numpy does this).")
         .def(
             "copy_from_host",
             [](DeviceArray& self, HostArray arr, std::optional<std::string> host_dtype) {
                 check_host_array(arr, self.dtype(), host_dtype, "copy_from_host");
+                check_shape(arr, self, "copy_from_host");
+                nb::gil_scoped_release release;
                 self.copy_from_host(arr.data(), arr.nbytes());
             },
             nb::arg("arr").noconvert(),
             nb::arg("host_dtype") = nb::none())
         .def(
             "copy_to_host",
-            [](DeviceArray& self, HostArray out, std::optional<std::string> host_dtype) {
+            [](DeviceArray& self, HostOut out, std::optional<std::string> host_dtype) {
                 check_host_array(out, self.dtype(), host_dtype, "copy_to_host");
+                check_shape(out, self, "copy_to_host");
+                nb::gil_scoped_release release;
                 self.copy_to_host(out.data(), out.nbytes());
             },
             nb::arg("out").noconvert(),

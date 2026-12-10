@@ -40,7 +40,7 @@ namespace hipblaslt_py
         }
         bool freed() const
         {
-            return d_ == nullptr;
+            return freed_;
         }
 
     private:
@@ -48,6 +48,7 @@ namespace hipblaslt_py
 
         void*                d_      = nullptr;
         size_t               nbytes_ = 0;
+        bool                 freed_  = false;
         hipDataType          dtype_;
         std::vector<int64_t> shape_;
     };
