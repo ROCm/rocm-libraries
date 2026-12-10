@@ -898,6 +898,14 @@ WaitInsertionPlan buildGirFrameWaitPlan(
         for (const auto& [site, edgeKinds] : promotions.tailKinds)
             tailKinds[site].insert(edgeKinds.begin(), edgeKinds.end());
         if (!changed) break;
+        // Closure only ever LOWERS a site, and the first one ran with no drain placed anywhere.
+        // A path that was still undrained then forced its anchor low, and the drain this round
+        // puts on that path makes the requirement looser -- which a falling-only decision can
+        // never take back. Re-derive every site this round did not promote: starting from unused
+        // is the fixpoint for the drains now in hand, and the promoted ones are the values this
+        // round just asserted.
+        for (auto& [site, wait] : decisions)
+            if (!promotions.anchors.contains(site)) wait = WaitCountSpec::kUnused;
         requirements = closeDecisions(function, frames, potentials, decisions, tailDecisions);
     }
 
