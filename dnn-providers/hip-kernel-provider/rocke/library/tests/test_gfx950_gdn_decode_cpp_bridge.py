@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses as dc
+import enum
+import fractions
 import inspect
 import os
 import sys
@@ -191,6 +193,49 @@ def test_strict_int_rejection_parity(field_name, bad_int):
     with pytest.raises(ValueError) as cpp_exc:
         native.gfx950_gdn_decode_lower_llvm(sd, "gfx950")
     assert str(cpp_exc.value) == str(py_exc.value)
+
+
+class _HeadCount(enum.IntEnum):
+    FOUR = 4
+    EIGHT = 8
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"num_k_heads": np.int64(4), "num_v_heads": np.int32(8)},
+        {"num_k_heads": _HeadCount.FOUR, "num_v_heads": _HeadCount.EIGHT},
+        {"lower_bound": fractions.Fraction(-5, 1)},
+        {"lower_bound": np.float64(-5.0)},
+        {
+            "num_k_heads": np.int64(4),
+            "num_v_heads": _HeadCount.EIGHT,
+            "lower_bound": fractions.Fraction(-10, 2),
+        },
+    ],
+    ids=[
+        "np_int64_int32",
+        "int_enum",
+        "fraction_lower_bound",
+        "np_float64_lower_bound",
+        "mixed_integral_real",
+    ],
+)
+def test_numbers_integral_and_real_positive_parity(overrides):
+    """Non-bool numbers.Integral and numbers.Real values match Python byte-for-byte."""
+    spec = dc.replace(GdnDecodeSpec(), **overrides)
+    k = build_gdn_decode(spec, arch="gfx950")
+    py_ll = lower_kernel_to_llvm(k, arch="gfx950", backend="python")
+    py_ir = serialize(k)
+
+    sd = gdn_decode_spec_to_dict(spec)
+    assert native.gfx950_gdn_decode_lower_llvm(sd, "gfx950") == py_ll
+    assert native.gfx950_gdn_decode_serialize_ir(sd, "gfx950") == py_ir
+    for backend in ("cpp", "both"):
+        res = lower_gdn_decode(spec, arch="gfx950", backend=backend, want_ir=True)
+        assert res.backend == backend
+        assert res.llvm_text == py_ll
+        assert res.ir_text == py_ir
 
 
 def test_binding_strict_real_str_and_unexpected_fields():
