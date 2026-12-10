@@ -131,6 +131,11 @@ TEST_F(IntegrationGpuGfx1250ConvDgradAot, ServesGraphsDeclaringWiderAlignments)
     servesGraphsDeclaringWiderAlignments();
 }
 
+TEST_F(IntegrationGpuGfx1250ConvDgradAot, ServesNchwOperandsThroughTransposes)
+{
+    servesNchwOperandsThroughTransposes();
+}
+
 TEST_F(IntegrationGpuGfx1250ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCaptureValid)
 {
     buildingAPlanKeepsAnotherThreadsCaptureValid();
