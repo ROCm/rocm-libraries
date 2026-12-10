@@ -38,6 +38,16 @@ constexpr int kFoldCols = 64;
 constexpr int kFoldUnroll = 4;
 
 const char* bf16_flag[1] = {"bf16"};
+const char* lds_flags[2] = {"bf16", "w32"};
+
+/* Python dw_wgrad_staged_target: a wave32 target of DW_WGRAD_STAGED_FAMILIES
+ * (gfx12_rdna) fills the DwWgradLdsSpec rings through registers (no 16-byte
+ * LDS DMA). */
+bool dw_wgrad_staged_target(const rocke_archtarget_t* target)
+{
+    return target->wave_size == 32 && target->target_family != NULL
+           && strcmp(target->target_family, "gfx12_rdna") == 0;
+}
 
 } // namespace
 
@@ -588,6 +598,11 @@ extern "C" rocke_status_t rocke_dw_wgrad_cols_lower_to_llvm(const rocke_dw_wgrad
  *  ahead), and every lane reads its window out of LDS. Ring slots fold to
  *  constants by unrolling U = prefetch + ceil(KH / S) steps: the X ring has
  *  S*U row slots and the dY ring U.
+ *
+ *  wave_size 32 (DW_WGRAD_STAGED_FAMILIES, no LDS DMA): step t issues the
+ *  16-byte buffer loads of step t + prefetch into registers before its compute
+ *  and stores them (ds_store_b128) into the ring after it; the barrier at the
+ *  top of the next step publishes them. A ring slot is sized to its row.
  * ===================================================================== */
 
 extern "C" rocke_dw_wgrad_lds_spec_t rocke_dw_wgrad_lds_spec_default(void)
@@ -602,11 +617,19 @@ extern "C" rocke_dw_wgrad_lds_spec_t rocke_dw_wgrad_lds_spec_default(void)
     s.prefetch = 2;
     s.rows_per_seg = 32;
     s.target_blocks = 1024;
+    s.wave_size = 64;
+    s.tap_rows = 0;
+    s.tap_cols = 0;
     return s;
 }
 
 namespace
 {
+
+bool lds_staged(const rocke_dw_wgrad_lds_spec_t* s)
+{
+    return s->wave_size != kWave;
+}
 
 int lds_block_c(const rocke_dw_wgrad_lds_spec_t* s)
 {
@@ -618,14 +641,40 @@ int lds_block_wo(const rocke_dw_wgrad_lds_spec_t* s)
     return s->lanes_w * s->cols_per_lane;
 }
 
+/* Filter rows / columns a block covers (the whole filter unless split). */
+int lds_kh_b(const rocke_dw_wgrad_lds_spec_t* s)
+{
+    return s->tap_rows ? s->tap_rows : s->problem.KH;
+}
+
+int lds_kw_b(const rocke_dw_wgrad_lds_spec_t* s)
+{
+    return s->tap_cols ? s->tap_cols : s->problem.KW;
+}
+
+bool lds_tap_split(const rocke_dw_wgrad_lds_spec_t* s)
+{
+    return s->tap_rows != 0 || s->tap_cols != 0;
+}
+
+int lds_row_groups(const rocke_dw_wgrad_lds_spec_t* s)
+{
+    return cdiv(s->problem.KH, lds_kh_b(s));
+}
+
+int lds_col_groups(const rocke_dw_wgrad_lds_spec_t* s)
+{
+    return cdiv(s->problem.KW, lds_kw_b(s));
+}
+
 int lds_unroll(const rocke_dw_wgrad_lds_spec_t* s)
 {
-    return s->prefetch + cdiv(s->problem.KH, s->problem.stride);
+    return s->prefetch + cdiv(lds_kh_b(s), s->problem.stride);
 }
 
 int lds_x_cols(const rocke_dw_wgrad_lds_spec_t* s)
 {
-    return (lds_block_wo(s) - 1) * s->problem.stride + s->problem.KW;
+    return (lds_block_wo(s) - 1) * s->problem.stride + lds_kw_b(s);
 }
 
 int lds_rps(const rocke_dw_wgrad_lds_spec_t* s)
@@ -645,14 +694,29 @@ int lds_dma_instrs(const rocke_dw_wgrad_lds_spec_t* s, int cols)
     return cdiv(cdiv(cols * (lds_block_c(s) / 8), kWave), n_waves);
 }
 
-/* Elements of one X / dY ring slot: whole DMA instructions of every wave. */
+/* 16-byte loads per thread for one register-staged row of `cols` pixels. */
+int lds_staged_instrs(const rocke_dw_wgrad_lds_spec_t* s, int cols)
+{
+    return cdiv(cols * (lds_block_c(s) / 8), s->lanes_c * s->lanes_w);
+}
+
+/* Elements of one X / dY ring slot: whole DMA instructions of every wave
+ * (the row itself when register-staged). */
 int lds_x_row_elems(const rocke_dw_wgrad_lds_spec_t* s)
 {
+    if(lds_staged(s))
+    {
+        return lds_x_cols(s) * lds_block_c(s);
+    }
     return s->lanes_c * s->lanes_w * lds_dma_instrs(s, lds_x_cols(s)) * 8;
 }
 
 int lds_dy_row_elems(const rocke_dw_wgrad_lds_spec_t* s)
 {
+    if(lds_staged(s))
+    {
+        return lds_block_wo(s) * lds_block_c(s);
+    }
     return s->lanes_c * s->lanes_w * lds_dma_instrs(s, lds_block_wo(s)) * 8;
 }
 
@@ -693,7 +757,7 @@ extern "C" void rocke_dw_wgrad_lds_launch_geometry(const rocke_dw_wgrad_lds_spec
 {
     grid[0] = lds_n_channel_tiles(s);
     grid[1] = rocke_dw_wgrad_lds_n_partitions(s);
-    grid[2] = 1;
+    grid[2] = lds_row_groups(s) * lds_col_groups(s);
     block[0] = rocke_dw_wgrad_lds_threads(s);
     block[1] = 1;
     block[2] = 1;
@@ -707,17 +771,35 @@ extern "C" rocke_status_t
         return ROCKE_ERR_VALUE;
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
-    char f_buf[64], lc_buf[24], lw_buf[24], cpl_buf[24], pf_buf[24], rps_buf[24], tb_buf[24];
+    char f_buf[64], pw_buf[24], lc_buf[24], lw_buf[24], cpl_buf[24], pf_buf[24], rps_buf[24],
+        tb_buf[24], t_buf[48];
+    const int pad_w = rocke_direct_conv_problem_pad_w(p);
     snprintf(f_buf, sizeof f_buf, "f%dx%dp%ds%d", p->KH, p->KW, p->PAD, p->stride);
+    snprintf(pw_buf, sizeof pw_buf, "pw%d", pad_w);
     snprintf(lc_buf, sizeof lc_buf, "lc%d", s->lanes_c);
     snprintf(lw_buf, sizeof lw_buf, "lw%d", s->lanes_w);
     snprintf(cpl_buf, sizeof cpl_buf, "cpl%d", s->cols_per_lane);
     snprintf(pf_buf, sizeof pf_buf, "pf%d", s->prefetch);
     snprintf(rps_buf, sizeof rps_buf, "rps%d", s->rows_per_seg);
     snprintf(tb_buf, sizeof tb_buf, "tb%d", s->target_blocks);
-    const char* parts[7] = {f_buf, lc_buf, lw_buf, cpl_buf, pf_buf, rps_buf, tb_buf};
-    int on[1] = {problem_is_bf16(p) ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 7, bf16_flag, on, 1, out, out_cap, NULL);
+    snprintf(t_buf, sizeof t_buf, "tr%dtc%d", lds_kh_b(s), lds_kw_b(s));
+    /* Python drops the empty parts: pw only where PAD_W != PAD, the window
+     * only when the filter is split. */
+    const char* parts[9];
+    int n = 0;
+    parts[n++] = f_buf;
+    if(pad_w != p->PAD)
+        parts[n++] = pw_buf;
+    parts[n++] = lc_buf;
+    parts[n++] = lw_buf;
+    parts[n++] = cpl_buf;
+    parts[n++] = pf_buf;
+    parts[n++] = rps_buf;
+    parts[n++] = tb_buf;
+    if(lds_tap_split(s))
+        parts[n++] = t_buf;
+    int on[2] = {problem_is_bf16(p) ? 1 : 0, lds_staged(s) ? 1 : 0};
+    return rocke_kernel_name_join(s->name, parts, n, lds_flags, on, 2, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_dw_wgrad_lds_is_valid_spec(const rocke_dw_wgrad_lds_spec_t* s,
@@ -749,7 +831,10 @@ extern "C" bool rocke_dw_wgrad_lds_is_valid_spec(const rocke_dw_wgrad_lds_spec_t
     }
     int threads = rocke_dw_wgrad_lds_threads(s);
     const char* why = NULL;
-    if(target->wave_size != 64 || rocke_archtarget_async_lds_max_dwords(target) < 4)
+    const bool staged = lds_staged(s);
+    const bool staged_ok = staged && dw_wgrad_staged_target(target);
+    if(!staged_ok
+       && (staged || target->wave_size != 64 || rocke_archtarget_async_lds_max_dwords(target) < 4))
     {
         ROCKE_ERR_SNPRINTF(
             msg, sizeof msg, "needs wave64 + 16-byte buffer_load_lds (absent on %s)", arch);
@@ -771,7 +856,11 @@ extern "C" bool rocke_dw_wgrad_lds_is_valid_spec(const rocke_dw_wgrad_lds_spec_t
     {
         why = "threads must be a multiple of 64, at most 1024";
     }
-    else if(p->KH * p->KW * 8 > 128)
+    else if(!(0 <= s->tap_rows && s->tap_rows <= p->KH && 0 <= s->tap_cols && s->tap_cols <= p->KW))
+    {
+        why = "tap_rows / tap_cols must be in [0, KH] / [0, KW]";
+    }
+    else if(lds_kh_b(s) * lds_kw_b(s) * 8 > 128)
     {
         why = "too many accumulators";
     }
@@ -779,7 +868,17 @@ extern "C" bool rocke_dw_wgrad_lds_is_valid_spec(const rocke_dw_wgrad_lds_spec_t
     {
         why = "prefetch >= 1";
     }
-    else if(rocke_dw_wgrad_lds_lds_bytes(s) > 160 * 1024)
+    else if(staged && rocke_dw_wgrad_lds_lds_bytes(s) > target->lds_capacity_bytes)
+    {
+        ROCKE_ERR_SNPRINTF(msg,
+                           sizeof msg,
+                           "LDS %ld B > %d B on %s",
+                           rocke_dw_wgrad_lds_lds_bytes(s),
+                           target->lds_capacity_bytes,
+                           arch);
+        why = msg;
+    }
+    else if(!staged && rocke_dw_wgrad_lds_lds_bytes(s) > 160 * 1024)
     {
         ROCKE_ERR_SNPRINTF(msg, sizeof msg, "LDS %ld B > 160 KiB", rocke_dw_wgrad_lds_lds_bytes(s));
         why = msg;
@@ -814,6 +913,15 @@ struct LdsOff
     V off, ok;
 };
 
+/* A register-staged 16-byte chunk waiting for its ds_store. */
+struct LdsPend
+{
+    V buf;
+    LdsLane lane;
+    int i, n_instr, cols;
+    V v;
+};
+
 rocke_kernel_def_t*
     build_lds(rocke_ir_builder_t* b, const rocke_dw_wgrad_lds_spec_t* spec, const char* arch)
 {
@@ -826,7 +934,13 @@ rocke_kernel_def_t*
     Em e{b};
     const rocke_direct_conv_problem_t& p = spec->problem;
     const int KH = p.KH, KW = p.KW, PAD = p.PAD, S = p.stride;
-    const int TAPS = KH * KW;
+    const int PAD_W = rocke_direct_conv_problem_pad_w(&p);
+    const int TAPS = KH * KW; /* dW taps per channel: the partial-slot stride */
+    /* The filter window a block covers (the whole filter unless split). */
+    const int KHB = lds_kh_b(spec), KWB = lds_kw_b(spec);
+    const int TAPS_B = KHB * KWB;
+    const int N_RG = lds_row_groups(spec), N_CG = lds_col_groups(spec);
+    const bool split = lds_tap_split(spec);
     const int LC = spec->lanes_c, LW = spec->lanes_w, WL = spec->cols_per_lane;
     const int BC = lds_block_c(spec), BWO = lds_block_wo(spec);
     const int CH = BC / 8; /* 16-byte chunks per pixel */
@@ -837,9 +951,10 @@ rocke_kernel_def_t*
     const int NX = S * U, NY = U;
     const int RPS = lds_rps(spec);
     const int PRE
-        = KH - S > 0 ? KH - S : 0; /* X rows a segment needs before its first step's own */
+        = KHB - S > 0 ? KHB - S : 0; /* X rows a segment needs before its first step's own */
     const bool bf16 = problem_is_bf16(&p);
     const rocke_type_t* io_type = bf16 ? rocke_bf16() : rocke_f16();
+    const bool staged = lds_staged(spec);
 
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", T);
     rocke_attr_set_bool(b, &b->kernel->attrs, "lds_alias_scopes", true);
@@ -856,12 +971,30 @@ rocke_kernel_def_t*
     V oob = e.ci(((int64_t)1 << 31) - 1);
     V p_C = P.p_groups;
     V tid = rocke_b_thread_id_x(b);
-    V lane = e.modi(tid, kWave);
-    V wave = rocke_b_readfirstlane(b, e.divi(tid, kWave));
+    V lane = NULL, wave = NULL;
+    if(!staged)
+    {
+        lane = e.modi(tid, kWave);
+        wave = rocke_b_readfirstlane(b, e.divi(tid, kWave));
+    }
     V lc = e.modi(tid, LC);
     V lw = e.divi(tid, LC);
     V ctile = rocke_b_block_id_x(b);
     V part = rocke_b_block_id_y(b);
+    /* Filter window of this block: rows r0.., columns s0.. (tap split only). */
+    V r0 = NULL, s0 = NULL;
+    if(split)
+    {
+        V zt = rocke_b_block_id_z(b);
+        if(N_RG > 1)
+        {
+            r0 = e.muli(N_CG > 1 ? e.divi(zt, N_CG) : zt, KHB);
+        }
+        if(N_CG > 1)
+        {
+            s0 = e.muli(e.modi(zt, N_CG), KWB);
+        }
+    }
     V c_blk0 = e.muli(ctile, BC);
     V n_ct = e.cdivi(P.p_Wo, BWO);
     V n_hb = e.cdivi(P.p_Ho, RPS);
@@ -876,8 +1009,9 @@ rocke_kernel_def_t*
     V b_rsrc = rocke_b_buffer_rsrc(b, P.Bp, P.B_bytes); /* X */
 
     /* ---- LDS rings: one allocation per slot so the waitcnt pass can tell them apart */
-    const int IX = lds_dma_instrs(spec, XC); /* DMA instrs per wave per X row */
-    const int IY = lds_dma_instrs(spec, BWO);
+    /* IX / IY: DMA instrs per wave per row, or 16-byte loads per thread (staged). */
+    const int IX = staged ? lds_staged_instrs(spec, XC) : lds_dma_instrs(spec, XC);
+    const int IY = staged ? lds_staged_instrs(spec, BWO) : lds_dma_instrs(spec, BWO);
     const int X_ELEMS = lds_x_row_elems(spec);
     const int Y_ELEMS = lds_dy_row_elems(spec);
     std::vector<V> x_bufs, y_bufs, x_addr, y_addr;
@@ -891,13 +1025,16 @@ rocke_kernel_def_t*
         std::string h = "yr" + std::to_string(i);
         y_bufs.push_back(e.smem_alloc_1d(io_type, Y_ELEMS, h.c_str()));
     }
-    for(V s : x_bufs)
+    if(!staged)
     {
-        x_addr.push_back(rocke_b_smem_addr_of(b, s));
-    }
-    for(V s : y_bufs)
-    {
-        y_addr.push_back(rocke_b_smem_addr_of(b, s));
+        for(V s : x_bufs)
+        {
+            x_addr.push_back(rocke_b_smem_addr_of(b, s));
+        }
+        for(V s : y_bufs)
+        {
+            y_addr.push_back(rocke_b_smem_addr_of(b, s));
+        }
     }
 
     /* DMA lane geometry: slot L = (wave * I + i) * 64 + lane -> (col, chunk). */
@@ -917,8 +1054,44 @@ rocke_kernel_def_t*
         }
         return out;
     };
-    std::vector<LdsLane> x_lanes = dma_lanes(IX, XC);
-    std::vector<LdsLane> y_lanes = dma_lanes(IY, BWO);
+    /* Staged lane geometry: chunk slot L = i * T + tid -> (col, chunk); the
+     * chunk lands at LDS element 8 * L = col * BC + chunk, the DMA layout. */
+    auto staged_lanes = [&](int n_instr, int cols) {
+        std::vector<LdsLane> out;
+        for(int i = 0; i < n_instr; ++i)
+        {
+            V slot = (i == 0) ? tid : e.addi(tid, i * T);
+            LdsLane l;
+            l.col = e.divi(slot, CH);
+            l.ch = e.muli(e.modi(slot, CH), 8);
+            l.ok = e.lti(l.col, cols);
+            out.push_back(l);
+        }
+        return out;
+    };
+    std::vector<LdsLane> x_lanes = staged ? staged_lanes(IX, XC) : dma_lanes(IX, XC);
+    std::vector<LdsLane> y_lanes = staged ? staged_lanes(IY, BWO) : dma_lanes(IY, BWO);
+
+    auto load16 = [&](V rsrc, V voff) {
+        return bf16 ? rocke_b_buffer_load_vN_bf16(b, rsrc, voff, c0, 4)
+                    : rocke_b_buffer_load_vN_f16(b, rsrc, voff, c0, 4);
+    };
+    /* Staged: store the loaded chunks into their ring slots. */
+    auto flush = [&](const std::vector<LdsPend>& pend) {
+        for(const LdsPend& q : pend)
+        {
+            V idx = e.add(e.muli(q.lane.col, BC), q.lane.ch);
+            if(q.i == q.n_instr - 1 && (q.cols * CH) % T)
+            {
+                /* Only the last load of a row can run past it. */
+                e.if_(q.lane.ok, [&]() { e.smem_store(q.buf, c0, idx, q.v, 8); });
+            }
+            else
+            {
+                e.smem_store(q.buf, c0, idx, q.v, 8);
+            }
+        }
+    };
 
     auto dma = [&](V rsrc, V addr, int n_instr, int i, V voff) {
         V o = e.muli(wave, n_instr);
@@ -943,7 +1116,7 @@ rocke_kernel_def_t*
     };
 
     V zero = rocke_b_const_f32(b, 0.0);
-    const int n_acc = TAPS * 8;
+    const int n_acc = TAPS_B * 8;
     const int PER_STEP = S * IX + IY;
 
     std::vector<V> accs = e.for_iter(
@@ -960,8 +1133,16 @@ rocke_kernel_def_t*
             V n_img = e.div(rest, n_ct);
             V h0 = e.muli(hb, RPS);
             V q0 = e.muli(ct, BWO);
-            V xi0 = e.subi(e.muli(q0, S), PAD); /* first X column of the tile */
+            V xi0 = e.subi(e.muli(q0, S), PAD_W); /* first X column of the tile */
             V x_row0 = e.subi(e.muli(h0, S), PAD); /* X row of relative index 0 */
+            if(s0 != NULL)
+            {
+                xi0 = e.add(xi0, s0);
+            }
+            if(r0 != NULL)
+            {
+                x_row0 = e.add(x_row0, r0);
+            }
             V k_rps = e.ci(RPS);
             V n_steps = e.smin(k_rps, e.sub(P.p_Ho, h0));
 
@@ -993,7 +1174,7 @@ rocke_kernel_def_t*
                 y_offs.push_back({off, oky});
             }
 
-            auto issue_x = [&](V xr, int slot) {
+            auto issue_x = [&](V xr, int slot, std::vector<LdsPend>* pend) {
                 V hi = e.add(x_row0, xr);
                 /* Rows of later steps than the segment's own stay masked. */
                 V a = e.ge(hi, c0);
@@ -1006,10 +1187,18 @@ rocke_kernel_def_t*
                     V row = e.mul(hi, P.p_B_stride_hi);
                     V voff = e.mul(e.add(x_offs[i].off, row), c2);
                     voff = e.select(okk, voff, oob);
-                    dma(b_rsrc, x_addr[slot], IX, i, voff);
+                    if(staged)
+                    {
+                        pend->push_back(
+                            {x_bufs[slot], x_lanes[i], i, IX, XC, load16(b_rsrc, voff)});
+                    }
+                    else
+                    {
+                        dma(b_rsrc, x_addr[slot], IX, i, voff);
+                    }
                 }
             };
-            auto issue_y = [&](V t, int slot) {
+            auto issue_y = [&](V t, int slot, std::vector<LdsPend>* pend) {
                 V ho = e.add(h0, t);
                 V ok_r = e.lt(t, n_steps);
                 for(int i = 0; i < (int)y_offs.size(); ++i)
@@ -1018,27 +1207,40 @@ rocke_kernel_def_t*
                     V row = e.mul(ho, P.p_A_stride_hi);
                     V voff = e.mul(e.add(y_offs[i].off, row), c2);
                     voff = e.select(okk, voff, oob);
-                    dma(a_rsrc, y_addr[slot], IY, i, voff);
+                    if(staged)
+                    {
+                        pend->push_back(
+                            {y_bufs[slot], y_lanes[i], i, IY, BWO, load16(a_rsrc, voff)});
+                    }
+                    else
+                    {
+                        dma(a_rsrc, y_addr[slot], IY, i, voff);
+                    }
                 }
             };
             /* DMA the S X rows that step t adds and dY row t (tm = t mod U). */
-            auto issue_step = [&](V t, int tm) {
+            auto issue_step = [&](V t, int tm, std::vector<LdsPend>* pend) {
                 for(int j = 0; j < S; ++j)
                 {
                     V xr = e.addi(e.muli(t, S), PRE + j);
-                    issue_x(xr, (S * tm + PRE + j) % NX);
+                    issue_x(xr, (S * tm + PRE + j) % NX, pend);
                 }
-                issue_y(t, tm % NY);
+                issue_y(t, tm % NY, pend);
             };
 
             /* Prologue: the PRE leading X rows, then steps 0..D-1. */
+            std::vector<LdsPend> pro;
             for(int j = 0; j < PRE; ++j)
             {
-                issue_x(e.ci(j), j % NX);
+                issue_x(e.ci(j), j % NX, &pro);
             }
             for(int t = 0; t < D; ++t)
             {
-                issue_step(e.ci(t), t);
+                issue_step(e.ci(t), t, &pro);
+            }
+            if(staged)
+            {
+                flush(pro);
             }
 
             auto compute = [&](int tm, std::vector<V>& la) {
@@ -1049,13 +1251,13 @@ rocke_kernel_def_t*
                     dyv.push_back(
                         cvt8(e.smem_load(y_bufs[tm % NY], c0, col_index(col), io_type, 8)));
                 }
-                for(int r = 0; r < KH; ++r)
+                for(int r = 0; r < KHB; ++r)
                 {
                     int slot = (S * tm + r) % NX;
                     std::map<int, std::vector<V>> win;
                     for(int jw = 0; jw < WL; ++jw)
                     {
-                        for(int s = 0; s < KW; ++s)
+                        for(int s = 0; s < KWB; ++s)
                         {
                             int xc = jw * S + s;
                             if(win.find(xc) == win.end())
@@ -1067,7 +1269,7 @@ rocke_kernel_def_t*
                             const std::vector<V>& xv = win[xc];
                             for(int el = 0; el < 8; ++el)
                             {
-                                int i = (r * KW + s) * 8 + el;
+                                int i = (r * KWB + s) * 8 + el;
                                 la[i] = rocke_b_fma(b, dyv[jw][el], xv[el], la[i]);
                             }
                         }
@@ -1088,15 +1290,34 @@ rocke_kernel_def_t*
                                  for(int u = 0; u < U; ++u)
                                  {
                                      V t = e.addi(e.muli(rb, U), u);
+                                     if(staged)
+                                     {
+                                         /* Publishes the slots step t reads and
+                                          * retires step t - 1's reads of the slot
+                                          * the loads below are stored into. */
+                                         rocke_b_sync_fence(b, "compiler");
+                                         std::vector<LdsPend> pend;
+                                         issue_step(e.addi(t, D), (u + D) % U, &pend);
+                                         compute(u, la);
+                                         flush(pend);
+                                         continue;
+                                     }
                                      rocke_b_s_waitcnt(b, (D - 1) * PER_STEP, 0, -1);
                                      rocke_b_s_barrier_bare(b);
-                                     issue_step(e.addi(t, D), (u + D) % U);
+                                     issue_step(e.addi(t, D), (u + D) % U, NULL);
                                      compute(u, la);
                                  }
                                  return la;
                              });
-            rocke_b_s_waitcnt(b, 0, 0, -1);
-            rocke_b_s_barrier_bare(b);
+            if(staged)
+            {
+                rocke_b_sync_fence(b, "compiler");
+            }
+            else
+            {
+                rocke_b_s_waitcnt(b, 0, 0, -1);
+                rocke_b_s_barrier_bare(b);
+            }
             return accs_out;
         });
     if((int)accs.size() != n_acc)
@@ -1106,7 +1327,7 @@ rocke_kernel_def_t*
 
     /* ---- reduce over the LW column lanes, store ws[part][tap][c] ---- */
     V red = e.smem_alloc_1d(rocke_f32(), LW * BC, "red");
-    for(int t = 0; t < TAPS; ++t)
+    for(int t = 0; t < TAPS_B; ++t)
     {
         V base = e.muli(lw, BC);
         base = e.add(base, e.muli(lc, 8));
@@ -1135,7 +1356,29 @@ rocke_kernel_def_t*
             }
             V c_glb = e.add(c_blk0, o);
             V okw = e.land(o_ok, e.lt(c_glb, p_C));
-            V off = e.addi(e.muli(part, TAPS), t);
+            V off;
+            if(!split)
+            {
+                off = e.addi(e.muli(part, TAPS), t);
+            }
+            else
+            {
+                /* True tap (r0 + r) * KW + s0 + s; a window past the filter
+                 * edge (the last group of a ragged split) stores nothing. */
+                const int r_i = t / KWB, s_i = t % KWB;
+                V row = (r0 == NULL) ? e.ci(r_i) : e.addi(r0, r_i);
+                V col = (s0 == NULL) ? e.ci(s_i) : e.addi(s0, s_i);
+                V tap = e.add(e.muli(row, KW), col);
+                if(KH % KHB)
+                {
+                    okw = e.land(okw, e.lti(row, KH));
+                }
+                if(KW % KWB)
+                {
+                    okw = e.land(okw, e.lti(col, KW));
+                }
+                off = e.add(e.muli(part, TAPS), tap);
+            }
             off = e.add(e.mul(off, p_C), c_glb);
             e.if_(okw, [&]() { rocke_b_global_store(b, P.D, off, tot, 4); });
         }

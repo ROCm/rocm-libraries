@@ -141,8 +141,10 @@ extern "C" {
  *     lds_swizzle and group_fast_raster at its end, which changes its size.
  * 22: rocke_fwd_smallc_wmma_spec_t gained k_fast in the padding after
  *     tdm_store (its size and the other offsets are unchanged); a caller built
- *     against the older header leaves that byte unset. */
-#define ROCKE_ABI_VERSION 22
+ *     against the older header leaves that byte unset.
+ * 23: rocke_dw_wgrad_lds_spec_t gained wave_size, tap_rows and tap_cols at its
+ *     end, which changes its size. */
+#define ROCKE_ABI_VERSION 23
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

@@ -874,8 +874,9 @@ def build_direct_nongrouped(
 
 def build_direct_wgrad(name, arch, kind, problem, **spec_kw):
     """A direct wgrad kernel: ``kind`` is tiled / dw_lds / dw_cols / gather /
-    dw_mfma / grouped_mfma / fold, or the gfx1250 wave32 image (and small-C)
-    ``w32`` and depthwise ``dw_valu`` kernels; ``problem`` overrides the
+    dw_mfma / grouped_mfma / fold, the gfx1250 wave32 image (and small-C)
+    ``w32`` and depthwise ``dw_valu`` kernels, or the gfx12 RDNA small-K
+    ``smallk`` kernel; ``problem`` overrides the
     DirectConvProblem fields (unused by the fold). Configs mirror
     parity/conv_direct_grouped_emit.* (indices 95+ and 201+), where the C++
     engine is gated byte-identical by check_byte_identity.py."""
@@ -885,6 +886,7 @@ def build_direct_wgrad(name, arch, kind, problem, **spec_kw):
         from kernels.common import conv_direct_dw_wgrad_mfma as dwm
         from kernels.common import conv_direct_grouped_wgrad_mfma as gwm
         from kernels.common import conv_direct_wgrad_gather as wg
+        from kernels.common import conv_direct_wgrad_smallk as wsk
         from kernels.common import conv_direct_wgrad_tiled as wt
         from kernels.common import conv_direct_grouped as dc
         from kernels.common.conv_direct_grouped import DirectConvProblem
@@ -920,6 +922,7 @@ def build_direct_wgrad(name, arch, kind, problem, **spec_kw):
             ),
             "w32": (dc.DirectConvWgradSpec, dc.build_direct_conv_wgrad),
             "dw_valu": (dc.DirectDepthwiseWgradSpec, dc.build_direct_depthwise_wgrad),
+            "smallk": (wsk.WgradSmallKSpec, wsk.build_wgrad_smallk),
         }[kind]
         return build(spec_cls(problem=p, name=name, **spec_kw), arch=arch)
 
@@ -4729,6 +4732,78 @@ def cases():
                 wave_size=32,
                 **({"mfma_k": 32} if _kind == "w32" else {}),
                 **_over,
+            ),
+        )
+
+    # The gfx12 RDNA (gfx1201) direct wgrad kernels: the register-staged
+    # depthwise rings (wave_size 32) with and without the filter-window
+    # split, and the small-K VALU kernel. Mirrors
+    # library/tests/parity/conv_direct_grouped_emit.* (indices 371+) and
+    # library/tests/parity/conv_direct_wgrad_smallk_emit.*.
+    for _case_id, _kind, _prob, _over in (
+        (
+            "dw_lds_w32_c64",
+            "dw_lds",
+            dict(groups=64, cpg=1, kpg=1),
+            dict(lanes_w=16, wave_size=32),
+        ),
+        (
+            "dw_lds_w32_5x5_s2_win2_fp16",
+            "dw_lds",
+            dict(
+                groups=32,
+                cpg=1,
+                kpg=1,
+                KH=5,
+                KW=5,
+                PAD=2,
+                stride=2,
+                H=20,
+                W=24,
+                dtype="fp16",
+            ),
+            dict(
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=2,
+                tap_cols=5,
+            ),
+        ),
+        (
+            "dw_lds_w32_1x31_pw15",
+            "dw_lds",
+            dict(groups=80, cpg=1, kpg=1, KH=1, KW=31, PAD=0, pad_w=15, H=1, W=64),
+            dict(
+                lanes_w=8,
+                prefetch=1,
+                rows_per_seg=16,
+                wave_size=32,
+                tap_rows=1,
+                tap_cols=8,
+            ),
+        ),
+        ("smallk_k4_bf16", "smallk", dict(cpg=320, kpg=4, H=12, W=20), {}),
+        (
+            "smallk_k3_cpl4_fp16",
+            "smallk",
+            dict(cpg=256, kpg=3, H=12, W=20, dtype="fp16"),
+            dict(cpl=4, unroll=4, target_blocks=256),
+        ),
+        (
+            "smallk_k8_one_wave",
+            "smallk",
+            dict(cpg=96, kpg=8, H=12, W=20),
+            dict(waves=1),
+        ),
+    ):
+        add(
+            "conv_direct_wgrad",
+            f"conv_direct_wgrad/gfx1201/{_case_id}",
+            "gfx1201",
+            build_direct_wgrad(
+                f"irhash_direct_wgrad_1201_{_case_id}", "gfx1201", _kind, _prob, **_over
             ),
         )
 

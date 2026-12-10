@@ -1858,11 +1858,12 @@ in fp32.
 | Spec | Serves | Output |
 |---|---|---|
 | `DirectWgradTiledSpec` | dense and grouped, stride 1, `cpg`/`kpg` multiples of 8 | `global_atomic_add` into a zeroed fp32 `dW[K, KH, KW, cpg]` |
-| `DwWgradLdsSpec` | depthwise, `C % 8 == 0`, 3x3, stride 1/2 | partial slots `ws[part][tap][c]` |
+| `DwWgradLdsSpec` | depthwise, `C % 8 == 0`, 3x3, stride 1/2; larger filters (5x5, 7x7, 1xN with a column padding of its own) as `tap_rows x tap_cols` filter windows, one per `blockIdx.z` | partial slots `ws[part][tap][c]` |
 | `DwWgradColsSpec` | depthwise, `C <= 8` (stem layers), any filter | partial slots `ws[part][tap][c]` |
 | `WgradGatherSpec` | dense, small `C` (`KW * C <= 96`), any stride | partial slots `ws[part][(r, s, c)][k]` |
 | `DwWgradMfmaSpec` | depthwise, `C % 8 == 0`, any filter, stride 1 | partial slots `ws[part][tap][c]` |
 | `GroupedWgradMfmaSpec` | grouped, `cpg = kpg` in (4, 8), stride 1 | partial slots `ws[part][(r, s, c)][k]` |
+| `WgradSmallKSpec` | dense, `K <= 8` (baked), `C % cpl == 0` (runtime), stride 1, gfx12 RDNA (wave32) only | partial slots `ws[part][k][r][s][c]` (fold `taps = 1`) |
 | `DwWgradFoldSpec` | the fold after a partial-slot pass | `dW` written whole (no zeroing) |
 
 - **Tiled.** A wave owns `wave_k16*16 x wave_c16*16` channels for all taps;
@@ -1911,6 +1912,16 @@ in fp32.
   operands straight from the staged NHWC rows (the tap shift is a row offset of
   the transpose-read addresses); `cpg = 8` adds a dY read with the group's
   halves swapped for the off-diagonal blocks.
+- **Small-K VALU wgrad** (`conv_direct_wgrad_smallk.py`, the gfx12 RDNA
+  targets: gfx1200 / gfx1201 / gfx12-generic). For a handful of output channels an implicit
+  GEMM pads K to a 16-row WMMA tile and gathers X once per tap through L2;
+  here a lane owns `cpl` input channels and keeps `K * KH * KW * cpl` fp32
+  accumulators, a wave streams whole input rows in chunks of `unroll` columns
+  (X read exactly once, one chunk prefetched), and the chunk's dY pixels are
+  staged as fp32 in a wave-private LDS slot and read back with wave-uniform
+  (broadcast) LDS loads. `waves` waves of a block split its rows and meet in
+  LDS; the block stores one slot in dW's own KRSC order, so the fold is a
+  plain partition sum (`DwWgradFoldSpec(taps=1)`, one binary for every shape).
 - All the row-streaming kernels set the kernel attr `lds_alias_scopes`: every
   smem allocation gets its own alias scope, and the LDS DMA, the transpose
   reads and the vector LDS loads/stores (`smem_load_vN` / `smem_store_vN`) are
@@ -1921,19 +1932,42 @@ in fp32.
   (plus the gather's 16-element transpose tail) and the reduction buffers.
   The LDS-DMA kernels (tiled, `DwWgradLdsSpec`, gather) also require a wave64
   target with 16-byte `buffer_load ... lds` (`async_lds_max_dwords >= 4`).
+  `DwWgradLdsSpec(wave_size=32)` is the exception on the gfx12 RDNA targets
+  (`DW_WGRAD_STAGED_FAMILIES`: gfx1200, gfx1201, gfx12-generic): the same
+  rings are filled through registers (16-byte buffer load, then a 16-byte LDS
+  store after the step's compute), each slot sized to its row, and the LDS
+  budget is the target's (64 KiB). The variant is wave-parametric, so the AOT
+  grid builds it at the target's wave size. Filters whose 8 fp32
+  accumulators per tap exceed the budget (5x5, 7x7, the conformer 1x31) run
+  as `tap_rows x tap_cols` windows, one per `blockIdx.z`: a window is the same
+  kernel on a sub-filter whose row and column offsets shift the X rows and
+  columns it reads, and a window past the filter edge stores nothing. The
+  kernel name gains `pw<PAD_W>` for a column padding of its own,
+  `tr<rows>tc<cols>` for a window, and the `w32` flag for the staged build.
+- **gfx12 RDNA AOT rows** (`kernels/conv/direct_aot_jobs.py`): the
+  register-staged `direct_wgrad_dw` build carries `WGRAD_DW_RDNA_KNOBS` (per
+  filter, stride and padding: products of lanes along columns, prefetch, rows
+  per segment, workgroups and one filter window) and `direct_wgrad_smallk`
+  carries `WGRAD_SMALLK_RDNA_KNOBS` (K = 3 and 4, 3x3 "same", at three
+  workgroup counts). The rows kept are those whose kernels won a gfx1201 wgrad
+  benchmark row or were among its finalists; the large-filter capability rows
+  build nothing on the other targets (their grids offer no window).
 
 C++ engine twins: `rocke_build_direct_wgrad_tiled` (`library/cpp/instances/common/conv_direct_wgrad_tiled.cpp`,
 also `rocke_direct_wgrad_pick_swizzle`), `rocke_build_dw_wgrad_{fold,cols,lds}`
 (`conv_direct_dw_wgrad.cpp`), `rocke_build_direct_wgrad_gather`
 (`conv_direct_wgrad_gather.cpp`), `rocke_build_dw_wgrad_mfma`
 (`conv_direct_dw_wgrad_mfma.cpp`), `rocke_build_grouped_wgrad_mfma`
-(`conv_direct_grouped_wgrad_mfma.cpp`); byte-identity gated by
+(`conv_direct_grouped_wgrad_mfma.cpp`), `rocke_build_direct_wgrad_smallk`
+(`conv_direct_wgrad_smallk.cpp`); byte-identity gated by
 `library/tests/parity/conv_direct_grouped_emit.{c,py}` (configs 114+; auto
-launch 359+; single-group ping-pong 364+), Python IR golden
-`conv_direct_wgrad/*` in `library/tests/test_conv_ir_golden.py`.
+launch 359+; single-group ping-pong 364+; register-staged depthwise and
+filter windows 371+) and `library/tests/parity/conv_direct_wgrad_smallk_emit.{c,py}`,
+Python IR golden `conv_direct_wgrad/*` in `library/tests/test_conv_ir_golden.py`.
 On-GPU numeric coverage: `TestDirectWgradAotKernelsCorrectness` in
 `library/tests/test_direct_conv_correctness.py` (built on the cache probe,
-launched on other shapes); the two-step plans:
+launched on other shapes); the gfx12 RDNA kernels:
+`library/tests/test_direct_wgrad_rdna_gpu.py`; the two-step plans:
 `library/tests/test_direct_kernel_cache.py`.
 
 ### gfx1250 WMMA and depthwise VALU direct wgrad

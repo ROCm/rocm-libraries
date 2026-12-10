@@ -167,6 +167,8 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_FWD_SMALLK_WMMA,
     DIRECT_FWD_SMALLK_MFMA,
     DIRECT_FWD_WMMA,
+    # The conformer 1x31 depthwise wgrad (pad 0 x 15).
+    "direct_wgrad_dw",
 )
 # variant -> (transpose helper, reorganize helper)
 DIRECT_MFMA_HELPERS = {
@@ -183,6 +185,7 @@ DIRECT_WGRAD_FOLDED = (
     "direct_wgrad_dw_mfma",
     "direct_wgrad_gather",
     "direct_wgrad_grouped_mfma",
+    "direct_wgrad_smallk",
 )
 _HELPERS = (
     DIRECT_DGRAD_TRANSPOSE,
@@ -233,6 +236,8 @@ DIRECT_WAVE_PARAMETRIC = frozenset(
         "direct_depthwise_tiled",
         "direct_depthwise_col",
         DIRECT_DEPTHWISE_TILED_DGRAD,
+        # wave32: register-staged LDS rings (DwWgradLdsSpec.staged).
+        "direct_wgrad_dw",
     }
 )
 
@@ -472,6 +477,12 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
 
         return WgradGatherSpec(
             problem=problem, name="rocke_direct_wgrad_gather", **knobs
+        )
+    if variant == "direct_wgrad_smallk":
+        from kernels.common.conv_direct_wgrad_smallk import WgradSmallKSpec
+
+        return WgradSmallKSpec(
+            problem=problem, name="rocke_direct_wgrad_smallk", **knobs
         )
     if variant == "direct_wgrad_dw_mfma":
         from kernels.common.conv_direct_dw_wgrad_mfma import DwWgradMfmaSpec
@@ -866,6 +877,12 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
             )
 
             return is_valid_wgrad_gather_spec(spec, arch=arch)
+        if variant == "direct_wgrad_smallk":
+            from kernels.common.conv_direct_wgrad_smallk import (
+                is_valid_wgrad_smallk_spec,
+            )
+
+            return is_valid_wgrad_smallk_spec(spec, arch=arch)
         if variant == "direct_wgrad_dw_mfma":
             from kernels.common.conv_direct_dw_wgrad_mfma import (
                 is_valid_dw_wgrad_mfma_spec,
@@ -921,6 +938,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_direct_grouped_wgrad_mfma as gwm
     from kernels.common import conv_direct_nongrouped as dn
     from kernels.common import conv_direct_wgrad_gather as wg
+    from kernels.common import conv_direct_wgrad_smallk as wsk
     from kernels.common import conv_direct_wgrad_tiled as wt
     from kernels.common import conv_fwd_small_mfma as fsm
     from kernels.common import conv_fwd_small_wmma as fs
@@ -946,6 +964,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         "direct_wgrad_dw": dw.build_dw_wgrad_lds,
         "direct_wgrad_dw_cols": dw.build_dw_wgrad_cols,
         "direct_wgrad_gather": wg.build_wgrad_gather,
+        "direct_wgrad_smallk": wsk.build_wgrad_smallk,
         "direct_wgrad_dw_mfma": dwmf.build_dw_wgrad_mfma,
         "direct_wgrad_grouped_mfma": gwm.build_grouped_wgrad_mfma,
         DIRECT_WGRAD_FOLD: dw.build_dw_wgrad_fold,
@@ -1170,10 +1189,14 @@ def direct_wgrad_fold_knobs(variant: str, KH: int, KW: int, cpg: int) -> dict:
 
     ``taps`` is the dW extent per output channel: ``KH * KW`` for depthwise,
     ``KH * KW * cpg`` for the dense gather and the grouped MFMA kernels (cpg
-    baked).
+    baked). The small-K wgrad stores its slots in dW's own order, so its fold
+    is a plain sum over the partitions (``taps = 1``, one binary for every
+    shape).
     """
     if variant not in DIRECT_WGRAD_FOLDED:
         raise ValueError(f"{variant!r} does not fold partial slots")
+    if variant == "direct_wgrad_smallk":
+        return {"taps": 1}
     per_channel = variant in ("direct_wgrad_gather", "direct_wgrad_grouped_mfma")
     taps = KH * KW * (cpg if per_channel else 1)
     return {"taps": taps}

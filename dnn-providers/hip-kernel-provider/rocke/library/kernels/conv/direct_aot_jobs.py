@@ -1141,6 +1141,53 @@ WGRAD_DW_LANES_W = (8, 16, 32)
 WGRAD_DW_PREFETCH = (1, 2)
 WGRAD_DW_RPS = (16, 32, 64)
 WGRAD_DW_BLOCKS = (1024, 2048)
+# Depthwise LDS-ring wgrad on the register-staged build (wave32 RDNA,
+# DwWgradLdsSpec(wave_size=32)): the rows of each filter whose kernels won a
+# gfx1201 wgrad benchmark row or were among its finalists. Key (KH, KW, PAD,
+# pad_w (-1: PAD), stride); each entry is a product of (lanes_w, prefetch,
+# rows_per_seg, target_blocks) and one (tap_rows, tap_cols) filter window
+# ((0, 0): the whole filter). Filters whose 8 fp32 accumulators per tap exceed
+# the budget (5x5, 7x7, the conformer 1x31) run as windows, one per
+# blockIdx.z; wider windows than these spill on the wave32 build.
+WGRAD_DW_RDNA_KNOBS = {
+    (3, 3, 1, -1, 1): (
+        ((8, 16, 32), (1,), (16, 32, 64), (1024, 2048), (0, 0)),
+        ((8,), (2,), (16,), (2048,), (0, 0)),
+    ),
+    (3, 3, 1, -1, 2): (
+        ((8, 16), (1,), (16, 32, 64), (1024, 2048), (0, 0)),
+        ((8,), (2,), (32,), (1024, 2048), (0, 0)),
+        ((8,), (2,), (64,), (1024,), (0, 0)),
+        ((16,), (2,), (32, 64), (1024, 2048), (0, 0)),
+    ),
+    (5, 5, 2, -1, 1): (
+        ((8,), (1,), (16, 32, 64), (1024, 2048), (1, 5)),
+        ((16, 32), (1,), (32, 64), (1024, 2048), (1, 5)),
+        ((8,), (2,), (32,), (2048,), (1, 5)),
+        ((8,), (1,), (16, 32, 64), (1024, 2048), (2, 5)),
+        ((16,), (1,), (32, 64), (1024, 2048), (2, 5)),
+        ((32,), (1,), (32,), (1024,), (2, 5)),
+    ),
+    (5, 5, 2, -1, 2): (
+        ((8,), (1,), (16, 32, 64), (1024, 2048), (1, 5)),
+        ((8,), (1,), (16, 32, 64), (1024, 2048), (2, 5)),
+        ((32,), (1,), (32, 64), (1024, 2048), (2, 5)),
+    ),
+    (7, 7, 0, -1, 1): (((8,), (1,), (16, 32, 64), (1024, 2048), (1, 7)),),
+    (7, 7, 3, -1, 1): (((8, 16, 32), (1, 2), (16, 32, 64), (1024, 2048), (1, 7)),),
+    (1, 31, 0, 15, 1): (
+        ((8,), (1,), (16, 32, 64), (1024, 2048), (1, 8)),
+        ((16,), (1,), (64,), (2048,), (1, 8)),
+    ),
+}
+
+
+def dw_wgrad_needs_split(caps: "DirectCaps") -> bool:
+    """A direct_wgrad_dw row whose whole filter exceeds the accumulator budget:
+    built only where the knob grid offers the filter-window split (RDNA)."""
+    return caps.KH * caps.KW * 8 > 128
+
+
 # Small-C depthwise (DwWgradColsSpec): channel counts it bakes, strip widths,
 # threads, workgroups.
 WGRAD_DW_COLS_CHANNELS = (1, 2, 3, 4, 8)
@@ -1153,6 +1200,17 @@ WGRAD_GATHER_WAVES = ((2, 1), (1, 3), (2, 3), (1, 6), (2, 2))
 WGRAD_GATHER_PREFETCH = (1, 2)
 WGRAD_GATHER_RPS = (8, 16)
 WGRAD_GATHER_BLOCKS = (256, 1024, 2048)
+# Dense small-K wgrad on the wave32 VALU (WgradSmallKSpec, RDNA only): the
+# 3x3 "same" rows of the output-channel counts it bakes, and per count the
+# (channels per lane, waves per block, columns per step) rows whose kernels
+# won a gfx1201 wgrad benchmark row or were among its finalists (the SD latent
+# heads), each at every workgroup count. An 8-column step spills above 72
+# accumulators per lane, so cpl 4 at K = 3 steps 4 columns.
+WGRAD_SMALLK_RDNA_KNOBS = {
+    3: ((2, 2, 8), (2, 4, 8), (4, 4, 4)),
+    4: ((2, 2, 8), (2, 4, 8)),
+}
+WGRAD_SMALLK_BLOCKS = (256, 512, 1024)
 # Depthwise wgrad on the batched 4x4x4 MFMA (DwWgradMfmaSpec): (4-column
 # tiles per block, images packed per tile), input rows per unit, staging
 # buffers, workgroups. Measured on gfx950 bf16 7x7 layers (ConvNeXt):
@@ -1910,12 +1968,27 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     ),
     # Depthwise wgrad through LDS rings: 3x3 (8 channels x 9 taps of fp32
     # partial sums per lane), stride 1 and 2, C runtime (a multiple of 8).
+    # The larger filters of WGRAD_DW_RDNA_KNOBS split the filter into windows
+    # and are built only where the knob grid offers the split (wave32 RDNA).
     "direct_wgrad_dw": (
         "wgrad",
         tuple(
             DirectCaps(KH=3, PAD=pad, stride=s, cpg=1, kpg=1)
             for s in _STRIDES
             for pad in _col_pads(3)
+        )
+        + tuple(
+            DirectCaps(
+                KH=kh,
+                kw=0 if kw == kh else kw,
+                PAD=pad,
+                pad_w=pw,
+                stride=s,
+                cpg=1,
+                kpg=1,
+            )
+            for kh, kw, pad, pw, s in WGRAD_DW_RDNA_KNOBS
+            if kh * kw * 8 > 128
         ),
     ),
     # Small-C depthwise wgrad (stem layers): every depthwise filter; the
@@ -1956,6 +2029,14 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for c in _GATHER_CHANNELS
             for s in _STRIDES
             for pad in _col_pads(3)
+        ),
+    ),
+    # Dense small-K wgrad on the wave32 VALU: K baked, C runtime, stride 1.
+    "direct_wgrad_smallk": (
+        "wgrad",
+        tuple(
+            DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=k)
+            for k in WGRAD_SMALLK_RDNA_KNOBS
         ),
     ),
     # Wave32 WMMA forward: channels and groups runtime. It bounds rows and
@@ -2626,12 +2707,45 @@ def _knob_grid(
                 unfold_n=un,
             )
     elif variant == "direct_wgrad_dw":
-        for lw, pf, rps, tb in itertools.product(
-            WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
-        ):
-            yield dict(
-                lanes_c=8, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb
-            )
+        from rocke.core.arch import ArchTarget
+
+        from kernels.common.conv_direct_dw_wgrad import dw_wgrad_staged_target
+
+        if not dw_wgrad_staged_target(ArchTarget.from_gfx(arch)):
+            for lw, pf, rps, tb in itertools.product(
+                WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
+            ):
+                yield dict(
+                    lanes_c=8,
+                    lanes_w=lw,
+                    prefetch=pf,
+                    rows_per_seg=rps,
+                    target_blocks=tb,
+                )
+            return
+        # The register-staged build: the rows of WGRAD_DW_RDNA_KNOBS (all of
+        # them without a capability row).
+        if caps is None:
+            groups = [g for v in WGRAD_DW_RDNA_KNOBS.values() for g in v]
+        else:
+            key = (caps.KH, caps.KW, caps.PAD, caps.pad_w, caps.stride)
+            groups = WGRAD_DW_RDNA_KNOBS.get(key, ())
+        seen = set()
+        for lws, pfs, rpss, tbs, (tr, tc) in groups:
+            for lw, pf, rps, tb in itertools.product(lws, pfs, rpss, tbs):
+                if (lw, pf, rps, tb, tr, tc) in seen:
+                    continue
+                seen.add((lw, pf, rps, tb, tr, tc))
+                knobs = dict(
+                    lanes_c=8,
+                    lanes_w=lw,
+                    prefetch=pf,
+                    rows_per_seg=rps,
+                    target_blocks=tb,
+                )
+                if tr or tc:
+                    knobs.update(tap_rows=tr, tap_cols=tc)
+                yield knobs
     elif variant == "direct_wgrad_dw_cols":
         for c, st, th, tb in itertools.product(
             WGRAD_DW_COLS_CHANNELS,
@@ -2682,6 +2796,19 @@ def _knob_grid(
                 rows_per_seg=rps,
                 target_blocks=tb,
             )
+    elif variant == "direct_wgrad_smallk":
+        from rocke.core.arch import ArchTarget
+
+        from kernels.common.conv_direct_wgrad_smallk import WGRAD_SMALLK_FAMILIES
+
+        if ArchTarget.from_gfx(arch).target_family not in WGRAD_SMALLK_FAMILIES:
+            return
+        if caps is None:
+            rows = sorted({r for v in WGRAD_SMALLK_RDNA_KNOBS.values() for r in v})
+        else:
+            rows = WGRAD_SMALLK_RDNA_KNOBS.get(caps.kpg, ())
+        for (cpl, w, u), tb in itertools.product(rows, WGRAD_SMALLK_BLOCKS):
+            yield dict(cpl=cpl, waves=w, unroll=u, target_blocks=tb)
     elif variant in (_DGRAD_PATCH, _DGRAD_SMALLC):
         from rocke.core.arch import ArchTarget
 
@@ -3223,8 +3350,9 @@ def _helper_identity(
     # The weight transforms depend on the filter and channel counts only;
     # stride and padding are zeroed so every pipeline entry that shares a
     # filter shares the helper binary. The wgrad fold depends on its knobs
-    # alone (the dW extent it folds), so it zeroes the channel counts too.
-    # The two-stage reduce depends on its replica count alone.
+    # alone (the dW extent it folds), so it zeroes the channel counts and the
+    # column padding too. The two-stage reduce depends on its replica count
+    # alone.
     if variant == DIRECT_WGRAD_REDUCE:
         return wgrad_reduce_identity(arch, wave_size, knobs["ws_replicas"], dtype)
     if variant == _WGRAD_FOLD:
@@ -3233,7 +3361,7 @@ def _helper_identity(
             wave_size,
             variant,
             "direct_wgrad_helper",
-            replace(caps, PAD=0, stride=0, cpg=0, kpg=0),
+            _fold_caps(caps),
             knobs,
             dtype,
         )
@@ -3289,6 +3417,12 @@ def _split_reduce_job(
         _NO_CAPS,
         {"split_c": split_c},
     )
+
+
+def _fold_caps(caps: DirectCaps) -> DirectCaps:
+    """The capabilities a wgrad fold is built with: the pass row's filter, no
+    padding, stride or channel counts (the fold reads none of them)."""
+    return replace(caps, PAD=0, pad_w=-1, stride=0, cpg=0, kpg=0)
 
 
 def _caps_of(identity: KernelIdentity) -> DirectCaps:
@@ -3404,6 +3538,21 @@ def probe_problem(
             groups=knobs["channels"],
             cpg=1,
             kpg=1,
+            KH=caps.KH,
+            KW=caps.KW,
+            PAD=caps.PAD,
+            stride=caps.stride,
+            dtype=dtype,
+        )
+    if variant == "direct_wgrad_smallk":
+        # Dense, K baked, C runtime: 256 channels (a multiple of every cpl).
+        return DirectConvProblem(
+            N=1,
+            H=64,
+            W=64,
+            groups=1,
+            cpg=256,
+            kpg=caps.kpg,
             KH=caps.KH,
             KW=caps.KW,
             PAD=caps.PAD,
@@ -3713,7 +3862,7 @@ def _caps_jobs(
                     _helper_identity(
                         arch, wave_size, _WGRAD_FOLD, caps, fold_knobs, dtype
                     ),
-                    replace(caps, PAD=0, stride=0, cpg=0, kpg=0),
+                    _fold_caps(caps),
                     fold_knobs,
                 )
             )
@@ -3871,9 +4020,14 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
             identity.dtype_a,
         )
     rebuilt = replace(rebuilt, llvm_flavor=identity.llvm_flavor)
-    if (caps.kw or caps.pad_w >= 0) and identity.algorithm not in PER_AXIS_PAD_VARIANTS:
+    if (
+        (caps.kw or caps.pad_w >= 0)
+        and identity.algorithm not in PER_AXIS_PAD_VARIANTS
+        and identity.direction != "direct_wgrad_helper"
+    ):
         # Only the PER_AXIS_PAD_VARIANTS rows carry a non-square filter or a
-        # per-axis padding; the spec validation below still checks those.
+        # per-axis padding (and the wgrad fold one of them pulls in keeps its
+        # filter); the spec validation below still checks those.
         raise LookupError(
             f"the direct grid cannot build this identity: "
             f"{caps.KH}x{caps.KW} filter, padding {caps.PAD}x{caps.PAD_W}"

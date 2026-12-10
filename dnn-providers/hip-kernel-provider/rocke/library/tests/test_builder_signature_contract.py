@@ -363,6 +363,7 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     # The dW extent per output channel the fold sums partial slots over.
     "kernels.common.conv_direct_dw_wgrad.DwWgradFoldSpec": ("taps",),
     "kernels.common.conv_direct_wgrad_gather.WgradGatherSpec": ("problem",),
+    "kernels.common.conv_direct_wgrad_smallk.WgradSmallKSpec": ("problem",),
     "kernels.common.conv_direct_nongrouped.DirectSplitReduceSpec": (),
     "kernels.common.conv_direct_grouped_wgrad_mfma.GroupedWgradMfmaSpec": ("problem",),
     "kernels.common.deep_fused_conv_pool.FusedConvPoolProblem": ("conv",),

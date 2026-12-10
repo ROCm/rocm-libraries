@@ -18,7 +18,11 @@ import pytest
 
 from benchmarks.common import direct_kernel_sweep as dks
 from benchmarks.common.kernel_cache import KernelCache
-from kernels.conv.direct_aot_jobs import _DENSE_MFMA_DGRAD_CHANNELS, _knob_grid
+from kernels.conv.direct_aot_jobs import (
+    _DENSE_MFMA_DGRAD_CHANNELS,
+    _knob_grid,
+    dw_wgrad_needs_split,
+)
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.conv.direct_aot_jobs import _knob_grid
 from kernels.conv.direct_variants import (
@@ -57,6 +61,8 @@ _WAVE32_ONLY = {
     DIRECT_DGRAD_PATCH_WMMA,
     DIRECT_DGRAD_SMALLC_WMMA,
 } | _WAVE32_ONLY_FWD
+# gfx12 RDNA only (not gfx1250 either): tests/test_direct_wgrad_smallk.py.
+_RDNA_ONLY = {"direct_wgrad_smallk"}
 
 
 @pytest.fixture(scope="module")
@@ -180,7 +186,7 @@ def test_every_capability_row_is_built(jobs):
         for j in jobs
     }
     for variant, (_, caps_list) in dks.DIRECT_CAPABILITIES.items():
-        if variant in _WAVE32_ONLY:
+        if variant in _WAVE32_ONLY | _RDNA_ONLY:
             # No tuning for this arch at all (see the gfx1250 test below).
             assert not any(True for _ in _knob_grid(variant, _ARCH, "fp16"))
             continue
@@ -188,6 +194,9 @@ def test_every_capability_row_is_built(jobs):
             # A wave32-only wgrad variant (see the gfx1250 wgrad tests below).
             continue
         for c in caps_list:
+            if variant == "direct_wgrad_dw" and dw_wgrad_needs_split(c):
+                # Large filters split into windows on the gfx12 RDNA build only.
+                continue
             assert (variant, c.KH, c.PAD, c.stride, c.cpg, c.kpg) in built, (variant, c)
 
 
