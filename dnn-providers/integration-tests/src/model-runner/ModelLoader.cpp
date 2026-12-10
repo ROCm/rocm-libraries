@@ -27,56 +27,6 @@ using detail::YamlNode;
 
 const std::string SIZE_CLASS_AXIS = "size_class";
 
-SchemaExclusion readSchemaExclusion(const YamlNode& entry, const std::string& where)
-{
-    SchemaExclusion exclusion;
-    exclusion.field = entry.at("field", where).asScalar(where + ".field");
-    const std::string entryWhere = where + " " + exclusion.field;
-    exclusion.reason = entry.at("reason", entryWhere).asScalar(entryWhere + ".reason");
-    const std::string& category
-        = entry.at("category", entryWhere).asScalar(entryWhere + ".category");
-    if(category == "not_applicable")
-    {
-        exclusion.category = ExclusionCategory::NotApplicable;
-    }
-    else if(category == "reference_unsupported")
-    {
-        exclusion.category = ExclusionCategory::ReferenceUnsupported;
-        const YamlNode& references = entry.at("reference", entryWhere);
-        if(!references.isSeq() || references.seq.empty())
-        {
-            throw std::runtime_error(entryWhere + ": reference must be a non-empty list");
-        }
-        for(const YamlNode& reference : references.seq)
-        {
-            const std::string& name = reference.asScalar(entryWhere + ".reference");
-            if(name != "gpu" && name != "cpu")
-            {
-                throw std::runtime_error(entryWhere + ": reference must be gpu or cpu, got '" + name
-                                         + "'");
-            }
-            exclusion.references.push_back(name);
-        }
-    }
-    else if(category == "blocked_by_framework")
-    {
-        exclusion.category = ExclusionCategory::BlockedByFramework;
-        exclusion.needs = entry.at("needs", entryWhere).asScalar(entryWhere + ".needs");
-        if(exclusion.needs.find_first_not_of(" \t\r\n") == std::string::npos)
-        {
-            throw std::runtime_error(entryWhere + ": needs must not be empty");
-        }
-    }
-    else
-    {
-        throw std::runtime_error(entryWhere
-                                 + ": category must be not_applicable, reference_unsupported or "
-                                   "blocked_by_framework, got '"
-                                 + category + "'");
-    }
-    return exclusion;
-}
-
 std::uint64_t toCount(const YamlNode& node, const std::string& where)
 {
     const std::string& text = node.asScalar(where);
@@ -791,6 +741,133 @@ void readRules(Model& model, const YamlNode& node, const std::string& where)
     model.rules.insert(model.rules.end(), rules.begin(), rules.end());
 }
 
+// Reads the keys that every form of an exclusions entry shares: the category, its needs, and the
+// reason. `field` stays empty.
+SchemaExclusion readExclusionKeys(const YamlNode& entry, const std::string& entryWhere)
+{
+    if(entry.find("reference") != nullptr)
+    {
+        throw std::runtime_error(entryWhere
+                                 + ": reference is not a key of an exclusion: "
+                                   "reference_unsupported means the GPU reference cannot check it");
+    }
+    SchemaExclusion exclusion;
+    exclusion.reason = entry.at("reason", entryWhere).asScalar(entryWhere + ".reason");
+    if(exclusion.reason.find_first_not_of(" \t\r\n") == std::string::npos)
+    {
+        throw std::runtime_error(entryWhere + ": reason must not be empty");
+    }
+    const std::string& category
+        = entry.at("category", entryWhere).asScalar(entryWhere + ".category");
+    if(category == "not_applicable")
+    {
+        exclusion.category = ExclusionCategory::NotApplicable;
+    }
+    else if(category == "reference_unsupported")
+    {
+        exclusion.category = ExclusionCategory::ReferenceUnsupported;
+    }
+    else if(category == "blocked_by_framework")
+    {
+        exclusion.category = ExclusionCategory::BlockedByFramework;
+        exclusion.needs = entry.at("needs", entryWhere).asScalar(entryWhere + ".needs");
+        if(exclusion.needs.find_first_not_of(" \t\r\n") == std::string::npos)
+        {
+            throw std::runtime_error(entryWhere + ": needs must not be empty");
+        }
+    }
+    else
+    {
+        throw std::runtime_error(entryWhere
+                                 + ": category must be not_applicable, reference_unsupported or "
+                                   "blocked_by_framework, got '"
+                                 + category + "'");
+    }
+    return exclusion;
+}
+
+// Reads `exclusions:`. A field-form and a hybrid entry go to model.schemaExclusions. The records
+// of a rule-form and a hybrid entry follow the records of `rules:`, in the order of the entries,
+// each with the gap of its entry.
+void readExclusions(Model& model, const YamlNode& node, const std::string& where)
+{
+    std::vector<ForbidRule> gapRules;
+    if(!node.isSeq())
+    {
+        throw std::runtime_error(where + " must be a list of entries");
+    }
+    for(const YamlNode& entry : node.seq)
+    {
+        const YamlNode* field = entry.find("field");
+        const YamlNode* forbid = entry.find("forbid");
+        if(field == nullptr && forbid == nullptr)
+        {
+            throw std::runtime_error(where + ": give field, forbid, or both");
+        }
+        const std::string name = field != nullptr ? field->asScalar(where + ".field")
+                                                  : entry.at("id", where).asScalar(where + ".id");
+        const std::string entryWhere = where + " " + name;
+        SchemaExclusion exclusion = readExclusionKeys(entry, entryWhere);
+        if(forbid != nullptr)
+        {
+            if(entry.find("requires") != nullptr || entry.find("only") != nullptr
+               || entry.find("gpus") != nullptr)
+            {
+                throw std::runtime_error(entryWhere + ": exclusion entries take forbid only");
+            }
+            if(exclusion.category == ExclusionCategory::NotApplicable)
+            {
+                throw std::runtime_error(
+                    entryWhere
+                    + ": a combination that no graph can hold is a rule, not a not_applicable "
+                      "exclusion");
+            }
+            if(field == nullptr && exclusion.category == ExclusionCategory::BlockedByFramework)
+            {
+                throw std::runtime_error(entryWhere
+                                         + ": a rule-form entry must be reference_unsupported");
+            }
+            const std::string id = entry.at("id", entryWhere).asScalar(entryWhere + ".id");
+            if(id.find_first_not_of(" \t\r\n") == std::string::npos)
+            {
+                throw std::runtime_error(entryWhere + ": id must not be empty");
+            }
+            if(forbid->isSeq() && forbid->seq.empty())
+            {
+                throw std::runtime_error(entryWhere + ": forbid must not be empty");
+            }
+            const auto add = [&](const YamlNode& item) {
+                Condition terms = readCondition(model, item, entryWhere);
+                if(field != nullptr && terms.size() != 1)
+                {
+                    throw std::runtime_error(
+                        entryWhere
+                        + ": the forbid of a hybrid entry must name exactly one axis in each map");
+                }
+                gapRules.push_back(
+                    {id, std::move(terms), RuleGap{exclusion.category, exclusion.reason}});
+            };
+            if(forbid->isSeq())
+            {
+                for(const YamlNode& item : forbid->seq)
+                {
+                    add(item);
+                }
+            }
+            else
+            {
+                add(*forbid);
+            }
+        }
+        if(field != nullptr)
+        {
+            exclusion.field = name;
+            model.schemaExclusions.push_back(std::move(exclusion));
+        }
+    }
+    model.rules.insert(model.rules.end(), gapRules.begin(), gapRules.end());
+}
+
 std::vector<NamedBase> readBases(const Model& model, const YamlNode& node, const std::string& where)
 {
     std::vector<NamedBase> bases;
@@ -891,6 +968,18 @@ void checkNames(const Model& model, const std::string& where)
 
 } // namespace
 
+void refuseGapKeys(const YamlNode& rule, const std::string& ruleWhere)
+{
+    if(rule.find("category") != nullptr || rule.find("reference") != nullptr
+       || rule.find("needs") != nullptr)
+    {
+        throw std::runtime_error(
+            ruleWhere
+            + ": category, reference and needs are not keys of a rule: declare reference gaps "
+              "under exclusions:");
+    }
+}
+
 void readRule(const Model& model,
               const YamlNode& rule,
               const std::string& where,
@@ -899,6 +988,7 @@ void readRule(const Model& model,
 {
     const std::string id = rule.at("id", where).asScalar(where + ".id");
     const std::string ruleWhere = where + " (" + id + ")";
+    refuseGapKeys(rule, ruleWhere);
     const bool envelope = source == RuleSource::Envelope;
     const YamlNode* forbid = rule.find("forbid");
     const YamlNode* requiresNode = rule.find("requires");
@@ -1098,13 +1188,15 @@ Model parseModel(const std::string& text, const std::string& where, const ModelF
     {
         readFills(model, *fills, where + ": fills");
     }
-    if(const YamlNode* exclusions = root.find("schema_exclusions"); exclusions != nullptr)
+    if(root.find("schema_exclusions") != nullptr)
     {
-        for(const YamlNode& entry : exclusions->seq)
-        {
-            model.schemaExclusions.push_back(
-                readSchemaExclusion(entry, where + ": schema_exclusions"));
-        }
+        throw std::runtime_error(where
+                                 + ": schema_exclusions is not a key of a model: the key is "
+                                   "exclusions");
+    }
+    if(const YamlNode* exclusions = root.find("exclusions"); exclusions != nullptr)
+    {
+        readExclusions(model, *exclusions, where + ": exclusions");
     }
 
     const YamlNode& tiers = root.at("tiers", where);

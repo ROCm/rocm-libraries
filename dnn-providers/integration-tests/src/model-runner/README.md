@@ -27,7 +27,9 @@ repeating it.
   fringe; generators use that to decide how much attention a value deserves.
 - **Rule** — a condition over axis values written in `model.yaml` as `forbid` (a term set that is
   invalid) or `requires` (a `when`/`then` pair). Either form rules out a case; the loader turns
-  `requires` into the same forbid-rule form internally.
+  `requires` into the same forbid-rule form internally. Rules are legality: what a graph can hold.
+  Limits that the model declares, such as a combination that the GPU reference cannot check, are
+  under `exclusions:`.
 - **Base** — the one case the model calls "plain": every axis at its default value. Generators grow
   cases outward from a base. An engine's TOML can name a different, named base (see
   [Engine TOML](#engine-toml) below); without a `base` key the run uses the plain base.

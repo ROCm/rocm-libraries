@@ -146,44 +146,11 @@ groups:
   - {id: dtype_combination, axes: [dtype_in0, dtype_in1, dtype_out, compute_dtype]}
 
 rules:
-  # Data types the references support, per mode family. Compute is float unless a rule
-  # below allows the input type.
-  - id: P-BOOLEAN-OUT-ONLY-CMP
-    forbid: {mode: &not_cmp_modes [add, sub, mul, max_op, min_op, relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, relu_bwd, sigmoid_bwd, tanh_bwd, binary_select, sin, tan, ceil, floor], dtype_out: boolean}
-  - id: P-CMP-BOOLEAN-OUT
-    requires: {when: {mode: cmp_gt}, then: {dtype_out: boolean}}
-  - id: P-UNARY-TYPES
-    forbid:
-      - {mode: &one_input_modes [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor], dtype_in0: fp16, dtype_out: [fp32, bf16]}
-      - {mode: *one_input_modes, dtype_in0: bf16, dtype_out: [fp32, fp16]}
+  # Rules say what a graph can hold. What a reference cannot check is declared under exclusions:.
   - id: P-TWO-INPUT-MIXED-HALF-BF16
     forbid:
       - {mode: &mixed_half_bf16_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd, binary_select], dtype_in0: fp16, dtype_in1: bf16}
       - {mode: *mixed_half_bf16_modes, dtype_in0: bf16, dtype_in1: fp16}
-  - id: P-BINARY-TYPES
-    forbid:
-      - {mode: &binary_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd], dtype_in0: fp16, dtype_in1: fp16, dtype_out: bf16}
-      - {mode: *binary_modes, dtype_in0: bf16, dtype_in1: bf16, dtype_out: fp16}
-      - {mode: *binary_modes, dtype_in0: [fp16, bf16], dtype_in1: fp32, dtype_out: [fp16, bf16]}
-      - {mode: *binary_modes, dtype_in0: fp32, dtype_in1: fp32, dtype_out: [fp16, bf16]}
-      - {mode: *binary_modes, dtype_in0: fp32, dtype_in1: [fp16, bf16], dtype_out: [fp16, bf16]}
-  - id: P-SELECT-ONE-TYPE
-    forbid:
-      - {mode: binary_select, dtype_in0: fp32, dtype_in1: [fp16, bf16]}
-      - {mode: binary_select, dtype_in0: [fp16, bf16], dtype_in1: fp32}
-      - {mode: binary_select, dtype_in0: fp32, dtype_out: [fp16, bf16]}
-      - {mode: binary_select, dtype_in0: fp16, dtype_out: [fp32, bf16]}
-      - {mode: binary_select, dtype_in0: bf16, dtype_out: [fp32, fp16]}
-  # Compute in the input type: binary modes with every operand of that type.
-  - id: P-NATIVE-COMPUTE
-    forbid:
-      - {compute_dtype: [half, bfloat16], mode: [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor, cmp_gt, binary_select]}
-      - {compute_dtype: half, dtype_in0: [fp32, bf16]}
-      - {compute_dtype: half, dtype_in1: [fp32, bf16]}
-      - {compute_dtype: half, dtype_out: [fp32, bf16]}
-      - {compute_dtype: bfloat16, dtype_in0: [fp32, fp16]}
-      - {compute_dtype: bfloat16, dtype_in1: [fp32, fp16]}
-      - {compute_dtype: bfloat16, dtype_out: [fp32, fp16]}
   # A layout or broadcast that gives the same graph as another value is not a separate case.
   - id: P-LAYOUT-NEEDS-RANK
     forbid:
@@ -293,44 +260,91 @@ fills:
       reciprocal: '{"kind": "free", "lo": 0.25, "hi": 2.0}'
   Mask: {by: mode, values: {binary_select: '{"kind": "values", "repeat": true, "values": [1, 0, 0, 1, 1, 0, 1]}'}}
 
-schema_exclusions:
-  - {field: PointwiseAttributes.axis_tensor_uid, category: reference_unsupported, reference: [gpu], reason: "only GEN_INDEX reads it; the GPU reference does not implement GEN_INDEX"}
+# The order of the rules in `rules:` affects which test cases are generated: when a case
+# breaks a rule, the generator repairs it starting from the first rule that it breaks. An
+# entry below with a `forbid:` joins `rules:` after the last rule, so moving a rule between
+# `rules:` and this list can change the generated cases.
+exclusions:
+  - {field: PointwiseAttributes.axis_tensor_uid, category: reference_unsupported, reason: "only GEN_INDEX reads it; the GPU reference does not implement GEN_INDEX"}
   - {field: PointwiseMode.UNSET, category: not_applicable, reason: "not an operation"}
-  - {field: PointwiseMode.GEN_INDEX, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
-  - {field: PointwiseMode.LOGICAL_AND, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
-  - {field: PointwiseMode.LOGICAL_OR, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
-  - {field: PointwiseMode.LOGICAL_NOT, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it; the CPU reference does"}
-  - {field: PointwiseMode.DIV, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.ADD_SQUARE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_EQ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_NEQ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_GE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_LT, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.CMP_LE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.GELU_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.GELU_APPROX_TANH_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.SWISH_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.ELU_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
-  - {field: PointwiseMode.SOFTPLUS_BWD, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GEN_INDEX, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.LOGICAL_AND, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.LOGICAL_OR, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.LOGICAL_NOT, category: reference_unsupported, reason: "the GPU reference does not implement it; the CPU reference does"}
+  - {field: PointwiseMode.DIV, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.ADD_SQUARE, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_EQ, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_NEQ, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_GE, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_LT, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.CMP_LE, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GELU_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.GELU_APPROX_TANH_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.SWISH_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.ELU_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.SOFTPLUS_BWD, category: reference_unsupported, reason: "the GPU reference does not implement it"}
   - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
-  - {field: TensorAttributes.value, category: reference_unsupported, reference: [gpu], reason: "the GPU pointwise plans read every operand as a device buffer and ignore a constant in the graph"}
+  - {field: TensorAttributes.value, category: reference_unsupported, reason: "the GPU pointwise plans read every operand as a device buffer and ignore a constant in the graph"}
   - {field: TensorAttributes.ragged_offset_tensor_uid, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
-  - {field: DataType.DOUBLE, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no fp64 pointwise plan"}
+  - {field: DataType.DOUBLE, category: reference_unsupported, reason: "the GPU reference has no fp64 pointwise plan"}
   - {field: DataType.UINT8, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
   - {field: DataType.INT32, category: blocked_by_framework, needs: "int32 tensors and an integer fill for cmp_gt and binary_select", reason: "the GPU reference has int32 cmp_gt and binary_select only"}
   - {field: DataType.INT8, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
-  - {field: DataType.FP8_E4M3, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
-  - {field: DataType.FP8_E5M2, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E4M3, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E5M2, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
   - {field: DataType.FP8_E8M0, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP4_E2M1, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP6_E2M3, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.FP6_E3M2, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.INT4, category: not_applicable, reason: "a block-scale storage format, not a pointwise data type"}
   - {field: DataType.INT64, category: not_applicable, reason: "not a pointwise data type in hipDNN"}
-  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
-  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reference: [gpu], reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
+  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reason: "the GPU reference has no FP8 pointwise plan"}
+  - id: P-BOOLEAN-OUT-ONLY-CMP
+    forbid: {mode: &not_cmp_modes [add, sub, mul, max_op, min_op, relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, relu_bwd, sigmoid_bwd, tanh_bwd, binary_select, sin, tan, ceil, floor], dtype_out: boolean}
+    category: reference_unsupported
+    reason: "the GPU reference gives a boolean output only for the comparison modes"
+  - id: P-CMP-BOOLEAN-OUT
+    forbid: {mode: cmp_gt, dtype_out: [fp32, fp16, bf16]}
+    category: reference_unsupported
+    reason: "the GPU reference gives a comparison a boolean output only"
+  - id: P-UNARY-TYPES
+    forbid:
+      - {mode: &one_input_modes [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor], dtype_in0: fp16, dtype_out: [fp32, bf16]}
+      - {mode: *one_input_modes, dtype_in0: bf16, dtype_out: [fp32, fp16]}
+    category: reference_unsupported
+    reason: "the CPU reference registers only the same type, or fp32 in and fp16 or bf16 out"
+  - id: P-BINARY-TYPES
+    forbid:
+      - {mode: &binary_modes [add, sub, mul, max_op, min_op, relu_bwd, sigmoid_bwd, tanh_bwd], dtype_in0: fp16, dtype_in1: fp16, dtype_out: bf16}
+      - {mode: *binary_modes, dtype_in0: bf16, dtype_in1: bf16, dtype_out: fp16}
+      - {mode: *binary_modes, dtype_in0: [fp16, bf16], dtype_in1: fp32, dtype_out: [fp16, bf16]}
+      - {mode: *binary_modes, dtype_in0: fp32, dtype_in1: fp32, dtype_out: [fp16, bf16]}
+      - {mode: *binary_modes, dtype_in0: fp32, dtype_in1: [fp16, bf16], dtype_out: [fp16, bf16]}
+    category: reference_unsupported
+    reason: "the references decline these type pairs; two of them only the CPU reference declines"
+  - id: P-SELECT-ONE-TYPE
+    forbid:
+      - {mode: binary_select, dtype_in0: fp32, dtype_in1: [fp16, bf16]}
+      - {mode: binary_select, dtype_in0: [fp16, bf16], dtype_in1: fp32}
+      - {mode: binary_select, dtype_in0: fp32, dtype_out: [fp16, bf16]}
+      - {mode: binary_select, dtype_in0: fp16, dtype_out: [fp32, bf16]}
+      - {mode: binary_select, dtype_in0: bf16, dtype_out: [fp32, fp16]}
+    category: reference_unsupported
+    reason: "both references register binary_select only with one type for its data and output"
+  - id: P-NATIVE-COMPUTE
+    forbid:
+      - {compute_dtype: [half, bfloat16], mode: [relu_fwd, sigmoid_fwd, tanh_fwd, gelu_fwd, swish_fwd, identity, abs, neg, gelu_approx_tanh_fwd, exp, log, sqrt, rsqrt, reciprocal, erf, elu_fwd, softplus_fwd, sin, tan, ceil, floor, cmp_gt, binary_select]}
+      - {compute_dtype: half, dtype_in0: [fp32, bf16]}
+      - {compute_dtype: half, dtype_in1: [fp32, bf16]}
+      - {compute_dtype: half, dtype_out: [fp32, bf16]}
+      - {compute_dtype: bfloat16, dtype_in0: [fp32, fp16]}
+      - {compute_dtype: bfloat16, dtype_in1: [fp32, fp16]}
+      - {compute_dtype: bfloat16, dtype_out: [fp32, fp16]}
+    category: reference_unsupported
+    reason: "the GPU reference computes in half or bfloat16 only for binary modes of that type"
 
 tiers:
   quick: 300

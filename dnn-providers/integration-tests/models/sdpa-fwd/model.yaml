@@ -343,6 +343,7 @@ bases:
   bshd: {dim_order_q: bshd, dim_order_k: bshd, dim_order_v: bshd, dim_order_o: bshd}
 
 rules:
+  # Rules say what a graph can hold. What a reference cannot check is declared under exclusions:.
   - id: D-REL-SEQ
     forbid:
       - {seq_q: one, seq_kv: many, seq_q_vs_seq_kv: [equal, longer]}
@@ -402,41 +403,6 @@ rules:
     forbid:
       - {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], dropout: [random, caller_mask]}
       - {batch_packing: [ragged, ragged_q_side, ragged_shared_offsets], max_sumexp_output: requested}
-  # A ragged Q over dense K and V takes the K and V lengths from seq_len_kv.
-  - id: MR-RAGGED-ONE-SIDE-NEEDS-LENGTHS
-    requires: {when: {batch_packing: ragged_q_side}, then: {sequence_lengths: variable}}
-  # The rules below keep each case inside what the references can check.
-  - id: MR-REF-DESCALE-WITH-FP8
-    forbid:
-      - {dtype_q: [fp32, fp16, bf16], descale_q: [present, per_head, device_scalar]}
-      - {dtype_q: [fp32, fp16, bf16], descale_k: [present, per_head, device_scalar]}
-      - {dtype_q: [fp32, fp16, bf16], descale_v: [present, per_head, device_scalar]}
-      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_q: absent}
-      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_k: absent}
-      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_v: absent}
-  - id: MR-REF-Q-O-FORMATS
-    forbid:
-      - {dtype_q: fp32, dtype_o: [fp16, bf16]}
-      - {dtype_q: fp16, dtype_o: bf16}
-      - {dtype_q: bf16, dtype_o: fp16}
-      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], dtype_o: [fp32, fp16]}
-      - {dtype_q: [fp32, fp16, bf16], dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e4m3, dtype_o: [fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e4m3_fnuz, dtype_o: [fp8_e4m3, fp8_e5m2, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e5m2, dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2_fnuz]}
-      - {dtype_q: fp8_e5m2_fnuz, dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2]}
-  - id: MR-REF-ALIBI-TOP-LEFT-CAUSAL
-    forbid:
-      - {alibi: present, causal_mask: absent, sliding_window: absent}
-      - {alibi: present, causal_mask: absent, window_right: [partial, whole_span]}
-      - {alibi: present, causal_alignment: bottom_right}
-      - {alibi: present, window_alignment: bottom_right}
-  - id: MR-REF-DROPOUT-NOT-PAGED
-    forbid: {dropout: random, paged_kv: present}
-  - id: MR-REF-DESCALE-PER-HEAD-NOT-PAGED
-    forbid:
-      - {paged_kv: present, descale_k: per_head}
-      - {paged_kv: present, descale_v: per_head}
   # A paged container holds blocks of [H, page, D] in head-major or token-major order.
   - id: MR-PAGED-CONTAINER
     forbid:
@@ -571,10 +537,14 @@ bindings:
   ragged_multiplier_v: ragged_mult_v
   ragged_multiplier_o: ragged_mult_o
 
-schema_exclusions:
+# The order of the rules in `rules:` affects which test cases are generated: when a case
+# breaks a rule, the generator repairs it starting from the first rule that it breaks. An
+# entry below with a `forbid:` joins `rules:` after the last rule, so moving a rule between
+# `rules:` and this list can change the generated cases.
+exclusions:
   - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
-  - {field: SdpaAttributes.cu_seq_len_q_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference supports cumulative sequence lengths"}
-  - {field: SdpaAttributes.cu_seq_len_kv_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference supports cumulative sequence lengths"}
+  - {field: SdpaAttributes.cu_seq_len_q_tensor_uid, category: reference_unsupported, reason: "no reference supports cumulative sequence lengths"}
+  - {field: SdpaAttributes.cu_seq_len_kv_tensor_uid, category: reference_unsupported, reason: "no reference supports cumulative sequence lengths"}
   - {field: SdpaAttributes.descale_s_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT scale tensors, created with FP8 inputs", reason: "FP8 softmax scaling is not in the model yet"}
   - {field: SdpaAttributes.scale_s_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT scale tensors, created with FP8 inputs", reason: "FP8 softmax scaling is not in the model yet"}
   - {field: SdpaAttributes.scale_o_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT scale tensors, created with FP8 inputs", reason: "FP8 output scaling is not in the model yet"}
@@ -582,7 +552,7 @@ schema_exclusions:
   - {field: SdpaAttributes.amax_o_tensor_uid, category: blocked_by_framework, needs: "one-element FLOAT amax outputs compared with a tolerance", reason: "FP8 amax outputs are not in the model yet"}
   - {field: SdpaAttributes.causal_mask, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
   - {field: SdpaAttributes.causal_mask_bottom_right, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
-  - {field: SdpaAttributes.mma_core_mode, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference reads it; both compute at native precision"}
+  - {field: SdpaAttributes.mma_core_mode, category: reference_unsupported, reason: "no reference reads it; both compute at native precision"}
   - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
   - {field: DataType.UNSET, category: not_applicable, reason: "not a tensor data type; mma_core_mode writes it to mean no override"}
   - {field: DataType.DOUBLE, category: not_applicable, reason: "not an SDPA data type"}
@@ -594,6 +564,51 @@ schema_exclusions:
   - {field: DataType.FP6_E3M2, category: not_applicable, reason: "not an SDPA data type"}
   - {field: DataType.INT4, category: not_applicable, reason: "not an SDPA data type"}
   - {field: DataType.BOOLEAN, category: not_applicable, reason: "SDPA masks are additive float biases"}
+  - id: MR-RAGGED-ONE-SIDE-NEEDS-LENGTHS
+    forbid: {batch_packing: ragged_q_side, sequence_lengths: uniform}
+    category: reference_unsupported
+    reason: "both references decline a ragged Q over dense K and V without seq_len_kv"
+  - id: MR-DESCALE-WITH-FP8
+    forbid:
+      - {dtype_q: [fp32, fp16, bf16], descale_q: [present, per_head, device_scalar]}
+      - {dtype_q: [fp32, fp16, bf16], descale_k: [present, per_head, device_scalar]}
+      - {dtype_q: [fp32, fp16, bf16], descale_v: [present, per_head, device_scalar]}
+      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_q: absent}
+      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_k: absent}
+      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], descale_v: absent}
+    category: reference_unsupported
+    reason: "dense references need three FP8 descales and none otherwise; not all ragged cases do"
+  - id: MR-Q-O-FORMATS
+    forbid:
+      - {dtype_q: fp32, dtype_o: [fp16, bf16]}
+      - {dtype_q: fp16, dtype_o: bf16}
+      - {dtype_q: bf16, dtype_o: fp16}
+      - {dtype_q: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz], dtype_o: [fp32, fp16]}
+      - {dtype_q: [fp32, fp16, bf16], dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz]}
+      - {dtype_q: fp8_e4m3, dtype_o: [fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz]}
+      - {dtype_q: fp8_e4m3_fnuz, dtype_o: [fp8_e4m3, fp8_e5m2, fp8_e5m2_fnuz]}
+      - {dtype_q: fp8_e5m2, dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2_fnuz]}
+      - {dtype_q: fp8_e5m2_fnuz, dtype_o: [fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2]}
+    category: reference_unsupported
+    reason: "references register only same-type Q and O, fp32 O for 16-bit Q, bf16 O for FP8 Q"
+  - id: MR-ALIBI-TOP-LEFT-CAUSAL
+    forbid:
+      - {alibi: present, causal_mask: absent, sliding_window: absent}
+      - {alibi: present, causal_mask: absent, window_right: [partial, whole_span]}
+      - {alibi: present, causal_alignment: bottom_right}
+      - {alibi: present, window_alignment: bottom_right}
+    category: reference_unsupported
+    reason: "no reference implements ALiBi except with top-left causal masking, as cuDNN defines it"
+  - id: MR-DROPOUT-NOT-PAGED
+    forbid: {dropout: random, paged_kv: present}
+    category: reference_unsupported
+    reason: "the references check the dropout dump width against the page size; a short page fails"
+  - id: MR-DESCALE-PER-HEAD-NOT-PAGED
+    forbid:
+      - {paged_kv: present, descale_k: per_head}
+      - {paged_kv: present, descale_v: per_head}
+    category: reference_unsupported
+    reason: "the GPU reference needs a one-element descale for a paged K or V"
 
 tiers:
   quick: 300

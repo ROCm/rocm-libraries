@@ -275,9 +275,9 @@ TEST(TestModelRunnerModel, SelftestModelWithDuplicateKeyIsRefused)
 TEST(TestModelRunnerModel, SchemaExclusionReadsEachCategory)
 {
     const mr::Model model = mr::parseModel(modelText() + R"MODEL(
-schema_exclusions:
+exclusions:
   - {field: Mode.UNSET, category: not_applicable, reason: "not an operation"}
-  - {field: Mode.DIV, category: reference_unsupported, reference: [gpu, cpu], reason: "r"}
+  - {field: Mode.DIV, category: reference_unsupported, reason: "r"}
   - {field: Tensor.alignment, category: blocked_by_framework, needs: "an offset", reason: "r"}
 )MODEL",
                                            "unit");
@@ -285,7 +285,7 @@ schema_exclusions:
     EXPECT_EQ(model.schemaExclusions[0].category, mr::ExclusionCategory::NotApplicable);
     EXPECT_EQ(model.schemaExclusions[0].reason, "not an operation");
     EXPECT_EQ(model.schemaExclusions[1].category, mr::ExclusionCategory::ReferenceUnsupported);
-    EXPECT_EQ(model.schemaExclusions[1].references, (std::vector<std::string>{"gpu", "cpu"}));
+    EXPECT_EQ(model.schemaExclusions[1].reason, "r");
     EXPECT_EQ(model.schemaExclusions[2].category, mr::ExclusionCategory::BlockedByFramework);
     EXPECT_EQ(model.schemaExclusions[2].needs, "an offset");
 }
@@ -293,7 +293,7 @@ schema_exclusions:
 TEST(TestModelRunnerModel, SchemaExclusionRejectsAMissingOrUnknownCategoryOrDetail)
 {
     const auto withEntry = [](const std::string& entry) {
-        return modelText() + "\nschema_exclusions:\n  - " + entry + "\n";
+        return modelText() + "\nexclusions:\n  - " + entry + "\n";
     };
     EXPECT_THAT(errorOf(withEntry(R"({field: Mode.UNSET, reason: "r"})")),
                 AllOf(HasSubstr("Mode.UNSET"), HasSubstr("missing key 'category'")));
@@ -301,16 +301,10 @@ TEST(TestModelRunnerModel, SchemaExclusionRejectsAMissingOrUnknownCategoryOrDeta
                 HasSubstr("category must be not_applicable, reference_unsupported or "
                           "blocked_by_framework, got 'unsupported'"));
     EXPECT_THAT(
-        errorOf(withEntry(R"({field: Mode.DIV, category: reference_unsupported, reason: "r"})")),
-        HasSubstr("missing key 'reference'"));
-    EXPECT_THAT(
         errorOf(withEntry(
-            R"({field: Mode.DIV, category: reference_unsupported, reference: [], reason: "r"})")),
-        HasSubstr("reference must be a non-empty list"));
-    EXPECT_THAT(
-        errorOf(withEntry(
-            R"({field: Mode.DIV, category: reference_unsupported, reference: [gpu, npu], reason: "r"})")),
-        HasSubstr("reference must be gpu or cpu, got 'npu'"));
+            R"({field: Mode.DIV, category: reference_unsupported, reference: [gpu], reason: "r"})")),
+        HasSubstr("reference is not a key of an exclusion: reference_unsupported means the GPU "
+                  "reference cannot check it"));
     EXPECT_THAT(errorOf(withEntry(
                     R"({field: Tensor.alignment, category: blocked_by_framework, reason: "r"})")),
                 HasSubstr("missing key 'needs'"));
@@ -318,6 +312,262 @@ TEST(TestModelRunnerModel, SchemaExclusionRejectsAMissingOrUnknownCategoryOrDeta
         errorOf(withEntry(
             R"({field: Tensor.alignment, category: blocked_by_framework, needs: "  ", reason: "r"})")),
         HasSubstr("needs must not be empty"));
+}
+
+TEST(TestModelRunnerModel, ExclusionsReadAllThreeForms)
+{
+    const mr::Model model = mr::parseModel(modelText() + R"MODEL(
+exclusions:
+  - {field: Mode.DIV, category: reference_unsupported, reason: "field reason"}
+  - id: X-RULE
+    forbid:
+      - {dtype: fp16, dtype_out: fp32}
+      - {dtype: bf16, layout: sbhd}
+      - {heads: one, mask: present}
+    category: reference_unsupported
+    reason: "rule reason"
+  - field: Mode.GELU
+    id: X-HYBRID
+    forbid:
+      - {dtype: fp32}
+      - {layout: sbhd}
+    category: reference_unsupported
+    reason: "hybrid reason"
+)MODEL",
+                                           "unit");
+    ASSERT_EQ(model.schemaExclusions.size(), 2U);
+    EXPECT_EQ(model.schemaExclusions[0].field, "Mode.DIV");
+    EXPECT_EQ(model.schemaExclusions[1].field, "Mode.GELU");
+    EXPECT_EQ(model.schemaExclusions[1].reason, "hybrid reason");
+    ASSERT_EQ(model.rules.size(), 8U);
+    const std::vector<std::pair<std::string, std::string>> expected
+        = {{"X-RULE", "rule reason"},
+           {"X-RULE", "rule reason"},
+           {"X-RULE", "rule reason"},
+           {"X-HYBRID", "hybrid reason"},
+           {"X-HYBRID", "hybrid reason"}};
+    for(std::size_t i = 0; i < expected.size(); ++i)
+    {
+        const mr::ForbidRule& rule = model.rules[3 + i];
+        SCOPED_TRACE(i);
+        EXPECT_EQ(rule.id, expected[i].first);
+        ASSERT_TRUE(rule.gap.has_value());
+        EXPECT_EQ(rule.gap->category, mr::ExclusionCategory::ReferenceUnsupported);
+        EXPECT_EQ(rule.gap->reason, expected[i].second);
+    }
+    EXPECT_EQ(model.rules[3].terms.size(), 2U);
+    EXPECT_EQ(model.rules[6].terms.size(), 1U);
+    EXPECT_EQ(model.rules[7].terms.size(), 1U);
+}
+
+TEST(TestModelRunnerModel, PlainRulesHaveNoGap)
+{
+    const mr::Model plain = mr::parseModel(modelText(), "unit");
+    ASSERT_EQ(plain.rules.size(), 3U);
+    for(const mr::ForbidRule& rule : plain.rules)
+    {
+        EXPECT_FALSE(rule.gap.has_value()) << rule.id;
+    }
+    const mr::Model withEntry = mr::parseModel(modelText() + R"MODEL(
+exclusions:
+  - {id: X-RULE, forbid: {dtype: fp16, layout: bshd}, category: reference_unsupported, reason: "r"}
+)MODEL",
+                                               "unit");
+    ASSERT_EQ(withEntry.rules.size(), 4U);
+    for(std::size_t i = 0; i < 3; ++i)
+    {
+        EXPECT_FALSE(withEntry.rules[i].gap.has_value()) << withEntry.rules[i].id;
+    }
+    EXPECT_TRUE(withEntry.rules[3].gap.has_value());
+}
+
+TEST(TestModelRunnerModel, ExclusionEntryRejectsBadInput)
+{
+    const auto withEntry = [](const std::string& entry) {
+        return modelText() + "\nexclusions:\n  - " + entry + "\n";
+    };
+    const std::vector<std::pair<std::string, std::string>> rows = {
+        {R"({category: reference_unsupported, reason: "r"})", "give field, forbid, or both"},
+        {R"({id: X, forbid: {dtype: fp16}, requires: {then: {mask: present}}, )"
+         R"(category: reference_unsupported, reason: "r"})",
+         "exclusion entries take forbid only"},
+        {R"({id: X, forbid: {dtype: fp16}, only: {dtype: fp16}, )"
+         R"(category: reference_unsupported, reason: "r"})",
+         "exclusion entries take forbid only"},
+        {R"({id: X, forbid: {dtype: fp16}, gpus: [gfx942], )"
+         R"(category: reference_unsupported, reason: "r"})",
+         "exclusion entries take forbid only"},
+        {R"({id: X, forbid: {dtype: fp16}, category: not_applicable, reason: "r"})",
+         "a combination that no graph can hold is a rule"},
+        {R"({id: X, forbid: {dtype: fp16}, category: blocked_by_framework, needs: "n", reason: "r"})",
+         "a rule-form entry must be reference_unsupported"},
+        {R"({forbid: {dtype: fp16}, category: reference_unsupported, reason: "r"})",
+         "missing key 'id'"},
+        {R"({field: Mode.DIV, forbid: {dtype: fp16}, category: reference_unsupported, reason: "r"})",
+         "missing key 'id'"},
+        {R"({id: X, forbid: {dtype: fp16}, category: reference_unsupported})",
+         "missing key 'reason'"},
+        {R"({id: X, forbid: {dtype: fp16}, reason: "r"})", "missing key 'category'"},
+        {R"({id: X, forbid: {dtype: fp16}, category: unsupported, reason: "r"})",
+         "category must be not_applicable, reference_unsupported or blocked_by_framework"},
+        {R"({field: Mode.DIV, id: X, forbid: {dtype: fp16, layout: sbhd}, )"
+         R"(category: reference_unsupported, reason: "r"})",
+         "the forbid of a hybrid entry must name exactly one axis in each map"},
+        {R"({field: Mode.DIV, id: X, forbid: [{dtype: fp16}, {dtype: fp32, layout: sbhd}], )"
+         R"(category: reference_unsupported, reason: "r"})",
+         "the forbid of a hybrid entry must name exactly one axis in each map"},
+        {R"({id: X, forbid: [], category: reference_unsupported, reason: "r"})",
+         "forbid must not be empty"},
+        {R"({field: Mode.DIV, id: X, forbid: [], category: reference_unsupported, reason: "r"})",
+         "forbid must not be empty"},
+        {R"({id: X, forbid: {dtype: fp16}, category: reference_unsupported, reason: ""})",
+         "reason must not be empty"},
+        {R"({id: "", forbid: {dtype: fp16}, category: reference_unsupported, reason: "r"})",
+         "id must not be empty"},
+        {R"({id: X, forbid: {dytpe: fp16}, category: reference_unsupported, reason: "r"})",
+         "dytpe"},
+        {R"({id: X, forbid: {dtype: f16}, category: reference_unsupported, reason: "r"})", "f16"},
+    };
+    for(const auto& [entry, message] : rows)
+    {
+        EXPECT_THAT(errorOf(withEntry(entry)), HasSubstr(message)) << entry;
+    }
+
+    const auto withRuleKey = [](const std::string& key) {
+        std::string text = modelText();
+        const std::string anchor = "  - id: R-BAND-HEADS\n";
+        text.insert(text.find(anchor) + anchor.size(), "    " + key + "\n");
+        return text;
+    };
+    for(const char* key : {"category: reference_unsupported", "reference: [gpu]", "needs: \"n\""})
+    {
+        EXPECT_THAT(errorOf(withRuleKey(key)), HasSubstr("are not keys of a rule")) << key;
+    }
+    EXPECT_EQ(errorOf(withRuleKey("reason: \"r\"")), "no error");
+
+    const mr::Model model = mr::parseModel(modelText(), "unit");
+    const auto envelopeWith = [&](const std::string& key) {
+        return errorOf([&] {
+            mr::parseEnvelope(model,
+                              "engine: e\ngpus: [gfx942]\nrules:\n  - id: X\n"
+                              "    forbid: {layout: sbhd}\n    "
+                                  + key + "\n",
+                              "envelope");
+        });
+    };
+    for(const char* key : {"category: reference_unsupported", "reference: [gpu]", "needs: \"n\""})
+    {
+        EXPECT_THAT(envelopeWith(key), HasSubstr("are not keys of a rule")) << key;
+    }
+    EXPECT_EQ(envelopeWith("reason: \"r\""), "no error");
+
+    const auto limitWith = [&](const std::string& key) {
+        return errorOf([&] {
+            mr::parseEnvelope(model,
+                              "engine: e\ngpus: [gfx942]\nrules:\n  - id: L\n"
+                              "    limit: {expression: \"H\", max: 1}\n    "
+                                  + key + "\n",
+                              "envelope");
+        });
+    };
+    for(const char* key : {"category: reference_unsupported", "reference: [gpu]", "needs: \"n\""})
+    {
+        EXPECT_THAT(limitWith(key), HasSubstr("are not keys of a rule")) << key;
+    }
+    EXPECT_EQ(limitWith("reason: \"r\""), "no error");
+
+    EXPECT_THAT(errorOf(modelText()
+                        + "\nexclusions: {id: X, forbid: {dtype: fp16}, "
+                          "category: reference_unsupported, reason: \"r\"}\n"),
+                HasSubstr("must be a list of entries"));
+}
+
+TEST(TestModelRunnerModel, HybridEntryMayBeBlockedByFramework)
+{
+    const mr::Model model = mr::parseModel(modelText() + R"MODEL(
+exclusions:
+  - field: Mode.GELU
+    id: X-HYBRID
+    forbid: {dtype: fp32}
+    category: blocked_by_framework
+    needs: "a fill"
+    reason: "r"
+)MODEL",
+                                           "unit");
+    ASSERT_EQ(model.rules.size(), 4U);
+    ASSERT_TRUE(model.rules[3].gap.has_value());
+    EXPECT_EQ(model.rules[3].gap->category, mr::ExclusionCategory::BlockedByFramework);
+    ASSERT_EQ(model.schemaExclusions.size(), 1U);
+    EXPECT_EQ(model.schemaExclusions[0].needs, "a fill");
+}
+
+TEST(TestModelRunnerModel, ReferenceKeyIsRefused)
+{
+    const auto entries = [](const std::string& reference) {
+        const std::string tail
+            = R"(category: reference_unsupported, reason: "r")" + reference + "}";
+        return std::vector<std::string>{"{field: Mode.DIV, " + tail,
+                                        "{id: X, forbid: {dtype: fp16}, " + tail,
+                                        "{field: Mode.DIV, id: X, forbid: {dtype: fp16}, " + tail};
+    };
+    for(const std::string& entry : entries(""))
+    {
+        EXPECT_EQ(errorOf(modelText() + "\nexclusions:\n  - " + entry + "\n"), "no error") << entry;
+    }
+    for(const char* reference :
+        {", reference: [gpu]", ", reference: [cpu]", ", reference: [gpu, cpu]", ", reference: []"})
+    {
+        for(const std::string& entry : entries(reference))
+        {
+            EXPECT_THAT(errorOf(modelText() + "\nexclusions:\n  - " + entry + "\n"),
+                        HasSubstr("means the GPU reference cannot check it"))
+                << entry;
+        }
+    }
+}
+
+TEST(TestModelRunnerModel, OldExclusionsKeyIsRefused)
+{
+    EXPECT_THAT(errorOf(modelText()
+                        + "\nschema_exclusions:\n"
+                          "  - {field: Mode.DIV, category: not_applicable, reason: \"r\"}\n"),
+                HasSubstr("schema_exclusions is not a key of a model: the key is exclusions"));
+}
+
+TEST(TestModelRunnerModel, GapEntriesJoinAfterTheLastRule)
+{
+    const mr::Model model = mr::parseModel(modelText() + R"MODEL(
+exclusions:
+  - id: X-FIRST
+    forbid:
+      - {dtype: fp16, layout: bshd}
+      - {heads: one, dtype_out: fp32}
+    category: reference_unsupported
+    reason: "r"
+  - field: Mode.GELU
+    id: X-HYBRID
+    forbid:
+      - {dtype: fp32}
+      - {layout: sbhd}
+    category: reference_unsupported
+    reason: "r"
+  - {id: X-LAST, forbid: {mask: present, heads: one}, category: reference_unsupported, reason: "r"}
+)MODEL",
+                                           "unit");
+    std::vector<std::string> ids;
+    for(const mr::ForbidRule& rule : model.rules)
+    {
+        ids.push_back(rule.id);
+    }
+    EXPECT_EQ(ids,
+              (std::vector<std::string>{"R-FP32-LAYOUT",
+                                        "R-BAND-HEADS",
+                                        "R-SBHD-NEEDS-MASK",
+                                        "X-FIRST",
+                                        "X-FIRST",
+                                        "X-HYBRID",
+                                        "X-HYBRID",
+                                        "X-LAST"}));
 }
 
 TEST(TestModelRunnerModel, DimsByAxisValueAndFills)
@@ -3859,5 +4109,144 @@ TEST(TestModelRunnerCostLimit, InstalledSdpaBwdGeneratorsFitTheTierOfTheirPositi
         const CostRun run = runWithTiers(model, *generator, model.tierCounts.back());
         EXPECT_GT(run.cases.size(), model.tierCounts[0]);
         expectEachRunCaseFitsItsTier(model, run);
+    }
+}
+
+TEST(TestModelRunnerModel, GapDoesNotChangeMatching)
+{
+    const std::string forbid = "\n    forbid:\n      - {dtype: fp16, layout: bshd}\n"
+                               "      - {heads: one, dtype_out: fp32}\n";
+    std::string plainText = modelText();
+    plainText.insert(plainText.find("data_types:"), "  - id: X-GAP" + forbid);
+    const mr::Model plain = mr::parseModel(plainText, "unit");
+    const mr::Model gap = mr::parseModel(modelText() + "\nexclusions:\n  - id: X-GAP" + forbid
+                                             + "    category: reference_unsupported\n"
+                                               "    reason: \"r\"\n",
+                                         "unit");
+    ASSERT_EQ(plain.rules.size(), gap.rules.size());
+    ASSERT_FALSE(plain.rules.back().gap.has_value());
+    ASSERT_TRUE(gap.rules.back().gap.has_value());
+    EXPECT_EQ(plain.rulesOfAxis, gap.rulesOfAxis);
+    EXPECT_EQ(plain.dead, gap.dead);
+
+    const auto at
+        = [&](const char* axis) { return static_cast<std::size_t>(plain.axisIndex(axis)); };
+    mr::Case c = plain.baseCase();
+    int brokenByTheGapRecords = 0;
+    for(int d = 0; d < 3; ++d)
+    {
+        for(int l = 0; l < 3; ++l)
+        {
+            for(int h = 0; h < 2; ++h)
+            {
+                for(int o = 0; o < 2; ++o)
+                {
+                    c[at("dtype")] = d;
+                    c[at("layout")] = l;
+                    c[at("heads")] = h;
+                    c[at("dtype_out")] = o;
+                    const int first = mr::firstViolatedRule(plain, c);
+                    EXPECT_EQ(mr::firstViolatedRule(gap, c), first);
+                    brokenByTheGapRecords += first == 3 || first == 4 ? 1 : 0;
+                }
+            }
+        }
+    }
+    EXPECT_GT(brokenByTheGapRecords, 0);
+}
+
+TEST(TestModelRunnerModel, GapSurvivesNarrowTierAndShapesCopies)
+{
+    const mr::Model model = mr::parseModel(shapeModelText() + R"MODEL(
+exclusions:
+  - id: X-GAP
+    forbid: {layout: bshd, mask: present}
+    category: reference_unsupported
+    reason: "r"
+)MODEL",
+                                           "unit");
+    const auto expectGapOnModelRecords = [](const mr::Model& copy) {
+        std::size_t gaps = 0;
+        for(const mr::ForbidRule& rule : copy.rules)
+        {
+            if(rule.id == "X-GAP")
+            {
+                ++gaps;
+                ASSERT_TRUE(rule.gap.has_value());
+                EXPECT_EQ(rule.gap->category, mr::ExclusionCategory::ReferenceUnsupported);
+                EXPECT_EQ(rule.gap->reason, "r");
+            }
+            else if(rule.id != "ENV-RULE")
+            {
+                EXPECT_FALSE(rule.gap.has_value()) << rule.id;
+            }
+        }
+        EXPECT_EQ(gaps, 1U);
+    };
+    expectGapOnModelRecords(model);
+    expectGapOnModelRecords(mr::modelForTier(model, 0));
+    expectGapOnModelRecords(mr::detail::shapesView(model));
+
+    const auto envelopeRules = mr::parseEnvelope(model,
+                                                 "engine: e\ngpus: [gfx942]\nrules:\n"
+                                                 "  - id: ENV-RULE\n    forbid: {layout: sbhd}\n",
+                                                 "envelope")
+                                   .rulesFor("gfx942");
+    const mr::Model narrowed = mr::narrowModel(model, envelopeRules, model.baseCase());
+    expectGapOnModelRecords(narrowed);
+    ASSERT_EQ(narrowed.rules.size(), model.rules.size() + 1);
+    EXPECT_EQ(narrowed.rules.back().id, "ENV-RULE");
+    EXPECT_FALSE(narrowed.rules.back().gap.has_value());
+}
+
+TEST(TestModelRunnerModel, InstalledModelsDeclareTheirReferenceGaps)
+{
+    struct InstalledGaps
+    {
+        const char* op;
+        std::set<std::string> ids;
+    };
+    const std::vector<InstalledGaps> expected = {
+        {"conv_fwd", {"C-TYPES"}},
+        {"pointwise",
+         {"P-BOOLEAN-OUT-ONLY-CMP",
+          "P-CMP-BOOLEAN-OUT",
+          "P-UNARY-TYPES",
+          "P-BINARY-TYPES",
+          "P-SELECT-ONE-TYPE",
+          "P-NATIVE-COMPUTE"}},
+        {"sdpa_fwd",
+         {"MR-RAGGED-ONE-SIDE-NEEDS-LENGTHS",
+          "MR-DESCALE-WITH-FP8",
+          "MR-Q-O-FORMATS",
+          "MR-ALIBI-TOP-LEFT-CAUSAL",
+          "MR-DROPOUT-NOT-PAGED",
+          "MR-DESCALE-PER-HEAD-NOT-PAGED"}},
+        {"sdpa_bwd", {"MR-ALIBI-TOP-LEFT-CAUSAL"}},
+    };
+    for(const InstalledGaps& installed : expected)
+    {
+        SCOPED_TRACE(installed.op);
+        const mr::Model model = mr::loadModel(mr::modelDirectory(installed.op));
+        std::set<std::string> gapIds;
+        bool gapSeen = false;
+        for(const mr::ForbidRule& rule : model.rules)
+        {
+            EXPECT_NE(rule.id.rfind("MR-REF-", 0), 0U) << rule.id;
+            if(rule.gap.has_value())
+            {
+                gapSeen = true;
+                gapIds.insert(rule.id);
+                EXPECT_EQ(rule.gap->category, mr::ExclusionCategory::ReferenceUnsupported)
+                    << rule.id;
+                EXPECT_FALSE(rule.gap->reason.empty()) << rule.id;
+            }
+            else
+            {
+                EXPECT_FALSE(gapSeen) << rule.id << " follows a gap record";
+                EXPECT_EQ(installed.ids.count(rule.id), 0U) << rule.id;
+            }
+        }
+        EXPECT_EQ(gapIds, installed.ids);
     }
 }

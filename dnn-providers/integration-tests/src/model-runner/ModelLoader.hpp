@@ -43,6 +43,10 @@ Model parseModel(const std::string& text,
                  const std::string& where,
                  const ModelFileReader& readFile = {});
 
+// Throws std::runtime_error when a rule entry of any source carries `category`, `reference` or
+// `needs`: reference gaps are declared under `exclusions:`. `ruleWhere` names the entry.
+void refuseGapKeys(const detail::YamlNode& rule, const std::string& ruleWhere);
+
 // Reads one entry of a rules list and appends its forbid rules to `out`. An entry gives exactly
 // one of `forbid`, `requires` (with `when` and `then`) and, in an envelope file only, `only`.
 // In an envelope file, `requires` can omit `when`, and a `gpus` key is allowed (the caller reads

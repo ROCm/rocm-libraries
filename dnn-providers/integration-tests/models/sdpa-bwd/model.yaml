@@ -418,6 +418,7 @@ groups:
   - {id: dtype_combination, axes: [dtype_io, bias_dtype]}
 
 rules:
+  # Rules say what a graph can hold. What a reference cannot check is declared under exclusions:.
   - id: D-REL-SEQ
     forbid:
       - {seq_q: one, seq_kv: many, seq_q_vs_seq_kv: [equal, longer, q_short, kv_short]}
@@ -491,13 +492,6 @@ rules:
   - id: MR-GRADIENT-ORDER-DIFFERS
     forbid:
       - {gradient_dim_order: bhsd, dim_order_q: bhsd, dim_order_k: bhsd, dim_order_v: bhsd}
-  # The rules below keep each case inside what the references can check.
-  - id: MR-REF-ALIBI-TOP-LEFT-CAUSAL
-    forbid:
-      - {alibi: present, causal_mask: absent, sliding_window: absent}
-      - {alibi: present, causal_mask: absent, window_right: [partial, whole_span]}
-      - {alibi: present, causal_alignment: bottom_right}
-      - {alibi: present, window_alignment: bottom_right}
 
 data_types:
   fp32: float
@@ -628,9 +622,13 @@ bindings:
 fills:
   V: {by: v_values, values: {positive: '{"kind": "free", "lo": 0, "hi": 1}'}}
 
-schema_exclusions:
-  - {field: SdpaBackwardAttributes.seed_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference reproduces the random stream of Philox dropout"}
-  - {field: SdpaBackwardAttributes.offset_tensor_uid, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference reproduces the random stream of Philox dropout"}
+# The order of the rules in `rules:` affects which test cases are generated: when a case
+# breaks a rule, the generator repairs it starting from the first rule that it breaks. An
+# entry below with a `forbid:` joins `rules:` after the last rule, so moving a rule between
+# `rules:` and this list can change the generated cases.
+exclusions:
+  - {field: SdpaBackwardAttributes.seed_tensor_uid, category: reference_unsupported, reason: "no reference reproduces the random stream of Philox dropout"}
+  - {field: SdpaBackwardAttributes.offset_tensor_uid, category: reference_unsupported, reason: "no reference reproduces the random stream of Philox dropout"}
   - {field: SdpaBackwardAttributes.causal_mask, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
   - {field: SdpaBackwardAttributes.causal_mask_bottom_right, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
   - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
@@ -651,6 +649,14 @@ schema_exclusions:
   - {field: DataType.BOOLEAN, category: not_applicable, reason: "SDPA masks are additive float biases"}
   - {field: DataType.FP8_E4M3_FNUZ, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
   - {field: DataType.FP8_E5M2_FNUZ, category: not_applicable, reason: "SDPA backward has no FP8 scale inputs"}
+  - id: MR-ALIBI-TOP-LEFT-CAUSAL
+    forbid:
+      - {alibi: present, causal_mask: absent, sliding_window: absent}
+      - {alibi: present, causal_mask: absent, window_right: [partial, whole_span]}
+      - {alibi: present, causal_alignment: bottom_right}
+      - {alibi: present, window_alignment: bottom_right}
+    category: reference_unsupported
+    reason: "no reference implements ALiBi except with top-left causal masking, as cuDNN defines it"
 
 tiers:
   quick: 300

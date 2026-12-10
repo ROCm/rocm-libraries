@@ -21,8 +21,9 @@ so an edit to an installed file takes effect without a rebuild.
 | `pins.yaml` | Optional. Hand-written cases that a tier always runs. A pin that is an exact case of a real model carries `real_model: true` (default `false`); see `--shapes` |
 | `shape_groups.yaml` | Optional. The shape groups that `shape_groups` names. The fingerprint also covers this file |
 
-`model.yaml` also holds `schema_exclusions`: the schema fields and enum values that the model
-leaves out on purpose, each with a category and a reason. See [Schema coverage](#schema-coverage).
+`model.yaml` also holds `exclusions`: what the model declines to test, each entry with a category
+and a reason. It lists schema fields and enum values, and combinations of values. See
+[Schema coverage](#schema-coverage).
 
 These optional `model.yaml` keys are for the shapes generator:
 
@@ -318,43 +319,85 @@ Each other field gets one status:
 | Status | Meaning |
 |---|---|
 | bound | A template placeholder sets the field, or the template sets a value other than the default |
-| excluded | `schema_exclusions` in `model.yaml` lists the field with a category and a reason |
+| excluded | `exclusions` in `model.yaml` lists the field with a category and a reason |
 | default | The template writes the schema default value |
 | gap | The template does not write the field |
 
 Each value of an enum that a checked field uses is bound (a binding, a tensor data type or a
-template value can give it), excluded, or a gap. A value that a one-term `forbid` rule removes
-does not count. `${case.<name>}` placeholders that operation hooks fill count as bound. For an
-enum field, the tool takes the upper-case string literals in the hook sources as the values they
-give. A bound field or value that `schema_exclusions` also lists gets a `NOTE` line. Remove the
-exclusion when it is no longer true.
+template value can give it), excluded, or a gap. A value that a one-term `forbid` rule in `rules:`
+removes does not count as bound, so it is a gap until an entry lists it; a hybrid entry (below)
+removes the value and lists it in one place. `${case.<name>}` placeholders that operation hooks
+fill count as bound. For an enum field, the tool takes the upper-case string literals in the hook
+sources as the values they give. A bound field or value that `exclusions` also lists gets a `NOTE`
+line. Remove the entry, or add the `forbid` of a hybrid entry, when it is no longer true.
 
-Every exclusion has one of three categories, so the model says which settings do not belong to
-the operation and which features the references cannot check:
+`rules:` says what a graph can be: the combinations that the frontend or the builder refuses.
+`exclusions:` says what the model declines to test, and why. An entry has a category, so the model
+says which settings do not belong to the operation and which features the GPU reference cannot
+check:
 
 | Category | Meaning | Extra key |
 |---|---|---|
 | `not_applicable` | The setting is not part of this operation | |
-| `reference_unsupported` | A real feature that a reference cannot check | `reference`: the references that cannot, `[gpu]` or `[gpu, cpu]` |
+| `reference_unsupported` | A real feature that the GPU reference cannot check | |
 | `blocked_by_framework` | A real feature that the GPU reference can check but the runner cannot generate yet: a coverage gap | `needs`: what the runner is missing |
 
-The model loader and the tool refuse an exclusion without a category, with another category, or
+The policy is that the generated cases follow the gaps of the GPU reference. A model entry has no
+`reference` key, and the loader and the tool refuse one: `reference_unsupported` means the GPU
+reference cannot check it, so there is nothing to choose. `--oracle` does not select which model
+entries apply. A few entries still declare limits of the CPU reference only (the pointwise unary
+type rule, and part of the binary type rule), and a defect skip cannot be limited to one oracle.
+
+An entry has one of three forms:
+
+| Form | Keys | Meaning |
+|---|---|---|
+| field-form | `field`, `category`, `reason`, `needs` for `blocked_by_framework` | The schema field or enum value is not in the model |
+| rule-form | `id`, `forbid`, `category` (`reference_unsupported`), `reason` | A combination of values that the model keeps out; `forbid` is written like a rule |
+| hybrid | `field`, `id`, `forbid`, `category`, `reason`, `needs` for `blocked_by_framework` | A field-form entry whose value is in the model and removed by one-term `forbid` records |
+
+A rule-form or hybrid entry takes `forbid` only: `requires`, `only` and `gpus` are refused, and so
+is `not_applicable`, because a combination that no graph can hold is a rule. The `forbid` of a
+hybrid entry holds one-term maps only; a list of maps is allowed, so a value that lives on two
+axes gets two maps. The records of rule-form and hybrid entries join the rules after the last
+record of `rules:`, in the order of `exclusions:`, so the generators treat them as rules. A
+`rules:` entry refuses `category`, `reference` and `needs`.
+
+To list the declared combinations, fields and values that the model leaves out for the GPU
+reference, which does not prove that the reference refuses each one:
+
+```
+grep -n 'category: reference_unsupported' models/<op>/model.yaml
+```
+
+The model loader and the tool refuse an entry without a category, with another category, or
 without the extra key that its category needs. The tool prints an `EXCLUSIONS` line with the
-number of exclusions of each category, and each `EXCLUDED` line names the category.
+number of entries of each category and the form counts (`forms: field=<n> rule=<n> hybrid=<n>`),
+and each `EXCLUDED` line names the category. It checks only `field` against the schema; a
+rule-form entry names no schema field.
 
 The tool reports these errors: a template key that is not a schema field, a placeholder that
-names no binding or tensor, a model binding that no template field uses, and an exclusion that
-names nothing in the schema, has no reason, or has a missing or wrong category, `reference` or
-`needs`. The exit code is 0 when there is no gap and no error, 1 when there is one, and 2 for a
-usage or read error.
+names no binding or tensor, a model binding that no template field uses, and an entry that names
+nothing in the schema, has no reason, has a missing or wrong category, `needs` or `id`, has a
+`reference` key, or has keys that its form refuses. The exit code is 0 when there is no gap and
+no error, 1 when there is one, and 2 for a usage or read error.
 
-To close a gap, bind the field or value in the model, or add an exclusion:
+To close a gap, bind the field or value in the model, or add an entry:
 
 ```yaml
-schema_exclusions:
+exclusions:
   - {field: PointwiseMode.UNSET, category: not_applicable, reason: "not an operation"}
-  - {field: PointwiseMode.DIV, category: reference_unsupported, reference: [gpu], reason: "the GPU reference does not implement it"}
+  - {field: PointwiseMode.DIV, category: reference_unsupported, reason: "the GPU reference does not implement it"}
   - {field: SdpaAttributes.block_mask_tensor_uid, category: blocked_by_framework, needs: "a UINT8 block-mask tensor and a bit-pattern fill", reason: "block masks are not in the model yet"}
+  - id: MR-DROPOUT-NOT-PAGED
+    forbid: {dropout: random, paged_kv: present}
+    category: reference_unsupported
+    reason: "the references check the dropout dump width against the page size; a short page fails"
+  - field: DataType.FP8_E4M3
+    id: MR-NO-FP8
+    forbid: {dtype: fp8_e4m3}
+    category: reference_unsupported
+    reason: "the GPU reference has no FP8 plan"
 ```
 
 Then write the new fingerprint to `fingerprint.txt`. It covers the model, its pins, its graph template and its shape groups.

@@ -93,13 +93,7 @@ bases:
   nhwc_fp16: {layout: channels_last, dtype_in: fp16, dtype_out: fp16}
 
 rules:
-  # Type tuples that both references register: one type for X, W and Y, or a half or
-  # bfloat16 X and W with a float Y.
-  - id: C-TYPES
-    forbid:
-      - {dtype_in: fp32, dtype_out: [fp16, bf16]}
-      - {dtype_in: fp16, dtype_out: bf16}
-      - {dtype_in: bf16, dtype_out: fp16}
+  # Rules say what a graph can hold. What a reference cannot check is declared under exclusions:.
   # A setting that gives the same graph as another value is not a separate case.
   - id: C-SAME-GRAPH
     forbid:
@@ -171,20 +165,24 @@ bindings:
   stride: {by: spatial_rank, values: {s1: [S], s2: [S, S], s3: [S, S, S]}}
   dilation: {by: spatial_rank, values: {s1: [Dl], s2: [Dl, Dl], s3: [Dl, Dl, Dl]}}
 
-schema_exclusions:
-  - {field: ConvMode.CONVOLUTION, category: reference_unsupported, reference: [gpu], reason: "the GPU reference implements cross-correlation only"}
+# The order of the rules in `rules:` affects which test cases are generated: when a case
+# breaks a rule, the generator repairs it starting from the first rule that it breaks. An
+# entry below with a `forbid:` joins `rules:` after the last rule, so moving a rule between
+# `rules:` and this list can change the generated cases.
+exclusions:
+  - {field: ConvMode.CONVOLUTION, category: reference_unsupported, reason: "the GPU reference implements cross-correlation only"}
   - {field: ConvMode.UNSET, category: not_applicable, reason: "not a convolution mode"}
   - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}
   - {field: TensorAttributes.value, category: not_applicable, reason: "convolution has no scalar operand"}
   - {field: TensorAttributes.ragged_offset_tensor_uid, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: TensorAttributes.ragged_offset_multiplier, category: not_applicable, reason: "ragged tensors are an SDPA feature"}
   - {field: DataType.UNSET, category: not_applicable, reason: "not a data type"}
-  - {field: DataType.DOUBLE, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an fp64 convolution"}
+  - {field: DataType.DOUBLE, category: reference_unsupported, reason: "no reference has an fp64 convolution"}
   - {field: DataType.UINT8, category: not_applicable, reason: "not a convolution data type"}
-  - {field: DataType.INT32, category: reference_unsupported, reference: [gpu, cpu], reason: "the output type of int8 convolution, which no reference has"}
-  - {field: DataType.INT8, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an int8 convolution"}
-  - {field: DataType.FP8_E4M3, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
-  - {field: DataType.FP8_E5M2, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
+  - {field: DataType.INT32, category: reference_unsupported, reason: "the output type of int8 convolution, which no reference has"}
+  - {field: DataType.INT8, category: reference_unsupported, reason: "no reference has an int8 convolution"}
+  - {field: DataType.FP8_E4M3, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
+  - {field: DataType.FP8_E5M2, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
   - {field: DataType.FP8_E8M0, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.FP4_E2M1, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.FP6_E2M3, category: not_applicable, reason: "not a convolution data type"}
@@ -192,8 +190,15 @@ schema_exclusions:
   - {field: DataType.INT4, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.INT64, category: not_applicable, reason: "not a convolution data type"}
   - {field: DataType.BOOLEAN, category: not_applicable, reason: "not a convolution data type"}
-  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
-  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reference: [gpu, cpu], reason: "no reference has an FP8 convolution"}
+  - {field: DataType.FP8_E4M3_FNUZ, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
+  - {field: DataType.FP8_E5M2_FNUZ, category: reference_unsupported, reason: "no reference has an FP8 convolution"}
+  - id: C-TYPES
+    forbid:
+      - {dtype_in: fp32, dtype_out: [fp16, bf16]}
+      - {dtype_in: fp16, dtype_out: bf16}
+      - {dtype_in: bf16, dtype_out: fp16}
+    category: reference_unsupported
+    reason: "the GPU reference has one type for X, W and Y, or half or bfloat16 X, W and float Y"
 
 tiers:
   quick: 300

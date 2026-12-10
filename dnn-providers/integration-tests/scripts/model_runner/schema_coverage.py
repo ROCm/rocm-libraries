@@ -14,20 +14,25 @@ Fields with the cache_ignore or cache_uid_key attribute are skipped.
 
 Each remaining field of Graph, Node, TensorAttributes and the node tables gets one status:
   bound     a template placeholder sets it, or the template sets a value other than the default
-  excluded  model.yaml schema_exclusions lists it with a category and a reason
+  excluded  model.yaml exclusions lists it with a category and a reason
   default   the template writes the schema default value
   gap       none of the above: the template does not mention the field
 Each value of an enum that a checked field uses is bound (the model or template can give it),
 excluded, or a gap.
 
-Each exclusion has a category: not_applicable (not part of the operation), reference_unsupported
-(a feature that the references in its `reference` list cannot check) or blocked_by_framework (a
-feature that the GPU reference checks but the runner cannot generate; `needs` says what is
-missing). The EXCLUSIONS line counts the exclusions of each category.
+Each entry of `exclusions` has a category: not_applicable (not part of the operation),
+reference_unsupported (the GPU reference cannot check it) or blocked_by_framework (a feature that
+the GPU reference checks but the runner cannot generate; `needs` says what is missing). An entry
+has one of three forms: a field-form entry names a schema field or enum value with `field`; a
+rule-form entry names a combination with `id` and `forbid`, and no schema field; a hybrid entry
+has `field` and a one-term `forbid`, so the value is excluded and the model never generates it.
+The tool counts the entries of every form, and checks only `field` against the schema. An entry
+has no `reference` key. The EXCLUSIONS line counts the entries of each category and of each form.
 
 Errors: a template key that is not a schema field, a placeholder that names no binding or
-tensor, a model binding that no template field uses, and an exclusion that names nothing in
-the schema, has no reason, or has a missing or unknown category, reference list or needs.
+tensor, a model binding that no template field uses, and an exclusion entry that names nothing
+in the schema, has no reason, has a missing or unknown category, needs or id, has a `reference`
+key, or has a combination of keys that none of the three forms allows.
 
 Exit code 0 means no gaps and no errors, 1 means gaps or errors, 2 a usage or read error.
 """
@@ -44,7 +49,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 CATEGORIES = ("not_applicable", "reference_unsupported", "blocked_by_framework")
-REFERENCES = ("gpu", "cpu")
+_NO_REFERENCE_KEY = (
+    "reference is not a key of an exclusion: reference_unsupported means the GPU reference "
+    "cannot check it"
+)
 SCHEMA_DIR = "projects/hipdnn/flatbuffers_sdk/schemas"
 MODELS_DIR = "dnn-providers/integration-tests/models"
 HOOKS_DIR = "dnn-providers/integration-tests/src/model-runner/ops"
@@ -219,6 +227,55 @@ def load_yaml(text, path):
         raise UsageError(f"{path}: {e}") from e
 
 
+def load_text_yaml(text, path):
+    """Like load_yaml, but a non-null scalar stays its text, as in the loader; null stays null."""
+    try:
+        import yaml
+    except ImportError as e:
+        raise UsageError("PyYAML is needed: pip install pyyaml") from e
+
+    class TextLoader(yaml.SafeLoader):
+        pass
+
+    TextLoader.yaml_implicit_resolvers = {}
+    TextLoader.add_implicit_resolver(
+        "tag:yaml.org,2002:null",
+        re.compile(r"^(?:~|null|Null|NULL|)$"),
+        ["~", "n", "N", ""],
+    )
+    for tag in ("int", "float", "bool", "timestamp"):
+        TextLoader.add_constructor(
+            f"tag:yaml.org,2002:{tag}",
+            lambda loader, node: loader.construct_scalar(node),
+        )
+    try:
+        return yaml.load(text, Loader=TextLoader)  # nosec B506
+    except yaml.YAMLError as e:
+        raise UsageError(f"{path}: {e}") from e
+
+
+def loader_axes(declared):
+    """Axis id to value ids, as the loader sees them: the axes, then the size classes and tiers."""
+    axes = {}
+    for axis in declared.get("axes") or []:
+        if isinstance(axis, dict) and isinstance(axis.get("id"), str):
+            axes[axis["id"]] = [
+                v.get("id") for v in axis.get("values") or [] if isinstance(v, dict)
+            ]
+    sizes = declared.get("size_classes")
+    if isinstance(sizes, dict):
+        classes = [
+            c.get("id") for c in sizes.get("classes") or [] if isinstance(c, dict)
+        ]
+        tiers = [
+            t.get("id")
+            for t in declared.get("shape_tiers") or []
+            if isinstance(t, dict)
+        ]
+        axes["size_class"] = classes + tiers
+    return axes
+
+
 def hook_binding_names_and_literals(root):
     """Binding names that operation hooks set, and the upper-case string literals in the hook sources.
 
@@ -251,8 +308,12 @@ class ModelView:
 
     def _dead_values(self):
         dead = {}
-        for rule in self.model.get("rules") or []:
-            forbid = rule.get("forbid")
+        rules, entries = self.model.get("rules"), self.model.get("exclusions")
+        records = (rules if isinstance(rules, list) else []) + (
+            entries if isinstance(entries, list) else []
+        )
+        for rule in records:
+            forbid = rule.get("forbid") if isinstance(rule, dict) else None
             terms = forbid if isinstance(forbid, list) else [forbid] if forbid else []
             for term in terms:
                 if isinstance(term, dict) and len(term) == 1:
@@ -469,7 +530,9 @@ def check(source, root, op):
     template_path = model_dir / "model.graph-template.json"
     if not model_path.is_file() or not template_path.is_file():
         raise UsageError(f"no model pack for op '{op}' in {model_dir}")
-    model = load_yaml(model_path.read_text(encoding="utf-8"), model_path)
+    model_text = model_path.read_text(encoding="utf-8")
+    model = load_yaml(model_text, model_path)
+    declared = load_text_yaml(model_text, model_path) or {}
     try:
         template = json.loads(template_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
@@ -493,23 +556,38 @@ def check(source, root, op):
                 f"model binding '{name}' names no field in model.graph-template.json"
             )
 
-    exclusions, categories = {}, {}
-    for entry in model.get("schema_exclusions") or []:
-        name = entry.get("field") if isinstance(entry, dict) else None
-        reason = entry.get("reason") if isinstance(entry, dict) else None
-        if not name or not reason or not str(reason).strip():
+    if "schema_exclusions" in declared:
+        errors.append(
+            "schema_exclusions is not a key of a model: the key is exclusions"
+        )
+    for rule in declared.get("rules") or []:
+        if isinstance(rule, dict) and any(
+            key in rule for key in ("category", "reference", "needs")
+        ):
             errors.append(
-                f"schema_exclusions entry {entry!r} needs a field and a reason"
+                f"rules entry '{rule.get('id')}': category, reference and needs are not "
+                "keys of a rule: declare reference gaps under exclusions:"
             )
-            continue
-        category, problem = exclusion_category(entry)
+    entries = declared.get("exclusions", [])
+    if not isinstance(entries, list):
+        errors.append("exclusions must be a list of entries")
+        entries = []
+    axes = loader_axes(declared)
+    exclusions, categories = {}, []
+    forms = {"field": 0, "rule": 0, "hybrid": 0}
+    for entry in entries:
+        form, name, category, problem = exclusion_entry(entry, axes)
         if problem:
-            errors.append(f"schema_exclusions entry '{name}': {problem}")
+            label = f"'{name}'" if name else repr(entry)
+            errors.append(f"exclusions entry {label}: {problem}")
+            continue
+        forms[form] += 1
+        categories.append(entry["category"])
+        if form == "rule":
             continue
         if name in exclusions:
-            errors.append(f"schema_exclusions lists '{name}' twice")
-        exclusions[name] = f"{category}: {reason}"
-        categories[name] = entry["category"]
+            errors.append(f"exclusions lists '{name}' twice")
+        exclusions[name] = f"{category}: {entry['reason']}"
 
     tables = ["Graph", "Node", "TensorAttributes"] + checker.node_tables
     fields, skipped, enum_users = [], [], {}
@@ -561,13 +639,69 @@ def check(source, root, op):
     for name in exclusions:
         if name not in known:
             errors.append(
-                f"schema_exclusions names '{name}', which is not a checked field or "
+                f"exclusions names '{name}', which is not a checked field or "
                 "enum value"
             )
     category_counts = {c: 0 for c in CATEGORIES}
-    for name in categories.values():
+    for name in categories:
         category_counts[name] += 1
-    return node_types, skipped, fields, enum_items, errors, category_counts
+    return node_types, skipped, fields, enum_items, errors, category_counts, forms
+
+
+def exclusion_entry(entry, axes):
+    """Classify an `exclusions` entry.
+
+    Gives (form, name, category text, error). The error is empty when the entry is valid.
+    """
+    if not isinstance(entry, dict):
+        return "", "", "", "is not a map"
+    has_field, has_forbid = "field" in entry, "forbid" in entry
+    name = str(entry.get("field") or entry.get("id") or "")
+    if not has_field and not has_forbid:
+        return "", name, "", "give field, forbid, or both"
+    form = "hybrid" if has_field and has_forbid else "field" if has_field else "rule"
+    if has_field and not (isinstance(entry["field"], str) and entry["field"].strip()):
+        return "", name, "", "needs a field"
+    if "reference" in entry:
+        return "", name, "", _NO_REFERENCE_KEY
+    reason = entry.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return "", name, "", "needs a reason"
+    category, problem = exclusion_category(entry)
+    if problem:
+        return "", name, "", problem
+    if has_forbid:
+        problem = forbid_problem(entry, form, axes)
+        if problem:
+            return "", name, "", problem
+    return form, name, category, ""
+
+
+def forbid_problem(entry, form, axes):
+    """The error of the `forbid` side of a rule-form or hybrid entry, or an empty text."""
+    if any(key in entry for key in ("requires", "only", "gpus")):
+        return "exclusion entries take forbid only"
+    if entry["category"] == "not_applicable":
+        return "a combination that no graph can hold is a rule"
+    if form == "rule" and entry["category"] == "blocked_by_framework":
+        return "a rule-form entry must be reference_unsupported"
+    entry_id = entry.get("id")
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        return "needs an id"
+    forbid = entry["forbid"]
+    terms = forbid if isinstance(forbid, list) else [forbid]
+    if not terms or any(not isinstance(t, dict) or not t for t in terms):
+        return "forbid must be a map of axis to values, or a list of such maps"
+    if form == "hybrid" and any(len(t) != 1 for t in terms):
+        return "the forbid of a hybrid entry must name exactly one axis in each map"
+    for term in terms:
+        for axis, values in term.items():
+            if axis not in axes:
+                return f"forbid names unknown axis '{axis}'"
+            for value in values if isinstance(values, list) else [values]:
+                if not isinstance(value, str) or value not in axes[axis]:
+                    return f"forbid names unknown value '{value}' of axis '{axis}'"
+    return ""
 
 
 def exclusion_category(entry):
@@ -575,13 +709,6 @@ def exclusion_category(entry):
     category = entry.get("category")
     if category not in CATEGORIES:
         return "", f"category must be one of {', '.join(CATEGORIES)}, got {category!r}"
-    if category == "reference_unsupported":
-        references = entry.get("reference")
-        if not isinstance(references, list) or not references:
-            return "", "reference_unsupported needs a non-empty reference list"
-        if any(r not in REFERENCES for r in references):
-            return "", f"reference must list gpu or cpu, got {references!r}"
-        return f"{category} ({', '.join(references)})", ""
     if category == "blocked_by_framework":
         needs = entry.get("needs")
         if not isinstance(needs, str) or not needs.strip():
@@ -599,7 +726,7 @@ def counts(items):
 
 def run(op, root, rev, details, out):
     source = Source(root, rev)
-    node_types, skipped, fields, enum_items, errors, category_counts = check(
+    node_types, skipped, fields, enum_items, errors, category_counts, forms = check(
         source, root, op
     )
     where = f"git revision {rev}" if rev else "the working tree"
@@ -613,7 +740,7 @@ def run(op, root, rev, details, out):
             print(f"{item.status.upper():8} {item.name}{note}", file=out)
         elif item.also_excluded:
             print(
-                f"NOTE     {item.name}: bound, but schema_exclusions also lists it",
+                f"NOTE     {item.name}: bound, but exclusions also lists it",
                 file=out,
             )
     if details:
@@ -623,7 +750,9 @@ def run(op, root, rev, details, out):
         print(f"ERROR    {error}", file=out)
     print(
         f"EXCLUSIONS op={op} "
-        + " ".join(f"{c}={n}" for c, n in category_counts.items()),
+        + " ".join(f"{c}={n}" for c, n in category_counts.items())
+        + " forms: "
+        + " ".join(f"{f}={n}" for f, n in forms.items()),
         file=out,
     )
     fc, ec = counts(fields), counts(enum_items)

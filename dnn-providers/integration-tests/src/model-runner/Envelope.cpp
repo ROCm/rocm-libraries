@@ -60,6 +60,7 @@ NumericLimit readLimit(const Model& model, const YamlNode& entry, const std::str
 {
     const std::string id = entry.at("id", where).asScalar(where + ".id");
     const std::string limitWhere = where + " (" + id + ").limit";
+    refuseGapKeys(entry, where + " (" + id + ")");
     for(const char* form : {"forbid", "requires", "only"})
     {
         if(entry.find(form) != nullptr)

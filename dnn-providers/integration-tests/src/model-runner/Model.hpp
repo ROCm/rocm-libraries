@@ -47,11 +47,31 @@ struct Axis
 // Terms of axis and marked values. The condition holds when every axis is held with a marked value.
 using Condition = std::vector<std::pair<int, std::vector<bool>>>;
 
-// A case breaks the rule when every term matches: the axis is held and its value is marked.
+enum class ExclusionCategory
+{
+    // The setting is not part of this operation.
+    NotApplicable,
+    // A real feature that the GPU reference cannot check.
+    ReferenceUnsupported,
+    // A real feature that the GPU reference checks but the runner cannot generate yet.
+    BlockedByFramework
+};
+
+// Why a rule record is a declared limit and not a legality rule.
+struct RuleGap
+{
+    ExclusionCategory category = ExclusionCategory::ReferenceUnsupported;
+    std::string reason;
+};
+
+// A case breaks the rule when every term matches: the axis is held and its value is marked. A rule
+// with no gap says what a graph can hold; a rule with a gap is a combination that the model
+// declines to test.
 struct ForbidRule
 {
     std::string id;
     Condition terms;
+    std::optional<RuleGap> gap = std::nullopt;
 };
 
 // A case breaks the limit when the expression, evaluated on the case's variables, is above max.
@@ -140,22 +160,10 @@ struct NamedBase
     Case values;
 };
 
-enum class ExclusionCategory
-{
-    // The setting is not part of this operation.
-    NotApplicable,
-    // A real feature that the named references cannot check.
-    ReferenceUnsupported,
-    // A real feature that the GPU reference checks but the runner cannot generate yet.
-    BlockedByFramework
-};
-
 struct SchemaExclusion
 {
     std::string field;
     ExclusionCategory category = ExclusionCategory::NotApplicable;
-    // ReferenceUnsupported only: "gpu" and/or "cpu".
-    std::vector<std::string> references;
     // BlockedByFramework only: what the runner needs to generate the setting.
     std::string needs;
     std::string reason;
