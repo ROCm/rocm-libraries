@@ -197,9 +197,9 @@ def test_dual_period_rejects_single_partition_geometry(
     sol, out = _derive(
         gfx950_iim, assembler, capsys, _MI_SINGLE_PARTITION, 128, 2, 1)
     assert sol.get("Valid") is False
-    # A tile with no dimension of three MFMA tiles never becomes dual-period,
-    # so it is rejected at the DepthU check, before the half-disjoint
-    # schedule's partition count is taken.
+    # A tile with no dimension of three MFMA tiles never becomes dual-period
+    # (odd MIWaveTile work), so it is rejected at the DepthU check, before
+    # the half-disjoint schedule's partition count is taken.
     assert "needs a dimension of at least 3 MFMA tiles per wave to partition" in out
     assert sol.get("_DualPeriodMXFP8") is False
 

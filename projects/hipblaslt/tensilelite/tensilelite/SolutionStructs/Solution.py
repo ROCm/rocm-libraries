@@ -1772,9 +1772,10 @@ class Solution(collections.abc.Mapping):
       # partition-index parity, so the loop's tiles have to split into more than
       # one partition.  A dimension splits when it has at least 3 tiles per
       # wave: an even count from 4 (the forced split rounds the half up to the
-      # scale local-read granularity of 2 tiles).  A tile with no such dimension
-      # ([2, 2]) is not a dual-period kernel and needs a DepthU of 256; it is
-      # rejected with that reason at the DepthU check below.
+      # scale local-read granularity of 2 tiles), an odd count from 3 (its scale
+      # schemes read a lone tile).  A tile with no such dimension ([1, 1],
+      # [1, 2], [2, 2]) is not a dual-period kernel and needs a DepthU of 256;
+      # it is rejected with that reason at the DepthU check below.
       def _dualPeriodDimCanPartition(t):
         return t >= 3
       dualPeriodCandidate = (
@@ -3525,10 +3526,35 @@ class Solution(collections.abc.Mapping):
                  f"{_name}={_val} must be a power of two (LraTileAssignment vectorStaticRemainder fast path)")
           return
       if state["UseSubtileImpl"] and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
-        if state["MIWaveTile"][0] % 2 != 0 or state["MIWaveTile"][1] % 2 != 0:
+        # The MX scale local-read packs 2 MMA tiles in M x 2 in K per VGPR
+        # (MXScaleLRGeometry.subtileShape = (2, 2)): scales are host-pre-swizzled
+        # in 32-row groups, two 16-row MMA tiles per group.  An even MIWaveTile
+        # keeps every wave and workgroup on a group boundary, so the tile pair
+        # sharing a scale dword is fixed at compile time.
+        #
+        # mxfp8 (8-bit-float A and B) also accepts an odd MIWaveTile.  A wave or
+        # workgroup can then start in the second half of a group; the kernel
+        # reads the aligned group dwords and resolves that runtime start parity
+        # with the "perm" scheme (SubtileScaleEmit.oddScaleScheme), on the
+        # single-period path (DepthU=256); the dual-period path (DepthU=128)
+        # rejects an odd tile in depthUIteration.  What
+        # the scheme does not serve (three or more tiles per wave on several
+        # waves, any other architecture or scale format than the gfx950
+        # host-pre-swizzled one) is rejected below, once the parameters it
+        # looks at are derived (oddScaleSchemeRefusal).
+        # fp4/fp6 stay even: the scheme is wired for the 8-bit-float data/GR
+        # geometry only and has not been ported to the 4-/6-bit packing.
+        is8bitMX = (state["ProblemType"]["DataTypeA"].is8bitFloat()
+                    and state["ProblemType"]["DataTypeB"].is8bitFloat())
+        def _miWaveTileDimOk(d):
+          return state["MIWaveTile"][d] % 2 == 0 or is8bitMX
+        if not (_miWaveTileDimOk(0) and _miWaveTileDimOk(1)):
           reject(state, printRejectionReason,
-                 "UseSubtileImpl=1 with MX datatype requires even MIWaveTile, got [%d, %d]"
-                 % (state["MIWaveTile"][0], state["MIWaveTile"][1]))
+                 "UseSubtileImpl=1 with MX datatype requires even MIWaveTile "
+                 "(only mxfp8 supports odd MIWaveTile), got MIWaveTile=[%d, %d] "
+                 "MIWaveGroup=[%d, %d]"
+                 % (state["MIWaveTile"][0], state["MIWaveTile"][1],
+                    state["MIWaveGroup"][0], state["MIWaveGroup"][1]))
           return
       if isaInfoMap[isa].asmCaps["HasMFMA"]:
         if not state["ProblemType"]["HighPrecisionAccumulate"] \
@@ -4349,6 +4375,19 @@ class Solution(collections.abc.Mapping):
     state["enableTDMA"] = bool(tdmInst & 0x01)
     state["enableTDMB"] = bool(tdmInst & 0x02)
     state["enableTDMMetadata"] = bool(state["ProblemType"]["Sparse"] and not state["DirectToVgprSparseMetadata"] and tdmInst > 0)
+
+    # Odd MIWaveTile MX scale dimensions (admitted for mxfp8 above): reject what
+    # the scale scheme does not serve, with the predicate the kernel writer
+    # raises on, so that a library build skips the solution.
+    if state.get("UseSubtileImpl"):
+      # Lazy import: Components/Subtile at module scope deadlocks the package load.
+      from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemeRefusal
+      for _dim in (0, 1):
+        _refusal = oddScaleSchemeRefusal(state, _dim) if isOddScaleDim(state, _dim) else None
+        if _refusal:
+          reject(state, printRejectionReason, "odd MIWaveTile=[%d, %d] MX scale: %s"
+                 % (state["MIWaveTile"][0], state["MIWaveTile"][1], _refusal))
+          return
 
     if tdmInst not in (0, 3):
       reject(state, printRejectionReason, "Currently TDMA and TDMB must be enabled simultaneously")
@@ -5179,6 +5218,18 @@ class Solution(collections.abc.Mapping):
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
       if dualPeriodMXFP8:
+        # The dual-period main loop is scheduled half-disjoint, and that
+        # schedule does not place the scale fix-ups of an odd MIWaveTile
+        # dimension (the kernel would fail its scale order check): an odd tile
+        # is a single-period kernel.
+        if any(tiles % 2 for tiles in state["MIWaveTile"]):
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 mxfp8 odd MIWaveTile=[%d, %d] is not supported on the dual-period path "
+                 "(DepthU=%d): its half-disjoint schedule does not place the scale fix-ups of an odd "
+                 "dimension; use a DepthU multiple of 256"
+                 % (state["MIWaveTile"][0], state["MIWaveTile"][1], state["DepthU"]))
+          state["_DualPeriodMXFP8"] = False
+          return
         # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
         # granularity (2 MFMA tiles) with the scheduler's own rule, so count
         # the partitions with that rule.  Partition-directed prefetch needs

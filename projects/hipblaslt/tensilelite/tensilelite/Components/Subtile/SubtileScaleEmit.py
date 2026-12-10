@@ -22,10 +22,135 @@ from rocisa.container import DSModifiers, MUBUFModifiers, vgpr, sgpr, mgpr
 from rocisa.instruction import (
     BufferLoadB128,
     DSLoadB32,
-    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SNop, SXorB32,
-    VAddU32, VAndB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
+    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SMulI32, SNop, SXorB32,
+    VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
 )
+from ...Common import isMxf4SubtilePath
+
+
+# ---------------------------------------------------------------------------
+# Odd MIWaveTile: how the start parity of a scale swizzle group is resolved
+# ---------------------------------------------------------------------------
+#
+# With an odd per-wave MMA-tile count n a wave (or the workgroup) can start in
+# the second half of a 32-row scale swizzle group.  p is that runtime parity.
+# An odd dimension reads the (n+1)/2 aligned group dwords of its tiles and
+# resolves p with the "perm" scheme (oddScaleScheme):
+#
+#   perm     one in-place v_perm_b32 per register after the read, after which
+#            tile t uses register t//2 and byte t%2 + 2*phase for both
+#            parities (the rule of an even dimension):
+#              R[i] = perm(src0=R[i+1], src1=R[i], sel),  ascending i,
+#              sel  = SCALE_PERM_SEL_IDENTITY + p * SCALE_PERM_SEL_DELTA
+#            (selector byte 0..3 picks a byte of src1, 4..7 of src0; the last
+#            register uses itself as src0, its upper tile does not exist).
+#            A one-tile dimension (MIWaveTile 1) is the case of one register:
+#            R = perm(src0=R, src1=R, sel), which for p=1 swaps the two tiles'
+#            bytes ([b1, b0, b3, b2]) so the tile sits at bytes 0 and 2.
+#
+# The scheme serves a dimension with one wave (p is the workgroup's parity)
+# and a dimension with one tile per wave (p is the wave's).  Three or more
+# tiles per wave on several waves are not served by it and are refused
+# (oddScaleSchemeRefusal).
+#
+# The scheme of a dimension is a fixed function of the kernel (oddScaleScheme),
+# decided once per kernel before anything is emitted (KernelWriter._initKernel)
+# and kept in the writer's per-kernel state, states.oddScaleScheme.  What the
+# scheme does not serve is refused by Solution validation with the same
+# predicate (oddScaleSchemeRefusal).  A kernel is never generated another
+# way: one that runs out of registers for its scheme while it is emitted
+# is dropped like any other register overflow (OddScaleResourceError, error
+# code -2), and anything else the emission cannot serve is a hard error
+# (OddScaleSchemeError).
+# A scale group packs this many adjacent subtiles into each scale dword, so it
+# is also the byte distance between consecutive K-phases within that dword.
+SCALE_SUBTILES_PER_GROUP = 2
+SCALE_PERM_SEL_IDENTITY = 0x03020100
+SCALE_PERM_SEL_DELTA = 0x03010301
+
+
+class OddScaleSchemeError(Exception):
+  """A kernel cannot be generated with the odd-tile scale scheme decided for it, and that is a defect.
+
+  Raised for what Solution validation should have refused and for broken
+  invariants of the writer.  Deliberately not a RuntimeError: the kernel
+  writer turns those into an error code, and a library build has to stop here.
+  """
+
+
+class OddScaleResourceError(RuntimeError):
+  """A kernel ran out of registers for the odd-tile scale scheme decided for it.
+
+  Only the emission knows these limits (a partition of the loop's tiles that
+  fits the vgprs), so Solution
+  validation cannot refuse them.  A RuntimeError: the kernel writer reports it
+  as error code -2 with a warning (KernelWriterAssembly.getSourceFileString),
+  which drops the kernel the way every other register overflow does.  The
+  kernel is not generated with another scheme.
+  """
+
+
+def isOddScaleDim(kernel, dim: int) -> bool:
+  """Is dimension dim (0 = M/A, 1 = N/B) an MX scale dimension of a subtile kernel with an odd per-wave tile count?"""
+  return bool(kernel.get("UseSubtileImpl")) and bool(kernel["ProblemType"].get("MXBlock%s" % "AB"[dim], 0)) \
+      and int(kernel["MIWaveTile"][dim]) % SCALE_SUBTILES_PER_GROUP == 1
+
+
+def _oddScaleRule(kernel, dim: int):
+  """The scheme the tile and wave counts of an odd scale dimension give, or None when no scheme serves them.
+
+    tiles per wave   waves in the dimension   scheme
+    3 or more        2 or more                none
+    3 or more        1                        perm
+    1                any                      perm      (the one-register form)
+  """
+  return None if int(kernel["MIWaveTile"][dim]) >= 3 and int(kernel["MIWaveGroup"][dim]) >= 2 else "perm"
+
+
+def oddScaleSchemeRefusal(kernel, dim: int):
+  """Why the odd scale dimension dim of this kernel (or Solution state) cannot be generated, or None.
+
+  The one predicate of Solution validation (which rejects the solution) and of
+  oddScaleScheme (which raises).  It reads the kernel's parameters only.
+  """
+  waveTiles, waves = int(kernel["MIWaveTile"][dim]), int(kernel["MIWaveGroup"][dim])
+  # The scheme resolves the start parity of the host-pre-swizzled scale
+  # layout (32-row groups, gfx950).  Other architectures and scale formats
+  # (gfx1250: TDM-populated InMemorySwizzle) have no such code.
+  if tuple(kernel["ISA"])[:2] != (9, 5) or kernel.get("MXScaleFormat") != "HostPreSwizzle":
+    return ("the odd MIWaveTile scale schemes (dimension %d, %d tiles per wave) are implemented for the gfx950 "
+            "host-pre-swizzled MX scales only (ISA %s, MXScaleFormat %s)"
+            % (dim, waveTiles, "gfx%s" % "".join(str(x) for x in tuple(kernel["ISA"])), kernel.get("MXScaleFormat")))
+  # Odd tiles are an mxfp8 feature; the MXFP4 path's deferred address setup
+  # and staged stores know nothing of these schemes.
+  if isMxf4SubtilePath(kernel):
+    return ("the odd MIWaveTile scale schemes (dimension %d, %d tiles per wave) do not apply to the MXFP4 subtile path"
+            % (dim, waveTiles))
+  if _oddScaleRule(kernel, dim) is None:
+    return ("dimension %d has %d tiles on %d waves, but an odd count of three or more tiles per wave is served "
+            "on one wave only" % (dim, waveTiles, waves))
+  return None
+
+
+def oddScaleScheme(kernel, dim: int) -> str:
+  """Scale scheme ("perm") of the odd scale dimension dim (0 = M/A, 1 = N/B): a fixed function of the kernel (_oddScaleRule)."""
+  refusal = oddScaleSchemeRefusal(kernel, dim)
+  if refusal:
+    raise OddScaleSchemeError(refusal)
+  return _oddScaleRule(kernel, dim)
+
+
+def oddScaleSchemes(kernel, kernelName: str = "") -> tuple:
+  """Per dimension (M/A, N/B): the scale scheme of an odd MX scale dimension of a subtile kernel, else None.
+
+  The one decision of a kernel; KernelWriter._initKernel stores it in
+  states.oddScaleScheme and everything else reads it from there.
+  """
+  try:
+    return tuple(oddScaleScheme(kernel, dim) if isOddScaleDim(kernel, dim) else None for dim in (0, 1))
+  except OddScaleSchemeError as ex:
+    raise OddScaleSchemeError("%s: %s" % (kernelName or "kernel", ex)) from ex
 
 from .SubtileLsu import (
     emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled, wavesPerLsuGroup,
@@ -285,8 +410,27 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
       module.add(VAndB32(dst=vgpr(tmp), src0=kernel["MIWaveGroup"][1]-1, src1=vgpr(tmp),
                  comment="scale%s: drop the LSU group bits above waveIdN"%tc))
 
-  module.add(SMovB32(dst=sgpr(tmpSgpr), src=totalScaleBytes, comment="scale%s: scale region"%tc))
-  module.add(VMulLOU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: partition offset"%tc))
+  waveTiles = int(ti_.localMMATileGrid[0])
+  if ti_.oddTileScale and kernel["MIWaveGroup"][index] > 1:
+    # Odd per-wave tile count with several waves in this dim: wave w starts at
+    # tile w*waveTiles of the macrotile, i.e. in swizzle group (w*waveTiles)>>1
+    # and in its second half when w*waveTiles is odd.  (The macrotile itself is
+    # a whole number of groups because the wave count is even.)
+    groupBytes = int(ti_.lrSubtileSize) * int(ti_.lrLocalSubtileGrid[1])
+    # a tile index is (swizzle group, half of the group)
+    halfMask = SCALE_SUBTILES_PER_GROUP - 1
+    groupShift = SCALE_SUBTILES_PER_GROUP.bit_length() - 1
+    # The parity goes into the selector register, which the group-read
+    # setup (_scaleGroupReadSetup) turns into the selector in place.
+    module.add(SMovB32(dst=sgpr(tmpSgpr), src=waveTiles, comment="scale%s: MMA tiles per wave"%tc))
+    module.add(VMulLOU32(dst=vgpr(tmp), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: wave's first tile in the macrotile"%tc))
+    module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: wave starts in the 2nd half of a swizzle group?"%tc))
+    module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(groupShift), src=vgpr(tmp), comment="scale%s: wave's first swizzle group"%tc))
+    module.add(SMovB32(dst=sgpr(tmpSgpr), src=groupBytes, comment="scale%s: LDS bytes per swizzle group"%tc))
+    module.add(VMulLOU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: partition offset"%tc))
+  else:
+    module.add(SMovB32(dst=sgpr(tmpSgpr), src=totalScaleBytes, comment="scale%s: scale region"%tc))
+    module.add(VMulLOU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: partition offset"%tc))
 
   writer.vgprPool.checkIn(tmp)
   writer.sgprPool.checkIn(tmpSgpr)
@@ -355,12 +499,56 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
                          "%s LDS read base" % ti_.tc)
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=writer.ldsTotalSize, comment="scale: total LDS size for swap"))
   for ti_ in [tiA_, tiB_]:
+    if ti_.oddTileScale:
+      continue     # set up with its start parity below
     for i in range(len(ti_.sharedVgprLROffset)):
       vgprId     = ti_.sharedVgprLROffset[i]
       vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
       module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(tmpSgpr), comment="scale%s: LR swap"%ti_.tc))
       module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
   writer.sgprPool.checkIn(tmpSgpr)
+  for ti_ in [tiA_, tiB_]:
+    if ti_.oddTileScale:
+      module.add(_scaleGroupReadSetup(writer, ti_))
+  return module
+
+
+def _scaleGroupReadSetup(writer, ti_):
+  """Parity setup and LDS swap of an odd scale dimension ("perm").
+
+  p = 1 when the wave's first tile is the
+  second half of a 32-row swizzle group: a runtime wave parity when the
+  dimension has several waves, else the workgroup parity recorded by
+  computeLoadSrd (ScaleStartParity).
+
+  Uses no scratch register: constants go through the dimension's own swap
+  register, which is written last.
+  """
+  module = Module("scale%s: start-parity setup" % ti_.tc)
+  tc_ = ti_.tc
+  vSwapE = ti_._sharedVgprLROffsetSwap[0]
+  sPar = "ScaleStartParity%s" % tc_
+  vSel = ti_.scalePermSelVgpr
+  # Several waves in the dimension: _applyScaleWavePartitionLROffset has put
+  # the wave's parity into the selector register.  One wave: the workgroup's.
+  perWave = writer.states.kernel["MIWaveGroup"][0 if tc_ == "MXSA" else 1] > 1
+  if perWave == (sPar in writer.sgprs):
+    raise OddScaleSchemeError("%s: scale%s: exactly one start-parity source expected (%s)"
+                              % (writer.states.kernelName, tc_, "per wave and per workgroup" if perWave else "none"))
+  if not perWave:
+    module.add(VMovB32(dst=vgpr(vSel), src=sgpr(sPar), comment="scale%s: p (workgroup starts mid-group)" % tc_))
+  # Reads stay at the aligned group base for both parities; only the byte
+  # selector of the fix-up depends on p.
+  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(SCALE_PERM_SEL_DELTA), comment="scale%s: selector delta for a start mid-group" % tc_))
+  module.add(VMulLOU32(dst=vgpr(vSel), src0=vgpr(vSwapE), src1=vgpr(vSel), comment="scale%s: p * delta" % tc_))
+  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(SCALE_PERM_SEL_IDENTITY), comment="scale%s: identity byte selector" % tc_))
+  module.add(VAddU32(dst=vgpr(vSel), src0=vgpr(vSel), src1=vgpr(vSwapE), comment="scale%s: v_perm selector" % tc_))
+  for i in range(len(ti_.sharedVgprLROffset)):
+    vgprId     = ti_.sharedVgprLROffset[i]
+    vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
+    module.add(VMovB32(dst=vgpr(vgprSwapId), src=hex(writer.ldsTotalSize), comment="scale%s: total LDS size for swap" % tc_))
+    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
   return module
 
 ##################################################

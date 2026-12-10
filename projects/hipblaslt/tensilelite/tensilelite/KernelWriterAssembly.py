@@ -82,6 +82,7 @@ from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
+from .Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     FUSED_A2A_TAIL_COPY_BYTES, PEER_GROUP_BYTES, fusedA2AKernArgLayout
@@ -1606,6 +1607,7 @@ class KernelWriterAssembly(KernelWriter):
       "LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
       "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
       "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+      "ScaleStartParityMXSA", "ScaleStartParityMXSB",
     ]
     for name in sgprsToUndefine:
       if name in self.sgprs:
@@ -6327,9 +6329,28 @@ class KernelWriterAssembly(KernelWriter):
 
         # This is guaranteed to fit in 32-bit since the WG*MT is a number of elements in some unsigned direction:
         if useFixedSrd2:
-          # UseSubtileImpl fixedSrd2 case (including swizzle and nonSwizzle): tile start uses roundup(MT/swizzleSize0)
+          # UseSubtileImpl fixedSrd2 case (including swizzle and nonSwizzle): the
+          # tile start is the swizzle group that holds the workgroup's first row.
+          # `mt` (roundUp(MT/swizzleSize0)) also drives the Srd+2 limit below.
           mt = roundUp(kernel[tP["mt"]] / swizzleSize0)
-          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), mt, comment="WorkGroup[01] * roundup(MT/%u)"%swizzleSize0))
+          # A macrotile that is not a whole number of groups is an odd number of
+          # 16-row MX-scale tiles in 32-row groups.  The subtile kernels that
+          # have one carry the workgroup's start parity (ScaleStartParity<tc>,
+          # set below) and start at the group of the workgroup's first row.
+          wholeGroups = kernel[tP["mt"]] % swizzleSize0 == 0
+          startsMidGroup = ("ScaleStartParity%s" % tc) in self.sgprs
+          if useSubtile and not wholeGroups and not startsMidGroup:
+            raise OddScaleSchemeError("%s: %s: macrotile %u is not a multiple of the %u-row scale group and the kernel has no start parity"
+                                      % (self.states.kernelName, tc, kernel[tP["mt"]], swizzleSize0))
+          if wholeGroups or not startsMidGroup:
+            module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), mt, comment="WorkGroup[01] * roundup(MT/%u)"%swizzleSize0))
+          else:
+            # WG * roundup(MT/size) overshoots; floor(WG*MT / size) is the group
+            # of the first row (MT 16: WG 0,1 -> group 0; WG 2,3 -> group 1).
+            # WG*MT fits 32 bits (see above), so the high word is 0 and the
+            # shift of the low word is the whole division.
+            module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
+            module.add(SLShiftRightB32(dst=sgpr(tileStart+0), shiftHex=log2(swizzleSize0), src=sgpr(tileStart+0), comment="floor(WG*MT / %u) -> swizzle-group units"%swizzleSize0))
         else:
           module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
 
@@ -6406,6 +6427,16 @@ class KernelWriterAssembly(KernelWriter):
                   module.add(scalarMultiplyBpe("Srd%s+2"%tc, stmp+0, float(tP["bpeGR"]), comment="buffer_load limit for %s (tile-boundary, avoids 32-bit overflow)"%tc))
           module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0), \
                     strideF, comment="tlu=0, scaled tile-offset by stride"))
+          if isMxSwizzledScaleLayout and ("ScaleStartParity%s"%tc) in self.sgprs:
+            # Macrotile of an odd number of 16-row MMA tiles (16, 48, 80, ...):
+            # workgroup WG starts at MMA tile WG*odd, i.e. in the second half
+            # of a 32-row swizzle group when WG is odd.  The global read stays
+            # at the GROUP base (floor above) and so is in bounds exactly like
+            # an even tile's; the parity is recorded here and applied on the
+            # LDS side (lraTileAssignmentScaleSwizzled), which builds the byte
+            # selector of the scale fix-up from it.
+            module.add(SAndB32(dst=sgpr("ScaleStartParity%s"%tc), src0=sgpr(tP["wg"]), src1=1,
+                               comment="%s: workgroup starts in the 2nd half of a swizzle group? (LR parity)"%tc))
           if isPreShuffledAB:
             module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0), \
                       swizzleSize0, comment="pre-shuffled: scale by %u rows per block"%swizzleSize0))
@@ -9861,6 +9892,19 @@ class KernelWriterAssembly(KernelWriter):
 
 
       return module
+
+  def tailLoopNumIterVgprs(self, kernel) -> int:
+    """vgprs calculateLoopNumIter takes for the tail loop's iteration count, on top of what the kernel holds at that point.
+
+    LocalSplitU's wave offset checks out an aligned pair and one more and
+    returns them before the GSU component takes its own scratch
+    (GSU.tailLoopNumIterVgprs), so the peak is the larger of the two; nothing
+    when the kernel has no tail loop.
+    """
+    if kernel["NoTailLoop"]:
+      return 0
+    localSplitU = 3 if kernel["LocalSplitU"] > 1 else 0
+    return max(localSplitU, Component.GSU.find(self).tailLoopNumIterVgprs(self, kernel))
 
   def calculateLoopNumIter(self, kernel, tPA, tPB, loopIdx, tailloopInNll=False, NLLindex=0):
     module = Module("calculateLoopNumIter")
