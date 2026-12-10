@@ -91,6 +91,14 @@ TEST(Comparison, UnusedStorageRequiresDistinctInRangeOffsetsForCompleteCoverage)
     EXPECT_EQ(holes.reportedMismatches[0].index, 2u);
     EXPECT_EQ(holes.reportedMismatches[1].index, 3u);
 
+    // Visiting each of the 2^49 logical coordinates would not finish.
+    const auto wide = tensor(Layout(Shape{2, size_t{1} << 48}, {1, 0}, 0));
+    const auto wideHoles = checkUnusedTensorStorage(wide, 4, region, 2);
+    EXPECT_EQ(wideHoles.checked, 2u);
+    ASSERT_EQ(wideHoles.reportedMismatches.size(), 2u);
+    EXPECT_EQ(wideHoles.reportedMismatches[0].index, 2u);
+    EXPECT_EQ(wideHoles.reportedMismatches[1].index, 3u);
+
     const auto middle = tensor(Layout(Shape{2}, {1}, 1));
     EXPECT_THROW(checkUnusedTensorStorage(middle, 2, region, 2), std::runtime_error);
     const auto ends = checkUnusedTensorStorage(middle, 4, region, 2);
