@@ -170,9 +170,9 @@ def test_alpha_as_a_python_number(handle, dtype, alpha):
 
 def test_alpha_must_be_a_number(handle):
     p = Problem(np.float32, 8, 8, 8)
-    with pytest.raises(TypeError, match="alpha must be a number"):
+    with pytest.raises(TypeError, match="alpha must be a real number"):
         p.run(handle, p.heuristic(handle)[0], alpha="1")
-    with pytest.raises(TypeError, match="beta must be a number"):
+    with pytest.raises(TypeError, match="beta must be a real number"):
         p.run(handle, p.heuristic(handle)[0], beta=True)
 
 
@@ -307,7 +307,6 @@ def test_gemm_matches_numpy(dtype):
     [
         (c.ComputeType.COMPUTE_32F, c.DataType.R_64F),
         (c.ComputeType.COMPUTE_64F, c.DataType.R_32F),
-        (c.ComputeType.COMPUTE_16F, c.DataType.R_32F),
         (c.ComputeType.COMPUTE_32F, c.DataType.R_32I),
         (c.ComputeType.COMPUTE_32I, c.DataType.R_32F),
     ],
@@ -458,18 +457,176 @@ def test_heuristic_needs_at_least_one_result(handle):
 
 @pytest.mark.parametrize("shape", [(0, 3), (2, 0)])
 def test_gemm_of_an_empty_product_is_zeros(shape):
-    a = np.ones((shape[0], 4), np.float32)
-    b = np.ones((4, shape[1]), np.float32)
-    np.testing.assert_array_equal(hipblaslt.gemm(a, b), np.zeros(shape, np.float32))
-    np.testing.assert_array_equal(
-        hipblaslt.gemm(np.ones((2, 0), np.float32), np.ones((0, 3), np.float32)),
-        np.zeros((2, 3), np.float32),
-    )
+    for dtype in (np.float32, np.float16, ml_dtypes.bfloat16, np.float64):
+        a = np.ones((shape[0], 4), dtype)
+        b = np.ones((4, shape[1]), dtype)
+        out = hipblaslt.gemm(a, b)
+        assert out.dtype == dtype and out.shape == shape
+        assert not out.any()
+    out = hipblaslt.gemm(np.ones((2, 0), np.float32), np.ones((0, 3), np.float32))
+    np.testing.assert_array_equal(out, np.zeros((2, 3), np.float32))
 
 
 def test_gemm_copies_a_strided_input():
-    a = np.random.default_rng(9).uniform(-1, 1, (16, 32)).astype(np.float32)
+    a = np.random.default_rng(9).uniform(-1, 1, (16, 32)).astype(np.float32)[:, ::2]
     b = np.random.default_rng(10).uniform(-1, 1, (16, 16)).astype(np.float32)
-    np.testing.assert_allclose(
-        hipblaslt.gemm(a[:, ::2], b), a[:, ::2] @ b, rtol=1e-4, atol=1e-4
+    ref = a.astype(np.float64) @ b.astype(np.float64)
+    _assert_within_bound(
+        hipblaslt.gemm(a, b), np.abs(a), np.abs(b), ref, np.float32, np.float32, 16
     )
+
+
+@pytest.mark.parametrize(
+    "alpha",
+    [np.complex128(1 + 2j), np.complex64(3 + 4j), 1 + 0j, np.True_, "1"],
+    ids=["complex128", "complex64", "complex", "np.bool_", "str"],
+)
+def test_alpha_must_be_a_real_number(handle, alpha):
+    # NumPy's complex scalars have __float__, which would silently drop the imaginary part.
+    p = Problem(np.float32, 8, 8, 8)
+    with pytest.raises(TypeError, match="alpha must be a real number"):
+        p.run(handle, p.heuristic(handle)[0], alpha=alpha)
+
+
+def test_an_alpha_that_underflows_a_float32_is_refused(handle):
+    p = Problem(np.float32, 8, 8, 8)
+    with pytest.raises(ValueError, match="doesn't fit in a float32"):
+        p.run(handle, p.heuristic(handle)[0], alpha=1e-50)
+
+
+@pytest.mark.parametrize("value", [2.5, 2**40], ids=["fraction", "too-big"])
+def test_an_int32_scale_needs_an_int32(handle, value):
+    p = Problem(
+        np.float32, 8, 8, 8, compute=c.ComputeType.COMPUTE_32I, scale=c.DataType.R_32I
+    )
+    r = Problem(np.float32, 8, 8, 8).heuristic(handle)[0]
+    with pytest.raises(ValueError, match="alpha must be an int32"):
+        p.run(handle, r, alpha=value)
+
+
+_IMPLIED_SCALE = {
+    c.ComputeType.COMPUTE_32F: c.DataType.R_32F,
+    c.ComputeType.COMPUTE_32F_FAST_16F: c.DataType.R_32F,
+    c.ComputeType.COMPUTE_32F_FAST_16BF: c.DataType.R_32F,
+    c.ComputeType.COMPUTE_32F_FAST_TF32: c.DataType.R_32F,
+    c.ComputeType.COMPUTE_32F_EMULATED_FIXEDPOINT: c.DataType.R_32F,
+    c.ComputeType.COMPUTE_64F: c.DataType.R_64F,
+    c.ComputeType.COMPUTE_64F_EMULATED_FIXEDPOINT: c.DataType.R_64F,
+    c.ComputeType.COMPUTE_32I: c.DataType.R_32I,
+}
+
+
+@pytest.mark.parametrize("compute", list(c.ComputeType), ids=lambda x: x.name)
+def test_every_compute_type_takes_only_its_own_scale_type(handle, compute):
+    # A wrong table entry would let alpha and beta be read at the wrong width.
+    r = Problem(np.float32, 8, 8, 8).heuristic(handle)[0]
+    for scale in (
+        c.DataType.R_16F,
+        c.DataType.R_32F,
+        c.DataType.R_64F,
+        c.DataType.R_32I,
+    ):
+        p = Problem(np.float32, 8, 8, 8, compute=compute, scale=scale)
+        if compute not in _IMPLIED_SCALE:
+            with pytest.raises(ValueError, match="isn't supported yet"):
+                p.run(handle, r)
+        elif scale != _IMPLIED_SCALE[compute]:
+            with pytest.raises(
+                ValueError, match="reads alpha and beta at the compute type's width"
+            ):
+                p.run(handle, r)
+        else:
+            # Past the scale check, a wrong-typed A stops the call before hipBLASLt sees it.
+            p.da = c.DeviceArray.empty([8, 8], c.DataType.R_16F)
+            with pytest.raises(ValueError, match="A is a DataType.R_16F DeviceArray"):
+                p.run(handle, r)
+
+
+def test_compute_16f_says_it_isnt_supported_yet(handle):
+    p = Problem(
+        np.float16, 8, 8, 8, compute=c.ComputeType.COMPUTE_16F, scale=c.DataType.R_16F
+    )
+    with pytest.raises(ValueError, match="COMPUTE_16F isn't supported yet"):
+        p.run(handle, Problem(np.float16, 8, 8, 8).heuristic(handle)[0])
+
+
+@pytest.mark.parametrize(
+    "attr,value,match",
+    [
+        ("BATCH_COUNT", 0, "batch count of 0"),
+        ("LD", -16, "negative leading dimension"),
+        ("STRIDED_BATCH_OFFSET", -1, "negative batch stride"),
+    ],
+)
+def test_a_layout_with_a_negative_or_empty_dimension_is_refused(
+    handle, attr, value, match
+):
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.ld.set_attribute(getattr(c.MatrixLayoutAttr, attr), value)
+    _refused(handle, p, r, match)
+
+
+def test_overlapping_d_batches_are_refused(handle):
+    # With a stride of 0, both batches write the same D and one result is lost.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.ld.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, 2)
+    p.ld.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, 0)
+    _refused(handle, p, r, "batches that overlap")
+
+
+def test_row_order_a_and_b_compute_correctly(handle):
+    # ROW-order A and B are the row-major host arrays as they are; C and D stay column-major.
+    rng = np.random.default_rng(11)
+    m, n, k = 24, 16, 32
+    a = rng.uniform(-1, 1, (m, k)).astype(np.float32)
+    b = rng.uniform(-1, 1, (k, n)).astype(np.float32)
+    t = c.DataType.R_32F
+    la, lb = c.MatrixLayout(t, m, k, k), c.MatrixLayout(t, k, n, n)
+    for layout in (la, lb):
+        layout.set_attribute(c.MatrixLayoutAttr.ORDER, c.Order.ROW)
+    ld = c.MatrixLayout(t, m, n, m)
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, t)
+    pref = c.Preference()
+    pref.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+    results = c.heuristic(handle, desc, la, lb, ld, ld, pref)
+    assert results, "no solution for ROW-order A and B"
+    r = results[0]
+    ws = (
+        c.DeviceArray.empty([r.workspace_size], c.DataType.R_8I)
+        if r.workspace_size
+        else None
+    )
+    dd = c.DeviceArray.empty([n, m], t)
+    da, db = hipblaslt.from_numpy(a), hipblaslt.from_numpy(b)
+    c.matmul(handle, desc, 1.0, da, la, db, lb, 0.0, dd, ld, dd, ld, r, ws)
+    ref = a.astype(np.float64) @ b.astype(np.float64)
+    _assert_within_bound(
+        dd.to_numpy().T, np.abs(a), np.abs(b), ref, np.float32, np.float32, k
+    )
+
+
+def test_matmul_runs_on_the_given_stream_and_waits_for_it(handle):
+    # A stream that's capturing refuses hipStreamSynchronize, so matmul() raises only if it both
+    # ran on that stream and synchronized it. Ignoring the stream, or not synchronizing, returns.
+    import ctypes
+
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+    stream = ctypes.c_void_p()
+    assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0  # non-blocking
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    assert hip.hipStreamBeginCapture(stream, 2) == 0  # relaxed
+    try:
+        with pytest.raises(hipblaslt.HipblasLtError):
+            c.matmul(
+                handle, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
+                p.dd, p.ld, r, None, stream.value,
+            )  # fmt: skip
+    finally:
+        graph = ctypes.c_void_p()
+        hip.hipStreamEndCapture(stream, ctypes.byref(graph))
+        if graph.value:
+            hip.hipGraphDestroy(graph)
+        hip.hipStreamDestroy(stream)

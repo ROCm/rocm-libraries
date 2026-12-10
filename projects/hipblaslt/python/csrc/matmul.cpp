@@ -143,6 +143,11 @@ namespace
     void check_scale_type(const MatmulDesc& desc, const char* caller)
     {
         auto want = scale_type_for(desc.compute_type());
+        if(want == HIP_R_16F)
+            throw nb::value_error((std::string(caller) + ": compute type "
+                                   + name_of(nb::cast(desc.compute_type()))
+                                   + " isn't supported yet: it reads alpha and beta as float16")
+                                      .c_str());
         if(!want)
             throw nb::value_error((std::string(caller) + ": compute type "
                                    + name_of(nb::cast(desc.compute_type()))
@@ -156,17 +161,19 @@ namespace
                     .c_str());
     }
 
-    // A Python number (int, float, or a NumPy scalar) as a double. Strings, bools and complex
-    // numbers are refused.
+    // A real Python number (an int, a float, or a NumPy integer or floating scalar) as a double.
+    // Strings, bools (Python's or NumPy's) and complex numbers are refused.
     double number(nb::handle value, const std::string& what)
     {
-        PyObject* o = value.ptr();
-        auto*     n = Py_TYPE(o)->tp_as_number;
-        if(PyBool_Check(o) || PyUnicode_Check(o) || PyBytes_Check(o)
-           || !(PyIndex_Check(o) || PyFloat_Check(o) || (n && n->nb_float)))
-            throw nb::type_error((what + " must be a number").c_str());
+        // numbers.Real covers NumPy's floating and integer scalars, but not its bool or complex
+        // ones.
+        static nb::object real  = nb::module_::import_("numbers").attr("Real");
+        PyObject*         o     = value.ptr();
+        bool              index = PyIndex_Check(o);
+        if(PyBool_Check(o) || !(index || nb::isinstance(value, real)))
+            throw nb::type_error((what + " must be a real number").c_str());
         double v;
-        if(PyIndex_Check(o))
+        if(index)
         {
             PyObject* i = PyNumber_Index(o);
             if(!i)
@@ -178,6 +185,8 @@ namespace
             v = PyFloat_AsDouble(o);
         if(v == -1.0 && PyErr_Occurred())
         {
+            if(!PyErr_ExceptionMatches(PyExc_OverflowError))
+                throw nb::python_error();
             PyErr_Clear();
             throw nb::value_error((what + " is too large").c_str());
         }
@@ -193,7 +202,7 @@ namespace
         {
         case HIP_R_32F:
             s.f32 = static_cast<float>(v);
-            if(std::isfinite(v) && !std::isfinite(s.f32))
+            if((std::isfinite(v) && !std::isfinite(s.f32)) || (v != 0 && s.f32 == 0))
                 throw nb::value_error((what + " doesn't fit in a float32").c_str());
             return s;
         case HIP_R_64F:
@@ -227,7 +236,10 @@ namespace
     }
 
     // The operand's type must be the layout's, and it must hold every element the layout reaches.
-    void check_operand(const DeviceArray& arr, const MatrixLayout& l, const char* name)
+    void check_operand(const DeviceArray&  arr,
+                       const MatrixLayout& l,
+                       const char*         name,
+                       bool                output = false)
     {
         auto type
             = static_cast<hipDataType>(layout_attr<uint32_t>(l, HIPBLASLT_MATRIX_LAYOUT_TYPE));
@@ -255,10 +267,14 @@ namespace
         int64_t  ld     = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
         int32_t  batch  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
         int64_t  stride = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
-        if(batch < 1 || ld < 0 || stride < 0)
-            throw nb::value_error((where + "has a batch count below 1, or a negative leading "
-                                   + "dimension or batch stride")
+        if(batch < 1)
+            throw nb::value_error((where + "has a batch count of " + std::to_string(batch)
+                                   + "; it must be at least 1")
                                       .c_str());
+        if(ld < 0)
+            throw nb::value_error((where + "has a negative leading dimension").c_str());
+        if(stride < 0)
+            throw nb::value_error((where + "has a negative batch stride").c_str());
         if(rows == 0 || cols == 0)
             return;
         uint64_t outer = order == HIPBLASLT_ORDER_ROW ? rows : cols;
@@ -267,6 +283,15 @@ namespace
             throw nb::value_error((where + "has a leading dimension of " + std::to_string(ld)
                                    + ", smaller than the " + std::to_string(inner)
                                    + " elements it spans")
+                                      .c_str());
+        // Batches of D that overlap would overwrite each other's results. (C may overlap: it's
+        // only read, and a zero stride broadcasts one C to every batch.)
+        uint64_t extent      = 0;
+        bool     extent_over = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &extent)
+                           || __builtin_add_overflow(extent, inner, &extent);
+        if(output && batch > 1 && !extent_over && static_cast<uint64_t>(stride) < extent)
+            throw nb::value_error((where + "has batches that overlap: a batch stride of "
+                                   + std::to_string(stride) + " is smaller than one matrix")
                                       .c_str());
         // The last element of the last batch, plus one, in bytes, checked for overflow.
         uint64_t itemsize = host_itemsize(type);
@@ -317,7 +342,7 @@ namespace
         check_operand(a, la, "A");
         check_operand(b, lb, "B");
         check_operand(c, lc, "C");
-        check_operand(d, ld, "D");
+        check_operand(d, ld, "D", true);
 
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < result.workspace_size)
