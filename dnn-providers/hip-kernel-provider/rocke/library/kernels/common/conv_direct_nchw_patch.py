@@ -12,8 +12,10 @@ feeds exactly one output position) and the 1 x 16 stride-8 audio layers
 stride 1 or 2 around a halo; here there is no halo at all. Each direction is
 one implicit GEMM whose MFMA operands are read straight from global memory
 (L1 / L2 serve the reuse between waves), ``mfma_f32_32x32x8`` (four 16-bit
-elements per lane per operand), fp32 accumulation. Python only, AOT-buildable,
-not dispatch-wired (like the other native-NCHW families).
+elements per lane per operand), fp32 accumulation. AOT-buildable, not
+dispatch-wired (like the other native-NCHW families); the C++ mirror is
+``library/cpp/instances/common/conv_direct_nchw_patch.cpp`` (parity pair
+``library/tests/parity/conv_direct_nchw_patch_emit.{py,c}``).
 
 * **fwd**: ``Y[(n, ho, wo), k] = sum_{(c, r, kw)} X[n, c, ho*S - PH + r,
   wo*S - PW + kw] * W[k, (c, r, kw)]``. A = the X patches (rows = output
