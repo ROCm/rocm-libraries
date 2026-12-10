@@ -147,17 +147,16 @@
       "Linux gfx94X TheRock Multi-Arch CI hipkernelprovider test job, standard shards of run 47722725734, commit 32305128da, 2026-12-07": [
         "rocke_library_gpu_pytest"
       ],
-      "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
-        "rocke_batchnorm2d_spec_guards",
-        "rocke_welford_wave_prologue_geometry"
-      ],
       "Linux gfx94X CI test jobs (4 shards), PR 16862 run 48574982676, 2026-12-10": [
+        "rocke_batchnorm2d_spec_guards",
+        "rocke_flag_wait_ordering",
         "rocke_hip_source_identity",
         "rocke_library_conv_pytest",
         "rocke_library_sdpa_pytest",
         "rocke_platform_gpu_pytest",
         "rocke_pytest_instances_dispatch",
-        "rocke_pytest_other"
+        "rocke_pytest_other",
+        "rocke_welford_wave_prologue_geometry"
       ]
     },
     "seconds": {
@@ -191,6 +190,7 @@
       "rocke_entry_time_check": 22.27,
       "rocke_f64_lowering": 0.03,
       "rocke_f64_mma": 0.38,
+      "rocke_flag_wait_ordering": 0.0,
       "rocke_flavor_datalayout_ssot": 0.0,
       "rocke_flavor_decl_chain": 0.0,
       "rocke_float_format": 0.0,

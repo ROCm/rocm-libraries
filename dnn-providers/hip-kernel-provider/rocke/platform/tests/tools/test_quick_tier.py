@@ -53,18 +53,12 @@ if check is None:
 _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 
 # What each column fails today, by entry. A new gap fails here, and so does a
-# listed one that no longer fails. The Windows entries below have no
-# measured time yet (it needs a Windows `ctest -V` log); record it with
-# check_entry_times.py and delete them from this list.
+# listed one that no longer fails. An entry without a measured time in a
+# column (it needs that OS's `ctest -V` log) is recorded with
+# check_entry_times.py rather than listed here.
 _KNOWN_GAPS = {
     "linux": frozenset(),
-    "windows": frozenset(
-        {
-            "rocke_batchnorm2d_spec_guards",
-            "rocke_flag_wait_ordering",
-            "rocke_welford_wave_prologue_geometry",
-        }
-    ),
+    "windows": frozenset(),
 }
 
 
