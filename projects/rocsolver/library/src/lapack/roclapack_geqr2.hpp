@@ -246,7 +246,7 @@ rocblas_status rocsolver_geqr2_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // get device prop
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);

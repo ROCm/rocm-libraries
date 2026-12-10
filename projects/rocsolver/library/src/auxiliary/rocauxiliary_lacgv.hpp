@@ -105,7 +105,7 @@ rocblas_status rocsolver_lacgv_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // handle negative increments
     rocblas_stride offset = incx < 0 ? shiftx - (n - 1) * incx : shiftx;

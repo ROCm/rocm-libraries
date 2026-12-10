@@ -78,7 +78,7 @@ try
     if(!mem)
         return rocblas_status_memory_error;
 
-    ROCBLAS_CHECK(work_helper.assign_buffer<T>(handle, mem[0]));
+    work_helper.assign_buffer<T>(handle, mem[0]);
 
     // execution
     return rocsolver_getf2_template<false, T>(handle, m, n, A, shiftA, inca, lda, strideA, ipiv,

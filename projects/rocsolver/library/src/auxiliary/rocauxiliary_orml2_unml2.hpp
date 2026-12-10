@@ -145,7 +145,7 @@ rocblas_status rocsolver_orml2_unml2_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // determine limits and indices
     bool left = (side == rocblas_side_left);

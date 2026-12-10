@@ -89,7 +89,7 @@ try
     if(!mem)
         return rocblas_status_memory_error;
 
-    ROCBLAS_CHECK(work_helper.assign_buffer<T>(handle, mem[0]));
+    work_helper.assign_buffer<T>(handle, mem[0]);
 
     // Execution
     return rocsolver_geblttrs_npvt_template<false, false, T>(

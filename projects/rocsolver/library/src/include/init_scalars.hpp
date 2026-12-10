@@ -35,7 +35,7 @@ void init_scalars(rocblas_handle handle, T* scalars)
     assert(scalars != nullptr);
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     ROCSOLVER_LAUNCH_KERNEL(iota_n<T>, dim3(1), dim3(IOTA_MAX_THDS), 0, stream, scalars, 3, -1);
 }
 

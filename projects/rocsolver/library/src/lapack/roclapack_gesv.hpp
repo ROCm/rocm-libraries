@@ -145,7 +145,7 @@ rocblas_status rocsolver_gesv_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // prepare kernels
     rocblas_int blocksReset = (batch_count - 1) / BS1 + 1;

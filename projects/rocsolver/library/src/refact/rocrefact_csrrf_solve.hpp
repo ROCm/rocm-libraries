@@ -138,18 +138,18 @@ rocblas_status rf_lusolve(rocsolver_rfinfo rfinfo,
         // step (1) solve L * Y = B
         // B <-- Y
         // ----------------------
-        ROCSPARSE_CHECK(rocsparseCall_csrsm_solve(rfinfo->sphandle, rocsparse_operation_none,
-                                                  rocsparse_operation_none, n, nrhs, nnzLU, &alpha,
-                                                  rfinfo->descrL, d_LUx, d_LUp, d_LUi, B, ldb,
-                                                  rfinfo->infoL, rfinfo->solve_policy, buffer));
+        THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_solve(
+            rfinfo->sphandle, rocsparse_operation_none, rocsparse_operation_none, n, nrhs, nnzLU,
+            &alpha, rfinfo->descrL, d_LUx, d_LUp, d_LUi, B, ldb, rfinfo->infoL,
+            rfinfo->solve_policy, buffer));
         // ----------------------
         // step (2) solve U * X = Y
         // B <-- X
         // ----------------------
-        ROCSPARSE_CHECK(rocsparseCall_csrsm_solve(rfinfo->sphandle, rocsparse_operation_none,
-                                                  rocsparse_operation_none, n, nrhs, nnzLU, &alpha,
-                                                  rfinfo->descrU, d_LUx, d_LUp, d_LUi, B, ldb,
-                                                  rfinfo->infoU, rfinfo->solve_policy, buffer));
+        THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_solve(
+            rfinfo->sphandle, rocsparse_operation_none, rocsparse_operation_none, n, nrhs, nnzLU,
+            &alpha, rfinfo->descrU, d_LUx, d_LUp, d_LUi, B, ldb, rfinfo->infoU,
+            rfinfo->solve_policy, buffer));
     }
     else
     {
@@ -157,15 +157,15 @@ rocblas_status rf_lusolve(rocsolver_rfinfo rfinfo,
         // step (1) solve L * Y = B
         // B <-- Y
         // ----------------------
-        ROCSPARSE_CHECK(rocsparseCall_csrsm_solve(rfinfo->sphandle, rocsparse_operation_none,
-                                                  rocsparse_operation_none, n, nrhs, nnzLU, &alpha,
-                                                  rfinfo->descrL, d_LUx, d_LUp, d_LUi, B, ldb,
-                                                  rfinfo->infoL, rfinfo->solve_policy, buffer));
+        THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_solve(
+            rfinfo->sphandle, rocsparse_operation_none, rocsparse_operation_none, n, nrhs, nnzLU,
+            &alpha, rfinfo->descrL, d_LUx, d_LUp, d_LUi, B, ldb, rfinfo->infoL,
+            rfinfo->solve_policy, buffer));
         // ----------------------
         // step (2) solve L' * X = Y
         // B <-- X
         // ----------------------
-        ROCSPARSE_CHECK(rocsparseCall_csrsm_solve(
+        THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_solve(
             rfinfo->sphandle, rocsparse_operation_conjugate_transpose, rocsparse_operation_none, n,
             nrhs, nnzLU, &alpha, rfinfo->descrL, d_LUx, d_LUp, d_LUi, B, ldb, rfinfo->infoU,
             rfinfo->solve_policy, buffer));
@@ -317,11 +317,11 @@ rocblas_status rocsolver_csrrf_solve_template(rocblas_handle handle,
 
     // check state of rfinfo
     if(!rfinfo->analyzed || rfinfo->analyzed_mode != rfinfo->mode)
-        return rocblas_status_internal_error;
+        throw rocblas_status_internal_error;
 
     hipStream_t stream;
-    ROCBLAS_CHECK(rocblas_get_stream(handle, &stream));
-    ROCSPARSE_CHECK(rocsparse_set_stream(rfinfo->sphandle, stream));
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
+    THROW_IF_ROCSPARSE_ERROR(rocsparse_set_stream(rfinfo->sphandle, stream));
 
     // -------------------------------------------------------------
     // solve A * X = B
@@ -337,7 +337,7 @@ rocblas_status rocsolver_csrrf_solve_template(rocblas_handle handle,
                             ldb, temp);
 
     // solve (L * U) * Xhat = Bhat
-    ROCBLAS_CHECK(rf_lusolve(rfinfo, n, nnzT, nrhs, ptrT, indT, valT, B, ldb, work));
+    rf_lusolve(rfinfo, n, nnzT, nrhs, ptrT, indT, valT, B, ldb, work);
 
     // Compute X (reordering of Xhat)
     ROCSOLVER_LAUNCH_KERNEL(rf_scatter_kernel<T>, dim3(1), dim3(BS1), 0, stream, n, nrhs, pivQ, B,

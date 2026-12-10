@@ -304,9 +304,9 @@ rocblas_status rocsolver_larfg_getMemorySize(const I n,
     }
 
     int device;
-    HIP_CHECK(hipGetDevice(&device));
+    THROW_IF_HIP_ERROR(hipGetDevice(&device));
     hipDeviceProp_t props;
-    HIP_CHECK(hipGetDeviceProperties(&props, device));
+    THROW_IF_HIP_ERROR(hipGetDeviceProperties(&props, device));
 
     // if small size no workspace needed
     if(larfg_use_kernel<T>(props, n))
@@ -377,7 +377,7 @@ rocblas_status rocsolver_larfg_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
     if(larfg_use_kernel<T>(*props, n))

@@ -174,7 +174,7 @@ rocblas_status rocsolver_geblttrf_npvt_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // prepare workspace
     rocsolver_workspace_helper* getrf_work = work_helper->get_nested("getrf");

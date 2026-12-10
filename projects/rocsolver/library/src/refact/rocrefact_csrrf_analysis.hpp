@@ -186,20 +186,20 @@ rocblas_status rocsolver_csrrf_analysis_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    ROCBLAS_CHECK(rocblas_get_stream(handle, &stream));
-    ROCSPARSE_CHECK(rocsparse_set_stream(rfinfo->sphandle, stream));
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
+    THROW_IF_ROCSPARSE_ERROR(rocsparse_set_stream(rfinfo->sphandle, stream));
 
     if(rfinfo->mode == rocsolver_rfinfo_mode_lu)
     {
         // analysis for incomplete LU factorization
-        ROCSPARSE_CHECK(rocsparseCall_csrilu0_analysis(
+        THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrilu0_analysis(
             rfinfo->sphandle, n, nnzT, rfinfo->descrT, valT, ptrT, indT, rfinfo->infoT,
             rocsparse_analysis_policy_force, rfinfo->solve_policy, work));
     }
     else
     {
         // analysis for incomplete Cholesky factorization
-        ROCSPARSE_CHECK(rocsparseCall_csric0_analysis(
+        THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csric0_analysis(
             rfinfo->sphandle, n, nnzT, rfinfo->descrT, valT, ptrT, indT, rfinfo->infoT,
             rocsparse_analysis_policy_force, rfinfo->solve_policy, work));
     };
@@ -211,13 +211,13 @@ rocblas_status rocsolver_csrrf_analysis_template(rocblas_handle handle,
         if(rfinfo->mode == rocsolver_rfinfo_mode_lu)
         {
             // analysis for solve with L
-            ROCSPARSE_CHECK(rocsparseCall_csrsm_analysis(
+            THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_analysis(
                 rfinfo->sphandle, rocsparse_operation_none, rocsparse_operation_none, n, nrhs, nnzT,
                 &alpha, rfinfo->descrL, valT, ptrT, indT, B, ldb, rfinfo->infoL,
                 rfinfo->analysis_policy, rfinfo->solve_policy, work));
 
             // analysis for solve with U
-            ROCSPARSE_CHECK(rocsparseCall_csrsm_analysis(
+            THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_analysis(
                 rfinfo->sphandle, rocsparse_operation_none, rocsparse_operation_none, n, nrhs, nnzT,
                 &alpha, rfinfo->descrU, valT, ptrT, indT, B, ldb, rfinfo->infoU,
                 rfinfo->analysis_policy, rfinfo->solve_policy, work));
@@ -225,13 +225,13 @@ rocblas_status rocsolver_csrrf_analysis_template(rocblas_handle handle,
         else
         {
             // analysis for solve with L
-            ROCSPARSE_CHECK(rocsparseCall_csrsm_analysis(
+            THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_analysis(
                 rfinfo->sphandle, rocsparse_operation_none, rocsparse_operation_none, n, nrhs, nnzT,
                 &alpha, rfinfo->descrL, valT, ptrT, indT, B, ldb, rfinfo->infoL,
                 rfinfo->analysis_policy, rfinfo->solve_policy, work));
 
             // analysis for solve with U = L^T
-            ROCSPARSE_CHECK(rocsparseCall_csrsm_analysis(
+            THROW_IF_ROCSPARSE_ERROR(rocsparseCall_csrsm_analysis(
                 rfinfo->sphandle, rocsparse_operation_conjugate_transpose, rocsparse_operation_none,
                 n, nrhs, nnzT, &alpha, rfinfo->descrL, valT, ptrT, indT, B, ldb, rfinfo->infoU,
                 rfinfo->analysis_policy, rfinfo->solve_policy, work));

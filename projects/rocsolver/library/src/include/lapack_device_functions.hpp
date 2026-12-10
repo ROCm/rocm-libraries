@@ -3169,7 +3169,7 @@ void local_gemm(rocblas_handle handle,
 
     // A = temp
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     rocblas_int blocks = (n - 1) / BS2 + 1;
     ROCSOLVER_LAUNCH_KERNEL(copy_mat<T>, dim3(blocks, blocks, batch_count), dim3(BS2, BS2), 0,
                             stream, copymat_from_buffer, n, n, A, shiftA, lda, strideA, temp);
@@ -3203,7 +3203,7 @@ void local_gemm(rocblas_handle handle,
 
     // work = real(A)
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     rocblas_int blocks = (n - 1) / BS2 + 1;
     ROCSOLVER_LAUNCH_KERNEL((copy_mat<T, S, true>), dim3(blocks, blocks, batch_count), dim3(BS2, BS2),
                             0, stream, copymat_to_buffer, n, n, A, shiftA, lda, strideA, work);
@@ -3668,9 +3668,9 @@ rocblas_status rocsolver_lacn2_template(rocblas_handle handle,
 
         // Get device properties and cap grid size to maxGridSize[0]
         int device;
-        HIP_CHECK(hipGetDevice(&device));
+        THROW_IF_HIP_ERROR(hipGetDevice(&device));
         hipDeviceProp_t props;
-        HIP_CHECK(hipGetDeviceProperties(&props, device));
+        THROW_IF_HIP_ERROR(hipGetDeviceProperties(&props, device));
         blocks = std::min(blocks, static_cast<rocblas_int>(props.maxGridSize[0]));
 
         ROCSOLVER_LAUNCH_KERNEL((reset_info<T, I, T>), dim3(blocks), dim3(LACN2_BLOCKSIZE), 0,
@@ -3715,9 +3715,11 @@ rocblas_status rocsolver_lacn2_template(rocblas_handle handle,
         ROCSOLVER_LAUNCH_KERNEL((lacn2_jump3<T, I, S>), dim3(1), dim3(LACN2_BLOCKSIZE), 0, stream,
                                 n, *x, *v, isgn, d_kase, d_jump, d_est);
 
-        HIP_CHECK(hipMemcpyAsync(h_jump, d_jump, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
-        HIP_CHECK(hipMemcpyAsync(h_kase, d_kase, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
-        HIP_CHECK(hipStreamSynchronize(stream));
+        THROW_IF_HIP_ERROR(
+            hipMemcpyAsync(h_jump, d_jump, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
+        THROW_IF_HIP_ERROR(
+            hipMemcpyAsync(h_kase, d_kase, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
+        THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
         return rocblas_status_success;
         break;
@@ -3725,9 +3727,11 @@ rocblas_status rocsolver_lacn2_template(rocblas_handle handle,
         ROCSOLVER_LAUNCH_KERNEL((lacn2_jump4<T, I, S>), dim3(1), dim3(LACN2_BLOCKSIZE), 0, stream,
                                 n, *x, isgn, d_kase, d_jump, d_max_idx, *h_iters, max_iters);
 
-        HIP_CHECK(hipMemcpyAsync(h_jump, d_jump, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
-        HIP_CHECK(hipMemcpyAsync(h_kase, d_kase, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
-        HIP_CHECK(hipStreamSynchronize(stream));
+        THROW_IF_HIP_ERROR(
+            hipMemcpyAsync(h_jump, d_jump, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
+        THROW_IF_HIP_ERROR(
+            hipMemcpyAsync(h_kase, d_kase, sizeof(rocblas_int), hipMemcpyDeviceToHost, stream));
+        THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
         if(*h_jump == 3)
             *h_iters = *h_iters + 1;
@@ -3742,7 +3746,7 @@ rocblas_status rocsolver_lacn2_template(rocblas_handle handle,
 
         return rocblas_status_success;
         break;
-    default: return rocblas_status_invalid_value; break;
+    default: throw rocblas_status_invalid_value;
     }
 }
 

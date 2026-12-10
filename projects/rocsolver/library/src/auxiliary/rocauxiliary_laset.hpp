@@ -175,7 +175,7 @@ rocblas_status rocsolver_laset_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
     const int nx = std::min(ceildiv(m, BS2), I(props->maxGridSize[0]));

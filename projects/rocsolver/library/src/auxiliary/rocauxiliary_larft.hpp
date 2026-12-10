@@ -539,7 +539,7 @@ rocblas_status rocsolver_larft_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // gemm kernels use scalars on host
     rocblas_pointer_mode_saver saver(handle, rocblas_pointer_mode_host);
@@ -606,7 +606,7 @@ rocblas_status rocsolver_larft_template(rocblas_handle handle,
     size_t lmemsize = sizeof(T) * (k + 1) * k;
 
     // Remaining kernels take scalars on device.
-    rocblas_set_pointer_mode(handle, rocblas_pointer_mode_device);
+    THROW_IF_ROCBLAS_ERROR(rocblas_set_pointer_mode(handle, rocblas_pointer_mode_device));
 
     if(direct == rocblas_forward_direction)
     {
@@ -875,7 +875,7 @@ rocblas_status rocsolver_larft_inverse_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // everything must be executed with scalars on the host
     rocblas_pointer_mode_saver saver(handle, rocblas_pointer_mode_host);

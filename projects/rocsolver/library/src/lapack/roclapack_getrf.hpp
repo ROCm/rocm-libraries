@@ -474,7 +474,7 @@ rocblas_status getrf_panelLU(rocblas_handle handle,
     static constexpr bool ISBATCHED = BATCHED || STRIDED;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // constants to use when calling rocablas functions
     T one = 1; // constant 1 in host
@@ -640,7 +640,7 @@ rocblas_status rocsolver_getrf_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     static constexpr bool ISBATCHED = BATCHED || STRIDED;
     I dim = std::min(m, n);
     I blocks, blocksy;

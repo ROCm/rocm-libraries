@@ -92,7 +92,7 @@ void gehrd_sub_Y(rocblas_handle handle,
                  const I batch_count)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
     const auto& grid_limits = props->maxGridSize;
@@ -230,7 +230,7 @@ rocblas_status rocsolver_gehrd_template(rocblas_handle handle,
             work_workArr, norms_tmptr, diag_beta);
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_pointer_mode_saver saver(handle, rocblas_pointer_mode_host);
 

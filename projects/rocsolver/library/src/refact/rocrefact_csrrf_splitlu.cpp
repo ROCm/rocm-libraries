@@ -67,7 +67,7 @@ try
     // size to store number of non-zeros per row
     size_t size_work = 0;
 
-    ROCBLAS_CHECK(rocsolver_csrrf_splitlu_getMemorySize<T>(n, nnzT, ptrT, &size_work));
+    rocsolver_csrrf_splitlu_getMemorySize<T>(n, nnzT, ptrT, &size_work);
 
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(handle, size_work);

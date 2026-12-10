@@ -25,6 +25,10 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 * Fixed failure of large batch count > 64 * 1024 for POTRF, POTF2, POTRS, POSV, POTRI.
 * Fixed a race condition in SYEVJ GPU kernel.
+* Fixed internal errors (for example, failed HIP memory operations in BDSQR, STEDC, STERF, STEQR, SYEVJ, or POTF2) being
+  silently dropped by the calling routines, such as the SVD and eigensolver drivers. Internal errors now always propagate
+  to the public API, and HIP errors are returned as the matching rocblas_status instead of rocblas_status_internal_error.
+* Fixed LAUUM running its computation during a rocBLAS device memory size query instead of returning the workspace size.
 
 
 

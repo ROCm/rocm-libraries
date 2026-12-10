@@ -246,7 +246,7 @@ void trti2(rocblas_handle handle,
 #endif
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     rocblas_stride stdw = rocblas_stride(n);
 
     // everything must be executed with scalars on the device
@@ -310,7 +310,7 @@ rocblas_status rocsolver_trtri_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
     static constexpr bool ISBATCHED = BATCHED || STRIDED;
 
     // start with info = 0

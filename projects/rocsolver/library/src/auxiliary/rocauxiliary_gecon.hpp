@@ -193,7 +193,7 @@ rocblas_status rocsolver_gecon_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return if no dimensions
     if(n == 0)
@@ -210,15 +210,15 @@ rocblas_status rocsolver_gecon_template(rocblas_handle handle,
 
     // Use hybrid storage to get pointers for batched arrays
     rocsolver_hybrid_storage<T, I, U> hA;
-    ROCBLAS_CHECK(hA.init_pointers_only(A, shiftA, strideA, batch_count, stream));
+    hA.init_pointers_only(A, shiftA, strideA, batch_count, stream);
 
     // iterate over each batch
     // TODO: make a version that operates on batches efficiently
     // preferably, one that remains entirely on the GPU, and potentially simplifies into a single kernel
     std::vector<S> h_anorm(batch_count);
-    HIP_CHECK(hipMemcpyAsync(h_anorm.data(), anorm, sizeof(S) * batch_count, hipMemcpyDeviceToHost,
-                             stream));
-    HIP_CHECK(hipStreamSynchronize(stream));
+    THROW_IF_HIP_ERROR(hipMemcpyAsync(h_anorm.data(), anorm, sizeof(S) * batch_count,
+                                      hipMemcpyDeviceToHost, stream));
+    THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
     for(I batch = 0; batch < batch_count; batch++)
     {
         // if anorm is zero for this batch, rcond is zero
@@ -226,7 +226,8 @@ rocblas_status rocsolver_gecon_template(rocblas_handle handle,
         if(h_anorm[batch] == S(0))
         {
             S zero = S(0);
-            HIP_CHECK(hipMemcpyAsync(rcond + batch, &zero, sizeof(S), hipMemcpyHostToDevice, stream));
+            THROW_IF_HIP_ERROR(
+                hipMemcpyAsync(rcond + batch, &zero, sizeof(S), hipMemcpyHostToDevice, stream));
             continue;
         }
 

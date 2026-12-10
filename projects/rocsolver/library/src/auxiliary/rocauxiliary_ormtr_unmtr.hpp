@@ -200,7 +200,7 @@ rocblas_status rocsolver_ormtr_unmtr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_int nq = side == rocblas_side_left ? m : n;
     rocblas_int cols, rows, colC, rowC;
@@ -274,7 +274,7 @@ rocblas_status rocsolver_ormtr_unmtr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_int nq = side == rocblas_side_left ? m : n;
     rocblas_int cols, rows, colC, rowC;
@@ -337,7 +337,7 @@ rocblas_status rocsolver_ormtr_unmtr_template(rocblas_handle handle,
                                               T** workArr)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_int blocks = (batch_count - 1) / 256 + 1;
     ROCSOLVER_LAUNCH_KERNEL(get_array, dim3(blocks), dim3(256), 0, stream, workArr, C, strideC,
@@ -378,7 +378,7 @@ rocblas_status rocsolver_ormtr_unmtr_template(rocblas_handle handle,
                                               bool optim_mem)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocblas_int blocks = (batch_count - 1) / 256 + 1;
     ROCSOLVER_LAUNCH_KERNEL(get_array, dim3(blocks), dim3(256), 0, stream, workArr, C, strideC,

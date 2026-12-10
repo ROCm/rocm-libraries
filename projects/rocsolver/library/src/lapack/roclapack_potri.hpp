@@ -128,7 +128,7 @@ rocblas_status rocsolver_potri_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return if no dimensions
     if(n == 0)
@@ -159,7 +159,7 @@ rocblas_status rocsolver_potri_template(rocblas_handle handle,
     // reporting info == 0. It is invisible in a fresh process, where the
     // workspace happens to be zero, and appears once the workspace has been
     // used, which is why it shows up only in long-running applications.
-    HIP_CHECK(hipMemsetAsync(tmpcopy, 0, sizeof(T) * size_t(n) * n * batch_count, stream));
+    THROW_IF_HIP_ERROR(hipMemsetAsync(tmpcopy, 0, sizeof(T) * size_t(n) * n * batch_count, stream));
 
     // copy elements of A to serve as B matrix for TRMM
     ROCSOLVER_LAUNCH_KERNEL(copy_mat<T>, dim3(copyblocks, copyblocks, batch_count), dim3(BS2, BS2),

@@ -44,7 +44,7 @@ try
         return rocblas_status_invalid_value;
 
     std::shared_ptr<void> handle_ptr;
-    ROCBLAS_CHECK(rocblas_internal_get_data_ptr(handle, handle_ptr));
+    THROW_IF_ROCBLAS_ERROR(rocblas_internal_get_data_ptr(handle, handle_ptr));
     rocsolver_handle_data handle_data = (rocsolver_handle_data)handle_ptr.get();
 
     if(handle_data == nullptr)
@@ -53,7 +53,7 @@ try
         handle_data = (rocsolver_handle_data)handle_ptr.get();
         handle_data->checksum = sizeof(rocsolver_handle_data_);
 
-        ROCBLAS_CHECK(rocblas_internal_set_data_ptr(handle, handle_ptr));
+        THROW_IF_ROCBLAS_ERROR(rocblas_internal_set_data_ptr(handle, handle_ptr));
     }
     else
     {
@@ -119,7 +119,7 @@ try
         return rocblas_status_invalid_handle;
 
     std::shared_ptr<void> handle_ptr;
-    ROCBLAS_CHECK(rocblas_internal_get_data_ptr(handle, handle_ptr));
+    THROW_IF_ROCBLAS_ERROR(rocblas_internal_get_data_ptr(handle, handle_ptr));
     rocsolver_handle_data handle_data = (rocsolver_handle_data)handle_ptr.get();
 
     if(handle_data && handle_data->checksum != sizeof(rocsolver_handle_data_))

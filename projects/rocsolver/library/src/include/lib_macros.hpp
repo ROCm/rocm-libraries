@@ -36,3 +36,19 @@
 #ifndef ROCSOLVER_KERNEL
 #define ROCSOLVER_KERNEL static __global__
 #endif
+
+/* Error handling rule inside the library:
+ * - Internal functions (rocsolver_*_template, rocblasCall_*, *_getMemorySize, specialized-kernel
+ *   helpers, ...) report errors by throwing a rocblas_status; the try/catch in every public API
+ *   function turns it back into the returned status (see exceptions.hpp). Calls to them are not
+ *   wrapped.
+ * - Calls that return a status from outside this layer (HIP runtime, rocBLAS and rocSPARSE API,
+ *   rocSOLVER public API such as rocsolver_get_alg_mode) are always wrapped in
+ *   THROW_IF_HIP_ERROR, THROW_IF_ROCBLAS_ERROR or THROW_IF_ROCSPARSE_ERROR.
+ * - Argument checkers (rocsolver_*_argCheck) return their status and are checked by the caller. */
+#define THROW_IF_ROCBLAS_ERROR(...)             \
+    {                                           \
+        rocblas_status _status = (__VA_ARGS__); \
+        if(_status != rocblas_status_success)   \
+            throw _status;                      \
+    }

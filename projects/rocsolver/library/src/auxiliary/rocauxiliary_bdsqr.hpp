@@ -1224,10 +1224,10 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocsolver_alg_mode alg_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_bdsqr, &alg_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_bdsqr, &alg_mode));
 
     // set tolerance and max number of iterations:
     // machine precision (considering rounding strategy)
@@ -1275,9 +1275,9 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
     {
         if(alg_mode == rocsolver_alg_mode_hybrid)
         {
-            ROCBLAS_CHECK(rocsolver_bdsqr_host_batch_template<T, S, W1, W2, W3, rocblas_int>(
+            rocsolver_bdsqr_host_batch_template<T, S, W1, W2, W3, rocblas_int>(
                 handle, uplo, n, nv, nu, nc, D, strideD, E, strideE, V, shiftV, ldv, strideV, U,
-                shiftU, ldu, strideU, C, shiftC, ldc, strideC, info, batch_count, splits_map, work));
+                shiftU, ldu, strideU, C, shiftC, ldc, strideC, info, batch_count, splits_map, work);
         }
         else
         {
@@ -1299,9 +1299,9 @@ rocblas_status rocsolver_bdsqr_template(rocblas_handle handle,
             while(h_iter < maxiter)
             {
                 // if all instances in the batch have finished, exit the loop
-                HIP_CHECK(hipMemcpyAsync(&h_params, completed, sizeof(h_params),
-                                         hipMemcpyDeviceToHost, stream));
-                HIP_CHECK(hipStreamSynchronize(stream));
+                THROW_IF_HIP_ERROR(hipMemcpyAsync(&h_params, completed, sizeof(h_params),
+                                                  hipMemcpyDeviceToHost, stream));
+                THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
                 if(h_params.completed == batch_count)
                     break;

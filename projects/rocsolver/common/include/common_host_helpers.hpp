@@ -54,6 +54,16 @@ ROCSOLVER_BEGIN_NAMESPACE
  * ===========================================================================
  */
 
+#ifdef ROCSOLVER_LIBRARY
+// inside the library, HIP errors are thrown as the equivalent rocblas_status
+#define THROW_IF_HIP_ERROR(...)                               \
+    do                                                        \
+    {                                                         \
+        hipError_t _status = (__VA_ARGS__);                   \
+        if(_status != hipSuccess)                             \
+            throw get_rocblas_status_for_hip_status(_status); \
+    } while(0)
+#else
 #define THROW_IF_HIP_ERROR(expr)                                                       \
     do                                                                                 \
     {                                                                                  \
@@ -63,6 +73,7 @@ ROCSOLVER_BEGIN_NAMESPACE
                                                  hipGetErrorName(_status),             \
                                                  hipGetErrorString(_status)));         \
     } while(0)
+#endif
 
 /* =============================================================================================== */
 

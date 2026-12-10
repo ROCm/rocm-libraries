@@ -254,7 +254,7 @@ static rocblas_status apply_diag_block(rocblas_handle handle,
     I const nz = 1;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     ROCSOLVER_LAUNCH_KERNEL((apply_diag_block_kernel<T, I, UA, UB, Istride>), dim3(nbx, nby, nbz),
                             dim3(nx, ny, nz), 0, stream, is_forward, n, nrhs_arg, A_arg, shiftA,
@@ -496,7 +496,7 @@ static rocblas_status apply_pivot_upper(rocblas_handle handle,
     }
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I const max_blocks = 64 * 1024 - 3;
 
@@ -746,7 +746,7 @@ static rocblas_status apply_pivot_lower(rocblas_handle handle,
     }
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I const max_blocks = 64 * 1024 - 3;
 
@@ -858,9 +858,9 @@ static rocblas_status sytrs2_inner_template(rocblas_handle handle,
         if(pfree > (pwork + size_work))
             THROW_IF_ROCBLAS_ERROR(rocblas_status_memory_error);
 
-        ROCBLAS_CHECK(rocblasCall_trsm<T, I>(handle, side, uplo, trans, diag, n, nrhs, &alpha, A_arg,
-                                             shiftA, lda, strideA, B_arg, shiftB, ldb, strideB,
-                                             batch_count, optim_mem, work1, work2, work3, work4));
+        rocblasCall_trsm<T, I>(handle, side, uplo, trans, diag, n, nrhs, &alpha, A_arg, shiftA, lda,
+                               strideA, B_arg, shiftB, ldb, strideB, batch_count, optim_mem, work1,
+                               work2, work3, work4);
 
         pfree = pfree_saved;
 
@@ -879,38 +879,38 @@ static rocblas_status sytrs2_inner_template(rocblas_handle handle,
         //        P**t * B
         // ------------------------------------------
 
-        ROCBLAS_CHECK(apply_pivot_upper<T, I>(handle, is_forward_step_1, n, nrhs, B_arg, shiftB,
-                                              ldb, strideB, ipiv_arg, strideP, batch_count));
+        apply_pivot_upper<T, I>(handle, is_forward_step_1, n, nrhs, B_arg, shiftB, ldb, strideB,
+                                ipiv_arg, strideP, batch_count);
 
         // --------------------------------------------------
         //    compute (U \P**t * B) -> B    [ (U \P**t * B) ]
         // --------------------------------------------------
-        ROCBLAS_CHECK(call_trsm(rocblas_side_left, rocblas_fill_upper, rocblas_operation_none,
-                                rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA,
-                                B_arg, shiftB, ldb, strideB, batch_count));
+        call_trsm(rocblas_side_left, rocblas_fill_upper, rocblas_operation_none,
+                  rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA, B_arg, shiftB,
+                  ldb, strideB, batch_count);
 
         // ---------------------------------------------
         //    compute D \ B -> B   [ B \ (U \P**t * B) ]
         // ---------------------------------------------
 
-        ROCBLAS_CHECK(apply_diag_block<T, I>(handle, is_forward_step_1, n, nrhs, A_arg, shiftA, lda,
-                                             strideA, ipiv_arg, strideP, E_arg, strideE, B_arg,
-                                             shiftB, ldb, strideB, batch_count));
+        apply_diag_block<T, I>(handle, is_forward_step_1, n, nrhs, A_arg, shiftA, lda, strideA,
+                               ipiv_arg, strideP, E_arg, strideE, B_arg, shiftB, ldb, strideB,
+                               batch_count);
 
         // --------------------------------------------------------------
         //      compute (U**t \ B) -> B   [ U**t \ (D \ (U \P**t * B) ) ]
         //      NOTE: need pure transpose, not conjugate transpose
         // --------------------------------------------------------------
-        ROCBLAS_CHECK(call_trsm(rocblas_side_left, rocblas_fill_upper, rocblas_operation_transpose,
-                                rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA,
-                                B_arg, shiftB, ldb, strideB, batch_count));
+        call_trsm(rocblas_side_left, rocblas_fill_upper, rocblas_operation_transpose,
+                  rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA, B_arg, shiftB,
+                  ldb, strideB, batch_count);
 
         //        --------------------------------------------
         //        P * B  [ P * (U**t \ (D \ (U \P**t * B) )) ]
         //        --------------------------------------------
 
-        ROCBLAS_CHECK(apply_pivot_upper<T, I>(handle, is_forward_step_2, n, nrhs, B_arg, shiftB,
-                                              ldb, strideB, ipiv_arg, strideP, batch_count));
+        apply_pivot_upper<T, I>(handle, is_forward_step_2, n, nrhs, B_arg, shiftB, ldb, strideB,
+                                ipiv_arg, strideP, batch_count);
     }
     else
     {
@@ -919,36 +919,36 @@ static rocblas_status sytrs2_inner_template(rocblas_handle handle,
         // *
         // *       P**t * B
         // -------------------------------------------
-        ROCBLAS_CHECK(apply_pivot_lower<T, I>(handle, is_forward_step_1, n, nrhs, B_arg, shiftB,
-                                              ldb, strideB, ipiv_arg, strideP, batch_count));
+        apply_pivot_lower<T, I>(handle, is_forward_step_1, n, nrhs, B_arg, shiftB, ldb, strideB,
+                                ipiv_arg, strideP, batch_count);
 
         // ---------------------------------------------------
         //    compute (L \P**t * B) -> B    [ (L \P**t * B) ]
         // ---------------------------------------------------
-        ROCBLAS_CHECK(call_trsm(rocblas_side_left, rocblas_fill_lower, rocblas_operation_none,
-                                rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA,
-                                B_arg, shiftB, ldb, strideB, batch_count));
+        call_trsm(rocblas_side_left, rocblas_fill_lower, rocblas_operation_none,
+                  rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA, B_arg, shiftB,
+                  ldb, strideB, batch_count);
 
         // ---------------------------------------------
         //    compute D \ B -> B   [ D \ (L \P**t * B) ]
         // ---------------------------------------------
-        ROCBLAS_CHECK(apply_diag_block<T, I>(handle, is_forward_step_1, n, nrhs, A_arg, shiftA, lda,
-                                             strideA, ipiv_arg, strideP, E_arg, strideE, B_arg,
-                                             shiftB, ldb, strideB, batch_count));
+        apply_diag_block<T, I>(handle, is_forward_step_1, n, nrhs, A_arg, shiftA, lda, strideA,
+                               ipiv_arg, strideP, E_arg, strideE, B_arg, shiftB, ldb, strideB,
+                               batch_count);
 
         // ------------------------------------------------------------
         //    compute (L**t \ B) -> B   [ L**t \ (D \ (L \P**t * B) ) ]
         //    NOTE: need pure transpose, not conjugate transpose
         // ------------------------------------------------------------
-        ROCBLAS_CHECK(call_trsm(rocblas_side_left, rocblas_fill_lower, rocblas_operation_transpose,
-                                rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA,
-                                B_arg, shiftB, ldb, strideB, batch_count));
+        call_trsm(rocblas_side_left, rocblas_fill_lower, rocblas_operation_transpose,
+                  rocblas_diagonal_unit, n, nrhs, alpha, A_arg, shiftA, lda, strideA, B_arg, shiftB,
+                  ldb, strideB, batch_count);
 
         // ----------------------------------------------------
         //         P * B  [ P * (L**t \ (D \ (L \P**t * B) )) ]
         // ----------------------------------------------------
-        ROCBLAS_CHECK(apply_pivot_lower<T, I>(handle, is_forward_step_2, n, nrhs, B_arg, shiftB,
-                                              ldb, strideB, ipiv_arg, strideP, batch_count));
+        apply_pivot_lower<T, I>(handle, is_forward_step_2, n, nrhs, B_arg, shiftB, ldb, strideB,
+                                ipiv_arg, strideP, batch_count);
     }
 
     return (rocblas_status_success);
@@ -1002,16 +1002,9 @@ rocblas_status rocsolver_sytrs2_getMemorySize(rocblas_handle handle,
                 size_t lsize_work3 = 0;
                 size_t lsize_work4 = 0;
 
-                auto const istat = rocblasCall_trsm_mem<BATCHED, T, I>(
-                    side, trans, n, nrhs, lda, ldb, batch_count, &lsize_work1, &lsize_work2,
-                    &lsize_work3, &lsize_work4);
-
-                bool const is_ok
-                    = (istat == rocblas_status_success) || (istat == rocblas_status_continue);
-                if(!is_ok)
-                {
-                    return (istat);
-                }
+                rocblasCall_trsm_mem<BATCHED, T, I>(side, trans, n, nrhs, lda, ldb, batch_count,
+                                                    &lsize_work1, &lsize_work2, &lsize_work3,
+                                                    &lsize_work4);
 
                 size_work1 = std::max(size_work1, lsize_work1);
                 size_work2 = std::max(size_work2, lsize_work2);
@@ -1028,14 +1021,9 @@ rocblas_status rocsolver_sytrs2_getMemorySize(rocblas_handle handle,
                 size_t lsize_work3 = 0;
                 size_t lsize_work4 = 0;
 
-                auto const istat = rocblasCall_trsm_mem<BATCHED, T>(
-                    side, trans, n, nrhs, lda, ldb, batch_count, &lsize_work1, &lsize_work2,
-                    &lsize_work3, &lsize_work4);
-
-                if(istat != rocblas_status_success)
-                {
-                    return (istat);
-                }
+                rocblasCall_trsm_mem<BATCHED, T>(side, trans, n, nrhs, lda, ldb, batch_count,
+                                                 &lsize_work1, &lsize_work2, &lsize_work3,
+                                                 &lsize_work4);
 
                 size_work1 = std::max(size_work1, lsize_work1);
                 size_work2 = std::max(size_work2, lsize_work2);
@@ -1049,7 +1037,7 @@ rocblas_status rocsolver_sytrs2_getMemorySize(rocblas_handle handle,
     }
 
     size_t size_syconv = 0;
-    ROCBLAS_CHECK(rocsolver_syconv_getMemorySize<T>(handle, n, batch_count, &size_syconv));
+    rocsolver_syconv_getMemorySize<T>(handle, n, batch_count, &size_syconv);
 
     *p_size_work = size_E + std::max(size_syconv, size_trsm);
 
@@ -1122,10 +1110,10 @@ static inline rocblas_status rocsolver_sytrs2_template(rocblas_handle handle,
         if((work != nullptr) && (size_work > 0))
         {
             hipStream_t stream;
-            ROCBLAS_CHECK(rocblas_get_stream(handle, &stream));
+            THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
             int value = 0xFF;
-            HIP_CHECK(hipMemsetAsync(work, value, size_work, stream));
+            THROW_IF_HIP_ERROR(hipMemsetAsync(work, value, size_work, stream));
         }
     }
 #endif
@@ -1145,9 +1133,9 @@ static inline rocblas_status rocsolver_sytrs2_template(rocblas_handle handle,
     // ----------------
     size_t const size_remain = (pwork + size_work) - pfree;
     bool is_convert = true;
-    ROCBLAS_CHECK(rocsolver_syconv_template<T, I>(handle, is_upper, is_convert = true, n, A, shiftA,
-                                                  lda, strideA, ipiv, strideP, E, strideE,
-                                                  batch_count, pfree, size_remain));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_syconv_template<T, I>(
+        handle, is_upper, is_convert = true, n, A, shiftA, lda, strideA, ipiv, strideP, E, strideE,
+        batch_count, pfree, size_remain));
 
     // -------------------------------------------------
     // solve linear system with converted storage format

@@ -145,7 +145,7 @@ rocblas_status rocsolver_orgl2_ungl2_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // everything must be executed with scalars on the device
     rocblas_pointer_mode_saver saver(handle, rocblas_pointer_mode_device);

@@ -455,8 +455,8 @@ rocblas_status rocsolver_csrrf_splitlu_getMemorySize(const rocblas_int n,
     size_t rocprim_size_bytes = 0;
     void* temp_ptr = nullptr;
 
-    HIP_CHECK(rocprim::inclusive_scan(temp_ptr, rocprim_size_bytes, ptrT, ptrT, n,
-                                      rocprim::plus<rocblas_int>()));
+    THROW_IF_HIP_ERROR(rocprim::inclusive_scan(temp_ptr, rocprim_size_bytes, ptrT, ptrT, n,
+                                               rocprim::plus<rocblas_int>()));
 
     *size_work = (rocprim_size_bytes + size_work_LU);
 
@@ -525,7 +525,7 @@ rocblas_status rocsolver_csrrf_splitlu_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    ROCBLAS_CHECK(rocblas_get_stream(handle, &stream));
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return with matrix zero
     if(nnzT == 0)
@@ -572,8 +572,8 @@ rocblas_status rocsolver_csrrf_splitlu_template(rocblas_handle handle,
         // setup number of nonzeros in each row of L and U
         // note: reuse arrays Lp[] and Up[]
         // ------------------------------------------------
-        HIP_CHECK(hipMemsetAsync(Lp, 0, sizeof(rocblas_int) * (n + 1), stream));
-        HIP_CHECK(hipMemsetAsync(Up, 0, sizeof(rocblas_int) * (n + 1), stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync(Lp, 0, sizeof(rocblas_int) * (n + 1), stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync(Up, 0, sizeof(rocblas_int) * (n + 1), stream));
 
         ROCSOLVER_LAUNCH_KERNEL(rf_splitLU_gen_nzLU_kernel<T>, dim3(nblocks, 1, 1), dim3(nx, ny, 1),
                                 0, stream, n, nnzT, ptrT, indT, Lp + 1, Up + 1);
@@ -599,11 +599,13 @@ rocblas_status rocsolver_csrrf_splitlu_template(rocblas_handle handle,
             // ----------------------------------------
             // perform inclusive scan for Lp[] and Up[]
             // ----------------------------------------
-            HIP_CHECK(rocprim::inclusive_scan(temp_ptr, storage_size_bytes, (Lp + 1), (Lp + 1), n,
-                                              rocprim::plus<rocblas_int>(), stream));
+            THROW_IF_HIP_ERROR(rocprim::inclusive_scan(temp_ptr, storage_size_bytes, (Lp + 1),
+                                                       (Lp + 1), n, rocprim::plus<rocblas_int>(),
+                                                       stream));
 
-            HIP_CHECK(rocprim::inclusive_scan(temp_ptr, storage_size_bytes, (Up + 1), (Up + 1), n,
-                                              rocprim::plus<rocblas_int>(), stream));
+            THROW_IF_HIP_ERROR(rocprim::inclusive_scan(temp_ptr, storage_size_bytes, (Up + 1),
+                                                       (Up + 1), n, rocprim::plus<rocblas_int>(),
+                                                       stream));
         }
 
         // ------------------------
@@ -612,9 +614,11 @@ rocblas_status rocsolver_csrrf_splitlu_template(rocblas_handle handle,
         {
             const rocblas_int ival = static_cast<rocblas_int>(0);
 
-            HIP_CHECK(hipMemcpyAsync(Lp, &ival, sizeof(rocblas_int), hipMemcpyHostToDevice, stream));
+            THROW_IF_HIP_ERROR(
+                hipMemcpyAsync(Lp, &ival, sizeof(rocblas_int), hipMemcpyHostToDevice, stream));
 
-            HIP_CHECK(hipMemcpyAsync(Up, &ival, sizeof(rocblas_int), hipMemcpyHostToDevice, stream));
+            THROW_IF_HIP_ERROR(
+                hipMemcpyAsync(Up, &ival, sizeof(rocblas_int), hipMemcpyHostToDevice, stream));
         }
 
         // -----------------

@@ -279,7 +279,7 @@ public:
         using S = decltype(std::real(T{}));
 
         hipStream_t stream;
-        rocblas_get_stream(handle, &stream);
+        THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
         bool has_nested_scalars_r = 0;
         bool has_nested_scalars_c = 0;
@@ -301,7 +301,8 @@ public:
         }
 
         // zero the workspace
-        HIP_CHECK(hipMemsetAsync(buffer, 0, size_scalars_r + size_scalars_c + size_mem, stream));
+        THROW_IF_HIP_ERROR(
+            hipMemsetAsync(buffer, 0, size_scalars_r + size_scalars_c + size_mem, stream));
 
         // assign pointers
         std::byte* scalars_r = (std::byte*)buffer;

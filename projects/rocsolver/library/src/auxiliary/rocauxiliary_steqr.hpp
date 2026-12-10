@@ -67,7 +67,7 @@ rocblas_status run_steqr_hybrid(rocblas_handle handle,
                                 const bool ordered = true)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I m, el, lsv, lend, lendsv, lsv_scaling, lendsv_scaling;
     I l1;
@@ -82,12 +82,12 @@ rocblas_status run_steqr_hybrid(rocblas_handle handle,
     rocsolver_hybrid_storage<S, I, S*> hWork;
     rocsolver_hybrid_storage<T, I, U> hC;
 
-    ROCBLAS_CHECK(hD.init_async(n, dD, 0, strideD, batch_count, stream));
-    ROCBLAS_CHECK(hE.init_async(n - 1, dE, 0, strideE, batch_count, stream));
-    ROCBLAS_CHECK(hInfo.init_async(1, dInfo, 0, 1, batch_count, stream));
-    ROCBLAS_CHECK(hWork.init_async(2 * n, dWork, 0, strideW, 1, stream));
-    ROCBLAS_CHECK(hC.init_pointers_only(dC, shiftC, strideC, batch_count, stream));
-    HIP_CHECK(hipStreamSynchronize(stream));
+    hD.init_async(n, dD, 0, strideD, batch_count, stream);
+    hE.init_async(n - 1, dE, 0, strideE, batch_count, stream);
+    hInfo.init_async(1, dInfo, 0, 1, batch_count, stream);
+    hWork.init_async(2 * n, dWork, 0, strideW, 1, stream);
+    hC.init_pointers_only(dC, shiftC, strideC, batch_count, stream);
+    THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
     I blocks = (n - 1) / BS1 + 1;
 
@@ -221,11 +221,11 @@ rocblas_status run_steqr_hybrid(rocblas_handle handle,
                     // Apply saved rotations
                     if(m != el)
                     {
-                        ROCBLAS_CHECK(hWork.write_to_device_async(stream));
-                        ROCBLAS_CHECK(rocsolver_lasr_template<T, S>(
+                        hWork.write_to_device_async(stream);
+                        rocsolver_lasr_template<T, S>(
                             handle, rocblas_side_right, rocblas_pivot_variable,
                             rocblas_backward_direction, n, m - lsv + 1, dWork + lsv, strideW,
-                            dWork + n - 1 + lsv, strideW, C, lsv * ldc, ldc, strideC, (I)1));
+                            dWork + n - 1 + lsv, strideW, C, lsv * ldc, ldc, strideC, (I)1);
                     }
                 }
             }
@@ -308,11 +308,11 @@ rocblas_status run_steqr_hybrid(rocblas_handle handle,
                     // Apply saved rotations
                     if(m != el)
                     {
-                        ROCBLAS_CHECK(hWork.write_to_device_async(stream));
-                        ROCBLAS_CHECK(rocsolver_lasr_template<T, S>(
+                        hWork.write_to_device_async(stream);
+                        rocsolver_lasr_template<T, S>(
                             handle, rocblas_side_right, rocblas_pivot_variable,
                             rocblas_forward_direction, n, lsv - m + 1, dWork + m, strideW,
-                            dWork + n - 1 + m, strideW, C, m * ldc, ldc, strideC, (I)1));
+                            dWork + n - 1 + m, strideW, C, m * ldc, ldc, strideC, (I)1);
                     }
                 }
             }
@@ -360,10 +360,10 @@ rocblas_status run_steqr_hybrid(rocblas_handle handle,
         }
     }
 
-    ROCBLAS_CHECK(hD.write_to_device_async(stream));
-    ROCBLAS_CHECK(hE.write_to_device_async(stream));
-    ROCBLAS_CHECK(hInfo.write_to_device_async(stream));
-    HIP_CHECK(hipStreamSynchronize(stream));
+    hD.write_to_device_async(stream);
+    hE.write_to_device_async(stream);
+    hInfo.write_to_device_async(stream);
+    THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
     return rocblas_status_success;
 }
@@ -793,10 +793,10 @@ rocblas_status rocsolver_steqr_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     rocsolver_alg_mode alg_mode;
-    ROCBLAS_CHECK(rocsolver_get_alg_mode(handle, rocsolver_function_steqr, &alg_mode));
+    THROW_IF_ROCBLAS_ERROR(rocsolver_get_alg_mode(handle, rocsolver_function_steqr, &alg_mode));
 
     I blocksReset = (batch_count - 1) / BS1 + 1;
     dim3 gridReset(blocksReset, 1, 1);
@@ -834,9 +834,9 @@ rocblas_status rocsolver_steqr_template(rocblas_handle handle,
     {
         if(alg_mode == rocsolver_alg_mode_hybrid)
         {
-            ROCBLAS_CHECK(run_steqr_hybrid<T>(handle, n, D + shiftD, strideD, E + shiftE, strideE,
-                                              C, shiftC, ldc, strideC, batch_count, info,
-                                              (S*)work_stack, 30 * n, eps, ssfmin, ssfmax));
+            run_steqr_hybrid<T>(handle, n, D + shiftD, strideD, E + shiftE, strideE, C, shiftC, ldc,
+                                strideC, batch_count, info, (S*)work_stack, 30 * n, eps, ssfmin,
+                                ssfmax);
         }
         else
         {

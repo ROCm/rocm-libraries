@@ -2280,7 +2280,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return
     if(n <= 1)
@@ -2429,9 +2429,9 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         while(h_sweeps < max_sweeps)
         {
             // if all instances in the batch have finished, exit the loop
-            HIP_CHECK(hipMemcpyAsync(&h_completed, completed, sizeof(rocblas_int),
-                                     hipMemcpyDeviceToHost, stream));
-            HIP_CHECK(hipStreamSynchronize(stream));
+            THROW_IF_HIP_ERROR(hipMemcpyAsync(&h_completed, completed, sizeof(rocblas_int),
+                                              hipMemcpyDeviceToHost, stream));
+            THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
             if(h_completed == batch_count)
                 break;

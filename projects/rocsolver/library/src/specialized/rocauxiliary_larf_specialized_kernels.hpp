@@ -165,7 +165,7 @@ rocblas_status larf_run_small(rocblas_handle handle,
                               const I batch_count)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     if(side == rocblas_side_left)
     {

@@ -127,7 +127,7 @@ rocblas_status rocsolver_laswp_template(rocblas_handle handle,
     dim3 threads(LASWP_THDS, 1, 1);
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     ROCSOLVER_LAUNCH_KERNEL(laswp_kernel<T>, gridPivot, threads, 0, stream, n, A, shiftA, inca, lda,
                             strideA, k1, k2, ipiv, shiftP, incp, strideP);

@@ -3047,7 +3047,7 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
     auto const splits_map = splits;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     I blocksReset = (batch_count - 1) / BS1 + 1;
     dim3 gridReset(blocksReset, 1, 1);
@@ -3082,7 +3082,7 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
     {
         // initialize temporary array for vector updates
         size_t size_tempgemm = sizeof(S) * get_tempgemm_size(n) * batch_count;
-        HIP_CHECK(hipMemsetAsync((void*)tempgemm, 0, size_tempgemm, stream));
+        THROW_IF_HIP_ERROR(hipMemsetAsync((void*)tempgemm, 0, size_tempgemm, stream));
 
         // everything must be executed with scalars on the host
         rocblas_pointer_mode_saver saver(handle, rocblas_pointer_mode_host);
@@ -3112,9 +3112,10 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
             ldv = (I)(sizeof(T) / sizeof(S)) * ldc;
             strideV = (I)(sizeof(T) / sizeof(S)) * strideC;
         }
-        HIP_CHECK(
+        THROW_IF_HIP_ERROR(
             hipMemsetAsync((void*)splits, 0, sizeof(I) * get_splits_size(n) * batch_count, stream));
-        HIP_CHECK(hipMemsetAsync((void*)tmpz, 0, sizeof(S) * get_tmpz_size(n) * batch_count, stream));
+        THROW_IF_HIP_ERROR(
+            hipMemsetAsync((void*)tmpz, 0, sizeof(S) * get_tmpz_size(n) * batch_count, stream));
 
         I groupsn = (n - 1) / BS2 + 1;
         ROCSOLVER_LAUNCH_KERNEL(init_ident<S>, dim3(groupsn, groupsn, batch_count), dim3(BS2, BS2),
@@ -3219,7 +3220,7 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
                 }
                 else
                 {
-                    HIP_CHECK(hipMemsetAsync((void*)tempgemm, 0, n * n * sizeof(S), stream));
+                    THROW_IF_HIP_ERROR(hipMemsetAsync((void*)tempgemm, 0, n * n * sizeof(S), stream));
 
                     if(n % n_merges == 0)
                     {
@@ -3261,8 +3262,9 @@ rocblas_status rocsolver_stedc_template(rocblas_handle handle,
                                 hABC[j + 1 * nbb] = ps + ps * n + ptr_etmpd(n, tempgemm);
                                 hABC[j + 2 * nbb] = ps + ps * n + ptr_vecs(n, tempgemm);
                             }
-                            HIP_CHECK(hipMemcpyAsync(workArr, hABC.data(), 3 * nbb * sizeof(S*),
-                                                     hipMemcpyHostToDevice, stream));
+                            THROW_IF_HIP_ERROR(hipMemcpyAsync(workArr, hABC.data(),
+                                                              3 * nbb * sizeof(S*),
+                                                              hipMemcpyHostToDevice, stream));
                             rocsolver_gemm<S, I, S* const*, S* const*, S* const*>(
                                 handle, rocblas_operation_none, rocblas_operation_none, nsb, nsb,
                                 nsb, &one, workArr, 0, ldv, 0, workArr + nbb, 0, n, 0, &zero,

@@ -322,7 +322,7 @@ rocblas_status rocsolver_getri_template(rocblas_handle handle,
         return rocblas_status_success;
 
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // quick return if no dimensions
     if(n == 0)

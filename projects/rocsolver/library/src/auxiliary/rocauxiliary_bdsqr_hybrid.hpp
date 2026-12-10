@@ -1380,7 +1380,7 @@ rocblas_status rocsolver_bdsqr_host_batch_template(rocblas_handle handle,
                                                    S* work)
 {
     hipStream_t stream;
-    rocblas_get_stream(handle, &stream);
+    THROW_IF_ROCBLAS_ERROR(rocblas_get_stream(handle, &stream));
 
     // -----------------------------------
     // transfer arrays from device to host
@@ -1392,21 +1392,21 @@ rocblas_status rocsolver_bdsqr_host_batch_template(rocblas_handle handle,
     rocsolver_hybrid_storage<T, I, W3> hC;
     rocsolver_hybrid_storage<I, I, I*> hInfo;
 
-    ROCBLAS_CHECK(hD.init_async(n, D, 0, strideD, batch_count, stream));
-    ROCBLAS_CHECK(hE.init_async(n - 1, E, 0, strideE, batch_count, stream));
+    hD.init_async(n, D, 0, strideD, batch_count, stream);
+    hE.init_async(n - 1, E, 0, strideE, batch_count, stream);
     if(nv > 0)
-        ROCBLAS_CHECK(hV.init_pointers_only(V, shiftV, strideV, batch_count, stream));
+        hV.init_pointers_only(V, shiftV, strideV, batch_count, stream);
     if(nu > 0)
-        ROCBLAS_CHECK(hU.init_pointers_only(U, shiftU, strideU, batch_count, stream));
+        hU.init_pointers_only(U, shiftU, strideU, batch_count, stream);
     if(nc > 0)
-        ROCBLAS_CHECK(hC.init_pointers_only(C, shiftC, strideC, batch_count, stream));
-    ROCBLAS_CHECK(hInfo.init_async(1, info_array, 0, 1, batch_count, stream));
-    HIP_CHECK(hipStreamSynchronize(stream));
+        hC.init_pointers_only(C, shiftC, strideC, batch_count, stream);
+    hInfo.init_async(1, info_array, 0, 1, batch_count, stream);
+    THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
     S* hwork = nullptr;
-    HIP_CHECK(hipHostMalloc(&hwork, sizeof(S) * (4 * n)));
+    THROW_IF_HIP_ERROR(hipHostMalloc(&hwork, sizeof(S) * (4 * n)));
     S* dwork = nullptr;
-    HIP_CHECK(hipMalloc(&dwork, sizeof(S) * (4 * n)));
+    THROW_IF_HIP_ERROR(hipMalloc(&dwork, sizeof(S) * (4 * n)));
 
     // --------------------------------------
     // Execute for each instance in the batch
@@ -1442,16 +1442,16 @@ rocblas_status rocsolver_bdsqr_host_batch_template(rocblas_handle handle,
     // -----------------------------------
     // transfer arrays from host to device
     // -----------------------------------
-    ROCBLAS_CHECK(hD.write_to_device_async(stream));
-    ROCBLAS_CHECK(hE.write_to_device_async(stream));
-    ROCBLAS_CHECK(hInfo.write_to_device_async(stream));
-    HIP_CHECK(hipStreamSynchronize(stream));
+    hD.write_to_device_async(stream);
+    hE.write_to_device_async(stream);
+    hInfo.write_to_device_async(stream);
+    THROW_IF_HIP_ERROR(hipStreamSynchronize(stream));
 
     // ----------------------
     // free allocated storage
     // ----------------------
-    HIP_CHECK(hipHostFree(hwork));
-    HIP_CHECK(hipFree(dwork));
+    THROW_IF_HIP_ERROR(hipHostFree(hwork));
+    THROW_IF_HIP_ERROR(hipFree(dwork));
 
     return rocblas_status_success;
 }
