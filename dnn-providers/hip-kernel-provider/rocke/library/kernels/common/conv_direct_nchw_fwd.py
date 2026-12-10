@@ -14,7 +14,9 @@ parity pair under ``library/tests/parity/``. Runtime dispatch selection is
 ``kernels/conv/direct_variants.py`` / ``kernels/conv/direct_aot_jobs.py`` with
 variant ``"direct_nchw_fwd"``), not via the request-level dispatcher.
 
-``groups == 1``, fp16 / bf16 storage, dilation 1, stride 1 or 2. It consumes
+``groups == 1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise,
+every group's k tiles in the grid and ``C`` / ``K`` per group from the
+``p_groups`` kernarg), fp16 / bf16 storage, dilation 1, stride 1 or 2. It consumes
 ``X`` in NCHW and produces ``Y`` in NKHW, and reuses the design of the native
 dgrad family
 (:mod:`kernels.common.conv_direct_nchw_dgrad`), whose stride-1 case already is
@@ -179,6 +181,10 @@ class DirectNchwFwdSpec:
     # but every X channel load is masked on its own and W is repacked with C
     # zero-padded to a multiple of 8 (weight_c_align).
     c_mask: bool = False
+    # Rows with groups > 1 (and only those; not depthwise): the k tiles of
+    # every group in the grid (group-major), C / K per group = p_total_c /
+    # p_total_k over the p_groups kernarg, X / W / Y offset by the group.
+    grouped: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -341,12 +347,12 @@ class DirectNchwFwdSpec:
 
     def grid(self) -> Tuple[int, int, int]:
         p = self.problem
-        n = (
-            ceil_div(p.Wo, self.tile_j)
-            * ceil_div(p.Ho, self.tile_i)
-            * p.N
-            * ceil_div(p.total_k, self.tile_k)
+        k_tiles = (
+            p.groups * ceil_div(p.kpg, self.tile_k)
+            if self.grouped
+            else ceil_div(p.total_k, self.tile_k)
         )
+        n = ceil_div(p.Wo, self.tile_j) * ceil_div(p.Ho, self.tile_i) * p.N * k_tiles
         if self.persist:
             return (min(n * self.split_c, self.persist * self.num_cus), 1, 1)
         return (n * self.split_c, 1, 1)
@@ -391,6 +397,7 @@ class DirectNchwFwdSpec:
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
+            "gr" if self.grouped else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -406,12 +413,19 @@ class DirectNchwFwdSpec:
                 raise ValueError("smallk: fp16/bf16, groups 1, no dilation")
             if p.cpg % self.ck or p.W % _ALIGN or self.w_tail or self.c_tail:
                 raise ValueError("smallk: C % ck, W % 8, no w_tail / c_tail")
-            if self.c_mask:
-                raise ValueError("smallk: no c_mask")
+            if self.c_mask or self.grouped:
+                raise ValueError("smallk: no c_mask / grouped")
             return
         if p.dtype not in _DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
-        if p.groups != 1:
+        if self.grouped:
+            if p.groups < 2:
+                raise ValueError("grouped binaries serve groups > 1 only")
+            if p.cpg < 2 or p.kpg < 2:
+                raise ValueError("grouped: depthwise (1 channel per group) not served")
+            if self.persist or self.split_c > 1:
+                raise ValueError("grouped: persist / split_c not supported")
+        elif p.groups != 1:
             raise ValueError("groups==1 only")
         if p.is_dilated:
             raise ValueError("dilation is not supported")
@@ -632,6 +646,7 @@ def build_direct_conv_nchw_fwd(
     # c_mask runs the c_tail chunking with per-channel X masks.
     CM = spec.c_mask
     CT = spec.c_tail or CM
+    GR = spec.grouped
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -643,6 +658,11 @@ def build_direct_conv_nchw_fwd(
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
     C = params["p_total_c"]
     K = params["p_total_k"]
+    # Image strides span every group; C / K below are per group (grouped).
+    C_img, K_img = C, K
+    if GR:
+        C = b.div(C_img, params["p_groups"])
+        K = b.div(K_img, params["p_groups"])
 
     c0 = b.const_i32(0)
     c1 = b.const_i32(1)
@@ -653,9 +673,9 @@ def build_direct_conv_nchw_fwd(
     y_rsrc = b.buffer_rsrc(Y, params["D_bytes"])
 
     x_c_stride = b.mul(p_Hi, p_Wi)
-    x_n_stride = b.mul(C, x_c_stride)
+    x_n_stride = b.mul(C_img, x_c_stride)
     y_k_stride = b.mul(p_Ho, p_Wo)
-    y_n_stride = b.mul(K, y_k_stride)
+    y_n_stride = b.mul(K_img, y_k_stride)
     # Channel stride of the repacked weights: C, padded to weight_c_align.
     if CM:
         C_W = b.mul(
@@ -684,6 +704,10 @@ def build_direct_conv_nchw_fwd(
     n_jt = b.div(b.add(p_Wo, b.const_i32(TJ - 1)), b.const_i32(TJ))
     n_it = b.div(b.add(p_Ho, b.const_i32(TI - 1)), b.const_i32(TI))
     n_kt = b.div(b.add(K, b.const_i32(TK - 1)), b.const_i32(TK))
+    if GR:
+        # Group-major k tiles: tile k_tile of group k_tile / (k tiles of one).
+        n_ktg = n_kt
+        n_kt = b.mul(n_ktg, params["p_groups"])
 
     def decode(wgid: Value):
         """Tile coordinates of (virtual) workgroup ``wgid``."""
@@ -715,6 +739,11 @@ def build_direct_conv_nchw_fwd(
                 wgid = b.mod(wgid, n_tiles)
             k_tile = b.mod(wgid, n_kt)
             cell = b.div(wgid, n_kt)
+        g_k0 = None
+        if GR:
+            grp = b.div(k_tile, n_ktg)
+            k_tile = b.mod(k_tile, n_ktg)
+            g_k0 = b.mul(grp, K)  # the group's first output channel
         n_ij = b.mul(n_jt, n_it)
         n_img = b.div(cell, n_ij)
         st = b.mod(cell, n_ij)
@@ -725,6 +754,9 @@ def build_direct_conv_nchw_fwd(
         k_base = b.mul(k_tile, b.const_i32(TK))
 
         x_img = b.mul(n_img, x_n_stride)
+        if GR:
+            # The group's input channel planes.
+            x_img = b.add(x_img, b.mul(b.mul(grp, C), x_c_stride))
         row0 = b.sub(b.mul(i0, b.const_i32(S)), b.const_i32(p.PAD))  # first X row
         xcol0 = b.mul(j0, b.const_i32(S))  # first body column (multiple of 8)
         return dict(
@@ -736,6 +768,7 @@ def build_direct_conv_nchw_fwd(
             x_img=x_img,
             row0=row0,
             xcol0=xcol0,
+            g_k0=g_k0,
         )
 
     wg0 = b.block_id_x()
@@ -754,6 +787,7 @@ def build_direct_conv_nchw_fwd(
         """(x units, w meta) of tile ``T``: offsets are tile-dependent,
         LDS destinations are not."""
         x_img, row0, xcol0, k_base = T["x_img"], T["row0"], T["xcol0"], T["k_base"]
+        g_k0 = T["g_k0"]
         # ---- X staging metadata ------------------------------------------------
         n_kg = CK // G
         NV = BODY // _ALIGN
@@ -917,8 +951,9 @@ def build_direct_conv_nchw_fwd(
                 in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
                 valid = b.land(valid, in_tile)
                 lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
+            k_row = b.add(g_k0, k_out) if GR else k_out
             elems = b.add(
-                b.mul(b.add(b.mul(k_out, b.const_i32(N_TAPS)), tap), C_W), c_in
+                b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), tap), C_W), c_in
             )
             w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
         return body + halos, w_meta
@@ -1130,7 +1165,8 @@ def build_direct_conv_nchw_fwd(
         for mt in range(MT_W):
             k_out = b.add(b.add(k_wave, b.const_i32(mt * AT)), lane_lo)
             k_ok = b.cmp_lt(k_out, K)
-            k_off = b.add(y_img, b.mul(k_out, y_k_stride))
+            k_row = b.add(T["g_k0"], k_out) if GR else k_out
+            k_off = b.add(y_img, b.mul(k_row, y_k_stride))
             for row in range(ROWS_W):
                 ho = b.add(i_wave, b.const_i32(row))
                 hk_ok = b.land(k_ok, b.cmp_lt(ho, p_Ho))

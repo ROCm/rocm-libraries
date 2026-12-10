@@ -75,6 +75,7 @@ def dgrad_reference(dY, W, p: DirectConvProblem):
             dY.float(),
             stride=p.stride,
             padding=(p.PAD, p.PAD_W),
+            groups=p.groups,
         )
 
 
@@ -99,10 +100,10 @@ def run_dgrad_nchw_spec(arch: str, spec: DirectNchwDgradSpec, artifact=None):
     td = torch.bfloat16 if p.dtype == "bf16" else torch.float16
     torch.manual_seed(0)
     dY = torch.empty(p.N, p.total_k, p.Ho, p.Wo, dtype=td).uniform_(-1.0, 1.0)
-    W = torch.empty(p.total_k, p.total_c, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
+    W = torch.empty(p.total_k, p.cpg, p.KH, p.KW, dtype=td).uniform_(-1.0, 1.0)
     dX = torch.empty(p.N, p.total_c, p.H, p.W, dtype=td)
     ref = dgrad_reference(dY, W, p)
-    W_dev = repack_weights_cyxk(W, spec.weight_k_align)
+    W_dev = repack_weights_cyxk(W, spec.weight_k_align, groups=p.groups)
 
     rt = Runtime()
     bufs = [rt.alloc(t.nbytes) for t in (dY, W_dev, dX)]
@@ -348,6 +349,87 @@ class TestDgradNchwCMaskHost(unittest.TestCase):
         self.assertEqual(float(out[..., 3:].abs().sum()), 0.0)
 
 
+def _gproblem(N, H, W, G, cpg, kpg, stride=1, dtype="fp16"):
+    return replace(_problem(N, H, W, cpg, kpg, stride=stride, dtype=dtype), groups=G)
+
+
+# The grouped (P3) knobs of the AOT grid's 16-wide C tile.
+_GR = dict(_C16, stage_group=8, grouped=True)
+
+
+class TestDgradNchwGroupedHost(unittest.TestCase):
+    """``grouped``: the binaries for groups > 1 (not depthwise), and only those."""
+
+    def test_validation_routes_by_groups(self):
+        g = _gproblem(1, 16, 16, 4, 32, 32)
+        ok, why = is_valid_direct_nchw_dgrad_spec(_spec(g, **_GR))
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(_spec(g, **dict(_GR, grouped=False)))
+        self.assertFalse(ok)
+        self.assertIn("groups", why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_problem(1, 16, 16, 32, 32), **_GR)
+        )
+        self.assertFalse(ok)
+        self.assertIn("groups > 1", why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_gproblem(1, 16, 16, 32, 1, 1), **_GR)
+        )
+        self.assertFalse(ok)
+        self.assertIn("depthwise", why)
+        # The reduction (K per group) takes the channel tails: 8 / 16 / 56
+        # c_tail, 4 c_mask; a Wo tail.
+        for kpg in (8, 16, 56):
+            p = _gproblem(1, 16, 16, 4, kpg, kpg)
+            self.assertFalse(is_valid_direct_nchw_dgrad_spec(_spec(p, **_GR))[0], kpg)
+            ok, why = is_valid_direct_nchw_dgrad_spec(_spec(p, c_tail=True, **_GR))
+            self.assertTrue(ok, (kpg, why))
+        cm = dict(_CM, tile_c=32, waves_m=1, waves_n=4, grouped=True)
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_gproblem(1, 16, 16, 8, 4, 4), **cm)
+        )
+        self.assertTrue(ok, why)
+        ok, why = is_valid_direct_nchw_dgrad_spec(
+            _spec(_gproblem(1, 16, 14, 4, 32, 32), w_tail=True, **_GR)
+        )
+        self.assertTrue(ok, why)
+
+    def test_name_grid_and_ir(self):
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        def ir(spec):
+            return lower_kernel_to_llvm(
+                build_direct_conv_nchw_dgrad(spec, "gfx950"), arch="gfx950"
+            )
+
+        spec = _spec(_gproblem(2, 16, 32, 4, 40, 32), **_GR)
+        self.assertTrue(spec.kernel_name().endswith("_gr"))
+        # 1 j tile x 2 i tiles x 2 images x 4 groups x 3 C tiles of 16 (40).
+        self.assertEqual(spec.grid(), (1 * 2 * 2 * 4 * 3, 1, 1))
+        for stride in (1, 2):
+            irs = {
+                ir(_spec(_gproblem(2, 16, 32, G, c, c, stride=stride), **_GR))
+                for G, c in ((2, 32), (4, 64), (8, 32))
+            }
+            self.assertEqual(len(irs), 1, stride)
+            dense = _spec(
+                _problem(2, 16, 32, 64, 64, stride=stride), **dict(_GR, grouped=False)
+            )
+            self.assertNotIn(ir(dense), irs)
+
+    @unittest.skipUnless(_HAS_TORCH, "torch not importable")
+    def test_grouped_repack_is_per_group(self):
+        G, kpg, cpg = 3, 4, 2
+        W = torch.arange(G * kpg * cpg * 9, dtype=torch.float32).reshape(
+            G * kpg, cpg, 3, 3
+        )
+        out = repack_weights_cyxk(W, 8, groups=G)
+        self.assertEqual(tuple(out.shape), (G * cpg, 3, 3, 8))
+        for g in range(G):
+            ref = repack_weights_cyxk(W[g * kpg : (g + 1) * kpg], 8)
+            self.assertTrue(torch.equal(out[g * cpg : (g + 1) * cpg], ref), g)
+
+
 @unittest.skipUnless(not _GPU_SKIP, _GPU_SKIP or "no GPU")
 class TestDgradNchwProtoGpu(unittest.TestCase):
     """On silicon: dX against torch's native-NCHW ``conv2d_input``."""
@@ -449,6 +531,40 @@ class TestDgradNchwProtoGpu(unittest.TestCase):
         for p, kw in cases:
             with self.subTest(C=p.cpg, K=p.kpg, F=p.KH, stride=p.stride, **kw):
                 self._check(p, **dict(_C16, **kw))
+
+    def test_grouped(self):
+        # groups > 1: per-group K 8 / 16 / 56 (c_tail), 32 / 64 / 128, 4
+        # (c_mask), C tiles past cpg, stride 2, Wo tails, the 32-wide C
+        # tile, bf16.
+        cases = []
+        for G, c in ((4, 8), (2, 16), (3, 56)):
+            for stride in (1, 2):
+                cases.append(
+                    (_gproblem(2, 12, 32, G, c, c, stride=stride), dict(c_tail=True))
+                )
+        for G, c in ((4, 32), (2, 64), (2, 128)):
+            for stride in (1, 2):
+                cases.append(
+                    (
+                        _gproblem(1, 13, 32, G, c, c, stride=stride),
+                        dict(tile_c=32, waves_m=2, waves_n=2),
+                    )
+                )
+        cases.append((_gproblem(1, 12, 32, 4, 24, 32), {}))
+        cases.append(
+            (
+                _gproblem(2, 12, 32, 8, 4, 4),
+                dict(_CM, tile_c=32, waves_m=1, waves_n=4),
+            )
+        )
+        cases.append((_gproblem(1, 12, 14, 4, 32, 32), dict(w_tail=True)))
+        cases.append(
+            (_gproblem(1, 12, 56, 4, 56, 56, stride=2), dict(w_tail=True, c_tail=True))
+        )
+        cases.append((_gproblem(1, 12, 32, 4, 32, 32, dtype="bf16"), {}))
+        for p, kw in cases:
+            with self.subTest(G=p.groups, cpg=p.cpg, kpg=p.kpg, stride=p.stride, W=p.W):
+                self._check(p, **dict(_GR, **kw))
 
     def test_knobs(self):
         """Every staging group, both atom sizes, wider tiles."""

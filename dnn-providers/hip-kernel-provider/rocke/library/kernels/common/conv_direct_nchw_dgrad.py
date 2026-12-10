@@ -18,7 +18,10 @@ It consumes the output gradient ``dY`` in NKHW and produces the input
 gradient ``dX`` in NCHW directly -- no host transpose of the activations
 (transpose ``dY`` NKHW -> NHWK, production NHWC implicit-GEMM dgrad,
 transpose ``dX`` NHWC -> NCHW is the pipeline an NCHW caller has without this
-family). ``groups == 1``, fp16 / bf16 storage, dilation 1, stride 1 or 2.
+family). ``groups == 1`` (the ``grouped`` binaries: ``groups > 1``, not
+depthwise, every group's C tiles in the grid, ``C`` / ``K`` per group from
+the ``p_groups`` kernarg, weights repacked per group), fp16 / bf16 storage,
+dilation 1, stride 1 or 2.
 
 Algorithm: stride-phase direct dgrad
 ------------------------------------
@@ -128,11 +131,18 @@ def phase_taps(n_taps: int, pad: int, stride: int) -> List[List[Tuple[int, int]]
     return out
 
 
-def repack_weights_cyxk(W_kcyx, k_align: int = 1):
+def repack_weights_cyxk(W_kcyx, k_align: int = 1, groups: int = 1):
     """Plan-time repack of torch KCYX weights into this kernel's ``[C][KH][KW][K]``,
     ``K`` zero-padded to a multiple of ``k_align`` (the spec's
-    :attr:`DirectNchwDgradSpec.weight_k_align`)."""
-    W = W_kcyx.permute(1, 2, 3, 0)
+    :attr:`DirectNchwDgradSpec.weight_k_align`). Grouped (torch
+    ``[groups * kpg, cpg, KH, KW]``): ``[groups * cpg][KH][KW][kpg]``, each
+    group's ``kpg`` padded."""
+    if groups > 1:
+        kpg, cpg, kh, kw = W_kcyx.shape[0] // groups, *W_kcyx.shape[1:]
+        W = W_kcyx.reshape(groups, kpg, cpg, kh, kw).permute(0, 2, 3, 4, 1)
+        W = W.reshape(groups * cpg, kh, kw, kpg)
+    else:
+        W = W_kcyx.permute(1, 2, 3, 0)
     pad = -W.shape[3] % k_align
     if not pad:
         return W.contiguous()
@@ -179,6 +189,11 @@ class DirectNchwDgradSpec:
     # but every dY channel load is masked on its own and W is repacked with K
     # zero-padded to a multiple of 8 (weight_k_align).
     c_mask: bool = False
+    # Rows with groups > 1 (and only those; not depthwise): the C tiles of
+    # every group in the grid (group-major), C / K per group = p_total_c /
+    # p_total_k over the p_groups kernarg, dY / W / dX offset by the group
+    # (W repacked per group, repack_weights_cyxk with groups).
+    grouped: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -318,12 +333,12 @@ class DirectNchwDgradSpec:
     def grid(self) -> Tuple[int, int, int]:
         hp, wp = self.phase_grid()
         p = self.problem
-        n = (
-            ceil_div(wp, self.tile_j)
-            * ceil_div(hp, self.tile_i)
-            * p.N
-            * ceil_div(p.total_c, self.tile_c)
+        c_tiles = (
+            p.groups * ceil_div(p.cpg, self.tile_c)
+            if self.grouped
+            else ceil_div(p.total_c, self.tile_c)
         )
+        n = ceil_div(wp, self.tile_j) * ceil_div(hp, self.tile_i) * p.N * c_tiles
         return (n, 1, 1)
 
     def kernel_name(self) -> str:
@@ -342,6 +357,7 @@ class DirectNchwDgradSpec:
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
+            "gr" if self.grouped else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -349,7 +365,12 @@ class DirectNchwDgradSpec:
         p = self.problem
         if p.dtype not in _DTYPES:
             raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
-        if p.groups != 1:
+        if self.grouped:
+            if p.groups < 2:
+                raise ValueError("grouped binaries serve groups > 1 only")
+            if p.cpg < 2 or p.kpg < 2:
+                raise ValueError("grouped: depthwise (1 channel per group) not served")
+        elif p.groups != 1:
             raise ValueError("groups==1 only")
         if p.is_dilated:
             raise ValueError("dilation is not supported")
@@ -486,6 +507,7 @@ def build_direct_conv_nchw_dgrad(
     # c_mask runs the c_tail chunking with per-channel dY masks.
     CM = spec.c_mask
     CT = spec.c_tail or CM
+    GR = spec.grouped
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -495,6 +517,11 @@ def build_direct_conv_nchw_dgrad(
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
     C = params["p_total_c"]
     K = params["p_total_k"]
+    # Image strides span every group; C / K below are per group (grouped).
+    C_img, K_img = C, K
+    if GR:
+        C = b.div(C_img, params["p_groups"])
+        K = b.div(K_img, params["p_groups"])
 
     c0 = b.const_i32(0)
     c1 = b.const_i32(1)
@@ -506,9 +533,9 @@ def build_direct_conv_nchw_dgrad(
 
     # NKHW / NCHW strides from runtime extents.
     dy_k_stride = b.mul(p_Ho, p_Wo)
-    dy_n_stride = b.mul(K, dy_k_stride)
+    dy_n_stride = b.mul(K_img, dy_k_stride)
     dx_c_stride = b.mul(p_Hi, p_Wi)
-    dx_n_stride = b.mul(C, dx_c_stride)
+    dx_n_stride = b.mul(C_img, dx_c_stride)
     # Channel stride of the repacked weights: K, padded to weight_k_align.
     if CM:
         K_W = b.mul(
@@ -539,9 +566,17 @@ def build_direct_conv_nchw_dgrad(
     n_jt = b.div(b.add(wp, b.const_i32(TJ - 1)), b.const_i32(TJ))
     n_it = b.div(b.add(hp, b.const_i32(TI - 1)), b.const_i32(TI))
     n_ct = b.div(b.add(C, b.const_i32(TC - 1)), b.const_i32(TC))
+    if GR:
+        # Group-major C tiles: tile c_tile of group c_tile / (C tiles of one).
+        n_ctg = n_ct
+        n_ct = b.mul(n_ctg, params["p_groups"])
     wgid = b.block_id_x()
     c_tile = b.mod(wgid, n_ct)
     cell = b.div(wgid, n_ct)
+    if GR:
+        grp = b.div(c_tile, n_ctg)
+        c_tile = b.mod(c_tile, n_ctg)
+        g_c0 = b.mul(grp, C)  # the group's first dX channel
     n_ij = b.mul(n_jt, n_it)
     n_img = b.div(cell, n_ij)
     st = b.mod(cell, n_ij)
@@ -552,6 +587,9 @@ def build_direct_conv_nchw_dgrad(
     c_base = b.mul(c_tile, b.const_i32(TC))
 
     dy_img = b.mul(n_img, dy_n_stride)
+    if GR:
+        # The group's dY channel planes.
+        dy_img = b.add(dy_img, b.mul(b.mul(grp, K), dy_k_stride))
     row0 = b.add(i0, b.const_i32(DH_LO))  # first staged dY row
 
     # ---- dY staging metadata ----------------------------------------------
@@ -690,7 +728,8 @@ def build_direct_conv_nchw_dgrad(
             in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
             valid = b.land(valid, in_tile)
             lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
-        elems = b.add(b.mul(b.add(b.mul(c_out, b.const_i32(N_TAPS)), tap), K_W), k_in)
+        c_row = b.add(g_c0, c_out) if GR else c_out
+        elems = b.add(b.mul(b.add(b.mul(c_row, b.const_i32(N_TAPS)), tap), K_W), k_in)
         w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
 
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), dy_k_stride), c_eb)
@@ -883,7 +922,8 @@ def build_direct_conv_nchw_dgrad(
     for mt in range(MT_W):
         c_out = b.add(b.add(c_wave, b.const_i32(mt * AT)), lane_lo)
         c_ok = b.cmp_lt(c_out, C)
-        c_off = b.add(dx_img, b.mul(c_out, dx_c_stride))
+        c_row = b.add(g_c0, c_out) if GR else c_out
+        c_off = b.add(dx_img, b.mul(c_row, dx_c_stride))
         for ph in range(S):
             for row in range(ROWS_W):
                 h = b.add(

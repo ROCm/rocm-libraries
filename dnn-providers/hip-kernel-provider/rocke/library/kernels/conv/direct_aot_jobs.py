@@ -1704,10 +1704,62 @@ _NCHW_SMALL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
 }
 
 
+# Grouped convolution (groups > 1, not depthwise) of the native-NCHW families:
+# per caps row, whole knob dicts (``grouped`` binaries serve groups > 1 and
+# only those; the group count and the per-group channel counts are runtime).
+# The corpus' grouped layers are 3x3 "same" s1 / s2 with cpg == kpg in
+# {4, 8, 16, 32, 56, 64, 128, 256, 512}: narrow channel tiles (16) with
+# ``c_tail`` serve the channel counts off the chunk / tile (8, 16, 56), 32-wide
+# ones the multiples of 32, ``c_mask`` the 4-channel groups (stride 1 only),
+# each again with ``w_tail`` for the W / Wo tails the grouped rows have.
+_FWD_GR16 = dict(
+    atom="16x16x32",
+    tile_i=8,
+    tile_j=32,
+    tile_k=16,
+    ck=32,
+    waves_m=1,
+    waves_n=4,
+    stage_group=8,
+    lds_pad=16,  # conflict-free X reads (x_read_conflict_ways)
+    grouped=True,
+)
+_FWD_GR32 = dict(_FWD_GR16, tile_k=32)
+_FWD_GR16_S2 = dict(_FWD_GR16, tile_i=4, tile_j=16, col_split=True)
+_FWD_GR32_S2 = dict(_FWD_GR16_S2, tile_k=32)
+_DG_GR16 = dict(_DG_C16, stage_group=8, grouped=True)
+_DG_GR32 = dict(_DG_GR16, tile_c=32, waves_m=2, waves_n=2)
+_WG_GR16 = dict(_WG_TAPS3, tile_m=16, tile_c=16, grouped=True)
+_WG_GR32 = dict(_WG_TAPS3, grouped=True)
+
+
+def _with_w_tail(*knobs: dict) -> Tuple[dict, ...]:
+    return tuple(k for kn in knobs for k in (kn, dict(kn, w_tail=True)))
+
+
+_NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
+    DIRECT_NCHW_FWD: {
+        (3, 3, 1, 1, 1): _with_w_tail(dict(_FWD_GR16, c_tail=True), _FWD_GR32)
+        + (dict(_FWD_CM_K32, grouped=True),),
+        (3, 3, 1, 1, 2): _with_w_tail(dict(_FWD_GR16_S2, c_tail=True), _FWD_GR32_S2),
+    },
+    DIRECT_NCHW_DGRAD: {
+        (3, 3, 1, 1, 1): _with_w_tail(dict(_DG_GR16, c_tail=True), _DG_GR32)
+        + (dict(_DG_CM, tile_c=32, waves_m=1, waves_n=4, grouped=True),),
+        (3, 3, 1, 1, 2): _with_w_tail(dict(_DG_GR16, c_tail=True), _DG_GR32),
+    },
+    DIRECT_NCHW_WGRAD: {
+        (3, 3, 1, 1, 1): _with_w_tail(dict(_WG_GR16, c_tail=True), _WG_GR16, _WG_GR32)
+        + (dict(_WG_GR16, c_mask=True),),
+        (3, 3, 1, 1, 2): _with_w_tail(dict(_WG_GR16, c_tail=True), _WG_GR16, _WG_GR32),
+    },
+}
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
-    """The ``w_tail``, the ``c_tail`` then the small-channel knobs of a
-    native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
-    _NCHW_SMALL_KNOBS)."""
+    """The ``w_tail``, the ``c_tail``, the small-channel then the grouped
+    knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
+    _NCHW_SMALL_KNOBS, _NCHW_GROUPED_KNOBS)."""
     if caps is None or caps.cpg or caps.kpg:
         return
     key = (caps.KH, caps.KW, caps.PAD, caps.PAD_W, caps.stride)
@@ -1728,6 +1780,7 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
     for knobs in rows:
         yield dict(knobs, c_tail=True)
     yield from _NCHW_SMALL_KNOBS[variant].get(key, ())
+    yield from _NCHW_GROUPED_KNOBS[variant].get(key, ())
 
 
 # variant -> (direction, capability list). Forward rows only list "same"
@@ -3688,11 +3741,17 @@ def probe_problem(
             # A native-NCHW c_mask binary serves channel counts off every
             # multiple of 8 (even, so every wgrad epilogue takes it): 252.
             channels = 252
+        groups = 1
+        if knobs and knobs.get("grouped"):
+            # A native-NCHW grouped binary serves groups > 1: 4 groups of 64
+            # channels, 56 (c_tail: off every chunk / tile) or 4 (c_mask).
+            groups = 4
+            channels = 56 if knobs.get("c_tail") else 4 if knobs.get("c_mask") else 64
         return DirectConvProblem(
             N=1,
             H=64,
             W=_nchw_probe_width(variant, caps, bool(knobs and knobs.get("w_tail"))),
-            groups=1,
+            groups=groups,
             cpg=channels,
             kpg=channels,
             KH=caps.KH,

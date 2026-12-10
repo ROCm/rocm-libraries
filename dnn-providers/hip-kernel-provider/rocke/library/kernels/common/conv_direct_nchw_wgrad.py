@@ -18,7 +18,9 @@ NCHW wgrad spike, still a research spike). The filter, stride and padding
 are compiled in; the problem extents (``N``, ``C``, ``K``, ``H``, ``W``,
 ``Ho``, ``Wo``) are kernargs, so one binary serves every shape its knobs fit
 (:func:`is_valid_direct_nchw_wgrad_spec` on the real problem). ``groups ==
-1``, no dilation, fp16 / bf16, ``gfx950``.
+1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise, every group's k
+tiles in the grid, one trailing ``groups`` kernarg), no dilation, fp16 /
+bf16, ``gfx950``.
 
 Algorithm
 ---------
@@ -194,6 +196,11 @@ class DirectNchwWgradSpec:
     # Rows with C % 8 or K % 8 (and only those): as c_tail, every X channel
     # load masked on its own; C may be odd ("direct" epilogue: per-k pairing).
     c_mask: bool = False
+    # Rows with groups > 1 (and only those; not depthwise): every group's k
+    # tiles in the grid (group-major), the C / K kernargs stay the totals and
+    # a trailing ``groups`` kernarg gives the per-group counts; dY / X / dW
+    # offset by the group (dW is [groups * kpg][cpg][KH][KW]).
+    grouped: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -313,9 +320,26 @@ class DirectNchwWgradSpec:
         nh, nw = self.n_tiles_hw()
         return self.problem.N * nh * nw
 
+    @property
+    def c_k_per_group(self) -> Tuple[int, int]:
+        """``(C, K)`` one workgroup's channel tiles span: per group if
+        ``grouped``, else the totals."""
+        p = self.problem
+        if self.grouped:
+            return p.cpg, p.kpg
+        return p.total_c, p.total_k
+
     def grid(self, split: int) -> Tuple[int, int, int]:
         """The 3-D (c x y-group, k, split) tile grid; see :meth:`launch_grid`."""
         p = self.problem
+        if self.grouped:
+            # Group-major k tiles: (k tiles of one group) * groups.
+            cg, kg = self.c_k_per_group
+            return (
+                ceil_div(cg, self.tile_c) * self.y_groups,
+                ceil_div(kg, self.tile_m) * p.groups,
+                split,
+            )
         if self.c_tail or self.c_mask:
             return (
                 ceil_div(p.total_c, self.tile_c) * self.y_groups,
@@ -357,6 +381,7 @@ class DirectNchwWgradSpec:
             "wt" if self.w_tail else "",
             "ct" if self.c_tail else "",
             "cm" if self.c_mask else "",
+            "gr" if self.grouped else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
@@ -366,7 +391,12 @@ class DirectNchwWgradSpec:
             raise ValueError(
                 f"unsupported dtype {p.dtype!r}; expected one of {_DTYPES}"
             )
-        if p.groups != 1:
+        if self.grouped:
+            if p.groups < 2:
+                raise ValueError("grouped binaries serve groups > 1 only")
+            if p.cpg < 2 or p.kpg < 2:
+                raise ValueError("grouped: depthwise (1 channel per group) not served")
+        elif p.groups != 1:
             raise ValueError(f"groups must be 1 (got {p.groups})")
         if p.stride not in (1, 2):
             raise ValueError(f"stride must be 1 or 2 (got {p.stride})")
@@ -399,7 +429,8 @@ class DirectNchwWgradSpec:
         if tpw % kw and kw % tpw:
             # Keeps every tap offset a build-time constant past a per-wave base.
             raise ValueError("taps per wave must be a multiple or a divisor of KW")
-        k_rem, c_rem = p.total_k % self.tile_m, p.total_c % self.tile_c
+        cc, kk = self.c_k_per_group
+        k_rem, c_rem = kk % self.tile_m, cc % self.tile_c
         ct = self.c_tail or self.c_mask
         if self.tile_m % (self.waves_m * _ATOM) or (k_rem and not ct):
             raise ValueError("tile_m must divide K and be a multiple of waves_m*16")
@@ -409,25 +440,25 @@ class DirectNchwWgradSpec:
             n_t = p.KH * p.KW
             if self.c_tail:
                 raise ValueError("c_mask and c_tail are exclusive")
-            if not (p.total_c % _RUN or p.total_k % _RUN):
+            if not (cc % _RUN or kk % _RUN):
                 raise ValueError(
                     f"c_mask binaries serve C or K % {_RUN} != 0 only "
-                    f"(K {p.total_k}, C {p.total_c})"
+                    f"(K {kk}, C {cc})"
                 )
             if not self.atomic:
                 raise ValueError("c_mask needs the atomic epilogue")
-            if self.epilogue == "lds" and (p.total_c * n_t) % 2:
+            if self.epilogue == "lds" and (cc * n_t) % 2:
                 raise ValueError("c_mask: the lds epilogue needs C * KH * KW even")
-            if (p.total_k * p.total_c * n_t) % 2:
+            if (p.total_k * cc * n_t) % 2:
                 # The last packed atomic would reach past dW.
                 raise ValueError("c_mask: K * C * KH * KW must be even")
         if self.c_tail:
             if not (k_rem or c_rem):
                 raise ValueError(
                     "c_tail binaries serve K % tile_m or C % tile_c != 0 only "
-                    f"(K {p.total_k}, C {p.total_c})"
+                    f"(K {kk}, C {cc})"
                 )
-            if p.total_c % _RUN or p.total_k % _RUN:
+            if cc % _RUN or kk % _RUN:
                 # Whole staging groups per channel tail.
                 raise ValueError(f"c_tail: C and K must be multiples of {_RUN}")
             if self.epilogue != "lds":
@@ -437,7 +468,7 @@ class DirectNchwWgradSpec:
             raise ValueError("stage_group must be 4 or 8 and divide tile_c")
         if self.lds_pad < 0 or self.lds_pad % g:
             raise ValueError("lds_pad must be a non-negative multiple of stage_group")
-        if p.total_c % 2 and not self.c_mask:
+        if self.c_k_per_group[0] % 2 and not self.c_mask:
             raise ValueError("C must be even (packed 16-bit dW atomics)")
         if self.acc_vgprs > 256:
             raise ValueError(
@@ -576,7 +607,7 @@ def is_valid_direct_nchw_wgrad_spec(
 
 def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
     dt = "bf16" if spec.problem.dtype == "bf16" else "f16"
-    return (
+    sig = (
         SignatureBuilder()
         .ptr("dY", dt)
         .ptr("X", dt)
@@ -595,8 +626,11 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
         .scalar("nwt_shift", "i32")
         .scalar("nht_magic", "i32")
         .scalar("nht_shift", "i32")
-        .build()
     )
+    if spec.grouped:
+        # Grouped binaries only: C / K are the totals, this the group count.
+        sig = sig.scalar("groups", "i32")
+    return sig.build()
 
 
 def direct_nchw_wgrad_launch_values(
@@ -617,7 +651,7 @@ def direct_nchw_wgrad_launch_values(
     nht, nwt = spec.n_tiles_hw()
     nwt_m, nwt_s = calculate_magic_numbers(nwt)
     nht_m, nht_s = calculate_magic_numbers(nht)
-    return {
+    out = {
         "dY": int(dY_ptr),
         "X": int(X_ptr),
         "dW": int(dW_ptr),
@@ -637,6 +671,9 @@ def direct_nchw_wgrad_launch_values(
         "nht_magic": nht_m - (1 << 32) if nht_m >= 1 << 31 else nht_m,
         "nht_shift": nht_s,
     }
+    if spec.grouped:
+        out["groups"] = int(p.groups)
+    return out
 
 
 def build_direct_conv_nchw_wgrad(
@@ -672,6 +709,7 @@ def build_direct_conv_nchw_wgrad(
     # c_mask runs the c_tail grid and masks, plus per-channel X masks.
     CM = spec.c_mask
     CT = spec.c_tail or CM
+    GR = spec.grouped
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -693,6 +731,12 @@ def build_direct_conv_nchw_wgrad(
     nwt_m, nwt_s, nht_m, nht_s = (
         b.param(n, I32) for n in ("nwt_magic", "nwt_shift", "nht_magic", "nht_shift")
     )
+    # Image strides span every group; C / K below are per group (grouped).
+    C_img, K_img = C, K
+    if GR:
+        n_groups = b.param("groups", I32)
+        C = b.div(C_img, n_groups)
+        K = b.div(K_img, n_groups)
 
     def ci(v: int) -> Value:
         return b.const_i32(v)
@@ -709,6 +753,10 @@ def build_direct_conv_nchw_wgrad(
     else:
         GX = b.mul(b.div(C, ci(TC)), ci(spec.y_groups))
         GY = b.div(K, ci(TM))
+    if GR:
+        # Group-major k tiles: tile by of group by / (k tiles of one).
+        GYG = GY
+        GY = b.mul(GYG, n_groups)
     oob = ci(_OOB_BASE)
     dy_rsrc = b.buffer_rsrc(dY, dY_bytes)
     x_rsrc = b.buffer_rsrc(X, X_bytes)
@@ -754,6 +802,13 @@ def build_direct_conv_nchw_wgrad(
     else:
         c_tile = bx
         y0 = c0
+    if GR:
+        grp = b.div(by, GYG)
+        by = b.mod(by, GYG)
+        g_k0 = b.mul(grp, K)  # the group's first output channel
+        # The group's dY / X channel planes.
+        dy_g = b.mul(g_k0, HoWo)
+        x_g = b.mul(b.mul(grp, C), HW)
     m_base = b.mul(by, ci(TM))
     c_base = b.mul(c_tile, ci(TC))
 
@@ -891,7 +946,10 @@ def build_direct_conv_nchw_wgrad(
         n, ho0, wo0 = tile_origin(t)
         live = b.cmp_lt(t, t_hi)
         # dY
-        dy_img = b.add(b.mul(n, b.mul(K, HoWo)), b.add(b.mul(ho0, Wo), wo0))
+        dy_n = b.mul(n, b.mul(K_img, HoWo))
+        if GR:
+            dy_n = b.add(dy_n, dy_g)
+        dy_img = b.add(dy_n, b.add(b.mul(ho0, Wo), wo0))
         dys = []
         for ui, (src, row, v, _dst, in_tile) in enumerate(dy_units):
             ho = b.add(ho0, row)
@@ -908,7 +966,10 @@ def build_direct_conv_nchw_wgrad(
         h0 = b.add(b.sub(b.mul(ho0, ci(S)), ci(P)), y0)
         w0 = b.mul(wo0, ci(S))
         # Image, first window row and first body column (wave-uniform).
-        x_img = b.add(b.add(b.mul(n, b.mul(C, HW)), b.mul(h0, W)), w0)
+        x_n = b.mul(n, b.mul(C_img, HW))
+        if GR:
+            x_n = b.add(x_n, x_g)
+        x_img = b.add(b.add(x_n, b.mul(h0, W)), w0)
         xs = []
         for ui, (src, wr, kind, _elems, _dsts, width, in_tile) in enumerate(
             x_body + x_halo
@@ -1181,7 +1242,7 @@ def build_direct_conv_nchw_wgrad(
     if "no_epilogue" in _MUTATIONS:  # profiling only: drop the dW writes
         has_work = b.land(has_work, b.cmp_lt(split, c0))
     if not spec.atomic:
-        dw_rsrc = b.buffer_rsrc(dW, b.mul(b.mul(K, C), ci(EB * T)))
+        dw_rsrc = b.buffer_rsrc(dW, b.mul(b.mul(K_img, C), ci(EB * T)))
     if CT:
         ct_lim = b.mul(C, ci(T))  # KCYX elements of one k
 
@@ -1262,8 +1323,9 @@ def build_direct_conv_nchw_wgrad(
                         cg = b.add(
                             b.add(c_base, ci(ct * _ATOM)), b.mul(wcb, ci(CT_W * _ATOM))
                         )
+                        k_row = b.add(g_k0, k) if GR else k
                         idx = b.add(
-                            b.add(b.mul(k, b.mul(C, ci(T))), b.mul(cg, ci(T))),
+                            b.add(b.mul(k_row, b.mul(C, ci(T))), b.mul(cg, ci(T))),
                             b.mul(off, ci(2)),
                         )
                         ok = b.cmp_lt(d, ci(n_dw)) if n_dw % THREADS else None
@@ -1300,7 +1362,8 @@ def build_direct_conv_nchw_wgrad(
                         k = b.add(
                             b.add(m_wave, ci(mt * _ATOM + i)), b.mul(lane_g, ci(4))
                         )
-                        flat0 = b.add(b.mul(k, b.mul(C, ci(T))), ctap)
+                        k_row = b.add(g_k0, k) if GR else k
+                        flat0 = b.add(b.mul(k_row, b.mul(C, ci(T))), ctap)
                         vals = [
                             _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
                             for t in range(TPW)

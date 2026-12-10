@@ -119,6 +119,7 @@ def run_direct_nchw_wgrad(
         dY_t.float(),
         stride=p.stride,
         padding=p.PAD,
+        groups=p.groups,
     )
     dW_t = torch.zeros(p.total_k, p.cpg, p.KH, p.KW, dtype=td)
 
@@ -406,6 +407,111 @@ class TestDirectNchwWgradCMaskHost(unittest.TestCase):
                     self.assertEqual(len(irs), 1)
 
 
+def _gproblem(N, G, cpg, kpg, H, W, stride=1, dtype="fp16"):
+    return replace(_problem(N, cpg, kpg, H, W, stride=stride, dtype=dtype), groups=G)
+
+
+# The grouped (P3) knobs of the AOT grid: 16 x 16 channel tiles, taps over 3
+# waves.
+_GR = dict(
+    tile_m=16,
+    tile_c=16,
+    waves_m=1,
+    waves_c=1,
+    waves_t=3,
+    tile_h=8,
+    tile_w=16,
+    grouped=True,
+)
+
+
+class TestDirectNchwWgradGroupedHost(unittest.TestCase):
+    """``grouped``: the binaries for groups > 1 (not depthwise), and only
+    those; their kernargs end in ``groups`` (C / K stay the totals)."""
+
+    def test_validation_routes_by_groups(self):
+        def ok(p, **kw):
+            return is_valid_direct_nchw_wgrad_spec(DirectNchwWgradSpec(problem=p, **kw))
+
+        g = _gproblem(1, 4, 32, 32, 16, 16)
+        self.assertTrue(ok(g, **_GR)[0], ok(g, **_GR)[1])
+        self.assertIn("groups must be 1", ok(g, **dict(_GR, grouped=False))[1])
+        self.assertIn("groups > 1", ok(_problem(1, 32, 32, 16, 16), **_GR)[1])
+        self.assertIn("depthwise", ok(_gproblem(1, 32, 1, 1, 16, 16), **_GR)[1])
+        # Per-group channel tiles: 8 / 56 need c_tail, 4 c_mask, 16 / 32 none.
+        for c in (8, 56):
+            p = _gproblem(1, 4, c, c, 16, 16)
+            self.assertFalse(ok(p, **_GR)[0], c)
+            self.assertTrue(ok(p, **dict(_GR, c_tail=True))[0], c)
+        for c in (16, 32):
+            p = _gproblem(1, 4, c, c, 16, 16)
+            self.assertTrue(ok(p, **_GR)[0], c)
+            self.assertFalse(ok(p, **dict(_GR, c_tail=True))[0], c)
+        p = _gproblem(1, 8, 4, 4, 16, 16)
+        self.assertTrue(
+            ok(p, **dict(_GR, c_mask=True))[0], ok(p, **dict(_GR, c_mask=True))[1]
+        )
+        p = _gproblem(1, 4, 32, 32, 14, 14)
+        self.assertTrue(ok(p, **dict(_GR, w_tail=True))[0])
+
+    def test_grid_signature_and_launch_values(self):
+        p = _gproblem(2, 4, 32, 48, 16, 16)
+        spec = DirectNchwWgradSpec(problem=p, **_GR)
+        self.assertTrue(spec.kernel_name().endswith("_gr"))
+        # 2 C tiles x (3 K tiles x 4 groups) x split.
+        self.assertEqual(spec.grid(3), (2, 12, 3))
+        sig = direct_nchw_wgrad_signature(spec)
+        vals = direct_nchw_wgrad_launch_values(1, 2, 3, 4, 5, 6, spec)
+        self.assertEqual(list(vals), [a["name"] for a in sig])
+        self.assertEqual(sig[-1]["name"], "groups")
+        self.assertEqual([vals[n] for n in ("C", "K", "groups")], [128, 192, 4])
+        # The ungrouped binaries' kernargs are unchanged (no groups).
+        dense = DirectNchwWgradSpec(problem=_problem(2, 32, 48, 16, 16))
+        self.assertNotIn(
+            "groups", [a["name"] for a in direct_nchw_wgrad_signature(dense)]
+        )
+
+    def test_ir_identical_across_grouped_shapes(self):
+        cases = (
+            (
+                _GR,
+                (
+                    (2, 2, 32, 32, 16, 16),
+                    (1, 4, 64, 16, 32, 64),
+                    (3, 8, 16, 32, 17, 32),
+                ),
+            ),
+            (dict(_GR, c_tail=True), ((2, 2, 56, 56, 16, 16), (1, 4, 8, 8, 32, 64))),
+        )
+        for stride in (1, 2):
+            for kw, shapes in cases:
+                irs = {
+                    _lowered(
+                        DirectNchwWgradSpec(problem=_gproblem(*s, stride=stride), **kw)
+                    )
+                    for s in shapes
+                }
+                with self.subTest(stride=stride, knobs=kw):
+                    self.assertEqual(len(irs), 1)
+            dense = dict(_GR, grouped=False)
+            dense_ir = _lowered(
+                DirectNchwWgradSpec(
+                    problem=_problem(2, 64, 64, 16, 16, stride=stride), **dense
+                )
+            )
+            self.assertNotIn(
+                dense_ir,
+                {
+                    _lowered(
+                        DirectNchwWgradSpec(
+                            problem=_gproblem(2, 2, 32, 32, 16, 16, stride=stride),
+                            **_GR,
+                        )
+                    )
+                },
+            )
+
+
 @unittest.skipIf(bool(_GPU_SKIP), _GPU_SKIP or "gpu ok")
 class TestDirectNchwWgrad(unittest.TestCase):
     def _check(self, spec, split=1, poison=False):
@@ -636,6 +742,31 @@ class TestDirectNchwWgrad(unittest.TestCase):
         cases.append((_problem(2, 3, 64, 16, 16, dtype="bf16"), _CM_C))
         for p, kw in cases:
             self._check(DirectNchwWgradSpec(problem=p, **kw), 3)
+
+    def test_fp16_grouped(self):
+        """groups > 1 (``grouped``): per-group C / K 16 / 32 / 64, 8 / 56
+        (c_tail), 4 (c_mask), K != C, stride 2, W / Wo tails, the 32-wide
+        tiles, splits, bf16."""
+        cases = []
+        for stride in (1, 2):
+            for G, c, kw in (
+                (4, 16, {}),
+                (2, 32, {}),
+                (2, 64, dict(tile_m=32, tile_c=32)),
+                (4, 8, dict(c_tail=True)),
+                (3, 56, dict(c_tail=True)),
+            ):
+                cases.append((_gproblem(2, G, c, c, 16, 16, stride=stride), kw))
+        cases.append((_gproblem(2, 4, 32, 48, 16, 16), {}))
+        cases.append((_gproblem(2, 8, 4, 4, 16, 16), dict(c_mask=True)))
+        cases.append((_gproblem(1, 4, 32, 32, 14, 14), dict(w_tail=True)))
+        cases.append(
+            (_gproblem(1, 4, 56, 56, 28, 28, stride=2), dict(c_tail=True, w_tail=True))
+        )
+        cases.append((_gproblem(2, 4, 32, 32, 16, 16, dtype="bf16"), {}))
+        for p, kw in cases:
+            for split in (1, 3):
+                self._check(DirectNchwWgradSpec(problem=p, **dict(_GR, **kw)), split)
 
     def test_fp16_5x5(self):
         for stride in (1, 2):

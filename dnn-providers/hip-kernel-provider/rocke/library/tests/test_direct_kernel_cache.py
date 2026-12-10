@@ -1327,13 +1327,14 @@ def test_capabilities_outside_the_list_are_not_served(cache):
 def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
     plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
     # cpg = kpg = 16 has the fixed-channel MFMA entries and also the
-    # runtime-channel ones (one K-atom, one M-tile), and the single-kernel
-    # fused-weight generic dgrad.
+    # runtime-channel ones (one K-atom, one M-tile), the single-kernel
+    # fused-weight generic dgrad, and the native-NCHW grouped dgrad (P3).
     assert _variants(plans) == {
         "direct_grouped_dgrad",
         "direct_grouped_dgrad_mfma",
         "direct_dgrad_mfma_rtc",
         _FUSED,
+        "direct_nchw_dgrad",
     }
     for plan in plans:
         if plan.identity.algorithm not in (
@@ -2485,7 +2486,12 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
         n = sum(
             1
             for k in grid
-            if not (k.get("w_tail") or k.get("c_tail") or k.get("c_mask"))
+            if not (
+                k.get("w_tail")
+                or k.get("c_tail")
+                or k.get("c_mask")
+                or k.get("grouped")
+            )
         )
         same_3x3 = c.KH == c.KW == 3 and c.PAD == c.PAD_W == 1
         if variant == "direct_nchw_dgrad":
@@ -2630,7 +2636,8 @@ def test_native_nchw_w_tail_grid_probe_and_count():
     counts = {}
     for variant, direction, c in _nchw_rows():
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
-        tails = [k for k in grid if k.get("w_tail")]
+        # (The grouped knobs that also carry w_tail: the P3 test.)
+        tails = [k for k in grid if k.get("w_tail") and not k.get("grouped")]
         tail_only = variant == "direct_nchw_wgrad"
         if tail_only and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
             assert tails and len(tails) == len(grid), c
@@ -2647,7 +2654,11 @@ def test_native_nchw_w_tail_grid_probe_and_count():
             assert rule, (variant, c, probe.W, probe.Wo)
         _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
         built = [j for _, j in jobs if j.identity.algorithm == variant]
-        assert sum(1 for j in built if j.spec_kwargs.get("w_tail")) == len(tails)
+        assert sum(
+            1
+            for j in built
+            if j.spec_kwargs.get("w_tail") and not j.spec_kwargs.get("grouped")
+        ) == len(tails)
         for _, job in jobs:
             if job.spec_kwargs.get("w_tail"):
                 rebuilt = daj.direct_job_for_identity(job.identity)
@@ -2711,11 +2722,16 @@ def test_native_nchw_c_tail_grid_probe_and_count():
     counts, rows = {}, set()
     for variant, direction, c in _nchw_rows():
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
-        tails = [k for k in grid if k.get("c_tail")]
+        # (The grouped knobs that also carry c_tail: the P3 test.)
+        tails = [k for k in grid if k.get("c_tail") and not k.get("grouped")]
         assert len(tails) <= 4, (variant, c)
         assert not any(k.get("persist") or k.get("split_c", 1) > 1 for k in tails)
         _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
-        built = [j for _, j in jobs if j.spec_kwargs.get("c_tail")]
+        built = [
+            j
+            for _, j in jobs
+            if j.spec_kwargs.get("c_tail") and not j.spec_kwargs.get("grouped")
+        ]
         assert len(built) == len(tails), (variant, c)
         for job in built:
             probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
@@ -2835,7 +2851,8 @@ def test_native_nchw_small_channel_grid_probe_and_count():
         assert all(k in grid for k in small)
         if c in daj._NCHW_SMALL_CH_CAPS[variant]:
             assert grid == small, (variant, c)
-        cm = [k for k in grid if k.get("c_mask")]
+        # (The grouped knobs that also carry c_mask: the P3 test.)
+        cm = [k for k in grid if k.get("c_mask") and not k.get("grouped")]
         assert all(k in small for k in cm)
         _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
         built = [j for _, j in jobs if j.spec_kwargs in small]
@@ -2910,3 +2927,80 @@ def test_native_nchw_small_channel_selection(variant, knobs):
     if variant == "direct_nchw_fwd":
         spec, _ = direct_spec_for_problem(variant, problem, cm_knobs, _ARCH, 64)
         assert spec.weight_c_align == 8
+
+
+def test_native_nchw_grouped_grid_probe_and_count():
+    """The grouped (P3) knobs: a few per 3x3 "same" caps row (with the w_tail /
+    c_tail / c_mask twins the corpus' grouped rows need), built on a grouped
+    probe; no persist or split-C."""
+    from kernels.conv import direct_aot_jobs as daj
+    from kernels.conv.direct_variants import make_direct_spec
+
+    wave = ArchTarget.from_gfx(_ARCH).wave_size
+    counts, rows = {}, set()
+    for variant, direction, c in _nchw_rows():
+        if c.cpg or c.kpg:
+            continue  # the smallk rows (K baked)
+        key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        grouped = list(daj._NCHW_GROUPED_KNOBS[variant].get(key, ()))
+        grid = list(_knob_grid(variant, _ARCH, "fp16", c))
+        assert [k for k in grid if k.get("grouped")] == grouped, (variant, c)
+        _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
+        built = [j for _, j in jobs if j.spec_kwargs.get("grouped")]
+        assert len(built) == len(grouped), (variant, c)
+        for job in built:
+            probe = daj.probe_problem(c, "fp16", variant, job.spec_kwargs)
+            assert probe.groups > 1 and probe.cpg > 1
+            spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
+            assert not getattr(spec, "persist", 0)
+            assert getattr(spec, "split_c", 1) == 1
+            rebuilt = daj.direct_job_for_identity(job.identity)
+            assert rebuilt.spec_kwargs == job.spec_kwargs
+        if grouped:
+            rows.add((variant,) + key)
+        counts[variant] = counts.get(variant, 0) + len(grouped)
+    assert counts == {
+        "direct_nchw_fwd": 9,
+        "direct_nchw_dgrad": 9,
+        "direct_nchw_wgrad": 13,
+    }
+    assert rows == {
+        (v, 3, 3, 1, 1, s)
+        for v in ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_wgrad")
+        for s in (1, 2)
+    }
+
+
+@pytest.mark.parametrize("variant", list(_NCHW_VARIANTS))
+@pytest.mark.parametrize("stride", [1, 2])
+def test_native_nchw_grouped_selection(variant, stride):
+    """Dense and depthwise problems get no grouped binary; every grouped
+    channel count of the corpus (cpg = kpg) gets at least one, and only
+    grouped ones (the 4-channel groups at stride 1 and aligned W only)."""
+    from kernels.conv import direct_aot_jobs as daj
+
+    knobs = daj._NCHW_GROUPED_KNOBS[variant][(3, 3, 1, 1, stride)]
+    plain = [
+        k for k in _knob_grid(variant, _ARCH, "fp16", None) if not k.get("grouped")
+    ]
+
+    def served(problem, grid):
+        return [
+            k
+            for k in grid
+            if direct_spec_for_problem(variant, problem, k, _ARCH, 64)[0] is not None
+        ]
+
+    for problem in (
+        _problem(N=2, H=32, W=32, groups=1, cpg=64, kpg=64, stride=stride),
+        _problem(N=2, H=32, W=32, groups=64, cpg=1, kpg=1, stride=stride),
+    ):
+        assert not served(problem, knobs), problem
+    for cpg in (4, 8, 16, 32, 56, 64, 128, 256, 512):
+        for W in (32, 28, 14):
+            problem = _problem(N=2, H=W, W=W, groups=4, cpg=cpg, kpg=cpg, stride=stride)
+            got = served(problem, knobs)
+            # The 4-channel groups: stride 1, no W tail (as in the corpus).
+            want = cpg != 4 or (stride == 1 and W % 8 == 0)
+            assert bool(got) == want, (cpg, W, got)
+            assert not served(problem, plain), (cpg, W)
