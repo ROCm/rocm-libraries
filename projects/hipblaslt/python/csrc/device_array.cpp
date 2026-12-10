@@ -160,7 +160,7 @@ namespace
         case 13:
             return "float8_e5m2fnuz";
         default:
-            return "unsupported-type (DLPack code " + std::to_string(d.code) + ")";
+            return "an unsupported-type (DLPack code " + std::to_string(d.code) + ")";
         }
     }
 
@@ -309,7 +309,10 @@ void init_device_array(nb::module_& m)
             },
             nb::arg("out").noconvert(),
             nb::arg("host_dtype") = nb::none())
-        .def("free", &DeviceArray::free, "Release the device memory now.")
+        .def("free",
+             &DeviceArray::free,
+             nb::call_guard<nb::gil_scoped_release>(),
+             "Release the device memory now. Waits for a copy in flight on another thread.")
         .def_prop_ro("freed", &DeviceArray::freed)
         .def_prop_ro("ptr",
                      [](const DeviceArray& a) { return reinterpret_cast<uintptr_t>(a.raw()); })
@@ -326,7 +329,10 @@ void init_device_array(nb::module_& m)
             "__enter__",
             [](DeviceArray& self) -> DeviceArray& { return self; },
             nb::rv_policy::reference)
-        .def("__exit__", [](DeviceArray& self, nb::args) { self.free(); });
+        .def("__exit__", [](DeviceArray& self, nb::args) {
+            nb::gil_scoped_release release;
+            self.free();
+        });
 
     m.def(
         "_host_types",
