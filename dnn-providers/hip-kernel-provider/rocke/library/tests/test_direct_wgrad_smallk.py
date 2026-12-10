@@ -83,3 +83,29 @@ def test_fold_is_a_plain_partition_sum():
 
     assert direct_wgrad_fold_knobs("direct_wgrad_smallk", 3, 3, 0) == {"taps": 1}
     assert DwWgradFoldSpec(taps=1).kernel_name().endswith("t1")
+
+
+@pytest.mark.parametrize("arch", _RDNA4)
+def test_aot_grid_on_rdna(arch):
+    from kernels.conv import direct_aot_jobs as D
+
+    direction, caps_list = D.DIRECT_CAPABILITIES["direct_wgrad_smallk"]
+    assert direction == "wgrad"
+    assert [(c.KH, c.PAD, c.kpg) for c in caps_list] == [(3, 1, 3), (3, 1, 4)]
+    for caps in caps_list:
+        rows = D.WGRAD_SMALLK_RDNA_KNOBS[caps.kpg]
+        knobs = list(D._knob_grid("direct_wgrad_smallk", arch, "bf16", caps))
+        assert len(knobs) == len(rows) * len(D.WGRAD_SMALLK_BLOCKS)
+        probe = D.probe_problem(caps, "fp16", "direct_wgrad_smallk")
+        for k in knobs:
+            # Every row is valid for both dtypes (fp16 has the tighter budget).
+            spec = WgradSmallKSpec(problem=probe, **k)
+            assert is_valid_wgrad_smallk_spec(spec, arch) == (True, "ok"), k
+
+
+@pytest.mark.parametrize("arch", ["gfx950", "gfx1250", "gfx1151", "gfx11-generic"])
+def test_aot_grid_empty_elsewhere(arch):
+    from kernels.conv import direct_aot_jobs as D
+
+    _, caps_list = D.DIRECT_CAPABILITIES["direct_wgrad_smallk"]
+    assert not list(D._knob_grid("direct_wgrad_smallk", arch, "bf16", caps_list[0]))

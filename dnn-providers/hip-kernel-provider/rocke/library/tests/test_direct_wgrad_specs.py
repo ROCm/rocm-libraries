@@ -271,6 +271,105 @@ def test_dw_lds_wave32_fits_the_target_lds():
     assert not ok and "65536" in why
 
 
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201", "gfx12-generic"])
+def test_dw_lds_rdna_aot_grid_is_the_table(arch):
+    """The register-staged build carries exactly WGRAD_DW_RDNA_KNOBS, each
+    knob row valid at wave_size 32 for both dtypes; capability rows without a
+    table entry (3x3 "valid" padding) build nothing."""
+    from kernels.conv import direct_aot_jobs as D
+    from kernels.conv.direct_variants import make_direct_spec
+
+    _, caps_list = D.DIRECT_CAPABILITIES["direct_wgrad_dw"]
+    keys = set()
+    for caps in caps_list:
+        key = (caps.KH, caps.KW, caps.PAD, caps.pad_w, caps.stride)
+        knobs = list(D._knob_grid("direct_wgrad_dw", arch, "fp16", caps))
+        if key not in D.WGRAD_DW_RDNA_KNOBS:
+            assert not knobs, key
+            continue
+        keys.add(key)
+        want = {
+            (lw, pf, rps, tb, tr, tc)
+            for lws, pfs, rpss, tbs, (tr, tc) in D.WGRAD_DW_RDNA_KNOBS[key]
+            for lw in lws
+            for pf in pfs
+            for rps in rpss
+            for tb in tbs
+        }
+        got = [
+            (
+                k["lanes_w"],
+                k["prefetch"],
+                k["rows_per_seg"],
+                k["target_blocks"],
+                k.get("tap_rows", 0),
+                k.get("tap_cols", 0),
+            )
+            for k in knobs
+        ]
+        assert len(got) == len(set(got)) and set(got) == want, key
+        assert all(k["lanes_c"] == 8 for k in knobs)
+        # Windows exactly where the whole filter is over the accumulator budget.
+        assert all(bool(g[4]) == D.dw_wgrad_needs_split(caps) for g in got), key
+        for dtype in ("fp16", "bf16"):
+            probe = D.probe_problem(caps, dtype, "direct_wgrad_dw")
+            for k in knobs:
+                spec = make_direct_spec("direct_wgrad_dw", probe, k, wave_size=32)
+                assert spec.staged
+                ok, why = is_valid_dw_wgrad_lds_spec(spec, arch)
+                assert ok, (key, k, why)
+    assert keys == set(D.WGRAD_DW_RDNA_KNOBS)
+
+
+def test_rdna_wgrad_labels_rebuild():
+    """Every gfx12 RDNA direct wgrad job (the passes and their folds, the
+    1x31 fold included) is rebuilt from its label by --compile-all."""
+    from benchmarks.common import direct_kernel_sweep as dks
+    from benchmarks.common.kernel_cache import KernelIdentity
+    from kernels.conv.direct_aot_jobs import direct_job_for_identity
+    from rocke.core.arch import ArchTarget
+
+    jobs = [
+        j
+        for j in dks.enumerate_direct_jobs(
+            arch="gfx1201",
+            target=ArchTarget.from_gfx("gfx1201"),
+            directions=("wgrad",),
+            dtype="bf16",
+        )
+        if j.identity.algorithm
+        in ("direct_wgrad_dw", "direct_wgrad_smallk", "direct_wgrad_fold")
+    ]
+    assert {j.identity.algorithm for j in jobs} == {
+        "direct_wgrad_dw",
+        "direct_wgrad_smallk",
+        "direct_wgrad_fold",
+    }
+    for j in jobs:
+        label = j.identity.label()
+        rebuilt = direct_job_for_identity(KernelIdentity.from_label(label))
+        assert rebuilt.identity.label() == label
+
+
+@pytest.mark.parametrize("arch", ["gfx950", "gfx1250", "gfx11-generic"])
+def test_dw_lds_other_grids_unchanged(arch):
+    """Off gfx12 RDNA the knob grid is the LDS-DMA one and offers no window,
+    so the large-filter rows build nothing there."""
+    import itertools
+
+    from kernels.conv import direct_aot_jobs as D
+
+    _, caps_list = D.DIRECT_CAPABILITIES["direct_wgrad_dw"]
+    base = [
+        dict(lanes_c=8, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb)
+        for lw, pf, rps, tb in itertools.product(
+            D.WGRAD_DW_LANES_W, D.WGRAD_DW_PREFETCH, D.WGRAD_DW_RPS, D.WGRAD_DW_BLOCKS
+        )
+    ]
+    for caps in caps_list:
+        assert list(D._knob_grid("direct_wgrad_dw", arch, "bf16", caps)) == base
+
+
 @pytest.mark.parametrize("spec,valid", _LDS_DMA_SPECS)
 def test_unknown_target_is_rejected(spec, valid):
     ok, why = valid(spec, "gfx000")

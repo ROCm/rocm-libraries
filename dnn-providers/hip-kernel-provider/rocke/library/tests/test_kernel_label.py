@@ -79,6 +79,8 @@ _WAVE32_ONLY = {
     DIRECT_DW_FWD_WMMA: "gfx1250",
     DIRECT_FWD_GSTREAM_WMMA: "gfx1250",
     DIRECT_FWD_TAPOUTER_WMMA: "gfx1250",
+    # gfx12 RDNA only.
+    "direct_wgrad_smallk": "gfx1201",
 }
 
 

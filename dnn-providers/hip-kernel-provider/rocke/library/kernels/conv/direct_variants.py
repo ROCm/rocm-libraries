@@ -167,6 +167,8 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_FWD_SMALLK_WMMA,
     DIRECT_FWD_SMALLK_MFMA,
     DIRECT_FWD_WMMA,
+    # The conformer 1x31 depthwise wgrad (pad 0 x 15).
+    "direct_wgrad_dw",
 )
 # variant -> (transpose helper, reorganize helper)
 DIRECT_MFMA_HELPERS = {
@@ -234,6 +236,8 @@ DIRECT_WAVE_PARAMETRIC = frozenset(
         "direct_depthwise_tiled",
         "direct_depthwise_col",
         DIRECT_DEPTHWISE_TILED_DGRAD,
+        # wave32: register-staged LDS rings (DwWgradLdsSpec.staged).
+        "direct_wgrad_dw",
     }
 )
 
