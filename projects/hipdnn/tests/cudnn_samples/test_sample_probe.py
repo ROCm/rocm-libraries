@@ -43,6 +43,12 @@ def crashing_child() -> list:
     return [sys.executable, "-c", body]
 
 
+def asan_crashing_child() -> list:
+    """A crash under ASAN: Catch2 reports it, then ASAN's handler exits 1."""
+    output = FAILED_SUMMARY + "AddressSanitizer:DEADLYSIGNAL\n"
+    return child(output, 1)
+
+
 class CaseModeTest(unittest.TestCase):
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
@@ -93,12 +99,14 @@ class CaseModeTest(unittest.TestCase):
         self.assertEqual(sidecar["reason"], "never reaches the compatibility layer")
 
     def test_vacuous_case_that_crashes_fails(self):
-        code, sidecar = self.run_case(
-            {"tier": "VACUOUS", "reason": "r"}, crashing_child()
-        )
-        self.assertEqual(code, 1)
-        self.assertEqual(sidecar["outcome"], "crashed")
-        self.assertEqual(sidecar["verdict"], "unexpected")
+        for command in (crashing_child(), asan_crashing_child()):
+            with self.subTest(command=command[-1]):
+                code, sidecar = self.run_case(
+                    {"tier": "VACUOUS", "reason": "r"}, command
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(sidecar["outcome"], "crashed")
+                self.assertEqual(sidecar["verdict"], "unexpected")
 
     def test_run_is_not_a_legacy_tier(self):
         manifest = self.write_manifest({"tier": "RUN", "reason": "r"})

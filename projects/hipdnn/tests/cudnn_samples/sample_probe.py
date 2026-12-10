@@ -51,6 +51,10 @@ _CASE_COUNT_RE = re.compile(r"in (\d+) test case|test cases:\s+(\d+)", re.IGNORE
 _NO_MATCH_TEXT = "No test cases matched"
 # Windows surfaces crashes as a 0xC0000005-style exception code rather than a signal.
 _WINDOWS_EXCEPTION_MIN = 0xC0000000
+# With an ASAN runtime in the process (an ASAN-instrumented hipDNN), Catch2's fatal
+# signal handler re-raises into ASAN's, which reports the signal and exits 1 instead of
+# dying on it, so the exit status alone no longer shows the crash.
+_ASAN_DEADLY_SIGNAL = "AddressSanitizer:DEADLYSIGNAL"
 
 _LEGACY_TIERS = ("RUN_CLEAN", "VACUOUS", "XFAIL_RUN")
 _SKIP_EXIT = 77
@@ -103,8 +107,10 @@ def write_sidecar(path: Path, tu: str, **fields) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def crashed(returncode: int) -> bool:
+def crashed(returncode: int, output: str) -> bool:
     if returncode < 0:  # POSIX: killed by signal -N
+        return True
+    if returncode != 0 and _ASAN_DEADLY_SIGNAL in output:
         return True
     return os.name == "nt" and (returncode & 0xFFFFFFFF) >= _WINDOWS_EXCEPTION_MIN
 
@@ -113,7 +119,7 @@ def classify_run(returncode: int, output: str) -> RunResult:
     summary = parse_catch2(output)
     total, failures, skipped = summary or (0, 0, 0)
     reason = None
-    if crashed(returncode):
+    if crashed(returncode, output):
         outcome = "crashed"
     # A non-zero exit is accepted below only because Catch2's summary accounts for it: a
     # failed REQUIRE exits non-zero. Without a summary nothing accounts for it, and the
