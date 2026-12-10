@@ -207,7 +207,7 @@ additive bias to the scaled QK scores before the online softmax, on both the
 where `q_head` is the *query* head (GQA-correct), `q_local` is the query
 position within its sequence, and `k` is the absolute key position (Sk stride
 is 1).  Like ALiBi/QQ bias it is added after the softcap, so the score is
-`softcap(QK * scale) + bias`.  A stride of 0 broadcasts that dimension, so `[B,H,Sq,Sk]`,
+`softcap(scale * Q K^T) + bias`.  A stride of 0 broadcasts that dimension, so `[B,H,Sq,Sk]`,
 `[1,H,Sq,Sk]`, `[B,1,Sq,Sk]` and `[1,1,Sq,Sk]` layouts are all supported, and
 `sq_stride` may exceed `max_seqlen_k` for a padded row.  The bias load is
 predicated on the same row/causal mask as the score: masked lanes (padding rows,

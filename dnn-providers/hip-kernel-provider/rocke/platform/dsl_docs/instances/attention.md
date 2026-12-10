@@ -127,7 +127,7 @@ Current coverage (verified via `library/builders/gfx950/attention/prefill/parity
 
 Additive attention bias (`UnifiedAttentionProblem.use_additive_bias`): an fp32
 `[B, H, Sq, Sk]` bias added to the scores after softcap, like ALiBi/QQ bias
-(`softcap(QK * scale) + bias`), broadcastable over B and/or H via a
+(`softcap(scale * Q K^T) + bias`), broadcastable over B and/or H via a
 zero stride, indexed by the query head under GQA. Forward only, **gfx950 only**
 (tiled 2D and 3D split-KV, in both engines); other arches report it unsupported
 through `supports_native_unified_attention_tiled` / `_3d_tiled`. A gfx950
@@ -144,7 +144,9 @@ with every mask (the numeric lane runs none, top-left, bottom-right and the slid
 window; lookahead is covered by host tests only), ragged lengths, varlen (indexed
 by in-sequence position), sinks and LSE.
 Its bias-on body scales each score into the log2 domain right after the QK MFMA
-(`s * qk_scale + bias * log2e`) instead of folding the scale into the row max and
+(`s~ * kappa + bias * log2e`, where `s~` is the raw MFMA score and `kappa` is
+`qk_scale = scale * log2e`, the notation of `library/builders/gfx950/attention/ALGORITHM.md`
+section 0) instead of folding the scale into the row max and
 the exp2 FMA, which a per-key term would break; the bias-off IR is unchanged. Its
 semantics differ from the unified kernels' (knob reference above): the bias is
 added before the mask and raised to at least -2**97 (`-inf` and NaN pass through), and
@@ -446,7 +448,7 @@ Detailed flow:
  - add the additive bias if configured (gfx950).
 
  The biases are added after the softcap, so the score is
- `softcap(QK * scale) + bias`.
+ `softcap(scale * Q K^T) + bias`.
 
 6. Online softmax:
  - reduce row max across lanes/waves;
