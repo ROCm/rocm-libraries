@@ -7,6 +7,7 @@
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_problem.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_policy.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_executor.hpp"
@@ -15,24 +16,6 @@
 #include "ck_tile/ops/fmha/block/tdm_page_tracker.hpp"
 
 namespace ck_tile {
-
-// Declared in block_fmha_pipeline_problem.hpp.
-template <typename QDataType_,
-          typename KDataType_,
-          typename VDataType_,
-          typename SaccDataType_,
-          typename SMPLComputeDataType_,
-          typename BiasDataType_,
-          typename LSEDataType_,
-          typename PDataType_,
-          typename OaccDataType_,
-          typename ODataType_,
-          typename BlockFmhaShape_,
-          bool kIsGroupMode_,
-          typename AttentionVariant_,
-          typename FmhaMask_,
-          typename Traits_>
-struct BlockFmhaFwdPagedKVPipelineProblem;
 
 namespace detail {
 
@@ -173,6 +156,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                   "qr_tdm_sched does not implement attention bias");
     static_assert(!kHasLogitsSoftCap, "qr_tdm_sched does not implement logits soft cap");
     static_assert(!kHasDropout, "qr_tdm_sched does not support dropout");
+    static_assert(!(kIsPagedKV && kHasSink),
+                  "qr_tdm_sched has no tested attention sink path for paged KV");
     static_assert(!ProblemView::kIsQuantized,
                   "qr_tdm_sched does not implement quantized attention yet");
 

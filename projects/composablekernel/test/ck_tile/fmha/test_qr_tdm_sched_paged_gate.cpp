@@ -31,16 +31,12 @@ TEST(FmhaFwdPagedKVTdmSchedGate, MatchesExpectedForEachCase)
         {128, false, 256, false}, // page smaller than the tile
         {0, false, 128, false},   // no paging at all
         {64, false, 128, false},  // page smaller than the tile, does not divide
-        {192, false, 64, true},   // diverges from the hardcoded "% 128 == 0" check: true
-                                  // here, whereas {192, 128} above is false
+        {192, false, 64, true},   // kN0 = 64: 192 is accepted
         {256, true, 128, false},  // gappy group mode is declined
     };
 
     for(const auto& c : cases)
     {
-        // fmha_fwd_pagedkv_tdm_sched_applicable lives in the global namespace (fmha_fwd.hpp
-        // does not wrap its declarations in namespace ck_tile), same as every call site in
-        // the generated dispatch chain.
         EXPECT_EQ(fmha_fwd_pagedkv_tdm_sched_applicable(c.page_block_size, c.is_gappy, c.kN0),
                   c.expected)
             << "page_block_size=" << c.page_block_size << " is_gappy=" << c.is_gappy

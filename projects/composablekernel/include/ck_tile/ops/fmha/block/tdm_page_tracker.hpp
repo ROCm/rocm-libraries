@@ -8,10 +8,11 @@
 
 namespace ck_tile {
 
-// Pages K or V for the TDM pipelines. The interface follows PageBlockNavigator for a tensor
-// paged along dimension 0 (seqlen rows): windows hold page-local origins over a per-page view
-// (last_view for the last page), and to_global_window_origin() recovers the sequence row.
-// Two differences matter to a TDM pipeline:
+// Pages K or V along dimension 0 (seqlen rows) for the TDM pipelines. The caller keeps the page
+// index of each window: make_page_window() returns a window with a page-local origin over that
+// page's view (last_view for the last page), move_tile_window() returns the page the window
+// moved to, and to_global_window_origin() recovers the sequence row. The page math is that of
+// PageBlockNavigator; two differences matter to a TDM pipeline:
 // - A window past the last page stays on the last page with its origin past last_view, so a
 //   look-ahead TDM load there reads zero rows; PageBlockNavigator would give it a null page.
 // - The block table is read through the constant address space, i.e. with scalar loads. A

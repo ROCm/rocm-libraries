@@ -610,8 +610,8 @@ class KernelComponentFactoryBase:
         return pipelines
 
     @staticmethod
-    def get_pipeline_tile(pipeline, hdim, tile, mode) -> Optional[FmhaFwdTileSize]:
-        """Tile to instantiate `pipeline` with in `mode`, or None to skip it."""
+    def get_pipeline_tile(pipeline, hdim, tile) -> Optional[FmhaFwdTileSize]:
+        """Tile to instantiate `pipeline` with, or None to skip it."""
         return tile
 
 
@@ -692,9 +692,7 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
     # Geometries qr_pagedkv_tdm_sched is instantiated for, keyed by (hdim, hdim_v).
     # Field order: bm0, bn0, bk0, bn1, bk1, bk0blocklength, ...
     _QR_PAGEDKV_TDM_SCHED_TILES = {
-        (128, 128): (
-            FmhaFwdTileSize(128, 128, 32, 128, 32, 128, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 1),
-        ),
+        (128, 128): FmhaFwdTileSize(128, 128, 32, 128, 32, 128, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 1),
     }  # fmt: skip
 
     @staticmethod
@@ -713,13 +711,12 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
         )
 
     @classmethod
-    def get_pipeline_tile(cls, pipeline, hdim, tile, mode) -> Optional[FmhaFwdTileSize]:
+    def get_pipeline_tile(cls, pipeline, hdim, tile) -> Optional[FmhaFwdTileSize]:
         # qr_pagedkv_tdm_sched uses its own tile and only the geometries in the table;
         # the generic qr_pagedkv instances cover the rest.
         if pipeline.tag != "qr_pagedkv_tdm_sched":
             return tile
-        tiles = cls._QR_PAGEDKV_TDM_SCHED_TILES.get((hdim, tile.F_bn1))
-        return tiles[0] if tiles else None
+        return cls._QR_PAGEDKV_TDM_SCHED_TILES.get((hdim, tile.F_bn1))
 
     @staticmethod
     def get_hdim_tile_size_dict(dtype: str) -> Optional[dict]:
@@ -776,7 +773,7 @@ def get_fwd_blobs(
             tile = d[hdim_str]
             hdim = int(hdim_str)
             for pipeline in factory.get_pipelines(dtype, hdim, mask_impl):
-                kernel_tile = factory.get_pipeline_tile(pipeline, hdim, tile, mode)
+                kernel_tile = factory.get_pipeline_tile(pipeline, hdim, tile)
                 if kernel_tile is None:
                     continue
                 # if pipeline.F_pagedkv == "f":
