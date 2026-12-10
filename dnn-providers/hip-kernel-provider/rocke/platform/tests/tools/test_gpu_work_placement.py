@@ -81,6 +81,7 @@ FIXTURE_MARKED_TREES = (ROCKE / "platform/python/rocke/tests/helpers/tiling",)
 HOST_ONLY_IMPORTERS: Mapping[str, str] = {
     "platform/tests/test_rocke.py": "patches the runtime's HIP calls or fakes it",
     "platform/tests/runtime/test_cluster_launch.py": "patches the runtime's HIP calls",
+    "platform/tests/runtime/test_use_runtime.py": "launches into a recorder (use_runtime)",
     "library/tests/test_aot_launch_zeroing.py": "inspects Runtime's signature only",
 }
 

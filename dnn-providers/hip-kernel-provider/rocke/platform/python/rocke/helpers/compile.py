@@ -66,13 +66,16 @@ that exports every symbol:
 
 from __future__ import annotations
 
+import contextvars
 import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ..core.arch import (
     ArchTarget,
@@ -131,6 +134,29 @@ class KernelArtifact:
         return len(self.hsaco)
 
 
+# The compiler use_compiler routes compile_kernel to, in its scope.
+_compiler_override: contextvars.ContextVar[Callable[..., Any] | None] = (
+    contextvars.ContextVar("rocke_compiler_override", default=None)
+)
+
+
+@contextmanager
+def use_compiler(compiler: Callable[..., Any]) -> Iterator[None]:
+    """Context: each :func:`compile_kernel` call inside returns
+    ``compiler(kernel, **options)``, with the call's own keyword arguments,
+    instead of lowering and compiling. A dry run that records launches without a
+    GPU hands it a stand-in that returns a placeholder code object. While
+    ``compiler`` runs, ``compile_kernel`` compiles for real, so a compiler that
+    only watches (counts the kernels, say) can hand the call on to it. The
+    previous compiler is back on exit, also when the body raises; scopes nest,
+    and each thread or task sees only its own (a context variable)."""
+    token = _compiler_override.set(compiler)
+    try:
+        yield
+    finally:
+        _compiler_override.reset(token)
+
+
 def compile_kernel(
     kernel: KernelDef,
     *,
@@ -187,7 +213,24 @@ def compile_kernel(
     compiler does not accept raises
     :class:`~rocke.runtime.compiler_options.CompilerOptionNotAccepted` (a
     ``ValueError``) before anything is lowered or compiled.
+
+    Inside :func:`use_compiler` the call goes to that scope's compiler instead.
     """
+    compiler = _compiler_override.get()
+    if compiler is not None:
+        token = _compiler_override.set(None)
+        try:
+            return compiler(
+                kernel,
+                arch=arch,
+                isa=isa,
+                capture_ir_text=capture_ir_text,
+                optimize_ir=optimize_ir,
+                backend=backend,
+                spec=spec,
+            )
+        finally:
+            _compiler_override.reset(token)
     _lower_arch, isa = _resolve_compile_target(arch, isa)
     options = accepted_comgr_options(kernel)
 

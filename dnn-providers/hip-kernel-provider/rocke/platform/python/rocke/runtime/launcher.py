@@ -118,6 +118,7 @@ __all__ = [
     "launch_kernel",
     "make_kernel",
     "no_fence",
+    "observe_launcher_calls",
     "release_retained_for_stream",
     "retain_for_stream",
     "synchronize_and_release",
@@ -367,6 +368,29 @@ def use_runtime(runtime: Runtime) -> Iterator[None]:
         yield
     finally:
         _runtime_override.reset(token)
+
+
+# The observer observe_launcher_calls hands each KernelLauncher call to, in its scope.
+_launcher_call_observer: contextvars.ContextVar[
+    Callable[[Sequence[Mapping[str, Any]], Mapping[str, Any]], None] | None
+] = contextvars.ContextVar("rocke_launcher_call_observer", default=None)
+
+
+@contextmanager
+def observe_launcher_calls(
+    observer: Callable[[Sequence[Mapping[str, Any]], Mapping[str, Any]], None],
+) -> Iterator[None]:
+    """Context: each :class:`KernelLauncher` call inside passes ``observer`` the
+    launcher's ``signature`` and the ``values`` it launches with, after its checks
+    accept them and before it launches. A recorder that captures launches (under
+    :func:`use_runtime`) reads from it which argument each kernarg slot holds.
+    The previous observer is back on exit, also when the body raises; scopes
+    nest, and each thread or task sees only its own (a context variable)."""
+    token = _launcher_call_observer.set(observer)
+    try:
+        yield
+    finally:
+        _launcher_call_observer.reset(token)
 
 
 def retain_for_stream(stream: int, *objects: Any) -> None:
@@ -636,6 +660,9 @@ class KernelLauncher:
     ) -> LaunchSummary:
         rt = _runtime()
         args, block, cluster = self._checked_launch(values, config)
+        observer = _launcher_call_observer.get()
+        if observer is not None:
+            observer(self.signature, values)
         stream = resolve_stream(config.stream)
         fence = _resolved_fence(config.fence)
 
