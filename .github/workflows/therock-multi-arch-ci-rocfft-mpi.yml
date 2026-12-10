@@ -3,7 +3,7 @@
 
 # Multi-Arch CI rocFFT MPI for rocm-libraries
 #
-# Builds rocFFT with MPI (TheRock's rocfft-mpi build variant) and runs its
+# Builds rocFFT with MPI (TheRock's mpi build variant) and runs its
 # multi-process tests, the *multi_gpu* tests over 4 MPI ranks as math-ci's rocFFT
 # multigpu job runs them, on gfx94X 8-GPU runners. develop runs it weekly; pull
 # requests that change this workflow run it too. A family override sets the tier
@@ -38,9 +38,9 @@ concurrency:
 
 jobs:
   setup:
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@9a24b2d25f6b39a25aeac1f5c73bcc2587521e79 # TheRock rocfft-mpi draft
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@3dd6362bf3eb88d2a546c34b35fc02ec5dd98e0c # TheRock#10569
     with:
-      build_variant: "rocfft-mpi"
+      build_variant: "mpi"
       linux_amdgpu_families: "gfx94X"
       windows_amdgpu_families: "none"
       pr_labels: ""
@@ -51,7 +51,7 @@ jobs:
       build_native_linux: false
       build_native_windows: false
       repository: ROCm/TheRock
-      ref: 9a24b2d25f6b39a25aeac1f5c73bcc2587521e79 # TheRock rocfft-mpi draft
+      ref: 3dd6362bf3eb88d2a546c34b35fc02ec5dd98e0c # TheRock#10569
       # The SHAs, event name, and skip-CI config path let TheRock compute the
       # changed-file set. Without them it falls back to `git diff HEAD^` against a
       # depth-1 checkout, which fails.
@@ -82,7 +82,7 @@ jobs:
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@9a24b2d25f6b39a25aeac1f5c73bcc2587521e79 # TheRock rocfft-mpi draft
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@3dd6362bf3eb88d2a546c34b35fc02ec5dd98e0c # TheRock#10569
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
@@ -93,7 +93,7 @@ jobs:
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
       repository: ROCm/TheRock
-      ref: 9a24b2d25f6b39a25aeac1f5c73bcc2587521e79 # TheRock rocfft-mpi draft
+      ref: 3dd6362bf3eb88d2a546c34b35fc02ec5dd98e0c # TheRock#10569
     permissions:
       contents: read
       id-token: write
@@ -110,7 +110,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          ref: 9a24b2d25f6b39a25aeac1f5c73bcc2587521e79 # TheRock rocfft-mpi draft
+          ref: 3dd6362bf3eb88d2a546c34b35fc02ec5dd98e0c # TheRock#10569
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 
