@@ -833,7 +833,11 @@ class TestFwdNchwProtoGpu(unittest.TestCase):
 
     def _check(self, p, **kw):
         spec = _spec(p, **kw)
-        ok, rel = run_fwd_nchw_spec(GPU_ARCH, spec)
+        # run_fwd_nchw_spec reads Y straight from D; a split-C spec writes
+        # the fp32 [split_c, N, K, Ho, Wo] workspace there, which the split
+        # fold of run_fwd_nchw_np reduces into Y.
+        run = run_fwd_nchw_np if spec.split_c > 1 else run_fwd_nchw_spec
+        ok, rel = run(GPU_ARCH, spec)
         tag = f"{spec.kernel_name()} N{p.N}H{p.H}W{p.W}C{p.total_c}K{p.total_k}"
         print(f"  {'PASS' if ok else 'FAIL'} {tag} rel={rel:.2e}", flush=True)
         self.assertTrue(ok, f"{tag}: rel_err {rel:.3e}")
