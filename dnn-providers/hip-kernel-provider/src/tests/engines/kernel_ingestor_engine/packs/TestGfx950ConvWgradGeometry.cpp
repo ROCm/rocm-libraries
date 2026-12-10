@@ -77,7 +77,8 @@ TEST(TestGfx950ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
             const auto& entry = entries[i];
             const bool expected = row.served[i] == '1';
             const auto plan
-                = entry.isHelper() ? std::nullopt : wgrad::instancePlan(problem, *entry.instance);
+                = entry.isHelper() ? std::nullopt
+                                  : wgrad::instancePlan(problem, *entry.instance, true);
             EXPECT_EQ(plan.has_value(), expected)
                 << entry.text("direct_variant") << " " << entry.text("instance_id") << " on "
                 << describe(problem) << " " << row.dtype;
@@ -122,7 +123,7 @@ TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
         const auto& entry = catalog::catalog(row.dtype)[full.instance];
         SCOPED_TRACE(entry.text("direct_variant") + " " + entry.text("instance_id") + " on "
                      + describe(problem));
-        const auto plan = wgrad::instancePlan(problem, *entry.instance);
+        const auto plan = wgrad::instancePlan(problem, *entry.instance, true);
         ASSERT_TRUE(plan);
         EXPECT_EQ(wgrad::serializePlan(*plan), full.serialized);
     }
@@ -271,6 +272,16 @@ TEST(TestGfx950ConvWgradGeometry, PerChannelFoldHelpersSumFilterTapsTimesChannel
     gather.direct->filterH = 3;
     gather.direct->filterW = 5;
     EXPECT_EQ(wgrad::helperExtras(depthwise, gather).first, 3 * 5);
+}
+
+TEST(TestGfx950ConvWgradGeometry, The16BitAtomicOptOutAcceptsOnlyUnsetOrOne)
+{
+    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(""), std::optional<bool>(true));
+    EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed("1"), std::optional<bool>(false));
+    for(const auto* malformed : {"0", "true", "yes", "2", " 1"})
+    {
+        EXPECT_EQ(wgrad::parseAtomic16BitSplitKAllowed(malformed), std::nullopt) << malformed;
+    }
 }
 
 } // namespace
