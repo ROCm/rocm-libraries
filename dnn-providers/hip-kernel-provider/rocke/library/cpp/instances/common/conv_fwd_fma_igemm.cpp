@@ -418,6 +418,7 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
     const int load_b = tile_n * TILE_C / BLOCK_SIZE; /* weight values a thread loads per step */
     const int b_threads_per_row = TILE_C / load_b;
     const int b_row_shift = b_threads_per_row == 2 ? 1 : (b_threads_per_row == 4 ? 2 : 3);
+    const int inner_c = tile_n == 128 ? 2 : 1; /* Python INNER_CHANNELS[tile_n] */
     const bool cl = spec->channels_last;
     const int n_acc = MICRO_M * micro_n;
     const int n_load = LOAD_A + load_b;
@@ -770,38 +771,74 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
     };
 
     /* Python compute(buf, acc): acc[i * micro_n + j] += a[i] * b[j] over the
-     * step's channels. */
-    auto compute = [&](V buf, std::vector<V>& acc) {
-        for(int kk = 0; kk < TILE_C; ++kk)
+     * step's channels, in an inner loop of inner_c channels per iteration. */
+    std::vector<std::string> sub_names;
+    for(int n = 0; n < n_acc; ++n)
+        sub_names.push_back("sub" + std::to_string(n));
+    auto compute = [&](V buf, const std::vector<V>& acc) -> std::vector<V> {
+        V c_tile_c = ci(TILE_C);
+        V c_inner_c = ci(inner_c);
+        std::vector<rocke_iter_arg_t> iter_args((size_t)n_acc);
+        for(int n = 0; n < n_acc; ++n)
         {
-            V ckk = ci(kk);
-            V av[MICRO_M];
-            for(int i = 0; i < MICRO_M; ++i)
+            iter_args[(size_t)n].name = sub_names[(size_t)n].c_str();
+            iter_args[(size_t)n].init = acc[(size_t)n];
+        }
+        rocke_for_t inner = rocke_b_scf_for_iter(b,
+                                                 c0,
+                                                 c_tile_c,
+                                                 c_inner_c,
+                                                 iter_args.data(),
+                                                 n_acc,
+                                                 "kk",
+                                                 /*unroll=*/false,
+                                                 /*elide_trailing_barrier=*/false);
+        if(inner.op == NULL || inner.body == NULL || inner.num_iter_vars != n_acc)
+            return std::vector<V>((size_t)n_acc, (V)NULL);
+        rocke_b_region_enter(b, inner.body);
+        {
+            std::vector<V> sub(inner.iter_vars, inner.iter_vars + n_acc);
+            for(int u = 0; u < inner_c; ++u)
             {
-                V c_row = ci(i * ROW_STEP);
-                V row = rocke_b_add(b, tm, c_row);
-                const V indices[3] = {buf, ckk, row};
-                V loaded = rocke_b_smem_load_vN_f32(b, a_tile, indices, 3, 1);
-                av[i] = rocke_b_vec_extract(b, loaded, 0);
-            }
-            std::vector<V> bv((size_t)micro_n);
-            for(int j = 0; j < micro_n; ++j)
-            {
-                V c_col = ci(j * COL_STEP);
-                V col = rocke_b_add(b, tn, c_col);
-                const V indices[3] = {buf, ckk, col};
-                V loaded = rocke_b_smem_load_vN_f32(b, b_tile, indices, 3, 1);
-                bv[(size_t)j] = rocke_b_vec_extract(b, loaded, 0);
-            }
-            for(int i = 0; i < MICRO_M; ++i)
-            {
+                V chan = inner.iv;
+                if(u != 0)
+                {
+                    V c_u = ci(u);
+                    chan = rocke_b_add(b, inner.iv, c_u);
+                }
+                V av[MICRO_M];
+                for(int i = 0; i < MICRO_M; ++i)
+                {
+                    V c_row = ci(i * ROW_STEP);
+                    V row = rocke_b_add(b, tm, c_row);
+                    const V indices[3] = {buf, chan, row};
+                    V loaded = rocke_b_smem_load_vN_f32(b, a_tile, indices, 3, 1);
+                    av[i] = rocke_b_vec_extract(b, loaded, 0);
+                }
+                std::vector<V> bv((size_t)micro_n);
                 for(int j = 0; j < micro_n; ++j)
                 {
-                    const size_t n = (size_t)(i * micro_n + j);
-                    acc[n] = rocke_b_fma(b, av[i], bv[(size_t)j], acc[n]);
+                    V c_col = ci(j * COL_STEP);
+                    V col = rocke_b_add(b, tn, c_col);
+                    const V indices[3] = {buf, chan, col};
+                    V loaded = rocke_b_smem_load_vN_f32(b, b_tile, indices, 3, 1);
+                    bv[(size_t)j] = rocke_b_vec_extract(b, loaded, 0);
+                }
+                for(int i = 0; i < MICRO_M; ++i)
+                {
+                    for(int j = 0; j < micro_n; ++j)
+                    {
+                        const size_t n = (size_t)(i * micro_n + j);
+                        sub[n] = rocke_b_fma(b, av[i], bv[(size_t)j], sub[n]);
+                    }
                 }
             }
+            rocke_b_scf_yield(b, sub.data(), n_acc);
         }
+        rocke_b_region_leave(b);
+        if(inner.op->num_results != n_acc)
+            return std::vector<V>((size_t)n_acc, (V)NULL);
+        return std::vector<V>(inner.op->results, inner.op->results + n_acc);
     };
 
     /* ---- reduction loop, software pipelined over the two shared buffers ---- */
@@ -842,8 +879,8 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
             n_load,
             [&]() { return load(nxt); },
             [&]() { return std::vector<V>((size_t)n_load, zero); });
-        std::vector<V> step_acc(loop.iter_vars, loop.iter_vars + n_acc);
-        compute(buf, step_acc);
+        std::vector<V> carried(loop.iter_vars, loop.iter_vars + n_acc);
+        std::vector<V> step_acc = compute(buf, carried);
         rocke_if_t refill = rocke_b_scf_if(b, more);
         rocke_b_region_enter(b, refill.then_region);
         {
@@ -943,72 +980,56 @@ rocke_kernel_def_t* rocke_build_conv_fwd_fma_igemm(rocke_ir_builder_t* b,
         }
     }
 
-    std::vector<V> res;
+    /* With a residual the rows are finished one at a time: a row's residual
+     * values are held across the activation of that row only. */
+    if(spec->has_act && !spec->has_residual)
+        acc = activate(b, acc, p_act, p_act_p0, p_act_p1, p_act_p2, 0);
     V after = NULL;
     if(spec->has_residual)
-    {
-        for(int i = 0; i < MICRO_M; ++i)
-        {
-            std::vector<V> row_res = if_else_f32(
-                b,
-                m_ok[i],
-                micro_n,
-                [&]() {
-                    std::vector<V> row_vals((size_t)micro_n);
-                    for(int j = 0; j < micro_n; ++j)
-                    {
-                        std::vector<V> one = if_else_f32(
-                            b,
-                            k_ok[(size_t)j],
-                            1,
-                            [&]() {
-                                V bytes = rocke_b_mul(
-                                    b, out_off[(size_t)(i * micro_n + j)], elem_bytes64);
-                                V ptr = rocke_b_global_ptr_add(b, residual, bytes);
-                                V stored = rocke_b_global_load(b, ptr, c0, elem_t, elem_bytes);
-                                return std::vector<V>(1, rocke_b_cast_to_f32(b, stored));
-                            },
-                            [&]() { return std::vector<V>(1, zero); });
-                        row_vals[(size_t)j] = one[0];
-                    }
-                    return row_vals;
-                },
-                [&]() { return std::vector<V>((size_t)micro_n, zero); });
-            res.insert(res.end(), row_res.begin(), row_res.end());
-        }
         after = rocke_b_cmp_ne(b, p_residual_after_act, c0);
-        for(int n = 0; n < n_acc; ++n)
-        {
-            V sum = rocke_b_fadd(b, acc[(size_t)n], res[(size_t)n]);
-            acc[(size_t)n] = rocke_b_select(b, after, acc[(size_t)n], sum);
-        }
-    }
-
-    if(spec->has_act)
-        acc = activate(b, acc, p_act, p_act_p0, p_act_p1, p_act_p2, 0);
-
-    if(spec->has_residual)
-    {
-        for(int n = 0; n < n_acc; ++n)
-        {
-            V sum = rocke_b_fadd(b, acc[(size_t)n], res[(size_t)n]);
-            acc[(size_t)n] = rocke_b_select(b, after, sum, acc[(size_t)n]);
-        }
-    }
-
     for(int i = 0; i < MICRO_M; ++i)
     {
+        std::vector<V> row(acc.begin() + i * micro_n, acc.begin() + (i + 1) * micro_n);
         rocke_if_t row_guard = rocke_b_scf_if(b, m_ok[i]);
         rocke_b_region_enter(b, row_guard.then_region);
+        if(spec->has_residual)
+        {
+            std::vector<V> res;
+            for(int j = 0; j < micro_n; ++j)
+            {
+                std::vector<V> one = if_else_f32(
+                    b,
+                    k_ok[(size_t)j],
+                    1,
+                    [&]() {
+                        V bytes = rocke_b_mul(b, out_off[(size_t)(i * micro_n + j)], elem_bytes64);
+                        V ptr = rocke_b_global_ptr_add(b, residual, bytes);
+                        V stored = rocke_b_global_load(b, ptr, c0, elem_t, elem_bytes);
+                        return std::vector<V>(1, rocke_b_cast_to_f32(b, stored));
+                    },
+                    [&]() { return std::vector<V>(1, zero); });
+                res.push_back(one[0]);
+            }
+            for(int j = 0; j < micro_n; ++j)
+            {
+                V sum = rocke_b_fadd(b, row[(size_t)j], res[(size_t)j]);
+                row[(size_t)j] = rocke_b_select(b, after, row[(size_t)j], sum);
+            }
+            row = activate(b, row, p_act, p_act_p0, p_act_p1, p_act_p2, 0);
+            for(int j = 0; j < micro_n; ++j)
+            {
+                V sum = rocke_b_fadd(b, row[(size_t)j], res[(size_t)j]);
+                row[(size_t)j] = rocke_b_select(b, after, sum, row[(size_t)j]);
+            }
+        }
         for(int j = 0; j < micro_n; ++j)
         {
-            const size_t n = (size_t)(i * micro_n + j);
             rocke_if_t col_guard = rocke_b_scf_if(b, k_ok[(size_t)j]);
             rocke_b_region_enter(b, col_guard.then_region);
             {
-                V bytes = rocke_b_mul(b, out_off[n], elem_bytes64);
+                V bytes = rocke_b_mul(b, out_off[(size_t)(i * micro_n + j)], elem_bytes64);
                 V ptr = rocke_b_global_ptr_add(b, D, bytes);
-                V stored = rocke_b_cast_f32_to(b, acc[n], elem_t);
+                V stored = rocke_b_cast_f32_to(b, row[(size_t)j], elem_t);
                 rocke_b_global_store(b, ptr, c0, stored, elem_bytes);
             }
             rocke_b_region_leave(b);

@@ -18,9 +18,9 @@ and bf16 and does not read the arch; the accumulation is fp32.
 One block computes a ``TILE_M x tile_n`` output tile in ``TILE_C``-channel
 steps of ``r``. Its 256 threads each load ``LOAD_A`` input and ``LOAD_B``
 weight values per step into shared memory, then each thread accumulates an
-``8 x (tile_n / 16)`` register tile from it. The shared tiles are double
-buffered: the loads of step ``it + 1`` are issued before the multiply-adds of
-step ``it``.
+``8 x (tile_n / 16)`` register tile from it in an inner loop over the step's
+channels. The shared tiles are double buffered: the loads of step ``it + 1``
+are issued before the multiply-adds of step ``it``.
 
 Layouts: ``channels_last`` selects N[D]HWC input / output with K[Z]YXC
 weights; otherwise NC[D]HW input / output with KC[Z]YX weights. The depth
@@ -78,6 +78,7 @@ LOAD_A = TILE_M * TILE_C // BLOCK_SIZE  # input values a thread loads per step
 ROW_STEP = TILE_M // MICRO_M  # distance between a thread's output positions
 COL_STEP = 16  # distance between a thread's output channels (tile_n / micro_n)
 TILE_N_CHOICES = (32, 64, 128)  # output channels per block, one binary each
+INNER_CHANNELS = {32: 1, 64: 1, 128: 2}  # channels per inner-loop iteration
 LDS_PAD = 4  # extra row elements, so a tile row is not a power of two
 
 # ``p_act`` values.
@@ -317,6 +318,7 @@ def build_conv_fwd_fma_igemm(
     micro_n = tile_n // COL_STEP
     load_b = tile_n * TILE_C // BLOCK_SIZE  # weight values a thread loads per step
     b_threads_per_row = TILE_C // load_b
+    inner_c = INNER_CHANNELS[tile_n]
     cl = spec.channels_last
 
     b = IRBuilder(spec.kernel_name())
@@ -526,33 +528,45 @@ def build_conv_fwd_fma_igemm(
             b.smem_store_vN_f32(b_tile, [buf, b.add(b_col, ci(i)), b_row], v, 1)
 
     def compute(buf, acc: List) -> List:
-        """``acc[i * micro_n + j] += a[i] * b[j]`` over the step's channels."""
-        acc = list(acc)
-        for kk in range(TILE_C):
-            ckk = ci(kk)
-            av = [
-                b.vec_extract(
-                    b.smem_load_vN_f32(
-                        a_tile, buf, ckk, b.add(tm, ci(i * ROW_STEP)), n=1
-                    ),
-                    0,
-                )
-                for i in range(MICRO_M)
-            ]
-            bv = [
-                b.vec_extract(
-                    b.smem_load_vN_f32(
-                        b_tile, buf, ckk, b.add(tn, ci(j * COL_STEP)), n=1
-                    ),
-                    0,
-                )
-                for j in range(micro_n)
-            ]
-            for i in range(MICRO_M):
-                for j in range(micro_n):
-                    n = i * micro_n + j
-                    acc[n] = b.fma(av[i], bv[j], acc[n])
-        return acc
+        """``acc[i * micro_n + j] += a[i] * b[j]`` over the step's channels, in an
+        inner loop of ``inner_c`` channels per iteration."""
+        inner = b.scf_for_iter(
+            c0,
+            ci(TILE_C),
+            ci(inner_c),
+            [(f"sub{n}", v) for n, v in enumerate(acc)],
+            iv_name="kk",
+            elide_trailing_barrier=False,
+        )
+        with inner as (kk, sub):
+            sub = list(sub)
+            for u in range(inner_c):
+                chan = b.add(kk, ci(u)) if u else kk
+                av = [
+                    b.vec_extract(
+                        b.smem_load_vN_f32(
+                            a_tile, buf, chan, b.add(tm, ci(i * ROW_STEP)), n=1
+                        ),
+                        0,
+                    )
+                    for i in range(MICRO_M)
+                ]
+                bv = [
+                    b.vec_extract(
+                        b.smem_load_vN_f32(
+                            b_tile, buf, chan, b.add(tn, ci(j * COL_STEP)), n=1
+                        ),
+                        0,
+                    )
+                    for j in range(micro_n)
+                ]
+                sub = [
+                    b.fma(av[i], bv[j], sub[i * micro_n + j])
+                    for i in range(MICRO_M)
+                    for j in range(micro_n)
+                ]
+            b.scf_yield(*sub)
+        return list(inner.results)
 
     # ---- reduction loop, software pipelined over the two shared buffers ----
     n_acc = MICRO_M * micro_n
@@ -632,51 +646,39 @@ def build_conv_fwd_fma_igemm(
             )
             out_off.append([b.add(row, b.mul(i64(k), sp_out)) for k in ks])
 
-    if spec.has_residual:
-        res = []
-        for i in range(MICRO_M):
-            row_branch = b.scf_if_else(m_ok[i], result_types=[F32] * micro_n)
-            with row_branch as (row_then, row_else):
-                with row_then:
-                    row_vals = []
-                    for j in range(micro_n):
-                        branch = b.scf_if_else(k_ok[j], result_types=[F32])
-                        with branch as (then_ctx, else_ctx):
-                            with then_ctx:
-                                ptr = b.global_ptr_add(
-                                    residual, b.mul(out_off[i][j], elem_bytes64)
-                                )
-                                b.scf_yield(
-                                    b.cast_to_f32(
-                                        b.global_load(ptr, c0, elem_t, align=elem_bytes)
-                                    )
-                                )
-                            with else_ctx:
-                                b.scf_yield(zero)
-                        row_vals.append(branch.results[0])
-                    b.scf_yield(*row_vals)
-                with row_else:
-                    b.scf_yield(*([zero] * micro_n))
-            res.extend(row_branch.results)
-        after = b.cmp_ne(p_residual_after_act, c0)
-        acc = [b.select(after, v, b.fadd(v, r)) for v, r in zip(acc, res)]
-
-    if spec.has_act:
+    # With a residual the rows are finished one at a time: a row's residual
+    # values are held across the activation of that row only.
+    if spec.has_act and not spec.has_residual:
         acc = _activate(b, acc, p_act, p_act_p0, p_act_p1, p_act_p2)
-
-    if spec.has_residual:
-        acc = [b.select(after, b.fadd(v, r), v) for v, r in zip(acc, res)]
-
+    after = b.cmp_ne(p_residual_after_act, c0) if spec.has_residual else None
     for i in range(MICRO_M):
+        row = acc[i * micro_n : (i + 1) * micro_n]
         with b.scf_if(m_ok[i]):
+            if spec.has_residual:
+                res = []
+                for j in range(micro_n):
+                    branch = b.scf_if_else(k_ok[j], result_types=[F32])
+                    with branch as (then_ctx, else_ctx):
+                        with then_ctx:
+                            ptr = b.global_ptr_add(
+                                residual, b.mul(out_off[i][j], elem_bytes64)
+                            )
+                            b.scf_yield(
+                                b.cast_to_f32(
+                                    b.global_load(ptr, c0, elem_t, align=elem_bytes)
+                                )
+                            )
+                        with else_ctx:
+                            b.scf_yield(zero)
+                    res.append(branch.results[0])
+                row = [b.select(after, v, b.fadd(v, r)) for v, r in zip(row, res)]
+                row = _activate(b, row, p_act, p_act_p0, p_act_p1, p_act_p2)
+                row = [b.select(after, b.fadd(v, r), v) for v, r in zip(row, res)]
             for j in range(micro_n):
                 with b.scf_if(k_ok[j]):
                     ptr = b.global_ptr_add(D, b.mul(out_off[i][j], elem_bytes64))
                     b.global_store(
-                        ptr,
-                        c0,
-                        b.cast_f32_to(acc[i * micro_n + j], elem_t),
-                        align=elem_bytes,
+                        ptr, c0, b.cast_f32_to(row[j], elem_t), align=elem_bytes
                     )
     return b.kernel
 

@@ -1702,10 +1702,13 @@ A workgroup of 256 threads owns a tile of 128 flattened output positions
   before the multiply-adds of step `it` and stored into the other buffer after
   them, with one barrier per step;
 - each thread accumulates an `8 x (tile_n / 16)` register tile from the shared
-  tiles;
+  tiles in an inner loop over the step's channels (`INNER_CHANNELS` channels
+  per iteration: 1 for `tile_n` 32 and 64, 2 for 128);
 - the epilogue adds the bias, adds the residual before or after the
-  activation, casts and stores; rows and channels past the problem's extents
-  are not written;
+  activation, casts and stores; with `has_residual` it finishes one output
+  row at a time, so a row's residual values are held across that row's
+  activation only; rows and channels past the problem's extents are not
+  written;
 - element offsets are 64-bit, so a tensor may hold more than 2^31 elements.
 
 Runtime (kernargs): every input, filter and output extent, the stride, leading
