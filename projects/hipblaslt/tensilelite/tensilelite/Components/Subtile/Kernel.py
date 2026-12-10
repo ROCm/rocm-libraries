@@ -15,6 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
+from ...Common.Utilities import C0C1_BLOCK_ROWS, SWIZZLE_BLOCK_ROWS, isSubtileC0C1Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -474,6 +475,10 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
+    # fp6 pre-shuffling is the COL256_R128 (c0c1) layout rather than the 16-row
+    # interleave, so one K step of a pre-shuffled block spans 256 rows.
+    self.isC0C1 = isAB and isSubtileC0C1Tensor(kernel, _tc)
+    self.preShuffledRows = C0C1_BLOCK_ROWS if self.isC0C1 else SWIZZLE_BLOCK_ROWS
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -1380,8 +1385,8 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
-  dataInc = lambda ti: int(ti.depthUBytes) * (
-      int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
+  dataInc = lambda ti: int(ti.depthUGlobalBytes) * (
+      int(ti.preShuffledRows) if ti.isPreShuffled else 1)
   incs = [("A", int(numUnroll.get('A', 1)) * dataInc(tiA)),
           ("B", int(numUnroll.get('B', 1)) * dataInc(tiB))]
   if scaleTiA is not None:

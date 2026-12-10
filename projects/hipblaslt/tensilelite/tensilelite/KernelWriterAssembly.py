@@ -113,6 +113,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
+from .Common.Utilities import C0C1_BLOCK_K, C0C1_BLOCK_ROWS, isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
@@ -6222,6 +6223,9 @@ class KernelWriterAssembly(KernelWriter):
     useFixedSrd2 = useSubtile
     isPreShuffledAB = tc in ("A", "B") and kernel["ProblemType"].get("SwizzleTensor%s" % tc, False)
     isSwizzledSubtile = (isMxSwizzledScaleLayout or isPreShuffledAB) and useSubtile
+    # A c0c1 (COL256_R128) fp6 operand is K-contiguous within 256-row blocks, so
+    # the SRD starts at the workgroup's block and the GR offsets add the rest.
+    isC0C1 = tc in ("A", "B") and isSubtileC0C1Tensor(kernel, tc)
     if isMxSwizzledScaleLayout:
       useFixedSrd2 = True
       tcab = "A" if tc == "MXSA" else "B"
@@ -6230,7 +6234,10 @@ class KernelWriterAssembly(KernelWriter):
       swizzleSize1 = 256 # K direction
       swizzleBlockSize = swizzleSize0 * swizzleSize1 // mxBlock
     else:
-      if isSwizzledSubtile:
+      if isC0C1:
+        swizzleSize0 = C0C1_BLOCK_ROWS
+        swizzleSize1 = 32
+      elif isSwizzledSubtile:
         swizzleSize0 = 16 # M,N direction
         swizzleSize1 = 32 # K direction for MXFP4 (TODO: use bpe to support different dataTypes)
       else:
@@ -6262,7 +6269,15 @@ class KernelWriterAssembly(KernelWriter):
         #tP['ia'][1]
 
         # This is guaranteed to fit in 32-bit since the WG*MT is a number of elements in some unsigned direction:
-        if useFixedSrd2:
+        if isC0C1:
+          # A macro tile sits inside one 256-row block or covers whole ones, so
+          # floor(WG*MT/256) is its first block.
+          mt = roundUp(kernel[tP["mt"]] / swizzleSize0)
+          module.add(SMulI32(dst=sgpr(tileStart+0), src0=sgpr(tP["wg"]), src1=kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
+          module.add(SLShiftRightB32(dst=sgpr(tileStart+0), src=sgpr(tileStart+0), shiftHex=log2(swizzleSize0),
+                                     comment="first %u-row block of the tile"%swizzleSize0))
+          module.add(SMovB32(dst=sgpr(tileStart+1), src=0, comment="tileStart hi"))
+        elif useFixedSrd2:
           # UseSubtileImpl fixedSrd2 case (including swizzle and nonSwizzle): tile start uses roundup(MT/swizzleSize0)
           mt = roundUp(kernel[tP["mt"]] / swizzleSize0)
           module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), mt, comment="WorkGroup[01] * roundup(MT/%u)"%swizzleSize0))
@@ -7064,7 +7079,10 @@ class KernelWriterAssembly(KernelWriter):
       # not the per-wave swizzleK block.  They differ whenever swizzleK > one
       # operand -- 32 against 8 for gfx942 f16 -- so the classic path keeps
       # swizzleK, which is the granularity its own host layout pads to.
-      alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel) else tP["swizzleK"]
+      if isSubtileC0C1Tensor(kernel, tc):
+        alignK = C0C1_BLOCK_K
+      else:
+        alignK = tP["swizzleLayoutK"] if isSubtileSwizzledTensor(kernel) else tP["swizzleK"]
       module.addModuleAsFlatItems(self.setTo(strideName, "SizeL"))
       module.addModuleAsFlatItems(self.alignTo(strideName, strideName, alignK))
 
