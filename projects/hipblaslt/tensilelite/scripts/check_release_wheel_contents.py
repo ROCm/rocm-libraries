@@ -18,6 +18,7 @@ from pathlib import Path
 import sys
 import zipfile
 
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 
@@ -80,6 +81,44 @@ def _stamped_revision(archive: zipfile.ZipFile, names: set[str]):
     return True, ...
 
 
+def _identity_problems(archive, names, metadata, expected_version, expected_source_revision):
+    problems = []
+    if canonicalize_name(metadata.get("Name", "")) != "tensilelite":
+        problems.append(f"unexpected distribution name: {metadata['Name']}")
+    if Version(metadata.get("Version", "")) != Version(expected_version):
+        problems.append(f"unexpected version: {metadata['Version']}")
+    found, stamped = _stamped_revision(archive, names)
+    if not found:
+        problems.append(f"missing {_BUILD_INFO}")
+    elif stamped is ...:
+        problems.append(f"{_BUILD_INFO} does not define SOURCE_REVISION")
+    elif expected_source_revision is not None:
+        expected = None if expected_source_revision == "none" else expected_source_revision
+        if stamped != expected:
+            problems.append(
+                f"source revision must be {expected_source_revision}, got {stamped or 'none'}"
+            )
+    return problems
+
+
+def validate_identity(
+    wheel: Path, expected_version: str, expected_source_revision: str | None = None
+) -> list[str]:
+    """Check a supplied artifact's identity; package usability is tested by its producer."""
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            names = set(archive.namelist())
+            metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
+            if len(metadata_names) != 1:
+                return [f"expected exactly one METADATA file, got {metadata_names}"]
+            metadata = Parser().parsestr(archive.read(metadata_names[0]).decode())
+            return _identity_problems(
+                archive, names, metadata, expected_version, expected_source_revision
+            )
+    except (OSError, ValueError, SyntaxError, zipfile.BadZipFile) as exc:
+        return [str(exc)]
+
+
 def validate(
     wheel: Path,
     source_root: Path,
@@ -98,11 +137,12 @@ def validate(
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return [str(exc)]
     with archive:
+        problems.extend(
+            _identity_problems(archive, names, metadata, expected_version, expected_source_revision)
+        )
         expected_filename = f"tensilelite-{expected_version}-py3-none-any.whl"
         if wheel.name != expected_filename:
             problems.append(f"filename must be {expected_filename}, got {wheel.name}")
-        if Version(metadata["Version"]) != Version(expected_version):
-            problems.append(f"unexpected version: {metadata['Version']}")
         tags = wheel_metadata.get_all("Tag", [])
         if tags != ["py3-none-any"]:
             problems.append(f"WHEEL tags must be exactly py3-none-any, got {tags}")
@@ -112,19 +152,6 @@ def validate(
         bound_clients = sorted(name for name in names if name.endswith("client.json"))
         if bound_clients:
             problems.append("wheel must not contain client bindings: " + ", ".join(bound_clients))
-
-        found, stamped = _stamped_revision(archive, names)
-        if not found:
-            problems.append(f"missing {_BUILD_INFO}")
-        elif stamped is ...:
-            problems.append(f"{_BUILD_INFO} does not define SOURCE_REVISION")
-        elif expected_source_revision is not None:
-            expected = None if expected_source_revision == "none" else expected_source_revision
-            if stamped != expected:
-                problems.append(
-                    f"source revision must be {expected_source_revision}, "
-                    f"got {stamped or 'none'}"
-                )
 
         for module in ("_tensilelite_client_binding.py", "tensilelite_configure_client.py"):
             if module not in names:

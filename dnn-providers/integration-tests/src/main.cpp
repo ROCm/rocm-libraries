@@ -131,6 +131,13 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--reference-executor")
             .help("Reference executor for validation: 'cpu' (default) or 'gpu'. "
                   "Can also be set via HIPDNN_TEST_REFERENCE_EXECUTOR env var.");
+        parser.add_argument("--reference-compute")
+            .help("Precision the reference executors compute in for nodes whose compute type is "
+                  "a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): "
+                  "'float' (default; computed in float, the references being the oracle the "
+                  "engines are compared against) or 'graph' (the node's own compute type). "
+                  "Float, double, integer, boolean and unset compute types are never changed. "
+                  "Can also be set via HIPDNN_TEST_REFERENCE_COMPUTE env var.");
         parser.add_argument("--generate-support-matrix")
             .default_value(std::string("support_matrix.md"))
             .implicit_value(std::string("support_matrix.md"))
@@ -302,6 +309,19 @@ int main(int argc, char** argv) noexcept
             else
             {
                 std::cerr << "Error: --reference-executor must be 'cpu' or 'gpu'\n";
+                return 1;
+            }
+        }
+
+        // Parse --reference-compute (case-insensitive); invalid value -> exit 1.
+        std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy> refComputePolicy;
+        if(parser.is_used("--reference-compute"))
+        {
+            refComputePolicy = hipdnn_test_sdk::utilities::parseReferenceComputePolicy(
+                parser.get<std::string>("--reference-compute"));
+            if(!refComputePolicy.has_value())
+            {
+                std::cerr << "Error: --reference-compute must be 'float' or 'graph'\n";
                 return 1;
             }
         }
@@ -489,6 +509,7 @@ int main(int argc, char** argv) noexcept
         opts.skipGraphValidation = skipGraphValidation;
         opts.configPath = std::move(configPath);
         opts.referenceExecutorType = refExecType;
+        opts.referenceComputePolicy = refComputePolicy;
         opts.allowBundles = allowBundles;
         opts.goldenDataDir = std::move(goldenDataDir);
         opts.verificationMode = verificationMode;

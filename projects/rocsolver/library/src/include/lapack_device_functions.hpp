@@ -3170,7 +3170,7 @@ void local_gemm(rocblas_handle handle,
     // A = temp
     hipStream_t stream;
     rocblas_get_stream(handle, &stream);
-    rocblas_int blocks = (n - 1) / BS2 + 1;
+    rocblas_int blocks = ceildiv(n, BS2);
     ROCSOLVER_LAUNCH_KERNEL(copy_mat<T>, dim3(blocks, blocks, batch_count), dim3(BS2, BS2), 0,
                             stream, copymat_from_buffer, n, n, A, shiftA, lda, strideA, temp);
 }
@@ -3204,7 +3204,7 @@ void local_gemm(rocblas_handle handle,
     // work = real(A)
     hipStream_t stream;
     rocblas_get_stream(handle, &stream);
-    rocblas_int blocks = (n - 1) / BS2 + 1;
+    rocblas_int blocks = ceildiv(n, BS2);
     ROCSOLVER_LAUNCH_KERNEL((copy_mat<T, S, true>), dim3(blocks, blocks, batch_count), dim3(BS2, BS2),
                             0, stream, copymat_to_buffer, n, n, A, shiftA, lda, strideA, work);
 
@@ -3366,7 +3366,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(LACN2_BLOCKSIZE)
 
     if(tid == 0)
     {
-        for(I k = 1; k < std::min((I)LACN2_BLOCKSIZE / WarpSize, (n + WarpSize - 1) / WarpSize); k++)
+        for(I k = 1; k < std::min((I)LACN2_BLOCKSIZE / WarpSize, ceildiv(n, WarpSize)); k++)
             sum += sval[k];
         *norm = sum;
     }
@@ -3463,7 +3463,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(LACN2_BLOCKSIZE)
 
     if(tid == 0)
     {
-        for(I k = 1; k < std::min((I)LACN2_BLOCKSIZE / WarpSize, (n + WarpSize - 1) / WarpSize); k++)
+        for(I k = 1; k < std::min((I)LACN2_BLOCKSIZE / WarpSize, ceildiv(n, WarpSize)); k++)
         {
             sum += sval[k];
             repeated = repeated && sval_repeated[k];
@@ -3635,7 +3635,7 @@ ROCSOLVER_KERNEL void __launch_bounds__(LACN2_BLOCKSIZE) lacn2_jump5(const I n, 
 
     if(tid == 0)
     {
-        for(I k = 1; k < std::min((I)LACN2_BLOCKSIZE / WarpSize, (n + WarpSize - 1) / WarpSize); k++)
+        for(I k = 1; k < std::min((I)LACN2_BLOCKSIZE / WarpSize, ceildiv(n, WarpSize)); k++)
             sum += sval[k];
         sum = 2 * (sum / (3 * n));
         if(sum > *norm)
@@ -3664,7 +3664,7 @@ rocblas_status rocsolver_lacn2_template(rocblas_handle handle,
     if(*h_kase == 0)
     {
         // initialize x = (1/n, ..., 1/n)
-        rocblas_int blocks = (n - 1) / LACN2_BLOCKSIZE + 1;
+        rocblas_int blocks = ceildiv(n, LACN2_BLOCKSIZE);
 
         // Get device properties and cap grid size to maxGridSize[0]
         int device;

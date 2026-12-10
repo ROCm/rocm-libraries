@@ -1091,3 +1091,19 @@ class TestWorldFilter:
         content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
                              extra_gp={"WorldFilter": [2, 4]})
         assert "world-filter=2\nworld-filter=4\n" in content
+
+
+class TestA2AStagingKeep:
+    def test_a2a_gemm_emits_keep(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="A2AGemm")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"A2AStagingKeep": True})
+        assert "a2a-staging-keep=True\n" in content
+
+    def test_gemm_a2a_ignores_keep(self, tmp_path, monkeypatch):
+        ptDict = dict(_PLAIN_GEMM_PT_DICT, FusedA2A="GemmA2A")
+        pt = _make_problem_type(ptDict)
+        content = _write_ini(tmp_path, monkeypatch, pt, ptDict,
+                             extra_gp={"A2AStagingKeep": True})
+        assert "a2a-staging-keep" not in content
