@@ -1029,14 +1029,15 @@ inline bool directVariantUses(DirectVariant variant, std::string_view knob)
 }
 
 /// One direct or helper instance (the direct fields of ConvDgradAotSpec), and its
-/// binary's wave size.
+/// binary's wave size and its target's LDS capacity. Neither has a default: every
+/// construction states the target it was built for (parseAotInstance takes both from it).
 struct DirectInstance
 {
     DirectVariant variant;
     DirectCapabilities compiled;
-    DirectKnobs knobs{};
-    int64_t waveSize = GFX950.waveSize;
-    int64_t ldsCapacityBytes = GFX950.ldsCapacityBytes;
+    DirectKnobs knobs;
+    int64_t waveSize;
+    int64_t ldsCapacityBytes;
 };
 
 /// A knob's value, or rocKE's spec default where the instance left it at 0.
