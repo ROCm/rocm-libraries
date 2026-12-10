@@ -15,6 +15,9 @@ These tests pin:
     on, ahead of the cell's first MFMA;
   * that the scale reads of an odd kernel are not moved across the loop's
     back edge;
+  * that the fix-up wait state and the scale order check are applied to the
+    order that is emitted, after the passes that edit a region once it has
+    been scheduled;
   * that the "at least two partitions" requirement counts an odd dimension
     with the granularity the scheduler splits it at.
 """
@@ -48,6 +51,8 @@ _EVEN = [16, 16, 128, 1, 1, 8, 4, 2, 4]        # MT256x256 (even control)
 
 _ODD_KERNELS = {"5x4": _ODD_M5_2W, "4x5": _ODD_N5_2W, "3x3": _BOTH_ODD, "13x4": _ODD_M13, "3x5": _ODD_3X5_2W}
 
+_LOOP_REGIONS = ("MAINLOOP_C0", "MAINLOOP_C1", "NGLL_C0", "NLL_C0", "NGLL_C1", "NLL_C1")
+_FINAL = " (final order)"
 
 
 def _code(lines):
@@ -156,6 +161,41 @@ def test_entry_scale_prefetch_is_refused_for_group_read_scales(groupRead, expect
     assert LogicalScheduler._entry_scales_qualify(scheduler) is expected
 
 
+def test_scale_order_is_checked_on_the_emitted_order(odd_kernel):
+    """A half-disjoint region is edited after it was scheduled (waits and
+    barriers are dropped once the loop and its exits are complete).  Every
+    loop region is checked again after those passes, and what that check
+    walks is what the kernel contains."""
+    _name, src, seen = odd_kernel
+    lines = src.splitlines()
+    for region in _LOOP_REGIONS:
+        start = lines.index("/* %s start */" % region)
+        end = lines.index("/* %s end */" % region, start)
+        assert seen["scaleOrder"][region + _FINAL] == _code(lines[start + 1:end])
+    assert "TAILLOOP" + _FINAL in seen["scaleOrder"]
+
+
+def test_no_scale_fix_closer_than_two_instructions_to_its_mfma(odd_kernel):
+    """In the emitted loop regions an MFMA never reads a scale register whose
+    fix-up is fewer than two instruction slots ahead of it (s_nop K counts K+1)."""
+    import re
+    _name, src, _seen = odd_kernel
+    lines = src.splitlines()
+    for region in _LOOP_REGIONS:
+        start = lines.index("/* %s start */" % region)
+        end = lines.index("/* %s end */" % region, start)
+        since = {}
+        for line in _code(lines[start + 1:end]):
+            if line.startswith("v_mfma"):
+                operands = [op.strip() for op in line.split(" op_sel")[0].split(",")[-2:]]
+                assert all(since.get(op, 2) >= 2 for op in operands), (region, line)
+            nop = re.match(r"s_nop (\d+)", line)
+            slots = int(nop.group(1)) + 1 if nop else 1
+            since = {reg: n + slots for reg, n in since.items()}
+            if line.startswith("v_perm_b32"):
+                since[line.split()[1].rstrip(",")] = 0
+
+
 def test_even_kernel_is_scheduled_half_disjoint(gp_gfx950, gfx950_iim, assembler):
     """The even control: half-disjoint bodies, the half scheduler runs, the
     barrier rule is checked, and there is no scale order to check."""
@@ -242,6 +282,77 @@ def test_half_disjoint_cell_refuses_a_scale_fix_outside_the_pre_mfma_chain():
     assert not issubclass(OddScaleSchemeError, RuntimeError)
     with pytest.raises(OddScaleSchemeError, match="a scale fix-up outside the pre-MFMA chain"):
         _splitHalfDisjointCell(emitted, [list(range(len(emitted)))], [], [mfma])
+
+
+# ---------------------------------------------------------------------------
+# The final order (LogicalScheduler._holdScaleFixesInFinalOrder)
+# ---------------------------------------------------------------------------
+def _region(order):
+    from rocisa.code import Module
+    build = _instructions()
+    region = Module("MAINLOOP_C0")
+    for name in order.split():
+        region.add(build[name]())
+    container = Module("loop")
+    container.add(region)
+    return container, region
+
+
+def _final_order(container, isGfx1250=False):
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    scheduler = types.SimpleNamespace(
+        config=types.SimpleNamespace(scaleGroupReadTensors=("SA",)),
+        _emitter=types.SimpleNamespace(tileInfoMap={"SA": types.SimpleNamespace(scalePermSelVgpr=9)}),
+        _regionLabels={"MAINLOOP_C0"})
+    writer = types.SimpleNamespace(states=types.SimpleNamespace(
+        kernelName="some_kernel", archCaps={"HasWmmaArbStallBit": isGfx1250}))
+    LogicalScheduler._holdScaleFixesInFinalOrder(scheduler, writer, (container,))
+
+
+def _mnemonics(region):
+    return [str(inst).split()[0] for inst in region.flatitems()]
+
+
+def test_final_order_pads_a_fix_left_next_to_its_mfma_in_place():
+    """A pass that dropped the instructions between a fix-up and its MFMA
+    leaves them adjacent; the final pass restores the two slots in the region
+    object the kernel holds."""
+    container, region = _region("read3 read5 wait fix3 mfma3")
+    _final_order(container)
+    assert container.items()[0] is region
+    assert _mnemonics(region) == ["ds_read_b32", "ds_read_b32", "s_waitcnt", "v_perm_b32", "s_nop", "v_mfma_scale_f32_16x16x128_f8f6f4"]
+
+
+def test_final_order_leaves_a_region_that_keeps_the_distance():
+    container, region = _region("read3 read5 wait fix3 data data mfma3")
+    before = list(region.flatitems())
+    _final_order(container)
+    assert list(region.flatitems()) == before
+
+
+def test_final_order_does_not_pad_on_gfx1250():
+    container, region = _region("read3 read5 wait fix3 mfma3")
+    _final_order(container, isGfx1250=True)
+    assert "s_nop" not in _mnemonics(region)
+
+
+def test_final_order_refuses_a_region_whose_wait_no_longer_covers_a_scale_read():
+    """The order check runs on the final order too: a region left with a
+    wait that does not cover the fix-up's reads fails the kernel."""
+    import tensilelite.Components.Subtile.SubtileScaleEmit as SSE
+    container, _region_ = _region("read3 read5 wait1 fix3 data data mfma3")
+    with pytest.raises(SSE.OddScaleSchemeError,
+                       match=r"^some_kernel: MAINLOOP_C0 \(final order\): a scale fix-up comes before the read of v5"):
+        _final_order(container)
+
+
+def test_final_order_skips_a_kernel_without_group_read_scales():
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    container, region = _region("read3 read5 fix3 mfma3")     # would fail the order check
+    before = list(region.flatitems())
+    scheduler = types.SimpleNamespace(config=types.SimpleNamespace(scaleGroupReadTensors=()))
+    LogicalScheduler._holdScaleFixesInFinalOrder(scheduler, None, (container,))
+    assert list(region.flatitems()) == before
 
 
 # ---------------------------------------------------------------------------

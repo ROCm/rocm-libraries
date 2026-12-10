@@ -327,6 +327,14 @@ class MFMATileRange:
         return f"[{self.tileId_start}-{self.tileId_end - 1}]"
 
 
+def _padScaleFixesInPlace(module, selectorVgprs):
+    """insertScaleFixMfmaWait on module itself: holders of the module see the padded order."""
+    from .WaitAluInsertion import insertScaleFixMfmaWait
+    padded = insertScaleFixMfmaWait(module, selectorVgprs)
+    if padded is not module:
+        module.setItems(list(padded.items()))
+
+
 class HalfDisjointPlanRefused(RuntimeError):
     """A uniformPgrEpoch schedule has no half-disjoint load plan.
 
@@ -6055,8 +6063,7 @@ class LogicalScheduler:
             checkEntryScaleUses, checkScaleLoadsRetireBeforeEntryReads,
             lateScaleReadsPrecedeSecondHalf)
         from .WaitAluInsertion import (
-            insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu,
-            insertScaleFixMfmaWait)
+            insertLRSwapRawWaitAlu, setMatrixReuse, insertLRSwapWarWaitAlu)
         from rocisa.code import Module, Label
         from rocisa.container import sgpr
         from rocisa.instruction import SCmpEQU32, SCBranchSCC0, SCBranchSCC1, SMovB32
@@ -6426,10 +6433,45 @@ class LogicalScheduler:
             selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
             # gfx950: a fix-up is a VALU write and needs two instructions
             # before the MFMA that reads the register (gfx1250 waits otherwise)
+            # In place: MAINLOOP_C0 is kept (_mainloopC0Schedule) and edited again
+            # while C1 is emitted, so the body must stay the same object.
             if not isGfx1250:
-                module = insertScaleFixMfmaWait(module, selectors)
+                _padScaleFixesInPlace(module, selectors)
             checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, label))
         return module
+
+    def _holdScaleFixesInFinalOrder(self, writer, containers):
+        """Pad and check the scale fix-ups of every loop region once more, in its final order.
+
+        _emitLoop does both when a region is emitted, but a half-disjoint
+        region is edited after that: emitting MAINLOOP_C1 moves reads and VALU
+        in MAINLOOP_C0, and the passes over the finished loop and its exits
+        drop waits and barriers (dropRelaxedFencesThatRetireNothing,
+        _dropExitDominatedLgkmWaits, _dropRedundantExitSyncs).  A dropped
+        instruction can leave a fix-up closer to its MFMA than the two slots
+        a VALU write needs, and a dropped relaxed wait is one the order check
+        counted on, so both are redone on what is emitted.
+        """
+        from .InstructionPredicates import _isCodeModule
+        if not self.config.scaleGroupReadTensors:
+            return
+        scaleInfo = self._emitter.tileInfoMap
+        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+        isGfx1250 = writer.states.archCaps.get("HasWmmaArbStallBit", False)
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                if getattr(item, "name", None) in self._regionLabels:
+                    if not isGfx1250:
+                        _padScaleFixesInPlace(item, selectors)
+                    checkScaleFixOrder(item, selectors, "%s: %s (final order)" % (writer.states.kernelName, item.name))
+                else:
+                    walk(item)
+
+        for container in containers:
+            walk(container)
 
     def _followsLoopTail(self, label) -> bool:
         """The NGLL copies the exit from the loop's last body runs."""
@@ -8857,6 +8899,7 @@ class LogicalScheduler:
         self._dropExitDominatedLgkmWaits(module)
         self._dropRedundantExitSyncs(writer, kernel, module, firstExitItem)
         self._checkPreloopDeferredMt0(module, mainloop)
+        self._holdScaleFixesInFinalOrder(writer, (mainloop, module))
         from .ScheduleChecks import (
             checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
             checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
@@ -9073,6 +9116,7 @@ class LogicalScheduler:
         for inst in self._emitter.emit_mask_k_done():
             module.add(inst)
         self._dropExitDominatedLgkmWaits(module)
+        self._holdScaleFixesInFinalOrder(writer, (module,))
         return module
 
     # ── VGPR tile allocation ──────────────────────────────
