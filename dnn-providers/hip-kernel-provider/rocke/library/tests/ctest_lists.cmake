@@ -70,6 +70,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/test_conv_winograd_fwd_rt_cpu.py"
     "tests/library/tests/test_conv_winograd_gemm_wmma.py"
     "tests/library/tests/test_conv_winograd_gen_cpu.py"
+    "tests/library/tests/test_conv_winograd_rdna_cpu.py"
     "tests/library/tests/test_conv_winograd_select.py"
     "tests/library/tests/dispatch/test_conv_winograd_dispatch.py"
     "tests/library/tests/dispatch/test_conv_winograd_aot_dispatch.py"

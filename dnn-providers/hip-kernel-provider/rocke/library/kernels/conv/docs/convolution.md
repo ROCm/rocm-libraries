@@ -1748,7 +1748,7 @@ variant `direct_fwd_flex_mfma`). The C++ twin covers every knob; the
 byte-identity gate is `library/tests/parity/conv_direct_fwd_flex_mfma_emit.{c,py}`,
 the GPU numeric test `library/tests/test_direct_fwd_flex_mfma.py`.
 
-## Winograd Forward (gfx1250)
+## Winograd Forward (gfx1250, RDNA4)
 
 `library/kernels/common/conv_winograd_*.py` (C++ twins
 `instance_conv_winograd_{fwd,fwd_rt,gemm_wmma,gen,fused_1d_wmma}.h`). A stride-1,
@@ -1806,6 +1806,21 @@ bf16 I/O). Four implementations:
   `benchmark_conv_compare.py --run-from-cache` runs it beside the direct-conv
   and implicit-GEMM sweeps when the cache directory holds its binaries, and
   `--results` merges the three engines' rows.
+  On RDNA4 (gfx1200 / gfx1201 / gfx12-generic: no TDM, 64 KB of LDS) the
+  grid holds the transforms whose LDS region fits 64 KB, at the tiles
+  `WINO_RDNA_TILES` (F(4x4), F(2x4), F(4x6)); K3 is one of the implicit-GEMM
+  forward kernels listed in `WINO_RDNA_K3_GEOMETRIES` (fp16 operands, the
+  RDNA4 forward knobs), each named by its conv-cache label and rebuilt from
+  that label's own `aot_jobs` job, so it is the binary of the conv AOT grid.
+  The same cache also runs stride-1, ungrouped dgrad: `dX = fwd(dY, W')`,
+  with the `conv_dgrad_weight_flip` aux binary writing `W'` before every
+  forward pipeline (see "Stride-1 dgrad through the forward kernels" in
+  `library/kernels/common/README_conv_implicit_gemm_dgrad.md`); its rows are
+  labelled `dgrad-viafwd-winograd-...`. The fused 1-D kernel needs the
+  16x16x32 WMMA atom and the async global-to-LDS copy, so its spec refuses
+  RDNA targets (`FusedWino1DSpec.reason(arch)`, re-checked by the builder in
+  both engines). Neither path has dispatcher wiring: both are served from the
+  AOT caches through the benchmark tools.
 - **Generalized** (`conv_winograd_gen` + K3 with `taps`): any `F(m, r)` per
   axis (1-D `1 x r` / `r x 1`, 5x5), and segmented long filters: `S`
   segments of `F(m, m)` share one input transform and K3 sums
