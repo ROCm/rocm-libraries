@@ -124,7 +124,8 @@ working on that path; they are read at the relevant builder/instance and several
 are diagnostics that intentionally change emission. None affect the default build.
 The `HIPDNN_GFX9*` attention knobs are read by the Python library tree only: the
 C++ engine's selectors read no environment and always take each knob's unset
-default.
+default. Moving the Python knobs onto explicit tuning fields, so no environment
+variable steers a spec in either engine, is a tracked follow-up.
 
 | Family | Variables | Area |
 |---|---|---|
