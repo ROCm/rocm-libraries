@@ -608,25 +608,108 @@ def test_row_order_a_and_b_compute_correctly(handle):
 
 
 def test_matmul_runs_on_the_given_stream_and_waits_for_it(handle):
-    # A stream that's capturing refuses hipStreamSynchronize, so matmul() raises only if it both
-    # ran on that stream and synchronized it. Ignoring the stream, or not synchronizing, returns.
+    # A stream that's capturing refuses hipStreamSynchronize, so matmul() raises that error only
+    # if it both ran on that stream and synchronized it. Ignoring the stream, or not
+    # synchronizing, returns normally.
     import ctypes
 
     hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
-    stream = ctypes.c_void_p()
-    assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0  # non-blocking
     p = Problem(np.float32, 16, 16, 16)
     r = p.heuristic(handle)[0]
-    assert hip.hipStreamBeginCapture(stream, 2) == 0  # relaxed
+    n = r.workspace_size
+    ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
+    stream, graph = ctypes.c_void_p(), ctypes.c_void_p()
     try:
-        with pytest.raises(hipblaslt.HipblasLtError):
+        assert (
+            hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
+        )  # non-blocking
+        assert hip.hipStreamBeginCapture(stream, 2) == 0  # relaxed
+        with pytest.raises(hipblaslt.HipblasLtError, match="hipStreamSynchronize"):
             c.matmul(
                 handle, p.desc, 1.0, p.da, p.la, p.db, p.lb, 0.0, p.dc, p.lc,
-                p.dd, p.ld, r, None, stream.value,
+                p.dd, p.ld, r, ws, stream.value,
             )  # fmt: skip
     finally:
-        graph = ctypes.c_void_p()
-        hip.hipStreamEndCapture(stream, ctypes.byref(graph))
-        if graph.value:
-            hip.hipGraphDestroy(graph)
-        hip.hipStreamDestroy(stream)
+        if stream.value:
+            hip.hipStreamEndCapture(stream, ctypes.byref(graph))
+            if graph.value:
+                hip.hipGraphDestroy(graph)
+            hip.hipStreamDestroy(stream)
+        hip.hipGetLastError()
+
+
+def _batched(handle, m, n, k, batch, d_ld=None, d_stride=None, c_stride=None, beta=0.0):
+    """Run a float32 strided-batch GEMM with D's layout and C's stride chosen by the caller.
+    Returns D and the float64 reference, one matrix per batch, and the inputs."""
+    rng = np.random.default_rng(14)
+    t = c.DataType.R_32F
+    a = rng.uniform(-1, 1, (batch, m, k)).astype(np.float32)
+    b = rng.uniform(-1, 1, (batch, k, n)).astype(np.float32)
+    cm = rng.uniform(-1, 1, (m, n)).astype(np.float32)
+
+    def layout(rows, cols, ld, stride):
+        out = c.MatrixLayout(t, rows, cols, ld)
+        out.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, batch)
+        out.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, stride)
+        return out
+
+    d_ld = m if d_ld is None else d_ld
+    d_stride = m * n if d_stride is None else d_stride
+    la, lb = layout(m, k, m, m * k), layout(k, n, k, k * n)
+    lc = layout(m, n, m, m * n if c_stride is None else c_stride)
+    ld = layout(m, n, d_ld, d_stride)
+    da = hipblaslt.from_numpy(np.ascontiguousarray(a.transpose(0, 2, 1)))
+    db = hipblaslt.from_numpy(np.ascontiguousarray(b.transpose(0, 2, 1)))
+    cs = cm.T if c_stride == 0 else np.broadcast_to(cm.T, (batch, n, m))
+    dc = hipblaslt.from_numpy(np.ascontiguousarray(cs))
+    dd = c.DeviceArray.empty([d_stride * (batch - 1) + d_ld * (n - 1) + m], t)
+    desc = c.MatmulDesc(c.ComputeType.COMPUTE_32F, t)
+    pref = c.Preference()
+    pref.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+    r = c.heuristic(handle, desc, la, lb, lc, ld, pref)[0]
+    n_ws = r.workspace_size
+    ws = c.DeviceArray.empty([n_ws], c.DataType.R_8I) if n_ws else None
+    c.matmul(handle, desc, 1.0, da, la, db, lb, beta, dc, lc, dd, ld, r, ws)
+    flat = dd.to_numpy()
+    i, j = np.meshgrid(np.arange(m), np.arange(n), indexing="ij")
+    got = [flat[q * d_stride + i + j * d_ld] for q in range(batch)]
+    want = [a[q].astype(np.float64) @ b[q] + beta * cm for q in range(batch)]
+    return got, want, a, b
+
+
+def test_interleaved_d_batches_are_accepted_and_right(handle):
+    # Each batch takes its own 8 rows of a 16-row leading dimension: the stride (8) is less than
+    # a matrix, but the batches don't overlap.
+    got, want, a, b = _batched(handle, 8, 8, 16, 2, d_ld=16, d_stride=8)
+    for q in range(2):
+        _assert_within_bound(
+            got[q], np.abs(a[q]), np.abs(b[q]), want[q], np.float32, np.float32, 16
+        )
+
+
+def test_a_c_shared_by_every_batch_is_accepted_and_right(handle):
+    # C is only read, so one C can serve every batch (stride 0).
+    got, want, a, b = _batched(handle, 8, 8, 16, 2, c_stride=0, beta=1.0)
+    for q in range(2):
+        _assert_within_bound(
+            got[q], np.abs(a[q]), np.abs(b[q]), want[q], np.float32, np.float32, 17
+        )
+
+
+def test_an_ml_dtypes_scalar_alpha_is_a_number(handle):
+    p = Problem(np.float32, 16, 16, 16, seed=15)
+    r = p.heuristic(handle)[0]
+    p.check(p.run(handle, r, alpha=ml_dtypes.bfloat16(2)), alpha=2.0)
+
+
+def test_an_error_converting_alpha_comes_through_as_itself(handle):
+    # Only an overflow means "too large"; any other error converting the value is the caller's.
+    import fractions
+
+    class Broken(fractions.Fraction):
+        def __float__(self):
+            raise RuntimeError("no float for you")
+
+    p = Problem(np.float32, 8, 8, 8)
+    with pytest.raises(RuntimeError, match="no float for you"):
+        p.run(handle, p.heuristic(handle)[0], alpha=Broken(1, 2))
