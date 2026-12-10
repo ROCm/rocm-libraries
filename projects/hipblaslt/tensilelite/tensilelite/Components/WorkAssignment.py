@@ -289,6 +289,9 @@ class WorkAssignment(Component):
                 unaligned.append("PersistentTileID")
             if writer.isPrefetchAcrossPersistentEnabled(kernel):
                 unaligned.append("PersistentPrefetchState")
+            from .WorkGroupMappingAlgos import persistentClusterAIDRemap
+            if persistentClusterAIDRemap(kernel):
+                unaligned.append("ClusterAIDStart")
             if kernel["ReuseAcrossPersistent"]:
                 unaligned.append("RAPResidentBatch")
                 unaligned.append(writer.rapResidentTileSgpr(kernel))
@@ -842,6 +845,8 @@ class StaticGrid(WorkAssignment):
                                    comment="DP fold: peerX"))
                 module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup0"),
                                            comment="DP fold: cluster"))
+                from .WorkGroupMappingAlgos import loadClusterAIDStart
+                module.add(loadClusterAIDStart(kernel, "WorkGroup0"))
                 module.add(SLShiftLeftB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs * ck)), src=sgpr("WorkGroup0"),
                                           comment="DP fold: cluster * Cs*Ck"))
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),
