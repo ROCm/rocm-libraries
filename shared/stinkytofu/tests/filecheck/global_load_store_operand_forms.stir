@@ -24,6 +24,7 @@ st.func @saddr_form() {
 }
 
 #--- saddr off: 64-bit address in v[8:9]
+# CHECK-NOT: [StinkyIRVerifier]
 # CHECK-LABEL: @saddr_off_form
 # CHECK: v1 = "st.global_load_b32"(v[8:9], off)
 # CHECK: v[2:3] = "st.global_load_b64"(v[8:9], off)
