@@ -1246,6 +1246,7 @@ PENDING: tuple[PendingTest, ...] = (
         "under ROCKE_BUILD_PYBIND=ON, which CI's build Python lacks pybind11 to enable",
         _LIBRARY,
         "library/tests/test_gfx942_kda_chunkwise_cpp_bridge.py",
+        "library/tests/test_gfx950_kda_chunkwise_cpp_bridge.py",
         whole_file=True,
     ),
     *_waiting(

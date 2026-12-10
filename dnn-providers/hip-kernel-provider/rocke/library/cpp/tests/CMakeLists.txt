@@ -196,6 +196,23 @@ install(TARGETS rocke_gfx942_kda_chunkwise_safety
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_gfx942_kda_chunkwise_safety)
 
+# Host-only safety tests for the gfx950 chunkwise KDA & GDN C++ twin: overflow
+# rejections, oversized kernel-name handling, and no-throw extern "C" boundaries.
+add_executable(rocke_gfx950_kda_chunkwise_safety test_gfx950_kda_chunkwise_safety.cpp)
+target_link_libraries(rocke_gfx950_kda_chunkwise_safety PRIVATE rocke_library_core)
+if(UNIX)
+  target_link_libraries(rocke_gfx950_kda_chunkwise_safety PRIVATE m)
+endif()
+add_test(NAME rocke_gfx950_kda_chunkwise_safety COMMAND rocke_gfx950_kda_chunkwise_safety)
+set_tests_properties(rocke_gfx950_kda_chunkwise_safety PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_gfx950_kda_chunkwise_safety)
+set_target_properties(rocke_gfx950_kda_chunkwise_safety
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_gfx950_kda_chunkwise_safety
+        RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_gfx950_kda_chunkwise_safety)
+
 # YAML tier labels (ROCKE_ENGINE_test_categories_external.yaml lists every
 # test above) and the quick timeout. Both reach only tests add_test()'d in the
 # calling directory, so platform/tests' own calls do not cover them.

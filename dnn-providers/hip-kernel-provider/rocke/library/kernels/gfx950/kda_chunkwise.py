@@ -92,7 +92,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 from rocke.core.ir import BF16, F32, I8, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.activations import (
@@ -103,7 +103,11 @@ from rocke.helpers.activations import (
 )
 from rocke.helpers.atoms import MfmaAtom
 from rocke.helpers.reduction import butterfly_allreduce
-from rocke.helpers.spec import SignatureBuilder, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    kernel_name_join,
+    require_annotated_bool_fields,
+)
 
 _RAW_VALUE_SPLITS = (1, 2, 4, 8)
 
@@ -360,6 +364,9 @@ class KdaChunkPrepSpec:
     # GQA group size: value-heads per key-head. 1 = MHA (KDA). >1 gathers q/k
     # from key-head (head // kv_group); only valid with gate_kind="gdn".
     kv_group: int = 1
+
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
 
     @property
     def atom(self) -> MfmaAtom:
@@ -1867,6 +1874,9 @@ class KdaChunkFusedSpec:
     overlay_lds: bool = False
     name: str = "rocke_kda_chunk_fused"
 
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
+
     @property
     def prep(self) -> KdaChunkPrepSpec:
         """The per-chunk tile builder whose emission this kernel reuses."""
@@ -2656,6 +2666,9 @@ class KdaChunkScanSpec:
     token_major_io: bool = False
     name: str = "rocke_kda_chunk_scan"
 
+    def __post_init__(self) -> None:
+        require_annotated_bool_fields(self)
+
     @property
     def prep(self) -> KdaChunkPrepSpec:
         """The tile builder whose output this scan stages.
@@ -3050,6 +3063,178 @@ def kda_chunk_prep_signature(spec: KdaChunkPrepSpec):
     return sb.build()
 
 
+def _kda_tile_spec_to_dict(tile: KdaTileSpec) -> dict:
+    return {
+        "chunk": tile.chunk,
+        "block_size": tile.block_size,
+        "pad_dk": tile.pad_dk,
+        "pad_c": tile.pad_c,
+        "pad_cb": tile.pad_cb,
+        "tile_atom_m": tile.tile_atom_m,
+        "solve_block": tile.solve_block,
+        "scan_atom_m": tile.scan_atom_m,
+        "waves_per_eu": tile.waves_per_eu,
+    }
+
+
+def kda_chunk_prep_spec_to_dict(spec: KdaChunkPrepSpec) -> dict:
+    return {
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "dtype": spec.dtype,
+        "tile": _kda_tile_spec_to_dict(spec.tile),
+        "name": spec.name,
+        "raw_inputs": spec.raw_inputs,
+        "fuse_qk_l2norm": spec.fuse_qk_l2norm,
+        "fuse_gate": spec.fuse_gate,
+        "fuse_beta_sigmoid": spec.fuse_beta_sigmoid,
+        "has_dt_bias": spec.has_dt_bias,
+        "lower_bound": spec.lower_bound,
+        "gate_kind": spec.gate_kind,
+        "kv_group": spec.kv_group,
+    }
+
+
+def kda_chunk_fused_spec_to_dict(spec: KdaChunkFusedSpec) -> dict:
+    return {
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "dtype": spec.dtype,
+        "tile": _kda_tile_spec_to_dict(spec.tile),
+        "has_initial_state": spec.has_initial_state,
+        "store_final_state": spec.store_final_state,
+        "prefetch_inputs": spec.prefetch_inputs,
+        "overlay_lds": spec.overlay_lds,
+        "name": spec.name,
+    }
+
+
+def kda_chunk_scan_spec_to_dict(spec: KdaChunkScanSpec) -> dict:
+    return {
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "dtype": spec.dtype,
+        "tile": _kda_tile_spec_to_dict(spec.tile),
+        "has_initial_state": spec.has_initial_state,
+        "store_final_state": spec.store_final_state,
+        "min_occupancy": spec.min_occupancy,
+        "value_splits": spec.value_splits,
+        "token_major_io": spec.token_major_io,
+        "name": spec.name,
+    }
+
+
+def lower_kda_chunk_prep(
+    spec: KdaChunkPrepSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    from rocke.core.backend import import_engine, lower_family, name_of
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        k = build_kda_chunk_prep(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    def eng():
+        return import_engine("rocke_library_engine")
+
+    sd = kda_chunk_prep_spec_to_dict(spec)
+    return lower_family(
+        family="gfx950_kda_chunk_prep",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().gfx950_kda_chunk_prep_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().gfx950_kda_chunk_prep_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_kda_chunk_fused(
+    spec: KdaChunkFusedSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkFusedSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    from rocke.core.backend import import_engine, lower_family, name_of
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        k = build_kda_chunk_fused(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    def eng():
+        return import_engine("rocke_library_engine")
+
+    sd = kda_chunk_fused_spec_to_dict(spec)
+    return lower_family(
+        family="gfx950_kda_chunk_fused",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().gfx950_kda_chunk_fused_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().gfx950_kda_chunk_fused_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_kda_chunk_scan(
+    spec: KdaChunkScanSpec,
+    *,
+    arch: str = "gfx950",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkScanSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    from rocke.core.backend import import_engine, lower_family, name_of
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        k = build_kda_chunk_scan(spec, arch=arch)
+        ll = lower_kernel_to_llvm(k, arch=arch, backend="python")
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    def eng():
+        return import_engine("rocke_library_engine")
+
+    sd = kda_chunk_scan_spec_to_dict(spec)
+    return lower_family(
+        family="gfx950_kda_chunk_scan",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().gfx950_kda_chunk_scan_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().gfx950_kda_chunk_scan_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
 __all__ = [
     "EXP2_CLAMP",
     "KDA_CHUNK_SIZES",
@@ -3071,4 +3256,10 @@ __all__ = [
     "kda_chunk_prep_signature",
     "kda_chunk_scan_grid",
     "kda_chunk_scan_signature",
+    "kda_chunk_fused_spec_to_dict",
+    "kda_chunk_prep_spec_to_dict",
+    "kda_chunk_scan_spec_to_dict",
+    "lower_kda_chunk_fused",
+    "lower_kda_chunk_prep",
+    "lower_kda_chunk_scan",
 ]
