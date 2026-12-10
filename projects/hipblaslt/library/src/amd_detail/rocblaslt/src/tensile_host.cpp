@@ -5893,7 +5893,7 @@ namespace
 
                 rocblaslt_matmul_algo algo{};
                 rocblaslt::algo::setSolution(algo, solution->index);
-                algo.max_workspace_bytes = prob.workspaceSize;
+                rocblaslt::algo::setMaxWorkspaceBytes(algo, prob.workspaceSize);
 
                 // Inside the guard, not before it. isSolutionSupported resolves
                 // and predicate-checks the candidate, and a lazily materialised
@@ -6464,7 +6464,7 @@ namespace
         AdaptiveReselectionKey key{data->problem,
                                    rocblaslt::algo::buildIndex(*algo),
                                    queryHint,
-                                   algo->max_workspace_bytes,
+                                   rocblaslt::algo::maxWorkspaceBytes(*algo),
                                    data->mxScaleNeed};
 
         const AdaptiveReselection* choice = data->adaptiveReselections.find(key);
@@ -8260,7 +8260,7 @@ void _convertToHeuristicResultArray(
         auto solution = solutions[i];
         heuristicResultsArray[i].algo = rocblaslt_matmul_algo{};
         rocblaslt::algo::setSolution(heuristicResultsArray[i].algo, solution->index);
-        heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
+        rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsArray[i].algo, maxWorkSpaceBytes);
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
         heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
     }
@@ -9136,7 +9136,7 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
         }
         memset(&heuristicResults[i], 0, sizeof(rocblaslt_matmul_heuristic_result));
         rocblaslt::algo::setSolution(heuristicResults[i].algo, solution->index);
-        heuristicResults[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
+        rocblaslt::algo::setMaxWorkspaceBytes(heuristicResults[i].algo, maxWorkSpaceBytes);
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
             heuristicResults[i].workspaceSize = solution->requiredWorkspaceSize(prob, *hardware);
@@ -9323,7 +9323,7 @@ rocblaslt_status
         rocblaslt_matmul_heuristic_result result;
         memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
         rocblaslt::algo::setSolution(result.algo, solution->index);
-        result.algo.max_workspace_bytes = maxWorkSpaceBytes;
+        rocblaslt::algo::setMaxWorkspaceBytes(result.algo, maxWorkSpaceBytes);
         result.state                    = rocblaslt_status_success;
         result.workspaceSize            = 0;
         i++;
@@ -9427,7 +9427,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         // set this flag for SW predicate
         tensile_prob.setParams().setFallbackStatus(isCUFallback);
 
-        tensile_prob.setWorkspaceSize(algo->max_workspace_bytes);
+        tensile_prob.setWorkspaceSize(rocblaslt::algo::maxWorkspaceBytes(*algo));
         TensileLite::Task task(*hardware, tensile_prob, *solution);
         if(!(*solution->hardwarePredicate)(*hardware))
         {
@@ -9565,7 +9565,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         auto problemWs = solution->requiredWorkspaceSizeGroupedGemm(tensile_prob.gemms, *hardware);
         for(int i = 0; i < tensile_prob.gemms.size(); i++)
         {
-            tensile_prob.gemms[i].setWorkspaceSize(algo->max_workspace_bytes);
+            tensile_prob.gemms[i].setWorkspaceSize(rocblaslt::algo::maxWorkspaceBytes(*algo));
             tensile_prob.gemms[i].setWorkspaceSizeGroupedGemm(problemWs);
             tensile_prob.gemms[i].setGroupedGemmCount(tensile_prob.gemms.size());
             // setGroupedGemm(true) feeds the grouped-GEMM branch of

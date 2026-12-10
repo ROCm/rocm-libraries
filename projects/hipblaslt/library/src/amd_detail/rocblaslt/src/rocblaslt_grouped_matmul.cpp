@@ -844,7 +844,7 @@ rocblaslt_status
                 continue;
             auto& out                     = heuristicResultsArray[*returnAlgoCount];
             out                           = candidate;
-            out.algo.max_workspace_bytes  = pref->max_workspace_bytes;
+            rocblaslt::algo::setMaxWorkspaceBytes(out.algo, pref->max_workspace_bytes);
             out.workspaceSize             = ws + recBytes;
             out.state                     = rocblaslt_status_success;
             (*returnAlgoCount)++;

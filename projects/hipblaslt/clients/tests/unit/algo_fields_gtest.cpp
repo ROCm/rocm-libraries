@@ -4,7 +4,8 @@
 // Host-only tests for the rocblaslt_matmul_algo field accessors in
 // rocblaslt_algo_fields.hpp, reached by relative #include: the build index in
 // bytes 0-3, the SolutionUID in bytes 8-15 and its present bit (data[4] bit 1),
-// and how they coexist with the adaptive-SM tag (data[4] bit 0).
+// the workspace limit in bytes 16-23, and how they coexist with the adaptive-SM
+// tag (data[4] bit 0).
 
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocblaslt_adaptive_sm_count.hpp"
 #include "../../../library/src/amd_detail/rocblaslt/src/include/rocblaslt_algo_fields.hpp"
@@ -111,13 +112,41 @@ namespace
     TEST(HostUnitAlgoFields, smoke_SetSolutionKeepsOtherBytes)
     {
         rocblaslt_matmul_algo algo{};
-        algo.max_workspace_bytes = 12345;
-        algo.data[5]             = 0x11;
-        algo.data[6]             = 0x22;
-        algo.data[7]             = 0x33;
+        setMaxWorkspaceBytes(algo, 12345);
+        algo.data[5] = 0x11;
+        algo.data[6] = 0x22;
+        algo.data[7] = 0x33;
 
         setSolution(algo, 7, kUid);
-        EXPECT_EQ(algo.max_workspace_bytes, 12345u);
+        EXPECT_EQ(maxWorkspaceBytes(algo), 12345u);
+        EXPECT_EQ(algo.data[5], 0x11);
+        EXPECT_EQ(algo.data[6], 0x22);
+        EXPECT_EQ(algo.data[7], 0x33);
+    }
+
+    TEST(HostUnitAlgoFields, smoke_MaxWorkspaceBytesIsBytes16To23)
+    {
+        constexpr size_t kBytes = 0x0000000123456789ull;
+
+        rocblaslt_matmul_algo algo{};
+        setSolution(algo, 9, kUid);
+        algo.data[5] = 0x11;
+        algo.data[6] = 0x22;
+        algo.data[7] = 0x33;
+        const uint8_t flags = algo.data[c_flagsByte];
+
+        setMaxWorkspaceBytes(algo, kBytes);
+        EXPECT_EQ(maxWorkspaceBytes(algo), kBytes);
+
+        // Same field the public struct exposes.
+        hipblasLtMatmulAlgo_t pub;
+        std::memcpy(&pub, &algo, sizeof(pub));
+        EXPECT_EQ(pub.max_workspace_bytes, kBytes);
+
+        // The other fields do not change.
+        EXPECT_EQ(buildIndex(algo), 9);
+        EXPECT_EQ(uid(algo), kUid);
+        EXPECT_EQ(algo.data[c_flagsByte], flags);
         EXPECT_EQ(algo.data[5], 0x11);
         EXPECT_EQ(algo.data[6], 0x22);
         EXPECT_EQ(algo.data[7], 0x33);

@@ -95,4 +95,21 @@ namespace rocblaslt::algo
         setBuildIndex(algo, index);
         setUid(algo, solutionUid);
     }
+
+    /**
+     * The workspace limit, in bytes, that the algo was selected under, from
+     * bytes 16-23.
+     */
+    inline size_t maxWorkspaceBytes(const rocblaslt_matmul_algo& algo)
+    {
+        return algo.max_workspace_bytes;
+    }
+
+    /**
+     * Write bytes 16-23 only.
+     */
+    inline void setMaxWorkspaceBytes(rocblaslt_matmul_algo& algo, size_t bytes)
+    {
+        algo.max_workspace_bytes = bytes;
+    }
 } // namespace rocblaslt::algo

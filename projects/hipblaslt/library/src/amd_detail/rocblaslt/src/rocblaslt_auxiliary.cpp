@@ -170,7 +170,7 @@ inline void heuristicResult_copy(rocblaslt_matmul_heuristic_result* heuristicRes
     // Copy the whole algo, not only data[]: data[] is bytes 0-7, and bytes 8-15
     // hold the SolutionUID.
     heuristicResultsDest->algo                     = heuristicResultsSrc->algo;
-    heuristicResultsDest->algo.max_workspace_bytes = maxWorkSpaceBytes;
+    rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsDest->algo, maxWorkSpaceBytes);
     heuristicResultsDest->state                    = rocblaslt_status_success;
     heuristicResultsDest->workspaceSize            = required_workspace_size;
 }
@@ -685,7 +685,7 @@ namespace
         // What getSolutionsFromIndex returns for this index.
         *algo = rocblaslt_matmul_algo{};
         rocblaslt::algo::setSolution(*algo, index);
-        algo->max_workspace_bytes = max_workspace_bytes;
+        rocblaslt::algo::setMaxWorkspaceBytes(*algo, max_workspace_bytes);
 
         size_t required = 0;
         if(rocblaslt_status_success
@@ -3455,7 +3455,7 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* alphaf = (void*)alpha;
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
-            handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, algo->max_workspace_bytes);
+            handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);

@@ -502,7 +502,7 @@ rocblaslt_status
         // A rocRoller solution has no SolutionUID, so the algo records none.
         heuristicResultsArray[i].algo = rocblaslt_matmul_algo{};
         rocblaslt::algo::setSolution(heuristicResultsArray[i].algo, index);
-        heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
+        rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsArray[i].algo, maxWorkSpaceBytes);
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
         heuristicResultsArray[i].workspaceSize            = kernel->workspaceRequired(prob);
         i++;
@@ -547,7 +547,7 @@ void getRocRollerSolutionsFromIndex(
     memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
     // A rocRoller solution has no SolutionUID, so the algo records none.
     rocblaslt::algo::setSolution(result.algo, solutionIndex);
-    result.algo.max_workspace_bytes = maxWorkSpaceBytes;
+    rocblaslt::algo::setMaxWorkspaceBytes(result.algo, maxWorkSpaceBytes);
     result.state                    = rocblaslt_status_success;
     result.workspaceSize            = 0;
     heuristicResults.push_back(result);
