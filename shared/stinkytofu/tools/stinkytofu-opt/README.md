@@ -68,6 +68,7 @@ stinkytofu-opt [options] <ir_file> [--pass1] [--pass2] ...
 - `--tensor-load-ds-load-gap-cycles=<int>`: Extra cycles between an after-barrier and the before-side ds_loads on gap placement (`TensorLoadDsLoadGapCycles`). In individual-pass mode an absent flag leaves 64, and `0` disables the extra gap. Under `-O` the flag is not forwarded; an unset knob resolves to 64.
 - `--time-passes`: Report per-pass wall time on stderr (self / total / runs, slowest first)
 - `--vgpr-msb-unused-slots-dont-care`, `--no-vgpr-msb-unused-slots-dont-care`: whether the bank slots an instruction does not use are don't-care (`VgprMsbUnusedSlotsDontCare`). With it, `InsertVgprMsbPass` needs an `s_set_vgpr_msb` only when a slot the next instruction uses holds another bank, and rewrites its last setter instead when nothing since has read the slots that change. The scheduler's bank tiebreak and the register allocator's `msb[...]` prediction follow it. On by default, as the module option is, in both modes; `--no-vgpr-msb-unused-slots-dont-care` gives every instruction its whole word
+- `--no-tensor-op-vnop`: on gfx1250, turn `RequiresVNopAfterTensorOp` off in both modes: no `v_nop` after a tensor op, and the passes do not cost one (`trailingVNops`)
 - `--list-passes`: Display all available optimization passes
 - `--help`: Show usage information
 

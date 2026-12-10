@@ -38,6 +38,7 @@
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/ir/asm/StinkySignature.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 
 #define DEBUG_TYPE "InsertDelayAluPass"
 
@@ -218,6 +219,7 @@ class InsertDelayAluPassImpl : public Pass {
     int minWavesPerSimd_;
 
     const HWModel::DelayAlu* depth_ = nullptr;
+    const PassContext* passCtx_ = nullptr;
 
     // delay_alu only pays off when sibling waves exist to hide ALU latency.
     // Missing metadata => false (run the pass).
@@ -306,7 +308,8 @@ class InsertDelayAluPassImpl : public Pass {
                     ++it;
                     if (it.getNodePtr() == insertBefore) break;
                     auto* si = dyn_cast<StinkyInstruction>(it.getNodePtr());
-                    if (si && !isPseudoInst(si)) ++skip;
+                    // A tensor op's trailing v_nops are emitted later and count too.
+                    if (si && !isPseudoInst(si)) skip += 1 + trailingVNops(*si, *passCtx_);
                 }
                 if (skip < 6) {
                     prevData->hasInstId1 = true;
@@ -450,6 +453,9 @@ class InsertDelayAluPassImpl : public Pass {
             // (1 for most instructions, N+1 for s_nop).
             unsigned cycles = getNumWaitStates(*inst);
             state.advance(type, cycles, *depth_);
+            // The v_nops that issue right after a tensor op: one VALU each.
+            for (int i = trailingVNops(*inst, *passCtx_); i > 0; --i)
+                state.advance(VALU, 1, *depth_);
         }
 
         // Save exit state for successors.
@@ -474,6 +480,7 @@ class InsertDelayAluPassImpl : public Pass {
         if (shouldSkipForLowOccupancy(func, archId)) return PreservedAnalyses::all();
 
         depth_ = &passCtx.getHWModel().delayAlu;
+        passCtx_ = &passCtx;
 
         // Single RPO walk: each BB is visited once, after its forward
         // predecessors, so their exit states are ready to merge in. Delay state

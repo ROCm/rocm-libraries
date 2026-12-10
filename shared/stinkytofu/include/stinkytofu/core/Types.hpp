@@ -246,7 +246,8 @@ struct AsmCapsConfig {
     bool enableXnackReplay = false;
 
     /// rocisa archCaps `RequiresVNopAfterTensorOp`: a 32-bit v_nop must be the next
-    /// instruction after every tensor op (InsertTensorOpVNopPass, which also checks the arch).
+    /// instruction after every tensor op. The count per arch is HWModel::Tensor; the
+    /// passes read both through trailingVNops() (InsertTensorOpVNopPass.hpp).
     /// On by default: the standalone path keeps it, and TensileLite turns it off only for
     /// a performance comparison (DisableVNopAfterTensorOp).
     bool requiresVNopAfterTensorOp = true;

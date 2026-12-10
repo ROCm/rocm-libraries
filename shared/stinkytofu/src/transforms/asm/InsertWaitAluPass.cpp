@@ -1536,6 +1536,9 @@ Step stepInstruction(WaitcntBrackets& sb, const StinkyInstruction& inst,
         if (!isNoWait(step.wait, CT_VM_VSRC))
             sb.applyWaitcnt(CT_VM_VSRC, step.wait.get(CT_VM_VSRC));
     }
+    // A tensor op's trailing v_nops (trailingVNops) are emitted after this pass and are not
+    // counted here. A VALU the walk does not count can only make a later wait stricter, never
+    // looser, so no count emitted for an earlier producer relies on them.
     if (auto ev = classifyEvent(inst)) sb.onProducer(*ev, inst, keyer);
     return step;
 }

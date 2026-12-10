@@ -92,6 +92,10 @@ constexpr HWModel kGfx1250Model = {
             .transToNonCoreSide = 1,
             .maxSlotBudget = 18,
         },
+    .tensor =
+        {
+            .trailingVNops = 1,
+        },
     .hazards =
         {
             .rules = kCdna5HazardRules,
@@ -125,7 +129,13 @@ constexpr HWModel kGfx1250Model = {
 // numbers can diverge without touching gfx1250.
 // TODO(tuning): fill in gfx1250v0's real queue depths / latencies, and point
 // hazards at a gfx1250v0 rule table if its cycles or rule set diverge.
-constexpr HWModel kGfx1250v0Model = kGfx1250Model;
+constexpr HWModel gfx1250v0Model() {
+    HWModel m = kGfx1250Model;
+    // No v_nop after a tensor op on this stepping.
+    m.tensor.trailingVNops = 0;
+    return m;
+}
+constexpr HWModel kGfx1250v0Model = gfx1250v0Model();
 
 constexpr int kMinModeledWaves = 1;
 constexpr int kMaxModeledWaves = 4;

@@ -42,6 +42,7 @@
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -71,6 +72,12 @@ inline int popcount16(uint16_t v) {
 inline bool isSlotFiller(const StinkyInstruction& inst) {
     return isVectorALU(inst) || isTranscendental(inst) || isMatrixInstruction(inst) ||
            inst.getUnifiedOpcode() == GFX::v_nop;
+}
+
+// Slots `inst` fills: one for a VALU-pipe op, plus the v_nops that issue right after a
+// tensor op (trailingVNops; InsertTensorOpVNopPass emits them after this pass).
+inline int slotFills(const StinkyInstruction& inst, const PassContext& passCtx) {
+    return (isSlotFiller(inst) ? 1 : 0) + trailingVNops(inst, passCtx);
 }
 
 inline bool isCoexecutableVALU(const StinkyInstruction& inst) {
@@ -377,6 +384,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
         auto arch = passCtx.getGemmTileConfig().arch;
         archId_ = getGfxArchID(arch[0], arch[1], arch[2]);
         hw_ = &passCtx.getHWModel();
+        passCtx_ = &passCtx;
         PASS_DEBUG(std::cerr << "[InsertCoexecHazard] run arch=gfx" << arch[0] << arch[1] << arch[2]
                              << "\n");
     }
@@ -452,7 +460,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
             // separated by this WMMA, so stop here.
             if (ctx.kind == ProducerKind::WMMA && isXDLWMMA(inst)) return best;
 
-            if (isSlotFiller(inst)) ++existing;
+            existing += slotFills(inst, *passCtx_);
             if (existing > hw_->coexec.maxSlotBudget) return best;
         }
 
@@ -530,6 +538,7 @@ class InsertCoexecHazardPass : public StinkyInstPass {
 
     GfxArchID archId_ = GfxArchID{};
     const HWModel* hw_ = nullptr;
+    const PassContext* passCtx_ = nullptr;
     bool checkInPlaceAccumulation_;
 };
 

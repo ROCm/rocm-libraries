@@ -1,0 +1,42 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertCoexecHazardPass --InsertDelayAluPass --InsertTensorOpVNopPass --print-output
+#
+# A 32-bit v_nop is the next instruction after every tensor op; the tensor op is costed with
+# it. The passes before InsertTensorOpVNopPass count that v_nop as part of the tensor op.
+
+#--- WMMA -> VALU needs 4 slot fillers. The tensor op's v_nop is one of them, so the hazard
+#    pass adds 3, not 4.
+# CHECK-LABEL: @tensor_op_vnop_fills_coexec_slot
+# CHECK: v_wmma_f32_16x16x32_bf16
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: s_mov_b32
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+st.func @tensor_op_vnop_fills_coexec_slot() {
+^entry:
+  v[0:7] = "st.v_wmma_f32_16x16x32_bf16"(v[20:27], v[30:37], v[0:7]) { mod.mfma = { reuseA = false, reuseB = false } }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11]) { issueCycles = 1, latencyCycles = 1 }
+  s40 = "st.s_mov_b32"(s41) { issueCycles = 1, latencyCycles = 1 }
+  v100 = "st.v_add_f32"(v0, v101) { issueCycles = 1, latencyCycles = 5 }
+  "st.s_endpgm"() { issueCycles = 1, latencyCycles = 1 }
+}
+
+#--- The packed s_delay_alu skips v_mul, the tensor op, its v_nop and v_add: 4.
+# CHECK-LABEL: @tensor_op_vnop_in_delay_skip
+# CHECK: s_delay_alu
+# CHECK-SAME: instSkip = 4
+# CHECK-NEXT: v_mul_f32
+# CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
+# CHECK-NEXT: v_add_f32
+# CHECK-NEXT: v_mul_f32
+st.func @tensor_op_vnop_in_delay_skip() {
+^entry:
+  v0 = "st.v_add_f32"(v1, v2) { issueCycles = 1, latencyCycles = 5 }
+  v3 = "st.v_mul_f32"(v0, v4) { issueCycles = 1, latencyCycles = 5 }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11]) { issueCycles = 1, latencyCycles = 1 }
+  v5 = "st.v_add_f32"(v6, v7) { issueCycles = 1, latencyCycles = 5 }
+  v8 = "st.v_mul_f32"(v5, v9) { issueCycles = 1, latencyCycles = 5 }
+}
