@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 """The committed golden test-vector header of the wgrad engine is what
-tools/make_conv_wgrad_aot_test_vectors.py writes from the committed instance lists
-and the rocKE tree beside them, and it holds exactly the instances the shipped KDPs
+tools/make_conv_wgrad_aot_test_vectors.py writes from rocKE's catalog (through the
+enumerate tool) and the rocKE tree beside it, and it holds exactly the instances the shipped KDPs
 carry, so the C++ geometry tests cannot drift from the Python adapter or the
 catalog (no compile, no GPU)."""
 
@@ -25,7 +25,6 @@ import make_conv_wgrad_aot_test_vectors as tool  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
-_CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 _PROVIDER = _REPO / "dnn-providers/hip-kernel-provider/src"
 _HEADER = (
     _PROVIDER
@@ -50,21 +49,25 @@ def test_the_vectors_hold_exactly_the_shipped_instances():
 
 
 def test_the_committed_vectors_are_what_the_tool_writes(tmp_path, monkeypatch):
-    instances = [
-        _CONFIGS / f"gfx950_conv_wgrad_aot_{dtype}.instances.json"
-        for dtype in ("fp16", "bf16")
-    ]
-    missing = sorted(str(p) for p in instances if not p.exists())
-    if missing:
-        pytest.skip(
-            "DVC-tracked instance list(s) not pulled, run `dvc pull` in "
-            f"{_CONFIGS}: {missing}"
-        )
-    # Identities embed the LLVM flavor: lower as the lists were committed.
-    flavor = json.loads(instances[0].read_text())[0]["llvm_flavor"]
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", flavor)
+    """From the instance lists the enumerate tool writes from rocKE's catalog
+    (not the DVC copies, which may lag)."""
+    import enumerate_conv_wgrad_aot_instances as enumerate_tool
+
+    # Identities embed the LLVM flavor: lower as rocKE's catalog names it.
+    catalog = json.loads(
+        (
+            _ROCKE / "library/dispatch/grouped_convolution_instances/gfx950_wgrad.json"
+        ).read_text()
+    )
+    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", catalog["instances"][0]["llvm_flavor"])
     before = list(sys.path)
     try:
+        lists = tmp_path / "lists"
+        assert enumerate_tool.main(["--output-dir", str(lists)]) == 0
+        instances = [
+            lists / enumerate_tool.INSTANCE_LIST.format(dtype=dtype)
+            for dtype in ("fp16", "bf16")
+        ]
         out = tmp_path / _HEADER.name
         argv = ["--rocke-root", str(_ROCKE), "--output", str(out)]
         argv += ["--jobs", str(_JOBS), "--instances"] + [str(p) for p in instances]
