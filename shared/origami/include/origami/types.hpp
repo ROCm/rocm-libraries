@@ -602,6 +602,11 @@ struct operand_traffic_t {
   double b_tile_bytes = 0.0;
   double a_iter_bytes = 0.0;
   double b_iter_bytes = 0.0;
+  /// MX block-scale bytes a WG reads per K-iteration (0 without block scales). Kept apart from
+  /// the operand bytes: the scale tensor is a separate buffer with its own, unrounded rows, and
+  /// the gfx1250 memory model adds it on top of the operand traffic.
+  double a_scale_iter_bytes = 0.0;
+  double b_scale_iter_bytes = 0.0;
   double k_iters      = 1.0;
   double a_cl_share   = 1.0;
   double b_cl_share   = 1.0;
@@ -811,7 +816,14 @@ struct problem_t {
   /// Compute type.
   data_type_t mi_dtype = data_type_t::None;
 
-  /// MX block size.
+  /// MX block scaling: the number of operand elements covered by one scale, per operand.
+  /// 0 means the operand carries no block scales. For a 1x32 layout (32 elements of K per
+  /// scale) this is 32; for a 2D scaling tile of F free-dimension rows by K elements of K it is
+  /// F * K. Origami charges one byte per scale (E8M0, E4M3 and E5M3 scales are all 8 bits).
+  /// TensileLite callers derive it from ContractionProblemGemm::mxBlockA() * mxBlockFreeA()
+  /// (see setOrigamiMXBlockSizes in Tensile/UtilsOrigami.hpp), rocroller from
+  /// blockRowSize * blockColSize. It is a property of the problem: the MXBlockA/B problem
+  /// predicates keep only solutions whose scale layout matches it.
   std::size_t a_mx_block_size = 0;
   std::size_t b_mx_block_size = 0;
 

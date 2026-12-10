@@ -1575,6 +1575,19 @@ operand_traffic_t compute_operand_traffic(const problem_t& problem,
 
   traffic.a_iter_bytes = traffic.a_tile_bytes / traffic.k_iters;
   traffic.b_iter_bytes = traffic.b_tile_bytes / traffic.k_iters;
+
+  // MX block scales, one byte per mx_block_size elements of the WG's A (MT_M x K) and B
+  // (MT_N x K) panels.  Unlike the operands, the scale tensor is not read in transaction-aligned
+  // rows: its bytes are counted as they are.
+  if (problem.a_mx_block_size != 0)
+    traffic.a_scale_iter_bytes =
+        std::ceil(mt_m_active * k_per_wg / static_cast<double>(problem.a_mx_block_size)) /
+        traffic.k_iters;
+  if (problem.b_mx_block_size != 0)
+    traffic.b_scale_iter_bytes =
+        std::ceil(mt_n_active * k_per_wg / static_cast<double>(problem.b_mx_block_size)) /
+        traffic.k_iters;
+
   traffic.a_cl_share   = std::min(1.0, problem.size.m * context.a_bytes / cl);
   traffic.b_cl_share   = std::min(1.0, problem.size.n * context.b_bytes / cl);
 
@@ -1953,8 +1966,15 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
   const double a_l2_wg  = a_rows * std::ceil(a_row / line) * line;
   const double b_l2_wg  = b_rows * std::ceil(b_row / line) * line;
   const double cus      = static_cast<double>(context.active_cus);
-  double Ld_a_l2        = cus * a_l2_wg * std::min(1.0, problem.size.m * context.a_bytes / 128.0);
-  double Ld_b_l2        = cus * b_l2_wg * std::min(1.0, problem.size.n * context.b_bytes / 128.0);
+  // MX block scales ride along with their operand: the same L2 hit rate, and an L2 request per
+  // scale byte (the scale rows are not DMA rows, so the row-rate and refetch terms below leave
+  // them out).
+  double Ld_a_l2        = cus * (a_l2_wg * std::min(1.0, problem.size.m * context.a_bytes / 128.0) +
+                                 traffic.a_scale_iter_bytes);
+  double Ld_b_l2        = cus * (b_l2_wg * std::min(1.0, problem.size.n * context.b_bytes / 128.0) +
+                                 traffic.b_scale_iter_bytes);
+  const double Ld_scale_dram = cus * ((1.0 - H_a) * traffic.a_scale_iter_bytes +
+                                      (1.0 - H_b) * traffic.b_scale_iter_bytes);
   double Ld_dram        = cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share +
                                 (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share);
   // A low-priority (NT, LU) tensor-DMA operand: a row narrower than the DRAM block leaves the rest
@@ -1975,6 +1995,7 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
         cus * ((1.0 - H_a) * traffic.a_iter_bytes * traffic.a_cl_share * refetch(a_row, a_low) +
                (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share * refetch(b_row, b_low));
   }
+  Ld_dram += Ld_scale_dram;
 
   // Tensor DMA, measured with tensor loads on gfx1250: a row holds a WGP's DMA path for
   // max(row bytes, the level's minimum) / its row rate, and the WGPs' rate meets the level's
