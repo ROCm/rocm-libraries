@@ -58,6 +58,9 @@ extern "C" {
  *  value, create \p alpha with \ref rocsparse_create_dnvec_descr over device memory and set its
  *  batch count and batch stride with \ref rocsparse_dnvec_set_strided_batch. The pointer mode of
  *  the handle does not apply to \p alpha.
+ *  A descriptor created with \ref rocsparse_create_dnvec_descr is read from device memory
+ *  (\ref rocsparse_pointer_mode_device). Passing the address of a host scalar instead of a
+ *  descriptor is not supported: its bytes would be read as a descriptor.
  *
  *  \p rocsparse_dnmat_transpose supports strided batched computation. The number of batches
  *  \f$b\f$ is the batch count of \f$Y\f$, and for \f$k = 0, 1, \ldots, b - 1\f$ there are four
@@ -111,8 +114,8 @@ extern "C" {
  *  @param[in]
  *  handle      handle to the rocSPARSE library context queue.
  *  @param[in]
- *  alpha       optional dense vector containing the scaling factor, or one factor per batch.
- *              Pass null to transpose without scaling.
+ *  alpha       optional dense vector descriptor holding the scaling factor (size 1) or
+ *              one factor per batch. Pass null to transpose without scaling.
  *  @param[in]
  *  X           source \f$m \times n\f$ dense matrix.
  *  @param[inout]
