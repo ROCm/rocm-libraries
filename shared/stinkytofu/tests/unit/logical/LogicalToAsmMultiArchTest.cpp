@@ -543,6 +543,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return FlatAtomicCmpswapB32(vgpr(0), vgpr(1), vgpr(2));
         case logical::GlobalAtomicIncU32Saddr:
             return GlobalAtomicIncU32Saddr(vgpr(0), vgpr(1), vgpr(2), sgpr(0, 2));
+        case logical::GlobalAtomicAddU32Saddr:
+            return GlobalAtomicAddU32Saddr(vgpr(0), vgpr(1), vgpr(2), sgpr(0, 2));
         case logical::GlobalAtomicCmpswapB64Saddr:
             return GlobalAtomicCmpswapB64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 4), sgpr(0, 2));
         case logical::GlobalAtomicMaxU64Saddr:
@@ -824,6 +826,7 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::BufferAtomicAddF32, "buffer_atomic_add_f32"},
     {logical::BufferAtomicPkAddBF16, "buffer_atomic_pk_add_bf16"},
     {logical::GlobalAtomicIncU32Saddr, "global_atomic_inc_u32"},
+    {logical::GlobalAtomicAddU32Saddr, "global_atomic_add_u32"},
     {logical::GlobalAtomicCmpswapB64Saddr, "global_atomic_cmpswap_b64"},
     {logical::GlobalAtomicMaxU64Saddr, "global_atomic_max_u64"},
     {logical::GlobalLoadB32, "global_load_b32"},

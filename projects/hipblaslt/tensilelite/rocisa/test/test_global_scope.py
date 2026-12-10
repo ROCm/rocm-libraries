@@ -12,6 +12,7 @@ from rocisa.code import Module, SignatureBase
 from rocisa.container import GLOBALModifiers, SMEMModifiers, sgpr, vgpr
 from rocisa.enum import CacheScope
 from rocisa.instruction import (
+    GlobalAtomicAddU32Saddr,
     GlobalAtomicCmpswapB64Saddr,
     GlobalAtomicMaxU64Saddr,
     GlobalLoadB32,
@@ -67,6 +68,12 @@ _CASES = {
             dst=vgpr(0, 2), vaddr=vgpr(2), data=vgpr(4, 4), saddr=sgpr(0, 2),
             modifier=GLOBALModifiers(scope=CacheScope.SCOPE_DEV)),
         "global_atomic_cmpswap_b64 v[0:1], v2, v[4:7], s[0:1] scope:SCOPE_DEV th:TH_ATOMIC_RETURN",
+    ),
+    "global_atomic_add_u32": (
+        lambda: GlobalAtomicAddU32Saddr(
+            dst=vgpr(0), vaddr=vgpr(1), data=vgpr(2), saddr=sgpr(0, 2),
+            modifier=GLOBALModifiers(scope=CacheScope.SCOPE_SYS)),
+        "global_atomic_add_u32 v0, v1, v2, s[0:1] scope:SCOPE_SYS th:TH_ATOMIC_RETURN",
     ),
     "global_atomic_max_u64": (
         lambda: GlobalAtomicMaxU64Saddr(

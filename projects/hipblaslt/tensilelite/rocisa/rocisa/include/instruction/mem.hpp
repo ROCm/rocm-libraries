@@ -2374,6 +2374,31 @@ namespace rocisa
         }
     };
 
+    struct GlobalAtomicAddU32Saddr : public GLOBALAtomicSaddrInstruction
+    {
+        GlobalAtomicAddU32Saddr(const std::shared_ptr<Container>& dst,
+                                const std::shared_ptr<Container>& vaddr,
+                                const std::shared_ptr<Container>& data,
+                                const std::shared_ptr<Container>& saddr,
+                                std::optional<GLOBALModifiers>    modifier = std::nullopt,
+                                const std::string&                comment  = "")
+            : GLOBALAtomicSaddrInstruction(InstType::INST_B32,
+                                           "global_atomic_add_u32",
+                                           dst,
+                                           vaddr,
+                                           data,
+                                           saddr,
+                                           modifier,
+                                           comment)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalAtomicAddU32Saddr>(*this);
+        }
+    };
+
     struct GlobalAtomicCmpswapB64Saddr : public GLOBALAtomicSaddrInstruction
     {
         GlobalAtomicCmpswapB64Saddr(const std::shared_ptr<Container>& dst,

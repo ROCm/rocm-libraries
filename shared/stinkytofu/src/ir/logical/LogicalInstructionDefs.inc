@@ -2550,6 +2550,16 @@
              false,
              "IF_GLOBALAtomic"},
 
+                                    {"GlobalAtomicAddU32Saddr",
+             "GlobalAtomicAddU32Saddr",
+             3,
+             true,
+             "Memory Arithmetic",
+             false,
+             false,
+             false,
+             "IF_GLOBALAtomic"},
+
                                     {"GlobalAtomicCmpswapB64Saddr",
              "GlobalAtomicCmpswapB64Saddr",
              3,

@@ -994,6 +994,24 @@ void mem_inst(nb::module_ m_mem)
             return new rocisa::GlobalAtomicIncU32Saddr(self);
         });
 
+    nb::class_<rocisa::GlobalAtomicAddU32Saddr, rocisa::GLOBALAtomicSaddrInstruction>(
+        m_mem, "GlobalAtomicAddU32Saddr")
+        .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      const std::shared_ptr<rocisa::RegisterContainer>&,
+                      std::optional<rocisa::GLOBALModifiers>,
+                      const std::string&>(),
+             nb::arg("dst"),
+             nb::arg("vaddr"),
+             nb::arg("data"),
+             nb::arg("saddr"),
+             nb::arg("modifier") = std::nullopt,
+             nb::arg("comment")  = "")
+        .def("__deepcopy__", [](const rocisa::GlobalAtomicAddU32Saddr& self, const nb::dict&) {
+            return new rocisa::GlobalAtomicAddU32Saddr(self);
+        });
+
     nb::class_<rocisa::GlobalAtomicCmpswapB64Saddr, rocisa::GLOBALAtomicSaddrInstruction>(
         m_mem, "GlobalAtomicCmpswapB64Saddr")
         .def(nb::init<const std::shared_ptr<rocisa::RegisterContainer>&,

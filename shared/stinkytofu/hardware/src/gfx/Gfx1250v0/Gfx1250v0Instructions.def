@@ -464,6 +464,8 @@ DEF_T(GlobalInvInst, "global_inv", .format = VGLOBAL, .flags = {HasSideEffect}, 
 // (unlike flat, which also bumps dscnt).
 DEF_T(GlobalAtomicIncU32SaddrInst, "global_atomic_inc_u32", .format = VGLOBAL_ATOMIC_SADDR,
     .logical = "GlobalAtomicIncU32Saddr")
+DEF_T(GlobalAtomicAddU32SaddrInst, "global_atomic_add_u32", .format = VGLOBAL_ATOMIC_SADDR,
+    .logical = "GlobalAtomicAddU32Saddr")
 DEF_BATCH(.format = VGLOBAL_ATOMIC_SADDR,
     GlobalAtomicCmpswapB64SaddrInst, "global_atomic_cmpswap_b64", .logical = "GlobalAtomicCmpswapB64Saddr",
         .operand_fields = { {D0, .size=64}, {S1, .size=128} },
