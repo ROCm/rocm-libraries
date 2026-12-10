@@ -29,9 +29,11 @@
 /// vector oracle compares the two plan for plan by digest (serializePlan / planDigest) over
 /// the shipped catalog.
 ///
-/// PORTING STATUS (read before trusting this file for golden-vector comparison):
-/// the implicit-GEMM path (single-stage and two-stage) is a complete, faithful port of the
-/// adapter's math, cross-checked against a live interactive run of the Python adapter. All
+/// PORTING STATUS: TestGfx950ConvWgradGeometry compares every plan of this file with the
+/// adapter's, by digest, for every shipped instance on every golden problem of
+/// Gfx950ConvWgradAotTestVectors.hpp (regenerated with the catalog, and checked against it
+/// by IngestorGenerator's test_make_conv_wgrad_aot_test_vectors.py): implicit GEMM single-
+/// and two-stage, group_merge > 1 included, and every shipped direct family. All
 /// seven direct families' grid/block geometry (DirectWgradTiledSpec, WgradGatherSpec,
 /// DwWgradMfmaSpec, GroupedWgradMfmaSpec, DwWgradLdsSpec, DwWgradColsSpec, DwWgradFoldSpec)
 /// are ported from their own rocke/library/kernels/common/conv_direct_*.py modules, including
@@ -1273,9 +1275,8 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
 }
 
 /// _implicit_plan: identity_supports_problem, the launch grid (gx, gy from ConvArgs.grid()
-/// over the unmerged problem, gz = groups/group_merge * splitK -- group_merge is depthwise-
-/// only and not yet threaded through this grid formula; a follow-up pass must fold it in
-/// once a grouped golden-vector case is available), then dispatch to the single- or two-
+/// over the unmerged problem, gz = groups/group_merge * splitK; group_merge is depthwise-
+/// only, and its plans are among the golden-vector digests), then dispatch to the single- or two-
 /// stage leg.
 inline std::optional<Plan> implicitPlan(const Problem& p,
                                         const ImplicitInstance& instance,
