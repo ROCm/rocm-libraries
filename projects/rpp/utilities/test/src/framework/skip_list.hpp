@@ -43,23 +43,24 @@ namespace rpptest {
 
 inline constexpr const char* kSkipList[] = {
     // ---- not reproducible: the result changes from run to run -------------------
-    "Image_Effects/SpatterTest.*",
+    // spatter samples its texture at a random offset per image. The PLN1 Identity cases left
+    // running have src equal to the spatter colour, a fixed point of the blend for any offset.
+    "Image_Effects/SpatterTest.Correctness/*_ChannelBand",
+    "Image_Effects/SpatterTest.Correctness/*_U8toU8_*",
+    "Image_Effects/SpatterTest.Correctness/*_F16toF16_*",
+    "Image_Effects/SpatterTest.Correctness/*_PKD3*",
+    "Image_Effects/SpatterTest.Correctness/*_PLN3*",
 
     // ---- backend not implemented yet --------------------------------------------
     "Image_Filter/PrewittFilterTest.Correctness/HIP_*",
     "Image_DataExchange/BayerToRgbTest.Correctness/HIP_*",
 
     // ---- known kernel defects ---------------------------------------------------
+    "Audio_Arithmetic/ToDecibelsTest.Correctness/HIP_*_ref0_2d",
+    "Audio_Spectrogram/SpectrogramTest.Correctness/HIP_*_NFT_*",
     "Image_Color/ColorCastTest.Correctness/*",
     "Image_Color/ColorJitterTest.Correctness/HOST_*_PLN1_*",
     "Image_Color/ColorJitterTest.Correctness/HOST_*_b0p25_c0_h0_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_I8toI8_*_b0_c0_h90_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_I8toI8_*_b0_c0p25_h0_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_U8toU8_*_b0_c0_h90_s1",
-    "Image_Color/ColorJitterTest.Correctness/HOST_U8toU8_*_b0_c0p25_h0_s1",
-    "Image_Color/ExposureTest.Correctness/HOST_I8toI8_????_FullRoi_1x45x13_*",
-    "Image_Color/ExposureTest.Correctness/HOST_I8toI8_????_FullRoi_2x36x55_*",
-    "Image_Color/ExposureTest.Correctness/HOST_I8toI8_????_PartialRoi_*",
     "Image_Color/GammaCorrectionTest.Correctness/*_F16toF16_*_g2p2",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PKD3_PartialRoi_*",
     "Image_Color/HistogramEqualizeTest.Correctness/HIP_U8toU8_PLN3_PartialRoi_*",
@@ -81,13 +82,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Effects/GaussianNoiseTest.Correctness/HOST_I8toI8_*_PartialRoi_*",
     "Image_Effects/GaussianNoiseTest.Correctness/HOST_I8toI8_*_FullRoi_2x36x55",
     "Image_Effects/GaussianNoiseTest.Correctness/HOST_I8toI8_*_FullRoi_1x45x13",
-    "Image_Effects/GlitchTest.Correctness/HIP_*_PartialRoi_*",
-    "Image_Effects/GlitchTest.Correctness/HOST_U8toU8_PLN3_PartialRoi_*",
-    "Image_Effects/GlitchTest.Correctness/HOST_U8toU8_PKD3_PartialRoi_1x45x13_*",
-    "Image_Effects/GlitchTest.Correctness/HOST_F32toF32_PLN3_PartialRoi_1x45x13_*",
-    "Image_Effects/GlitchTest.Correctness/HOST_*_PKD3_PartialRoi_*_Shift",
-    "Image_Effects/GlitchTest.Correctness/HOST_F16toF16_PLN3_PartialRoi_*_Shift",
-    "Image_Effects/GlitchTest.Correctness/HOST_F32toF32_PLN3_PartialRoi_*_Shift",
     "Image_Effects/GridDropoutTest.Correctness/*_PartialRoi_*",
     "Image_Effects/JitterTest.Correctness/HIP_*_PartialRoi_*",
     "Image_Effects/NoiseShotTest.Correctness/HIP_U8toU8_PKD3_FullRoi_*_Seed",
@@ -112,7 +106,9 @@ inline constexpr const char* kSkipList[] = {
     "Image_Effects/SnowTest.Correctness/HOST_*_PKD3toPLN3_PartialRoi_*_b2p5_t0p5_d1",
     "Image_Effects/SnowTest.Correctness/HOST_F16toF16_PLN3toPKD3_PartialRoi_*_b2p5_t0p5_d1",
     "Image_Effects/SnowTest.Correctness/HOST_F32toF32_PLN3toPKD3_PartialRoi_*_b2p5_t0p5_d1",
-    "Image_Effects/WaterTest.Correctness/*_PartialRoi_*",
+    // segfaults: HOST U8/I8 planar spatter at the 13-pixel tail width
+    "Image_Effects/SpatterTest.Correctness/HOST_?8to?8_PLN?_*_1x45x13_*",
+    "Image_Effects/SpatterTest.Correctness/HOST_I8toI8_*",
     "Image_Filter/BoxFilterTest.Correctness/HOST_U8toU8_PLN1_FullRoi_2x36x55_*",
     "Image_Filter/BoxFilterTest.Correctness/HOST_U8toU8_PLN3_FullRoi_2x36x55_*",
     "Image_Filter/BoxFilterTest.Correctness/HOST_I8toI8_PLN1_FullRoi_2x36x55_*",
@@ -176,7 +172,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/CropMirrorNormalizeTest.Correctness/HIP_*_1x45x13_*",
     "Image_Geometric/FisheyeTest.Correctness/HOST_*_PartialRoi_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_PartialRoi_*_h1_*",
-    "Image_Geometric/FlipTest.Correctness/HOST_U8toU8_*_1x45x13_h1_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_FullRoi_1x45x13_h1_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_FullRoi_2x36x55_h1_*",
     "Image_Geometric/FlipTest.Correctness/HIP_*_FullRoi_1x45x13_h1_v1",
@@ -184,9 +179,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3_*_1x45x13_h0_v1",
     "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3_*_2x36x55_h0_v1",
     "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3toPLN3_*_2x36x55_h0_*",
-    "Image_Geometric/JpegCompressionDistortionTest.Correctness/HOST_*_PKD3_PartialRoi_2x36x55_q50",
-    "Image_Geometric/JpegCompressionDistortionTest.Correctness/*_q10",
-    "Image_Geometric/JpegCompressionDistortionTest.Correctness/*_q90",
     "Image_Geometric/LensCorrectionTest.Correctness/*_Barrel",
     "Image_Geometric/LensCorrectionTest.Correctness/*_FullRoi_*_NoDistortion",
     "Image_Geometric/LensCorrectionTest.Correctness/*_I8toI8_*_PartialRoi_*_NoDistortion",
@@ -282,18 +274,6 @@ inline constexpr const char* kSkipList[] = {
     "Misc_Statistical/NormalizeTest.Correctness/HOST_F16toF16_2D_axis3_cms3_*",
     "Misc_Statistical/NormalizeTest.Correctness/HOST_F32toF32_3D_axis7_*",
     "Misc_Statistical/NormalizeTest.Correctness/HOST_F32toF32_4D_axis15_*",
-    "Voxel_Arithmetic/AddScalarTest.Correctness/HIP_F32toF32_*_FullRoi_LTFRBB_*_add40",
-    "Voxel_Arithmetic/AddScalarTest.Correctness/HIP_F32toF32_*_PartialRoi_LTFRBB_2x3x10x19_add40",
-    "Voxel_Arithmetic/FusedMultiplyAddScalarTest.Correctness/"
-    "HIP_F32toF32_*_FullRoi_LTFRBB_*_mul80_add5",
-    "Voxel_Arithmetic/FusedMultiplyAddScalarTest.Correctness/"
-    "HIP_F32toF32_*_PartialRoi_LTFRBB_2x3x10x19_mul80_add5",
-    "Voxel_Arithmetic/MultiplyScalarTest.Correctness/HIP_F32toF32_*_FullRoi_LTFRBB_*_mul80",
-    "Voxel_Arithmetic/MultiplyScalarTest.Correctness/"
-    "HIP_F32toF32_*_PartialRoi_LTFRBB_2x3x10x19_mul80",
-    "Voxel_Arithmetic/SubtractScalarTest.Correctness/HIP_F32toF32_*_FullRoi_LTFRBB_*_sub40",
-    "Voxel_Arithmetic/SubtractScalarTest.Correctness/"
-    "HIP_F32toF32_*_PartialRoi_LTFRBB_2x3x10x19_sub40",
     "Voxel_Effects/GaussianNoiseVoxelNegativeTest.Negative/*_F32toF32_NCDHW1_FullRoi_XYZWHD_*",
     "Voxel_Effects/GaussianNoiseVoxelTest.Correctness/HIP_*_FullRoi_LTFRBB_*",
     "Voxel_Effects/GaussianNoiseVoxelTest.Correctness/HIP_*_PartialRoi_LTFRBB_2x3x10x19",

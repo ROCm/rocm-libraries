@@ -9,12 +9,15 @@ A fake ``rocjitsu`` runs the wrapped command directly, so these need no emulator
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 EMULATION = Path(__file__).parents[1] / "emulation"
 
@@ -51,7 +54,8 @@ def rocm(tmp_path):
     return root
 
 
-def run(tmp_path, rocm, source, *, timeout=20, workers=0, env=()):
+def launcher_command(tmp_path, rocm, source, *, timeout=20, workers=0, env=()):
+    """Return (command, environment) that run `source` as a pytest file under the launcher."""
     test = tmp_path / "test_example.py"
     test.write_text(source)
     reports = tmp_path / "reports"
@@ -94,8 +98,13 @@ def run(tmp_path, rocm, source, *, timeout=20, workers=0, env=()):
         **dict(env),
     }
     run_env.pop("PYTEST_ADDOPTS", None)
+    return command, run_env
+
+
+def run(tmp_path, rocm, source, **options):
+    command, run_env = launcher_command(tmp_path, rocm, source, **options)
     result = subprocess.run(command, env=run_env, capture_output=True, text=True, timeout=60)
-    progress = json.loads((reports / "progress.json").read_text())
+    progress = json.loads((tmp_path / "reports" / "progress.json").read_text())
     return result, progress
 
 
@@ -150,6 +159,7 @@ def test_client():
 def test_timeout_preserves_partial_results_and_reaps_clients(tmp_path, rocm):
     (tmp_path / "reports").mkdir()
     (tmp_path / "reports" / "progress.json").write_text('{"passed": 999}')
+    start = time.monotonic()
     result, progress = run(
         tmp_path,
         rocm,
@@ -165,12 +175,52 @@ def test_hang():
     time.sleep(60)
 """,
         timeout=3,
+        # The hanging test ignores SIGINT; a 1 s grace instead of 30 s keeps
+        # this test short and shows the override is read.
+        env={"ROCJITSU_SUITE_GRACE": "1"},
     )
     assert result.returncode == 124, result.stdout + result.stderr
+    assert time.monotonic() - start < 20, "the 30 s default grace was used"
     assert "incomplete: " in result.stdout
     assert (progress["selected"], progress["passed"], progress["incomplete"]) == (2, 1, 1)
     pid = int((tmp_path / "test_example.pid").read_text())
     assert not Path(f"/proc/{pid}").exists(), "timed-out client was not reaped"
+
+
+@linux_only
+def test_sigterm_stops_the_run_and_reaps_detached_clients(tmp_path, rocm):
+    """rocjitsu runs in its own session, so a Ctrl-C or SIGTERM reaches only the
+    launcher; its handler is what stops the emulated workers."""
+    command, run_env = launcher_command(
+        tmp_path,
+        rocm,
+        """
+import subprocess, sys, time
+from pathlib import Path
+def test_hang():
+    child = subprocess.Popen(
+        [sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+    Path(__file__).with_suffix('.pid').write_text(str(child.pid))
+    time.sleep(60)
+""",
+        env={"ROCJITSU_SUITE_GRACE": "5"},
+    )
+    pidfile = tmp_path / "test_example.pid"
+    launcher_process = subprocess.Popen(command, env=run_env, stdout=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not (pidfile.exists() and pidfile.read_text()):
+            assert time.monotonic() < deadline, "the test never started its client"
+            time.sleep(0.05)
+        launcher_process.send_signal(signal.SIGTERM)
+        stdout, _ = launcher_process.communicate(timeout=30)
+    finally:
+        if launcher_process.poll() is None:
+            launcher_process.kill()
+    assert launcher_process.returncode == 128 + signal.SIGTERM, stdout
+    assert "incomplete: " in stdout
+    pid = int(pidfile.read_text())
+    assert not Path(f"/proc/{pid}").exists(), "detached client was not reaped"
 
 
 @linux_only
@@ -355,7 +405,7 @@ def test_emulation_setup(tmp_path, rocm):
     assert prefix == [str(rocm / "bin" / "rocjitsu"), "--config", run_config, "--"]
     assert run_env["CU"] == "256"
     assert (run_env["PYTEST_NUM_WORKERS"], run_env["OMP_THREAD_LIMIT"]) == ("16", "6")
-    assert run_env["PYTEST_TEST_TIMEOUT"] == "2700"
+    assert run_env["PYTEST_TEST_TIMEOUT"] == "3000"
     assert run_env["PYTHONPATH"] == f"{EMULATION.resolve()}{os.pathsep}/keep"
     runtime = Path(run_env["ROCJITSU_RUNTIME_DIR"])
     assert runtime.is_dir() and runtime.stat().st_mode & 0o777 == 0o700
@@ -400,17 +450,28 @@ def test_main_requires_a_command():
         launcher.main([], {})
 
 
-def test_durations_cover_rocjitsu_slow_configs():
+def test_durations_cover_rocjitsu_full_configs():
     durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
     common = EMULATION.parent / "common"
-    slow = [p for p in common.rglob("*.yaml") if "rocjitsu_slow" in p.read_text()]
+    slow = [p for p in common.rglob("*.yaml") if "rocjitsu_full" in p.read_text()]
     assert len(slow) == 7
     for path in slow:
         key = f"test_config[tensilelite/Tests/common/{path.relative_to(common).as_posix()}]"
-        assert durations[key] > launcher.DEFAULT_TEST_TIMEOUT, key
+        assert durations[key] > launcher.SLOW_CONFIG_THRESHOLD, key
     # And every recorded config over 45 min is marked.
     marked = {f"test_config[tensilelite/Tests/common/{p.relative_to(common).as_posix()}]" for p in slow}
-    assert {key for key, seconds in durations.items() if seconds > launcher.DEFAULT_TEST_TIMEOUT} <= marked
+    assert {key for key, seconds in durations.items() if seconds > launcher.SLOW_CONFIG_THRESHOLD} <= marked
+
+
+def test_rocjitsu_full_differs_from_rocjitsu_standard_only_by_the_slow_marker():
+    """Nothing runs rocjitsu-full yet, so keep it from drifting away from the suite that does."""
+    categories = yaml.safe_load((EMULATION.parents[2] / "test_categories.yaml").read_text())["test_categories"]
+    standard, full = dict(categories["rocjitsu-standard"]), dict(categories["rocjitsu-full"])
+    assert standard.pop("exclude_markers") == ["rocjitsu_full"]
+    assert "exclude_markers" not in full
+    for name in ("description", "labels"):
+        standard.pop(name), full.pop(name)
+    assert standard == full
 
 
 FAKE_GTEST = """

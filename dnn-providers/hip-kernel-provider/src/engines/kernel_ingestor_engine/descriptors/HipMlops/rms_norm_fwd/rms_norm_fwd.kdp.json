@@ -1,0 +1,76 @@
+{
+  "version": "1.0",
+  "id": "f6fe838c-9940-44a0-901a-30d10a5f4d6a",
+  "name": "hipkernel:rms_norm_fwd",
+  "matchers": [
+    "9bedcea7-4723-4b6b-b851-5a12595a9834"
+  ],
+  "engine": "0529eade-1762-45e9-9100-73d9ba71c6e4",
+  "dispatch": "18750fc4-6658-4848-9540-dae69d006583",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "0529eade-1762-45e9-9100-73d9ba71c6e4",
+          "kmd_id": "48aebc14-a5e6-425f-8c38-55e431b794a7",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "operation",
+            "local_size"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "a844e65d-ef7c-4a5d-8be4-d5553c437196",
+      "name": "hip_mlops.rmsnorm_fwd.local256",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/RMSNormFwd.cpp",
+        "entry_point": "RMSnormFwd"
+      },
+      "metadata": {
+        "operation": "RMSNORM_FWD",
+        "local_size": 256
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "61a5e23c-9a05-4d87-a73e-332195915ed6",
+      "name": "hip_mlops.rmsnorm_fwd.local512",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/RMSNormFwd.cpp",
+        "entry_point": "RMSnormFwd"
+      },
+      "metadata": {
+        "operation": "RMSNORM_FWD",
+        "local_size": 512
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "29d8f8a9-2fbb-487c-8c90-c4486681d717",
+      "name": "hip_mlops.rmsnorm_fwd.local1024",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/RMSNormFwd.cpp",
+        "entry_point": "RMSnormFwd"
+      },
+      "metadata": {
+        "operation": "RMSNORM_FWD",
+        "local_size": 1024
+      },
+      "priority": 0
+    }
+  ],
+  "arch": []
+}

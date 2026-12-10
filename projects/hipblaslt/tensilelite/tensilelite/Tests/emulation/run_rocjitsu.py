@@ -6,7 +6,7 @@
 
 Usage: run_rocjitsu.py -- <command...>
 TheRock's tensilelite-rocjitsu job runs ``-- python pytest_runner.py`` with
-TEST_CATEGORY=rocjitsu-quick. This script:
+TEST_CATEGORY=rocjitsu-standard. This script:
 - picks the device config for AMDGPU_TARGETS (or the AMDGPU_FAMILIES family)
   from the rocjitsu installed with ROCm;
 - splits the CPUs it may use (affinity, capped by a cgroup CPU quota) between
@@ -61,14 +61,20 @@ MAX_WORKERS = 16
 THREADS_PER_WORKER = 6
 # 16 workers peaked at 151 GB on a 96-core host, about 9.4 GB each.
 MEMORY_PER_WORKER = 10 * 2**30
-# Per test: rocjitsu-quick leaves out configs over 45 min (rocjitsu_slow), the
-# same 45-minute per-test limit as the ffm-quick category in test_categories.yaml.
-DEFAULT_TEST_TIMEOUT = 45 * 60
-# A ~40-min shard plus one test hung to its timeout, inside TheRock's 100-min
+# rocjitsu-standard leaves out configs recorded at over 45 min (the rocjitsu_full
+# marker), the same 45-minute per-test limit the ffm-quick category in
+# test_categories.yaml uses.
+SLOW_CONFIG_THRESHOLD = 45 * 60
+# The per-test limit sits 5 min above that threshold, so an unmarked config
+# close to it does not time out: sk_mxf6b8gemm_tdm_pap took about 42 min in
+# one full-set run.
+DEFAULT_TEST_TIMEOUT = 50 * 60
+# A ~35-min shard plus one test hung to its timeout, inside TheRock's 100-min
 # step with time left to reap and exit.
 DEFAULT_SUITE_TIMEOUT = 90 * 60
 # After the suite timeout's SIGINT, time for pytest to stop its xdist workers
-# before the clients are killed.
+# before the clients are killed. ROCJITSU_SUITE_GRACE overrides it, so tests of
+# the stop path do not wait the full 30 s.
 SUITE_GRACE = 30
 # From <linux/prctl.h>.
 PR_SET_CHILD_SUBREAPER = 36
@@ -398,7 +404,8 @@ def main(argv=None, env=None):
     print(f"rocjitsu version: {' '.join(version.stdout.split())}", flush=True)
     timeout = float(env.get("ROCJITSU_SUITE_TIMEOUT") or DEFAULT_SUITE_TIMEOUT)
     try:
-        result = supervise([*prefix, *command], run_env, timeout, SUITE_GRACE)
+        grace = float(env.get("ROCJITSU_SUITE_GRACE") or SUITE_GRACE)
+        result = supervise([*prefix, *command], run_env, timeout, grace)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         result = dict(exit_code=1, timed_out=False, error=str(error))
     if env.get("ROCJITSU_GTEST") == "1":
