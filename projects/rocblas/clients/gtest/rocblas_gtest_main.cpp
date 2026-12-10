@@ -27,6 +27,7 @@
 #include "rocblas_test.hpp"
 #include "test_cleanup.hpp"
 
+#include "blas1/scal_diagnostics.hpp" // ROCBLAS-1467 diag
 #include "client_omp.hpp"
 #include "client_utility.hpp"
 
@@ -295,6 +296,12 @@ static void rocblas_set_test_device()
  *****************/
 int main(int argc, char** argv)
 {
+    // ROCBLAS-1467 diag (DIAGNOSTIC BRANCH ONLY - do not merge): route device<->host
+    // copies through blit kernels instead of the SDMA engines, to test whether the
+    // intermittent scal failures depend on SDMA. Must be set before the HIP/HSA runtime
+    // initializes. An existing HSA_ENABLE_SDMA setting is respected (overwrite = 0).
+    setenv("HSA_ENABLE_SDMA", "0", 0);
+
     client_omp_manager::limit_by_processor_count();
     rocblas_client_init();
 
@@ -317,6 +324,8 @@ int main(int argc, char** argv)
 
     // Set test device
     rocblas_set_test_device();
+
+    scal_diag::print_env("startup"); // ROCBLAS-1467 diag
 
     rocblas_print_usage_warning();
 

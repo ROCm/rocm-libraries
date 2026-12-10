@@ -31,14 +31,21 @@
 //   - whether bad values are unscaled input, scaled twice, or something else,
 //   - whether a second device->host copy after hipDeviceSynchronize() is still bad
 //     (kernel never wrote) or now correct (first copy was stale),
-//   - whether the device-side batch pointer array matches the host's view.
-// Nothing is printed when results match, so passing runs are unaffected.
+//   - whether the device-side batch pointer array matches the host's view,
+//   - whether the result reads back correctly via pinned memory or a GPU kernel,
+//   - the driver/firmware/runtime stack (also printed once at startup).
+// Nothing else is printed when results match, so passing runs are unaffected.
+//
+// DIAGNOSTIC BRANCH ONLY - not intended to be merged.
 
 #include "testing_common.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <limits>
+#include <string>
 #include <type_traits>
 #include <vector>
 
@@ -187,6 +194,155 @@ namespace scal_diag
                          << " host_view_ptr=" << (const void*)host_view
                          << " device_array_ptr=" << (const void*)ptrs[b]
                          << (ptrs[b] == host_view ? "" : "  <-- MISMATCH") << std::endl;
+        }
+    }
+
+    inline std::string read_sysfs(const std::string& path)
+    {
+        std::ifstream f(path);
+        std::string   s;
+        if(!f || !std::getline(f, s))
+            return "n/a";
+        return s;
+    }
+
+    //! One line describing the software/firmware stack the test is running on.
+    //! Printed once at rocblas-test startup and again before failure diagnostics.
+    inline void print_env(const char* where)
+    {
+        int  rt_ver = 0, drv_ver = 0, dev = 0;
+        auto rt_err  = hipRuntimeGetVersion(&rt_ver);
+        auto drv_err = hipDriverGetVersion(&drv_ver);
+        auto dev_err = hipGetDevice(&dev);
+
+        hipDeviceProp_t prop{};
+        bool have_prop = dev_err == hipSuccess && hipGetDeviceProperties(&prop, dev) == hipSuccess;
+
+        char pci[32] = "n/a";
+        if(have_prop)
+            snprintf(pci,
+                     sizeof(pci),
+                     "%04x:%02x:%02x.0",
+                     prop.pciDomainID,
+                     prop.pciBusID,
+                     prop.pciDeviceID);
+        std::string sys = std::string("/sys/bus/pci/devices/") + pci;
+
+        const char* sdma_env = getenv("HSA_ENABLE_SDMA");
+
+        rocblas_cout << "ROCBLAS-1467 env [" << where
+                     << "]: HSA_ENABLE_SDMA=" << (sdma_env ? sdma_env : "unset")
+                     << " hip_runtime=" << (rt_err == hipSuccess ? std::to_string(rt_ver) : "n/a")
+                     << " hip_driver=" << (drv_err == hipSuccess ? std::to_string(drv_ver) : "n/a")
+                     << " amdgpu=" << read_sysfs("/sys/module/amdgpu/version")
+                     << " device=" << (have_prop ? prop.name : "n/a")
+                     << " arch=" << (have_prop ? prop.gcnArchName : "n/a") << " pci=" << pci
+                     << " sdma_fw=" << read_sysfs(sys + "/fw_version/sdma_fw_version")
+                     << " mec_fw=" << read_sysfs(sys + "/fw_version/mec_fw_version")
+                     << " vbios=" << read_sysfs(sys + "/vbios_version") << std::endl;
+    }
+
+    //! After a mismatch, read the device result back through two other paths and
+    //! classify each the same way as report():
+    //!   readback_pinned_d2h : hipMemcpy device->pinned host buffer (different copy
+    //!                         path than the pageable copy used by the test).
+    //!   readback_gpu_kernel : a GPU kernel (rocblas_copy) reads x through the cache
+    //!                         hierarchy into a contiguous device buffer, then D2H.
+    //! If the kernel read is CLEAN while host copies are bad, the correct data is held
+    //! in GPU caches but not visible to the copy engine.
+    template <typename T, typename U, typename DPTR, typename CPU, typename ORIG, typename ALPHA>
+    void report_readback_paths(const char*    api,
+                               rocblas_handle handle,
+                               int64_t        N,
+                               int64_t        incx,
+                               int64_t        batch_count,
+                               DPTR           dptr,
+                               CPU            cpu,
+                               ORIG           orig,
+                               ALPHA          alpha)
+    {
+        print_env("at failure");
+
+        const size_t nmemb = 1 + size_t(N - 1) * incx;
+        const size_t bytes = nmemb * sizeof(T);
+
+        // 1. Pinned host buffer
+        {
+            std::vector<T*> pinned(batch_count, nullptr);
+            bool            ok = true;
+            for(int64_t b = 0; b < batch_count && ok; b++)
+            {
+                hipError_t err = hipHostMalloc((void**)&pinned[b], bytes, hipHostMallocDefault);
+                if(err == hipSuccess)
+                    err = hipMemcpy(pinned[b], dptr(b), bytes, hipMemcpyDeviceToHost);
+                if(err != hipSuccess)
+                {
+                    rocblas_cout << "ROCBLAS-1467 " << api
+                                 << " readback_pinned_d2h failed: " << hipGetErrorString(err)
+                                 << std::endl;
+                    ok = false;
+                }
+            }
+            if(ok)
+                report<T, U>(
+                    api,
+                    "readback_pinned_d2h",
+                    N,
+                    incx,
+                    batch_count,
+                    cpu,
+                    [&](int64_t b) { return (const T*)pinned[b]; },
+                    orig,
+                    alpha,
+                    true);
+            for(auto p : pinned)
+                if(p)
+                    (void)hipHostFree(p);
+        }
+
+        // 2. GPU kernel read (rocblas_copy, strided -> contiguous) then D2H
+        {
+            T* dtmp = nullptr;
+            if(hipMalloc((void**)&dtmp, size_t(N) * sizeof(T)) != hipSuccess)
+            {
+                rocblas_cout << "ROCBLAS-1467 " << api << " readback_gpu_kernel: hipMalloc failed"
+                             << std::endl;
+                return;
+            }
+            std::vector<T>              contig(N);
+            std::vector<std::vector<T>> strided(batch_count, std::vector<T>(nmemb));
+            bool                        ok = true;
+            for(int64_t b = 0; b < batch_count && ok; b++)
+            {
+                rocblas_status st
+                    = rocblas_copy<T>(handle, rocblas_int(N), dptr(b), rocblas_int(incx), dtmp, 1);
+                hipError_t err = hipDeviceSynchronize();
+                if(err == hipSuccess)
+                    err = hipMemcpy(contig.data(), dtmp, N * sizeof(T), hipMemcpyDeviceToHost);
+                if(st != rocblas_status_success || err != hipSuccess)
+                {
+                    rocblas_cout << "ROCBLAS-1467 " << api
+                                 << " readback_gpu_kernel failed: " << rocblas_status_to_string(st)
+                                 << " / " << hipGetErrorString(err) << std::endl;
+                    ok = false;
+                    break;
+                }
+                for(int64_t i = 0; i < N; i++)
+                    strided[b][i * incx] = contig[i];
+            }
+            if(ok)
+                report<T, U>(
+                    api,
+                    "readback_gpu_kernel",
+                    N,
+                    incx,
+                    batch_count,
+                    cpu,
+                    [&](int64_t b) { return (const T*)strided[b].data(); },
+                    orig,
+                    alpha,
+                    true);
+            (void)hipFree(dtmp);
         }
     }
 }

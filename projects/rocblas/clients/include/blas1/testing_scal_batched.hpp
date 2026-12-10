@@ -255,6 +255,16 @@ void testing_scal_batched(const Arguments& arg)
                         diag_alpha,
                         true);
                     scal_diag::report_device_pointer_array("scal_batched", dx);
+                    scal_diag::report_readback_paths<T, U>(
+                        "scal_batched",
+                        handle,
+                        N,
+                        incx,
+                        batch_count,
+                        [&](int64_t b) { return (T*)dx[rocblas_int(b)]; },
+                        diag_cpu,
+                        diag_orig,
+                        diag_alpha);
                 }
                 unit_check_general<T>(1, N, incx, hx_gold, hx, batch_count);
             }

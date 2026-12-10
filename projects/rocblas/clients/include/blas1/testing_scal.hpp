@@ -237,6 +237,16 @@ void testing_scal(const Arguments& arg)
                         diag_alpha,
                         true);
                     rocblas_cout << "ROCBLAS-1467 scal device_ptr=" << (const void*)dx << std::endl;
+                    scal_diag::report_readback_paths<T, U>(
+                        "scal",
+                        handle,
+                        N,
+                        incx,
+                        1,
+                        [&](int64_t) { return (T*)dx; },
+                        diag_cpu,
+                        diag_orig,
+                        diag_alpha);
                 }
                 unit_check_general<T>(1, N, incx, hx_gold, hx);
             }

@@ -260,6 +260,16 @@ void testing_scal_strided_batched(const Arguments& arg)
                         true);
                     rocblas_cout << "ROCBLAS-1467 scal_strided_batched device_base="
                                  << (const void*)dx[0] << " stride_x=" << stridex << std::endl;
+                    scal_diag::report_readback_paths<T, U>(
+                        "scal_strided_batched",
+                        handle,
+                        N,
+                        incx,
+                        batch_count,
+                        [&](int64_t b) { return (T*)dx[b]; },
+                        diag_cpu,
+                        diag_orig,
+                        diag_alpha);
                 }
                 unit_check_general<T>(1, N, incx, stridex, hx_gold, hx, batch_count);
             }
