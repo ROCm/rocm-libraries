@@ -108,6 +108,7 @@ from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
+                                 validateDualPeriodPartitionPrefetch,
                                  validateSubtileGRKPartition)
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
@@ -6020,6 +6021,8 @@ class Solution(collections.abc.Mapping):
       # Runs here (not earlier) because it needs MacroTileA/B and _DepthUA/B,
       # which TileInfo reads and which are only set by this point.
       if not validateSubtileGRKPartition(state, printRejectionReason):
+        return
+      if not validateDualPeriodPartitionPrefetch(state, printRejectionReason):
         return
 
       # fp6 doesn't support LDS padding yet.

@@ -70,6 +70,17 @@ WEAVE_UNIT_BLOCK = 'block'
 # with no variation, so it is a constant rather than a tuning axis.
 PRELOOP_GR_CLUSTER_SIZE = 6
 
+
+class UnschedulableKernelError(RuntimeError):
+    """The scheduler cannot fit this candidate kernel within its resources.
+
+    Raised for a valid solution whose schedule does not close (for example the
+    VGPR tile allocation never reaches a steady state).  It derives from
+    RuntimeError so getSourceFileString drops the one kernel instead of
+    aborting the whole build or tuning run.
+    """
+
+
 def _checkout_tile(pool, numRegs, tag):
     """Check out one VGPR tile as a single contiguous, min(numRegs, 4)-aligned block (b128-aligned when numRegs >= 4)."""
     from .Kernel import RegisterTileInfo
@@ -227,15 +238,6 @@ def checkScaleFixOrder(module, selectorVgprs, where):
                 later = sorted([(j, "fix") for j in fixAt[reg] if i < j < end] + [(j, "read") for j in readAt.get(reg, ()) if i < j < end])
                 if later and later[0][1] == "fix":
                     fail("an MFMA comes before the fix-up of its scale register v%d" % reg, inst)
-
-
-class ScheduleNotConverged(Exception):
-    """The register assignment of a schedule does not repeat within the unroll limit.
-
-    Raised for exactly that, so it can be told from a failed assertion.  It is
-    an error of the kernel: the partition search does not skip such a
-    candidate.
-    """
 
 
 class Pass(IntEnum):
@@ -516,6 +518,17 @@ class SchedulerConfig:
         mn = max(1, mn)
         half = -(-total // 2)  # ceil(total / 2)
         return max(1, min(total, ((half + mn - 1) // mn) * mn))
+
+    @staticmethod
+    def evenSplitPartitionCount(total: int, mn: int = 1) -> int:
+        """Partitions along one dim when `total` is split by _even_split_size.
+
+        One when `total` is `mn` or not a multiple of it, else two.  Solution
+        validation uses it to reject a partition-directed prefetch tile that
+        would collapse to a single partition.
+        """
+        size = SchedulerConfig._even_split_size(total, mn)
+        return len(SchedulerConfig._normalize_partition_sizes(size, total, 'even split', mn))
 
     @staticmethod
     def _normalize_partition_sizes(spec: Union[int, List[int]], total: int, dim: str,
@@ -1991,7 +2004,11 @@ class LogicalScheduler:
             for lr, m in zip(slot.lrs, lr_maps):
                 lr.vgpr_tile_map = m
         if not self._assign_vgpr_tiles_free_list_pass(pad_short_partitions=True):
-            raise ScheduleNotConverged("assign_vgpr_tiles did not converge after 8 unroll iterations")
+            cfg = self.config
+            raise UnschedulableKernelError(
+                f"assign_vgpr_tiles did not converge after 8 unroll "
+                f"iterations (MFMA tiles {cfg.numMFMATilesM}x{cfg.numMFMATilesN}, "
+                f"partitions {cfg._partitionSizesM}x{cfg._partitionSizesN})")
 
     def _assign_vgpr_tiles_free_list_pass(self, pad_short_partitions: bool) -> bool:
         """One attempt of the free-list allocation; False when it does not converge."""

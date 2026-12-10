@@ -1011,15 +1011,17 @@ def test_modtile_single_period(gp_gfx950, gfx950_iim, assembler):
     assert len(sc.fixes(body)) == len([r for r in sc.reads(body) if r[3] is None]) >= 1
 
 
-def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch):
-    """The scheduler says "no schedule for this candidate" with its own exception, and the search does not go on to the next candidate."""
+def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch, capsys):
+    """The scheduler says "no schedule for this candidate" with UnschedulableKernelError, a RuntimeError that getSourceFileString turns into a per-kernel error, and the search does not go on to the next candidate."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
-    assert not issubclass(LS.ScheduleNotConverged, (AssertionError, RuntimeError))
+    assert issubclass(LS.UnschedulableKernelError, RuntimeError)
+    assert not issubclass(LS.UnschedulableKernelError, AssertionError)
     mi = [16, 16, 128, 1, 1, 13, 5, 2, 2]
     with monkeypatch.context() as m:
         m.setattr(LS.LogicalScheduler, "_assign_vgpr_tiles_free_list_pass", lambda self, pad_short_partitions: False)
-        with pytest.raises(LS.ScheduleNotConverged):
-            _emit(gfx950_iim, assembler, mi, **_DU256)
+        # the kernel is skipped like any other codegen failure, not run into the next candidate or the whole run
+        assert _dropped(gfx950_iim, assembler, mi, **_DU256) == (-2, "")
+        assert "Failed to generate assembly source code" in capsys.readouterr().out
     # an assertion inside a candidate is a failed assertion, not "next candidate"
     def broken(self, pad_short_partitions):
         raise AssertionError("broken scheduler")
