@@ -218,8 +218,8 @@ inline int64_t gfx942PreferredSegments(int64_t batch,
  *  4. `_num_segments` then caps the count from 1-3 so the segment workspace stays
  *     addressable: a count whose `segm_output` [batch, hq, segments, head_size] fits the
  *     kernels' signed 32-bit element offsets is kept; otherwise the largest power of two
- *     below it that fits (at least 1; `max_segments_for_extent`), by the same rule as
- *     gfx942Unified3dIndicesFitInt32().
+ *     below it that fits (at least 1; unifiedAttentionMaxSegmentsFittingI32()), by the
+ *     same rule as gfx942Unified3dIndicesFitInt32().
  *
  * The dtype reaches `select_3d_config` only as `element_size`, which it ignores.
  *
@@ -250,13 +250,7 @@ inline int64_t gfx942SplitRuleSegments(int64_t batch,
     {
         return preferred;
     }
-    int64_t capped = 1;
-    while(capped * 2 <= preferred
-          && unifiedAttentionSegmentScratchFitsI32(batch, hq, capped * 2, headSize))
-    {
-        capped *= 2;
-    }
-    return capped;
+    return unifiedAttentionMaxSegmentsFittingI32(batch, hq, headSize, preferred);
 }
 
 /// The segment launch and the reduce launch, in launch order.
