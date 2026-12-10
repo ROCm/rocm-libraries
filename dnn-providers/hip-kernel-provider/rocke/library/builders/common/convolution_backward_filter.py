@@ -604,6 +604,16 @@ def aot_wgrad_direct_instance_fields(identity) -> dict:
                 f"{HELPER_VARIANT_WGRAD_REDUCE} knob dtype_d={dtype_d!r} does not "
                 f"match the instance's own dtype {identity.dtype_a!r}"
             )
+    if variant == HELPER_VARIANT_FOLD:
+        # The packaged fold writes dW at its native dtype (direct_knobs()
+        # re-states it); an fp32 fold (no ``out``) is the AOT cache's binary,
+        # not this engine's, so it is refused rather than renamed.
+        out = knobs.pop("out", "fp32")
+        if out != identity.dtype_a:
+            raise ValueError(
+                f"{HELPER_VARIANT_FOLD} knob out={out!r} does not match the "
+                f"instance's own dtype {identity.dtype_a!r}"
+            )
     fields_.update(aot_wgrad_direct_fields_from_knobs(variant, knobs))
     return fields_
 
@@ -1220,6 +1230,28 @@ def _implicit_gemm_probe(spec: Gfx950ConvWgradAotSpec) -> ConvProblem:
     return ConvProblem(N=1, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
 
 
+def _instance_id_error(spec: Gfx950ConvWgradAotSpec) -> str:
+    """Why ``spec.instance_id`` is not the ``stable_hash()`` of the identity
+    its fields describe, or ``""``.
+
+    Implicit-GEMM and direct instances only. rocKE keys a helper by capability
+    fields its packaged instance does not record (``_direct_error`` holds them
+    at 0): the fold by the filter of the pipeline that launches it, the
+    reduce by the probe capabilities ``_WGRAD_REDUCE_CAPS`` bakes, so a
+    helper's identity cannot be rebuilt from its fields. The fold's ``out``
+    knob, which keys its native-dtype binary apart from the AOT cache's fp32
+    one, is checked instead (:func:`aot_wgrad_direct_instance_fields`)."""
+    if spec.is_helper:
+        return ""
+    actual = spec.to_identity().stable_hash()
+    if actual != spec.instance_id:
+        return (
+            f"instance {spec.instance_id} is not the identity its fields "
+            f"describe (hash {actual})"
+        )
+    return ""
+
+
 def supports_gfx950_conv_wgrad_aot(
     spec: Gfx950ConvWgradAotSpec, *, arch: str = _ARCH
 ) -> tuple[bool, str]:
@@ -1252,6 +1284,9 @@ def supports_gfx950_conv_wgrad_aot(
         )
     if spec.is_direct:
         error = _direct_error(spec)
+        if error:
+            return False, error
+        error = _instance_id_error(spec)
         if error:
             return False, error
         try:
@@ -1298,12 +1333,9 @@ def supports_gfx950_conv_wgrad_aot(
         return False, f"group_merge must be >= 1 (got {spec.group_merge})"
     if spec.two_stage and spec.split_k == 1:
         return False, "two_stage=1 requires split_k != 1 (-1 auto or > 1)"
-    identity = spec.to_identity()
-    if identity.stable_hash() != spec.instance_id:
-        return False, (
-            f"instance {spec.instance_id} is not the identity its fields "
-            f"describe (hash {identity.stable_hash()})"
-        )
+    error = _instance_id_error(spec)
+    if error:
+        return False, error
     # A spec needs *some* concrete problem to validate an implicit-GEMM wgrad
     # instance's own WgradConvSpec.validate()/is_valid_wgrad_spec rules
     # (block size, LDS budget, MFMA atom availability, group_merge's "fits one

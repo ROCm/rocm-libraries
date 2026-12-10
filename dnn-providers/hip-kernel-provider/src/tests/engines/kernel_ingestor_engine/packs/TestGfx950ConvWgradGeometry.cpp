@@ -52,16 +52,10 @@ TEST(TestGfx950ConvWgradGeometry, EveryCatalogInstanceParses)
                 ++gatherGrouped;
             }
         }
-        // 178/dtype after the direct_wgrad_tiled fix: 110 dw16=false instances per
-        // dtype (every one the catalog had) were retired -- their binary atomically
-        // adds a SCALAR FP32 into dW, which this engine only ever allocates at its
-        // real native (2-byte) width, so every one was a guaranteed memory-safety
-        // bug once actually selected and launched, not a tuning-only regression --
-        // and replaced with 12 dw16=true/one_split=true ones verified correct on
-        // gfx950 (ConvWgradAotNative tests + a real GPU hipdnn_bench run). The
-        // threshold moves only for a similarly-reasoned addition or removal, never
-        // bumped back up to paper over a real count regression.
-        EXPECT_GT(catalog::catalog(dtype).size(), 150U) << dtype;
+        // The shipped catalog, exactly: 111 implicit-GEMM, 57 direct and 10 helper
+        // instances per dtype. A change here is a catalog change and regenerates these
+        // vectors (tools/make_conv_wgrad_aot_test_vectors.py).
+        EXPECT_EQ(catalog::catalog(dtype).size(), 178U) << dtype;
         EXPECT_GT(helpers, 0U) << dtype;
         EXPECT_GT(twoStage, 0U) << dtype << ": no two-stage instance in the catalog";
         EXPECT_GT(gatherGrouped, 0U) << dtype << ": no grouped-gather instance in the catalog";
