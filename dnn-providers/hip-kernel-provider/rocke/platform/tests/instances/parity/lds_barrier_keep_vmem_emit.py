@@ -4,7 +4,7 @@
 
 Each config builds the smallest kernel that puts the barrier between a global
 load staged through LDS and the LDS read that consumes it, on one arch. The
-gfx12 RDNA targets take the inline-asm barrier; every other target takes
+gfx11 and gfx12 RDNA targets take the inline-asm barrier; every other target takes
 ``sync_lds_only``; an unknown arch must be refused by both engines.
 
 Config index = arch index. Every builder call is its own statement in the
