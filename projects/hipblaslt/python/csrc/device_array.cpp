@@ -51,6 +51,7 @@ namespace hipblaslt_py
 
     void DeviceArray::free()
     {
+        std::lock_guard<std::mutex> lock(mu_);
         freed_ = true;
         if(d_)
         {
@@ -69,22 +70,26 @@ namespace hipblaslt_py
 
     void DeviceArray::copy_from_host(const void* src, size_t nbytes)
     {
+        std::lock_guard<std::mutex> lock(mu_);
+        void*                       dst = raw();
         if(nbytes != nbytes_)
             throw nb::value_error(("copy_from_host: the host array has " + std::to_string(nbytes)
                                    + " bytes, and this DeviceArray has " + std::to_string(nbytes_))
                                       .c_str());
         if(nbytes)
-            HIP_CHECK(hipMemcpy(raw(), src, nbytes, hipMemcpyHostToDevice));
+            HIP_CHECK(hipMemcpy(dst, src, nbytes, hipMemcpyHostToDevice));
     }
 
     void DeviceArray::copy_to_host(void* dst, size_t nbytes) const
     {
+        std::lock_guard<std::mutex> lock(mu_);
+        const void*                 src = raw();
         if(nbytes != nbytes_)
             throw nb::value_error(("copy_to_host: the host array has " + std::to_string(nbytes)
                                    + " bytes, and this DeviceArray has " + std::to_string(nbytes_))
                                       .c_str());
         if(nbytes)
-            HIP_CHECK(hipMemcpy(dst, raw(), nbytes, hipMemcpyDeviceToHost));
+            HIP_CHECK(hipMemcpy(dst, src, nbytes, hipMemcpyDeviceToHost));
     }
 
 } // namespace hipblaslt_py
@@ -155,7 +160,7 @@ namespace
         case 13:
             return "float8_e5m2fnuz";
         default:
-            return "an unsupported type (DLPack code " + std::to_string(d.code) + ")";
+            return "unsupported-type (DLPack code " + std::to_string(d.code) + ")";
         }
     }
 
@@ -163,7 +168,8 @@ namespace
     {
         if(word.rfind("an ", 0) == 0)
             return word;
-        bool vowel = !word.empty() && std::string("aeiou").find(word[0]) != std::string::npos;
+        // "a uint8", "an int8": a leading u here is pronounced "you".
+        bool vowel = !word.empty() && std::string("aeio").find(word[0]) != std::string::npos;
         return (vowel ? "an " : "a ") + word;
     }
 
@@ -232,8 +238,9 @@ namespace
         {
             // An ml_dtypes array, passed as its same-width unsigned view.
             if(!is_ml_dtypes_name(*host_dtype))
-                throw nb::value_error((std::string(what) + ": host_dtype names an ml_dtypes type "
-                                       + "(bfloat16 or float8_*), not " + *host_dtype)
+                throw nb::value_error((std::string(what) + ": host_dtype names a supported "
+                                       + "ml_dtypes type (bfloat16 or float8_*), not "
+                                       + *host_dtype)
                                           .c_str());
             std::string wire = "uint" + std::to_string(want.itemsize * 8);
             if(got != wire)
