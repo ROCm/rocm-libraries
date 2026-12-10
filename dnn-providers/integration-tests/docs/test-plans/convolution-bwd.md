@@ -93,11 +93,18 @@ says whether the verification references can judge the feature today (§6); the
 quick, `PR`, `N` nightly, `F` full; `—` means the sweep cannot express it yet).
 
 **Oracle.** Two references judge dgrad, in the harness's `auto` order (golden data,
-then the GPU reference, then the CPU reference). The GPU reference
+then the GPU reference, then the CPU reference). Both the GPU reference
 (`GpuConvolutionBwdPlan.hpp`) and the CPU reference
-(`CpuFpReferenceConvolution::dgrad`) both register dy, w, dx = fp32/fp32/fp32,
-fp16/fp16/fp16 and bf16/bf16/bf16 with fp32 compute, address every tensor through
-its own strides, take pre and post padding separately, and accept only
+(`CpuFpReferenceConvolution::dgrad` / `ConvolutionBwdPlan.hpp`) derive accepted
+data types at runtime from the shared rule in `ConvolutionRules.hpp`
+(`acceptsConvolutionBwd`), accepting `dy`, `w`, and `dx` each as `FLOAT`, `HALF`,
+`BFLOAT16`, or any of the four `fp8` storage types (`FP8_E4M3`, `FP8_E5M2`,
+`FP8_E4M3_FNUZ`, `FP8_E5M2_FNUZ`) in any combination, with `FLOAT`, `DOUBLE`,
+`HALF`, or `BFLOAT16` compute (under the default `AT_LEAST_FLOAT` compute
+policy, floating-point compute types narrower than `FLOAT` are raised to
+`FLOAT`; `GRAPH` policy runs the node's own compute type). `int8`/`int32` and
+`double` storage remain unimplemented. Both address every tensor through its own
+strides, take pre and post padding separately, and accept only
 `CROSS_CORRELATION`. A case the engine accepts and no oracle can judge
 **fails** ("no oracle can verify this bundle"), so oracle gaps show up as
 failures, not skips. In the tables, "GPU, CPU ref" means either reference can
@@ -149,8 +156,8 @@ scalar is not a valid graph.
 
 | Id | Feature | Values to cover | Oracle | Earliest level |
 |---|---|---|---|---|
-| F19 | IO data type | fp32, fp16, bf16; fp8 (E4M3, E5M2 and the FNUZ forms) with fp32 dx; int8 with int32 dx; double | **none** beyond the core three (I6) | Q (core), PR (fp8 E4M3 and double as probes) |
-| F20 | Mixed precision | fp16 or bf16 dy and w with fp32 dx; dy fp16 with w fp32; dy fp32 with w fp16; fp16 compute | **none** (only uniform core triples are registered) | PR |
+| F19 | IO data type | fp32, fp16, bf16; fp8 (E4M3, E5M2 and the FNUZ forms) with fp32 dx; int8 with int32 dx; double | GPU, CPU ref for fp32, fp16, bf16, and fp8 (OCP and FNUZ); **none** for int8/int32 and double storage (§6) | Q (core), PR (fp8 E4M3 and double as probes) |
+| F20 | Mixed precision | fp16 or bf16 dy and w with fp32 dx; dy fp16 with w fp32; dy fp32 with w fp16; fp16 compute | GPU, CPU ref (both accept mixed dy/w/dx across fp32, fp16, bf16, and fp8, and fp32/fp64/fp16/bf16 compute; default `AT_LEAST_FLOAT` policy raises fp16/bf16 compute to fp32 unless `GRAPH` policy is selected) | PR |
 
 ### 2.4 Values and numerics
 
@@ -557,7 +564,7 @@ only in full, and the others hold the evidence for the defects of §4.5.
 | Id | Product not run | Cases | Why it adds little | Covered instead by | Add it back when |
 |---|---|---|---|---|---|
 | T9 | Plain repeats of the four fused topologies in nightly and full | 3,170 (nightly 1,218, full 1,952) | No engine executed a fused dgrad graph on gfx90a or gfx942 (§4.5); each case repeats the same decline. | Each topology's 18 core cells in PR, all 10 activations over the PR cells, and the F30, F31 variants in nightly. | An engine executes a dgrad fusion: remove its topology from `UNEXECUTED_TOPOLOGIES`. |
-| T11 | F13, F19 and F35 paired with every S class in full | 240 | No engine executed them, and no reference can judge F13 or F19 (§6). | Each × core in nightly (F13 18, F19 108, F35 9). | An engine executes the feature: remove it from `UNEXECUTED_FEATURES`; for F13 and F19 the reference fixes of §6 must land too. |
+| T11 | F13, F19 and F35 paired with every S class in full | 240 | No engine executed them, and no reference can judge F13 or F19 int8/double (§6; F19 fp8 now has GPU and CPU references). | Each × core in nightly (F13 18, F19 108, F35 9). | An engine executes the feature: remove it from `UNEXECUTED_FEATURES`; for F13 and F19 int8/double the reference fixes of §6 must land too. |
 
 ### 4.4 Cost
 
@@ -570,10 +577,10 @@ only in full, and the others hold the evidence for the defects of §4.5.
 
 ### 4.5 Measured run
 
-**Which cases execute.** T9 and T11 come from serial runs (one test at a time,
+**Which cases execute.** T9 and T11 come from pre-#16835 serial runs (one test at a time,
 chunks of 100 tests per process) of all 6,714 generated cases with the MIOpen
-plugin, the only engine that runs dgrad today, with the engine TOML's dgrad
-tolerance classes (§6):
+plugin, the only engine that runs dgrad today, using the temporary per-A
+`[[tolerance_overrides]]` classes then carried in `MIOPEN_ENGINE.toml`:
 
 | Architecture | OK | Skipped | Failed | Crashed | Wall time |
 |---|---|---|---|---|---|
@@ -588,22 +595,27 @@ tolerance classes (§6):
   the plugin declines. F16 (non-packed strides) executes for 53 of 109 cases (the
   channels-first ones); the plugin declines the rest.
 - Every executed case was judged by the GPU reference (`[ VERIFIER ] gpu_ref`).
-- Without the TOML classes, 593 (gfx90a) and 295 (gfx942) of the 3,132 cases the plan
-  held at an earlier revision fail at the default tolerance, every one by the
-  numerical floor of its reduction length (§6). With them, the measurement run above
-  and the current set below pass. The first fp32 class of that calibration never
-  failed at the default and has no entry; the first fp16 class is 0.12, about twice
+- Without those temporary per-A TOML classes, 593 (gfx90a) and 295 (gfx942) of the 3,132 cases the plan
+  held at an earlier revision failed at the fixed default tolerance, every one by the
+  numerical floor of its reduction length (§6). With them, that pre-#16835 measurement run
+  and the 3,304-case subset below passed. The first fp32 class of that calibration never
+  failed at the default and had no entry; the first fp16 class was 0.12, about twice
   gfx90a's worst error there.
 
-**The current set.** All 3,304 cases, serial, with the MIOpen plugin and the
-engine TOML. These are the trimmed subset of the measurement run above (the same
-results, restricted to the cases in the bundles); the gfx90a set was also run on its
+**The current set.** All 3,304 cases, serial, from the same pre-#16835 measurement with the
+MIOpen plugin and the temporary per-A TOML overrides (the trimmed subset of the measurement
+run above, restricted to the cases in the bundles); the gfx90a set was also run on its
 own, in 22 min:
 
 | Architecture | OK | Skipped | Failed | Crashed |
 |---|---|---|---|---|
 | gfx90a (MI250) | 2,598 | 706 | 0 | 0 |
 | gfx942 (MI325X) | 2,598 | 706 | 0 | 0 |
+
+Those temporary per-A `[[tolerance_overrides]]` classes have since been removed from
+`MIOPEN_ENGINE.toml` in favor of #16835's convolution dynamic tolerance and MIOpen's
+`[conv_dgrad_tolerance.*]` allowances (§6), so dgrad bundles now grade under the
+dynamic tolerance.
 
 Quick alone (8 cases) runs in under 30 s on either architecture: its four plain
 cases execute and pass, and its four fused cases are declined.
@@ -661,7 +673,7 @@ beside the sweep.
 | Item | Rule |
 |---|---|
 | Verification | `auto`: golden → GPU reference → CPU reference. For dgrad the GPU reference judges every executed case (§4.5); the CPU reference is the fallback where the GPU one declines, and golden data takes precedence once it exists. |
-| Tolerance | `TestTolerances.hpp` `conv::getToleranceBwd`: fp32 8.5e-6, fp16 and bf16 2e-2, used as atol and rtol; no `double` value. The absolute error between two correct implementations grows with the accumulation length A (§1), so an engine that runs long reductions needs tolerance classes by A in its TOML, calibrated from observed error and never loosened to make a case pass. |
+| Tolerance | Fp32, fp16, and bf16 outputs take the convolution dynamic tolerance (see [tolerances.md](../tolerances.md)), which sizes the band from the reduction length `A = K/G × T` (§1) and the data. An output outside the model (both operands filled with one constant such as `F21const`, a backward pointwise mode with no known slope, or the other exits listed in [tolerances.md](../tolerances.md)) takes `hipdnn_test_sdk/utilities/TestTolerances.hpp` `conv::getToleranceBwd` (fp32 8.5e-6, fp16 and bf16 2e-2; maximum across graph nodes used as atol and rtol; no `double` value). Engine allowances live in the engine TOML (`[conv_dgrad_tolerance.<type>]` and per-arch overrides such as MIOpen's `[conv_dgrad_tolerance.*]` tables in `MIOPEN_ENGINE.toml`); no per-A `[[tolerance_overrides]]` classes are carried. Overrides go in the engine TOML. |
 | Support claims | Enforced. Only `claim` cases are recorded (§4.2). |
 
 These features need reference or harness work before their cases can be judged
@@ -671,7 +683,7 @@ lands.
 | Feature | Gap | Needed | RFC 0022 |
 |---|---|---|---|
 | F13 `CONVOLUTION` | Both references reject it. An accepting engine fails "no oracle". | Flip the filter in the references; until then golden G11. | I6 |
-| F19, F20 | The references register only the three uniform core triples. | Register the types, or golden data. | I6, I7 |
+| F19 `int8`/`int32`, `double` | `ConvolutionRules.hpp` covers fp32, fp16, bf16, fp8 (OCP and FNUZ), and F20 mixed precision / fp16 compute in both references; only `int8`/`int32` and `double` storage remain unimplemented. | Implement `int8`/`int32` and `double` storage in the references, or generate golden data. | I6, I7 |
 | F26 elu, gelu, gelu-tanh, swish, softplus backward | The CPU and GPU pointwise references implement only relu, sigmoid and tanh backward. | Implement them; until then golden G14. | I6 |
 | F11 | No reference test covers asymmetric dgrad. | Add one; golden G12. | I6 |
 | F21 subnormal, zero-excluded, sparse; F22 | Fill recipes are `free` and `fixed` only. | Value-domain control; a matching-infinities validator. | I4 |
