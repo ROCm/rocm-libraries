@@ -516,12 +516,14 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
         set(cr_smoke_cases
             "*CrD128TopLeftK512NoLseSignedV"
             "*CrD128BatchDenseM128NoLseSignedV"
-            "*CrD128BatchCausalM128NoLseSignedV")
+            "*CrD128BatchCausalM128NoLseSignedV"
+            "*CrD128BshdDenseNoLseSignedV"
+            "*CrD128BshdCausalNoLseSignedV")
         list(JOIN cr_smoke_cases ":" cr_smoke_filter)
         add_test(NAME test_ck_tile_fmha_qr_tdm_cr_smoke
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_gtest_smoke.py
                 $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_sched_fwd_bf16>
-                "${cr_smoke_filter}" 3)
+                "${cr_smoke_filter}" 5)
         set_tests_properties(test_ck_tile_fmha_qr_tdm_cr_smoke PROPERTIES
             LABELS "SMOKE_TEST;${TEST_NAME};CK_TILE_FMHA_TESTS"
             SKIP_RETURN_CODE 77)

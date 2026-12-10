@@ -347,13 +347,10 @@ def qr_tdm_cr_masked_m128_preference() -> CppConstraint:
     return CppConstraint(
         "!t.is_group_mode && a.mask_type != 0 && "
         "a.window_size_right == 0 && (a.window_size_left < 0 || a.window_size_left >= 2048) && "
-        "a.seqlen_q >= 4096 && a.seqlen_q == a.seqlen_k && "
-        "a.nhead_q == a.nhead_k && "
+        "a.seqlen_q >= 2048 && a.seqlen_q == a.seqlen_k && "
         "a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr && "
         "int64_t{a.batch} * a.nhead_q <= 32 && "
         "a.sink_ptr == nullptr && a.scale_s > 0 && ck_tile::detail::fmha_fwd_cr_preferred_args(a) && "
-        "a.stride_q == a.hdim_q && a.stride_k == a.hdim_q && "
-        "a.stride_v == a.hdim_v && a.stride_o == a.hdim_v && "
         "get_num_blocks(128) >= 2 * num_cus"
     )
 
@@ -818,13 +815,14 @@ class FmhaFwdApiPool:
                         }.get(trait.pipeline_tag, 1),
                     )
                     if not cr_only:
-                        # The native dense B2/H8/S2048 view favors sched.
+                        # Contiguous dense B2/H8/S2048 views favor sched.
                         default_cr = CppConstraint(
                             "!(a.mask_type == 0 && "
                             "a.batch == 2 && a.nhead_q == 8 && a.nhead_k == 8 && "
                             "a.seqlen_q == 2048 && a.seqlen_k == 2048 && "
-                            "a.stride_q == 128 && a.stride_k == 128 && "
-                            "a.stride_v == 128 && a.stride_o == 128)"
+                            "((a.stride_q == 128 && a.stride_k == 128 && "
+                            "a.stride_v == 128 && a.stride_o == 128) || "
+                            "ck_tile::detail::fmha_fwd_cr_compact_args(a)))"
                         )
                         traits = [
                             replace(trait, constraint=trait.constraint & default_cr)
@@ -2879,7 +2877,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     "t.hdim_q == a.hdim_q && t.hdim_v == a.hdim_v && "
                     "!t.is_group_mode && a.seqstart_q_ptr == nullptr && "
                     "!t.has_sink && !t.skip_min_seqlen_q && "
-                    "a.sink_ptr == nullptr && !ck_tile::detail::fmha_fwd_cr_compact_args(a) && "
+                    "a.sink_ptr == nullptr && "
                     "ck_tile::detail::fmha_fwd_cr_supported_args(a)"
                 )
                 # Conditional rescaling is enabled only for inference.

@@ -486,6 +486,7 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
             (0, 1),
             (0, 2),
             ((0, 0),),
+            (0, 1),
         )
         training_cases = itertools.product(
             ("bf16", "fp16"),
@@ -493,8 +494,9 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
             (0, 1),
             (0, 2),
             ((1, 0), (1, 1), (0, 1)),
+            (0, 1),
         )
-        for dtype, (dq, dv), group, mask, (lse, dropout) in itertools.chain(
+        for dtype, (dq, dv), group, mask, (lse, dropout), layout in itertools.chain(
             inference_cases, training_cases
         ):
             args = dict(
@@ -509,8 +511,8 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                 seqlen_q=8192,
                 seqlen_k=8192,
                 max_seqlen_q=8192,
-                bshd=2,
-                layout=1,
+                bshd=layout + 1,
+                layout=layout,
                 mask=mask,
                 window_size_right=0 if mask else -1,
                 lse=lse,
@@ -559,15 +561,17 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
             layout=1,
             mask=0,
         )
-        actual = default.run(**args)[0]
-        previous = original.run(**args)[0]
-        self.assertGreater(actual, 0)
-        self.assertGreater(previous, 0)
-        self.assertEqual(names[0][actual], names[1][previous])
-        self.assertIn("_qr_tdm_sched_", names[0][actual])
-        explicit = cr_only.run(**args)[0]
-        self.assertGreater(explicit, 0)
-        self.assertIn("_qr_tdm_cr_", names[2][explicit])
+        for layout in (0, 1):
+            case = args | dict(bshd=layout + 1, layout=layout)
+            actual = default.run(**case)[0]
+            previous = original.run(**case)[0]
+            self.assertIn("_qr_tdm_sched_", names[0][actual])
+            self.assertEqual(names[0][actual], names[1][previous])
+            explicit = cr_only.run(**case)[0]
+            self.assertIn("_qr_tdm_cr_", names[2][explicit])
+        padded = args | dict(bshd=1, layout=0, input_padding=64)
+        actual = default.run(**padded)[0]
+        self.assertIn("_qr_tdm_cr_", names[0][actual])
 
     def test_bf16_masked_m128_priority_and_fallback(self):
         pool, kernels = get_fwd_blobs(
@@ -601,32 +605,39 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                 original = _CompiledDispatcher(self, pool, kernels, filter_fn=filter_fn)
             names = {i: k.name for k, i in dispatch.kernel_ids}
             original_names = {i: k.name for k, i in original.kernel_ids}
-            for length, heads in (
-                (4096, 24),
-                (8192, 8),
-                (8192, 24),
-                (16384, 24),
-                (32768, 24),
-            ):
-                for mask, left in ((1, -1), (2, -1), (2, 2048), (3, 2048)):
-                    case = base | dict(
-                        seqlen_q=length,
-                        seqlen_k=length,
-                        max_seqlen_q=length,
-                        nhead_q=heads,
-                        nhead_k=heads,
-                        mask=mask,
-                        window_size_left=left,
-                    )
-                    with self.subTest(cr_only=filter_fn is not None, **case):
-                        selected = dispatch.run(**case)[0]
-                        previous = original.run(**case)[0]
-                        self.assertIn(selected, names)
-                        self.assertIn(previous, original_names)
-                        self.assertIn("_batch_b128x128x", names[selected])
-                        self.assertIn("_qr_tdm_cr_", names[selected])
-                        self.assertIn("_batch_b64x64x", original_names[previous])
-                        self.assertIn("_qr_tdm_cr_", original_names[previous])
+            for layout, cus in itertools.product((0, 1), (96, 256)):
+                for length, heads, kv_heads in (
+                    (2048, 32, 32),
+                    (4096, 24, 24),
+                    (8192, 8, 8),
+                    (8192, 16, 8),
+                    (8192, 32, 8),
+                    (8192, 24, 24),
+                    (16384, 24, 24),
+                    (32768, 24, 24),
+                ):
+                    for mask, left in ((1, -1), (2, -1), (2, 2048), (3, 2048)):
+                        case = base | dict(
+                            bshd=layout + 1,
+                            layout=layout,
+                            num_cus=cus,
+                            seqlen_q=length,
+                            seqlen_k=length,
+                            max_seqlen_q=length,
+                            nhead_q=heads,
+                            nhead_k=kv_heads,
+                            mask=mask,
+                            window_size_left=left,
+                        )
+                        with self.subTest(cr_only=filter_fn is not None, **case):
+                            selected = dispatch.run(**case)[0]
+                            previous = original.run(**case)[0]
+                            self.assertIn(selected, names)
+                            self.assertIn(previous, original_names)
+                            self.assertIn("_batch_b128x128x", names[selected])
+                            self.assertIn("_qr_tdm_cr_", names[selected])
+                            self.assertIn("_batch_b64x64x", original_names[previous])
+                            self.assertIn("_qr_tdm_cr_", original_names[previous])
             for changes in (
                 dict(batch=2),
                 dict(nhead_q=8, nhead_k=8),
@@ -635,14 +646,12 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
                 dict(window_size_left=2047),
                 dict(window_size_left=2048, window_size_right=1),
                 dict(seqlen_k=8192),
-                dict(seqlen_q=2048, seqlen_k=2048, max_seqlen_q=2048),
-                dict(nhead_k=8),
+                dict(seqlen_q=1024, seqlen_k=1024, max_seqlen_q=1024),
                 dict(mask=0),
                 dict(dtype="fp16"),
                 dict(hdim_q=64, hdim_v=64),
                 dict(has_cu_sq=1),
                 dict(has_cu_sk=1),
-                dict(bshd=1, layout=0),
                 dict(scale_s=0.0),
                 dict(scale_s=-0.125),
                 dict(has_sink_ptr=1),
@@ -774,13 +783,6 @@ class TestGfx125TdmCrCodegen(unittest.TestCase):
             dict(seqlen_q=513),
             dict(seqlen_k=513),
             dict(group=1, has_seqstart=1),
-            dict(
-                bshd=1,
-                layout=0,
-                stride_o=3072,
-                nhead_stride_o=128,
-                batch_stride_o=512 * 3072,
-            ),
             dict(logits=1),
             dict(bias=1),
             dict(bias=2),

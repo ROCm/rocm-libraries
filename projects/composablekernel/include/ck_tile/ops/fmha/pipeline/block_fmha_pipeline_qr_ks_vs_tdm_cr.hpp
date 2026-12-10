@@ -418,7 +418,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
                                  Problem::kPadSeqLenK,
                                  !Problem::kPadSeqLenQ,
                                  kStoreLSE,
-                                 Tuning::kFirstScore || (!kCausal && S >= 16384),
+                                 !kCausal && (Tuning::kFirstScore || S >= 16384),
                                  group,
                                  padding,
                                  S,
