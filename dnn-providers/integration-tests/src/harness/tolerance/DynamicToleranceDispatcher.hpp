@@ -19,6 +19,10 @@
 #include "harness/TestSettings.hpp"
 #include "harness/tolerance/ConvDynamicTolerance.hpp"
 #include "harness/tolerance/DynamicToleranceCommon.hpp"
+#include "harness/tolerance/MatmulDynamicTolerance.hpp"
+#include "harness/tolerance/PointwiseDynamicTolerance.hpp"
+#include "harness/tolerance/ReductionDynamicTolerance.hpp"
+#include "harness/tolerance/ResampleDynamicTolerance.hpp"
 
 namespace hipdnn_integration_tests::tolerance
 {
@@ -49,45 +53,76 @@ public:
             return std::nullopt;
         }
 
-        auto convIt = _convScales.find(outputUid);
-        if(convIt == _convScales.end())
+        auto scaleIt = _scales.find(outputUid);
+        if(scaleIt == _scales.end())
         {
-            convIt
-                = _convScales.emplace(outputUid, convErrorScale(_wrapper, _momentsFor, outputUid))
-                      .first;
-        }
-        if(convIt->second.has_value())
-        {
-            hipdnn_test_sdk::utilities::OpToleranceCoefficients coefficients;
-            if(_settings != nullptr)
-            {
-                const auto kind = std::visit(
-                    [](const auto& s) {
-                        using Scale = std::decay_t<decltype(s)>;
-                        if constexpr(std::is_same_v<
-                                         Scale,
-                                         hipdnn_test_sdk::utilities::conv::ConvFpropErrorScale>)
-                        {
-                            return OpToleranceKind::CONV_FWD;
-                        }
-                        else if constexpr(std::is_same_v<Scale,
-                                                         hipdnn_test_sdk::utilities::conv::
-                                                             ConvDgradErrorScale>)
-                        {
-                            return OpToleranceKind::CONV_DGRAD;
-                        }
-                        else
-                        {
-                            return OpToleranceKind::CONV_WRW;
-                        }
-                    },
-                    *convIt->second);
-                coefficients = _settings->opToleranceCoefficients(kind, *typeName, _arch);
-            }
-            return convOutputTolerance(*convIt->second, outputType, coefficients);
+            scaleIt = _scales.emplace(outputUid, computeScale(outputUid)).first;
         }
 
-        return std::nullopt;
+        const auto coeffsFor
+            = [&](OpToleranceKind kind) -> hipdnn_test_sdk::utilities::OpToleranceCoefficients {
+            if(_settings == nullptr)
+            {
+                return {};
+            }
+            return _settings->opToleranceCoefficients(kind, *typeName, _arch);
+        };
+
+        return std::visit(
+            [&](const auto& scale) -> std::optional<hipdnn_test_sdk::utilities::AbsRelTolerance> {
+                using Scale = std::decay_t<decltype(scale)>;
+                if constexpr(std::is_same_v<Scale, std::monostate>)
+                {
+                    return std::nullopt;
+                }
+                else if constexpr(std::is_same_v<Scale, ConvErrorScale>)
+                {
+                    const auto kind = std::visit(
+                        [](const auto& convScale) {
+                            using CScale = std::decay_t<decltype(convScale)>;
+                            if constexpr(std::is_same_v<
+                                             CScale,
+                                             hipdnn_test_sdk::utilities::conv::ConvFpropErrorScale>)
+                            {
+                                return OpToleranceKind::CONV_FWD;
+                            }
+                            else if constexpr(std::is_same_v<CScale,
+                                                             hipdnn_test_sdk::utilities::conv::
+                                                                 ConvDgradErrorScale>)
+                            {
+                                return OpToleranceKind::CONV_DGRAD;
+                            }
+                            else
+                            {
+                                return OpToleranceKind::CONV_WRW;
+                            }
+                        },
+                        scale);
+                    return convOutputTolerance(scale, outputType, coeffsFor(kind));
+                }
+                else if constexpr(std::is_same_v<Scale, MatmulErrorScale>)
+                {
+                    return matmulOutputTolerance(
+                        scale, outputType, coeffsFor(OpToleranceKind::MATMUL));
+                }
+                else if constexpr(std::is_same_v<Scale, ReductionErrorScale>)
+                {
+                    return reductionOutputTolerance(
+                        scale, outputType, coeffsFor(OpToleranceKind::REDUCTION));
+                }
+                else if constexpr(std::is_same_v<Scale, ResampleErrorScale>)
+                {
+                    const auto kind = scale.isForward ? OpToleranceKind::RESAMPLE_FWD
+                                                      : OpToleranceKind::RESAMPLE_BWD;
+                    return resampleOutputTolerance(scale, outputType, coeffsFor(kind));
+                }
+                else
+                {
+                    return pointwiseOutputTolerance(
+                        scale, outputType, coeffsFor(OpToleranceKind::POINTWISE));
+                }
+            },
+            scaleIt->second);
     }
 
 private:
@@ -95,7 +130,39 @@ private:
     InputMomentsLookup _momentsFor;
     const TestSettings* _settings;
     std::string _arch;
-    std::map<int64_t, std::optional<ConvErrorScale>> _convScales;
+    using CachedErrorScale = std::variant<std::monostate,
+                                          ConvErrorScale,
+                                          MatmulErrorScale,
+                                          ReductionErrorScale,
+                                          ResampleErrorScale,
+                                          PointwiseErrorScale>;
+
+    CachedErrorScale computeScale(int64_t outputUid) const
+    {
+        if(auto scale = convErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = matmulErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = reductionErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = resampleErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        if(auto scale = pointwiseErrorScale(_wrapper, _momentsFor, outputUid))
+        {
+            return std::move(*scale);
+        }
+        return std::monostate{};
+    }
+
+    std::map<int64_t, CachedErrorScale> _scales;
 };
 
 } // namespace hipdnn_integration_tests::tolerance

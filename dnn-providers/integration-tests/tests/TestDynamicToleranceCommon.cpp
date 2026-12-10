@@ -481,33 +481,36 @@ summation_order = 20.0
 
 TEST(TestDynamicToleranceCommon, DispatcherReturnsNulloptForUnmodeledOperations)
 {
-    constexpr int64_t A_UID = 0;
-    constexpr int64_t B_UID = 1;
-    constexpr int64_t C_UID = 2;
+    constexpr int64_t IN0_UID = 0;
+    constexpr int64_t IN1_UID = 1;
+    constexpr int64_t OUT_UID = 2;
 
     flatbuffers::FlatBufferBuilder b;
     const std::vector<int64_t> dims = {4, 4};
     const std::vector<int64_t> ones = {1, 1};
     const std::vector<flatbuffers::Offset<TensorAttributes>> tensors = {
-        CreateTensorAttributesDirect(b, A_UID, "a", DataType::HALF, &ones, &dims, false),
-        CreateTensorAttributesDirect(b, B_UID, "b", DataType::HALF, &ones, &dims, false),
-        CreateTensorAttributesDirect(b, C_UID, "c", DataType::HALF, &ones, &dims, false),
+        CreateTensorAttributesDirect(b, IN0_UID, "in0", DataType::HALF, &ones, &dims, false),
+        CreateTensorAttributesDirect(b, IN1_UID, "in1", DataType::HALF, &ones, &dims, false),
+        CreateTensorAttributesDirect(b, OUT_UID, "out", DataType::HALF, &ones, &dims, false),
     };
-    const auto matmul = CreateMatmulAttributes(b, A_UID, B_UID, C_UID);
+    const std::vector<int64_t> inputUids = {IN0_UID, IN1_UID};
+    const std::vector<int64_t> outputUids = {OUT_UID};
+    const auto customOp
+        = CreateCustomOpAttributesDirect(b, "example.unmodeled", &inputUids, &outputUids);
     const std::vector<flatbuffers::Offset<Node>> nodes = {
         CreateNodeDirect(
-            b, "matmul", DataType::FLOAT, NodeAttributes::MatmulAttributes, matmul.Union()),
+            b, "custom_op", DataType::FLOAT, NodeAttributes::CustomOpAttributes, customOp.Union()),
     };
     const auto graph = CreateGraphDirect(
-        b, "matmul", DataType::FLOAT, DataType::HALF, DataType::HALF, &tensors, &nodes);
+        b, "custom_op", DataType::FLOAT, DataType::HALF, DataType::HALF, &tensors, &nodes);
     b.Finish(graph);
     const fb::GraphWrapper wrapper(b.GetBufferPointer(), b.GetSize());
 
     const tol::InputMomentsLookup lookup
         = [](int64_t) -> std::optional<tol::InputMoments> { return tol::InputMoments{1.0, 1.0}; };
     tol::DynamicToleranceDispatcher dispatcher(wrapper, lookup, nullptr, "");
-    EXPECT_FALSE(dispatcher.toleranceFor(C_UID, DataType::HALF).has_value());
-    EXPECT_FALSE(dispatcher.toleranceFor(C_UID, DataType::DOUBLE).has_value());
+    EXPECT_FALSE(dispatcher.toleranceFor(OUT_UID, DataType::HALF).has_value());
+    EXPECT_FALSE(dispatcher.toleranceFor(OUT_UID, DataType::DOUBLE).has_value());
 }
 
 // NOLINTEND(readability-identifier-naming)
