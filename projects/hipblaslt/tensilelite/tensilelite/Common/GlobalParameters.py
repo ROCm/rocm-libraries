@@ -792,6 +792,8 @@ defaultBenchmarkCommonParameters = [
     # ClusterDim — workgroup cluster dimensions [x, y] for clustered kernel launch.
     # [1, 1] disables clustering. Non-[1, 1] enables Multicast so workgroups within
     # a cluster can share data loaded via TDM-multicast, reducing redundant global reads.
+    # [-1, -1] lets the host pick the shape per problem at launch (always more than
+    # one workgroup); non-persistent kernels only.
     {"ClusterDim": [[1, 1]]},
     # ClusterAIDMapping — permute cluster ids so each AID (and its GL2) gets a contiguous
     # half of the cluster grid. -1 disables;

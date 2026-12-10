@@ -87,6 +87,15 @@ def hasStaticAssignment(state):
     return isPersistent(state) and _policy(state).assignment == WorkAssignment.STATIC_GRID
 
 
+# ClusterDim whose shape the host picks per problem at launch. The picked shape
+# always has more than one workgroup, so it is a cluster, never [1, 1].
+RUNTIME_CLUSTER_DIM = [-1, -1]
+
+
+def isRuntimeClusterDim(clusterDim):
+    return list(clusterDim) == RUNTIME_CLUSTER_DIM
+
+
 def isStreamKSpatialCluster(state):
     """Whether StreamK source uses spatial cluster workers sharing a K range.
 

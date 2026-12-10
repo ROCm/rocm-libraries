@@ -25,6 +25,7 @@
 from functools import lru_cache
 from typing import Any, Union
 
+from ..ExecutionPolicy import RUNTIME_CLUSTER_DIM
 from .Architectures import SUPPORTED_ISA
 from .LdsPaddingLimits import ldsBlockValues, ldsPadValues
 from .Types import IsaVersion
@@ -138,6 +139,7 @@ for i in range(1, maxWGsInCluster + 1):
   for j in range(1, maxWGsInCluster + 1):
     if i * j <= maxWGsInCluster:
       validClusterDimensions.append([i, j])
+validClusterDimensions.append(list(RUNTIME_CLUSTER_DIM))
 
 # Shared valid values for LdsBlockSizePerPadA and LdsBlockSizePerPadB so they stay in sync.
 validLdsBlockSizePerPad = [-1, 0, 16, 32, 64, 96, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768,

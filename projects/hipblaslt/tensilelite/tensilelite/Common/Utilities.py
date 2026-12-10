@@ -22,7 +22,8 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isPersistentDataParallel, hasStaticAssignment, isStreamKSpatialCluster
+from ..ExecutionPolicy import isPersistentDataParallel, hasStaticAssignment, isStreamKSpatialCluster, \
+    RUNTIME_CLUSTER_DIM, isRuntimeClusterDim
 import functools
 import math
 import os
@@ -650,8 +651,9 @@ def isRhel8() -> bool:
 ########################################
 
 def clusterEnabled(clusterDim):
-    """True when a workgroup cluster is requested (ClusterDim [x, y] is not [1, 1])."""
-    return (clusterDim[0] * clusterDim[1]) != 1
+    """True when a workgroup cluster is requested: a fixed ClusterDim [x, y] other
+    than [1, 1], or RUNTIME_CLUSTER_DIM (whose product is also 1)."""
+    return isRuntimeClusterDim(clusterDim) or (clusterDim[0] * clusterDim[1]) != 1
 
 def isPow2(n):
     """True when ``n`` is a positive power of two."""

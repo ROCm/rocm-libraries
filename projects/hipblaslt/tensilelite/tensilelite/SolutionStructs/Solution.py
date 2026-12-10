@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup, usesStreamKDynamicParallel
+from ..ExecutionPolicy import RUNTIME_CLUSTER_DIM, isRuntimeClusterDim, isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup, usesStreamKDynamicParallel
 
 import collections
 import copy
@@ -830,6 +830,31 @@ def _validateStreamKClusterShape(cs, ck):
   case of the same check.
   """
   return isPow2(cs) and isPow2(ck) and 2 <= cs * ck <= 16
+
+
+def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
+  """Validate ClusterDim = RUNTIME_CLUSTER_DIM, whose shape the host picks at launch.
+
+  The kernel reads the launched shape from the hardware workgroup id (TTMP), so
+  only the non-persistent cluster path can follow it. Persistent and StreamK
+  traversals, GL2 prefetch and fused A2A fix the shape at compile time.
+  """
+  if not isRuntimeClusterDim(state["ClusterDim"]):
+    return True
+  isa = tuple(state["ISA"])
+  constraints = (
+      (isaInfoMap[isa].archCaps.get("WorkGroupIdFromTTM", False),
+       "an ISA that reports the cluster shape in TTMP (WorkGroupIdFromTTM)"),
+      (not isPersistent(state), "TileProcessingStrategy=None"),
+      (state["PrefetchGL2"] == 0, "PrefetchGL2=0"),
+      (state["ProblemType"]["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
+  )
+  for supported, requirement in constraints:
+    if not supported:
+      reject(state, printRejectionReason,
+             "Runtime ClusterDim %s requires %s" % (RUNTIME_CLUSTER_DIM, requirement))
+      return False
+  return True
 
 
 def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
@@ -3743,6 +3768,9 @@ class Solution(collections.abc.Mapping):
 
     if not isPersistent(state) and state["GlobalSplitU"] == 0:
       reject(state, printRejectionReason, "Either GlobalSplitU or a persistent TileProcessingStrategy must be enabled")
+      return
+
+    if not _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
       return
 
     fusedA2A = state["ProblemType"]["FusedA2A"]
