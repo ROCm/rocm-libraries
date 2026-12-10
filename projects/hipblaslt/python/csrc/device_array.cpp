@@ -31,7 +31,11 @@ namespace hipblaslt_py
         , shape_(std::move(shape))
     {
         if(nbytes_ > 0)
-            HIP_CHECK(hipMalloc(&d_, nbytes_));
+        {
+            void* p = nullptr;
+            HIP_CHECK(hipMalloc(&p, nbytes_));
+            d_ = p;
+        }
     }
 
     DeviceArray::~DeviceArray()
