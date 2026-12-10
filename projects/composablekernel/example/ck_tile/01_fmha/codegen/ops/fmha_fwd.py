@@ -734,6 +734,61 @@ def shares_sink_twin(arch, dtype, pipeline: FmhaFwdPipeline) -> bool:
     )
 
 
+def prune_shadowed_d64_qr_tdm_bm128(entries, builtin):
+    # The plain dense D64 qr_tdm bm128 npad/pssk kernels are unreachable once the qr_tdm bm64 pssk slot and the sched
+    # bm128 bn64 pssk slot of the same key (flavour included) are emitted: their conditions are only the hdim terms plus
+    # max_seqlen_q < crossover / >= the sched minimum, so together they take every call. The sink and the nsink key go
+    # together, and only when both are shadowed. `builtin` holds the file names of the built-in gfx125 factory: a custom
+    # tile may carry a constraint this check cannot see.
+    if (
+        GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q[(64, 64)]
+        < GFX125_QR_TDM_SCHED_MIN_SEQLEN_Q
+    ):
+        return entries
+
+    def key(kernel):  # without the sink flag
+        p = kernel.F_pipeline
+        return (kernel.F_dtype, kernel.F_mode, p.F_lse, p.F_mask) + (
+            p.F_logits,
+            p.F_bias,
+            p.F_dropout,
+            p.F_skip,
+            p.F_qscale,
+        )
+
+    def shadows(tag, bm0, bn0):
+        return {
+            (key(k), k.F_pipeline.F_sink)
+            for k, _ in entries
+            if k.filename in builtin
+            and k.F_hdim == 64
+            and k.F_pipeline.tag == tag
+            and (k.F_tile.F_bm0, k.F_tile.F_bn0) == (bm0, bn0)
+            and (k.F_pipeline.F_spad, k.F_pipeline.F_skpad) == ("t", "t")
+            and k.F_pipeline.F_dpad == k.F_pipeline.F_dvpad == "f"
+        }
+
+    shadowed = shadows("qr_tdm", 64, 64) & shadows("qr_tdm_sched", 128, 64)
+    pairs = {k for k, _ in shadowed if (k, "t") in shadowed and (k, "f") in shadowed}
+
+    def is_dead(kernel):
+        p = kernel.F_pipeline
+        return (
+            kernel.filename in builtin
+            and kernel.F_hdim == 64
+            and kernel.F_dtype in SINK_ALIAS_DTYPES
+            and p.tag == "qr_tdm"
+            and kernel.F_tile.F_bm0 == 128
+            and p.F_mask in SINK_ALIAS_MASKS
+            and p.F_dpad == p.F_dvpad == "f"
+            and (p.F_logits, p.F_bias, p.F_dropout, p.F_skip, p.F_qscale)
+            == ("f", "no", "f", "f", "no")
+            and key(kernel) in pairs
+        )
+
+    return [(kernel, twin) for kernel, twin in entries if not is_dead(kernel)]
+
+
 KVSCALE_ALIGN_PIPELINE_TAGS = ("qr_tdm", "qr_tdm_fp8_sched")
 
 
@@ -2022,6 +2077,9 @@ GFX125_QR_TDM_BM0_CROSSOVER_MAX_SEQLEN_Q = {
     (192, 128): 128,
 }
 
+# qr_tdm_sched takes the calls at or above this max_seqlen_q.
+GFX125_QR_TDM_SCHED_MIN_SEQLEN_Q = 128
+
 # Measured M64 preference for dropout.
 GFX125_QR_TDM_DROPOUT_M64_DIMS = {(64, 64), (128, 128)}
 
@@ -2687,7 +2745,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
             if (hdim, hdim_v) in cls._QR_TDM_SCHED_TILES:
                 # Dense keys get a sink instance that their nsink slot calls; masked keys get none and keep
                 # the `a.sink_ptr == nullptr` guard.
-                sched_seqlen_q = "a.max_seqlen_q >= 128"
+                sched_seqlen_q = f"a.max_seqlen_q >= {GFX125_QR_TDM_SCHED_MIN_SEQLEN_Q}"
                 if (hdim, hdim_v) == (128, 128):
                     sched_seqlen_q += (
                         f" && (t.is_group_mode || !({GFX125_QR_TDM_PINGPONG_RANGE}))"
@@ -3275,6 +3333,7 @@ def get_fwd_blobs(
     filters = kernel_filter.split("|") if kernel_filter else ["*"]
     entries = []  # (kernel, sink twin filename or None), in dispatch order
     generated_names = set()
+    builtin_names = set()  # file names emitted by the built-in gfx125 factory
     padding_replacements = {}
     api_pool = FmhaFwdApiPool()
 
@@ -3400,6 +3459,8 @@ def get_fwd_blobs(
                         twin = sink_kernel.filename
                 entries.append((kernel, twin))
                 generated_names.add(kernel.filename)
+                if factory is KernelComponentFactoryGfx125:
+                    builtin_names.add(kernel.filename)
 
     # Resolve after generation: padded twins may occur later in the inventory.
     # A receipt or explicit filter that excludes the twin retains the original.
@@ -3408,6 +3469,7 @@ def get_fwd_blobs(
         for kernel, twin in entries
         if padding_replacements.get(kernel.filename) not in generated_names
     ]
+    entries = prune_shadowed_d64_qr_tdm_bm128(entries, builtin_names)
     # A pruned sink twin leaves its nsink slot a blob of its own.
     emitted_blobs = {kernel.filename for kernel, twin in entries if twin is None}
     entries = [

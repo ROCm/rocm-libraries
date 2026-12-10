@@ -2189,6 +2189,106 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 ]
                 self.assertEqual(nsink_blobs, [])
 
+    def test_d64_dense_qr_tdm_bm128_is_dropped_only_behind_its_shadows(self):
+        # The plain dense D64 qr_tdm bm128 npad/pssk key (sink twin and its nsink slot) is unreachable behind the
+        # qr_tdm bm64 pssk slot and the sched pssk slot of the same key; it stays when either shadow is filtered out.
+        plain = ("f", "no", "f", "f")
+
+        def kernels_of(pool_kernels):
+            return [
+                k
+                for k in pool_kernels
+                if k.F_pipeline.tag == "qr_tdm"
+                and k.F_tile.F_bm0 == 128
+                and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
+                and (k.F_pipeline.F_dpad, k.F_pipeline.F_dvpad) == ("f", "f")
+                and (
+                    k.F_pipeline.F_logits,
+                    k.F_pipeline.F_bias,
+                    k.F_pipeline.F_dropout,
+                    k.F_pipeline.F_skip,
+                )
+                == plain
+            ]
+
+        def traits_of(pool):
+            return [
+                t
+                for by_dtype in pool.pool.values()
+                for by_hdim in by_dtype.values()
+                for ts in by_hdim.values()
+                for t in ts
+                if t.pipeline_tag == "qr_tdm"
+                and t.bm0 == 128
+                and t.mask in SINK_ALIAS_MASKS
+                and (t.dpad, t.dvpad) == ("f", "f")
+                and (t.logits, t.bias, t.dropout, t.skip) == plain
+            ]
+
+        # fp16 and bf16: batch npad / pssk and group pssk, each with and without LSE.
+        kept = 2 * (2 * 2 + 2)
+        for name, flt, dropped in (
+            ("default", "*d64_*", True),
+            ("no sched", "*d64_*_qr_tdm_vr_*", False),
+            ("no bm64", "*d64_*_b128x*", False),
+            # the sched N128 tile has an extra dispatch gate: only the N64 tile shadows
+            (
+                "sched N128 only",
+                "*d64_*_qr_tdm_vr_*|*d64_*_b128x128x*_qr_tdm_sched_*",
+                False,
+            ),
+            # a bm64 pssk kernel of another flavour does not shadow the plain key
+            (
+                "non-plain bm64 only",
+                "*d64_*_qr_tdm_sched_*|*d64_*_b128x64x*_qr_tdm_vr_*|"
+                "*d64_*_b64x64x*_qr_tdm_vr_*_nlogits_alibi_*",
+                False,
+            ),
+            # only the sink versions of both shadows: the nsink key is not shadowed, so the pair stays
+            (
+                "sink-side shadows only",
+                "*d64_*_b128x64x*_qr_tdm_vr_*|*d64_*_qr_tdm_sched_*_sink|"
+                "*d64_*_b64x64x*_qr_tdm_vr_*_sink",
+                False,
+            ),
+        ):
+            with self.subTest(name):
+                pool, kernels = get_fwd_blobs(["gfx1250"], flt, 0, [64], "simplified")
+                sink, alias = kernels_of(kernels), traits_of(pool)
+                if dropped:
+                    self.assertEqual(sink, [])
+                    self.assertEqual(alias, [])
+                    self.assertTrue(
+                        any(k.F_pipeline.tag == "qr_tdm_sched" for k in kernels)
+                    )
+                    self.assertTrue(
+                        any(
+                            k.F_pipeline.tag == "qr_tdm" and k.F_tile.F_bm0 == 64
+                            for k in kernels
+                        )
+                    )
+                    # the head-padded siblings of the pruned keys stay
+                    self.assertTrue(
+                        any(
+                            k.F_pipeline.tag == "qr_tdm"
+                            and k.F_tile.F_bm0 == 128
+                            and (k.F_pipeline.F_dpad, k.F_pipeline.F_dvpad)
+                            == ("t", "t")
+                            and k.F_pipeline.F_mask in SINK_ALIAS_MASKS
+                            for k in kernels
+                        )
+                    )
+                else:
+                    self.assertEqual(len(sink), kept)
+                    self.assertEqual({k.F_pipeline.F_sink for k in sink}, {"t"})
+                    self.assertEqual(len(alias), 2 * kept)
+                    aliases = [t for t in alias if t.sink_alias]
+                    self.assertEqual(len(aliases), kept)
+                    # every kept nsink slot calls an emitted sink body
+                    bodies = [k.api_trait() for k in sink]
+                    for t in aliases:
+                        self.assertIn(replace(t, sink="t", sink_alias=False), bodies)
+
     def test_sched_sink_ptr_guard_only_on_masked_nsink_slots(self):
         # A dense nsink slot calls the sink twin, which reads a finite sink_ptr: no guard. A masked
         # nsink slot keeps its EnableVirtualSink=false blob, which rejects a sink_ptr: guarded.
