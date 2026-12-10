@@ -208,7 +208,9 @@ def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
         capture_output=True,
         cwd=_HERE.parent,
     )
-    written = sorted((out / "descriptors/rocKE/gfx950_conv_wgrad_aot").glob("*.kdp.json"))
+    written = sorted(
+        (out / "descriptors/rocKE/gfx950_conv_wgrad_aot").glob("*.kdp.json")
+    )
     assert [p.name for p in written] == [p.name for p in _kdps()]
     for path in written:
         assert tool.stabilize_ids(path) > 0

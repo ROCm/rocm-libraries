@@ -154,6 +154,7 @@ def wgrad_atomic_16bit_max_split_k(arch: str) -> int:
         return WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
     return ATOMIC_16BIT_MAX_SPLIT_K
 
+
 # ws_bytes is an i32 kernarg, so a two-stage workspace above this overflows it.
 MAX_WGRAD_WS_BYTES = (1 << 31) - 4
 

@@ -1278,9 +1278,8 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
 /// over the unmerged problem, gz = groups/group_merge * splitK; group_merge is depthwise-
 /// only, and its plans are among the golden-vector digests), then dispatch to the single- or two-
 /// stage leg.
-inline std::optional<Plan> implicitPlan(const Problem& p,
-                                        const ImplicitInstance& instance,
-                                        bool allowAtomic16BitSplitK)
+inline std::optional<Plan>
+    implicitPlan(const Problem& p, const ImplicitInstance& instance, bool allowAtomic16BitSplitK)
 {
     const auto g = deriveGeometry(p);
     if(!g || !implicitAdmits(p, *g, instance, allowAtomic16BitSplitK))
@@ -1834,9 +1833,8 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
 }
 
 /// @p allowAtomic16BitSplitK: atomic16BitSplitKAllowed() in the engine, explicit in tests.
-inline std::optional<Plan> instancePlan(const Problem& p,
-                                        const AotInstance& instance,
-                                        bool allowAtomic16BitSplitK)
+inline std::optional<Plan>
+    instancePlan(const Problem& p, const AotInstance& instance, bool allowAtomic16BitSplitK)
 {
     if(instance.implicit)
     {
@@ -2169,7 +2167,8 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
              && readBool("pp_tight", instance.ppTight)
              && readIntOrDefault("q_groups", instance.qGroups, 1)
              && readBool("row_tail", instance.rowTail) && readBool("gpack", instance.gpack)
-             && readBool("one_split", instance.oneSplit) && readBool("dw16", instance.dw16)
+             && readBool("one_split", instance.oneSplit)
+             && readBool("dw16", instance.dw16)
              // Only the whole-store, native-width mode is packaged: any other mode adds
              // fp32 into dW, which this engine allocates at its native 16-bit width.
              && instance.dw16 && instance.oneSplit;
