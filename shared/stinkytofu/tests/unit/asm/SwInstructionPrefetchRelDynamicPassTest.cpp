@@ -590,6 +590,36 @@ TEST_F(SwInstructionPrefetchRelDynamicPassTest,
     EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
 }
 
+TEST_F(SwInstructionPrefetchRelDynamicPassTest,
+       EntryWindow_PrefixAlignInEarlierBlock_ComputesExactHintPcs) {
+    const HwReg::SubField en = HwReg::modeScalarPrefetchEn(arch);
+    // Entry block has a leading .align directive (no real insts); body block has leading insts
+    // plus MODE.scalarPrefetchEn so hints are placed mid-body with non-zero prior-block offset.
+    appendAlignDirective(bb, 64);
+    BasicBlock* body = func->createBasicBlock("body");
+    createVAddInBlock(body, arch, 0, 1, 2);
+    createSetregInBlock(body, arch, HwReg::ID_MODE, en.offset, en.size, 1);
+    createVAddInBlock(body, arch, 3, 4, 5);
+    appendAlignDirective(body, 12000);
+
+    EXPECT_EQ(runRelDynamic(*func, gemmConfig, 8192), 2);
+
+    SwPrefetchRelPhase1Accum fullLayout;
+    computeSwPrefetchRelPhase1Accum(*func, nullptr, fullLayout);
+    int hintIdx = 0;
+    for (auto it = body->begin(); it != body->end(); ++it) {
+        if (it.getNodePtr()->getType() != IRBase::IRType::StinkyTofu) continue;
+        StinkyInstruction& inst = *cast<StinkyInstruction>(it.getNodePtr());
+        if (inst.getUnifiedOpcode() != GFX::s_prefetch_inst_pc_rel) continue;
+        const int64_t expectedPc = fullLayout.layoutGlobal.at(&inst);
+        const int64_t expectedOffset = int64_t(hintIdx) * kSwPrefetchSpacingBytes -
+                                       (expectedPc + getEffectiveBaseSizeInBytes(inst));
+        EXPECT_EQ(inst.getSrcReg(0).literalInt, expectedOffset) << "hint " << hintIdx;
+        ++hintIdx;
+    }
+    EXPECT_EQ(hintIdx, 2);
+}
+
 TEST_F(SwInstructionPrefetchRelDynamicPassTest, EntryWindow_SmallKernel_IsClampedToTheKernel) {
     createVAddInBlock(bb, arch, 0, 1, 2);
     appendAlignDirective(bb, 1000);
