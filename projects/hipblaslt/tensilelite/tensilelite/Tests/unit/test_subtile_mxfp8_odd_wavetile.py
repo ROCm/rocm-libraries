@@ -1,0 +1,193 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Odd MIWaveTile for the mxfp8 subtile path (gfx950).
+
+MX scales are host-pre-swizzled in 32-row groups, two 16-row MMA tiles per
+group, and the scale local read packs 2 tiles in M x 2 in K per VGPR
+(MXScaleLRGeometry.subtileShape = (2, 2)).  An even MIWaveTile keeps every wave
+and workgroup on a group boundary, so the tile pair sharing a dword is fixed at
+compile time.  With an odd MIWaveTile a wave or workgroup can start in the
+second half of a group; mxfp8 reads the aligned group dwords and resolves that
+runtime start parity with one of two schemes (SubtileScaleEmit.oddScaleScheme;
+their structure is pinned in test_subtile_mxfp8_odd_scale_modes.py).
+
+These tests pin the contract:
+  * odd MIWaveTile mxfp8 solutions VALIDATE on the dual-period path (DU128,
+    PGR2): 16-wide, 48/80-wide single-wave, multi-wave, and both dims odd.
+  * single-data-DU odd tiles ALSO validate off that path (DU256, single-period
+    scale emit); a tile whose data global read would start a wave mid-load
+    stays rejected there.
+  * a small even tile like [2,2] still does not take dual-period at DU128.
+  * an even dimension keeps its pair-per-register scale reads.
+"""
+
+import pytest
+
+from subtile_mxfp8_odd_test_helpers import emit as _emit, make_params as _make_params, solve as _solve
+
+pytestmark = pytest.mark.unit
+
+
+# MIWaveTile [M, N] encoded at mi[5], mi[6]; MIWaveGroup at mi[7], mi[8].
+# MacroTile = 16 * MIWaveTile * MIWaveGroup.
+_SKINNY_M    = [16, 16, 128, 1, 1, 1, 4, 1, 4]  # MT16x256  16-wide M
+_SKINNY_N    = [16, 16, 128, 1, 1, 4, 1, 4, 1]  # MT256x16  16-wide N
+_ODD_M3      = [16, 16, 128, 1, 1, 3, 4, 1, 1]  # MT48x64   one wave, 3 tiles
+_ODD_M5_1W   = [16, 16, 128, 1, 1, 5, 4, 1, 2]  # MT80x128  one wave in M, 5 tiles
+_ODD_M5_2W   = [16, 16, 128, 1, 1, 5, 4, 2, 2]  # MT160x128 two waves in M, 5 tiles each
+_ODD_N5_2W   = [16, 16, 128, 1, 1, 4, 5, 2, 2]  # MT128x160 two waves in N
+_BOTH_ODD    = [16, 16, 128, 1, 1, 3, 3, 1, 1]  # MT48x48   both odd, one wave
+_BOTH_ODD_2W = [16, 16, 128, 1, 1, 5, 5, 2, 2]  # MT160x160 both odd, 2x2 waves
+_SKINNY_MWG  = [16, 16, 128, 1, 1, 1, 4, 2, 2]  # MT32x128  1 tile per wave, two waves in M
+_EVEN_SMALL  = [16, 16, 128, 1, 1, 2, 2, 1, 1]  # MT32x32   (even, not partitionable)
+_EVEN        = [16, 16, 128, 1, 1, 2, 4, 1, 4]  # MT32x256  (even control)
+_SKINNY_SQ   = [16, 16, 128, 1, 1, 1, 1, 1, 1]  # MT16x16   (cannot partition -> not dual-period)
+# A's global read covers two strips per load (8 waves) and M has two waves of 5
+# strips: wave 1 would start on the second strip of a shared load.
+_SHARED_GR   = [16, 16, 128, 1, 1, 5, 4, 2, 4]  # MT160x256
+
+_ODD_SUPPORTED = [_SKINNY_M, _SKINNY_N, _ODD_M3, _ODD_M5_1W, _ODD_M5_2W, _ODD_N5_2W,
+                  _BOTH_ODD, _BOTH_ODD_2W, _SKINNY_MWG]
+
+
+# ---------------------------------------------------------------------------
+# A small even non-partitionable tile falls off dual-period to the DU256
+# non-dual-period solution (and must not take dual-period at DU128).
+# ---------------------------------------------------------------------------
+def test_even_non_partitionable_avoids_dual_period(gp_gfx950, gfx950_iim, assembler):
+    sol128 = _solve(gfx950_iim, assembler, _EVEN_SMALL, depth_u=128)
+    assert sol128.get("_DualPeriodMXFP8") is False
+    assert sol128.get("Valid") is False
+    sol256 = _solve(gfx950_iim, assembler, _EVEN_SMALL, depth_u=256)
+    assert sol256.get("Valid") is True and sol256.get("_DualPeriodMXFP8") is False
+
+
+# ---------------------------------------------------------------------------
+# Odd MIWaveTile mxfp8 is also supported off the dual-period path (DU256,
+# single-period scale emit) for tiles that resolve to a single data-DU round:
+# the scale scheme of the odd dimension is emitted the same way, so they
+# validate and run on DU256 instead of being rejected.  (Multi-data-DU tiles at DU256 are a
+# separate, pre-existing PGR2 restriction, not an odd-tile limit.)
+# ---------------------------------------------------------------------------
+_DU256_VALID = [_ODD_M3, _ODD_M5_1W, _BOTH_ODD, _SKINNY_MWG, _SKINNY_SQ]
+
+
+@pytest.mark.parametrize("mi", _DU256_VALID)
+def test_odd_valid_off_dual_period(gp_gfx950, gfx950_iim, assembler, mi):
+    sol = _solve(gfx950_iim, assembler, mi, depth_u=256)
+    assert sol.get("Valid") is True, f"odd MIWaveTile should validate at DU256: mi={mi}"
+    assert sol.get("_DualPeriodMXFP8") is False, f"DU256 is the single-period path: mi={mi}"
+
+
+# ---------------------------------------------------------------------------
+# Unsupported configs must be REJECTED (not emitted as a wrong kernel):
+#  - 16x16: cannot partition, so it is not dual-period at DU128,
+#  - a wave that would start on the second strip of a shared data global read
+#    (wrong results on GPU, also with unit scales) -- rejected on both paths.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mi", [_SKINNY_SQ, _SHARED_GR])
+def test_unsupported_odd_rejected(gp_gfx950, gfx950_iim, assembler, mi):
+    sol = _solve(gfx950_iim, assembler, mi, depth_u=128)
+    assert sol.get("Valid") is False, f"unsupported config must be rejected: mi={mi}"
+
+
+@pytest.mark.parametrize("mi", [_EVEN_SMALL, _SKINNY_SQ, [16, 16, 128, 1, 1, 1, 2, 1, 1]])
+def test_tile_that_cannot_partition_names_the_reason_at_depthu_128(gp_gfx950, gfx950_iim, assembler, capsys, mi):
+    """Not "DepthU has to be a multiple of 256": the tile has no dimension to split, which the dual-period path needs."""
+    from tensilelite.SolutionStructs.Solution import Solution
+    sol = Solution(_make_params(gfx950_iim, mi, 128), True, True, False, assembler, gfx950_iim)
+    assert sol.get("Valid") is False
+    out = capsys.readouterr().out
+    assert ("mxfp8 at DepthU=128 needs a dimension of at least 3 MFMA tiles per wave to partition (dual-period path), "
+            "got MIWaveTile=[%d, %d]; use a DepthU multiple of 256" % (mi[5], mi[6])) in out
+    # a DepthU that no path takes keeps the plain reason
+    sol = Solution(_make_params(gfx950_iim, mi, 192), True, True, False, assembler, gfx950_iim)
+    assert sol.get("Valid") is False
+    out = capsys.readouterr().out
+    assert "support only DepthU multiple of 2 * MatrixInstK * LocalSplitU" in out and "needs a dimension" not in out
+
+
+def _solve_data_type(gfx950_iim, assembler, mi, depth_u, dataType, **over):
+    """A Solution of the template with another input data type (the MI parameters follow the problem type)."""
+    from tensilelite.SolutionStructs.Solution import Solution
+    from tensilelite.SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters
+    params = _make_params(gfx950_iim, mi, depth_u, **over)
+    params["ProblemType"] = dict(params["ProblemType"], DataType=dataType)
+    params.update(matrixInstructionToMIParameters(mi, params["ISA"], params["WavefrontSize"], params["ProblemType"],
+                                                  params["WorkGroup"], gfx950_iim))
+    return Solution(params, True, True, False, assembler, gfx950_iim)
+
+
+_SHARED_GR_REASON = "mxfp8 odd MIWaveTile on tensor A: loadRatioGR="
+
+
+@pytest.mark.parametrize("mi,depth_u,over", [
+    (_SHARED_GR, 256, dict(PrefetchGlobalRead=1)),
+    ([16, 16, 128, 1, 1, 3, 2, 2, 8], 256, dict(PrefetchGlobalRead=1)),   # 3 strips against a four-strip load
+])
+def test_shared_gr_rule_rejects_an_odd_strip_count(gp_gfx950, gfx950_iim, assembler, capsys, mi, depth_u, over):
+    """The shared-global-read rule: an odd MIWaveTile on several waves whose loads cover more than one strip."""
+    sol = _solve_data_type(gfx950_iim, assembler, mi, depth_u, "F8", **over)
+    assert sol.get("Valid") is False
+    assert _SHARED_GR_REASON in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("dataType", ["F8", "F4"])
+@pytest.mark.parametrize("mi", [
+    [16, 16, 128, 1, 1, 2, 2, 2, 8],   # 2 strips per wave against a four-strip load (16 waves)
+    [16, 16, 128, 1, 1, 6, 2, 2, 8],   # 6 strips
+    [16, 16, 128, 1, 1, 2, 6, 8, 2],   # the same on N / B
+    [16, 16, 128, 1, 1, 2, 2, 8, 8],   # an eight-strip load
+    [16, 16, 128, 1, 1, 2, 4, 2, 4],   # controls: a strip count the load ratio divides
+    [16, 16, 128, 1, 1, 4, 2, 2, 8],
+])
+def test_shared_gr_rule_is_for_odd_miwavetile_only(gp_gfx950, gfx950_iim, assembler, capsys, mi, dataType):
+    """An even strip count that the load ratio does not divide is not the rule's case (MXFP8 and MXFP4): such tiles validate, as without the rule."""
+    sol = _solve_data_type(gfx950_iim, assembler, mi, 256, dataType, PrefetchGlobalRead=1)
+    out = capsys.readouterr().out
+    assert "odd MIWaveTile on tensor" not in out
+    assert sol.get("Valid") is True, out[-400:]
+
+
+def test_shared_gr_rejected_off_dual_period(gp_gfx950, gfx950_iim, assembler):
+    # The data-GR shared-strip limit is independent of the scale path, so the
+    # shared-GR tile stays rejected at DU256 as well.
+    sol = _solve(gfx950_iim, assembler, _SHARED_GR, depth_u=256)
+    assert sol.get("Valid") is False, "shared data-GR odd tile must stay rejected at DU256"
+
+
+# ---------------------------------------------------------------------------
+# Codegen: the kernels generate (the structure of the scale schemes is
+# checked in test_subtile_mxfp8_odd_scale_modes.py).
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mi", _ODD_SUPPORTED)
+def test_odd_mxfp8_emits(gp_gfx950, gfx950_iim, assembler, mi):
+    _emit(gfx950_iim, assembler, mi)
+
+
+def test_even_tile_has_no_start_parity(gp_gfx950, gfx950_iim, assembler):
+    """An even kernel starts every wave and workgroup on a swizzle-group boundary: no parity register, no byte fix-up."""
+    import re
+    src = _emit(gfx950_iim, assembler, _EVEN)
+    assert "sgprScaleStartParity" not in src
+    assert not re.search(r"^v_perm_b32 ", src, re.M)
+
+
+
+# ---------------------------------------------------------------------------
+# Large odd tile counts on the single-period path.  From 11 tiles up the data
+# tiles are partitioned; an odd count gives unequal partitions.  Two things
+# must hold: the boundary sits on a multiple of the global-read width (13 by 7
+# -> [6, 7]; a boundary at 7 lets partition 1's last two-strip load overwrite
+# tile 7 before partition 2 reads it), and the register assignment still
+# repeats within the unroll limit (it is retried with idle-register padding).
+# ---------------------------------------------------------------------------
+_ODD_M13 = [16, 16, 128, 1, 1, 13, 4, 1, 4]  # MT208x256
+_ODD_M15 = [16, 16, 128, 1, 1, 15, 4, 1, 4]  # MT240x256
+_ODD_N13 = [16, 16, 128, 1, 1, 4, 13, 4, 1]  # MT256x208
+_ODD_N15 = [16, 16, 128, 1, 1, 4, 15, 4, 1]  # MT256x240
+
+
+@pytest.mark.parametrize("mi", [_ODD_M13, _ODD_M15, _ODD_N13, _ODD_N15])
+def test_large_odd_tile_count_emits_single_period(gp_gfx950, gfx950_iim, assembler, mi):
+    _emit(gfx950_iim, assembler, mi, depth_u=256, PrefetchGlobalRead=1, PrefetchLocalRead=1)
