@@ -17,6 +17,7 @@
 #include <array>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -389,7 +390,16 @@ namespace
             if(!PyFloat_Check(value.ptr())
                && (!PyLong_Check(value.ptr()) || PyBool_Check(value.ptr())))
                 throw nb::type_error((name + " takes a number").c_str());
-            return put(static_cast<float>(nb::cast<double>(value)));
+            // Infinities and NaNs pass through; a finite value that would round to an
+            // infinity doesn't fit.
+            double d = PyFloat_AsDouble(value.ptr());
+            if(PyErr_Occurred())
+                PyErr_Clear(); // an integer too large for a double
+            else if(!std::isinf(static_cast<float>(d)) || std::isinf(d))
+                return put(static_cast<float>(d));
+            throw nb::value_error((name + " doesn't fit in float32 storage: "
+                                   + nb::cast<std::string>(nb::repr(value)))
+                                      .c_str());
         }
         case Kind::PTR:
         {
