@@ -1759,6 +1759,89 @@ _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
 }
 
 
+# Dilated filters of the native-NCHW families (dilation as tap-offset scaling,
+# stride 1): the corpus' dilated layers whose dilated halo is at most 8
+# columns per side -- the DeepLab-style "same" 3x3 at dilation 2 / 4 and the
+# 1-D 1 x 3 at column dilation 3 / 5 (forward and dgrad; the dense wgrad takes
+# no column padding of its own). Each row carries only its own knobs
+# (_NCHW_DILATED_KNOBS): a dilated filter reads the same number of taps as the
+# undilated one, so the 3x3 rows take two of the 3x3 winners plus their
+# ``w_tail`` forms (the 65-wide maps); the 1-D rows (H = 1) take one-row tiles
+# (tile_i 1), as the 8-row default would leave 7 of 8 MFMA rows idle. The
+# larger dilations (12 / 24 / 36, and the 1 x 7 / 1 x 11 at dilation 3 / 5)
+# have halos past 8 columns and are refused by the specs.
+def _nchw_dilated_caps(variant: str) -> Tuple["DirectCaps", ...]:
+    rows = tuple(
+        DirectCaps(KH=3, PAD=d, stride=1, cpg=0, kpg=0, dil_h=d, dil_w=d)
+        for d in (2, 4)
+    )
+    if variant != DIRECT_NCHW_WGRAD:
+        rows += tuple(
+            DirectCaps(KH=1, PAD=0, stride=1, cpg=0, kpg=0, dil_w=d, kw=3, pad_w=d)
+            for d in (3, 5)
+        )
+    return rows
+
+
+# Two searched 3x3 geometries with few rows per wave (a dilated tap column
+# reads up to 2 * dil more window rows per wave than the undilated one): no
+# spill at dilation 4, no persist (w_tail does not take it).
+_FWD_DIL3 = (
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 8, 4, 0, 0, 1, 64, 3, 4, "wh"),
+)
+_FWD_DIL1D = dict(atom="16x16x32", tile_i=1, ck=32, waves_n=1, stage_group=8)
+_DG_DIL1D = dict(tile_i=1, tile_j=128, waves_n=1, lds_pad=8)
+_NCHW_DILATED_KNOBS: Dict[str, Dict[str, tuple]] = {
+    DIRECT_NCHW_FWD: {
+        "3x3": _FWD_DIL3 + tuple(g[:-1] + (g[-1] + "+wt",) for g in _FWD_DIL3),
+        "1d": (
+            dict(_FWD_DIL1D, tile_j=128, tile_k=64, waves_m=4, lds_pad=16),
+            dict(_FWD_DIL1D, tile_j=64, tile_k=128, waves_m=4, lds_pad=16),
+            dict(_FWD_DIL1D, tile_j=128, tile_k=32, waves_m=2, lds_pad=16),
+            dict(_FWD_DIL1D, atom="32x32x16", tile_j=128, tile_k=64, waves_m=2),
+        ),
+    },
+    DIRECT_NCHW_DGRAD: {
+        "3x3": _with_w_tail(
+            dict(lds_pad=8, stage_group=4), dict(lds_pad=8, stage_group=8)
+        ),
+        "1d": (
+            dict(_DG_DIL1D, tile_c=64, waves_m=2, stage_group=4),
+            dict(_DG_DIL1D, atom="16x16x32", tile_c=64, waves_m=4, stage_group=8),
+            dict(_DG_DIL1D, atom="16x16x32", tile_c=32, waves_m=2, stage_group=8),
+            dict(
+                _DG_DIL1D,
+                atom="16x16x32",
+                tile_j=64,
+                tile_c=128,
+                waves_m=4,
+                stage_group=8,
+            ),
+        ),
+    },
+    DIRECT_NCHW_WGRAD: {
+        "3x3": _with_w_tail(dict(prefetch=False), _WG_TAPS3),
+    },
+}
+
+
+def _nchw_dilated_knobs(variant: str, caps: "DirectCaps") -> Iterator[dict]:
+    """The knobs of a dilated native-NCHW caps row (_NCHW_DILATED_KNOBS)."""
+    rows = _NCHW_DILATED_KNOBS[variant]["3x3" if caps.KH == 3 else "1d"]
+    for knobs in rows:
+        if isinstance(knobs, dict):
+            yield knobs
+            continue
+        # A forward geometry row; "wt" in its flags: the w_tail form.
+        flags = knobs[-1].split("+")
+        row = knobs[:-1] + ("+".join(f for f in flags if f != "wt"),)
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        for kn in nchw_fwd_knobs(caps.stride, rows=(row,)):
+            yield dict(kn, w_tail=True) if "wt" in flags else kn
+
+
 # Depthwise forward of the native-NCHW layout (direct_nchw_dw_fwd: one
 # channel per group, every (n, c) plane contiguous, VALU). Its binaries serve
 # any extent, batch, channel count and alignment, so a caps row carries only a
@@ -1917,7 +2000,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # Small-K NCHW (smallk): K baked, 3x3 stride 1.
         + tuple(DirectCaps(KH=3, PAD=1, stride=1, cpg=0, kpg=kk) for kk in (3, 4))
         # The 7x7 stride-2 stem: small-channel binaries only.
-        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_FWD],
+        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_FWD]
+        # Dilated 3x3 / 1 x 3 (halo <= 8): their own knobs only.
+        + _nchw_dilated_caps(DIRECT_NCHW_FWD),
     ),
     # Native-NCHW dgrad (groups == 1, C/K runtime): dY NKHW straight in, dX
     # NCHW straight out, no host transpose. Dilation 1, stride 1 or 2
@@ -1931,7 +2016,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         )
         + _NCHW_EXTRA_FILTER_CAPS
         # The 7x7 stride-2 stem: small-channel binaries only.
-        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_DGRAD],
+        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_DGRAD]
+        # Dilated 3x3 / 1 x 3 (halo <= 8): their own knobs only.
+        + _nchw_dilated_caps(DIRECT_NCHW_DGRAD),
     ),
     # Native-NCHW wgrad (groups == 1, C/K runtime): X NCHW + dY NKHW straight
     # in, dW KCYX straight out, no host transpose. Dilation 1, stride 1 or 2,
@@ -1948,7 +2035,9 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # The "valid" 3x3: W / Wo tail binaries only.
         + _NCHW_WGRAD_TAIL_ONLY_CAPS
         # The 7x7 stride-2 stem: small-channel binaries only.
-        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_WGRAD],
+        + _NCHW_SMALL_CH_CAPS[DIRECT_NCHW_WGRAD]
+        # Dilated "same" 3x3 (halo <= 8): their own knobs only.
+        + _nchw_dilated_caps(DIRECT_NCHW_WGRAD),
     ),
     # Native-NCHW depthwise forward (groups == C, one channel per group,
     # C/N/extents runtime): a VALU stencil per (n, c) plane, any padding
@@ -3192,6 +3281,9 @@ def _knob_grid(
         if caps in _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)
             return
+        if caps is not None and (caps.dil_h, caps.dil_w) != (1, 1):
+            yield from _nchw_dilated_knobs(variant, caps)
+            return
         # The searched 3x3 geometries (split_c, whole_halo and col_split
         # variants included), then the lever grid at the spec defaults.
         # (Only the square "same"-padded 3x3: the grid is tuned there and
@@ -3229,6 +3321,9 @@ def _knob_grid(
         if caps in _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)
             return
+        if caps is not None and (caps.dil_h, caps.dil_w) != (1, 1):
+            yield from _nchw_dilated_knobs(variant, caps)
+            return
         # A small lever grid (as the native-NCHW forward's row, minus the
         # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,
         # col_split or lds_wpad): the LDS pad crossed with every stage_group
@@ -3248,6 +3343,9 @@ def _knob_grid(
         # "2row" with an odd tile_h) are dropped by the validator downstream.
         if caps in _NCHW_WGRAD_TAIL_ONLY_CAPS + _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)
+            return
+        if caps is not None and (caps.dil_h, caps.dil_w) != (1, 1):
+            yield from _nchw_dilated_knobs(variant, caps)
             return
         for lds_pad, stage_group in itertools.product((0, 8), (4, 8)):
             yield dict(lds_pad=lds_pad, stage_group=stage_group)
@@ -3661,8 +3759,9 @@ def _nchw_probe_width(
     if rule is None:
         return 64
     ok = (lambda w, wo: not rule(w, wo)) if w_tail else rule
+    kw = (caps.KW - 1) * caps.dil_w + 1  # the dilated filter width
     for w in range(64, 64 + 8 * caps.KW * caps.stride + 8):
-        wo = (w + 2 * caps.PAD_W - caps.KW) // caps.stride + 1
+        wo = (w + 2 * caps.PAD_W - kw) // caps.stride + 1
         if wo >= 16 and ok(w, wo):
             return w
     return 64

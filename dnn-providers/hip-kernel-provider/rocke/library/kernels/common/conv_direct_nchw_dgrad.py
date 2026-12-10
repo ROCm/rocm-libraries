@@ -21,7 +21,7 @@ transpose ``dX`` NHWC -> NCHW is the pipeline an NCHW caller has without this
 family). ``groups == 1`` (the ``grouped`` binaries: ``groups > 1``, not
 depthwise, every group's C tiles in the grid, ``C`` / ``K`` per group from
 the ``p_groups`` kernarg, weights repacked per group), fp16 / bf16 storage,
-dilation 1, stride 1 or 2.
+stride 1 or 2 (a dilated filter: stride 1 only, see below).
 
 Algorithm: stride-phase direct dgrad
 ------------------------------------
@@ -34,6 +34,15 @@ Algorithm: stride-phase direct dgrad
 of ``dY`` over the phase grid ``(i, j)`` -- no zero-insertion, no wasted MACs.
 At stride 1 there is one phase and this *is* the forward conv of ``dY`` with
 the transposed weights (pad ``KH - 1 - PAD``).
+
+Dilation (``problem.dil_h`` / ``dil_w``, baked like the filter): tap ``r``
+sits at ``r*dil``, so ``d_r = (ph + PAD - r*dil) // S`` (:func:`phase_taps`)
+and everything downstream -- window span, halos, LDS offsets -- follows from
+those offsets; a dilation-1 binary is emitted exactly as before. The offsets
+straddle 0 whenever ``0 <= PAD <= (KH-1)*dil`` (every "same" padding). At
+stride 2 an even dilation would leave whole phases without a tap (their
+``dX`` rows are zero, which the zero accumulators would store correctly), but
+no corpus row has a strided dilated filter, so the spec takes stride 1 only.
 
 One workgroup owns a ``tile_i x tile_j`` block of the phase grid, *all*
 ``S*S`` phases of it (a ``S*tile_i x S*tile_j`` block of ``dX``) and
@@ -113,19 +122,22 @@ _ATOMS = {
 }
 
 
-def phase_taps(n_taps: int, pad: int, stride: int) -> List[List[Tuple[int, int]]]:
+def phase_taps(
+    n_taps: int, pad: int, stride: int, dil: int = 1
+) -> List[List[Tuple[int, int]]]:
     """Per stride phase ``p``, the ``(tap, d)`` pairs that reach it.
 
-    Output coordinate ``S*i + p`` receives tap ``t`` from input coordinate
-    ``i + d`` with ``d = (p + pad - t) / S`` whenever that division is exact.
+    Output coordinate ``S*i + p`` receives tap ``t`` (at filter offset
+    ``t*dil``) from input coordinate ``i + d`` with ``d = (p + pad - t*dil) /
+    S`` whenever that division is exact.
     """
     out = []
     for ph in range(stride):
         out.append(
             [
-                (t, (ph + pad - t) // stride)
+                (t, (ph + pad - t * dil) // stride)
                 for t in range(n_taps)
-                if (ph + pad - t) % stride == 0
+                if (ph + pad - t * dil) % stride == 0
             ]
         )
     return out
@@ -203,11 +215,13 @@ class DirectNchwDgradSpec:
 
     @property
     def taps_h(self):
-        return phase_taps(self.problem.KH, self.problem.PAD, self.S)
+        p = self.problem
+        return phase_taps(p.KH, p.PAD, self.S, p.dil_h)
 
     @property
     def taps_w(self):
-        return phase_taps(self.problem.KW, self.problem.PAD_W, self.S)
+        p = self.problem
+        return phase_taps(p.KW, p.PAD_W, self.S, p.dil_w)
 
     def _span(self, taps) -> Tuple[int, int]:
         ds = [d for ph in taps for (_, d) in ph]
@@ -348,6 +362,7 @@ class DirectNchwDgradSpec:
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}s{p.stride}p{p.PAD}",
+            f"d{p.dil_h}x{p.dil_w}" if p.is_dilated else "",
             f"t{self.tile_i}x{self.tile_j}x{self.tile_c}",
             f"ck{self.ck}",
             f"w{self.waves_m}x{self.waves_n}",
@@ -372,10 +387,10 @@ class DirectNchwDgradSpec:
                 raise ValueError("grouped: depthwise (1 channel per group) not served")
         elif p.groups != 1:
             raise ValueError("groups==1 only")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
         if p.stride not in (1, 2):
             raise ValueError(f"stride {p.stride} not supported (1 or 2)")
+        if p.is_dilated and (p.stride != 1 or min(p.dil_h, p.dil_w) < 1):
+            raise ValueError("a dilated filter takes stride 1 only")
         if self.atom not in _ATOMS:
             raise ValueError(f"unknown atom {self.atom!r}")
         t = self.atom_tile

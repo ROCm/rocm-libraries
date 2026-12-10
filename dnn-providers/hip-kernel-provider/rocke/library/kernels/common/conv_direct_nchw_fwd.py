@@ -16,7 +16,8 @@ variant ``"direct_nchw_fwd"``), not via the request-level dispatcher.
 
 ``groups == 1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise,
 every group's k tiles in the grid and ``C`` / ``K`` per group from the
-``p_groups`` kernarg), fp16 / bf16 storage, dilation 1, stride 1 or 2. It consumes
+``p_groups`` kernarg), fp16 / bf16 storage, stride 1 or 2 (a dilated filter:
+stride 1 only, see ``dil_h`` / ``dil_w`` below). It consumes
 ``X`` in NCHW and produces ``Y`` in NKHW, and reuses the design of the native
 dgrad family
 (:mod:`kernels.common.conv_direct_nchw_dgrad`), whose stride-1 case already is
@@ -52,6 +53,15 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
 * **Levers** (as in the wgrad direct prototype): ``waves_per_eu``,
   ``pin_prefetch`` (a scheduling barrier keeps the next chunk's register
   prefetch ahead of the MFMA stream) and the LDS pads.
+
+Dilation (``problem.dil_h`` / ``dil_w``, baked like the filter): tap ``(r, s)``
+reads window row ``i*S + r*dil_h`` and column ``wo*S + s*dil_w``, so a dilated
+filter is the undilated kernel over its dilated extent ``(KH-1)*dil_h + 1``
+rows / ``(KW-1)*dil_w + 1`` columns (window height and right halo grow; the
+halo limit of 8 columns per side is unchanged). Only build-time LDS offsets
+change: the staging, the masks and the kernargs are those of dilation 1, and a
+dilation-1 binary is emitted exactly as before. Stride 1 only (no corpus row
+has a strided dilated filter).
 
 Runtime precondition (checked by :func:`is_valid_direct_nchw_fwd_spec` on the
 spec's problem, *not* by the binary): ``W % 8 == 0``. The ``w_tail`` binaries
@@ -233,12 +243,22 @@ class DirectNchwFwdSpec:
         return self.waves_m * self.waves_n * self.wave_size
 
     @property
+    def kh_eff(self) -> int:
+        """Window rows one output row reads (the dilated filter height)."""
+        return (self.problem.KH - 1) * self.problem.dil_h + 1
+
+    @property
+    def kw_eff(self) -> int:
+        """Window columns one output column reads (the dilated filter width)."""
+        return (self.problem.KW - 1) * self.problem.dil_w + 1
+
+    @property
     def halo_l(self) -> int:
         return self.problem.PAD_W
 
     @property
     def halo_r(self) -> int:
-        return max(0, self.problem.KW - self.problem.PAD_W - self.S)
+        return max(0, self.kw_eff - self.problem.PAD_W - self.S)
 
     @property
     def body_w(self) -> int:
@@ -246,7 +266,7 @@ class DirectNchwFwdSpec:
 
     @property
     def lds_h(self) -> int:
-        return (self.tile_i - 1) * self.S + self.problem.KH
+        return (self.tile_i - 1) * self.S + self.kh_eff
 
     @property
     def lds_w(self) -> int:
@@ -371,6 +391,7 @@ class DirectNchwFwdSpec:
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}s{p.stride}p{p.PAD}",
+            f"d{p.dil_h}x{p.dil_w}" if p.is_dilated else "",
             f"t{self.tile_i}x{self.tile_j}x{self.tile_k}",
             f"ck{self.ck}",
             f"w{self.waves_m}x{self.waves_n}",
@@ -427,10 +448,10 @@ class DirectNchwFwdSpec:
                 raise ValueError("grouped: persist / split_c not supported")
         elif p.groups != 1:
             raise ValueError("groups==1 only")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
         if p.stride not in (1, 2):
             raise ValueError(f"stride {p.stride} not supported (1 or 2)")
+        if p.is_dilated and (p.stride != 1 or min(p.dil_h, p.dil_w) < 1):
+            raise ValueError("a dilated filter takes stride 1 only")
         if self.atom not in _ATOMS:
             raise ValueError(f"unknown atom {self.atom!r}")
         t = self.atom_tile
@@ -571,7 +592,7 @@ def x_read_conflict_ways(spec: DirectNchwFwdSpec) -> int:
             groups: Dict[Tuple[int, int, int], set] = {}
             for lane in range(spec.wave_size):
                 j = cb * AT + lane % AT
-                col = spec.lds_col(j * S + s)
+                col = spec.lds_col(j * S + s * spec.problem.dil_w)
                 addr = 2 * spec.x_elem(0, col, (lane // AT) * FRAG)
                 key = (*_b128_read_phase(lane), addr % 256)
                 groups.setdefault(key, set()).add(addr)
@@ -617,6 +638,8 @@ def build_direct_conv_nchw_fwd(
     io = _io_type(dtype)
     EB = 2
     KH, KW, S = p.KH, p.KW, spec.S
+    # Dilation: tap (r, s) reads window row row*S + r*DH, column + s*DW.
+    DH, DW = p.dil_h, p.dil_w
     TI, TJ, TK, CK = spec.tile_i, spec.tile_j, spec.tile_k, spec.ck
     THREADS = spec.threads_per_block
     WAVE = spec.wave_size
@@ -1137,11 +1160,11 @@ def build_direct_conv_nchw_fwd(
                         if (tap, mt) not in wf:
                             wf[(tap, mt)] = read_w(tap, mt, katom)
                     for row in range(ROWS_W):
-                        lrow = row * S + r
+                        lrow = row * S + r * DH
                         for cb in range(NCB):
                             key = (lrow, cb)
                             if key not in xf:
-                                xf[key] = read_x(lrow, cb, s, katom)
+                                xf[key] = read_x(lrow, cb, s * DW, katom)
                             for mt in range(MT_W):
                                 if hook is not None:
                                     hook(n)

@@ -19,8 +19,11 @@ are compiled in; the problem extents (``N``, ``C``, ``K``, ``H``, ``W``,
 ``Ho``, ``Wo``) are kernargs, so one binary serves every shape its knobs fit
 (:func:`is_valid_direct_nchw_wgrad_spec` on the real problem). ``groups ==
 1`` (the ``grouped`` binaries: ``groups > 1``, not depthwise, every group's k
-tiles in the grid, one trailing ``groups`` kernarg), no dilation, fp16 /
-bf16, ``gfx950``.
+tiles in the grid, one trailing ``groups`` kernarg), fp16 / bf16,
+``gfx950``. A dilated filter (``problem.dil_h`` / ``dil_w``, baked like the
+filter; stride 1 only) puts tap ``(y, x)`` at window offset ``(y*dil_h,
+x*dil_w)``: the window spans the dilated filter extent and only build-time
+LDS offsets change (a dilation-1 binary is emitted exactly as before).
 
 Algorithm
 ---------
@@ -239,7 +242,7 @@ class DirectNchwWgradSpec:
     @property
     def halo_r(self) -> int:
         p = self.problem
-        return max(0, p.KW - p.PAD - self.S)
+        return max(0, (p.KW - 1) * p.dil_w + 1 - p.PAD - self.S)
 
     @staticmethod
     def halo_vec(h: int) -> int:
@@ -250,7 +253,12 @@ class DirectNchwWgradSpec:
 
     @property
     def lds_h(self) -> int:
-        return (self.tile_h - 1) * self.S + self.rows_per_group
+        # The workgroup's filter rows at their dilated offsets.
+        return (
+            (self.tile_h - 1) * self.S
+            + (self.rows_per_group - 1) * self.problem.dil_h
+            + 1
+        )
 
     @property
     def lds_w(self) -> int:
@@ -363,6 +371,7 @@ class DirectNchwWgradSpec:
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}s{p.stride}p{p.PAD}",
+            f"d{p.dil_h}x{p.dil_w}" if p.is_dilated else "",
             f"t{self.tile_m}x{self.tile_c}",
             f"s{self.tile_h}x{self.tile_w}",
             f"w{self.waves_m}x{self.waves_c}x{self.waves_t}",
@@ -400,8 +409,8 @@ class DirectNchwWgradSpec:
             raise ValueError(f"groups must be 1 (got {p.groups})")
         if p.stride not in (1, 2):
             raise ValueError(f"stride must be 1 or 2 (got {p.stride})")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
+        if p.is_dilated and (p.stride != 1 or min(p.dil_h, p.dil_w) < 1):
+            raise ValueError("a dilated filter takes stride 1 only")
         if p.PAD_W != p.PAD:
             raise ValueError("per-axis padding is not supported")
         if self.w_tail:
@@ -548,7 +557,11 @@ def x_read_conflict_ways(spec: DirectNchwWgradSpec, banks: int = 64) -> int:
                         for lane in range(32 * half, 32 * half + 32):
                             g, q, c4 = lane // 16, (lane // 4) % 4, lane % 4
                             r, c = kstep_group_pos(spec, ks, g)
-                            pos = (r * S + y) * LW + (c + rd * 4 + q) * S + x
+                            pos = (
+                                (r * S + y * p.dil_h) * LW
+                                + (c + rd * 4 + q) * S
+                                + x * p.dil_w
+                            )
                             d = (pos * CS + c4 * 4) // 2
                             for w in range(2):
                                 hit.setdefault((d + w) % banks, set()).add(d + w)
@@ -694,6 +707,8 @@ def build_direct_conv_nchw_wgrad(
     EB = 2
     S, P = p.stride, p.PAD
     KW = p.KW
+    # Dilation: tap (y, x) at window offset (y*DH, x*DW).
+    DH, DW = p.dil_h, p.dil_w
     T = p.KH * KW
     YG = spec.rows_per_group
     TM, TC, TH, TW = spec.tile_m, spec.tile_c, spec.tile_h, spec.tile_w
@@ -963,7 +978,7 @@ def build_direct_conv_nchw_wgrad(
             off = b.select(ok, b.mul(e, ci(EB)), oob)
             dys.append(b.buffer_load_vN(dy_rsrc, off, c0, io, _RUN))
         # X window: rows h = S*ho0 - P + y0 + wr, body columns from S*wo0.
-        h0 = b.add(b.sub(b.mul(ho0, ci(S)), ci(P)), y0)
+        h0 = b.add(b.sub(b.mul(ho0, ci(S)), ci(P)), b.mul(y0, ci(DH)) if DH > 1 else y0)
         w0 = b.mul(wo0, ci(S))
         # Image, first window row and first body column (wave-uniform).
         x_n = b.mul(n, b.mul(C_img, HW))
@@ -1071,12 +1086,15 @@ def build_direct_conv_nchw_wgrad(
     tap0 = b.mul(wave_t, ci(TPW))
     y_w = b.div(tap0, ci(KW))
     x_w = b.mod(tap0, ci(KW))
+    # The wave's first tap at its dilated window offset.
+    y_wo = b.mul(y_w, ci(DH)) if DH > 1 else y_w
+    x_wo = b.mul(x_w, ci(DW)) if DW > 1 else x_w
     b_base = b.add(
         b.add(
             b.mul(
                 b.add(
-                    b.mul(b.add(b.mul(rowg, ci(S)), y_w), ci(LDS_W)),
-                    b.add(b.mul(b.add(colg, lane_q), ci(S)), x_w),
+                    b.mul(b.add(b.mul(rowg, ci(S)), y_wo), ci(LDS_W)),
+                    b.add(b.mul(b.add(colg, lane_q), ci(S)), x_wo),
                 ),
                 ci(CS),
             ),
@@ -1129,7 +1147,7 @@ def build_direct_conv_nchw_wgrad(
                 rk, ck = ks_pos(ks)
                 for t in range(TPW):
                     for ct in range(CT_W):
-                        b_fr = read_b(rk * S + t // KW, ck, t % KW, ct)
+                        b_fr = read_b(rk * S + t // KW * DH, ck, t % KW * DW, ct)
                         for mt in range(MT_W):
                             i = acc_i(mt, t, ct)
                             accs[i] = mfma(a_fr[mt], b_fr, accs[i])
@@ -1142,7 +1160,9 @@ def build_direct_conv_nchw_wgrad(
         for ks in range(KSTEPS):
             rk, ck = ks_pos(ks)
             for t in range(TPW):
-                uses.setdefault((rk * S + t // KW, ck, t % KW), []).append((ks, t))
+                uses.setdefault((rk * S + t // KW * DH, ck, t % KW * DW), []).append(
+                    (ks, t)
+                )
         for key in sorted(uses):
             wrow, ck, xx = key
             for ct in range(CT_W):

@@ -117,14 +117,20 @@ def test_forward_entries_only_use_same_padding(jobs):
 
 
 def test_only_the_nongrouped_kernel_is_dilated(jobs):
-    """On gfx950 (``_ARCH``) the non-grouped kernel and the flattened-pixel
-    MFMA forward are the direct variants with dilated rows; the gfx1250 WMMA
-    variants add their own."""
+    """On gfx950 (``_ARCH``) the non-grouped kernel, the flattened-pixel
+    MFMA forward and the native-NCHW forward / dgrad / wgrad are the direct
+    variants with dilated rows; the gfx1250 WMMA variants add their own."""
     dilated = [
         j.identity for j in jobs if j.identity.dilation_h * j.identity.dilation_w > 1
     ]
     assert dilated
-    assert {i.algorithm for i in dilated} == {"direct_nongrouped", DIRECT_FWD_FLEX_MFMA}
+    assert {i.algorithm for i in dilated} == {
+        "direct_nongrouped",
+        DIRECT_FWD_FLEX_MFMA,
+        "direct_nchw_fwd",
+        "direct_nchw_dgrad",
+        "direct_nchw_wgrad",
+    }
 
 
 @pytest.mark.parametrize(
@@ -2486,6 +2492,8 @@ def test_native_nchw_extra_rows_take_the_small_lever_grid_only():
             continue
         if c in daj._NCHW_SMALL_CH_CAPS[variant]:
             continue  # small-channel binaries only (see the P2c tests)
+        if (c.dil_h, c.dil_w) != (1, 1):
+            continue  # own knobs only (test_conv_direct_nchw_dilated.py)
         grid = _knob_grid(variant, _ARCH, "fp16", c)
         n = sum(
             1
@@ -2552,8 +2560,8 @@ def test_native_nchw_per_axis_rows_round_trip_through_the_identity():
     wave = ArchTarget.from_gfx(_ARCH).wave_size
     seen = 0
     for variant, direction, c in _nchw_rows():
-        if not (c.kw or c.pad_w >= 0):
-            continue
+        if not (c.kw or c.pad_w >= 0) or (c.dil_h, c.dil_w) != (1, 1):
+            continue  # (the dilated 1 x 3: test_conv_direct_nchw_dilated.py)
         assert variant != "direct_nchw_wgrad"
         _, built = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
         job = built[0][1]
@@ -2664,6 +2672,8 @@ def test_native_nchw_w_tail_grid_probe_and_count():
     wave = ArchTarget.from_gfx(_ARCH).wave_size
     counts = {}
     for variant, direction, c in _nchw_rows():
+        if (c.dil_h, c.dil_w) != (1, 1):
+            continue  # (the dilated rows: test_conv_direct_nchw_dilated.py)
         grid = list(_knob_grid(variant, _ARCH, "fp16", c))
         # (The grouped knobs that also carry w_tail: the P3 test.)
         tails = [k for k in grid if k.get("w_tail") and not k.get("grouped")]
