@@ -888,26 +888,30 @@ class WaitcntBrackets {
 
     // Probe each VGPR operand for hazards and accumulate the wait.
     void onConsumer(const StinkyInstruction& inst, const VGPRHalfKeyer& keyer, Wait& wait,
-                    Blockers* blockers = nullptr) const {
-        // TEMP HACK: drop the src RAW va_vdst for valu->global_load and valu->global_prefetch
-        // (prefetch lacks IF_GLOBALLoad, so classify it separately). Safe: the DAG already
-        // spaces the vaddr producer >=32 cycles (CDNA5 isVmemAddrHazardConsumer covers it).
-        const bool suppressSrcVaVdst = g_enableESM2SuppressValuToGlobalVaVdst &&
-                                       (isGLOBALLoad(inst) || isGlobalPrefetch(inst));
+                    Blockers* blockers = nullptr, bool skipVaProbes = false) const {
+        if (!skipVaProbes) {
+            // TEMP HACK: drop the src RAW va_vdst for valu->global_load and valu->global_prefetch
+            // (prefetch lacks IF_GLOBALLoad, so classify it separately). Safe: the DAG already
+            // spaces the vaddr producer >=32 cycles (CDNA5 isVmemAddrHazardConsumer covers it).
+            const bool suppressSrcVaVdst = g_enableESM2SuppressValuToGlobalVaVdst &&
+                                           (isGLOBALLoad(inst) || isGlobalPrefetch(inst));
 
-        if (!suppressSrcVaVdst) {
-            forEachVgprHalf(inst, OperandSide::Src, [&](unsigned idx, HighBitSel half) {
-                keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
-                    determineVaWait(k, ROLE_DST, wait, "src(RAW)", blockers);
+            if (!suppressSrcVaVdst) {
+                forEachVgprHalf(inst, OperandSide::Src, [&](unsigned idx, HighBitSel half) {
+                    keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
+                        determineVaWait(k, ROLE_DST, wait, "src(RAW)", blockers);
+                    });
                 });
-            });
+            }
         }
 
         forEachVgprHalf(inst, OperandSide::Dst, [&](unsigned idx, HighBitSel half) {
-            keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
-                determineVaWait(k, ROLE_DST, wait, "dst(WAW)", blockers);
-                determineVaWait(k, ROLE_SRC, wait, "dst(WAR)", blockers);
-            });
+            if (!skipVaProbes) {
+                keyer.forEachConsumerKey(idx, half, [&](RegKey k) {
+                    determineVaWait(k, ROLE_DST, wait, "dst(WAW)", blockers);
+                    determineVaWait(k, ROLE_SRC, wait, "dst(WAR)", blockers);
+                });
+            }
             // WAR on VM_VSRC: writer-vs-in-flight-VMEM-read uses full DWORD.
             RegKey full{RegType::V, idx, RegHalf::NONE};
             determineVmWait(full, wait, "dst(WAR)");
@@ -1448,11 +1452,17 @@ Wait computeWaitForInst(const StinkyInstruction& inst, const WaitcntBrackets& sb
                         const VGPRHalfKeyer& keyer, Blockers* blockers = nullptr) {
     Wait wait;
 
+    const bool suppressVaVdst =
+        isVectorALU(inst) || isTranscendental(inst) || isMatrixInstruction(inst);
+
     // Step 1: scoreboard probes on every VGPR operand of `inst`.
-    sb.onConsumer(inst, keyer, wait, blockers);
+    // When VA_VDST is unconditionally suppressed below and no caller asked for VA blocker
+    // attribution, skip VA_VDST probes and check only Dst VM_VSRC WAR hazards.
+    sb.onConsumer(inst, keyer, wait, blockers,
+                  /*skipVaProbes=*/suppressVaVdst && blockers == nullptr);
 
     // Step 2: skip VA_VDST for VALU consumers
-    if (isVectorALU(inst) || isTranscendental(inst) || isMatrixInstruction(inst)) {
+    if (suppressVaVdst) {
         if (!isNoWait(wait, CT_VA_VDST))
             PASS_DEBUG(std::cerr << "[InsertWaitAlu]     suppress va_vdst (VALU consumer, was "
                                  << int(wait.get(CT_VA_VDST)) << ")\n");
