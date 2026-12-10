@@ -68,9 +68,12 @@ namespace bwd = flydsl_sdpa_bwd;
 using bwd::detail::INT32_LIMIT;
 using bwd::detail::launchAxisFits;
 
-/// The largest y or z extent of a launch grid; the same limit as `GRID_YZ_LIMIT` in
-/// FlydslSdpaAiwNative.cpp.
+/// The largest y extent of a launch grid (and dBias reduce planes); the same limit as
+/// `GRID_YZ_LIMIT` in FlydslSdpaAiwNative.cpp.
 constexpr int64_t GRID_YZ_LIMIT = 65535;
+/// The largest z extent (batch) of a split-backward launch grid, matching HIP's historical
+/// gridDimZ <= 65536 bound and AOTriton's batch-on-z launch.
+constexpr int64_t GRID_Z_LIMIT = 65536;
 
 /// The mask sentinels the kernel resolves per sequence (`fmha_common_gfx1201.py`,
 /// WINDOW_TOPLEFT and WINDOW_BOTRIGHT).
