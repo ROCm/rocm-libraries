@@ -46,7 +46,7 @@ py::object dict_get(const py::dict& d, const char* key, size_t& recognized)
 
 int read_int(const char* key, py::handle v)
 {
-    if(!PyLong_Check(v.ptr()) || PyBool_Check(v.ptr()))
+    if(!PyLong_CheckExact(v.ptr()))
         throw py::type_error(std::string(key) + " must be an int");
     return v.cast<int>();
 }
