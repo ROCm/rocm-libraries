@@ -16,8 +16,9 @@ from kernels.common.conv_implicit_gemm import (
     is_valid_spec,
 )
 from kernels.conv.aot_jobs import (
+    CACHE_FWD_RDNA3_KNOB_ROWS,
     CACHE_FWD_RDNA4_KNOB_ROWS,
-    _fwd_rdna4_knob_sets,
+    _fwd_rdna_knob_sets,
     job_for_identity,
 )
 from kernels.conv.kernel_identity import KernelIdentity, identity_supports_problem
@@ -114,39 +115,39 @@ class TestSpec(unittest.TestCase):
         self.assertEqual(ir(), ir(group_fast_raster=False))
 
 
-class TestRdna4OnlyKnobs(unittest.TestCase):
+class TestRdnaOnlyKnobs(unittest.TestCase):
     """uniform_k_decode / lds_swizzle / group_fast_raster are checked on the
-    gfx12 RDNA targets only, so every other target refuses them."""
+    gfx11 and gfx12 RDNA targets only, so every other target refuses them."""
 
     _KNOBS = ("uniform_k_decode", "lds_swizzle", "group_fast_raster")
 
-    def test_gfx12_rdna_accepts(self):
-        for arch in ("gfx1201", "gfx1200"):
+    def test_rdna_accepts(self):
+        for arch in ("gfx1201", "gfx1200", "gfx11-generic", "gfx1100", "gfx1151"):
             for knob in self._KNOBS:
                 ok, why = is_valid_spec(_spec(**{knob: True}), arch)
                 self.assertTrue(ok, f"{arch} {knob}: {why}")
 
     def test_other_wmma_targets_refuse(self):
-        for arch, atom_k in (("gfx1151", 16), ("gfx1250", 32)):
+        for arch, atom_k in (("gfx1250", 32),):
             for knob in self._KNOBS:
                 spec = _spec(warp_tile_k=atom_k, **{knob: True})
                 self.assertTrue(is_valid_spec(_spec(warp_tile_k=atom_k), arch)[0])
                 ok, why = is_valid_spec(spec, arch)
                 self.assertFalse(ok, f"{arch} {knob}")
-                self.assertIn("only on the gfx12 RDNA targets", why)
+                self.assertIn("only on the gfx11 and gfx12 RDNA targets", why)
                 self.assertIn(knob, why)
 
     def test_mfma_targets_refuse(self):
-        from kernels.common.conv_implicit_gemm import fwd_rdna4_knob_reason
+        from kernels.common.conv_implicit_gemm import fwd_rdna_knob_reason
         from rocke.core.arch import ArchTarget
 
         for arch in ("gfx942", "gfx950"):
             target = ArchTarget.from_gfx(arch)
             for knob in self._KNOBS:
-                why = fwd_rdna4_knob_reason(_spec(**{knob: True}), target)
+                why = fwd_rdna_knob_reason(_spec(**{knob: True}), target)
                 self.assertIsNotNone(why, f"{arch} {knob}")
                 self.assertIn(knob, why)
-        self.assertIsNone(fwd_rdna4_knob_reason(_spec(), ArchTarget.from_gfx("gfx950")))
+        self.assertIsNone(fwd_rdna_knob_reason(_spec(), ArchTarget.from_gfx("gfx950")))
 
 
 class TestIdentity(unittest.TestCase):
@@ -171,14 +172,15 @@ class TestIdentity(unittest.TestCase):
 
 class TestAot(unittest.TestCase):
     _GFR_ROWS = [r for r in CACHE_FWD_RDNA4_KNOB_ROWS if r[8]]
+    _GFR_ROWS_RDNA3 = [r for r in CACHE_FWD_RDNA3_KNOB_ROWS if r[8]]
 
-    def _geometry(self, row, pipeline="mem"):
-        """The gfx1201 forward geometry of a knob row (16x16 warp tiles,
+    def _geometry(self, row, pipeline="mem", arch="gfx1201"):
+        """The forward geometry of a knob row on ``arch`` (16x16 warp tiles,
         cshuffle) on ``pipeline``."""
         from kernels.conv.aot_jobs import _geometries
         from rocke.core.arch import ArchTarget
 
-        target = ArchTarget.from_gfx("gfx1201")
+        target = ArchTarget.from_gfx(arch)
         for g in _geometries(target, "wmma", "fp16", "fp16", "fwd"):
             if tuple(g[:5]) == tuple(row[:5]) and g[5:8] == (16, pipeline, "cshuffle"):
                 return g
@@ -188,29 +190,41 @@ class TestAot(unittest.TestCase):
         self.assertTrue(self._GFR_ROWS)
         geo = self._geometry(self._GFR_ROWS[0])
         for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
-            sets = _fwd_rdna4_knob_sets(arch, geo)
+            sets = _fwd_rdna_knob_sets(arch, geo)
             self.assertTrue(any(k.get("group_fast_raster") for k in sets))
-        for arch in ("gfx1250", "gfx950", "gfx11-generic"):
-            self.assertEqual(_fwd_rdna4_knob_sets(arch, geo), [])
+        for arch in ("gfx1250", "gfx950"):
+            self.assertEqual(_fwd_rdna_knob_sets(arch, geo), [])
         wavelet = self._geometry(self._GFR_ROWS[0], "wavelet")
-        self.assertEqual(_fwd_rdna4_knob_sets("gfx1201", wavelet), [])
+        self.assertEqual(_fwd_rdna_knob_sets("gfx1201", wavelet), [])
+
+    def test_gfx11_rows(self):
+        self.assertTrue(self._GFR_ROWS_RDNA3)
+        geo = self._geometry(self._GFR_ROWS_RDNA3[0], arch="gfx11-generic")
+        sets = _fwd_rdna_knob_sets("gfx11-generic", geo)
+        self.assertTrue(any(k.get("group_fast_raster") for k in sets))
+        # Each target family reads its own row list.
+        self.assertEqual(_fwd_rdna_knob_sets("gfx1151", geo), [])
 
     def test_every_row_is_a_job(self):
-        for tm, tn, tk, wm, wn, ukd, lxs, rtp, _gfr in self._GFR_ROWS:
-            tags = ["gfr"]
-            if lxs:
-                tags.append("lxs")
-            if rtp:
-                tags.append(f"rtp{rtp}")
-            if ukd:
-                tags.append("ukd")
-            label = (
-                f"fwd-implicit_gemm-fp16-2d-t{tm}x{tn}x{tk}-w{wm}x{wn}-a16x16x16-"
-                f"v8x8x8-mem-cshuffle-grp-{'-'.join(tags)}-wave32-gfx1201-llvm24"
-            )
-            ident = KernelIdentity.from_label(label)
-            job = job_for_identity(ident)
-            self.assertTrue(job.spec_kwargs["group_fast_raster"])
+        for rows, arch in (
+            (self._GFR_ROWS, "gfx1201"),
+            (self._GFR_ROWS_RDNA3, "gfx11%2Dgeneric"),
+        ):
+            for tm, tn, tk, wm, wn, ukd, lxs, rtp, _gfr in rows:
+                tags = ["gfr"]
+                if lxs:
+                    tags.append("lxs")
+                if rtp:
+                    tags.append(f"rtp{rtp}")
+                if ukd:
+                    tags.append("ukd")
+                label = (
+                    f"fwd-implicit_gemm-fp16-2d-t{tm}x{tn}x{tk}-w{wm}x{wn}-a16x16x16-"
+                    f"v8x8x8-mem-cshuffle-grp-{'-'.join(tags)}-wave32-{arch}-llvm24"
+                )
+                ident = KernelIdentity.from_label(label)
+                job = job_for_identity(ident)
+                self.assertTrue(job.spec_kwargs["group_fast_raster"])
 
 
 if __name__ == "__main__":

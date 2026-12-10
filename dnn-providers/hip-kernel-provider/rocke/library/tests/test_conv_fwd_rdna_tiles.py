@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Host-side gate for the RDNA4 forward additions: the tile_k 128 axis and
-the listed forward rows of the AOT grid, and the forward register-prefetch K
+"""Host-side gate for the RDNA forward additions (gfx12 and gfx11): the tile_k
+128 axis and the listed forward rows of the AOT grid, and the forward register-prefetch K
 loop (``regt_prefetch``).
 
 No GPU and no comgr: the spec gate, the kernel name, the lowered IR and the
@@ -52,20 +52,22 @@ class TestFwdRegtPrefetch(unittest.TestCase):
                 self.assertEqual(
                     is_valid_spec(_fwd(regt_prefetch=1), arch), (True, "ok")
                 )
-        # The LDS-only barrier that keeps the prefetch in flight is gfx12
-        # RDNA's; the other WMMA targets refuse the loop.
-        for arch in ("gfx11-generic", "gfx1151", "gfx1250"):
+        for arch in ("gfx11-generic", "gfx1100", "gfx1151"):
             with self.subTest(arch=arch):
-                kw = dict(warp_tile_k=32) if arch == "gfx1250" else {}
-                ok, why = is_valid_spec(_fwd(regt_prefetch=1, **kw), arch)
-                self.assertFalse(ok)
-                self.assertIn("gfx12 RDNA", why)
+                self.assertEqual(
+                    is_valid_spec(_fwd(regt_prefetch=1), arch), (True, "ok")
+                )
+        # The LDS-only barrier that keeps the prefetch in flight is the RDNA
+        # targets'; gfx1250 and the MFMA targets refuse the loop.
+        ok, why = is_valid_spec(_fwd(regt_prefetch=1, warp_tile_k=32), "gfx1250")
+        self.assertFalse(ok)
+        self.assertIn("gfx11 and gfx12 RDNA", why)
         ok, why = is_valid_spec(
             _fwd(regt_prefetch=1, wave_size=64, warp_tile_m=32, warp_tile_n=32),
             "gfx950",
         )
         self.assertFalse(ok)
-        self.assertIn("gfx12 RDNA", why)
+        self.assertIn("gfx11 and gfx12 RDNA", why)
         ok, why = is_valid_spec(_fwd(regt_prefetch=1, pipeline="wavelet"), "gfx1201")
         self.assertFalse(ok)
         for mode in (2, 3):
@@ -89,12 +91,30 @@ class TestFwdRegtPrefetch(unittest.TestCase):
         self.assertEqual(rpf.count("s_wait_dscnt 0x0"), 2)
         self.assertIn("sched.barrier", rpf)
 
+    def test_lowered_loop_keeps_vmem_in_flight_on_gfx11(self):
+        from kernels.common.conv_implicit_gemm import build_implicit_gemm_conv
+        from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+        plain = lower_kernel_to_llvm(
+            build_implicit_gemm_conv(_fwd(), arch="gfx11-generic"),
+            arch="gfx11-generic",
+        )
+        rpf = lower_kernel_to_llvm(
+            build_implicit_gemm_conv(_fwd(regt_prefetch=1), arch="gfx11-generic"),
+            arch="gfx11-generic",
+        )
+        self.assertNotIn("s_waitcnt lgkmcnt(0)", plain)
+        # The same two LDS-only inline-asm barriers, in gfx11's encoding.
+        self.assertEqual(rpf.count("s_waitcnt lgkmcnt(0)"), 2)
+        self.assertNotIn("s_barrier_signal", rpf)
+        self.assertIn("sched.barrier", rpf)
+
 
 _ARCHS = (
     ("gfx1201", 32, "wmma", True),
     ("gfx1200", 32, "wmma", True),
     ("gfx12-generic", 32, "wmma", True),
-    ("gfx11-generic", 32, "wmma", False),
+    ("gfx11-generic", 32, "wmma", True),
     ("gfx1250", 32, "wmma", False),
     ("gfx950", 64, "mma", False),
 )
@@ -112,18 +132,20 @@ def _knob_tags(identity) -> tuple:
 class TestFwdRdnaGrid(unittest.TestCase):
     def test_knob_rows_are_rdna_only_and_each_one_job(self):
         from kernels.conv.aot_jobs import (
-            CACHE_FWD_RDNA4_KNOB_ROWS,
-            CACHE_FWD_RDNA4_VEC,
+            CACHE_FWD_RDNA_VEC,
             _fwd_jobs,
+            _fwd_rdna_knob_rows,
             _geometries,
         )
         from rocke.core.arch import ArchTarget
 
-        tiles = {tuple(r[:5]) for r in CACHE_FWD_RDNA4_KNOB_ROWS}
-        want = sorted(tuple(r) for r in CACHE_FWD_RDNA4_KNOB_ROWS)
-        self.assertEqual(len(set(want)), len(want))
         for arch, wave, family, rdna in _ARCHS:
             with self.subTest(arch=arch):
+                rows = _fwd_rdna_knob_rows(arch)
+                self.assertEqual(bool(rows), rdna)
+                tiles = {tuple(r[:5]) for r in rows}
+                want = sorted(tuple(r) for r in rows)
+                self.assertEqual(len(set(want)), len(want))
                 t = ArchTarget.from_gfx(arch)
                 geos = [
                     g
@@ -150,22 +172,25 @@ class TestFwdRdnaGrid(unittest.TestCase):
                 for j in knob:
                     self.assertTrue(j.identity.grouped)
                     self.assertEqual(j.spec_kwargs["pipeline"], "mem")
-                    self.assertEqual(
-                        j.spec_kwargs["vector_size_a"], CACHE_FWD_RDNA4_VEC
-                    )
+                    self.assertEqual(j.spec_kwargs["vector_size_a"], CACHE_FWD_RDNA_VEC)
 
     def test_tile_k_128_builds_only_the_listed_rows(self):
+        for arch in ("gfx1201", "gfx11-generic"):
+            with self.subTest(arch=arch):
+                self._check_tile_k_128(arch)
+
+    def _check_tile_k_128(self, arch):
         from kernels.conv.aot_jobs import (
-            CACHE_FWD_RDNA4_DEEP_K_ROWS,
-            CACHE_FWD_RDNA4_KNOB_ROWS,
             _fwd_jobs,
+            _fwd_rdna_deep_k_rows,
+            _fwd_rdna_knob_rows,
             _geometries,
         )
         from rocke.core.arch import ArchTarget
 
-        t = ArchTarget.from_gfx("gfx1201")
+        t = ArchTarget.from_gfx(arch)
         geos = [g for g in _geometries(t, "wmma", "fp16", "fp16", "fwd") if g[2] == 128]
-        jobs = list(_fwd_jobs("gfx1201", "fp16", 32, "wmma", t, geometries=geos))
+        jobs = list(_fwd_jobs(arch, "fp16", 32, "wmma", t, geometries=geos))
         plain = sorted(
             (
                 j.spec_kwargs["tile_m"],
@@ -178,11 +203,11 @@ class TestFwdRdnaGrid(unittest.TestCase):
             for j in jobs
             if not any(_knob_tags(j.identity))
         )
-        self.assertEqual(plain, sorted(tuple(r) for r in CACHE_FWD_RDNA4_DEEP_K_ROWS))
-        n_knob = sum(1 for r in CACHE_FWD_RDNA4_KNOB_ROWS if r[2] == 128)
+        self.assertEqual(plain, sorted(tuple(r) for r in _fwd_rdna_deep_k_rows(arch)))
+        n_knob = sum(1 for r in _fwd_rdna_knob_rows(arch) if r[2] == 128)
         self.assertEqual(len(jobs), len(plain) + n_knob)
 
-    def test_tile_k_128_axis_is_rdna4_forward_only_and_appended(self):
+    def test_tile_k_128_axis_is_rdna_forward_only_and_appended(self):
         from kernels.conv.aot_jobs import (
             CACHE_TILE_K,
             CACHE_WGRAD_DEEPK_GEOMETRIES,
@@ -191,9 +216,9 @@ class TestFwdRdnaGrid(unittest.TestCase):
         )
         from rocke.core.arch import ArchTarget
 
-        for arch, wave, family, rdna4 in (
+        for arch, wave, family, rdna in (
             ("gfx1201", 32, "wmma", True),
-            ("gfx11-generic", 32, "wmma", False),
+            ("gfx11-generic", 32, "wmma", True),
             ("gfx1250", 32, "wmma", False),
             ("gfx950", 64, "mma", False),
         ):
@@ -208,7 +233,7 @@ class TestFwdRdnaGrid(unittest.TestCase):
                         if tuple(g[:5]) not in CACHE_WGRAD_DEEPK_GEOMETRIES
                     ]
                     deep = [i for i, g in enumerate(geos) if g[2] == 128]
-                    self.assertEqual(bool(deep), rdna4 and direction == "fwd")
+                    self.assertEqual(bool(deep), rdna and direction == "fwd")
                     if deep:
                         # One contiguous block after every geometry of the
                         # base product (the direction's tile and warp axes at

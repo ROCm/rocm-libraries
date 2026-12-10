@@ -947,7 +947,7 @@ def _tf32_split_k_spec(idx: int):
 #   93: regt_prefetch 1 over uniform_k_decode, bf16
 #   94: regt_prefetch 1, grouped, fp16 (the masked group-based descriptors)
 #   95: regt_prefetch 1 on gfx1250 (config 41 unsplit): rejected by both
-#       engines (gfx12 RDNA only)
+#       engines (RDNA only)
 #   96: lds_swizzle, fp16
 #   97: lds_swizzle at tile_k 64, bf16
 #   98: lds_swizzle + regt_prefetch 1 + uniform_k_decode on a 128x64 tile, fp16
@@ -960,6 +960,22 @@ def _tf32_split_k_spec(idx: int):
 #  104: group_fast_raster on an ungrouped problem, fp16 (only the M tile moves)
 #  105: group_fast_raster on the gfx1250 split-K binary (config 41): rejected by
 #       both engines
+# The same knobs on the gfx11 RDNA targets (gfx11-generic, gfx1100, gfx1151:
+# wave32, WMMA 16x16x16), on the same base and problems. Keep in lockstep with
+# make_cfg_rdna3() in conv_implicit_gemm_emit.c.
+#  106: uniform_k_decode, fp16, gfx11-generic
+#  107: uniform_k_decode, bf16, grouped, gfx1100
+#  108: regt_prefetch 1, fp16, gfx11-generic
+#  109: regt_prefetch 1 over uniform_k_decode, bf16, gfx1151
+#  110: lds_swizzle, fp16, gfx11-generic
+#  111: lds_swizzle + regt_prefetch 1 + uniform_k_decode on a 128x64 tile, fp16,
+#       gfx1100
+#  112: group_fast_raster, grouped, fp16, gfx11-generic
+#  113: group_fast_raster + uniform_k_decode + lds_swizzle + regt_prefetch 1,
+#       grouped, bf16, gfx1151
+#  114: lds_swizzle + regt_prefetch 1 + uniform_k_decode at tile_k 128, fp16,
+#       gfx11-generic
+#  115: regt_prefetch 1, grouped, fp16, gfx1100
 _RDNA4 = dict(N=2, Hi=14, Wi=14, C=64, K=128, fy=3, fx=3, pH=1, pW=1)
 _RDNA4_GROUPED = dict(N=1, Hi=10, Wi=10, C=128, K=128, fy=3, fx=3, pH=1, pW=1, groups=2)
 _BF16 = ConvDataSpec("bf16", "bf16", "bf16")
@@ -1009,11 +1025,44 @@ _RDNA4_CFGS = {
         "gfx1201",
     ),
     104: (_RDNA4, dict(group_fast_raster=True), "gfx1201"),
+    106: (_RDNA4, dict(uniform_k_decode=True), "gfx11-generic"),
+    107: (_RDNA4_GROUPED, dict(uniform_k_decode=True, data=_BF16), "gfx1100"),
+    108: (_RDNA4, dict(regt_prefetch=1), "gfx11-generic"),
+    109: (_RDNA4, dict(regt_prefetch=1, uniform_k_decode=True, data=_BF16), "gfx1151"),
+    110: (_RDNA4, dict(lds_swizzle=True), "gfx11-generic"),
+    111: (
+        _RDNA4,
+        dict(
+            tile_m=128,
+            lds_swizzle=True,
+            regt_prefetch=1,
+            uniform_k_decode=True,
+        ),
+        "gfx1100",
+    ),
+    112: (_RDNA4_GROUPED, dict(group_fast_raster=True), "gfx11-generic"),
+    113: (
+        _RDNA4_GROUPED,
+        dict(
+            group_fast_raster=True,
+            uniform_k_decode=True,
+            lds_swizzle=True,
+            regt_prefetch=1,
+            data=_BF16,
+        ),
+        "gfx1151",
+    ),
+    114: (
+        _RDNA4,
+        dict(tile_k=128, lds_swizzle=True, regt_prefetch=1, uniform_k_decode=True),
+        "gfx11-generic",
+    ),
+    115: (_RDNA4_GROUPED, dict(regt_prefetch=1), "gfx1100"),
 }
 
 
 # Rejected configs built on the gfx1250 split-K binary (config 41) rather than
-# on the RDNA4 base: the gfx12-RDNA-only knobs refuse a gfx1250 target.
+# on the RDNA4 base: the RDNA-only knobs refuse a gfx1250 target.
 _RDNA4_SPLIT_CFGS = (95, 105)
 
 
