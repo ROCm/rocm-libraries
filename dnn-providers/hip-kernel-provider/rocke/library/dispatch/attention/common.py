@@ -97,16 +97,18 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 ATTN_BIAS_DTYPES = ("f32", "q")
 
 
-def f32_bias_refusal(req: "AttentionRequest", owner: str) -> str | None:
+def f32_bias_refusal(req: AttentionRequest, owner: str) -> str | None:
     """Why ``owner``'s kernels, which read an fp32 additive bias only, cannot take
     ``req``'s bias, or None when ``req`` has no bias or an fp32 one.
 
+    A reason string rather than a gate's ``(ok, reason)`` pair: two of its three
+    callers raise it as a ``ValueError``, the third returns it as a refusal.
     ``req`` is a constructed :class:`AttentionRequest`, so ``attn_bias_dtype`` is
     already exactly one of :data:`ATTN_BIAS_DTYPES`."""
     if req.use_attn_bias and req.attn_bias_dtype != "f32":
         return (
-            f"{owner}: the additive bias must be fp32, got "
-            f"attn_bias_dtype={req.attn_bias_dtype!r}"
+            f"{owner} failed - attn_bias_dtype={req.attn_bias_dtype!r}, expected "
+            "'f32' (the kernels read an fp32 additive bias only)"
         )
     return None
 

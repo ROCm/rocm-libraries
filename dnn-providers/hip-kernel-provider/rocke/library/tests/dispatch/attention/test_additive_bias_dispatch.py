@@ -130,7 +130,7 @@ class TestRouting(unittest.TestCase):
         cases = {
             "q_dtype_bias": (
                 _req(attn_bias_dtype="q"),
-                r"attention_unified_2d: [^;]*additive bias must be fp32",
+                r"attention_unified_2d: [^;]*attn_bias_dtype='q', expected 'f32'",
             ),
             "gfx942": (
                 _req(arch="gfx942"),

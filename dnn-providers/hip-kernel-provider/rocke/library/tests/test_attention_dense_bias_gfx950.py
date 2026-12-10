@@ -870,7 +870,7 @@ def test_a_q_dtype_bias_is_refused():
     from rocke.dispatch.core import PinRefused
 
     with pytest.raises(
-        PinRefused, match=r"additive bias must be fp32, got attn_bias_dtype='q'"
+        PinRefused, match=r"failed - attn_bias_dtype='q', expected 'f32'"
     ):
         attention_tuning_spec(_request(attn_bias_dtype="q"), "gfx950_dense_grid")
 

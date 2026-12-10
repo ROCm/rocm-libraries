@@ -1330,7 +1330,7 @@ def test_a_q_dtype_bias_is_refused():
 
     req = _request(attn_bias_dtype="q")
     with pytest.raises(
-        PinRefused, match=r"additive bias must be fp32, got attn_bias_dtype='q'"
+        PinRefused, match=r"failed - attn_bias_dtype='q', expected 'f32'"
     ):
         attention_tuning_spec(req, "gfx942_dense")
     (dense,) = [c for c in attention_candidates() if c.spec_id == "gfx942_dense"]
@@ -1339,7 +1339,7 @@ def test_a_q_dtype_bias_is_refused():
         return _request(algorithm=dense.algorithm, spec_id=dense.spec_id, **kw)
 
     ok, why = dense.admits(pinned(attn_bias_dtype="q"))
-    assert not ok and "must be fp32" in why
+    assert not ok and "attn_bias_dtype='q', expected 'f32'" in why
     assert dense.admits(pinned(attn_bias_dtype="f32"))[0]
     # The request takes the exact spelling only, so no other one reaches admits.
     for spelling in ("F32", " f32 "):
