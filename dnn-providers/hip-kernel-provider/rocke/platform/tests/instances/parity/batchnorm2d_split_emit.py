@@ -28,6 +28,8 @@ except ImportError:  # pragma: no cover - older reference tree
 from rocke.core.ir_serialize import serialize
 from rocke.core.verify import verify
 
+from _emit_common import MODES, hip_case
+
 
 # (kind, n, c, h, w, split_hw, block_size, vec, dtype, channels_per_block, fast_reduce
 #  [, out_dtype[, arch]])
@@ -100,7 +102,7 @@ def _spec_and_kind(idx: int):
 def main() -> int:
     if len(sys.argv) < 2:
         sys.stderr.write(
-            f"usage: batchnorm2d_split_emit.py <config_index 0..{len(CONFIGS) - 1}> [ll|ir|verify]\n"
+            f"usage: batchnorm2d_split_emit.py <config_index 0..{len(CONFIGS) - 1}> [ll|ir|verify|hip-case]\n"
         )
         return 2
     if sys.argv[1] == "--count":
@@ -108,7 +110,7 @@ def main() -> int:
         return 0
     idx = int(sys.argv[1])
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
-    if mode not in ("ll", "ir", "verify"):
+    if mode not in MODES:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     spec, kind = _spec_and_kind(idx)
@@ -123,6 +125,8 @@ def main() -> int:
         sys.stdout.write(text)
     elif mode == "ir":
         sys.stdout.write(serialize(kernel))
+    elif mode == "hip-case":
+        sys.stdout.write(hip_case(kernel, arch))
     else:  # verify
         sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
     return 0
