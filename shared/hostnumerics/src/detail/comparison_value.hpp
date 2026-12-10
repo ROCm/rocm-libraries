@@ -9,6 +9,8 @@
 #include <span>
 
 #include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
 
 #include "prepared_scalar_storage.hpp"
 

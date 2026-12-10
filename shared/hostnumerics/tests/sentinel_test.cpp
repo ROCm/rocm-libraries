@@ -13,6 +13,10 @@
 #include <utility>
 
 #include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/layout.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {
 namespace {
@@ -130,6 +134,9 @@ TEST(Comparison, ExactSentinelsSupportPackedAndMultibyteEncodings) {
     // Four six-bit codes 5, 6, 5, 6. The unused high bits of the supplied code are ignored.
     const std::array packed{std::byte{0x85}, std::byte{0x51}, std::byte{0x18}};
     const std::array code{std::byte{0xc5}};
+    const auto defaults =
+        checkUnwrittenSentinel(ScalarType::Float6E2M3, packed, 1, 3, SentinelRegion::After, 0);
+    EXPECT_EQ(defaults.mismatches, 3u);
     const auto codes = checkUnwrittenSentinel(ScalarType::Float6E2M3, packed, 1, 3,
                                               SentinelRegion::After, 0, code);
     EXPECT_EQ(codes.checked, 3u);

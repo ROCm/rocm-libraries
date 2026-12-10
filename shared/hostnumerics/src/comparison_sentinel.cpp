@@ -1,7 +1,6 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -9,9 +8,15 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <roc/hostnumerics/comparison.hpp>
+#include <roc/hostnumerics/index_range.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
+#include <roc/hostnumerics/scalar_type.hpp>
+#include <roc/hostnumerics/shape.hpp>
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "detail/comparison_value.hpp"
 #include "detail/index_iteration.hpp"
@@ -23,7 +28,7 @@ template <typename Tag, typename Value>
 bool isUnwrittenSentinelValue(const Value& value) {
     constexpr auto& info = scalarTypeInfo(Tag::type);
     if constexpr (info.category == ScalarCategory::FloatingPoint)
-        return info.supportsInfinity ? std::isinf(value) : std::isnan(value);
+        return info.supportsInfinity ? std::isinf(value) : info.supportsNaN && std::isnan(value);
     else if constexpr (info.category == ScalarCategory::Complex)
         return std::isinf(value.real()) && std::isinf(value.imag());
     else if constexpr (Tag::type == ScalarType::Int4)
@@ -63,11 +68,10 @@ void validateSentinelInput(ScalarType type, std::span<const std::byte> storage, 
 
 template <typename VisitIndices>
 SentinelReport scanSentinels(ScalarType type, std::span<const std::byte> storage,
-                             SentinelRegion region, size_t maxReported, size_t maxElements,
+                             SentinelRegion region, size_t maxReported,
                              std::optional<std::span<const std::byte>> encoding,
                              VisitIndices&& visitIndices) {
     SentinelReport report;
-    report.reportedMismatches.reserve(std::min(maxReported, maxElements));
     const auto recordMismatch = [&](size_t index, auto sample) {
         ++report.mismatches;
         if (report.reportedMismatches.size() < maxReported)
@@ -115,28 +119,15 @@ SentinelReport scanSentinels(ScalarType type, std::span<const std::byte> storage
 
 SentinelReport checkUnwrittenSentinel(ScalarType type, std::span<const std::byte> storage,
                                       size_t firstElement, size_t elementCount,
-                                      SentinelRegion region, size_t maxReportedMismatches) {
-    return checkUnwrittenSentinel(type, storage, firstElement, elementCount, region,
-                                  maxReportedMismatches, std::nullopt);
-}
-
-SentinelReport checkUnwrittenSentinel(ScalarType type, std::span<const std::byte> storage,
-                                      size_t firstElement, size_t elementCount,
                                       SentinelRegion region, size_t maxReportedMismatches,
                                       std::optional<std::span<const std::byte>> expectedEncoding) {
     validateSentinelInput(type, storage, firstElement, elementCount, expectedEncoding);
-    return scanSentinels(type, storage, region, maxReportedMismatches, elementCount,
-                         expectedEncoding, [&](auto inspect) {
+    return scanSentinels(type, storage, region, maxReportedMismatches, expectedEncoding,
+                         [&](auto inspect) {
                              for (size_t index = 0; index < elementCount; ++index)
                                  inspect(firstElement + index);
                              return elementCount;
                          });
-}
-
-SentinelReport checkUnusedTensorStorage(const Tensor& logicalTensor, size_t allocatedElements,
-                                        SentinelRegion region, size_t maxReportedMismatches) {
-    return checkUnusedTensorStorage(logicalTensor, allocatedElements, region, maxReportedMismatches,
-                                    std::nullopt);
 }
 
 SentinelReport checkUnusedTensorStorage(
@@ -155,15 +146,24 @@ SentinelReport checkUnusedTensorStorage(
         detail::hasProvablyDistinctElementOffsets(layout))
         return {};
     std::vector<bool> used(allocatedElements, false);
-    layout.shape().forEachCoordinateLastDimensionFastest(
-        IndexRange::all(layout.shape().elementCount()),
-        [&](size_t, std::span<const size_t> coordinates) {
-            used[static_cast<size_t>(detail::preparedElementOffset(layout, coordinates))] = true;
-        });
+    if (bounds) {
+        const auto dimensions = layout.shape().dimensions();
+        const auto strides = layout.strides();
+        std::vector<size_t> extents(dimensions.begin(), dimensions.end());
+        // Coordinate zero visits every address along a broadcast axis.
+        for (size_t axis = 0; axis < extents.size(); ++axis)
+            if (strides[axis] == 0) extents[axis] = 1;
+        const Shape traversalShape(std::move(extents));
+        traversalShape.forEachCoordinateLastDimensionFastest(
+            IndexRange::all(traversalShape.elementCount()),
+            [&](std::span<const size_t> coordinates) {
+                used[static_cast<size_t>(detail::preparedElementOffset(layout, coordinates))] =
+                    true;
+            });
+    }
 
     return scanSentinels(logicalTensor.type(), logicalTensor.rawEncodedBackingStorage(), region,
-                         maxReportedMismatches, allocatedElements, expectedEncoding,
-                         [&](auto inspect) {
+                         maxReportedMismatches, expectedEncoding, [&](auto inspect) {
                              size_t checked = 0;
                              for (size_t index = 0; index < allocatedElements; ++index) {
                                  if (used[index]) continue;
