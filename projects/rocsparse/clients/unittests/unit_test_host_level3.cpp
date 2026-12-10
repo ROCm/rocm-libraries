@@ -1188,6 +1188,85 @@ namespace
     }
 
     // =====================================================================
+    // coomm empty product through rocsparse_spmm: with k == 0 the matrix is never read, but
+    // the non-empty C has to be scaled by beta (this is the compute-time quick return of
+    // coomm). Through the generic API a null beta and a null C are rejected before the quick
+    // return (rocsparse_spmm checks beta, the dense matrix descriptor checks its values), so
+    // only the valid call can be driven from here.
+    // =====================================================================
+    template <typename T>
+    void run_coomm_empty_product(rocsparse_handle handle)
+    {
+        const int64_t m = 3, n = 2, k = 0, nnz = 0, ldb = 1, ldc = 3;
+
+        device_vector<T> C{std::vector<T>(ldc * n, scalar<T>(2))};
+        ASSERT_TRUE(C.ptr);
+
+        rocsparse_spmat_descr mat_A = nullptr;
+        ASSERT_EQ(rocsparse_create_coo_descr(&mat_A,
+                                             m,
+                                             k,
+                                             nnz,
+                                             nullptr,
+                                             nullptr,
+                                             nullptr,
+                                             it_of<rocsparse_int>(),
+                                             rocsparse_index_base_zero,
+                                             dt_of<T>()),
+                  rocsparse_status_success);
+
+        rocsparse_dnmat_descr mat_B = nullptr, mat_C = nullptr;
+        ASSERT_EQ(rocsparse_create_dnmat_descr(
+                      &mat_B, k, n, ldb, nullptr, dt_of<T>(), rocsparse_order_column),
+                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_create_dnmat_descr(&mat_C, m, n, ldc, C, dt_of<T>(), rocsparse_order_column),
+            rocsparse_status_success);
+
+        const T alpha = scalar<T>(1), beta = scalar<T>(3);
+
+        auto spmm = [&](rocsparse_spmm_stage stage, size_t* buffer_size, void* buffer) {
+            return rocsparse_spmm(handle,
+                                  rocsparse_operation_none,
+                                  rocsparse_operation_none,
+                                  &alpha,
+                                  mat_A,
+                                  mat_B,
+                                  &beta,
+                                  mat_C,
+                                  dt_of<T>(),
+                                  rocsparse_spmm_alg_coo_atomic,
+                                  stage,
+                                  buffer_size,
+                                  buffer);
+        };
+
+        size_t buffer_size = 0;
+        UT_EXPECT_ROC(spmm(rocsparse_spmm_stage_buffer_size, &buffer_size, nullptr),
+                      rocsparse_status_success);
+        device_vector<char> buffer{buffer_size ? buffer_size : 1};
+        ASSERT_TRUE(buffer.ptr);
+        UT_EXPECT_ROC(spmm(rocsparse_spmm_stage_preprocess, &buffer_size, buffer.ptr),
+                      rocsparse_status_success);
+        UT_EXPECT_ROC(spmm(rocsparse_spmm_stage_compute, &buffer_size, buffer.ptr),
+                      rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        // C = 2 scaled by beta = 3.
+        std::vector<T> hC(size_t(ldc) * n);
+        ASSERT_EQ(hipMemcpy(hC.data(), C, sizeof(T) * hC.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        for(size_t i = 0; i < hC.size(); ++i)
+        {
+            EXPECT_TRUE(hC[i] == scalar<T>(6)) << "C[" << i << "] was not scaled by beta";
+        }
+
+        EXPECT_EQ(rocsparse_destroy_dnmat_descr(mat_C), rocsparse_status_success);
+        EXPECT_EQ(rocsparse_destroy_dnmat_descr(mat_B), rocsparse_status_success);
+        EXPECT_EQ(rocsparse_destroy_spmat_descr(mat_A), rocsparse_status_success);
+    }
+
+    // =====================================================================
     // helpers for the branch-dispatch suites below
     // =====================================================================
 
@@ -1776,32 +1855,49 @@ namespace
         device_vector<T>             C{std::vector<T>(size_t(ldc) * n, scalar<T>(2))};
         ASSERT_TRUE(rp.ptr && B.ptr && C.ptr);
 
-        const T alpha = scalar<T>(1), beta = scalar<T>(0);
+        // beta is neither 0 nor 1, so a skipped scale (or a scale that treats beta as 0 or 1)
+        // changes C.
+        const T alpha = scalar<T>(1), beta = scalar<T>(3);
 
-        // kb == 0 with C_size = row_block_dim*mb*n > 0 -> scale-only quick path.
+        // kb == 0 with C_size = row_block_dim*mb*n > 0 -> scale-only quick path. The call has
+        // to succeed and scale C = 2 by beta = 3.
         for(rocsparse_direction dir : {rocsparse_direction_row, rocsparse_direction_column})
         {
-            expect_ok_or_ni(ut_gebsrmm(handle,
-                                       dir,
-                                       rocsparse_operation_none,
-                                       rocsparse_operation_none,
-                                       mb,
-                                       n,
-                                       0, // kb
-                                       0, // nnzb
-                                       &alpha,
-                                       descr,
-                                       nullptr, // bsr_val (nnzb == 0)
-                                       rp,
-                                       nullptr, // bsr_col_ind (nnzb == 0)
-                                       rbd,
-                                       cbd,
-                                       B,
-                                       ldb,
-                                       &beta,
-                                       C,
-                                       ldc));
+            const std::vector<T> hC_init(size_t(ldc) * n, scalar<T>(2));
+            ASSERT_EQ(
+                hipMemcpy(C, hC_init.data(), sizeof(T) * hC_init.size(), hipMemcpyHostToDevice),
+                hipSuccess);
+
+            UT_EXPECT_ROC(ut_gebsrmm(handle,
+                                     dir,
+                                     rocsparse_operation_none,
+                                     rocsparse_operation_none,
+                                     mb,
+                                     n,
+                                     0, // kb
+                                     0, // nnzb
+                                     &alpha,
+                                     descr,
+                                     nullptr, // bsr_val (nnzb == 0)
+                                     rp,
+                                     nullptr, // bsr_col_ind (nnzb == 0)
+                                     rbd,
+                                     cbd,
+                                     B,
+                                     ldb,
+                                     &beta,
+                                     C,
+                                     ldc),
+                          rocsparse_status_success);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+            std::vector<T> hC(size_t(ldc) * n);
+            ASSERT_EQ(hipMemcpy(hC.data(), C, sizeof(T) * hC.size(), hipMemcpyDeviceToHost),
+                      hipSuccess);
+            for(size_t i = 0; i < hC.size(); ++i)
+            {
+                EXPECT_TRUE(hC[i] == scalar<T>(6)) << "C[" << i << "] was not scaled by beta";
+            }
         }
 
         // C == nullptr and beta == nullptr on the scale path -> invalid_pointer.
@@ -2224,6 +2320,7 @@ UT_L3_ALL_PRECISIONS(gemmi, run_gemmi)
 UT_L3_ALL_PRECISIONS(csrsm, run_csrsm)
 UT_L3_ALL_PRECISIONS(bsrsm, run_bsrsm)
 UT_L3_ALL_PRECISIONS(coomm_spmm, run_coomm)
+UT_L3_ALL_PRECISIONS(coomm_spmm_empty_product, run_coomm_empty_product)
 
 // ---------------------------------------------------------------------------
 // branch-dispatch coverage suites (gebsrmm/bsrmm dispatch, buffer_size algs,
