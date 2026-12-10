@@ -45,6 +45,16 @@ namespace
 #endif
 constexpr const char* SELECTOR_REVISION = "hip-kernel-provider/asm-sdpa/" HKP_ASM_SDPA_REVISION;
 
+/// `<provider>/asm-sdpa-codegen/<digest>`: a configure-time digest of the forward and backward
+/// code objects (hkp_asm_sdpa_codegen_revision in AsmSdpaSelectorRevision.cmake), the only
+/// code this engine runs. Empty without the digest, so the engine reports no revisions.
+#ifdef HKP_ASM_SDPA_CODEGEN_REVISION
+constexpr const char* CODEGEN_REVISION
+    = "hip-kernel-provider/asm-sdpa-codegen/" HKP_ASM_SDPA_CODEGEN_REVISION;
+#else
+constexpr const char* CODEGEN_REVISION = "";
+#endif
+
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 /// Resolves AsmSdpaEngine::L1_MODEL_IDS through the provider's descriptor catalog. Never
 /// throws: with no descriptor tree nothing resolves and the engine reports UNAVAILABLE.
@@ -113,6 +123,11 @@ int64_t AsmSdpaEngine::id() const
 const char* AsmSdpaEngine::selectorRevision()
 {
     return SELECTOR_REVISION;
+}
+
+const char* AsmSdpaEngine::codegenRevision()
+{
+    return CODEGEN_REVISION;
 }
 
 int64_t AsmSdpaEngine::staticId()

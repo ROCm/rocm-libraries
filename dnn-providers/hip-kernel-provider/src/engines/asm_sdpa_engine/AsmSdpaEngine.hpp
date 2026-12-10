@@ -49,6 +49,11 @@ public:
     /// whose `trained_against.selector_revision` differs is refused at load.
     static const char* selectorRevision();
 
+    /// @brief The codegen revision hipDNN keys this engine's measured timings on (RFC 0026
+    /// §7.1): a digest of the shipped forward and backward code objects, which this build
+    /// packs without compiling. Empty when the build supplied no digest.
+    static const char* codegenRevision();
+
     int64_t id() const override;
 
     bool isApplicable(

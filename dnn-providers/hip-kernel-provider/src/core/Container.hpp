@@ -49,6 +49,16 @@ public:
     // SUCCESS with *name pointing at a NUL-terminated name valid for the library's lifetime.
     static hipdnnPluginStatus_t getEngineName(int64_t engineId, const char** name);
 
+    // The plugin SDK detects this member as it does getEngineName and exports
+    // hipdnnEnginePluginGetEngineRevisions on its behalf; hipDNN keys each engine's cached
+    // results on the two strings (RFC 0026 §7.1, §7.4).
+    // Returns: BAD_PARAM if either output is null; NOT_APPLICABLE for an unrecognized
+    // engineId or an engine with no revisions of its own (hipDNN then uses the plugin's build
+    // ID); SUCCESS with both pointing at non-empty strings valid for the library's lifetime.
+    static hipdnnPluginStatus_t getEngineRevisions(int64_t engineId,
+                                                   const char** selectorRevision,
+                                                   const char** codegenRevision);
+
     ApplicabilityManager& getEngineManager();
 
 private:
@@ -63,6 +73,10 @@ private:
         /// (GraphSchema.hpp): the provider baseline unless the engine opts in. An
         /// ingestor engine's is its UED's `sdk_version`.
         hipdnn_data_sdk::utilities::Version maxGraphSchema = providerBaselineGraphSchema();
+        /// What getEngineRevisions reports: the selector and codegen revisions, or both
+        /// empty when the engine has none of its own.
+        std::string selectorRevision;
+        std::string codegenRevision;
     };
 
     static const std::vector<EngineDefinition>& getEngineDefinitions();

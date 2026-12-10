@@ -37,6 +37,7 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
+#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
@@ -53,8 +54,8 @@
 
 /**
  * @file TestKernelIngestorEngine.cpp
- * @brief Tests registerNativeIngestorSymbols(), makePointwiseAddEngine() and the computed
- *        execution plan serialization note;
+ * @brief Tests registerNativeIngestorSymbols(), makePointwiseAddEngine(), the computed
+ *        execution plan serialization note and engineRevisions();
  *        GenericEngine itself is covered by the SDK's suite. The ingestor engine tests go
  *        through Container and EngineManager, since makePointwiseAddEngine() takes no
  *        injectable seams.
@@ -670,6 +671,94 @@ TEST(TestKernelIngestorEngine, WithComputedBehaviorNotesAddsTheNoteOnce)
     mixed.engine.behaviorNotes = {RUNTIME_COMPILATION_NOTE};
     EXPECT_EQ(withComputedBehaviorNotes(mixed).engine.behaviorNotes,
               std::vector<int32_t>{RUNTIME_COMPILATION_NOTE});
+}
+
+// `set` with every launch of every kernel, its slots' included, recorded by a code-object digest
+// as the packager records a kpack entry.
+DescriptorSet withRecordedCodeObjects(DescriptorSet set)
+{
+    using hipdnn_plugin_sdk::ingestor::KernelDescriptorPack;
+    const auto record = [](std::vector<KernelDescriptorPack>& packs) {
+        for(auto& pack : packs)
+        {
+            for(auto& kernel : pack.kernels)
+            {
+                kernel.source.sha256 = std::string(64, 'a');
+                for(auto& launch : kernel.sources)
+                {
+                    launch.second.sha256 = std::string(64, 'b');
+                }
+            }
+        }
+    };
+    record(set.packs);
+    for(auto& slot : set.slots)
+    {
+        record(slot.packs);
+    }
+    return set;
+}
+
+void expectDescriptorRevisions(const DescriptorSet& set)
+{
+    const auto revisions = engineRevisions(set);
+    ASSERT_TRUE(revisions.has_value());
+    EXPECT_EQ(revisions->selector, hipdnn_plugin_sdk::ingestor::engineSelectorRevision(set));
+    EXPECT_EQ(revisions->codegen, hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set));
+}
+
+TEST(TestKernelIngestorEngine, EngineRevisionsAreTheDescriptorRevisionsWhenEveryLaunchIsRecorded)
+{
+    const DescriptorSet unslotted
+        = setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch);
+    {
+        SCOPED_TRACE("unslotted");
+        expectDescriptorRevisions(withRecordedCodeObjects(unslotted));
+    }
+    {
+        SCOPED_TRACE("slotted");
+        expectDescriptorRevisions(withRecordedCodeObjects(slottedFrom(unslotted)));
+    }
+    {
+        SCOPED_TRACE("multi-launch");
+        expectDescriptorRevisions(withRecordedCodeObjects(multiLaunchSet(CONV_FWD.dispatch)));
+    }
+}
+
+TEST(TestKernelIngestorEngine, NoEngineRevisionsWhenSomeLaunchIsNotARecordedCodeObject)
+{
+    // Compiled at plan-build time: neither digest sees its source or the runtime compiler.
+    const DescriptorSet mixed = withRecordedCodeObjects(setWithKernels(
+        {{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK, KernelSourceKind::EMBEDDED_SOURCE}},
+        CONV_FWD.dispatch));
+    EXPECT_FALSE(engineRevisions(mixed).has_value());
+
+    // A kpack entry without its digest: engineCodegenRevision would hash an empty string.
+    DescriptorSet undigested = withRecordedCodeObjects(
+        setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+    undigested.packs.back().kernels.front().source.sha256.clear();
+    EXPECT_FALSE(engineRevisions(undigested).has_value());
+
+    // One slot's kernel.
+    DescriptorSet embedded
+        = setWithKernels({{KernelSourceKind::KPACK}, {KernelSourceKind::KPACK}}, CONV_FWD.dispatch);
+    embedded.packs.back().kernels.front().source.kind = KernelSourceKind::EMBEDDED_SOURCE;
+    EXPECT_FALSE(engineRevisions(withRecordedCodeObjects(slottedFrom(embedded))).has_value());
+
+    // One launch of a multi-launch kernel; its unused `source` stays a recorded kpack entry, so
+    // a check that read `source` instead of the launches would accept the set.
+    DescriptorSet multi = multiLaunchSet(CONV_FWD.dispatch);
+    multi.packs.front().kernels.front().sources["merge"].kind = KernelSourceKind::EMBEDDED_SOURCE;
+    EXPECT_FALSE(engineRevisions(withRecordedCodeObjects(multi)).has_value());
+}
+
+TEST(TestKernelIngestorEngine, NoEngineRevisionsWhenTheSelectorCannotBeDigested)
+{
+    DescriptorSet set
+        = withRecordedCodeObjects(setWithKernels({{KernelSourceKind::KPACK}}, CONV_FWD.dispatch));
+    // An adapter with no selector code, which engineSelectorRevision throws on.
+    set.heuristic.emplace().adapter = static_cast<hipdnn_plugin_sdk::ingestor::UhdAdapter>(99);
+    EXPECT_FALSE(engineRevisions(set).has_value());
 }
 
 TEST(TestKernelIngestorEngine, ReportsTheSerializationNoteOnlyOnSaveableEngines)

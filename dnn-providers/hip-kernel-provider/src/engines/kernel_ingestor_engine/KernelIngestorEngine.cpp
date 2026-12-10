@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,6 +20,7 @@
 #include <hipdnn_plugin_sdk/BehaviorNote.h>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
+#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
@@ -259,15 +262,27 @@ void rediscoverSharedStatesForTesting()
     found.slots = std::move(rescan.slots);
 }
 
-bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+namespace
 {
-    // The packs of an unslotted engine, and the packs of every slot of a slotted one.
+
+/// The packs of an unslotted engine, and the packs of every slot of a slotted one.
+std::vector<const std::vector<hipdnn_plugin_sdk::ingestor::KernelDescriptorPack>*>
+    packGroups(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
     std::vector<const std::vector<hipdnn_plugin_sdk::ingestor::KernelDescriptorPack>*> groups;
     groups.push_back(&set.packs);
     for(const auto& slot : set.slots)
     {
         groups.push_back(&slot.packs);
     }
+    return groups;
+}
+
+} // namespace
+
+bool supportsExecutionPlanSerialization(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    const auto groups = packGroups(set);
 
     const auto isSerializable = [](const hipdnn_plugin_sdk::ingestor::KernelSource& source) {
         return serialization::isSerializableSourceKind(source.kind);
@@ -348,6 +363,43 @@ hipdnn_plugin_sdk::ingestor::DescriptorSet
 {
     set.engine = engineWithComputedBehaviorNotes(set);
     return set;
+}
+
+std::optional<EngineRevisions>
+    engineRevisions(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    namespace ingestor = hipdnn_plugin_sdk::ingestor;
+
+    // engineCodegenRevision digests each launch's sha256, which only a kpack entry records.
+    const auto isRecordedCodeObject = [](const ingestor::KernelSource& source) {
+        return source.kind == ingestor::KernelSourceKind::KPACK && !source.sha256.empty();
+    };
+    for(const auto* packs : packGroups(set))
+    {
+        for(const auto& pack : *packs)
+        {
+            for(const auto& kernel : pack.kernels)
+            {
+                if(!ingestor::allLaunchSources(kernel, isRecordedCodeObject))
+                {
+                    return std::nullopt;
+                }
+            }
+        }
+    }
+
+    try
+    {
+        return EngineRevisions{ingestor::engineSelectorRevision(set),
+                               ingestor::engineCodegenRevision(set)};
+    }
+    catch(const std::exception& error)
+    {
+        // A descriptor value with no selector code; makeEngine refuses the same set.
+        HIPDNN_PLUGIN_LOG_ERROR("ingestor: engine '" << set.engine.name
+                                                     << "' reports no revisions: " << error.what());
+        return std::nullopt;
+    }
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -448,6 +448,54 @@ TEST(TestAsmSdpaSelectorRevision, MovesForEverySelectionInputAndNothingElse)
     }
 }
 
+constexpr std::string_view CODEGEN_REVISION_PREFIX = "hip-kernel-provider/asm-sdpa-codegen/";
+
+/// The digest part of the codegen revision this build reports.
+std::string_view builtCodegenDigest()
+{
+    std::string_view revision = AsmSdpaEngine::codegenRevision();
+    if(revision.substr(0, CODEGEN_REVISION_PREFIX.size()) != CODEGEN_REVISION_PREFIX)
+    {
+        return {};
+    }
+    revision.remove_prefix(CODEGEN_REVISION_PREFIX.size());
+    return revision;
+}
+
+/// hipDNN stores the revision in its cache keys, so its form is a contract like the selector's.
+TEST(TestAsmSdpaCodegenRevision, IsTheProviderPrefixAndSixteenLowercaseHexDigits)
+{
+    const std::string_view digest = builtCodegenDigest();
+    ASSERT_EQ(digest.size(), 16u) << AsmSdpaEngine::codegenRevision();
+    for(const char c : digest)
+    {
+        EXPECT_TRUE((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))
+            << AsmSdpaEngine::codegenRevision();
+    }
+}
+
+/// Code objects are hashed as bytes, so LF and CRLF checkouts agree, and with the build's own
+/// revision, or the two platforms' timings would never be shared.
+TEST(TestAsmSdpaCodegenRevision, CrlfAndLfCheckoutsReportTheBuiltRevision)
+{
+    EXPECT_EQ(std::string_view(fixtures::CODEGEN_REVISION_CRLF),
+              std::string_view(fixtures::CODEGEN_REVISION_LF));
+    EXPECT_EQ(builtCodegenDigest(), std::string_view(fixtures::CODEGEN_REVISION_LF));
+}
+
+/// A forward or backward code object added or changed must move the codegen revision; a
+/// selection input that is not code, a doc or the engine class must not.
+TEST(TestAsmSdpaCodegenRevision, MovesForEveryCodeObjectAndNothingElse)
+{
+    const std::string_view base(fixtures::CODEGEN_REVISION_LF);
+    for(const auto& probe : fixtures::PROBES)
+    {
+        EXPECT_EQ(std::string_view(probe.codegenRevision) != base, probe.mustMoveCodegen)
+            << probe.change << (probe.mustMoveCodegen ? " must" : " must not")
+            << " change the codegen revision";
+    }
+}
+
 TEST_F(TestAsmSdpaEngine, GetDetailsReportsKnobsOfApplicableBuilderOnly)
 {
     auto declining = std::make_unique<::testing::NiceMock<MockPlanBuilder>>();

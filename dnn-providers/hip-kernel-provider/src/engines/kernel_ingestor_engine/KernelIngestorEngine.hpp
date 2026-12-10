@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -97,6 +98,24 @@ hipdnn_plugin_sdk::ingestor::EngineDescriptor
 /// Returns @p set with its engine replaced by engineWithComputedBehaviorNotes().
 hipdnn_plugin_sdk::ingestor::DescriptorSet
     withComputedBehaviorNotes(hipdnn_plugin_sdk::ingestor::DescriptorSet set);
+
+/// The revisions an engine reports to hipDNN through hipdnnEnginePluginGetEngineRevisions,
+/// which keys the engine's cached results on them (RFC 0026 §7.1, §7.4).
+struct EngineRevisions
+{
+    std::string selector; ///< Moves when which kernel the engine picks can change.
+    std::string codegen; ///< Moves when the code it runs for the same pick can change.
+};
+
+/// engineSelectorRevision() and engineCodegenRevision() of @p set, or nullopt when they do
+/// not cover the code the engine runs, so hipDNN falls back to the plugin's build ID:
+/// - some launch, of a pack or of a slot's pack, is not a kpack code object recorded by its
+///   sha256. An embedded_source kernel is compiled when its plan is built, by whichever
+///   runtime compiler is installed, from source compiled into this plugin; neither digest
+///   sees that source or that compiler, so a revision would survive a change to either.
+/// - the digests cannot be computed (logged). Never throws.
+std::optional<EngineRevisions>
+    engineRevisions(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set);
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
