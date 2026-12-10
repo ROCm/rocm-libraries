@@ -1783,6 +1783,34 @@ workgroup geometries (`_DW_GEOMS`). Host test
 `library/tests/test_conv_direct_nchw_dw_fwd.py` (executes the builder on a
 numpy model of one workgroup; its GPU case compares with torch).
 
+## Direct Depthwise Dgrad / Wgrad, Native NCHW (gfx950)
+
+`library/kernels/common/conv_direct_nchw_dw_bwd.py`, specs
+`DirectNchwDwDgradSpec` / `DirectNchwDwWgradSpec`, builders
+`build_direct_conv_nchw_dw_dgrad` / `build_direct_conv_nchw_dw_wgrad`
+(variants `direct_nchw_dw_dgrad` / `direct_nchw_dw_wgrad`). Same scope and
+status as the depthwise forward above (Python only, AOT-buildable, not
+dispatch-wired, runtime batch / channels / extents).
+
+The dgrad is the forward's builder with stride-phase gather index math: a
+workgroup tiles dX, stages the dY window its tile reads, and every dX pixel
+gathers the taps of its stride phase (`tile_h`, `rows`, `tile_w`, `vec` are
+multiples of the stride, so which taps feed which output is a build-time
+constant; stride 2 takes `vec` 8). W is read as is; kernargs are the
+direct-conv forward block of the forward problem (A = dY, B = W, D = dX), as
+the dense native-NCHW dgrad.
+
+The wgrad gives a workgroup one channel and a contiguous run of work units (a
+dY tile of `planes` images); it stages each unit's X window as the forward
+does, keeps every tap's fp32 accumulator in registers, reduces its threads
+(ds_swizzle butterfly, then LDS) and stores one partial slot
+`ws[part][tap][c]`, which `direct_wgrad_fold` sums into the fp32 dW
+(deterministic, no atomics, no zeroing). Kernargs: the direct-conv wgrad
+block; `n_partitions()` / `workspace_bytes()` as the other partial-slot wgrad
+kernels. AOT grid `_NCHW_DW_BWD_CAPS` (`direct_aot_jobs.py`). Host test
+`library/tests/test_conv_direct_nchw_dw_bwd.py` (numpy model of one
+workgroup; GPU cases against torch).
+
 ## Direct Wgrad, Native NCHW (gfx950)
 
 `library/kernels/common/conv_direct_nchw_wgrad.py`, spec `DirectNchwWgradSpec`,

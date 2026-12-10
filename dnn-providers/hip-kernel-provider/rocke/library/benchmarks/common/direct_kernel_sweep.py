@@ -121,6 +121,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DW_DGRAD,
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_WGRAD,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
@@ -744,9 +745,10 @@ def plan_for(
             identity, hsaco_path, meta, spec, spec.problem, "fwd", ("dy", "w", "dx")
         )
         return DirectPlan(identity, (step,)), "ok"
-    if variant == DIRECT_NCHW_DGRAD:
+    if variant in (DIRECT_NCHW_DGRAD, DIRECT_NCHW_DW_DGRAD):
         # Takes the forward kernarg block of the (forward) problem: dY rides
-        # the A slot, the KCYX-repacked weights B, dX the output.
+        # the A slot, the KCYX-repacked weights B (the depthwise W as is), dX
+        # the output.
         step = _conv_step(
             identity, hsaco_path, meta, spec, problem, "fwd", ("dy", "w", "dx")
         )

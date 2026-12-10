@@ -377,10 +377,12 @@ def test_front_end_takes_depthwise_column_padding():
         "-u 1 -v 1 -l 1 -j 1 -g 80 -m conv -I NHWC -O NHWC -f NHWC"
     )
     assert (p.groups, p.cpg, p.kpg, p.PAD, p.PAD_W, dt) == (80, 1, 1, 0, 15, "bf16")
+    # The depthwise wgrad takes it too (test_conv_direct_nchw_dw_bwd); a
+    # grouped, not depthwise, wgrad does not.
     with pytest.raises(ValueError, match="one padding"):
         parse_miopen_cmd_direct(
             "convbfp16 -F 4 -n 16 -c 80 -k 80 -H 1 -W 200 -y 1 -x 31 -p 0 -q 15 "
-            "-u 1 -v 1 -l 1 -j 1 -g 80 -m conv -I NHWC -O NHWC -f NHWC"
+            "-u 1 -v 1 -l 1 -j 1 -g 16 -m conv -I NHWC -O NHWC -f NHWC"
         )
 
 

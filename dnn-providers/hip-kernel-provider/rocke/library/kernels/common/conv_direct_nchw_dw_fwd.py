@@ -45,17 +45,17 @@ launch values from ``ConvArgs.from_problem(problem, direction="fwd")``. Batch,
 channels and extents are runtime (``p_N``, ``p_total_c``, ``p_Hi`` / ``p_Wi``,
 ``p_Ho`` / ``p_Wo``); the filter, stride and paddings are baked.
 
-The depthwise dgrad of stride 1 is this kernel on dY with the filter rotated
-by 180 degrees and the paddings ``KH-1-PAD`` / ``KW-1-PAD_W`` (a weight-read
-flag); stride-2 dgrad needs the scatter (phase) form and wgrad a per-channel
-reduction over ``N*Ho*Wo`` -- neither is built here.
+The depthwise dgrad (:mod:`kernels.common.conv_direct_nchw_dw_bwd`) is this
+builder with the gather index math of :class:`DirectNchwDwFwdSpec` 's dgrad
+subclass (the window is staged from dY, every dX pixel gathers the taps of
+its stride phase); its wgrad reuses the window staging (:func:`_stage_window`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import List, Tuple
+from typing import ClassVar, List, Tuple
 
 from rocke.core.ir import F32, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div
@@ -121,6 +121,9 @@ class DirectNchwDwFwdSpec:
     wave_size: int = 64
     waves_per_eu: int = 0
 
+    # The depthwise dgrad subclass flips this (gather index math, dY window).
+    dgrad: ClassVar[bool] = False
+
     # ---- derived ----------------------------------------------------------
 
     @property
@@ -155,6 +158,26 @@ class DirectNchwDwFwdSpec:
     def seg(self) -> int:
         """Window columns one thread reads per row."""
         return (self.vec - 1) * self.S + self.problem.KW
+
+    @property
+    def x_row_step(self) -> int:
+        """Window rows between two vertically adjacent threads."""
+        return self.rows * self.S
+
+    @property
+    def x_col_step(self) -> int:
+        """Window columns between two horizontally adjacent threads."""
+        return self.vec * self.S
+
+    @property
+    def thread_rows(self) -> int:
+        """Window rows one thread reads."""
+        return (self.rows - 1) * self.S + self.problem.KH
+
+    @property
+    def out_hw(self) -> Tuple[int, int]:
+        """Extents of the tensor the tiles cover (the kernel's output)."""
+        return self.problem.Ho, self.problem.Wo
 
     @property
     def seg_reads(self) -> int:
@@ -210,9 +233,10 @@ class DirectNchwDwFwdSpec:
 
     def grid(self) -> Tuple[int, int, int]:
         p = self.problem
+        oh, ow = self.out_hw
         n = (
-            ceil_div(p.Wo, self.tile_w)
-            * ceil_div(p.Ho, self.tile_h)
+            ceil_div(ow, self.tile_w)
+            * ceil_div(oh, self.tile_h)
             * ceil_div(p.N * p.total_c, self.planes)
         )
         return (n, 1, 1)
@@ -319,9 +343,7 @@ def _read_ways(spec: DirectNchwDwFwdSpec, rs: int) -> int:
             tid = w * spec.wave_size + lane
             pl, rem = divmod(tid, tpp)
             ty, tx = divmod(rem, tpr)
-            e = (
-                pl * spec.win_h + ty * spec.rows * spec.S
-            ) * rs + tx * spec.vec * spec.S
+            e = (pl * spec.win_h + ty * spec.x_row_step) * rs + tx * spec.x_col_step
             addr = 4 * e
             groups.setdefault((lane // 16, addr % 256), set()).add(addr)
         worst = max(worst, max(len(v) for v in groups.values()))
@@ -331,7 +353,8 @@ def _read_ways(spec: DirectNchwDwFwdSpec, rs: int) -> int:
 @lru_cache(maxsize=None)
 def _row_stride_cached(key) -> int:
     spec = key
-    base = ceil_div((spec.tile_w - spec.vec) * spec.S, _V) * _V + _V * spec.seg_reads
+    last = (spec.threads_per_row - 1) * spec.x_col_step
+    base = ceil_div(last, _V) * _V + _V * spec.seg_reads
     best = None
     for rs in range(base, base + 64, _V):
         k = (_read_ways(spec, rs), rs)
@@ -355,14 +378,84 @@ def read_conflict_ways(spec: DirectNchwDwFwdSpec) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _stage_window(
+    b: IRBuilder,
+    spec: DirectNchwDwFwdSpec,
+    lds: Value,
+    rsrc: Value,
+    lane: Value,
+    wave: Value,
+    iy0: Value,
+    ix0: Value,
+    p_H: Value,
+    p_W: Value,
+    plane,
+    dump: Value,
+    consts: Tuple[Value, Value, Value],
+) -> None:
+    """Stage the window of every plane, ``win_h`` rows of ``win_w`` columns
+    from row ``iy0`` / column ``ix0`` of a ``p_H x p_W`` plane, into LDS
+    (fp32, ``[plane][row][col]``). ``plane(j)`` maps a workgroup plane index
+    to ``(element offset base, in-range predicate emitter)``; every element
+    outside the image or past the planes reads zero. ``consts`` are the
+    caller's i32 constants 0, 2 (element bytes) and the out-of-bounds offset."""
+    dtype = spec.problem.dtype
+    WAVE, NW = spec.wave_size, spec.n_waves
+    WH, RS, RT = spec.win_h, spec.row_stride, spec.row_tasks
+    c0, eb, oob = consts
+
+    def k(v: int) -> Value:
+        return b.const_i32(v)
+
+    for c_start, width, lpr in _col_segments(spec.win_w, WAVE):
+        rpp = WAVE // lpr
+        lr = b.div(lane, k(lpr))
+        lc = b.mod(lane, k(lpr))
+        cols = []
+        for q in range(ceil_div(width, lpr)):
+            c = b.add(lc, k(c_start + q * lpr))
+            ix = b.add(ix0, c)
+            cok = b.land(b.cmp_ge(ix, c0), b.cmp_lt(ix, p_W))
+            if (q + 1) * lpr > width:
+                cok = b.land(cok, b.cmp_lt(c, k(c_start + width)))
+            cols.append((c, ix, cok, c_start + (q + 1) * lpr > RS))
+        n_pass = ceil_div(RT, NW * rpp)
+        for i in range(n_pass):
+            j = b.add(b.mul(b.add(wave, k(i * NW)), k(rpp)), lr)
+            pj = b.div(j, k(WH))
+            r = b.mod(j, k(WH))
+            g, g_ok = plane(pj)
+            iy = b.add(iy0, r)
+            rok = b.land(g_ok(), b.land(b.cmp_ge(iy, c0), b.cmp_lt(iy, p_H)))
+            partial = (i + 1) * NW * rpp > RT
+            if partial:
+                rok = b.land(rok, b.cmp_lt(j, k(RT)))
+            row_off = b.mul(b.add(b.mul(g, p_H), iy), p_W)
+            lds_row = b.mul(j, k(RS))
+            for c, ix, cok, past_row in cols:
+                ok = b.land(rok, cok)
+                off = b.select(ok, b.mul(b.add(row_off, ix), eb), oob)
+                v = b.cast_to_f32(_scalar_load(b, dtype, rsrc, off, c0))
+                idx = b.add(lds_row, c)
+                keep = None
+                if past_row:
+                    keep = b.cmp_lt(c, k(RS))
+                if partial:
+                    jt = b.cmp_lt(j, k(RT))
+                    keep = jt if keep is None else b.land(keep, jt)
+                if keep is not None:
+                    idx = b.select(keep, idx, dump)
+                b.smem_store_vN(lds, [c0, idx], v, 1)
+
+
 def build_direct_conv_nchw_dw_fwd(
     spec: DirectNchwDwFwdSpec, arch: str = "gfx950"
 ) -> KernelDef:
     """Build the IR of one native-NCHW depthwise forward kernel (see the
-    module docstring)."""
+    module docstring), or of the depthwise dgrad when ``spec.dgrad``."""
     ok, why = is_valid_direct_nchw_dw_fwd_spec(spec, arch)
     if not ok:
-        raise ValueError(f"invalid DirectNchwDwFwdSpec for {arch}: {why}")
+        raise ValueError(f"invalid {type(spec).__name__} for {arch}: {why}")
 
     p = spec.problem
     dtype = p.dtype
@@ -371,12 +464,11 @@ def build_direct_conv_nchw_dw_fwd(
     TH, TW, RY, RX, P = spec.tile_h, spec.tile_w, spec.rows, spec.vec, spec.planes
     WAVE = spec.wave_size
     T = spec.threads_per_block
-    NW = spec.n_waves
-    WH, WW, RS = spec.win_h, spec.win_w, spec.row_stride
-    RT = spec.row_tasks
+    WH, RS = spec.win_h, spec.row_stride
     KK, WS = spec.taps, spec.w_stride
     TPR, TPP = spec.threads_per_row, spec.threads_per_plane
     SEGV = spec.seg_reads
+    DG = spec.dgrad
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = T
@@ -386,6 +478,8 @@ def build_direct_conv_nchw_dw_fwd(
     p_H, p_W = params["p_Hi"], params["p_Wi"]
     p_Ho, p_Wo = params["p_Ho"], params["p_Wo"]
     C = params["p_total_c"]
+    # The window is read from A (X, or dY for the dgrad), the tiles cover D.
+    in_H, in_W, out_H, out_W = (p_Ho, p_Wo, p_H, p_W) if DG else (p_H, p_W, p_Ho, p_Wo)
 
     def k(v: int) -> Value:
         return b.const_i32(v)
@@ -409,16 +503,22 @@ def build_direct_conv_nchw_dw_fwd(
 
     # Workgroup -> (plane group, tile row, tile column), tile column fastest.
     bid = b.block_id_x()
-    n_tw = b.div(b.add(p_Wo, k(TW - 1)), k(TW))
-    n_th = b.div(b.add(p_Ho, k(TH - 1)), k(TH))
+    n_tw = b.div(b.add(out_W, k(TW - 1)), k(TW))
+    n_th = b.div(b.add(out_H, k(TH - 1)), k(TH))
     tw_i = b.mod(bid, n_tw)
     rest = b.div(bid, n_tw)
     th_i = b.mod(rest, n_th)
     pg = b.div(rest, n_th)
     oy0 = b.mul(th_i, k(TH))
     ox0 = b.mul(tw_i, k(TW))
-    iy0 = b.sub(b.mul(oy0, k(S)), k(PAD))
-    ix0 = b.sub(b.mul(ox0, k(S)), k(PAD_W))
+    if DG:
+        # The tile's dY window starts at row oy0 / S + win_y0 (TH, TW are
+        # multiples of S).
+        iy0 = b.add(b.mul(th_i, k(TH // S)), k(spec.win_y0))
+        ix0 = b.add(b.mul(tw_i, k(TW // S)), k(spec.win_x0))
+    else:
+        iy0 = b.sub(b.mul(oy0, k(S)), k(PAD))
+        ix0 = b.sub(b.mul(ox0, k(S)), k(PAD_W))
     g0 = b.mul(pg, k(P))
 
     def store_lds(lds: Value, idx: Value, v: Value) -> None:
@@ -441,45 +541,25 @@ def build_direct_conv_nchw_dw_fwd(
         store_lds(W_lds, idx, v)
 
     # ---- input window -> LDS: [plane][row][col] fp32 --------------------------
-    for c_start, width, lpr in _col_segments(WW, WAVE):
-        rpp = WAVE // lpr
-        lr = b.div(lane, k(lpr))
-        lc = b.mod(lane, k(lpr))
-        cols = []
-        for q in range(ceil_div(width, lpr)):
-            c = b.add(lc, k(c_start + q * lpr))
-            ix = b.add(ix0, c)
-            cok = b.land(b.cmp_ge(ix, c0), b.cmp_lt(ix, p_W))
-            if (q + 1) * lpr > width:
-                cok = b.land(cok, b.cmp_lt(c, k(c_start + width)))
-            cols.append((c, ix, cok, c_start + (q + 1) * lpr > RS))
-        n_pass = ceil_div(RT, NW * rpp)
-        for i in range(n_pass):
-            j = b.add(b.mul(b.add(wave, k(i * NW)), k(rpp)), lr)
-            pj = b.div(j, k(WH))
-            r = b.mod(j, k(WH))
-            g = b.add(g0, pj)
-            iy = b.add(iy0, r)
-            rok = b.land(b.cmp_lt(g, NC), b.land(b.cmp_ge(iy, c0), b.cmp_lt(iy, p_H)))
-            partial = (i + 1) * NW * rpp > RT
-            if partial:
-                rok = b.land(rok, b.cmp_lt(j, k(RT)))
-            row_off = b.mul(b.add(b.mul(g, p_H), iy), p_W)
-            lds_row = b.mul(j, k(RS))
-            for c, ix, cok, past_row in cols:
-                ok = b.land(rok, cok)
-                off = b.select(ok, b.mul(b.add(row_off, ix), eb), oob)
-                v = b.cast_to_f32(_scalar_load(b, dtype, x_rsrc, off, c0))
-                idx = b.add(lds_row, c)
-                keep = None
-                if past_row:
-                    keep = b.cmp_lt(c, k(RS))
-                if partial:
-                    jt = b.cmp_lt(j, k(RT))
-                    keep = jt if keep is None else b.land(keep, jt)
-                if keep is not None:
-                    idx = b.select(keep, idx, x_dump)
-                store_lds(X_lds, idx, v)
+    def plane(pj: Value):
+        g = b.add(g0, pj)
+        return g, lambda: b.cmp_lt(g, NC)
+
+    _stage_window(
+        b,
+        spec,
+        X_lds,
+        x_rsrc,
+        lane,
+        wave,
+        iy0,
+        ix0,
+        in_H,
+        in_W,
+        plane,
+        x_dump,
+        (c0, eb, oob),
+    )
 
     b.sync()
 
@@ -500,40 +580,55 @@ def build_direct_conv_nchw_dw_fwd(
     w = w[:KK]
 
     x_base = b.add(
-        b.mul(b.add(b.mul(pc, k(WH)), b.mul(ty, k(RY * S))), k(RS)),
-        b.mul(tx, k(RX * S)),
+        b.mul(b.add(b.mul(pc, k(WH)), b.mul(ty, k(spec.x_row_step))), k(RS)),
+        b.mul(tx, k(spec.x_col_step)),
     )
     zero = b.const_f32(0.0)
     acc = [[zero] * RX for _ in range(RY)]
-    for lrow in range((RY - 1) * S + KH):
+    for lrow in range(spec.thread_rows):
         rb = b.add(x_base, k(lrow * RS))
         seg: List[Value] = []
         for t in range(SEGV):
             seg += read4(X_lds, b.add(rb, k(t * _V)))
         for i in range(RY):
-            kh = lrow - i * S
-            if not 0 <= kh < KH:
-                continue
-            for jx in range(RX):
-                a = acc[i][jx]
-                for kw in range(KW):
-                    a = b.fma(w[kh * KW + kw], seg[jx * S + kw], a)
-                acc[i][jx] = a
+            if DG:
+                # dX row i gathers the taps kh of its stride phase; tap kh
+                # reads window row (i + PAD - kh) / S - win_y0 of the thread.
+                khs = [
+                    kh
+                    for kh in range(KH)
+                    if (i + PAD - kh) % S == 0
+                    and (i + PAD - kh) // S - spec.win_y0 == lrow
+                ]
+            else:
+                khs = [lrow - i * S] if 0 <= lrow - i * S < KH else []
+            for kh in khs:
+                for jx in range(RX):
+                    a = acc[i][jx]
+                    for kw in range(KW):
+                        if not DG:
+                            col = jx * S + kw
+                        elif (jx + PAD_W - kw) % S == 0:
+                            col = (jx + PAD_W - kw) // S - spec.win_x0
+                        else:
+                            continue
+                        a = b.fma(w[kh * KW + kw], seg[col], a)
+                    acc[i][jx] = a
 
     # ---- epilogue: one masked store per output -------------------------------
     g = b.add(g0, pc)
     gok = b.cmp_lt(g, NC)
-    y_plane = b.mul(g, b.mul(p_Ho, p_Wo))
+    y_plane = b.mul(g, b.mul(out_H, out_W))
     oy_t = b.add(oy0, b.mul(ty, k(RY)))
     ox_t = b.add(ox0, b.mul(tx, k(RX)))
     oxs = []
     for jx in range(RX):
         ox = b.add(ox_t, k(jx))
-        oxs.append((ox, b.cmp_lt(ox, p_Wo)))
+        oxs.append((ox, b.cmp_lt(ox, out_W)))
     for i in range(RY):
         oy = b.add(oy_t, k(i))
-        rok = b.land(gok, b.cmp_lt(oy, p_Ho))
-        y_row = b.add(y_plane, b.mul(oy, p_Wo))
+        rok = b.land(gok, b.cmp_lt(oy, out_H))
+        y_row = b.add(y_plane, b.mul(oy, out_W))
         for jx in range(RX):
             ox, cok = oxs[jx]
             off = b.select(b.land(rok, cok), b.mul(b.add(y_row, ox), eb), oob)

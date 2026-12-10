@@ -45,6 +45,8 @@ from kernels.conv.direct_variants import (
     DIRECT_NCHW_DGRAD,
     DIRECT_NCHW_WGRAD,
     DIRECT_NCHW_DW_FWD,
+    DIRECT_NCHW_DW_DGRAD,
+    DIRECT_NCHW_DW_WGRAD,
     variant_layout,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     direct_spec_takes_target_wave,
@@ -1788,12 +1790,49 @@ _NCHW_DW_CAPS: Tuple[Tuple["DirectCaps", Tuple[str, ...]], ...] = tuple(
 )
 
 
-def _nchw_dw_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
-    """The workgroup geometries of a direct_nchw_dw_fwd caps row."""
-    names = next((g for row, g in _NCHW_DW_CAPS if row == caps), _DW_MAIN)
+# Its backward pair (conv_direct_nchw_dw_bwd), on the corpus' depthwise
+# backward filters. The dgrad tiles dX: stride 1 takes the forward's
+# geometries; stride 2 needs vec 8 (the dY window advances vec / 2 columns
+# per thread, a whole 16-byte LDS read), hence its own 8-wide geometries for
+# 112..160 / 48..64 / 24..32 / 14..16-wide dX planes. The wgrad tiles dY
+# (planes = images of one channel) and fixes the partition target at 2048
+# workgroups (about eight per CU); the 11x11 and 1x31 rows have wgrad rows
+# only.
+_DW_GEOMS.update(
+    {
+        "huge8": (32, 128, 2, 8, 1),
+        "big8": (32, 64, 2, 8, 2),
+        "mid8": (16, 32, 2, 8, 8),
+        "small8": (16, 16, 2, 8, 16),
+    }
+)
+_DW_WGRAD_TARGET_BLOCKS = 2048
+_NCHW_DW_BWD_CAPS: Dict[str, Tuple[Tuple["DirectCaps", Tuple[str, ...]], ...]] = {
+    DIRECT_NCHW_DW_DGRAD: tuple(
+        (
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=1, kpg=1),
+            _DW_MAIN if s == 1 else ("huge8", "big8", "mid8", "small8"),
+        )
+        for k, s in ((3, 1), (3, 2), (5, 1), (5, 2), (7, 1))
+    )
+    + ((DirectCaps(KH=7, PAD=0, stride=1, cpg=1, kpg=1), ("tiny", "small")),),
+    DIRECT_NCHW_DW_WGRAD: _NCHW_DW_CAPS,
+}
+
+
+def _nchw_dw_knobs(
+    caps: Optional["DirectCaps"], variant: str = DIRECT_NCHW_DW_FWD
+) -> Iterator[dict]:
+    """The workgroup geometries of a direct_nchw_dw_{fwd,dgrad,wgrad} caps
+    row."""
+    table = _NCHW_DW_BWD_CAPS.get(variant, _NCHW_DW_CAPS)
+    names = next((g for row, g in table if row == caps), _DW_MAIN)
     for name in names:
         th, tw, rows, vec, planes = _DW_GEOMS[name]
-        yield dict(tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes)
+        knobs = dict(tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes)
+        if variant == DIRECT_NCHW_DW_WGRAD:
+            knobs["target_blocks"] = _DW_WGRAD_TARGET_BLOCKS
+        yield knobs
 
 
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
@@ -1915,6 +1954,16 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     # C/N/extents runtime): a VALU stencil per (n, c) plane, any padding
     # (per-axis too), stride 1 or 2 (DirectNchwDwFwdSpec.validate).
     DIRECT_NCHW_DW_FWD: ("fwd", tuple(row for row, _ in _NCHW_DW_CAPS)),
+    # Its backward pair (DirectNchwDwDgradSpec / DirectNchwDwWgradSpec): the
+    # same runtime shapes; the wgrad pass is folded by direct_wgrad_fold.
+    DIRECT_NCHW_DW_DGRAD: (
+        "dgrad",
+        tuple(row for row, _ in _NCHW_DW_BWD_CAPS[DIRECT_NCHW_DW_DGRAD]),
+    ),
+    DIRECT_NCHW_DW_WGRAD: (
+        "wgrad",
+        tuple(row for row, _ in _NCHW_DW_BWD_CAPS[DIRECT_NCHW_DW_WGRAD]),
+    ),
     # Depthwise forward: square odd filters 3..11, stride 1 and 2, plus the
     # large stride-1 filters.
     # The weight-preloading kernel holds KH*KW taps per lane, so 31x31 does
@@ -3174,8 +3223,8 @@ def _knob_grid(
         yield dict(lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
         # W % 8 != 0 binaries (w_tail) of this row.
         yield from _nchw_tail_knobs(variant, caps)
-    elif variant == DIRECT_NCHW_DW_FWD:
-        yield from _nchw_dw_knobs(caps)
+    elif variant in (DIRECT_NCHW_DW_FWD, DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_DW_WGRAD):
+        yield from _nchw_dw_knobs(caps, variant)
     elif variant == DIRECT_NCHW_DGRAD:
         if caps in _NCHW_SMALL_CH_CAPS[variant]:
             yield from _nchw_tail_knobs(variant, caps)

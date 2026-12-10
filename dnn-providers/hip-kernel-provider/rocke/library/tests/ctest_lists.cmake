@@ -67,6 +67,7 @@ set(_ROCKE_LIBRARY_CONV_TEST_RELPATHS
     "tests/library/tests/dispatch/test_conv_winograd_aot_dispatch.py"
     "tests/library/tests/test_direct_kernel_cache.py"
     "tests/library/tests/test_conv_direct_nchw_dw_fwd.py"
+    "tests/library/tests/test_conv_direct_nchw_dw_bwd.py"
     "tests/library/tests/test_direct_wgrad_refusals.py"
     "tests/library/tests/test_direct_depthwise_wgrad_cachepolicy.py"
     "tests/library/tests/test_conv_tr_lane_map.py"
