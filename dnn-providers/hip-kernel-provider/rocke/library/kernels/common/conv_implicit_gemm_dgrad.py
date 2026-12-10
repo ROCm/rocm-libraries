@@ -55,6 +55,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from rocke.core.ir import (
     F16,
+    I1,
     I32,
     IRBuilder,
     KernelDef,
@@ -759,6 +760,13 @@ class DgradConvSpec:
     # byte-identical IR and keeps its kernel name.
     reg_transpose: bool = False
 
+    # reg_transpose only: decode each B micro-tile's first k_sub (ydot, xdot,
+    # k_out) once and step k_out for the other 7 K columns when kpg is a
+    # multiple of 8 (a wave-uniform branch keeps the per-column decode
+    # otherwise). WgradConvSpec.regt_addr_step's counterpart. Tag "ras".
+    # Default False: byte-identical when off.
+    regt_addr_step: bool = False
+
     vector_size_a: Optional[int] = None
     vector_size_b: Optional[int] = None
     vector_size_c: Optional[int] = None
@@ -1120,6 +1128,7 @@ class DgradConvSpec:
                 "kouter": self.lds_k_outer,
                 # A different B load/store body; only tagged when set.
                 "regt": self.reg_transpose,
+                "ras": self.regt_addr_step,
                 f"spk{self.split_k}": self.split_k > 1,
                 "spkauto": self.split_k == -1,
                 # A different K-loop body; only tagged when set.
@@ -1389,6 +1398,8 @@ def _reg_transpose_conflict(spec: "DgradConvSpec") -> str:
     Arch-free half of the gate (is_valid_dgrad_spec adds the arch family);
     shared by ``validate`` and ``is_valid_dgrad_spec``.
     """
+    if spec.regt_addr_step and not spec.reg_transpose:
+        return "regt_addr_step applies to the reg_transpose path only"
     if not spec.reg_transpose:
         return ""
     if spec.data.dtype_b not in ("bf16", "fp16"):
@@ -2719,6 +2730,67 @@ def _build_tilde_dgrad(
         safe_offset = b_.select(valid, offset, b_.const_i32(0))
         return safe_offset, valid
 
+    # regt_addr_step: the B run descriptor (see the spec field). Pointwise
+    # addressing is flat and has no decode to save.
+    w_run_desc = None
+    if spec.regt_addr_step and not (p.is_pointwise and not grouped):
+        from rocke.helpers.loads import REGT_K_RUN
+
+        _c8 = b.const_i32(REGT_K_RUN)
+        _step_ok = b.land(
+            b.cmp_eq(b.mod(kpg_div.value, _c8), c0), b.cmp_eq(b.mod(k_lo, _c8), c0)
+        )
+
+        def _w_stepped(b_, row, ydot, xdot, k_out):
+            # The tail of w_descriptor from decoded (ydot, xdot, k_out).
+            c_val = b_.add(block_n_off_v, row)
+            k_out_abs = b_.add(k_out, k_out_group_base) if grouped else k_out
+            y = b_.add(b_.mul(ydot, rec_b_y_stride), rec_b_y_offset)
+            x = b_.add(b_.mul(xdot, rec_b_x_stride), rec_b_x_offset)
+            valid = b_.land(
+                b_.land(b_.cmp_lt(y, c_Y), b_.cmp_lt(x, c_X)),
+                b_.cmp_lt(k_out, kpg_div.value),
+            )
+            _cstride = c_dg_N if grouped else c_C
+            offset = b_.add(
+                b_.mul(
+                    b_.add(b_.mul(b_.add(b_.mul(k_out_abs, c_Y), y), c_X), x), _cstride
+                ),
+                c_val,
+            )
+            return b_.select(valid, offset, b_.const_i32(0)), valid
+
+        def w_run_desc(b_, row, col):
+            branch = b_.scf_if_else(
+                _step_ok, result_types=[I32] * REGT_K_RUN + [I1] * REGT_K_RUN
+            )
+            with branch as (then_ctx, else_ctx):
+                with then_ctx:
+                    k_sub = b_.add(k_off_capture[0], col)
+                    yx_rem, k_out = _magic_divmod(b_, k_sub, kpg_div)
+                    ydot, xdot = _magic_divmod(b_, yx_rem, xdot_div)
+                    pairs = [
+                        _w_stepped(
+                            b_,
+                            row,
+                            ydot,
+                            xdot,
+                            b_.add(k_out, b_.const_i32(j)) if j else k_out,
+                        )
+                        for j in range(REGT_K_RUN)
+                    ]
+                    b_.scf_yield(*[o for o, _ in pairs], *[v for _, v in pairs])
+                with else_ctx:
+                    pairs = [
+                        w_descriptor(
+                            b_, row, b_.add(col, b_.const_i32(j)) if j else col
+                        )
+                        for j in range(REGT_K_RUN)
+                    ]
+                    b_.scf_yield(*[o for o, _ in pairs], *[v for _, v in pairs])
+            res = list(branch.results)
+            return list(zip(res[:REGT_K_RUN], res[REGT_K_RUN:]))
+
     # Loaders (sync only for now — no async_dma in tilde kernel).
     a_sync_loader = CoalescedTileLoader(
         tile_rows=block_m,
@@ -2841,6 +2913,16 @@ def _build_tilde_dgrad(
         # (free, k). w_descriptor itself is untouched, so the global addressing
         # and its OOB select stay byte-identical -- this is a swap, not a
         # redesign.
+        if w_run_desc is not None:
+            b_sync_loader.load(
+                b,
+                tid=tid,
+                smem_dst=B_dst,
+                descriptor=_b_desc_fn,
+                rsrc=w_rsrc,
+                run_descriptor=w_run_desc,
+            )
+            return
         b_sync_loader.load(
             b, tid=tid, smem_dst=B_dst, descriptor=_b_desc_fn, rsrc=w_rsrc
         )
