@@ -2,7 +2,16 @@
   "aliases": {},
   "flavors": {
     "llvm20": {
-      "cases": {},
+      "cases": {
+        "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
+          "arch": "gfx1201",
+          "bytes": 67305,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "42d5d9bbc98552ae69dcb1430aed4b607141fbc51eb40e4efe5a4a4c13230976",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_dgrad_smallc_wmma/gfx1250/bf16_3x3s1_c4_pf": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm20",
@@ -15,7 +24,16 @@
       }
     },
     "llvm22": {
-      "cases": {},
+      "cases": {
+        "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
+          "arch": "gfx1201",
+          "bytes": 67444,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "b07d95c4311870ed4b1bcc90e9cf385546d162b0ddc675e8358aa98355fd56c0",
+          "status": "ok"
+        }
+      },
       "expected_failures": {
         "conv_dgrad_smallc_wmma/gfx1250/bf16_3x3s1_c4_pf": {
           "message": "tensor_load_to_lds requires LLVM flavor llvm23, got llvm22",
@@ -29,6 +47,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
+          "arch": "gfx1201",
+          "bytes": 67508,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "21d2d93ea5d8445dfc1c3809b9959bb3065dd7e4d4fd3201bd94ce11ee91767e",
+          "status": "ok"
+        },
         "conv_dgrad_smallc_wmma/gfx1250/bf16_3x3s1_c4_pf": {
           "arch": "gfx1250",
           "bytes": 147708,
@@ -50,6 +76,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_dgrad_smallc_wmma/gfx1201/bf16_3x3s1_c4": {
+          "arch": "gfx1201",
+          "bytes": 67508,
+          "family": "conv_dgrad_smallc_wmma",
+          "kernel_name": "dgrad_smallc_wmma_f3x3_s1_p1_c4_wc1_wp4_tc3_tp3_oh8_ow16_ck32_st2_bf16",
+          "sha256": "21d2d93ea5d8445dfc1c3809b9959bb3065dd7e4d4fd3201bd94ce11ee91767e",
+          "status": "ok"
+        },
         "conv_dgrad_smallc_wmma/gfx1250/bf16_3x3s1_c4_pf": {
           "arch": "gfx1250",
           "bytes": 147708,

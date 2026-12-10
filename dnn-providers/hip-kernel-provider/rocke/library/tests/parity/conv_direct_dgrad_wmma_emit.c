@@ -59,6 +59,27 @@ static rocke_direct_conv_problem_t make_problem_ex(int KH,
     return p;
 }
 
+/* The register-staged configs' knob columns. */
+static void rdna_knobs(rocke_direct_dgrad_wmma_spec_t* s,
+                       int wc,
+                       int wp,
+                       int tc,
+                       int tp,
+                       int tw,
+                       int tn,
+                       int ck,
+                       int st)
+{
+    s->waves_c = wc;
+    s->waves_p = wp;
+    s->tiles_c = tc;
+    s->tiles_p = tp;
+    s->tile_w = tw;
+    s->tile_n = tn;
+    s->ck = ck;
+    s->stages = st;
+}
+
 static int make_cfg(int idx, rocke_direct_dgrad_wmma_spec_t* s, const char** arch)
 {
     *s = rocke_direct_dgrad_wmma_spec_default();
@@ -395,6 +416,85 @@ static int make_cfg(int idx, rocke_direct_dgrad_wmma_spec_t* s, const char** arc
         s->tiles_c = 2;
         s->tiles_p = 3;
         s->pack_groups = 8;
+        return 0;
+    /* The register-staged path (gfx12 RDNA: no TDM, 16x16x16 WMMA). */
+    case 38: /* bf16, 1x8 waves of 4x4 tiles, one LDS slot, epilogue in two passes */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 1);
+        *arch = "gfx1201";
+        return 0;
+    case 39: /* fp16, 1x8 waves of 2x4 tiles, two LDS slots */
+        s->problem = make_problem(3, 1, "fp16", 1);
+        rdna_knobs(s, 1, 8, 2, 4, 16, 1, 16, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 40: /* bf16, four images of 8-wide tiles, two slots */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 2, 2, 8, 4, 16, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 41: /* bf16, stride 2, two images of 8-wide 2x2 tiles */
+        s->problem = make_problem(3, 1, "bf16", 2);
+        rdna_knobs(s, 1, 8, 2, 2, 8, 2, 16, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 42: /* fp16, 2x2 stride 2 PAD 0, 1x7 waves, tile_w 14 */
+        s->problem = make_problem(2, 0, "fp16", 2);
+        rdna_knobs(s, 1, 7, 2, 2, 14, 1, 16, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 43: /* bf16, dilation 2x2 PAD 2, 32-wide 4x4 tiles, one slot */
+        s->problem = make_problem_ex(3, 2, "bf16", 1, 1, 64, 96, 2, 2);
+        rdna_knobs(s, 1, 8, 4, 4, 32, 1, 16, 1);
+        *arch = "gfx1201";
+        return 0;
+    case 44: /* bf16, pack_groups 4 (cpg = kpg = 8, 8 groups), ck 32, one slot */
+        s->problem = make_problem_ex(3, 1, "bf16", 1, 8, 8, 8, 1, 1);
+        rdna_knobs(s, 1, 8, 2, 2, 16, 2, 32, 1);
+        s->pack_groups = 4;
+        *arch = "gfx1201";
+        return 0;
+    case 45: /* fp16, 1x7 waves of 4x2 tiles, tile_w 28, prefetch + iterative-ilp */
+        s->problem = make_problem(3, 1, "fp16", 1);
+        rdna_knobs(s, 1, 7, 4, 2, 28, 1, 16, 1);
+        s->prefetch = true;
+        s->sched = "iterative-ilp";
+        *arch = "gfx1201";
+        return 0;
+    case 46: /* bf16, gfx12-generic, 3x3 PAD 0, 2x4 waves */
+        s->problem = make_problem(3, 0, "bf16", 1);
+        rdna_knobs(s, 2, 4, 2, 4, 16, 1, 16, 2);
+        *arch = "gfx12-generic";
+        return 0;
+    case 47: /* fp16, gfx1200, 1x4 waves of 2x2 tiles, 8-wide tiles */
+        s->problem = make_problem(3, 1, "fp16", 1);
+        rdna_knobs(s, 1, 4, 2, 2, 8, 1, 16, 2);
+        *arch = "gfx1200";
+        return 0;
+    case 48: /* rejected by both engines: gfx1201, 3 stages */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 3);
+        *arch = "gfx1201";
+        return 0;
+    case 49: /* rejected by both engines: gfx1201, split_barrier */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 2);
+        s->split_barrier = true;
+        *arch = "gfx1201";
+        return 0;
+    case 50: /* rejected by both engines: gfx1201, 8x4 tiles exceed the VGPR budget */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 4, 8, 4, 16, 1, 16, 1);
+        *arch = "gfx1201";
+        return 0;
+    case 51: /* rejected by both engines: gfx11-generic (no register-staged layout) */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 1);
+        *arch = "gfx11-generic";
+        return 0;
+    case 52: /* rejected by both engines: gfx1250, ck 16 */
+        s->problem = make_problem(3, 1, "bf16", 1);
+        rdna_knobs(s, 1, 8, 4, 4, 16, 1, 16, 1);
         return 0;
     default:
         return -1;

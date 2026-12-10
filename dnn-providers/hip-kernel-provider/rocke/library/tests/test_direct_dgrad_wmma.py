@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Tests for the wave32 WMMA direct dgrad (``conv_direct_dgrad_wmma``).
 
-CPU: the spec validator, the AOT grid (gfx1250 only), the shape filter of
+CPU: the spec validator, the AOT grid (gfx1250, and the register-staged
+grid of gfx12 RDNA), the shape filter of
 ``direct_spec_for_problem`` and the shipped path: ``direct_plans`` over a
 gfx1250 cache of placeholder binaries (capability match, re-validation, launch
 grid, block and kernargs). GPU (gfx1250): every spec branch -- edges and
@@ -80,6 +81,39 @@ class TestDgradWmmaSpec(unittest.TestCase):
         spec = DirectDgradWmmaSpec(problem=_problem())
         self.assertIsNone(dgrad_wmma_reason(spec, "gfx1250"))
         self.assertIn("wave32", dgrad_wmma_reason(spec, "gfx950"))
+
+    def test_register_staged_without_tdm(self):
+        """gfx12 RDNA (no TDM, 16x16x16 WMMA, 64 KB LDS) takes the
+        register-staged path: 16-channel chunks, one or two LDS slots, no
+        split barrier or per-wave TDM epilogue. gfx11 RDNA (no register-staged
+        layout) keeps its "no TDM" refusal."""
+        rdna = dict(waves_c=1, waves_p=8, tiles_c=4, tiles_p=4, ck=16, stages=1)
+        for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+            spec = DirectDgradWmmaSpec(problem=_problem(), **rdna)
+            self.assertIsNone(dgrad_wmma_reason(spec, arch), arch)
+        for arch in ("gfx1100", "gfx11-generic"):
+            spec = DirectDgradWmmaSpec(problem=_problem(), **rdna)
+            self.assertEqual(dgrad_wmma_reason(spec, arch), f"no TDM on {arch}")
+        for knobs, needle in (
+            (dict(rdna, stages=3), "stages"),
+            (dict(rdna, ck=24), "ck 24"),
+            (dict(rdna, split_barrier=True), "need TDM"),
+            (dict(rdna, wave_epilogue=True), "need TDM"),
+            (dict(rdna, waves_p=4, tiles_c=8, tiles_p=4), "VGPRs"),
+            (dict(rdna, ck=64, stages=2), "LDS"),
+        ):
+            why = dgrad_wmma_reason(
+                DirectDgradWmmaSpec(problem=_problem(), **knobs), "gfx1201"
+            )
+            self.assertIsNotNone(why, knobs)
+            self.assertIn(needle, why)
+        # A 16-channel chunk is a gfx1250 rejection (the 16x16x32 atom).
+        self.assertIn(
+            "ck 16",
+            dgrad_wmma_reason(
+                DirectDgradWmmaSpec(problem=_problem(), **rdna), "gfx1250"
+            ),
+        )
 
     def test_rejects(self):
         for problem, knobs, needle in (

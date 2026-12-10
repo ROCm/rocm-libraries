@@ -111,6 +111,48 @@ static int make_cfg(int idx, rocke_dgrad_smallc_wmma_spec_t* s, const char** arc
         s->problem = make_problem(4, 4, 0, 3, "bf16");
         set_knobs(s, 1, 3, 3, 8, 8, 32, 64, 1);
         return 0;
+    /* The register-staged path (gfx12 RDNA). */
+    case 9:
+        s->problem = make_problem(3, 1, 1, 4, "bf16");
+        set_knobs(s, 1, 4, 3, 3, 8, 16, 32, 0);
+        *arch = "gfx1201";
+        return 0;
+    case 10:
+        s->problem = make_problem(3, 1, 1, 4, "fp16");
+        set_knobs(s, 3, 4, 1, 3, 8, 16, 32, 0);
+        s->stages = 1;
+        *arch = "gfx1201";
+        return 0;
+    case 11:
+        s->problem = make_problem(3, 2, 1, 3, "bf16");
+        set_knobs(s, 1, 5, 2, 2, 16, 32, 32, 0);
+        *arch = "gfx1201";
+        return 0;
+    case 12:
+        s->problem = make_problem(7, 2, 3, 3, "fp16");
+        set_knobs(s, 2, 6, 5, 1, 8, 16, 32, 0);
+        *arch = "gfx12-generic";
+        return 0;
+    case 13:
+        s->problem = make_problem(3, 1, 1, 1, "bf16");
+        set_knobs(s, 1, 4, 1, 3, 8, 16, 16, 1);
+        *arch = "gfx1201";
+        return 0;
+    case 14: /* rejected by both engines: a 3-deep ring */
+        s->problem = make_problem(3, 1, 1, 4, "bf16");
+        set_knobs(s, 1, 4, 3, 3, 8, 16, 32, 0);
+        s->stages = 3;
+        *arch = "gfx1201";
+        return 0;
+    case 15: /* rejected by both engines: gfx11-generic */
+        s->problem = make_problem(3, 1, 1, 4, "bf16");
+        set_knobs(s, 1, 4, 3, 3, 8, 16, 32, 0);
+        *arch = "gfx11-generic";
+        return 0;
+    case 16: /* rejected by both engines: gfx1250, ck 16 */
+        s->problem = make_problem(3, 1, 1, 4, "bf16");
+        set_knobs(s, 1, 4, 3, 3, 8, 16, 16, 0);
+        return 0;
     default:
         return -1;
     }

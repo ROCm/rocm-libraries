@@ -3,10 +3,12 @@
  *
  * rocke/instance_conv_wmma_rdna_internal.h -- PRIVATE port of
  * library/kernels/common/conv_wmma_rdna.py: the 16x16x16 WMMA atom and the
- * register-staged LDS accesses of the wave32 WMMA direct forward families
- * on RDNA (conv_direct_fwd_wmma.cpp, conv_fwd_small_wmma.cpp,
+ * register-staged LDS accesses of the wave32 WMMA direct families on RDNA
+ * (forward: conv_direct_fwd_wmma.cpp, conv_fwd_small_wmma.cpp,
  * conv_direct_fwd_gstream_wmma.cpp, conv_direct_fwd_tapouter_wmma.cpp and
- * the gate in conv_fwd_wmma_gate.cpp). Declares no public API.
+ * the gate in conv_fwd_wmma_gate.cpp; dgrad: conv_direct_dgrad_wmma.cpp,
+ * conv_dgrad_patch_wmma.cpp and conv_dgrad_smallc_wmma.cpp). Declares no
+ * public API.
  *
  *   Python (conv_wmma_rdna.py)              C++ (this header)
  *   --------------------------------------  ---------------------------------
@@ -19,6 +21,7 @@
  *   read_frag(b, smem, c0, addr, io_type)   rocke_rdna_read_frag
  *   stage_acc(b, smem, c0, row_base, col0,  rocke_rdna_stage_acc
  *             lhalf, val)
+ *   transpose8(b, rows, elem)               rocke_rdna_transpose8
  *
  * The ops are emitted in the Python order (byte identity).
  */
@@ -79,5 +82,13 @@ void rocke_rdna_stage_acc(rocke_ir_builder_t* b,
                           rocke_value_t* col0,
                           rocke_value_t* lhalf,
                           rocke_value_t* val);
+
+/* transpose8: transpose eight <8 x elem> (2-byte) rows `rows[8]`: out[j] is
+ * element j of every row. 32 v_perm_b32: dword e of out[j] pairs element j of
+ * rows 2e and 2e + 1. */
+void rocke_rdna_transpose8(rocke_ir_builder_t* b,
+                           rocke_value_t* const rows[8],
+                           const rocke_type_t* elem,
+                           rocke_value_t* out[8]);
 
 #endif /* ROCKE_INSTANCE_CONV_WMMA_RDNA_INTERNAL_H */

@@ -20,6 +20,17 @@
 #   6  rejected by both engines: gfx950 (wave64, no TDM)
 #   7  rejected by both engines: padding 1 (not a patch embedding)
 #   8  rejected by both engines: block_c 64 over 48 GEMM columns
+#   register-staged path (gfx12 RDNA: no TDM, 16x16x16 WMMA):
+#   9  bf16, 4x4 patch, 1x4 waves, 3x4 tiles, r_blk 4 (scalar shuffle stores)
+#  10  fp16, 4x4 patch, 1x4 waves, 2x4 tiles, r_blk 2
+#  11  bf16, 16x16 patch, 2x4 waves, 3x2 tiles, r_blk 2 (vector shuffle
+#      stores), one LDS slot
+#  12  bf16, gfx12-generic, 14x14 patch, r_blk 2 (padded columns), prefetch +
+#      iterative-ilp
+#  rejected by both engines:
+#  13  gfx1201, a 3-deep ring
+#  14  gfx11-generic (no TDM and no register-staged layout)
+#  15  gfx1250, ck 16
 from _emit_common import run_emit
 from kernels.common.conv_dgrad_patch_wmma import (
     DgradPatchWmmaSpec,
@@ -95,6 +106,22 @@ def _spec(idx: int):
         6: (S(problem=_p(4), **_k(3, 1, 1, 8, 16, 4, 32, True)), "gfx950"),
         7: (S(problem=_p(4, PAD=1), **_k(3, 1, 1, 8, 16, 4, 32, False)), "gfx1250"),
         8: (S(problem=_p(4), **_k(4, 1, 1, 8, 16, 4, 32, False)), "gfx1250"),
+        9: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False)), "gfx1201"),
+        10: (
+            S(problem=_p(4, dtype="fp16"), **_k(1, 4, 2, 4, 16, 2, 32, False)),
+            "gfx1201",
+        ),
+        11: (
+            S(problem=_p(16), **_k(2, 4, 3, 2, 16, 2, 32, False, stages=1)),
+            "gfx1201",
+        ),
+        12: (
+            S(problem=_p(14, H=56, W=56), **_k(2, 4, 3, 2, 16, 2, 32, True)),
+            "gfx12-generic",
+        ),
+        13: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False, stages=3)), "gfx1201"),
+        14: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 32, False)), "gfx11-generic"),
+        15: (S(problem=_p(4), **_k(1, 4, 3, 4, 16, 4, 16, False)), "gfx1250"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

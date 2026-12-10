@@ -3,6 +3,14 @@
   "flavors": {
     "llvm20": {
       "cases": {
+        "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
+          "arch": "gfx1201",
+          "bytes": 522206,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1201_dot2_k7_r7s7p3_bw7_wv1_cpl1_bh14_dot2_bf16",
+          "sha256": "4a52b6f20669ba7358dd8a82699ffc44cedf9d050d4f550a13de4a1a39e85aa8",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1250/dw_dgrad_win_wmma_k5": {
           "arch": "gfx1250",
           "bytes": 140219,
@@ -144,6 +152,14 @@
     },
     "llvm22": {
       "cases": {
+        "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
+          "arch": "gfx1201",
+          "bytes": 522345,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1201_dot2_k7_r7s7p3_bw7_wv1_cpl1_bh14_dot2_bf16",
+          "sha256": "3c80b9b258d6d8c89a850c5f1f20141c98bb4e5c02aede168e7d348cfa3d872b",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1250/dw_dgrad_win_wmma_k5": {
           "arch": "gfx1250",
           "bytes": 140364,
@@ -285,6 +301,14 @@
     },
     "llvm23": {
       "cases": {
+        "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
+          "arch": "gfx1201",
+          "bytes": 522409,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1201_dot2_k7_r7s7p3_bw7_wv1_cpl1_bh14_dot2_bf16",
+          "sha256": "c77dbeae473b896d01c60df692fbb4a865b0fde44d66129aba0497b0fdaa738b",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1250/dw_dgrad_win_wmma_k5": {
           "arch": "gfx1250",
           "bytes": 140428,
@@ -426,6 +450,14 @@
     },
     "llvm24": {
       "cases": {
+        "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7": {
+          "arch": "gfx1201",
+          "bytes": 522409,
+          "family": "conv_direct_dgrad",
+          "kernel_name": "irhash_dw_dgrad_win_1201_dot2_k7_r7s7p3_bw7_wv1_cpl1_bh14_dot2_bf16",
+          "sha256": "c77dbeae473b896d01c60df692fbb4a865b0fde44d66129aba0497b0fdaa738b",
+          "status": "ok"
+        },
         "conv_direct_dgrad/gfx1250/dw_dgrad_win_wmma_k5": {
           "arch": "gfx1250",
           "bytes": 140428,

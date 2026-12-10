@@ -414,6 +414,31 @@ DGRAD_SMALLC_KNOBS = (
     (3, 3, 1, 8, 16, 16, 64, True),
     (3, 5, 1, 5, 8, 32, 64, True),
 )
+# The register-staged build (gfx12 RDNA, no TDM, 64 KB of LDS) of
+# dgrad_patch_wmma and dgrad_smallc_wmma: per patch size / per (filter, pad,
+# stride, C) stem, the rows (same columns as above) whose kernels won a
+# gfx1201 dgrad benchmark row or were among its finalists. The staged dX tile
+# (patch) and the fp32 Z of the dY window (small C) must fit 64 KB.
+DGRAD_PATCH_RDNA_KNOBS = {
+    4: (
+        (1, 4, 2, 4, 16, 2, 32, False),
+        (1, 4, 3, 4, 16, 4, 32, False),
+        (1, 8, 3, 2, 16, 4, 32, False),
+    ),
+    16: ((2, 4, 3, 2, 16, 2, 32, False),),
+}
+DGRAD_SMALLC_RDNA_KNOBS = {
+    (3, 1, 1, 4): (
+        (1, 4, 3, 3, 8, 16, 32, False),
+        (1, 8, 3, 2, 8, 16, 32, False),
+        (3, 4, 1, 3, 8, 16, 32, False),
+    ),
+    (3, 1, 2, 3): (
+        (1, 5, 2, 2, 16, 32, 32, False),
+        (2, 5, 1, 2, 16, 32, 32, False),
+    ),
+    (7, 3, 2, 3): ((2, 6, 5, 1, 8, 16, 32, False),),
+}
 # Wave32 WMMA direct dgrad (direct_dgrad_wmma): (waves_c, waves_p, tiles_c,
 # tiles_p, tile_w, tile_n, ck, stages, prefetch), prefetch builds with the
 # iterative-ilp scheduler. The union of the five best configurations per
@@ -622,6 +647,80 @@ DGRAD_WMMA_DILATED_KNOBS = (
     (2, 4, 4, 8, 32, 1, 32, 2, True),
     (2, 4, 4, 8, 64, 1, 32, 2, True),
 )
+# direct_dgrad_wmma on the register-staged build (gfx12 RDNA, no TDM): chunks
+# of 16 dY channels (32 for packed small groups: one chunk) staged through
+# registers, the 16x16x16 atom, 64 KB of LDS and 256 VGPRs; stages is 1 or 2
+# LDS slots. Same columns as DGRAD_WMMA_KNOBS; key (KH, PAD, stride, cpg,
+# dil_h) of the capability row (cpg 0: dense). The rows of each key are those
+# whose kernels won a gfx1201 dgrad benchmark row or were among its
+# finalists; a capability row without a key builds nothing there.
+DGRAD_WMMA_RDNA_KNOBS = {
+    (2, 0, 2, 0, 1): (
+        (1, 4, 2, 2, 8, 1, 16, 2, False),
+        (1, 4, 2, 2, 8, 2, 16, 2, False),
+        (1, 7, 2, 2, 14, 1, 16, 2, False),
+        (1, 8, 1, 2, 16, 1, 16, 2, False),
+        (1, 8, 2, 2, 8, 2, 16, 2, False),
+        (1, 8, 2, 2, 8, 4, 16, 2, False),
+        (2, 4, 1, 2, 8, 2, 16, 2, False),
+    ),
+    (3, 0, 1, 0, 1): (
+        (1, 7, 2, 4, 28, 1, 16, 2, False),
+        (1, 8, 2, 2, 8, 2, 16, 2, False),
+        (1, 8, 2, 4, 16, 1, 16, 2, False),
+        (1, 8, 2, 4, 32, 1, 16, 2, False),
+        (1, 8, 4, 4, 8, 4, 16, 1, False),
+    ),
+    (3, 1, 1, 0, 1): (
+        (1, 4, 2, 2, 8, 1, 16, 2, False),
+        (1, 4, 2, 2, 8, 2, 16, 2, False),
+        (1, 5, 2, 7, 35, 1, 16, 2, False),
+        (1, 7, 2, 2, 14, 1, 16, 2, False),
+        (1, 7, 2, 4, 28, 1, 16, 2, False),
+        (1, 7, 4, 2, 28, 1, 16, 1, False),
+        (1, 8, 1, 2, 16, 1, 16, 2, False),
+        (1, 8, 2, 2, 8, 2, 16, 2, False),
+        (1, 8, 2, 2, 8, 4, 16, 2, False),
+        (1, 8, 2, 4, 16, 1, 16, 2, False),
+        (1, 8, 2, 4, 32, 1, 16, 2, False),
+        (1, 8, 4, 2, 16, 1, 16, 2, False),
+        (1, 8, 4, 4, 8, 4, 16, 1, False),
+        (1, 8, 4, 4, 16, 1, 16, 1, False),
+        (1, 8, 4, 4, 32, 1, 16, 1, False),
+        (2, 4, 1, 2, 8, 2, 16, 2, False),
+        (2, 4, 2, 4, 16, 1, 16, 2, False),
+    ),
+    (3, 1, 1, 4, 1): (
+        (1, 4, 2, 4, 16, 1, 32, 1, False),
+        (1, 8, 2, 2, 16, 2, 32, 1, False),
+    ),
+    (3, 1, 1, 8, 1): (
+        (1, 4, 2, 4, 16, 1, 32, 1, False),
+        (1, 8, 2, 2, 16, 2, 32, 1, False),
+    ),
+    (3, 1, 1, 16, 1): (
+        (1, 4, 2, 4, 16, 1, 32, 1, False),
+        (1, 8, 2, 2, 16, 2, 32, 1, False),
+    ),
+    (3, 1, 2, 0, 1): (
+        (1, 4, 2, 2, 8, 1, 16, 2, False),
+        (1, 4, 2, 2, 8, 2, 16, 2, False),
+        (1, 7, 2, 2, 14, 1, 16, 2, False),
+        (1, 8, 1, 2, 16, 1, 16, 2, False),
+        (1, 8, 2, 2, 8, 2, 16, 2, False),
+        (1, 8, 2, 2, 8, 4, 16, 2, False),
+        (2, 4, 1, 2, 8, 2, 16, 2, False),
+    ),
+    (3, 2, 1, 0, 2): (
+        (1, 8, 4, 4, 8, 4, 16, 1, False),
+        (1, 8, 4, 4, 16, 1, 16, 1, False),
+        (1, 8, 4, 4, 32, 1, 16, 1, False),
+    ),
+    (3, 4, 1, 0, 4): (
+        (1, 8, 4, 4, 16, 1, 16, 1, False),
+        (1, 8, 4, 4, 32, 1, 16, 1, False),
+    ),
+}
 # LDS-DMA ping-pong MFMA dgrad (direct_dgrad_pp_mfma, gfx950): "same"-padded
 # square filters (the output-channel blocks are the kernel module's BLOCK_K).
 # 7x7 fits LDS only below the 128-channel block its transposing weight reads
@@ -2296,10 +2395,11 @@ def _fwd_wmma_1d_knobs(kw: int = 3) -> Iterator[dict]:
         yield knobs
 
 
-def _fwd_register_staged(arch: str) -> bool:
+def _wmma_register_staged(arch: str) -> bool:
     """Whether ``arch`` takes the register-staged (no TDM) grid rows of the
-    WMMA forward families: a target without TDM whose family has a
-    register-staged layout (gfx12 RDNA, ``kernels.common.conv_wmma_rdna``)."""
+    WMMA direct families (forward and dgrad): a target without TDM whose
+    family has a register-staged layout (gfx12 RDNA,
+    ``kernels.common.conv_wmma_rdna``)."""
     from rocke.core.arch import ArchTarget
 
     from kernels.common.conv_wmma_rdna import RDNA_STAGED_FAMILIES
@@ -2320,6 +2420,14 @@ def _fwd_wmma_rdna_1d_knobs(kw: int = 3) -> Iterator[dict]:
             ck=16,
             stages=st,
         )
+
+
+def _dgrad_rdna_rows(table: dict, key) -> tuple:
+    """The rows of a register-staged dgrad table for capability ``key``, or
+    the sorted union of all its rows without a capability row (None)."""
+    if key is None:
+        return tuple(sorted({r for rows in table.values() for r in rows}))
+    return table.get(key, ())
 
 
 def _dgrad_wmma_knobs(rows, pack_groups: int = 1) -> Iterator[dict]:
@@ -2612,6 +2720,17 @@ def _knob_grid(
 
         if ArchTarget.from_gfx(arch).wave_size != 32:
             return  # a wave32 kernel: no tuning for this arch at all
+        if _wmma_register_staged(arch):
+            # gfx12 RDNA: the register-staged rows of this capability row;
+            # packed small groups take one 32-channel chunk.
+            key = None
+            if caps is not None:
+                key = (caps.KH, caps.PAD, caps.stride, caps.cpg, caps.dil_h)
+            pack = max(1, 32 // caps.cpg) if caps is not None and caps.cpg > 0 else 1
+            yield from _dgrad_wmma_knobs(
+                _dgrad_rdna_rows(DGRAD_WMMA_RDNA_KNOBS, key), pack_groups=pack
+            )
+            return
         if caps is not None and caps.cpg > 0:
             # Pack groups up to one 32-channel WMMA K step.
             yield from _dgrad_wmma_knobs(
@@ -2815,9 +2934,16 @@ def _knob_grid(
         if ArchTarget.from_gfx(arch).wave_size != 32:
             return
         patch = variant == _DGRAD_PATCH
-        for wc, wp, tc, tp, a, c, ck, pf in (
-            DGRAD_PATCH_KNOBS if patch else DGRAD_SMALLC_KNOBS
-        ):
+        rows = DGRAD_PATCH_KNOBS if patch else DGRAD_SMALLC_KNOBS
+        if _wmma_register_staged(arch):
+            # gfx12 RDNA: the register-staged rows of this patch size / stem.
+            key = None
+            if caps is not None:
+                key = caps.KH if patch else (caps.KH, caps.PAD, caps.stride, caps.cpg)
+            rows = _dgrad_rdna_rows(
+                DGRAD_PATCH_RDNA_KNOBS if patch else DGRAD_SMALLC_RDNA_KNOBS, key
+            )
+        for wc, wp, tc, tp, a, c, ck, pf in rows:
             knobs = dict(
                 waves_c=wc, waves_p=wp, tiles_c=tc, tiles_p=tp, ck=ck, stages=2
             )
@@ -2830,7 +2956,7 @@ def _knob_grid(
 
         if ArchTarget.from_gfx(arch).wave_size != 32:
             return  # a wave32 kernel: no tuning for this arch at all
-        if _fwd_register_staged(arch):
+        if _wmma_register_staged(arch):
             # gfx12 RDNA: the register-staged path serves the square filters, and
             # 1 x R stride-1 filters with one output row per block (the 1-D
             # signal rows). No 2-D tiling for the other rectangular rows (7x1
@@ -2910,7 +3036,7 @@ def _knob_grid(
         if ArchTarget.from_gfx(arch).wave_size != 32:
             return
         rows = FWD_TAPOUTER_KNOBS
-        if _fwd_register_staged(arch):
+        if _wmma_register_staged(arch):
             rows = FWD_TAPOUTER_RDNA_KNOBS
         for *shape, ck, st in rows:
             yield _wmma_fwd_knob_row(*shape, ck=ck, stages=st)
@@ -2921,7 +3047,7 @@ def _knob_grid(
             return
         padded = caps is not None and caps.cpg not in FWD_GSTREAM_CHANNELS
         rows = FWD_GSTREAM_PADG_KNOBS if padded else FWD_GSTREAM_KNOBS
-        if _fwd_register_staged(arch):
+        if _wmma_register_staged(arch):
             rows = FWD_GSTREAM_RDNA_KNOBS
         for *shape, walk, st, ps, pd in rows:
             if ps and (caps is None or caps.stride != 2):
@@ -2985,7 +3111,7 @@ def _knob_grid(
         if ArchTarget.from_gfx(arch).wave_size != 32:
             return
         if variant == _FWD_SMALLC:
-            staged = _fwd_register_staged(arch)
+            staged = _wmma_register_staged(arch)
             rows = FWD_SMALLC_RDNA_KNOBS if staged else FWD_SMALLC_KNOBS
             if caps is not None and caps.cpg % 8 == 0:
                 # Tap-major C (register-staged only; refused with TDM).
@@ -3009,7 +3135,7 @@ def _knob_grid(
                 rows = FWD_SMALLK_KNOBS_BY_LAYER.get(
                     (caps.KH, caps.KW, caps.kpg), FWD_SMALLK_KNOBS
                 )
-            if _fwd_register_staged(arch):
+            if _wmma_register_staged(arch):
                 rows = FWD_SMALLK_RDNA_KNOBS
                 if caps is not None:
                     rows = FWD_SMALLK_RDNA_KNOBS_BY_LAYER.get(

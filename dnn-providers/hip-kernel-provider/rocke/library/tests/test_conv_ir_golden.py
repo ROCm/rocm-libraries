@@ -3203,6 +3203,27 @@ def cases():
             wave_size=32,
         ),
     )
+    # The dot2 VALU form on gfx12 RDNA (wave32).
+    add(
+        "conv_direct_dgrad",
+        "conv_direct_dgrad/gfx1201/dw_dgrad_win_dot2_k7",
+        "gfx1201",
+        build_direct_depthwise_dgrad_win(
+            "irhash_dw_dgrad_win_1201_dot2_k7",
+            "gfx1201",
+            N=2,
+            H=14,
+            W=14,
+            groups=64,
+            KH=7,
+            PAD=3,
+            dtype="bf16",
+            block_w=7,
+            block_h=14,
+            dot2=True,
+            wave_size=32,
+        ),
+    )
 
     # --- conv_direct_nongrouped: non-grouped (groups == 1) direct conv ---
     # LDS halo-reuse tile, tap-shared activation fragments, fragment-order
@@ -3325,7 +3346,9 @@ def cases():
     # case needs llvm23 (TDM), so the other flavors record them as expected
     # failures. The C++ twins are gated by
     # library/tests/parity/conv_dgrad_{patch,smallc}_wmma_emit.*.
-    def build_dgrad_stem_wmma_case(kind, dtype, K, S, PAD, C, **spec_kw):
+    def build_dgrad_stem_wmma_case(
+        kind, dtype, K, S, PAD, C, arch="gfx1250", **spec_kw
+    ):
         def _build():
             from kernels.common.conv_direct_grouped import DirectConvProblem
 
@@ -3352,7 +3375,7 @@ def cases():
                 stride=S,
                 dtype=dtype,
             )
-            return build(Spec(problem=p, **spec_kw), arch="gfx1250")
+            return build(Spec(problem=p, **spec_kw), arch=arch)
 
         return _build
 
@@ -3411,6 +3434,39 @@ def cases():
             f"{_fam}/gfx1250/{_case_id}",
             "gfx1250",
             build_dgrad_stem_wmma_case(_kind, _dtype, *_conv, **_over),
+        )
+    # The register-staged path (gfx12 RDNA: no TDM, the 16x16x16 WMMA), so
+    # every flavor lowers it.
+    for _kind, _case_id, _dtype, _conv, _over in (
+        (
+            "patch",
+            "bf16_p16_rb2_st1",
+            "bf16",
+            (16, 16, 0, 3),
+            dict(
+                waves_c=2,
+                waves_p=4,
+                tiles_c=3,
+                tiles_p=2,
+                tile_w=16,
+                r_blk=2,
+                stages=1,
+            ),
+        ),
+        (
+            "smallc",
+            "bf16_3x3s1_c4",
+            "bf16",
+            (3, 1, 1, 4),
+            dict(waves_c=1, waves_p=4, tiles_c=3, tiles_p=3, out_h=8, out_w=16),
+        ),
+    ):
+        _fam = f"conv_dgrad_{_kind}_wmma"
+        add(
+            _fam,
+            f"{_fam}/gfx1201/{_case_id}",
+            "gfx1201",
+            build_dgrad_stem_wmma_case(_kind, _dtype, *_conv, arch="gfx1201", **_over),
         )
 
     # --- conv_direct_fwd_small{c,k}_wmma: wave32 WMMA forward of tiny channel
@@ -4054,6 +4110,66 @@ def cases():
             f"conv_direct_dgrad_wmma/gfx1250/{_case_id}",
             "gfx1250",
             build_direct_dgrad_wmma_case(_dtype, **_over),
+        )
+
+    # The register-staged path (gfx12 RDNA: no TDM, register-staged dY and
+    # transposed weight chunks, the 16x16x16 WMMA), so every flavor lowers it.
+    def build_direct_dgrad_wmma_rdna_case(prob_kw, **spec_kw):
+        def _build():
+            from kernels.common.conv_direct_dgrad_wmma import (
+                DirectDgradWmmaSpec,
+                build_direct_dgrad_wmma,
+            )
+            from kernels.common.conv_direct_grouped import DirectConvProblem
+
+            shape = dict(
+                N=2,
+                H=20,
+                W=24,
+                groups=1,
+                cpg=64,
+                kpg=96,
+                KH=3,
+                KW=3,
+                PAD=1,
+                stride=1,
+                dtype="bf16",
+            )
+            shape.update(prob_kw)
+            return build_direct_dgrad_wmma(
+                DirectDgradWmmaSpec(problem=DirectConvProblem(**shape), **spec_kw),
+                arch="gfx1201",
+            )
+
+        return _build
+
+    _rdna = dict(waves_c=1, waves_p=8, ck=16)
+    for _case_id, _prob, _over in (
+        ("bf16_w1x8_t4x4_st1", {}, dict(_rdna, tiles_c=4, tiles_p=4, stages=1)),
+        (
+            "fp16_s2_tn2_tw8",
+            dict(stride=2, dtype="fp16"),
+            dict(_rdna, tiles_c=2, tiles_p=2, tile_w=8, tile_n=2),
+        ),
+        (
+            "bf16_pack4",
+            dict(groups=8, cpg=8, kpg=8),
+            dict(
+                _rdna,
+                tiles_c=2,
+                tiles_p=2,
+                tile_n=2,
+                ck=32,
+                stages=1,
+                pack_groups=4,
+            ),
+        ),
+    ):
+        add(
+            "conv_direct_dgrad_wmma",
+            f"conv_direct_dgrad_wmma/gfx1201/{_case_id}",
+            "gfx1201",
+            build_direct_dgrad_wmma_rdna_case(_prob, **_over),
         )
 
     # --- conv_direct_dgrad_pp_mfma: LDS-DMA ping-pong MFMA dgrad (gfx950) ---
