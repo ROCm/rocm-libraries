@@ -552,8 +552,8 @@ bool allowsTtmp(const HwInstDesc& desc, bool isDest, size_t operandIndex,
                 FieldType fieldType) {
     if (isDest || operandIndex != 0 || fieldType != FieldType::ssrc) return false;
     const std::string_view mnemonic(desc.mnemonic);
-    return mnemonic == "s_and_b32" || mnemonic == "s_bfe_u32" ||
-           mnemonic == "s_mov_b32";
+    return mnemonic == "s_and_b32" || mnemonic == "s_bfe_u32" || mnemonic == "s_cselect_b32" ||
+           mnemonic == "s_lshr_b32" || mnemonic == "s_mov_b32" || mnemonic == "s_mul_i32";
 }
 
 // A source field that encodes any scalar source code: the SALU ssrc and the VALU src. M0 and null

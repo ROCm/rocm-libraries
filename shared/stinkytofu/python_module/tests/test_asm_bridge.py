@@ -1272,6 +1272,27 @@ _DQ_SPLIT_FORMS = [
         ),
         "tensor_load_to_lds s[40:43], s[24:31], s[32:35], s[36:39]",
     ),
+    (
+        _instruction("s_mul_i32", [sgpr(5)], [Register("ttmp9"), sgpr(5)]),
+        "s_mul_i32 s5, ttmp9, s5",
+    ),
+    (
+        _instruction("s_cselect_b32", [sgpr(23)], [Register("ttmp9"), sgpr(2)]),
+        "s_cselect_b32 s23, ttmp9, s2",
+    ),
+    (
+        _instruction("s_lshr_b32", [sgpr(4)], [Register("ttmp7"), Register(16)]),
+        "s_lshr_b32 s4, ttmp7, 16",
+    ),
+    (
+        _instruction(
+            "v_cndmask_b32",
+            [vgpr(212)],
+            [Register(0), Register(0xFFFF), sgpr(19)],
+            form="gfx1250::v_cndmask_b32::vop3",
+        ),
+        "v_cndmask_b32_e64 v212, 0, 65535, s19",
+    ),
 ]
 
 
@@ -1445,6 +1466,10 @@ _FOUR_GROUPS = [sgpr(40, 4), sgpr(24, 8), sgpr(32, 4), sgpr(36, 4)]
         (
             _instruction("s_load_b128", [sgpr(18, 4)], [sgpr(0, 2), Register(0)]),
             "SGPR range must start at a multiple of 4, got s18",
+        ),
+        (
+            _instruction("s_mul_i32", [sgpr(5)], [sgpr(5), Register("ttmp9")]),
+            "audited TTMP",
         ),
     ],
 )
