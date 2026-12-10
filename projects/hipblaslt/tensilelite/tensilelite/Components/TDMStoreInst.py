@@ -59,7 +59,7 @@ from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SCBr
   SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMulHIU32, SMulI32, SOrB32, SSubU32, SWaitAlu, SWaitCnt, \
   SWaitTensorcnt, VAddU32, VLShiftLeftB32, VMulLOU32, VReadfirstlaneB32, VSubU32
 
-from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore
+from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore, isLdsNoopAtomicIsa, ldsNoopAtomic, stinkyTofuSchedules
 from ..Common import persistentSpatialCluster
 from ..ExecutionPolicy import isPersistent
 from ..SolutionStructs.Problem import isFusedA2A
@@ -267,12 +267,10 @@ def tdmStoreLdsPads(state):
   it is only the fallback while 8 bytes do not fit. An element of 8 bytes or more pads by whole elements.
 
   With SourceSwap the 16 lanes of a half-wave stage consecutive rows of one column, so no pitch puts two of them in one
-  bank, and the two half-waves stage columns 8 * VectorWidthB apart, which start in the same bank without a pad. At a
-  VectorWidthB of 1 or 2, when a lane stages at most 2 bytes (StoreVectorWidth * bpe), a pad of 4 bytes moves the second
-  half-wave onto other banks, so that the 32 lanes of a store reach different banks. At a VectorWidthB of 4 it would
-  separate the half-waves as well, but it did not change the time when timed, and at a VectorWidthB of 8 no pad of whole
-  DWORDs separates them, so above a VectorWidthB of 2 the pad is 0, as it is when a lane stages more than 2 bytes and
-  without TDMStoreInst.
+  bank, and the two half-waves stage columns 8 * VectorWidthB apart, which start in the same bank without a pad, so a
+  staging store serializes at most two ways. A pad of 4 bytes would separate the half-waves, but it lengthens every
+  column the TDM store reads and leaves the columns only 4-byte aligned, which costs more than the two-way
+  serialization saves, so with SourceSwap the pad is 0, as it is without TDMStoreInst.
 
   Every pad is a whole number of DWORDs, and a pad that would take tile_dim0 past 16 bits is left out. A pad whose
   bytes are not a multiple of the widest DS access of a staged vector, min(its bytes, 16), leaves that access below its
@@ -285,7 +283,7 @@ def tdmStoreLdsPads(state):
   units = _dataUnits(bpe)
   vwb = state["VectorWidthB"]
   if state["SourceSwap"]:
-    padBytes = [4] if vwb <= 2 and state["StoreVectorWidth"] * bpe <= 2 else []
+    padBytes = []
   else:
     oddVwb = state["EnableMatrixInstruction"] and vwb % 2 == 1 and state["MacroTile0"] * bpe % 32 == 0
     store16 = state["StoreVectorWidth"] * bpe >= 16
@@ -380,18 +378,34 @@ def tdmStoreModifiers(asmCaps, kernel, tc="D"):
   return tdmCacheModifiers(asmCaps, hints, is_store=tc == "D")
 
 
+def _cLoadNoopAtomic(gwb, saveExec) -> Module:
+  """The LDS no-op atomic (ldsNoopAtomic) ahead of the TDM load of C, which writes the staged tile, naming the staged
+  tile's memory token. DS stores can precede that load: those of a main loop that writes LDS with DS stores, of the
+  epilogue vectors and of other features, so every block that loads C runs it. It ORs LDS dword 0 with the staged
+  tile's base register as address and data, since the base is written only after the barrier that, with the dscnt
+  wait before it, completes the no-op atomic before any wave's load of C."""
+  base = gwb.tdmStoreLdsBase
+  return ldsNoopAtomic(base, base, saveExec, gwb.kernel["WavefrontSize"], 0, [_stagedTileToken(gwb)],
+                       "no-op atomic before the TDM load of C", stinkyTofuSchedules(gwb.kernel))
+
+
 def emitTDMStoreSetup(gwb) -> Module:
   """Fence the main-loop LDS and compute this thread's byte address in the staged D tile.
 
   The tile is staged M-contiguous, its columns tdmStorePitch elements apart, from LDS offset _TDMStoreLdsOffset,
   after the epilogue vectors. It lies over the main-loop buffers, so every wave is fenced here before the staged
-  tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them.
+  tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them. On ISA 12.5
+  (isLdsNoopAtomicIsa) a block that loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence.
   """
   module = Module("TDMStoreSetup")
   kw = gwb.parentWriter
   # enableTDMMetadata requires TDMInst > 0 (enableTDMA or enableTDMB), so the metadata load is drained too.
   if gwb.kernel["enableTDMA"] or gwb.kernel["enableTDMB"]:
     module.add(SWaitTensorcnt(tensorcnt=0, comment="drain tensor_load_to_lds before reusing its LDS"))
+  if gwb.tdmStoreLoadC and isLdsNoopAtomicIsa(gwb.kernel):
+    with kw.allocTmpSgpr(gwb.kernel["WavefrontSize"] // 32, tag="TDMStoreInst load-C no-op atomic exec") as saveExec:
+      module.add(_cLoadNoopAtomic(gwb, saveExec.idx))
+    module.add(SWaitCnt(dscnt=0, comment="DS stores and the no-op atomic done before the TDM load of C"))
   module.add(kw._syncThreads(gwb.kernel, "all waves are done with the main-loop LDS"))
   base = gwb.tdmStoreLdsBase
   mt0 = gwb.kernel["MacroTile0"]
@@ -473,12 +487,11 @@ def _handoffBarriersLds(kernel):
   """
   if kernel.get("DebugPersistentKernelLoopForever", False):
     return False
-  tdm = (kernel.get("enableTDMA", False) or kernel.get("enableTDMB", False)) \
-    and kernel["NumThreads"] > kernel["WavefrontSize"]
+  multiWave = kernel["NumThreads"] > kernel["WavefrontSize"]
   epilogue = kernel.get("_PersistentVectorEpilogueLds", False)
   cluster = persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)
   queue = kernel.get("WorkAssignment") == "DynamicWorkQueue"
-  return bool(tdm or epilogue or cluster or queue)
+  return bool(multiWave or epilogue or cluster or queue)
 
 
 def _hybridStaticArmOnly(kernel):
@@ -686,8 +699,20 @@ def _storeWaitNeeded(kernel):
   return isPersistent(kernel)
 
 
+def _storeNoopAtomic(gwb, saveExec) -> Module:
+  """The LDS no-op atomic (ldsNoopAtomic) between this wave's last staging ds_store and its tensor_store_from_lds,
+  which reads the staged tile. It ORs LDS dword 0 with one store tmp as address and data and names the staged tile's
+  memory token; the dscnt wait and the barrier before the store complete it. The store tmps are dead after the last
+  staging store."""
+  return ldsNoopAtomic(gwb.tmpVgpr, gwb.tmpVgpr, saveExec, gwb.kernel["WavefrontSize"], 0, [_stagedTileToken(gwb)],
+                       "no-op atomic before the TDM store", stinkyTofuSchedules(gwb.kernel))
+
+
 def emitTDMStoreFlush(gwb) -> Module:
   """Store the staged D tile with one tensor_store_from_lds per wave.
+
+  On ISA 12.5 (isLdsNoopAtomicIsa) every wave runs the LDS no-op atomic (_storeNoopAtomic) before the store, which
+  the staging wait and the barrier complete.
 
   Each wave stores ceil(MacroTile1/numWaves) consecutive columns of the tile. In a persistent kernel the next tile
   must not write LDS before every wave's store has read the staged tile: each wave waits for its store
@@ -705,8 +730,12 @@ def emitTDMStoreFlush(gwb) -> Module:
   with kw.allocTmpSgpr(8, alignment=4, tag="TDMStoreInst store descriptor group1") as group1, \
       kw.allocTmpSgpr(4, alignment=4, tag="TDMStoreInst store descriptor group0") as group0:
     with kw.allocTmpSgpr(2, tag="TDMStoreInst store temporaries") as tmp:
+      noopAtomic = isLdsNoopAtomicIsa(gwb.kernel)
+      if noopAtomic:
+        module.add(_storeNoopAtomic(gwb, tmp.idx))
       _tdmStoreDescriptor(gwb, module, tdm, group0.idx, group1.idx, tmp, "D")
-      module.add(SWaitCnt(dscnt=0, comment="staging stores done"))
+      module.add(SWaitCnt(dscnt=0, comment="staging stores and the no-op atomic done" if noopAtomic
+                          else "staging stores done"))
       module.add(kw._syncThreads(gwb.kernel, "every wave has staged its part of the tile"))
       module.add(_skipTest(gwb, sizeJ, tmp))
       module.add(SCBranchSCC1(labelName=skipStore.getLabelName(), comment="skip the store"))

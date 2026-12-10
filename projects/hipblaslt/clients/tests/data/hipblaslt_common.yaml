@@ -59,6 +59,7 @@ Datatypes:
         neg_inf: 892
         nan: 893
         norm_dist_one_special: 894
+        inf_neg_inf: 895
         uniform_low_precision: 999
         maf1_0: 1000
         maf2_0: 1001
@@ -673,6 +674,7 @@ Arguments:
   - integer_exact_pattern: c_char*16
   - allow_no_solution: c_int8
   - require_solution_chip_ids: c_int32*4
+  - expect_no_solution: c_int8
   - timing: c_int8
   - transA: c_char
   - transB: c_char
@@ -800,6 +802,7 @@ Defaults:
   integer_exact_pattern: ''
   allow_no_solution: 0
   require_solution_chip_ids: 0
+  expect_no_solution: 0
   timing: 0
   iters: 10
   cold_iters: 2

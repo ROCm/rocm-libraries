@@ -126,7 +126,7 @@ the region's WMMAs. This replaces the old cap / throttle / slot-first / hide-bud
 | `DsReadQueueDepth` | 0 → HW 16 | `--ds-read-queue-depth=N` | In-flight ds_load credits modeled for the LDS return queue. A credit lives `HWModel::lds.readCreditLifetime` cycles. |
 | `DsReadDrainLatency` | 0 → dynamic | `--ds-read-drain-latency=N` | Barrier timing only: cycles a barrier waits for its ds_loads to return. 0 derives it from the matching loads. |
 | `DsReadOrder` | -1 → `Ascending` (1) | `--ds-read-order=Name` | ds_load priority: 0 `ProgramOrder` (AABB), 1 `Ascending` (A0 B0 A1 B1), 2 `AscendingCache` (A0 B0 B1 A1). |
-| `LockDsReadOrder` | true | – | ds_loads on the same memory token issue strictly in `DsReadOrder` priority. false = a ready lower-priority load may go first. |
+| `LockDsReadOrder` | true | – | ds_loads on the same memory token issue strictly in `DsReadOrder` priority. Next-trip prefetches (loop ds_loads whose WMMA consumers are all reached across the back edge) are also ordered across tokens. false = a ready lower-priority load may go first. |
 
 A held ds_load is released early only when no WMMA is ready to issue in its place.
 
@@ -171,7 +171,8 @@ Per WMMA window, at most `globalReadPerWmma` (arch default 1) tensor_loads issue
 | Module option | Default | CLI | Meaning |
 |---|---|---|---|
 | `EvenSpreadFillers` | true | – | Each WMMA is owed `ceil(fillers / WMMAs)` SALU/VALU fillers; a window closes once its quota is met. |
-| `PrefetchLeadWmmas` | 25 (KernelWriter sets 4 without HalfPLR; 25 sub-byte A, else 40) | `--prefetch-lead-wmmas=N` | A global prefetch is held until N WMMAs before its tensor_load. Below 8 = single-stage grouping; 0 = off. |
+| `PrefetchLeadWmmas` | 25 (KernelWriter sets 4 without HalfPLR; 25 sub-byte A, else 30) | `--prefetch-lead-wmmas=N` | A global prefetch is held until N WMMAs before its tensor_load. Below 8 = single-stage grouping; 0 = off. |
+| `PrefetchLeadCycles` | 0 (KernelWriter sets it with HalfPLR and GL2 prefetch) | `--prefetch-lead-cycles=N` | > 0: replaces `PrefetchLeadWmmas` in blocks with WMMAs. The lead is `ceil(N / c) - 2` windows, at least 8, with `c` the latency of the block's first WMMA (after its operand-format override). 0 = use `PrefetchLeadWmmas`. In TensileLite, a `StinkyTofuModuleOptions` override that sets `PrefetchLeadWmmas` without `PrefetchLeadCycles` also sets this to 0, so the explicit lead takes effect. |
 | `PrefetchLeadMinStageWmmas` | 64 | `--prefetch-lead-min-stage-wmmas=N` | Blocks whose stages are shorter than N WMMAs run with no prefetch lead of 8 or more. A single-stage lead (below 8) is kept at any stage length. |
 | `WaitAluHoldStrictCount` | 2 (only with `EnableESM2`) | `--wait-alu-hold-strict-count=N` | A filler that would get an `s_wait_alu` of count ≤ N is held until the two windows before the next `s_barrier_wait`. < 0 = off. |
 
