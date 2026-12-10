@@ -25,6 +25,7 @@
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.common.attention_unified_selectors.h"
 #include "rocke/helper_rocke.helpers.transforms.h"
+#include "rocke/instance_gfx950_attention_tiled_2d.h" /* gfx950 lever rules */
 #include "rocke/ir.h"
 
 /* ------------------------------------------------------- arch resolution */
@@ -1543,55 +1544,14 @@ static int attn_lds_bytes_regpv(const rocke_attention_tiled_2d_spec_t* s)
 }
 
 /* The gfx950 spec class's __post_init__ checks that read use_k_single_buffer or
- * tile_size, in Python's order and with Python's text. The spec reaching the
- * resolver already passed __post_init__, so only these can newly fail on a lever
- * candidate. Returns "" when the candidate is valid. */
+ * tile_size, the only ones a lever candidate can newly fail: the spec reaching the
+ * resolver already passed __post_init__. Returns "" when the candidate is valid. */
 static std::string attn_gfx950_lever_rejection(const rocke_attention_tiled_2d_spec_t* s)
 {
-    char msg[512];
-    if(s->use_k_single_buffer)
-    {
-        if(s->use_v_double_buffer)
-            return "use_k_single_buffer requires V single-buffer (it shares the post-PV K "
-                   "re-issue point; V double-buffer uses a different K/V prefetch schedule)";
-        if(s->kv_ring_depth != 2)
-            return "use_k_single_buffer is incompatible with kv_ring_depth!=2 (the ring owns >2 "
-                   "K slots)";
-        if(s->use_grouped_kv2_softmax)
-            return "use_k_single_buffer does not support grouped_kv2 (needs 2 K tiles resident "
-                   "for the dual-tile QK)";
-        if(s->kv_storage_dtype != NULL)
-            return "use_k_single_buffer v1 does not support FP8 KV";
-        if(s->use_early_v_schedule)
-            return "use_k_single_buffer does not support early_v_schedule";
-        if(s->use_staggered_iter_wait)
-            return "use_k_single_buffer does not support staggered_iter_wait";
-        int block_m = s->num_warps * s->block_m_per_warp;
-        int t_eff = attn_spec_tile_size_eff(s);
-        if(block_m > t_eff && !s->use_q_direct_reg)
-        {
-            snprintf(msg,
-                     sizeof(msg),
-                     "use_k_single_buffer requires block_m <= tile_size (Q must fit in the "
-                     "single K slot; got block_m=%d, tile_size=%d). Set use_q_direct_reg to "
-                     "lift this (Q is then gathered to VGPRs, never to the K slot).",
-                     block_m,
-                     t_eff);
-            return msg;
-        }
-        if(const char* kq_pad_msg = rocke_attention_tiled_2d_spec_kq_pad_refusal(s))
-            return kq_pad_msg;
-    }
-    if(s->has_tile_size && (s->tile_size <= 0 || s->tile_size % s->block_size != 0))
-    {
-        snprintf(msg,
-                 sizeof(msg),
-                 "tile_size must be a positive multiple of block_size (got tile_size=%d, "
-                 "block_size=%d)",
-                 s->tile_size,
-                 s->block_size);
-        return msg;
-    }
+    char reason[ROCKE_ERR_MSG_CAP];
+    if(!rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(s, reason, sizeof(reason))
+       || !rocke_gfx950_attention_tiled_2d_validate_tile_size(s, reason, sizeof(reason)))
+        return reason;
     return "";
 }
 

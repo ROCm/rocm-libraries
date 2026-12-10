@@ -374,6 +374,68 @@ bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
     return true;
 }
 
+bool rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(
+    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
+{
+    /* K single-buffer is wired only on the standard V-single-buffer schedule: it
+     * collapses K_lds to one slot and re-issues K[i+1] after the PV-wait barrier. */
+    if(!spec->use_k_single_buffer)
+        return true;
+    if(spec->use_v_double_buffer)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_k_single_buffer requires V single-buffer (it shares the post-PV "
+                        "K re-issue point; V double-buffer uses a different K/V prefetch "
+                        "schedule)");
+    if(spec->kv_ring_depth != 2)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_k_single_buffer is incompatible with kv_ring_depth!=2 (the ring "
+                        "owns >2 K slots)");
+    if(spec->use_grouped_kv2_softmax)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_k_single_buffer does not support grouped_kv2 (needs 2 K tiles "
+                        "resident for the dual-tile QK)");
+    if(spec->kv_storage_dtype != NULL)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "use_k_single_buffer v1 does not support FP8 KV");
+    if(spec->use_early_v_schedule)
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "use_k_single_buffer does not support early_v_schedule");
+    if(spec->use_staggered_iter_wait)
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "use_k_single_buffer does not support staggered_iter_wait");
+    /* Q aliases the lone K slot, so it must fit there, unless use_q_direct_reg
+     * gathers Q to VGPRs instead. */
+    const int block_m = rocke_attention_tiled_2d_spec_block_m(spec);
+    const int tile_size = rocke_attention_tiled_2d_spec_tile_size_eff(spec);
+    if(block_m > tile_size && !spec->use_q_direct_reg)
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "use_k_single_buffer requires block_m <= tile_size (Q must fit in the "
+                        "single K slot; got block_m=%d, tile_size=%d). Set use_q_direct_reg to "
+                        "lift this (Q is then gathered to VGPRs, never to the K slot).",
+                        block_m,
+                        tile_size);
+    if(const char* kq_pad_msg = rocke_attention_tiled_2d_spec_kq_pad_refusal(spec))
+        ROCKE_SPEC_FAIL(reason, reason_cap, "%s", kq_pad_msg);
+    return true;
+}
+
+bool rocke_gfx950_attention_tiled_2d_validate_tile_size(const rocke_attention_tiled_2d_spec_t* spec,
+                                                        char* reason,
+                                                        size_t reason_cap)
+{
+    if(spec->has_tile_size && (spec->tile_size <= 0 || spec->tile_size % spec->block_size != 0))
+        ROCKE_SPEC_FAIL(reason,
+                        reason_cap,
+                        "tile_size must be a positive multiple of block_size (got tile_size=%d, "
+                        "block_size=%d)",
+                        spec->tile_size,
+                        spec->block_size);
+    return true;
+}
+
 /* ===================================================================== *
  *  rocke_g950_build_ctx_init_local -- the prologue (Python 711-1151)
  *
@@ -600,39 +662,20 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
                         "use_softmax_mfma_interleave and use_sched_barrier are mutually "
                         "exclusive (they steer the post-RA scheduler in opposite directions)");
     }
-    /* K single-buffer IS ported in the gfx950 C twin (it shares the
-     * depth-2 V-single `else` schedule). Mirror Python __post_init__ guards so
-     * incompatible combos reject with matching reasons rather than mis-emit. */
-    if(spec->use_k_single_buffer)
+    /* K single-buffer (Python __post_init__, after the ring rules). */
     {
-        if(spec->use_v_double_buffer)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_NOTIMPL,
-                            "use_k_single_buffer requires V single-buffer (it shares the "
-                            "post-PV K re-issue point; V double-buffer uses a different "
-                            "K/V prefetch schedule)");
-        if(spec->kv_ring_depth != 2)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_NOTIMPL,
-                            "use_k_single_buffer is incompatible with kv_ring_depth!=2 "
-                            "(the ring owns >2 K slots)");
-        if(spec->use_grouped_kv2_softmax)
-            rocke_g950_fail(b,
-                            ROCKE_ERR_NOTIMPL,
-                            "use_k_single_buffer does not support grouped_kv2 (needs 2 K "
-                            "tiles resident for the dual-tile QK)");
-        if(spec->use_early_v_schedule)
-            rocke_g950_fail(
-                b, ROCKE_ERR_NOTIMPL, "use_k_single_buffer does not support early_v_schedule");
-        if(spec->use_staggered_iter_wait)
-            rocke_g950_fail(
-                b, ROCKE_ERR_NOTIMPL, "use_k_single_buffer does not support staggered_iter_wait");
-        const char* kq_pad_msg = rocke_attention_tiled_2d_spec_kq_pad_refusal(spec);
-        if(kq_pad_msg)
-            rocke_g950_fail(b, ROCKE_ERR_VALUE, kq_pad_msg);
+        char reason[ROCKE_ERR_MSG_CAP];
+        if(!rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(spec, reason, sizeof(reason)))
+            rocke_g950_fail(b, ROCKE_ERR_VALUE, reason);
     }
     if(spec->use_fp8_mfma_qk && !rocke_g950_streq(spec->kv_storage_dtype, "fp8e4m3"))
         rocke_g950_fail(b, ROCKE_ERR_VALUE, "use_fp8_mfma_qk requires kv_storage_dtype='fp8e4m3'");
+    /* tile_size (the last __post_init__ rule). */
+    {
+        char reason[ROCKE_ERR_MSG_CAP];
+        if(!rocke_gfx950_attention_tiled_2d_validate_tile_size(spec, reason, sizeof(reason)))
+            rocke_g950_fail(b, ROCKE_ERR_VALUE, reason);
+    }
 
     /* gfx950 does NOT pre-resolve a catalog atom or ArchTarget in the prologue
      * (the kv_body calls mfma_32x32x16_for_dtype / mfma_16x16x32_for_dtype

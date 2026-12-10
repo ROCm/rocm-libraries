@@ -173,6 +173,25 @@ bool rocke_gfx950_attention_tiled_2d_supports(
     const rocke_gfx950_attention_tiled_2d_supports_args_t* args, char* reason, size_t reason_cap);
 
 /* ============================================================ *
+ * The spec's use_k_single_buffer and tile_size rules
+ * ============================================================ *
+ *
+ * The ValueErrors UnifiedAttention2DTiledSpec.__post_init__ raises for K
+ * single-buffer (in its order: V double-buffer, ring depth, grouped-KV2, fp8 K/V,
+ * early-V, staggered wait, block_m > tile_size without use_q_direct_reg, the KQ
+ * LDS pad) and for a tile_size that is not a positive multiple of block_size.
+ * The build runs each where Python does; the unified selectors' LDS-budget
+ * resolver runs them on every lever candidate, which Python builds with
+ * dataclasses.replace(). Each returns true when the spec passes, otherwise false
+ * with the Python text in the caller-owned ``reason`` (rocke_spec_set_reason
+ * rules). Pure: emits no IR. */
+bool rocke_gfx950_attention_tiled_2d_validate_k_single_buffer(
+    const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap);
+bool rocke_gfx950_attention_tiled_2d_validate_tile_size(const rocke_attention_tiled_2d_spec_t* spec,
+                                                        char* reason,
+                                                        size_t reason_cap);
+
+/* ============================================================ *
  * build_unified_attention_2d_tiled(spec, arch="gfx950")   (lines 711-3818)
  * ============================================================ *
  *

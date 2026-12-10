@@ -10,8 +10,8 @@ the same reason, instead of crashing.
 * fastKV register-P on gfx942: the body is gfx950-only, so the C++ builder must
   refuse it as Python does rather than emit gfx950 MFMA for gfx942.
 * The tiled-2D spec rules the C++ entries mirror -- the gfx950 32x32 atom
-  geometry, the transposed-softmax VALU opts, grouped-KV2 softmax and the
-  early-V schedule: every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV
+  geometry, the transposed-softmax VALU opts, grouped-KV2 softmax, the
+  early-V schedule, and the gfx950 K single-buffer and tile_size rules: every C++ tiled-2D entry (gfx942, gfx950, gfx950 fastKV
   register-P; lower, serialize and verify) on every arch its builder admits
   refuses them with the Python text rather than build the spec, for every rule
   whose fields the entry's binding passes. The gfx942 entry refuses grouped-KV2
@@ -175,6 +175,71 @@ _FASTKV_GKV2 = {
 }
 
 _FP8_KV = {"kv_storage_dtype": "fp8e4m3"}
+
+# K single-buffer on the 32x32 path, with Q (block_m 32) fitting the one K slot.
+_GFX950_SINGLE_K = {
+    **_PROBLEM_64_8,
+    "tile_size": 32,
+    "block_m_per_warp": 32,
+    "num_warps": 1,
+    "use_mfma_32x32": True,
+    "use_transposed_qk_32x32": True,
+    "use_k_single_buffer": True,
+}
+# The gfx950 K single-buffer rules, in the Python order, and the tile_size rule.
+_GFX950_SINGLE_K_RULES = [
+    _Refusal(
+        rule="single-K with V double-buffer",
+        change={"use_v_double_buffer": True},
+        py_reason=(
+            "use_k_single_buffer requires V single-buffer (it shares the post-PV K "
+            "re-issue point; V double-buffer uses a different K/V prefetch schedule)"
+        ),
+    ),
+    _Refusal(
+        rule="single-K with the depth-3 ring",
+        change={"kv_ring_depth": 3},
+        py_reason=(
+            "use_k_single_buffer is incompatible with kv_ring_depth!=2 "
+            "(the ring owns >2 K slots)"
+        ),
+    ),
+    _Refusal(
+        rule="single-K with grouped-KV2",
+        change={"use_grouped_kv2_softmax": True},
+        py_reason=(
+            "use_k_single_buffer does not support grouped_kv2 (needs 2 K tiles "
+            "resident for the dual-tile QK)"
+        ),
+    ),
+    _Refusal(
+        rule="single-K with fp8 K/V",
+        change=_FP8_KV,
+        py_reason="use_k_single_buffer v1 does not support FP8 KV",
+    ),
+    _Refusal(
+        rule="single-K with early-V",
+        change={"use_early_v_schedule": True},
+        py_reason="use_k_single_buffer does not support early_v_schedule",
+    ),
+    _Refusal(
+        rule="single-K with Q larger than the K slot",
+        change={"num_warps": 2},
+        py_reason=(
+            "use_k_single_buffer requires block_m <= tile_size (Q must fit in the "
+            "single K slot; got block_m=64, tile_size=32). Set use_q_direct_reg to "
+            "lift this (Q is then gathered to VGPRs, never to the K slot)."
+        ),
+    ),
+    _Refusal(
+        rule="tile_size not a multiple of block_size",
+        change={"use_k_single_buffer": False, "block_size": 64, "tile_size": 96},
+        py_reason=(
+            "tile_size must be a positive multiple of block_size "
+            "(got tile_size=96, block_size=64)"
+        ),
+    ),
+]
 
 # The gfx950 32x32x16 atom geometry and the transposed QK it needs.
 _GFX950_32X32_RULES = [
@@ -441,6 +506,14 @@ _ENTRIES = [
         "gfx950_attention_tiled_2d",
         ("gfx950",),
         [*_VALU_RULES, _VALU_GKV2],
+    ),
+    _Entry(
+        "gfx950 tiled 2D, single-K",
+        Gfx950Spec2D,
+        _GFX950_SINGLE_K,
+        "gfx950_attention_tiled_2d",
+        ("gfx950",),
+        _GFX950_SINGLE_K_RULES,
     ),
     _Entry(
         "gfx950 fastKV register-P",
