@@ -1824,14 +1824,23 @@ class Solution(collections.abc.Mapping):
       # One scale GR epoch covers the scale period: the fixed 256-K HostPreSwizzle
       # scale swizzle tile in the dual-period path, else the loop DepthU.
       scalePeriodKForLoad = 256 if dualPeriodMXFP8 else state["DepthU"]
-      if state["ProblemType"]["MXBlockA"]:
-        numBytesMXSA = (scalePeriodKForLoad // state["ProblemType"]["MXBlockA"]) * state["MacroTile0"]
-        if bytesLoaded < numBytesMXSA:
-          reject(state, printRejectionReason, "Unable to load MXSA scales using one load per wave")
-      if state["ProblemType"]["MXBlockB"]:
-        numBytesMXSB = (scalePeriodKForLoad // state["ProblemType"]["MXBlockB"]) * state["MacroTile1"]
-        if bytesLoaded < numBytesMXSB:
-          reject(state, printRejectionReason, "Unable to load MXSB scales using one load per wave")
+      # fp6 scales may take a whole number of loads per thread, each starting on
+      # a 32-row group.
+      fp6Scales = all(state["ProblemType"][f"DataType{t}"].is6bitFloat() for t in "AB")
+      for t, mt in (("A", state["MacroTile0"]), ("B", state["MacroTile1"])):
+        mxBlock = state["ProblemType"][f"MXBlock{t}"]
+        if not mxBlock:
+          continue
+        numBytes = (scalePeriodKForLoad // mxBlock) * mt
+        if numBytes <= bytesLoaded:
+          continue
+        groupBytes = (scalePeriodKForLoad // mxBlock) * 32
+        if not fp6Scales:
+          reject(state, printRejectionReason, f"Unable to load MXS{t} scales using one load per wave")
+        elif numBytes % bytesLoaded or bytesLoaded % groupBytes:
+          reject(state, printRejectionReason,
+                 f"UseSubtileImpl=1 fp6 MXS{t} scales ({numBytes} B) are not a whole number of "
+                 f"{bytesLoaded} B loads of whole 32-row groups")
 
       for tc in ("MXSA", "MXSB"):
         if state["ProblemType"]["MXBlock" + tc[-1]]:

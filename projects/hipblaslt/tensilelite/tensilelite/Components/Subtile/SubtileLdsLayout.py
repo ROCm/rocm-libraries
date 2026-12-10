@@ -132,7 +132,7 @@ def _mxScaleRegionSize(tileInfo, kernel: dict) -> int:
   loads feeding it can stay wide.
   """
   numWaves = kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
-  return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves
+  return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves * max(1, int(tileInfo.numGRTotal))
 
 
 @dataclass
