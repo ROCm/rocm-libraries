@@ -15,6 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, splatFirst
+from .SubtileLdsBuffers import lrSwapCount
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -869,7 +870,8 @@ class TileInfo:
         if self.scalePermNeedsSelector:
           self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
       self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset") for _ in range(numLR)]
-      self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap") for _ in range(numLR)]
+      self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap")
+                                      for _ in range(lrSwapCount(kernel, numLR))]
 
   def allocVgprTileRegisters_legacy(self, writer, kernel):
     """Allocate data tile registers for A/B/D MMA operands.
@@ -1506,7 +1508,7 @@ def mainLoop(writer, kernel):
   tensorParametersB = writer.tPB
 
   pgr = kernel["PrefetchGlobalRead"]
-  assert pgr in (0, 1, 2), "SubtileBasedKernel only supports PGR=0, PGR=1, and PGR=2, got PGR=%d" % pgr
+  assert pgr in (0, 1, 2, 3), "SubtileBasedKernel only supports PGR=0, 1, 2 and 3, got PGR=%d" % pgr
 
   tiA = writer.states.a.tileInfo
   tiB = writer.states.b.tileInfo

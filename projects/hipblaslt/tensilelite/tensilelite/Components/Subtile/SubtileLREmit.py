@@ -32,7 +32,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
-from .SubtileLdsBuffers import advanceReadOffset, initReadSwapMask
+from .SubtileLdsBuffers import advanceReadBuffer, initReadBuffer, lrSwapCount, rotatesLdsBuffers
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -124,7 +124,8 @@ def _allocLROffsetRegs_tlu(tag, tile, ti, writer, kernel):
   strip from a single per-lane address through its immediate offset.
   """
   tile.sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_tlu_sharedVgprLROffset")]
-  tile.sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_tlu_sharedVgprLROffsetSwap")]
+  tile.sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_tlu_sharedVgprLROffsetSwap")
+                                 for _ in range(lrSwapCount(kernel, 1))]
 
 
 @_allocLROffsetRegisters.register(LRTag_1x1)
@@ -147,6 +148,8 @@ def _allocLROffsetRegs_1x2(tag, tile, ti, writer, kernel):
   for i in range(ti.numLRPerSubtile):
     tile.sharedVgprLROffset.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffset"))
     tile.sharedVgprLROffsetSwap.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffsetSwap"))
+  for i in range(lrSwapCount(kernel, ti.numLRPerSubtile) - ti.numLRPerSubtile):
+    tile.sharedVgprLROffsetSwap.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffsetScratch"))
 
 
 @_deallocLROffsetRegisters.register(LRTag_1x1)
@@ -187,16 +190,13 @@ def _emitLRDTLInit_1x2(tag, tile, ti, writer, kernel):
 @_emitLRLDSBufferSwap.register(LRTag_1x2)
 @_emitLRLDSBufferSwap.register(LRTag_TLU1)
 def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
-  """Toggle LR read offsets between double-buffer halves.
+  """Move the LR read offsets on to the next LDS buffer.
 
-  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer.
+  Two buffers XOR each sharedVgprLROffset with its swap mask; three step each one along the rotation.
   """
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(tile.sharedVgprLROffset)):
-    vOff  = tile.sharedVgprLROffset[i]
-    vSwap = tile.sharedVgprLROffsetSwap[i]
-    module.add(advanceReadOffset(kernel, vOff, vSwap))
+  module.add(advanceReadBuffer(kernel, ti.tc, tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap, writer.ldsTotalSize))
   return module
 
 
@@ -997,10 +997,10 @@ def localReadDTLInitCommonSwapVgpr(writer, kernel):
   # so let the pool grow instead of failing to emit the kernel.
   stmp = writer.sgprPool.checkOut(1, tag="_localReadDTLInitCommonSwapVgpr_stmp",
                                   preventOverflow=False)
-  module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
+  if not rotatesLdsBuffers(kernel):
+    module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
   for tile in (atile, btile):
-    for vgprId, vgprSwapId in zip(tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap):
-      initReadSwapMask(kernel, module, vgprSwapId, vgprId, sgpr(stmp))
+    initReadBuffer(kernel, module, tile.tc, tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap, sgpr(stmp))
 
   writer.sgprPool.checkIn(stmp)
   return module

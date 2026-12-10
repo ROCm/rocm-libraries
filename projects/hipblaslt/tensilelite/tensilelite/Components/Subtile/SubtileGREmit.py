@@ -44,7 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup, wavesPerLsuGroup)
-from .SubtileLdsBuffers import advanceWriteBase, initWriteSwapMask
+from .SubtileLdsBuffers import advanceWriteBase, advanceWriteBuffer, initWriteBuffer, initWriteSwapMask
 from .SubtileScaleEmit import emitScaleGRLDSSwap
 from .SubtileTLUSwizzle import (selectTLUSwizzle, selectTLUColScatter, stripStrideBytes,
                                 tluPadBytes, grLoadBlockBytes)
@@ -388,12 +388,12 @@ def _emitDTLInit_TLU0(tag, tile, ti, writer, kernel):
 def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
   """Toggle GR DTL write target between double-buffer halves.
 
-  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer.
+  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer, or rotate it through three.
   """
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(advanceWriteBase(kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}"))
+  module.add(advanceWriteBuffer(kernel, tc, f"Swap{tc}", writer.ldsTotalSize))
   return module
 
 
@@ -1870,7 +1870,7 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
                          ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
   for tc in ("A", "B"):
-    initWriteSwapMask(kernel, module, "Swap%s" % tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
+    initWriteBuffer(kernel, module, tc, "Swap%s" % tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
   writer.vgprPool.checkIn(vgprWaveId)
   writer.vgprPool.checkIn(tmpVgpr)
   return module
@@ -1975,7 +1975,7 @@ def _grDTLInitSwap(writer, module, tc, kernel):
   if tc == 'B' and writer.ldsStartOffsetB:
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
                comment="B: + ldsStartOffset"))
-  initWriteSwapMask(kernel, module, "Swap%s" % tc, base, writer.ldsTotalSize)
+  initWriteBuffer(kernel, module, tc, "Swap%s" % tc, base, writer.ldsTotalSize)
 
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap

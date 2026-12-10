@@ -571,6 +571,7 @@ def test_r6_globalReadLDSBufferSwap_scale_path():
         pass
 
     writer = _W()
+    writer.ldsTotalSize = 0
     writer.states = _ScaleStates()
     writer.states.mxsa.tileInfo = ti_mxsa
     writer.states.mxsb.tileInfo = ti_mxsb

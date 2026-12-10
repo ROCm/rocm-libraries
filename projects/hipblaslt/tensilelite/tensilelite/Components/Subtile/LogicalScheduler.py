@@ -579,7 +579,7 @@ class SchedulerConfig:
         return prefix
 
     def __post_init__(self):
-        assert self.pgr in (0, 1, 2), f"pgr must be 0, 1, or 2, got {self.pgr}"
+        assert self.pgr in (0, 1, 2, 3), f"pgr must be 0, 1, 2 or 3, got {self.pgr}"
         if self.uniformPgrEpoch:
             assert self.pgr == 2, \
                 "uniformPgrEpoch currently requires PrefetchGlobalRead=2"
@@ -651,7 +651,8 @@ class SchedulerConfig:
         if self.plr == -1:
             self.plr = 0 if self.pgr == 0 else 1
         assert self.plr in (0, 1, 2, 3), f"plr must be 0, 1, 2 or 3, got {self.plr}"
-        self.offsetPartition = 1 if self.pgr >= 2 else 0
+        # Each partition-ring wrap is one more macro tile of prefetch, so the offset is the lead in macro tiles.
+        self.offsetPartition = max(self.pgr - 1, 0)
         if self.spanNgllMerge:
             # Block scheduling merges NGLL into NLL, so the tail is four
             # k-iterations deep instead of one. It reaches its second DepthU
@@ -687,6 +688,8 @@ class SchedulerConfig:
                 "prefetchNextPartition requires double-buffered A and B"
         if self.plr >= 2:
             self._assertDeepLookaheadSupported()
+        if self.pgr == 3:
+            self._assertPgr3Supported()
 
     def _assertDeepLookaheadSupported(self):
         """Reject the schedule shapes a lookahead of two or more chunks has not been built for."""
@@ -698,6 +701,23 @@ class SchedulerConfig:
         assert not self.tailOwnTiles, "plr >= 2 is not supported with tailOwnTiles"
         assert not self.dualPeriodScale, "plr >= 2 is not supported with a dual-period scale"
         assert not self._data_tensors_multi_du(self.numUnroll), "plr >= 2 requires a single DepthU"
+
+    def _assertPgr3Supported(self):
+        """Reject the schedule shapes the three-buffer prefetch has not been built for."""
+        assert self.plr >= 1, "pgr 3 requires plr >= 1"
+        assert self.numPartitions == 1, "pgr 3 requires numPartitions=1"
+        assert not self.prefetchNextPartition, "pgr 3 is not supported with prefetchNextPartition"
+        assert not self.doubleBufferTensors, "pgr 3 is not supported with doubleBufferTensors"
+        assert not self.blockSched, "pgr 3 is not supported with block scheduling"
+        assert not self.tailOwnTiles, "pgr 3 is not supported with tailOwnTiles"
+        assert not self.dualPeriodScale, "pgr 3 is not supported with a dual-period scale"
+        assert not self._data_tensors_multi_du(self.numUnroll), "pgr 3 requires a single DepthU"
+        assert self.pgl == 0, "pgr 3 is not supported with PrefetchGL2"
+
+    @property
+    def ldsBuffers(self) -> int:
+        """LDS buffers the loads rotate through: a load issued pgr tiles ahead must not reach the tile being read."""
+        return max(self.pgr, 2)
 
     @property
     def lrLookahead(self) -> int:
@@ -1303,6 +1323,7 @@ class LogicalScheduler:
         # that arm runs, in order, for the exit checks.
         self._fusedExitArms = {}
         self._ngll_emitted: Optional[EmittedSchedule] = None
+        self._ngll_first_emitted: Optional[EmittedSchedule] = None
         self._nll_emitted: Optional[EmittedSchedule] = None
         # The four-deep tail (see build_tail_merged) and the scheduler that
         # produced it; the latter owns the tile maps the emitter needs.
@@ -2469,8 +2490,8 @@ class LogicalScheduler:
             partition_slots = self._partitions[pi]
 
             target_pi = (pi + offsetPartition) % numP
-            wraps = (pi + offsetPartition) >= numP
-            ring_mt_val = offsetMT + (1 if wraps else 0)
+            wraps = (pi + offsetPartition) // numP
+            ring_mt_val = offsetMT + wraps
 
             target_range = part_ranges[target_pi]
 
@@ -2566,16 +2587,16 @@ class LogicalScheduler:
                         upper[key] = flat
         return lower, upper
 
-    @staticmethod
-    def _has_lr_conflict(lr_lower, tensor, mt_val, flat,
+    def _has_lr_conflict(self, lr_lower, tensor, mt_val, flat,
                          gr_t_start, gr_t_end, gr_k_start, gr_k_end):
         """Return True if placing GR(mt_val) at flat slot conflicts.
 
-        GR(MT n+2) writes the same LDS buffer as MT n, so it conflicts if a
-        later LR(MT n) — in flat execution order across all partitions —
-        still reads an overlapping tile/subIterK range from that buffer.
+        GR(MT n+B) writes the same LDS buffer as MT n for B LDS buffers, so it
+        conflicts if a later LR(MT n) — in flat execution order across all
+        partitions — still reads an overlapping tile/subIterK range from that
+        buffer.
         """
-        if mt_val != 2:
+        if mt_val != self.config.ldsBuffers:
             return False
         for lr_flat, lr_ts, lr_te, lr_ks, lr_ke in lr_lower.get(tensor, []):
             if (lr_flat > flat and
@@ -2988,10 +3009,10 @@ class LogicalScheduler:
                         lr.deps.append(Dep(
                             ref=gr, mt_offset=_mt_offset(pi, k, 'LR', gr, consumer=lr)))
 
-            # GR: depends on collision LR (LDS double-buffer)
-            # GR(n+x) collides with LR(n+x-2) — same buffer, period 2.
+            # GR: depends on collision LR (LDS multi-buffer)
+            # GR(n+x) collides with LR(n+x-B) — same buffer, period B LDS buffers.
             for gr in slot.grs:
-                target_data = gr.mtIteration - 2
+                target_data = gr.mtIteration - cfg.ldsBuffers
                 for lr in lr_by_tensor.get(gr.tensor, []):
                     if _range_overlaps(lr.tiles, gr.tiles):
                         mt_off = target_data - lr.mtIteration
@@ -4579,15 +4600,24 @@ class LogicalScheduler:
             em.before = b
         return [em for em in emitted if em.moduleId not in removed_ids]
 
-    def build_ngll(self) -> EmittedSchedule:
-        """NGLL (No Global Load Loop): mainloop without GR(n+2), GR_INC.
+    def build_ngll(self, first: bool = False) -> EmittedSchedule:
+        """NGLL (No Global Load Loop): mainloop without GR(n+pgr), GR_INC.
 
         WaitGR inflight counts are zeroed since the NGLL issues no GRs, except
         a half-disjoint body's first-half opener (_keepsNgllOpenerCount).
+
+        With PGR=3 the loop ends in two such bodies.  The first still has the
+        next macro tile's loads in flight when it reads, so its waits let one
+        macro tile of loads stay outstanding, and it leaves the GR_INC to the
+        second, which is the only one that has to take the SRD and the LDS
+        write to where the tail expects them.  ``first`` selects that first
+        body; ``build_ngll()`` is the one body of PGR=2 and the last of PGR=3.
         """
         assert self._emitted is not None, "call build() first"
+        pgr = self.config.pgr
+        assert pgr == 3 or not first, "only PGR=3 has two NGLL bodies"
 
-        if self.config.pgr in (0, 1):
+        if pgr in (0, 1):
             self._ngll_emitted = [[[]]]
             return self._ngll_emitted
 
@@ -4600,20 +4630,26 @@ class LogicalScheduler:
                 removed = set()
                 for em in new_emitted:
                     src = em.source
-                    if em.opType == 'gr' and src.mtIteration == 2:
+                    if em.opType == 'gr' and src.mtIteration == pgr:
                         removed.add(em.moduleId)
                     elif em.opType in ('gl2_prefetch', 'gl2_prefetch_inc'):
+                        removed.add(em.moduleId)
+                    elif em.opType == 'gr_inc' and first:
                         removed.add(em.moduleId)
                     elif em.opType == 'wait_gr':
                         if keepOpener and getattr(src, 'halfOpener', None) == 0:
                             continue
                         if src.wait_gr_counts is not None:
-                            src.wait_gr_counts = WaitGRCounts()
+                            src.wait_gr_counts = (WaitGRCounts(use_num_gr_total=True) if first
+                                                  else WaitGRCounts())
                             src.wait_gr_counts_by_unroll = None
                 part_ngll.append(self._rewire_before(new_emitted, removed))
             ngll.append(part_ngll)
 
-        self._ngll_emitted = ngll
+        if first:
+            self._ngll_first_emitted = ngll
+        else:
+            self._ngll_emitted = ngll
         return ngll
 
     def _keepsNgllOpenerCount(self) -> bool:
@@ -4696,8 +4732,8 @@ class LogicalScheduler:
                         removed.add(em.moduleId)
                     elif em.opType == 'lr' and src.mtIteration == 1:
                         removed.add(em.moduleId)
-                    elif em.opType == 'gr_inc' and self.config.pgr == 2:
-                        # PGR=2: NGLL already swapped LW via its kept gr_inc,
+                    elif em.opType == 'gr_inc' and self.config.pgr >= 2:
+                        # PGR>=2: NGLL already swapped LW via its kept gr_inc,
                         # so NLL must drop gr_inc to avoid swapping it back.
                         # PGR=1: keep gr_inc — it advances SRD + swaps LW for
                         # tail entry (PRELOOP's single GR did neither).
@@ -5364,8 +5400,11 @@ class LogicalScheduler:
         """
         return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
-    def _make_preloop_mt1_grs(self) -> List[GRPlacement]:
+    def _make_preloop_mt1_grs(self, mt: int = 1) -> List[GRPlacement]:
         """Create MT1 GRs for the PGR=2 preloop, ordered to match the mainloop.
+
+        mt labels the macro tile the batch loads: the PGR=3 preloop issues the
+        same single-partition batch for macro tiles 1 and 2.
 
         Covers partitions 0..offsetPartition-1 in legacy mode.  Uniform PGR
         epoch mode covers every partition for A/B and, being dual-period,
@@ -5384,7 +5423,7 @@ class LogicalScheduler:
         preloop_partitions = (
             range(cfg.numPartitions)
             if cfg.uniformPgrEpoch
-            else range(cfg.offsetPartition)
+            else range(min(cfg.offsetPartition, cfg.numPartitions))
         )
         for uid in range(maxUnroll):
             for pi in preloop_partitions:
@@ -5415,7 +5454,7 @@ class LogicalScheduler:
                         seen.add(key)
                         result.append(GRPlacement(
                             tensor=tensor,
-                            mtIteration=1,
+                            mtIteration=mt,
                             tiles=tr,
                             subIterK_slot=k,
                             partition=pi,
@@ -5843,6 +5882,15 @@ class LogicalScheduler:
           GR(MT 1)    — first partition tiles (× numUnroll if unrolled)
           skip(LE 2, NGLL)
 
+        PGR=3 sequence (one partition, one DepthU), each skip landing on the
+        stage that still has that many macro tiles to consume:
+          GR(MT 0), GRInc, initC, WaitGR, Sync, LR
+          skip(LE 1, NLL)
+          GR(MT 1)
+          skip(LE 2, NGLL)       — the last of the two NGLL stages
+          GRInc, GR(MT 2)
+          skip(LE 3, NGLLFirst)  — the first of them
+
         Returns [1 partition][1 subIterK][EmittedModules] to match emit() shape.
         """
         self._preloopNgllInflight = None
@@ -5906,6 +5954,25 @@ class LogicalScheduler:
                     *self._make_preloop_lrs(lr_tiles),
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
+        elif cfg.pgr == 3:
+            # The GRInc after a batch advances the SRD to the next macro tile
+            # and the LDS write to the next buffer.  The MT1 batch's own
+            # increment sits behind the LE 2 skip, where it would otherwise
+            # run once too often for the NGLL that keeps one itself.
+            emitted = self._to_emitted([
+                *self._make_gr_all_tensors(0, all_tiles),
+                *self._make_depops_all_tensors(GRIncOp),
+                initC_op,
+                WaitGROp(wait_gr_counts=WaitGRCounts()),
+                SyncOp(),
+                *self._make_preloop_lrs(lr_tiles),
+                SkipOp(compare='LE', value=1, target='NLL'),
+                *self._make_preloop_mt1_grs(1),
+                SkipOp(compare='LE', value=2, target='NGLL'),
+                *self._make_depops_all_tensors(GRIncOp),
+                *self._make_preloop_mt1_grs(2),
+                SkipOp(compare='LE', value=3, target='NGLLFirst'),
+            ])
         else:
             # The MT1 batch carries no scale load under a dual period (see
             # _preloop_mt1_drops_scale), so its MT0 increment has nothing left
@@ -6705,6 +6772,25 @@ class LogicalScheduler:
             module.add(advanceWriteBase(
                 kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}",
                 comment=f"PGR=2 tail align: parity-swap LW_base for {tc}"))
+        return module
+
+    def _emitPgr3NgllBodies(self, writer, kernel, ui):
+        """Emit the two NGLL bodies that follow mainloop copy ui at PGR=3.
+
+        The preloop skips to whichever body is the one an entry with that many
+        macro tiles left runs first.  That is the body whose unroll index is 0,
+        because the preloop leaves the pipeline in the state of copy 0.
+        """
+        from rocisa.code import Module, Label
+
+        module = Module(f"NGLL_C{ui}_Pgr3")
+        for name, perUnroll, ahead in (("NGLLFirst", self._ngll_first_per_unroll, 1),
+                                       ("NGLL", self._ngll_per_unroll, 2)):
+            idx = (ui + ahead) % self.unroll_factor
+            if idx == 0:
+                module.add(Label(f"SkipTo{name}", ""))
+            module.addComment0(f"{name}_C{ui}")
+            module.add(self._emitNgllMaybeFused(writer, kernel, f"{name}_C{ui}", perUnroll[idx]))
         return module
 
     def _emitNgllMaybeFused(self, writer, kernel, label, emitted_3d):
@@ -8792,7 +8878,7 @@ class LogicalScheduler:
                                                    stepBack=self.config.pgr >= 1,
                                                    targetLabel=Label("LoopBeginL", ""))
         module.add(Label("SkipMainloop", ""))
-        if hasNGLL:
+        if hasNGLL and self.config.pgr != 3:
             module.add(Label("SkipToNGLL", ""))
             if a2aGemm:
                 module.add(a2aNextSegment)
@@ -8846,9 +8932,12 @@ class LogicalScheduler:
             nll_ft_ui = 0
             nll_ft_3d = self._tail_merged_emitted
         if hasNGLL and not spanNgll:
-            module.addComment0(f"NGLL_C{last}")
-            module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
-                                      self._ngll_per_unroll[(last + 1) % uf]))
+            if pgr == 3:
+                module.add(self._emitPgr3NgllBodies(writer, kernel, last))
+            else:
+                module.addComment0(f"NGLL_C{last}")
+                module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
+                                          self._ngll_per_unroll[(last + 1) % uf]))
         if nll_ft == 0:
             module.add(Label("SkipToNLL", ""))
             if a2aGemm and not hasNGLL:
@@ -8877,7 +8966,9 @@ class LogicalScheduler:
         for ui in range(uf - 1):
             nll_idx = (ui + pgr) % uf
             module.add(exitLabels[ui])
-            if hasNGLL:
+            if hasNGLL and pgr == 3:
+                module.add(self._emitPgr3NgllBodies(writer, kernel, ui))
+            elif hasNGLL:
                 module.addComment0(f"NGLL_C{ui}")
                 module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{ui}",
                                           self._ngll_per_unroll[(ui + 1) % uf]))
@@ -9423,18 +9514,26 @@ class LogicalScheduler:
         # copies from build()).
         self.build_preloop()
         self.build_ngll()
+        if self.config.pgr == 3:
+            self.build_ngll(first=True)
         self.build_nll()
         self.build_tailloop_pgr0()
 
         emitter.populate(self._preloop_emitted, unroll_iter=0)
 
         self._emitted_per_unroll = []
+        self._ngll_first_per_unroll = []
         self._ngll_per_unroll = []
         self._nll_per_unroll = []
         for ui in range(self.unroll_factor):
             em_copy = copy.deepcopy(self._emitted)
             emitter.populate(em_copy, unroll_iter=ui)
             self._emitted_per_unroll.append(em_copy)
+
+            if self.config.pgr == 3:
+                ngll_first_copy = copy.deepcopy(self._ngll_first_emitted)
+                emitter.populate(ngll_first_copy, unroll_iter=ui)
+                self._ngll_first_per_unroll.append(ngll_first_copy)
 
             ngll_copy = copy.deepcopy(self._ngll_emitted)
             emitter.populate(ngll_copy, unroll_iter=ui)
@@ -9481,18 +9580,27 @@ class LogicalScheduler:
         The entry points follow emitMainAndExitLoops: the preloop falls into
         copy 0 of the mainloop and may skip to the NGLL / NLL that follows
         copy uf-1 (index 0 of either); copy ui exits to NGLL ui+1 (pgr 2) and
-        to NLL ui+1, entered from that NGLL or, at pgr 1, from the copy.
+        to NLL ui+1, entered from that NGLL or, at pgr 1, from the copy.  At
+        pgr 3 the copy exits to the first of two NGLL bodies, which leads to
+        the second and that to the NLL; the preloop skips to any of the three.
         """
         uf = self.unroll_factor
         pgr = self.config.pgr
         preloop = self._preloop_emitted
         mains, nglls, nlls = self._emitted_per_unroll, self._ngll_per_unroll, self._nll_per_unroll
         for ui in range(uf):
-            assignCountedLgkmWaits(mains[ui], [mains[(ui - 1) % uf]] + ([preloop] if ui == 0 else []))
-            if pgr >= 2:
-                assignCountedLgkmWaits(nglls[ui], [mains[(ui - 1) % uf]] + ([preloop] if ui == 0 else []))
-            before = nglls if pgr >= 2 else mains
-            assignCountedLgkmWaits(nlls[ui], [before[(ui - 1) % uf]] + ([preloop] if ui == 0 else []))
+            fromPreloop = [preloop] if ui == 0 else []
+            assignCountedLgkmWaits(mains[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+            before = mains
+            if pgr == 3:
+                nglls1 = self._ngll_first_per_unroll
+                assignCountedLgkmWaits(nglls1[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+                assignCountedLgkmWaits(nglls[ui], [nglls1[(ui - 1) % uf]] + fromPreloop)
+                before = nglls
+            elif pgr == 2:
+                assignCountedLgkmWaits(nglls[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+                before = nglls
+            assignCountedLgkmWaits(nlls[ui], [before[(ui - 1) % uf]] + fromPreloop)
 
     # ── Print helpers ───────────────────────────────────────
 

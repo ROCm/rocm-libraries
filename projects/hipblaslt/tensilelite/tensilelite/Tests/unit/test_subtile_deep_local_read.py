@@ -377,7 +377,7 @@ def test_plr_above_three_is_rejected(gp_gfx950, gfx950_iim, assembler, capsys):
 
 def test_a_deep_lookahead_without_prefetch_global_read_is_rejected(gp_gfx950, gfx950_iim, assembler, capsys):
     _assert_rejected(_deep(gfx950_iim, assembler, PrefetchGlobalRead=0), capsys,
-                     "PrefetchLocalRead>=2 requires PrefetchGlobalRead 1 or 2")
+                     "PrefetchLocalRead>=2 requires PrefetchGlobalRead 1, 2 or 3")
 
 
 def test_a_deep_lookahead_with_a_multi_du_split_is_rejected(gp_gfx950, gfx950_iim, assembler, capsys):

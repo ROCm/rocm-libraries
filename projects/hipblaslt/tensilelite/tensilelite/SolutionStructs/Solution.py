@@ -1185,7 +1185,37 @@ def subtileDeepPlrRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
     if multiDU:
         return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires a single DepthU per K iteration (no multi-DU)"
     if state["PrefetchGlobalRead"] == 0:
-        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires PrefetchGlobalRead 1 or 2"
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires PrefetchGlobalRead 1, 2 or 3"
+    return None
+
+
+def subtilePgr3Refusal(state, dualPeriodMXFP8: bool, multiDU: bool):
+    """Why a subtile solution cannot read global data three chunks ahead (PrefetchGlobalRead 3), or None.
+
+    The three-buffer schedule (Subtile/LogicalScheduler, SubtileLdsBuffers) is built for one shape of
+    kernel only: MXFP8 on gfx950, TN, a single DepthU per K iteration and a single partition, with
+    PrefetchLocalRead of at least 1 and without PrefetchAcrossPersistent, TDM loads or PrefetchGL2.
+    The common SGPR swap (useCommonSgprSwap) needs exactly two LDS buffers and cannot be selected here.
+    """
+    pt = state["ProblemType"]
+    if state["ISA"] != (9, 5, 0):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is implemented for gfx950 only"
+    if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].is8bitFloat() and pt["DataTypeB"].is8bitFloat()):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires MXFP8 (block-scaled fp8 A and B)"
+    if not (pt["TransposeA"] and not pt["TransposeB"]):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires a TN layout"
+    if dualPeriodMXFP8:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with the dual-period MXFP8 schedule"
+    if multiDU:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires a single DepthU per K iteration (no multi-DU)"
+    if state["PrefetchLocalRead"] == 0:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires PrefetchLocalRead>=1"
+    if state["PrefetchAcrossPersistent"]:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with PrefetchAcrossPersistent"
+    if state.get("TDMInst", 0):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with TDM loads"
+    if state.get("PrefetchGL2", 0):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with PrefetchGL2"
     return None
 
 
@@ -2407,9 +2437,9 @@ class Solution(collections.abc.Mapping):
           for field in ("LSC", "LSP", "NumLoadsCoalesced", "NumLoadsPerpendicular", "NumTotalPackedLoads"):
             state["%s%s" % (field, tc)] = 0
 
-      if state["PrefetchGlobalRead"] not in [0, 1, 2]:
+      if state["PrefetchGlobalRead"] not in [0, 1, 2, 3]:
         reject(state, printRejectionReason,
-               "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1 or 2, got %d" % state["PrefetchGlobalRead"])
+               "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1, 2 or 3, got %d" % state["PrefetchGlobalRead"])
       if not (state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16):
         reject(state, printRejectionReason, "UseSubtileImpl=1 requires MatrixInst 16x16")
       if state["_ScheduleIterAlg"] == 1 or state["_ScheduleIterAlg"] == 2:
@@ -3255,6 +3285,9 @@ class Solution(collections.abc.Mapping):
                         or (not isgfx950)
                         or (not state["EnableMatrixInstruction"])
                         or (state["PrefetchGlobalRead"] < 1)
+                        # The fused store hooks into the one NGLL and the NLL of PGR2;
+                        # PGR3 ends its loop with two NGLL bodies.
+                        or (state["PrefetchGlobalRead"] > 2)
                         or (not state["BufferStore"])
                         or (not pairedStoreAvailable)
                         or (not streamKAtomicFree)
@@ -6052,6 +6085,11 @@ class Solution(collections.abc.Mapping):
         if refusal:
           reject(state, printRejectionReason, refusal)
           return
+      if state.get("UseSubtileImpl") and state["PrefetchGlobalRead"] == 3:
+        refusal = subtilePgr3Refusal(state, dualPeriodMXFP8, depthUA < depthU or depthUB < depthU)
+        if refusal:
+          reject(state, printRejectionReason, refusal)
+          return
 
       # Subtile only: this is a rule about the subtile tile geometry, and the
       # classic path has its own LocalSplitU K handling. Scoped here rather
@@ -8757,6 +8795,9 @@ class Solution(collections.abc.Mapping):
       # SIA==3 only
       if state["_ScheduleIterAlg"] != 3:
         state["DtlPlusLdsBuf"] = 0
+      # The subtile schedule rotates through exactly PGR buffers, there is no spare one to add.
+      if state["UseSubtileImpl"] and state["PrefetchGlobalRead"] == 3:
+        state["DtlPlusLdsBuf"] = 0
       # restrict feature combinations
       if state["DtlPlusLdsBuf"]:
         # force 1LDSBuffer = 0
@@ -9729,8 +9770,8 @@ class Solution(collections.abc.Mapping):
     # (state["ExpandPointerSwap"] != 1 or state["LoopIters"] != 1 or state["ScheduleGlobalRead"] != 1):
     #   reject(state, printRejectionReason, "ScheduleIterAlg 2 only work with EPS1_SGR1, LoopIter=1")
 
-    # reject for PGR>=3
-    if state["PrefetchGlobalRead"] >= 3:
+    # reject for PGR>=3; the subtile path has its own rules (subtilePgr3Refusal)
+    if state["PrefetchGlobalRead"] >= 3 and not state["UseSubtileImpl"]:
       # DTLA + DTLB only
       if not(state["DirectToLdsA"] and state["DirectToLdsB"]):
         reject(state, printRejectionReason, "PrefetchGlobalRead>=3 Supports only DirectToLdsA and DirectToLdsB")

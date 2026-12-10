@@ -593,6 +593,7 @@ class InstructionEmitter:
                      counts.SA * grMap['SA'] +
                      counts.SB * grMap['SB'])
             label = "per-subIterK"
+        # A count above the 6-bit vmcnt limit is clamped by rocisa to 63, which only makes the wait stronger.
         swait = SWaitCntEx(vlcnt=grCnt, vscnt=-1,
                            adjustVmcnt=source.adjustVmcnt,
                            comment=f"Wait GR ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")
