@@ -99,6 +99,16 @@ function(add_gtest_fwd test_group)
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
                 endif()
             endif()
+            # The head dims with normal forward instances in this build; the tests skip the others.
+            string(REGEX MATCHALL "(^|[;/])fmha_fwd_d[0-9]+_${type}_" built_sources "${sources}")
+            set(built_hdims "")
+            foreach(built_source ${built_sources})
+                string(REGEX REPLACE "^.*fmha_fwd_d([0-9]+)_.*$" "\\1" built_hdim "${built_source}")
+                list(APPEND built_hdims ${built_hdim})
+            endforeach()
+            list(REMOVE_DUPLICATES built_hdims)
+            list(JOIN built_hdims "," built_hdims_arg)
+            target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_BUILT_HDIMS=${built_hdims_arg})
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_QSCALE_SWEEP)
             target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_GPTOSS_SINK)
         endif()
@@ -147,9 +157,17 @@ endfunction()
 
 add_gtest_fwd(${TEST_NAME}_fwd)
 add_gtest_bwd(${TEST_NAME}_bwd)
+# When the ck_tile FMHA example changes, script/dependency-parser/smart_build_ci.sh
+# selects the ninja target `${TEST_NAME}` to build and `${TEST_NAME}` as the ctest
+# regex to run. That regex is unanchored, so it matches every test named
+# `${TEST_NAME}_*`; a matched test the umbrella does not build reports Not Run.
+# Keep the umbrella a superset of what the regex matches.
 add_custom_target(${TEST_NAME} DEPENDS ${TEST_NAME}_fwd ${TEST_NAME}_bwd
     test_ck_tile_fmha_fwd_workgroup_mapping
     test_ck_tile_fmha_qr_tdm_simplified_ratio_mask)
+if(TARGET test_ck_tile_fmha_fwd_splitkv_gfx1100)
+    add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_splitkv_gfx1100)
+endif()
 
 set(FMHA_QR_TDM_TEST_TARGETS)
 if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
@@ -199,6 +217,7 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         test_ck_tile_fmha_qr_tdm_progressive_k_lds
         test_ck_tile_fmha_qr_tdm_causal_mapping
         test_ck_tile_fmha_qr_tdm_row_reduce)
+    add_dependencies(${TEST_NAME} ${FMHA_QR_TDM_TEST_TARGETS})
 endif()
 
 # Scheduled FMHA tests share the existing FMHA gate and umbrella.
@@ -217,6 +236,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             get_test_property(${target} LABELS common_labels)
             set_tests_properties(${target} PROPERTIES
                 LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
+            # The ctest name matches `-R ${TEST_NAME}`; see the note at the umbrella above.
+            add_dependencies(${TEST_NAME} ${target})
             set(FMHA_QR_TDM_SCHED_TEST_TARGETS
                 ${FMHA_QR_TDM_SCHED_TEST_TARGETS} ${target} PARENT_SCOPE)
         endif()
@@ -390,6 +411,12 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         test_qr_tdm_sched_fragments.cpp)
     target_compile_options(test_ck_tile_fmha_qr_tdm_sched_fragments PRIVATE -Wno-float-equal)
 
+    # the split-kv pingpong pipeline's dynamic Q quantization, under the instances' denormal flush
+    add_qr_tdm_sched_gtest(test_ck_tile_fmha_fwd_dynq_quant test_fmha_fwd_dynq_quant.cpp)
+    target_compile_options(test_ck_tile_fmha_fwd_dynq_quant PRIVATE -Wno-float-equal
+        -fgpu-flush-denormals-to-zero)
+    add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_dynq_quant)
+
     foreach(geometry IN ITEMS d128_n128 d192_n64 d192_n128)
         if(geometry MATCHES "d128")
             set(head_dim 128)
@@ -424,12 +451,6 @@ get_test_property(test_ck_tile_fmha_reference LABELS FMHA_REFERENCE_COMMON_LABEL
 set_tests_properties(test_ck_tile_fmha_reference PROPERTIES
     LABELS "${FMHA_REFERENCE_COMMON_LABELS};${TEST_NAME};CK_TILE_FMHA_TESTS")
 list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_reference)
-# script/dependency-parser/smart_build_ci.sh force-builds the ninja target
-# `${TEST_NAME}` and runs `ctest -R ${TEST_NAME}` whenever the ck_tile FMHA
-# example changes. That regex is unanchored, so it also selects this test;
-# without the edge below the binary is never built and ctest reports Not Run.
-# Keep the umbrella a superset of what the regex matches.
-add_dependencies(${TEST_NAME} test_ck_tile_fmha_reference)
 
 # Host test of the simplified attention mask's edge-tile check for partial query tiles.
 add_gtest_executable(test_ck_tile_fmha_mask_edge_tile test_fmha_mask_edge_tile.cpp)
@@ -438,6 +459,13 @@ get_test_property(test_ck_tile_fmha_mask_edge_tile LABELS FMHA_MASK_COMMON_LABEL
 set_tests_properties(test_ck_tile_fmha_mask_edge_tile PROPERTIES
     LABELS "${FMHA_MASK_COMMON_LABELS};${TEST_NAME};CK_TILE_FMHA_TESTS")
 list(APPEND FMHA_QR_TDM_SCHED_TEST_TARGETS test_ck_tile_fmha_mask_edge_tile)
+
+# The split-KV mask range arithmetic is a host test on every FMHA architecture.
+add_gtest_executable(test_ck_tile_fmha_fwd_splitkv_mask test_fmha_fwd_splitkv_mask.cpp)
+add_dependencies(${TEST_NAME} test_ck_tile_fmha_fwd_splitkv_mask)
+get_test_property(test_ck_tile_fmha_fwd_splitkv_mask LABELS FMHA_SPLITKV_MASK_COMMON_LABELS)
+set_tests_properties(test_ck_tile_fmha_fwd_splitkv_mask PROPERTIES
+    LABELS "${FMHA_SPLITKV_MASK_COMMON_LABELS};${TEST_NAME};CK_TILE_FMHA_TESTS")
 
 # Python integration test for the fmha_fwd codegen path.
 #
@@ -492,6 +520,17 @@ add_test(
 )
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
+
+# Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
+# and their dispatch. Pure Python, no GPU required.
+set(FMHA_BWD_RECEIPT4_DET_PY_TEST test_ck_tile_fmha_bwd_receipt4_deterministic)
+add_test(
+    NAME ${FMHA_BWD_RECEIPT4_DET_PY_TEST}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_bwd_receipt4_deterministic.py -v
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+set_tests_properties(${FMHA_BWD_RECEIPT4_DET_PY_TEST}
+    PROPERTIES LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS")
 
 # Umbrella target to build and run all ck_tile fmha tests
 # Usage: ninja ck_tile_fmha_tests

@@ -121,6 +121,20 @@ TEST(alignStridesToModesTest, UtilTest)
     EXPECT_TRUE(hiptensor::alignStridesToModes({'a', 'b'}, {'a', 'b'}, strides).empty());
 }
 
+// Modes that are printable characters show the character and the value; others, such as the
+// small numbers bench configs use, show the value alone.
+TEST(modeNameTest, UtilTest)
+{
+    EXPECT_EQ(hiptensor::modeName('m'), "'m' (109)");
+    EXPECT_EQ(hiptensor::modeName('0'), "'0' (48)");
+    EXPECT_EQ(hiptensor::modeName(0), "0");
+    EXPECT_EQ(hiptensor::modeName(4), "4");
+    EXPECT_EQ(hiptensor::modeName(' '), "32");
+    EXPECT_EQ(hiptensor::modeName(127), "127");
+    EXPECT_EQ(hiptensor::modeName(-1), "-1");
+    EXPECT_EQ(hiptensor::modeName(1000), "1000");
+}
+
 TEST(CheckApiParamsTest, UtilTest)
 {
     using hiptensor::Logger;
@@ -132,7 +146,7 @@ TEST(CheckApiParamsTest, UtilTest)
 
 TEST(hiptensorGetVersionTest, UtilTest)
 {
-    EXPECT_EQ(hiptensorGetVersion(), 2006000);
+    EXPECT_EQ(hiptensorGetVersion(), 2007000);
 }
 
 TEST(logLevelToStringTest, UtilTest)

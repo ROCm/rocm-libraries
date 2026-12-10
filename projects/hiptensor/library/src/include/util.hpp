@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <numeric>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -143,6 +144,19 @@ namespace hiptensor
             expected *= lengths[d];
         }
         return true;
+    }
+
+    // A mode as the log messages show it: a mode that is a printable character with the character
+    // and its value ('m' (109)), any other mode with its value alone (4). Modes are often small
+    // numbers, which print as control characters, or end the message for 0.
+    inline std::string modeName(int32_t mode)
+    {
+        auto value = std::to_string(mode);
+        if(mode > ' ' && mode < 0x7f)
+        {
+            return "'" + std::string(1, static_cast<char>(mode)) + "' (" + value + ")";
+        }
+        return value;
     }
 
     inline std::vector<std::size_t> getTensorLengths(const hiptensorTensorDescriptor_t desc)
