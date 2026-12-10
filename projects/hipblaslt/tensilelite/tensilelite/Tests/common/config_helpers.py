@@ -28,6 +28,7 @@ For artifact compression/extraction utilities (no pytest dependency),
 see artifact_helpers.py.
 """
 
+import math
 import os
 import re
 
@@ -51,6 +52,100 @@ try:
 except AttributeError:
     DEFAULT_YAML_LOADER = yaml.SafeLoader
 
+_CONFIG_WEIGHT_CACHE = {}
+
+
+def estimateConfigWeightFromDoc(doc) -> float:
+    """Estimate relative build/run work for a TensileLite config YAML document.
+
+    Sums ``2.0 + sqrt(fork_product)`` across each ``BenchmarkProblems`` group:
+    the constant reflects fixed per-group overhead (setup, helper compile, link,
+    library write), and ``sqrt`` dampens large fork spaces that prune heavily
+    during derivation.
+    """
+    if not isinstance(doc, dict):
+        return 0.0
+    bps = doc.get("BenchmarkProblems") or []
+    if not isinstance(bps, list):
+        return 0.0
+    weight = 0.0
+    for bp in bps:
+        if not isinstance(bp, list) or len(bp) < 2:
+            continue
+        params = bp[1] if isinstance(bp[1], dict) else {}
+        prod = 1
+        for sec in ("ForkParameters", "BenchmarkForkParameters"):
+            entries = params.get(sec) or []
+            if not isinstance(entries, list):
+                continue
+            for item in entries:
+                if isinstance(item, dict):
+                    for vals in item.values():
+                        if isinstance(vals, list) and len(vals) > 1:
+                            prod *= len(vals)
+        weight += 2.0 + math.sqrt(prod)
+    return weight
+
+
+def estimateConfigWeight(filepath) -> float:
+    """Return cached static work weight for a TensileLite YAML config path."""
+    key = os.path.abspath(str(filepath))
+    cached = _CONFIG_WEIGHT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        with open(key) as f:
+            doc = yaml.load(f, DEFAULT_YAML_LOADER)  # nosec B506
+    except (OSError, yaml.YAMLError):
+        return 0.0
+    weight = estimateConfigWeightFromDoc(doc)
+    _CONFIG_WEIGHT_CACHE[key] = weight
+    return weight
+
+
+def orderItemsForScheduling(items, weightFn, numWorkers: int, dist: str = "load"):
+    """Order collected items Longest-Processing-Time-first for pytest / xdist.
+
+    For ``--dist=worksteal`` with ``numWorkers > 1``, xdist initially cuts the
+    collected list into ``numWorkers`` contiguous slices of sizes
+    ``remaining // (numWorkers - i)`` and steals from the *back* of busy queues.
+    We therefore distribute heaviest items greedily across those exact slice
+    capacities with each slice ordered descending (heaviest at front, lightest
+    at back where work stealing pulls from). For ``--dist=load`` or single-worker
+    runs, plain descending order is returned.
+    """
+    if len(items) <= 1:
+        return list(items)
+    weighted = [
+        (float(weightFn(item)), getattr(item, "nodeid", str(item)), item)
+        for item in items
+    ]
+    weighted.sort(key=lambda entry: (-entry[0], entry[1]))
+    if dist != "worksteal" or numWorkers <= 1:
+        return [entry[2] for entry in weighted]
+
+    numBuckets = min(numWorkers, len(weighted))
+    rem = len(weighted)
+    caps = []
+    for i in range(numBuckets):
+        cap = rem // (numBuckets - i)
+        caps.append(cap)
+        rem -= cap
+
+    buckets = [[] for _ in range(numBuckets)]
+    loads = [0.0] * numBuckets
+    for weight, _, item in weighted:
+        idx = min(
+            (i for i in range(numBuckets) if len(buckets[i]) < caps[i]),
+            key=lambda i: (loads[i], len(buckets[i]), i),
+        )
+        buckets[idx].append(item)
+        loads[idx] += weight
+
+    ordered = []
+    for bucket in buckets:
+        ordered.extend(bucket)
+    return ordered
 
 def get_rocm_version_or_none():
     """Gets the ROCm version from the version file."""
@@ -145,6 +240,8 @@ def configMarks(filepath, rootDir, availableArchs, deviceTags=()):
                 "%s: mapping has GlobalParameters but no BenchmarkProblems"
                 % filepath)
         return None
+
+    _CONFIG_WEIGHT_CACHE[os.path.abspath(filepath)] = estimateConfigWeightFromDoc(doc)
 
     if "TestParameters" in doc:
         if "marks" in doc["TestParameters"]:

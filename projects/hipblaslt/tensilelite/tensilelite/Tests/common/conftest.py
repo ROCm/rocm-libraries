@@ -26,7 +26,12 @@ from pathlib import Path
 
 import pytest
 
-from config_helpers import findAvailableArchs, findConfigs
+from config_helpers import (
+    estimateConfigWeight,
+    findAvailableArchs,
+    findConfigs,
+    orderItemsForScheduling,
+)
 
 _COMMON_DIR = Path(__file__).parent
 
@@ -93,8 +98,49 @@ def pytest_generate_tests(metafunc):
     metafunc.parametrize("config", configs)
 
 
+def _xdist_worker_count(config: pytest.Config) -> int:
+    """Return deterministic xdist worker count across controller and workers."""
+    workerinput = getattr(config, "workerinput", None)
+    if isinstance(workerinput, dict) and "workercount" in workerinput:
+        return max(1, int(workerinput["workercount"]))
+    n = config.getoption("numprocesses", default=None)
+    return n if isinstance(n, int) and n > 1 else 1
+
+
+def _extract_dist_from_argv(argv) -> str:
+    for i, arg in enumerate(argv):
+        if arg.startswith("--dist="):
+            return arg.split("=", 1)[1]
+        if arg == "--dist" and i + 1 < len(argv):
+            return argv[i + 1]
+    return ""
+
+
+def _xdist_dist_mode(config: pytest.Config) -> str:
+    """Return active xdist --dist mode on both controller and workers.
+
+    xdist's remote.setup_config() overwrites config.option.dist with 'no' on
+    workers, so inspect workerinput['mainargv'] and invocation_params.args.
+    """
+    dist = config.getoption("dist", default="no") or "no"
+    if dist != "no":
+        return dist
+    workerinput = getattr(config, "workerinput", None)
+    if isinstance(workerinput, dict):
+        found = _extract_dist_from_argv(workerinput.get("mainargv") or ())
+        if found:
+            return found
+    inv = getattr(config, "invocation_params", None)
+    if inv is not None:
+        found = _extract_dist_from_argv(getattr(inv, "args", ()) or ())
+        if found:
+            return found
+    return dist
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
-    """Deselect the YAML configs that opt out of every target architecture.
+    """Deselect arch opt-outs and order common YAML tests for xdist load balance.
 
     A config opts out of an architecture with a ``skip-<arch>`` mark in its TestParameters, and
     configMarks then also marks it ``skip``. Such a test would only report a skip, but it would still
@@ -102,15 +148,43 @@ def pytest_collection_modifyitems(config, items):
     tests, which inflates the chunks the default ``load`` scheduler hands out. Deselecting them
     keeps only the configs that run. This reads the marks configMarks already attached; it opens no
     files.
+
+    Runs ``trylast=True`` so ``-m`` and ``-k`` deselection happen first and the
+    ``--dist=worksteal`` slice boundaries match the final scheduled item count.
     """
     archs = config.stash.get(_ARCHS_KEY, None)
-    if not archs:
+    if archs:
+        optOut = {f"skip-{arch}" for arch in archs}
+        keep, drop = [], []
+        for item in items:
+            names = {m.name for m in item.iter_markers()} if item.path.is_relative_to(_COMMON_DIR) else ()
+            (drop if "skip" in names and optOut.issubset(names) else keep).append(item)
+        if drop:
+            config.hook.pytest_deselected(items=drop)
+            items[:] = keep
+
+    common_positions = []
+    common_items = []
+    for idx, item in enumerate(items):
+        callspec = getattr(item, "callspec", None)
+        if (
+            item.path.is_relative_to(_COMMON_DIR)
+            and callspec is not None
+            and "config" in callspec.params
+        ):
+            common_positions.append(idx)
+            common_items.append(item)
+
+    if len(common_items) <= 1:
         return
-    optOut = {f"skip-{arch}" for arch in archs}
-    keep, drop = [], []
-    for item in items:
-        names = {m.name for m in item.iter_markers()} if item.path.is_relative_to(_COMMON_DIR) else ()
-        (drop if "skip" in names and optOut.issubset(names) else keep).append(item)
-    if drop:
-        config.hook.pytest_deselected(items=drop)
-        items[:] = keep
+
+    dist = _xdist_dist_mode(config)
+    num_workers = _xdist_worker_count(config)
+    reordered = orderItemsForScheduling(
+        common_items,
+        lambda item: estimateConfigWeight(item.callspec.params["config"]),
+        numWorkers=num_workers,
+        dist=dist,
+    )
+    for pos, item in zip(common_positions, reordered):
+        items[pos] = item
