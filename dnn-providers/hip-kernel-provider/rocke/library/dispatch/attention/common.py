@@ -222,11 +222,14 @@ class AttentionRequest(OperatorRequest):
     # added to the scaled scores; ``attn_bias_dtype`` is exactly one of
     # ``ATTN_BIAS_DTYPES`` ("f32" or "q", the Q dtype) on the RDNA WMMA
     # candidates. A candidate must declare the "attn_bias" feature. The gfx950
-    # unified 2D/3D path also serves this: it takes an f32 bias only (q_dtype
-    # bias is refused there), needs a pinned tuning spec that declares
-    # attn_bias plus ``tensors["attn_bias"]`` to bind (every gfx950 geometry
-    # except the non-transposed wide32 path declares it; see
-    # gfx950_unified.py's _variant_features).
+    # unified 2D/3D path also serves this, with an f32 bias only (q_dtype bias
+    # is refused there). Unpinned, the generic unified 2D/3D candidates select
+    # the path and the runner (``run_unified_attention_torch``) builds the
+    # kernel from the problem and takes the bias as ``additive_bias`` plus its
+    # strides, as the SDPA binding does; those candidates have no binding. A
+    # pinned tuning spec declaring attn_bias binds it from
+    # ``tensors["attn_bias"]`` (every gfx950 geometry except the non-transposed
+    # wide32 path declares it; see gfx950_unified.py's _variant_features).
     use_attn_bias: bool = False
     attn_bias_dtype: str = "f32"
     kv_layout: str = "paged"  # "paged" | "strided" (non-paged decode)
