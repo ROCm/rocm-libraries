@@ -89,8 +89,8 @@ def check_rocisa_tree(tensilelite_pkg_dir, rocisa_origin, build_info_text, mode)
         f"  rocisa:      {rocisa_origin} (built from tree {built_from})\n"
         f"  Fix: cd {project} && python -m invoke rocisa   "
         f"(or use {project}'s own virtual environment)\n"
-        "  In a hipBLASLt/hipSPARSELt CMake build, instead remove the other rocisa "
-        "from the build's Python\n"
+        "  In a hipBLASLt/CMake build: remove that rocisa from the build's Python "
+        "(pip uninstall rocisa), so the build uses the rocisa it just built.\n"
         f"  To continue anyway: {ENV_VAR}=warn (or off)"
     )
     report(message, mode)
@@ -128,7 +128,6 @@ class RocisaTreeFinder:
 
     def __init__(self, tensilelite_pkg_dir):
         self._pkg_dir = tensilelite_pkg_dir
-        self._busy = False
 
     def _locate_rocisa(self):
         for finder in list(sys.meta_path):
@@ -143,13 +142,11 @@ class RocisaTreeFinder:
         return None
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != "rocisa" or self._busy:
+        if fullname != "rocisa":
             return None
-        self._busy = True  # another finder may look rocisa up itself
-        try:
-            spec = self._locate_rocisa()
-        finally:
-            self._busy = False
+        # No re-entry guard: _locate_rocisa calls the finders directly. A finder that
+        # looks rocisa up again through importlib re-enters once; the check then runs twice.
+        spec = self._locate_rocisa()
         mode = binding_check_mode(os.environ.get(ENV_VAR))
         if spec is not None and mode != "off":
             # Raises in error mode; the finder then stays so a retry raises too.

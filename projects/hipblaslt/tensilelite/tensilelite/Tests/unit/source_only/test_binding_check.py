@@ -60,6 +60,12 @@ def _clean_env(**extra):
     return env
 
 
+def _prepend(var, path):
+    # Keep what the caller set (tox: ROCm libs on LD_LIBRARY_PATH, the coverage
+    # sitecustomize on PYTHONPATH); only put our entry first.
+    return os.pathsep.join(p for p in (str(path), os.environ.get(var)) if p)
+
+
 @pytest.fixture(autouse=True)
 def _fresh_warned():
     tl_check._warned.clear()
@@ -107,7 +113,8 @@ class TestRocisaTree:
         assert f"tree {project}" in text and f"built from tree {other}" in text
         assert f"cd {project} && python -m invoke rocisa" in text
         assert "TENSILELITE_BINDING_CHECK=warn" in text
-        assert "In a hipBLASLt/hipSPARSELt CMake build, instead remove the other rocisa" in text
+        assert "In a hipBLASLt/CMake build: remove that rocisa from the build's Python " \
+            "(pip uninstall rocisa)" in text
 
     def test_recorded_tree_gone_uses_layout(self, tmp_path):
         project = _fake_repo(tmp_path / "a")
@@ -247,37 +254,42 @@ class TestFinder:
         assert finder.find_spec("yaml") is None
         assert server.calls == 0 and finder in sys.meta_path
 
-    def test_recursive_lookup_guarded(self, tmp_path, monkeypatch):
-        finder, server = self._setup(tmp_path, monkeypatch, lambda t, p: p)
-
-        class Recurse:
-            # Looks rocisa up again, as an editable-install finder may; stops only
-            # its own re-entry.
+    @staticmethod
+    def _reentering_finder():
+        class Reenter:
+            # Looks rocisa up again through importlib, as a redirecting finder might;
+            # it must stop its own re-entry, or it recurses forever by itself.
             active = False
+            calls = 0
 
             def find_spec(self, fullname, path=None, target=None):
                 if fullname != "rocisa" or self.active:
                     return None
                 self.active = True
+                self.calls += 1
                 try:
-                    return importlib.util.find_spec("rocisa")  # reaches finder again
+                    return importlib.util.find_spec("rocisa")  # reaches our finder again
                 finally:
                     self.active = False
 
-        lookups = []
-        locate = finder._locate_rocisa
+        return Reenter()
 
-        def counted_locate():
-            lookups.append(1)
-            if len(lookups) > 1:
-                raise AssertionError("finder re-entered its rocisa lookup")
-            return locate()
-
-        monkeypatch.setattr(finder, "_locate_rocisa", counted_locate)
-        monkeypatch.setattr(sys, "meta_path", [finder, Recurse(), server])
+    def test_reentering_finder_gets_checked_spec(self, tmp_path, monkeypatch):
+        finder, server = self._setup(tmp_path, monkeypatch, lambda t, p: p)
+        reenter = self._reentering_finder()
+        monkeypatch.setattr(sys, "meta_path", [finder, reenter, server])
         monkeypatch.delitem(sys.modules, "rocisa", raising=False)
-        assert finder.find_spec("rocisa") is not None
-        assert finder not in sys.meta_path and len(lookups) == 1
+        spec = finder.find_spec("rocisa")
+        assert spec.origin == str(tmp_path / "site" / "rocisa" / "__init__.py")
+        assert sys.meta_path == [reenter, server] and reenter.calls == 1
+
+    def test_reentering_finder_mismatch_raises(self, tmp_path, monkeypatch):
+        finder, server = self._setup(tmp_path, monkeypatch, lambda t, p: _fake_repo(t / "b"))
+        monkeypatch.setattr(sys, "meta_path", [finder, self._reentering_finder(), server])
+        monkeypatch.delitem(sys.modules, "rocisa", raising=False)
+        with pytest.raises(ImportError, match="different source trees"):
+            finder.find_spec("rocisa")
+        assert finder in sys.meta_path
 
 
 class TestStinkyTofuLocation:
@@ -413,7 +425,8 @@ _TENSILELITE_HOOK_SCRIPT = textwrap.dedent("""
     if mode == "rocisa-first":
         import rocisa
         import tensilelite  # checks the rocisa already in sys.modules
-        raise AssertionError("tensilelite imported over a mismatched rocisa")
+        print("imported", rocisa.MARK)
+        sys.exit(0)
     import tensilelite
     assert tensilelite.__file__.startswith(project), tensilelite.__file__
     assert "rocisa" not in sys.modules
@@ -438,7 +451,7 @@ class TestTensileLiteHook:
         return subprocess.run(
             [sys.executable, "-c", _TENSILELITE_HOOK_SCRIPT, str(fake_dir),
              os.path.realpath(_PROJECT_ROOT), mode],
-            env=_clean_env(PYTHONPATH=str(_PROJECT_ROOT)),
+            env=_clean_env(PYTHONPATH=_prepend("PYTHONPATH", _PROJECT_ROOT)),
             cwd=tmp_path, capture_output=True, text=True, timeout=120,
         )
 
@@ -457,6 +470,13 @@ class TestTensileLiteHook:
         assert result.returncode != 0, result.stdout + result.stderr
         assert "ImportError: TensileLite and rocisa come from different source trees" \
             in result.stderr
+        assert "imported fake" not in result.stdout
+
+    def test_rocisa_imported_first_same_tree_ok(self, tmp_path):
+        fake = _fake_rocisa(tmp_path / "site", _build_info(os.path.realpath(_PROJECT_ROOT)))
+        result = self._run(tmp_path, fake, mode="rocisa-first")
+        assert result.returncode == 0, result.stderr
+        assert "imported fake" in result.stdout
 
     def test_same_tree_rocisa_imports(self, tmp_path):
         fake = _fake_rocisa(tmp_path / "site", _build_info(os.path.realpath(_PROJECT_ROOT)))
@@ -509,10 +529,10 @@ class TestRocisaHook:
         return pkg, foreign_dir
 
     def _run(self, pkg, foreign_dir, **extra):
-        # PYTHONPATH pins the same rocisa; LD_LIBRARY_PATH beats _rocisa's RUNPATH.
-        ld_path = os.pathsep.join(
-            p for p in (str(foreign_dir), os.environ.get("LD_LIBRARY_PATH")) if p)
-        env = _clean_env(PYTHONPATH=str(pkg.parent), LD_LIBRARY_PATH=ld_path, **extra)
+        # PYTHONPATH puts the same rocisa first. The loader searches LD_LIBRARY_PATH
+        # before _rocisa's RUNPATH ($ORIGIN), so foreign_dir's libstinkytofu wins.
+        env = _clean_env(PYTHONPATH=_prepend("PYTHONPATH", pkg.parent),
+                         LD_LIBRARY_PATH=_prepend("LD_LIBRARY_PATH", foreign_dir), **extra)
         return subprocess.run([sys.executable, "-c", "import rocisa"], env=env,
                               cwd=foreign_dir, capture_output=True, text=True, timeout=300)
 
@@ -527,8 +547,12 @@ class TestRocisaHook:
         assert "WARNING: rocisa loaded a libstinkytofu" in result.stderr
 
     def test_load_failure_gets_hint(self, foreign):
+        # The loader rejects an empty file with ".../libstinkytofu.so.0: file too short",
+        # which names libstinkytofu, so the hint is appended.
         pkg, foreign_dir = foreign
-        (foreign_dir / "libstinkytofu.so.0").write_bytes(b"")  # loader cannot use it
+        (foreign_dir / "libstinkytofu.so.0").write_bytes(b"")
         result = self._run(pkg, foreign_dir)
         assert result.returncode != 0, result.stderr
+        assert "libstinkytofu.so.0: file too short" in result.stderr
         assert "Likely cause: a libstinkytofu from another build was loaded" in result.stderr
+        assert f"LD_LIBRARY_PATH: {foreign_dir}" in result.stderr
