@@ -1817,6 +1817,25 @@ namespace hipblaslt_ext
         return exception_to_hipblas_status();
     }
 
+    hipblasStatus_t getAlgosFromUid(hipblasLtHandle_t                              handle,
+                                    const std::vector<uint64_t>&                   algoUid,
+                                    std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults)
+    try
+    {
+        rocblaslt::Debug::Instance().markerStart("hipblasLtGetAlgosFromUidCpp");
+        auto results
+            = reinterpret_cast<std::vector<rocblaslt_matmul_heuristic_result>*>(&heuristicResults);
+        results->clear();
+        auto status = RocBlasLtStatusToHIPStatus(
+            rocblaslt_matmul_get_algos_from_uid_cpp((rocblaslt_handle)handle, algoUid, *results));
+        rocblaslt::Debug::Instance().markerStop();
+        return status;
+    }
+    catch(...)
+    {
+        return exception_to_hipblas_status();
+    }
+
     hipblasStatus_t copyMatmul(hipblasLtMatmulDesc_t src, hipblasLtMatmulDesc_t dst)
     {
         rocblaslt::Debug::Instance().markerStart("hipblasLtCopyMatmulCpp");

@@ -3831,6 +3831,31 @@ rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     return rocblaslt_status_success;
 }
 
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults)
+{
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    try
+    {
+        size_t           maxWorkspaceSize = std::numeric_limits<size_t>::max();
+        rocblaslt_status status
+            = getSolutionsFromUid(handle, solutionUid, heuristicResults, maxWorkspaceSize);
+
+        log_api(__func__, "returnAlgoCount", heuristicResults.size());
+        return status;
+    }
+    catch(const rocblaslt_status& status)
+    {
+        return status;
+    }
+}
+
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,
                                                  rocblaslt::RocGemmType        gemmType,
                                                  std::shared_ptr<void>         gemmData,
