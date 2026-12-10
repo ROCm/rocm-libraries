@@ -66,6 +66,7 @@ TEST(TensorCore, TensorBasicsAndBroadcasting) {
                 broadcastShapes(Shape{}, Shape{2, 3}) == Shape{2, 3},
             "Tensor broadcasting mishandled a scalar shape.");
     require(broadcastShapes(Shape{0, 3}, Shape{1, 3}) == Shape{0, 3} &&
+                broadcastShapes(Shape{0, 1}, Shape{0, 3}) == Shape{0, 3} &&
                 broadcastShapes(Shape{}, Shape{0}) == Shape{0},
             "Tensor broadcasting mishandled a zero extent.");
     requireError([&] { (void)broadcastShapes(Shape{2}, Shape{3}); },

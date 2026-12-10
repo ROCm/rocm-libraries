@@ -309,10 +309,11 @@ class Shape {
 
 // Returns the NumPy-style broadcast shape of two inputs. Dimensions are
 // aligned from the end and must be equal or have extent one. A zero extent
-// broadcasts with one to zero, but not with any other extent. For example:
+// pairs with either zero or one, and the result is zero. For example:
 //
 //   (2, 1, 3) and (1, 4, 1) give (2, 4, 3)
 //   (5, 3)    and (3)       give (5, 3)
+//   (0, 1)    and (0, 3)    give (0, 3)
 //   ()        and (2, 0)    give (2, 0)
 //   (2)       and (3)       throw
 //
