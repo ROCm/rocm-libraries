@@ -676,6 +676,21 @@ def test_search_mode_rejects_compile_only_before_any_work(
     assert "--compile-only" in capsys.readouterr().err
 
 
+def test_pairs_replay_rejects_csv_pointing_to_winners(tmp_path, monkeypatch, capsys):
+    winners = tmp_path / "winners.json"
+    original = json.dumps({K1: [A]})
+    winners.write_text(original)
+    csv = tmp_path / "recheck.csv"
+    csv.symlink_to(winners)
+    monkeypatch.setattr(mxd, "_get_arch", lambda: pytest.fail("started device detection"))
+
+    with pytest.raises(SystemExit) as exc:
+        _main(monkeypatch, ["--pairs", str(winners), "--csv", str(csv)])
+    assert exc.value.code == 2
+    assert "--pairs and --csv" in capsys.readouterr().err
+    assert winners.read_text() == original
+
+
 def test_pairs_run_builds_and_measures_only_the_listed_pairs(tmp_path, monkeypatch):
     sweep, problems = _sweep(tmp_path)
     configs = mx.expand_mx_sweep(sweep, "gfx1250", dtype="fp4")

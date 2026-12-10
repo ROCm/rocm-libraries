@@ -334,6 +334,8 @@ def main():
         "given); must not hold an earlier run",
     )
     args = parser.parse_args()
+    if args.pairs and Path(args.pairs).resolve() == Path(args.csv).resolve():
+        parser.error("--pairs and --csv must point to different files")
 
     search_settings = None
     if args.search_config is not None or args.search_output_dir is not None:
