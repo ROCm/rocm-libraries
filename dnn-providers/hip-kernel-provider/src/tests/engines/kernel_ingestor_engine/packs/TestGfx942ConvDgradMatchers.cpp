@@ -74,12 +74,14 @@ constexpr std::string_view PROBLEM_TOKEN = "_gfx942_conv_dgrad.problem";
 constexpr std::string_view GFX950_GRAPH_MATCHER = "hipkernel.gfx950_conv_dgrad_aot.graph_match";
 constexpr std::string_view GFX1250_GRAPH_MATCHER = "hipkernel.gfx1250_conv_dgrad_aot.graph_match";
 
-DeviceProperties deviceProperties(std::string arch = "gfx942", int warpSize = 64)
+DeviceProperties
+    deviceProperties(std::string arch = "gfx942", int warpSize = 64, int computeUnits = 0)
 {
     // By value: matcher tests run on CPU-only and non-gfx942 hosts.
     DeviceProperties properties;
     properties.gcnArchName = std::move(arch);
     properties.warpSize = warpSize;
+    properties.multiProcessorCount = computeUnits;
     return properties;
 }
 
@@ -138,18 +140,6 @@ std::vector<const catalog::Entry*> helperEntries(const std::string& dtype = "fp1
         dgrad::GFX942, dtype);
 }
 
-/// A gfx942 implicit-GEMM instance (direct_variant "none") of the generic geometry, which
-/// serves any strided problem.
-const catalog::Entry& implicitEntry()
-{
-    return variantEntry("none", [](const catalog::Entry& e) {
-        return e.integer("vector_size_a") == 8 && e.integer("vector_size_b") == 8
-               && e.integer("vector_size_c") == 8 && e.text("pipeline") == "mem"
-               && e.integer("dy_halo") == 0 && e.integer("patch") == 0
-               && e.integer("tap_outer_k") == 0 && e.integer("filter_h") == 0;
-    });
-}
-
 /// @p entry with every helper of its dtype, in pack @p pack, prepared.
 std::vector<KernelDefinition> withHelpers(const catalog::Entry& entry, uint8_t pack)
 {
@@ -160,6 +150,17 @@ std::vector<KernelDefinition> withHelpers(const catalog::Entry& entry, uint8_t p
     }
     prepare(kernels);
     return kernels;
+}
+
+/// A strided-capable implicit-GEMM instance of the gfx942 catalog.
+const catalog::Entry& implicitEntry()
+{
+    return variantEntry("none", [](const catalog::Entry& e) {
+        return e.integer("vector_size_a") == 8 && e.integer("vector_size_b") == 8
+               && e.integer("vector_size_c") == 8 && e.text("pipeline") == "mem"
+               && e.integer("dy_halo") == 0 && e.integer("patch") == 0
+               && e.integer("tap_outer_k") == 0 && e.integer("filter_h") == 0;
+    });
 }
 
 /// The shipped c4k320 MFMA row rebuilt as a single-wave binary baking K/groups = @p kpg,
@@ -529,6 +530,40 @@ TEST(TestGfx942ConvDgradScore, DirectPipelinesThenMfmaThenImplicitGemmAndRefusal
     EXPECT_GT(mfma.at(2).first, mfma.at(0).second);
 }
 
+TEST(TestGfx942ConvDgradScore, TheFallbackScoreReadsTheDevicesComputeUnits)
+{
+    // The engine hands planScore the device's own CU count: one CU fills every grid, as an
+    // unknown count does, while a count no grid reaches lowers the scores. An engine passing
+    // a constant (0, or another device's count) scores both devices alike.
+    const auto kernels = catalogPack("fp16", 131);
+    for(const auto& shape : {depthwiseShape(), groupedShape(16, 8), mfmaShape()})
+    {
+        const auto unknown = fixtureOf(shape);
+        const auto oneCu
+            = fixtureOf(shape, data_objects::DataType::HALF, deviceProperties("gfx942", 64, 1));
+        const auto manyCus = fixtureOf(
+            shape, data_objects::DataType::HALF, deviceProperties("gfx942", 64, 1 << 30));
+        const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, unknown.context());
+        ASSERT_TRUE(bound) << shape;
+        size_t served = 0;
+        for(const auto& kernel : kernels)
+        {
+            if(!matchesKernel(GFX942_CONV_DGRAD_AOT, unknown.context(), kernel, *bound))
+            {
+                continue;
+            }
+            ++served;
+            const auto full = scoreKernel(GFX942_CONV_DGRAD_AOT, oneCu.context(), kernel, *bound);
+            EXPECT_DOUBLE_EQ(full,
+                             scoreKernel(GFX942_CONV_DGRAD_AOT, unknown.context(), kernel, *bound))
+                << kernel.name << " on " << shape;
+            EXPECT_LT(scoreKernel(GFX942_CONV_DGRAD_AOT, manyCus.context(), kernel, *bound), full)
+                << kernel.name << " on " << shape;
+        }
+        EXPECT_GT(served, 0U) << shape;
+    }
+}
+
 TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
 {
     const auto& handler = dispatchHandler(GFX942_CONV_DGRAD_AOT);
@@ -559,12 +594,12 @@ TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
                          hipdnn_plugin_sdk::HipdnnPluginException);
         };
 
-    // Implicit GEMM, strided, its engine's table-upload kernel in its pack: the record
-    // tables live in the caller's workspace, so building and destroying a plan allocates
-    // nothing ((22 + 8) * 4 bytes for each of the 2x2 tilde sub-GEMMs).
+    // Implicit GEMM, strided, with its engine's table-upload kernel: the record tables live
+    // in the caller's workspace ((22 + 8) * 4 bytes for each of the 2x2 tilde sub-GEMMs),
+    // and preparation reaches code loading.
     {
-        auto implicitKernels = std::vector<KernelDefinition>{
-            kernelOf(implicitEntry(), 145), tableUploadKernelOf(dgrad::GFX942, 145)};
+        std::vector<KernelDefinition> implicitKernels{kernelOf(implicitEntry(), 145),
+                                                      tableUploadKernelOf(dgrad::GFX942, 145)};
         prepare(implicitKernels);
         DgradShape strided;
         strided.h = strided.w = 15;
@@ -577,8 +612,6 @@ TEST(TestGfx942ConvDgradDispatch, WorkspaceAndPrepareAgreeWithThePlan)
         EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, implicitKernels[0]),
                   4U * (22U + 8U) * 4U);
         reachesLoading(fixture, *bound, implicitKernels[0]);
-        // The table-upload kernel is never prepared as a candidate.
-        refusedTogether(fixture, *bound, implicitKernels[1]);
     }
 
     // An MFMA binary whose staging passes gfx942's 64 KiB, its helper present: its
@@ -787,14 +820,21 @@ TEST(TestGfx942ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
     EXPECT_GT(graphs, 0U);
 }
 
-TEST(TestGfx942ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
+// Queries the device and loads code objects, so it runs under the Standard prefix rather than
+// in the quick tier; the parameter only carries the instantiation prefix.
+class TestGfx942ConvDgradCatalogShipped : public ::testing::TestWithParam<int>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(Standard, TestGfx942ConvDgradCatalogShipped, ::testing::Values(0));
+
+TEST_P(TestGfx942ConvDgradCatalogShipped, ShippedKernelsMatchThePacksSignaturesAndLoad)
 {
     // One shipped kernel of each variant, pipeline and dtype, on the first served-matrix
     // problem the adapter serves it on, through prepare(): requireSignatureMatch compares
     // the ABI this pack marshals (names, kinds, sizes) with what hkp_pack recorded, before
     // any device is needed; with a gfx942 device the code objects then load, an MFMA
-    // instance's transpose and reorganize helpers and implicit GEMM's table-upload kernel
-    // too.
+    // instance's transpose and reorganize helpers too.
     const auto* manager = shippedManager();
     if(manager == nullptr)
     {

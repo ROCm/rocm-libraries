@@ -462,6 +462,116 @@ static rocke_kernel_def_t*
 }
 
 /* ===================================================================== *
+ *  _build_transpose_weights_dgrad_tiled (WIP)
+ *
+ *  build_direct_transpose_weights_dgrad (runtime channels) by 64 x 64 (k, c)
+ *  tiles of one (group, r', s'): 16-byte loads of W rows into LDS, then each
+ *  thread gathers 8 k of one c and stores them as one 16-byte W_T granule.
+ *  Grid: (groups * KH * KW, ceil(kpg / 64), ceil(cpg / 64)); block 256.
+ * ===================================================================== */
+static rocke_kernel_def_t*
+    dconv_build_transpose_tiled(rocke_ir_builder_t* b,
+                                const rocke_direct_transpose_weights_dgrad_spec_t* spec)
+{
+    const rocke_direct_conv_problem_t* p = &spec->problem;
+    const bool is_bf16 = rocke_direct_conv_problem_is_bf16(p);
+    const rocke_type_t* io_type = rocke_dconv_io_type(b, p->dtype);
+    dconv_xform_params_t prm;
+    if(io_type == NULL)
+        return NULL;
+    if(rocke_dconv_is_f32_storage(p->dtype))
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "tiled weight transpose: fp16 / bf16 only");
+        return NULL;
+    }
+    const int eb = rocke_dconv_elem_bytes(p->dtype);
+    const int RS = p->KH * p->KW;
+    const int ROW = 72; /* LDS row: 64 c + 8 pad */
+    const int n = 16 / eb;
+
+    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", 256);
+    dconv_xform_params(b, io_type, true, &prm);
+    rocke_value_t* cpg = prm.rtc_cpg;
+    rocke_value_t* kpg = prm.rtc_kpg;
+
+    rocke_value_t* c0 = rocke_b_const_i32(b, 0);
+    rocke_value_t* oob = rocke_b_const_i32(b, ((int64_t)1 << 31) - 1);
+    rocke_value_t* tid = rocke_b_thread_id_x(b);
+    rocke_value_t* bx = rocke_b_block_id_x(b);
+    rocke_value_t* by = rocke_b_block_id_y(b);
+    rocke_value_t* k0 = rocke_b_mul(b, by, rocke_b_const_i32(b, 64));
+    rocke_value_t* bz = rocke_b_block_id_z(b);
+    rocke_value_t* cc0 = rocke_b_mul(b, bz, rocke_b_const_i32(b, 64));
+    rocke_value_t* grp = rocke_b_div(b, bx, rocke_b_const_i32(b, RS));
+    rocke_value_t* rs = rocke_b_mod(b, bx, rocke_b_const_i32(b, RS));
+    /* flipped (r, s) = (KH-1-r', KW-1-s'), flattened */
+    rocke_value_t* k_rs1 = rocke_b_const_i32(b, RS - 1);
+    rocke_value_t* rf = rocke_b_sub(b, k_rs1, rs);
+    rocke_value_t* a_rsrc = rocke_b_buffer_rsrc(b, prm.A, prm.A_bytes);
+    rocke_value_t* d_rsrc = rocke_b_buffer_rsrc(b, prm.D, prm.D_bytes);
+    int shape[2] = {1, 64 * ROW};
+    rocke_value_t* lds = rocke_b_smem_alloc(b, io_type, shape, 2, "wtr_tile");
+    for(int h = 0; h < 2; ++h)
+    {
+        rocke_value_t* g = rocke_b_add(b, tid, rocke_b_const_i32(b, 256 * h));
+        rocke_value_t* row = rocke_b_div(b, g, rocke_b_const_i32(b, 8));
+        rocke_value_t* gc = rocke_b_mod(b, g, rocke_b_const_i32(b, 8));
+        rocke_value_t* k = rocke_b_add(b, k0, row);
+        rocke_value_t* c = rocke_b_add(b, cc0, rocke_b_mul(b, gc, rocke_b_const_i32(b, 8)));
+        rocke_value_t* k_ok = rocke_b_cmp_lt(b, k, kpg);
+        rocke_value_t* ok = rocke_b_land(b, k_ok, rocke_b_cmp_lt(b, c, cpg));
+        rocke_value_t* src = rocke_b_add(b, rocke_b_mul(b, grp, kpg), k);
+        src = rocke_b_mul(b, src, rocke_b_const_i32(b, RS));
+        src = rocke_b_add(b, src, rf);
+        src = rocke_b_mul(b, src, cpg);
+        src = rocke_b_add(b, src, c);
+        rocke_value_t* sb = rocke_b_mul(b, src, rocke_b_const_i32(b, eb));
+        rocke_value_t* voff = rocke_b_select(b, ok, sb, oob);
+        rocke_value_t* v = rocke_b_buffer_load_vN(b, a_rsrc, voff, c0, io_type, n);
+        rocke_value_t* di = rocke_b_mul(b, row, rocke_b_const_i32(b, ROW));
+        di = rocke_b_add(b, di, rocke_b_mul(b, gc, rocke_b_const_i32(b, 8)));
+        rocke_value_t* ix[2] = {c0, di};
+        rocke_b_smem_store_vN(b, lds, ix, 2, v, n);
+    }
+    rocke_b_s_waitcnt(b, -1, 0, -1);
+    rocke_b_s_barrier_bare(b);
+    for(int h = 0; h < 2; ++h)
+    {
+        rocke_value_t* g = rocke_b_add(b, tid, rocke_b_const_i32(b, 256 * h));
+        rocke_value_t* crow = rocke_b_div(b, g, rocke_b_const_i32(b, 8));
+        rocke_value_t* kg = rocke_b_mod(b, g, rocke_b_const_i32(b, 8));
+        rocke_value_t* vals[8];
+        for(int j = 0; j < 8; ++j)
+        {
+            rocke_value_t* li = rocke_b_mul(b, kg, rocke_b_const_i32(b, 8));
+            li = rocke_b_add(b, li, rocke_b_const_i32(b, j));
+            li = rocke_b_mul(b, li, rocke_b_const_i32(b, ROW));
+            li = rocke_b_add(b, li, crow);
+            rocke_value_t* ix[2] = {c0, li};
+            rocke_value_t* el = rocke_b_smem_load_vN(b, lds, ix, 2, io_type, 1);
+            vals[j] = rocke_b_vec_extract(b, el, 0);
+        }
+        rocke_value_t* v = rocke_b_vec_pack(b, vals, 8, io_type);
+        rocke_value_t* c = rocke_b_add(b, cc0, crow);
+        rocke_value_t* k = rocke_b_add(b, k0, rocke_b_mul(b, kg, rocke_b_const_i32(b, 8)));
+        rocke_value_t* c_ok = rocke_b_cmp_lt(b, c, cpg);
+        rocke_value_t* ok = rocke_b_land(b, c_ok, rocke_b_cmp_lt(b, k, kpg));
+        rocke_value_t* dst = rocke_b_add(b, rocke_b_mul(b, grp, cpg), c);
+        dst = rocke_b_mul(b, dst, rocke_b_const_i32(b, RS));
+        dst = rocke_b_add(b, dst, rs);
+        dst = rocke_b_mul(b, dst, kpg);
+        dst = rocke_b_add(b, dst, k);
+        rocke_value_t* db = rocke_b_mul(b, dst, rocke_b_const_i32(b, eb));
+        rocke_value_t* voff = rocke_b_select(b, ok, db, oob);
+        if(is_bf16)
+            rocke_b_buffer_store_vN_bf16(b, d_rsrc, voff, c0, v, 4);
+        else
+            rocke_b_buffer_store_vN_f16(b, d_rsrc, voff, c0, v, 4);
+    }
+    return rocke_ir_builder_kernel(b);
+}
+
+/* ===================================================================== *
  *  Public build entries
  * ===================================================================== */
 rocke_kernel_def_t* rocke_build_direct_transpose_weights_dgrad_new(
@@ -477,6 +587,17 @@ rocke_kernel_def_t* rocke_build_direct_transpose_weights_dgrad_new(
             return NULL;
         if(rocke_direct_conv_problem_short(&spec->problem, short_buf, sizeof short_buf) != ROCKE_OK)
             return NULL;
+        if(spec->tiled)
+        {
+            snprintf(name,
+                     sizeof name,
+                     "direct_transpose_weights_dgrad_%s_rtc_t64%s",
+                     short_buf,
+                     dconv_xform_dtype_tag(spec->problem.dtype));
+            if(rocke_ir_builder_init(b, name) != ROCKE_OK)
+                return NULL;
+            return dconv_build_transpose_tiled(b, spec);
+        }
         snprintf(name,
                  sizeof name,
                  "direct_transpose_weights_dgrad_%s%s%s",

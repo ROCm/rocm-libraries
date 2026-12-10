@@ -72,7 +72,7 @@ from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
 from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
-  read_immediate_component_reach as segReadImmediateReach
+  read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup
 from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
@@ -82,7 +82,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit, splatFirst
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
   SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
@@ -389,6 +389,11 @@ class StateValues:
   # agpr file (subtile kernels with MIWaveTile0*MIWaveTile1 > agprs/4).  These are
   # live from the MFMA loop through the epilogue, so no store path may use them.
   subtileSpilledDRanges: list            = field(default_factory=list)
+  # FusedA2A: A2AGemm. B's row in the tile for the global read offset a2aRowAdjB counts from,
+  # and (kind, register, rows) of each B global read offset register: a "v" register holds
+  # that row plus `rows`, an "s" register `rows` more rows than the "v" one it is added to.
+  a2aRowB: object                        = None
+  a2aRowAdjB: list                       = field(default_factory=list)
   totalVgprs: int                        = 0
   totalSgprs: int                        = 0
   lastValuAB: int                        = 0
@@ -5757,6 +5762,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment("Allocating v%s for %s GR"%(str(tileInfo.sharedVgprGROffset), tileInfo.tc))
       module.addComment("Allocating v%s for %s LR"%(str(tileInfo.sharedVgprLROffset), tileInfo.tc))
       module.addComment("Allocating v%s for %s LR Swap"%(str(tileInfo.sharedVgprLROffsetSwap), tileInfo.tc))
+    if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+      self.states.a2aRowB = self.vgprPool.checkOut(1, tag="a2aRowB")
+      self.states.a2aRowAdjB = []
+      module.addComment("Allocating v[%u] for B's GR row" % self.states.a2aRowB)
 
     # Re-base Address{A,B} before this iteration's in-place offset adds (tile
     # offset + StreamK K-offset + main-loop advance).
@@ -5881,6 +5890,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if tileInfo is None:
         continue
       tileInfo.deallocOffsetRegisters(self, kernel)
+    if self.states.a2aRowB is not None:
+      self.vgprPool.checkIn(self.states.a2aRowB)
+      self.states.a2aRowB = None
 
     # For subtile kernels, free SGPRs that were only needed during the main loop
     self.states.storeAlign8 = False
@@ -9708,6 +9720,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # B-rotate asserts exactly two B local-read addresses, which this exposes at 128 KiB extents.
         if kernel.get("LDSSegmentBRotate"):
           numVgprMultiplierB = (maxOffsetB + maxLDSConstOffset - 1) // maxLDSConstOffset
+          if segBRotateMidGroup(kernel):
+            assert numVgprMultiplierB == 2, "LDSSegmentBRotate: odd B vIdx count needs two component registers"
+            numVgprMultiplierB = 3
         else:
           numVgprMultiplierB = maxOffsetB // maxLDSConstOffset + 1
         readWindowsB = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindowsB")
@@ -9756,7 +9771,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if mxsbRotateSplit(kernel):
         assert self.states.mxsb.numVgprLocalReadAddr == 1, \
           "LDSSegmentBRotate: split MXSB needs local-read offsets below 64K"
-        self.states.mxsb.numVgprLocalReadAddr = 2
+        self.states.mxsb.numVgprLocalReadAddr = 3 if mxsbRotateMidGroup(kernel) else 2
 
       # do not allocate local read address register if DirectToVgpr is enabled
       if kernel["DirectToVgprA"]:
@@ -10140,6 +10155,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         vgprIdx += 1 if kernel["_UseSgprForGRO"] else self.states.a.numVgprGlobalReadOffsets
         self.startVgprGlobalReadOffsetB = vgprIdx
         vgprIdx += 1 if kernel["_UseSgprForGRO"] else self.states.b.numVgprGlobalReadOffsets
+        if kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and not kernel["UseSubtileImpl"]:
+          self.startVgprA2ARowB = vgprIdx
+          vgprIdx += 1
         if kernel["ProblemType"]["MXBlockA"]:
           self.startVgprGlobalReadOffsetMXSA = vgprIdx
           vgprIdx += 1 if kernel["_UseSgprForGRO"] else self.states.mxsa.numVgprGlobalReadOffsets
@@ -10452,7 +10470,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             vgprIdx += self.states.mxsb.numVgprG2LAllocated
 
       if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
-        if self.states.m.startVgprG2L is None:
+        if self.states.m.startVgprG2L is None and self.states.m.numVgprG2LAllocated > 0:
           # TODO: alignment hack, figure out a better solution
           vgprIdx = ((vgprIdx+1)//2)*2
           self.states.m.startVgprG2L = vgprIdx; vgprIdx += self.states.m.numVgprG2LAllocated
@@ -11001,8 +11019,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # B-rotate: per-wave LocalReadAddrB+1 - LocalReadAddrB+0.
       # Defined here (not in defineVariableSgprs) because lraDeclareAddresses is emitted first.
       self.defineSgpr("BRotateLRDelta", 1)
+      if segBRotateMidGroup(kernel):
+        self.defineSgpr("BRotateMidDelta", 1)
       if mxsbRotateSplit(kernel):
         self.defineSgpr("MXSBRotateLRDelta", 1)
+      if mxsbRotateMidGroup(kernel):
+        self.defineSgpr("MXSBRotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # A/B descriptors alias on separate waves; each wave keeps its own ping/pong mask.
       self.defineSgpr("PairedTDMSwap", 1)

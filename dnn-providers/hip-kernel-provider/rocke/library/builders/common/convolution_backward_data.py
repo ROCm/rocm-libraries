@@ -59,6 +59,7 @@ from kernels.common import conv_implicit_gemm_dgrad as _dgrad
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
+from rocke.core.arch import ArchTarget
 from rocke.core.ir import KernelDef
 from rocke.helpers.spec import require_bool
 
@@ -211,7 +212,8 @@ TARGETS = {
         wave_size=64,
         llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx942"],
         # gfx950's pipelines and direct algorithms; its instances leave every
-        # gfx950-only instruction (16x16x32 MFMA, ds_read_tr) off.
+        # gfx950-only instruction (16x16x32 MFMA, ds_read_tr) off, and one that
+        # states it is refused (_instruction_error).
         pipelines=_MFMA_PIPELINES,
         direct_algorithms=_MFMA_DIRECT_ALGORITHMS,
     ),
@@ -335,13 +337,19 @@ _WMMA_KNOBS = {
     "waves_c": "waves_c",
     "waves_p": "waves_p",
 }
+
+
+def _depthwise_cpl_knobs() -> dict:
+    """The streaming depthwise pipeline's knobs where it takes a channels-per-lane count
+    (gfx942, gfx1250): gfx950's, plus ``cpl``. A fresh dict for each arch's table, so an
+    edit to one arch's entry never reaches another's."""
+    return {**AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE], "cpl": "cpl"}
+
+
 #: gfx1250's knob table: the depthwise pipelines as on gfx950, the streaming
 #: depthwise one with its channels per lane, and the WMMA pipelines.
 GFX1250_DGRAD_DIRECT_KNOBS = {
-    DIRECT_VARIANT_DEPTHWISE: {
-        **AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE],
-        "cpl": "cpl",
-    },
+    DIRECT_VARIANT_DEPTHWISE: _depthwise_cpl_knobs(),
     DIRECT_VARIANT_DEPTHWISE_WIN: AOT_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE_WIN],
     DIRECT_VARIANT_WMMA: {
         **_WMMA_KNOBS,
@@ -359,7 +367,7 @@ GFX1250_DGRAD_DIRECT_KNOBS = {
 #: channels per lane as on gfx1250.
 GFX942_DGRAD_DIRECT_KNOBS = {
     **AOT_DGRAD_DIRECT_KNOBS,
-    DIRECT_VARIANT_DEPTHWISE: GFX1250_DGRAD_DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE],
+    DIRECT_VARIANT_DEPTHWISE: _depthwise_cpl_knobs(),
 }
 #: Knobs whose 0 is a value rather than "not stated": no LDS padding, and the
 #: unset occupancy hint.
@@ -1156,7 +1164,7 @@ SPEC_CLASSES: dict[str, type[ConvDgradAotSpec]] = {
 }
 
 
-def gfx950_conv_dgrad_aot_helper_fields(
+def conv_dgrad_aot_helper_fields(
     spec: ConvDgradAotSpec,
 ) -> list[dict]:
     """The helper instances an MFMA instance's pipeline launches, in launch order,
@@ -1253,6 +1261,29 @@ def _persistent_cells_reason(rocke_spec) -> str:
     return ""
 
 
+def _instruction_error(spec: ConvDgradAotSpec) -> str:
+    """Why ``spec`` states an instruction its architecture lacks, or ``""``.
+
+    gfx942 shares gfx950's pipelines but not its 16x16x32 MFMA (``fold_k32``) or its
+    ``ds_read_b64_tr_b16`` (``dgrad_weights_lds``). rocKE's validators refuse either
+    per pipeline, a shape rule sometimes first, and a helper has no validator at all;
+    this refuses them by the architecture alone, so a catalog cannot ship one.
+    """
+    target = ArchTarget.from_gfx(spec.ARCH)
+    if spec.fold_k32:
+        ab_dtype = "bf16" if spec.dtype == "bf16" else "f16"
+        if not target.mma.has_shape(
+            a_dtype=ab_dtype, b_dtype=ab_dtype, c_dtype="fp32", m=16, n=16, k=32
+        ):
+            return (
+                f"fold_k32 needs mfma_f32_16x16x32_{ab_dtype}, which {spec.ARCH} "
+                f"does not have"
+            )
+    if spec.dgrad_weights_lds and not target.memory.has_ds_read_tr:
+        return f"dgrad_weights_lds needs ds_read_b64_tr_b16, which {spec.ARCH} does not have"
+    return ""
+
+
 def _direct_error(spec: ConvDgradAotSpec) -> str:
     """The direct and helper instance contract, before rocKE's validators."""
     for name, value in _DIRECT_PLACEHOLDERS.items():
@@ -1341,6 +1372,9 @@ def _direct_error(spec: ConvDgradAotSpec) -> str:
             # makes sense for the kernel is rocKE's validator to say, not this shape
             # check's.
             return f"{name} must be a nonnegative signed 32-bit integer"
+    why = _instruction_error(spec)
+    if why:
+        return why
     if spec.is_mfma:
         why = _mfma_knobs_reason(spec, spec.kpg)
         if why:

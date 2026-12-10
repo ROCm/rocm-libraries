@@ -182,6 +182,34 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
                                       rocke_value_t** out_mean,
                                       rocke_value_t** out_var);
 
+/* welford_block_reduce_stable_wave_prologue(...) analogue: wave-shuffle-first
+ * Welford block reduction. A butterfly-shuffle merge of the (mean, M2, count)
+ * triple inside each wavefront (no LDS, no sync), followed -- only when
+ * block_size > wave_size -- by every lane redundantly folding the num_warps
+ * per-warp partials out of a small LDS slice (one sync). Same contract as
+ * rocke_welford_block_reduce_stable. Returns 1 on success, 0 (sticky
+ * ROCKE_ERR_VALUE) on non-f32 input, a wave_size that is not a positive power
+ * of two, or a block_size that is not a whole number (at least one) of waves
+ * -- the same refusals and texts as the Python helper.
+ *
+ * No barrier follows the fold, so the helper returns with the num_warps LDS
+ * slots still being read. A caller that runs it again over the same buffers
+ * in one CTA (batchnorm2d's channels_per_block > 1 loop) must sync between
+ * the calls; batchnorm2d's builders do, at the top of every channel after the
+ * first. rocke_welford_block_reduce_stable has the same contract. */
+int rocke_welford_block_reduce_stable_wave_prologue(rocke_ir_builder_t* b,
+                                                    rocke_value_t* mean_val,
+                                                    rocke_value_t* m2_val,
+                                                    rocke_value_t* count_val,
+                                                    rocke_value_t* lds_mean,
+                                                    rocke_value_t* lds_m2,
+                                                    rocke_value_t* lds_count,
+                                                    rocke_value_t* tid,
+                                                    int block_size,
+                                                    int wave_size,
+                                                    rocke_value_t** out_mean,
+                                                    rocke_value_t** out_var);
+
 /* block_lds_reduce_with_index(...) analogue: LDS tree reduction carrying both
  * value (f32) and index (i32) for argmax / argmin. Uses the CK doubling tree so
  * ties resolve to the LOWEST index. Writes value to *out_val, index to

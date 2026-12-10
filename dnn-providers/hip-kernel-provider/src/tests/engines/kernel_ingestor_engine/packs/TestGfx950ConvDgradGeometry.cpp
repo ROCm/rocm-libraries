@@ -434,11 +434,8 @@ TEST(TestGfx950ConvDgradGeometry, ABatchPastTheAbiRunsAsSlices)
     }
     EXPECT_EQ(plan->workspaceBytes(), tables);
     // The direct kernels take the whole tensors.
-    dgrad::DirectInstance depthwise{dgrad::DirectVariant::DEPTHWISE,
-                                    {3, 3, 1, 1, 1, 1, 1, 1, 1, 1},
-                                    {},
-                                    dgrad::GFX950.waveSize,
-                                    dgrad::GFX950.ldsCapacityBytes};
+    dgrad::DirectInstance depthwise{
+        dgrad::DirectVariant::DEPTHWISE, {3, 3, 1, 1, 1, 1, 1, 1, 1, 1}, dgrad::GFX950};
     depthwise.knobs.blockW = 8;
     depthwise.knobs.blockWaves = 1;
     EXPECT_TRUE(dgrad::directPlan({2, 64, 64, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 64}, depthwise));
@@ -449,11 +446,8 @@ TEST(TestGfx950ConvDgradGeometry, ABatchPastTheAbiRunsAsSlices)
 TEST(TestGfx950ConvDgradGeometry, DirectPipelinesLaunchAsRockesPlanFor)
 {
     // The windowed depthwise MFMA form: 8 channels a wave, w_fold images per 32-column tile.
-    dgrad::DirectInstance win{dgrad::DirectVariant::DEPTHWISE_WIN,
-                              {7, 7, 1, 1, 3, 3, 1, 1, 1, 1},
-                              {},
-                              dgrad::GFX950.waveSize,
-                              dgrad::GFX950.ldsCapacityBytes};
+    dgrad::DirectInstance win{
+        dgrad::DirectVariant::DEPTHWISE_WIN, {7, 7, 1, 1, 3, 3, 1, 1, 1, 1}, dgrad::GFX950};
     win.knobs.blockH = 8;
     win.knobs.blockWaves = 4;
     win.knobs.mfma = 1;
@@ -471,11 +465,8 @@ TEST(TestGfx950ConvDgradGeometry, DirectPipelinesLaunchAsRockesPlanFor)
     EXPECT_FALSE(dgrad::directPlan({128, 1020, 1020, 7, 7, 7, 7, 1, 1, 3, 3, 1, 1, 1020}, win));
 
     // The fused pipeline: one forward launch over the transposed problem, on W itself.
-    dgrad::DirectInstance fused{dgrad::DirectVariant::FUSED,
-                                {3, 3, 1, 1, 1, 1, 1, 1, 16, 16},
-                                {},
-                                dgrad::GFX950.waveSize,
-                                dgrad::GFX950.ldsCapacityBytes};
+    dgrad::DirectInstance fused{
+        dgrad::DirectVariant::FUSED, {3, 3, 1, 1, 1, 1, 1, 1, 16, 16}, dgrad::GFX950};
     fused.knobs.blockGroups = 2;
     fused.knobs.blockH = 16;
     fused.knobs.blockQ = 16;
@@ -500,11 +491,8 @@ TEST(TestGfx950ConvDgradGeometry, DirectPipelinesLaunchAsRockesPlanFor)
     EXPECT_FALSE(dgrad::directPlan({1, 512, 512, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 32}, fused));
 
     // The 4c pipeline: 16 groups a wave.
-    dgrad::DirectInstance fourC{dgrad::DirectVariant::FOUR_C,
-                                {3, 3, 1, 1, 1, 1, 1, 1, 4, 4},
-                                {},
-                                dgrad::GFX950.waveSize,
-                                dgrad::GFX950.ldsCapacityBytes};
+    dgrad::DirectInstance fourC{
+        dgrad::DirectVariant::FOUR_C, {3, 3, 1, 1, 1, 1, 1, 1, 4, 4}, dgrad::GFX950};
     fourC.knobs.blockGroups = 32;
     fourC.knobs.blockQ = 4;
     fourC.knobs.dgradWeightsLds = 1;
@@ -526,11 +514,8 @@ TEST(TestGfx950ConvDgradGeometry, DirectPipelinesLaunchAsRockesPlanFor)
 TEST(TestGfx950ConvDgradGeometry, TheMfmaPipelinesTransformTheWeightsFirst)
 {
     // The dense c4k320 row: waves_k 2 reads the reorganized (coalesced) weights.
-    dgrad::DirectInstance mfma{dgrad::DirectVariant::MFMA,
-                               {3, 3, 1, 1, 1, 1, 1, 1, 4, 320},
-                               {},
-                               dgrad::GFX950.waveSize,
-                               dgrad::GFX950.ldsCapacityBytes};
+    dgrad::DirectInstance mfma{
+        dgrad::DirectVariant::MFMA, {3, 3, 1, 1, 1, 1, 1, 1, 4, 320}, dgrad::GFX950};
     mfma.knobs.blockGroups = 1;
     mfma.knobs.blockH = 16;
     mfma.knobs.blockQ = 16;

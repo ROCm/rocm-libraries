@@ -31,7 +31,7 @@ _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))
 
 import enumerate_conv_dgrad_aot_instances as enumerate_tool  # noqa: E402
-from catalog_fingerprint import catalog_fingerprint  # noqa: E402
+from catalog_fingerprint import kdp_files_fingerprint  # noqa: E402
 import launch_surface  # noqa: E402
 import conv_aot_common  # noqa: E402
 import make_conv_dgrad_aot_config as tool  # noqa: E402
@@ -117,6 +117,13 @@ def instance_lists(arch):
 
 @functools.cache
 def load_identities(arch):
+    missing = [path for path in instance_lists(arch) if not path.is_file()]
+    if missing:
+        pytest.skip(
+            "instance lists not in this checkout (dvc pull "
+            + " ".join(f"{path}.dvc" for path in missing)
+            + ")"
+        )
     return tuple(
         i for path in instance_lists(arch) for i in json.loads(path.read_text())
     )
@@ -346,12 +353,7 @@ def test_the_shipped_ranker_was_trained_on_the_shipped_catalog(arch):
     kdps = sorted(artifacts.glob("*.kdp.json"))
     if not kdps:
         pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {artifacts}")
-    kernels = [
-        kernel
-        for kdp in kdps
-        for kernel in json.loads(kdp.read_text())["kernelDescriptors"]
-    ]
-    shipped = catalog_fingerprint({"kernelDescriptors": kernels})
+    shipped = kdp_files_fingerprint(kdps)
     ranker = document(arch, "ued")["sort_kernel_catalog"]["default"][1:]
     assert shipped == trained, (
         f"{tool.product_engine(arch)}'s ranker(s) {ranker} were trained on catalog "
@@ -490,7 +492,7 @@ def test_every_mfma_instance_finds_its_helpers_in_the_bundle(arch, shipped):
     exactly one helper kernel of the same shard, and every helper is used. An engine
     without the MFMA pipelines ships neither."""
     from builders.common.convolution_backward_data import (
-        gfx950_conv_dgrad_aot_helper_fields,
+        conv_dgrad_aot_helper_fields,
     )
 
     defaults = {
@@ -519,7 +521,7 @@ def test_every_mfma_instance_finds_its_helpers_in_the_bundle(arch, shipped):
     specs = {s.instance_id: s for s in _specs_of(arch, shipped)}
     for shard, kernel in mfma:
         meta = kernel["metadata"]
-        for wanted in gfx950_conv_dgrad_aot_helper_fields(specs[meta["instance_id"]]):
+        for wanted in conv_dgrad_aot_helper_fields(specs[meta["instance_id"]]):
             found = [
                 (s, h)
                 for s, h in helpers

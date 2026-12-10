@@ -50,10 +50,14 @@ from builders.common.convolution_backward_data import (
     BUFFER_DY,
     BUFFER_SUB_GEMM,
     BUFFER_W,
+    DIRECT_VARIANT_4C,
     DIRECT_VARIANT_DEPTHWISE,
     DIRECT_VARIANT_DEPTHWISE_WIN,
+    DIRECT_VARIANT_FUSED,
     DIRECT_VARIANT_MFMA,
     DIRECT_VARIANT_WMMA,
+    HELPER_VARIANT_REORGANIZE,
+    HELPER_VARIANT_REORGANIZE_RTC,
     KERNEL_FAMILY_DGRAD_HELPER,
     KERNEL_SELF,
     SPEC_CLASSES,
@@ -66,11 +70,11 @@ from builders.common.convolution_backward_data import (
     build_gfx942_conv_dgrad_aot,
     build_gfx950_conv_dgrad_aot,
     build_gfx1250_conv_dgrad_aot,
+    conv_dgrad_aot_helper_fields,
     conv_dgrad_aot_launch_problem,
     conv_dgrad_aot_plan,
     conv_dgrad_aot_problem_for_request,
     conv_dgrad_aot_step_signature,
-    gfx950_conv_dgrad_aot_helper_fields,
     supports_conv_dgrad_aot,
     supports_conv_dgrad_aot_problem,
 )
@@ -310,7 +314,7 @@ def test_an_mfma_instance_names_the_helpers_its_pipeline_pulls_in(arch, catalog)
     for _, spec in catalog:
         if not spec.is_mfma:
             continue
-        for fields_ in gfx950_conv_dgrad_aot_helper_fields(spec):
+        for fields_ in conv_dgrad_aot_helper_fields(spec):
             helper = helpers[
                 (
                     fields_["dtype"],
@@ -978,6 +982,26 @@ def _guard_cases(arch: str, catalog) -> list:
                 wave,
             )
         )
+    if arch == "gfx942":
+        # gfx950's pipelines without gfx950's instructions: a knob that emits one is
+        # refused by the architecture alone -- on a helper, which has no rocKE
+        # validator, and on an MFMA row whose kpg a fold could not split either.
+        fold = "fold_k32 needs mfma_f32_16x16x32_f16, which gfx942 does not have"
+        tr = "dgrad_weights_lds needs ds_read_b64_tr_b16, which gfx942 does not have"
+        for variant, knob, text in (
+            (HELPER_VARIANT_REORGANIZE, "fold_k32", fold),
+            (HELPER_VARIANT_REORGANIZE_RTC, "fold_k32", fold),
+            (DIRECT_VARIANT_MFMA, "fold_k32", fold),
+            (DIRECT_VARIANT_FUSED, "fold_k32", fold),
+            (DIRECT_VARIANT_FUSED, "dgrad_weights_lds", tr),
+            (DIRECT_VARIANT_4C, "dgrad_weights_lds", tr),
+        ):
+            spec = first(
+                lambda s, v=variant: s.direct_variant == v and s.dtype == "fp16"
+            )
+            cases.append(
+                (f"{variant} {knob} on gfx942", replace(spec, **{knob: 1}), None, text)
+            )
     if wmma is not None:
         cases += [
             *(
@@ -1079,6 +1103,18 @@ def test_each_per_arch_guard_refuses_with_its_own_text(arch, catalog):
     if ok or "no packaged dgrad engine" not in why:
         wrong.append(("problem of no engine", ok, why, "no packaged dgrad engine"))
     assert not wrong, wrong
+
+
+def test_the_cpl_depthwise_knob_tables_are_each_archs_own():
+    """gfx942 and gfx1250 both give the streaming depthwise pipeline a ``cpl``; each
+    holds its own copy of that entry, so an edit to one arch's never reaches the other's
+    (whose KMD would then lack the field)."""
+    gfx942 = SPEC_CLASSES["gfx942"].DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE]
+    gfx1250 = SPEC_CLASSES["gfx1250"].DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE]
+    assert gfx942 == gfx1250
+    assert gfx942 is not gfx1250
+    assert "cpl" in gfx942
+    assert "cpl" not in SPEC_CLASSES["gfx950"].DIRECT_KNOBS[DIRECT_VARIANT_DEPTHWISE]
 
 
 @pytest.mark.parametrize("value", [1, 0, "yes"])

@@ -28,9 +28,9 @@
 # 43: runtime channels).
 # Indices 45..49: the MFMA form with fwd (the rotated filter; 48, fwd
 # without mfma, both reject; 49, a 9x9 depthwise filter).
-# Indices 50..58: its grouped forward form (cpg = kpg = 8 / 16 / 32; 52,
-# without fwd, and 55, a block narrower than a group, both reject); 56..58
-# the forward form at stride 2 (58, an odd block_h, both reject). Indices
+# Indices 50..58: its grouped forward form (cpg = kpg = 8 / 16 / 32; 52, the
+# grouped dgrad without fwd; 55, a block narrower than a group, both reject);
+# 56..58 the forward form at stride 2 (58, an odd block_h, both reject). Indices
 # 59..61: the non-power-of-two group sizes cpg 24 and cpg 56 (stride 1) and
 # cpg 64 (stride 2).
 # Indices 62..72: the Toeplitz WMMA form of DirectDepthwiseDgradWindowedSpec
@@ -40,6 +40,9 @@
 # on gfx950) and 70 (wave64 on gfx1250) reject; 71 is the depthwise fwd at
 # stride 1 (the gfx1250 depthwise forward's kernel) and 72 (fwd at stride 2,
 # a wave64 mode) rejects.
+# Indices 73..88: the fp32-storage configs (see _F32_CFG_BASE).
+# Indices 89..112: the later windowed knobs (see _WIN_EXT_CFG_BASE); 105..112
+# both reject.
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import (
     DirectConv4cSpec,
@@ -676,6 +679,65 @@ def _f32_spec(idx: int):
     return None
 
 
+# The windowed knobs added after the grouped forward form, from index
+# _WIN_EXT_CFG_BASE, after the fp32-storage ones: the grouped dgrad (cpg 8,
+# 16, 32), the forward packing of cpg 2 / 4 groups into one 8-channel chunk,
+# the dense channel form (fwd and dgrad, cpg 32 / 64), the swizzled LDS
+# staging (lds_swz) and the XCD tile order (xcd_tiles) over the depthwise,
+# grouped and dense forms and every w_fold, 16-wave blocks, and the stride-2
+# dgrad over the zero-upsampled dY (depthwise, grouped, dense); then the specs
+# both engines reject: an odd block_h at stride 2, stride 2 with fwd, a cpg 2
+# dgrad, dense with cpg 16, xcd_tiles on gfx942, lds_swz without mfma,
+# lds_swz at wave32 and dense without mfma.
+_WIN_EXT_CFG_BASE = _F32_CFG_BASE + len(_F32_GENERIC_CFGS) + len(_F32_FOURC_CFGS)
+_MF = dict(mfma=True)
+# (N, H, W, groups, cpg, stride, KH, KW, PAD, dtype, arch, knobs)
+_WIN_EXT_CFGS = (
+    (2, 13, 21, 6, 8, 1, 3, 3, 1, "fp16", "gfx950", dict(block_waves=4, w_fold=2, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 11, 13, 5, 16, 1, 5, 5, 2, "bf16", "gfx950", dict(block_waves=8, w_fold=1, prefetch_rows=1, block_h=6, **_MF)),
+    (3, 12, 17, 4, 32, 1, 3, 3, 1, "fp16", "gfx950", dict(block_waves=8, w_fold=2, prefetch_rows=2, block_h=6, lds_swz=True, xcd_tiles=True, **_MF)),
+    (2, 12, 14, 16, 2, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, block_waves=4, w_fold=2, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 12, 14, 10, 4, 1, 3, 3, 1, "bf16", "gfx950", dict(fwd=True, out_stride=2, block_waves=2, w_fold=1, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 9, 19, 3, 32, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, dense=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=4, **_MF)),
+    (3, 10, 11, 2, 64, 1, 3, 3, 1, "bf16", "gfx950", dict(dense=True, block_waves=4, w_fold=2, prefetch_rows=1, block_h=6, **_MF)),
+    (2, 9, 19, 3, 32, 1, 3, 3, 1, "bf16", "gfx950", dict(fwd=True, dense=True, lds_swz=True, xcd_tiles=True, block_waves=4, w_fold=2, prefetch_rows=2, block_h=4, **_MF)),
+    (2, 15, 30, 64, 1, 1, 7, 7, 3, "bf16", "gfx950", dict(block_waves=8, w_fold=2, prefetch_rows=2, block_h=14, lds_swz=True, xcd_tiles=True, **_MF)),
+    (5, 13, 9, 128, 1, 1, 7, 7, 3, "fp16", "gfx950", dict(block_waves=16, w_fold=4, prefetch_rows=2, block_h=10, lds_swz=True, **_MF)),
+    (2, 14, 14, 64, 1, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, out_stride=2, block_waves=8, w_fold=1, prefetch_rows=2, block_h=8, lds_swz=True, **_MF)),
+    (2, 13, 37, 40, 1, 1, 5, 5, 2, "bf16", "gfx950", dict(block_waves=8, w_fold=1, prefetch_rows=3, block_h=12, xcd_tiles=True, **_MF)),
+    (2, 20, 22, 128, 1, 1, 3, 3, 1, "bf16", "gfx950", dict(block_waves=16, w_fold=1, prefetch_rows=2, block_h=10, **_MF)),
+    (2, 15, 17, 32, 1, 2, 3, 3, 1, "fp16", "gfx950", dict(block_waves=4, w_fold=2, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 14, 13, 4, 8, 2, 5, 5, 2, "bf16", "gfx950", dict(block_waves=4, w_fold=1, prefetch_rows=2, block_h=6, lds_swz=True, **_MF)),
+    (2, 12, 14, 2, 32, 2, 3, 3, 1, "fp16", "gfx950", dict(dense=True, block_waves=4, w_fold=2, prefetch_rows=2, block_h=4, **_MF)),
+    (2, 15, 17, 32, 1, 2, 3, 3, 1, "fp16", "gfx950", dict(block_waves=4, w_fold=2, prefetch_rows=2, block_h=7, **_MF)),
+    (2, 15, 17, 32, 1, 2, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, block_waves=4, w_fold=2, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 12, 14, 16, 2, 1, 3, 3, 1, "fp16", "gfx950", dict(block_waves=4, w_fold=2, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 13, 21, 4, 16, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, dense=True, block_waves=4, w_fold=1, prefetch_rows=1, block_h=8, **_MF)),
+    (2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx942", dict(block_w=8, block_waves=4, block_h=7, xcd_tiles=True)),
+    (2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx950", dict(block_w=8, block_waves=4, block_h=7, lds_swz=True)),
+    (2, 14, 14, 64, 1, 1, 7, 7, 3, "bf16", "gfx1250", dict(block_waves=8, w_fold=2, prefetch_rows=2, block_h=14, lds_swz=True, wave_size=32, **_MF)),
+    (2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx950", dict(block_w=8, block_waves=4, block_h=7, dense=True)),
+)  # fmt: skip
+
+
+def _win_ext_spec(cfg):
+    N, H, W, G, cpg, stride, KH, KW, PAD, dtype, arch, knobs = cfg
+    problem = DirectConvProblem(
+        N=N,
+        H=H,
+        W=W,
+        groups=G,
+        cpg=cpg,
+        kpg=cpg,
+        KH=KH,
+        KW=KW,
+        PAD=PAD,
+        stride=stride,
+        dtype=dtype,
+    )
+    return DirectDepthwiseDgradWindowedSpec(problem=problem, **knobs), arch
+
+
 def _win_spec(cfg):
     N, H, W, G, KH, KW, PAD, dtype, arch, knobs = cfg
     problem = DirectConvProblem(
@@ -703,6 +765,10 @@ def _build(spec, arch):
 
 
 def _spec(idx: int):
+    if idx >= _WIN_EXT_CFG_BASE:
+        if idx - _WIN_EXT_CFG_BASE >= len(_WIN_EXT_CFGS):
+            raise SystemExit(f"unknown config index {idx}")
+        return _win_ext_spec(_WIN_EXT_CFGS[idx - _WIN_EXT_CFG_BASE])
     if idx >= _F32_CFG_BASE:
         sel = _f32_spec(idx - _F32_CFG_BASE)
         if sel is None:

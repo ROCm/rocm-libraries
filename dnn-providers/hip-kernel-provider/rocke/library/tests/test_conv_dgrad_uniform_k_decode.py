@@ -237,13 +237,18 @@ class TestDefaultUniformKDecode(unittest.TestCase):
         )
         self.assertTrue(jobs)
         for job in jobs:
-            # The stride-1 tap-outer variant replaces the decode loop.
+            # The stride-1 tap-outer variant replaces the decode loop; the
+            # split-K patch GEMMs (gfx950) do without it.
             tapk = job.spec_kwargs.get("tap_outer_k", False)
-            self.assertEqual(job.spec_kwargs["uniform_k_decode"], not tapk)
-            self.assertEqual(
-                job.identity.uniform_k_decode, job.spec_kwargs["uniform_k_decode"]
+            split_patch = (
+                job.spec_kwargs.get("patch", False)
+                and job.spec_kwargs.get("split_k", 1) > 1
             )
-            self.assertIn("tapk" if tapk else "ukd", job.identity.label())
+            ukd = job.spec_kwargs["uniform_k_decode"]
+            self.assertEqual(ukd, not (tapk or split_patch))
+            self.assertEqual(job.identity.uniform_k_decode, ukd)
+            if tapk or ukd:
+                self.assertIn("tapk" if tapk else "ukd", job.identity.label())
 
     def test_jit_sweep_worker_uses_the_policy(self):
         from benchmarks.common.benchmark_implicit_gemm_conv import (
