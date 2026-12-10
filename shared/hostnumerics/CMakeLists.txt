@@ -65,9 +65,27 @@ set_target_properties(hostnumerics-core
         VISIBILITY_INLINES_HIDDEN ON
 )
 
-add_library(hostnumerics INTERFACE)
+add_library(hostnumerics STATIC
+    src/comparison_metrics.cpp
+    src/mx.cpp
+    src/comparison_sentinel.cpp
+)
 add_library(roc::hostnumerics ALIAS hostnumerics)
-target_link_libraries(hostnumerics INTERFACE roc::hostnumerics-core)
+target_link_libraries(hostnumerics PUBLIC roc::hostnumerics-core)
+target_sources(hostnumerics
+    PUBLIC
+        FILE_SET HEADERS
+        BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        FILES
+            include/roc/hostnumerics/comparison.hpp
+            include/roc/hostnumerics/mx.hpp
+)
+set_target_properties(hostnumerics
+    PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        POSITION_INDEPENDENT_CODE ON
+        VISIBILITY_INLINES_HIDDEN ON
+)
 
 # CPU conversions to the physical storage layouts that AMD GPU kernels read.
 # Kernel presets use the generic reshape/permutation descriptor in Core.

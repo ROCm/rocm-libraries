@@ -95,8 +95,8 @@ def _carries_budget(file: str) -> bool:
     [
         ("fmha_bwd_dq_gfx950.py", True),
         ("fmha_bwd_merged_gfx950.py", True),
-        ("fmha_bwd_dkdv_gfx950.py", False),
+        ("fmha_bwd_dkdv_gfx950.py", True),
     ],
 )
-def test_grow_region_budget_is_set_on_the_dq_and_merged_modules_only(file, expected):
+def test_grow_region_budget_is_set_on_the_cdna_bwd_modules(file, expected):
     assert _carries_budget(file) is expected
