@@ -744,7 +744,7 @@ namespace
     }
 
     // Entry j of the kernel's buffer table: for GemmA2A rank j's receive buffer;
-    // for A2AGemm rank j's B, except this rank's own entry, which is its gather
+    // for A2AGemm rank j's B, except this rank's own entry, which is its staging
     // buffer.
     std::array<void*, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD>
         fusedA2ABufferTable(const RocblasltFusionInfo&         info,
@@ -762,7 +762,7 @@ namespace
         for(size_t j = 0; j < world && j < info.a2aPeerBCount; ++j)
             table[j] = info.a2aPeerBPtrs[j];
         if(prob.fused_a2a_rank < world)
-            table[prob.fused_a2a_rank] = info.a2aGatherBuffer;
+            table[prob.fused_a2a_rank] = info.a2aStagingBuffer;
         return table;
     }
 
@@ -2485,6 +2485,7 @@ namespace
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
 
         // set Actvation
@@ -2841,12 +2842,14 @@ namespace
             tensileProblem.setFusedA2A(toTensileFusedA2A(fusedInfo.mode));
             tensileProblem.setFusedA2AExtent(fusedA2AExtent(fusedInfo, prob));
             tensileProblem.setWorld(prob.fused_a2a_world);
+            tensileProblem.setA2AStagingKeep(fusedInfo.a2aStagingKeep);
         }
         else
         {
             tensileProblem.setFusedA2A(TensileLite::FusedA2A::Disabled);
             tensileProblem.setFusedA2AExtent(0);
             tensileProblem.setWorld(1);
+            tensileProblem.setA2AStagingKeep(false);
         }
 
         // set Actvation
