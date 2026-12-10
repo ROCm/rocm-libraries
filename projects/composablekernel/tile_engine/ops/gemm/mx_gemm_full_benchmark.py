@@ -222,6 +222,8 @@ def main():
         help="The K each kernel runs: storage pads a problem's K to whole A and B storage "
         "elements (fp6 to a multiple of 16, fp4 to an even K); kernel pads it further to "
         "the smallest K the kernel runs, so kernels without the problem's K tail run it too. "
+        "With --shape-specialize the fitted kernels already run the problem's K tail, so "
+        "kernel only changes the configs that are not fitted (pipelines without shape traits). "
         "The padding is zeros: C, --verify and the TFLOPS are the problem's own K; the CSV "
         "column run_k gives the K run",
     )
