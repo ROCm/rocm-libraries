@@ -1052,7 +1052,10 @@ class KernelWriterConversion(KernelWriterBase):
       return []
     if self.state["GlobalSplitU"] <= 1:
       return []
-    if not PostGSUAsm.supportsProblemType(self.state["ProblemType"]):
+    problemType = self.state["ProblemType"]
+    if not PostGSUAsm.supportsProblemType(problemType):
+      return []
+    if problemType["UseBias"] and not PostGSUAsm.supportsBiasDataType(problemType["BiasDataType"]):
       return []
     return [isa for isa in self.isaInfoMap if tuple(isa) in PostGSUAsm.SUPPORTED_ISAS]
 
@@ -1062,7 +1065,8 @@ class KernelWriterConversion(KernelWriterBase):
     if not macros:
       return "", ""
     cond = " && ".join("!defined(%s)" % m for m in macros)
-    return "#if %s // assembly PostGSU kernel%s" % (cond, self.endLine), \
+    # Starts a line of its own: the helper written before may not end its last line.
+    return "%s#if %s // assembly PostGSU kernel%s" % (self.endLine, cond, self.endLine), \
            "#endif // assembly PostGSU kernel%s" % self.endLine
 
   def _forEachKernel(self, emit):
@@ -1100,14 +1104,20 @@ class KernelWriterConversion(KernelWriterBase):
     """[(isa, kernelName, assembly source)] of the kernels generated in assembly."""
     sources = []
     def emit(gd):
+      problemType = self.state["ProblemType"]
+      fusedActivation = problemType["ActivationType"] != 'none' and self.state["ActivationFused"]
       for isa in self.asmIsas():
         spec = PostGSUAsm.PostGSUAsmSpec(kernelName=self.kernelName,
                                          isa=tuple(isa),
                                          vw=self.num_elements_load,
                                          gsu=self.state["GlobalSplitU"],
                                          unrollOnly=self.state["UnrollOnly"],
-                                         groupedGemm=self.state["ProblemType"]["GroupedGemm"],
-                                         destDataType=self.state["ProblemType"]["DestDataType"])
+                                         groupedGemm=problemType["GroupedGemm"],
+                                         destDataType=problemType["DestDataType"],
+                                         biasDataType=problemType["BiasDataType"] if problemType["UseBias"] else None,
+                                         scaleAlphaVec=bool(problemType["UseScaleAlphaVec"]),
+                                         activation=problemType["ActivationType"].value if fusedActivation else "none",
+                                         activationGuard=not problemType["ActivationNoGuard"])
         sources.append((isa, self.kernelName, PostGSUAsm.PostGSUAsmWriter(spec).generate()))
     self._forEachKernel(emit)
     return sources
