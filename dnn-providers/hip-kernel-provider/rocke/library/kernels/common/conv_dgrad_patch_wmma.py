@@ -63,8 +63,19 @@ from kernels.common.conv_direct_grouped import (
     one_padding_reason,
 )
 from kernels.common.conv_fwd_wmma_gate import CH_PAD, I32_MAX, WMMA_K, wmma_fwd_op
+from kernels.common.conv_wmma_rdna import (
+    OOB_VOFF,
+    RDNA_STAGED_FAMILIES,
+    RDNA_WMMA_K,
+    rdna_wmma_atom,
+    rdna_wmma_reason,
+    read_frag,
+)
 
 PATCH_WMMA_VGPR_BUDGET = 448
+# Without TDM: the 256 architectural VGPRs of a gfx12 RDNA lane, less the
+# addresses and loop state the estimate leaves out.
+PATCH_WMMA_RDNA_VGPR_BUDGET = 224
 
 
 def is_patch_dgrad_problem(p: DirectConvProblem) -> bool:
@@ -141,8 +152,14 @@ class DgradPatchWmmaSpec:
     def wei_elems(self) -> int:
         return self.ck * self.w_pitch
 
-    def lds_bytes(self) -> int:
-        ring = self.stages * (self.x_elems + self.wei_elems)
+    @property
+    def wei_elems_rdna(self) -> int:
+        """One weight slot of the register-staged path: [col][k]."""
+        return self.block_c * self.x_pitch
+
+    def lds_bytes(self, tdm: bool = True) -> int:
+        wei = self.wei_elems if tdm else self.wei_elems_rdna
+        ring = self.stages * (self.x_elems + wei)
         epi = self.block_p * self.block_cols
         return 2 * max(ring, epi)
 
@@ -195,6 +212,18 @@ def dgrad_patch_tile_efficiency(spec: DgradPatchWmmaSpec) -> float:
     return pix * spec.block_cols / spec.block_c
 
 
+def dgrad_patch_rdna_vgprs(spec: DgradPatchWmmaSpec, frag: int) -> int:
+    """VGPRs per lane without TDM: the accumulators, one A and one B
+    fragment set (two with prefetch) of ``frag`` halves, and the next chunk's
+    loads held across the WMMAs (16-byte dY pixels; the weights element by
+    element, a P*P*C row not being 16-byte aligned in general)."""
+    threads = spec.threads_per_block
+    x_loads = ceil_div(spec.block_p * (spec.ck // 8), threads)
+    w_loads = ceil_div(spec.ck * spec.block_c, threads)
+    frags = (frag // 2) * (spec.tiles_c + spec.tiles_p) * (2 if spec.prefetch else 1)
+    return 8 * spec.tiles_c * spec.tiles_p + frags + 4 * x_loads + w_loads
+
+
 def dgrad_patch_reason(spec: DgradPatchWmmaSpec, arch: str = "gfx1250") -> str | None:
     try:
         target = ArchTarget.from_gfx(arch)
@@ -203,12 +232,19 @@ def dgrad_patch_reason(spec: DgradPatchWmmaSpec, arch: str = "gfx1250") -> str |
     p = spec.problem
     if target.wave_size != 32 or spec.wave_size != 32:
         return "dgrad_patch_wmma is a wave32 kernel"
-    if not target.memory.has_tdm:
+    # Without TDM: the register-staged path (_main_rdna) where the target
+    # family has a register-staged layout (gfx12 RDNA).
+    tdm = target.memory.has_tdm
+    if not tdm and target.target_family not in RDNA_STAGED_FAMILIES:
         return f"no TDM on {arch}"
     if p.dtype not in ("fp16", "bf16"):
         return f"unsupported dtype {p.dtype!r}"
     ab = "bf16" if p.dtype == "bf16" else "f16"
-    if not target.mma.has_shape(
+    if not tdm:
+        why = rdna_wmma_reason(target, arch, p.dtype)
+        if why is not None:
+            return why
+    elif not target.mma.has_shape(
         family="wmma", a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=16, n=16, k=32
     ):
         return f"missing wmma_f32_16x16x32_{ab} on {arch}"
@@ -219,8 +255,9 @@ def dgrad_patch_reason(spec: DgradPatchWmmaSpec, arch: str = "gfx1250") -> str |
         return why
     if p.kpg % 8:
         return f"K {p.kpg} must be a multiple of 8 (16-byte dY rows)"
-    if spec.ck % WMMA_K or spec.ck <= 0:
-        return f"ck {spec.ck} must be a positive multiple of {WMMA_K}"
+    k_step = WMMA_K if tdm else RDNA_WMMA_K
+    if spec.ck % k_step or spec.ck <= 0:
+        return f"ck {spec.ck} must be a positive multiple of {k_step}"
     if min(spec.waves_c, spec.waves_p, spec.tiles_c, spec.tiles_p, spec.r_blk) < 1:
         return "waves, tiles and r_blk must be >= 1"
     if spec.P % spec.r_blk:
@@ -231,22 +268,30 @@ def dgrad_patch_reason(spec: DgradPatchWmmaSpec, arch: str = "gfx1250") -> str |
             f"block_c {spec.block_c} must cover r_blk*P*C = {spec.block_cols} "
             "with at most an eighth of padding"
         )
-    if spec.stages < 2:
+    if not tdm:
+        # One LDS slot (load, barrier, store, barrier) or two (one barrier).
+        if spec.stages not in (1, 2):
+            return "stages must be 1 or 2 without TDM (register-staged chunks)"
+    elif spec.stages < 2:
         return "stages must be >= 2"
     if spec.tile_w < 1 or spec.block_p % spec.tile_w:
         return f"tile_w {spec.tile_w} must divide {spec.block_p}"
-    if spec.waves_c * spec.waves_p < 2:
+    if tdm and spec.waves_c * spec.waves_p < 2:
         return "needs at least two waves"
     if spec.threads_per_block > target.limits.max_threads_per_block:
         return f"{spec.threads_per_block} threads per block"
-    if spec.tile_w * spec.run > 0xFFFF or spec.w_pitch > 0xFFFF:
+    if tdm and (spec.tile_w * spec.run > 0xFFFF or spec.w_pitch > 0xFFFF):
         return "tile too wide for a TDM descriptor"
-    if not target.fits_lds(spec.lds_bytes()):
-        return f"LDS {spec.lds_bytes()} B > {target.lds_capacity_bytes}"
+    if not target.fits_lds(spec.lds_bytes(tdm)):
+        return f"LDS {spec.lds_bytes(tdm)} B > {target.lds_capacity_bytes}"
+    if not tdm:
+        vgprs = dgrad_patch_rdna_vgprs(spec, rdna_wmma_atom(arch, p.dtype).frag)
+        if vgprs > PATCH_WMMA_RDNA_VGPR_BUDGET:
+            return f"~{vgprs} VGPRs of accumulators, fragments and staged loads"
     vgprs = 8 * spec.tiles_c * spec.tiles_p + 8 * (spec.tiles_c + spec.tiles_p) * (
         2 if spec.prefetch else 1
     )
-    if vgprs > PATCH_WMMA_VGPR_BUDGET:
+    if tdm and vgprs > PATCH_WMMA_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of accumulators and fragments"
     why = scheduler_strategy_reason(spec.sched)
     if why is not None:
@@ -279,7 +324,10 @@ def build_dgrad_patch_wmma(
     P, C = spec.P, p.cpg
     RB = spec.r_blk
     io_type = _io_type(p.dtype)
-    wmma_op = wmma_fwd_op(p.dtype, arch)
+    if ArchTarget.from_gfx(arch).memory.has_tdm:
+        wmma_op = wmma_fwd_op(p.dtype, arch)
+    else:
+        wmma_op = rdna_wmma_atom(arch, p.dtype)  # the atom: op and lane layout
 
     WAVE = spec.wave_size
     WC = spec.waves_c
@@ -315,12 +363,13 @@ def build_dgrad_patch_wmma(
     n_main = b.mul(b.mul(c_N, n_ht), b.mul(n_wt, b.const_i32(n_rt)))
     bid = b.block_id_x()
 
-    lds = b.smem_alloc(io_type, [1, spec.lds_bytes() // 2], name_hint="pt_lds")
+    TDM = ArchTarget.from_gfx(arch).memory.has_tdm
+    lds = b.smem_alloc(io_type, [1, spec.lds_bytes(TDM) // 2], name_hint="pt_lds")
     lds_addr = b.trunc(b.smem_addr_of(lds), I32)
 
     with b.scf_if_else(b.cmp_lt(bid, n_main)) as (main_ctx, zero_ctx):
         with main_ctx:
-            _main(
+            (_main if TDM else _main_rdna)(
                 b,
                 spec,
                 params,
@@ -638,3 +687,268 @@ def _main(
             )
         )
         b.s_wait_tensorcnt(0)
+
+
+def _main_rdna(
+    b,
+    spec,
+    params,
+    bid,
+    lds,
+    lds_addr,
+    wave_id,
+    wave_c,
+    wave_p,
+    lane,
+    l16,
+    lhalf,
+    tid,
+    n_ht,
+    n_wt,
+    atom,
+    io_type,
+):
+    """:func:`_main` without TDM (RDNA). Per dY channel chunk the dY tile
+    (16-byte buffer loads, zeros past the image and the channels) and the
+    block's weight columns (element by element, stored transposed to
+    [col][k] so the A fragment is a plain read) are staged through
+    registers: chunk ``kc + 1`` is loaded before chunk ``kc`` is multiplied
+    and stored after it. Each K step is one 16x16x16 WMMA. The pixel shuffle
+    stages the dX tile as on gfx1250 ([i][r][j][s, c]); every lane then
+    stores elements of it with buffer stores clipped to the image."""
+    P = spec.P
+    C = spec.problem.cpg
+    RUN = spec.run
+    NG = P * RUN
+    RB = spec.r_blk
+    BCR = spec.block_cols
+    BC = spec.block_c
+    BP = spec.block_p
+    TM, TN = spec.tiles_c, spec.tiles_p
+    TH, TW = spec.tile_h, spec.tile_w
+    CK, NS = spec.ck, spec.stages
+    XP = spec.x_pitch
+    XE, WEI = spec.x_elems, spec.wei_elems_rdna
+    THREADS = spec.threads_per_block
+    c0 = b.const_i32(0)
+    c1 = b.const_i32(1)
+    c2 = b.const_i32(2)
+    c8 = b.const_i32(8)
+    c16 = b.const_i32(16)
+    c_K = params["p_total_k"]
+    c_Ho, c_Wo = params["p_Ho"], params["p_Wo"]
+    A, Bp, D = params["A"], params["B"], params["D"]
+    oob = b.const_i32(OOB_VOFF)
+    a_rsrc = b.buffer_rsrc(A, params["A_bytes"])
+    w_rsrc = b.buffer_rsrc(Bp, params["B_bytes"])
+    d_rsrc = b.buffer_rsrc(D, params["D_bytes"])
+
+    n_rt = P // RB
+    t = bid
+    rt = b.mod(t, b.const_i32(n_rt))
+    t = b.div(t, b.const_i32(n_rt))
+    wt = b.mod(t, n_wt)
+    t = b.div(t, n_wt)
+    ht = b.mod(t, n_ht)
+    n_img = b.div(t, n_ht)
+    h_tile = b.mul(ht, b.const_i32(TH))
+    w_tile = b.mul(wt, b.const_i32(TW))
+    r0 = b.mul(rt, b.const_i32(RB))
+    c_CK = b.const_i32(CK)
+    n_chunks = b.div(b.add(c_K, b.const_i32(CK - 1)), c_CK)
+    WEI0 = NS * XE
+
+    # ---- register-staged loads.
+    K8 = CK // 8
+    n_x = BP * K8
+    x_tasks = []
+    for j in range(0, n_x, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        if j + THREADS > n_x:
+            v = b.smin(v, b.const_i32(n_x - 1))  # repeats the last task
+        k8 = b.mul(b.mod(v, b.const_i32(K8)), c8)
+        px = b.div(v, b.const_i32(K8))
+        iy = b.add(h_tile, b.div(px, b.const_i32(TW)))
+        jy = b.add(w_tile, b.mod(px, b.const_i32(TW)))
+        ok = b.land(b.cmp_lt(iy, c_Ho), b.cmp_lt(jy, c_Wo))
+        g = b.add(
+            b.add(
+                b.mul(n_img, params["p_dY_stride_n"]),
+                b.mul(iy, params["p_dY_stride_ho"]),
+            ),
+            b.add(b.mul(jy, params["p_dY_stride_wo"]), k8),
+        )
+        x_tasks.append(
+            (b.select(ok, b.mul(g, c2), oob), k8, b.add(b.mul(px, b.const_i32(XP)), k8))
+        )
+    w_col0 = b.mul(r0, b.const_i32(RUN))
+    n_w = CK * BC  # weight elements (k, col), col fastest
+    w_tasks = []
+    for j in range(0, n_w, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        if j + THREADS > n_w:
+            v = b.smin(v, b.const_i32(n_w - 1))
+        col = b.mod(v, b.const_i32(BC))
+        kk = b.div(v, b.const_i32(BC))
+        g = b.add(b.mul(kk, b.const_i32(NG)), b.add(w_col0, col))
+        voff = b.select(b.cmp_lt(col, b.const_i32(BCR)), b.mul(g, c2), oob)
+        loff = b.add(b.mul(col, b.const_i32(XP)), b.add(kk, b.const_i32(WEI0)))
+        w_tasks.append((voff, kk, loff))
+
+    def _load_chunk(chunk):
+        k0 = b.mul(chunk, c_CK)
+        k_left = b.sub(c_K, k0)
+        vals = []
+        for voff, k8, _ in x_tasks:
+            vo = b.select(b.cmp_lt(k8, k_left), voff, oob)
+            vals.append(b.buffer_load_vN(a_rsrc, vo, b.mul(k0, c2), io_type, 8))
+        w_soff = b.mul(b.mul(k0, b.const_i32(NG)), c2)
+        for voff, kk, _ in w_tasks:
+            vo = b.select(b.cmp_lt(kk, k_left), voff, oob)
+            vals.append(b.buffer_load(w_rsrc, vo, w_soff, io_type))
+        return vals
+
+    def _store_chunk(vals, stage):
+        x_off = b.mul(stage, b.const_i32(XE))
+        w_off = b.mul(stage, b.const_i32(WEI))
+        nx = len(x_tasks)
+        for i, ((_, _, loff), x) in enumerate(zip(x_tasks + w_tasks, vals)):
+            if i < nx:
+                b.smem_store_vN(lds, [c0, b.add(x_off, loff)], x, n=8)
+            else:
+                b.smem_store_vN(lds, [c0, b.add(w_off, loff)], x, n=1)
+
+    lane_k = b.mul(lhalf, c8)  # the lane halves hold k 0..7 / 8..15
+    px_off = []
+    for tn in range(TN):
+        flat = b.add(
+            b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
+        )
+        px_off.append(b.add(b.mul(flat, b.const_i32(XP)), lane_k))
+    wei_off = []
+    for m in range(TM):
+        row = b.add(
+            b.mul(b.add(b.mul(wave_c, b.const_i32(TM)), b.const_i32(m)), c16), l16
+        )
+        wei_off.append(
+            b.add(b.add(b.mul(row, b.const_i32(XP)), lane_k), b.const_i32(WEI0))
+        )
+
+    def _read(base, off, k_off):
+        addr = b.add(base, b.add(off, b.const_i32(k_off)))
+        return read_frag(b, lds, c0, addr, io_type)
+
+    steps = list(range(CK // RDNA_WMMA_K))
+
+    def _multiply(xb, wb, accs):
+        def _frags(ks):
+            bf = [_read(xb, px_off[tn], ks * RDNA_WMMA_K) for tn in range(TN)]
+            af = [_read(wb, wei_off[m], ks * RDNA_WMMA_K) for m in range(TM)]
+            return af, bf
+
+        accs = list(accs)
+        b.s_setprio(1)
+        nf = _frags(steps[0]) if spec.prefetch else None
+        for j, ks in enumerate(steps):
+            if spec.prefetch:
+                af, bf = nf
+                if j + 1 < len(steps):
+                    nf = _frags(steps[j + 1])
+            else:
+                af, bf = _frags(ks)
+            for m in range(TM):
+                for tn in range(TN):
+                    i = m * TN + tn
+                    accs[i] = b.mma(atom.op, af[m], bf[tn], accs[i])
+        b.s_setprio(0)
+        return accs
+
+    def _chunk(kc, accs):
+        vals = _load_chunk(b.add(kc, c1))
+        stage = b.mod(kc, b.const_i32(NS)) if NS > 1 else c0
+        accs = _multiply(
+            b.mul(stage, b.const_i32(XE)), b.mul(stage, b.const_i32(WEI)), accs
+        )
+        if NS > 1:
+            _store_chunk(vals, b.sub(c1, stage))
+        else:
+            b.sync_lds_only()
+            _store_chunk(vals, c0)
+        b.sync_lds_only()
+        return accs
+
+    _store_chunk(_load_chunk(c0), c0)
+    b.sync_lds_only()
+    zero_acc = b.zero_vec_f32(8)
+    loop = b.scf_for_iter(
+        c0, n_chunks, c1, [(f"acc{i}", zero_acc) for i in range(TM * TN)], iv_name="kc"
+    )
+    with loop as (kc, carried):
+        b.scf_yield(*_chunk(kc, list(carried)))
+    accs = list(loop.results)
+
+    # ---- epilogue: stage as [i][r][j][s, c], then element-wise stores.
+    b.sync_lds_only()
+    vec_ok = RUN % 8 == 0
+    for m in range(TM):
+        col0 = b.mul(b.add(b.mul(wave_c, b.const_i32(TM)), b.const_i32(m)), c16)
+        for tn in range(TN):
+            px = b.add(
+                b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
+            )
+            pi = b.div(px, b.const_i32(TW))
+            pj = b.mod(px, b.const_i32(TW))
+            val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
+
+            def _addr(n_col):
+                rl = b.div(n_col, b.const_i32(RUN))
+                q = b.mod(n_col, b.const_i32(RUN))
+                return b.add(
+                    b.mul(
+                        b.add(
+                            b.mul(
+                                b.add(b.mul(pi, b.const_i32(RB)), rl), b.const_i32(TW)
+                            ),
+                            pj,
+                        ),
+                        b.const_i32(RUN),
+                    ),
+                    q,
+                )
+
+            if vec_ok:
+                col = b.add(col0, b.mul(lhalf, c8))
+                with b.scf_if(b.cmp_lt(col, b.const_i32(BCR))):
+                    b.smem_store_vN(lds, [c0, _addr(col)], val, n=8)
+                continue
+            for e in range(8):
+                n_col = b.add(col0, b.add(b.mul(lhalf, c8), b.const_i32(e)))
+                with b.scf_if(b.cmp_lt(n_col, b.const_i32(BCR))):
+                    b.smem_store_vN(lds, [c0, _addr(n_col)], b.vec_extract(val, e), n=1)
+    b.sync_lds_only()
+    total = TH * RB * TW * RUN
+    row = params["p_dX_stride_hi"]  # W*C
+    img = b.mul(n_img, params["p_dX_stride_n"])
+    for j in range(0, total, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        ok = b.cmp_lt(v, b.const_i32(total))
+        if j + THREADS > total:
+            v = b.smin(v, b.const_i32(total - 1))
+        q = b.mod(v, b.const_i32(RUN))
+        rest = b.div(v, b.const_i32(RUN))
+        pj = b.mod(rest, b.const_i32(TW))
+        rest = b.div(rest, b.const_i32(TW))
+        rl = b.mod(rest, b.const_i32(RB))
+        pi = b.div(rest, b.const_i32(RB))
+        iy = b.add(h_tile, pi)
+        jy = b.add(w_tile, pj)
+        ok = b.land(ok, b.land(b.cmp_lt(iy, c_Ho), b.cmp_lt(jy, c_Wo)))
+        off = b.add(
+            img,
+            b.add(
+                b.mul(b.add(b.mul(iy, b.const_i32(P)), b.add(r0, rl)), row),
+                b.add(b.mul(jy, b.const_i32(RUN)), q),
+            ),
+        )
+        val = b.smem_load_vN(lds, c0, v, dtype=io_type, n=1)
+        b.buffer_store_vN(d_rsrc, b.select(ok, b.mul(off, c2), oob), c0, val)

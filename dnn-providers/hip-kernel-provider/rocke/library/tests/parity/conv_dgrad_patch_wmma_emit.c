@@ -112,6 +112,43 @@ static int make_cfg(int idx, rocke_dgrad_patch_wmma_spec_t* s, const char** arch
         s->problem = make_problem(4, "bf16", 0, 64, 64);
         set_knobs(s, 4, 1, 1, 8, 16, 4, 32, 0);
         return 0;
+    /* The register-staged path (gfx12 RDNA). */
+    case 9:
+        s->problem = make_problem(4, "bf16", 0, 64, 64);
+        set_knobs(s, 1, 4, 3, 4, 16, 4, 32, 0);
+        *arch = "gfx1201";
+        return 0;
+    case 10:
+        s->problem = make_problem(4, "fp16", 0, 64, 64);
+        set_knobs(s, 1, 4, 2, 4, 16, 2, 32, 0);
+        *arch = "gfx1201";
+        return 0;
+    case 11:
+        s->problem = make_problem(16, "bf16", 0, 64, 64);
+        set_knobs(s, 2, 4, 3, 2, 16, 2, 32, 0);
+        s->stages = 1;
+        *arch = "gfx1201";
+        return 0;
+    case 12:
+        s->problem = make_problem(14, "bf16", 0, 56, 56);
+        set_knobs(s, 2, 4, 3, 2, 16, 2, 32, 1);
+        *arch = "gfx12-generic";
+        return 0;
+    case 13: /* rejected by both engines: a 3-deep ring */
+        s->problem = make_problem(4, "bf16", 0, 64, 64);
+        set_knobs(s, 1, 4, 3, 4, 16, 4, 32, 0);
+        s->stages = 3;
+        *arch = "gfx1201";
+        return 0;
+    case 14: /* rejected by both engines: gfx11-generic */
+        s->problem = make_problem(4, "bf16", 0, 64, 64);
+        set_knobs(s, 1, 4, 3, 4, 16, 4, 32, 0);
+        *arch = "gfx11-generic";
+        return 0;
+    case 15: /* rejected by both engines: gfx1250, ck 16 */
+        s->problem = make_problem(4, "bf16", 0, 64, 64);
+        set_knobs(s, 1, 4, 3, 4, 16, 4, 16, 0);
+        return 0;
     default:
         return -1;
     }

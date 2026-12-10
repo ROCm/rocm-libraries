@@ -13,6 +13,13 @@
  * per-lane LDS read offsets, and the chunk loop. The issue step differs per
  * kernel and is passed in as a callback.
  *
+ * Without TDM (gfx12 RDNA) both builders stage their chunks through
+ * registers instead (_main_rdna / _build_dgrad_smallc_rdna): buffer loads of
+ * 16-byte dY runs and of single weight elements whose lane offsets the kernel
+ * computes once (its own load tasks), stored to LDS as [pixel][k] and
+ * [col][k], and a 16x16x16 WMMA per K step. The loop around them is shared
+ * too (RdnaGemm, rdna_k_loop).
+ *
  * BYTE-IDENTITY CONTRACT. The Python builders emit one op per builder call, in
  * Python's left-to-right argument order; C++ leaves argument evaluation order
  * unspecified. Every nested emitting call is therefore hoisted into an ordered
@@ -24,12 +31,14 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include <array>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_spec_set_reason */
 #include "rocke/instance_conv_fwd_wmma_gate_internal.h" /* ROCKE_FWD_WMMA_K */
+#include "rocke/instance_conv_wmma_rdna_internal.h" /* rocke_rdna_*, ROCKE_RDNA_* */
 #include "rocke/ir.h"
 
 namespace rocke_dgstem
@@ -41,6 +50,8 @@ using V = rocke_value_t*;
  * gate's (ROCKE_FWD_WMMA_K / ROCKE_FWD_WMMA_CH_PAD), floor / ceil division
  * rocke_floor_div / rocke_ceil_div. */
 constexpr int kVgprBudget = 448;
+/* *_RDNA_VGPR_BUDGET of the Python modules: the register-staged path. */
+constexpr int kRdnaVgprBudget = 224;
 
 inline V ci(rocke_ir_builder_t* b, int64_t v)
 {
@@ -333,6 +344,237 @@ inline std::vector<V> k_loop(Gemm& g)
     {
         std::vector<V> accs(loop.iter_vars, loop.iter_vars + n_acc);
         chunk(g, loop.iv, accs);
+        rocke_b_scf_yield(b, accs.data(), n_acc);
+    }
+    rocke_b_region_leave(b);
+    if(!rocke_ir_builder_ok(b))
+        return {};
+    return std::vector<V>(loop.op->results, loop.op->results + n_acc);
+}
+
+/* The register-staged GEMM both stem kernels share (no TDM, gfx12 RDNA).
+ * x_tasks / w_tasks: per lane (byte offset or OOB, chunk channel, LDS
+ * offset) of every 8-channel dY run and every weight element it moves. */
+struct RdnaGemm
+{
+    rocke_ir_builder_t* b;
+    const rocke_type_t* io_type;
+    const char* wmma_op_id;
+    bool prefetch;
+    int TM, TN, CK, NS, XP, XE, WEI, WEI0;
+    int WCOLS; /* weight columns of one k row: P * P * C, or R * S * C */
+    V c0, c1, c2, c8, c16, c_K, c_CK, oob;
+    V l16, lhalf, wave_c, wave_p;
+    V lds, a_rsrc, w_rsrc, n_chunks;
+    std::vector<std::array<V, 3>> x_tasks, w_tasks;
+    V lane_k;
+    std::vector<V> px_off;
+    std::vector<V> wei_off;
+};
+
+/* _load_chunk(chunk): 16-byte dY loads, then single weight elements. */
+inline std::vector<V> rdna_load_chunk(RdnaGemm& g, V chunk)
+{
+    rocke_ir_builder_t* b = g.b;
+    V k0 = rocke_b_mul(b, chunk, g.c_CK);
+    V k_left = rocke_b_sub(b, g.c_K, k0);
+    std::vector<V> vals;
+    for(const std::array<V, 3>& t : g.x_tasks)
+    {
+        V lt = rocke_b_cmp_lt(b, t[1], k_left);
+        V vo = rocke_b_select(b, lt, t[0], g.oob);
+        V so = rocke_b_mul(b, k0, g.c2);
+        vals.push_back(rocke_b_buffer_load_vN(b, g.a_rsrc, vo, so, g.io_type, 8));
+    }
+    V w_soff;
+    {
+        V x = ci(b, g.WCOLS);
+        V y = rocke_b_mul(b, k0, x);
+        w_soff = rocke_b_mul(b, y, g.c2);
+    }
+    for(const std::array<V, 3>& t : g.w_tasks)
+    {
+        V lt = rocke_b_cmp_lt(b, t[1], k_left);
+        V vo = rocke_b_select(b, lt, t[0], g.oob);
+        vals.push_back(rocke_b_buffer_load(b, g.w_rsrc, vo, w_soff, g.io_type));
+    }
+    return vals;
+}
+
+/* _store_chunk(vals, stage). */
+inline void rdna_store_chunk(RdnaGemm& g, const std::vector<V>& vals, V stage)
+{
+    rocke_ir_builder_t* b = g.b;
+    V x_off, w_off;
+    {
+        V x = ci(b, g.XE);
+        x_off = rocke_b_mul(b, stage, x);
+    }
+    {
+        V x = ci(b, g.WEI);
+        w_off = rocke_b_mul(b, stage, x);
+    }
+    const size_t nx = g.x_tasks.size();
+    for(size_t i = 0; i < vals.size(); ++i)
+    {
+        const bool is_x = i < nx;
+        const std::array<V, 3>& t = is_x ? g.x_tasks[i] : g.w_tasks[i - nx];
+        V a = rocke_b_add(b, is_x ? x_off : w_off, t[2]);
+        V idx[2] = {g.c0, a};
+        rocke_b_smem_store_vN(b, g.lds, idx, 2, vals[i], is_x ? 8 : 1);
+    }
+}
+
+/* _read(base, off, k_off): one lane's A / B fragment. */
+inline V rdna_read(RdnaGemm& g, V base, V off, int k_off)
+{
+    rocke_ir_builder_t* b = g.b;
+    V t = ci(b, k_off);
+    V x = rocke_b_add(b, off, t);
+    V addr = rocke_b_add(b, base, x);
+    return rocke_rdna_read_frag(b, g.lds, g.c0, addr, g.io_type);
+}
+
+/* _frags(ks): TN B fragments, then TM A fragments. */
+inline void rdna_frags(RdnaGemm& g, V xb, V wb, int ks, std::vector<V>& af, std::vector<V>& bf)
+{
+    bf.assign(g.TN, NULL);
+    af.assign(g.TM, NULL);
+    for(int tn = 0; tn < g.TN; ++tn)
+        bf[tn] = rdna_read(g, xb, g.px_off[tn], ks * ROCKE_RDNA_WMMA_K);
+    for(int m = 0; m < g.TM; ++m)
+        af[m] = rdna_read(g, wb, g.wei_off[m], ks * ROCKE_RDNA_WMMA_K);
+}
+
+/* _multiply(xb, wb, accs). */
+inline void rdna_multiply(RdnaGemm& g, V xb, V wb, std::vector<V>& accs)
+{
+    rocke_ir_builder_t* b = g.b;
+    const int n_steps = g.CK / ROCKE_RDNA_WMMA_K;
+    rocke_b_s_setprio(b, 1);
+    std::vector<V> af, bf, naf, nbf;
+    if(g.prefetch)
+        rdna_frags(g, xb, wb, 0, naf, nbf);
+    for(int j = 0; j < n_steps; ++j)
+    {
+        if(g.prefetch)
+        {
+            af = naf;
+            bf = nbf;
+            if(j + 1 < n_steps)
+                rdna_frags(g, xb, wb, j + 1, naf, nbf);
+        }
+        else
+        {
+            rdna_frags(g, xb, wb, j, af, bf);
+        }
+        for(int m = 0; m < g.TM; ++m)
+            for(int tn = 0; tn < g.TN; ++tn)
+            {
+                int i = m * g.TN + tn;
+                accs[i] = rocke_b_mma(b, g.wmma_op_id, af[m], bf[tn], accs[i], NULL, 0);
+            }
+    }
+    rocke_b_s_setprio(b, 0);
+}
+
+/* _chunk(kc, accs): load chunk kc + 1, multiply chunk kc, then store kc + 1
+ * to the other slot (two slots) or, past a barrier, over this one. */
+inline void rdna_chunk(RdnaGemm& g, V kc, std::vector<V>& accs)
+{
+    rocke_ir_builder_t* b = g.b;
+    std::vector<V> vals;
+    {
+        V n = rocke_b_add(b, kc, g.c1);
+        vals = rdna_load_chunk(g, n);
+    }
+    V stage = g.c0;
+    if(g.NS > 1)
+    {
+        V x = ci(b, g.NS);
+        stage = rocke_b_mod(b, kc, x);
+    }
+    V xb, wb;
+    {
+        V x = ci(b, g.XE);
+        xb = rocke_b_mul(b, stage, x);
+    }
+    {
+        V x = ci(b, g.WEI);
+        wb = rocke_b_mul(b, stage, x);
+    }
+    rdna_multiply(g, xb, wb, accs);
+    if(g.NS > 1)
+    {
+        V other = rocke_b_sub(b, g.c1, stage);
+        rdna_store_chunk(g, vals, other);
+    }
+    else
+    {
+        rocke_b_sync_lds_only(b);
+        rdna_store_chunk(g, vals, g.c0);
+    }
+    rocke_b_sync_lds_only(b);
+}
+
+/* The lane offsets (lane_k, px_off, wei_off), the first chunk and the
+ * runtime loop over dY channel chunks; returns the TM * TN accumulators
+ * (empty on a builder error). */
+inline std::vector<V> rdna_k_loop(RdnaGemm& g)
+{
+    rocke_ir_builder_t* b = g.b;
+    g.lane_k = rocke_b_mul(b, g.lhalf, g.c8); /* the lane halves hold k 0..7 / 8..15 */
+    g.px_off.assign(g.TN, NULL);
+    for(int tn = 0; tn < g.TN; ++tn)
+    {
+        V x = ci(b, g.TN);
+        V y = rocke_b_mul(b, g.wave_p, x);
+        V z = ci(b, tn);
+        V u = rocke_b_add(b, y, z);
+        V v = rocke_b_mul(b, u, g.c16);
+        V flat = rocke_b_add(b, v, g.l16);
+        V xp = ci(b, g.XP);
+        V p0 = rocke_b_mul(b, flat, xp);
+        g.px_off[tn] = rocke_b_add(b, p0, g.lane_k);
+    }
+    g.wei_off.assign(g.TM, NULL);
+    for(int m = 0; m < g.TM; ++m)
+    {
+        V x = ci(b, g.TM);
+        V y = rocke_b_mul(b, g.wave_c, x);
+        V z = ci(b, m);
+        V u = rocke_b_add(b, y, z);
+        V v = rocke_b_mul(b, u, g.c16);
+        V row = rocke_b_add(b, v, g.l16);
+        V xp = ci(b, g.XP);
+        V p0 = rocke_b_mul(b, row, xp);
+        V p1 = rocke_b_add(b, p0, g.lane_k);
+        V w0 = ci(b, g.WEI0);
+        g.wei_off[m] = rocke_b_add(b, p1, w0);
+    }
+    {
+        std::vector<V> vals = rdna_load_chunk(g, g.c0);
+        rdna_store_chunk(g, vals, g.c0);
+    }
+    rocke_b_sync_lds_only(b);
+    int n_acc = g.TM * g.TN;
+    V zero_acc = rocke_b_zero_vec_f32(b, 8);
+    std::vector<std::string> names(n_acc);
+    std::vector<rocke_iter_arg_t> iargs(n_acc);
+    for(int i = 0; i < n_acc; ++i)
+    {
+        names[i] = "acc" + std::to_string(i);
+        iargs[i].name = names[i].c_str();
+        iargs[i].init = zero_acc;
+    }
+    rocke_for_t loop
+        = rocke_b_scf_for_iter(b, g.c0, g.n_chunks, g.c1, iargs.data(), n_acc, "kc", false, true);
+    if(!rocke_ir_builder_ok(b))
+        return {};
+    rocke_b_region_enter(b, loop.body);
+    {
+        std::vector<V> accs(loop.iter_vars, loop.iter_vars + n_acc);
+        rdna_chunk(g, loop.iv, accs);
         rocke_b_scf_yield(b, accs.data(), n_acc);
     }
     rocke_b_region_leave(b);

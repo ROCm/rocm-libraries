@@ -99,6 +99,46 @@ class TestStemSpecs(unittest.TestCase):
             self.assertIsNotNone(why, knobs)
             self.assertIn(needle, why)
 
+    def test_register_staged_without_tdm(self):
+        """gfx12 RDNA takes the register-staged path of both stems (16-channel
+        K steps, one or two LDS slots); gfx11 RDNA keeps "no TDM"."""
+        patch = DgradPatchWmmaSpec(
+            problem=_problem(), waves_c=1, waves_p=4, tiles_c=3, tiles_p=4, r_blk=4
+        )
+        smallc = DgradSmallcWmmaSpec(
+            problem=_problem(KH=3, S=1, PAD=1, C=4),
+            waves_c=1,
+            waves_p=4,
+            tiles_c=3,
+            tiles_p=3,
+            out_h=8,
+            out_w=16,
+        )
+        for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+            self.assertIsNone(dgrad_patch_reason(patch, arch), arch)
+            self.assertIsNone(dgrad_smallc_reason(smallc, arch), arch)
+            for spec, reason in (
+                (patch, dgrad_patch_reason),
+                (smallc, dgrad_smallc_reason),
+            ):
+                self.assertIsNone(reason(dataclasses.replace(spec, ck=16), arch))
+                self.assertIn(
+                    "stages must be 1 or 2",
+                    reason(dataclasses.replace(spec, stages=3), arch),
+                )
+        for arch in ("gfx1100", "gfx11-generic"):
+            self.assertEqual(dgrad_patch_reason(patch, arch), f"no TDM on {arch}")
+            self.assertEqual(dgrad_smallc_reason(smallc, arch), f"no TDM on {arch}")
+        self.assertIn(
+            "ck 16", dgrad_patch_reason(dataclasses.replace(patch, ck=16), "gfx1250")
+        )
+        self.assertIn(
+            "VGPRs",
+            dgrad_patch_reason(
+                dataclasses.replace(patch, waves_p=1, tiles_p=16), "gfx1201"
+            ),
+        )
+
     def test_aot_grid(self):
         from kernels.conv.direct_aot_jobs import (
             DIRECT_CAPABILITIES,

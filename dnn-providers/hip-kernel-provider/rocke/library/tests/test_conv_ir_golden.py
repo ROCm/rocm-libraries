@@ -3325,7 +3325,9 @@ def cases():
     # case needs llvm23 (TDM), so the other flavors record them as expected
     # failures. The C++ twins are gated by
     # library/tests/parity/conv_dgrad_{patch,smallc}_wmma_emit.*.
-    def build_dgrad_stem_wmma_case(kind, dtype, K, S, PAD, C, **spec_kw):
+    def build_dgrad_stem_wmma_case(
+        kind, dtype, K, S, PAD, C, arch="gfx1250", **spec_kw
+    ):
         def _build():
             from kernels.common.conv_direct_grouped import DirectConvProblem
 
@@ -3352,7 +3354,7 @@ def cases():
                 stride=S,
                 dtype=dtype,
             )
-            return build(Spec(problem=p, **spec_kw), arch="gfx1250")
+            return build(Spec(problem=p, **spec_kw), arch=arch)
 
         return _build
 
@@ -3411,6 +3413,39 @@ def cases():
             f"{_fam}/gfx1250/{_case_id}",
             "gfx1250",
             build_dgrad_stem_wmma_case(_kind, _dtype, *_conv, **_over),
+        )
+    # The register-staged path (gfx12 RDNA: no TDM, the 16x16x16 WMMA), so
+    # every flavor lowers it.
+    for _kind, _case_id, _dtype, _conv, _over in (
+        (
+            "patch",
+            "bf16_p16_rb2_st1",
+            "bf16",
+            (16, 16, 0, 3),
+            dict(
+                waves_c=2,
+                waves_p=4,
+                tiles_c=3,
+                tiles_p=2,
+                tile_w=16,
+                r_blk=2,
+                stages=1,
+            ),
+        ),
+        (
+            "smallc",
+            "bf16_3x3s1_c4",
+            "bf16",
+            (3, 1, 1, 4),
+            dict(waves_c=1, waves_p=4, tiles_c=3, tiles_p=3, out_h=8, out_w=16),
+        ),
+    ):
+        _fam = f"conv_dgrad_{_kind}_wmma"
+        add(
+            _fam,
+            f"{_fam}/gfx1201/{_case_id}",
+            "gfx1201",
+            build_dgrad_stem_wmma_case(_kind, _dtype, *_conv, arch="gfx1201", **_over),
         )
 
     # --- conv_direct_fwd_small{c,k}_wmma: wave32 WMMA forward of tiny channel

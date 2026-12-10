@@ -3,7 +3,7 @@
 /*
  * conv_wmma_rdna.cpp -- C++ port of library/kernels/common/conv_wmma_rdna.py:
  * the 16x16x16 WMMA atom and the register-staged LDS accesses of the wave32
- * WMMA direct forward families on RDNA (see
+ * WMMA direct families (forward and dgrad) on RDNA (see
  * rocke/instance_conv_wmma_rdna_internal.h).
  */
 #include "rocke/instance_conv_wmma_rdna_internal.h"

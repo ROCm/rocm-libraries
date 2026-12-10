@@ -21,6 +21,16 @@
 #   6  rejected by both engines: gfx950 (wave64, no TDM)
 #   7  rejected by both engines: C 8 > 4
 #   8  rejected by both engines: a patch embedding (stride == filter, pad 0)
+#   register-staged path (gfx12 RDNA: no TDM, 16x16x16 WMMA):
+#   9  bf16, 3x3 s1 p1 C4, 1x4 waves, 3x3 tiles, 8x16 tile
+#  10  fp16, 3x3 s1 p1 C4, 3x4 waves, 1x3 tiles, one LDS slot
+#  11  bf16, 3x3 s2 p1 C3, 1x5 waves, 2x2 tiles, 16x32 tile
+#  12  fp16, gfx12-generic, 7x7 s2 p3 C3, 2x6 waves, 5x1 tiles
+#  13  bf16, 3x3 s1 p1 C1, ck 16, prefetch + iterative-ilp
+#  rejected by both engines:
+#  14  gfx1201, a 3-deep ring
+#  15  gfx11-generic (no TDM and no register-staged layout)
+#  16  gfx1250, ck 16
 from _emit_common import run_emit
 from kernels.common.conv_dgrad_smallc_wmma import (
     DgradSmallcWmmaSpec,
@@ -96,6 +106,29 @@ def _spec(idx: int):
         6: (S(problem=_p(3, 1, 1, 4), **_k(1, 3, 3, 8, 8, 32, 64, True)), "gfx950"),
         7: (S(problem=_p(3, 1, 1, 8), **_k(1, 3, 3, 8, 8, 32, 64, True)), "gfx1250"),
         8: (S(problem=_p(4, 4, 0, 3), **_k(1, 3, 3, 8, 8, 32, 64, True)), "gfx1250"),
+        9: (S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 32, False)), "gfx1201"),
+        10: (
+            S(
+                problem=_p(3, 1, 1, 4, "fp16"),
+                **_k(3, 4, 1, 3, 8, 16, 32, False, stages=1),
+            ),
+            "gfx1201",
+        ),
+        11: (S(problem=_p(3, 2, 1, 3), **_k(1, 5, 2, 2, 16, 32, 32, False)), "gfx1201"),
+        12: (
+            S(problem=_p(7, 2, 3, 3, "fp16"), **_k(2, 6, 5, 1, 8, 16, 32, False)),
+            "gfx12-generic",
+        ),
+        13: (S(problem=_p(3, 1, 1, 1), **_k(1, 4, 1, 3, 8, 16, 16, True)), "gfx1201"),
+        14: (
+            S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 32, False, stages=3)),
+            "gfx1201",
+        ),
+        15: (
+            S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 32, False)),
+            "gfx11-generic",
+        ),
+        16: (S(problem=_p(3, 1, 1, 4), **_k(1, 4, 3, 3, 8, 16, 16, False)), "gfx1250"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
