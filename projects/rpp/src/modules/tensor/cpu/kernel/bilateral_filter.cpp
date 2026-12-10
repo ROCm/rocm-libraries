@@ -52,6 +52,31 @@ constexpr Rpp64f LOG2E = 1.4426950408889634;
 // Weight exponent floor: 2^-125 is still a normal float (no denormals) and is zero weight
 constexpr Rpp32f RANGE_EXP2_FLOOR = -125.0f;
 
+// 8-bit range table: one entry per |v - v0| in [0, 255]
+constexpr int RANGE_LUT_SIZE = 256;
+
+// F32 pixels in one __m256
+constexpr int AVX2_PIXELS_PER_PASS = 8;
+
+constexpr int RGB_CHANNELS = 3;
+
+// rpp_load24_f16pkd3_to_f32pln3_avx reads 29 halves to load 24, so its loop stops
+// ceil(29 / 3) = 10 pixels before the end of the row
+constexpr int F16_PKD3_LOAD_HALVES = 29;
+constexpr int F16_PKD3_LOAD_PIXELS = (F16_PKD3_LOAD_HALVES + RGB_CHANNELS - 1) / RGB_CHANNELS;
+
+// Shifting an integer n left by the F32 mantissa width gives the exponent bits of 2^n
+constexpr int F32_MANTISSA_BITS = 23;
+
+// 2^f for f in [-0.5, 0.5]: degree-6 polynomial, highest power first (Horner order)
+constexpr Rpp32f EXP2_POLY_C6 = 1.535336188319500e-4f;
+constexpr Rpp32f EXP2_POLY_C5 = 1.339887440266574e-3f;
+constexpr Rpp32f EXP2_POLY_C4 = 9.618437357674640e-3f;
+constexpr Rpp32f EXP2_POLY_C3 = 5.550332471162809e-2f;
+constexpr Rpp32f EXP2_POLY_C2 = 2.402264791363012e-1f;
+constexpr Rpp32f EXP2_POLY_C1 = 6.931472028550421e-1f;
+constexpr Rpp32f EXP2_POLY_C0 = 1.0f;
+
 inline void create_bilateral_spatial_kernel_host(Rpp32f* spatialKernel, Rpp32f stdDevSpace,
                                                  int kernelSize) {
     int kernelHalfSize = kernelSize / 2;
@@ -82,7 +107,7 @@ inline void create_bilateral_spatial_log2_kernel_host(Rpp32f* log2SpatialKernel,
 
 // Range weights for 8-bit |v - v0| in [0, 255] (scalar path)
 inline void create_bilateral_range_lut_host(Rpp32f* rangeLut, Rpp64f mulFactor) {
-    for (int i = 0; i < 256; i++) rangeLut[i] = std::exp(-(i * i) * mulFactor);
+    for (int i = 0; i < RANGE_LUT_SIZE; i++) rangeLut[i] = std::exp(-(i * i) * mulFactor);
 }
 
 template <typename T>
@@ -90,14 +115,16 @@ constexpr bool is_8bit() {
     return std::is_same<T, Rpp8u>::value || std::is_same<T, Rpp8s>::value;
 }
 
-// Store range: U8 [0,255], I8 [-128,127], F16/F32 [0,1]
+// Store range: the full U8/I8 range, F16/F32 [0,1]
 template <typename T>
 constexpr Rpp32f store_min() {
-    return std::is_same<T, Rpp8s>::value ? -128.0f : 0.0f;
+    if constexpr (is_8bit<T>()) return (Rpp32f)std::numeric_limits<T>::min();
+    return 0.0f;
 }
 template <typename T>
 constexpr Rpp32f store_max() {
-    return std::is_same<T, Rpp8u>::value ? 255.0f : std::is_same<T, Rpp8s>::value ? 127.0f : 1.0f;
+    if constexpr (is_8bit<T>()) return (Rpp32f)std::numeric_limits<T>::max();
+    return 1.0f;
 }
 
 template <typename T>
@@ -111,14 +138,14 @@ inline Rpp32f finalize_scalar(Rpp32f value) {
 inline __m256 bilateral_exp2_avx2(__m256 x) {
     __m256 n = _mm256_round_ps(x, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     __m256 f = _mm256_sub_ps(x, n);
-    __m256 p = _mm256_set1_ps(1.535336188319500e-4f);
-    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.339887440266574e-3f));
-    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(9.618437357674640e-3f));
-    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(5.550332471162809e-2f));
-    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(2.402264791363012e-1f));
-    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(6.931472028550421e-1f));
-    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.0f));
-    __m256i exponent = _mm256_slli_epi32(_mm256_cvtps_epi32(n), 23);
+    __m256 p = _mm256_set1_ps(EXP2_POLY_C6);
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(EXP2_POLY_C5));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(EXP2_POLY_C4));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(EXP2_POLY_C3));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(EXP2_POLY_C2));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(EXP2_POLY_C1));
+    p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(EXP2_POLY_C0));
+    __m256i exponent = _mm256_slli_epi32(_mm256_cvtps_epi32(n), F32_MANTISSA_BITS);
     return _mm256_castsi256_ps(_mm256_add_epi32(exponent, _mm256_castps_si256(p)));
 }
 #endif
@@ -132,18 +159,17 @@ inline void load_row_to_f32pln(T* srcRow, RpptDescPtr srcDescPtr, Rpp32s roiWidt
     if (srcDescPtr->layout == RpptLayout::NHWC) {
         // PKD -> PLN: deinterleave
         Rpp32u wStride = srcDescPtr->strides.wStride;
-        if (channels == 3) {
+        if (channels == RGB_CHANNELS) {
             Rpp32f* dstR = dstRows + padLength;
             Rpp32f* dstG = dstR + paddedWidth;
             Rpp32f* dstB = dstG + paddedWidth;
             int x = 0;
 #if __AVX2__
             if constexpr (std::is_same<T, Rpp16f>::value) {
-                // The helper reads 29 halves for 24: stop 10 pixels early to stay in the row
-                if (wStride == 3) {
-                    for (; x + 10 <= roiWidth; x += 8) {
-                        __m256 p[3];
-                        rpp_load24_f16pkd3_to_f32pln3_avx(srcRow + 3 * x, p);
+                if (wStride == RGB_CHANNELS) {
+                    for (; x + F16_PKD3_LOAD_PIXELS <= roiWidth; x += AVX2_PIXELS_PER_PASS) {
+                        __m256 p[RGB_CHANNELS];
+                        rpp_load24_f16pkd3_to_f32pln3_avx(srcRow + RGB_CHANNELS * x, p);
                         _mm256_storeu_ps(dstR + x, p[0]);
                         _mm256_storeu_ps(dstG + x, p[1]);
                         _mm256_storeu_ps(dstB + x, p[2]);
@@ -171,7 +197,8 @@ inline void load_row_to_f32pln(T* srcRow, RpptDescPtr srcDescPtr, Rpp32s roiWidt
             int x = 0;
 #if __AVX2__
             if constexpr (std::is_same<T, Rpp16f>::value) {
-                for (; x + 8 <= roiWidth; x += 8) {  // F16C, reads exactly 8 halves
+                // F16C, reads exactly 8 halves
+                for (; x + AVX2_PIXELS_PER_PASS <= roiWidth; x += AVX2_PIXELS_PER_PASS) {
                     __m256 p;
                     rpp_load8_f16_to_f32_avx(src + x, &p);
                     _mm256_storeu_ps(dst + x, p);
@@ -202,12 +229,12 @@ inline void bilateral_filter_row_f32pln(Rpp32f** srcRows, Rpp32f* dstRow, Rpp32s
     int x = 0;
 #if __AVX2__
     // The padding covers the last vector's window, so there is no overread
-    Rpp32s alignedLength = roiWidth & ~7;
+    Rpp32s alignedLength = roiWidth & ~(AVX2_PIXELS_PER_PASS - 1);
     __m256 pNegRangeExp2Factor = _mm256_set1_ps(negRangeExp2Factor);
     __m256 pExp2Floor = _mm256_set1_ps(RANGE_EXP2_FLOOR);
     __m256 pMin = _mm256_set1_ps(store_min<T>());
     __m256 pMax = _mm256_set1_ps(store_max<T>());
-    for (; x < alignedLength; x += 8) {
+    for (; x < alignedLength; x += AVX2_PIXELS_PER_PASS) {
         __m256 pCentre = _mm256_loadu_ps(srcRows[padLength] + x + padLength);
         __m256 pSum = avx_p0, pWeightSum = avx_p0;
         for (int i = 0; i < kernelSize; i++) {
@@ -267,7 +294,7 @@ inline void store_row_from_f32pln(Rpp32f* srcRows, T* dstRow, RpptDescPtr dstDes
     if (dstDescPtr->layout == RpptLayout::NHWC) {
         // PLN -> PKD: interleave
         Rpp32u wStride = dstDescPtr->strides.wStride;
-        if (channels == 3) {
+        if (channels == RGB_CHANNELS) {
             Rpp32f* srcR = srcRows;
             Rpp32f* srcG = srcR + roiWidth;
             Rpp32f* srcB = srcG + roiWidth;
@@ -275,11 +302,12 @@ inline void store_row_from_f32pln(Rpp32f* srcRows, T* dstRow, RpptDescPtr dstDes
 #if __AVX2__
             if constexpr (std::is_same<T, Rpp16f>::value) {
                 // Writes exactly 24 halves, so it never touches another thread's row
-                if (wStride == 3) {
-                    for (; x + 8 <= roiWidth; x += 8) {
-                        __m256 p[3] = {_mm256_loadu_ps(srcR + x), _mm256_loadu_ps(srcG + x),
-                                       _mm256_loadu_ps(srcB + x)};
-                        rpp_store24_f32pln3_to_f16pkd3_avx(dstRow + 3 * x, p);
+                if (wStride == RGB_CHANNELS) {
+                    for (; x + AVX2_PIXELS_PER_PASS <= roiWidth; x += AVX2_PIXELS_PER_PASS) {
+                        __m256 p[RGB_CHANNELS] = {_mm256_loadu_ps(srcR + x),
+                                                  _mm256_loadu_ps(srcG + x),
+                                                  _mm256_loadu_ps(srcB + x)};
+                        rpp_store24_f32pln3_to_f16pkd3_avx(dstRow + RGB_CHANNELS * x, p);
                     }
                 }
             }
@@ -304,7 +332,8 @@ inline void store_row_from_f32pln(Rpp32f* srcRows, T* dstRow, RpptDescPtr dstDes
             int x = 0;
 #if __AVX2__
             if constexpr (std::is_same<T, Rpp16f>::value) {
-                for (; x + 8 <= roiWidth; x += 8) {  // F16C, writes exactly 8 halves
+                // F16C, writes exactly 8 halves
+                for (; x + AVX2_PIXELS_PER_PASS <= roiWidth; x += AVX2_PIXELS_PER_PASS) {
                     __m256 p = _mm256_loadu_ps(src + x);
                     rpp_store8_f32_to_f16_avx(dst + x, &p);
                 }
@@ -421,7 +450,7 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
         Rpp32f rangeMulFactor =
             std::min(rangeMulFactor64, (Rpp64f)std::numeric_limits<Rpp32f>::max());
 
-        Rpp32f rangeLut[256];
+        Rpp32f rangeLut[RANGE_LUT_SIZE];
         if constexpr (is_8bit<T>()) create_bilateral_range_lut_host(rangeLut, rangeMulFactor64);
 
         // Base-2 factors for the AVX2 path, saturated the same way
