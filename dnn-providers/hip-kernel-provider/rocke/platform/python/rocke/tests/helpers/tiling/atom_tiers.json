@@ -128,10 +128,9 @@
    "reason": "Host choice between the LDS-DMA mover and the register mover."
   },
   "device.DeviceProfile": {
-   "tier": "hardware",
+   "tier": "value",
    "family": "WP7",
-   "reason": "Device fact: compute units and dies. `BlockMap` reads it.",
-   "review": "A fact with no IR. Candidate for `value`."
+   "reason": "Device fact (compute units, dies) that the dispatch passes in. `BlockMap` owns the decision that reads it."
   },
   "epilogue.AccLayout": {
    "tier": "hardware",
@@ -179,15 +178,19 @@
    "reason": "Record of the wave index, wave tile and lane coordinates."
   },
   "epilogue.cast": {
-   "tier": "hardware",
+   "tier": "pattern",
    "family": "WP7",
-   "reason": "Conversion of an f32 accumulator vector to the store dtype.",
-   "review": "Emits only a dtype conversion that the compiler lowers. It owns no decision by the op scan. Candidate for `pattern`."
+   "reason": "Conversion of an f32 accumulator vector to the store dtype. The compiler picks the instruction; it owns no decision."
   },
   "epilogue.select_c_store": {
    "tier": "tool",
    "family": "WP7",
    "reason": "Host choice of the C mover per target and grid."
+  },
+  "fastmath.Exp2": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Choice of the exp2 instruction: `v_exp_f32` without range reduction, or the guarded `exp2`."
   },
   "grid.BlockMap": {
    "tier": "schedule",
@@ -202,8 +205,7 @@
   "grid.Lanes": {
    "tier": "hardware",
    "family": "F8",
-   "reason": "Thread ids of a 32 x 32 layout and the lane-to-token map (`token`: one query per lane).",
-   "review": "Mostly a record; `token` holds the lane-to-token map. Candidate for a merge into `WaveLanes`."
+   "reason": "Thread ids of a 32 x 32 layout and the lane-to-token map (`token`: one query per lane)."
   },
   "grid.WaveGrid": {
    "tier": "schedule",
@@ -228,8 +230,7 @@
   "lds_tile.lds_addresses": {
    "tier": "hardware",
    "family": "WP7",
-   "reason": "LDS slot base addresses for the DMA movers.",
-   "review": "Thin helper (address cast and add). Candidate for merge into `lds_buffer`."
+   "reason": "LDS address-space cast and slot base addresses for the DMA movers."
   },
   "lds_tile.lds_buffer": {
    "tier": "hardware",
@@ -341,11 +342,15 @@
    "family": "F8",
    "reason": "In-lane fold and cross-lane shuffle stages derived from the layout."
   },
+  "reduce.WaveAll": {
+   "tier": "hardware",
+   "family": "F8",
+   "reason": "Wave-wide vote with one ballot (`wave_all`), no lane exchange."
+  },
   "softmax.OnlineSoftmax": {
    "tier": "pattern",
    "family": "F8",
-   "reason": "Running max, probabilities, sum and rescale (algorithm step).",
-   "exception": "OPEN (step 3): calls `exp2_fast` (exp instruction choice) and `wave_all` (lazy-rescale vote) directly."
+   "reason": "Running max, probabilities, sum and rescale (algorithm step)."
   },
   "swizzle.XorSwizzle": {
    "tier": "hardware",

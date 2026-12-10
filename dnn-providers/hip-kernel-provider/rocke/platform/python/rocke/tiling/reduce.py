@@ -17,6 +17,9 @@ axis (`keep`) and reduces the other. It has two parts:
 
 The fold order is not a tuning knob: a float sum depends on the order. Pass the order of the kernel you
 compare with.
+
+`WaveAll` (F11) is the wave-wide vote: true when the predicate holds on every lane of the wave. It uses one
+ballot (`wave_all`), no lane exchange.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from typing import Any, Sequence, Tuple
 
 from .epilogue import AccLayout
 
-__all__ = ["RowReduce"]
+__all__ = ["RowReduce", "WaveAll"]
 
 _COMBINES = ("max", "sum")
 _KEEPS = ("row", "col")
@@ -101,3 +104,12 @@ class RowReduce:
         for v in values:
             x = self.fold(b, x, v)
         return self.across(b, x)
+
+
+@dataclass(frozen=True)
+class WaveAll:
+    """Wave-wide vote: an `i1` that is true when `pred` is true on every lane of the wave."""
+
+    def __call__(self, b: Any, pred: Any) -> Any:
+        flag = b.select(pred, b.const_i32(1), b.const_i32(0))
+        return b.cmp_ne(b.wave_all(flag), b.const_i32(0))

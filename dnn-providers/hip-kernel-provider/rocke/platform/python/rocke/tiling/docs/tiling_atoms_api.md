@@ -2,7 +2,8 @@
 
 **Audience:** kernel authors who write a kernel in the atom style, and contributors who add an atom.
 **Scope:** the modules `device`, `budget`, `swizzle`, `lds_tile`, `kpack`, `copy`, `mma_atom`, `sync`,
-`grid`, `pipeline` and `epilogue` of `rocke.tiling`.
+`grid`, `pipeline`, `epilogue`, `reduce`, `softmax`, `predicate`, `fastmath` and `tensors` of
+`rocke.tiling`.
 **Architecture:** `tiling_architecture.md` gives the layers, the design rules and the data flow.
 **Source of truth:** the docstrings in the modules. This document gives the overview, the contracts
 and the examples. When the two differ, the docstring is correct and this document needs an update.
@@ -926,6 +927,8 @@ The test fails on each change. To accept a change:
 | `SyncLedger.wait_keeping`, bare barrier | `sync` | a wait value that the issue order proves safe; barrier without wait |
 | `HeadMatrix` | `tensors` | `[batch, seq, heads, dim]` tensor with runtime extents |
 | `InstrClass.TRANS` | `scheduling` | transcendental class of `sched_group_barrier` |
+| `Exp2` | `fastmath` | exp2 instruction choice, split out of `OnlineSoftmax` (F11) |
+| `WaveAll` | `reduce` | wave-wide vote, split out of `OnlineSoftmax` (F11) |
 
 The complete list of names is in `tests/helpers/tiling/atom_api_additions.json` (key `F8`).
 
@@ -992,15 +995,22 @@ Counts per family. Only `hardware` and `schedule` names are atoms.
 
 | Family | `hardware` | `schedule` | Atoms | `pattern` | `tool` | `value` |
 |---|---|---|---|---|---|---|
-| WP7 (4 GEMM families) | 26 | 13 | 39 | 0 | 11 | 7 |
+| WP7 (4 GEMM families) | 24 | 13 | 37 | 1 | 11 | 8 |
 | WP8 (held-out GEMM) | 4 | 0 | 4 | 1 | 0 | 0 |
-| F8 (attention forward) | 13 | 3 | 16 | 4 | 0 | 0 |
+| F8 (attention forward) | 15 | 3 | 18 | 4 | 0 | 0 |
 
-Open after F11 step 2:
+F8 includes `fastmath.Exp2` and `reduce.WaveAll`. F11 step 3 split them out of `OnlineSoftmax`; the
+attention kernels need them. The emitted IR of the attention kernels did not change.
 
-- `softmax.OnlineSoftmax` is a `pattern` with an exception. It calls `exp2_fast` and `wave_all` directly.
-- The `review` entries are weak calls: `epilogue.cast`, `device.DeviceProfile`, `lds_tile.lds_addresses`
-  and `grid.Lanes`.
+Changes in F11 step 3:
+
+- `softmax.OnlineSoftmax` calls `Exp2` and `WaveAll`. It has no exception now.
+- `epilogue.cast`: `hardware` -> `pattern`. It emits a dtype conversion; the compiler picks the
+  instruction.
+- `device.DeviceProfile`: `hardware` -> `value`. It is a fact that the dispatch passes in.
+  `BlockMap` owns the decision.
+- `lds_tile.lds_addresses` and `grid.Lanes` stay `hardware`. `lds_addresses` owns the LDS address-space
+  cast. `Lanes.token` owns the lane-to-token map. A merge would remove a public name: not done.
 
 ### 13.6 Names
 
@@ -1026,19 +1036,18 @@ Generated from `atom_tiers.json`. The JSON file is the source of truth.
 | `copy.RegStagedTileCopy` | WP7 | Lane-to-chunk map of a copy through registers. |
 | `copy.RegTransposeTileCopy` | F8 | Register transpose with `perm_b32` and the LDS store map. |
 | `copy.k_swap23` | WP8 | K-row bit swap that spreads a transposed read over the LDS banks. |
-| `device.DeviceProfile` | WP7 | Device fact: compute units and dies. `BlockMap` reads it. Review: A fact with no IR. Candidate for `value`. |
 | `epilogue.AccLayout` | WP7 | Register-to-(row, column) map of the accumulators of an MMA atom. |
 | `epilogue.DirectStore` | WP7 | C mover: one global store per lane, M values in registers. |
 | `epilogue.FragmentStore` | WP7 | C mover through the verb `store_fragment`. |
 | `epilogue.GroupStore` | F8 | C mover: `per_lane` consecutive rows per global store. |
 | `epilogue.LdsStagedStore` | WP7 | C mover: transpose through LDS, 16-byte row stores. |
 | `epilogue.PermlaneWideStore` | WP7 | C mover: `v_permlane32_swap`, 16-byte row stores, no LDS. |
-| `epilogue.cast` | WP7 | Conversion of an f32 accumulator vector to the store dtype. Review: Emits only a dtype conversion that the compiler lowers. It owns no decision by the op scan. Candidate for `pattern`. |
-| `grid.Lanes` | F8 | Thread ids of a 32 x 32 layout and the lane-to-token map (`token`: one query per lane). Review: Mostly a record; `token` holds the lane-to-token map. Candidate for a merge into `WaveLanes`. |
+| `fastmath.Exp2` | F8 | Choice of the exp2 instruction: `v_exp_f32` without range reduction, or the guarded `exp2`. |
+| `grid.Lanes` | F8 | Thread ids of a 32 x 32 layout and the lane-to-token map (`token`: one query per lane). |
 | `grid.WaveLanes` | F8 | Lane-to-(half, column) map of a 32 x 32 MMA layout. |
 | `lds_tile.LdsTile` | WP7 | LDS address of each element: pitch, pad and swizzle. |
 | `lds_tile.RowXor` | F8 | Element-level XOR swizzle of an LDS tile. |
-| `lds_tile.lds_addresses` | WP7 | LDS slot base addresses for the DMA movers. Review: Thin helper (address cast and add). Candidate for merge into `lds_buffer`. |
+| `lds_tile.lds_addresses` | WP7 | LDS address-space cast and slot base addresses for the DMA movers. |
 | `lds_tile.lds_buffer` | WP7 | LDS allocation of one buffer. |
 | `lds_tile.lds_tile_buffer` | F8 | LDS allocation of `slots` copies of a tile as `[slots, rows, pitch]`. |
 | `lds_tile.make_lds_tile` | WP7 | Constructor of `LdsTile` (pad, swizzle, element swizzle). |
@@ -1046,6 +1055,7 @@ Generated from `atom_tiers.json`. The JSON file is the source of truth.
 | `mma_atom.KPack` | WP7 | Split of one LDS read into the operand pieces of the MMA atom. |
 | `mma_atom.MmaAtom` | WP7 | Matrix instruction for a dtype and shape on a target. |
 | `reduce.RowReduce` | F8 | In-lane fold and cross-lane shuffle stages derived from the layout. |
+| `reduce.WaveAll` | F8 | Wave-wide vote with one ballot (`wave_all`), no lane exchange. |
 | `swizzle.XorSwizzle` | WP7 | Chunk-level XOR swizzle of an LDS tile. |
 | `sync.Counter` | WP7 | Hardware counter that tracks a group of operations. |
 | `sync.SyncLedger` | WP7 | Counter value of each wait, derived from the issue order. |
@@ -1081,9 +1091,10 @@ Generated from `atom_tiers.json`. The JSON file is the source of truth.
 |---|---|---|
 | `epilogue.BiasActivation` | WP8 | Bias and activation on the accumulators (algorithm step). |
 | `epilogue.Elementwise` | F8 | Map of a function over the registers of a vector; owns no decision. |
+| `epilogue.cast` | WP7 | Conversion of an f32 accumulator vector to the store dtype. The compiler picks the instruction; it owns no decision. |
 | `mma_atom.QkProduct` | F8 | Scores `S^T = K Q^T` of one KV tile (algorithm step). |
 | `predicate.CausalMask` | F8 | Causal mask and the loop split at the diagonal (algorithm step). |
-| `softmax.OnlineSoftmax` | F8 | Running max, probabilities, sum and rescale (algorithm step). Exception: OPEN (step 3): calls `exp2_fast` (exp instruction choice) and `wave_all` (lazy-rescale vote) directly. |
+| `softmax.OnlineSoftmax` | F8 | Running max, probabilities, sum and rescale (algorithm step). |
 
 **`tool`**
 
@@ -1108,6 +1119,7 @@ Generated from `atom_tiers.json`. The JSON file is the source of truth.
 | `budget.ResourceError` | WP7 | Error type of `check_budget`. |
 | `budget.Resources` | WP7 | Record of the resources one kernel uses. |
 | `copy.Support` | WP7 | Result type of the `supported` gates. |
+| `device.DeviceProfile` | WP7 | Device fact (compute units, dies) that the dispatch passes in. `BlockMap` owns the decision that reads it. |
 | `epilogue.Wave` | WP7 | Record of the wave index, wave tile and lane coordinates. |
 | `sync.RingWaitFinding` | WP7 | Record of one finding of `audit_ring_waits`. |
 | `sync.Token` | WP7 | Record of one issued group. |

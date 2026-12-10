@@ -33,6 +33,7 @@ MODULES = [
     "copy",
     "device",
     "epilogue",
+    "fastmath",
     "grid",
     "lds_tile",
     "mma_atom",

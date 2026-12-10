@@ -225,5 +225,10 @@
   "tensors.HeadMatrix.resource",
   "tensors.HeadMatrix.row",
   "tensors.HeadMatrix.token_stride"
+ ],
+ "F11": [
+  "fastmath.Exp2",
+  "fastmath.Exp2.<field>mode",
+  "reduce.WaveAll"
  ]
 }

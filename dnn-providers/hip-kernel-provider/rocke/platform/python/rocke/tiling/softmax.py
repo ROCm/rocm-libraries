@@ -22,13 +22,14 @@ Two forms of the scale exist. Both are arch facts of the kernel, not tuning knob
 `"max"` needs `scale > 0`: the max commutes with the scale only then. The author states this with
 `scale_positive=True`; without it the atom refuses `"max"`.
 
-**exp** `"fast"` emits `exp2_fast` (one `v_exp_f32`, no range reduction). It needs small arguments: no
-overflow. The atom builds every argument itself. `m - m_new <= 0` and `s - m_new <= 0` (`m_new >= every
-s`) in the `"score"` form. In the `"max"` form `m_new` is a rounded product, so `fma(s, scale, -m_new)`
-can be one rounding step above 0. With **lazy** the row keeps its max while the tile max is at most
-`lazy` above it; then the argument is at most `lazy`, and `p` is at most `2^lazy`. The atom refuses
-`lazy >= 16`: `p` must fit the f16 operand (max 65504). **lazy** also gives `skip`: true when every row of
-the wave keeps its max. `rescale_lazy` then skips the O and l rescale through a 0/1-trip loop.
+**exp** `"fast"` emits `exp2_fast` (one `v_exp_f32`, no range reduction) through the atom
+`fastmath.Exp2`. It needs small arguments: no overflow. The atom builds every argument itself.
+`m - m_new <= 0` and `s - m_new <= 0` (`m_new >= every s`) in the `"score"` form. In the `"max"` form
+`m_new` is a rounded product, so `fma(s, scale, -m_new)` can be one rounding step above 0. With **lazy**
+the row keeps its max while the tile max is at most `lazy` above it; then the argument is at most
+`lazy`, and `p` is at most `2^lazy`. The atom refuses `lazy >= 16`: `p` must fit the f16 operand
+(max 65504). **lazy** also gives `skip`: true when every row of the wave keeps its max (the atom
+`reduce.WaveAll`). `rescale_lazy` then skips the O and l rescale through a 0/1-trip loop.
 
 The row sum folds one `p` at a time (`sum_reduce.fold`) in the order the kernel gives. A kernel that
 sums pairs of `<2 x f32>` in a tree has other bits; it is not this atom.
@@ -40,7 +41,8 @@ from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence, Tuple
 
 from .epilogue import AccLayout, Elementwise
-from .reduce import RowReduce
+from .fastmath import Exp2
+from .reduce import RowReduce, WaveAll
 
 __all__ = ["OnlineSoftmax"]
 
@@ -88,7 +90,7 @@ class OnlineSoftmax:
         return RowReduce(self.acc, "sum")
 
     def exp2(self, b: Any, x: Any) -> Any:
-        return b.exp2_fast(x) if self.exp == "fast" else b.exp2(x)
+        return Exp2(self.exp)(b, x)
 
     # -- per tile ---------------------------------------------------------------------------------
     def step(
@@ -111,8 +113,7 @@ class OnlineSoftmax:
             tile_max = b.fmul(tile_max, self._scale(scale))
         if self.lazy is not None:
             within = b.fcmp("ole", b.fsub(tile_max, m_i), b.const_f32(self.lazy))
-            below = b.select(within, b.const_i32(1), b.const_i32(0))
-            skip = b.cmp_ne(b.wave_all(below), b.const_i32(0))
+            skip = WaveAll()(b, within)
             m_new = b.select(within, m_i, b.fmax(m_i, tile_max))
         else:
             within = skip = None
