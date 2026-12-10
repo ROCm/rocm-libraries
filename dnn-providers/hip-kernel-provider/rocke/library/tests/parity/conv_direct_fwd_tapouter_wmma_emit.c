@@ -120,6 +120,39 @@ static int make_cfg(int idx, rocke_fwd_tapouter_wmma_spec_t* s, const char** arc
     case 12:
         s->problem = make_problem(2, 2, 2, "bf16", 1, 64, 96, 33, 33, 1, 1);
         return 0;
+    /* The register-staged path (gfx1201). */
+    case 13:
+        s->problem = same(12, "bf16");
+        knobs(s, 1, 8, 4, 2, 32, 32, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 14:
+        s->problem = make_problem(6, 6, 6, "fp16", 2, 32, 48, 33, 33, 1, -1);
+        knobs(s, 2, 4, 4, 2, 16, 32, 2);
+        *arch = "gfx1201";
+        return 0;
+    case 15:
+        s->problem = same(24, "bf16");
+        knobs(s, 1, 8, 2, 4, 16, 32, 1);
+        *arch = "gfx1201";
+        return 0;
+    case 16:
+        s->problem = same(2, "fp16");
+        knobs(s, 2, 4, 4, 2, 8, 16, 2);
+        s->prefetch = true;
+        *arch = "gfx1201";
+        return 0;
+    case 17:
+        s->problem = same(2, "bf16");
+        knobs(s, 1, 8, 4, 2, 16, 32, 2);
+        s->tdm_split = 2;
+        *arch = "gfx1201";
+        return 0;
+    case 18:
+        s->problem = same(2, "bf16");
+        knobs(s, 1, 8, 4, 2, 16, 32, 3);
+        *arch = "gfx1201";
+        return 0;
     default:
         return -1;
     }

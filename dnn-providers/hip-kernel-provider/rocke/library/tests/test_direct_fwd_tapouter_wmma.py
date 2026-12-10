@@ -90,6 +90,34 @@ class TestTapOuterSpec(unittest.TestCase):
         )
         self.assertIn("stride", tapouter_reason(DirectFwdTapOuterSpec(problem=strided)))
 
+    def test_register_staged_without_tdm(self):
+        """gfx12 RDNA takes the register-staged steps (16-channel k-steps, one
+        or two LDS slots, no tdm_split); gfx11 keeps refusing the family."""
+        rdna = dict(waves_k=1, waves_p=8, tiles_k=4, tiles_p=2, ck=32, stages=2)
+        p = _problem()
+        for arch in ("gfx1201", "gfx1200", "gfx12-generic"):
+            spec = DirectFwdTapOuterSpec(problem=p, **rdna)
+            self.assertIsNone(tapouter_reason(spec, arch), arch)
+        self.assertIsNone(
+            tapouter_reason(
+                DirectFwdTapOuterSpec(problem=p, **dict(rdna, ck=16, stages=1)),
+                "gfx1201",
+            )
+        )
+        self.assertEqual(
+            tapouter_reason(DirectFwdTapOuterSpec(problem=p, **rdna), "gfx1100"),
+            "no TDM on gfx1100",
+        )
+        for knobs, needle in (
+            (dict(rdna, stages=3), "stages must be 1 or 2"),
+            (dict(rdna, tdm_split=2), "tdm_split needs TDM"),
+            (dict(rdna, ck=24), "ck 24"),
+            (dict(rdna, waves_p=2, tiles_k=8, tiles_p=4, ck=16), "VGPRs"),
+        ):
+            why = tapouter_reason(DirectFwdTapOuterSpec(problem=p, **knobs), "gfx1201")
+            self.assertIsNotNone(why, knobs)
+            self.assertIn(needle, why)
+
     def test_ir_is_shape_independent(self):
         """One binary serves every extent, group count and channel count."""
         from rocke.core.ir_serialize import serialize

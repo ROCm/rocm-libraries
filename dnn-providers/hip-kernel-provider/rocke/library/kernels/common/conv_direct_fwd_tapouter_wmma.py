@@ -70,6 +70,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rocke.core.arch import ArchTarget
 from rocke.core.codegen_policy import (
     CodegenPolicy,
     apply_codegen_policy,
@@ -94,8 +95,18 @@ from kernels.common.conv_fwd_wmma_gate import (
     wmma_fwd_limits_reason,
     wmma_fwd_op,
 )
+from kernels.common.conv_wmma_rdna import (
+    OOB_VOFF,
+    RDNA_WMMA_K,
+    rdna_wmma_atom,
+    read_frag,
+    stage_acc,
+)
 
 TAPOUTER_VGPR_BUDGET = 512
+# Without TDM: the 256 architectural VGPRs of an RDNA lane, less the
+# addresses and loop state the estimate leaves out.
+TAPOUTER_RDNA_VGPR_BUDGET = 224
 
 
 @dataclass(frozen=True)
@@ -157,8 +168,13 @@ class DirectFwdTapOuterSpec:
     def stage_elems(self) -> int:
         return self.win_elems + self.wei_elems
 
-    def lds_bytes(self) -> int:
-        ring = self.stages * self.stage_elems
+    def lds_bytes(self, tdm: bool = True) -> int:
+        """LDS bytes; ``tdm=False``: the register-staged path's window has no
+        shift slack."""
+        stage = (
+            self.stage_elems if tdm else (self.block_p + self.block_k) * self.x_pitch
+        )
+        ring = self.stages * stage
         epi = self.block_p * self.epi_pitch
         return 2 * max(ring, epi)
 
@@ -214,9 +230,18 @@ def tapouter_tile_efficiency(spec: DirectFwdTapOuterSpec) -> float:
 def tapouter_reason(spec: DirectFwdTapOuterSpec, arch: str = "gfx1250") -> str | None:
     """Why ``spec`` cannot run on ``arch`` (None when it can)."""
     p = spec.problem
-    why, target = wmma_fwd_gate(p, arch, "direct_fwd_tapouter_wmma", spec.wave_size)
+    why, target = wmma_fwd_gate(
+        p, arch, "direct_fwd_tapouter_wmma", spec.wave_size, register_staged=True
+    )
     if why:
         return why
+    tdm = target.memory.has_tdm
+    if not tdm:
+        # gfx12 RDNA: register-staged steps (_build_tapouter_rdna).
+        if spec.stages not in (1, 2):
+            return "stages must be 1 or 2 without TDM (register-staged steps)"
+        if spec.tdm_split != 1:
+            return "tdm_split needs TDM"
     if p.stride != 1:
         return f"stride {p.stride}: the tap windows are dense (stride 1 only)"
     if p.dil_h < 1 or p.dil_w < 1:
@@ -227,13 +252,14 @@ def tapouter_reason(spec: DirectFwdTapOuterSpec, arch: str = "gfx1250") -> str |
         return f"empty output {p.Ho}x{p.Wo}"
     if p.cpg % 8 or p.kpg % 8:
         return f"cpg {p.cpg} and kpg {p.kpg} must be multiples of 8 (16-byte rows)"
-    if spec.ck % WMMA_K or spec.ck <= 0:
-        return f"ck {spec.ck} must be a positive multiple of {WMMA_K}"
+    k_step = WMMA_K if tdm else RDNA_WMMA_K
+    if spec.ck % k_step or spec.ck <= 0:
+        return f"ck {spec.ck} must be a positive multiple of {k_step}"
     if min(spec.waves_k, spec.waves_p, spec.tiles_k, spec.tiles_p) < 1:
         return "waves and tiles must be >= 1"
-    if spec.waves_k * spec.waves_p < 2:
+    if tdm and spec.waves_k * spec.waves_p < 2:
         return "needs at least two waves (one TDM issuer per operand)"
-    if spec.stages < 2:
+    if tdm and spec.stages < 2:
         return "stages must be >= 2"
     ts = spec.tdm_split
     if ts < 1 or 2 * ts > spec.waves_k * spec.waves_p:
@@ -248,14 +274,26 @@ def tapouter_reason(spec: DirectFwdTapOuterSpec, arch: str = "gfx1250") -> str |
         return f"tile_w {spec.tile_w} must divide {spec.block_p}"
     if spec.threads_per_block > target.limits.max_threads_per_block:
         return f"{spec.threads_per_block} threads per block"
-    if max(spec.x_pitch, spec.epi_pitch, spec.tile_w, spec.block_k) > 0xFFFF:
+    if tdm and max(spec.x_pitch, spec.epi_pitch, spec.tile_w, spec.block_k) > 0xFFFF:
         return "tile too wide for a TDM descriptor"
-    if not target.fits_lds(spec.lds_bytes()):
-        return f"LDS {spec.lds_bytes()} B > {target.lds_capacity_bytes}"
+    if not target.fits_lds(spec.lds_bytes(tdm)):
+        return f"LDS {spec.lds_bytes(tdm)} B > {target.lds_capacity_bytes}"
+    if not tdm:
+        frag = rdna_wmma_atom(arch, p.dtype).frag
+        loads = ceil_div(
+            (spec.block_p + spec.block_k) * (spec.ck // 8), spec.threads_per_block
+        )
+        vgprs = (
+            8 * spec.tiles_k * spec.tiles_p
+            + (frag // 2) * (spec.tiles_k + spec.tiles_p) * (2 if spec.prefetch else 1)
+            + 4 * loads
+        )
+        if vgprs > TAPOUTER_RDNA_VGPR_BUDGET:
+            return f"~{vgprs} VGPRs of accumulators, fragments and staged loads"
     vgprs = 8 * spec.tiles_k * spec.tiles_p + 8 * (spec.tiles_k + spec.tiles_p) * (
         2 if spec.prefetch else 1
     )
-    if vgprs > TAPOUTER_VGPR_BUDGET:
+    if tdm and vgprs > TAPOUTER_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of accumulators and fragments"
     return wmma_fwd_limits_reason(p, spec.sched, spec.grid()[0])
 
@@ -273,6 +311,8 @@ def build_direct_fwd_tapouter_wmma(
     why = tapouter_reason(spec, arch)
     if why is not None:
         raise ValueError(f"invalid DirectFwdTapOuterSpec for {arch}: {why}")
+    if not ArchTarget.from_gfx(arch).memory.has_tdm:
+        return _build_tapouter_rdna(spec, arch)
 
     p = spec.problem
     KH, KW = p.KH, p.KW
@@ -585,4 +625,294 @@ def build_direct_fwd_tapouter_wmma(
     with loop as (u, carried):
         b.scf_yield(*_step(u, list(carried)))
     _epilogue(list(loop.results))
+    return b.kernel
+
+
+def _build_tapouter_rdna(spec: DirectFwdTapOuterSpec, arch: str) -> KernelDef:
+    """:func:`build_direct_fwd_tapouter_wmma` without TDM (gfx12 RDNA). The steps
+    and the skipped taps are gfx1250's; each step's window (the tile's pixels
+    shifted by the tap) and weight rows move through registers: 16-byte
+    buffer loads, zeros past the image and the channels (a masked lane reads
+    past the tensor), step ``u + 1`` loaded before step ``u`` is multiplied
+    and stored after it. Each K step is one 16x16x16 WMMA; the epilogue
+    stages the Y tile as on gfx1250 and every lane stores 16-byte runs."""
+    p = spec.problem
+    KH, KW = p.KH, p.KW
+    DH, DW = p.dil_h, p.dil_w
+    PAD = p.PAD
+    io_type = _io_type(p.dtype)
+    atom = rdna_wmma_atom(arch, p.dtype)
+
+    WAVE = spec.wave_size
+    WK = spec.waves_k
+    TM, TN = spec.tiles_k, spec.tiles_p
+    THREADS = spec.threads_per_block
+    BK, BP = spec.block_k, spec.block_p
+    TH, TW = spec.tile_h, spec.tile_w
+    CK = spec.ck
+    NS = spec.stages
+    XP, EPITCH = spec.x_pitch, spec.epi_pitch
+    WIN = BP * XP
+    STAGE = WIN + BK * XP
+    TAPS = KH * KW
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = THREADS
+    if spec.sched:
+        apply_codegen_policy(b.kernel, CodegenPolicy(scheduler_strategy=spec.sched))
+    params = emit_direct_params(b, direction="fwd", io_type=io_type)
+    Xp, Wp, Yp = params["A"], params["B"], params["D"]
+
+    c0 = b.const_i32(0)
+    c1 = b.const_i32(1)
+    c2 = b.const_i32(2)
+    c8 = b.const_i32(8)
+    c16 = b.const_i32(16)
+    oob = b.const_i32(OOB_VOFF)
+    c_groups = params["p_groups"]
+    c_cpg = b.div(params["p_total_c"], c_groups)
+    c_kpg = b.div(params["p_total_k"], c_groups)
+    c_H, c_W = params["p_Hi"], params["p_Wi"]
+    c_Ho, c_Wo = params["p_Ho"], params["p_Wo"]
+    xs_n, xs_h, xs_w = (
+        params["p_A_stride_n"],
+        params["p_A_stride_hi"],
+        params["p_A_stride_wi"],
+    )
+    ys_n, ys_h, ys_w = (
+        params["p_D_stride_n"],
+        params["p_D_stride_ho"],
+        params["p_D_stride_wo"],
+    )
+    x_rsrc = b.buffer_rsrc(Xp, params["A_bytes"])
+    w_rsrc = b.buffer_rsrc(Wp, params["B_bytes"])
+    y_rsrc = b.buffer_rsrc(Yp, params["D_bytes"])
+
+    tid = b.thread_id_x()
+    c_wave = b.const_i32(WAVE)
+    wave_id = b.div(tid, c_wave)
+    lane = b.mod(tid, c_wave)
+    l16 = b.mod(lane, c16)
+    lhalf = b.div(lane, c16)
+    wave_k = b.mod(wave_id, b.const_i32(WK))
+    wave_p = b.div(wave_id, b.const_i32(WK))
+
+    n_kt = b.div(b.add(c_kpg, b.const_i32(BK - 1)), b.const_i32(BK))
+    n_ht = b.div(b.add(c_Ho, b.const_i32(TH - 1)), b.const_i32(TH))
+    n_wt = b.div(b.add(c_Wo, b.const_i32(TW - 1)), b.const_i32(TW))
+    t = b.block_id_x()
+    kt = b.mod(t, n_kt)
+    t = b.div(t, n_kt)
+    wt = b.mod(t, n_wt)
+    t = b.div(t, n_wt)
+    ht = b.mod(t, n_ht)
+    t = b.div(t, n_ht)
+    g = b.mod(t, c_groups)
+    n_img = b.div(t, c_groups)
+    k_base = b.mul(kt, b.const_i32(BK))
+    h_tile = b.mul(ht, b.const_i32(TH))
+    w_tile = b.mul(wt, b.const_i32(TW))
+    k_grp = b.mul(g, c_kpg)
+    c_grp = b.mul(g, c_cpg)
+    w_row = b.mul(c_cpg, b.const_i32(TAPS))  # element stride between k rows
+    c_CK = b.const_i32(CK)
+    n_chunks = b.div(b.add(c_cpg, b.const_i32(CK - 1)), c_CK)
+
+    # ---- taps whose window meets the image (as on gfx1250).
+    oh0 = b.sub(h_tile, b.const_i32(PAD))
+    ow0 = b.sub(w_tile, b.const_i32(PAD))
+    th_eff = b.smin(b.sub(c_Ho, h_tile), b.const_i32(TH))
+    tw_eff = b.smin(b.sub(c_Wo, w_tile), b.const_i32(TW))
+
+    def _tap_range(o0, ext, lim, nk: int, dil: int):
+        before = c0
+        after = c0
+        for r in range(nk):
+            lo = b.add(o0, b.const_i32(r * dil)) if r else o0
+            before = b.add(before, b.select(b.cmp_le(b.add(lo, ext), c0), c1, c0))
+            after = b.add(after, b.select(b.cmp_ge(lo, lim), c1, c0))
+        return before, b.smax(b.sub(b.const_i32(nk), b.add(before, after)), c0)
+
+    r_lo, n_r = _tap_range(oh0, th_eff, c_H, KH, DH)
+    s_lo, n_s = _tap_range(ow0, tw_eff, c_W, KW, DW)
+    n_taps = b.mul(n_r, n_s)
+    n_steps = b.mul(n_chunks, n_taps)
+    n_taps1 = b.smax(n_taps, c1)
+    n_s1 = b.smax(n_s, c1)
+
+    lds = b.smem_alloc(io_type, [1, spec.lds_bytes(False) // 2], name_hint="ft_lds")
+    x_img = b.add(b.mul(n_img, xs_n), c_grp)
+
+    # ---- register-staged loads: fixed lane parts.
+    C8 = CK // 8
+    n_x = BP * C8
+    x_tasks = []  # (row, col, lane element part, chunk channel, LDS offset)
+    for j in range(0, n_x, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        if j + THREADS > n_x:
+            v = b.smin(v, b.const_i32(n_x - 1))  # repeats the last task
+        c8i = b.mul(b.mod(v, b.const_i32(C8)), c8)
+        cell = b.div(v, b.const_i32(C8))
+        row = b.div(cell, b.const_i32(TW))
+        col = b.mod(cell, b.const_i32(TW))
+        part = b.add(b.add(b.mul(row, xs_h), b.mul(col, xs_w)), c8i)
+        x_tasks.append((row, col, part, c8i, b.add(b.mul(cell, b.const_i32(XP)), c8i)))
+    n_w = BK * C8
+    w_tasks = []  # (byte offset or OOB, chunk channel, LDS offset)
+    for j in range(0, n_w, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        if j + THREADS > n_w:
+            v = b.smin(v, b.const_i32(n_w - 1))
+        c8i = b.mul(b.mod(v, b.const_i32(C8)), c8)
+        kk = b.div(v, b.const_i32(C8))
+        g_off = b.add(b.mul(b.add(b.add(k_grp, k_base), kk), w_row), c8i)
+        ok = b.cmp_lt(b.add(k_base, kk), c_kpg)
+        w_tasks.append(
+            (
+                b.select(ok, b.mul(g_off, c2), oob),
+                c8i,
+                b.add(b.mul(kk, b.const_i32(XP)), b.add(c8i, b.const_i32(WIN))),
+            )
+        )
+
+    def _load_step(u):
+        """Window and weights of step ``u`` (zeros past the last step)."""
+        chunk = b.div(u, n_taps1)
+        ti = b.sub(u, b.mul(chunk, n_taps1))
+        rr = b.div(ti, n_s1)
+        r = b.add(r_lo, rr)
+        s = b.add(s_lo, b.sub(ti, b.mul(rr, n_s1)))
+        k0 = b.mul(chunk, c_CK)
+        c_left = b.sub(c_cpg, k0)
+        live = b.cmp_lt(u, n_steps)
+        ih0 = b.add(oh0, b.mul(r, b.const_i32(DH)))
+        iw0 = b.add(ow0, b.mul(s, b.const_i32(DW)))
+        base = b.add(b.add(x_img, k0), b.add(b.mul(ih0, xs_h), b.mul(iw0, xs_w)))
+        vals = []
+        for row, col, part, c8i, _ in x_tasks:
+            h = b.add(ih0, row)
+            w = b.add(iw0, col)
+            ok = b.land(
+                b.land(b.cmp_ge(h, c0), b.cmp_lt(h, c_H)),
+                b.land(b.cmp_ge(w, c0), b.cmp_lt(w, c_W)),
+            )
+            ok = b.land(b.land(ok, live), b.cmp_lt(c8i, c_left))
+            vo = b.select(ok, b.mul(b.add(base, part), c2), oob)
+            vals.append(b.buffer_load_vN(x_rsrc, vo, c0, io_type, 8))
+        tap = b.add(b.mul(r, b.const_i32(KW)), s)
+        w_soff = b.mul(b.add(b.mul(tap, c_cpg), k0), c2)
+        for voff, c8i, _ in w_tasks:
+            ok = b.land(live, b.cmp_lt(c8i, c_left))
+            vals.append(
+                b.buffer_load_vN(w_rsrc, b.select(ok, voff, oob), w_soff, io_type, 8)
+            )
+        return vals
+
+    def _store_step(vals, slot):
+        base = b.mul(slot, b.const_i32(STAGE))
+        for (*_, loff), x in zip(x_tasks + w_tasks, vals):
+            b.smem_store_vN(lds, [c0, b.add(base, loff)], x, n=8)
+
+    lane_k = b.mul(lhalf, c8)
+    px_off = []
+    for tn in range(TN):
+        px = b.add(
+            b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
+        )
+        px_off.append(b.add(b.mul(px, b.const_i32(XP)), lane_k))
+    wei_off = []
+    for m in range(TM):
+        row = b.add(
+            b.mul(b.add(b.mul(wave_k, b.const_i32(TM)), b.const_i32(m)), c16), l16
+        )
+        wei_off.append(
+            b.add(b.mul(row, b.const_i32(XP)), b.add(lane_k, b.const_i32(WIN)))
+        )
+
+    def _read(base, off, k_off: int):
+        addr = b.add(base, b.add(off, b.const_i32(k_off)))
+        return read_frag(b, lds, c0, addr, io_type)
+
+    def _frags(base, ks: int):
+        af = [_read(base, wei_off[m], ks * RDNA_WMMA_K) for m in range(TM)]
+        bf = [_read(base, px_off[tn], ks * RDNA_WMMA_K) for tn in range(TN)]
+        return af, bf
+
+    KSTEPS = CK // RDNA_WMMA_K
+
+    def _step(u, accs):
+        vals = _load_step(b.add(u, c1))
+        slot = b.mod(u, b.const_i32(NS)) if NS > 1 else c0
+        base = b.mul(slot, b.const_i32(STAGE))
+        accs = list(accs)
+        b.s_setprio(1)
+        nxt_frags = _frags(base, 0) if spec.prefetch else None
+        for ks in range(KSTEPS):
+            if spec.prefetch:
+                af, bf = nxt_frags
+                if ks + 1 < KSTEPS:
+                    nxt_frags = _frags(base, ks + 1)
+            else:
+                af, bf = _frags(base, ks)
+            for m in range(TM):
+                for tn in range(TN):
+                    i = m * TN + tn
+                    accs[i] = b.mma(atom.op, af[m], bf[tn], accs[i])
+        b.s_setprio(0)
+        if NS > 1:
+            _store_step(vals, b.sub(c1, slot))
+        else:
+            b.sync_lds_only()
+            _store_step(vals, c0)
+        b.sync_lds_only()
+        return accs
+
+    _store_step(_load_step(c0), c0)
+    b.sync_lds_only()
+    zero_acc = b.zero_vec_f32(8)
+    loop = b.scf_for_iter(
+        c0, n_steps, c1, [(f"acc{i}", zero_acc) for i in range(TM * TN)], iv_name="u"
+    )
+    with loop as (u, carried):
+        b.scf_yield(*_step(u, list(carried)))
+    accs = list(loop.results)
+
+    # ---- epilogue: stage [row][col][channel], 16-byte stores from every lane.
+    b.sync_lds_only()
+    for m in range(TM):
+        col0 = b.mul(b.add(b.mul(wave_k, b.const_i32(TM)), b.const_i32(m)), c16)
+        for tn in range(TN):
+            px = b.add(
+                b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
+            )
+            val = b.vec_cast_f32_to(accs[m * TN + tn], io_type)
+            stage_acc(b, lds, c0, b.mul(px, b.const_i32(EPITCH)), col0, lhalf, val)
+    b.sync_lds_only()
+    K8 = BK // 8
+    total = BP * K8
+    k_out = b.add(k_grp, k_base)
+    for j in range(0, total, THREADS):
+        v = b.add(tid, b.const_i32(j))
+        ok = b.cmp_lt(v, b.const_i32(total))
+        if j + THREADS > total:
+            v = b.smin(v, b.const_i32(total - 1))
+        k8 = b.mul(b.mod(v, b.const_i32(K8)), c8)
+        px = b.div(v, b.const_i32(K8))
+        hy = b.add(h_tile, b.div(px, b.const_i32(TW)))
+        wy = b.add(w_tile, b.mod(px, b.const_i32(TW)))
+        ok = b.land(
+            ok,
+            b.land(
+                b.land(b.cmp_lt(hy, c_Ho), b.cmp_lt(wy, c_Wo)),
+                b.cmp_lt(b.add(k_base, k8), c_kpg),
+            ),
+        )
+        val = b.smem_load_vN(
+            lds, c0, b.add(b.mul(px, b.const_i32(EPITCH)), k8), dtype=io_type, n=8
+        )
+        off = b.add(
+            b.add(b.mul(n_img, ys_n), b.mul(hy, ys_h)),
+            b.add(b.mul(wy, ys_w), b.add(k_out, k8)),
+        )
+        b.buffer_store_vN(y_rsrc, b.select(ok, b.mul(off, c2), oob), c0, val)
     return b.kernel

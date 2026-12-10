@@ -3876,6 +3876,14 @@ def cases():
                 pack_groups=8,
             ),
         ),
+        (
+            "conv_direct_fwd_tapouter_wmma",
+            "bf16_dil12",
+            dict(H=33, W=33, PAD=12, dil_h=12, dil_w=12),
+            dict(
+                waves_k=1, waves_p=8, tiles_k=4, tiles_p=2, tile_w=32, ck=32, stages=2
+            ),
+        ),
     ):
         add(
             _fam,
