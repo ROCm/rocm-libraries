@@ -19,6 +19,7 @@
 #include <hipdnn_test_sdk/utilities/pointwise/PointwiseOperationFunctors.hpp>
 #include <memory>
 #include <type_traits>
+#include <variant>
 #include <vector>
 
 namespace
@@ -638,7 +639,10 @@ TEST(TestGpuStandalonePointwiseV2Plan, BakedValuesRoundTripAndRuntimeValuesAreRe
         else
         {
             const auto payload = provider::captureIngestorPlan(plan, handle);
-            EXPECT_EQ(payload.dispatchSymbol, SYMBOLS.dispatch);
+            const auto* singleKernel
+                = std::get_if<provider::serialization::IngestorPlanPayload>(&payload);
+            ASSERT_NE(singleKernel, nullptr);
+            EXPECT_EQ(singleKernel->dispatchSymbol, SYMBOLS.dispatch);
             const auto bytes = provider::serialization::encodeIngestorPlan(payload);
             restored = provider::restoreIngestorPlan(bytes.data(), bytes.size(), handle);
             ASSERT_NE(restored, nullptr);
