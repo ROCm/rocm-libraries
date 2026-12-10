@@ -7,9 +7,10 @@ The backward pair of :mod:`kernels.common.conv_direct_nchw_dw_fwd`
 (``groups == C``, one input and one output channel per group, fp16 / bf16,
 stride 1 or 2, no dilation, any padding). Both reuse the forward's plane
 tiling, LDS window staging (fp32, element-masked loads: any extent, padding and
-alignment) and bank-conflict model; Python only (no C++ mirror), AOT-buildable
-(variants ``"direct_nchw_dw_dgrad"`` / ``"direct_nchw_dw_wgrad"``), not
-dispatch-wired.
+alignment) and bank-conflict model; AOT-buildable (variants
+``"direct_nchw_dw_dgrad"`` / ``"direct_nchw_dw_wgrad"``), not dispatch-wired.
+The C++ mirror is ``library/cpp/instances/common/conv_direct_nchw_dw.cpp``
+(parity pair ``library/tests/parity/conv_direct_nchw_dw_emit.{py,c}``).
 
 **dgrad** (:class:`DirectNchwDwDgradSpec`, built by the forward builder): a
 workgroup owns ``planes`` planes and one ``tile_h x tile_w`` tile of dX of

@@ -11,8 +11,9 @@ There is no channel reduction for an MFMA to do; the kernel is scalar FMA
 
 AOT-buildable like the other native-NCHW families (variant
 ``"direct_nchw_dw_fwd"`` in ``kernels/conv/direct_variants.py`` /
-``kernels/conv/direct_aot_jobs.py``), not dispatch-wired, Python only (no C++
-mirror yet).
+``kernels/conv/direct_aot_jobs.py``), not dispatch-wired. The C++ mirror is
+``library/cpp/instances/common/conv_direct_nchw_dw.cpp`` (parity pair
+``library/tests/parity/conv_direct_nchw_dw_emit.{py,c}``).
 
 * **Work split**: a workgroup owns ``planes`` consecutive ``(n, c)`` planes
   (plane index ``n * C + c``) and one ``tile_h x tile_w`` output tile of
