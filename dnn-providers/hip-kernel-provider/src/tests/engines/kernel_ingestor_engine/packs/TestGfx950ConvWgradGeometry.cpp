@@ -52,10 +52,10 @@ TEST(TestGfx950ConvWgradGeometry, EveryCatalogInstanceParses)
                 ++gatherGrouped;
             }
         }
-        // The shipped catalog, exactly: 111 implicit-GEMM, 57 direct and 10 helper
+        // The shipped catalog, exactly: 111 implicit-GEMM, 97 direct and 10 helper
         // instances per dtype. A change here is a catalog change and regenerates these
         // vectors (tools/make_conv_wgrad_aot_test_vectors.py).
-        EXPECT_EQ(catalog::catalog(dtype).size(), 178U) << dtype;
+        EXPECT_EQ(catalog::catalog(dtype).size(), 218U) << dtype;
         EXPECT_GT(helpers, 0U) << dtype;
         EXPECT_GT(twoStage, 0U) << dtype << ": no two-stage instance in the catalog";
         EXPECT_GT(gatherGrouped, 0U) << dtype << ": no grouped-gather instance in the catalog";
