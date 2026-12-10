@@ -51,7 +51,7 @@ function(filter_cxx_flags_for_deps _flags_variable _out_variable)
   separate_arguments(_cxx_flags_list NATIVE_COMMAND ${${_flags_variable}})
   list(
     REMOVE_ITEM
-    _cxx_flags_list /WX -Werror -Werror=pendantic -pedantic-errors
+    _cxx_flags_list /WX -Werror -Werror=pedantic -pedantic-errors
   )
   if(MSVC)
     # Remove MSVC warning flags
