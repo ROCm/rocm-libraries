@@ -29,8 +29,6 @@ constexpr std::size_t wrw_gemm_stream_k_workspace = std::size_t{32} * 1024 * 102
 bool GemmWrwBase::IsApplicable(const ExecutionContext& ctx, const ProblemDescription& problem) const
 {
 #if MIOPEN_USE_GEMM
-    if(!gemm::IsArchitectureQualified(ctx.GetStream()))
-        return false;
     if(!problem.AllTensorsDimsFitIntoInt())
         return false;
 
@@ -541,8 +539,6 @@ bool GemmWrwUniversal::IsApplicable(const ExecutionContext& context,
         return false;
     if(miopen::conv::IsWrwPointOutputStrideEqFilter(problem))
     {
-        if(!gemm::IsArchitectureQualified(context.GetStream()))
-            return false;
         if(!problem.AllTensorsDimsFitIntoInt())
             return false;
         if(problem.HasNonPackedTensors())

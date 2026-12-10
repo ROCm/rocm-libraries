@@ -26,8 +26,6 @@ bool GemmFwdBase::IsApplicable(const ExecutionContext& ctx, const ProblemDescrip
 {
 
 #if MIOPEN_USE_GEMM
-    if(!gemm::IsArchitectureQualified(ctx.GetStream()))
-        return false;
     if(!problem.AllTensorsDimsFitIntoInt())
         return false;
 

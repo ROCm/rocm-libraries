@@ -1014,10 +1014,7 @@ void UnitTestConvSolverDevApplicabilityBase::RunTestImpl(
     if(params.conv_attr_fp16_alt)
         conv_attr_fp16_alt_setter.SetValue(params.conv_attr_fp16_alt.value());
 
-    const auto problem   = conv_config.GetProblemDescription(direction);
-    const auto solver_id = miopen::solver::Id{solver.SolverDbId()};
-    const bool is_explicit_gemm =
-        solver_id.IsValid() && solver_id.GetAlgo() == miopenConvolutionAlgoGEMM;
+    const auto problem = conv_config.GetProblemDescription(direction);
 
     if(params.uses_ck_dynamic_lib)
     {
@@ -1035,9 +1032,7 @@ void UnitTestConvSolverDevApplicabilityBase::RunTestImpl(
             continue;
 
         auto handle = MockHandle{dev_descr, params.check_xnack_disabled};
-        const bool supported =
-            IsDeviceSupported(params, dev, dev_descr.name, false) &&
-            (!is_explicit_gemm || miopen::solver::conv::gemm::IsArchitectureQualified(handle));
+        const bool supported = IsDeviceSupported(params, dev, dev_descr.name, false);
         const auto ctx = [&] {
             auto tmp = miopen::ExecutionContext{&handle};
             problem.SetupFloats(tmp);
