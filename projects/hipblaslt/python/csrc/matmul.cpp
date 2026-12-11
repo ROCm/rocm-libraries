@@ -385,8 +385,13 @@ namespace
                                    + " is smaller than one matrix, and the batches don't "
                                      "interleave within the leading dimension")
                                       .c_str());
-        // The last element of the last batch, plus one, in bytes, checked for overflow.
         uint64_t itemsize = host_itemsize(type);
+        if(itemsize == 0)
+            throw nb::value_error((where + "has type "
+                                   + nb::cast<std::string>(nb::str(nb::cast(type)))
+                                   + ", whose size matmul() can't check")
+                                      .c_str());
+        // The last element of the last batch, plus one, in bytes, checked for overflow.
         uint64_t bytes = 0, term = 0;
         bool     overflow = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &bytes)
                         || __builtin_add_overflow(bytes, inner, &bytes);
@@ -396,7 +401,7 @@ namespace
                            static_cast<uint64_t>(stride), static_cast<uint64_t>(batch - 1), &term)
                        || __builtin_add_overflow(bytes, term, &bytes);
         overflow = overflow || __builtin_mul_overflow(bytes, itemsize, &bytes);
-        if(itemsize && (overflow || bytes > arr.nbytes()))
+        if(overflow || bytes > arr.nbytes())
             throw nb::value_error(
                 (where + "reaches "
                  + (overflow ? std::string("more than 2^64") : std::to_string(bytes))
