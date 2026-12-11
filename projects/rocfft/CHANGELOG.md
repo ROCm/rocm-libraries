@@ -33,6 +33,10 @@ Documentation for rocFFT is available at
 ### Resolved issues
 
 * Updated the documentation on setting input and output fields for in-place transforms, which was outdated.
+* Fixed `rocfft_execute` to use stream-ordered allocation if possible when it allocates required work memory that was
+  not specified on the execution info.  This allows for `rocfft_execute` to work during HIP graph capture in this
+  situation, though performance will still be better if the required work memory is allocated and set on the
+  execution info.
 * Fixed `rocfft_execute` failures for very large batched transforms (for example, 512x512x512 with
   batch 128) whose Stockham FFT kernel launch exceeded 2^32 work items in one grid dimension.
 

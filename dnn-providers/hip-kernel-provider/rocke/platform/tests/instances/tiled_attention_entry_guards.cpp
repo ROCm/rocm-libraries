@@ -24,6 +24,7 @@
 #include "rocke/instance_gfx950_attention_tiled_2d.h"
 #include "rocke/instance_gfx950_attention_tiled_2d_fastkv_regp.h"
 #include "rocke/instance_gfx950_attention_tiled_3d.h"
+#include "rocke/ir.h"
 #include "rocke/lower_llvm.h"
 
 static const char* const NOT_POSITIVE = "num_query_heads / num_kv_heads must be > 0 (got 32, 0)";
@@ -31,6 +32,8 @@ static const char* const NOT_DIVIDING
     = "num_query_heads (32) must be divisible by num_kv_heads (6) for GQA / MQA";
 static const char* const NOT_GFX950
     = "fastKV register-P is a gfx950 kernel; gfx942 is not supported";
+static const char* const SCALAR_REDUCE_NOT_GFX950
+    = "use_scalar_reduce is only supported on gfx950 (got arch='gfx942')";
 
 typedef struct head_pair
 {
@@ -198,9 +201,68 @@ static int check_fastkv_arch(void)
     return failures;
 }
 
+static rocke_unified_attention_reduce_tiled_spec_t spec_3d_reduce_scalar(void)
+{
+    rocke_unified_attention_reduce_tiled_spec_t s
+        = rocke_unified_attention_reduce_tiled_spec_default();
+    s.head_size = 128;
+    s.num_query_heads = 32;
+    s.num_kv_heads = 8;
+    s.dtype = "bf16";
+    s.num_segments = 16;
+    s.use_scalar_reduce = true;
+    return s;
+}
+
+static int check_scalar_reduce_arch(void)
+{
+    int failures = 0;
+    char err[512];
+    char* ll = NULL;
+    const rocke_unified_attention_reduce_tiled_spec_t s = spec_3d_reduce_scalar();
+
+    err[0] = '\0';
+    rocke_status_t st = rocke_build_unified_attention_reduce_tiled_gfx950_lower_to_llvm(
+        &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+    failures += expect_refused(
+        "gfx950 3D reduce lower on gfx942", st, ll, err, SCALAR_REDUCE_NOT_GFX950);
+
+    {
+        rocke_ir_builder_t b;
+        rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
+        rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx950(&b, &s, "gfx942");
+        failures += expect_refused("gfx950 3D reduce build on gfx942",
+                                   k == NULL ? rocke_ir_builder_status(&b) : ROCKE_OK,
+                                   NULL,
+                                   rocke_ir_builder_error(&b),
+                                   SCALAR_REDUCE_NOT_GFX950);
+        rocke_ir_builder_free(&b);
+    }
+
+    err[0] = '\0';
+    st = rocke_build_unified_attention_reduce_tiled_gfx942_lower_to_llvm(
+        &s, "gfx942", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+    failures += expect_refused(
+        "gfx942 3D reduce lower on gfx942", st, ll, err, SCALAR_REDUCE_NOT_GFX950);
+
+    {
+        rocke_ir_builder_t b;
+        rocke_ir_builder_init(&b, "attention_tiled_3d_reduce");
+        rocke_kernel_def_t* k = rocke_build_unified_attention_reduce_tiled_gfx942(&b, &s, "gfx942");
+        failures += expect_refused("gfx942 3D reduce build on gfx942",
+                                   k == NULL ? rocke_ir_builder_status(&b) : ROCKE_OK,
+                                   NULL,
+                                   rocke_ir_builder_error(&b),
+                                   SCALAR_REDUCE_NOT_GFX950);
+        rocke_ir_builder_free(&b);
+    }
+
+    return failures;
+}
+
 int main(void)
 {
-    const int failures = check_head_counts() + check_fastkv_arch();
+    const int failures = check_head_counts() + check_fastkv_arch() + check_scalar_reduce_arch();
     if(failures != 0)
     {
         fprintf(stderr, "%d TILED ATTENTION ENTRY GUARD CHECK(S) FAILED\n", failures);
