@@ -26,6 +26,7 @@ from tensilelite.SolutionStructs.Problem import ProblemType
 pytestmark = pytest.mark.unit
 
 _CK_ROOT = os.path.join(os.path.dirname(tensilelite.__file__), "CustomKernels")
+_CUSTOM_TESTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "custom")
 
 # Per architecture: its ISA, and the header its Range files carry. The rows were
 # measured on one device of each, and hipBLASLt applies them on any device of
@@ -106,6 +107,41 @@ def test_kernel_target_and_code_object(name):
     assert re.search(rf"^amdhsa\.target:\s+amdgcn-amd-amdhsa--{arch}\s*$", text, re.M)
     assert re.search(r"^\s*\.amdhsa_code_object_version\s+4\s*$", text, re.M)
     assert re.search(r"^\s*\.amdhsa_wavefront_size32\s+1\s*$", text, re.M)
+
+
+@pytest.mark.parametrize("name", sorted(n for n, k in _KERNELS.items() if k[0] == "gfx1200"))
+def test_gfx1200_kernel_is_its_gfx1201_twin(name):
+    """gfx1200 and gfx1201 share an ISA, so each gfx1200 kernel is its gfx1201
+    twin with the architecture renamed, and both assemble to the same machine
+    code. Nothing else keeps the copies in step: a fix to one must reach the
+    other, and a deliberate difference has to change this test."""
+    twin = name.removesuffix("_gfx1200") + "_gfx1201"
+    assert custom_kernel_text(name) == custom_kernel_text(twin).replace("gfx1201", "gfx1200")
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(
+        f for f in os.listdir(_CUSTOM_TESTS) if re.fullmatch(r"custom_vllm_\w+_gfx1200\.yaml", f)
+    ),
+)
+def test_gfx1200_tensile_yaml_is_its_gfx1201_twin(name):
+    """Each gfx1200 Tensile YAML in Tests/custom is its gfx1201 twin with the
+    architecture renamed, except for the two lines that choose the device: the
+    skip mark, which skips gfx1201 rather than gfx1200, and DeviceNames."""
+
+    def read(fileName):
+        with open(os.path.join(_CUSTOM_TESTS, fileName)) as f:
+            return f.read()
+
+    devices = {arch: f'DeviceNames: ["{_ARCHS[arch]["DeviceNames"][0]}"]' for arch in _ARCHS}
+    twin = (
+        read(name.removesuffix("_gfx1200.yaml") + "_gfx1201.yaml")
+        .replace("gfx1201", "gfx1200")
+        .replace("skip-gfx1200", "skip-gfx1201")
+        .replace(devices["gfx1201"], devices["gfx1200"])
+    )
+    assert read(name) == twin
 
 
 @pytest.mark.parametrize("name", sorted(_KERNELS))
