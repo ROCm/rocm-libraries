@@ -102,7 +102,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import C0C1_BLOCK_ROWS, isSubtileC0C1Tensor
+from ..Common.Utilities import C0C1_BLOCK_ROWS, TILE16_ROWS, isSubtileC0C1Tensor
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
@@ -1667,6 +1667,12 @@ class Solution(collections.abc.Mapping):
     if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
         reject(state, printRejectionReason, "gfx950 MX requires UseSubtileImpl")
 
+    # Tile16K128 only describes a pre-shuffled fp6 operand of a gfx950 subtile kernel.
+    if state.get("Fp6PreShuffle", "Col256R128") != "Col256R128" \
+        and not (isSubtileC0C1Tensor(state, "A") or isSubtileC0C1Tensor(state, "B")):
+        reject(state, printRejectionReason,
+               "Fp6PreShuffle=%s needs a SwizzleTensor fp6 operand on the subtile path" % state["Fp6PreShuffle"])
+
     # The subtile swizzle (K stride = the pre-shuffled block stride, swizzleGeometry layoutK) is validated on
     # gfx950 only; gfx1250 swizzles go through the swizzled-TDM path (UseSubtileImpl=0, K stride 64 B). The
     # client pads the K of a swizzled F4 by UseSubtileImpl alone, so do not leave this combination open.
@@ -1795,11 +1801,12 @@ class Solution(collections.abc.Mapping):
                    "UseSubtileImpl=1 fp6 requires both operands 6-bit")
             return
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
-            # COL256_R128 keeps each 16-row MFMA tile contiguous inside its
-            # 256-row block, so any macro tile reads it; the tensor itself must
-            # be whole blocks.
+            # Both pre-shuffled fp6 layouts keep each 16-row MFMA tile
+            # contiguous, so any macro tile reads them; the tensor itself must
+            # be whole 256-row blocks (COL256_R128) or 16-row tiles (Tile16K128).
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
-            state[key] = max(state[key], C0C1_BLOCK_ROWS)
+            rows = TILE16_ROWS if state.get("Fp6PreShuffle") == "Tile16K128" else C0C1_BLOCK_ROWS
+            state[key] = max(state[key], rows)
           # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and
           # the K-step ring), in whole MFMA K steps, and only when the solution
           # asks for that K granularity; otherwise K is a whole number of DepthU.

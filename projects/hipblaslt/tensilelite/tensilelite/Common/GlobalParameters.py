@@ -744,6 +744,7 @@ defaultBenchmarkCommonParameters = [
     {"TDMLoadWaveSync": [False]},
     {"TDMStoreInst": [False]},
     {"MXScaleFormat": ["Auto"]},
+    {"Fp6PreShuffle": ["Col256R128"]},
     {"MXLoadInst": ["Auto"]},
     # SwInstructionPrefetch — StinkyTofu software instruction-prefetch mode (single integer):
     # -1 Auto, 0 Off, 1 Relative (PC-relative), 2 Absolute (label-fixed base). Default 1 (Relative),

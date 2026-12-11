@@ -1122,6 +1122,12 @@ namespace TensileLite
             // The host (DataInitialization) consults this to decide whether to
             // apply the K-dimension swizzle on the MX scale tensor before upload.
             int mxScaleFormat = static_cast<int>(MXScaleFormat::NoSwizzle);
+
+            // Layout of a pre-shuffled (swizzleTensorA/B) fp6 operand: the
+            // Fp6PreShuffle solution parameter as Contractions.FP6_PRESHUFFLE_IDS
+            // numbers it, 0 = COL256_R128 and 1 = Tile16K128.  The host stages the
+            // operand to match.
+            int fp6PreShuffle = 0;
         };
 
         struct LinearModel

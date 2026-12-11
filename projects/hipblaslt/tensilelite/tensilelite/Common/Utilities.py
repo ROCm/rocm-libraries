@@ -294,11 +294,26 @@ C0C1_BLOCK_BYTES = C0C1_BLOCK_ROWS * C0C1_BLOCK_K * 6 // 8
 C0C1_LOW_PLANE_BYTES = C0C1_BLOCK_ROWS * C0C1_BLOCK_K // 32 * 16
 
 
+# Tile16K128: a host-tiled fp6 operand laid out K step major.  For each 128-K
+# step, every 16-row MFMA tile of the operand in turn, each TILE16_BYTES: its
+# 16 B-per-lane plane then its 8 B-per-lane plane, in MFMA lane order.  Tile t
+# of K step s starts at (s * rows / 16 + t) * TILE16_BYTES, so a K step of any
+# macro tile is one contiguous range.
+TILE16_ROWS = 16
+TILE16_BYTES = TILE16_ROWS * C0C1_BLOCK_K * 6 // 8
+TILE16_LOW_PLANE_BYTES = TILE16_ROWS * C0C1_BLOCK_K // 32 * 16
+
+# Fp6PreShuffle values, as the C++ ProblemType reads them.  Append only.
+FP6_PRESHUFFLE_IDS = {"Col256R128": 0, "Tile16K128": 1}
+
+
 def isSubtileC0C1Tensor(kernel, tc) -> bool:
     """Whether operand tc is a host-tiled fp6 tensor read by the subtile path.
 
-    SwizzleTensor on a 6-bit operand means the COL256_R128 (c0c1) layout, not
-    the 16-row interleave the other types use.
+    SwizzleTensor on a 6-bit operand means a pre-shuffled fp6 layout
+    (Fp6PreShuffle: COL256_R128, "c0c1", or Tile16K128), not the 16-row
+    interleave the other types use.  Both keep each 16-row tile's two planes
+    in MFMA lane order.
     """
     try:
         pt = kernel["ProblemType"]
@@ -306,6 +321,11 @@ def isSubtileC0C1Tensor(kernel, tc) -> bool:
                 and pt["DataType%s" % tc].is6bitFloat())
     except (KeyError, TypeError, AttributeError):
         return False
+
+
+def isSubtileTile16Tensor(kernel, tc) -> bool:
+    """Whether operand tc is a pre-shuffled fp6 tensor in the Tile16K128 layout."""
+    return isSubtileC0C1Tensor(kernel, tc) and kernel.get("Fp6PreShuffle") == "Tile16K128"
 
 
 def plsinBlockSchedTile(kernel) -> bool:

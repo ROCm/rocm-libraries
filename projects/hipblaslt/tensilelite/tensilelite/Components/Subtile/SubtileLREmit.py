@@ -470,7 +470,7 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   writer.vgprPool.checkIn(tmpVgpr)
   _lraWavePartitioning_legacy(module, writer, kernel)
   for tileInfo in (tileInfoA, tileInfoB):
-    if tileInfo.c0c1Linear:
+    if tileInfo.c0c1PlaneMajor:
       # The c1 plane holds half as many bytes per tile, after the c0 plane.
       off0, off1 = tileInfo.sharedVgprLROffset
       module.add(VLShiftRightB32(dst=vgpr(off1), shiftHex=hex(1), src=vgpr(off0),
@@ -541,7 +541,7 @@ def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag, sId0=0, sId1=0
   slot0, slot1 = addrVgprs
   if tileInfo.isC0C1:
     off0 = off1 = offset
-    if tileInfo.c0c1Linear:
+    if tileInfo.c0c1PlaneMajor:
       window = tileInfo.ldsSubtileOffset(0, sId1)
       off0 = window + sId0 * C0C1_LOW_PLANE_BYTES // (C0C1_BLOCK_ROWS // 16)
       off1 = window + sId0 * (C0C1_LOW_PLANE_BYTES // 2) // (C0C1_BLOCK_ROWS // 16)

@@ -108,7 +108,7 @@ def subtileRegionSize(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   if tileInfo.isLinePlanes:
     image = tileInfo.numLinePlanes * tileInfo.linePlaneBytes
   elif tileInfo.kRingSlots:
-    image = int(tileInfo.globalSubtileGrid[0]) * tileInfo.kRingSlots * tileInfo.ldsSubtileSize
+    image = tileInfo.kRingSlots * tileInfo.kRingSlotBytes
   else:
     image = numStrips * tileInfo.ldsSubtileSize
   payload = (int(image)

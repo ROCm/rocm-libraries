@@ -1,0 +1,124 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 with pre-shuffled operands in
+# the Tile16K128 layout (Fp6PreShuffle): for each 128-K step every 16-row MFMA
+# tile in turn, so a K step of any macro tile is contiguous and DepthU 512
+# kernels copy it verbatim.  A pre-shuffled side must be a multiple of 16 and
+# K of 128.  The first problem type has A pre-shuffled and B canonical, the
+# second both pre-shuffled.  With AssertSummationElementMultiple 128 the
+# DepthU 512 PGR1 kernels also take K that is not a whole DepthU.  No library
+# phases: the LibraryClient's default problem is not a multiple of these.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 0
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # Tile16K128 A, canonical B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 8, 8,  2, 2]    # MT256x256 wg2x2
+          - [16, 16, 128, 1,  1, 10, 4,  2, 2]   # MT320x128 wg2x2
+          - [16, 16, 128, 1,  1, 10, 2,  2, 2]   # MT320x64  wg2x2
+          - [16, 16, 128, 1,  1, 6, 4,  2, 2]    # MT192x128 wg2x2
+          - [16, 16, 128, 1,  1, 4, 4,  2, 2]    # MT128x128 wg2x2
+          - [16, 16, 128, 1,  1, 4, 4,  1, 4]    # MT64x256  wg1x4
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256, 512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Tile16K128"]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1280, 384, 1, 1024]
+          - Exact: [784, 640, 1, 512]     # M a multiple of 16, not of the tile
+          - Exact: [512, 200, 1, 1536]    # N edge
+          - Exact: [2560, 512, 2, 2048]   # batch 2
+          - Exact: [640, 256, 1, 1408]    # K % 512 = 384
+
+  -
+    - # Tile16K128 A and B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 8, 8,  2, 2]    # MT256x256 wg2x2
+          - [16, 16, 128, 1,  1, 4, 10,  2, 2]   # MT128x320 wg2x2
+        - PrefetchGlobalRead: [1, 2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256, 512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Tile16K128"]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [512, 1280, 1, 1024]
+          - Exact: [784, 528, 1, 512]     # M and N multiples of 16, not of the tile
+          - Exact: [768, 2560, 2, 2048]   # batch 2

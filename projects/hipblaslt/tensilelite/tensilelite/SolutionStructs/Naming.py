@@ -243,6 +243,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     if not state.get("LDSTrStoreShuffle", 0):
       requiredParametersTemp.discard("LDSTrStoreShuffle")
 
+    # Only a non-default fp6 pre-shuffle is named, so other kernels keep their names.
+    if state.get("Fp6PreShuffle", "Col256R128") == "Col256R128":
+      requiredParametersTemp.discard("Fp6PreShuffle")
+
     # PostLoopStoreInNll changes codegen only when it is ON, and
     # assignPostLoopStoreInNll resolves it independently of isMxf4SubtilePath -- an
     # NT/NN/TT fp4 subtile kernel can carry it ON while isMxf4SubtilePath is False, and

@@ -33,6 +33,7 @@ from .Common import state, state_key_ordering, IsaInfo
 from .Common.Constants import SDMA_COPY_FIELD_BITS_GFX9, SDMA_COPY_FIELD_BITS_GFX1250
 from .Common.Architectures import gfxToIsa
 from .Common.DataType import DataType
+from .Common.Utilities import FP6_PRESHUFFLE_IDS
 from .Common.GlobalParameters import internalParameters
 from .Common.ValidParameters import (
     ASSERT_DIM_MULTIPLE_PARAMETERS,
@@ -116,7 +117,7 @@ class ProblemType:
                  'highPrecisionAccumulate', 'useInitialStridesAB', 'useInitialStridesCD', 'stridedBatched', 'groupedGemm',
                  'useGradient', 'activationType', 'activationArgLength', 'activationComputeDataType', 'activationNoGuard',
                  'sparse', 'f32XdlMathOp', 'supportDeviceUserArguments', 'outputAmaxD', 'outputPeerD', 'swizzleTensorA', 'swizzleTensorB', 'metadataLayout',
-                 'mxBlockA', 'mxBlockB', 'mxBlockFreeA', 'mxBlockFreeB', 'mxTypeA', 'mxTypeB', 'mxScaleFormat', 'fusedA2A', 'stochasticRounding']
+                 'mxBlockA', 'mxBlockB', 'mxBlockFreeA', 'mxBlockFreeB', 'mxTypeA', 'mxTypeB', 'mxScaleFormat', 'fp6PreShuffle', 'fusedA2A', 'stochasticRounding']
     @classmethod
     def FromOriginalState(cls, d):
         indices = [None]*d['TotalIndices']
@@ -367,8 +368,10 @@ class ProblemType:
         rv.mxBlockFreeB = d.get('MXBlockFreeB', 1)
         rv.mxTypeA = DataType(d['DataTypeMXSA']) if 'DataTypeMXSA' in d else DataType(0)
         rv.mxTypeB = DataType(d['DataTypeMXSB']) if 'DataTypeMXSB' in d else DataType(0)
-        # mxScaleFormat is a Solution-level parameter and is populated by
-        # Solution.FromOriginalState, which has access to the parent dict.
+        # mxScaleFormat and fp6PreShuffle are Solution-level parameters and are
+        # populated by Solution.FromOriginalState, which has access to the parent dict.
+        rv.mxScaleFormat = 0
+        rv.fp6PreShuffle = 0
 
         rv.metadataLayout = 0
         if 'MetadataLayout' in d:
@@ -1354,6 +1357,9 @@ class Solution:
         # Plumb it onto problemType so the host can read it post-solution-pick.
         # The values are TensileLite::MXScaleFormat (include/Tensile/MXScaleFormat.hpp).
         rv.problemType.mxScaleFormat = mxScaleFormatId(d)
+        # Fp6PreShuffle is the layout of a pre-shuffled fp6 operand, which the host
+        # stages to match (TensileLite::Client::detail, SwizzleStaging.hpp).
+        rv.problemType.fp6PreShuffle = FP6_PRESHUFFLE_IDS.get(d.get("Fp6PreShuffle", "Col256R128"), 0)
 
         rv.problemPredicate = ProblemPredicate.FromOriginalState(d, rv.problemType)
         rv.taskPredicate = TaskPredicate.FromOriginalState(d, rv.problemType)

@@ -3453,12 +3453,20 @@ namespace TensileLite
 
                 if(needSwizzle && detail::isCol256R128Fp6(desc.dataType()))
                 {
-                    if(!detail::canTileCol256R128Fp6(desc))
+                    // The selected kernel's fp6 layout (ProblemType::fp6PreShuffle).  Before a
+                    // kernel is selected, whichever layout the shape has, COL256_R128 first;
+                    // the next call restages.
+                    const bool tile16
+                        = m_currentSolution != nullptr
+                              ? m_currentSolution->problemType.fp6PreShuffle == 1
+                              : !detail::canTileCol256R128Fp6(desc) && detail::canTileTile16K128Fp6(desc);
+                    if(tile16 ? !detail::canTileTile16K128Fp6(desc) : !detail::canTileCol256R128Fp6(desc))
                         throw std::runtime_error(
-                            "HIPBLASLT_ORDER_COL256_R128_EXT needs rows % 256 == 0 and K % 128 == 0: "
-                            + desc.getName());
+                            std::string(tile16 ? "Tile16K128 needs rows % 16 == 0"
+                                               : "HIPBLASLT_ORDER_COL256_R128_EXT needs rows % 256 == 0")
+                            + " and K % 128 == 0: " + desc.getName());
                     using Tensor = Tensor::Manipulation::Tensor;
-                    // padUnitK 0 marks the c0c1 image in the shared cache key.
+                    // padUnitK 0 marks the COL256_R128 image in the shared cache key, 1 Tile16K128.
                     auto swizzleKey = std::make_tuple(i,
                                                       toBitWidth(desc.dataType()),
                                                       Size(desc.sizes()[0]),
@@ -3466,7 +3474,7 @@ namespace TensileLite
                                                       Size(desc.dimensions() > 2 ? desc.sizes()[2] : 1),
                                                       Size(desc.dimensions() > 2 ? desc.strides()[2] : 0),
                                                       Size(desc.strides()[1]),
-                                                      Size(0));
+                                                      Size(tile16 ? 1 : 0));
                     const size_t numElements = desc.totalAllocatedElements();
                     if(g_swizzleCache.count(swizzleKey) && swizzleKey == g_swizzleCache.back())
                     {
@@ -3477,7 +3485,8 @@ namespace TensileLite
                         if(!g_swizzleCache.count(swizzleKey))
                             g_swizzleCache.emplace(
                                 swizzleKey,
-                                detail::stageCol256R128Fp6(desc, p.cpuInput.valid.get()));
+                                tile16 ? detail::stageTile16K128Fp6(desc, p.cpuInput.valid.get())
+                                       : detail::stageCol256R128Fp6(desc, p.cpuInput.valid.get()));
                         Tensor& staged = g_swizzleCache.at(swizzleKey);
                         invalidateGPUValid(p);
                         ptr = copyInputBuffers(desc,

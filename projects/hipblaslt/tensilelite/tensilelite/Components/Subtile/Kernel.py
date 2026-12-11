@@ -16,6 +16,7 @@ from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection,
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
 from ...Common.Utilities import C0C1_BLOCK_BYTES, C0C1_BLOCK_K, C0C1_BLOCK_ROWS, C0C1_LOW_PLANE_BYTES, SWIZZLE_BLOCK_ROWS, isSubtileC0C1Tensor
+from ...Common.Utilities import TILE16_BYTES, TILE16_ROWS, isSubtileTile16Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -480,6 +481,9 @@ class TileInfo:
     # fp6 pre-shuffling is the COL256_R128 (c0c1) layout rather than the 16-row
     # interleave, so one K step of a pre-shuffled block spans 256 rows.
     self.isC0C1 = isAB and isSubtileC0C1Tensor(kernel, _tc)
+    # Tile16K128 rather than COL256_R128: K step major, so a K step of the
+    # macro tile is one contiguous range whose step is a runtime stride.
+    self.isTile16 = isAB and isSubtileTile16Tensor(kernel, _tc)
     self.preShuffledRows = C0C1_BLOCK_ROWS if self.isC0C1 else SWIZZLE_BLOCK_ROWS
 
     # --- Extract kernel config ---
@@ -666,7 +670,10 @@ class TileInfo:
     self.isFp6 = self.globalBpe != geometry.bpe
     self.isLinePlanes = False  # set by _initLdsImage
     self.kRingSlots = 0        # set by _initLdsImage
+    self.kRingSlotBytes = 0    # LDS bytes between ring slots
     self.c0c1Linear = False    # set by _initLdsImage
+    self.c0c1PlaneMajor = False  # a linear COL256_R128 image: all c0 planes, then all c1
+    self.c0c1LinearChunks = 0  # wave loads in one K step of a linear image
     self.grLoadsPerAtom = None # buffer_loads per scheduler GR atom when not 1/loadRatioGR
     self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit._grLoadAddress)
     if isinstance(geometry, ABTilePair):
@@ -753,14 +760,30 @@ class TileInfo:
       # in LDS, K step k in slot k % kRingSlots, each refilled kRingSlots K
       # steps ahead of its read.
       self.kRingSlots = K_RING_SLOTS
+      self.kRingSlotBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
       # A c0c1 macro tile of one whole 256-row block holds a K step as one
       # contiguous image, [c0 plane][c1 plane]; the waves copy it verbatim,
       # wave w taking every numWaves-th KB.
       blockBytes = C0C1_BLOCK_BYTES // (C0C1_BLOCK_K // int(self.mmaTileShape[1]))
       loadBytes = self.waveSize * self.loadWidthGR
-      if usesC0C1Linear(self.isC0C1, self.macroTile, C0C1_BLOCK_ROWS, blockBytes,
-                        loadBytes, self.numWaves):
+      if self.isTile16:
+        # Tile16K128: a K step of any macro tile is its tiles' images back to
+        # back, the LDS slot's layout, so the waves copy it verbatim; a last
+        # round that is not every wave's re-copies the round before it.
+        stepBytes = self.macroTile // TILE16_ROWS * TILE16_BYTES
+        assert stepBytes % loadBytes == 0
         self.c0c1Linear = True
+        self.c0c1LinearChunks = stepBytes // loadBytes
+        self.grLoadsPerAtom = -(-self.c0c1LinearChunks // self.numWaves)
+        self.numGRTotal = self.grLoadsPerAtom * int(self.localSubtileGrid[1])
+        # A last round that is not every wave's lands its extra loads in the
+        # slot's padding, which nothing reads.
+        self.kRingSlotBytes = self.grLoadsPerAtom * self.numWaves * loadBytes
+      elif usesC0C1Linear(self.isC0C1, self.macroTile, C0C1_BLOCK_ROWS, blockBytes,
+                          loadBytes, self.numWaves):
+        self.c0c1Linear = True
+        self.c0c1PlaneMajor = True
+        self.c0c1LinearChunks = blockBytes // loadBytes
         self.grLoadsPerAtom = blockBytes // (loadBytes * self.numWaves)
         # LR offsets step tiles by the c0 plane's 1 KB per 16 rows.
         self.ldsRowBytes = C0C1_LOW_PLANE_BYTES // C0C1_BLOCK_ROWS
@@ -772,7 +795,7 @@ class TileInfo:
     if self.isLinePlanes:
       return int(sId0 * self.ldsSubtileSize + sId1 * self.linePlaneBytes)
     if self.kRingSlots:
-      sId1 %= self.kRingSlots
+      return int(sId0 * self.ldsSubtileSize + (sId1 % self.kRingSlots) * self.kRingSlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1444,6 +1467,8 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   skipped). Single-DU never reaches here (not _is_multi_du()).
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
+  # Tile16K128 advances by a runtime DepthU stride, which the rewind below does not model.
+  assert not (tiA.isTile16 or tiB.isTile16), "multi-DU tail rewind does not support Tile16K128"
   scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   dataInc = lambda ti: int(ti.depthUGlobalBytes) * (
       int(ti.preShuffledRows) if ti.isPreShuffled else 1)

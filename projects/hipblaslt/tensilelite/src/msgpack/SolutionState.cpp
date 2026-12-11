@@ -1274,6 +1274,13 @@ namespace TensileLite
             return nullptr;
         }
 
+        // Contractions.FP6_PRESHUFFLE_IDS: a name it does not know is COL256_R128.
+        int fp6PreShuffleId(Dict const& d)
+        {
+            auto const* value = d.find("Fp6PreShuffle");
+            return value && value->isText("Tile16K128") ? 1 : 0;
+        }
+
         // Contractions.mxScaleFormatId: a name it does not know is NoSwizzle.
         int mxScaleFormatId(Dict const& d)
         {
@@ -1847,6 +1854,7 @@ namespace TensileLite
         rv->problemType  = problemType.record;
 
         rv->problemType.mxScaleFormat = mxScaleFormatId(d);
+        rv->problemType.fp6PreShuffle = fp6PreShuffleId(d);
 
         rv->problemPredicate = problemPredicateFromState(d, problemType);
         rv->taskPredicate    = taskPredicateFromState(d);

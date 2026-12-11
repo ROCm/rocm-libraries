@@ -1413,6 +1413,11 @@ validParameters = { # we need to make sure this matches develop
     # archCaps["HasMXScaleSwizzle"].
     "MXScaleFormat": ["Auto", "NoSwizzle", "HostPreSwizzle", "InMemorySwizzle",
                       "HostPreSwizzle128x4"],
+    # Layout of a pre-shuffled (SwizzleTensor) fp6 operand on the gfx950 subtile path.
+    #   "Col256R128": HIPBLASLT_ORDER_COL256_R128_EXT, 256-row by 128-K blocks.
+    #   "Tile16K128": K step major; for each 128-K step every 16-row MFMA tile in
+    #                 turn, so a K step of any macro tile is contiguous.
+    "Fp6PreShuffle": ["Col256R128", "Tile16K128"],
     # How A/MXSA and B/MXSB are loaded from VRAM to LDS.
     # User-facing values:
     #   "TDM":         tensor_load_to_lds (requires asmCaps["HasTDM"]; today always implies

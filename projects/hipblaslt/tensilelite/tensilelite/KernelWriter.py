@@ -78,6 +78,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
+from .Common.Utilities import isSubtileTile16Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateSplit, splatFirst
@@ -11015,6 +11016,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
         requiredUnalignedSgprVar.append("SwapA")
         requiredUnalignedSgprVar.append("SwapB")
+        # Tile16K128 fp6: bytes of one 128-K step of every row, and of one DepthU.
+        for tc in ("A", "B"):
+          if isSubtileTile16Tensor(kernel, tc):
+            requiredUnalignedSgprVar.append("Fp6KStepBytes%s" % tc)
+            requiredUnalignedSgprVar.append("Fp6DUBytes%s" % tc)
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
