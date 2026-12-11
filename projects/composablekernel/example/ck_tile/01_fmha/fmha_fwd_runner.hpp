@@ -558,13 +558,15 @@ fwd_result fmha_fwd_run(mode_enum mode,
                         bool store_max_logits                   = false,
                         const fmha_fwd_kv_options& kv           = {},
                         const fmha_fwd_splitkv_options& splitkv = {},
-                        const fmha_fwd_dynq_options& dynq       = {},
-                        double alpha_k                          = 2)
+                        const fmha_fwd_dynq_options& dynq       = {})
 {
     using TypeConfig = FmhaFwdTypeConfig<DataTypeConfig>;
 
-    if(selected_kernel_name != nullptr)
-        selected_kernel_name->clear();
+    // The gain check below needs to know which kernel ran.
+    std::string own_kernel_name;
+    if(selected_kernel_name == nullptr)
+        selected_kernel_name = &own_kernel_name;
+    selected_kernel_name->clear();
 
     constexpr bool is_mx =
         ck_tile::is_any_of<DataTypeConfig, FmhaFwdMxFp8, FmhaFwdMxFp8Bf16, FmhaFwdMxFp4>::value;
@@ -4026,7 +4028,13 @@ fwd_result fmha_fwd_run(mode_enum mode,
                     const double alpha_rows = static_cast<double>(
                         mask.type == mask_enum::no_mask ? real_seqlen_q
                                                         : std::min(real_seqlen_q, real_seqlen_k));
-                    // 1/12 is RNE's variance; SR kernels' P has ~1/6, so few-row cases use k=3.
+                    // qr_tdm_sched rounds P stochastically, so at most 16 rows take the wider k=3.
+                    const bool stochastic_p =
+                        (qscale.type == quant_scale_enum::pertensor ||
+                         qscale.type == quant_scale_enum::perhead ||
+                         qscale.type == quant_scale_enum::blockscale) &&
+                        selected_kernel_name->find("_qr_tdm_sched_") != std::string::npos;
+                    const double alpha_k = stochastic_p && alpha_rows <= 16 ? 3 : 2;
                     const double alpha_tol =
                         alpha_k * std::sqrt(u_p * u_p / (12 * alpha_rows) +
                                             u_o * u_o / (12 * alpha_rows * hdim_v));
