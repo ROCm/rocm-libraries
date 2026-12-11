@@ -23,11 +23,12 @@ void add_device_grouped_conv3d_bwd_weight_xdl_ndhwgc_gkzyxc_ndhwgk_f16_pad0_pipe
                                                            PassThrough>>>& instances)
 {
     add_device_operation_instances(instances,
-                                   device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_f16_instances<
+                                   device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_instances<
                                        3,
                                        NDHWGC,
                                        GKZYXC,
                                        NDHWGK,
+                                       F16,
                                        ConvBwdWeightFilter1x1Stride1Pad0,
                                        BlockGemmPipelineScheduler::Intrawave,
                                        BlockGemmPipelineVersion::v2>{});
