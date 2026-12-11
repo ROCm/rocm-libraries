@@ -30,9 +30,10 @@ in gtest or `test_Device...` in pytest).
 ## Known-issue rule
 
 A probe that hits a known issue stops there: no minimizing, no draft; note the known reference in
-`COVERAGE.md` and `NOTES.md`. A finding is new only if it has a different symptom, entry point, or
-op, or a worse severity than the known item records; the draft then cites the known item and states
-the difference.
+`COVERAGE.md` and `NOTES.md`. Entries with status `DISMISSED` or `MERGED:<XT-NNN>` are terminal
+dispositions and are never re-drafted (including under "worse severity"). Otherwise, a finding is
+new only if it has a different symptom, entry point, or op, or a worse severity than the known item
+records; the draft then cites the known item and states the difference.
 
 ## Rules
 

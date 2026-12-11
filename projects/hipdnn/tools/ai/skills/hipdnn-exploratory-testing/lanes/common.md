@@ -14,7 +14,7 @@ Your lane project is a copy of `harness/_TEMPLATE/` at `<run-dir>/lanes/<lane>/`
 
 ## Visibility
 
-- **Black-box lanes (`BB_*`)**: Read ONLY public headers (`projects/hipdnn/frontend/include/`, `projects/hipdnn/backend/include/`), public docs (`projects/hipdnn/docs/`, `dnn-providers/<provider>/docs/OperationSupport.md`), and `projects/hipdnn/samples/` (plus `projects/hipdnn/python/` for `BB_Python` and `projects/hipdnn/tests/cudnn_samples/` for `BB_CuDNN`). For known-issue lookup, read ONLY `known-blackbox.md`, `DECISIONS.md`, and `projects/hipdnn/docs/KNOWN_DIVERGENCES.md`. NEVER read `projects/hipdnn/backend/src/`, provider implementation source, internal `dnn-providers/hip-kernel-provider/README.md`, `git log`, PRs, `$EVIDENCE/LEDGER.md`, `$EVIDENCE/ledger.json`, or unstripped `introduced`/`window` triage columns.
+- **Black-box lanes (`BB_*`)**: Read ONLY public headers (`projects/hipdnn/frontend/include/`, `projects/hipdnn/backend/include/`), public docs (`projects/hipdnn/docs/`, `dnn-providers/<provider>/docs/OperationSupport.md`), and `projects/hipdnn/samples/` (plus `projects/hipdnn/python/` for `BB_Python` and `projects/hipdnn/tests/cudnn_samples/` for `BB_CuDNN`). For known-issue lookup, read ONLY `known-blackbox.md`, `DECISIONS.md`, and `projects/hipdnn/docs/KNOWN_DIVERGENCES.md`. NEVER read `projects/hipdnn/backend/src/`, provider implementation source, internal `dnn-providers/hip-kernel-provider/README.md`, `git log`, PRs, `$EVIDENCE/LEDGER.md`, `$EVIDENCE/ledger.json`, or unstripped triage/review fields (`introduced`, `window`, `component`, `review_verdict`, `review_note`).
 - **White-box lanes (`WB_*`, `T_TSAN`)**: May read implementation source in their area and `git diff` within the pinned window. Reproduce every finding through a public surface (C++ frontend, cuDNN shim, or Python bindings); unreachable findings cap at `Medium`.
 
 ## Device and runner rules
@@ -27,7 +27,7 @@ Your lane project is a copy of `harness/_TEMPLATE/` at `<run-dir>/lanes/<lane>/`
 
 ## Test oracle standards
 
-- **Known-issue rule**: Check known sources before probing. Stop on any known issue (`known:<ref>`). A finding is new only if its symptom, entry point, or operation differs, or its severity is worse; cite the known reference and state the difference. Re-probe `FIXED@<head>` entries (they can regress).
+- **Known-issue rule**: Check known sources before probing. Stop on any known issue (`known:<ref>`). Entries with status `DISMISSED` or `MERGED:<XT-NNN>` are terminal dispositions: stop without drafting (including under "worse severity"). Otherwise, a finding is new only if its symptom, entry point, or operation differs, or its severity is worse; cite the known reference and state the difference. Re-probe `FIXED@<head>` entries (they can regress).
 - **Clean decline and valid fixes**: Assert correct behavior so the test fails at the pinned head and passes under any valid fix. When a clean decline (`check_support`, `build`, or `validate()` returning not-supported) is valid, accept it and fail only on wrong values, late execute failure, crash, hang, or guard-byte corruption.
 - **Force every engine in turn**: Use engine filtering or knobs so a graph cannot silently pass on another engine; skip with a reason when an engine is absent on the arch.
 - **Numerics and buffers**: Compare against an independent CPU reference (`Compare.hpp`) and place guard bytes (`DeviceBuffer.hpp`) around every buffer.

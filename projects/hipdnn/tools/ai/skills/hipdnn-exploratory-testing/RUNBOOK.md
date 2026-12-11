@@ -56,15 +56,16 @@ xt_run.py init <run-dir> --update --install <prefix> --install-flags "<flags>" -
 xt_runner.py prepare <run-dir> <runner> --share orchestrator <head> <variant>
 ```
 
-3. **Smoke (`smoke`):** Submit `<run-dir>/lanes/SMOKE` per runner with the printed `<install-id>`, poll `status`, and `fetch` into `<out-dir>`:
+3. **Smoke (`smoke`):** Submit `<run-dir>/lanes/SMOKE` per runner with the printed `<install-id>` into `<out-dir>`, poll `status`, and `fetch` each `<job>`. For each device runner, look up `SMOKE/Smoke.DeviceListLoadedEngines` in `<out-dir>/outcomes.tsv`, resolve column 7 (`<log>`) relative to `<out-dir>`, grep `^SMOKE_ENGINES: ` from `<out-dir>/<log>`, and record the sorted unique engine CSV `<csv>` (omitting host-only runners whose `DeviceListLoadedEngines` returned `SKIP`):
 
 ```bash
 xt_runner.py submit <run-dir> <runner> --share orchestrator -- <install-id> <out-dir> <run-dir>/lanes/SMOKE
 xt_runner.py status <run-dir> <runner> <job>
 xt_runner.py fetch <run-dir> <runner> <job>
+xt_run.py init <run-dir> --update --smoke-engines <runner>=<csv>
 ```
 
-**Gate:** Every smoke outcome is `PASS`. Advance to `scope`.
+**Gate:** Device runners require `PASS` on every smoke outcome; host-only runners allow `SKIP` on `Device*` smoke tests (`PASS` required on host smoke tests). Advance to `scope`.
 
 ## 5. Scope (`scope`)
 
@@ -87,7 +88,7 @@ xt_run.py set-tier <run-dir> <lane> --bump +1 --reason "<reason>"
 If an earlier run exists at `<prev-run-dir>`:
 
 1. For each active `<lane>`, copy `<prev-run-dir>/lanes/<lane>/` into `<run-dir>/lanes/<lane>/` excluding `disposed/`.
-2. Submit one orchestrator regress batch per runner covering carried probes and all `$EVIDENCE/ledger.json` tests (`FIXED` included), then `fetch` each job.
+2. Submit one orchestrator regress batch per runner covering carried probes and all non-terminal `$EVIDENCE/ledger.json` tests (`FIXED` included; disposed `DISMISSED` and `MERGED:*` entries excluded), then `fetch` each job.
 3. Diff against `<prev-run-dir>` to surface changed probe outcomes and lane-level `ERROR` rows (`build`, `.listing`, `.collect`), update `<ledger>`, and refresh `<run-dir>/known-blackbox.md`:
 
 ```bash
@@ -104,10 +105,13 @@ Reopen any carried checklist items in `<lane>/COVERAGE.md` whose probes regresse
 
 Before each wave `<k>`, confirm cycle time remains and at least one runner has `tester_share - tester_used > 0` (or `approval: none`, or `--host-only`). If `$SKILL/harness/common/` changed since pin, refresh `<run-dir>/harness-common/` before starting the wave.
 
-1. Allocate lanes (`next-wave` prints `none` if no lane is eligible):
+1. Allocate lanes (`next-wave` prints `none` if no lane is eligible; when `next-wave` prints `none`, advance via `xt_run.py` `set-status` to `critical-review` and go to step 10):
 
 ```bash
 xt_run.py next-wave <run-dir> --wave <k>
+```
+```bash
+xt_run.py set-status <run-dir> --phase critical-review --cycle <N>
 ```
 
 2. For each allocated `<lane>` lacking `<run-dir>/lanes/<lane>/`, copy `$SKILL/harness/_TEMPLATE/` there.
@@ -177,15 +181,35 @@ Spawn [roles/triager.md](roles/triager.md) per lane batch of new findings. Recor
 xt_ledger.py update <ledger> --set-triage <id> --introduced "<commit>" --window <window>
 ```
 
-If cycle time and tester budget remain, advance to `testing` wave `<k+1>` and return to step 7; otherwise write `<run-dir>/c<N>/REPORT.md` and advance to `awaiting-user`.
+If cycle time and tester budget remain, advance to `testing` wave `<k+1>` and return to step 7; otherwise advance to `critical-review` and proceed to step 10:
 
-## 10. Cycle report and user decision (`awaiting-user`)
+```bash
+xt_run.py set-status <run-dir> --phase critical-review --cycle <N>
+```
+
+## 10. Critical review (`critical-review`)
+
+1. **Cold review:** Spawn a fresh cold [roles/critical-reviewer.md](roles/critical-reviewer.md) over every entry `<id>` in `$EVIDENCE/ledger.json` with `status == "OPEN"` and `review_verdict == ""` (leaving `PENDING-DEVICE`, `UNVERIFIED`, and `UNCONFIRMED` in `## Pending device work`), **only if** `<run-dir>/c<N>/critical-review.md` does not already exist for those entries. Immediately persist the raw reviewer reply to `<run-dir>/c<N>/critical-review.md` **before** mutating any ledger or issue file. (When 0 entries qualify and no prior `<run-dir>/c<N>/critical-review.md` exists, skip spawning the reviewer and run item 2 below (idempotent reconciliation).)
+2. **Idempotent reconciliation (always runs on entry and crash resume):**
+   - From `<run-dir>/c<N>/critical-review.md`, run `xt_ledger.py review` for each entry `<id>` whose `review_verdict == ""` (skipping `xt_ledger.py review` for entries already recorded), with `<verdict>`, optional `--severity <sev>` (required on `adjusted`), optional `--component <comp>`, optional `--merged-into <XT-NNN>` (required on `merged`), and non-empty `--reason "<reason>"`; then reconcile `- Severity:`, `- Status:`, and `## Critical review` in `$EVIDENCE/issues/<id>.md` for every entry in `<run-dir>/c<N>/critical-review.md` (covering crash resume after `xt_ledger.py review` and survivor updates for merged duplicates).
+   - For every `DISMISSED` or `MERGED:*` entry whose draft files still exist in `<run-dir>/lanes/<lane>/drafts/`, run `xt_run.py` `dispose`.
+   - Refresh `<run-dir>/known-blackbox.md` via `xt_ledger.py` `render`.
+   - Write `<run-dir>/c<N>/REPORT.md` (sourcing `### Culled and merged findings` from `<run-dir>/c<N>/critical-review.md` and listing per-runner `smoke_engines`) and advance to `awaiting-user`:
+
+```bash
+xt_ledger.py review <ledger> <id> --verdict <verdict> [--severity <sev>] [--component <comp>] [--merged-into <XT-NNN>] --reason "<reason>"
+xt_run.py dispose <run-dir> <lane> <draft> --ledger <ledger> --final
+xt_ledger.py render <ledger> --known-blackbox <run-dir>/known-blackbox.md
+xt_run.py set-status <run-dir> --phase awaiting-user --cycle <N>
+```
+
+## 11. Cycle report and user decision (`awaiting-user`)
 
 Present `<run-dir>/c<N>/REPORT.md` ([report.md](report.md)), including any unresolved `$EVIDENCE/DECISIONS.md` questions under `## Decisions needed`. The user chooses:
 
 - **Continue:** Advance to `awaiting-envelope` for cycle `N+1` (step 3).
-- **Expand:** Patch slots/runners/time via `xt_run.py init --update` or add lanes via `xt_run.py add-lane <run-dir> <lane> --briefs <briefs>`. For each newly added runner, run `xt_runner.py describe <run-dir> <runner> --record` (and obtain cycle envelope approval when `approval: per-cycle`) before `prepare` and `smoke`.
-- **Stop:** Append the run summary (passing optional `<since>` and `<window-start>` from `run.json` when scoped) and close:
+- **Expand:** Patch slots/runners/time via `xt_run.py init --update` or add lanes via `xt_run.py add-lane <run-dir> <lane> --briefs <briefs>`. For each newly added runner, run `xt_runner.py describe <run-dir> <runner> --record` (and obtain cycle envelope approval when `approval: per-cycle`) before `prepare` and `smoke`; after smoke on each newly added device runner, extract `SMOKE_ENGINES:` and record `--smoke-engines <runner>=<csv>` as in step 4.
+- **Stop:** Compute `--findings <count>` as the count of unique entries listed under `### Actionable findings` across `<run-dir>/c1/REPORT.md`..`<run-dir>/c<N>/REPORT.md` whose current `status` in `$EVIDENCE/ledger.json` is neither `DISMISSED` nor `MERGED:*`, then append the run summary (passing optional `<since>` and `<window-start>` from `run.json` when scoped) and close:
 
 ```bash
 xt_ledger.py runs-append <evidence>/RUNS.tsv --run <run-id> --head <head> [--since <since>] [--window-start <window-start>] --cycles <N> --lanes-worked <count> --findings <count>
