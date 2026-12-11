@@ -568,34 +568,40 @@ TEST(TestReferenceComputePolicy, FusedConvScaleBiasReluWithMixedTypesMatchesFloa
     constexpr int64_t Q = 5;
     enum : int64_t
     {
-        CONV_Y = 0,
-        SCALED,
-        BIASED,
-        OUT,
-        SCALE,
-        BIAS,
-        WEIGHT,
-        INPUT
+        FUSED_CONV_Y = 0,
+        FUSED_SCALED,
+        FUSED_BIASED,
+        FUSED_OUTPUT,
+        FUSED_SCALE,
+        FUSED_BIAS,
+        FUSED_WEIGHT,
+        FUSED_INPUT
     };
-    const std::vector<int64_t> yDims = {N, K, Q}, yStrides = {Q * K, 1, K};
-    const std::vector<int64_t> xDims = {N, C, Q}, xStrides = {Q * C, 1, C};
-    const std::vector<int64_t> wDims = {K, C, 1}, wStrides = {C, 1, C};
-    const std::vector<int64_t> bDims = {1, K, 1}, bStrides = {K, 1, K};
-    const std::vector<int64_t> sDims = {1, 1, 1}, sStrides = {1, 1, 1};
-    const std::vector<int64_t> zero = {0}, one = {1};
+    const std::vector<int64_t> yDims = {N, K, Q};
+    const std::vector<int64_t> yStrides = {Q * K, 1, K};
+    const std::vector<int64_t> xDims = {N, C, Q};
+    const std::vector<int64_t> xStrides = {Q * C, 1, C};
+    const std::vector<int64_t> wDims = {K, C, 1};
+    const std::vector<int64_t> wStrides = {C, 1, C};
+    const std::vector<int64_t> bDims = {1, K, 1};
+    const std::vector<int64_t> bStrides = {K, 1, K};
+    const std::vector<int64_t> sDims = {1, 1, 1};
+    const std::vector<int64_t> sStrides = {1, 1, 1};
+    const std::vector<int64_t> zero = {0};
+    const std::vector<int64_t> one = {1};
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
-    for(const int64_t uid : {CONV_Y, SCALED, BIASED})
+    for(const int64_t uid : {FUSED_CONV_Y, FUSED_SCALED, FUSED_BIASED})
     {
         tensors.push_back(CreateTensorAttributesDirect(
             builder, uid, "chain", DataType::FLOAT, &yStrides, &yDims, /*virtual_=*/true));
     }
-    tensors.push_back(
-        CreateTensorAttributesDirect(builder, OUT, "out", DataType::BFLOAT16, &yStrides, &yDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, FUSED_OUTPUT, "out", DataType::BFLOAT16, &yStrides, &yDims));
     tensors.push_back(
         CreateTensorAttributesDirect(builder,
-                                     SCALE,
+                                     FUSED_SCALE,
                                      "scale",
                                      DataType::BFLOAT16,
                                      &sStrides,
@@ -603,53 +609,61 @@ TEST(TestReferenceComputePolicy, FusedConvScaleBiasReluWithMixedTypesMatchesFloa
                                      false,
                                      TensorValue::BFloat16Value,
                                      builder.CreateStruct(BFloat16Value(0.5F)).Union()));
-    tensors.push_back(
-        CreateTensorAttributesDirect(builder, BIAS, "bias", DataType::BFLOAT16, &bStrides, &bDims));
-    tensors.push_back(
-        CreateTensorAttributesDirect(builder, WEIGHT, "w", DataType::BFLOAT16, &wStrides, &wDims));
-    tensors.push_back(
-        CreateTensorAttributesDirect(builder, INPUT, "x", DataType::BFLOAT16, &xStrides, &xDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, FUSED_BIAS, "bias", DataType::BFLOAT16, &bStrides, &bDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, FUSED_WEIGHT, "w", DataType::BFLOAT16, &wStrides, &wDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, FUSED_INPUT, "x", DataType::BFLOAT16, &xStrides, &xDims));
 
-    const auto pointwise =
-        [&](PointwiseMode mode, int64_t in0, std::optional<int64_t> in1, int64_t out) {
-            return CreatePointwiseAttributes(builder,
-                                             mode,
-                                             flatbuffers::nullopt,
-                                             flatbuffers::nullopt,
-                                             flatbuffers::nullopt,
-                                             flatbuffers::nullopt,
-                                             in0,
-                                             in1.has_value() ? flatbuffers::Optional<int64_t>(*in1)
-                                                             : flatbuffers::nullopt,
-                                             flatbuffers::nullopt,
-                                             out)
-                .Union();
-        };
+    const auto pointwise
+        = [&](PointwiseMode mode, int64_t in0, flatbuffers::Optional<int64_t> in1, int64_t out) {
+              return CreatePointwiseAttributes(builder,
+                                               mode,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               flatbuffers::nullopt,
+                                               in0,
+                                               in1,
+                                               flatbuffers::nullopt,
+                                               out)
+                  .Union();
+          };
     std::vector<flatbuffers::Offset<Node>> nodes;
-    nodes.push_back(CreateNodeDirect(
-        builder,
-        "conv",
-        DataType::FLOAT,
-        NodeAttributes::ConvolutionFwdAttributes,
-        CreateConvolutionFwdAttributesDirect(
-            builder, INPUT, WEIGHT, CONV_Y, &zero, &zero, &one, &one, ConvMode::CROSS_CORRELATION)
-            .Union()));
-    nodes.push_back(CreateNodeDirect(builder,
-                                     "scale",
-                                     DataType::FLOAT,
-                                     NodeAttributes::PointwiseAttributes,
-                                     pointwise(PointwiseMode::MUL, CONV_Y, SCALE, SCALED)));
-    nodes.push_back(CreateNodeDirect(builder,
-                                     "bias",
-                                     DataType::BFLOAT16,
-                                     NodeAttributes::PointwiseAttributes,
-                                     pointwise(PointwiseMode::ADD, SCALED, BIAS, BIASED)));
     nodes.push_back(
         CreateNodeDirect(builder,
-                         "relu",
+                         "conv",
+                         DataType::FLOAT,
+                         NodeAttributes::ConvolutionFwdAttributes,
+                         CreateConvolutionFwdAttributesDirect(builder,
+                                                              FUSED_INPUT,
+                                                              FUSED_WEIGHT,
+                                                              FUSED_CONV_Y,
+                                                              &zero,
+                                                              &zero,
+                                                              &one,
+                                                              &one,
+                                                              ConvMode::CROSS_CORRELATION)
+                             .Union()));
+    nodes.push_back(
+        CreateNodeDirect(builder,
+                         "scale",
                          DataType::FLOAT,
                          NodeAttributes::PointwiseAttributes,
-                         pointwise(PointwiseMode::RELU_FWD, BIASED, std::nullopt, OUT)));
+                         pointwise(PointwiseMode::MUL, FUSED_CONV_Y, FUSED_SCALE, FUSED_SCALED)));
+    nodes.push_back(
+        CreateNodeDirect(builder,
+                         "bias",
+                         DataType::BFLOAT16,
+                         NodeAttributes::PointwiseAttributes,
+                         pointwise(PointwiseMode::ADD, FUSED_SCALED, FUSED_BIAS, FUSED_BIASED)));
+    nodes.push_back(CreateNodeDirect(
+        builder,
+        "relu",
+        DataType::FLOAT,
+        NodeAttributes::PointwiseAttributes,
+        pointwise(PointwiseMode::RELU_FWD, FUSED_BIASED, flatbuffers::nullopt, FUSED_OUTPUT)));
     builder.Finish(CreateGraphDirect(builder,
                                      "fused_conv",
                                      DataType::FLOAT,
@@ -679,11 +693,11 @@ TEST(TestReferenceComputePolicy, FusedConvScaleBiasReluWithMixedTypesMatchesFloa
     for(const auto policy : {ReferenceComputePolicy::AT_LEAST_FLOAT, ReferenceComputePolicy::GRAPH})
     {
         std::vector<bfloat16> out(static_cast<size_t>(N * Q * K), bfloat16(-99.0F));
-        std::unordered_map<int64_t, void*> variantPack = {{INPUT, x.data()},
-                                                          {WEIGHT, w.data()},
-                                                          {BIAS, bias.data()},
-                                                          {SCALE, &scaleSlot},
-                                                          {OUT, out.data()}};
+        const std::unordered_map<int64_t, void*> variantPack = {{FUSED_INPUT, x.data()},
+                                                                {FUSED_WEIGHT, w.data()},
+                                                                {FUSED_BIAS, bias.data()},
+                                                                {FUSED_SCALE, &scaleSlot},
+                                                                {FUSED_OUTPUT, out.data()}};
         CpuReferenceGraphExecutor executor(policy);
         executor.execute(builder.GetBufferPointer(), builder.GetSize(), variantPack);
 
