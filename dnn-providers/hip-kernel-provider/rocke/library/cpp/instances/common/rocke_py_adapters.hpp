@@ -22,6 +22,9 @@
 #include "rocke/arena.h"
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.atoms.h"
+#include "rocke/helper_rocke.helpers.grid.h"
+#include "rocke/helper_rocke.helpers.io.h"
+#include "rocke/helper_rocke.helpers.spec.h"
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
 
@@ -588,6 +591,177 @@ inline rocke_value_t* mfma_emit(const rocke_mfma_atom_t* atom,
     if(v == NULL || !rocke_ir_builder_ok(b))
         raise_builder(b);
     return v;
+}
+/* IRBuilder.warp_shuffle_xor_quad(v, xor_mask): quad_perm for xor_mask 1 or 2. */
+inline rocke_value_t*
+    warp_shuffle_xor_quad(rocke_ir_builder_t* b, rocke_value_t* v, int64_t xor_mask)
+{
+    int p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+    if(xor_mask == 1)
+    {
+        p0 = 1;
+        p1 = 0;
+        p2 = 3;
+        p3 = 2;
+    }
+    else if(xor_mask == 2)
+    {
+        p0 = 2;
+        p1 = 3;
+        p2 = 0;
+        p3 = 1;
+    }
+    else
+    {
+        throw ckc::ValueError("warp_shuffle_xor_quad supports xor_mask 1 or 2, got "
+                              + std::to_string(xor_mask));
+    }
+    rocke_value_t* res = nullptr;
+    if(v != nullptr && v->type == rocke_f32())
+    {
+        rocke_value_t* bits = rocke_b_bitcast(b, v, rocke_i32());
+        rocke_value_t* perm = rocke_b_quad_perm(b, bits, p0, p1, p2, p3);
+        res = rocke_b_bitcast(b, perm, rocke_f32());
+    }
+    else if(v != nullptr && v->type == rocke_i32())
+    {
+        res = rocke_b_quad_perm(b, v, p0, p1, p2, p3);
+    }
+    else
+    {
+        throw ckc::ValueError("warp_shuffle_xor_quad: unsupported type");
+    }
+    if(res == NULL || !rocke_ir_builder_ok(b))
+        raise_builder(b);
+    return res;
+}
+
+/* rocke.helpers.io.load_vec_as_f32(b, ptr, idx, *, dtype, n, temporal_hint=DEFAULT) */
+inline std::vector<rocke_value_t*> load_vec_as_f32(rocke_ir_builder_t* b,
+                                                   rocke_value_t* ptr,
+                                                   rocke_value_t* idx,
+                                                   const char* dtype,
+                                                   int64_t n,
+                                                   rocke_temporal_hint_t hint
+                                                   = ROCKE_TEMPORAL_DEFAULT)
+{
+    if(n <= 0 || n > 64)
+        throw ckc::ValueError("load_vec_as_f32: unsupported n " + std::to_string(n));
+    std::vector<rocke_value_t*> out((size_t)n, nullptr);
+    int ok = 0;
+    if(hint == ROCKE_TEMPORAL_DEFAULT)
+    {
+        ok = rocke_b_load_vec_as_f32(b, ptr, idx, dtype, (int)n, out.data());
+    }
+    else
+    {
+        rocke_mem_opts_t opts = ROCKE_MEM_OPTS_INIT;
+        opts.temporal_hint = hint;
+        ok = rocke_b_load_vec_as_f32_ex(b, ptr, idx, dtype, (int)n, out.data(), &opts);
+    }
+    if(!ok || !rocke_ir_builder_ok(b))
+        raise_builder(b);
+    return out;
+}
+
+/* rocke.helpers.io.store_vec(b, ptr, idx, value, *, n, temporal_hint=DEFAULT) */
+inline void store_vec(rocke_ir_builder_t* b,
+                      rocke_value_t* ptr,
+                      rocke_value_t* idx,
+                      rocke_value_t* value,
+                      int64_t n,
+                      rocke_temporal_hint_t hint = ROCKE_TEMPORAL_DEFAULT)
+{
+    if(hint == ROCKE_TEMPORAL_DEFAULT)
+    {
+        rocke_b_store_vec(b, ptr, idx, value, (int)n);
+    }
+    else
+    {
+        rocke_mem_opts_t opts = ROCKE_MEM_OPTS_INIT;
+        opts.temporal_hint = hint;
+        rocke_b_store_vec_ex(b, ptr, idx, value, (int)n, &opts);
+    }
+    if(!rocke_ir_builder_ok(b))
+        raise_builder(b);
+}
+
+/* rocke.helpers.io.pack_f32_to(b, scalars_f32, *, dtype) */
+inline rocke_value_t* pack_f32_to(rocke_ir_builder_t* b,
+                                  const std::vector<rocke_value_t*>& scalars,
+                                  const char* dtype)
+{
+    rocke_value_t* v = rocke_b_pack_f32_to(b, scalars.data(), (int)scalars.size(), dtype);
+    if(v == NULL || !rocke_ir_builder_ok(b))
+        raise_builder(b);
+    return v;
+}
+
+/* rocke.helpers.spec.ceil_div_grid(*dims) -> (gx, gy, gz) in int64_t. */
+inline std::array<int64_t, 3> ceil_div_grid(const std::vector<std::array<int64_t, 2>>& dims)
+{
+    if(dims.empty() || dims.size() > 3)
+        throw ckc::ValueError("ceil_div_grid expects 1..3 (total, tile) pairs");
+    std::array<int64_t, 3> out = {1, 1, 1};
+    for(size_t i = 0; i < dims.size(); ++i)
+    {
+        const int64_t total = dims[i][0];
+        const int64_t tile = dims[i][1];
+        if(tile <= 0)
+            throw ckc::ValueError("ceil_div_grid: tile must be positive");
+        out[i] = py::ceil_div(total, tile);
+    }
+    return out;
+}
+
+/* rocke.helpers.spec.bool_flag_reason(name, value): in C++, bool is always bool. */
+inline std::optional<std::string> bool_flag_reason(const char*, bool)
+{
+    return std::nullopt;
+}
+
+/* rocke.helpers.spec.kernel_name_join(prefix, *parts, flags={...}) */
+inline std::string kernel_name_join(const char* prefix,
+                                    const std::vector<std::string>& parts,
+                                    const py::dict<std::string, bool>& flags)
+{
+    if(prefix == nullptr)
+        throw ckc::ValueError("kernel_name_join: prefix is null");
+    std::vector<const char*> p_ptrs;
+    p_ptrs.reserve(parts.size());
+    for(const auto& s : parts)
+        p_ptrs.push_back(s.c_str());
+    std::vector<const char*> f_names;
+    std::vector<int> f_on;
+    f_names.reserve(flags.size());
+    f_on.reserve(flags.size());
+    for(const auto& kv : flags.items())
+    {
+        f_names.push_back(kv.first.c_str());
+        f_on.push_back(kv.second ? 1 : 0);
+    }
+    size_t cap = 1024;
+    for(int attempt = 0; attempt < 8; ++attempt)
+    {
+        std::string buf(cap, '\0');
+        size_t len = 0;
+        rocke_status_t st = rocke_kernel_name_join(prefix,
+                                                   p_ptrs.empty() ? nullptr : p_ptrs.data(),
+                                                   p_ptrs.size(),
+                                                   f_names.empty() ? nullptr : f_names.data(),
+                                                   f_on.empty() ? nullptr : f_on.data(),
+                                                   f_names.size(),
+                                                   buf.data(),
+                                                   buf.size(),
+                                                   &len);
+        if(st == ROCKE_OK)
+        {
+            buf.resize(len);
+            return buf;
+        }
+        cap *= 2;
+    }
+    throw ckc::ValueError("kernel_name_join failed");
 }
 
 } // namespace py_adapt
