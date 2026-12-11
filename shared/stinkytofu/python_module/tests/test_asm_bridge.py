@@ -442,6 +442,67 @@ def test_emit_asm_supports_fmha_softcap_and_dropout_vector_ops(target):
         assert expected in assembly
 
 
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_wide_scalar_arithmetic_and_float_multiply(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(
+        target,
+        32,
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": "s_lshr_b64",
+                "dst": [sgpr(10, 2)],
+                "src": [sgpr(10, 2), Register(7)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "s_or_b64",
+                "dst": [sgpr(8, 2)],
+                "src": [sgpr(8, 2), sgpr(12, 2)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "s_and_b64",
+                "dst": [sgpr(10, 2)],
+                "src": [sgpr(4, 2), sgpr(12, 2)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "s_mul_u64",
+                "dst": [sgpr(2, 2)],
+                "src": [sgpr(8, 2), sgpr(4, 2)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "s_add_nc_u64",
+                "dst": [sgpr(4, 2)],
+                "src": [sgpr(12, 2), sgpr(4, 2)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "s_mul_f32",
+                "dst": [sgpr(36)],
+                "src": [sgpr(0), Register(0x3FB8AA3B)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "s_cmp_lg_u32",
+                "src": [sgpr(4), Register(1)],
+            },
+        ],
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "s_lshr_b64 s[10:11], s[10:11], 7",
+        "s_or_b64 s[8:9], s[8:9], s[12:13]",
+        "s_and_b64 s[10:11], s[4:5], s[12:13]",
+        "s_mul_u64 s[2:3], s[8:9], s[4:5]",
+        "s_add_nc_u64 s[4:5], s[12:13], s[4:5]",
+        "s_mul_f32 s36, s0, 1069066811",
+        "s_cmp_lg_u32 s4, 1",
+    ]
+
 
 def _skip_unbuilt(target):
     try:
