@@ -68,9 +68,12 @@ namespace bwd = flydsl_sdpa_bwd;
 using bwd::detail::INT32_LIMIT;
 using bwd::detail::launchAxisFits;
 
-/// The largest y or z extent of a launch grid; the same limit as `GRID_YZ_LIMIT` in
-/// FlydslSdpaAiwNative.cpp.
+/// The largest y extent of a launch grid (and dBias reduce planes); the same limit as
+/// `GRID_YZ_LIMIT` in FlydslSdpaAiwNative.cpp.
 constexpr int64_t GRID_YZ_LIMIT = 65535;
+/// The largest z extent (batch) of a split-backward launch grid, matching HIP's historical
+/// gridDimZ <= 65536 bound and AOTriton's batch-on-z launch.
+constexpr int64_t GRID_Z_LIMIT = 65536;
 
 /// The mask sentinels the kernel resolves per sequence (`fmha_common_gfx1201.py`,
 /// WINDOW_TOPLEFT and WINDOW_BOTRIGHT).
@@ -221,8 +224,9 @@ struct Window
 /// sentinel of its alignment for both bounds, which the kernel resolves against each
 /// sequence's own lengths. Every other mask passes literals: cuDNN's right bound plus the
 /// diagonal offset, clamped to the key length; cuDNN's left bound less one and less the
-/// offset, clamped to the query length plus the offset's magnitude. A side the graph leaves
-/// unbounded is its clamp, and both clamps keep every value int32-safe.
+/// offset, clamped to the query length plus the offset's magnitude. Under padding_mask with
+/// bottom-right alignment, bounds are alignment-relative (offset 0) with clamps widened to
+/// seqLenQ + seqLenKv so the kernel's per-sequence shift keeps unbounded sides unbounded.
 inline Window windowFor(const bwd::SdpaBwdProblem& problem)
 {
     if(!problem.masked)
@@ -234,9 +238,12 @@ inline Window windowFor(const bwd::SdpaBwdProblem& problem)
         const int32_t sentinel = problem.alignBottomRight ? WINDOW_BOTRIGHT : WINDOW_TOPLEFT;
         return {sentinel, sentinel};
     }
-    const int64_t offset = problem.diagonalOffset;
-    const int64_t leftClamp = problem.seqLenQ + (offset < 0 ? -offset : offset);
-    const int64_t rightClamp = problem.seqLenKv;
+    const bool perSeqBottomRight = problem.paddingMask && problem.alignBottomRight;
+    const int64_t offset = perSeqBottomRight ? int64_t{0} : problem.diagonalOffset;
+    const int64_t leftClamp = perSeqBottomRight ? problem.seqLenQ + problem.seqLenKv
+                                                : problem.seqLenQ + (offset < 0 ? -offset : offset);
+    const int64_t rightClamp
+        = perSeqBottomRight ? problem.seqLenQ + problem.seqLenKv : problem.seqLenKv;
 
     int64_t left = leftClamp;
     if(problem.windowLeft != bwd::NO_WINDOW && problem.windowLeft <= leftClamp + 1 + offset)
@@ -284,13 +291,15 @@ inline bwd::Strides rowStatsStrides(bwd::Strides strides, int64_t rows)
 }
 
 /// The `varlen_bits` of one side: the individual lengths of the `seq_len` tensor with the
-/// token positions the side's element offsets give (`VARLEN_SEQUSED_PACKED_SIDE`, 0x15), or
-/// the lengths alone with implied positions (`VARLEN_SEQUSED_CACHE_SIDE`, 0x04). Bits 0..7
-/// are the Q side, bits 8..15 the K side; the lengths go in `seqinfo_q0` / `seqinfo_k0` and
-/// the offsets of a ragged side in `seqinfo_q1` / `seqinfo_k1`. A graph without padding_mask
-/// passes 0. The stats' layout is not a bit: the kernels take its strides.
+/// token positions the side's element offsets give (`VARLEN_SIDE_ARRAY`, 0x15), or
+/// the lengths alone with implied positions (`VARLEN_SIDE_LENGTHS`, 0x04). Bits 0..7
+/// are the Q side, bits 8..15 the K side; bit 18 (`VARLEN_BOTRIGHT_WINDOW_SHIFT`) requests
+/// per-sequence bottom-right window shifting for padded non-causal windows. The lengths go in
+/// `seqinfo_q0` / `seqinfo_k0` and the offsets of a ragged side in `seqinfo_q1` / `seqinfo_k1`. A
+/// graph without padding_mask passes 0. The stats' layout is not a bit: the kernels take its strides.
 constexpr int32_t VARLEN_SIDE_ARRAY = 0x15;
 constexpr int32_t VARLEN_SIDE_LENGTHS = 0x04;
+constexpr int32_t VARLEN_BOTRIGHT_WINDOW_SHIFT = 1 << 18;
 
 inline int32_t varlenBitsOf(const bwd::SdpaBwdProblem& problem)
 {
@@ -300,7 +309,10 @@ inline int32_t varlenBitsOf(const bwd::SdpaBwdProblem& problem)
     }
     const int32_t qSide = problem.ragged.q.ragged() ? VARLEN_SIDE_ARRAY : VARLEN_SIDE_LENGTHS;
     const int32_t kSide = problem.ragged.k.ragged() ? VARLEN_SIDE_ARRAY : VARLEN_SIDE_LENGTHS;
-    return qSide | (kSide << 8);
+    const bool perSeqBottomRight
+        = problem.paddingMask && problem.alignBottomRight && problem.masked
+          && (problem.windowLeft != bwd::NO_WINDOW || problem.windowRight != 0);
+    return qSide | (kSide << 8) | (perSeqBottomRight ? VARLEN_BOTRIGHT_WINDOW_SHIFT : 0);
 }
 
 /// One tensor's offset arguments: the INT32 `[B + 1]` offset array and its multiplier, the

@@ -13,6 +13,7 @@
 // reserves one partial tile per part (skTiles*skSplit) when it splits tiles,
 // and none when every tile stays whole.
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -1382,8 +1383,9 @@ TEST(PersistentLaunchSummaryTest, SpatialClusterKeepsWholeClusterFixedGrid)
 // only on the narrow band "tiles < cuCount && itersPerTile >= 64 &&
 // tiles <= cuCount/4". 256x4096x4096 with a 128x128x64 macro tile lands exactly
 // there on the 256-CU analytical mock: tiles = 2*32 = 64 == cuCount/4, and
-// itersPerTile = 4096/64 = 64. SK4 and SK5-dynamic are unconditionally tree, so
-// this has to be SK3.
+// itersPerTile = 4096/64 = 64. SK4 is always tree, and SK5-dynamic (Hybrid) is
+// tree unless its dynamic split chose parallel (see the dynamic parallel tests
+// below), so this has to be SK3.
 //
 // Parallel is the one reduction that reserves a partials workspace unconditionally
 // (the tree path only reserves when tiles % grid != 0). The snapshot and the
@@ -3155,4 +3157,406 @@ TEST_F(StreamKDynamicSplitGfx90aTest, SplitFollowsTheDeviceCUs)
             ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*s, problem, d));
         }
     }
+}
+
+// Parallel (PostGSU) reduction of the dynamic decomposition (see StreamK::Dynamic::computeSplit).
+namespace
+{
+    // Parallel allowed and selected, with the arrival fixup's tree grid at 16
+    // parts per tile.
+    StreamK::Dynamic::SplitInputs
+        parallelSplitInputs(size_t tiles, size_t itersPerTile, size_t parallelGrid)
+    {
+        auto in             = dynamicSplitInputs(tiles, itersPerTile, tiles * 16);
+        in.allowParallel    = true;
+        in.parallelSelected = true;
+        in.parallelGrid     = parallelGrid;
+        return in;
+    }
+
+    std::shared_ptr<ContractionSolution> dynamicParallelSolution()
+    {
+        auto solution                                 = dynamicSplitSolution();
+        solution->internalArgsSupport.dynamicParallel = true;
+        return solution;
+    }
+
+    // A named argument of a kernel launched with argument logging.
+    template <typename T>
+    T namedArg(KernelArguments const& args, char const* name)
+    {
+        KernelArguments::const_iterator it(args, name);
+        EXPECT_NE(it, args.end()) << name;
+        T result{};
+        if(it == args.end())
+            return result;
+        EXPECT_EQ(it->second, sizeof(T)) << name;
+        if(it->second == sizeof(T))
+            std::memcpy(&result, it->first, sizeof(T));
+        return result;
+    }
+} // namespace
+
+// The solve fixture with a solution that also has the parallel reduction.
+class StreamKDynamicParallelSolveTest : public StreamKDynamicSplitSolveTest
+{
+protected:
+    StreamKDynamicParallelSolveTest()
+    {
+        solution = dynamicParallelSolution();
+    }
+};
+
+// Where the parallel reduction is allowed and selected, every tile is cut into
+// parallelGrid / tiles parts, rounded down as static parallel packing does,
+// without the arrival fixup or per-part flags. A grid that leaves a tile fewer
+// than two parts, or the static path not taking parallel, leaves the arrival
+// fixup (16 parts here), or whole tiles without it.
+TEST(StreamKDynamicSplitTest, ParallelSplitPolicy)
+{
+    using Inputs = StreamK::Dynamic::SplitInputs;
+    using Tweak  = void (*)(Inputs&);
+
+    const Tweak fewFlags     = [](Inputs& in) { in.flagSlots = 20; };
+    const Tweak noArrival    = [](Inputs& in) { in.allowSplit = false; };
+    const Tweak noCapability = [](Inputs& in) { in.allowParallel = false; };
+    const Tweak notSelected  = [](Inputs& in) { in.parallelSelected = false; };
+    const Tweak neither      = [](Inputs& in) {
+        in.parallelSelected = false;
+        in.allowSplit       = false;
+    };
+    struct Case
+    {
+        char const* name;
+        size_t      tiles, itersPerTile, parallelGrid;
+        Tweak       tweak;
+        bool        parallel;
+        uint32_t    skTiles, skSplit;
+    };
+    const Case cases[] = {
+        {"1x256", 1, 20480, 256, nullptr, true, 1, 256},
+        {"12x21", 12, 4096, 252, nullptr, true, 12, 21},
+        {"grid not a multiple of the tiles", 4, 4096, 4 * 64 + 3, nullptr, true, 4, 64},
+        {"fewer flags than parts", 7, 262144, 7 * 36, fewFlags, true, 7, 36},
+        {"no arrival fixup", 1, 20480, 256, noArrival, true, 1, 256},
+        {"grid 0", 4, 4096, 0, nullptr, false, 4, 16},
+        {"grid 4", 4, 4096, 4, nullptr, false, 4, 16},
+        {"grid 7", 4, 4096, 7, nullptr, false, 4, 16},
+        // One K unit per tile cannot be split.
+        {"one K unit", 1, 1, 8, nullptr, false, 0, 0},
+        {"no capability", 1, 20480, 256, noCapability, false, 1, 16},
+        {"not selected", 4, 4096, 256, notSelected, false, 4, 16},
+        {"not selected, no arrival fixup", 4, 4096, 256, neither, false, 0, 0},
+    };
+    for(auto const& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        auto in = parallelSplitInputs(c.tiles, c.itersPerTile, c.parallelGrid);
+        if(c.tweak)
+            c.tweak(in);
+        const auto d = StreamK::Dynamic::computeSplit(in);
+        EXPECT_EQ(d.parallel, c.parallel);
+        EXPECT_EQ(d.tiles, c.skTiles);
+        if(c.skTiles > 0)
+            EXPECT_EQ(d.split, c.skSplit);
+        EXPECT_EQ(d.totalItems, c.tiles - d.tiles + size_t{d.tiles} * d.split);
+    }
+}
+
+// Debug overrides reduce in parallel only where the policy may: every tile
+// split and parallel selected. A DP + SK mix keeps the arrival fixup (the
+// PostGSU kernel sums every tile).
+TEST(StreamKDynamicSplitTest, ParallelOverridesSplitEveryTile)
+{
+    auto in          = parallelSplitInputs(4, 262144, 0);
+    in.overrideTiles = 4;
+    in.overrideSplit = 16;
+    auto d           = StreamK::Dynamic::computeSplit(in);
+    EXPECT_TRUE(d.parallel);
+    EXPECT_EQ(d.tiles, 4u);
+    EXPECT_EQ(d.split, 16u);
+
+    in.parallelSelected = false;
+    d                   = StreamK::Dynamic::computeSplit(in);
+    EXPECT_FALSE(d.parallel);
+    EXPECT_EQ(d.tiles, 4u);
+    in.parallelSelected = true;
+
+    in.overrideTiles = 3;
+    d                = StreamK::Dynamic::computeSplit(in);
+    EXPECT_FALSE(d.parallel);
+    EXPECT_EQ(d.tiles, 3u);
+    EXPECT_EQ(d.totalItems, 1u + 3u * 16u);
+
+    // Split 1 is no split: whole tiles, no reduction.
+    in.overrideTiles = 4;
+    in.overrideSplit = 1;
+    d                = StreamK::Dynamic::computeSplit(in);
+    EXPECT_FALSE(d.parallel);
+}
+
+// Only kernels that advertise the parallel reduction get it.
+TEST_F(StreamKDynamicParallelSolveTest, ParallelNeedsTheCapability)
+{
+    auto         problem = dynamicSplitGemm(longKTiles(1));
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    const auto   d       = solution->streamKDynamicDecomposition(problem, device, tiles);
+    EXPECT_TRUE(d.parallel);
+    EXPECT_EQ(d.tiles, tiles);
+
+    // The bias-gradient store of the parallel reduction assumes one tile per
+    // workgroup, so those problems take the arrival fixup.
+    auto gradient                     = dynamicParallelSolution();
+    gradient->problemType.useGradient = true;
+    gradient->problemType.useBias     = 1;
+    const auto g = gradient->streamKDynamicDecomposition(problem, device, tiles);
+    EXPECT_FALSE(g.parallel);
+    EXPECT_EQ(g.tiles, tiles) << "still split, with the arrival fixup";
+
+    // The parallel reduction is Hybrid-only: DynamicWorkQueue keeps the arrival fixup.
+    auto queueOnly                                 = dynamicSplitSolution(4);
+    queueOnly->internalArgsSupport.dynamicParallel = true;
+    const auto q = queueOnly->streamKDynamicDecomposition(problem, device, tiles);
+    EXPECT_FALSE(q.parallel);
+    EXPECT_EQ(q.tiles, tiles);
+
+    // Every tile splits alike and PostGSU sums the parts in order, so uniform
+    // summation order keeps the parallel reduction.
+    auto uso = problem;
+    uso.setParams().setUniformSummationOrder(1);
+    const auto u = solution->streamKDynamicDecomposition(uso, device, tiles);
+    EXPECT_TRUE(u.parallel);
+    EXPECT_EQ(u.tiles, tiles);
+    EXPECT_TRUE(solution->uniformSummationOrderSupported(uso, device));
+}
+
+// The policy reduces in parallel exactly where the static path does
+// (getSKReduction(), origami select_reduction): at most CUs / 4 tiles of at
+// least 64 iterations, under the k-split-aware grid selection only, and splits
+// as static StreamK's parallel grid does. Elsewhere the same tiles take the
+// arrival fixup.
+TEST_F(StreamKDynamicParallelSolveTest, ParallelFollowsGetSKReduction)
+{
+    const auto staticSK = dynamicSplitSolution(3);
+    struct Case
+    {
+        Shape shape;
+        bool  parallel;
+    };
+    const Case cases[] = {
+        {{1024, 1024, 262144, 1}, true}, // 64 tiles = 256 / 4
+        {{1664, 640, 262144, 1}, false}, // 65 tiles
+        {{128, 128, 64 * 64, 1}, true}, // 64 iterations
+        {{128, 128, 60 * 64, 1}, false}, // 60 iterations
+    };
+    for(auto const& c : cases)
+    {
+        SCOPED_TRACE(c.shape.name());
+        auto         problem = dynamicSplitGemm(c.shape);
+        const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+        EXPECT_EQ(solution->getSKReduction(problem, device) == origami::reduction_t::parallel,
+                  c.parallel);
+        const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+        EXPECT_EQ(d.parallel, c.parallel);
+        EXPECT_EQ(d.tiles, tiles);
+        EXPECT_EQ(staticSK->getSKGrid(problem, device, tiles, d.reduction()),
+                  size_t{d.split} * tiles);
+    }
+
+    // Another grid selection: getSKReduction() keeps tree, and so does the
+    // split, which follows that selection's tree grid.
+    auto other                  = device;
+    other.persistentDynamicGrid = static_cast<int>(origami::grid_selection_t::min_resources);
+    auto         problem        = dynamicSplitGemm(longKTiles(1));
+    const size_t tiles          = problem.getNumTiles(solution->sizeMapping, 1);
+    EXPECT_EQ(solution->getSKReduction(problem, other), origami::reduction_t::tree);
+    const auto d = solution->streamKDynamicDecomposition(problem, other, tiles);
+    EXPECT_FALSE(d.parallel);
+    EXPECT_EQ(staticSK->getSKGrid(problem, other, tiles, origami::reduction_t::tree), tiles);
+    EXPECT_EQ(d.tiles, 0u);
+}
+
+// The workspace query, launch settings, launch summary and launch agree on
+// the decomposition and its workspace, and the launch reports the reduction it
+// runs: tree for whole tiles and the arrival fixup, parallel (GEMM plus a
+// PostGSU kernel) for the parallel split.
+TEST_F(StreamKDynamicParallelSolveTest, QueryAndLaunchAgreeOnTheReductionAndWorkspace)
+{
+    struct Case
+    {
+        char const*          name;
+        Shape                shape;
+        origami::reduction_t reduction;
+        bool                 split;
+    };
+    const Case cases[] = {
+        {"whole", {2560, 2560, 262144, 1}, origami::reduction_t::tree, false},
+        {"arrival", {1664, 640, 262144, 1}, origami::reduction_t::tree, true},
+        {"parallel", longKTiles(1), origami::reduction_t::parallel, true},
+        {"parallel batched", longKTiles(4), origami::reduction_t::parallel, true},
+    };
+    for(auto const& c : cases)
+    {
+        SCOPED_TRACE(c.name);
+        auto         problem = dynamicSplitGemm(c.shape);
+        const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+        const auto   d       = solution->streamKDynamicDecomposition(problem, device, tiles);
+        ASSERT_EQ(d.tiles > 0, c.split);
+        EXPECT_EQ(d.reduction(), c.reduction);
+        if(c.split)
+            EXPECT_EQ(d.tiles, tiles);
+
+        const size_t required = solution->requiredWorkspaceSize(problem, device);
+        const auto   decided  = solution->computeStreamKDecisions(problem, device);
+        EXPECT_EQ(decided.reduction, c.reduction);
+        EXPECT_EQ(decided.requiredWorkspaceBytes, required);
+        ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
+        EXPECT_EQ(solution->resolvePersistentSettings(problem, device).reduction, c.reduction);
+
+        const auto invocations = solveWithFakeBuffers(*solution, problem, device);
+        const bool parallel    = c.reduction == origami::reduction_t::parallel;
+        ASSERT_EQ(invocations.size(), parallel ? 2u : 1u) << "PostGSU only for parallel";
+        EXPECT_EQ(invocations[0].numWorkGroups.x, decided.grid());
+        if(parallel)
+        {
+            EXPECT_NE(invocations[1].kernelName.find("_PostGSU"), std::string::npos);
+
+            // One byte short: static StreamK keeps the tiles whole for parallel,
+            // so the arrival fixup splits them by the tree grid.
+            problem.setWorkspaceSize(required - 1);
+            const auto shorter = solution->streamKDynamicDecomposition(problem, device, tiles);
+            EXPECT_FALSE(shorter.parallel);
+            EXPECT_EQ(shorter.tiles, tiles);
+            EXPECT_LT(shorter.split, d.split);
+            EXPECT_LE(solution->partialTileSize(shorter.partialSlots()), required - 1);
+        }
+    }
+}
+
+// The tree-fixup 24-bit bound (getPersistentGridImpl) applies to tree
+// launches only, so a parallel split of a tile far past it keeps its grid:
+// one tile of 524288 iterations, 256 parts.
+TEST_F(StreamKDynamicParallelSolveTest, ParallelSplitIgnoresTheTreeFixupBound)
+{
+    auto         problem = dynamicSplitGemm({128, 128, 33554432, 1});
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_GE(problem.getItersPerTile(solution->sizeMapping), 65536u);
+    const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+    ASSERT_TRUE(d.parallel);
+    EXPECT_EQ(d.split, 256u);
+
+    const auto decided = solution->computeStreamKDecisions(problem, device);
+    EXPECT_FALSE(decided.treeBoundsFallbackFired);
+    EXPECT_EQ(decided.grid(), size_t{d.grid});
+    EXPECT_EQ(solution->resolvePersistentSettings(problem, device).grid, size_t{d.grid});
+}
+
+// The packed kernel arguments: bit 29 of the SKTiles slot set, Flags still the
+// Synchronizer (work queues), and the PostGSU kernel's gsu the split.
+TEST_F(StreamKDynamicParallelSolveTest, ParallelKernelArguments)
+{
+    auto         problem = dynamicSplitGemm(longKTiles(1));
+    const size_t tiles   = problem.getNumTiles(solution->sizeMapping, 1);
+    const auto   d       = solution->streamKDynamicDecomposition(problem, device, tiles);
+    ASSERT_TRUE(d.parallel);
+
+    auto asU64 = [](void* p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); };
+    void* const       fake = reinterpret_cast<void*>(0x1000);
+    void* const       cPtr = reinterpret_cast<void*>(0x3000);
+    void* const       dPtr = reinterpret_cast<void*>(0x4000);
+    void* const       ws   = reinterpret_cast<void*>(0x5000);
+    void* const       sync = reinterpret_cast<void*>(0x9000);
+    ContractionInputs inputs;
+    inputs.a = inputs.b  = fake;
+    inputs.c             = cPtr;
+    inputs.d             = dPtr;
+    inputs.ws            = ws;
+    inputs.Synchronizer  = sync;
+    inputs.alpha         = static_cast<float>(1);
+    inputs.beta          = static_cast<float>(1);
+    inputs.workspaceSize = problem.workspaceSize();
+
+    // Named arguments need the argument log.
+    solution->kernelArgsLog = true;
+    const auto inv          = solution->solve(problem, inputs, device);
+    ASSERT_EQ(inv.size(), 2u);
+
+    using Bits = StreamK::Slot2Bits;
+    const auto& gemm = inv[0].args;
+    const uint32_t packed = namedArg<uint32_t>(gemm, "SKTiles|ModeBit");
+    EXPECT_EQ(packed, d.tiles | Bits::HybridModeBit | Bits::DynamicParallelReductionBit);
+    EXPECT_EQ(namedArg<uint32_t>(gemm, "SKSplit"), d.split);
+    EXPECT_EQ(namedArg<uint64_t>(gemm, "Flags"), asU64(sync))
+        << "Flags stay the Synchronizer for the work queues";
+
+    // The GEMM kernel writes its parts to the workspace: D and C (ws_d, ws_c)
+    // are both the workspace, and neither the user's D nor C is passed to it.
+    EXPECT_EQ(namedArg<uint64_t>(gemm, "ws_d"), asU64(ws)) << "GEMM ws_d is the workspace";
+    EXPECT_EQ(namedArg<uint64_t>(gemm, "ws_c"), asU64(ws)) << "GEMM ws_c is the workspace";
+    for(auto it = gemm.begin(); it != gemm.end(); ++it)
+    {
+        uint64_t value = 0;
+        if(it->second == sizeof(value))
+            std::memcpy(&value, it->first, sizeof(value));
+        EXPECT_NE(value, asU64(dPtr)) << "no GEMM argument is the user's D";
+        EXPECT_NE(value, asU64(cPtr)) << "no GEMM argument is the user's C";
+    }
+
+    // The PostGSU kernel reads the slots from that workspace and writes the
+    // user's D.
+    const auto& post = inv[1].args;
+    EXPECT_EQ(namedArg<uint64_t>(post, "D"), asU64(dPtr)) << "PostGSU D";
+    EXPECT_EQ(namedArg<uint64_t>(post, "WS"), asU64(ws)) << "PostGSU WS is the GEMM's D (ws_d)";
+    EXPECT_EQ(namedArg<uint64_t>(post, "C"), asU64(cPtr)) << "PostGSU C";
+
+    // It sums gsu = skSplit slots. A debug-override split whose parts exceed
+    // the grid makes grid / tiles differ from skSplit.
+    EXPECT_EQ(namedArg<uint32_t>(post, "gsu"), d.split);
+
+    auto overridden    = device;
+    overridden.skTiles = static_cast<int>(tiles);
+    overridden.skSplit = 1000;
+    const auto o       = solution->streamKDynamicDecomposition(problem, overridden, tiles);
+    ASSERT_TRUE(o.parallel);
+    ASSERT_NE(o.grid / tiles, size_t{o.split});
+    const auto invO = solution->solve(problem, inputs, overridden);
+    ASSERT_EQ(invO.size(), 2u);
+    EXPECT_EQ(invO[0].numWorkGroups.x, o.grid);
+    EXPECT_EQ(namedArg<uint32_t>(invO[1].args, "gsu"), o.split)
+        << "gsu is skSplit, not grid / tiles";
+
+    // Without the capability (arrival fixup) the bit is never sent.
+    auto older           = dynamicSplitSolution();
+    older->kernelArgsLog = true;
+    const auto inv2      = older->solve(problem, inputs, device);
+    ASSERT_EQ(inv2.size(), 1u) << "no PostGSU kernel for the arrival fixup";
+    EXPECT_EQ(namedArg<uint32_t>(inv2[0].args, "SKTiles|ModeBit")
+                  & Bits::DynamicParallelReductionBit,
+              0u);
+}
+
+// Kernels without uneven parts round the parallel split through SKItersPerWI
+// as the arrival fixup does, and the PostGSU gsu and the partial slots follow
+// the rounded split, not the parts asked for.
+TEST_F(StreamKDynamicParallelSolveTest, ParallelEqualPartsFollowTheRoundedSplit)
+{
+    // 1001 iterations in K units of 4 (256 / depthU) asked into 125 parts:
+    // parts of 9 round up to 12 and leave 84.
+    device.skTiles                                   = 1;
+    device.skSplit                                   = 125;
+    solution->internalArgsSupport.dynamicUnevenParts = false;
+    auto         problem                             = dynamicSplitGemm({128, 128, 1001 * 64, 1});
+    const size_t tiles = problem.getNumTiles(solution->sizeMapping, 1);
+    ASSERT_EQ(problem.getItersPerTile(solution->sizeMapping), 1001u);
+    const auto d = solution->streamKDynamicDecomposition(problem, device, tiles);
+    ASSERT_TRUE(d.parallel);
+    EXPECT_EQ(d.tiles, 1u);
+    EXPECT_EQ(d.split, 84u);
+    EXPECT_EQ(d.itersPerWI, 12u);
+    EXPECT_EQ(d.partialSlots(), size_t{d.split});
+    ASSERT_NO_FATAL_FAILURE(expectWorkspaceAndLaunchCarry(*solution, problem, d));
+    solution->kernelArgsLog = true;
+    const auto invocations  = solveWithFakeBuffers(*solution, problem, device);
+    ASSERT_EQ(invocations.size(), 2u) << "GEMM + PostGSU";
+    EXPECT_EQ(namedArg<uint32_t>(invocations[1].args, "gsu"), d.split);
 }

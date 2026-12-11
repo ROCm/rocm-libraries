@@ -428,7 +428,7 @@ TEST(TestFlydslSdpaRdnaPacks, RanksTheNarrowestServingObjectFirst)
     }
 }
 
-TEST(TestFlydslSdpaRdnaPacks, EveryKernelDeclaresTheFortySevenSlotSignature)
+TEST(TestFlydslSdpaRdnaPacks, EveryKernelDeclaresTheFiftyFiveSlotSignature)
 {
     const auto& set = loadedSet(FLYDSL_SDPA_RDNA.engineName);
 
@@ -437,14 +437,15 @@ TEST(TestFlydslSdpaRdnaPacks, EveryKernelDeclaresTheFortySevenSlotSignature)
     // strides from offset 80; then the bias pointer at 200 and its four i64 strides from
     // 208, then the runtime head_dim (i32) at 240, the query heads per V head (i32) at 244,
     // the sink pointer at 248 and its i64 head stride at 256; the per-batch length and
-    // packed-sequence offset pointers and the dropout seed and offset1 pointers from 264,
+    // Q/K packed-sequence offset pointers and the dropout seed and offset1 pointers from 264,
     // dropout offset2 (i64) at 312, the threshold (i32) at 320 and the scale (f32) at 324
-    // (kernel modification 26) -- each appended so every earlier slot kept its offset.
-    // Most slots share a size
-    // with a neighbour, so a permutation is invisible to the loader's kind-and-size check --
-    // the semantic names in the manifest are the only record of which is which, and this
-    // table is what a regenerated layout has to agree with.
-    constexpr size_t SLOTS = 47;
+    // (kernel modification 26); then V, O, LSE packed-sequence offset pointers from 328 and
+    // five i64 per-operand multipliers from 352 -- each appended so every earlier slot kept
+    // its offset.
+    // Most slots share a size with a neighbour, so a permutation is invisible to the loader's
+    // kind-and-size check -- the semantic names in the manifest are the only record of which
+    // is which, and this table is what a regenerated layout has to agree with.
+    constexpr size_t SLOTS = 55;
     size_t checked = 0;
     for(const auto& pack : set.packs)
     {
@@ -500,10 +501,19 @@ TEST(TestFlydslSdpaRdnaPacks, EveryKernelDeclaresTheFortySevenSlotSignature)
                 {
                     offset = 312;
                 }
-                else
+                else if(slot < 47)
                 {
                     size = 4;
                     offset = static_cast<uint32_t>(320 + 4 * (slot - 45));
+                }
+                else if(slot < 50)
+                {
+                    kind = "global_buffer";
+                    offset = static_cast<uint32_t>(328 + 8 * (slot - 47));
+                }
+                else
+                {
+                    offset = static_cast<uint32_t>(352 + 8 * (slot - 50));
                 }
                 EXPECT_EQ(argument.kind, kind) << kernel.name << " slot " << slot;
                 EXPECT_EQ(argument.size, size) << kernel.name << " slot " << slot;
