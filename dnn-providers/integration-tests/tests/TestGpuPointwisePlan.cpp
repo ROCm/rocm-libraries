@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -111,51 +112,181 @@ flatbuffers::FlatBufferBuilder createCompareGraph(PointwiseMode mode = Pointwise
     return builder;
 }
 
-// out = in_0 * in_1 with a FLOAT in_0 and out and a pass-by-value BFLOAT16 in_1 of value 0.5 (a
-// baked value, or a runtime one with that default): the scale node of the fused conv + scale +
-// bias + relu bundles.
-flatbuffers::FlatBufferBuilder createMulByBakedScalarGraph(bool runtimeWithDefault)
+// One input of createPassByValueGraph: a tensor over DIMS, or a pass-by-value scalar of `value`
+// (baked; `runtime` also sets is_runtime_pass_by_value, keeping the value as its default).
+struct PointwiseInput
+{
+    DataType dataType = DataType::FLOAT;
+    bool passByValue = false;
+    double value = 0.0;
+    bool runtime = false;
+    std::vector<int64_t> scalarDims; // empty: all ones, of the rank of DIMS
+};
+
+PointwiseInput tensorInput(DataType dataType = DataType::FLOAT)
+{
+    PointwiseInput input;
+    input.dataType = dataType;
+    return input;
+}
+
+PointwiseInput scalarInput(DataType dataType, double value)
+{
+    PointwiseInput input;
+    input.dataType = dataType;
+    input.passByValue = true;
+    input.value = value;
+    return input;
+}
+
+// One `mode` node over DIMS with a FLOAT output and the given inputs (in_0, in_1, then the mask).
+flatbuffers::FlatBufferBuilder createPassByValueGraph(PointwiseMode mode,
+                                                      const std::vector<PointwiseInput>& inputs)
 {
     const auto strides = generateStrides(DIMS);
-    const std::vector<int64_t> scalarDims(DIMS.size(), 1);
-    const std::vector<int64_t> scalarStrides(DIMS.size(), 1);
+    const std::vector<int64_t> uids = {IN_0_UID, IN_1_UID, IN_2_UID};
 
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
     tensors.push_back(
-        CreateTensorAttributesDirect(builder, IN_0_UID, "in_0", DataType::FLOAT, &strides, &DIMS));
-    tensors.push_back(
         CreateTensorAttributesDirect(builder, OUT_UID, "out_0", DataType::FLOAT, &strides, &DIMS));
-    tensors.push_back(
-        CreateTensorAttributesDirect(builder,
-                                     IN_1_UID,
-                                     "scale",
-                                     DataType::BFLOAT16,
-                                     &scalarStrides,
-                                     &scalarDims,
-                                     /*virtual_=*/false,
-                                     TensorValue::BFloat16Value,
-                                     builder.CreateStruct(BFloat16Value(0.5f)).Union(),
-                                     runtimeWithDefault));
+    for(size_t i = 0; i < inputs.size(); ++i)
+    {
+        const auto& input = inputs[i];
+        if(!input.passByValue)
+        {
+            tensors.push_back(CreateTensorAttributesDirect(
+                builder, uids.at(i), "tensor", input.dataType, &strides, &DIMS));
+            continue;
+        }
+        const std::vector<int64_t> dims
+            = input.scalarDims.empty() ? std::vector<int64_t>(DIMS.size(), 1) : input.scalarDims;
+        const auto scalarStrides = generateStrides(dims);
+        TensorValue valueType = TensorValue::Float32Value;
+        flatbuffers::Offset<void> value
+            = builder.CreateStruct(Float32Value(static_cast<float>(input.value))).Union();
+        if(input.dataType == DataType::BFLOAT16)
+        {
+            valueType = TensorValue::BFloat16Value;
+            value = builder.CreateStruct(BFloat16Value(static_cast<float>(input.value))).Union();
+        }
+        else if(input.dataType == DataType::BOOLEAN)
+        {
+            valueType = TensorValue::BoolValue;
+            value = builder.CreateStruct(BoolValue(input.value != 0.0)).Union();
+        }
+        tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                       uids.at(i),
+                                                       "scalar",
+                                                       input.dataType,
+                                                       &scalarStrides,
+                                                       &dims,
+                                                       /*virtual_=*/false,
+                                                       valueType,
+                                                       value,
+                                                       input.runtime));
+    }
+    const auto optionalUid = [&](size_t i) {
+        return inputs.size() > i ? flatbuffers::Optional<int64_t>(uids.at(i))
+                                 : flatbuffers::nullopt;
+    };
     const auto pointwiseAttrs = CreatePointwiseAttributes(builder,
-                                                          PointwiseMode::MUL,
+                                                          mode,
                                                           flatbuffers::nullopt,
                                                           flatbuffers::nullopt,
                                                           flatbuffers::nullopt,
                                                           flatbuffers::nullopt,
                                                           IN_0_UID,
-                                                          IN_1_UID,
-                                                          flatbuffers::nullopt,
+                                                          optionalUid(1),
+                                                          optionalUid(2),
                                                           OUT_UID);
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
-                                     "scale_node",
+                                     "pointwise_node",
                                      DataType::FLOAT,
                                      NodeAttributes::PointwiseAttributes,
                                      pointwiseAttrs.Union()));
     builder.Finish(CreateGraphDirect(
         builder, "TestGraph", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
     return builder;
+}
+
+// A device buffer holding `value`, freed with hipFree on every path out of the test.
+using DeviceBuffer = std::unique_ptr<void, void (*)(void*)>;
+
+template <typename T>
+DeviceBuffer deviceSentinel(T value)
+{
+    void* ptr = nullptr;
+    if(hipMalloc(&ptr, sizeof(T)) != hipSuccess)
+    {
+        throw std::runtime_error("hipMalloc failed for a pack-slot sentinel");
+    }
+    DeviceBuffer buffer(ptr, [](void* p) { (void)hipFree(p); });
+    if(hipMemcpy(ptr, &value, sizeof(T), hipMemcpyHostToDevice) != hipSuccess)
+    {
+        throw std::runtime_error("hipMemcpy failed for a pack-slot sentinel");
+    }
+    return buffer;
+}
+
+// Runs the node of `builder` with FLOAT tensors for its tensor inputs (in_0 from seed 1, in_1 from
+// seed 2; a BOOLEAN mask true at every third element) and `slots` bound to its pass-by-value
+// inputs' variant-pack slots. Returns the output with the input tensors' values.
+struct PassByValueRun
+{
+    std::vector<float> in0;
+    std::vector<float> in1;
+    std::vector<float> out;
+};
+
+PassByValueRun runPassByValueGraph(const flatbuffers::FlatBufferBuilder& builder,
+                                   const std::unordered_map<int64_t, void*>& slots)
+{
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+    const GpuPointwisePlanBuilder patient;
+    if(!patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+    {
+        throw std::runtime_error("the GPU pointwise plan builder declined the graph");
+    }
+    const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<bool> maskTensor(DIMS);
+    Tensor<float> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(0);
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+    auto* maskData = maskTensor.memory().hostData();
+    for(size_t i = 0; i < maskTensor.elementCount(); ++i)
+    {
+        maskData[i] = (i % 3) == 0;
+    }
+    maskTensor.memory().markHostModified();
+
+    std::unordered_map<int64_t, void*> variantPack = {{IN_0_UID, input0Tensor.rawDeviceData()},
+                                                      {IN_1_UID, input1Tensor.rawDeviceData()},
+                                                      {IN_2_UID, maskTensor.rawDeviceData()},
+                                                      {OUT_UID, outputTensor.rawDeviceData()}};
+    for(const auto& [uid, slot] : slots)
+    {
+        variantPack[uid] = slot;
+    }
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    PassByValueRun run;
+    const auto* in0 = static_cast<const float*>(input0Tensor.rawHostData());
+    const auto* in1 = static_cast<const float*>(input1Tensor.rawHostData());
+    const auto* out = static_cast<const float*>(outputTensor.rawHostData());
+    run.in0.assign(in0, in0 + outputTensor.elementCount());
+    run.in1.assign(in1, in1 + outputTensor.elementCount());
+    run.out.assign(out, out + outputTensor.elementCount());
+    return run;
 }
 
 bool isApplicable(const GpuPointwisePlanBuilder& builder,
@@ -678,10 +809,16 @@ TEST(TestGpuPointwiseTernaryPlanDeviceFp32, ExecutePlanBinarySelect)
     }
 }
 
-// A pass-by-value operand is staged from the graph in its own storage type; a tensor operand is not.
+// =============================================================
+// Pass-by-value operands: the reference reads a baked value from the graph, never from its
+// variant-pack slot. The bundle harness fills every input, a baked scalar's slot included, so
+// each device test below puts a sentinel the result must not show in the slot.
+// =============================================================
+
 TEST(TestGpuPointwisePassByValueOperand, StorageBytesComeFromTheGraphInTheOperandType)
 {
-    const auto builder = createMulByBakedScalarGraph(/*runtimeWithDefault=*/false);
+    const auto builder = createPassByValueGraph(
+        PointwiseMode::MUL, {tensorInput(), scalarInput(DataType::BFLOAT16, 0.5)});
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
     const auto& tensorMap = graph.getTensorMap();
@@ -699,54 +836,146 @@ TEST(TestGpuPointwisePassByValueOperand, StorageBytesComeFromTheGraphInTheOperan
                      .has_value());
 }
 
-// The scale node of the fused conv + scale + bias + relu bundles: the bundle harness fills every
-// input, the baked scalar's variant-pack slot included, so the slot holds a value other than the
-// graph's. The reference must multiply by the graph's 0.5, for a baked value and for a runtime
-// scalar with a default (the slot here is a device buffer, not a host scalar, as the harness binds it).
+// An fp8 scalar is stored as its own bits, one byte.
+TEST(TestGpuPointwisePassByValueOperand, Fp8StorageBytesAreTheValuesBits)
+{
+    for(const auto dataType :
+        {DataType::FP8_E4M3, DataType::FP8_E5M2, DataType::FP8_E4M3_FNUZ, DataType::FP8_E5M2_FNUZ})
+    {
+        TensorAttributesT scalar;
+        scalar.uid = IN_1_UID;
+        scalar.data_type = dataType;
+        scalar.dims = {1};
+        scalar.strides = {1};
+        constexpr uint8_t FP8_VALUE_BITS = 0x38; // a normal value in every format
+        scalar.value.Set(Float8Value(FP8_VALUE_BITS));
+
+        const auto bytes = passByValueStorageBytes(scalar);
+        ASSERT_TRUE(bytes.has_value()) << EnumNameDataType(dataType);
+        ASSERT_EQ(bytes->size(), 1U) << EnumNameDataType(dataType);
+        EXPECT_EQ(bytes->front(), FP8_VALUE_BITS) << EnumNameDataType(dataType);
+    }
+}
+
+TEST(TestGpuPointwisePlanBuilder, IsApplicableForABakedScalarOperand)
+{
+    const GpuPointwisePlanBuilder patient;
+    EXPECT_TRUE(isApplicable(
+        patient,
+        createPassByValueGraph(PointwiseMode::MUL,
+                               {tensorInput(), scalarInput(DataType::BFLOAT16, 0.5)})));
+}
+
+// The plan resolves baked values only: a runtime pass-by-value operand is declined, with a default
+// as without one.
+TEST(TestGpuPointwisePlanBuilder, IsNotApplicableForARuntimePassByValueOperandWithADefault)
+{
+    auto scale = scalarInput(DataType::BFLOAT16, 0.5);
+    scale.runtime = true;
+    const GpuPointwisePlanBuilder patient;
+    EXPECT_FALSE(
+        isApplicable(patient, createPassByValueGraph(PointwiseMode::MUL, {tensorInput(), scale})));
+}
+
+// A pass-by-value operand is staged as one element: one the graph gives more elements is declined.
+TEST(TestGpuPointwisePlanBuilder, IsNotApplicableForAPassByValueOperandOfMoreThanOneElement)
+{
+    auto scale = scalarInput(DataType::FLOAT, 0.5);
+    scale.scalarDims = {1, DIMS[1], 1, 1};
+    const GpuPointwisePlanBuilder patient;
+    EXPECT_FALSE(
+        isApplicable(patient, createPassByValueGraph(PointwiseMode::MUL, {tensorInput(), scale})));
+}
+
+// The scale node of the fused conv + scale + bias + relu bundles: a baked BFLOAT16 in_1 of 0.5.
 TEST(TestGpuPointwiseBinaryPlanDeviceFp32, MulByPassByValueScalarReadsTheGraphNotThePackSlot)
 {
     SKIP_IF_NO_DEVICES();
 
-    for(const bool runtimeWithDefault : {false, true})
+    const auto slot = deviceSentinel(hipdnn_data_sdk::types::bfloat16(7.0f));
+    const auto run = runPassByValueGraph(
+        createPassByValueGraph(PointwiseMode::MUL,
+                               {tensorInput(), scalarInput(DataType::BFLOAT16, 0.5)}),
+        {{IN_1_UID, slot.get()}});
+    for(size_t i = 0; i < run.out.size(); ++i)
     {
-        const auto builder = createMulByBakedScalarGraph(runtimeWithDefault);
-        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-            builder.GetBufferPointer(), builder.GetSize());
-        const GpuPointwisePlanBuilder patient;
-        if(runtimeWithDefault && !patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
-        {
-            continue; // the builder declines runtime pass-by-value operands
-        }
-        ASSERT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-        const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+        EXPECT_EQ(0.5f * run.in0[i], run.out[i]) << "Mismatch at index " << i;
+    }
+}
 
-        Tensor<float> input0Tensor(DIMS);
-        Tensor<float> outputTensor(DIMS);
-        fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
-        outputTensor.fillWithValue(0);
-        input0Tensor.memory().hostData();
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, PassByValueIn0ReadsTheGraphNotThePackSlot)
+{
+    SKIP_IF_NO_DEVICES();
 
-        const hipdnn_data_sdk::types::bfloat16 slotValue(7.0f);
-        void* slot = nullptr;
-        ASSERT_EQ(hipMalloc(&slot, sizeof(slotValue)), hipSuccess);
-        ASSERT_EQ(hipMemcpy(slot, &slotValue, sizeof(slotValue), hipMemcpyHostToDevice),
-                  hipSuccess);
+    const auto slot = deviceSentinel(7.0f);
+    const auto run = runPassByValueGraph(
+        createPassByValueGraph(PointwiseMode::MUL,
+                               {scalarInput(DataType::FLOAT, 0.5), tensorInput()}),
+        {{IN_0_UID, slot.get()}});
+    for(size_t i = 0; i < run.out.size(); ++i)
+    {
+        EXPECT_EQ(0.5f * run.in1[i], run.out[i]) << "Mismatch at index " << i;
+    }
+}
 
-        std::unordered_map<int64_t, void*> variantPack;
-        variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
-        variantPack[IN_1_UID] = slot;
-        variantPack[OUT_UID] = outputTensor.rawDeviceData();
+TEST(TestGpuPointwiseUnaryPlanDeviceFp32, PassByValueIn0ReadsTheGraphNotThePackSlot)
+{
+    SKIP_IF_NO_DEVICES();
 
-        plan->execute(variantPack);
-        outputTensor.markDeviceModified();
-        ASSERT_EQ(hipFree(slot), hipSuccess);
+    const auto slot = deviceSentinel(3.0f);
+    const auto run = runPassByValueGraph(
+        createPassByValueGraph(PointwiseMode::ABS, {scalarInput(DataType::FLOAT, -0.75)}),
+        {{IN_0_UID, slot.get()}});
+    for(size_t i = 0; i < run.out.size(); ++i)
+    {
+        EXPECT_EQ(0.75f, run.out[i]) << "Mismatch at index " << i;
+    }
+}
 
-        for(size_t i = 0; i < outputTensor.elementCount(); ++i)
-        {
-            const float x = static_cast<float*>(input0Tensor.rawHostData())[i];
-            EXPECT_EQ(0.5f * x, static_cast<float*>(outputTensor.rawHostData())[i])
-                << "Mismatch at index " << i << " (runtime with default: " << runtimeWithDefault
-                << ")";
-        }
+// BINARY_SELECT: out = mask ? in_0 : in_1, with each of its inputs a baked scalar in turn.
+TEST(TestGpuPointwiseTernaryPlanDeviceFp32, PassByValueIn0ReadsTheGraphNotThePackSlot)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto slot = deviceSentinel(9.0f);
+    const auto run = runPassByValueGraph(
+        createPassByValueGraph(
+            PointwiseMode::BINARY_SELECT,
+            {scalarInput(DataType::FLOAT, 0.25), tensorInput(), tensorInput(DataType::BOOLEAN)}),
+        {{IN_0_UID, slot.get()}});
+    for(size_t i = 0; i < run.out.size(); ++i)
+    {
+        EXPECT_EQ((i % 3) == 0 ? 0.25f : run.in1[i], run.out[i]) << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseTernaryPlanDeviceFp32, PassByValueIn1ReadsTheGraphNotThePackSlot)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto slot = deviceSentinel(9.0f);
+    const auto run = runPassByValueGraph(
+        createPassByValueGraph(
+            PointwiseMode::BINARY_SELECT,
+            {tensorInput(), scalarInput(DataType::FLOAT, -0.5), tensorInput(DataType::BOOLEAN)}),
+        {{IN_1_UID, slot.get()}});
+    for(size_t i = 0; i < run.out.size(); ++i)
+    {
+        EXPECT_EQ((i % 3) == 0 ? run.in0[i] : -0.5f, run.out[i]) << "Mismatch at index " << i;
+    }
+}
+
+TEST(TestGpuPointwiseTernaryPlanDeviceFp32, PassByValueMaskReadsTheGraphNotThePackSlot)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto slot = deviceSentinel(false);
+    const auto run = runPassByValueGraph(
+        createPassByValueGraph(PointwiseMode::BINARY_SELECT,
+                               {tensorInput(), tensorInput(), scalarInput(DataType::BOOLEAN, 1.0)}),
+        {{IN_2_UID, slot.get()}});
+    for(size_t i = 0; i < run.out.size(); ++i)
+    {
+        EXPECT_EQ(run.in0[i], run.out[i]) << "Mismatch at index " << i;
     }
 }
