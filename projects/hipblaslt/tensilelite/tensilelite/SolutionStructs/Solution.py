@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup, usesStreamKDynamicParallel
 
 import collections
 import copy
@@ -578,6 +578,16 @@ def _supportStreamKDynamicUnevenParts(state):
   """SupportStreamKDynamicUnevenParts: generated StreamK kernels with a dynamic
   path, all of which decode uneven parts (StreamK.dynamicPartRange)."""
   return bool(isStreamK(state) and hasDynamicPath(state) and not isCustomKernelConfig(state))
+
+
+def _supportStreamKDynamicParallel(state):
+  """SupportStreamKDynamicParallel: generated StreamK Hybrid kernels where
+  usesStreamKDynamicParallel holds."""
+  return bool(isStreamK(state) and hasHybridAssignment(state)
+              and not isCustomKernelConfig(state)
+              and usesStreamKDynamicParallel(state.get("DebugStreamK", 0),
+                                             state.get("StreamKAtomic", 0),
+                                             _prefetchAcrossPersistentEnabled(state)))
 
 
 def _supportOccupancyProbe(state):
@@ -2776,12 +2786,14 @@ class Solution(collections.abc.Mapping):
   @staticmethod
   def assignStreamKDynamicSupportParams(state, isaInfoMap):
     """Fully derived like SupportStreamKPerTileExtraIters: only the generator knows
-    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange)."""
+    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange,
+    StreamKHybrid.usesDynamicParallel)."""
     isa = tuple(state["ISA"])
     support = state["InternalSupportParams"]
     support["SupportStreamKArrivalFixup"] = \
         _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
     support["SupportStreamKDynamicUnevenParts"] = _supportStreamKDynamicUnevenParts(state)
+    support["SupportStreamKDynamicParallel"] = _supportStreamKDynamicParallel(state)
 
   ########################################
   # OutputPeerD feasibility: what a solution with a second D store must not use
