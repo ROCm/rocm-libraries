@@ -90,12 +90,19 @@ extern "C" {
 *  @param[in]
 *  stage       check_matrix stage for the matrix computation.
 *  @param[out]
-*  buffer_size number of bytes of the temporary storage buffer. buffer_size is set when
-*              \p temp_buffer is nullptr.
+*  buffer_size number of bytes of the temporary storage buffer. When \p stage is
+*              \ref rocsparse_check_spmat_stage_buffer_size, the required size is written to
+*              \p buffer_size, which must not be nullptr. The
+*              \ref rocsparse_check_spmat_stage_compute stage does not use \p buffer_size.
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user. When a nullptr is passed,
-*              the required allocation size (in bytes) is written to \p buffer_size and
-*              function returns without performing the checking operation.
+*  temp_buffer temporary storage buffer allocated by the user, of the size returned by the
+*              \ref rocsparse_check_spmat_stage_buffer_size stage. Only the
+*              \ref rocsparse_check_spmat_stage_compute stage uses \p temp_buffer; the buffer
+*              size stage ignores it. The stage is selected by \p stage only: a compute stage
+*              call with a nullptr \p temp_buffer does not query the buffer size, and returns
+*              \ref rocsparse_status_invalid_pointer for CSR, CSC, ELL and BSR matrices, and for
+*              COO matrices with at least one entry. \p buffer_size and \p temp_buffer cannot
+*              both be nullptr in either stage.
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
