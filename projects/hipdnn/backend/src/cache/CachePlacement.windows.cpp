@@ -6,7 +6,9 @@
 // Brings in <windows.h> under the NOMINMAX / WIN32_LEAN_AND_MEAN guard.
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
+#include <aclapi.h>
 #include <algorithm>
+#include <sddl.h>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -84,19 +86,252 @@ FilesystemKind classifyFilesystem(const std::filesystem::path& path)
     }
 }
 
-// No owner or ACL check on Windows: the relocated root is %TEMP%\hipdnn, and %TEMP% defaults
-// to %LOCALAPPDATA%\Temp in the user's profile, whose ACL lets only the user, SYSTEM and
-// Administrators create entries. Another unprivileged user cannot pre-create the directory
-// there, unlike in the shared /tmp on Linux. A TEMP pointed at a shared directory is the
-// administrator's choice. Junctions and symlinks are still refused (§9.2, §9.3).
+namespace
+{
+
+constexpr DWORD WRITE_LIKE_ACCESS_MASK = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA
+                                         | FILE_WRITE_ATTRIBUTES | DELETE | WRITE_DAC | WRITE_OWNER
+                                         | GENERIC_WRITE | GENERIC_ALL;
+
+std::wstring extendedPlacementPath(const std::filesystem::path& path)
+{
+    const std::wstring raw = path.native();
+    if(raw.empty() || startsWith(raw, L"\\\\?\\") || startsWith(raw, L"\\\\.\\"))
+    {
+        return raw;
+    }
+    const DWORD needed = ::GetFullPathNameW(raw.c_str(), 0, nullptr, nullptr);
+    if(needed == 0)
+    {
+        return raw;
+    }
+    std::wstring full(needed, L'\0');
+    const DWORD written = ::GetFullPathNameW(raw.c_str(), needed, full.data(), nullptr);
+    if(written == 0 || written >= needed)
+    {
+        return raw;
+    }
+    full.resize(written);
+    if(startsWith(full, L"\\\\?\\") || startsWith(full, L"\\\\.\\"))
+    {
+        return full;
+    }
+    if(startsWith(full, L"\\\\"))
+    {
+        return L"\\\\?\\UNC\\" + full.substr(2);
+    }
+    return L"\\\\?\\" + full;
+}
+
+struct ProcessSids
+{
+    std::vector<uint8_t> userBuffer;
+    std::vector<uint8_t> ownerBuffer;
+    PSID user = nullptr;
+    PSID owner = nullptr;
+};
+
+std::optional<ProcessSids> queryProcessSids()
+{
+    HANDLE token = nullptr;
+    if(!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+    {
+        return std::nullopt;
+    }
+    ProcessSids sids;
+    DWORD needed = 0;
+    ::GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if(needed == 0)
+    {
+        ::CloseHandle(token);
+        return std::nullopt;
+    }
+    sids.userBuffer.resize(needed);
+    if(!::GetTokenInformation(token, TokenUser, sids.userBuffer.data(), needed, &needed))
+    {
+        ::CloseHandle(token);
+        return std::nullopt;
+    }
+    sids.user = reinterpret_cast<TOKEN_USER*>(sids.userBuffer.data())->User.Sid;
+
+    DWORD ownerNeeded = 0;
+    ::GetTokenInformation(token, TokenOwner, nullptr, 0, &ownerNeeded);
+    if(ownerNeeded != 0)
+    {
+        sids.ownerBuffer.resize(ownerNeeded);
+        if(::GetTokenInformation(
+               token, TokenOwner, sids.ownerBuffer.data(), ownerNeeded, &ownerNeeded))
+        {
+            sids.owner = reinterpret_cast<TOKEN_OWNER*>(sids.ownerBuffer.data())->Owner;
+        }
+    }
+    ::CloseHandle(token);
+    return sids;
+}
+
+bool isTrustedWriterSid(PSID sid, const ProcessSids& processSids)
+{
+    if(sid == nullptr || !::IsValidSid(sid))
+    {
+        return false;
+    }
+    if(::EqualSid(sid, processSids.user)
+       || (processSids.owner != nullptr && ::EqualSid(sid, processSids.owner)))
+    {
+        return true;
+    }
+    return ::IsWellKnownSid(sid, WinLocalSystemSid) != FALSE
+           || ::IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != FALSE;
+}
+
+} // namespace
+
 DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
 {
-    return checkDirectory(path, false);
+    const auto leaf = detail::leafOf(path);
+    const auto extended = extendedPlacementPath(leaf);
+    HANDLE handle = ::CreateFileW(extended.c_str(),
+                                  READ_CONTROL | FILE_READ_ATTRIBUTES,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                  nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        const DWORD error = ::GetLastError();
+        if(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+        {
+            return DirectoryState::MISSING;
+        }
+        if(error == ERROR_ACCESS_DENIED)
+        {
+            return DirectoryState::NOT_PRIVATE;
+        }
+        return DirectoryState::FAILED;
+    }
+
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    if(!::GetFileInformationByHandle(handle, &fileInfo))
+    {
+        ::CloseHandle(handle);
+        return DirectoryState::FAILED;
+    }
+    if((fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+       || (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    {
+        ::CloseHandle(handle);
+        return DirectoryState::NOT_A_DIRECTORY;
+    }
+
+    const auto processSids = queryProcessSids();
+    if(!processSids)
+    {
+        ::CloseHandle(handle);
+        return DirectoryState::FAILED;
+    }
+
+    PSID ownerSid = nullptr;
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const DWORD secStatus
+        = ::GetSecurityInfo(handle,
+                            SE_FILE_OBJECT,
+                            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                            &ownerSid,
+                            nullptr,
+                            &dacl,
+                            nullptr,
+                            &descriptor);
+    ::CloseHandle(handle);
+    if(secStatus != ERROR_SUCCESS)
+    {
+        return DirectoryState::FAILED;
+    }
+
+    DirectoryState state = DirectoryState::DIRECTORY;
+    const bool ownedByCaller
+        = ownerSid != nullptr
+          && (::EqualSid(ownerSid, processSids->user)
+              || (processSids->owner != nullptr && ::EqualSid(ownerSid, processSids->owner)));
+    // A null DACL grants everyone full access.
+    if(!ownedByCaller || dacl == nullptr)
+    {
+        state = DirectoryState::NOT_PRIVATE;
+    }
+    else
+    {
+        ACL_SIZE_INFORMATION aclInfo{};
+        if(!::GetAclInformation(dacl, &aclInfo, sizeof(aclInfo), AclSizeInformation))
+        {
+            state = DirectoryState::FAILED;
+        }
+        else
+        {
+            for(DWORD i = 0; i < aclInfo.AceCount; ++i)
+            {
+                void* rawAce = nullptr;
+                if(!::GetAce(dacl, i, &rawAce))
+                {
+                    state = DirectoryState::FAILED;
+                    break;
+                }
+                const auto* header = static_cast<const ACE_HEADER*>(rawAce);
+                if(header->AceType == ACCESS_ALLOWED_ACE_TYPE)
+                {
+                    const auto* allowed = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
+                    PSID aceSid = const_cast<DWORD*>(&allowed->SidStart);
+                    if((allowed->Mask & WRITE_LIKE_ACCESS_MASK) != 0
+                       && !isTrustedWriterSid(aceSid, *processSids))
+                    {
+                        state = DirectoryState::NOT_PRIVATE;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if(descriptor != nullptr)
+    {
+        ::LocalFree(descriptor);
+    }
+    return state;
 }
 
 DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
 {
-    return createCacheDirectory(path, false);
+    const auto leaf = detail::leafOf(path);
+    const auto parent = leaf.parent_path();
+    if(!parent.empty())
+    {
+        std::error_code ignored;
+        std::filesystem::create_directories(parent, ignored);
+    }
+
+    const auto processSids = queryProcessSids();
+    if(processSids)
+    {
+        const DWORD aclBytes
+            = static_cast<DWORD>(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD)
+                                 + ::GetLengthSid(processSids->user));
+        std::vector<uint8_t> aclBuffer(aclBytes, 0);
+        auto* acl = reinterpret_cast<PACL>(aclBuffer.data());
+        SECURITY_DESCRIPTOR sd{};
+        if(::InitializeAcl(acl, aclBytes, ACL_REVISION)
+           && ::AddAccessAllowedAceEx(acl,
+                                      ACL_REVISION,
+                                      OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                                      FILE_ALL_ACCESS,
+                                      processSids->user)
+           && ::InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)
+           && ::SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE))
+        {
+            SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), &sd, FALSE};
+            const auto extended = extendedPlacementPath(leaf);
+            ::CreateDirectoryW(extended.c_str(), &sa);
+        }
+    }
+    return checkRelocatedDirectory(leaf);
 }
 
 PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredRoot,
@@ -129,6 +364,17 @@ namespace detail
 
 std::filesystem::path relocatedDirectoryName()
 {
+    const auto sids = queryProcessSids();
+    if(sids)
+    {
+        LPWSTR sidText = nullptr;
+        if(::ConvertSidToStringSidW(sids->user, &sidText))
+        {
+            std::filesystem::path name(std::wstring(L"hipdnn-") + sidText);
+            ::LocalFree(sidText);
+            return name;
+        }
+    }
     return "hipdnn";
 }
 

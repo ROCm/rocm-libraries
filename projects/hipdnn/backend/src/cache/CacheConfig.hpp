@@ -97,10 +97,11 @@ struct CacheLimitDefaults
     /// An L0 hit refreshes the entry's L1 recency at most this often, the same granularity at
     /// which FileCacheStore::touch() refreshes a modification time (§8.7).
     static constexpr std::chrono::hours L1_TOUCH_INTERVAL{1};
-    /// The core re-reads L1 usage from the store after this many writes or this long since the
-    /// last read, whichever comes first, so processes sharing a root do not each drift past
-    /// the caps on their own estimate (§8.7).
+    /// The core re-reads L1 usage from the store after this many writes, 1 / USAGE_RESYNC_DIVISOR
+    /// of the byte cap written, or this long since the last read, whichever comes first, so
+    /// processes sharing a root do not each drift past the caps on their own estimate (§8.7).
     static constexpr uint64_t USAGE_RESYNC_WRITES = 1000;
+    static constexpr uint64_t USAGE_RESYNC_DIVISOR = 8;
     static constexpr std::chrono::minutes USAGE_RESYNC_INTERVAL{10};
 };
 

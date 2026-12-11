@@ -28,6 +28,7 @@ struct RelocatedRoot
 {
     std::filesystem::path path;
     FilesystemKind kind;
+    DirectoryState state = DirectoryState::MISSING;
 };
 
 /// Picks the per-user node-local L1 directory for a shared root (§9.2), or nothing.
@@ -44,9 +45,11 @@ std::optional<RelocatedRoot> selectRelocatedRoot(const PlacementInputs& inputs,
     }
 
     auto candidate = pathFromSetting(inputs.tmpDir) / detail::relocatedDirectoryName();
-    // The relocated directory is never a symlink, so it cannot point somewhere unexpected, and
-    // on Linux it must be private: anyone can create it first in a shared /tmp (§9.3).
-    switch(checkRelocatedDirectory(candidate))
+    // The relocated directory is never a symlink or junction, so it cannot point somewhere
+    // unexpected, and it must be private: anyone can create it first in a shared temp directory
+    // (§9.2, §9.3).
+    const auto state = checkRelocatedDirectory(candidate);
+    switch(state)
     {
     case DirectoryState::DIRECTORY:
     case DirectoryState::MISSING:
@@ -74,7 +77,7 @@ std::optional<RelocatedRoot> selectRelocatedRoot(const PlacementInputs& inputs,
                            + " is itself on a shared filesystem; persistent cache disabled");
         return std::nullopt;
     }
-    return RelocatedRoot{std::move(candidate), kind};
+    return RelocatedRoot{std::move(candidate), kind, state};
 }
 
 std::string joinNotes(const std::vector<std::string>& notes)
@@ -288,6 +291,15 @@ Placement resolvePlacement(const PlacementInputs& inputs, const FilesystemClassi
             chosen = std::move(relocatedRoot->path);
             kind = relocatedRoot->kind;
             allowSymlink = false;
+            if(relocatedRoot->state == DirectoryState::MISSING)
+            {
+                notes.emplace_back("created on first write");
+            }
+            placement.summary = "L1 at " + quoted(chosen) + " (" + toString(kind) + " filesystem)"
+                                + joinNotes(notes);
+            placement.l1Root = std::move(chosen);
+            placement.l1Kind = kind;
+            return placement;
         }
     }
 

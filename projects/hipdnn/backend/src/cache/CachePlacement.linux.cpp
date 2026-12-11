@@ -25,6 +25,42 @@ namespace
 constexpr auto GROUP_OR_OTHER_WRITE = static_cast<mode_t>(S_IWGRP | S_IWOTH);
 constexpr auto OWNER_ONLY = static_cast<mode_t>(S_IRWXU);
 
+/// Checks that the existing ancestor of @p leaf's parent directory cannot have children renamed
+/// or replaced by an unprivileged third party: owned by root or the effective user, never
+/// world-writable without the sticky bit, and if root-owned, never group-writable without the
+/// sticky bit (§9.2).
+bool isSafeRelocatedParent(const std::filesystem::path& leaf)
+{
+    const auto parent = leaf.parent_path();
+    if(parent.empty())
+    {
+        return true;
+    }
+    const auto ancestor = detail::nearestExistingAncestor(parent);
+    struct stat info
+    {
+    };
+    if(::stat(ancestor.c_str(), &info) != 0 || !S_ISDIR(info.st_mode))
+    {
+        return false;
+    }
+    const uid_t euid = ::geteuid();
+    if(info.st_uid != 0 && info.st_uid != euid)
+    {
+        return false;
+    }
+    const bool sticky = (info.st_mode & S_ISVTX) != 0;
+    if((info.st_mode & S_IWOTH) != 0 && !sticky)
+    {
+        return false;
+    }
+    if(info.st_uid == 0 && (info.st_mode & S_IWGRP) != 0 && !sticky)
+    {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 FilesystemKind classifyFilesystemMagic(uint64_t magic)
@@ -69,14 +105,19 @@ FilesystemKind classifyFilesystem(const std::filesystem::path& path)
 
 DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
 {
+    const auto leaf = detail::leafOf(path);
+    if(!isSafeRelocatedParent(leaf))
+    {
+        return DirectoryState::NOT_PRIVATE;
+    }
     // One handle is opened and judged, so the check cannot be steered to another directory
     // between lookup and stat. O_NOFOLLOW refuses a symlink; O_PATH needs no read permission,
     // so another user's private directory is NOT_PRIVATE rather than FAILED. Once the directory
-    // is known to be ours, others cannot rename or remove it in a sticky /tmp (§9.3).
+    // is known to be ours in a sticky or private parent, others cannot rename or remove it (§9.2).
     int fd = -1;
     do
     {
-        fd = ::open(detail::leafOf(path).c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        fd = ::open(leaf.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     } while(fd < 0 && errno == EINTR);
     if(fd < 0)
     {
@@ -114,6 +155,10 @@ DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
 DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
 {
     const auto leaf = detail::leafOf(path);
+    if(!isSafeRelocatedParent(leaf))
+    {
+        return DirectoryState::NOT_PRIVATE;
+    }
     const auto parent = leaf.parent_path();
     if(!parent.empty())
     {

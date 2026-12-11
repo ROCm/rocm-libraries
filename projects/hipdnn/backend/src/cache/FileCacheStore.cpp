@@ -497,7 +497,7 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
     }
 
     auto written = file_ops::writeAll(file, bytes);
-    if(written == FileError::OK)
+    if(written == FileError::OK && (address.pinned || !_options.nodeLocal || _options.syncRotating))
     {
         written = file_ops::syncToStorage(file);
     }
@@ -805,10 +805,15 @@ StoreStatus FileCacheStore::usageImpl(StoreUsage& out) const
         auto& bytes = pinned ? out.pinnedBytes : out.rotatingBytes;
         auto& entries = pinned ? out.pinnedEntries : out.rotatingEntries;
         auto visit = [&](const fs::directory_entry& file) {
-            ScannedFile scanned;
-            if(isEntryName(file.path().filename().string()) && scanFile(file, scanned))
+            if(!isEntryName(file.path().filename().string()))
             {
-                bytes += scanned.size;
+                return;
+            }
+            std::error_code sizeError;
+            const auto size = file.file_size(sizeError);
+            if(!sizeError)
+            {
+                bytes += static_cast<uint64_t>(size);
                 ++entries;
             }
         };

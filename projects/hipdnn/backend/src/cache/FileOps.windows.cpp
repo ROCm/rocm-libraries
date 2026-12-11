@@ -43,6 +43,43 @@ struct DispositionInfoEx
 /// Largest single ReadFile or WriteFile request.
 constexpr DWORD MAX_IO_CHUNK = 1u << 30;
 
+bool hasExtendedPrefix(const std::wstring& native) noexcept
+{
+    return native.size() >= 4
+           && (native.compare(0, 4, L"\\\\?\\") == 0 || native.compare(0, 4, L"\\\\.\\") == 0);
+}
+
+/// Converts @p path to an extended-length Win32 path (\\?\C:\... or \\?\UNC\server\share\...),
+/// so applications without a longPathAware manifest are not limited to MAX_PATH (§8.8).
+std::wstring extendedPath(const std::filesystem::path& path)
+{
+    const std::wstring& raw = path.native();
+    if(raw.empty() || hasExtendedPrefix(raw))
+    {
+        return raw;
+    }
+    const DWORD needed = ::GetFullPathNameW(raw.c_str(), 0, nullptr, nullptr);
+    if(needed == 0)
+    {
+        return raw;
+    }
+    std::wstring full(needed, L'\0');
+    const DWORD written = ::GetFullPathNameW(raw.c_str(), needed, full.data(), nullptr);
+    if(written == 0 || written >= needed)
+    {
+        return raw;
+    }
+    full.resize(written);
+    if(hasExtendedPrefix(full))
+    {
+        return full;
+    }
+    if(full.size() >= 2 && full[0] == L'\\' && full[1] == L'\\')
+    {
+        return L"\\\\?\\UNC\\" + full.substr(2);
+    }
+    return L"\\\\?\\" + full;
+}
 FileError classifyError(DWORD error) noexcept
 {
     switch(error)
@@ -107,14 +144,22 @@ enum class NameState
 /// opened even to read its attributes counts as pending.
 NameState nameState(const std::filesystem::path& path) noexcept
 {
-    HANDLE handle = CreateFileW(path.c_str(),
+    std::wstring target;
+    try
+    {
+        target = extendedPath(path);
+    }
+    catch(...)
+    {
+        return NameState::PENDING;
+    }
+    HANDLE handle = CreateFileW(target.c_str(),
                                 FILE_READ_ATTRIBUTES,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr,
                                 OPEN_EXISTING,
                                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
                                 nullptr);
-    if(handle == INVALID_HANDLE_VALUE)
     {
         const DWORD error = GetLastError();
         return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? NameState::MISSING
@@ -170,7 +215,16 @@ FileError classifyDeleteError(const std::filesystem::path& file, DWORD error) no
     {
         return FileError::NOT_FOUND;
     }
-    const DWORD attributes = GetFileAttributesW(file.c_str());
+    std::wstring target;
+    try
+    {
+        target = extendedPath(file);
+    }
+    catch(...)
+    {
+        return FileError::OTHER;
+    }
+    const DWORD attributes = GetFileAttributesW(target.c_str());
     if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0)
     {
         return FileError::BUSY;
@@ -188,7 +242,17 @@ bool isUnsupportedInfoClass(DWORD error) noexcept
 
 HANDLE openForDelete(const std::filesystem::path& file) noexcept
 {
-    return CreateFileW(file.c_str(),
+    std::wstring target;
+    try
+    {
+        target = extendedPath(file);
+    }
+    catch(...)
+    {
+        ::SetLastError(ERROR_OUTOFMEMORY);
+        return INVALID_HANDLE_VALUE;
+    }
+    return CreateFileW(target.c_str(),
                        DELETE | SYNCHRONIZE,
                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                        nullptr,
@@ -201,13 +265,11 @@ HANDLE openForDelete(const std::filesystem::path& file) noexcept
 /// sharing. Returns the Win32 error, or ERROR_SUCCESS.
 DWORD posixRename(const std::filesystem::path& from, const std::filesystem::path& to)
 {
-    std::error_code ec;
-    const auto target = std::filesystem::absolute(to, ec);
-    if(ec)
+    const std::wstring name = extendedPath(to);
+    if(name.empty())
     {
         return ERROR_INVALID_NAME;
     }
-    const std::wstring& name = target.native();
     const size_t nameBytes = name.size() * sizeof(wchar_t);
     const size_t nameOffset = offsetof(FILE_RENAME_INFO, FileName);
     const size_t totalBytes = nameOffset + nameBytes + sizeof(wchar_t);
@@ -261,7 +323,8 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
     // The directory inherits the parent's ACL. The cache root is a per-user directory (the
     // placement component sets its access), so its subdirectories are private as well.
     return createClassified(directory, [&directory]() -> DWORD {
-        if(CreateDirectoryW(directory.c_str(), nullptr))
+        const auto target = extendedPath(directory);
+        if(CreateDirectoryW(target.c_str(), nullptr))
         {
             return ERROR_SUCCESS;
         }
@@ -273,8 +336,9 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
 FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
 {
     return createClassified(file, [&file, &out]() -> DWORD {
+        const auto target = extendedPath(file);
         HANDLE handle = CreateFileW(
-            file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if(handle == INVALID_HANDLE_VALUE)
         {
             return GetLastError();
@@ -313,14 +377,22 @@ FileError syncToStorage(const FileHandle& file) noexcept
 
 FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept
 {
-    HANDLE handle = CreateFileW(file.c_str(),
+    std::wstring target;
+    try
+    {
+        target = extendedPath(file);
+    }
+    catch(...)
+    {
+        return FileError::OTHER;
+    }
+    HANDLE handle = CreateFileW(target.c_str(),
                                 GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr,
                                 OPEN_EXISTING,
                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
                                 nullptr);
-    if(handle == INVALID_HANDLE_VALUE)
     {
         return lastError();
     }
@@ -419,7 +491,19 @@ FileError replaceFile(const std::filesystem::path& from, const std::filesystem::
     // Older Windows, FAT and exFAT, some SMB servers. This move fails with a sharing violation
     // or access denied while a reader holds the destination open; both are BUSY, which the
     // caller reports as a failed write.
-    if(MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    std::wstring fromPath;
+    std::wstring toPath;
+    try
+    {
+        fromPath = extendedPath(from);
+        toPath = extendedPath(to);
+    }
+    catch(...)
+    {
+        return FileError::OTHER;
+    }
+    if(MoveFileExW(
+           fromPath.c_str(), toPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
     {
         return FileError::OK;
     }
@@ -429,7 +513,18 @@ FileError replaceFile(const std::filesystem::path& from, const std::filesystem::
 FileError linkFile(const std::filesystem::path& existing,
                    const std::filesystem::path& newName) noexcept
 {
-    if(CreateHardLinkW(newName.c_str(), existing.c_str(), nullptr))
+    std::wstring existingPath;
+    std::wstring newPath;
+    try
+    {
+        existingPath = extendedPath(existing);
+        newPath = extendedPath(newName);
+    }
+    catch(...)
+    {
+        return FileError::OTHER;
+    }
+    if(CreateHardLinkW(newPath.c_str(), existingPath.c_str(), nullptr))
     {
         return FileError::OK;
     }
@@ -475,20 +570,29 @@ FileError removeFile(const std::filesystem::path& file) noexcept
     {
         return classifyDeleteError(file, error);
     }
-    return DeleteFileW(file.c_str()) ? FileError::OK : classifyDeleteError(file, GetLastError());
+    std::wstring target;
+    try
+    {
+        target = extendedPath(file);
+    }
+    catch(...)
+    {
+        return FileError::OTHER;
+    }
+    return DeleteFileW(target.c_str()) ? FileError::OK : classifyDeleteError(file, GetLastError());
 }
 
 FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept
 {
     return createClassified(file, [&file, &out]() -> DWORD {
-        HANDLE handle = CreateFileW(file.c_str(),
+        const auto target = extendedPath(file);
+        HANDLE handle = CreateFileW(target.c_str(),
                                     GENERIC_READ | GENERIC_WRITE,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr,
                                     OPEN_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL,
                                     nullptr);
-        if(handle == INVALID_HANDLE_VALUE)
         {
             return GetLastError();
         }

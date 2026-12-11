@@ -110,7 +110,7 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
     hipdnn_add_dependency(nlohmann_json VERSION ${HIPDNN_NLOHMANN_JSON_VERSION})
 endif()
 hipdnn_add_dependency_includes(hipdnn_backend_private nlohmann_json::nlohmann_json)
-target_link_libraries(hipdnn_backend_private PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(hipdnn_backend_private PRIVATE ${CMAKE_DL_LIBS} $<$<PLATFORM_ID:Windows>:advapi32>)
 target_compile_definitions(hipdnn_backend_private PRIVATE HIPDNN_BACKEND_COMPILATION)
 
 # Enable spdlog support via shared cmake function

@@ -27,6 +27,9 @@ struct FileStoreOptions
     bool nodeLocal = true;
     /// Refuse every write, as for an L2 source.
     bool readOnly = false;
+    /// Flush rotating entries to stable storage before rename, as for a publish destination.
+    /// Pinned entries and shared roots are always flushed (§8.8).
+    bool syncRotating = false;
 };
 
 /// Stores each entry in its own file:

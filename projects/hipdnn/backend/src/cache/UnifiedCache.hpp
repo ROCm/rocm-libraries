@@ -135,6 +135,9 @@ struct CacheTuning
         = CacheLimitDefaults::USAGE_RESYNC_INTERVAL;
     std::function<std::chrono::steady_clock::time_point()> clock
         = [] { return std::chrono::steady_clock::now(); };
+    /// Checks a relocated L1 directory before reads that precede the first write (§9.2).
+    std::function<DirectoryState(const std::filesystem::path&)> relocatedRootChecker
+        = checkRelocatedDirectory;
 };
 
 class UnifiedCache
@@ -169,11 +172,13 @@ public:
                                    hipdnn_data_sdk::utilities::cache::ConstBytes key);
 
     /// Stores @p value. Write-once namespaces keep an existing entry; replaceable ones are
-    /// overwritten (last writer wins). @p extraFlags may add CACHE_ENTRY_NEGATIVE.
+    /// overwritten unless @p modeOverride requests PutMode::IF_ABSENT (§11.3). @p extraFlags may
+    /// add CACHE_ENTRY_NEGATIVE.
     CacheWrite put(const NamespaceSpec& spec,
                    hipdnn_data_sdk::utilities::cache::ConstBytes key,
                    hipdnn_data_sdk::utilities::cache::ConstBytes value,
-                   uint16_t extraFlags = 0);
+                   uint16_t extraFlags = 0,
+                   std::optional<PutMode> modeOverride = std::nullopt);
 
     /// Stores @p value in a replaceable namespace through @p rule, as one step on stores with
     /// atomicMerge (§7.4, §8.3).
@@ -249,7 +254,8 @@ private:
     CacheWrite l1Put(const Context& context,
                      const NamespaceSpec& spec,
                      hipdnn_data_sdk::utilities::cache::ConstBytes value,
-                     uint16_t flags);
+                     uint16_t flags,
+                     PutMode mode);
     void afterWrite(StoreState& state, uint64_t bytes);
 
     void count(const std::string& nameSpace, uint64_t CacheCounters::*field);

@@ -543,6 +543,30 @@ TEST_F(TestCachePlacement, GroupWritableExplicitRootIsUsed)
     EXPECT_EQ(modeOf(root), static_cast<mode_t>(0777));
 }
 
+TEST_F(TestCachePlacement, WorldWritableNonStickyTempDirectoryDisablesRelocation)
+{
+    const auto root = makeDir("shared");
+    const auto badTmp = makeDir("bad_tmp");
+    // World-writable without S_ISVTX allows another user to swap the relocated directory.
+    setMode(badTmp, 0777);
+    auto inputs = inputsFor(root);
+    inputs.tmpDir = badTmp.u8string();
+
+    const auto placement = resolvePlacement(inputs, sharedOnly(root));
+    EXPECT_FALSE(placement.l1Root.has_value());
+    EXPECT_FALSE(placement.relocated);
+    const auto candidate = badTmp / detail::relocatedDirectoryName();
+    EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::NOT_PRIVATE);
+    EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::NOT_PRIVATE);
+
+    // Adding the sticky bit (like /tmp 01777) makes the parent safe.
+    setMode(badTmp, 01777);
+    const auto stickyPlacement = resolvePlacement(inputs, sharedOnly(root));
+    ASSERT_TRUE(stickyPlacement.l1Root.has_value());
+    EXPECT_EQ(*stickyPlacement.l1Root, candidate);
+    EXPECT_EQ(createRelocatedDirectory(candidate), DirectoryState::DIRECTORY);
+}
+
 #endif
 
 #if defined(_WIN32)
@@ -635,10 +659,10 @@ private:
 
 } // namespace
 
-TEST_F(TestCachePlacement, RelocatedDirectoryNameIsFixed)
+TEST_F(TestCachePlacement, RelocatedDirectoryNameIncludesUserSid)
 {
-    // TEMP is per user on Windows, so the name needs no user part.
-    EXPECT_EQ(detail::relocatedDirectoryName(), std::filesystem::path("hipdnn"));
+    const auto name = detail::relocatedDirectoryName().u8string();
+    EXPECT_EQ(name.rfind("hipdnn-S-1-", 0), 0U) << name;
 }
 
 TEST_F(TestCachePlacement, JunctionsCountAsSymlinks)

@@ -26,6 +26,7 @@ using hipdnn_data_sdk::utilities::cache::CacheKeyBuilder;
 using hipdnn_data_sdk::utilities::cache::ConstBytes;
 using hipdnn_data_sdk::utilities::cache::frameCacheEntry;
 using hipdnn_data_sdk::utilities::cache::FrameCheck;
+using hipdnn_data_sdk::utilities::cache::isCorruptFrameCheck;
 using hipdnn_data_sdk::utilities::cache::readFramedCacheEntry;
 
 /// The L1 store for one configured root, and what the core tracks about it.
@@ -54,8 +55,9 @@ struct UnifiedCache::StoreState
     bool usageKnown = false;
     uint64_t bytes = 0;
     uint64_t entries = 0;
-    /// Writes since usage was last read from the store, and when it was read.
+    /// Writes and bytes since usage was last read from the store, and when it was read.
     uint64_t writesSinceScan = 0;
+    uint64_t bytesSinceScan = 0;
     std::chrono::steady_clock::time_point lastScan;
     /// Writes left before pruning is attempted again after a prune that failed or timed out.
     uint64_t pruneBackoff = 0;
@@ -556,6 +558,42 @@ void UnifiedCache::l0Erase(const std::string& l0Key)
 std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const NamespaceSpec& spec)
 {
     auto& state = *context.store;
+    if(state.placement.relocated && state.placement.l1Root)
+    {
+        bool needsCheck = false;
+        {
+            const std::lock_guard<std::mutex> lock(state.mutex);
+            if(state.unusable)
+            {
+                return std::nullopt;
+            }
+            needsCheck = !state.prepared;
+        }
+        if(needsCheck && _tuning.relocatedRootChecker)
+        {
+            const auto directory = _tuning.relocatedRootChecker(*state.placement.l1Root);
+            if(directory == DirectoryState::MISSING)
+            {
+                return std::nullopt;
+            }
+            if(directory != DirectoryState::DIRECTORY)
+            {
+                {
+                    const std::lock_guard<std::mutex> lock(state.mutex);
+                    state.unusable = true;
+                }
+                logOnce("relocated-read|" + state.identity + "|"
+                            + pathText(*state.placement.l1Root),
+                        "unified cache: cannot read relocated directory "
+                            + pathText(*state.placement.l1Root) + " (" + toString(directory) + ")",
+                        true);
+                return std::nullopt;
+            }
+            const std::lock_guard<std::mutex> lock(state.mutex);
+            state.prepared = true;
+        }
+    }
+
     const auto key = effectiveKey(context.saltedKey, context.key);
     const auto address = addressFor(spec, key);
 
@@ -577,6 +615,16 @@ std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const Nam
     const auto entry = readFramedCacheEntry(framed, spec.name, spec.schemaVersion, key);
     if(entry.check != FrameCheck::OK)
     {
+        if(!isCorruptFrameCheck(entry.check))
+        {
+            // Intact entry from a newer format or flag version: keep it in place (§8.2).
+            logOnce("unsupported-entry|" + state.identity + "|" + frameCheckName(entry.check),
+                    "unified cache: an entry in " + state.store->describe() + " in " + spec.name
+                        + " uses " + frameCheckName(entry.check)
+                        + "; treating as a miss and keeping it",
+                    false);
+            return std::nullopt;
+        }
         count(spec.name, &CacheCounters::badEntries);
         logOnce("bad-entry|" + state.identity + "|" + frameCheckName(entry.check),
                 "unified cache: an entry in " + state.store->describe() + " in " + spec.name
@@ -589,7 +637,6 @@ std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const Nam
         }
         return std::nullopt;
     }
-
     state.store->touch(address);
     return CachedValue{copyBytes(entry.value), entry.flags};
 }
@@ -640,8 +687,10 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
 {
     const auto now = _tuning.clock();
     std::unique_lock<std::mutex> lock(state.mutex);
+    const uint64_t resyncBytes
+        = std::max<uint64_t>(state.maxBytes / CacheLimitDefaults::USAGE_RESYNC_DIVISOR, 1);
     if(state.usageKnown
-       && (state.writesSinceScan >= _tuning.usageResyncWrites
+       && (state.writesSinceScan >= _tuning.usageResyncWrites || state.bytesSinceScan >= resyncBytes
            || now - state.lastScan >= _tuning.usageResyncInterval))
     {
         // Other processes write the same root, and each advances only its own estimate; read
@@ -667,6 +716,7 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         }
         state.usageKnown = true;
         state.writesSinceScan = 0;
+        state.bytesSinceScan = 0;
         state.lastScan = now;
     }
     else
@@ -675,8 +725,14 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         state.bytes += bytes;
         state.entries += 1;
         ++state.writesSinceScan;
+        state.bytesSinceScan += bytes;
     }
 
+    if(state.placement.l1Kind == FilesystemKind::SHARED)
+    {
+        // Never prune a HIPDNN_CACHE_SHARED_L1 root at runtime: only explicit prune does (§8.8).
+        return;
+    }
     if(state.bytes <= state.maxBytes && state.entries <= state.maxEntries)
     {
         return;
@@ -686,7 +742,6 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         --state.pruneBackoff;
         return;
     }
-
     // Prune below the caps, so the writes that follow do not each trigger a prune. The pinned
     // reserve is a share of the configured caps, not of the lower target, and its bytes have a
     // ceiling (§8.7).
@@ -707,6 +762,7 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         state.bytes = result.remaining.pinnedBytes + result.remaining.rotatingBytes;
         state.entries = result.remaining.pinnedEntries + result.remaining.rotatingEntries;
         state.writesSinceScan = 0;
+        state.bytesSinceScan = 0;
         state.lastScan = now;
     }
     else
@@ -735,7 +791,8 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
 CacheWrite UnifiedCache::l1Put(const Context& context,
                                const NamespaceSpec& spec,
                                ConstBytes value,
-                               uint16_t flags)
+                               uint16_t flags,
+                               PutMode mode)
 {
     auto& state = *context.store;
     if(!prepareForWrite(context.store) || !writableNow(state))
@@ -759,10 +816,15 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
     }
     const auto address = addressFor(spec, key);
 
-    auto status = state.store->put(
-        address, *framed, spec.replaceable ? PutMode::REPLACE : PutMode::IF_ABSENT);
-    if(status == StoreStatus::UNSUPPORTED && !spec.replaceable)
+    auto status = state.store->put(address, *framed, mode);
+    if(status == StoreStatus::UNSUPPORTED && mode == PutMode::IF_ABSENT)
     {
+        if(spec.replaceable)
+        {
+            // A replaceable plugin record written with IF_ABSENT cannot fall back to replacing
+            // another writer's record (§8.8).
+            return CacheWrite::SKIPPED;
+        }
         // A store that cannot keep-if-absent (no hard links) gets a replacing write: every
         // write of a write-once key carries equivalent bytes (§8.8).
         status = state.store->put(address, *framed, PutMode::REPLACE);
@@ -818,7 +880,8 @@ std::optional<CachedValue> UnifiedCache::get(const NamespaceSpec& spec, ConstByt
 CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
                              ConstBytes key,
                              ConstBytes value,
-                             uint16_t extraFlags)
+                             uint16_t extraFlags,
+                             std::optional<PutMode> modeOverride)
 {
     try
     {
@@ -835,18 +898,42 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
             return CacheWrite::SKIPPED;
         }
 
+        const auto mode
+            = modeOverride.value_or(spec.replaceable ? PutMode::REPLACE : PutMode::IF_ABSENT);
         const auto flags = static_cast<uint16_t>(flagsFor(spec) | extraFlags);
-        l0Put(context.l0Key, CachedValue{copyBytes(value), flags});
+        if(mode == PutMode::IF_ABSENT && l0Get(context.l0Key).has_value())
+        {
+            return CacheWrite::KEPT_EXISTING;
+        }
+
         trace(context.config, "write", spec, context);
         if(!l1Usable(context, spec))
         {
+            l0Put(context.l0Key, CachedValue{copyBytes(value), flags});
             return CacheWrite::MEMORY_ONLY;
         }
-        const auto written = l1Put(context, spec, value, flags);
-        if(written == CacheWrite::STORED || written == CacheWrite::KEPT_EXISTING)
+        const auto written = l1Put(context, spec, value, flags, mode);
+        if(written == CacheWrite::STORED)
         {
-            // L1 holds the entry, so L0 hits keep it recent there (§8.7).
-            l0MarkInL1(context.l0Key);
+            l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, true);
+        }
+        else if(written == CacheWrite::KEPT_EXISTING)
+        {
+            if(spec.replaceable)
+            {
+                if(auto existing = l1Get(context, spec))
+                {
+                    l0Put(context.l0Key, *existing, true);
+                }
+            }
+            else
+            {
+                l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, true);
+            }
+        }
+        else if(written == CacheWrite::MEMORY_ONLY || written == CacheWrite::FAILED)
+        {
+            l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
         }
         return written;
     }
@@ -917,6 +1004,7 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         bool framingFailed = false;
         bool oversized = false;
         uint64_t framedBytes = 0;
+        bool keepUnreadableExisting = false;
         const MergeResolver resolver = [&](const std::optional<std::vector<uint8_t>>& existingFrame)
             -> std::optional<std::vector<uint8_t>> {
             std::optional<ConstBytes> existingValue;
@@ -927,6 +1015,12 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
                 if(existingEntry.check == FrameCheck::OK)
                 {
                     existingValue = existingEntry.value;
+                }
+                else if(!isCorruptFrameCheck(existingEntry.check))
+                {
+                    keepUnreadableExisting = true;
+                    replaced = false;
+                    return std::nullopt;
                 }
             }
             auto merged = rule(existingValue, value);
@@ -997,6 +1091,10 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
         if(finalValue)
         {
             l0Put(context.l0Key, CachedValue{finalValue, flags}, true);
+        }
+        else if(keepUnreadableExisting)
+        {
+            l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
         }
         if(oversized)
         {

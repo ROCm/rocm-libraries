@@ -66,6 +66,7 @@ public:
     }
     StoreStatus get(const CacheAddress& address, std::vector<uint8_t>& out) override
     {
+        ++gets;
         return _faults.failEverything || _faults.failGets ? StoreStatus::FAILED
                                                           : _inner->get(address, out);
     }
@@ -125,6 +126,7 @@ public:
         return _lastPruneTarget;
     }
 
+    std::atomic<int> gets{0};
     std::atomic<int> puts{0};
     std::atomic<int> prunes{0};
     std::atomic<int> touches{0};
@@ -142,6 +144,7 @@ struct Harness
     CacheConfig config;
     Placement placement;
     DirectoryState rootState = DirectoryState::DIRECTORY;
+    DirectoryState relocatedReadState = DirectoryState::DIRECTORY;
     StoreFaults faults;
     std::shared_ptr<ICacheStore> l1 = std::make_shared<MemoryCacheStore>();
     SharedStore* lastStore = nullptr;
@@ -158,6 +161,8 @@ struct Harness
         placement.l1Root = config.root;
         placement.summary = "test placement";
         tuning.clock = [this] { return now; };
+        tuning.relocatedRootChecker
+            = [this](const std::filesystem::path&) { return relocatedReadState; };
     }
 
     std::unique_ptr<UnifiedCache> makeCache()
@@ -1066,6 +1071,126 @@ TEST(TestUnifiedCache, ARelocatedRootThatIsNotPrivateIsNotWritten)
     EXPECT_EQ(configured.makeCache()->put(codeSpec(), KEY, bytesOf("code")), CacheWrite::STORED);
     ASSERT_EQ(configured.preparedRelocated.size(), 1U);
     EXPECT_FALSE(configured.preparedRelocated.front()) << "prepared as a relocated root";
+}
+
+TEST(TestUnifiedCache, AnUnpreparedRelocatedRootThatTurnsNonPrivateIsNotRead)
+{
+    Harness writer;
+    ASSERT_EQ(writer.makeCache()->put(codeSpec(), KEY, bytesOf("planted")), CacheWrite::STORED);
+
+    Harness victim;
+    victim.l1 = writer.l1;
+    victim.placement.relocated = true;
+    victim.relocatedReadState = DirectoryState::NOT_PRIVATE;
+    auto cache = victim.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(victim.lastStore->gets.load(), 0);
+    // Once latched unusable, later writes stay in memory without preparing the tainted root.
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("local")), CacheWrite::MEMORY_ONLY);
+    EXPECT_TRUE(victim.preparedRelocated.empty());
+}
+
+TEST(TestUnifiedCache, AnUnknownFlagOrNewerFormatEntryIsAMissAndIsKeptInPlace)
+{
+    Harness harness;
+    ASSERT_EQ(harness.makeCache()->put(recordSpec(), KEY, bytesOf("newer build")),
+              CacheWrite::STORED);
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(harness.l1->enumerate("selection", digests), StoreStatus::OK);
+    ASSERT_EQ(digests.size(), 1U);
+    const CacheAddress address{"selection", digests.front(), true};
+
+    std::vector<uint8_t> framed;
+    ASSERT_EQ(harness.l1->get(address, framed), StoreStatus::OK);
+    constexpr size_t FLAGS_OFFSET = 6;
+    framed[FLAGS_OFFSET] = static_cast<uint8_t>(framed[FLAGS_OFFSET] | (1U << 3U));
+    constexpr size_t CHECKSUM_BYTES = std::tuple_size_v<Sha256Digest>;
+    const auto checksum
+        = hipdnn_data_sdk::utilities::sha256(framed.data(), framed.size() - CHECKSUM_BYTES);
+    std::copy(checksum.begin(), checksum.end(), framed.end() - CHECKSUM_BYTES);
+    ASSERT_EQ(harness.l1->put(address, framed, PutMode::REPLACE), StoreStatus::OK);
+
+    auto older = harness.makeCache();
+    EXPECT_FALSE(older->get(recordSpec(), KEY).has_value());
+    EXPECT_EQ(older->counters("selection").badEntries, 0U);
+    std::vector<uint8_t> afterGet;
+    ASSERT_EQ(harness.l1->get(address, afterGet), StoreStatus::OK) << "deleted newer build's entry";
+    EXPECT_EQ(afterGet, framed);
+
+    const RecordMergeRule alwaysReplace
+        = [](const std::optional<ConstBytes>&,
+             ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+    };
+    EXPECT_EQ(older->merge(recordSpec(), KEY, bytesOf("older model"), alwaysReplace),
+              CacheWrite::KEPT_EXISTING);
+    std::vector<uint8_t> afterMerge;
+    ASSERT_EQ(harness.l1->get(address, afterMerge), StoreStatus::OK);
+    EXPECT_EQ(afterMerge, framed) << "merge clobbered newer build's entry";
+    EXPECT_EQ(textOf(older->get(recordSpec(), KEY)), "older model");
+}
+
+TEST(TestUnifiedCache, PutIfAbsentOnReplaceableNamespacePreservesReplaceableFlagAndWinner)
+{
+    Harness harness;
+    auto first = harness.makeCache();
+    auto second = harness.makeCache();
+    EXPECT_EQ(first->put(recordSpec(), KEY, bytesOf("winner"), 0, PutMode::IF_ABSENT),
+              CacheWrite::STORED);
+    EXPECT_EQ(second->put(recordSpec(), KEY, bytesOf("loser"), 0, PutMode::IF_ABSENT),
+              CacheWrite::KEPT_EXISTING);
+    EXPECT_EQ(textOf(second->get(recordSpec(), KEY)), "winner");
+
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(harness.l1->enumerate("selection", digests), StoreStatus::OK);
+    std::vector<uint8_t> framed;
+    ASSERT_EQ(harness.l1->get({"selection", digests.front(), true}, framed), StoreStatus::OK);
+    const auto entry
+        = hipdnn_data_sdk::utilities::cache::readFramedCacheEntry(framed, "selection", 1, KEY);
+    ASSERT_EQ(entry.check, hipdnn_data_sdk::utilities::cache::FrameCheck::OK);
+    EXPECT_NE(entry.flags & hipdnn_data_sdk::utilities::cache::CACHE_ENTRY_REPLACEABLE, 0U);
+}
+
+TEST(TestUnifiedCache, SharedL1IsNotPrunedAtRuntime)
+{
+    Harness harness;
+    harness.placement.l1Kind = FilesystemKind::SHARED;
+    harness.config.maxEntries = 2;
+    auto cache = harness.makeCache();
+    for(int i = 0; i < 5; ++i)
+    {
+        ASSERT_EQ(cache->put(codeSpec(), bytesOf("k" + std::to_string(i)), bytesOf("code")),
+                  CacheWrite::STORED);
+    }
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.rotatingEntries, 5U);
+}
+
+TEST(TestUnifiedCache, LargeWritesTriggerUsageResyncBeforeWriteCountThreshold)
+{
+    Harness harness;
+    harness.config.maxBytes = 800;
+    harness.tuning.usageResyncWrites = 1000;
+    auto first = harness.makeCache();
+    auto second = harness.makeCache();
+    const std::string payload(120, 'x');
+
+    ASSERT_EQ(first->put(codeSpec(), bytesOf("f0"), bytesOf(payload)), CacheWrite::STORED);
+    for(int i = 0; i < 4; ++i)
+    {
+        ASSERT_EQ(second->put(codeSpec(), bytesOf("s" + std::to_string(i)), bytesOf(payload)),
+                  CacheWrite::STORED);
+    }
+    // first's own writes stay below 800 B, yet crossing maxBytes/8 resyncs against second's writes.
+    for(int i = 1; i <= 3; ++i)
+    {
+        ASSERT_EQ(first->put(codeSpec(), bytesOf("f" + std::to_string(i)), bytesOf(payload)),
+                  CacheWrite::STORED);
+    }
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingBytes, 800U);
 }
 
 } // namespace
