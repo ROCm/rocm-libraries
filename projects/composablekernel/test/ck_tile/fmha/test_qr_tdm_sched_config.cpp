@@ -492,6 +492,7 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
         using M128Prob =
             typename test::Model<128, true, true, false, bf16_t, 128, 128, 128>::Problem;
         using M128Kernel = FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<M128Prob>, EpilogueBf16>;
+        static_assert(sizeof(void*) != 8u || alignof(typename M128Kernel::Kargs) == 8u);
         alignas(16) char dummy_buf[64]{};
         int32_t starts[2] = {0, 2048};
         fmha_fwd_args args{};
@@ -508,9 +509,10 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
         args.window_size_right                                                                = 0;
 
         auto [m64_kargs, _0] = fmha_fwd_create_kargs_and_grids<M64Kernel>(args);
-        m64_kargs.stride_o   = 34078720; // 63 * 34078720 * 2 + 256 = 4,293,918,976 <= 2^32
+        m64_kargs.stride_o   = 34087040; // 63 * 34087040 * 2 + 256 = 4,294,967,296 == 2^32
         EXPECT_TRUE(M64Kernel::IsSupportedArgument(m64_kargs));
-        m64_kargs.stride_o = 34087048; // 63 * 34087048 * 2 + 256 = 4,294,968,304 > 2^32
+        m64_kargs.stride_o =
+            34087048; // 63 * 34087048 * 2 + 256 = 4,294,968,304 > 2^32 (16B-aligned)
         EXPECT_FALSE(M64Kernel::IsSupportedArgument(m64_kargs));
         m64_kargs.stride_o       = 8192;
         m64_kargs.double_q_tiles = true; // M64 cannot enable persistent double_q_tiles
@@ -524,6 +526,23 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
         EXPECT_TRUE(m128_kargs.enable_256cu_wgp_l2);
         EXPECT_EQ(m128_kargs.group_num_xcds, 8u);
         EXPECT_TRUE(m128_kargs.double_q_tiles);
+        // Pin the +8 B group-mode Kargs tail quantum after 8-byte-aligned cu_seqlen_k_ptr.
+        if constexpr(sizeof(void*) == 8u)
+        {
+            const auto* base_bytes = reinterpret_cast<const char*>(&m128_kargs);
+            EXPECT_EQ(reinterpret_cast<const char*>(&m128_kargs.double_q_tiles) -
+                          reinterpret_cast<const char*>(&m128_kargs.cu_seqlen_k_ptr),
+                      static_cast<std::ptrdiff_t>(sizeof(m128_kargs.cu_seqlen_k_ptr)));
+            EXPECT_EQ(reinterpret_cast<const char*>(&m128_kargs.enable_256cu_wgp_l2) -
+                          reinterpret_cast<const char*>(&m128_kargs.double_q_tiles),
+                      1);
+            EXPECT_EQ(reinterpret_cast<const char*>(&m128_kargs.group_num_xcds) -
+                          reinterpret_cast<const char*>(&m128_kargs.enable_256cu_wgp_l2),
+                      1);
+            EXPECT_EQ((base_bytes + sizeof(m128_kargs)) -
+                          reinterpret_cast<const char*>(&m128_kargs.double_q_tiles),
+                      static_cast<std::ptrdiff_t>(alignof(decltype(m128_kargs))));
+        }
         EXPECT_EQ(m128_grids.y, 8u);
         EXPECT_TRUE(M128Kernel::IsSupportedArgument(m128_kargs));
         EXPECT_TRUE(M128Kernel::IsSupportedArgument(m128_kargs, m128_grids));
