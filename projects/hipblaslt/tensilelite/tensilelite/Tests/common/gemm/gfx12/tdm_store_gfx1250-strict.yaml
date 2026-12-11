@@ -75,6 +75,7 @@ BenchmarkProblems:
         - StoreVectorWidth: [-1]
         - GlobalSplitU: [1]
         - TDMStoreInst: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -530,6 +531,7 @@ BenchmarkProblems:
         - StreamKForceDPOnly: [1]
         - ReuseAcrossPersistent: [1]
         - TDMStoreInst: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
@@ -579,6 +581,7 @@ BenchmarkProblems:
             - StreamK: [0]
               GlobalSplitU: [1]
         - TDMStoreInst: [true]
+        - UseLoopModel: [False, True]
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
