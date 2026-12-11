@@ -1457,9 +1457,7 @@ class Runtime:
             def enqueue_timed(_keep=keep + (events,)) -> None:
                 if checked:
                     _GPU_CHECKS.note(fn, stream_id)
-                _check(
-                    _hipExtModuleLaunchKernel(*ext_args), "hipExtModuleLaunchKernel"
-                )
+                _check(_hipExtModuleLaunchKernel(*ext_args), "hipExtModuleLaunchKernel")
 
             return enqueue_timed
 
