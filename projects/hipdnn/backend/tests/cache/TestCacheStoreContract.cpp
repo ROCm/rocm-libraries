@@ -8,6 +8,7 @@
 #include "cache/MemoryCacheStore.hpp"
 
 #include <gtest/gtest.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
 #include <atomic>
 #include <filesystem>
@@ -54,6 +55,7 @@ enum class StoreKind
     MEMORY,
     FILE,
     PLUGIN,
+    POSTGRES,
 };
 
 class TestCacheStoreContract : public ::testing::TestWithParam<StoreKind>
@@ -79,6 +81,24 @@ protected:
             ASSERT_NE(_store, nullptr);
             return;
         }
+        if(GetParam() == StoreKind::POSTGRES)
+        {
+            const auto url = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_POSTGRES_URL");
+            if(url.empty())
+            {
+                GTEST_SKIP() << "HIPDNN_TEST_POSTGRES_URL is not set";
+            }
+            if(!CacheStorePluginManager::defaultInstance().hasSchemeForUrl(url))
+            {
+                GTEST_SKIP() << "libhipdnn_cache_postgres plugin is not built";
+            }
+            const char sep = url.find('?') == std::string::npos ? '?' : '&';
+            const auto testUrl = url + sep + "hipdnn_table=hipdnn_contract_" + unique
+                                 + "&hipdnn_drop_on_destroy=1";
+            _store = CacheStorePluginManager::defaultInstance().open(testUrl, true);
+            ASSERT_NE(_store, nullptr);
+            return;
+        }
         _root = std::filesystem::temp_directory_path() / ("hipdnn_store_contract_" + unique);
         std::filesystem::create_directories(_root);
         FileStoreOptions options;
@@ -100,20 +120,24 @@ protected:
     std::unique_ptr<ICacheStore> _store;
 };
 
-INSTANTIATE_TEST_SUITE_P(Stores,
-                         TestCacheStoreContract,
-                         ::testing::Values(StoreKind::MEMORY, StoreKind::FILE, StoreKind::PLUGIN),
-                         [](const ::testing::TestParamInfo<StoreKind>& info) {
-                             if(info.param == StoreKind::MEMORY)
-                             {
-                                 return std::string("Memory");
-                             }
-                             if(info.param == StoreKind::PLUGIN)
-                             {
-                                 return std::string("Plugin");
-                             }
-                             return std::string("File");
-                         });
+INSTANTIATE_TEST_SUITE_P(
+    Stores,
+    TestCacheStoreContract,
+    ::testing::Values(StoreKind::MEMORY, StoreKind::FILE, StoreKind::PLUGIN, StoreKind::POSTGRES),
+    [](const ::testing::TestParamInfo<StoreKind>& info) {
+        switch(info.param)
+        {
+        case StoreKind::MEMORY:
+            return std::string("Memory");
+        case StoreKind::PLUGIN:
+            return std::string("Plugin");
+        case StoreKind::POSTGRES:
+            return std::string("Postgres");
+        case StoreKind::FILE:
+        default:
+            return std::string("File");
+        }
+    });
 
 TEST_P(TestCacheStoreContract, GetReturnsTheWholeValueOfTheLastPut)
 {

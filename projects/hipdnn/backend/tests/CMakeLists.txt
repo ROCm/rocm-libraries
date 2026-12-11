@@ -216,6 +216,18 @@ target_compile_definitions(
     HIPDNN_CACHE_STORE_HELPER_NAME="$<TARGET_FILE_NAME:hipdnn_cache_store_helper_test>"
 )
 
+# One process of the unified cache multi-node test, run by cache/multinode/run_multinode.sh on a
+# Slurm allocation; not run by ctest. Built with the backend tests so it keeps compiling.
+add_executable(hipdnn_cache_multinode_test cache/CacheMultiNodeDriver.cpp)
+target_link_libraries(hipdnn_cache_multinode_test Threads::Threads hipdnn_backend_private)
+target_compile_definitions(hipdnn_cache_multinode_test PRIVATE HIPDNN_BACKEND_COMPILATION)
+target_compile_options(hipdnn_cache_multinode_test PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+set_target_properties(
+    hipdnn_cache_multinode_test
+    PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR}"
+)
+add_dependencies(hipdnn_backend_tests hipdnn_cache_multinode_test)
+
 target_compile_definitions(
     hipdnn_backend_tests
     PRIVATE HIPDNN_BACKEND_COMPILATION TEST_PLUGIN1_NAME="${TEST_PLUGIN1_NAME}"
@@ -401,5 +413,9 @@ add_dependencies(hipdnn_backend_tests
     ${TEST_MISMATCHED_NAME_PLUGIN_NAME}
     ${HIPDNN_TEST_MALFORMED_VERSION_PLUGIN_TARGET}
 )
+if(HIPDNN_CACHE_ENABLE_POSTGRES)
+    add_dependencies(hipdnn_backend_tests hipdnn_cache_postgres)
+    add_dependencies(hipdnn_cache_multinode_test hipdnn_cache_postgres)
+endif()
 
 add_hipdnn_test(hipdnn_backend_tests ${CMAKE_CURRENT_BINARY_DIR} GTEST_CATEGORIES)

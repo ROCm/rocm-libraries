@@ -75,6 +75,25 @@ else()
     message(STATUS "hipDNN: kernel ingestor disabled")
 endif()
 
+# Optional PostgreSQL store plugin (`libhipdnn_cache_postgres`) for the unified cache
+# (RFC 0026 §8.3), loaded dynamically from `hipdnn_plugins/cache/` when a `postgresql://` or
+# `postgres://` URL is configured in HIPDNN_CACHE_STORE_URL, HIPDNN_CACHE_L2 or cache-l2.conf.
+# Off by default: it adds a libpq dependency to the plugin.
+option(HIPDNN_CACHE_ENABLE_POSTGRES "Build the PostgreSQL cache-store plugin" OFF)
+if(HIPDNN_CACHE_ENABLE_POSTGRES AND WIN32)
+    # PostgresCachePlugin waits on the libpq socket with poll(), which Windows does not have.
+    message(FATAL_ERROR "HIPDNN_CACHE_ENABLE_POSTGRES is supported on Linux only")
+endif()
+if(HIPDNN_CACHE_ENABLE_POSTGRES)
+    find_path(HIPDNN_LIBPQ_INCLUDE_DIR libpq-fe.h PATH_SUFFIXES postgresql)
+    find_library(HIPDNN_LIBPQ_LIBRARY NAMES pq libpq.so.5)
+    if(NOT HIPDNN_LIBPQ_INCLUDE_DIR OR NOT HIPDNN_LIBPQ_LIBRARY)
+        message(FATAL_ERROR "HIPDNN_CACHE_ENABLE_POSTGRES needs libpq: set HIPDNN_LIBPQ_INCLUDE_DIR"
+                            " and HIPDNN_LIBPQ_LIBRARY")
+    endif()
+    message(STATUS "hipDNN: PostgreSQL cache-store plugin enabled (${HIPDNN_LIBPQ_LIBRARY})")
+endif()
+
 # uhd_gen's tests (tools/CMakeLists.txt) and TestUhdGenArtifact skip when the trainer's Python
 # dependencies or hipdnn_uhd_features are missing, so a local build without them still passes.
 # Set in CI so a missing prerequisite fails configure or the test instead of passing silently.
@@ -346,6 +365,9 @@ endif()
 
 add_subdirectory(test_sdk)
 add_subdirectory(plugin_sdk)
+if(HIPDNN_CACHE_ENABLE_POSTGRES)
+    add_subdirectory(plugins/cache_postgres)
+endif()
 
 add_subdirectory(tests)
 add_subdirectory(tools)

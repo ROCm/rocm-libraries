@@ -1791,7 +1791,47 @@ TEST(TestUnifiedCache, AnUnsupportedOrUnreachableL2SourceIsAMiss)
     const auto info = cache->info();
     ASSERT_EQ(info.l2Sources.size(), 2U);
     EXPECT_FALSE(info.l2Sources[0].opened);
-    EXPECT_FALSE(info.l2Sources[1].opened);
+    EXPECT_EQ(
+        info.l2Sources[1].opened,
+        CacheStorePluginManager::defaultInstance().hasSchemeForUrl("postgresql://127.0.0.1/"));
+}
+
+TEST(TestUnifiedCache, APostgresL2SourceFeedsAFileL1)
+{
+    const auto url = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_POSTGRES_URL");
+    if(url.empty())
+    {
+        GTEST_SKIP() << "HIPDNN_TEST_POSTGRES_URL is not set";
+    }
+    if(!CacheStorePluginManager::defaultInstance().hasSchemeForUrl(url))
+    {
+        GTEST_SKIP() << "libhipdnn_cache_postgres plugin is not built";
+    }
+    std::random_device device;
+    const auto key = bytesOf("postgres l2 " + std::to_string(device()) + std::to_string(device()));
+    const char sep = url.find('?') == std::string::npos ? '?' : '&';
+    const std::shared_ptr<ICacheStore> database = CacheStorePluginManager::defaultInstance().open(
+        url + sep + "hipdnn_timeout_ms=5000", true);
+    ASSERT_NE(database, nullptr);
+    seed(database, codeSpec(), key, "from the database");
+
+    // The pairing users want: node-local files in front of a shared database (§8.5).
+    const ScopedDirectory directory;
+    Harness harness;
+    FileStoreOptions fileOptions;
+    fileOptions.root = directory.path;
+    harness.l1 = std::make_shared<FileCacheStore>(fileOptions);
+    harness.realSources = openSharedSource;
+    harness.config.l2Sources = {url};
+
+    auto cache = harness.makeCache();
+    EXPECT_EQ(textOf(cache->get(codeSpec(), key)), "from the database");
+    EXPECT_EQ(cache->counters("plugins/test/code").hitsL2, 1U);
+    auto next = harness.makeCache();
+    EXPECT_EQ(textOf(next->get(codeSpec(), key)), "from the database");
+    EXPECT_EQ(next->counters("plugins/test/code").hitsL1, 1U);
+
+    database->remove(addressOf(codeSpec(), key));
 }
 
 // Runtime writer (RFC 0026 §8.6).
@@ -2054,6 +2094,43 @@ TEST(TestUnifiedCache, TheWriterPublishesToAFileSourceThatOtherNodesRead)
     auto reader = readerNode.makeCache();
     EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
     EXPECT_EQ(reader->counters("plugins/test/code").hitsL2, 1U);
+}
+
+TEST(TestUnifiedCache, EveryProcessMayWriteAPostgresL2)
+{
+    const auto url = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_POSTGRES_URL");
+    if(url.empty())
+    {
+        GTEST_SKIP() << "HIPDNN_TEST_POSTGRES_URL is not set";
+    }
+    if(!CacheStorePluginManager::defaultInstance().hasSchemeForUrl(url))
+    {
+        GTEST_SKIP() << "libhipdnn_cache_postgres plugin is not built";
+    }
+    std::random_device device;
+    const auto key
+        = bytesOf("postgres writer " + std::to_string(device()) + std::to_string(device()));
+
+    // The networked store is shared_write_safe and atomic_merge, so "all" is allowed (§8.6).
+    Harness rank;
+    rank.realSources = openSharedSource;
+    rank.config.l2Sources = {url};
+    rank.config.l2Writer = L2WriterMode::ALL;
+    auto writer = rank.makeCache();
+    EXPECT_EQ(writer->put(codeSpec(), key, bytesOf("from a rank")), CacheWrite::STORED);
+    EXPECT_EQ(writer->counters("plugins/test/code").writesL2, 1U);
+    EXPECT_TRUE(writer->info().l2WriterRefusal.empty());
+
+    Harness otherNode;
+    otherNode.realSources = openSharedSource;
+    otherNode.config.l2Sources = {url};
+    EXPECT_EQ(textOf(otherNode.makeCache()->get(codeSpec(), key)), "from a rank");
+
+    if(auto cleanup = CacheStorePluginManager::defaultInstance().open(url, true))
+    {
+        const auto spec = codeSpec();
+        cleanup->remove(addressOf(spec, key));
+    }
 }
 
 // Maintenance calls: publish, merge, pre-warm, export, import, prune (RFC 0026 §8.6, §11.2).
