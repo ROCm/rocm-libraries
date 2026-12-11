@@ -25,7 +25,7 @@ GlobalParameters:
   Architecture: gfx1250
   # KeepBuildTmp: True
   PrintLevel: 2
-  SkipSlowSolutionRatio: 0.0
+  SkipSlowSolutionRatio: 0.5   # skip timed runs when warm-up is > 2x the fastest warm-up so far for this size
   RotatingBufferSize: 384
   CSVExportWinner: True
 
@@ -53,6 +53,7 @@ BenchmarkProblems:
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
+        - DepthU: [32, 64]
       ForkParameters: &fork9
         - UseSgprForGRO: [0]
         - ForceDisableShadowInit: [True]
@@ -92,27 +93,30 @@ BenchmarkProblems:
           - [16, 16, 32, 1,  1,  8, 8,  4, 1]
 
         # TPSN -> GSUMB
-        # TPSDP -> DP+(RAP0 / RAP1)
+        # TPSDP -> Persistent
         - Groups:
           -
             - PrefetchAcrossPersistent: [0]
               TileProcessingStrategy: [None]
+              TDMStoreInst: [True, False]
+
+            - PrefetchAcrossPersistent: [0]
+              TileProcessingStrategy: [DataParallel]
+              TDMStoreInst: [True]
 
             - PrefetchAcrossPersistent: [1]
               TileProcessingStrategy: [DataParallel]
+              TDMStoreInst: [False]
 
         - WorkAssignment: [StaticGrid]
         - GlobalSplitU: [-1]
         - GlobalSplitUAlgorithm: [MultipleBuffer]
 
         # Generaal...
-        - DepthU: [32, 64, 128]
         - TDMInst: [3]
         - TDMPlusLdsBuf: [-1]
-        - HalfPLR: [0]
         - TDMIterateMode: [-1]
         - TDMSplit: [False]
-        - PrefetchGL2: [0, 1]
         - LDSSegmentInterleave: [-1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -143,27 +147,53 @@ BenchmarkProblems:
         - StoreVectorWidth: [-1]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [False]
-        - CompactLoopStore: [False]
         - PreloadKernArgs: [True]
         - AssertSummationElementMultiple: [1]
+        # More DepthU, HalfPLR and PGL2 for Tail-Folding
+        - HalfPLR: [0, 1, 2]
+        - PrefetchGL2: [0, 1, 2]
+        - PrefetchGL2SAddr: [False, True]
+        #
+        - CompactLoopStore: [True]
+        # - TDMStoreInst: [True, False] # Put to Group
+        #
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [1033680, 96, 1, 64]
-          - Exact: [1019408, 32, 1, 128]
-          - Exact: [755776, 48, 1, 48]
-          - Exact: [636224, 48, 1, 64]
-          - Exact: [467568, 112, 1, 64]
-          - Exact: [286128, 64, 1, 112]
-          - Exact: [259280, 16, 1, 32]
-          - Exact: [142816, 80, 1, 64]
-          - Exact: [125488, 128, 1, 48]
-          - Exact: [98000, 96, 1, 64]
+          - Exact: [1033680, 96, 1, 64, 1033680, 1033680, 128, 128]
+          - Exact: [755776, 48, 1, 48, 755776, 755776, 128, 128]
+          - Exact: [636224, 48, 1, 64, 636224, 636224, 128, 128]
+          - Exact: [467568, 112, 1, 64, 467568, 467568, 128, 128]
+          - Exact: [286128, 64, 1, 112, 286128, 286128, 128, 128]
+          - Exact: [259280, 16, 1, 32, 259280, 259280, 128, 128]
+          - Exact: [142816, 80, 1, 64, 142816, 142816, 128, 128]
+          - Exact: [125488, 128, 1, 48, 125488, 125488, 128, 128]
+          - Exact: [98000, 96, 1, 64, 98000, 98000, 128, 128]
         - ActivationArgs:
           - [Enum: none]
         - BiasTypeArgs: [s]
+        - UseNullBias: [True]
+        - UseNullScaleAlphaVec: [True]
+
+    - # BenchmarkProblemSizeGroup
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+        - DepthU: [32, 64, 128]
+      ForkParameters: *fork9
+      BenchmarkForkParameters:
+      JoinParameters:
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1019408, 32, 1, 128, 1019408, 1019408, 128, 128]
+        - ActivationArgs:
+          - [Enum: none]
+        - BiasTypeArgs: [s]
+        - UseNullBias: [True]
+        - UseNullScaleAlphaVec: [True]
 
     # - # BenchmarkProblemSizeGroup
     #   InitialSolutionParameters:
