@@ -8,6 +8,7 @@
 #include <cmath>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <limits>
 #include <optional>
@@ -59,6 +60,8 @@ struct SdpaFwdOptions
     /// seqLenQ output O = 0 and LSE = -inf; keys past seqLenKv are masked and never read.
     const hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenQ = nullptr;
     const hipdnn_data_sdk::utilities::TensorBase<int32_t>* seqLenKv = nullptr;
+    bool seqLenQIsCumulative = false;
+    bool seqLenKvIsCumulative = false;
     /// Attention sink, FP32 [1, H, 1, 1]: one unscaled logit per query head in the softmax max and
     /// denominator, with no value row. The LSE includes it (SEM-022).
     const hipdnn_data_sdk::utilities::TensorBase<float>* sinkToken = nullptr;
@@ -116,10 +119,14 @@ struct SdpaFwdOptions
         return *this;
     }
     SdpaFwdOptions& setSeqLens(const hipdnn_data_sdk::utilities::TensorBase<int32_t>* q,
-                               const hipdnn_data_sdk::utilities::TensorBase<int32_t>* kv)
+                               const hipdnn_data_sdk::utilities::TensorBase<int32_t>* kv,
+                               bool qCumulative = false,
+                               bool kvCumulative = false)
     {
         seqLenQ = q;
         seqLenKv = kv;
+        seqLenQIsCumulative = qCumulative;
+        seqLenKvIsCumulative = kvCumulative;
         return *this;
     }
     SdpaFwdOptions& setSink(const hipdnn_data_sdk::utilities::TensorBase<float>* value)
@@ -510,10 +517,14 @@ public:
 
         // Validated on the calling thread so a bad input is a catchable exception rather than a
         // failure inside the parallel region.
-        const auto validQ
-            = resolveSeqLens(options.seqLenQ, options.seqLenKv, batch, seqQ, "seqLenQ");
-        const auto validKv
-            = resolveSeqLens(options.seqLenKv, options.seqLenQ, batch, seqKv, "seqLenKv");
+        const auto validQ = resolveSeqLens(
+            options.seqLenQ, options.seqLenKv, batch, seqQ, "seqLenQ", options.seqLenQIsCumulative);
+        const auto validKv = resolveSeqLens(options.seqLenKv,
+                                            options.seqLenQ,
+                                            batch,
+                                            seqKv,
+                                            "seqLenKv",
+                                            options.seqLenKvIsCumulative);
         validateDropoutMask(options.dropoutMask, batch, numHeads, seqQ, seqKv);
         validateSoftcap(options.softcap);
         validateSinkShape(options.sinkToken, "sinkToken", numHeads);
@@ -1509,7 +1520,8 @@ private:
                        const hipdnn_data_sdk::utilities::TensorBase<int32_t>* otherSeqLen,
                        int64_t batch,
                        int64_t maxLen,
-                       const char* name)
+                       const char* name,
+                       bool isCumulative = false)
     {
         if((seqLen == nullptr) != (otherSeqLen == nullptr))
         {
@@ -1520,6 +1532,15 @@ private:
         if(seqLen == nullptr)
         {
             return lens;
+        }
+        if(isCumulative)
+        {
+            if(!isCumulativeSeqLenTensor(*seqLen, batch))
+            {
+                throw std::invalid_argument(std::string("CpuFpReferenceSdpa: ") + name
+                                            + " must be [B + 1, 1, 1, 1] with stride 1");
+            }
+            return cumulativeTensorToSeqLens<int64_t>(*seqLen, batch, maxLen);
         }
         if(static_cast<int64_t>(seqLen->elementCount()) != batch || seqLen->dims().empty()
            || seqLen->dims()[0] != batch)
