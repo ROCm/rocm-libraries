@@ -13,6 +13,18 @@
       'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT128x256Kk9FGUJO2jUXpzG531aLe8blKmznKzSF2Tko5gwkMS0=',
       'err': 0,
     }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x2563V2PoUxuU8E0HSEuv_Kb3YvdXxphQ5pOAhOb-JOMSYM=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x2565DDH7syyUV9uSydaynoGrAn6OEWMOkiHhPSzDS0Z4-0=',
+      'err': 0,
+    }),
+    dict({
+      'basename': 'Cijk_Alik_Bljk_BBS_BH_A2AGemm_UserArgs_MT256x256Mz1wquTKyTPDcpPtGUVg7-5ob7eXURhvkkQH6a1hLYw=',
+      'err': 0,
+    }),
   ])
 # ---
 # name: test_a2a_gemm_gfx950_golden[1]
