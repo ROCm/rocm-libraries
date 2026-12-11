@@ -358,7 +358,6 @@ def lower_kernel_via_backend(
     *,
     llvm_flavor: Optional[str] = None,
     arch: Optional[str] = None,
-    backend: Optional[str] = None,
     python_lower: Callable[..., str],
     backend: Optional[str] = None,
 ) -> str:

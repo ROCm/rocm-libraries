@@ -2421,9 +2421,6 @@ def is_valid_scan_spec(
     if spec.min_occupancy <= 0:
         return False, f"min_occupancy ({spec.min_occupancy}) must be positive"
 
-    if spec.min_occupancy <= 0:
-        return False, f"min_occupancy ({spec.min_occupancy}) must be positive"
-
     lds = spec.lds_bytes()
     budget = LDS_LIMIT // spec.min_occupancy
     if lds > budget:
