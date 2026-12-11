@@ -6270,9 +6270,14 @@ class KernelWriterAssembly(KernelWriter):
 
         # This is guaranteed to fit in 32-bit since the WG*MT is a number of elements in some unsigned direction:
         if isC0C1:
-          # A macro tile sits inside one 256-row block or covers whole ones, so
-          # floor(WG*MT/256) is its first block.
-          mt = roundUp(kernel[tP["mt"]] / swizzleSize0)
+          # floor(WG*MT/256) is the tile's first block.  A tile that neither
+          # divides nor is a multiple of 256 rows may start up to 240 rows into
+          # a block, so its buffer limit covers every block it can touch.
+          mtRows = kernel[tP["mt"]]
+          if mtRows % swizzleSize0 == 0 or swizzleSize0 % mtRows == 0:
+            mt = roundUp(mtRows / swizzleSize0)
+          else:
+            mt = (swizzleSize0 - 16 + mtRows - 1) // swizzleSize0 + 1
           module.add(SMulI32(dst=sgpr(tileStart+0), src0=sgpr(tP["wg"]), src1=kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
           module.add(SLShiftRightB32(dst=sgpr(tileStart+0), src=sgpr(tileStart+0), shiftHex=log2(swizzleSize0),
                                      comment="first %u-row block of the tile"%swizzleSize0))

@@ -1795,14 +1795,9 @@ class Solution(collections.abc.Mapping):
                    "UseSubtileImpl=1 fp6 requires both operands 6-bit")
             return
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
-            # COL256_R128 tiles 256 rows at a time; a macro tile must sit inside
-            # one row block or cover whole ones.
-            mtFree = state["MacroTile0"] if tc == 'A' else state["MacroTile1"]
-            if mtFree % C0C1_BLOCK_ROWS != 0 and C0C1_BLOCK_ROWS % mtFree != 0:
-              reject(state, printRejectionReason,
-                     f"UseSubtileImpl=1 fp6 SwizzleTensor{tc} needs MacroTile dividing or a "
-                     f"multiple of {C0C1_BLOCK_ROWS}, got {mtFree}")
-              return
+            # COL256_R128 keeps each 16-row MFMA tile contiguous inside its
+            # 256-row block, so any macro tile reads it; the tensor itself must
+            # be whole blocks.
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
             state[key] = max(state[key], C0C1_BLOCK_ROWS)
           # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and
@@ -1824,8 +1819,8 @@ class Solution(collections.abc.Mapping):
       # One scale GR epoch covers the scale period: the fixed 256-K HostPreSwizzle
       # scale swizzle tile in the dual-period path, else the loop DepthU.
       scalePeriodKForLoad = 256 if dualPeriodMXFP8 else state["DepthU"]
-      # fp6 scales may take a whole number of loads per thread, each starting on
-      # a 32-row group.
+      # fp6 scales may take several loads per thread, each starting on a 32-row
+      # group; the last may be partial.
       fp6Scales = all(state["ProblemType"][f"DataType{t}"].is6bitFloat() for t in "AB")
       for t, mt in (("A", state["MacroTile0"]), ("B", state["MacroTile1"])):
         mxBlock = state["ProblemType"][f"MXBlock{t}"]
@@ -1837,10 +1832,10 @@ class Solution(collections.abc.Mapping):
         groupBytes = (scalePeriodKForLoad // mxBlock) * 32
         if not fp6Scales:
           reject(state, printRejectionReason, f"Unable to load MXS{t} scales using one load per wave")
-        elif numBytes % bytesLoaded or bytesLoaded % groupBytes:
+        elif bytesLoaded % groupBytes:
           reject(state, printRejectionReason,
-                 f"UseSubtileImpl=1 fp6 MXS{t} scales ({numBytes} B) are not a whole number of "
-                 f"{bytesLoaded} B loads of whole 32-row groups")
+                 f"UseSubtileImpl=1 fp6 MXS{t} scale loads ({bytesLoaded} B) are not whole "
+                 f"32-row groups ({groupBytes} B)")
 
       for tc in ("MXSA", "MXSB"):
         if state["ProblemType"]["MXBlock" + tc[-1]]:

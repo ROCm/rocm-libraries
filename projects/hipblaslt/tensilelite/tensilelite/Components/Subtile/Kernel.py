@@ -632,10 +632,12 @@ class TileInfo:
       dataType = kernel.get("ProblemType", {}).get("DataType%s" % _tc)
       if dataType is not None and dataType.is6bitFloat():
         # Each thread copies one 16 B chunk of the tile's scales per load; a
-        # 512-row side or two waves at DepthU 512 take two loads.
+        # 512-row side or two waves at DepthU 512 take two loads, and a side
+        # such as 320 rows a partial last one, whose spare chunks land past
+        # the image inside the scale region.
         imageBytes = int(self.lrSubtileSize * self.lrGlobalSubtileGrid[0] * self.lrGlobalSubtileGrid[1])
         threadBytes = self.numWaves * self.waveSize * gr_cfg.loadWidth
-        self.numGRTotal = self.numGRPerSubtile = max(1, imageBytes // threadBytes)
+        self.numGRTotal = self.numGRPerSubtile = max(1, -(-imageBytes // threadBytes))
       self.grBytesPerLoad      = gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
       self._mxBlock            = geometry.gr.scaleLayout.mxBlock
 
