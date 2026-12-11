@@ -25,22 +25,24 @@ void add_device_grouped_conv2d_bwd_weight_xdl_nhwgc_gkyxc_nhwgk_f16_pipev1_insta
     // 1. Default
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_f16_large_k_instances<
+        device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_large_k_instances<
             2,
             NHWGC,
             GKYXC,
             NHWGK,
+            F16,
             ConvBwdWeightDefault,
             BlockGemmPipelineScheduler::Intrawave,
             BlockGemmPipelineVersion::v1>{});
     // 2. Filter1x1Stride1Pad0
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_f16_large_k_instances<
+        device_grouped_conv_bwd_weight_v3_xdl_c_shuffle_large_k_instances<
             2,
             NHWGC,
             GKYXC,
             NHWGK,
+            F16,
             ConvBwdWeightFilter1x1Stride1Pad0,
             BlockGemmPipelineScheduler::Intrawave,
             BlockGemmPipelineVersion::v1>{});
