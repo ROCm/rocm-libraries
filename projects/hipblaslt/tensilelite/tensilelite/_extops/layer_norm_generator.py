@@ -37,7 +37,8 @@ import json
 import collections
 from contextlib import contextmanager
 from ..Common.Utilities import _global_ti
-from ..Common.Architectures import detectGlobalCurrentArch, gfxToIsa
+from ..Common.Architectures import codeObjectVersionFor, detectGlobalCurrentArch, gfxToIsa
+from ..Common.Constants import coVersionMap
 from ..Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
 from ..Common.DataType import DataType
 from ..Common.GlobalParameters import assignGlobalParameters, restoreDefaultGlobalParameters
@@ -62,8 +63,8 @@ def kernel_header(name: str, gfx_arch: str, vgpr: int, sgpr: int, lds: int, xnac
     header += f'.p2align 6\n'
     header += f'.amdhsa_kernel {name}\n'
     header += f'  .amdhsa_user_sgpr_kernarg_segment_ptr 1\n'
-    # Targets with no accvgprs reject .amdhsa_accum_offset, so each must be listed.
-    if gfx_arch not in ("gfx900", "gfx908", "gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250", "gfx1250-strict"):
+    # Targets with a unified VGPR/AccVGPR file require .amdhsa_accum_offset; all others reject it.
+    if _global_ti.getArchCaps()["ArchAccUnifiedRegs"]:
         header += f'  .amdhsa_accum_offset {vgpr} // accvgpr offset\n'
     header += f'  .amdhsa_next_free_vgpr {vgpr} // vgprs\n'
     header += f'  .amdhsa_next_free_sgpr {sgpr} // sgprs\n'
@@ -941,9 +942,10 @@ class KernelMeta:
             '.args': [arg.to_dict() for arg in self.args]
         }
 
-def meta_str(kernels: Tuple[KernelMeta]):
+def meta_str(kernels: Tuple[KernelMeta], codeObjectVersion: str):
     beg = '.amdgpu_metadata\n---'
-    content_str = yaml.dump({'amdhsa.version': [1, 1], 'amdhsa.kernels': [kernel.to_dict() for kernel in kernels]})
+    version = [1, 1] if codeObjectVersion == "4" else [1, 2]
+    content_str = yaml.dump({'amdhsa.version': version, 'amdhsa.kernels': [kernel.to_dict() for kernel in kernels]})
     end = '.end_amdgpu_metadata'
     return '\n'.join([beg, content_str, end, ''])
 
@@ -997,8 +999,12 @@ if __name__ == '__main__':
     func_name = layernorm.func_name
     meta = KernelMeta(func_name, layernorm.vgpr_pool.size(), layernorm.sgpr_pool.size(), 0, layernorm.lds_usage_byte, waveFrontSize, w, 8, args)
     meta.update_args_offsets()
-    k_str = '\n'.join([kernel_header(func_name, arch, layernorm.vgpr_pool.size(), layernorm.sgpr_pool.size(), layernorm.lds_usage_byte, xnack),
-                       meta_str((meta,)),
+    # The directive overrides the assembler flag, so the version and the
+    # amdhsa.version metadata both come from here.
+    codeObjectVersion = codeObjectVersionFor(coVersionMap["default"], arch)
+    k_str = '\n'.join([f'.amdhsa_code_object_version {codeObjectVersion}',
+                       kernel_header(func_name, arch, layernorm.vgpr_pool.size(), layernorm.sgpr_pool.size(), layernorm.lds_usage_byte, xnack),
+                       meta_str((meta,), codeObjectVersion),
                        withSgprHazardWaits(str(kernel_body), _global_ti.getArchCaps())])
 
     with open(output_path, 'w') as f:

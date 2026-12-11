@@ -2,17 +2,32 @@
 # SPDX-License-Identifier: MIT
 
 from ._hostnumerics import (
+    E8M0Underflow,
+    FloatingOverflow,
+    FloatingRounding,
+    FloatingSourcePrecision,
+    IntegerOverflow,
+    IntegerRounding,
     IndexRange,
     prime_index_range,
     Layout,
     Permutation,
+    MxTensor,
     ScalarCategory,
     ScalarType,
     ScalarTypeInfo,
     Shape,
+    ScalarConversionOptions,
+    Tensor,
     scalar_type_info,
 )
 from ._hostnumerics import __version__ as __version__
+from ._numpy import (
+    copy_from_numpy,
+    copy_from_numpy_converted,
+    decode_to_numpy,
+    default_decoded_dtype,
+)
 
 __all__ = [
     "__version__",
@@ -25,4 +40,17 @@ __all__ = [
     "IndexRange",
     "prime_index_range",
     "Layout",
+    "IntegerRounding",
+    "IntegerOverflow",
+    "FloatingRounding",
+    "FloatingSourcePrecision",
+    "FloatingOverflow",
+    "E8M0Underflow",
+    "ScalarConversionOptions",
+    "Tensor",
+    "MxTensor",
+    "default_decoded_dtype",
+    "copy_from_numpy",
+    "copy_from_numpy_converted",
+    "decode_to_numpy",
 ]

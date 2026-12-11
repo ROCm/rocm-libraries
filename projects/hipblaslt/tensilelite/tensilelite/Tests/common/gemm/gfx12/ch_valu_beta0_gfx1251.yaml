@@ -1,0 +1,56 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  Architecture: gfx1251
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  BoundsCheck: 0
+  ValidationMaxToPrint: 8
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 21
+  DataInitTypeBeta: 0
+  NumWarmups: 1
+  EnqueuesPerSync: 1
+
+BenchmarkProblems:
+  - # Packed result, with an edge store and a K tail.
+    - {OperationType: GEMM, DataType: CH, DataTypeA: CH, DataTypeB: CH, MacDataTypeA: CH, MacDataTypeB: CH, DestDataType: CH, ComputeDataType: C, HighPrecisionAccumulate: True, MXBlockA: 0, MXBlockB: 0, TransposeA: False, TransposeB: False, UseBeta: True, Batched: True}
+    - BenchmarkCommonParameters: [{KernelLanguage: ["Assembly"]}]
+      ForkParameters: &valu
+        - ThreadTile: [[2, 2]]
+        - WorkGroup: [[8, 4, 1]]
+        - DepthU: [8]
+        - StaggerU: [0]
+        - ScheduleIterAlg: [4]
+        - PrefetchLocalRead: [1]
+        - PrefetchGlobalRead: [1]
+        - GlobalSplitU: [1]
+        - GlobalReadVectorWidthA: [1]
+        - GlobalReadVectorWidthB: [1]
+        - VectorWidthA: [2]
+        - VectorWidthB: [2]
+        - LocalReadVectorWidth: [2]
+        - StoreVectorWidth: [2]
+        - 1LDSBuffer: [0]
+        - WavefrontSize: [32]
+        - AssertSummationElementMultiple: [1]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [32, 32, 1, 8]
+          - Exact: [13, 17, 1, 7]
+          - Exact: [13, 17, 2, 7]
+
+  - # Complex-f32 result with conjugated A and B.
+    - {OperationType: GEMM, DataType: CH, DataTypeA: CH, DataTypeB: CH, MacDataTypeA: CH, MacDataTypeB: CH, DestDataType: C, ComputeDataType: C, HighPrecisionAccumulate: True, MXBlockA: 0, MXBlockB: 0, TransposeA: True, TransposeB: True, ComplexConjugateA: True, ComplexConjugateB: True, UseBeta: True, Batched: True}
+    - BenchmarkCommonParameters: [{KernelLanguage: ["Assembly"]}]
+      ForkParameters: *valu
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [32, 32, 1, 8]
+          - Exact: [13, 17, 1, 7]
