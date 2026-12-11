@@ -383,6 +383,23 @@ bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
 bool rocke_gfx950_attention_tiled_2d_validate_post_init_rules(
     const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap)
 {
+    if(spec->dropout && spec->dropout_mask)
+        ROCKE_SPEC_FAIL(reason, reason_cap, "dropout and dropout_mask are exclusive");
+    if(spec->dropout || spec->dropout_mask)
+    {
+        const char* name = spec->dropout ? "dropout" : "dropout_mask";
+        /* The mask follows the 16x16 body's P (PV A operand or C slots) and
+         * the transposed 32x32 body's S^T; these paths hold P otherwise. */
+        if(spec->use_mfma_32x32 && !spec->use_transposed_qk_32x32)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "%s is not supported with the non-transposed 32x32 body", name);
+        if(spec->use_grouped_kv2_softmax)
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "%s is not supported with use_grouped_kv2_softmax", name);
+        /* SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling. */
+        if(spec->kv_storage_dtype != NULL)
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s is not supported with fp8 KV storage", name);
+    }
     if(spec->use_mfma_32x32)
     {
         if(spec->block_m_per_warp != 32)
@@ -824,6 +841,11 @@ static bool rocke_gfx950_attn2d_build_ctx_init(rocke_gfx950_attn2d_build_ctx_t* 
             o.align_set = true;
             ctx->lse = rocke_b_param(b, "lse_ptr", ptr_f32, &o);
         }
+        /* Trailing dropout params and declared extents (Python: after lse_ptr). */
+        if(spec->dropout)
+            rocke_declare_dropout_params(b, "gfx950", true, &ctx->drop);
+        if(spec->dropout_mask)
+            rocke_declare_dropout_mask_params(b, &ctx->dmask);
     }
 
     /* ---- grid ids + wave decomposition (Py891-904) ---- */
@@ -1218,6 +1240,8 @@ static rocke_status_t rocke_g950_attn2d_kernel_name(const rocke_attention_tiled_
             s->use_register_pv ? "regpv" : "",
             s->use_qblock_reverse ? "qrev" : "",
             s->emit_lse ? (s->lse_head_major ? "lsehm" : "lse") : "",
+            s->dropout ? "do" : "",
+            s->dropout_mask ? "dmask" : "",
         };
         size_t num_parts = sizeof(parts) / sizeof(parts[0]);
         return rocke_kernel_name_join(

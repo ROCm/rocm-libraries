@@ -133,6 +133,8 @@ struct DenseSpec
         field("lds_v_row_pad", spec.lds_v_row_pad);
         field("wide_lds_dma", spec.wide_lds_dma);
         field("emit_lse", spec.emit_lse);
+        field("dropout", spec.dropout);
+        field("dropout_mask", spec.dropout_mask);
         field("right_bound", spec.right_bound);
         field("kv_segments", spec.kv_segments);
         field("lds_num_buffers", spec.lds_num_buffers);

@@ -41,7 +41,7 @@
  * causal sliding window baked per candidate, the stats
  * (LSE) output an emit_lse candidate writes, the launch grid each candidate is built for
  * (the qb_minor, bt_hkv_minor or hq_minor_swz block order, or the D128 persistent grid),
- * and the v1 launch contract.
+ * the v1 launch contract, and the two dropout contracts beside it.
  *
  * The body reads both head counts at runtime as well as batch and the sequence lengths
  * (`Gfx942AttentionDenseSpec.runtime_param_fields`). Unlike the gfx950 twin, whose
@@ -206,6 +206,13 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.slidingWindow = "gfx942_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx942_attention_dense.scale_bits";
     arch.tokens.stats = "gfx942_attention_dense.stats.uid";
+    arch.tokens.dropout.form = "gfx942_attention_dense.dropout.form";
+    arch.tokens.dropout.probabilityBits = "gfx942_attention_dense.dropout.probability_bits";
+    arch.tokens.dropout.seed = "gfx942_attention_dense.dropout.seed.uid";
+    arch.tokens.dropout.offset = "gfx942_attention_dense.dropout.offset.uid";
+    arch.tokens.dropout.mask = "gfx942_attention_dense.dropout.mask.uid";
+    arch.tokens.dropout.scale = "gfx942_attention_dense.dropout.scale.uid";
+    arch.tokens.dropout.dump = "gfx942_attention_dense.dropout.dump.uid";
     // The head fields of the KMD are canonical build inputs, never compared.
     arch.isSupportedTile = &isSupportedGfx942AttentionDenseTile;
     arch.geometry = &gfx942Geometry;
@@ -219,6 +226,12 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
                             attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS};
     // No gfx942 kernel ever baked the head counts, so there is no superseded contract.
     arch.legacyContract = {};
+    arch.dropoutContract = {GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1,
+                            attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS,
+                            attention_dropout::DropoutForm::PHILOX};
+    arch.dropoutMaskContract = {GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1,
+                                attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS,
+                                attention_dropout::DropoutForm::MASK};
     return arch;
 }
 
@@ -429,9 +442,10 @@ double scoreKernel(const MatchContext& context,
 MetadataValues gfx942AttentionDenseLaunchValues(const AttentionDenseBinding& binding,
                                                 const AttentionDenseProblem& problem,
                                                 int64_t blockM,
-                                                const attention_dense::AttentionDenseGrid& grid)
+                                                const attention_dense::AttentionDenseGrid& grid,
+                                                const AttentionDenseDropoutLaunch& dropout)
 {
-    return attention_dense::launchValues(binding, problem, blockM, GFX942_ARCH, grid);
+    return attention_dense::launchValues(binding, problem, blockM, GFX942_ARCH, grid, dropout);
 }
 
 Gfx942AttentionDenseLaunchInputs
@@ -475,6 +489,11 @@ void registerGfx942AttentionDenseSymbols(SymbolScope<Handle>& scope)
     // a save stores the versioned name, which must resolve to the handler that saved it.
     scope.add(std::string(DISPATCH_SYMBOL), &gfx942AttentionDenseDispatchHandler());
     scope.add(std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V1),
+              &gfx942AttentionDenseDispatchHandler());
+    // Dropout plans are saved by the same handler under their own contracts.
+    scope.add(std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1),
+              &gfx942AttentionDenseDispatchHandler());
+    scope.add(std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1),
               &gfx942AttentionDenseDispatchHandler());
 }
 

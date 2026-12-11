@@ -382,6 +382,7 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
     hipDNN DataType enum name ("BF16" here, "BFLOAT16"/"HALF" in the gfx950 dense
     bundle -- data_types.fbs:6-26), and a raw string compare false-positives on
     every rocKE kernel that ships."""
+    checked = 0
     for kdp in _rocke_bundles(rocke_root):
         kernels = _kernels(_read(kdp))
         # A multi-launch kernel (RFC 0017 section 15.1) has `sources`, not `kernel_source`;
@@ -391,12 +392,18 @@ def test_real_rocke_example_dtype_vocabularies_are_not_drift(rocke_root):
         )
         spec = source["spec"]
         meta = kernels[0]["metadata"]
+        # A kernel of one fixed type (the attention dropout dump writes FLOAT) names
+        # no dtype in either vocabulary.
+        if "dtype" not in spec and "dtype" not in meta:
+            continue
+        checked += 1
         # The premise: two different spellings of one type (bf16/BF16,
         # fp16/FP16, ...). A failure here means the bundle changed and the
         # regression needs re-grounding.
         assert spec["dtype"] != meta["dtype"], kdp
         assert spec["dtype"].upper() == meta["dtype"], kdp
         assert metadata_spec_drift(kernels, ("dtype",)) == [], kdp
+    assert checked, f"no bundle under {rocke_root} names a dtype"
 
 
 @pytest.mark.quick

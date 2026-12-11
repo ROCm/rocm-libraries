@@ -6,12 +6,17 @@
 #include <algorithm>
 #include <charconv>
 #include <exception>
+#include <iterator>
 #include <optional>
 #include <utility>
 
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/engine_details_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_plugin_sdk/BehaviorNote.h>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
@@ -65,6 +70,19 @@ std::size_t minOffloadVariantsFromEnv()
 std::size_t resolveTotalThreads(std::size_t pending, std::size_t cpus) noexcept
 {
     return std::max<std::size_t>(1, std::min({pending, cpus, MAX_APPLICABILITY_THREADS}));
+}
+
+bool graphWritesDropoutDump(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph)
+{
+    for(uint32_t index = 0; index < opGraph.nodeCount(); ++index)
+    {
+        const auto* sdpa = opGraph.getNode(index).attributes_as_SdpaAttributes();
+        if(sdpa != nullptr && sdpa->rng_dump_tensor_uid().has_value())
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 ApplicabilityManager::ApplicabilityManager([[maybe_unused]] ApplicabilityPool& pool)
@@ -156,6 +174,88 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIds(Handle& handle
     applyEngineOrderRules(ids);
 #endif
     return ids;
+}
+
+void ApplicabilityManager::getEngineDetails(Handle& handle,
+                                            const IGraph& opGraph,
+                                            int64_t engineId,
+                                            hipdnnPluginConstData_t& engineDetailsOut)
+{
+    Base::getEngineDetails(handle, opGraph, engineId, engineDetailsOut);
+    if(!graphWritesDropoutDump(opGraph))
+    {
+        return;
+    }
+
+    namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+    flatbuffers::Verifier verifier(static_cast<const uint8_t*>(engineDetailsOut.ptr),
+                                   engineDetailsOut.size);
+    if(engineDetailsOut.ptr == nullptr || !verifier.VerifyBuffer<data_objects::EngineDetails>())
+    {
+        if(engineDetailsOut.ptr != nullptr)
+        {
+            handle.removeEngineDetailsDetachedBuffer(engineDetailsOut.ptr);
+        }
+        engineDetailsOut = {nullptr, 0};
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "engine " + hipdnn_data_sdk::utilities::formatEngineIdHex(engineId)
+                + " wrote engine details that do not verify");
+    }
+    const auto* details = flatbuffers::GetRoot<data_objects::EngineDetails>(engineDetailsOut.ptr);
+    constexpr auto SERIALIZATION_NOTE
+        = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+    const auto* notes = details->behavior_notes();
+    if(notes == nullptr
+       || std::find(notes->begin(), notes->end(), SERIALIZATION_NOTE) == notes->end())
+    {
+        return;
+    }
+    std::vector<int32_t> kept;
+    std::copy_if(notes->begin(), notes->end(), std::back_inserter(kept), [](int32_t note) {
+        return note != SERIALIZATION_NOTE;
+    });
+
+    // Rebuilt field by field rather than through the object API, whose Pack drops an empty
+    // vector: an empty numerical_notes is the engine's claim of none, an absent one unknown.
+    flatbuffers::FlatBufferBuilder builder;
+    flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<data_objects::Knob>>> knobs;
+    if(const auto* source = details->knobs())
+    {
+        std::vector<flatbuffers::Offset<data_objects::Knob>> offsets;
+        for(const auto* knob : *source)
+        {
+            const std::unique_ptr<data_objects::KnobT> unpacked(knob->UnPack());
+            offsets.push_back(data_objects::Knob::Pack(builder, unpacked.get()));
+        }
+        knobs = builder.CreateVector(offsets);
+    }
+    flatbuffers::Offset<data_objects::EngineCandidatePage> candidatePage;
+    if(const auto* page = details->candidate_page())
+    {
+        const std::unique_ptr<data_objects::EngineCandidatePageT> unpacked(page->UnPack());
+        candidatePage = data_objects::EngineCandidatePage::Pack(builder, unpacked.get());
+    }
+    flatbuffers::Offset<flatbuffers::Vector<int32_t>> numericalNotes;
+    if(const auto* source = details->numerical_notes())
+    {
+        numericalNotes = builder.CreateVector(source->data(), source->size());
+    }
+    const auto name = details->name() != nullptr ? builder.CreateString(details->name())
+                                                 : flatbuffers::Offset<flatbuffers::String>();
+    builder.Finish(data_objects::CreateEngineDetails(builder,
+                                                     details->engine_id(),
+                                                     knobs,
+                                                     builder.CreateVector(kept),
+                                                     name,
+                                                     candidatePage,
+                                                     numericalNotes));
+    auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+    // The handle owns both buffers by address; the base's copy is no longer handed out.
+    handle.removeEngineDetailsDetachedBuffer(engineDetailsOut.ptr);
+    engineDetailsOut.ptr = buffer->data();
+    engineDetailsOut.size = buffer->size();
+    handle.storeEngineDetailsDetachedBuffer(engineDetailsOut.ptr, std::move(buffer));
 }
 
 std::vector<int64_t> ApplicabilityManager::collectApplicableEngineIds(Handle& handle,

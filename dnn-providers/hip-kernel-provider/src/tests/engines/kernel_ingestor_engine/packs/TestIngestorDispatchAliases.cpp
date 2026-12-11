@@ -82,6 +82,22 @@ TEST(TestIngestorDispatchAliases, Gfx942AttentionDenseHasOneContractOnItsCatalog
               nullptr);
 }
 
+// A dropout plan is saved by the catalog's handler under a dropout contract, so each dropout
+// contract's name resolves to that handler.
+TEST(TestIngestorDispatchAliases, DenseDropoutContractsResolveToTheCatalogHandler)
+{
+    registerNativeIngestorSymbols();
+
+    expectOneHandler("hipkernel.gfx950_attention_dense.dispatch",
+                     GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1);
+    expectOneHandler("hipkernel.gfx950_attention_dense.dispatch",
+                     GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1);
+    expectOneHandler("hipkernel.gfx942_attention_dense.dispatch",
+                     GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1);
+    expectOneHandler("hipkernel.gfx942_attention_dense.dispatch",
+                     GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1);
+}
+
 #ifdef HIPDNN_ENGINE_FLYDSL
 struct FlydslSdpaBwdDispatch
 {

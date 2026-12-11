@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 
 import numpy as np
 from rocke.numeric.storage import decode, encode
@@ -28,9 +29,12 @@ from rocke.runtime.hip_module import Runtime
 from rocke.tests.lanes import TICKET, skip_until
 
 from tests.sdpa import helpers as H
+from tests.sdpa.request_cases import make_tensors
+from tests.sdpa.request_reference import sdpa_reference_from_request
 
 __all__ = [
     "bind_and_check",
+    "bind_and_check_request",
     "bind_tensors",
     "created_stream",
     "host_float64",
@@ -39,6 +43,26 @@ __all__ = [
     "torch_caller_cases",
     "write_values",
 ]
+
+
+class AliasArray:
+    """An FP32 ``shape`` array over another array's memory."""
+
+    def __init__(self, array, shape):
+        base = array.info()
+        self._info = replace(
+            base,
+            shape=shape,
+            strides=tuple(int(n) for n in np.cumprod((1, *shape[:0:-1]))[::-1]),
+            dtype="fp32",
+            element_size=4,
+        )
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("not read")
 
 
 def strided_array(desc, *, misaligned: bool = False, values=None) -> DeviceArray:
@@ -159,3 +183,98 @@ def bind_and_check(bind, case, req, *, torch_tensors: bool = False) -> list:
         Runtime().sync()
     o, lse = outputs(case, tensors, req)
     return H.compare(case, o, lse, H.evaluate(inputs))
+
+
+def _logical_o(req, o, q_offsets) -> np.ndarray:
+    """O read back as ``(B, H_q, S_q, D_v)``; a ragged O is unpacked by the
+    token offsets."""
+    values = np.asarray(host_values(o), np.float64)
+    if not req.o.ragged:
+        return values
+    batch, heads, extent, width = req.o.dims
+    out = np.zeros((batch, heads, extent, width))
+    flat = values.reshape(-1)
+    for b in range(batch):
+        start, end = int(q_offsets[b]), int(q_offsets[b + 1])
+        rows = flat[start * heads * width : end * heads * width]
+        out[b, :, : end - start] = rows.reshape(-1, heads, width).transpose(1, 0, 2)
+    return out
+
+
+def bind_and_check_request(bind, req, *, seed: int = 0, atol: float = 1e-2) -> None:
+    """Bind a ``request_cases`` FP16 request on ``DeviceArray`` s built from
+    :func:`make_tensors`, launch twice and compare O, and stats when the
+    request has them, with :func:`sdpa_reference_from_request` on its valid
+    rows.
+
+    For requests the case table cannot express, such as seeded dropout: a
+    by-value seed or offset is passed as an int, a device one as a
+    one-element int64 array; an rng_dump must equal the reference's keep
+    mask bit for bit. An explicit dropout mask goes to the device as
+    ``make_tensors`` built it; its scale stays a float when by value, else
+    a one-element FP32 device array.
+    """
+    host = make_tensors(req, seed=seed)
+    for name in ("q", "k", "v"):
+        host[name] = host[name].astype(np.float16)
+    tensors = {}
+    for name in ("q", "k", "v"):
+        desc = getattr(req, name)
+        if desc.ragged:
+            tensors[name] = DeviceArray(host[name])
+        else:
+            tensors[name] = strided_array(desc, values=0)
+            write_values(tensors[name], host[name])
+    if req.o.ragged:
+        tokens = int(host["ragged_offset_q"][-1])
+        tensors["o"] = DeviceArray(
+            np.zeros(tokens * req.o.dims[1] * req.o.dims[3], np.float16)
+        )
+    else:
+        tensors["o"] = strided_array(req.o, values=0)
+    for key in ("ragged_offset_q", "ragged_offset_k", "seq_len_q", "seq_len_kv"):
+        if key in host:
+            tensors[key] = DeviceArray(np.asarray(host[key], np.int32).reshape(-1))
+    if req.stats is not None:
+        tensors["stats"] = DeviceArray(np.zeros(req.stats.dims, np.float32))
+    if req.dropout is not None and req.dropout.mask is not None:
+        tensors["dropout_mask"] = DeviceArray(host["dropout_mask"])
+        scale = host["dropout_scale"]
+        tensors["dropout_scale"] = (
+            scale if req.dropout.scale.by_value else DeviceArray(scale)
+        )
+    elif req.dropout is not None:
+        for name in ("seed", "offset"):
+            key = f"dropout_{name}"
+            by_value = getattr(req.dropout, name).by_value
+            tensors[key] = (
+                host[key] if by_value else DeviceArray(np.array([host[key]], np.int64))
+            )
+    dump = None if req.dropout is None else req.dropout.rng_dump
+    if dump is not None:
+        # NaN: an element the dump kernel never writes cannot pass.
+        tensors["rng_dump"] = DeviceArray(np.full(dump.dims, np.nan, np.float32))
+    binding = bind(req, tensors)
+    binding.launch()
+    binding.launch()
+    Runtime().sync()
+    want = sdpa_reference_from_request(req, host)
+    if dump is not None:
+        got_dump = np.asarray(host_values(tensors["rng_dump"]))
+        np.testing.assert_array_equal(got_dump, want["rng_dump"])
+    valid = want["row_valid"]
+    got_o = _logical_o(req, tensors["o"], host.get("ragged_offset_q"))
+    np.testing.assert_allclose(
+        got_o.transpose(0, 2, 1, 3)[valid],
+        want["o"].transpose(0, 2, 1, 3)[valid],
+        atol=atol,
+        rtol=0,
+    )
+    if req.stats is not None:
+        got = np.asarray(host_values(tensors["stats"]), np.float64)
+        np.testing.assert_allclose(
+            got.transpose(0, 2, 1, 3)[valid],
+            want["stats"].transpose(0, 2, 1, 3)[valid],
+            atol=atol,
+            rtol=0,
+        )

@@ -47,6 +47,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dArguments.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
@@ -570,10 +571,15 @@ std::optional<BoundTokens> gfx942AttentionUnified3dGraphMatches(const MatchConte
                                   "cu_seq_len_q/cu_seq_len_kv tensors) are not implemented in v1");
         return std::nullopt;
     }
-    if(attributes.seed_tensor_uid().has_value() || attributes.offset_tensor_uid().has_value()
-       || attributes.dropout_mask_tensor_uid().has_value()
-       || attributes.dropout_scale_tensor_uid().has_value()
-       || attributes.dropout_probability().has_value())
+    // A probability of 0 is no dropout (attention_dropout::admitDropout); any other is not
+    // served here.
+    const auto dropout = attention_dropout::admitDropout(context, attributes, problem);
+    if(!dropout.served())
+    {
+        HIPDNN_PLUGIN_LOG_INFO(Declined{"dropout"} << dropout.declineReason);
+        return std::nullopt;
+    }
+    if(dropout.dropout.form != attention_dropout::DropoutForm::NONE)
     {
         HIPDNN_PLUGIN_LOG_INFO(Declined{"dropout"} << "dropout is not implemented in v1");
         return std::nullopt;

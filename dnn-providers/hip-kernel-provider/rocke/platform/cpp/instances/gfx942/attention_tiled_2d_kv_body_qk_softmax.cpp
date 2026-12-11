@@ -53,6 +53,14 @@
  *  These mirror lines 1892-1910 + 2014-2017 of the Python prologue 1:1.
  * ===================================================================== */
 
+/* Dropout slot_key of the transposed 32x32x8 body: the key slot `slot` of S^T
+ * holds within its 32-key sub-tile is its MFMA C row. */
+static rocke_value_t* transposed_c_row_key(void* user, int slot)
+{
+    rocke_gfx942_attn2d_build_ctx_t* ctx = (rocke_gfx942_attn2d_build_ctx_t*)user;
+    return rocke__mfma_32x32_c_row(ctx->b, ctx->lane, slot);
+}
+
 static rocke_value_t* fh_neg_inf(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
     /* b.const_f32(float("-inf")) -- created once in the prologue (line 1892)
@@ -684,6 +692,26 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 }
             }
         }
+        {
+            /* After the row sum: l stays pre-dropout. S^T slot reg of sub-tile n
+             * holds key n * 32 + C row of reg. */
+            rocke_value_t** tiles[2] = {pt32_g0, pt32_g1};
+            rocke_value_t* tile_keys[2] = {tile_off, tile_off_g1};
+            rocke_dropout_slot_key_t slot_key = {transposed_c_row_key, ctx};
+            rocke_apply_tiled_dropout(b,
+                                      ctx->spec->dropout ? &ctx->drop : NULL,
+                                      ctx->spec->dropout_mask ? &ctx->dmask : NULL,
+                                      ctx->drop_rows[0],
+                                      ctx->dmask_rows[0],
+                                      tiles,
+                                      tile_keys,
+                                      n_groups,
+                                      QK_N_TILES,
+                                      16,
+                                      slot_key,
+                                      32,
+                                      ctx->seq_len);
+        }
         /* l_sum = l_local + lane^32 (Python 2876-2877). */
         rocke_value_t* st_l_remote = rocke_b_warp_shuffle_xor(b, st_l_local, 32);
         rocke_value_t* st_l_sum = rocke_b_fadd(b, st_l_local, st_l_remote);
@@ -1056,6 +1084,24 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             rocke_gfx942_attn2d_issue_k(ctx, safe_next_tile, nxt_buf);
         }
 
+        /* Explicit dropout mask values of this tile, dmask_m[n * REGS_PER_LANE
+         * + reg]: slot reg of N tile n holds key tile_off + n * 16 + lane_col
+         * of the slot's row. */
+        rocke_value_t* dmask_m[ROCKE_DROPOUT_MASK_MAX_VALS];
+        if(ctx->spec->dropout_mask)
+        {
+            if(!rocke_load_dropout_mask_slots(b,
+                                              ctx->dmask_rows,
+                                              REGS_PER_LANE,
+                                              QK_N_TILES,
+                                              tile_off,
+                                              lane_col,
+                                              16,
+                                              ctx->seq_len,
+                                              dmask_m))
+                return;
+        }
+
         /* ============================================================ *
          *  mask / scale / softcap / alibi / qq-bias (lines 4385-4444)
          * ============================================================ */
@@ -1169,6 +1215,10 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
             for(int n = 0; n < QK_N_TILES; ++n)
             {
                 rocke_value_t* p = rocke_b_exp2(b, rocke_b_fsub(b, s_local[reg][n], m_new[reg]));
+                rocke_value_t* p_sum = p;
+                /* The row sum stays pre-dropout. */
+                if(ctx->spec->dropout_mask)
+                    p = rocke_dropout_mask_mul(b, p, dmask_m[n * REGS_PER_LANE + reg]);
                 /* Python stores p_regs_f32[reg][n] = p ALWAYS (line 4474), then
                  * only writes P_lds when not REGISTER_PV. The register-P PV bucket
                  * consumes p_regs_f32 flattened [reg*QK_N_TILES + n]. */
@@ -1204,7 +1254,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                         rocke_b_smem_store_vN(b, ctx->P_lds, idx, 2, p_d, 1);
                     }
                 }
-                sum_p = rocke_b_fadd(b, sum_p, p);
+                sum_p = rocke_b_fadd(b, sum_p, p_sum);
             }
             l_local[reg] = fh_warp_xor_reduce_sum(ctx, sum_p);
         }
@@ -1304,6 +1354,7 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                   : (ctx->K_SINGLE_BUF ? ctx->cur_buf
                                        : rocke_b_sub(b, rocke_b_const_i32(b, 1), ctx->cur_buf));
         pv_in.safe_tile1 = safe_tile1;
+        pv_in.tile_off = tile_off;
         rocke_gfx942_attn2d_emit_pv_bucket(ctx, &pv_in);
     }
 

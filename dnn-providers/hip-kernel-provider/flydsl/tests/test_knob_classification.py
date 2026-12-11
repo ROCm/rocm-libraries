@@ -261,6 +261,9 @@ CAPTURE_SAFE = {
     "gfx950_attention_dense",
     "gfx1151_wmma_attention",
     "gfx1151_wmma_attention_decode",
+    # rocKE's rng_dump writer: one kernel launch with no host read; by-value seed and offset
+    # freeze at capture, as hipDNN documents for runtime pass-by-value scalars.
+    "attention_dropout_dump",
 }
 
 
@@ -304,6 +307,7 @@ DETERMINISTIC_ENGINES: set[str] = {
     "gfx950_attention_unified_3d",
     "gfx1151_wmma_attention",
     "gfx1151_wmma_attention_decode",
+    "attention_dropout_dump",
 }
 
 

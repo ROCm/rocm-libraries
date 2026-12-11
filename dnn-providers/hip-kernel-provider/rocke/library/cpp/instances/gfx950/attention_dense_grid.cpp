@@ -3,6 +3,7 @@
 #include "attention_dense_grid.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/instance_lse_store_internal.h"
+#include <algorithm>
 #include <cstring>
 
 namespace rocke_dense_gfx950::grid
@@ -96,6 +97,10 @@ void Grid::declare_params()
         lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
     if(KVS > 1)
         workspace = segment_params(b);
+    if(spec.dropout)
+        rocke_declare_dropout_params(b, "gfx950", false, &drop);
+    if(spec.dropout_mask)
+        rocke_declare_dropout_mask_params(b, &dmask);
 }
 
 void Grid::decode()
@@ -141,6 +146,18 @@ void Grid::decode()
     q_tok0 = DENSE_OP(add,
                       DENSE_OP(mul, qb, DENSE_OP(const_i32, BLOCK_M)),
                       DENSE_OP(mul, wave, DENSE_OP(const_i32, 32)));
+    if(spec.dropout)
+    {
+        V query = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        V heads = hq_count();
+        rocke_dropout_query_counter(
+            b, &drop, bt, hq, query, heads, seqlen_q_p, seqlen_kv_p, drop_row);
+    }
+    if(spec.dropout_mask)
+    {
+        V query = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        dmask_row = rocke_dropout_mask_row(b, &dmask, bt, hq, query, seqlen_q_p);
+    }
     if(varlen)
     {
         q_seq0 = DENSE_OP(global_load_i32, cu_q, bt, 4);
@@ -244,9 +261,40 @@ void Grid::pipeline()
     Acc o_acc{};
     for(int d = 0; d < D_TILES; ++d)
         o_acc[d] = DENSE_OP(zero_vec_f32, 16);
+    with_dropout(p0, start_tile);
     Packs packs = relayout_p(p0);
     run_loops(m, l, o_acc, packs);
     epilogue(m, l, o_acc, packs);
+}
+
+namespace
+{
+// The key a P slot holds within its 32-key sub-tile (S^T's C-layout row).
+V c_row_key(void* user, int slot)
+{
+    auto* g = static_cast<Grid*>(user);
+    return rocke__mfma_32x32_c_row(g->b, g->lane, slot);
+}
+} // namespace
+
+void Grid::with_dropout(Scores& p, V tile_idx)
+{
+    if(!spec.dropout && !spec.dropout_mask)
+        return;
+    V tile_key0 = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
+    // The helpers take P flat, [nsub * 16 + slot].
+    std::array<V, std::tuple_size_v<Scores> * 16> flat{};
+    for(int n = 0; n < N_SUB; ++n)
+        std::copy_n(p[n].begin(), 16, flat.begin() + 16 * n);
+    const rocke_dropout_slot_key_t slot_key = {c_row_key, this};
+    if(spec.dropout_mask)
+        rocke_apply_dropout_mask_tile(
+            b, dmask_row, flat.data(), N_SUB, 16, tile_key0, slot_key, 32, seqlen_kv_p);
+    else
+        rocke_apply_dropout_tile(
+            b, &drop, drop_row, flat.data(), N_SUB, 16, tile_key0, slot_key, 32);
+    for(int n = 0; n < N_SUB; ++n)
+        std::copy_n(flat.begin() + 16 * n, 16, p[n].begin());
 }
 
 void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
@@ -285,6 +333,8 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
         denom = DENSE_OP(select, positive, l, DENSE_OP(const_f32, 1.0));
     }
     V rcp_l = DENSE_OP(rcp, denom);
+    rcp_l = rocke_fold_dropout_scale(
+        b, rcp_l, spec.dropout ? &drop : nullptr, spec.dropout_mask ? &dmask : nullptr);
     if(EMPTY_ROWS && !runtime_shape)
         rcp_l = DENSE_OP(select,
                          DENSE_OP(fcmp, "ogt", m, DENSE_OP(const_f32, -0x1p33)),

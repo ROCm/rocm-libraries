@@ -42,6 +42,21 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar, Optional, Tuple
 
+from kernels.common._attention_dropout import (
+    apply_tiled_dropout,
+    declare_dropout_mask_params,
+    declare_dropout_params,
+    dropout_form,
+    dropout_mask_mul,
+    dropout_select_vec,
+    fold_dropout_scale,
+    load_dropout_mask_slots,
+    pv_a_keep_flags,
+    pv_a_operand_key,
+    pv_a_operand_row,
+    tiled_dropout_counters,
+    tiled_dropout_mask_rows,
+)
 from kernels.common._fmha_common import check_head_counts, gqa_ratio
 from kernels.common._attention_additive_bias import (
     add_additive_bias,
@@ -548,11 +563,33 @@ class UnifiedAttention2DTiledSpec:
     #   cu_q_start * num_query_heads, i.e. [B, Hq, S, 1] for equal-length
     #   sequences (the hipDNN SDPA stats tensor). Needs emit_lse.
     lse_layout: str = field(default="token_major", kw_only=True)
+    # dropout: dropout on P (kernels.common._attention_dropout) with the
+    #   dropout params and the declared extents max_sq / max_sk as the last
+    #   kernargs.
+    dropout: bool = field(default=False, kw_only=True)
+    # dropout_mask: dropout by a caller mask tensor and scale instead of drawn
+    #   bits, its params (_attention_dropout.DROPOUT_MASK_PARAMS) last.
+    dropout_mask: bool = field(default=False, kw_only=True)
 
     def __post_init__(self):
         # Every flag changes the kernel or its ABI: a truthy non-bool such as
         # "false" must be refused, not read as True.
         require_annotated_bool_fields(self)
+        name = dropout_form(self)
+        if name:
+            # The mask follows the 16x16 body's P (PV A operand or C slots) and
+            # the transposed 32x32 body's S^T; these paths hold P otherwise.
+            if self.use_mfma_32x32 and not self.use_transposed_qk_32x32:
+                raise ValueError(
+                    f"{name} is not supported with the non-transposed 32x32 body"
+                )
+            if self.use_grouped_kv2_softmax:
+                raise ValueError(
+                    f"{name} is not supported with use_grouped_kv2_softmax"
+                )
+            # SdpaSemanticsRegister SEM-024 declines dropout with fp8 scaling.
+            if self.kv_storage_dtype is not None:
+                raise ValueError(f"{name} is not supported with fp8 KV storage")
         if self.lse_layout not in UNIFIED_LSE_LAYOUTS:
             raise ValueError(
                 f"lse_layout must be one of {UNIFIED_LSE_LAYOUTS}, "
@@ -1072,6 +1109,8 @@ class UnifiedAttention2DTiledSpec:
                 if self.emit_lse
                 else ""
             ),
+            "do" if self.dropout else "",
+            "dmask" if self.dropout_mask else "",
         )
 
 
@@ -1418,6 +1457,11 @@ def build_unified_attention_2d_tiled(
         if spec.emit_lse
         else None
     )
+    if spec.dropout:
+        drop = declare_dropout_params(b, arch="gfx950", extents=True)
+    else:
+        drop = None
+    dmask = declare_dropout_mask_params(b) if spec.dropout_mask else None
 
     kv_head_idx = b.block_id_x()
     q_block_global_idx = b.block_id_y()
@@ -1907,6 +1951,42 @@ def build_unified_attention_2d_tiled(
         return b.add(
             b.mul(lane_rg, b.const_i32(4)),
             b.const_i32(atom_idx * 16 + in_atom),
+        )
+
+    def _pv_a_row(atom: int) -> Value:
+        return pv_a_operand_row(b, lane_col, atom)
+
+    def _pv_a_key(slot: int) -> Value:
+        return pv_a_operand_key(b, lane_rg, PV_K_STEP, slot)
+
+    coords = dict(
+        wave_row_base=wave_row_base,
+        nqk=NQK,
+        kv_head_idx=kv_head_idx,
+        qb_start_pos=qb_start_pos,
+    )
+    drop_rows = []
+    if drop is not None:
+        if USE_MFMA_32X32:
+            drop_in_warp = [_mfma_32x32_c_col(b, lane, 0)]
+        else:
+            drop_in_warp = [_pv_a_row(atom) for atom in range(M_ATOMS_PER_WARP)]
+        drop_rows = tiled_dropout_counters(
+            b, drop, drop_in_warp, batch=seq_idx, num_heads=num_qh_p, **coords
+        )
+
+    dmask_rows = []
+    if dmask is not None:
+        # Mask row pointers, once per CTA: the transposed 32x32 body's S^T
+        # column, or the row of each 16x16 C slot (the mask multiplies f32 P
+        # there, before it is rounded for PV). Positions are the sequence's,
+        # so its query length bounds the query.
+        if USE_MFMA_32X32:
+            dmask_in_warp = [_mfma_32x32_c_col(b, lane, 0)]
+        else:
+            dmask_in_warp = [_in_warp_row(reg) for reg in range(REGS_PER_LANE)]
+        dmask_rows = tiled_dropout_mask_rows(
+            b, dmask, dmask_in_warp, batch=seq_idx, seqlen_q=cur_batch_q_len, **coords
         )
 
     def _state_row(r: int) -> Value:
@@ -3883,6 +3963,20 @@ def build_unified_attention_2d_tiled(
                             )
                             PT32_groups[group_idx][n][reg] = p_t
                             st_l_local = b.fadd(st_l_local, p_t)
+                # After the row sum: l stays pre-dropout. S^T slot ``reg`` of
+                # sub-tile n holds key n * 32 + C row of ``reg``.
+                PT32_groups = apply_tiled_dropout(
+                    b,
+                    drop,
+                    dmask,
+                    drop_rows,
+                    dmask_rows,
+                    PT32_groups,
+                    [group_tile_off for _regs, group_tile_off in st_groups],
+                    slot_key=lambda slot: _mfma_32x32_c_row(b, lane, slot),
+                    sub_keys=32,
+                    seqlen_kv=seq_len,
+                )
                 PT32_n = PT32_groups[0]
                 if GROUPED_KV2:
                     PT32_n_g1 = PT32_groups[1]
@@ -4087,6 +4181,21 @@ def build_unified_attention_2d_tiled(
                 l_local.append(_warp_xor_reduce_sum_32lane(b, sum_p))
 
         else:
+            # Mask values of this tile, m[n][reg]: slot reg of N tile n holds
+            # key tile_off + n * 16 + lane_col of the slot's row.
+            dmask_m = (
+                load_dropout_mask_slots(
+                    b,
+                    dmask_rows,
+                    nsub=QK_N_TILES,
+                    tile_key0=tile_off,
+                    lane_key=lane_col,
+                    sub_keys=16,
+                    seqlen_kv=seq_len,
+                )
+                if dmask is not None
+                else None
+            )
             masked = {}
             for reg in range(REGS_PER_LANE):
                 atom = reg // 4
@@ -4190,7 +4299,10 @@ def build_unified_attention_2d_tiled(
             for reg in range(REGS_PER_LANE):
                 sum_p = zero_f
                 for n in range(QK_N_TILES):
-                    p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
+                    p_sum = p = b.exp2(b.fsub(s_local[(reg, n)], m_new[reg]))
+                    if dmask_m is not None:
+                        # The row sum stays pre-dropout.
+                        p = dropout_mask_mul(b, p, dmask_m[n][reg])
                     p_regs_f32[reg][n] = p
                     if not REGISTER_PV:
                         row = hoist_row[reg]
@@ -4205,7 +4317,7 @@ def build_unified_attention_2d_tiled(
                             b.smem_store_vN(
                                 P_lds, [row, col], b.cast_f32_to(p, dtype), 1
                             )
-                    sum_p = b.fadd(sum_p, p)
+                    sum_p = b.fadd(sum_p, p_sum)
                 l_local.append(_warp_xor_reduce_sum(b, sum_p))
 
         # alpha and L update (still per-lane registers; matches FA-2 paper)
@@ -4488,6 +4600,25 @@ def build_unified_attention_2d_tiled(
                         B_v32 = b.vec_concat(B32_r0, B32_r1)
                         acc32 = _mfma_32x32x16(b, dtype, A_p32, B_v32, acc32)
                     new_acc[n] = acc32
+        drop_keep = (
+            pv_a_keep_flags(
+                b,
+                drop,
+                drop_rows,
+                tile_key0=tile_off,
+                slot_key=_pv_a_key,
+                k_iters=PV_K_ITERS,
+                pv_k_step=PV_K_STEP,
+            )
+            if drop is not None and not USE_MFMA_32X32
+            else {}
+        )
+
+        def _drop_a(a_vec: Value, k: int, atom: int) -> Value:
+            if not drop_keep:
+                return a_vec
+            return dropout_select_vec(b, a_vec, drop_keep[k, atom], dtype)
+
         for n in range(0 if USE_MFMA_32X32 else PV_N_TILES):
             # Per-atom: scale the inherited acc by per-row alpha, then add P @ V.
             acc_per_atom: list[Value] = []
@@ -4511,7 +4642,7 @@ def build_unified_attention_2d_tiled(
             for k in range(PV_K_ITERS):
                 if PV_K_STEP == 32:
                     # K=32: P operand 8 halves, V via 2 ds_read_b64_tr_b16 reads.
-                    p_off = b.add(b.const_i32(k * 32), b.mul(lane_rg, b.const_i32(8)))
+                    p_off = b.add(b.const_i32(k * 32), _pv_a_key(0))
                     row_r0 = pv_tr_reader.row(b, k_offset=k * 32, read=0)
                     row_r1 = pv_tr_reader.row(b, k_offset=k * 32, read=1)
                     if PV_FP8_MFMA:
@@ -4570,9 +4701,7 @@ def build_unified_attention_2d_tiled(
                             B_v8_hi,
                         )
                         for atom in range(M_ATOMS_PER_WARP):
-                            p_row = b.add(
-                                wave_row_base, b.add(b.const_i32(atom * 16), lane_col)
-                            )
+                            p_row = b.add(wave_row_base, _pv_a_row(atom))
                             A_p8 = b.smem_load_vN(
                                 P_lds, p_row, p_off, dtype=FP8E4M3, n=8
                             )
@@ -4604,21 +4733,18 @@ def build_unified_attention_2d_tiled(
                                 # P_lds row for this atom: each warp's atom_idx slice
                                 # of P_lds[BLOCK_M_PER_WARP, T] -- the in-warp row is
                                 # ``atom * 16 + lane_col``.
-                                p_row = b.add(
-                                    wave_row_base,
-                                    b.add(b.const_i32(atom * 16), lane_col),
-                                )
+                                p_row = b.add(wave_row_base, _pv_a_row(atom))
                                 A_p = b.smem_load_vN(
                                     P_lds, p_row, p_off, dtype=dtype, n=8
                                 )
                             acc_per_atom[atom] = _mfma_16x16x32(
-                                b, dtype, A_p, B_v, acc_per_atom[atom]
+                                b, dtype, _drop_a(A_p, k, atom), B_v, acc_per_atom[atom]
                             )
                 else:
                     # K=16: single ds_read_b64_tr_b16 returns the full B operand.
                     if PV_FP8_MFMA:
                         raise NotImplementedError("native fp8 PV requires PV_K_STEP=32")
-                    p_off = b.add(b.const_i32(k * 16), b.mul(lane_rg, b.const_i32(4)))
+                    p_off = b.add(b.const_i32(k * 16), _pv_a_key(0))
                     row_lane = pv_tr_reader.row(b, k_offset=k * 16, read=0)
                     B_v = b.ds_read_tr16_b64(
                         V_lds, v_buf, row_lane, n_col_base, dtype=dtype
@@ -4629,12 +4755,10 @@ def build_unified_attention_2d_tiled(
                                 [p_regs_f32[atom * 4 + r][k] for r in range(4)]
                             )
                         else:
-                            p_row = b.add(
-                                wave_row_base, b.add(b.const_i32(atom * 16), lane_col)
-                            )
+                            p_row = b.add(wave_row_base, _pv_a_row(atom))
                             A_p = b.smem_load_vN(P_lds, p_row, p_off, dtype=dtype, n=4)
                         acc_per_atom[atom] = _mfma_16x16x16(
-                            b, dtype, A_p, B_v, acc_per_atom[atom]
+                            b, dtype, _drop_a(A_p, k, atom), B_v, acc_per_atom[atom]
                         )
             for atom in range(M_ATOMS_PER_WARP):
                 new_acc[n * M_ATOMS_PER_WARP + atom] = acc_per_atom[atom]
@@ -4752,6 +4876,7 @@ def build_unified_attention_2d_tiled(
     # Per-row reciprocal of L (computed once, reused across stripes). Only an
     # exact-zero L marks a keyless row (stored as 0); a NaN L stays NaN in O.
     rcp_l = [b.rcp(l_final[r]) for r in range(SOFTMAX_STATE_SLOTS)]
+    rcp_l = [fold_dropout_scale(b, r, drop, dmask) for r in rcp_l]
     l_zero = [b.fcmp("oeq", l_final[r], zero_f) for r in range(SOFTMAX_STATE_SLOTS)]
 
     if USE_MFMA_32X32:
@@ -4787,6 +4912,7 @@ def build_unified_attention_2d_tiled(
                 dim=b.const_i32(0),
             )
             inv_l_t = b.rcp(l_final[0])
+            inv_l_t = fold_dropout_scale(b, inv_l_t, drop, dmask)
             l_zero_t = b.fcmp("oeq", l_final[0], zero_f)
             if spec.emit_lse:
                 # One row per lane; lanes l and l^32 hold the same (m, l), so

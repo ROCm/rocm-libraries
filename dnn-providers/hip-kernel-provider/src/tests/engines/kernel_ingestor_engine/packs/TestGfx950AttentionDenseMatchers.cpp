@@ -1113,13 +1113,6 @@ TEST(TestGfx950AttentionDenseGraphMatch, AcceptsExplicitlyDisabledStats)
     EXPECT_TRUE(matchGraph(spec).has_value());
 }
 
-TEST(TestGfx950AttentionDenseGraphMatch, DeclinesDropout)
-{
-    GraphSpec spec;
-    spec.dropoutProbability = 0.1F;
-    EXPECT_FALSE(matchGraph(spec).has_value());
-}
-
 TEST(TestGfx950AttentionDenseGraphMatch, DeclinesFp8Descale)
 {
     GraphSpec spec;

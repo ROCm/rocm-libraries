@@ -1402,6 +1402,8 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_tiled_3d_wave_page_id_load.py",
         "library/tests/test_attention_tiled_runtime_shape_numeric.py",
         "library/tests/test_attention_unified_2d_masked_tile_numeric.py",
+        "library/tests/test_attention_dropout_dump_gfx950_numeric.py",
+        "library/tests/test_attention_unified_dropout_gfx950_numeric.py",
         "library/tests/test_attention_unified_lse_numeric.py",
         "library/tests/test_attention_unified_mask_gfx950_numeric.py",
         "library/tests/test_attention_unified_swa_sink_gfx950_numeric.py",
@@ -1514,6 +1516,7 @@ PENDING: tuple[PendingTest, ...] = (
         "runner has",
         _PLATFORM,
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_k_coupling.py",
+        "platform/tests/core/test_bitop3_b32.py",
     ),
     *_waiting(
         _GFX950_RUNNERS,
