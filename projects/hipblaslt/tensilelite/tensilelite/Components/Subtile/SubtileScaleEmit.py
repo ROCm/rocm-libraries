@@ -22,7 +22,7 @@ from rocisa.container import DSModifiers, MUBUFModifiers, vgpr, sgpr, mgpr
 from rocisa.instruction import (
     BufferLoadB128,
     DSLoadB32,
-    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SNop, SXorB32,
+    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SMulI32, SNop, SXorB32,
     VAddU32, VAndB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
 )
@@ -216,6 +216,21 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
                             shiftHex=hex(loadWidthShift), src=vgpr(ti_.sharedVgprGROffset[0]),
                             comment="Scale by load width for each thread in group"))
   module.add(VAddU32(dst=vgpr(ti_.sharedVgprGROffset[0]), src0=vgpr(ti_.sharedVgprGROffset[0]), src1=vgpr(vtmp), comment="Final offset calc"))
+  # Load j copies chunk serial + j * NumThreads: the same position in a group
+  # j * NumThreads / numThreadsPerGroup groups on.
+  offsets = ti_.sharedVgprGROffset
+  if len(offsets) > 1:
+    # Every thread of the workgroup shares the one scale tile; LocalSplitU
+    # groups would each need their own.
+    assert not lsuEnabled(kernel), "several scale loads per thread do not support LocalSplitU"
+    threads = kernel["NumThreads"]
+    assert threads % numThreadsPerGroup == 0
+    groupsPerLoad = threads // numThreadsPerGroup
+    module.add(SMulI32(dst=sgpr(stmp), src0=sgpr(stmp), src1=groupsPerLoad,
+                       comment="%s: bytes of the %u groups one load covers" % (tc, groupsPerLoad)))
+    for j in range(1, len(offsets)):
+      module.add(VAddU32(dst=vgpr(offsets[j]), src0=sgpr(stmp), src1=vgpr(offsets[j - 1]),
+                         comment="%s: load %u offset" % (tc, j)))
   # No LocalSplitU term belongs in this register.  Under DTL the vaddr is both
   # the global offset and the LDS offset, so displacing it to reach the group's
   # K slice in memory would displace its LDS writes by the same amount and
@@ -393,9 +408,16 @@ def globalReadDoScaleSubtile(tc, writer, kernel, mt=None):
   else:
     mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
     scaleComment = "%s%s tile=0 K=0" % ("SA" if tc == "MXSA" else "SB", mt_s)
-  module.add(BufferLoadB128(dst=None, vaddr=vgpr(tileInfo.sharedVgprGROffset[0]),
-                            saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
-                            comment=scaleComment))
+  # A scale tile may take several loads; load j lands j * NumThreads chunks on.
+  for j, voff in enumerate(tileInfo.sharedVgprGROffset[:max(1, tileInfo.numGRTotal)]):
+    if j:
+      module.add(SAddU32(dst=mgpr(0), src0=sgpr("LocalWriteBaseAddr%s" % tc),
+                         src1=j * kernel["NumThreads"] * tileInfo.loadWidthGR,
+                         comment="scale%s: M0 for load %u" % (tc, j)))
+      module.add(SNop(waitState=0, comment="m0 write before an LDS-DMA load"))
+    module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff),
+                              saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
+                              comment=scaleComment))
 
   return module
 

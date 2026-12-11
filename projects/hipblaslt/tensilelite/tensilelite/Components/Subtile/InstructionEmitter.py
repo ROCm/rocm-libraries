@@ -475,10 +475,15 @@ class InstructionEmitter:
         # TODO. Hardcoded for now, but we should just get this from atomic emit codes (emitSingleBufferLoad, ...)
         def loadsPerAtom(ti):
             return _grLoadsPerAtom(ti) or max(1, int(1.0 / ti.loadRatioGR))
+        # A scale GR is one buffer_load per thread, or numGRTotal of them when
+        # the scale tile is larger than one load of every thread.
+        def scaleLoads(t):
+            n = getattr(self.tileInfoMap.get(t), "numGRTotal", 1)
+            return n if isinstance(n, int) and n > 1 else 1
         grMap = {'A': loadsPerAtom(self.tileInfoA),
                  'B': loadsPerAtom(self.tileInfoB),
-                 'SA': 1, 
-                 'SB': 1}  
+                 'SA': scaleLoads('SA'),
+                 'SB': scaleLoads('SB')}
         if force_drain:
             grCnt = 0
             label = "full drain"
@@ -496,8 +501,8 @@ class InstructionEmitter:
                    else _to_loads(counts.A,  self.tileInfoA.loadRatioGR))
             nB  = (counts.B * _grLoadsPerAtom(self.tileInfoB) if _grLoadsPerAtom(self.tileInfoB)
                    else _to_loads(counts.B,  self.tileInfoB.loadRatioGR))
-            nSA = _to_loads(counts.SA, sa_info.loadRatioGR) if sa_info else 0
-            nSB = _to_loads(counts.SB, sb_info.loadRatioGR) if sb_info else 0
+            nSA = _to_loads(counts.SA, sa_info.loadRatioGR) * grMap['SA'] if sa_info else 0
+            nSB = _to_loads(counts.SB, sb_info.loadRatioGR) * grMap['SB'] if sb_info else 0
             grCnt = nA + nB + nSA + nSB
             assert grCnt > 0, (
                 f"use_gr_placement_counts=True but buffer_load sum is 0 "
