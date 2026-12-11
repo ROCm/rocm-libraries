@@ -493,7 +493,7 @@ TEST(MxGeneration, Behavior) {
 }
 
 // Tutorial: fill packed codes and natural scales independently, then decode them.
-TEST(MxTutorial, SuppliesEncodedValuesAndScales) {
+TEST(MxTutorial, DequantizesSuppliedValuesAndScales) {
     auto mx = MxTensor::allocate(Shape{3, 2}, ScalarType::Float4E2M1, ScalarType::E8M0, 5, 0, 2);
     // Two columns of five nibbles, including the padding at the end of the second.
     ASSERT_EQ(mx.data.rawEncodedBackingStorage().size(), 5u);
