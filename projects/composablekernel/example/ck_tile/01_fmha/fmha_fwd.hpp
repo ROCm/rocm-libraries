@@ -365,7 +365,7 @@ struct fmha_fwd_args
     // Group mode: a hint that the batches' query and key lengths are about equal. FmhaFwdKernel
     // then keeps the m-tiles of a (batch, head), which stream the same K/V, on one XCD, as it
     // does in batch mode; with uneven lengths whole-batch XCD segments would leave the XCDs
-    // unbalanced. Performance only: either value gives the same results.
+    // unbalanced. Either value gives the same results.
     bool uniform_seqlens = false;
 };
 
@@ -949,10 +949,10 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
     }
 }
 
-// Whether folding the query heads of a KV head into one tile costs more parallelism than
-// the shared K/V loads save: a short query (up to 16 rows per head) folded past
-// qr_tdm_pingpong's 16-row tile runs nhead_ratio times fewer blocks, which loses on a grid
-// the unfolded heads fill less than twice over.
+// Whether folding the query heads of a KV head into one tile leaves the grid short of
+// blocks: a short query (up to 16 rows per head) folded past qr_tdm_pingpong's 16-row tile
+// runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than twice
+// over.
 inline bool fmha_fwd_pack_gqa_costs_parallelism(ck_tile::index_t batch,
                                                 ck_tile::index_t nhead_q,
                                                 ck_tile::index_t nhead_ratio,

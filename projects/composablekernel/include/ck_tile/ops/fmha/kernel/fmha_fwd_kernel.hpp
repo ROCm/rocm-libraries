@@ -1932,9 +1932,9 @@ struct FmhaFwdKernel
         {
             // A workgroup a slot (kBlockPerCu a CU), the batches split evenly between them (see
             // run_persistent_): a workgroup's start (its arguments, the batch starts, the first
-            // transfers) and end (its last O copy) are waits nothing covers, so the fewer the
-            // better: one round of workgroups. Jagged batches past 128 keys a batch
-            // (keys_per_batch_, the average) balance better over kRounds of them, which the
+            // transfers) and end (its last O copy) are waits nothing covers, so there is one
+            // round of workgroups. Jagged batches past 128 keys a batch
+            // (keys_per_batch_, the average) even out over kRounds of them, which the
             // dispatcher hands out as slots free up; uniform_lengths_ (the caller's hint)
             // keeps one.
             ignore = seqlen_q_;
@@ -1972,8 +1972,8 @@ struct FmhaFwdKernel
     // about equal lengths (uniform_seqlens). There the round-robin would spread
     // the m-tiles of a (batch, head) over the XCDs, and each XCD's L2 would fetch
     // their K/V again. The caller decides, not the kernel: checking the lengths
-    // here (seqstart against the longest) would cost every workgroup two scalar
-    // loads ahead of its tile index, which shows on short kernels.
+    // here (seqstart against the longest) would add two scalar loads to every
+    // workgroup ahead of its tile index.
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kIsGroupMode && kHasPingPongGroupKargs)

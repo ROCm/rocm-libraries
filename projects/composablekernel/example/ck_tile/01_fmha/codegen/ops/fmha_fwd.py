@@ -1211,7 +1211,7 @@ def qr_tdm_pingpong_tile_starts_at_128_rows(tile) -> bool:
 
 
 def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
-    """Whether a qr_tdm_pingpong tile takes an (unpacked) pipeline. The performance-tuned
+    """Whether a qr_tdm_pingpong tile takes an (unpacked) pipeline. The specialized
     tiles (the 16-row decode tiles, the 64-row tile, d128's 128-key-trip tile) take the
     common calls; the rarer ones run on a dispatch's last, unguarded tile (its general
     128- or 64-row tile, every call's fallback), so their instances do not multiply by the
@@ -2797,8 +2797,8 @@ GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS = ((160, 160), (192, 128))
 GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW = 512
 # Head-dim pairs whose 128-row tile takes every window from 128 query rows on: with slice
 # prefetch, wide rows make the 64-row tile's doubled K/V LDS reads the larger cost. MX takes
-# it at every head dim above d64: its 64-row tiles, on 128-key trips, lose to it under
-# narrow windows too.
+# it at every head dim above d64, under narrow windows too: its 64-row tiles run 128-key
+# trips.
 GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW = ((96, 96), (160, 160), (192, 128))
 
 
@@ -2813,12 +2813,12 @@ GFX125_QR_TDM_PINGPONG_M128_ROWS = (
     " && (a.max_seqlen_q >= 640 || (a.max_seqlen_q - 1) % 128 >= 64)"
 )
 # 16-bit head dims whose 128-row tile takes 128-key trips without a left window: a trip's
-# sync and K/V transfers pay off half as often.
+# sync and K/V transfers come half as often.
 GFX125_QR_TDM_PINGPONG_LONG_TRIPS = ((128, 128),)
 # Head dims with a 64-row tile on 128-key trips for grids that leave CUs idle on 128-row
 # tiles (fewer 128-row blocks than CUs), under any mask: twice the blocks, each trip's sync
 # and transfers over 128 keys. Not from as many blocks as CUs on, where the 128-row tile
-# already fills them; d64, whose 128-row tile is ahead on such grids too, has none.
+# already fills them; d64 keeps its 128-row tile on such grids and has none.
 GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64 = ((128, 128), (192, 128))
 # ... and under a causal left window (window_size_right 0) of this many keys or more (the
 # narrower ones run the 64-row tile).
@@ -2827,8 +2827,8 @@ GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW = 512
 # (BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy), each K / V transfer multicast to the
 # cluster: the keys are read once for it. On the long-trip tile, batch mode, under a mask (a
 # cluster's heads take one query tile, so the same key tiles under any mask); nhead_q / nhead_k a
-# multiple of it. Unmasked calls gain nothing from it and have no such instances. The
-# clusters launch through ck_tile::make_cluster_kernel.
+# multiple of it. Unmasked calls have no such instances. The clusters launch through
+# ck_tile::make_cluster_kernel.
 GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER = 4
 
 
@@ -3129,7 +3129,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
 # a workgroup runs a few (batch, head) query tiles one after another, each through the main
 # loop, the next one's Q, K and V issued under the current one and its O stored without
 # waiting. For group mode's one-tile batches (max_seqlen_q <= 128), unmasked softmax at d64,
-# where a workgroup a query tile spends most of its time starting and finishing. Up to
+# where a workgroup a query tile is mostly its start and its end. Up to
 # GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS keys a batch on average: its K / V transfers
 # skip the near cache, which long key ranges read ahead in, so the plain tile takes those.
 # Its own occupancy (the trait's) keeps it apart from the plain 128-row tile.
@@ -4556,10 +4556,10 @@ def get_fwd_blobs(
                 ):
                     # Scheduled FP8 handles ordinary exact heads. Reuse the
                     # head-padded legacy fallback for Q64 scales and virtual
-                    # sinks; group block-scale keeps its faster specialization.
+                    # sinks; group block-scale keeps its own specialization.
                     pads = dict(F_dpad="t", F_dvpad="t")
                     # D64 per-tensor/per-head scales also reuse the sequence-
-                    # padded twin; other scales and D128 keep faster variants.
+                    # padded twin; other scales and D128 keep their own variants.
                     if pipeline.tag == "qr" or (
                         hdim == 64 and pipeline.F_qscale in ("pertensor", "perhead")
                     ):

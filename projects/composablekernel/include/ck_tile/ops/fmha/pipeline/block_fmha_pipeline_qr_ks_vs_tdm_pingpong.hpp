@@ -450,7 +450,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // after the main loop (MergeKeySplit). A trip exchanges nothing between the warps.
     // Where not even two warps' keys fit (d512: kKeyWarps 1), gemm_0's warps on N take the
     // trip's keys and exchange S through LDS, each warp then softmaxing whole rows for its V
-    // columns (kExchangeS): on a 512-byte Q/K row, cheaper than each warp's own QK gemm over
+    // columns (kExchangeS): on a 512-byte Q/K row, in place of each warp's own QK gemm over
     // all the keys.
     static constexpr index_t kKeyWarps = BlockFmhaShape::Gemm1BlockWarps::at(number<2>{});
     static constexpr bool kKeySplit    = kKeyWarps > 1;
@@ -505,8 +505,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
          (LdsReadSchedule::kPrefetchNextSliceMinRows > 0 &&
           BlockFmhaShape::kM0 >= LdsReadSchedule::kPrefetchNextSliceMinRows));
     // Main-loop trips split into unmasked interior ones and masked edge ones (see run_trip),
-    // for the masks: without one the only edge trip is a partial last tile, cheaper as a
-    // branch than as a second copy of the trip, which takes registers.
+    // for the masks: without one the only edge trip is a partial last tile, kept as a
+    // branch: a second copy of the trip takes registers.
     // Without sink tokens, whose tiles lead the key range, every mask here is a band.
     static constexpr bool kSplitEdgeTrips = !kHasSink && FmhaMask::IsMasking;
     // (16-bit d128's 128-key trips read one slice ahead: two leave no VGPRs for the V
@@ -684,7 +684,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                 [&](auto k) { w(k) = w[k] + w[k + number<half>{}]; });
                         });
                         // opaque per row: the vectorizer would otherwise pair the two
-                        // rows' trees, and with them the rows' exps and S (~20 v_mov)
+                        // rows' trees, and with them the rows' exps and S
                         auto row = w[number<0>{}][0] + w[number<0>{}][1];
                         asm("" : "+v"(row));
                         rowsum(make_tuple(idx0)) = row;
@@ -774,7 +774,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // A priority switch bounds the compiler's scheduling regions, which costs registers: it
     // rides on V-before-softmax, already on only where the tile's registers have room (the
     // other tiles would spill). Long dense trips (128 keys, no mask) run without it: their
-    // gemm phases are long enough that the switch only costs them.
+    // gemm phases are long, and the switch would only take registers there.
     template <bool kEdgeTrip>
     static constexpr bool kGemmPriority =
         kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking);
@@ -1274,9 +1274,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         asm volatile("" : "+v"(lim));
         // The tile's columns in blocks of kMaskBlock: a block all at or past col_end is masked
         // and a block all before it kept on one wave-uniform (scalar) test, and only the block
-        // col_end cuts takes a per-lane compare a score (d64 128-row tile at 53 keys: a quarter
-        // of the scores, where every score took a compare and a select). A score's block is
-        // its column's constant part (the lane part is below kMaskBlock).
+        // col_end cuts takes a per-lane compare a score. A score's block is its column's
+        // constant part (the lane part is below kMaskBlock).
         constexpr index_t kMaskBlock = 16;
         constexpr index_t kBlocks    = kN0 / kMaskBlock;
         static_for<0, kBlocks, 1>{}([&](auto b) {
@@ -1339,7 +1338,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         constexpr index_t kRowStats = 2;
         constexpr index_t kRowBytes = kKeyWarps * kRowStats * kM0 * sizeof(float);
         // O rows padded by 16 bytes: a lane's 16-byte accesses walk the rows, which at a
-        // power-of-two stride all fall in the same banks (d128: the merge took ~15k cycles)
+        // power-of-two stride all fall in the same banks
         constexpr index_t kOStride = kN1 + 4;
         constexpr index_t kOBytes  = kKeyWarps * kM0 * kOStride * sizeof(float);
         static_assert(kRowBytes + kOBytes <= Layout::kArenaBytes,
@@ -1439,8 +1438,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         constexpr auto lse_acc_spans = decltype(lse_acc)::get_distributed_spans();
         sweep_tile_span(lse_acc_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
-            // ln(2^m * l) in fp32: one v_log_f32 and an fma (the division by the double
-            // C_LOG2E took the f64 divide sequence per row). l carries an fp8 P's
+            // ln(2^m * l) in fp32: one v_log_f32 and an fma (a division by the double
+            // C_LOG2E is the f64 divide sequence per row). l carries an fp8 P's
             // 2^kPExp2Offset, taken off in the log2 domain.
             constexpr float kLn2 = log2e_rcp_v<float>;
             const auto log2_l    = log2(l[i_idx]) - kPExp2Offset;
@@ -1466,8 +1465,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     return l[i_idx] == 0.f ? 0.f : v_descale * __builtin_amdgcn_rcpf(l[i_idx]);
                 }
                 else
-                    // the hardware reciprocal (1 ulp; O is rounded to 16 bits): the division
-                    // took the f32 divide sequence per row
+                    // the hardware reciprocal (1 ulp; O is rounded to 16 bits): a division
+                    // is the f32 divide sequence per row
                     return v_descale * __builtin_amdgcn_rcpf(l[i_idx]);
             }();
             sweep_tile_span(o_spans[I1], [&](auto idx1) {

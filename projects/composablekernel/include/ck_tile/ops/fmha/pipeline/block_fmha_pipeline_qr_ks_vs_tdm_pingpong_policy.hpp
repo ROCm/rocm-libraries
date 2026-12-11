@@ -55,11 +55,11 @@ struct q_input_data<Problem, true>
 template <typename Problem>
 using q_input_data_t = typename q_input_data<Problem>::type;
 
-// V gets a second LDS buffer (V_{i+1} is issued a whole trip ahead of its PV gemm) where
-// it pays off: the 128-row tiles, whose occupancy is VGPR bound so the extra LDS is free,
-// the d64 masked 64-row tile, whose earlier V outweighs one fewer resident block, and the
-// d512 64-row tile, whose 32-key trips are too short to cover a V transfer issued in the
-// same trip. The d128/d256 64-row tiles and the 16-row short-query tiles keep one V buffer.
+// V gets a second LDS buffer (V_{i+1} is issued a whole trip ahead of its PV gemm) on the
+// 128-row tiles, whose occupancy is VGPR bound so the extra LDS takes no block from a CU,
+// the d64 masked 64-row tile, at one resident block fewer, and the d512 64-row tile, whose
+// 32-key trips are too short to cover a V transfer issued in the same trip. The d128/d256
+// 64-row tiles and the 16-row short-query tiles keep one V buffer.
 template <typename Problem>
 inline constexpr bool is_qr_tdm_pingpong_double_v_v =
     Problem::BlockFmhaShape::kM0 >= 128 ||
@@ -230,8 +230,8 @@ struct QrTdmPingPongLdsArenaLayout
         return integer_least_multiple(
             max(q_offset + kQBytes, V1Offset(double_v) + kVBytes) + kRandValBytes, kArenaAlignment);
     }
-    // a second V buffer where it pays off (is_qr_tdm_pingpong_double_v_v) and fits the
-    // budget (bf16 d256 128-row: Q 64 KB, two K and two V of 32 KB would not)
+    // a second V buffer where the tile takes one (is_qr_tdm_pingpong_double_v_v) and it fits
+    // the budget (bf16 d256 128-row: Q 64 KB, two K and two V of 32 KB would not)
     static constexpr bool kDoubleV =
         is_qr_tdm_pingpong_double_v_v<Problem> && ArenaBytes(true) <= kArenaBudget;
     static constexpr index_t kV1Offset      = V1Offset(kDoubleV);
@@ -408,9 +408,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongHeadClusterPolicy
 // next item's Q goes out once every wave holds the current one, the current item's last trip
 // issues the next item's first K and V, and an item's O leaves through LDS, not waited for.
 // With few keys an item (jagged attention: 128 queries over 1 .. 2000 keys) a workgroup per
-// item spent most of its time starting (the kernel arguments, the first transfers) and finishing
-// (waiting for its O store) rather than in its gemms. Unmasked softmax, group mode, an item's
-// query rows one tile (max_seqlen_q <= kM0).
+// item is mostly its start (the kernel arguments, the first transfers) and its end (waiting
+// for its O store), not its gemms. Unmasked softmax, group mode, an item's query rows one
+// tile (max_seqlen_q <= kM0).
 struct BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy : BlockFmhaPipelineQRKSVSTdmPingPongPolicy
 {
     static constexpr bool kPersistent = true;
