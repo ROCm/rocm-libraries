@@ -38,7 +38,9 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -205,6 +207,78 @@ namespace precond_ut
         return is_single_precision<T> ? 1.1920929e-7 : 2.220446049250313e-16;
     }
 
+    // The last equation d * x = b of a diagonal complex system, for the tests of the complex
+    // division. b is given in units of the largest finite value of the real type. The quotient
+    // b / d is finite in every case, but only just: its larger component is between 0.6 and 1
+    // of that value. A division that forms an intermediate larger than the quotient overflows
+    // on some of the cases. The cases point in different directions because the intermediates
+    // of a division depend on the direction of b relative to d, not only on their sizes.
+    struct large_quotient_case
+    {
+        double d_re, d_im;
+        double b_re, b_im;
+    };
+
+    inline const std::vector<large_quotient_case>& large_quotient_cases()
+    {
+        static const std::vector<large_quotient_case> cases = {
+            // b / d is real: 0.5 / 0.6.
+            {0.6, 0.6, 0.5, 0.5},
+            // b is real and d lies on the diagonal: b / d is 0.6 * (1 - i).
+            {0.5, 0.5, 0.6, 0.0},
+            // b is imaginary and d lies on the diagonal: b / d is 0.6 * (1 + i).
+            {0.5, 0.5, 0.0, 0.6},
+            // Neither b nor d points along an axis: b / d is about (-0.884 + 0.948i).
+            {0.25, -0.75, 0.49, 0.9},
+            // b = round(k * largest) for k = 31 / 32. The exact quotient b / k is 1/31 ulp
+            // below the largest finite value, so it rounds to it, and a quotient whose
+            // rounding errors take it a few ulps higher overflows. d is real, then on the
+            // diagonal.
+            {31.0 / 32.0, 0.0, 31.0 / 32.0, 0.0},
+            {31.0 / 32.0, 31.0 / 32.0, 31.0 / 32.0, 31.0 / 32.0},
+        };
+        return cases;
+    }
+
+    inline std::string describe(const large_quotient_case& c)
+    {
+        std::ostringstream s;
+        s << "d=(" << c.d_re << ", " << c.d_im << ") b=(" << c.b_re << ", " << c.b_im << ") * max";
+        return s.str();
+    }
+
+    // The largest finite value of the real type of T.
+    template <typename T>
+    constexpr double largest_finite()
+    {
+        return is_single_precision<T> ? static_cast<double>(std::numeric_limits<float>::max())
+                                      : std::numeric_limits<double>::max();
+    }
+
+    template <typename T>
+    T large_quotient_d(const large_quotient_case& c)
+    {
+        return make_value<T>(c.d_re, c.d_im);
+    }
+
+    template <typename T>
+    T large_quotient_b(const large_quotient_case& c)
+    {
+        return make_value<T>(c.b_re * largest_finite<T>(), c.b_im * largest_finite<T>());
+    }
+
+    // b / d computed from the stored values in long double, where it cannot overflow.
+    template <typename T>
+    T large_quotient_want(const large_quotient_case& c)
+    {
+        const T           d  = large_quotient_d<T>(c);
+        const T           b  = large_quotient_b<T>(c);
+        const long double dr = re(d), di = im(d), br = re(b), bi = im(b);
+        const long double den = dr * dr + di * di;
+        return make_value<T>(static_cast<double>((br * dr + bi * di) / den),
+                             static_cast<double>((bi * dr - br * di) / den));
+    }
+
     // Tolerance for results that are sums over rows of `row_length` entries (inner sums
     // of IC(0)/ILU(0), the pivot sum of a fat row). The rounding error of such a sum grows
     // with its length and depends on the summation order, which differs between the host
@@ -261,6 +335,23 @@ namespace precond_ut
         }
     }
 
+    // expect_close for entries near the largest finite value of the real type. The modulus of
+    // such a complex entry can itself overflow, which makes the tolerance of expect_close
+    // infinite and lets an infinite result pass. So both vectors are divided by the largest
+    // finite value first, and the comparison runs on the scaled values, which are of order
+    // one. A failure message shows the scaled values, in units of the largest finite value.
+    template <typename T>
+    void expect_close_near_largest_finite(const std::vector<T>& got, const std::vector<T>& want)
+    {
+        const double                      scale = 1.0 / largest_finite<T>();
+        std::vector<std::complex<double>> got_scaled, want_scaled;
+        for(const auto& v : got)
+            got_scaled.push_back(std::complex<double>(re(v) * scale, im(v) * scale));
+        for(const auto& v : want)
+            want_scaled.push_back(std::complex<double>(re(v) * scale, im(v) * scale));
+        expect_close(got_scaled, want_scaled, tolerance<T>());
+    }
+
     template <typename T>
     bool expect_finite(const std::vector<T>& v, const std::string& what = {})
     {
@@ -281,6 +372,94 @@ namespace precond_ut
                       << " non-finite entries, first at index " << first << " (" << re(v[first])
                       << ", " << im(v[first]) << ")";
         return false;
+    }
+
+    // Absolute error of the solution entries of the gtsv and gpsv tests (entries of about 1
+    // to 2.5), and residual relative to max|b|: about ten times the largest measured on gfx1201
+    // over all tests that use it. Solution error: float/cfloat 1.31e-6 (gtsv, the systems that
+    // force row swaps) and 9.5e-7 (gpsv); double/cdouble 3.1e-15 (gtsv) and 1.1e-15 (gpsv).
+    // Residual / max|b| (gtsv only): float/cfloat 1.36e-6, double/cdouble 2.25e-15.
+    template <typename T>
+    double solve_tolerance()
+    {
+        return is_single_precision<T> ? 1.5e-5 : 3.0e-14;
+    }
+
+    // Every entry of `got` is within solve_tolerance of `want`, and both are finite. A NaN
+    // would otherwise be dropped by std::max.
+    template <typename T>
+    void expect_solution(const std::vector<T>& got,
+                         const std::vector<T>& want,
+                         const std::string&    what)
+    {
+        ASSERT_EQ(got.size(), want.size()) << what;
+        if(!expect_finite(got, what) || !expect_finite(want, what + " reference"))
+            return;
+        const double tol = solve_tolerance<T>();
+        double       err = 0.0;
+        for(size_t i = 0; i < got.size(); ++i)
+        {
+            err = std::max(err, std::abs(re(got[i]) - re(want[i])));
+            err = std::max(err, std::abs(im(got[i]) - im(want[i])));
+        }
+        EXPECT_LT(err, tol) << what;
+    }
+
+    // The solution of a diagonal system whose last unknown is near the largest finite value
+    // (large_quotient_cases). The last entry sets the scale of expect_close_near_largest_finite,
+    // so it alone is compared that way: the other entries are of order one and would pass
+    // against any value there (0, 0, 0, q for 1, 1, 1, q). They are compared with
+    // expect_solution.
+    template <typename T>
+    void expect_large_quotient_solution(const std::vector<T>& got, const std::vector<T>& want)
+    {
+        ASSERT_EQ(got.size(), want.size());
+        ASSERT_GE(got.size(), size_t(2));
+        const size_t last = got.size() - 1;
+        expect_solution(std::vector<T>(got.begin(), got.begin() + last),
+                        std::vector<T>(want.begin(), want.begin() + last),
+                        "leading entries");
+        expect_close_near_largest_finite(std::vector<T>{got[last]}, std::vector<T>{want[last]});
+    }
+
+    // The real and the imaginary part of every entry of `got` equal the ones of `want`,
+    // compared one by one. For solutions whose entries mix components of very different size,
+    // where an absolute tolerance on the entry would accept a lost small component.
+    template <typename T>
+    void expect_equal_components(const std::vector<T>& got,
+                                 const std::vector<T>& want,
+                                 const std::string&    what)
+    {
+        ASSERT_EQ(got.size(), want.size()) << what;
+        for(size_t i = 0; i < got.size(); ++i)
+        {
+            EXPECT_EQ(re(got[i]), re(want[i])) << what << " entry " << i << " real part";
+            EXPECT_EQ(im(got[i]), im(want[i])) << what << " entry " << i << " imaginary part";
+        }
+    }
+
+    // Value of the entries placed around an array handed to a solver, to see whether the
+    // solver wrote outside the entries it owns.
+    constexpr double padding_sentinel = 77.0;
+
+    // One sentinel on either side of v. Hand the solver `device_vector.ptr + 1`.
+    template <typename T>
+    std::vector<T> pad_with_sentinel(const std::vector<T>& v)
+    {
+        std::vector<T> out(v.size() + 2, make_value<T>(padding_sentinel));
+        std::copy(v.begin(), v.end(), out.begin() + 1);
+        return out;
+    }
+
+    // The sentinels on either side of a vector made by pad_with_sentinel are unchanged.
+    template <typename T>
+    void expect_padding_untouched(const std::vector<T>& padded)
+    {
+        ASSERT_GE(padded.size(), size_t(2));
+        EXPECT_DOUBLE_EQ(re(padded.front()), padding_sentinel);
+        EXPECT_DOUBLE_EQ(im(padded.front()), 0.0);
+        EXPECT_DOUBLE_EQ(re(padded.back()), padding_sentinel);
+        EXPECT_DOUBLE_EQ(im(padded.back()), 0.0);
     }
 
     // ------------------------------------------------------------------
