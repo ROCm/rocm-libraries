@@ -151,10 +151,11 @@ def _call_helper_in_subprocess(
         raise subprocess.CalledProcessError(returncode, proc.args)
 
 
-# joblib's worker pool (TensileLite's Common/Parallel.py) runs its workers and
-# resource tracker as "python -m joblib.externals.loky...". They notice the
-# helper has exited and leave on their own a moment later, so finding one in
-# the group is expected, not a leak.
+# joblib's worker pool (TensileLite's Common/Parallel.py) starts its workers as
+# "python -m joblib.externals.loky.backend.popen_loky_posix" and its resource
+# tracker as "python -c 'from joblib.externals.loky.backend.resource_tracker
+# import main; ...'". They notice the helper has exited and leave on their own a
+# moment later, so finding one in the group is expected, not a leak.
 _EXPECTED_LEFTOVER_MARKER = "joblib.externals.loky"
 
 

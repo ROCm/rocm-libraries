@@ -29,11 +29,8 @@
 ``makeValidSMFMA`` / ``makeValidMatrixInstructions``, plus the module-level
 ``validParameters`` dict.
 
-All Tier A: pure, ``lru_cache``d builders with no environmental coupling. The
-small lists are snapshotted whole; the large structures (the ``_format9``
-expansions and the 700k-entry master matrix-instruction list) are pinned via a
-**normalised summary** (length + a deterministic head/tail sample) so the
-``.ambr`` stays reviewable while still detecting any change in shape or content.
+Small lists are snapshotted whole. For larger tables we record the length and
+a deterministic sample so the saved results stay reviewable.
 """
 
 import pytest
@@ -75,8 +72,6 @@ def test_make_valid_swmmac(snapshot):
 # ===========================================================================
 
 def _summarize_mi_dict(d):
-    # Sorted keys, each mapped to a len + head sample. _format9 is large; the
-    # base dtype-combo keys are small and their head pins their content.
     return {k: {"len": len(d[k]), "head": d[k][:3]} for k in sorted(d)}
 
 

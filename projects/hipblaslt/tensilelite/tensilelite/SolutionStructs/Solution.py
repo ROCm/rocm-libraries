@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup
+from ..ExecutionPolicy import isStreamKSpatialCluster, isPersistent, isStreamK, isPersistentDataParallel, hasStaticAssignment, hasDynamicAssignment, hasHybridAssignment, hasDynamicPath, requiresPartialReduction, normalize_execution_policy, usesStreamKArrivalFixup, usesStreamKDynamicParallel
 
 import collections
 import copy
@@ -104,7 +104,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -118,6 +118,54 @@ def _oneSidedMXHead(state):
   problemType = state["ProblemType"]
   return ("MX scales on one tensor only (MXBlockA=%d, MXBlockB=%d)"
           % (problemType.get("MXBlockA", 0), problemType.get("MXBlockB", 0)))
+
+
+def _lowPrecisionComplexUnsupportedReason(state):
+  """Keep new complex storage types on the paths with a defined epilogue."""
+  problem = state["ProblemType"]
+  dtype = problem["DataType"]
+  if not dtype.isLowPrecisionComplex():
+    return None
+
+  if tuple(state["ISA"]) != (12, 5, 1):
+    return "CH/CBF kernels are supported only on gfx1251"
+  if problem["MXBlockA"] or problem["MXBlockB"]:
+    return "CH/CBF does not support nonzero MXBlockA/MXBlockB"
+  if (problem["DataTypeA"] != dtype or problem["DataTypeB"] != dtype or
+      problem["MacDataTypeA"] != dtype or problem["MacDataTypeB"] != dtype):
+    return "CH/CBF requires matching packed A/B and MAC types"
+  if not problem["ComputeDataType"].isSingleComplex() or not problem["HighPrecisionAccumulate"]:
+    return "CH/CBF requires complex-f32 compute and HighPrecisionAccumulate"
+  if state.get("StreamK", 0) or state.get("TileProcessingStrategy") == "StreamK" or state["GlobalSplitU"] != 1:
+    return "CH/CBF does not support StreamK or GlobalSplitU != 1"
+  if state["GlobalSplitUAlgorithm"] != "MultipleBuffer":
+    return "CH/CBF requires GlobalSplitUAlgorithm=MultipleBuffer"
+  if state.get("WaveSplitK", False) or state["WorkGroup"][2] != 1 or state.get("LocalSplitU", 1) > 1:
+    return "CH/CBF does not support LocalSplitU > 1 or WaveSplitK"
+  if state["UseSubtileImpl"] or state["StoreRemapVectorWidth"]:
+    return "CH/CBF does not support UseSubtileImpl or store remap"
+  hasMI = state.get("EnableMatrixInstruction", bool(state.get("MatrixInstruction")))
+  if state["TDMInst"] and not hasMI:
+    return "CH/CBF TDM requires WMMA"
+  if state["ClusterDim"] != [1, 1] and state["TDMInst"] != 3:
+    return "CH/CBF clusters require TDMInst=3"
+
+  unsupported = (
+      "UseBias", "UseE", "Gradient", "UseGateResidual", "UseScaleAB", "UseScaleCD",
+      "UseScaleAlphaVec", "OutputAmaxD", "StochasticRounding", "Sparse",
+      "FusedGemmA2A", "ScaleBlockSizesA", "ScaleZeroPointA", "Activation",
+  )
+  for key in unsupported:
+    if problem.get(key, False):
+      return f"CH/CBF does not support {key}"
+  if problem["ActivationType"] != 'none':
+    return "CH/CBF does not support activation"
+
+  if hasMI and state["WavefrontSize"] != 32:
+    return "CH/CBF WMMA requires WavefrontSize=32"
+  if dtype.isComplexBFloat16() and not hasMI:
+    return "CBF VALU is unsupported; use WMMA"
+  return None
 
 
 def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printRejectionReason):
@@ -235,7 +283,7 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
 
     # gfx1250 MX scales require a swizzled format (InMemorySwizzle via TDM).
     # NoSwizzle is not supported on this arch.
-    if state["ISA"] == (12, 5, 0) and state["MXScaleFormat"] == "NoSwizzle":
+    if (state["ISA"] == (12, 5, 0) or state["ISA"] == (12, 5, 1)) and state["MXScaleFormat"] == "NoSwizzle":
       reject(state, printRejectionReason,
              "MXScaleFormat=NoSwizzle is not supported on gfx1250")
       return False
@@ -580,6 +628,16 @@ def _supportStreamKDynamicUnevenParts(state):
   return bool(isStreamK(state) and hasDynamicPath(state) and not isCustomKernelConfig(state))
 
 
+def _supportStreamKDynamicParallel(state):
+  """SupportStreamKDynamicParallel: generated StreamK Hybrid kernels where
+  usesStreamKDynamicParallel holds."""
+  return bool(isStreamK(state) and hasHybridAssignment(state)
+              and not isCustomKernelConfig(state)
+              and usesStreamKDynamicParallel(state.get("DebugStreamK", 0),
+                                             state.get("StreamKAtomic", 0),
+                                             _prefetchAcrossPersistentEnabled(state)))
+
+
 def _supportOccupancyProbe(state):
   """Whether this solution's asm takes the ProbeAddr/ProbeEpoch/ProbeGrid tail args.
 
@@ -717,11 +775,11 @@ def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
            "(got %s)" % clusterDim)
     return False
 
-  # gfx1250 with TDM multicast loads (multicast is a TDM feature).
+  # gfx1250 and gfx1251 with TDM multicast loads (multicast is a TDM feature).
   isa = tuple(state["ISA"])
-  if isa != (12, 5, 0):
+  if isa not in ((12, 5, 0), (12, 5, 1)):
     reject(state, printRejectionReason,
-           "Persistent spatial clustering requires gfx1250 ISA (12, 5, 0)")
+           "Persistent spatial clustering requires gfx1250 ISA (12, 5, 0) or gfx1251 ISA (12, 5, 1)")
     return False
   if not isaInfoMap[isa].asmCaps.get("HasTDM", False):
     reject(state, printRejectionReason,
@@ -1328,6 +1386,9 @@ class Solution(collections.abc.Mapping):
     elif isaInfoMap[isa].asmCaps['HasWMMA_V1']:
         outputVectorWidth, RegsPerOut = 1, 1
     elif isaInfoMap[isa].asmCaps['HasWMMA_V2'] or isaInfoMap[isa].asmCaps['HasWMMA_V3']:
+      if isaInfoMap[isa].asmCaps['HasWMMA_V3_f64'] and state["ProblemType"]["DataType"].MIOutputTypeNameAbbrev() == 'f64':
+        outputVectorWidth, RegsPerOut = 1, 2
+      else:
         outputVectorWidth, RegsPerOut = 8, 1
     else:
       print("WARNING: unexpect code flow")
@@ -1852,6 +1913,19 @@ class Solution(collections.abc.Mapping):
     if state["ClusterDim"] in ([16, 1], [1, 16]):
       reject(state, printRejectionReason,
               "Currently ClusterDim = 16x1 and 1x16 are not supported")
+
+    # PGR0 has no prefetch prologue, so every tensor load sits inside the main
+    # loop and the cluster handshake that the run-up normally pairs (Rule 1
+    # arrival / Rule 2 first-load wait in InsertClusterBarrierPass) has no run-up
+    # to land in: the loop ends up waiting on a signal nobody posts and hangs from
+    # the second iteration. PGR0 already forgoes the load/compute overlap that
+    # clustering is meant to amortise, so the combination is not worth supporting.
+    # Subtile builds its own cluster barrier and handles PGR0 separately.
+    if clusterEnabled(state["ClusterDim"]) and state["PrefetchGlobalRead"] == 0 \
+        and not state.get("UseSubtileImpl", False):
+      reject(state, printRejectionReason,
+             "ClusterDim != [1, 1] requires PrefetchGlobalRead >= 1 "
+             "(PrefetchGlobalRead=0 is not supported with workgroup clusters)")
 
     # Persistent spatial clusters keep their peers on neighbouring Cs x Ck tiles.
     # DataParallel processes whole blocks and StreamK shares a K interval within
@@ -2763,12 +2837,14 @@ class Solution(collections.abc.Mapping):
   @staticmethod
   def assignStreamKDynamicSupportParams(state, isaInfoMap):
     """Fully derived like SupportStreamKPerTileExtraIters: only the generator knows
-    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange)."""
+    what it emits (StreamK.usesArrivalFixup, StreamK.dynamicPartRange,
+    StreamKHybrid.usesDynamicParallel)."""
     isa = tuple(state["ISA"])
     support = state["InternalSupportParams"]
     support["SupportStreamKArrivalFixup"] = \
         _supportStreamKArrivalFixup(state, isaInfoMap[isa].asmCaps["HasSAtomic"])
     support["SupportStreamKDynamicUnevenParts"] = _supportStreamKDynamicUnevenParts(state)
+    support["SupportStreamKDynamicParallel"] = _supportStreamKDynamicParallel(state)
 
   ########################################
   # OutputPeerD feasibility: what a solution with a second D store must not use
@@ -2884,6 +2960,15 @@ class Solution(collections.abc.Mapping):
 
     if state["MaxLDS"] == -1:
       state["MaxLDS"] = isaInfoMap[isa].archCaps["DeviceLDS"]
+
+    lowpComplexReject = _lowPrecisionComplexUnsupportedReason(state)
+    if lowpComplexReject:
+      reject(state, printRejectionReason, lowpComplexReject)
+      return
+    if state["ProblemType"]["DataType"].isLowPrecisionComplex():
+      # Otherwise a nominal GSU=1 solution can still accept a larger runtime
+      # user GSU and enter an untested reduction/conversion path.
+      state["InternalSupportParams"]["SupportUserGSU"] = False
 
     # NOTE: This entry should instead should already be set on the solution within the logic
     # files. This code will be removed once all logic files are updated to contain both
@@ -3410,7 +3495,7 @@ class Solution(collections.abc.Mapping):
         reject(state, printRejectionReason, f"isa {isa} doesn't support matrix instruction")
         return
       key = state["ProblemType"]["MacDataTypeA"].toChar() + state["ProblemType"]["MacDataTypeB"].toChar()
-      if key not in ("SS", "XX", "DD", "BB", "HH", "CC", "ZZ", "I8I8", \
+      if key not in ("SS", "XX", "DD", "BB", "HH", "CC", "ZZ", "CHCH", "CBFCBF", "I8I8", \
                      "F8F8", "F8B8", "B8B8", "B8F8", \
                      "F8NF8N", "F8NB8N", "B8NB8N", "B8NF8N", \
                      "F8F6", "F6F8", "F8F4", "F4F8","B8F6", "F6B8", "B8F4", "F4B8", "F8B6", "B6F8","B8B6", "B6B8",\
@@ -3476,6 +3561,18 @@ class Solution(collections.abc.Mapping):
          and state["MatrixInstK"] > 1 \
          and state["_ScheduleIterAlg"] == 3:
         reject(state, printRejectionReason, "Complex WMMA de-interleave does not support ScheduleIterAlg=3")
+        return
+      # The same de-interleave splits two element layouts only: real and imaginary halves packed in
+      # one register (CH/CBF) or one register per half (C). Drop a solution whose MAC operands have
+      # another layout here; KernelWriterAssembly would stop the whole generation on it.
+      if state["ProblemType"]["DataType"].isComplex() \
+         and not isaInfoMap[isa].asmCaps["HasMFMA"] \
+         and state["MIInputPerThreadA"] > 1 \
+         and not complexWmmaSplitSupported(state["ProblemType"]["MacDataTypeA"].numRegisters(), \
+                                           state["ProblemType"]["MacDataTypeB"].numRegisters(), \
+                                           state["ProblemType"]["DataType"].isLowPrecisionComplex()):
+        reject(state, printRejectionReason, "Complex WMMA de-interleave does not support %s/%s MAC operands for DataType %s" \
+               % (state["ProblemType"]["MacDataTypeA"], state["ProblemType"]["MacDataTypeB"], state["ProblemType"]["DataType"]))
         return
       if state["InterleaveAlpha"] == 1:
         reject(state, printRejectionReason, "Matrix instruction doesn't support InterleaveAlpha")
@@ -6859,7 +6956,9 @@ class Solution(collections.abc.Mapping):
       if state["StoreRemapVectorWidth"] > 0:
         reject(state, printRejectionReason, "TODO: LSU doesn't support StoreRemapVectorWidth>0.")
         return
-      if state["NumThreads"] % state["MacroTile0"] != 0:
+      # The sideways store layout (NumThreads*VWB/MT0 rows per step) only exists in the non-MFMA path;
+      # the MFMA store derives coordinates from wave id / lane, so it does not need this.
+      if not state["EnableMatrixInstruction"] and state["NumThreads"] % state["MacroTile0"] != 0:
         reject(state, printRejectionReason, "LocalSplitU but NumThreads=%u not divisible by MT0=%u for sideways store" \
             % (state["NumThreads"], state["MacroTile0"]))
         return
@@ -9111,7 +9210,7 @@ class Solution(collections.abc.Mapping):
     #Can not just reject the solution since the user library may find any solutions
     if state["PreloadKernArgs"]:
       if (not supportsUserSgprKernargPreload(rocmVersion) or \
-          not (isa == (9, 0, 10) or isa[:2] == (9, 4) or isa == (9, 5, 0) or isa == (12, 5, 0))):
+          not (isa == (9, 0, 10) or isa[:2] == (9, 4) or isa == (9, 5, 0) or isa == (12, 5, 0) or isa == (12, 5, 1))):
         #print("Force to Disable PreloadKernArgs since this hipcc version doesn't support",)
         state["PreloadKernArgs"] = False
 
