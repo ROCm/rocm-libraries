@@ -59,7 +59,11 @@ _REGISTRATION_ARGUMENTS = {"linux": (), "windows": ("-DWIN32=ON",)}
 _KNOWN_GAPS = {
     "linux": frozenset(),
     "windows": frozenset(
-        {"rocke_batchnorm2d_spec_guards", "rocke_welford_wave_prologue_geometry"}
+        {
+            "rocke_batchnorm2d_spec_guards",
+            "rocke_welford_wave_prologue_geometry",
+            "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
+        }
     ),
 }
 

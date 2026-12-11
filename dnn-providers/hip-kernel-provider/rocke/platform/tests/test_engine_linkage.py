@@ -1200,6 +1200,7 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
             "rocke_tiling_backend_width_pytest",
             "rocke_library_gdn_pytest",
             "rocke_library_conv_fwd_aot_packaging_pytest",
+            "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
         ],
         tmp_path,
     )
@@ -1217,6 +1218,7 @@ def test_installed_platform_pytest_parts_keep_the_suite_tier_labels(tmp_path):
         "rocke_tiling_backend_width_pytest",
         "rocke_library_gdn_pytest",
         "rocke_library_conv_fwd_aot_packaging_pytest",
+        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest",
         "rocke_library_gpu_pytest",
         "rocke_tiling_gpu_pytest",
     ]

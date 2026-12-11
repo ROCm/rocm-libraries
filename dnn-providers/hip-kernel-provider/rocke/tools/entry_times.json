@@ -156,6 +156,9 @@
       "Linux gfx942 pull-request run of b1a4dd95 (hipkernelprovider shards 1-4), 2026-12-11": [
         "rocke_library_conv_fwd_aot_packaging_pytest",
         "rocke_library_conv_pytest"
+      ],
+      "Linux x86_64 local run of the PR branch's installed host test (no CI log of this entry yet): one ctest -V run, 2026-12-11": [
+        "rocke_library_conv_fwd_aot_packaging_gfx942_pytest"
       ]
     },
     "seconds": {
@@ -221,6 +224,7 @@
       "rocke_library_attention_cpu_pytest": 48.45,
       "rocke_library_attention_gpu_pytest": 13.17,
       "rocke_library_attention_pytest": 41.34,
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 9.7,
       "rocke_library_conv_fwd_aot_packaging_pytest": 183.06,
       "rocke_library_conv_ir_pytest": 19.77,
       "rocke_library_conv_pytest": 153.56,
@@ -847,6 +851,7 @@
       "rocke_library_attention_cpu_pytest": 4464,
       "rocke_library_attention_gpu_pytest": 787,
       "rocke_library_attention_pytest": 998,
+      "rocke_library_conv_fwd_aot_packaging_gfx942_pytest": 22,
       "rocke_library_conv_fwd_aot_packaging_pytest": 138,
       "rocke_library_conv_ir_pytest": 390,
       "rocke_library_conv_pytest": 2090,

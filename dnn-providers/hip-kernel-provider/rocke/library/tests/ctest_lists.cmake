@@ -192,13 +192,20 @@ rocke_library_pytest_entry(rocke_library_host_pytest
 # (building and comparing IR for a sampled instance) exceed the shared entry's
 # per-test pytest-timeout; the dgrad twin above stays in the shared entry only
 # because its own sample is smaller. Its exhaustive items (the whole bf16 sweep)
-# run in rocke_library_conv_exhaustive_pytest above. The gfx942 forward
-# AOT-packaging check (hipkernel:Gfx942ConvFwdAot) runs in the same entry: it builds
-# and compares the IR of every instance of the gfx942 forward list.
+# run in rocke_library_conv_exhaustive_pytest above.
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging.py
-        test_convolution_forward_aot_packaging_gfx942.py
   ARGUMENTS -m "not exhaustive" -v -rs --timeout=600
+  LABELS ckc python conv host
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# The gfx942 forward AOT-packaging check (hipkernel:Gfx942ConvFwdAot) builds and
+# compares the IR of every instance of the gfx942 forward list. It has its own
+# entry, so the entry above keeps its time and CI places this one on whichever
+# shard has room.
+rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_gfx942_pytest WORKERS
+  TESTS test_convolution_forward_aot_packaging_gfx942.py
+  ARGUMENTS -v -rs --timeout=600
   LABELS ckc python conv host
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
