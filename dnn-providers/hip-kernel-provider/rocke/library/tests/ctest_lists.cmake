@@ -874,6 +874,12 @@ if(ROCKE_BUILD_PYBIND AND NOT WIN32)
     LABELS ckc python host standard
     PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_gdn_decode_bridge_pytest
+    TESTS test_gfx950_gdn_decode_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=120
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 else()
   message(STATUS "rocKE: rocke_library_engine_parity_exhaustive_pytest not registered (the build makes no rocke_engine; see comment above)")
 endif()

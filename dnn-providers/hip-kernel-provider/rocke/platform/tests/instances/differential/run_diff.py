@@ -229,7 +229,11 @@ def collect_ref_shas(results):
 
 MAX_CFG = 256  # default cap on config enumeration per family
 # conv_direct_grouped's fp32 / tf32 configs start at index 201 and run past 256.
-FAMILY_MAX_CFG = {"gfx1250_lowering": 512, "conv_direct_grouped": 512}
+FAMILY_MAX_CFG = {
+    "gfx1250_lowering": 512,
+    "conv_direct_grouped": 512,
+    "gfx950_gdn_decode": 512,
+}
 TIMEOUT = 120  # seconds per emitter invocation
 
 
@@ -709,6 +713,7 @@ REFUSAL_COMPARED_FAMILIES = frozenset(
         "buffer_store_vN",
         "coalesced_loader_async",
         "gfx942_kda_chunkwise",
+        "gfx950_gdn_decode",
         "gfx950_kda_chunkwise",
         "img2col",
         "tensor_view_buffer",
