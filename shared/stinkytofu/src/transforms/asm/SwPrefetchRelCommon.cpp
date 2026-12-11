@@ -50,8 +50,10 @@ bool needsSwPrefetchXcntWait(BasicBlock& bb, IRList::iterator insertBefore, bool
 /// or ends the group as anywhere else, and the setter no longer follows open memory. Only
 /// nodes the hazard pass also treats as adjacency-preserving (`gfx1250::isZeroByteNonLabel`)
 /// may sit between the setter and \p insertBefore, so the move shifts no label and keeps
-/// the byte walk exact.
-IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitXnackWait) {
+/// the byte walk exact. The open group may come from an earlier block: the hazard pass
+/// carries it across fall-through block boundaries, so the search for it does too.
+IRList::iterator swPrefetchInsertPoint(BasicBlock& bb, IRList::iterator insertBefore,
+                                       bool emitXnackWait) {
     if (!emitXnackWait) return insertBefore;
     auto realInst = [](IRBase* node) -> StinkyInstruction* {
         if (node == nullptr || node->getType() != IRBase::IRType::StinkyTofu) return nullptr;
@@ -71,11 +73,17 @@ IRList::iterator swPrefetchInsertPoint(IRList::iterator insertBefore, bool emitX
     while (node != nullptr && gfx1250::isZeroByteNonLabel(*node)) node = node->getPrev();
     StinkyInstruction* setter = realInst(node);
     if (setter == nullptr || setter->getUnifiedOpcode() != GFX::s_set_vgpr_msb) return insertBefore;
-    // The hazard pass ignores pseudos and directives when it tracks the open group.
-    for (IRBase* prev = node->getPrev(); prev != nullptr; prev = prev->getPrev()) {
-        StinkyInstruction* p = realInst(prev);
-        if (p == nullptr || isPseudoInst(p)) continue;
-        return isReplayMemory(*p) ? IRList::iterator(node) : insertBefore;
+    // The hazard pass ignores pseudos and directives when it tracks the open group, and
+    // keeps the group open into the next physical block.
+    IRBase* prev = node->getPrev();
+    for (BasicBlock* block = &bb; block != nullptr;) {
+        for (; prev != nullptr; prev = prev->getPrev()) {
+            StinkyInstruction* p = realInst(prev);
+            if (p == nullptr || isPseudoInst(p)) continue;
+            return isReplayMemory(*p) ? IRList::iterator(node) : insertBefore;
+        }
+        block = block->getPrev();
+        prev = (block != nullptr && block->rbegin() != block->rend()) ? &*block->rbegin() : nullptr;
     }
     return insertBefore;
 }
@@ -155,7 +163,7 @@ int64_t insertSwPrefetchInstPcRelBefore(
     if (pfMc == nullptr) return 0;
     // The prefetch and its wait carry no literal, so moving them over the 4-byte setter
     // leaves every size and every later offset unchanged.
-    anchorIt = swPrefetchInsertPoint(anchorIt, emitXnackWait);
+    anchorIt = swPrefetchInsertPoint(bb, anchorIt, emitXnackWait);
     const bool emitXcntWait = needsSwPrefetchXcntWait(bb, anchorIt, emitXnackWait);
 
     // XNACK safety: emit a wait only when an SMEM replay group reaches the insertion site.
