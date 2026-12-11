@@ -7,6 +7,7 @@
 #include <hipblaslt/hipblaslt-ext.hpp>
 
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -480,6 +481,130 @@ TEST(pre_checkin_device_scalar_alpha_ext, DescriptorRejectsNonFp32Scale)
         }
     }
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+}
+
+TEST(pre_checkin_real_scale_type, HeuristicRejectsMisreadHostScalars)
+{
+    struct Case
+    {
+        hipblasComputeType_t               compute;
+        hipDataType                        input;
+        hipDataType                        output;
+        std::initializer_list<hipDataType> invalidScales;
+    };
+    const Case cases[]{
+        {HIPBLAS_COMPUTE_16F, HIP_R_16F, HIP_R_16F, {HIP_R_64F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_32F, HIP_R_32F, HIP_R_32F, {HIP_R_16F, HIP_R_64F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_32F_FAST_TF32, HIP_R_32F, HIP_R_32F, {HIP_R_16F, HIP_R_64F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT,
+         HIP_R_32F,
+         HIP_R_32F,
+         {HIP_R_16F, HIP_R_64F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_64F, HIP_R_64F, HIP_R_64F, {HIP_R_16F, HIP_R_32F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
+         HIP_R_64F,
+         HIP_R_64F,
+         {HIP_R_16F, HIP_R_32F, HIP_R_32I}},
+        {HIPBLAS_COMPUTE_32I, HIP_R_8I, HIP_R_8I, {HIP_R_16F, HIP_R_64F}},
+    };
+
+    hipblaslt_local_handle     handle;
+    hipblaslt_local_preference preference;
+    constexpr int              n = 64;
+    for(const auto& tc : cases)
+    {
+        hipblaslt_local_matrix_layout ab(n, n, n, tc.input), cd(n, n, n, tc.output);
+        for(auto scale : tc.invalidScales)
+        {
+            SCOPED_TRACE(::testing::Message() << "compute=" << tc.compute << " scale=" << scale);
+            hipblaslt_local_matmul_descr     desc(HIPBLAS_OP_T, HIPBLAS_OP_N, tc.compute, scale);
+            hipblasLtMatmulHeuristicResult_t result{};
+            int                              count = -1;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                          handle, desc, ab, ab, cd, cd, preference, 1, &result, &count),
+                      HIPBLAS_STATUS_INVALID_VALUE);
+            EXPECT_EQ(count, 0);
+        }
+    }
+}
+
+TEST(pre_checkin_real_scale_type, HeuristicKeepsMixedPairs)
+{
+    struct Case
+    {
+        hipblasComputeType_t compute;
+        hipDataType          matrix;
+        hipDataType          scale;
+    };
+    hipblaslt_local_handle     handle;
+    hipblaslt_local_preference preference;
+    constexpr int              n = 64;
+    for(const auto& tc : {Case{HIPBLAS_COMPUTE_32F, HIP_R_16F, HIP_R_32F},
+                          Case{HIPBLAS_COMPUTE_16F, HIP_R_16F, HIP_R_32F},
+                          Case{HIPBLAS_COMPUTE_32I, HIP_R_8I, HIP_R_32F},
+                          Case{HIPBLAS_COMPUTE_32F, HIP_R_8I, HIP_R_32I}})
+    {
+        SCOPED_TRACE(::testing::Message() << "compute=" << tc.compute << " scale=" << tc.scale);
+        hipblaslt_local_matmul_descr     desc(HIPBLAS_OP_T, HIPBLAS_OP_N, tc.compute, tc.scale);
+        hipblaslt_local_matrix_layout    layout(n, n, n, tc.matrix);
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = -1;
+        // Test the status, not kernel availability or arithmetic for the deferred pairs.
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, preference, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+    }
+}
+
+TEST(pre_checkin_real_scale_type, AlgoEnumerationDoesNotRequireScaleType)
+{
+    hipblaslt_local_handle                        handle;
+    std::vector<hipblasLtMatmulHeuristicResult_t> algos;
+    ASSERT_EQ(hipblaslt_ext::getAllAlgos(handle,
+                                         hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                         HIPBLAS_OP_T,
+                                         HIPBLAS_OP_N,
+                                         HIP_R_16F,
+                                         HIP_R_16F,
+                                         HIP_R_16F,
+                                         HIP_R_16F,
+                                         HIPBLAS_COMPUTE_32F,
+                                         algos),
+              HIPBLAS_STATUS_SUCCESS);
+    EXPECT_FALSE(algos.empty());
+}
+
+TEST(pre_checkin_real_scale_type, MatmulRejectsDoubleScalarsForFloatCompute)
+{
+    constexpr int                 n = 64;
+    hipblaslt_local_handle        handle;
+    hipblaslt_local_matmul_descr  desc(HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F, HIP_R_64F);
+    hipblaslt_local_matrix_layout layout(n, n, n, HIP_R_32F);
+    device_vector<float>          input(n * n), d(n * n);
+    ASSERT_EQ(input.memcheck(), hipSuccess);
+    ASSERT_EQ(d.memcheck(), hipSuccess);
+    ASSERT_EQ(hipMemset(input, 0, n * n * sizeof(float)), hipSuccess);
+
+    // The old load turns 0.5 into zero, so it can enqueue a GEMM without reading A or B.
+    const double alpha = 0.5, beta = 0.0;
+    EXPECT_EQ(hipblasLtMatmul(handle,
+                              desc,
+                              &alpha,
+                              input,
+                              layout,
+                              input,
+                              layout,
+                              &beta,
+                              input,
+                              layout,
+                              d,
+                              layout,
+                              nullptr,
+                              nullptr,
+                              0,
+                              nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
 }
 
 TEST(pre_checkin_complex_scale_type, DescriptorRejectsMismatchedScale)
