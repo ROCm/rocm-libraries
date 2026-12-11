@@ -29,6 +29,9 @@ K that is not a whole DepthU runs a tail of one to three K steps
 (build_tailloop_pgr0), which refills ring slots as it goes; a solution asks
 for it with AssertSummationElementMultiple a multiple of the MFMA K.
 
+SyncCheck verifies every emitted main loop against the hazards the scheduler
+annotated, so a mistake in any of the above fails kernel generation.
+
 The predicates below are the single statement of these rules; TileInfo,
 the LDS layout and Solution validation call them.
 """
