@@ -5,6 +5,8 @@
 
 * what is registered, and the declared-coverage invariants of the registry;
 * ``algorithm="auto"`` picks the fitted-tile candidate and never a pinned tile;
+* the fitted tile follows one group's output channels and, on the arches with
+  a flat-time workgroup count, the workgroups of the launch;
 * the sweep entry points list the pinned tiles, and the pinned request of each
   sweep result selects the binary that ran;
 * the request reaches the spec, the grid, the block and the kernel arguments;
@@ -145,6 +147,39 @@ def test_auto_fits_the_tile_to_one_groups_output_channels(k, groups, tile_n):
     assert res.spec.tile_n == tile_n
 
 
+@pytest.mark.parametrize(
+    "arch, tile_n",
+    [("gfx1151", 64), ("gfx1100", 32), ("gfx1201", 128), ("gfx11-generic", 128)],
+)
+def test_auto_narrows_the_tile_of_a_launch_of_few_workgroups_per_arch(arch, tile_n):
+    # 7 workgroups along the output positions: 21 at tile 32, 14 at tile 64.
+    res = fd.dispatch_conv_fwd_fma_igemm(_req(N=1, arch=arch))
+    assert res.candidate.name == "conv_fwd_fma_igemm"
+    assert res.spec.tile_n == tile_n
+    assert res.grid == (7, -(-96 // tile_n), 1)
+
+
+@pytest.mark.parametrize(
+    "arch, fields, tile_n",
+    [
+        # 10 and 11 workgroups along the output positions, 2 channel tiles.
+        ("gfx1151", dict(Hi=35, Wi=36), 32),
+        ("gfx1151", dict(Hi=36, Wi=36), 64),
+        # 24 and 25.
+        ("gfx1100", dict(Hi=55, Wi=55), 32),
+        ("gfx1100", dict(Hi=56, Wi=56), 64),
+        # 7 workgroups along the output positions, 2 groups of 2 channel tiles.
+        ("gfx1151", dict(K=128, G=2), 64),
+        ("gfx1100", dict(K=128, G=2), 32),
+    ],
+)
+def test_the_flat_time_workgroup_count_is_inclusive_and_counts_the_groups(
+    arch, fields, tile_n
+):
+    req = _req(**{**dict(N=1, K=64, arch=arch), **fields})
+    assert fd.dispatch_conv_fwd_fma_igemm(req).spec.tile_n == tile_n
+
+
 @pytest.mark.parametrize("dtype", ["fp32", "fp16", "bf16", "FP16"])
 @pytest.mark.parametrize(
     "layout, channels_last", [("NHWC", True), ("NCHW", False), ("nchw", False)]
@@ -219,7 +254,8 @@ def test_3d_request():
 def test_1d_request_is_a_2d_one_of_unit_height():
     req = _req(Hi=1, Y=1, pad_h=0)
     res = fd.dispatch_conv_fwd_fma_igemm(req)
-    assert res.grid == (-(-(2 * 28) // TILE_M), 1, 1)
+    # One workgroup along the output positions, so the narrowest tile.
+    assert res.grid == (-(-(2 * 28) // TILE_M), 3, 1)
     assert fd.conv_fwd_fma_igemm_kernargs(req)["p_Ho"] == 1
 
 

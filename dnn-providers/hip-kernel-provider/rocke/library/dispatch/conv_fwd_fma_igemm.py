@@ -11,8 +11,10 @@ by the element type, the layout, the fused tail and the output-channel tile
 in how they choose the tile:
 
 * ``conv_fwd_fma_igemm`` (``algorithm="fma_igemm"``) takes the narrowest tile
-  that holds one group's output channels. It is the only candidate
-  ``algorithm="auto"`` selects.
+  that holds one group's output channels or, on an arch the kernel was timed
+  on, keeps the launch within the workgroup count whose time is flat there
+  (:func:`_fitted_tile`). It is the only candidate ``algorithm="auto"``
+  selects.
 * ``conv_fwd_fma_igemm_n32`` / ``_n64`` / ``_n128``
   (``algorithm="fma_igemm_pinned_tile"``, ``spec_id`` ``n32`` / ``n64`` /
   ``n128``) run one tile width whatever the channel count. They are opt-in:
@@ -277,10 +279,22 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 
 
-def _fitted_tile(kpg: int) -> int:
-    """The narrowest tile that holds ``kpg`` output channels, else the widest."""
-    for tile_n in TILE_N_CHOICES:
-        if kpg <= tile_n:
+# The most workgroups of one launch whose time does not grow with their count,
+# per arch the kernel was timed on. A launch within it runs faster over more
+# workgroups of a narrower channel tile. An arch without an entry fits the
+# tile to the channel count alone. The native gfx1151 pack applies the gfx1151
+# value.
+_MAX_FLAT_TIME_WORKGROUPS: dict[str, int] = {"gfx1100": 48, "gfx1151": 20}
+
+
+def _fitted_tile(problem: ConvProblem, arch: str) -> int:
+    """The narrowest tile that holds one group's output channels or keeps the
+    launch within ``arch``'s flat-time workgroup count, else the widest."""
+    flat_time_workgroups = _MAX_FLAT_TIME_WORKGROUPS.get(arch, 0)
+    grid_x = ceil_div(problem.M, TILE_M)
+    for tile_n in TILE_N_CHOICES[:-1]:
+        workgroups = grid_x * problem.groups * ceil_div(problem.kpg, tile_n)
+        if problem.kpg <= tile_n or workgroups <= flat_time_workgroups:
             return tile_n
     return TILE_N_CHOICES[-1]
 
@@ -334,7 +348,7 @@ def _make_candidate(
     """One candidate; ``pinned_tile`` of ``None`` fits the tile to the request."""
 
     def spec_for(req: ConvFwdFmaIgemmRequest, problem: ConvProblem):
-        tile_n = _fitted_tile(problem.kpg) if pinned_tile is None else pinned_tile
+        tile_n = _fitted_tile(problem, req.arch) if pinned_tile is None else pinned_tile
         return _spec(req, tile_n)
 
     def support(req: OperatorRequest) -> tuple[bool, str]:
