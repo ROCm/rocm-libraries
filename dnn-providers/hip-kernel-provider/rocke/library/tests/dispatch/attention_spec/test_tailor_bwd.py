@@ -17,6 +17,7 @@ from dispatch.attention_bwd.registry import AttentionBwdRequest, dispatch_attent
 from dispatch.attention_spec import SpecError, Strides, load_spec
 from dispatch.attention_spec.tailor_bwd import (
     bwd_band_fields,
+    bwd_strides,
     general_request,
     tailor_bwd,
     unified_request,
@@ -142,6 +143,21 @@ class TestStrides:
             layout = Strides(**{n: tuple(v) for n, v in layout["strides"].items()})
         with pytest.raises(SpecError, match=rf"^layout: .*{re.escape(match)}"):
             dataclasses.replace(valid, layout=layout)
+
+    @pytest.mark.parametrize("name", sorted(_UNSTRIDABLE))
+    def test_bwd_strides_refuses_a_layout_it_cannot_express(self, name):
+        """The last gate before the request: a spec that skipped the validator
+        (forced past the frozen dataclass) is refused, not re-laid-out."""
+        fields, match = _UNSTRIDABLE[name]
+        spec = _spec(**{k: v for k, v in fields.items() if k != "layout"})
+        layout = fields["layout"]
+        if isinstance(layout, dict):
+            layout = Strides(**{n: tuple(v) for n, v in layout["strides"].items()})
+        object.__setattr__(spec, "layout", layout)
+        with pytest.raises(SpecError, match=rf"^layout: .*{re.escape(match)}"):
+            bwd_strides(spec)
+        with pytest.raises(SpecError, match=r"^layout: "):
+            tailor_bwd(spec)
 
     @staticmethod
     def _all(p):

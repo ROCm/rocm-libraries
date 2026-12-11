@@ -84,6 +84,33 @@ def bwd_band_fields(mask: Mask) -> dict[str, Any]:
     }
 
 
+def _check_stridable(spec: AttentionSpec) -> None:
+    """Raise :class:`SpecError` (``layout``) for a layout :func:`bwd_strides`
+    cannot express: it would hand the kernel strides that do not match the
+    caller's buffers, giving wrong gradients rather than a fault."""
+    layout = spec.layout
+    if spec.varlen is not None and layout != "bshd":
+        if not isinstance(layout, str):
+            raise SpecError("layout", "explicit strides cannot be combined with varlen")
+        raise SpecError(
+            "layout",
+            f"varlen tokens are packed token-major ([total, heads, dim]); "
+            f"{layout!r} cannot be laid out, only 'bshd' applies",
+        )
+    if layout == "packed_qkv":
+        for what, q_side, kv_side in (
+            ("heads.kv == heads.q", spec.heads.q, spec.heads.kv),
+            ("head_dim.v == head_dim.qk", spec.head_dim.qk, spec.head_dim.v),
+            ("seq_len.kv == seq_len.q", spec.max_seq_q, spec.max_seq_kv),
+        ):
+            if q_side != kv_side:
+                raise SpecError(
+                    "layout",
+                    f"packed_qkv needs {what} (Q, K and V share one buffer); "
+                    f"got {q_side} and {kv_side}",
+                )
+
+
 def bwd_strides(spec: AttentionSpec) -> dict[str, tuple[int, int, int, int]]:
     """``(B, H, S, D)`` element strides of every general-request tensor.
 
@@ -91,19 +118,21 @@ def bwd_strides(spec: AttentionSpec) -> dict[str, tuple[int, int, int, int]]:
     is one ``[B, S, 3, H, D]`` buffer for Q, K and V, and one for their gradients
     (FlashAttention's ``dqkv``); O and dO are ``bshd``.
 
-    The branches rely on two invariants :class:`AttentionSpec` enforces when it
-    is built (``_check_layout``; ``dataclasses.replace`` re-runs it, and the
-    frozen spec cannot change afterwards), so no spec that reaches here breaks
-    them:
+    The branches are only correct for two layouts, so a spec outside them
+    raises :class:`SpecError` here, the last gate before the strides reach a
+    kernel (:func:`_check_stridable`):
 
     - a varlen spec has layout ``bshd`` (not ``bhsd``, ``packed_qkv`` or explicit
       strides), so the token-major strides below are its real layout;
     - a ``packed_qkv`` spec has ``heads.kv == heads.q``,
-      ``head_dim.v == head_dim.qk`` and ``seq_len.kv == seq_len.q``, so Q, K and V
-      get the same strides into their one shared buffer.
+      ``head_dim.v == head_dim.qk`` and equal Q and KV sequence lengths, so Q, K
+      and V get the same strides into their one shared buffer.
 
-    ``TestStrides`` in ``test_tailor_bwd.py`` checks each rejected combination.
+    :class:`AttentionSpec` already refuses both when it is built
+    (``_check_layout``); this gate keeps the strides correct even for a spec
+    that bypassed it.
     """
+    _check_stridable(spec)
     out: dict[str, tuple[int, int, int, int]] = {}
     layout = spec.layout
     for name in ("q", "k", "v", "o", "do", "dq", "dk", "dv"):
