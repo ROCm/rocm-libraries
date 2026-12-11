@@ -67,15 +67,9 @@ TIMING_HIERARCHY = {
             "python_kernel_write_assemble": {},
             "python_kernel_write_helpers": {},
             "python_kernel_build_co": {},
-            "python_kernel_build_src_co": {
-                "python_kernel_build_src_co.setup": {},
-                "python_kernel_build_src_co.cache_check": {},
-                "python_kernel_build_src_co.cache_hit": {},
-                "python_kernel_build_src_co.compile": {},
-                "python_kernel_build_src_co.unbundle": {},
-                "python_kernel_build_src_co.move": {},
-                "python_kernel_build_src_co.cache_populate": {},
-            },
+            # The helper-kernel compile (python_kernel_build_src_co, in the overlapping totals) runs
+            # in a background thread during codegen; this is the time the build then waits for it.
+            "python_kernel_build_src_co_wait": {},
             "python_kernel_bench_postprocess": {
                 "python_benchpost_naming": {},
                 "python_benchpost_lib_construction": {},
@@ -165,6 +159,23 @@ TIMING_HIERARCHY = {
             "solution_selection": {},
             "pre_solution": {
                 "pre_solution_listener.ReferenceValidator": {
+                    # DataInitialization's input epoch did not move, so the reference is reused
+                    # (count-only marker).
+                    "pre_solution_ref_skipped": {},
+                    # Per-solution recompute because the input epoch moved (inputs were really
+                    # regenerated). "inputs_unchanged" only appears with
+                    # --verify-reference-reuse / TENSILELITE_VERIFY_REFERENCE_REUSE=1, which
+                    # recomputes anyway to check the reuse is exact; it is the old behaviour's
+                    # redundant work and also what older client builds always did.
+                    "cpu_reference_gemm_per_solution_inputs_changed": {
+                        "solve_cpu_fast_per_solution_inputs_changed": {},
+                        "solve_cpu_slow_per_solution_inputs_changed": {},
+                    },
+                    "cpu_reference_gemm_per_solution_inputs_unchanged": {
+                        "solve_cpu_fast_per_solution_inputs_unchanged": {},
+                        "solve_cpu_slow_per_solution_inputs_unchanged": {},
+                    },
+                    # Older logs (before the changed/unchanged split).
                     "cpu_reference_gemm_per_solution": {
                         "solve_cpu_fast_per_solution": {},
                         "solve_cpu_slow_per_solution": {},
@@ -172,7 +183,24 @@ TIMING_HIERARCHY = {
                 },
                 "pre_solution_listener.DataInitialization": {
                     "pre_solution_mx_check": {},
-                    "pre_solution_mx_init_data": {},
+                    # initOneMXSide runs once per side (A, B) per call: it either reuses its
+                    # cache, rewrites canonical host inputs, or rebuilds only GPU scales.
+                    "pre_solution_mx_init_data": {
+                        "pre_solution_mx_side_cache_hit": {},
+                        "pre_solution_mx_side_host_regenerate": {},
+                        "pre_solution_mx_side_swizzle_rebuild": {},
+                        # Older logs counted GPU-only rebuilds as regeneration.
+                        "pre_solution_mx_side_regenerate": {},
+                    },
+                    # These run for every gated solution; the suffix says whether the MX data
+                    # was regenerated on the host in that same call.
+                    "pre_solution_mx_copy_valid_to_gpu_after_regen": {},
+                    "pre_solution_mx_copy_valid_to_gpu_no_regen": {},
+                    "pre_solution_mx_copy_inputs_d2d_after_regen": {},
+                    "pre_solution_mx_copy_inputs_d2d_no_regen": {},
+                    "pre_solution_mx_cpu_sync_after_regen": {},
+                    "pre_solution_mx_cpu_sync_no_regen": {},
+                    # Older logs (before the regen split).
                     "pre_solution_mx_copy_valid_to_gpu": {},
                     "pre_solution_mx_copy_inputs_d2d": {},
                     "pre_solution_mx_cpu_sync": {},
@@ -193,11 +221,14 @@ TIMING_HIERARCHY = {
             # 1..N-1 with SyncsPerBenchmark: 0) at the end of the iteration.
             "warmup_first_sync": {},
             "run_iteration_sync": {},
-            # Per run iteration that launched: read the Synchronizer buffer back and scan it for
-            # residue. Checks inside other phases have distinct timer families below. Only solutions
-            # that may use the Synchronizer (StreamK, MBSK, GSU partial reduction, amaxD) do the
-            # readback and scan; the rest are "inactive".
+            # Per run iteration that launched: check the Synchronizer buffer for residue. Checks
+            # inside other phases have distinct timer families below. Only solutions that may use
+            # the Synchronizer (StreamK, MBSK, GSU partial reduction, amaxD) are checked; the rest
+            # are "inactive". The check OR-reduces the buffer on the GPU (reduce: kernel + 4-byte
+            # readback); readback + scan run only when it is dirty, or for every check on the host
+            # path (FFM emulator, no code object for the device; older logs: always).
             "synchronizer_check": {
+                "synchronizer_reduce": {},
                 "synchronizer_readback": {},
                 "synchronizer_scan": {},
                 "synchronizer_inactive": {},
@@ -219,6 +250,7 @@ TIMING_HIERARCHY = {
                     "validate_enqueues_listener.ProgressListener": {},
                     "validate_enqueues_listener.SynchronizerValidator": {
                         "synchronizer_check_after_enqueues": {
+                            "synchronizer_reduce_after_enqueues": {},
                             "synchronizer_readback_after_enqueues": {},
                             "synchronizer_scan_after_enqueues": {},
                             "synchronizer_inactive_after_enqueues": {},
@@ -236,12 +268,14 @@ TIMING_HIERARCHY = {
             },
             "post_solution": {
                 "synchronizer_check_post_solution": {
+                    "synchronizer_reduce_post_solution": {},
                     "synchronizer_readback_post_solution": {},
                     "synchronizer_scan_post_solution": {},
                     "synchronizer_inactive_post_solution": {},
                     "synchronizer_no_buffer_post_solution": {},
                 },
                 "synchronizer_flag_check_post_solution": {
+                    "synchronizer_flag_reduce_post_solution": {},
                     "synchronizer_flag_readback_post_solution": {},
                     "synchronizer_flag_scan_post_solution": {},
                 },
@@ -499,11 +533,15 @@ def _categories_with_children(d, out=None):
 
 CATEGORIES_WITH_CHILDREN = _categories_with_children(TIMING_HIERARCHY)
 
-# Timers that wrap other timers (diagnostics added to localize untracked time).
+# Timers that wrap other timers (diagnostics added to localize untracked time), and timers that run
+# concurrently with the tree's timers.
 # python_client_subprocess = process_startup + main_total + flush + main_teardown_locals + process_exit
 # main_total              = parse_args + calibration + factory + setup + problem_total + finalize
 # problem_total           = problem children + solution_total
 # solution_total          = solution children + run_iteration_total
+# python_kernel_build_src_co (and its parts) = the helper-kernel compile, which runs in a background
+#   thread during codegen (the tree has python_kernel_build_src_co_wait). Older logs ran it after
+#   the assembly build, so there its time shows as untracked in python_kernel_compilation.
 OVERLAPPING_TOTALS_ORDER = [
     "python_client_subprocess",
     "main_total",
@@ -513,8 +551,24 @@ OVERLAPPING_TOTALS_ORDER = [
     # ReferenceValidator's validateSolution(): wraps the per-tensor timers below it.
     "validate_total",
     "validate_check_results_typed",
+    "python_kernel_build_src_co",
+    "python_kernel_build_src_co.setup",
+    "python_kernel_build_src_co.cache_check",
+    "python_kernel_build_src_co.cache_hit",
+    "python_kernel_build_src_co.compile",
+    "python_kernel_build_src_co.unbundle",
+    "python_kernel_build_src_co.move",
+    "python_kernel_build_src_co.cache_populate",
 ]
 OVERLAPPING_TOTALS = set(OVERLAPPING_TOTALS_ORDER)
+
+
+def _overlapping_categories(timings):
+    """List recorded totals that overlap other timers, including per-step build intervals."""
+    return [c for c in OVERLAPPING_TOTALS_ORDER if c in timings] + sorted(
+        c for c in timings if c.startswith("benchmark_step.")
+    )
+
 
 # Named constants for commonly-referenced hierarchy points (used in tests)
 SOLUTION_GENERATION_PARENT = "python_solution_generation"
@@ -1035,9 +1089,9 @@ def timings_to_tree(timings: Dict[str, List[float]]) -> dict:
     def flat(name: str) -> dict:
         return {"count": len(timings[name]), "total_ms": sum(timings[name])}
 
-    overlapping = {c: flat(c) for c in OVERLAPPING_TOTALS_ORDER if c in timings}
+    overlapping = {c: flat(c) for c in _overlapping_categories(timings)}
     unknown = {c: flat(c) for c in sorted(timings)
-               if c not in ALL_KNOWN_CATEGORIES and c not in OVERLAPPING_TOTALS}
+               if c not in ALL_KNOWN_CATEGORIES and c not in overlapping}
     return {"phases": phases, "overlapping_totals": overlapping, "unknown_categories": unknown}
 
 
@@ -1196,9 +1250,9 @@ def print_summary(timings: Dict[str, List[float]], problem_timings: List[Problem
         return (cat, count, total_ms, mean_ms, as_percentage(total_ms, wall_clock_ms))
 
     # Rows shown below the trees: categories the hierarchy does not know, and the overlapping totals.
-    unknown_rows = [extra_row(c) for c in sorted(
-        set(timings.keys()) - ALL_KNOWN_CATEGORIES - OVERLAPPING_TOTALS)]
-    overlapping_rows = [extra_row(c) for c in OVERLAPPING_TOTALS_ORDER if c in timings]
+    overlapping = _overlapping_categories(timings)
+    unknown_rows = [extra_row(c) for c in sorted(set(timings) - ALL_KNOWN_CATEGORIES - set(overlapping))]
+    overlapping_rows = [extra_row(c) for c in overlapping]
 
     # One layout for every table so their columns line up.
     layout = _table_layout([n for _, tree, _ in tables for n in tree],
@@ -1302,11 +1356,12 @@ def print_summary(timings: Dict[str, List[float]], problem_timings: List[Problem
         for cat, count, total_ms, mean_ms, pct in unknown_rows:
             fmt_row(0, cat, count, total_ms, mean_ms, pct, None)
 
-    # Overlapping totals: wrap other timers, so they are not part of the tree (they would be
-    # double counted) but are useful to check that the tree accounts for all the time.
+    # Overlapping totals: wrap other timers or run concurrently with them, so they are not part of
+    # the tree (they would be double counted). The wrappers are useful to check that the tree
+    # accounts for all the time.
     if overlapping_rows:
         print()
-        print("  Overlapping Totals (wrap other timers; not summed into the tree)")
+        print("  Overlapping Totals (wrap or overlap other timers; not summed into the tree)")
         print(f"  {'-' * (TABLE_WIDTH - 2)}")
         for cat, count, total_ms, mean_ms, pct in overlapping_rows:
             fmt_row(0, cat, count, total_ms, mean_ms, pct, None)

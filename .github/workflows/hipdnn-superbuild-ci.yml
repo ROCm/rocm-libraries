@@ -70,7 +70,7 @@ jobs:
     name: HipDNN Windows Superbuild
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    runs-on: azure-windows-scale-rocm
+    runs-on: az-windows-scale-rocm-default-prod
     defaults:
       run:
         shell: bash
@@ -135,13 +135,23 @@ jobs:
           choco install --no-progress -y ccache
           choco install --no-progress -y ninja --version 1.12.1
 
+      - name: Resolve ROCm nightly via Quartz
+        run: |
+          set -euo pipefail
+          python projects/hipdnn/scripts/resolve_quartz_rocm.py \
+            --platform windows \
+            --gpu-target "$GPU_TARGET" \
+            --max-age-days 14 \
+            --github-env "$GITHUB_ENV"
+
       - name: Install ROCm wheels
         run: |
+          set -euo pipefail
           echo "Creating Python virtual environment at $VENV_PATH"
           python -m venv "$VENV_PATH"
 
-          echo "Installing ROCm wheels from multi-arch nightlies (device: $GPU_TARGET)"
-          "$VENV_PYTHON" -m pip install --index-url "https://nightly.repo.amd.com/rocm/whl-next/" "rocm[libraries,devel,device-$GPU_TARGET]"
+          echo "Installing Quartz-selected ROCm wheels: rocm[libraries,devel,device-$GPU_TARGET]==$ROCM_VERSION from $ROCM_WHEELS_URL"
+          "$VENV_PYTHON" -m pip install --index-url "$ROCM_WHEELS_URL" "rocm[libraries,devel,device-$GPU_TARGET]==$ROCM_VERSION"
 
           echo "Initializing ROCm SDK"
           "$VENV_PATH/Scripts/rocm-sdk.exe" init
@@ -221,15 +231,13 @@ jobs:
           test "$count" -gt 0 || { echo "dvc pull produced no golden blobs" >&2; exit 1; }
           echo "Fetched $count golden tensor blob(s)"
 
-      # HIPKERNELPROVIDER_ENABLE_ROCKE=ON with the default production root: pull the
-      # DVC-stored rocKE descriptors (the KDPs). Each pointer names the `ingestor`
-      # remote, so a bare pull resolves it. Configure sets REQUIRE_DVC_DESCRIPTORS=ON,
-      # so a missing file fails it instead of silently dropping the bundle.
+      # Pull the DVC-stored rocKE descriptors (the KDPs) under the default production
+      # root. Each pointer names the `ingestor` remote, so a bare pull resolves it.
       #
       # The gfx950_conv_fwd_aot_seed KDPs under test_descriptors/integration/rocKE are
-      # DVC-tracked too (same `ingestor` remote), and the configure-time check at
-      # CMakeLists.txt:409 needs them staged -- without this pull, only the .dvc
-      # pointers are present and configure fails under REQUIRE_DVC_DESCRIPTORS=ON.
+      # DVC-tracked too (same `ingestor` remote). With HIPKERNELPROVIDER_ENABLE_ROCKE=ON,
+      # configure checks both sets under REQUIRE_DVC_DESCRIPTORS=ON and fails when only
+      # the .dvc pointers are present.
       - name: Fetch rocKE descriptors
         run: |
           set -euo pipefail
@@ -275,7 +283,6 @@ jobs:
             -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
             -DENABLE_CLANG_FORMAT=OFF \
             -DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON \
-            -DHIPKERNELPROVIDER_ENABLE_ROCKE=ON \
             -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
             -DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON \
             -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \
@@ -361,12 +368,15 @@ jobs:
     name: HipDNN Linux Superbuild
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    runs-on: azure-linux-scale-rocm
+    runs-on: az-linux-scale-rocm-default-prod
     env:
       # Feeds both -DGPU_TARGETS and the multi-arch nightly device extra
       # (rocm[...,device-<GPU_TARGET>]), both of which need a concrete gfx target rather
       # than a TheRock family name. A lane that needs a family name will need its own variable.
       GPU_TARGET: gfx942
+      # clang-tidy comes from the PyPI wheel pinned in .github/requirements-hipdnn-superbuild-ci.txt
+      # (installed into the venv in "Install Python dependencies"), which is the one place to
+      # change to upgrade it; the major version is handed to CMake as EXPECTED_CLANG_TIDY_VERSION.
     steps:
       - name: Runner health status
         run: |
@@ -413,18 +423,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache
-          # clang-tidy-20 comes from Ubuntu's noble-updates archive rather than
-          # apt.llvm.org, whose intermittent outages failed this step.
-          sudo apt-get install -y clang-tidy-20 clang-tools-20
+
+      - name: Resolve ROCm nightly via Quartz
+        run: |
+          set -euo pipefail
+          python projects/hipdnn/scripts/resolve_quartz_rocm.py \
+            --platform linux \
+            --gpu-target "$GPU_TARGET" \
+            --max-age-days 14 \
+            --github-env "$GITHUB_ENV"
 
       - name: Install ROCm wheels
         run: |
+          set -euo pipefail
           echo "Creating Python virtual environment at $VENV_PATH"
           python -m venv "$VENV_PATH"
           source "$VENV_PATH/bin/activate"
 
-          echo "Installing ROCm wheels from multi-arch nightlies (device: $GPU_TARGET)"
-          pip install --index-url "https://nightly.repo.amd.com/rocm/whl-next/" "rocm[libraries,devel,device-$GPU_TARGET]"
+          echo "Installing Quartz-selected ROCm wheels: rocm[libraries,devel,device-$GPU_TARGET]==$ROCM_VERSION from $ROCM_WHEELS_URL"
+          pip install --index-url "$ROCM_WHEELS_URL" "rocm[libraries,devel,device-$GPU_TARGET]==$ROCM_VERSION"
 
           echo "Initializing ROCm SDK"
           rocm-sdk init
@@ -449,7 +466,7 @@ jobs:
           # runtime name directly would instead override every python process
           # in every later step of this job, including ones that should be
           # exercising normal resolution.
-          COMGR_LIB=$(ls "$SITE_PACKAGES/_rocm_sdk_core/lib/libamd_comgr.so".* 2>/dev/null | head -n1)
+          COMGR_LIB=$(ls "$SITE_PACKAGES/_rocm_sdk_core/lib/libamd_comgr.so".* 2>/dev/null | head -n1 || true)
           test -n "$COMGR_LIB" || { echo "no libamd_comgr.so under $SITE_PACKAGES/_rocm_sdk_core/lib" >&2; exit 1; }
           echo "HKP_ROCKE_COMGR_LIB=$COMGR_LIB"
           echo "HKP_ROCKE_COMGR_LIB=$COMGR_LIB" >> "$GITHUB_ENV"
@@ -496,8 +513,7 @@ jobs:
       #
       # The other Linux lane in this repo (component-ci-miopen.yml) calls
       # `dvc pull` with no install step, but it runs inside a container image
-      # that ships DVC. This job runs on a bare azure-linux-scale-rocm runner,
-      # which does not.
+      # that ships DVC. This job runs on a bare runner, which does not.
       - uses: iterative/setup-dvc@4bdfd2b0f6f1ad7e08afadb03b1a895c352a5239 # v2.0.0
         with:
           version: '3.62.0'
@@ -559,7 +575,34 @@ jobs:
       - name: Install Python dependencies
         run: |
           "$VENV_PYTHON" -m pip install --upgrade -r .github/requirements-hipdnn-superbuild-ci.txt
+          CLANG_TIDY_VERSION=$(sed -n 's/^clang-tidy==//p' .github/requirements-hipdnn-superbuild-ci.txt)
+          test -n "$CLANG_TIDY_VERSION" || { echo "no clang-tidy pin in the requirements file" >&2; exit 1; }
+          # The other places that name the version must agree with the pin.
+          major="${CLANG_TIDY_VERSION%%.*}"
+          for f in projects/hipdnn/cmake/CheckToolVersion.cmake dnn-providers/cmake/CheckToolVersion.cmake; do
+            grep -qF "set(EXPECTED_CLANG_TIDY_VERSION \"$major\")" "$f" \
+              || { echo "::error file=$f::EXPECTED_CLANG_TIDY_VERSION default is not $major" >&2; exit 1; }
+          done
+          grep -qF "ARG CLANG_TIDY_VERSION=$CLANG_TIDY_VERSION" projects/hipdnn/dockerfiles/Dockerfile.ubuntu24 \
+            || { echo "::error file=projects/hipdnn/dockerfiles/Dockerfile.ubuntu24::CLANG_TIDY_VERSION is not $CLANG_TIDY_VERSION" >&2; exit 1; }
+          grep -qF "clang-tidy==$CLANG_TIDY_VERSION" projects/hipdnn/docs/Building.md \
+            || { echo "::error file=projects/hipdnn/docs/Building.md::does not name clang-tidy==$CLANG_TIDY_VERSION" >&2; exit 1; }
+          grep -qF "clang-tidy-$major" projects/hipdnn/tools/ai/skills/hipdnn-tidy/scripts/tidy_changed.py \
+            || { echo "::error file=projects/hipdnn/tools/ai/skills/hipdnn-tidy/scripts/tidy_changed.py::does not search clang-tidy-$major" >&2; exit 1; }
+          echo "CLANG_TIDY_VERSION=$CLANG_TIDY_VERSION" >> "$GITHUB_ENV"
+          echo "CLANG_TIDY_EXE=$VENV_PATH/bin/clang-tidy" >> "$GITHUB_ENV"
+          "$VENV_PATH/bin/clang-tidy" --version
 
+      - name: Run Quartz resolver unit tests
+        run: |
+          "$VENV_PYTHON" -m pytest -q projects/hipdnn/scripts/test_resolve_quartz_rocm.py
+
+      # The production source root below is the example descriptor tree, which ships no
+      # HipMlops bundle. The kernel ingestor's HIP MLOps engines are still compiled, and the
+      # unit tests of the code they share run, but configure registers none of their pack
+      # suites, runtime suites or external lanes (each is gated on the product root offering
+      # its engines, as the standalone pointwise lane is). hipdnn-linux-mlops-ingestor builds
+      # and registers them for this architecture.
       - name: Configure superbuild
         run: |
           cmake --preset hipdnn-dev-all -GNinja \
@@ -569,7 +612,6 @@ jobs:
             -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
             -DENABLE_CLANG_FORMAT=OFF \
             -DENABLE_CLANG_TIDY=ON \
-            -DHIPKERNELPROVIDER_ENABLE_ROCKE=ON \
             -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
             -DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON \
             -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \
@@ -580,7 +622,9 @@ jobs:
             -DHIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT="$GITHUB_WORKSPACE/dnn-providers/hip-kernel-provider/descriptor-packaging/examples/descriptors" \
             -DHIPKERNELPROVIDER_ROCKE_COMGR_LIB="$HKP_ROCKE_COMGR_LIB" \
             -DHIPKERNELPROVIDER_KPACK_PYTHON_DIR="$KPACK_PYTHON_DIR" \
-            -DCMAKE_CXX_CLANG_TIDY=/usr/bin/clang-tidy-20 \
+            -DEXPECTED_CLANG_TIDY_VERSION="${CLANG_TIDY_VERSION%%.*}" \
+            -DCLANG_TIDY_EXE="$CLANG_TIDY_EXE" \
+            -DCMAKE_CXX_CLANG_TIDY="$CLANG_TIDY_EXE;--allow-no-checks" \
             -DFETCHCONTENT_SOURCE_DIR_NANOBIND="$THIRD_PARTY_DEPS_DIR/nanobind-2.12.0" \
             -DFETCHCONTENT_SOURCE_DIR_TSL_ROBIN_MAP="$THIRD_PARTY_DEPS_DIR/robin-map-1.4.1" \
             -DPython_EXECUTABLE="$VENV_PYTHON" \
@@ -688,6 +732,306 @@ jobs:
             LD_LIBRARY_PATH="$ROCM_SDK_PATH/lib:${LD_LIBRARY_PATH:-}" \
             "$VENV_PYTHON" -m pytest -q projects/hipdnn/python/frontend_wheel_package/tests
 
+  # The HIP MLOps operations, served by the kernel ingestor's engines, one per operation
+  # (ALMIOPEN-3066; the hand-written HIP_MLOPS_ENGINE was removed in ALMIOPEN-3078). This job
+  # is a default build from the default production root, which ships their HipMlops bundles.
+  # The Linux lane packs the example descriptor tree, which ships no HipMlops bundle, so it
+  # registers none of their pack suites, runtime suites or lanes; this job compiles and
+  # registers them on Linux, checks every engine has a lane, and checks their test names.
+  # Like the other superbuild lanes it runs on a runner with no GPU, so it executes only the
+  # host cases: every device case and lane exits early with no device. The device suites,
+  # the determinism repeats and the lanes run in TheRock CI on GPU runners. Only hipDNN, the
+  # integration harness and hip-kernel-provider are built (rocKE and FlyDSL off, so no DVC
+  # content is needed) and with the ASM SDPA engine off, which this path does not touch.
+  hipdnn-linux-mlops-ingestor:
+    name: HipDNN Linux HIP MLOps Ingestor
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: azure-linux-scale-rocm
+    env:
+      GPU_TARGET: gfx942
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            .github
+            cmake
+            dnn-providers
+            projects/hipdnn
+            shared/ctest
+            test
+
+      - name: Load CI environment
+        id: ci-env
+        uses: ./.github/actions/ci-env
+
+      - name: Set environment
+        run: |
+          V="${{ runner.temp }}/rocm_wheels"
+          echo "VENV_PATH=$V" >> "$GITHUB_ENV"
+          echo "VENV_PYTHON=$V/bin/python" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache
+
+      - name: Install ROCm wheels
+        run: |
+          python -m venv "$VENV_PATH"
+          source "$VENV_PATH/bin/activate"
+          pip install --index-url "https://nightly.repo.amd.com/rocm/whl-next/" "rocm[libraries,devel,device-$GPU_TARGET]"
+          rocm-sdk init
+          SITE_PACKAGES=$("$VENV_PYTHON" -c "import site; print(site.getsitepackages()[0])")
+          echo "ROCM_SDK_PATH=$SITE_PACKAGES/_rocm_sdk_devel" >> "$GITHUB_ENV"
+
+      # The same pinned packer as the Linux lane; see that step for the checkout.
+      - name: Install rocm_kpack
+        run: |
+          set -euo pipefail
+          KPACK_SRC="${RUNNER_TEMP}/rocm-systems-kpack"
+          rm -rf "$KPACK_SRC"
+          mkdir -p "$KPACK_SRC"
+          git -C "$KPACK_SRC" init -q .
+          git -C "$KPACK_SRC" remote add origin https://github.com/ROCm/rocm-systems.git
+          git -C "$KPACK_SRC" sparse-checkout init --cone
+          git -C "$KPACK_SRC" sparse-checkout set shared/kpack
+          git -C "$KPACK_SRC" fetch --depth 1 --filter=blob:none origin "${{ steps.ci-env.outputs.kpack-ref }}"
+          git -C "$KPACK_SRC" checkout -q FETCH_HEAD
+          fetched=$(git -C "$KPACK_SRC" rev-parse HEAD)
+          test "$fetched" = "${{ steps.ci-env.outputs.kpack-ref }}" || { echo "rocm-systems is $fetched, expected ${{ steps.ci-env.outputs.kpack-ref }}" >&2; exit 1; }
+          "$VENV_PYTHON" -m pip install "$KPACK_SRC/shared/kpack"
+          KPACK_PYTHON_DIR=$("$VENV_PYTHON" -c "import pathlib, rocm_kpack; print(pathlib.Path(rocm_kpack.__file__).parent.parent.as_posix())")
+          test -n "$KPACK_PYTHON_DIR" || { echo "empty rocm_kpack python dir" >&2; exit 1; }
+          echo "KPACK_PYTHON_DIR=$KPACK_PYTHON_DIR" >> "$GITHUB_ENV"
+
+      # Must precede configure, as in the Linux lane: descriptor-packaging registers its
+      # pytest suite under this interpreter.
+      - name: Install Python dependencies
+        run: |
+          "$VENV_PYTHON" -m pip install --upgrade -r .github/requirements-hipdnn-superbuild-ci.txt
+
+      - name: Configure superbuild
+        run: |
+          cmake --preset hipdnn-providers-all -GNinja \
+            -DROCM_LIBS_ENABLE_COMPONENTS="hipdnn;hipdnn-integration-tests;hip-kernel-provider" \
+            -DROCM_PATH="$ROCM_SDK_PATH" \
+            -DCMAKE_PROGRAM_PATH="$ROCM_SDK_PATH/lib/llvm/bin" \
+            -DGPU_TARGETS="$GPU_TARGET" \
+            -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
+            -DENABLE_CLANG_FORMAT=OFF \
+            -DENABLE_CLANG_TIDY=OFF \
+            -DENABLE_ASM_SDPA_ENGINE=OFF \
+            -DHIPKERNELPROVIDER_KPACK_PYTHON_DIR="$KPACK_PYTHON_DIR" \
+            -DPython_EXECUTABLE="$VENV_PYTHON" \
+            -DPython3_EXECUTABLE="$VENV_PYTHON"
+
+      - name: Build
+        run: cmake --build build
+
+      # Configure skips, with a STATUS message, the lane of an engine the product root does
+      # not offer, so count them: one per engine in HKP_MLOPS_INGESTOR_ENGINES.
+      - name: Check every HIP MLOps ingestor engine has a lane
+        run: |
+          set -euo pipefail
+          lanes=$(ctest --test-dir build -N -L '^full$' -R '^hip-kernel-provider-mlops-' \
+            | grep -o 'hip-kernel-provider-mlops-[a-z0-9-]*-external-integration' \
+            | grep -v -- '-graph-capture-' | sort -u || true)
+          echo "$lanes"
+          test "$(printf '%s\n' "$lanes" | grep -c .)" -eq 9 || { echo "expected 9 HIP MLOps ingestor lanes" >&2; exit 1; }
+
+      # The provider's unit and integration suites (the HipMlops pack and runtime suites
+      # compile only where the production root ships the HipMlops bundles) and every
+      # hip-kernel-provider-mlops-<op> lane, graph capture included, and the name check of
+      # those suites. `full` selects each binary once, as in the Linux lane.
+      - name: Run tests
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 -L '^full$' \
+            -R '^(hip_kernel_provider_tests|hip_kernel_provider_integration_tests|hip-kernel-provider-mlops-|hip-kernel-provider_test_name_validation$)'
+
+  # The engine-prediction (L1) census of every architecture that ships a trained FlyDSL L1.
+  # TestShippedEnginePredictors fails when an L1 in an architecture's product shard records a
+  # selector revision other than the one this build computes for that shard, so a change that
+  # moves a FlyDSL engine's revision must retrain or restamp (by hand, until the engine has its
+  # own restamp tool) its L1s in the same PR. A census
+  # entry exists only for an architecture in GPU_TARGETS, and each lane above builds one (the
+  # Linux lane packs the example tree, which ships no L1 at all), so this job builds every
+  # architecture a FlyDSL UED binds an L1 for. TestFlydslModelBinding, the trained kernel
+  # rankers (L2) of the same shards, rides along.
+  #
+  # The census is host-only: it reads the packed shards and runs no device code, so no GPU is
+  # needed. Only the census binary and the product shards it depends on are built, but they
+  # still compile the provider's HIP code once per architecture, hence the large runner. rocKE
+  # stays off (its default): its L1s are not gated here yet.
+  hipdnn-linux-l1-census:
+    name: HipDNN Linux L1 Census
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: az-linux-scale-rocm-default-prod
+    # The first run took 5 min 20 s (build 52 s); the margin covers a cold runner.
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            .dvc
+            .github
+            cmake
+            dnn-providers
+            projects/hipdnn
+            shared/ctest
+            test
+
+      - name: Load CI environment
+        id: ci-env
+        uses: ./.github/actions/ci-env
+
+      - name: Set environment
+        run: |
+          V="${{ runner.temp }}/rocm_wheels"
+          echo "VENV_PATH=$V" >> "$GITHUB_ENV"
+          echo "VENV_PYTHON=$V/bin/python" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build jq
+
+      # The architectures to build are read from the descriptors, never listed here, so an
+      # L1 trained for a new architecture is gated from the PR that adds it. predict_engine
+      # maps an architecture to the L1s trained for it; its `default` binding is a native
+      # estimate that records no selector revision, so it has nothing to census.
+      - name: Collect the architectures with a FlyDSL L1
+        run: |
+          set -euo pipefail
+          archs=$(jq -r '.predict_engine // {} | keys[] | select(. != "default")' \
+            dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors/FlyDSL/*/*.ued.json \
+            | sort -u)
+          test -n "$archs" || { echo "no FlyDSL UED binds an L1 to an architecture" >&2; exit 1; }
+          # GPU_TARGETS and the census entry names take concrete targets only.
+          bad=$(printf '%s\n' "$archs" | grep -Ev '^gfx[0-9a-f]+$' || true)
+          test -z "$bad" || { echo "predict_engine keys that are not concrete gfx targets: $bad" >&2; exit 1; }
+          L1_ARCHS=$(printf '%s\n' "$archs" | paste -sd ';')
+          echo "L1_ARCHS=$L1_ARCHS"
+          echo "L1_ARCHS=$L1_ARCHS" >> "$GITHUB_ENV"
+
+      # No device extra: a rocm-sdk-device-<arch> wheel holds only that architecture's
+      # prebuilt library kernels (and an installed HKP shard), none of which compiling for
+      # it reads -- the compiler and its device bitcode come with core and devel -- and the
+      # census reads the shards this build packs, not the SDK's. Installing one per
+      # architecture would download several GB for nothing.
+      - name: Install ROCm wheels
+        run: |
+          python -m venv "$VENV_PATH"
+          source "$VENV_PATH/bin/activate"
+          pip install --index-url "https://nightly.repo.amd.com/rocm/whl-next/" "rocm[libraries,devel]"
+          rocm-sdk init
+          SITE_PACKAGES=$("$VENV_PYTHON" -c "import site; print(site.getsitepackages()[0])")
+          echo "ROCM_SDK_PATH=$SITE_PACKAGES/_rocm_sdk_devel" >> "$GITHUB_ENV"
+
+      - name: Check ROCm wheel freshness
+        run: |
+          "$VENV_PYTHON" .github/scripts/check_wheel_freshness.py --max-age-days 14
+
+      # The same pinned packer as the Linux lane; see that step for the checkout.
+      - name: Install rocm_kpack
+        run: |
+          set -euo pipefail
+          KPACK_SRC="${RUNNER_TEMP}/rocm-systems-kpack"
+          rm -rf "$KPACK_SRC"
+          mkdir -p "$KPACK_SRC"
+          git -C "$KPACK_SRC" init -q .
+          git -C "$KPACK_SRC" remote add origin https://github.com/ROCm/rocm-systems.git
+          git -C "$KPACK_SRC" sparse-checkout init --cone
+          git -C "$KPACK_SRC" sparse-checkout set shared/kpack
+          git -C "$KPACK_SRC" fetch --depth 1 --filter=blob:none origin "${{ steps.ci-env.outputs.kpack-ref }}"
+          git -C "$KPACK_SRC" checkout -q FETCH_HEAD
+          fetched=$(git -C "$KPACK_SRC" rev-parse HEAD)
+          test "$fetched" = "${{ steps.ci-env.outputs.kpack-ref }}" || { echo "rocm-systems is $fetched, expected ${{ steps.ci-env.outputs.kpack-ref }}" >&2; exit 1; }
+          "$VENV_PYTHON" -m pip install "$KPACK_SRC/shared/kpack"
+          KPACK_PYTHON_DIR=$("$VENV_PYTHON" -c "import pathlib, rocm_kpack; print(pathlib.Path(rocm_kpack.__file__).parent.parent.as_posix())")
+          test -n "$KPACK_PYTHON_DIR" || { echo "empty rocm_kpack python dir" >&2; exit 1; }
+          echo "KPACK_PYTHON_DIR=$KPACK_PYTHON_DIR" >> "$GITHUB_ENV"
+
+      # Same pinned DVC as the other lanes. The FlyDSL objects and the trained models are DVC
+      # outputs of the production root; configure fails with REQUIRE_DVC_DESCRIPTORS=ON when a
+      # FlyDSL pointer was not pulled, so a partial pull cannot shrink the census silently.
+      # LOGNAME: see the Linux lane's "Fetch golden data".
+      - uses: iterative/setup-dvc@4bdfd2b0f6f1ad7e08afadb03b1a895c352a5239 # v2.0.0
+        with:
+          version: '3.62.0'
+
+      - name: Fetch production descriptors
+        run: |
+          set -euo pipefail
+          LOGNAME=github-runner dvc pull --recursive dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors
+
+      # Must precede configure, as in the Linux lane: descriptor-packaging registers its
+      # pytest suite under this interpreter.
+      - name: Install Python dependencies
+        run: |
+          "$VENV_PYTHON" -m pip install --upgrade -r .github/requirements-hipdnn-superbuild-ci.txt
+
+      # The default production root (no HIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT): the shipped
+      # L1s are the point.
+      - name: Configure superbuild
+        run: |
+          cmake --preset hip-kernel-provider -GNinja \
+            -DROCM_PATH="$ROCM_SDK_PATH" \
+            -DCMAKE_PROGRAM_PATH="$ROCM_SDK_PATH/lib/llvm/bin" \
+            -DGPU_TARGETS="$L1_ARCHS" \
+            -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
+            -DENABLE_CLANG_FORMAT=OFF \
+            -DENABLE_CLANG_TIDY=OFF \
+            -DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON \
+            -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
+            -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \
+            -DHIPDNN_ENABLE_SDPA=ON \
+            -DHIPKERNELPROVIDER_KPACK_PYTHON_DIR="$KPACK_PYTHON_DIR" \
+            -DPython_EXECUTABLE="$VENV_PYTHON" \
+            -DPython3_EXECUTABLE="$VENV_PYTHON" \
+            -DHIPKERNELPROVIDER_ENABLE_PACKAGING_PROBES=ON \
+            -DHIPKERNELPROVIDER_MIN_PACKAGING_PROBES=1
+
+      # Configure registers a census entry only for an architecture whose product shard it
+      # wires, so an architecture it dropped would leave the run below green without it.
+      # Checked before the build, which is the expensive part, and counted from ctest's JSON
+      # listing rather than its human-readable summary.
+      - name: Check every L1 architecture has a census entry
+        run: |
+          set -euo pipefail
+          IFS=';' read -ra archs <<< "$L1_ARCHS"
+          for arch in "${archs[@]}"; do
+            ctest --test-dir build -N --show-only=json-v1 \
+                -R "^hip-kernel-provider-hkp-census-${arch}-TestShippedEnginePredictors\$" \
+              | jq -e '.tests | length == 1' > /dev/null \
+              || { echo "no TestShippedEnginePredictors census entry for $arch" >&2; exit 1; }
+          done
+
+      # The census binary depends on hkp_packaging_product, so this also packs every shard.
+      - name: Build
+        run: cmake --build build --target hip_kernel_provider_census_tests
+
+      # Each architecture's census entries and the controls that show each entry can fail
+      # (-control-unvisited, -absent-root, -unexpected-stamp, -unregistered-case), from
+      # _hkp_add_census_entry in descriptor-packaging/cmake/HkpPackaging.cmake.
+      - name: Run tests
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 \
+            -R '^hip-kernel-provider-hkp-census-gfx[0-9a-f]+-(TestShippedEnginePredictors|TestFlydslModelBinding)(-control-(unvisited|absent-root|unexpected-stamp|unregistered-case))?$'
+
   hipdnn_build_summary:
     name: hipDNN Superbuild Summary
     if: always()
@@ -695,6 +1039,8 @@ jobs:
       - changes
       - hipdnn-windows-superbuild
       - hipdnn-linux-superbuild
+      - hipdnn-linux-mlops-ingestor
+      - hipdnn-linux-l1-census
     runs-on: ubuntu-24.04
     steps:
       - name: Report results

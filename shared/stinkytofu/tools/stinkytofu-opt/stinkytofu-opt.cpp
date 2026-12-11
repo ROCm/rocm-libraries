@@ -27,6 +27,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -34,6 +35,7 @@
 
 #include "stinkytofu/Version.h"
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
+#include "stinkytofu/analysis/asm/GirFrameAnalysis.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/ToolchainCaps.hpp"
@@ -205,7 +207,8 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--ds-spread" || arg == "--no-ds-spread" ||
                 arg.starts_with("--barrier-half-slack=") ||
                 arg.starts_with("--wmma-barrier-cover-cycles=") ||
-                arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-batch-wmmas=") ||
+                arg.starts_with("--ds-catch-up-pace=") || arg.starts_with("--ds-catch-up-mode=") ||
+                arg.starts_with("--ds-batch-wmmas=") ||
                 arg.starts_with("--ds-read-cycles-per-load=") ||
                 arg.starts_with("--wmma-refill-to-cycles=") ||
                 arg.starts_with("--global-read-queue-depth=") ||
@@ -215,9 +218,11 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg == "--enable-esm2-track-valu-vsrc" ||
                 arg.starts_with("--wait-alu-hold-strict-count=") ||
                 arg == "--wait-alu-scoreboard" || arg.starts_with("--prefetch-lead-wmmas=") ||
+                arg.starts_with("--prefetch-lead-cycles=") ||
                 arg.starts_with("--prefetch-lead-min-stage-wmmas=") ||
                 arg.starts_with("--war-gate-wmmas=") || arg == "--ds-slot-first" ||
-                arg.starts_with("--vgpr-msb-mode=") || arg == "--from-label" ||
+                arg.starts_with("--vgpr-msb-mode=") || arg == "--vgpr-msb-unused-slots-dont-care" ||
+                arg == "--no-vgpr-msb-unused-slots-dont-care" || arg == "--from-label" ||
                 arg == "--to-label" || isKernelConfigArg(arg))
                 continue;
             // Two-arg flags: skip both the flag and its value so the value
@@ -334,6 +339,44 @@ static void printKernelConfigHelp(std::ostream& os) {
     os << "  --NumWaves <n>      (or --NumWaves=<n>)\n";
 }
 }  // namespace
+
+//: `st.metadata "key" { ... }` at column 0 carries raw text -- a frame contract is line-oriented
+//: and hand-written, so escaping it into a quoted string would defeat the point of the format.
+static std::map<std::string, std::string> extractStirMetadata(std::string& source) {
+    std::map<std::string, std::string> out;
+    std::istringstream in(source);
+    std::ostringstream kept;
+    std::string line, key, body;
+    bool inside = false;
+    while (std::getline(in, line)) {
+        if (!inside && line.rfind("st.metadata", 0) == 0) {
+            const size_t first = line.find('"');
+            const size_t last = line.find('"', first + 1);
+            if (first == std::string::npos || last == std::string::npos ||
+                line.find('{', last) == std::string::npos) {
+                std::cerr << "Error: st.metadata needs `st.metadata \"key\" {`\n";
+                continue;
+            }
+            key = line.substr(first + 1, last - first - 1);
+            body.clear();
+            inside = true;
+            continue;
+        }
+        if (inside) {
+            if (line == "}") {
+                out[key] = body;
+                inside = false;
+            } else {
+                body += line;
+                body += "\n";
+            }
+            continue;
+        }
+        kept << line << "\n";
+    }
+    source = kept.str();
+    return out;
+}
 
 int main(int argc, char** argv) {
     BackendRegistry::registerAllBackends();
@@ -559,8 +602,15 @@ int main(int argc, char** argv) {
     // Useful when running on a host whose comgr doesn't know the target ISA,
     // so the FileCheck/regression tests can pin the mode explicitly.
     std::optional<stinkytofu::VgprMsbMode> vgprMsbOverride;
+    // --[no-]vgpr-msb-unused-slots-dont-care: whether the bank slots an
+    // instruction does not use are don't-care (VgprMsbUnusedSlotsDontCare). The
+    // module option's default, so both modes emit setters as the pipeline does.
+    bool vgprMsbUnusedSlotsDontCare =
+        stinkytofu::StinkyAsmModule::ModuleOptions{}.VgprMsbUnusedSlotsDontCare;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+        if (a == "--vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = true;
+        if (a == "--no-vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = false;
         if (a.starts_with("--vgpr-msb-mode=")) {
             std::string val = a.substr(std::string("--vgpr-msb-mode=").size());
             if (val == "none")
@@ -622,6 +672,15 @@ int main(int argc, char** argv) {
         } else if (a.starts_with("--ds-catch-up-pace=")) {
             passFeatureConfig.dagFeatures.dsCatchUpPace =
                 std::stoi(a.substr(std::string("--ds-catch-up-pace=").size()));
+        } else if (a.starts_with("--ds-catch-up-mode=")) {
+            const std::string v = a.substr(std::string("--ds-catch-up-mode=").size());
+            if (const auto mode = stinkytofu::parseDsCatchUpModeToken(v)) {
+                passFeatureConfig.dagFeatures.dsCatchUpMode =
+                    static_cast<stinkytofu::PassFeatureConfig::DsCatchUpMode>(*mode);
+            } else {
+                std::cerr << "warning: --ds-catch-up-mode expects manual|auto, got '" << v
+                          << "'; keeping the current mode\n";
+            }
         } else if (a.starts_with("--ds-read-cycles-per-load=")) {
             passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
                 std::stoi(a.substr(std::string("--ds-read-cycles-per-load=").size()));
@@ -649,6 +708,8 @@ int main(int argc, char** argv) {
             passFeatureConfig.dagFeatures.waitAluScoreboard = true;
         } else if (a.starts_with("--prefetch-lead-wmmas=")) {
             passFeatureConfig.dagFeatures.prefetchLeadWmmas = std::stoi(a.substr(22));
+        } else if (a.starts_with("--prefetch-lead-cycles=")) {
+            passFeatureConfig.dagFeatures.prefetchLeadCycles = std::stoi(a.substr(23));
         } else if (a.starts_with("--prefetch-lead-min-stage-wmmas=")) {
             passFeatureConfig.dagFeatures.prefetchLeadMinStageWmmas = std::stoi(a.substr(32));
         } else if (a.starts_with("--war-gate-wmmas=")) {
@@ -752,6 +813,7 @@ int main(int argc, char** argv) {
     std::stringstream fileBuffer;
     fileBuffer << inputFile.rdbuf();
     std::string fileContent = fileBuffer.str();
+    const auto stirMetadata = extractStirMetadata(fileContent);
 
     // Prefer the named stepping's identity when the user gave one; the triple alone first-matches
     // v1 for steppings that share it. resolvedArchName is only set after getArchInfo(name)
@@ -947,6 +1009,7 @@ int main(int argc, char** argv) {
             const bool isGfx1250 = arch == std::array<int, 3>{12, 5, 0};
             moduleOpts.RequiresXCntForVolatileVMEM = isGfx1250;
             moduleOpts.EnableXnackReplay = isGfx1250 && !xnackReplayOff;
+            moduleOpts.VgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
             stinkytofu::StinkyAsmModule module(parsedFunc->funcName, arch, moduleOpts);
 
             stinkytofu::Function& func = module.getFunction();
@@ -988,6 +1051,7 @@ int main(int argc, char** argv) {
             passManager.setGemmTileConfig(gemmTileConfig);
             auto caps = stinkytofu::ToolchainCaps::probe(archID);
             if (vgprMsbOverride) caps.vgprMsbMode = *vgprMsbOverride;
+            caps.vgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
             // Stand in for rocisa's archCaps, which only TensileLite can supply.
             caps.requiresXCntForVolatileVMEM = arch == std::array<int, 3>{12, 5, 0};
             caps.enableXnackReplay = arch == std::array<int, 3>{12, 5, 0} && !xnackReplayOff;
@@ -1012,6 +1076,18 @@ int main(int argc, char** argv) {
             if (asmSignature) {
                 func.setMetaData(stinkytofu::kSigTotalVgprsMetaKey,
                                  static_cast<uint64_t>(asmSignature->kernelDescriptor.totalVgprs));
+            }
+            for (const auto& [key, value] : stirMetadata) func.setStringMetaData(key, value);
+            if (auto contractText = stirMetadata.find(stinkytofu::kGirFrameContractKey);
+                contractText != stirMetadata.end()) {
+                std::string problem;
+                auto contract = stinkytofu::parseGirFrameContract(contractText->second, &problem);
+                if (!contract) {
+                    std::cerr << "Error: " << problem << "\n";
+                    return 1;
+                }
+                func.setStructMetaData<stinkytofu::GirFrameContract>(
+                    stinkytofu::kGirFrameContractKey, std::move(contract));
             }
 
             passManager.run(func);

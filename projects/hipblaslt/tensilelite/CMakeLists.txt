@@ -104,8 +104,10 @@ set(TENSILELITE_HOST_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/KernelLanguageTypes.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/MLFeatures.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/MLPNet.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/OrigamiOLC.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/PerformanceMetricTypes.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/ScalarValueTypes.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/StreamK.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/TensorDescriptor.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/TensorOps.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Tensile.cpp"
@@ -120,6 +122,9 @@ set(TENSILELITE_HOST_MSGPACK_SOURCES
 )
 
 add_subdirectory(rocisa)
+if(COMMAND hipblaslt_install_generator_support)
+    hipblaslt_install_generator_support()
+endif()
 
 if(TENSILELITE_ENABLE_HOST)
     find_package(ZLIB REQUIRED)
@@ -280,6 +285,14 @@ if(TENSILELITE_ENABLE_HOST)
     if(TENSILELITE_BUILD_SHARED_LIBS AND NOT WIN32)
         set_property(TARGET tensilelite-host PROPERTY
             INSTALL_RPATH "$ORIGIN;$ORIGIN/../llvm/lib")
+    endif()
+
+    # Build-time check of the OLC models against the kernel library just built
+    # (device-library/CMakeLists.txt runs it per arch).
+    if(ORIGAMI_ENABLE_OLC)
+        add_executable(origami-olc-library-check
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/origami_olc_library_check.cpp")
+        target_link_libraries(origami-olc-library-check PRIVATE tensilelite-host)
     endif()
 
     if(TENSILELITE_ENABLE_CLIENT)

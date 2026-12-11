@@ -35,7 +35,7 @@ cd hipBLASLt; cd build/release
 --compute_input_typeA <value>     Options: f32_r, f16_r, bf16_r, f8_r, bf8_r, f8_fnuz_r, bf8_fnuz_r, f6_r, bf6_r, f4_r. The default value indicates that the argument has no effect. (Default value is: INVALID)
 --compute_input_typeB <value>     Options: f32_r, f16_r, bf16_r, f8_r, bf8_r, f8_fnuz_r, bf8_fnuz_r, f6_r, bf6_r, f4_r. The default value indicates that the argument has no effect. (Default value is: INVALID)
 --scale_type <value>       Precision of scalar. Options: f16_r,bf16_r, f32_c, f64_c
---initialization <value>   Initialize matrix data.Options: rand_int, trig_float, hpl(floating), special, zero, norm_dist, uniform_01   (Default value is: hpl)
+--initialization <value>   Initialize matrix data.Options: rand_int, trig_float, hpl(floating), special, zero, norm_dist, uniform_01, maf1_0, maf2_0, maf2_0_unit_scale   (Default value is: hpl)
 --transA <value>           N = no transpose, T = transpose, C = conjugate                                       (Default value is: N)
 --transB <value>           N = no transpose, T = transpose, C = conjugate                                       (Default value is: N)
 --batch_count <value>      Number of matrices. Only applicable to batched and strided_batched routines          (Default value is: 1)
@@ -81,16 +81,18 @@ cd hipBLASLt; cd build/release
 --log_function_name        Function name precedes other items.
 --function_filter <value>  Simple strstr filter on function name only without wildcards
 --api_method <value>       Use extension API. c: C style API. mix: declaration with C hipblasLtMatmul Layout/Desc but set, initialize, and run the problem with C++ extension API. cpp: Using C++ extension API only. Options: c, mix, cpp.  (Default value is: c)
---print_kernel_info        Print solution, kernel name and solution index.
+--print_kernel_info        Print solution, kernel name, solution index and SolutionUID.
 --rotating <value>         Use rotating memory blocks for each iteration, size in MB.                           (Default value is: 0)
 --use_gpu_timer            Use hipEventElapsedTime to profile elapsed time.                                    (Default value is: false)
 --splitk <value>           [Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
 --wgm <value>              [Tuning parameter] Set workgroup mapping for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
 --flush                    Flush icache
+--icache_rotate <value>    Load every code object N more times and run each kernel launch from the next copy, so no launch finds its code in the instruction cache. Sets HIPBLASLT_ICACHE_ROTATE_COPIES; 0 leaves the value as it is. (Default value is: 0)
 --sm_count_target <value>  Target compute-unit (CU) count for the matmul kernel selection and persistent-grid sizing. 0 (default) means use all CUs the device exposes. Negative values are rejected. (Default value is: 0)
 --hybrid_assignment_policy <value>  Select the assignment policy for a Hybrid kernel: Default, DynamicWorkQueue, or Auto (case-sensitive). (Default value is: unset)
 --streamk_tile_scheduling <value>  Legacy alias for hybrid_assignment_policy: off|0, on|1, or auto|2 (case-insensitive). (Default value is: unset)
 --uniform_summation_order <value>  Set the handle-level request for every API method: off|0 or on|1. An explicit YAML case value overrides this option. When both are unset, the library default for the device applies.
+--uniform_check <value>            none, row or column. row makes every row of op(A), C, E and the bias, scaleA and scaleAlpha vectors along M equal row 0, and checks after timing that every row of D is bitwise equal to row 0, adding the row_uniform (pass, FAIL or skip), row_uniform_bad_cols and row_uniform_first_row columns. column does the same along N (every column of op(B), C and E equal column 0 and the scaleB vector constant; every column of D equal column 0) and adds col_uniform, col_uniform_bad_rows and col_uniform_first_col; a row-major PyTorch X@W reaches hipBLASLt as W^T X^T, so equal rows of X are equal columns of op(B) and its output rows are columns of D. Check row and column in separate runs. A FAIL is also reported on stderr and does not stop the run. With uniform summation order on, a FAIL counts as a failed check for `--verify_strict`. Inputs that sum exactly in any order (rand_int, integer_exact, integer types, ...) get a warning, since a pass shows little. Also a YAML key. (Default value is: none)
 --help |-h                 produces this help message
 --version <value>          Prints the version number
 ```
@@ -103,7 +105,11 @@ cd hipBLASLt; cd build/release
 | `DynamicWorkQueue` | `on` or `1` | Force dynamic work-queue assignment. |
 | `Auto` | `auto` or `2` | Always use the Origami heuristic to select static or dynamic assignment. |
 
-Omitting both options leaves `HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT` unset.
+SM-count and assignment-policy options apply to `--api_method c`, `mix`, and `cpp`,
+with heuristic, explicit-index, or all-algorithm selection. The `mix` and `cpp` methods
+also forward both options for grouped GEMMs. The separate `grouped_gemm_c` method currently
+forwards only the SM-count request.
+Omitting both policy options leaves the scheduling mode unset.
 Matching old and new options are accepted; conflicting values are rejected.
 These options do not select the kernel family or change the public C API names.
 For debugging, `TENSILE_PERSISTENT_HYBRID_FORCE_MODE` overrides the policy: `-1` respects it,
@@ -129,25 +135,41 @@ Run fp32 GEMM with validation
 
 `-v` (`--verify`) compares the GPU result D with a CPU reference computed from the same inputs, and adds three columns to the output.
 
-- `norm_error` is the Frobenius norm of the difference divided by the Frobenius norm of the reference, summed over batches and gemms. It averages over each whole matrix, so a few wrong elements in a large result can still give a small value.
+- `norm_error` is the Frobenius norm of the difference divided by the Frobenius norm of the reference, summed over batches and gemms. It averages over each whole matrix, so a few wrong elements in a large result can still give a small value. When the problem also has E, a bias gradient or amaxD, their errors are added in too, so a large `norm_error` does not by itself mean that D is wrong; the failure lines below name the output.
 - `atol` and `rtol` come from an element-wise check. It tries the pairs 1e-6, 1e-5, ..., 1e-1 for each, tightest `atol` first, and reports the first pair under which every element satisfies `|reference - result| <= atol + rtol * |result|`. With several batches, or the gemms of a grouped GEMM, the columns show the loosest pair any one matrix needed. `failed` means at least one element is outside even `atol 0.1 + rtol 0.1 * |result|`.
 
 The norm check of D fails when any one batch's norm_error reaches the same limit `hipblaslt-test` uses for the GEMM. The limit is the largest tolerance among the output and both input types (1e-5 for f32, 0.01 for f16, 0.1 for bf16); f32 output with `c_f32_fast_bf16_r` uses at least 0.5. For example, f16 inputs with f32 output use 0.01. The bench and `hipblaslt-test` apply this limit per batch; `norm_error` still reports the sum. When a check fails, the bench prints one line per failing gemm to stderr, then a line naming the solution:
 ```
-norm check failed for D of gemm 0: batch 2 has norm_error 0.408248, at or above the GEMM limit of 1e-05
+norm check failed for D of gemm 0: batch 2 has norm_error 0.408248, at or above the limit of 1e-05
 allclose check failed for D of gemm 0: 1 of 96 elements are outside atol 0.1 + rtol 0.1 * |result|; the worst is batch 2, row 5, column 0: result 7, reference 2
 the failed checks above are for solution 3 of 12 (library index 8805, kernel <kernel name>)
 ```
 
 If D's type has no norm limit, or isn't one the norm check can compare, the bench prints that D was not verified and counts it as a failed check.
 
-By default the exit code is 0 whether or not a check fails. With `--verify_strict`, the bench exits with code 2 when any check of D failed. It checks D only: the checks of E, the bias gradient and amaxD, and `--ulp`, don't affect the exit code. Only the first launch of each solution is compared with the reference; the launches timed by `--iters` and `--cold_iters` are not checked.
+E is checked per batch with the same kind of norm limit as D. amaxD is checked once per GEMM: its single value is the maximum across all batches. Bias-gradient verification supports one batch; host verification rejects a bias-gradient problem with more than one batch before computing its reference. The bias gradient and amaxD use the tolerance of their own type. A failing one prints a line like D's, and the line naming the solution follows. These outputs are reported the same way when their type can't be compared.
+```
+norm check failed for the bias gradient of gemm 0: batch 0 has norm_error 2.44902, at or above the limit of 1e-05
+```
+
+With `norm_check_assert`, which YAML input enables by default and the command line and `--verify_strict` disable, the first failing norm check of D, E, the bias gradient or amaxD prints its line and then ends the run with exit code 1, before the line naming the solution.
+
+By default the exit code is 0 whether or not a check fails. With `--verify_strict`, the bench exits with code 2 when any check of D failed. It counts the checks of D only: the checks of E, the bias gradient and amaxD, and `--ulp`, don't affect this exit code. Only the first launch of each solution is compared with the reference; the launches timed by `--iters` and `--cold_iters` are not checked.
 
 Verification computes a CPU reference for each problem and copies and compares D on the host for each solution, including every selected datafile record. This work is outside the timed GEMM launches and can substantially increase the total runtime of `--algo_method all` sweeps.
 
 To catch a solution that is wrong only on some launches, add `--post_bench_verify_iters N`. After timing each solution, the bench relaunches it N more times, untimed and without a co-tenant or cache flush, and compares each relaunch's D bit for bit with the first launch's D, which the checks above compared with the CPU. The timed launches themselves are not checked, so a fast timing says nothing about whether those launches were right. The comparison runs on the GPU after each relaunch, and the host doesn't synchronize between relaunches. A small compare kernel (and one capture kernel per copy of D) runs between two GEMMs, so the load isn't the same as in the timed loop. It needs a second copy of D in device memory. The option implies `--verify`, so it also computes the CPU reference for every problem.
 
 When a relaunch differs, the bench prints how many of the N relaunches differed and, for the first one, how many elements changed and the first changed element with its old and new values, in hex and (when it isn't NaN) decoded. It names the solution by library index and kernel, as the first-launch check does. A difference counts as a failed check for `--verify_strict`, but it doesn't remove the solution from the ranking or from the `HIPBLASLT_TUNING_FILE` output, so read stderr before using a tuning result. The comparison is bitwise, so it fits solutions that give the same bits on every launch. A solution whose summation order changes from launch to launch (some split-K kernels that accumulate with atomics, for example) can differ by a few units in the last place and still be right, and it will be reported; there is no tolerance mode. If the first launch already failed the CPU check, the relaunches still run and are compared with that D, and the bench says so; a match then doesn't mean the result is right. Relaunches use the first rotation block only, and `--c_equal_d` with a nonzero beta is refused, since each launch then reads the D the previous launch wrote. With `--adaptive`, N stays the number given; it doesn't follow the number of timed launches. The relaunches run between solutions, so timings from a run with this option may not be comparable with timings from a run without it; this hasn't been measured.
+
+### Cold instruction cache: `--flush` and `--icache_rotate`
+
+A GEMM launched back to back finds its code in the instruction cache, which a workload that runs other kernels between its GEMMs does not. Two options time it without that advantage:
+
+- `--flush` launches a kernel that invalidates the instruction cache (`s_icache_inv`) before each GEMM launch, and subtracts its time.
+- `--icache_rotate N` makes the library load every code object N more times and run each kernel launch from the next copy, so each launch's code is at an address the instruction cache does not hold, the way a GEMM is launched after other kernels. No kernel runs between the GEMM launches. Each copy takes device memory for every code object loaded, and the library loads the copies when it loads the code object, outside the timed launches. If a copy cannot be loaded, the library warns and launches from the original code objects. A GEMM that runs on the rocRoller backend fails with this option, since rocRoller loads its kernels itself; set `HIPBLASLT_USE_ROCROLLER=0` to run it on TensileLite.
+
+The two can be combined. `--icache_rotate` sets the environment variable `HIPBLASLT_ICACHE_ROTATE_COPIES`, which applies to every hipBLASLt process that reads it, such as `hipblaslt-test`. With rotation on, whether from the option or from the variable, the bench adds an `icache_rotate` column to the results, and the `hipblaslt-bench` command that the library logs for each GEMM includes `--icache_rotate N`; without it, the columns and the command are unchanged. With `HIPBLASLT_LOG_LEVEL=4` (info), the library also logs the number of copies when it sets up each device.
 
 Show the frequency with environment variable
 ```

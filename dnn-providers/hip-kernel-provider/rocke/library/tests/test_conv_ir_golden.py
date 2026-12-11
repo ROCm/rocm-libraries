@@ -46,6 +46,7 @@ fixture.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -57,11 +58,15 @@ _LIB_ROOT = str(Path(__file__).resolve().parent.parent)
 if sys.path and sys.path[0] != _LIB_ROOT:
     sys.path.insert(0, _LIB_ROOT)
 
+from rocke.core.golden_file import rerecord_hint
 from rocke.core.ir_golden import (  # noqa: E402 -- library root pinned above
     GOLDEN_FLAVORS,
     check_golden_flavors,
+    drift_hint,
     golden_document,
     golden_main,
+    golden_subdocument,
+    load_golden,
     lower_golden_case,
     run_golden_cases,
     write_golden_shards,
@@ -70,6 +75,8 @@ from rocke.core.ir_golden import check_golden as _check_golden  # noqa: E402
 from rocke.tests.arch_marks import arch_specific  # noqa: E402
 
 _GOLDEN = Path(__file__).resolve().parent / "golden" / "conv_representative_ir"
+# This corpus's name in the golden index, printed in its re-record command.
+_GOLDEN_NAME = "conv"
 
 
 # The platform harness's lowering, (record, llvm), so
@@ -225,6 +232,8 @@ def build_dgrad(
     tap_outer_k=False,
     halo=None,
     tf32=False,
+    epilogue="default",
+    vector_size_c=None,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm_dgrad import (
@@ -256,6 +265,8 @@ def build_dgrad(
             wave_size=wave_size,
             split_k=split_k,
             tap_outer_k=tap_outer_k,
+            epilogue=epilogue,
+            vector_size_c=vector_size_c,
             **(halo or {}),
         )
         return build_implicit_gemm_conv_dgrad(spec, arch=arch)
@@ -2024,6 +2035,28 @@ def cases():
             tile_m=64,
             tile_n=64,
             tile_k=64,
+        ),
+    )
+    # Split-K with the cshuffle epilogue: the staged tile atomic-added into dX
+    # through the tilde address function, one packed fp16 pair per lane.
+    add(
+        "conv_dgrad",
+        "conv_dgrad/gfx950/n2h16c32k32r3_s2_sk4_cshuffle",
+        "gfx950",
+        build_dgrad(
+            "irhash_dgrad_950_s2_sk4_cshuffle",
+            "gfx950",
+            dgrad2,
+            wave_size=64,
+            wtm=32,
+            wtn=32,
+            wtk=16,
+            tile_m=64,
+            tile_n=64,
+            tile_k=64,
+            split_k=4,
+            epilogue="cshuffle",
+            vector_size_c=2,
         ),
     )
     # gfx1151 WMMA (wave32) -- stride=1 only; WMMA dgrad supports only 16x16x16.
@@ -4895,10 +4928,26 @@ def cases():
     return out
 
 
+# The refusal this corpus pins: a TDM or cluster op the LLVM flavor lowers only
+# from llvm23 on (the lowerer's ValueError). Any other exception fails the
+# check and the bless; a ValueError with another message is caught by
+# test_conv_ir_golden_expected_failures_are_the_llvm23_refusal.
+EXPECTED_FAILURES = (ValueError,)
+# The one refusal the committed golden may hold, as the lowerer words it.
+_LLVM23_REFUSAL = re.compile(r"^\S+ requires LLVM flavor llvm23, got llvm2[0-2]$")
+
+
 def run(flavor: str, shards: set[str] | None = None):
     """One flavor's golden sub-document, computed as the platform harness
-    computes it: a case that raises is recorded as an expected failure."""
-    return run_golden_cases(cases(), flavor, lower=lower_case, shards=shards)
+    computes it: a case that raises one of ``EXPECTED_FAILURES`` is recorded
+    as an expected failure."""
+    return run_golden_cases(
+        cases(),
+        flavor,
+        expected_failures=EXPECTED_FAILURES,
+        lower=lower_case,
+        shards=shards,
+    )
 
 
 def build_golden(shards: set[str] | None = None) -> dict:
@@ -4946,8 +4995,35 @@ def pytest_generate_tests(metafunc):
     # One test per LLVM flavor, as the platform golden test does, so each
     # flavor gets its own timeout. A hook rather than a decorator keeps pytest
     # out of the --check / --write script path.
+    # Each flavor's check costs a few seconds; the cost mark lets the CI
+    # shards share them (rocke.tests.ctest_shard).
     if "flavor" in metafunc.fixturenames:
-        metafunc.parametrize("flavor", GOLDEN_FLAVORS)
+        import pytest
+
+        cost = pytest.mark.rocke_shard_cost(4)
+        metafunc.parametrize(
+            "flavor", [pytest.param(flavor, marks=cost) for flavor in GOLDEN_FLAVORS]
+        )
+
+
+def test_conv_ir_golden_expected_failures_are_the_llvm23_refusal():
+    """``ValueError`` is a broad type to pin: every expected failure the golden
+    holds must be the flavor refusal of a TDM or cluster op, below llvm23 only,
+    so a spec bug that raises a ``ValueError`` is never blessed as a record."""
+    import pytest
+
+    if not _GOLDEN.is_dir():
+        pytest.skip("conv golden fixture missing; generate with --write")
+    golden = load_golden(_GOLDEN)
+    found = 0
+    for flavor in GOLDEN_FLAVORS:
+        sub = golden_subdocument(golden, flavor)
+        for case_id, failure in sub.get("expected_failures", {}).items():
+            found += 1
+            assert failure["type"] == "ValueError", (flavor, case_id, failure)
+            assert _LLVM23_REFUSAL.match(failure["message"]), (flavor, case_id)
+            assert flavor in ("llvm20", "llvm22"), (flavor, case_id)
+    assert found, "the conv golden holds no expected failure to check"
 
 
 def test_conv_ir_golden_holds_every_llvm_flavor():
@@ -4958,7 +5034,12 @@ def test_conv_ir_golden_holds_every_llvm_flavor():
     if not _GOLDEN.is_dir():
         pytest.skip("conv golden fixture missing; generate with --write")
     errors = check_golden_flavors(_GOLDEN)
-    assert not errors, "conv golden flavor set is wrong:\n  " + "\n  ".join(errors)
+    assert not errors, (
+        "conv golden flavor set is wrong:\n  "
+        + "\n  ".join(errors)
+        + "\n"
+        + rerecord_hint(_GOLDEN_NAME)
+    )
 
 
 def test_conv_ir_matches_golden(flavor):
@@ -4967,11 +5048,17 @@ def test_conv_ir_matches_golden(flavor):
     if not _GOLDEN.is_dir():
         pytest.skip("conv golden fixture missing; generate with --write")
     drift = check_golden(_GOLDEN, flavor)
-    assert not drift, f"conv IR drift vs golden at {flavor}:\n  " + "\n  ".join(drift)
+    assert not drift, (
+        f"conv IR drift vs golden at {flavor}:\n  "
+        + "\n  ".join(drift)
+        + "\n"
+        + drift_hint(_GOLDEN_NAME, drift)
+    )
 
 
 def main():
     golden_main(
+        golden_name=_GOLDEN_NAME,
         cases=cases,
         write_golden=write_golden,
         check_golden=check_golden,

@@ -188,7 +188,10 @@ one of these:
 
 - **add golden data** produced by an independent implementation (see
   [Golden data with DVC](#golden-data-with-dvc)), or
-- **add the op to a reference executor**, or
+- **add the op to a reference executor**. Then search the bundle metadata
+  (`*.meta.json`, `cases[].metadata`) for the matching `no_cpu_reference` or
+  `no_gpu_reference` flag, and try removing it for the ops and shapes the
+  executor now handles ([Disable a reference for a bundle](#disable-a-reference-for-a-bundle)), or
 - **set `enforcement_level`** in the metadata to `applicability` (the engine
   accepts the graph) or `buildable` (its plans compile), so that the bundle
   claims only what the harness can check today, or
@@ -207,6 +210,13 @@ it. The harness never uses a disabled reference as an oracle
 { "format_version": 1, "generator": "…", "reference_source": "…", "no_cpu_reference": true }
 ```
 
+- **Record why in `notes`.** Put the reason the reference is disabled (wrong
+  result, too slow, op or shape it does not support) in the `notes` metadata
+  field, so a later reader can tell whether it still applies.
+- **Remove the flag once the reference supports the bundle.** A disabled
+  reference never runs the bundle, so nothing notices when it gains the op or
+  shape. When you add an op or shape to a reference executor, search the bundle
+  metadata for the flag and try removing it.
 - **Disabling both requires golden data.** Add it first
   ([Golden data with DVC](#golden-data-with-dvc)). A bundle with both flags and
   no declared golden data fails to load. `verify_golden_bundles.py` reports it
@@ -612,8 +622,14 @@ Edit the engine's `config/<ENGINE_NAME>.toml`
 - **The engine has no kernel for a case on some arch** → `[[test_skips]]` with
   `archs`/`platforms` as narrow as the evidence supports, and a `reason` that
   links the tracking issue. Every run shows the skip as `[arch …] <reason>`.
-- **The engine's numerics legitimately differ** → `[[tolerance_overrides]]`
-  for the affected tests only.
+- **The engine's numerics legitimately differ** → for a convolution output, the
+  engine's allowance tables (`[conv_fwd_tolerance.<type>]`,
+  `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]`; see
+  [When an engine needs more](tolerances.md#when-an-engine-needs-more) and
+  [file-formats.md](file-formats.md)); where no allowance covers it (any other
+  operation, or a kernel that errs beyond the convolution model),
+  `[[tolerance_overrides]]` for the affected tests only, which replaces the dynamic
+  tolerance whole.
 - **Per-element comparison is not suitable for an output** (long
   reductions whose elements cancel toward zero) → `[[validator_overrides]]`
   with `validator = "rms"` for those tensors only.
@@ -689,24 +705,45 @@ and the FlyDSL SDPA engines still call the function directly.
 
 ### Add a graph-capture lane
 
-An engine that reports `SUPPORTS_GRAPH_CAPTURE` also needs a graph-capture
-lane: a second lane pinned to the same engine, with `EXTRA_ARGS --graph-capture`
-and a tier YAML that names a few quick bundle suites the engine serves. Its
-`standard`, `comprehensive` and `full` tiers run the same short list, and it has
-no `quick` or `ffm-quick` tier. Without the lane, nothing in CI
-captures the engine's `execute()`, so a change that makes it unsafe to capture
-fails no test.
+An engine that reports `SUPPORTS_GRAPH_CAPTURE` also needs a graph-capture lane
+pinned to the same engine as its own lane, with a tier YAML that names a few
+quick bundle suites the engine serves:
+
+- the replay lane, with `EXTRA_ARGS --graph-capture`, captures one more
+  execution of the verified plan and replays it;
+- the first-execute lane, with `EXTRA_ARGS --graph-capture-first-execute`,
+  captures the first execute of a freshly built plan in the `Global`,
+  `ThreadLocal` and `Relaxed` stream capture modes. Its Global-mode capture is
+  the verified run. Only hip-kernel-provider engines have it.
+
+Only the first-execute lane fails the test when free device memory changes
+across the captured `execute()`; `--graph-capture` does not measure it. The
+three modes of the first-execute lane run in one process, so that check is
+meaningful for the first capture that loads each kernel code object in the
+process; the `ThreadLocal` and `Relaxed` captures verify capturability and
+replay. An engine that loads a kernel code object on its first `execute()`
+fails that check, so it gets the replay lane only. `HIPBLASLT_ENGINE` is the
+known case.
+
+Each lane's `standard`, `comprehensive` and `full` tiers run the same short
+list, and it has no `quick` or `ffm-quick` tier. Without the lanes, nothing in
+CI captures the engine's `execute()`, so a change that makes it unsafe to
+capture fails no test.
 
 - In hip-kernel-provider, call `_hkp_add_graph_capture_lane()` in
   `src/CMakeLists.txt` next to the engine's own lane, with the same engine,
-  TOML and install routing. For an `HKP_PINNED_ATTENTION_ENGINES` engine, add
-  its local name to `_graph_capture_attention_engines` instead. Every FlyDSL
-  engine already has one. The suites are
-  `GRAPH_CAPTURE_test_categories_integration.yaml`. If the engine serves none
-  of them, add a suite it serves to that file and to
-  `HKP_GRAPH_CAPTURE_GTEST_FILTER`.
-- In hipblaslt-provider, the lane is next to the engine's own lane in
-  `CMakeLists.txt`, and its suites are `test_categories_graph_capture.yaml`.
+  TOML and install routing. It registers both lanes. For an
+  `HKP_PINNED_ATTENTION_ENGINES` engine, add its local name to
+  `_graph_capture_attention_engines` instead. Every FlyDSL engine already has
+  them. The suites are `GRAPH_CAPTURE_test_categories_integration.yaml` for the
+  replay lane and `GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml`
+  for the first-execute lane. If the engine serves none of them, add a suite it
+  serves to both files and to `HKP_GRAPH_CAPTURE_GTEST_FILTER`, which both lanes
+  share.
+- In hipblaslt-provider, the replay lane is next to the engine's own lane in
+  `CMakeLists.txt`. Its suites are `test_categories_graph_capture.yaml`. The
+  lane has its own `GTEST_FILTER` there, so keep the filter and the YAML
+  patterns in step. The provider has no first-execute lane.
 
 ## C++ tests: the CMake rule
 

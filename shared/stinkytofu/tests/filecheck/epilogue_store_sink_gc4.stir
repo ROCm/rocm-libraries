@@ -1,17 +1,17 @@
 # RUN: %stinkytofu-opt --arch gfx1250 %s --EpilogueStoreSinkPass --print-output
 #
-# Store grouping at the shipping defaults (maxStoreGroupSize=4, msb guard on). The
-# interleaved VALU use high VGPRs, so they carry a different required msb than
-# the stores; packing a store up must still hop them.
+# Store sink + grouping at the shipping defaults (maxStoreGroupSize=4, msb guard
+# on). The interleaved VALU use high VGPRs, so a store in front of one would get
+# an msb flip right behind it: the guard sinks each store to the next one, and
+# all six end up in one run behind the VALU.
 
-#--- Four stores pack together; the trailing pair is already adjacent.
 # CHECK-LABEL: @group_gc4_msb_interleaved
-# CHECK: buffer_store_b32
+# CHECK: v309 = "st.v_add_f32"
 # CHECK-NEXT: buffer_store_b32
 # CHECK-NEXT: buffer_store_b32
 # CHECK-NEXT: buffer_store_b32
-# CHECK-NEXT: v_add_f32
-# CHECK: buffer_store_b32
+# CHECK-NEXT: buffer_store_b32
+# CHECK-NEXT: buffer_store_b32
 # CHECK-NEXT: buffer_store_b32
 
 st.func @group_gc4_msb_interleaved() {

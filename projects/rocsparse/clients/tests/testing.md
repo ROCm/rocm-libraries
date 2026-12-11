@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-11-17
+**Last Updated:** 2026-11-23
 
 This document describes how rocSPARSE is tested today, which signals actually gate a merge, and
 where the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of
@@ -369,7 +369,7 @@ Jenkins first runs `dvc pull -R projects/rocsparse/clients/matrices` (`pullMatri
 | Status | Applies to |
 |---|---|
 | Trusted gate | TheRock CI `standard` category on changed projects: `quick`+`pre_checkin` on `rocsparse-test` (excluding `*known_bug*`) and both unit-test binaries via their `standard` CTest label. Jenkins `precheckin` launches both unit binaries directly |
-| Codecov project status | `rocSPARSE` and `rocSPARSE-unit` fail when coverage is under the 80% target in `codecov.yml`. TheRock does not run this status, and `develop` branch protection has not been confirmed to require it. |
+| Codecov project status | `rocSPARSE` and `rocSPARSE-unit` fail when coverage is under the 80% target in `codecov.yml`. TheRock does not run this status. It is not a required check on PRs today. This is a known gap; making it required would apply to all libraries. |
 | Informational | Unit-test failures inside `coverage_analysis` (ignored so the upload continues); nightly `*nightly*` / comprehensive results; ASAN lane |
 | Unstable / flaky | `known_bug`-tagged cases (excluded from gating) |
 
@@ -395,23 +395,37 @@ coverage.
 ./install.sh -kc --codecoverage -a gfx942
 cd build/release-debug
 make coverage_cleanup coverage GTEST_FILTER='*quick*:*pre_checkin*-*known_bug*'
-# targets: coverage_analysis -> coverage (llvm-profdata merge -> llvm-cov export lcov -> filter -> genhtml)
+# targets: coverage_analysis -> coverage (llvm-profdata merge -> llvm-cov export lcov -> filter -> normalize SF paths -> genhtml)
 ```
 
 The report is generated under `coverage-report/`, with exclusions applied by
 `scripts/filter_lcov_exclusions.py`. The `coverage_analysis` target also runs
 `rocsparse-unit-test` and `rocsparse-unit-test-device` on a best-effort basis; test failures are ignored (`|| true`) so they
-do not abort the coverage upload. Both binaries are passed as extra `llvm-cov` `-object`s, to
-attribute coverage to library translation units compiled into the test executables. Jenkins `codecov.groovy` uploads `coverage.info` to Codecov
-with flag `rocSPARSE`.
+do not abort the coverage run. Both binaries are passed as extra `llvm-cov` `-object`s, to
+attribute coverage to library translation units compiled into the test executables. `make coverage`
+also writes `coverage-report/coverage-upload.info`. It has the same records as `coverage.info`,
+with each `SF:` path rewritten by `scripts/merge_coverage_info.py` so it starts at
+`projects/rocsparse/`. Summaries are recomputed from those records, and `TN:` lines are dropped.
+`coverage.info` keeps absolute paths so `genhtml` can still open the sources.
 
 `make coverage_split` (run after `make coverage`) does not rerun any test. It merges the unit-test
 profiles (`rocsparse-unit-test` and `rocsparse-unit-test-device`) and the `rocsparse-test` profiles
 separately and writes `coverage-report/coverage-unit.info` and
-`coverage-report/coverage-integration.info`. Jenkins uploads `coverage-unit.info` as the Codecov
-flag `rocSPARSE-unit`, only if `coverage_split` succeeds. `coverage-integration.info` is left for a
-local look and is not uploaded. The combined `rocSPARSE` flag is `coverage.info`, which includes
-both runs. `make coverage_cleanup` deletes the profiles of a previous run.
+`coverage-report/coverage-integration.info`, plus path-normalized
+`coverage-unit-upload.info` and `coverage-integration-upload.info`.
+`coverage-integration.info` keeps absolute paths for a local look and is not uploaded.
+`coverage-integration-upload.info` is the path-normalized copy.
+`make coverage_cleanup` deletes the profiles of a previous run.
+
+Each coverage node archives `coverage-upload.info` and `coverage-unit-upload.info` and does not
+upload them. The rocJenkins postprocess stage runs `merge_coverage_info.py` on the archived copies
+and uploads one report per flag. The `rocSPARSE` flag is the union of the full reports. The
+`rocSPARSE-unit` flag is the union of the unit reports, and it is sent only when every node
+produced one. The stage fails when fewer full reports arrive than nodes were scheduled, so one
+arch cannot stand in for the union. `codecov.groovy` pins `@Library('rocJenkins@pong')`, and the
+upload requires that library's `rocProject.postprocess`. Which arches run is set in rocJenkins
+(PR 122 schedules gfx950 and gfx1201), not in this repository. If that stage does not upload,
+the carried-forward number stays.
 
 The flag rules are in the root [`codecov.yml`](../../../../codecov.yml). `rocSPARSE` and
 `rocSPARSE-unit` carry forward, and each has a project status with an 80% target. Codecov reports a
@@ -428,12 +442,31 @@ failure when either flag is under 80%. TheRock does not run these statuses. Bran
   (not every kernel is unit-tested) and a coverage run still sees only one wavefront size (see
   below).
 
-**Wavefront-size gap:** the reported coverage percentage is currently computed on either 32-wavefront
-hardware or 64-wavefront hardware, but not both — a report is not generated for each and then combined
-into a single report. This is a major gap because many rocSPARSE routines dispatch to different kernels
-at runtime based on the wavefront size (32 vs. 64), so in any given coverage run the alternate branch
-(the `if` or the `else`) is never hit. The 80% targets on `rocSPARSE` and `rocSPARSE-unit` apply to
-whichever wavefront the coverage job ran.
+**Wavefront-size gap:** host code that branches on the wavefront size (32 or 64) only records the
+side that machine executed, and many routines dispatch to different kernels on that branch.
+`llvm-cov export` needs the binaries from the machine that produced the profiles, so the exported
+lcov is what can be combined. The CI upload is that union. From `projects/rocsparse/`, the same
+merge can be run locally, with `wave64/` and `wave32/` standing for two `coverage-report/`
+directories:
+
+```bash
+python3 scripts/merge_coverage_info.py \
+  -o coverage-merged.info \
+  wave64/coverage-upload.info wave32/coverage-upload.info
+```
+
+A line counts as hit when any input report hit it. `BRDA` ids are positional. They match when both
+reports come from the same sources and the same build configuration; when the ids on a line differ,
+that line's branch records are dropped and the script warns. Line records are kept. The drop
+applies to later inputs in that same run. The written file does not record it, so running the
+merge again on the output can add branch records for that line. `--strict` exits non-zero when any
+line was dropped, and the Jenkins upload uses it, so a mismatch fails the job instead of counting
+the line as a full hit. Use the same command on `coverage-unit-upload.info` for the
+`rocSPARSE-unit` flag. `python3 -m unittest discover -s projects/rocsparse/scripts -p test_merge_coverage_info.py`
+runs the script tests, and pre-commit runs them when the script changes. Two Codecov uploads of the same flag are not this merge. Codecov would pair `BRDA` ids
+across uploads, and those ids are positions, not stable branch names. The rewritten `SF:` paths
+are what the union keys on, and they give the upload a repo-relative path. The 80% targets on
+`rocSPARSE` and `rocSPARSE-unit` apply to the uploaded union.
 
 **Scope:** measured on Linux; Windows coverage is not tracked separately.
 
@@ -521,11 +554,101 @@ device configurations are not ASAN-covered.
 |---|---|---|---|
 | No public/TheRock perf regression gate (PR or nightly) in this repo | Medium | Medium | Perf regression is tracked outside this repo; in-repo `rocsparse-bench-regression.py` for manual checks |
 | No per-architecture perf baseline reproducible from this repo | Medium | Medium | Perf regression is tracked outside this repo; in-repo JSON logs only |
-| Device coverage still incomplete (kernel inventory + wavefront 32 vs 64) | High | High | `rocsparse-unit-test-device` emits LLVM profiles for compile-in device TUs; `rocsparse-test` host instrumentation does not; reports are single-wavefront |
+| Device coverage still incomplete (kernel inventory + wavefront 32 vs 64) | High | High | host-only profiles; kernel bodies are not instrumented. The coverage job unions the archived lcov reports across the arches rocJenkins schedules |
 | Coverage `coverage_analysis` ignores unit-test failures | Low | Medium | Failures do not block the Codecov upload |
 | No tracked quarantine list (owner + ticket + expiry) for `known_bug` cases | Low | Low | `*known_bug*` excluded from gating; linkage is ad-hoc |
 | No TSAN/UBSAN/MSAN | High | High | ASAN only |
 | No independent third-party numerical reference (only in-tree host reference and unit tests) | Medium | High | Device results are compared with an in-tree host implementation; a bug shared with that host reference is not caught by any suite |
+
+---
+
+## Testing Effectiveness Since This Document
+
+This section records what happened to coverage and to library bug fixes after this document
+merged on 2026-09-23. The unit-test layer landed earlier, on 2026-08-12. The numbers are
+measurements.
+
+### Coverage history
+
+The blue line is the develop coverage job, the `rocSPARSE` Codecov flag. The green line is the
+`rocSPARSE-unit` flag, which has no reading before 2026-10-14. The two flags do not measure the same
+files, so they cannot be added, averaged, or subtracted. The dashed horizontal line is the 80%
+project target in [`codecov.yml`](../../../../codecov.yml). Codecov reports a failing status below it,
+but that status is not a required check on PRs today. This is a known gap. Making it required would
+apply to all libraries, not only rocSPARSE.
+
+Each point is the upload that the `codecov/rocsparse/develop` Jenkins job made for the latest
+develop commit of that day that has a qualifying upload for both flags. Carried-forward Codecov
+readings are not points. When a build uploaded two reports of a flag, the chart keeps the higher one.
+An upload that covers fewer than 100 files is skipped, because Codecov sometimes processes only part of a report. Builds from 380 (2026-11-18)
+upload the union of the reports from two wavefront sizes (see [Coverage](#coverage)), so the step
+on that date is a change of measurement as well as a change in tests.
+
+The vertical lines mark 2026-08-12 (the unit-test layer merged), 2026-09-23 (this document
+merged), 2026-11-12 (#15395: unit tests that were behind macros nothing defined now compile and
+run), and 2026-11-18 (#15569, the union above).
+
+<!-- metrics:start -->
+_Measured on 2026-11-23._
+
+**Latest develop coverage reading** (2026-11-23, build 384): `rocSPARSE` flag
+85.88%, `rocSPARSE-unit` flag 82.73%,
+against an 80% target.
+
+![Line chart of rocSPARSE develop coverage by day: combined (blue) and unit-only (green) against the 80% target, with vertical markers for the unit-test layer, this document, #15395, and #15569.](testing_coverage_history.svg)
+
+**Library fixes and whether they added tests:**
+
+| Period | Library fixes | Added a unit test | Added any new test |
+|---|---:|---:|---:|
+| Before the unit-test layer, 2025-07-01 to 2026-08-11 | 41 | 0 of 41 (0%) | 15 of 41 (37%) |
+| Unit tests existed, 2026-08-12 to 2026-09-22 | 20 | 4 of 20 (20%) | 11 of 20 (55%) |
+| Since this document, 2026-09-23 to 2026-11-06 | 15 | 9 of 15 (60%) | 12 of 15 (80%) |
+| Since this document, 2026-11-07 to 2026-11-23 | 22 | 20 of 22 (91%) | 21 of 22 (95%) |
+| **Since this document, 2026-09-23 to 2026-11-23** | 37 | 29 of 37 (78%) | 33 of 37 (89%) |
+| &nbsp;&nbsp;of which fix a bug the unit tests found | 14 | 14 of 14 (100%) | 14 of 14 (100%) |
+| &nbsp;&nbsp;all other fixes | 23 | 15 of 23 (65%) | 19 of 23 (83%) |
+
+29 unit-tested fixes since this document were opened by 4 different authors; the most active opened 24 of them.
+
+**Fixes for bugs the unit tests found:** 18 pull requests, 14 merged.
+
+| PR | Ticket | Status | Bug |
+|---|---|---|---|
+| #14429 | AISPARSE-900 | Merged | csric0_set_tolerance dereferences a null info |
+| #14430 | AISPARSE-901 | Merged | CSC check_matrix applies the fill mode to the transpose |
+| #14461 | AISPARSE-897 | Merged | spgeam uses the scalar type instead of the compute type |
+| #14462 | AISPARSE-898 | Merged | csritilu0 async_split faults on a null residual norm |
+| #14477 | AISPARSE-904 | Merged | three headers document a status the function does not return |
+| #14478 | AISPARSE-905 | Merged | sptrsv ignores a device alpha when the types differ |
+| #14480 | AISPARSE-906 | Merged | csxsldu_preprocess leaves the column-direction base unset |
+| #14481 | AISPARSE-907 | Merged | spgemm ignores transposed operands |
+| #14482 | AISPARSE-908 | Merged | spgeam ignores transposed operands |
+| #14487 | AISPARSE-910 | Merged | convert_array returns success for pairs it does not convert |
+| #14488 | AISPARSE-911 | Merged | ell2csr_nnz writes nothing on an empty matrix |
+| #14490 | AISPARSE-909 | Merged | spildlt0 ignores the descriptor boost |
+| #15497 | AISPARSE-926 | Merged | empty spgeam analysis writes through a null C |
+| #15814 | AISPARSE-903 | Merged | csric0 conjugates the wrong operand in the inner sum |
+| #14427 | AISPARSE-896 | Open | csric0 / csrildlt0 hash lookup hangs when the table is exactly full |
+| #14428 | AISPARSE-899 | Open | empty csritsv reads a null tolerance |
+| #14431 | AISPARSE-902 | Open | BSR-to-BSR sparse_to_sparse does not convert direction or block size |
+| #15566 | AISPARSE-924 | Open | blocked ELL SpMM scales the wrong rows of C |
+<!-- metrics:end -->
+
+### How to read the fix table
+
+A fix is a merged pull request whose title contains the word `fix`, `fixes` or `fixed`, and whose
+diff touches `projects/rocsparse/library/`. The title does not have to name rocSPARSE.
+It counts as adding a unit test when it adds lines to a C or C++ file under `clients/unittests/`,
+and as adding any new test when it also adds YAML or C/C++ lines under `clients/tests/`,
+`clients/testings/`, or `clients/include/testing_*`.
+
+* Every fix for a bug the unit tests found that is merged so far added a unit test, so the "all other
+  fixes" row is the fairer measure of whether fixes now come with tests.
+* The first period since this document has 15 fixes, so one pull request moves its rate by about
+  seven points.
+* The periods differ in length, so compare rates and not counts.
+* A library change whose title does not contain one of those words is not counted as a fix.
 
 ---
 
@@ -538,3 +661,4 @@ device configurations are not ASAN-covered.
 * Before a major release, alongside the known-gap review.
 
 The effectiveness of this testing strategy is measured by the reduction of entries in the Known Gaps Summary table over time.
+The measured coverage and fix history is in [Testing Effectiveness Since This Document](#testing-effectiveness-since-this-document).

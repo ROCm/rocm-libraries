@@ -63,6 +63,8 @@ double test_prob;
 double emulation_prob;
 // Probability of running unit tests
 double unittest_prob;
+// Probability of verifying that a transform left its input buffer alone
+double input_preservation_prob;
 // Modifier for probability of running tests with complex interleaved data
 double complex_interleaved_prob_factor;
 // Modifier for probability of running tests with real data
@@ -266,8 +268,10 @@ void precompile_test_kernels(const std::string& precompile_file)
 
                     params_forward.free();
 
-                    // some adhoc tokens might be inverse already
-                    if(params_forward.is_forward())
+                    // some adhoc tokens might be inverse already; transforms with fields
+                    // don't run a round-trip inverse (yet)
+                    if(params_forward.is_forward() && params_forward.ifields.empty()
+                       && params_forward.ofields.empty())
                     {
                         rocfft_params params_inverse;
                         params_inverse.inverse_from_forward(params_forward);
@@ -348,11 +352,10 @@ int main(int argc, char* argv[])
     const auto opt_ngpus
         = app.add_option("--ngpus",
                          gpus_per_rank,
-                         "Maximum number of GPUs per process to be considered (cannot exceed 1 if "
-                         "mp_lib == mpi). An upper bound of "
+                         "Maximum number of GPUs per process to be considered. An upper bound of "
                              + std::to_string(upper_bound_gpus_per_rank)
                              + " is enforced. The number of GPUs must not exceed the available "
-                               "device count.")
+                               "device count (on each rank if mp_lib == mpi).")
               ->option_text("Default value is 1 if mp_lib == mpi; all visible "
                             "devices are considered if mp_lib == none")
               ->check(CLI::PositiveNumber);
@@ -369,6 +372,11 @@ int main(int argc, char* argv[])
                    "emulation_prob is used directly when test_prob is 1 and scaled down by the "
                    "ratio of 1D test count to 2D or 3D test count as test_prob approaches 0.")
         ->default_val(1.0)
+        ->check(CLI::Range(0.0, 1.0));
+    app.add_option("--input_preservation_prob",
+                   input_preservation_prob,
+                   "Probability of checking that an out-of-place transform left its input intact")
+        ->default_val(0.1)
         ->check(CLI::Range(0.0, 1.0));
     app.add_option("--real_prob",
                    real_prob_factor,
@@ -412,6 +420,7 @@ int main(int argc, char* argv[])
                    "--nrand",
                    "--callback_prob",
                    "--very_large_prob",
+                   "--input_preservation_prob",
                    "--R")
         ->each([&](const std::string& emulationtype) {
             // Emulation test suites focus on well-established software paths; we are looking for
@@ -428,13 +437,17 @@ int main(int argc, char* argv[])
             // Very large transforms are not an emulation test target.
             very_large_prob_factor = 0;
 
+            // Whether a transform preserves its input is a property of the
+            // software, and confirming it costs two extra copies of the input.
+            input_preservation_prob = 0;
+
             if(emulationtype == emulation_quick)
             {
                 // Configuration specific for "quick simulation test" category, the whole test run
                 // should complete under 2 hours in the simulation environment (configuration parameters
                 // based on observations)
                 vramgb_limit     = 2;
-                emulation_prob   = 0.002;
+                emulation_prob   = 0.0554;
                 test_prob        = 0;
                 unittest_prob    = 0;
                 quick_tests_only = true;
@@ -443,7 +456,7 @@ int main(int argc, char* argv[])
             {
                 // 2GB vram limit, approx 1 minute GPU time with short tests.
                 vramgb_limit     = 2;
-                emulation_prob   = 0.005;
+                emulation_prob   = 0.1385;
                 test_prob        = 0;
                 unittest_prob    = 0;
                 quick_tests_only = true;
@@ -508,8 +521,7 @@ int main(int argc, char* argv[])
         {
             if(!*opt_ngpus)
                 gpus_per_rank = 1;
-            else if(gpus_per_rank > 1)
-                throw std::invalid_argument("--ngpus must be 1 if mp_lib == mpi (see --help)");
+            gpus_per_rank = std::min(gpus_per_rank, upper_bound_gpus_per_rank);
             if(mp_launch.empty())
                 throw std::invalid_argument(
                     "--mp_launch must be specified if mp_lib == mpi (see --help)");
@@ -635,7 +647,8 @@ int main(int argc, char* argv[])
 
     app.add_option("--repro-db",
                    repro_db_path,
-                   "Database file full path name for bitwise reproducibility tests");
+                   "Database file full path name for bitwise reproducibility tests. Tests "
+                   "comparing results to the database are only generated if this is set.");
     app.add_option("--precompile",
                    precompile_file,
                    "Precompile kernels to a file for all test cases before running tests")
@@ -660,6 +673,10 @@ int main(int argc, char* argv[])
     {
         return app.exit(e);
     }
+
+    // InitGoogleTest() evaluates the bitwise_repro_test generators, which read repro_db.
+    if(!repro_db_path.empty() && !*opt_help)
+        repro_db = std::make_unique<fft_hash_db>(repro_db_path);
 
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
@@ -794,9 +811,6 @@ int main(int argc, char* argv[])
         fftwf_import_wisdom_from_string(fftwf_wisdom.c_str());
     }
 
-    if(!repro_db_path.empty())
-        repro_db.reset(new fft_hash_db(repro_db_path));
-
     if(!test_token.empty())
     {
         std::cout << "Reading fft params from token:\n" << test_token << std::endl;
@@ -886,6 +900,9 @@ int main(int argc, char* argv[])
     return retval;
 }
 
+// TODO: align rocfft-test and hipfft-test: instantiate accuracy_test for the manual
+// test. A manual_test probability could be used as well, 0 by default and set to 1
+// iff some manual test option is used (e.g. "--token")
 TEST(manual, vs_fftw) // MANUAL TESTS HERE
 {
     rocfft_params params(manual_params);

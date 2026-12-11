@@ -95,7 +95,7 @@ kernel objects on gfx11-generic and 461 on gfx12-generic (gfx11's prefill engine
 the 16-bit dropout objects and the pair tiers' bias objects; gfx12 serves those graphs on the
 aiw objects) -- plus, on gfx12-generic only, AOTriton's gfx1201 attention kernel as a fifth
 (256 more), and on both two helper ops, the RNG dump's keep-mask writer and the head-dim padding
-copy (one object each; 583 and 719 in all; SDPA backward adds 501 to gfx11-generic, below: 1,084),
+copy (one object each; 583 and 719 in all; SDPA backward adds 525 to gfx11-generic and 666 to gfx12-generic, below: 1,108 and 1,385),
 built once for each of two LLVM generic targets and shipped to every part each covers:
 
 - **`gfx11-generic`** -- RDNA3 / RDNA3.5: gfx1100, gfx1101, gfx1102, gfx1103,
@@ -205,16 +205,18 @@ these kernels through the whole path -- generation, packing, selection and
 launch -- and is verified on all three arches; the order in which it widens is in
 [COVERAGE.md §7](COVERAGE.md). The RDNA SDPA kernels stay RDNA-only.
 
-**SDPA backward** (**gfx950**: split and merged, 2,707 object files; **gfx942**, **gfx90a** and
-**gfx11-generic**: split only, 509 object files each): two engines over one graph
+**SDPA backward** (**gfx950**: split and merged, 2,699 object files; **gfx942**, **gfx90a** and
+**gfx11-generic**: split only, 509 object files each on gfx942 and gfx90a, 533 on gfx11-generic; **gfx12-generic**: split only, 674): two engines over one graph
 matcher (`FlydslSdpaBwdCommon.hpp`). `hipkernel:flydsl_sdpa_bwd_merged` is a single launch
-computing dK, dV, dQ and, on a bias graph, dBias; its plans are not serializable (no plan
-saving in its dispatch handler). `hipkernel:flydsl_sdpa_bwd_split` is
-slotted, three launches in order -- prep, dK/dV, dQ -- and so is not plan-serializable either. The
+computing dK, dV, dQ and, on a bias graph, dBias. `hipkernel:flydsl_sdpa_bwd_split` is
+slotted, three launches in order -- prep, dK/dV, dQ. Plans of both engines can be saved
+and loaded (RFC 0009 multi-kernel plans). The
 split engine's slot ops are `sdpa_bwd_prep`, `sdpa_bwd_dkdv` and `sdpa_bwd_dq`;
-`sdpa_bwd_split` is descriptor-only (no objects). The dBias and dSink reduce kernels have no
+`sdpa_bwd_split` is descriptor-only (no objects): its UED, and its engine estimate, which is
+engine-level (it models the whole program); trained estimates install under
+`sdpa_bwd_split/heuristics/`, and the slots have no rankers. The dBias and dSink reduce kernels have no
 op of their own: on gfx950 they ride inside the objects that launch them (and in the fp32 combined bias rows of gfx942 and gfx90a); on
-gfx11-generic, gfx942 and gfx90a the three dBias reduce objects are companions of the dQ op. A graph with `padding_mask` also launches a
+gfx11-generic, gfx12-generic, gfx942 and gfx90a the three dBias reduce objects are companions of the dQ op. A graph with `padding_mask` also launches a
 tail-zero object (`sdpa_bwd_tailzero`, one per arch family and dtype) after the gradient launches: it
 zeroes the rows past `seq_len` of every dense gradient output, which the backward kernels leave unwritten.
 It is a companion of the dQ rows, shared with the merged rows (REGEN.md, *Companions*). bf16, f16 and f32 data;
@@ -308,8 +310,9 @@ family folder, which the packer excludes with the option OFF
 (`HKP_DESCRIPTOR_FAMILIES`). No other integration's flag changes
 anything FlyDSL compiles, registers or asserts, and no FlyDSL suite names another
 engine. That isolation is a property to preserve, not an accident. No build or CI
-job checks it; to check it by hand, build with `ENABLE_HIP_MLOPS_ENGINE=OFF` and diff
-the FlyDSL case list, which must come out empty.
+job checks it; to check it by hand, build once from the default production root and
+once from one without the HipMlops bundles (as the superbuild CI's Linux lane does) and
+diff the FlyDSL case lists: the diff must come out empty.
 
 ## File map
 
@@ -320,7 +323,7 @@ provider tree; everything else is relative to this directory.
 |---|---|
 | `<content>/<op>/*.json` | descriptors shared by every target of an op: KMD (metadata schema), UED (engine), UHD (heuristic), UDD (dispatch), UMD (matcher) |
 | `<content>/<op>/flydsl_<op>_engine_estimate.uhd.json` | (every op that owns its engine; the split engine's descriptor-only folder has none, and none is planned) the engine estimate's (`predict_engine`, L1) `default` slot: a native UHD no scorer registers, so the loader disables it and keeps the engine until a trained model is installed for an arch |
-| `<content>/<op>/heuristics/<ued-id>/<role>/<arch>/[<metric>/]` | a trained UHD as `uhd_gen promote` installs it (a metric-less one directly under `<arch>/`): `heuristic.uhd.json` and the `model.bin` it names (in DVC). `gen_descriptors.py` binds each under its role and arch key in the op's UED, with the value promote writes: a list per key for every role (one UHD per metric; `predict_applicable_kernels` holds the candidate generators for future JIT spaces). Promote appends a new arch key where the generator sorts them, so regenerate after promoting; the bindings are unchanged by it. The IngestorGenerator binds the same values from its `engine.heuristics` config |
+| `<content>/<op>/heuristics/<ued-id>/<role>/<arch>/[<metric>/]` | a trained UHD as `uhd_gen promote` installs it (a metric-less one directly under `<arch>/`): `heuristic.uhd.json` and the `model.bin` it names (in DVC). `gen_descriptors.py` binds each under its role and arch key in the op's UED, with the value promote writes: a list per key for every role (one UHD per metric; `predict_applicable_kernels` holds the candidate generators for future JIT spaces). Promote appends a new arch key where the generator sorts them, so regenerate after promoting; the bindings are unchanged by it. The IngestorGenerator binds the same values from its `engine.heuristics` config. The UED id is the op's name plus a fingerprint of its KMD fields (`ued_id`; the split engine's fingerprints its slots' fields in slot order, `split_ued_id`), so it changes exactly when an engine's kernel fields do: the UHD pipeline then files that engine's measurements in new datasets, and a model left under the old id stops `gen_descriptors.py` and `--check` with an error naming the id change (retrain it, or move it under the new id with its `trained_against` UED id and selector revision updated). The UED UUID is therefore not a stable key for an engine: `HIPDNN_DISABLE_ENGINES` should name the engine or its 64-bit id, and `uhd_gen --engine` the engine's name |
 | `<content>/<op>/<target>.SOURCE.md` | the target's readable summary: toolchain, input digest, one row per object |
 | `<content>/<op>/<target>/*.hsaco` | the committed code objects |
 | `<content>/<op>/<target>/*.kdp.json` | the target's pack, with one inline `hsaco` UKD per object |
@@ -330,12 +333,14 @@ provider tree; everything else is relative to this directory.
 | `generators/_flydsl_env.py` | the pins: wheel version, upstream commits, ROCm recording |
 | `generators/_codeobject.py` | reads and verifies a compiled object (target, ELF generic machine), shared by every generator |
 | `generators/arch_families.json`, `_arch_families.py` | the generic targets and their member arches; read by the generators and `CMakeLists.txt` |
-| `generators/_generic_targets.py` | the FlyDSL 0.3.4 shim that lets MLIR lower for a generic target |
+| `generators/_generic_targets.py` | the FlyDSL 0.6.0 shim that lets MLIR lower for a generic target |
 | `generators/gen_<op>.py` | compile one op's (one engine's) rows into objects + manifest + `<target>.SOURCE.md`: `gen_rmsnorm`, `gen_rmsnorm_bwd`, `gen_sdpa_rdna`, `gen_sdpa_rdna_decode`, `gen_sdpa_aiw`, `gen_sdpa_cdna`, `gen_sdpa_cdna_dualwave`, `gen_sdpa_cdna_decode`, `gen_sdpa_bwd_prep`, `gen_sdpa_bwd_dkdv`, `gen_sdpa_bwd_dq`, `gen_sdpa_bwd_merged`, `gen_sdpa_bwd_dbias_reduce`, `gen_sdpa_bwd_dsink_reduce`, `gen_sdpa_bwd_tailzero` |
 | `generators/_parallel.py` | compiles a generator's objects in a pool of worker processes (`FLYDSL_GEN_JOBS`) |
 | `generators/_sdpa_rdna_build.py`, `_sdpa_cdna_build.py`, `_sdpa_bwd_cdna_build.py`, `_sdpa_bwd_rdna_build.py` | what each architecture's SDPA generators share |
-| `generators/_sdpa_bwd_nondet.py`, `tests/data/sdpa_bwd_nondeterministic.csv` | the list of SDPA backward rows whose build is nondeterministic, its loader and its merge command; the policy is in the `_sdpa_bwd_cdna_build.py` docstring (REGEN.md) |
+| `generators/_sdpa_bwd_nondet.py`, `tests/data/sdpa_bwd_nondeterministic.csv` | nondeterministic SDPA backward row registry (0 rows under FlyDSL 0.6.0) and loader |
 | `gen_descriptors.py` | derives descriptors from the objects and binds the trained models installed under `heuristics/`; `--check` re-verifies |
+| `tools/sdpa_bwd_refresh_tables.py` | refreshes all 5 backward reference CSVs, `sdpa_bwd_pin_functions.csv`, `sdpa_bwd_nondeterministic.csv`, and `--reference-dir` from 2× `sdpa_bwd_pin_build.py` sweeps |
+| `tools/flydsl_binary_diff.py` | compares regenerated trees by `.text` machine code + `amdhsa` metadata and assigns T0/T1/T2 verification tiers |
 | `tools/diff_upstream.py` | vendored sources vs. their upstream checkouts, black-normalized |
 | `tools/check_shards.py` | after the pack: every member's shard ships exactly the checked-in objects |
 
@@ -403,8 +408,8 @@ Each link is checkable by a command, and [REGEN.md](REGEN.md) gives each command
 upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
    │  tools/diff_upstream.py          — vendored copy == upstream, but for recorded modifications
 kernels_src/
-   │  gen_<op>.py (flydsl 0.3.4)      — byte-reproducible: 1,084/1,084 gfx11-generic, 719/719 gfx12-generic, 3,155/3,155 gfx950,
-   │                                    958/958 gfx942, 966/966 gfx90a (SDPA backward rows that ship a pin: REGEN.md)
+   │  gen_<op>.py (flydsl 0.6.0)      — byte-reproducible: 1,108/1,108 gfx11-generic, 1,385/1,385 gfx12-generic, 3,149/3,149 gfx950,
+   │                                    958/958 gfx942, 966/966 gfx90a (all 4,904 backward pins 100% deterministic)
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree
 <content>/<op>/**/*.json (KDPs of inline hsaco UKDs)

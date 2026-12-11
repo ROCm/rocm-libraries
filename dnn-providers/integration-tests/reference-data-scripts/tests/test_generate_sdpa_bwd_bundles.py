@@ -8,7 +8,10 @@ of ASM_SDPA_ENGINE.toml are what the generator writes, that the generator is
 deterministic, that every written case is legal and traceable to the plan,
 that the cases up to nightly cover every required pair of axis values, and
 that every case id resolves to exactly one tolerance row. The same generated
-block and its row resolution are checked in the FlyDSL backward engine TOML."""
+block and its row resolution are checked in the FlyDSL backward engine TOML.
+They also check the engine TOML files of every provider: each entry has only
+the keys the harness reads, and each filter that names SdpaFwdPlan matches a
+checked-in case."""
 
 from __future__ import annotations
 
@@ -42,6 +45,13 @@ ENGINE_TIER_YAML = (
     SCRIPTS.parents[1]
     / "hip-kernel-provider"
     / "ASM_SDPA_ENGINE_test_categories_integration.yaml"
+)
+DNN_PROVIDERS = SCRIPTS.parents[1]
+ENGINE_TOMLS = sorted(
+    [
+        *DNN_PROVIDERS.glob("*/config/*.toml"),
+        *DNN_PROVIDERS.glob("*/src/engines/*/config/*.toml"),
+    ]
 )
 NUMPY_MISSING = importlib.util.find_spec("numpy") is None
 
@@ -81,6 +91,14 @@ def test_generation_is_deterministic(files):
     assert again == files
 
 
+# Hand-authored expected-rejection bundles kept outside generate_sdpa_bwd_bundles.py
+# until sdpa_bwd_plan.py / generate_sdpa_bwd_bundles.py supports ragged-tensor and
+# ragged_offset_multiplier sweeps. Planned to migrate into the generator in a follow-up.
+_HAND_AUTHORED_BUNDLES = {
+    Path("standard/SdpaBackward/RaggedOneRowStride"),
+}
+
+
 def test_checked_in_sweeps_are_generated(files):
     """The tree holds exactly what the generator writes: no hand edits, no
     stale topology directory."""
@@ -91,14 +109,23 @@ def test_checked_in_sweeps_are_generated(files):
             path.read_text(encoding="utf-8") == text
         ), f"{rel} differs from the generator output; rerun the generator"
     owned = {"graph.template.json", "sweep.json", "support.json"}
+    for bundle_dir in _HAND_AUTHORED_BUNDLES:
+        for name in owned:
+            assert (BUNDLES / bundle_dir / name).is_file(), (
+                f"allow-listed hand-authored bundle missing {bundle_dir / name}; "
+                "remove it from _HAND_AUTHORED_BUNDLES if retired"
+            )
+    allow_listed = {
+        bundle_dir / name for bundle_dir in _HAND_AUTHORED_BUNDLES for name in owned
+    }
     on_disk = {
         p.relative_to(BUNDLES)
         for p in BUNDLES.glob("*/SdpaBackward/*/*")
         if p.name in owned
     }
-    assert on_disk == set(
+    assert on_disk - allow_listed == set(
         files
-    ), f"stale generator files: {sorted(on_disk - set(files))}"
+    ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
 @pytest.mark.parametrize("toml", [ENGINE_TOML, FLYDSL_TOML], ids=lambda p: p.name)
@@ -304,8 +331,9 @@ def test_flydsl_toml_fp16_golden_cases_take_the_flat_fp16_row():
     flat fp16 row names them, and their bf16 ids take the engine default."""
     before, _, _ = _flydsl_rows()
     golden = [
-        f"quick_SdpaBackward_Golden_{suite.parent.parent.name}.{case.name}"
-        for suite in sorted(BUNDLES.glob("quick/SdpaBackward/Golden/*/golden"))
+        f"{tier}_SdpaBackward_Golden_{suite.parent.parent.name}.{case.name}"
+        for tier in ("quick", "standard")
+        for suite in sorted(BUNDLES.glob(f"{tier}/SdpaBackward/Golden/*/golden"))
         for case in sorted(suite.iterdir())
     ]
     assert golden
@@ -325,6 +353,220 @@ def test_test_skips_match_written_cases(written):
     for block in text.split("[[test_skips]]")[1:]:
         for f in re.findall(r'"([^"]*SdpaBackward[^"]*)"', block.split("[[")[0]):
             assert any(fnmatch.fnmatchcase(n, f) for n in names), f
+
+
+# The keys TestSettings.hpp reads from each section of an engine TOML file.
+TOML_SECTION_KEYS = {
+    "meta": {"version"},
+    "test_skips": {"filters", "reason", "archs", "platforms"},
+    "tolerance_overrides": {"filters", "atol", "rtol"},
+    "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
+}
+# [conv_<direction>_tolerance.<type>] and its optional per-arch table
+# [conv_<direction>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
+_CONV_TOLERANCE_SECTION = re.compile(
+    r"conv_(?:fwd|dgrad|wrw)_tolerance\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
+)
+_CONV_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
+_TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
+_TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
+
+
+def _section_keys(section):
+    """The keys TestSettings.hpp accepts in `section`, or None for an unknown section."""
+    if section in TOML_SECTION_KEYS:
+        return TOML_SECTION_KEYS[section]
+    conv = _CONV_TOLERANCE_SECTION.fullmatch(section)
+    if conv is None:
+        return None
+    return _CONV_TOLERANCE_KEYS | (
+        {"summation_order"} if conv.group(1) == "float" else set()
+    )
+
+
+def _toml_entries(path):
+    """(section, keys, filters) for each table of an engine TOML file.
+
+    The files hold only tables of `key = value` lines whose arrays list quoted
+    strings, so a line-based reading suffices; any other line fails the test."""
+    entries, current = [], None
+    in_array = False
+    for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"{path.name}:{number}"
+        if in_array:
+            assert re.fullmatch(r'("[^"]*",?\s*)*(#.*)?|\]', line), where
+            current[2].extend(re.findall(r'"([^"]*)"', line))
+            in_array = line != "]"
+            continue
+        header = _TOML_HEADER.match(line)
+        if header:
+            current = (header.group(1), [], [])
+            entries.append(current)
+            continue
+        key = _TOML_KEY.match(line)
+        assert key and current is not None, where
+        current[1].append(key.group(1))
+        value = line[key.end() :].strip()
+        if key.group(1) == "filters":
+            current[2].extend(re.findall(r'"([^"]*)"', value))
+        in_array = value.startswith("[") and not value.rstrip(",").endswith("]")
+    return entries
+
+
+def _sdpa_fwd_plan_names():
+    return [
+        f"{sweep.parts[-4]}_SdpaFwdPlan_{sweep.parts[-2]}.{case['id']}"
+        for sweep in sorted(BUNDLES.glob("*/SdpaFwdPlan/*/sweep.json"))
+        for case in json.loads(sweep.read_text(encoding="utf-8"))["cases"]
+    ]
+
+
+def _check_known_keys(path):
+    for section, keys, _ in _toml_entries(path):
+        allowed = _section_keys(section)
+        assert allowed is not None, (path.name, section)
+        unknown = set(keys) - allowed
+        assert not unknown, (path.name, section, sorted(unknown))
+
+
+def _check_sdpa_fwd_plan_filters(path, names):
+    exact = set(names)
+    for section, _, filters in _toml_entries(path):
+        for f in filters:
+            if "SdpaFwdPlan" not in f:
+                continue
+            where = (path.name, section, f)
+            if not any(c in f for c in "*?["):
+                assert f in exact, where
+                continue
+            assert any(fnmatch.fnmatchcase(n, f) for n in names), where
+
+
+def test_engine_toml_entries_have_known_keys():
+    """A misspelled key is not an error for the harness: a misspelled `archs`
+    makes a skip apply on every GPU.
+
+    Blind spots: only section and key names are checked, not values, so a
+    typo in an `archs` or `platforms` value, a wrong value type and a missing
+    key all pass. Only the files that ENGINE_TOMLS finds are checked. The
+    check is a line-based reading of the headers, not the loader's rule, and
+    differs from TestSettings.hpp in two ways: it accepts two headers the
+    loader rejects, a `[[conv_..._tolerance.<type>]]` array of tables and an
+    arch table named like a coefficient (`[conv_wrw_tolerance.half.lambda]`);
+    and it rejects an arch name the loader accepts, one with a hyphen or a
+    quoted one, because its arch segment is `[A-Za-z0-9_]+`. The loader's
+    rule that `lambda_per_quartic_root_k` and `lambda_max` need a `lambda`,
+    and that `lambda_max` is not below it, is not checked."""
+    assert ENGINE_TOML in ENGINE_TOMLS
+    for path in ENGINE_TOMLS:
+        _check_known_keys(path)
+
+
+def test_engine_toml_sdpa_fwd_plan_filters_match_cases():
+    """Every filter of every engine TOML that names SdpaFwdPlan selects at
+    least one checked-in SdpaFwdPlan case (no stale entry).
+
+    Blind spots: only filters that contain the word SdpaFwdPlan are checked,
+    so a typo in that word (for example SdpaFwdPln) hides the filter from
+    this test. A glob passes when it matches at least one case, so a glob that
+    matches more cases than intended is not caught. The `archs` and
+    `platforms` of the entry are not compared with where the case runs."""
+    names = _sdpa_fwd_plan_names()
+    assert names
+    for path in ENGINE_TOMLS:
+        _check_sdpa_fwd_plan_filters(path, names)
+
+
+_SYNTHETIC_SKIP = """\
+[[test_skips]]
+filters = ["{name}"]
+reason = "synthetic"
+{archs_key} = ["gfx942"]
+"""
+
+
+def test_known_keys_check_fails_on_a_misspelled_key(tmp_path):
+    path = tmp_path / "engine.toml"
+    path.write_text(_SYNTHETIC_SKIP.format(name="x", archs_key="archs"))
+    _check_known_keys(path)
+    path.write_text(_SYNTHETIC_SKIP.format(name="x", archs_key="arch"))
+    with pytest.raises(AssertionError, match="'arch'"):
+        _check_known_keys(path)
+
+
+_SYNTHETIC_CONV_TOLERANCE = """\
+[{section}]
+{key} = 9.0
+"""
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "rejected"),
+    [
+        ("conv_fwd_tolerance.float", "summation_ordr", "'summation_ordr'"),
+        ("conv_fwd_tolerance.half", "summation_order", "'summation_order'"),
+        ("conv_dgrad_tolerance.half.gfx90a", "summation_order", "'summation_order'"),
+        (
+            "conv_wrw_tolerance.bfloat16",
+            "lambda_per_quartic_root",
+            "'lambda_per_quartic_root'",
+        ),
+        ("conv_wrw_tolerance.half", "lambda_maxx", "'lambda_maxx'"),
+        ("conv_dgrad_tolerance.half.gfx90a", "lambda_cap", "'lambda_cap'"),
+        ("conv_bwd_tolerance.float", "lambda", "'conv_bwd_tolerance.float'"),
+        ("conv_fwd_tolerance.double", "lambda", "'conv_fwd_tolerance.double'"),
+        ("conv_fwd_tolerance", "summation_order", "'conv_fwd_tolerance'"),
+    ],
+)
+def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
+    tmp_path, section, key, rejected
+):
+    path = tmp_path / "engine.toml"
+    path.write_text(
+        _SYNTHETIC_CONV_TOLERANCE.format(
+            section="conv_fwd_tolerance.float", key="summation_order"
+        )
+    )
+    _check_known_keys(path)
+    path.write_text(_SYNTHETIC_CONV_TOLERANCE.format(section=section, key=key))
+    with pytest.raises(AssertionError, match=re.escape(rejected)):
+        _check_known_keys(path)
+
+
+def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
+    path = tmp_path / "engine.toml"
+    path.write_text(
+        "[conv_wrw_tolerance.half]\n"
+        "lambda = 13.0\n"
+        "lambda_per_quartic_root_k = 2.5\n"
+        "lambda_max = 54.0\n"
+        "\n"
+        "[conv_wrw_tolerance.half.gfx90a]\n"
+        "lambda = 37.0\n"
+        "lambda_max = 62.0\n"
+    )
+    _check_known_keys(path)
+
+
+@pytest.mark.parametrize(
+    "unmatched",
+    [
+        "PR_SdpaFwdPlan_Folder.no_such_case",
+        "PR_SdpaFwdPlan_NoSuchFolder.*",
+    ],
+)
+def test_sdpa_fwd_plan_filter_check_fails_on_an_unmatched_filter(tmp_path, unmatched):
+    names = ["PR_SdpaFwdPlan_Folder.case_a", "PR_SdpaFwdPlan_Folder.case_b"]
+    path = tmp_path / "engine.toml"
+    for matched in (names[0], "PR_SdpaFwdPlan_Folder.*"):
+        path.write_text(_SYNTHETIC_SKIP.format(name=matched, archs_key="archs"))
+        _check_sdpa_fwd_plan_filters(path, names)
+    path.write_text(_SYNTHETIC_SKIP.format(name=unmatched, archs_key="archs"))
+    with pytest.raises(AssertionError, match="no_such_case|NoSuchFolder"):
+        _check_sdpa_fwd_plan_filters(path, names)
 
 
 def test_quarantined_cases_are_rejection_probes(written):

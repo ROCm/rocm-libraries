@@ -43,6 +43,7 @@
 #include "MetaRunListener.hpp"
 #include "ProgressListener.hpp"
 #include "ReferenceValidator.hpp"
+#include "SplitPlacement.hpp"
 #include "SolutionIterator.hpp"
 #include "SynchronizerValidator.hpp"
 #include "TimingEvents.hpp"
@@ -57,6 +58,7 @@
 
 #include "ProgramOptions.hpp"
 #include "Utility.hpp"
+#include "TensileLiteClientVersion.hpp"
 
 #if TENSILELITE_CLIENT_ENABLE_ROCPROFSDK
 #include "Profiler.hpp"
@@ -65,6 +67,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #if defined(__linux__)
 // Used by getMinKernelSizeToGwEnd() to parse .co ELF symbol tables. <elf.h>
 // is glibc-only, so the whole ELF code path is Linux-gated.
@@ -72,12 +75,23 @@
 #include <elf.h>
 #include <limits> // std::numeric_limits<> sentinel
 #endif
+#if defined(__linux__)
+#include <cerrno>
+#include <linux/mempolicy.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <numeric>
 #include <sstream>
+#include <string_view>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace TensileLite
 {
@@ -232,9 +246,11 @@ namespace TensileLite
                 ("swizzle-tensor-a",         po::value<bool>()->default_value(false), "Swizzle input tensor A.")
                 ("swizzle-tensor-b",         po::value<bool>()->default_value(false), "Swizzle input tensor B.")
                 ("fused-a2a",                po::value<FusedA2A>()->default_value(FusedA2A::Disabled), "Fused A2A mode: Disabled, GemmA2A (all-to-all PUSH from the GEMM epilogue) or A2AGemm (B's K shards gathered from the peers into a2aBuf one shard at a time).")
-                ("split-devices",          po::value<int>()->default_value(1), "Split each problem across N consecutive devices (device-idx .. device-idx+N-1), one stream each, and run the slices concurrently. Devices 0..N-2 get size/N, the last device gets the rest. --split-dim M: A is split, B replicated. --split-dim N: B is split, A replicated. Each device writes its slice into its own full-size D at the slice's final offset (nothing goes to a peer); the slices are read back and validated after the timed run. Reported time is the slowest device; reported GFlops are for the full problem. Needs the all-solutions run (no --best-solution). For partitioned GPUs (e.g. NPS2: N=2). 1 = off.")
+                ("split-devices",          po::value<int>()->default_value(1), "Split each problem across N consecutive devices (device-idx .. device-idx+N-1), one stream each, and run the slices concurrently. Devices 0..N-2 get size/N, the last device gets the rest; that share is rounded up so each device's D slice starts on a multiple of 256 bytes when the last device then has at most 1% less work, else it is not rounded and a hint says how to pad. --split-dim M: A is split, B replicated. --split-dim N: B is split, A replicated. Each device writes its slice into its own full-size D at the slice's final offset (nothing goes to a peer); the slices are read back and validated after the timed run. Reported time is the slowest device; reported GFlops are for the full problem. Needs the all-solutions run (no --best-solution). For partitioned GPUs (e.g. NPS2: N=2). 1 = off.")
                 ("split-dim",              po::value<std::string>()->default_value("M"), "Dimension --split-devices splits: M or N.")
-                ("split-placement",        po::value<std::string>()->default_value("RRRR"), "With --split-devices, one letter each for A, B, C, D: R = a copy on every device, S = one copy that the other devices access over peer access. A shared A, B or C is the copy of the last device, whose slice is the largest; a shared D is the one of device-idx, and every device writes its slice into it.")
+                ("split-align",            po::value<std::string>()->default_value("auto"), "With --split-devices, how the share of the split dimension is rounded so each device's slice of the split operand, C and D starts on a multiple of 256 bytes, the same rule as hipBLASLt PartitionedGemm: auto = round up when the balance changes by at most 1%; off = always size/N (to measure the misaligned case); force = always round up, as long as the last device keeps work.")
+                ("split-placement",        po::value<std::string>()->default_value("RRRR"), "With --split-devices, one letter each for A, B, C, D: R = a copy on every device, S = one copy that the other devices access over peer access. Only the operand the split does not cut (B for --split-dim M, A for --split-dim N) and D can be shared; a shared operand is the copy of the last device, and the other devices validate against its data. A shared D is the one of device-idx, and every device writes its slice into it.")
+                ("split-free-run",         po::value<bool>()->default_value(false), "With --split-devices, do not join the devices after every launch. By default each launch ends with a join (every device's stream writes a counter after its slice and waits for the other devices' counters), so a launch starts only when the one before it has finished on every device, as successive launches of one kernel on one stream do; that is the time to compare with an unsplit run. With this option the devices run their launches back to back, each at its own pace, and are only waited for at the end of a group of enqueues. Nothing is written after a launch that stores into another device's memory (a shared D, or the peer D of an OutputPeerD kernel), whereas hipBLASLt's PartitionedGemm::run() writes a word after such a launch, so free-run times with a shared D come out slightly lower than PartitionedGemm's and are not directly comparable with them.")
                 ("mx-scale-format",          po::value<int>()->default_value(0), "MX scale data format (0=none, 1=pre-swizzle for GPU kernel layout)")
                 ("activation-compute-type",  po::value<rocisa::DataType>()->default_value(rocisa::DataType::None), "Activation compute type.")
                 ("high-precision-accumulate", po::value<bool>()->default_value(false), "Use high-precision accumulate.")
@@ -256,17 +272,19 @@ namespace TensileLite
                 ("init-alpha",               po::value<InitMode>()->default_value(InitMode::Two), "Initialization for alpha")
                 ("init-beta",                po::value<InitMode>()->default_value(InitMode::Two), "Initialization for beta")
                 ("init-bias",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for bias")
-                ("init-scaleA",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleA")
-                ("init-scaleB",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleB")
+                ("init-scaleA",              po::value<InitMode>(), "Initialization for scaleA (default Two, or Maf1_0 when init-a is Maf1_0)")
+                ("init-scaleB",              po::value<InitMode>(), "Initialization for scaleB (default Two, or Maf1_0 when init-b is Maf1_0)")
                 ("init-scaleC",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleC")
                 ("init-scaleD",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleD")
                 ("init-scaleAlphaVec",       po::value<InitMode>()->default_value(InitMode::One), "Initialization for scaleAlphaVec")
-                ("init-mx-a",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for MX Scale for A")
-                ("init-mx-b",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for MX Scale for B")
-                ("mx-data-generator",        po::value<int>()->default_value(-1), "A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator for A/B, MX or not (non-MX A/B must be FP8/BF8). 0: init-a/init-b like non-MX inputs, MX or not, with MX scales from init-mx-a/init-mx-b (MX FP8/BF8/FP4 data).")
+                ("init-mx-a",                po::value<InitMode>(), "Initialization for MX Scale for A (default One, or the init-a mode when init-a is Maf1_0, Maf2_0 or Maf2_0UnitScale)")
+                ("init-mx-b",                po::value<InitMode>(), "Initialization for MX Scale for B (default One, or the init-b mode when init-b is Maf1_0, Maf2_0 or Maf2_0UnitScale)")
+                ("mx-data-generator",        po::value<int>()->default_value(-1), "A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator for A/B, MX or not (non-MX A/B must be FP8/BF8; a non-MX side with a Maf* init keeps that init). 0: init-a/init-b like non-MX inputs, MX or not, with MX scales from init-mx-a/init-mx-b (MX FP8/BF8/FP4 data).")
                 ("pristine-on-gpu",          po::value<bool>()->default_value(true), "Keep a pristine copy of inputs on GPU for performance")
                 ("c-equal-d",                po::value<bool>()->default_value(false), "C equals D")
                 ("print-valids",             po::value<bool>()->default_value(false), "Print values that pass validation")
+                ("verify-reference-reuse",   po::value<bool>()->default_value(false), "Recompute the CPU reference even when its inputs are unchanged and fail if the result differs (also: TENSILELITE_VERIFY_REFERENCE_REUSE=1)")
+                ("verify-upload-skip",       po::value<bool>()->default_value(false), "Read back every GPU input upload skipped because the GPU copy is current and fail if it differs from the host data, and every skipped batched-pointer array upload and fail if it differs from the recomputed pointers (also: TENSILELITE_VERIFY_UPLOAD_SKIP=1)")
                 ("print-max",                po::value<int>()->default_value(-1), "Max number of values to print")
                 ("num-elements-to-validate", po::value<int>()->default_value(0), "Number of elements to validate")
                 ("check-synchronizer",       po::value<bool>()->default_value(true),
@@ -297,13 +315,15 @@ namespace TensileLite
                 ("world",                    po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: device count of each problem, one value per problem-size.")
                 ("fused-a2a-extent",         po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: extent that goes all-to-all, one value per problem-size: leading feature (M) count for GemmA2A, reduction (K) count for A2AGemm (defaults to K).")
                 ("world-filter",             po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: run only the problems whose world is listed; empty runs all.")
+                ("a2a-staging-keep",         po::value<bool>()->default_value(false), "A2AGemm: a2aBuf also receives this rank's own block and ends up holding the whole gathered B, which is validated.")
                 ("fused-a2a-drain-recv",     po::value<int>()->default_value(1), "Runtime drainRecv flag passed to the fused kernel (1=on): the kernel exits only once this card's recv buffer is complete.")
                 ("fused-a2a-drain-send",     po::value<int>()->default_value(1), "Runtime drainSend flag passed to the fused kernel (1=on): the kernel exits only once this card's engines have finished reading D[0:AM), so D can be reused on stream order alone. Independent of --fused-a2a-drain-recv.")
-                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines. Ignored on other architectures, which spread the remote peer queues over the recommended engines. The loopback queue uses engine 0. Defaults to -1.")
+                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines; the loopback queue uses engine 0. Ignored on other architectures, which spread the remote peer queues over the engines of the recommended mask, engine 0 included; a gfx1250 GemmA2A rank opens no queue to the ranks on its own card. Defaults to -1.")
+                ("numa-bind",                po::value<int>(), "nonzero: the process allocates with MPOL_LOCAL (memory stays on the node it is first touched from, out of automatic NUMA balancing); 0: system default policy. Defaults to 1 with --fused-a2a, else 0.")
                 ("use-default-stream",       po::value<bool>()->default_value(false), "Use default Hip stream to run kernels.")
 
                 ("num-warmups",              po::value<int>()->default_value(0), "Number of warmups to run")
-                ("sync-after-warmups",       po::value<bool>()->default_value(true), "Synchronize GPU after warmup kernel runs")
+                ("sync-after-warmups",       po::value<bool>()->default_value(true), "Synchronize GPU after warmup kernel runs (ignored when nothing is timed)")
                 ("num-benchmarks",           po::value<int>()->default_value(1), "Number of benchmarks to run")
                 ("num-enqueues-per-sync",    po::value<int>()->default_value(1), "Enqueues per sync, will affect by min-flops-per-sync")
                 ("max-enqueues-per-sync",    po::value<int>()->default_value(-1), "Max Enqueues per sync, will affect by min-flops-per-sync")
@@ -321,6 +341,9 @@ namespace TensileLite
                 ("csv-export-extra-cols",    po::value<bool>()->default_value(false), "CSV exports winner information")
                 ("csv-merge-same-problems",  po::value<bool>()->default_value(false), "CSV merge rows of same problem id")
                 ("PrintWinnersOnly",         po::value<bool>()->default_value(false), "PrintWinnersOnly")
+                ("print-rejected-predicates", po::value<bool>()->default_value(false), "Log the evaluation of every predicate of "
+                                                                                       "solutions rejected by their predicates (needs "
+                                                                                       "log-level Verbose or Debug).")
 
                 ("problem-size,p",           vector_default_empty<std::string>(), "Specify a problem size.  Comma-separated list of "
                                                                                   "sizes, in the order of the Einstein notation.")
@@ -371,6 +394,7 @@ namespace TensileLite
                                                                                        "running library solution 0.")
 
                 ("results-file",             po::value<std::string>()->default_value("results.csv"), "File name to write results.")
+                ("no-results-file",          po::value<bool>()->default_value(false),                "Write no results file (results-file is ignored).")
                 ("log-file",                 po::value<std::string>(),                               "File name for output log.")
                 ("log-file-append",          po::value<bool>()->default_value(false),                "Append to log file.")
                 ("log-level",                po::value<LogLevel>()->default_value(LogLevel::Debug),  "Log level")
@@ -842,13 +866,80 @@ namespace TensileLite
                     "[fused-a2a] --world-filter cannot be combined with --prob-sol-map.");
         }
 
+        // Make idle OpenMP workers sleep as soon as a parallel region ends, unless the user set
+        // KMP_BLOCKTIME. With libomp's default (200 ms) the workers left over from the CPU
+        // reference and data initialization spin on the cores the main thread needs for the
+        // per-solution loop. kmp_set_blocktime is a libomp extension: other OpenMP runtimes and
+        // Windows builds keep their default.
+        void disableOpenMPIdleSpin()
+        {
+#if defined(_OPENMP) && defined(KMP_VERSION_MAJOR) && !defined(_WIN32)
+            auto const* blocktime = std::getenv("KMP_BLOCKTIME");
+            if(blocktime == nullptr)
+                kmp_set_blocktime(0);
+
+            std::clog << "OpenMP: KMP_VERSION_MAJOR=" << KMP_VERSION_MAJOR
+                      << ", blocktime=" << kmp_get_blocktime()
+                      << ", max_threads=" << omp_get_max_threads()
+                      << ", KMP_BLOCKTIME=" << (blocktime ? blocktime : "<unset>") << '\n';
+#elif defined(_OPENMP)
+            std::clog << "OpenMP: _OPENMP=" << _OPENMP << ", blocktime control unavailable\n";
+#else
+            std::clog << "OpenMP: disabled\n";
+#endif
+        }
+
+        // Sets MPOL_LOCAL on the calling thread; only threads created after this inherit it.
+        void useLocalMemoryPolicy()
+        {
+#if defined(__linux__)
+            if(syscall(SYS_set_mempolicy, MPOL_LOCAL, nullptr, 0) == 0)
+            {
+                std::clog << "NUMA: mempolicy=local" << std::endl;
+                std::ifstream status("/proc/self/status");
+                for(std::string line; std::getline(status, line);)
+                    if(line.rfind("Threads:", 0) == 0 && std::stoi(line.substr(8)) > 1)
+                        std::cerr << "warning: other threads were already running and keep the"
+                                  << " default NUMA policy" << std::endl;
+                return;
+            }
+            const int err = errno;
+            std::cerr << "warning: set_mempolicy(MPOL_LOCAL) -> errno " << err
+                      << "; automatic NUMA balancing still applies"
+                      << " (in a container, add --cap-add SYS_NICE)" << std::endl;
+#endif
+        }
+
     } // namespace Client
 } // namespace TensileLite
 
 int main(int argc, const char* argv[])
 {
+    // One-line identity queries. They touch no GPU, so callers can run them
+    // anywhere, under a short timeout, before using the client.
+    if(argc == 2)
+    {
+        std::string_view const query(argv[1]);
+        char const*            answer = nullptr;
+        if(query == "--version")
+            answer = TENSILELITE_CLIENT_VERSION;
+        else if(query == "--source-revision")
+            answer = TENSILELITE_CLIENT_SOURCE_REVISION;
+        else if(query == "--build-rocm")
+            answer = TENSILELITE_CLIENT_BUILD_ROCM;
+        if(answer)
+        {
+            std::cout << answer << '\n';
+            return 0;
+        }
+    }
+
     using namespace TensileLite;
     using namespace TensileLite::Client;
+
+    // Initialize the OpenMP runtime and log its settings before mainStart so this work
+    // belongs to process startup rather than main_parse_args.
+    disableOpenMPIdleSpin();
 
     auto const mainStart     = TimingClock::now();
     auto const mainStartWall = std::chrono::system_clock::now();
@@ -874,6 +965,10 @@ int main(int argc, const char* argv[])
     auto args = parse_args(argc, argv);
     auto const argsParsed = TimingClock::now();
 
+    if(args.count("numa-bind") ? args["numa-bind"].as<int>() != 0
+                               : args["fused-a2a"].as<FusedA2A>() != FusedA2A::Disabled)
+        useLocalMemoryPolicy();
+
     // Enable timing instrumentation if requested
     g_timingInstrumentationEnabled = args["timing-instrumentation"].as<bool>();
 
@@ -891,6 +986,31 @@ int main(int argc, const char* argv[])
     initTimingBuffer();
     calibrateTimingOverhead();
     auto const calibrated = TimingClock::now();
+
+    // --split-devices: check the split arguments before ClientProblemFactory slices the problems
+    // with them.
+    {
+        auto const placement = args["split-placement"].as<std::string>();
+        auto const splitDim  = args["split-dim"].as<std::string>();
+        const bool split     = args["split-devices"].as<int>() > 1;
+        // --split-dim first: the placement rules depend on it.
+        if(split && splitDim != "M" && splitDim != "N")
+            throw std::runtime_error("--split-dim must be M or N");
+        if(split)
+        {
+            auto const& a = args["split-align"].as<std::string>();
+            if(a != "auto" && a != "off" && a != "force")
+                throw std::runtime_error("--split-align must be auto, off or force");
+        }
+        // The format is checked even without a split; the sharing rules only apply to one.
+        auto const err = split ? splitPlacementError(placement, splitDim == "N")
+                               : splitPlacementFormatError(placement);
+        if(!err.empty())
+            throw std::runtime_error(err);
+        if(args["output-peerD"].as<bool>()
+           && (args["split-devices"].as<int>() != 2 || placement[3] != 'R'))
+            throw std::runtime_error("--output-peerD needs --split-devices 2 and a replicated D");
+    }
 
     ClientProblemFactory problemFactory(args);
     auto const factoryDone = TimingClock::now();
@@ -915,6 +1035,8 @@ int main(int argc, const char* argv[])
     auto const& worldFilter = args["world-filter"].as<std::vector<int>>();
     if(!fusedA2A && !worldFilter.empty())
         throw std::runtime_error("--world-filter applies only with --fused-a2a");
+    if(fusedMode != FusedA2A::A2AGemm && args["a2a-staging-keep"].as<bool>())
+        throw std::runtime_error("--a2a-staging-keep applies only with --fused-a2a A2AGemm");
     if(!fusedA2A && args.count("fused-a2a-sdma-rotate"))
         throw std::runtime_error("--fused-a2a-sdma-rotate applies only with --fused-a2a");
 
@@ -936,6 +1058,7 @@ int main(int argc, const char* argv[])
     {
         ScopedTimer timer("hip_initialization");
         hardware     = GetHardware(args);
+        const bool fusedA2ADirect = hardware->archName().find("gfx1250") != std::string::npos;
         size_t world = 1;
         for(int i : problemIdxs)
             world = std::max<size_t>(world, problems[i]->world());
@@ -950,25 +1073,9 @@ int main(int argc, const char* argv[])
                                                      deviceCount,
                                                      ". Narrow them with --world-filter."));
         }
-        // --split-devices N: every problem runs as N slices on N consecutive devices.
-        {
-            auto const placement = args["split-placement"].as<std::string>();
-            if(placement.size() != 4
-               || placement.find_first_not_of("RS") != std::string::npos)
-                throw std::runtime_error(
-                    "--split-placement needs 4 letters (A, B, C, D), each R or S, got '" + placement
-                    + "'");
-            if(args["output-peerD"].as<bool>()
-               && (args["split-devices"].as<int>() != 2 || placement[3] != 'R'))
-                throw std::runtime_error(
-                    "--output-peerD needs --split-devices 2 and a replicated D");
-        }
         int splitM = args["split-devices"].as<int>();
         if(splitM < 1)
             throw std::runtime_error("--split-devices must be >= 1");
-        if(splitM > 1 && args["split-dim"].as<std::string>() != "M"
-           && args["split-dim"].as<std::string>() != "N")
-            throw std::runtime_error("--split-dim must be M or N");
         if(splitM > 1 && fusedA2A)
             throw std::runtime_error("--split-devices cannot be combined with --fused-a2a");
         if(splitM > 1 && args["use-user-args"].as<bool>())
@@ -1017,7 +1124,8 @@ int main(int argc, const char* argv[])
                                                 args["use-default-stream"].as<bool>(),
                                                 fusedA2A ? kCommFlagsBytes : 0,
                                                 fusedA2A ? deviceIds : std::vector<int>{},
-                                                sdmaRotate));
+                                                sdmaRotate,
+                                                fusedA2ADirect));
     }
     std::shared_ptr<DeviceContext>              device0 = devices[0];
     std::vector<std::shared_ptr<DeviceContext>> active;
@@ -1116,6 +1224,10 @@ int main(int argc, const char* argv[])
         exit(1);
     }
 
+    // Only BenchmarkTimer reads the warmup timing events; without a reader the warmups are
+    // launched without events and the listeners get empty event sets.
+    bool const warmupEvents = BenchmarkTimer::readsWarmupEvents(args);
+
     {
         // Re-seed before data init: HIP runtime init above may consume rand() non-deterministically
         srand(seed);
@@ -1211,6 +1323,31 @@ int main(int argc, const char* argv[])
     // Pointer-array batches: the kernels take one pointer per batch (batchA/B/C/D) instead of the
     // scalar pointers, so every redirected D also needs its own pointer array on the device.
     std::vector<std::vector<std::shared_ptr<void>>> fullBatchD; // [device][rotating slot]
+    // One counter per device, in host memory every device can reach. Joined run (the default):
+    // after its slice of a launch a device's stream writes the launch number into its counter,
+    // then waits until the other devices' counters have reached it (see launchAll).
+    // --split-free-run has no join and no counters. Created here and not at the first launch, so
+    // that a launch only enqueues.
+    std::vector<std::shared_ptr<void>> joinCounters; // [device]
+    uint64_t                           joinLaunch = 0;
+    const bool joinSplit = problemFactory.numSlices() > 1 && !args["split-free-run"].as<bool>();
+    if(joinSplit)
+        for(auto const& ctx : devices)
+        {
+            ScopedDevice device(ctx->deviceId);
+            int          canWait = 0;
+            HIP_CHECK_EXC(hipDeviceGetAttribute(
+                &canWait, hipDeviceAttributeCanUseStreamWaitValue, ctx->deviceId));
+            if(!canWait)
+                throw std::runtime_error(
+                    "--split-devices joins the devices with hipStreamWaitValue64, which device "
+                    + std::to_string(ctx->deviceId) + " does not support; use --split-free-run");
+            void* word = nullptr;
+            HIP_CHECK_EXC(hipHostMalloc(
+                &word, sizeof(uint64_t), hipHostMallocCoherent | hipHostMallocPortable));
+            *static_cast<uint64_t*>(word) = 0;
+            joinCounters.emplace_back(word, [](void* q) { static_cast<void>(hipHostFree(q)); });
+        }
     auto attachFullOutput = [&](ContractionProblem* problem, size_t firstSlot, size_t endSlot) {
         if(problemFactory.numSlices() < 2)
             return;
@@ -1222,10 +1359,9 @@ int main(int argc, const char* argv[])
         // R = every device has its own copy, S = one copy that the other devices use.
         auto const placement = args["split-placement"].as<std::string>();
         auto const shared    = [&](size_t tensor) { return placement[tensor] == 'S'; };
-        // A shared D is the first device's. A shared A, B or C is the last device's: every device
-        // reads it with its own slice's size, and the last slice is the largest (it takes the
-        // remainder), so every other slice fits in the last device's buffers. The first device's
-        // would be too small for the last slice whenever the split is not even.
+        // A shared D is the first device's. The only shared input is the operand the split does not
+        // cut, the same size on every device, so the last device's copy is simply the one used.
+        // ReferenceValidator uses the same owner for its reference data.
         const size_t inputOwner  = devices.size() - 1;
         const bool   sharedInput = shared(0) || shared(1) || shared(2);
         // The other devices reach a shared tensor over peer access. An OutputPeerD kernel also
@@ -1262,6 +1398,7 @@ int main(int argc, const char* argv[])
                 static_cast<void>(hipSetDevice(previous));
             };
             auto&        slots = fullOutputs[d];
+            const bool   clears = slots.size() < endSlot && !(d > 0 && shared(3));
             while(slots.size() < endSlot && !(d > 0 && shared(3)))
             {
                 void* p = nullptr;
@@ -1269,6 +1406,11 @@ int main(int argc, const char* argv[])
                 HIP_CHECK_EXC(hipMemset(p, 0, bytes));
                 slots.emplace_back(p, freeOnDevice);
             }
+            // Only this device's streams are ordered after the clear, and another device writes
+            // into this D (a shared D, or the peer D of OutputPeerD): the clear must be done before
+            // any launch, or it can land on top of that device's results.
+            if(clears)
+                HIP_CHECK_EXC(hipDeviceSynchronize());
             // D keeps the full strides in every slice, so its batches sit at the same distance
             // from the slice's start on every device.
             std::vector<size_t> batchOffsets;
@@ -1634,10 +1776,11 @@ int main(int argc, const char* argv[])
                                 auto const   warmupSetupStart  = TimingClock::now();
                                 size_t       warmupInvocations = listeners.numWarmupRuns();
                                 size_t       warmupEventCount  = kernels[0][0].size();
+                                size_t       warmupEventSets = warmupEvents ? warmupInvocations : 0;
                                 TimingEvents warmupStartEvents(
-                                    active, warmupInvocations, warmupEventCount);
+                                    active, warmupEventSets, warmupEventCount);
                                 TimingEvents warmupStopEvents(
-                                    active, warmupInvocations, warmupEventCount);
+                                    active, warmupEventSets, warmupEventCount);
                                 recordTimingSince("warmup_events_setup", warmupSetupStart);
 
                                 // I-cache rotation counter: increments per launchKernels call
@@ -1671,18 +1814,49 @@ int main(int argc, const char* argv[])
                                             HIP_CHECK_EXC(ctx.adapter->launchKernels(
                                                 launch[d], ctx.stream, nullptr, nullptr));
                                     }
+                                    // Join the devices: the next launch starts on every device
+                                    // only when this one has finished on all of them, as
+                                    // successive launches of an unsplit problem do on one stream.
+                                    // Each stream writes its own counter before it waits for the
+                                    // others, so no stream can block another. Not one
+                                    // hipStreamBatchMemOp: that API is beta, and ROCm 7.2 refuses
+                                    // every batch with hipErrorInvalidValue.
+                                    if(!joinSplit || active.size() < 2)
+                                        return;
+                                    ++joinLaunch;
+                                    for(size_t d = 0; d < active.size(); d++)
+                                    {
+                                        auto& stream = active[d]->stream;
+                                        HIP_CHECK_EXC(hipStreamWriteValue64(
+                                            stream, joinCounters[d].get(), joinLaunch, 0));
+                                        for(size_t other = 0; other < active.size(); other++)
+                                            if(other != d)
+                                                HIP_CHECK_EXC(
+                                                    hipStreamWaitValue64(stream,
+                                                                         joinCounters[other].get(),
+                                                                         joinLaunch,
+                                                                         hipStreamWaitValueGte,
+                                                                         ~uint64_t(0)));
+                                    }
                                 };
 
                                 // Whether this run iteration launched anything (for the
                                 // end-of-iteration attribution sync below).
                                 bool iterationLaunched = false;
 
+                                auto launchWarmup = [&](size_t i) {
+                                    if(warmupEvents)
+                                        launchAll(&warmupStartEvents, &warmupStopEvents, i);
+                                    else
+                                        launchAll(nullptr, nullptr, 0);
+                                };
+
                                 if(warmupInvocations > 0)
                                 {
                                     {
                                         ScopedTimer timer("warmup_runs");
                                         listeners.preWarmup();
-                                        launchAll(&warmupStartEvents, &warmupStopEvents, 0);
+                                        launchWarmup(0);
                                         iterationLaunched = true;
                                     }
 
@@ -1707,7 +1881,7 @@ int main(int argc, const char* argv[])
                                     {
                                         ScopedTimer timer("warmup_runs");
                                         for(int i = 1; i < warmupInvocations; i++)
-                                            launchAll(&warmupStartEvents, &warmupStopEvents, i);
+                                            launchWarmup(i);
                                         listeners.postWarmup(warmupStartEvents, warmupStopEvents);
                                     }
                                 }

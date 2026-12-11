@@ -9,8 +9,8 @@ When your packet lists owned files (docs-only change), you are the correctness o
 - Every statement matches the code at `$HEAD`: names, defaults, paths, commands, supported types and archs. Run or read what
   you can to confirm.
 - Docs the change makes stale are updated or removed (`projects/miopen/CONTRIBUTING.md`, reviewer checklist item 4): the
-  `projects/miopen/docs/` pages for find, the databases, the cache and environment variables, `projects/miopen/CHANGELOG.md`,
-  and `projects/miopen/test/gtest/README.md` for test conventions.
+  `projects/miopen/docs/` pages for find, the databases, the cache and environment variables, `projects/miopen/changelog.d/`
+  for user-facing release notes, and `projects/miopen/test/gtest/README.md` for test conventions.
 - Existing public headers the change edits (`projects/miopen/include/miopen/miopen.h`) keep accurate Doxygen documentation.
 
 ## PR text (PR targets only)
@@ -25,6 +25,8 @@ The description explains why more than how, and every factual claim in it is che
 - Test results and counts (passed, skipped, architecture, build flags) match the evidence available: CI logs, the `RUN` lane's
   rows. A result the author states and nothing supports is `UNVERIFIED`, not accepted.
 - Linked tickets, defects and PRs are described accurately. Existence and resolution of the links belong to `AUTH`: hand off.
+- No host names, runner names or CI job IDs in the description or commit messages (`projects/miopen/AGENTS.md` *Code Conventions*).
+  The `LEAK` lane owns identifying hosts; this lane only notes the convention (`SUGGESTION`) when `LEAK` does not already file it.
 
 A false or unsupported claim is `IMPORTANT` when a reader would rely on it to judge risk (kind `process`), else `SUGGESTION`.
 

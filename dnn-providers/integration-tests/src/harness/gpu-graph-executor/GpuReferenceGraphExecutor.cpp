@@ -16,6 +16,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaFwdSupport.hpp>
@@ -84,6 +85,9 @@ void copyBytes(void* to, const void* from, size_t bytes, hipMemcpyKind kind)
     }
 }
 
+// Every plan passes its tensor data types to HipRTC at run time, so the key is the operation
+// alone (plus the plan variant for ragged SDPA); the plan builder asks the operation's data-type
+// rule whether it accepts the node.
 detail::GpuPlanRegistrySignatureKey buildSignatureKey(
     const hipdnn_flatbuffers_sdk::data_objects::Node& node,
     const std::unordered_map<int64_t,
@@ -94,39 +98,6 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
 
     switch(node.attributes_type())
     {
-    case NodeAttrs::BatchnormBackwardAttributes:
-        return detail::GpuBatchnormBwdSignatureKey(node, tensorMap);
-    case NodeAttrs::BatchnormAttributes:
-        return detail::GpuBatchnormFwdTrainSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ConvolutionFwdAttributes:
-        return detail::GpuConvolutionFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ConvolutionBwdAttributes:
-        return detail::GpuConvolutionBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ConvolutionWrwAttributes:
-        return detail::GpuConvolutionWrwSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::LayernormAttributes:
-        return detail::GpuLayernormFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::LayernormBackwardAttributes:
-        return detail::GpuLayernormBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::MatmulAttributes:
-        return detail::GpuMatmulSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::PointwiseAttributes:
-        return detail::GpuPointwiseSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ReductionAttributes:
-        return detail::GpuReductionSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ResampleFwdAttributes:
-        return detail::GpuResampleFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::ResampleBwdAttributes:
-        return detail::GpuResampleBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::RMSNormAttributes:
-        return detail::GpuRMSNormFwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::RMSNormBackwardAttributes:
-        return detail::GpuRMSNormBwdSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::BatchnormInferenceAttributes:
-        return detail::GpuBatchnormFwdInfSignatureKey(node, tensorMap, node.compute_data_type());
-    case NodeAttrs::BatchnormInferenceAttributesVarianceExt:
-        return detail::GpuBatchnormFwdInfVarianceSignatureKey(
-            node, tensorMap, node.compute_data_type());
     case NodeAttrs::SdpaAttributes:
     {
         // A node with any ragged primary is keyed as ragged. A partly ragged node is declined
@@ -136,27 +107,15 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
         if(sdpaAttributes != nullptr
            && hipdnn_test_sdk::detail::hasRaggedSdpaPrimary(*sdpaAttributes, tensorMap))
         {
-            return detail::GpuSdpaRaggedFwdSignatureKey(node, tensorMap);
+            return detail::GpuOperationSignatureKey{node.attributes_type(),
+                                                    detail::GpuPlanVariant::RAGGED};
         }
-        return detail::GpuSdpaFwdSignatureKey(node, tensorMap);
+        return detail::GpuOperationSignatureKey{node.attributes_type()};
     }
-    case NodeAttrs::SdpaBackwardAttributes:
-        return detail::GpuSdpaBwdSignatureKey(node, tensorMap);
-
-    // Node types with no GPU plan yet - throw descriptive error
-    case NodeAttrs::BlockScaleDequantizeAttributes:
-    case NodeAttrs::BlockScaleQuantizeAttributes:
-    {
-        const std::string nodeName = node.name() == nullptr ? "unknown" : node.name()->str();
-        throw ReferenceCapabilityError("GPU plan not yet implemented for node '" + nodeName
-                                       + "'. Register a GPU plan for this operation type.");
-    }
-
     case NodeAttrs::CustomOpAttributes:
         throw ReferenceCapabilityError("GPU reference executor does not support custom operations");
-
     default:
-        throw ReferenceCapabilityError("Unsupported node type for GPU signature key generation");
+        return detail::GpuOperationSignatureKey{node.attributes_type()};
     }
 }
 
@@ -164,15 +123,20 @@ detail::GpuPlanRegistrySignatureKey buildSignatureKey(
 
 struct GpuReferenceGraphExecutor::Impl
 {
+    explicit Impl(hipdnn_test_sdk::utilities::ReferenceComputePolicy computePolicy)
+        : policy(computePolicy)
+    {
+    }
+
     bool isNodeApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
-            tensorMap)
+            tensorMap) const
     {
         try
         {
-            auto key = buildSignatureKey(node, tensorMap);
+            const auto key = buildSignatureKey(node, tensorMap);
             const auto& builder = planRegistry.getPlanBuilder(key);
             return builder.isApplicable(node, tensorMap);
         }
@@ -182,9 +146,9 @@ struct GpuReferenceGraphExecutor::Impl
         }
     }
 
-    bool isApplicableAsIs(void* graphBuffer, size_t size)
+    bool isApplicableAsIs(void* graphBuffer, size_t size) const
     {
-        auto graphWrap
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -199,9 +163,37 @@ struct GpuReferenceGraphExecutor::Impl
         return true;
     }
 
-    // A ragged SDPA graph no plan accepts as is runs as its dense padded equivalent
+    // The policy is applied to the graph first (on a copy, when it changes anything). A ragged
+    // SDPA graph no plan accepts as is then runs as its dense padded equivalent
     // (RaggedSdpaDensify.hpp), as in the CPU executor.
-    bool isApplicable(void* graphBuffer, size_t size)
+    bool isApplicable(void* graphBuffer, size_t size) const
+    {
+        auto rewritten
+            = hipdnn_test_sdk::utilities::applyReferenceComputePolicy(graphBuffer, size, policy);
+        if(rewritten.has_value())
+        {
+            return isApplicableOrDensifiable(rewritten->data(), rewritten->size());
+        }
+        return isApplicableOrDensifiable(graphBuffer, size);
+    }
+
+    void execute(void* graphBuffer,
+                 size_t size,
+                 const std::unordered_map<int64_t, void*>& variantPack) const
+    {
+        auto rewritten
+            = hipdnn_test_sdk::utilities::applyReferenceComputePolicy(graphBuffer, size, policy);
+        if(rewritten.has_value())
+        {
+            executeOrDensify(rewritten->data(), rewritten->size(), variantPack);
+        }
+        else
+        {
+            executeOrDensify(graphBuffer, size, variantPack);
+        }
+    }
+
+    bool isApplicableOrDensifiable(void* graphBuffer, size_t size) const
     {
         if(isApplicableAsIs(graphBuffer, size))
         {
@@ -211,9 +203,9 @@ struct GpuReferenceGraphExecutor::Impl
         return dense.has_value() && isApplicableAsIs(dense->graph.data(), dense->graph.size());
     }
 
-    void execute(void* graphBuffer,
-                 size_t size,
-                 const std::unordered_map<int64_t, void*>& variantPack)
+    void executeOrDensify(void* graphBuffer,
+                          size_t size,
+                          const std::unordered_map<int64_t, void*>& variantPack) const
     {
         if(!isApplicableAsIs(graphBuffer, size))
         {
@@ -229,9 +221,9 @@ struct GpuReferenceGraphExecutor::Impl
 
     void executeAsIs(void* graphBuffer,
                      size_t size,
-                     const std::unordered_map<int64_t, void*>& variantPack)
+                     const std::unordered_map<int64_t, void*>& variantPack) const
     {
-        auto graphWrap
+        const auto graphWrap
             = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
                 graphBuffer, size);
 
@@ -248,7 +240,7 @@ struct GpuReferenceGraphExecutor::Impl
         const auto variantPackWithVirtualTensors = populateVariantPackWithMissingVirtualTensors(
             variantPack, graphWrap.getTensorMap(), virtualTensors);
 
-        for(auto& executor : planExecutors)
+        for(const auto& executor : planExecutors)
         {
             executor->execute(variantPackWithVirtualTensors);
         }
@@ -260,7 +252,7 @@ struct GpuReferenceGraphExecutor::Impl
     // tokens are kept) and uploaded. Live lengths come from seq_len where the graph has it, else
     // from the offset blocks.
     void executeRaggedAsDense(hipdnn_test_sdk::detail::DenseSdpaFromRagged& dense,
-                              const std::unordered_map<int64_t, void*>& variantPack)
+                              const std::unordered_map<int64_t, void*>& variantPack) const
     {
         namespace rd = hipdnn_test_sdk::detail;
         const auto& primaries = dense.primaries;
@@ -375,9 +367,9 @@ struct GpuReferenceGraphExecutor::Impl
 
     std::unique_ptr<detail::IGpuGraphNodePlanExecutor>
         buildPlanForNode(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
-                         const hipdnn_flatbuffers_sdk::data_objects::Node& node)
+                         const hipdnn_flatbuffers_sdk::data_objects::Node& node) const
     {
-        auto key = buildSignatureKey(node, graph.getTensorMap());
+        const auto key = buildSignatureKey(node, graph.getTensorMap());
 
         const auto& planBuilder = planRegistry.getPlanBuilder(key);
         if(!planBuilder.isApplicable(node, graph.getTensorMap()))
@@ -392,11 +384,18 @@ struct GpuReferenceGraphExecutor::Impl
     }
 
     detail::GpuPlanBuilderRegistry planRegistry;
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy;
 };
 
-GpuReferenceGraphExecutor::GpuReferenceGraphExecutor()
-    : _impl(std::make_unique<Impl>())
+GpuReferenceGraphExecutor::GpuReferenceGraphExecutor(
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy)
+    : _impl(std::make_unique<Impl>(policy))
 {
+}
+
+hipdnn_test_sdk::utilities::ReferenceComputePolicy GpuReferenceGraphExecutor::policy() const
+{
+    return _impl->policy;
 }
 
 GpuReferenceGraphExecutor::~GpuReferenceGraphExecutor() = default;

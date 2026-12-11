@@ -28,14 +28,31 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <functional>
 #include <iostream>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <optional>
 #include <set>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <Tensile/Debug.hpp>
 #include <Tensile/PredicateDebugger.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 #include <Tensile/UtilsOrigami.hpp>
+
+#if ORIGAMI_ENABLE_NN
+#  include <origami/nn/nn.hpp>
+#endif
+#if ORIGAMI_ENABLE_OLC
+#  include <Tensile/OrigamiOLC.hpp>
+#endif
 
 #include <tensilelitehost/export.h>
 
@@ -55,6 +72,82 @@ namespace TensileLite
     {
         std::vector<std::pair<int, std::shared_ptr<MySolution>>> solution_list;
         std::vector<origami::config_t>                           origami_config_list;
+
+#if ORIGAMI_ENABLE_NN
+        /**
+         * Tilewright weights for this logic file. Deserialization only records where they
+         * would be; the manifest is parsed (YAML, int4 expansion) on the first findTopSolutions
+         * call that resolves to nn or nn_fallback. The default mode is analytical, so most
+         * libraries never load anything.
+         */
+        struct LazyNnModels
+        {
+            std::string logicStem;
+            std::string weightsDir;
+
+            LazyNnModels() = default;
+            // A copy keeps the location and loads again on demand.
+            LazyNnModels(LazyNnModels const& other)
+                : logicStem(other.logicStem)
+                , weightsDir(other.weightsDir)
+            {
+            }
+            LazyNnModels& operator=(LazyNnModels const& other)
+            {
+                if(this != &other)
+                {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    logicStem  = other.logicStem;
+                    weightsDir = other.weightsDir;
+                    models.reset();
+                }
+                return *this;
+            }
+
+            // Loads on the first call. A missing manifest is a cached miss in origami, so
+            // other libraries asking for the same stem do not read the index again.
+            origami::nn::library_models_t const& get() const
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if(!models)
+                {
+                    models = origami::nn::load_models_for_logic(logicStem, weightsDir);
+                    if(origami::nn::diagnostics_enabled())
+                    {
+                        std::fprintf(stderr,
+                                     "[ORIGAMI_NN_DIAG] PredictionLibrary stem=%s dir=%s "
+                                     "tilewright_handle=%d\n",
+                                     logicStem.c_str(),
+                                     weightsDir.c_str(),
+                                     models->tilewright);
+                        std::fflush(stderr);
+                    }
+                }
+                return *models;
+            }
+
+        private:
+            mutable std::mutex                                    mutex;
+            mutable std::optional<origami::nn::library_models_t> models;
+        };
+
+        LazyNnModels nn_models;
+#endif
+
+#if ORIGAMI_ENABLE_OLC
+        /// The Origami Learned Correction (OLC) model of this row's logic file
+        /// (OrigamiOLC::loadForLogic), loaded with the row; invalid_handle without one.
+        origami::nn::model_handle_t olc_model = origami::nn::invalid_handle;
+
+        /// With an OLC model: per solution_list entry, the position of the first entry with
+        /// the same solutionName (the re-rank skips repeated kernels by name; set with the model).
+        std::vector<std::uint32_t> solution_name_ids;
+
+        /// When set, called with each prediction row as it is deserialized on this thread
+        /// (OrigamiOLC builds the library manifest of a model from it).
+        static inline thread_local std::function<void(ProblemPredictionLibrary const&)> const*
+            deserializeObserver = nullptr;
+#endif
 
         static std::string Type()
         {
@@ -144,6 +237,8 @@ namespace TensileLite
                                                             int numSolutions) const override
         {
             SolutionVector<MySolution> rv;
+            if(numSolutions == 0)
+                return rv;
             size_t                     m     = 1;
             size_t                     n     = 1;
             size_t                     k     = 1;
@@ -169,7 +264,7 @@ namespace TensileLite
 
             const bool debug = Debug::Instance().printPropertyEvaluation();
 
-            auto considerSolution = [&](std::shared_ptr<MySolution> const& solution) {
+            auto matches = [&](std::shared_ptr<MySolution> const& solution) {
                 Task task(hardware, problem, *solution);
                 const bool hwMatch = (*(solution->hardwarePredicate))(hardware);
                 // With uniform summation order off, the filter stays
@@ -197,7 +292,27 @@ namespace TensileLite
                     PredicateDebugger::printFooter(std::cout, predicateMatch);
                 }
 
-                if(predicateMatch)
+                return predicateMatch;
+            };
+
+#if ORIGAMI_ENABLE_OLC
+            // OLC's re-rank: it re-orders Origami's order and takes the predicate
+            // verdicts of the configs it offers.
+            OrigamiOLC::RerankSource<MyProblem, MySolution, decltype(matches)> rerankSource(
+                solution_list, solution_name_ids, matches);
+
+#endif
+
+            // The solution at @p index of solution_list (index < solution_list.size()).
+            auto considerSolution = [&](std::size_t index) {
+                auto const& solution = solution_list[index].second;
+#if ORIGAMI_ENABLE_OLC
+                const int  known = rerankSource.verdict(index);
+                const bool match = known < 0 ? matches(solution) : known == 1;
+#else
+                const bool match = matches(solution);
+#endif
+                if(match)
                 {
                     rv.emplace_back(solution);
                 }
@@ -223,23 +338,116 @@ namespace TensileLite
                     .mi_dtype    = miDataType,
                     .a_mx_block_size = 0, // MX Data types come from rocroller
                     .b_mx_block_size = 0, // MX Data types come from rocroller
+                    .uniform_summation_order
+                    = problem.getParams().uniformSummationOrder() != 0,
                 };
 
+                origami::rank_options_t rank_options;
+#if ORIGAMI_ENABLE_NN
+                // Only an nn or nn_fallback call can use the weights, so only that call loads them.
+                if(origami::nn::nn_inference_requested(rank_options.inference))
+                {
+                    rank_options.library_models = &nn_models.get();
+                    const std::size_t nnDepth   = numSolutions < 0
+                                                      ? std::numeric_limits<std::size_t>::max()
+                                                      : static_cast<std::size_t>(numSolutions);
+                    rank_options.nn.min_scored  = nnDepth;
+                }
+                // An nn call that finds no usable model throws from rank_configs, which knows the
+                // backend and architecture but not which logic library it was ranking for.
+                const bool nnRequested = rank_options.library_models != nullptr;
+#endif
+#if ORIGAMI_ENABLE_OLC
+                // olc_model is set only with HIPBLASLT_ORIGAMI_OLC=1 (deserialization). A call
+                // that asks for an NN ranking keeps it.
+                origami::nn::library_models_t olc_models;
+                olc_models.olc = olc_model;
+                if(rank_options.library_models == nullptr && olc_model >= 0
+                   && OrigamiOLC::problemClass(problem) != nullptr)
+                {
+                    rerankSource.activate(origami_problem);
+                    rank_options.library_models   = &olc_models;
+                    rank_options.inference        = origami::inference_mode_t::analytical_rerank;
+                    rank_options.nn_backend       = origami::nn_backend_t::olc;
+                    rank_options.nn.rerank_source = &rerankSource;
+                }
+#endif
+#if ORIGAMI_ENABLE_NN
+                auto prediction_result = [&] {
+                    try
+                    {
+                        return origami::rank_configs(origami_problem,
+                                                     *(pAMDGPU->analyticalHardware),
+                                                     origami_config_list,
+                                                     rank_options);
+                    }
+                    catch(std::runtime_error const& e)
+                    {
+                        if(!nnRequested)
+                            throw;
+                        throw std::runtime_error(std::string(e.what())
+                                                 + " [logic library: " + nn_models.logicStem
+                                                 + "]");
+                    }
+                }();
+#else
                 auto prediction_result = origami::rank_configs(
-                    origami_problem, *(pAMDGPU->analyticalHardware), origami_config_list);
+                    origami_problem, *(pAMDGPU->analyticalHardware), origami_config_list, rank_options);
+#endif
 
+#if ORIGAMI_ENABLE_NN
+                std::vector<origami::config_t> unscored;
+#endif
                 for(const auto& r : prediction_result)
                 {
                     if(r.config.index >= solution_list.size())
                     {
                         continue;
                     }
-                    considerSolution(solution_list[r.config.index].second);
-                    if(rv.size() == numSolutions)
+#if ORIGAMI_ENABLE_NN
+                    // An analytical result has a latency and an NN result has a score. An entry
+                    // with neither was not scored by the model; it is ranked separately below.
+                    if(std::isnan(r.latency) && std::isnan(r.score))
+                    {
+                        unscored.push_back(r.config);
+                        continue;
+                    }
+#endif
+                    considerSolution(r.config.index);
+                    if(rv.size() == static_cast<std::size_t>(numSolutions))
                     {
                         break;
                     }
                 }
+
+#if ORIGAMI_ENABLE_NN
+                // The model scores only part of the candidates (the smart-K whitelist, say), so
+                // when the scored ones do not fill the request, whether because they were all
+                // unsupported or only some were, rank the rest with the analytical model and
+                // take them in that order. Analytical mode never gets here: it has no unscored
+                // entries.
+                if(!unscored.empty() && rv.size() < static_cast<std::size_t>(numSolutions))
+                {
+                    origami::rank_options_t analytical_options;
+                    analytical_options.inference = origami::inference_mode_t::analytical;
+                    const auto remainder         = origami::rank_configs(origami_problem,
+                                                                 *(pAMDGPU->analyticalHardware),
+                                                                 unscored,
+                                                                 analytical_options);
+                    for(const auto& r : remainder)
+                    {
+                        if(r.config.index >= solution_list.size())
+                        {
+                            continue;
+                        }
+                        considerSolution(r.config.index);
+                        if(rv.size() == static_cast<std::size_t>(numSolutions))
+                        {
+                            break;
+                        }
+                    }
+                }
+#endif
             }
             return rv;
         }

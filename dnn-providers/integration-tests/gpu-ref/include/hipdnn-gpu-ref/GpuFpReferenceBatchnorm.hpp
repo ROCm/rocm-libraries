@@ -3,12 +3,16 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <hipdnn-gpu-ref/ShallowGpuTensor.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Constants.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <initializer_list>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -22,6 +26,41 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
+// The kernel defines from graph data types.
+inline std::vector<std::string>
+    buildBatchnormFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType scaleBiasType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType meanVarianceType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType yType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("INPUT_TYPE", xType));
+    defines.emplace_back(typeDefine("SCALE_BIAS_TYPE", scaleBiasType));
+    defines.emplace_back(typeDefine("MEAN_VAR_TYPE", meanVarianceType));
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", yType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildBatchnormBwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType xType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType scaleBiasType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType meanVarianceType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType dxType,
+                             hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("GRAD_OUTPUT_TYPE", dyType));
+    defines.emplace_back(typeDefine("INPUT_TYPE", xType));
+    defines.emplace_back(typeDefine("SCALE_BIAS_TYPE", scaleBiasType));
+    defines.emplace_back(typeDefine("MEAN_VAR_TYPE", meanVarianceType));
+    defines.emplace_back(typeDefine("GRAD_INPUT_TYPE", dxType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    return defines;
+}
+
 template <typename XDataType,
           typename ScaleBiasDataType,
           typename MeanVarianceDataType,
@@ -29,15 +68,11 @@ template <typename XDataType,
           typename ComputeDataType>
 inline std::vector<std::string> buildBatchnormFwdDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=")
-                         + HipRtcTypeName<ScaleBiasDataType>::VALUE);
-    defines.emplace_back(std::string("-DMEAN_VAR_TYPE=")
-                         + HipRtcTypeName<MeanVarianceDataType>::VALUE);
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<YDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    return defines;
+    return buildBatchnormFwdDefines(nativeTypeToDataType<XDataType>(),
+                                    nativeTypeToDataType<ScaleBiasDataType>(),
+                                    nativeTypeToDataType<MeanVarianceDataType>(),
+                                    nativeTypeToDataType<YDataType>(),
+                                    nativeTypeToDataType<ComputeDataType>());
 }
 
 template <typename DyDataType,
@@ -48,19 +83,24 @@ template <typename DyDataType,
           typename ComputeDataType>
 inline std::vector<std::string> buildBatchnormBwdDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DGRAD_OUTPUT_TYPE=") + HipRtcTypeName<DyDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<XDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_BIAS_TYPE=")
-                         + HipRtcTypeName<ScaleBiasDataType>::VALUE);
-    defines.emplace_back(std::string("-DMEAN_VAR_TYPE=")
-                         + HipRtcTypeName<MeanVarianceDataType>::VALUE);
-    defines.emplace_back(std::string("-DGRAD_INPUT_TYPE=") + HipRtcTypeName<DxDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    return defines;
+    return buildBatchnormBwdDefines(nativeTypeToDataType<DyDataType>(),
+                                    nativeTypeToDataType<XDataType>(),
+                                    nativeTypeToDataType<ScaleBiasDataType>(),
+                                    nativeTypeToDataType<MeanVarianceDataType>(),
+                                    nativeTypeToDataType<DxDataType>(),
+                                    nativeTypeToDataType<ComputeDataType>());
 }
 
 } // namespace detail
+
+/// A device tensor addressed by a raw pointer, for the entry points that take run-time data types.
+/// The dims and strides are borrowed: they must outlive the call.
+struct BatchnormDeviceTensor
+{
+    void* data;
+    const std::vector<int64_t>& dims;
+    const std::vector<int64_t>& strides;
+};
 
 class GpuFpReferenceBatchnorm
 {
@@ -80,6 +120,144 @@ private:
     };
 
 public:
+    using DataType = hipdnn_flatbuffers_sdk::data_objects::DataType;
+
+    // --- Run-time typed entry points ---
+    //
+    // The tensors are raw device pointers and the data types are graph data types. The kernel is
+    // compiled by HipRTC for the type combination the first time it is launched and cached after
+    // that; a compile failure throws. The type roles are those of the kernel's defines: one
+    // scale/bias type for scale, bias, dscale and dbias, and one mean/variance type for the
+    // saved, estimated and running statistics.
+
+    static void fwdInference(DataType xType,
+                             DataType scaleBiasType,
+                             DataType meanVarianceType,
+                             DataType yType,
+                             DataType computeType,
+                             const BatchnormDeviceTensor& x,
+                             const BatchnormDeviceTensor& scale,
+                             const BatchnormDeviceTensor& bias,
+                             const BatchnormDeviceTensor& estimatedMean,
+                             const BatchnormDeviceTensor& invVariance,
+                             const BatchnormDeviceTensor& y)
+    {
+        validateFwdInfShapes(x, scale, bias, estimatedMean, invVariance, y);
+        fwdInferenceImpl(detail::buildBatchnormFwdDefines(
+                             xType, scaleBiasType, meanVarianceType, yType, computeType),
+                         x,
+                         scale,
+                         bias,
+                         estimatedMean,
+                         invVariance,
+                         y);
+    }
+
+    static void fwdInferenceWithVariance(DataType xType,
+                                         DataType scaleBiasType,
+                                         DataType meanVarianceType,
+                                         DataType yType,
+                                         DataType computeType,
+                                         const BatchnormDeviceTensor& x,
+                                         const BatchnormDeviceTensor& scale,
+                                         const BatchnormDeviceTensor& bias,
+                                         const BatchnormDeviceTensor& estimatedMean,
+                                         const BatchnormDeviceTensor& variance,
+                                         const BatchnormDeviceTensor& y,
+                                         double epsilon
+                                         = hipdnn_data_sdk::utilities::BATCHNORM_DEFAULT_EPSILON)
+    {
+        validateFwdInfShapes(x, scale, bias, estimatedMean, variance, y);
+        fwdInferenceWithVarianceImpl(
+            detail::buildBatchnormFwdDefines(
+                xType, scaleBiasType, meanVarianceType, yType, computeType),
+            x,
+            scale,
+            bias,
+            estimatedMean,
+            variance,
+            y,
+            epsilon);
+    }
+
+    // The statistics tensors are optional: a null pointer means the node does not carry it.
+    static void fwdTraining(DataType xType,
+                            DataType scaleBiasType,
+                            DataType meanVarianceType,
+                            DataType yType,
+                            DataType computeType,
+                            const BatchnormDeviceTensor& input,
+                            const BatchnormDeviceTensor& scale,
+                            const BatchnormDeviceTensor& bias,
+                            const BatchnormDeviceTensor& output,
+                            double epsilon,
+                            double momentum,
+                            const BatchnormDeviceTensor* mean = nullptr,
+                            const BatchnormDeviceTensor* invVariance = nullptr,
+                            const BatchnormDeviceTensor* prevRunningMean = nullptr,
+                            const BatchnormDeviceTensor* prevRunningVariance = nullptr,
+                            const BatchnormDeviceTensor* nextRunningMean = nullptr,
+                            const BatchnormDeviceTensor* nextRunningVariance = nullptr)
+    {
+        validateFwdTrainingShapes(input,
+                                  scale,
+                                  bias,
+                                  output,
+                                  mean,
+                                  invVariance,
+                                  prevRunningMean,
+                                  prevRunningVariance,
+                                  nextRunningMean,
+                                  nextRunningVariance);
+        fwdTrainingImpl(detail::buildBatchnormFwdDefines(
+                            xType, scaleBiasType, meanVarianceType, yType, computeType),
+                        input,
+                        scale,
+                        bias,
+                        output,
+                        epsilon,
+                        momentum,
+                        mean,
+                        invVariance,
+                        prevRunningMean,
+                        prevRunningVariance,
+                        nextRunningMean,
+                        nextRunningVariance);
+    }
+
+    // The saved statistics are optional, and come as a pair.
+    static void backward(DataType dyType,
+                         DataType xType,
+                         DataType scaleBiasType,
+                         DataType meanVarianceType,
+                         DataType dxType,
+                         DataType computeType,
+                         const BatchnormDeviceTensor& dy,
+                         const BatchnormDeviceTensor& x,
+                         const BatchnormDeviceTensor& scale,
+                         const BatchnormDeviceTensor& dx,
+                         const BatchnormDeviceTensor& dscale,
+                         const BatchnormDeviceTensor& dbias,
+                         const BatchnormDeviceTensor* mean = nullptr,
+                         const BatchnormDeviceTensor* invVariance = nullptr,
+                         double epsilon = hipdnn_data_sdk::utilities::BATCHNORM_DEFAULT_EPSILON)
+    {
+        validateBwdShapes(dy, x, scale, dx, dscale, dbias, mean, invVariance);
+        backwardImpl(detail::buildBatchnormBwdDefines(
+                         dyType, xType, scaleBiasType, meanVarianceType, dxType, computeType),
+                     dy,
+                     x,
+                     scale,
+                     dx,
+                     dscale,
+                     dbias,
+                     mean,
+                     invVariance,
+                     epsilon);
+    }
+
+    // --- Compile-time typed entry points: thin paths onto the same implementation ---
+
     template <class XDataType,
               class ScaleBiasDataType,
               class MeanVarianceDataType,
@@ -93,27 +271,30 @@ public:
                      hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>& invVariance,
                      hipdnn_data_sdk::utilities::TensorBase<YDataType>& y)
     {
-        validateFwdInfInput<XDataType,
-                            ScaleBiasDataType,
-                            MeanVarianceDataType,
-                            YDataType,
-                            ComputeDataType>(x, scale, bias, estimatedMean, invVariance, y);
+        assertFwdInfTypes<XDataType,
+                          ScaleBiasDataType,
+                          MeanVarianceDataType,
+                          YDataType,
+                          ComputeDataType>();
 
-        auto defines = detail::buildBatchnormFwdDefines<XDataType,
-                                                        ScaleBiasDataType,
-                                                        MeanVarianceDataType,
-                                                        YDataType,
-                                                        ComputeDataType>();
-
-        launchFwdInf(x.memory().deviceData(),
-                     x.dims(),
-                     x.strides(),
-                     scale.memory().deviceData(),
-                     bias.memory().deviceData(),
-                     estimatedMean.memory().deviceData(),
-                     invVariance.memory().deviceData(),
-                     y.memory().deviceData(),
-                     defines);
+        // Shapes are checked before deviceData(), which may allocate or copy.
+        validateFwdInfShapes(shapeOf(x),
+                             shapeOf(scale),
+                             shapeOf(bias),
+                             shapeOf(estimatedMean),
+                             shapeOf(invVariance),
+                             shapeOf(y));
+        fwdInferenceImpl(detail::buildBatchnormFwdDefines<XDataType,
+                                                          ScaleBiasDataType,
+                                                          MeanVarianceDataType,
+                                                          YDataType,
+                                                          ComputeDataType>(),
+                         deviceTensor(x),
+                         deviceTensor(scale),
+                         deviceTensor(bias),
+                         deviceTensor(estimatedMean),
+                         deviceTensor(invVariance),
+                         deviceTensor(y));
 
         y.memory().markDeviceModified();
     }
@@ -132,26 +313,31 @@ public:
         hipdnn_data_sdk::utilities::TensorBase<YDataType>& y,
         double epsilon = hipdnn_data_sdk::utilities::BATCHNORM_DEFAULT_EPSILON)
     {
-        validateFwdInfInput<XDataType,
-                            ScaleBiasDataType,
-                            MeanVarianceDataType,
-                            YDataType,
-                            ComputeDataType>(x, scale, bias, estimatedMean, variance, y);
-        auto defines = detail::buildBatchnormFwdDefines<XDataType,
-                                                        ScaleBiasDataType,
-                                                        MeanVarianceDataType,
-                                                        YDataType,
-                                                        ComputeDataType>();
-        launchFwdInfWithVar(x.memory().deviceData(),
-                            x.dims(),
-                            x.strides(),
-                            scale.memory().deviceData(),
-                            bias.memory().deviceData(),
-                            estimatedMean.memory().deviceData(),
-                            variance.memory().deviceData(),
-                            y.memory().deviceData(),
-                            epsilon,
-                            defines);
+        assertFwdInfTypes<XDataType,
+                          ScaleBiasDataType,
+                          MeanVarianceDataType,
+                          YDataType,
+                          ComputeDataType>();
+
+        validateFwdInfShapes(shapeOf(x),
+                             shapeOf(scale),
+                             shapeOf(bias),
+                             shapeOf(estimatedMean),
+                             shapeOf(variance),
+                             shapeOf(y));
+        fwdInferenceWithVarianceImpl(detail::buildBatchnormFwdDefines<XDataType,
+                                                                      ScaleBiasDataType,
+                                                                      MeanVarianceDataType,
+                                                                      YDataType,
+                                                                      ComputeDataType>(),
+                                     deviceTensor(x),
+                                     deviceTensor(scale),
+                                     deviceTensor(bias),
+                                     deviceTensor(estimatedMean),
+                                     deviceTensor(variance),
+                                     deviceTensor(y),
+                                     epsilon);
+
         y.memory().markDeviceModified();
     }
 
@@ -174,40 +360,48 @@ public:
         hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningMean = nullptr,
         hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningVariance = nullptr)
     {
-        validateFwdTrainingInput<InputDataType,
-                                 ScaleBiasDataType,
-                                 MeanVarianceDataType,
-                                 OutputDataType,
-                                 ComputeDataType>(input,
-                                                  scale,
-                                                  bias,
-                                                  output,
-                                                  mean,
-                                                  invVariance,
-                                                  prevRunningMean,
-                                                  prevRunningVariance,
-                                                  nextRunningMean,
-                                                  nextRunningVariance);
-        auto defines = detail::buildBatchnormFwdDefines<InputDataType,
-                                                        ScaleBiasDataType,
-                                                        MeanVarianceDataType,
-                                                        OutputDataType,
-                                                        ComputeDataType>();
-        launchFwdTrain(input.memory().deviceData(),
-                       input.dims(),
-                       input.strides(),
-                       scale.memory().deviceData(),
-                       bias.memory().deviceData(),
-                       output.memory().deviceData(),
-                       epsilon,
-                       momentum,
-                       mean ? mean->memory().deviceData() : nullptr,
-                       invVariance ? invVariance->memory().deviceData() : nullptr,
-                       prevRunningMean ? prevRunningMean->memory().deviceData() : nullptr,
-                       prevRunningVariance ? prevRunningVariance->memory().deviceData() : nullptr,
-                       nextRunningMean ? nextRunningMean->memory().deviceData() : nullptr,
-                       nextRunningVariance ? nextRunningVariance->memory().deviceData() : nullptr,
-                       defines);
+        assertFwdTrainingTypes<InputDataType,
+                               ScaleBiasDataType,
+                               MeanVarianceDataType,
+                               OutputDataType,
+                               ComputeDataType>();
+
+        validateFwdTrainingShapes(shapeOf(input),
+                                  shapeOf(scale),
+                                  shapeOf(bias),
+                                  shapeOf(output),
+                                  pointerTo(optionalShapeOf(mean)),
+                                  pointerTo(optionalShapeOf(invVariance)),
+                                  pointerTo(optionalShapeOf(prevRunningMean)),
+                                  pointerTo(optionalShapeOf(prevRunningVariance)),
+                                  pointerTo(optionalShapeOf(nextRunningMean)),
+                                  pointerTo(optionalShapeOf(nextRunningVariance)));
+
+        const auto meanTensor = optionalDeviceTensor(mean);
+        const auto invVarianceTensor = optionalDeviceTensor(invVariance);
+        const auto prevRunningMeanTensor = optionalDeviceTensor(prevRunningMean);
+        const auto prevRunningVarianceTensor = optionalDeviceTensor(prevRunningVariance);
+        const auto nextRunningMeanTensor = optionalDeviceTensor(nextRunningMean);
+        const auto nextRunningVarianceTensor = optionalDeviceTensor(nextRunningVariance);
+
+        fwdTrainingImpl(detail::buildBatchnormFwdDefines<InputDataType,
+                                                         ScaleBiasDataType,
+                                                         MeanVarianceDataType,
+                                                         OutputDataType,
+                                                         ComputeDataType>(),
+                        deviceTensor(input),
+                        deviceTensor(scale),
+                        deviceTensor(bias),
+                        deviceTensor(output),
+                        epsilon,
+                        momentum,
+                        pointerTo(meanTensor),
+                        pointerTo(invVarianceTensor),
+                        pointerTo(prevRunningMeanTensor),
+                        pointerTo(prevRunningVarianceTensor),
+                        pointerTo(nextRunningMeanTensor),
+                        pointerTo(nextRunningVarianceTensor));
+
         output.memory().markDeviceModified();
         if(mean != nullptr)
         {
@@ -245,31 +439,40 @@ public:
                          = nullptr,
                          double epsilon = hipdnn_data_sdk::utilities::BATCHNORM_DEFAULT_EPSILON)
     {
-        validateBwdInput<DyDataType,
-                         XDataType,
-                         ScaleBiasDataType,
-                         MeanVarianceDataType,
-                         DxDataType,
-                         ComputeDataType>(dy, x, scale, dx, dscale, dbias, mean, invVariance);
+        assertBwdTypes<DyDataType,
+                       XDataType,
+                       ScaleBiasDataType,
+                       MeanVarianceDataType,
+                       DxDataType,
+                       ComputeDataType>();
 
-        auto defines = detail::buildBatchnormBwdDefines<DyDataType,
-                                                        XDataType,
-                                                        ScaleBiasDataType,
-                                                        MeanVarianceDataType,
-                                                        DxDataType,
-                                                        ComputeDataType>();
-        launchBackward(dy.memory().deviceData(),
-                       x.memory().deviceData(),
-                       x.dims(),
-                       x.strides(),
-                       scale.memory().deviceData(),
-                       dx.memory().deviceData(),
-                       dscale.memory().deviceData(),
-                       dbias.memory().deviceData(),
-                       mean ? mean->memory().deviceData() : nullptr,
-                       invVariance ? invVariance->memory().deviceData() : nullptr,
-                       epsilon,
-                       defines);
+        validateBwdShapes(shapeOf(dy),
+                          shapeOf(x),
+                          shapeOf(scale),
+                          shapeOf(dx),
+                          shapeOf(dscale),
+                          shapeOf(dbias),
+                          pointerTo(optionalShapeOf(mean)),
+                          pointerTo(optionalShapeOf(invVariance)));
+
+        const auto meanTensor = optionalDeviceTensor(mean);
+        const auto invVarianceTensor = optionalDeviceTensor(invVariance);
+
+        backwardImpl(detail::buildBatchnormBwdDefines<DyDataType,
+                                                      XDataType,
+                                                      ScaleBiasDataType,
+                                                      MeanVarianceDataType,
+                                                      DxDataType,
+                                                      ComputeDataType>(),
+                     deviceTensor(dy),
+                     deviceTensor(x),
+                     deviceTensor(scale),
+                     deviceTensor(dx),
+                     deviceTensor(dscale),
+                     deviceTensor(dbias),
+                     pointerTo(meanTensor),
+                     pointerTo(invVarianceTensor),
+                     epsilon);
 
         dx.memory().markDeviceModified();
         dscale.memory().markDeviceModified();
@@ -360,8 +563,8 @@ private:
     {
         using hipdnn_data_sdk::utilities::TensorLayout;
 
-        auto inputDims = inputTensorProps.dims;
-        auto inputStrides = inputTensorProps.strides;
+        const auto inputDims = inputTensorProps.dims;
+        const auto inputStrides = inputTensorProps.strides;
         const auto nDims = inputDims.size();
         const auto inputStrideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(inputStrides);
 
@@ -411,39 +614,282 @@ private:
         }
     }
 
+    // The dims and strides of a tensor without touching its memory, for validation.
+    template <class T>
+    static BatchnormDeviceTensor shapeOf(const hipdnn_data_sdk::utilities::TensorBase<T>& tensor)
+    {
+        return {nullptr, tensor.dims(), tensor.strides()};
+    }
+
+    template <class T>
+    static std::optional<BatchnormDeviceTensor>
+        optionalShapeOf(const hipdnn_data_sdk::utilities::TensorBase<T>* tensor)
+    {
+        if(tensor == nullptr)
+        {
+            return std::nullopt;
+        }
+        return shapeOf(*tensor);
+    }
+
+    // Takes non-const references because deviceData() may trigger host->device synchronization.
+    template <class T>
+    static BatchnormDeviceTensor deviceTensor(hipdnn_data_sdk::utilities::TensorBase<T>& tensor)
+    {
+        return {tensor.memory().deviceData(), tensor.dims(), tensor.strides()};
+    }
+
+    template <class T>
+    static std::optional<BatchnormDeviceTensor>
+        optionalDeviceTensor(hipdnn_data_sdk::utilities::TensorBase<T>* tensor)
+    {
+        if(tensor == nullptr)
+        {
+            return std::nullopt;
+        }
+        return deviceTensor(*tensor);
+    }
+
+    static const BatchnormDeviceTensor*
+        pointerTo(const std::optional<BatchnormDeviceTensor>& tensor)
+    {
+        return tensor.has_value() ? &tensor.value() : nullptr;
+    }
+
+    // --- Implementations shared by the run-time and compile-time typed entry points ---
+
+    static void fwdInferenceImpl(std::vector<std::string> defines,
+                                 const BatchnormDeviceTensor& x,
+                                 const BatchnormDeviceTensor& scale,
+                                 const BatchnormDeviceTensor& bias,
+                                 const BatchnormDeviceTensor& estimatedMean,
+                                 const BatchnormDeviceTensor& invVariance,
+                                 const BatchnormDeviceTensor& y)
+    {
+        launchFwdInf(x.data,
+                     x.dims,
+                     x.strides,
+                     scale.data,
+                     bias.data,
+                     estimatedMean.data,
+                     invVariance.data,
+                     y.data,
+                     defines);
+    }
+
+    static void fwdInferenceWithVarianceImpl(std::vector<std::string> defines,
+                                             const BatchnormDeviceTensor& x,
+                                             const BatchnormDeviceTensor& scale,
+                                             const BatchnormDeviceTensor& bias,
+                                             const BatchnormDeviceTensor& estimatedMean,
+                                             const BatchnormDeviceTensor& variance,
+                                             const BatchnormDeviceTensor& y,
+                                             double epsilon)
+    {
+        launchFwdInfWithVar(x.data,
+                            x.dims,
+                            x.strides,
+                            scale.data,
+                            bias.data,
+                            estimatedMean.data,
+                            variance.data,
+                            y.data,
+                            epsilon,
+                            defines);
+    }
+
+    static void fwdTrainingImpl(std::vector<std::string> defines,
+                                const BatchnormDeviceTensor& input,
+                                const BatchnormDeviceTensor& scale,
+                                const BatchnormDeviceTensor& bias,
+                                const BatchnormDeviceTensor& output,
+                                double epsilon,
+                                double momentum,
+                                const BatchnormDeviceTensor* mean,
+                                const BatchnormDeviceTensor* invVariance,
+                                const BatchnormDeviceTensor* prevRunningMean,
+                                const BatchnormDeviceTensor* prevRunningVariance,
+                                const BatchnormDeviceTensor* nextRunningMean,
+                                const BatchnormDeviceTensor* nextRunningVariance)
+    {
+        launchFwdTrain(input.data,
+                       input.dims,
+                       input.strides,
+                       scale.data,
+                       bias.data,
+                       output.data,
+                       epsilon,
+                       momentum,
+                       mean != nullptr ? mean->data : nullptr,
+                       invVariance != nullptr ? invVariance->data : nullptr,
+                       prevRunningMean != nullptr ? prevRunningMean->data : nullptr,
+                       prevRunningVariance != nullptr ? prevRunningVariance->data : nullptr,
+                       nextRunningMean != nullptr ? nextRunningMean->data : nullptr,
+                       nextRunningVariance != nullptr ? nextRunningVariance->data : nullptr,
+                       defines);
+    }
+
+    static void backwardImpl(std::vector<std::string> defines,
+                             const BatchnormDeviceTensor& dy,
+                             const BatchnormDeviceTensor& x,
+                             const BatchnormDeviceTensor& scale,
+                             const BatchnormDeviceTensor& dx,
+                             const BatchnormDeviceTensor& dscale,
+                             const BatchnormDeviceTensor& dbias,
+                             const BatchnormDeviceTensor* mean,
+                             const BatchnormDeviceTensor* invVariance,
+                             double epsilon)
+    {
+        launchBackward(dy.data,
+                       x.data,
+                       x.dims,
+                       x.strides,
+                       scale.data,
+                       dx.data,
+                       dscale.data,
+                       dbias.data,
+                       mean != nullptr ? mean->data : nullptr,
+                       invVariance != nullptr ? invVariance->data : nullptr,
+                       epsilon,
+                       defines);
+    }
+
+    static void validateFwdInfShapes(const BatchnormDeviceTensor& input,
+                                     const BatchnormDeviceTensor& scale,
+                                     const BatchnormDeviceTensor& bias,
+                                     const BatchnormDeviceTensor& estMean,
+                                     const BatchnormDeviceTensor& invVar,
+                                     const BatchnormDeviceTensor& output)
+    {
+        const TensorProps inputTensorProps("input", input.dims, input.strides);
+        TensorProps outputTensorProps("output", output.dims, output.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        affineTensorProps.emplace_back("bias", bias.dims, bias.strides);
+        affineTensorProps.emplace_back("estimatedMean", estMean.dims, estMean.strides);
+        affineTensorProps.emplace_back("invVariance", invVar.dims, invVar.strides);
+
+        validateConsistentDimensions(inputTensorProps, outputTensorProps, affineTensorProps);
+        affineTensorProps.push_back(std::move(outputTensorProps));
+        validateConsistentLayouts(inputTensorProps, affineTensorProps);
+    }
+
+    static void validateFwdTrainingShapes(const BatchnormDeviceTensor& input,
+                                          const BatchnormDeviceTensor& scale,
+                                          const BatchnormDeviceTensor& bias,
+                                          const BatchnormDeviceTensor& output,
+                                          const BatchnormDeviceTensor* mean,
+                                          const BatchnormDeviceTensor* invVariance,
+                                          const BatchnormDeviceTensor* prevRunningMean,
+                                          const BatchnormDeviceTensor* prevRunningVariance,
+                                          const BatchnormDeviceTensor* nextRunningMean,
+                                          const BatchnormDeviceTensor* nextRunningVariance)
+    {
+        // Check that either all or none of the optional mean/invVariance and running stats are provided
+        const auto requireAllOrNone = [](std::initializer_list<const void*> ptrs,
+                                         const std::string& names) {
+            const auto anyNull
+                = std::any_of(ptrs.begin(), ptrs.end(), [](const void* p) { return p == nullptr; });
+            const auto anySet
+                = std::any_of(ptrs.begin(), ptrs.end(), [](const void* p) { return p != nullptr; });
+            if(anyNull && anySet)
+            {
+                throw std::invalid_argument(std::string("Batchnorm forward training requires ")
+                                            + names + " to be provided together.");
+            }
+        };
+        requireAllOrNone({mean, invVariance}, "mean and invVariance");
+        requireAllOrNone(
+            {prevRunningMean, prevRunningVariance, nextRunningMean, nextRunningVariance},
+            "prevRunningMean, prevRunningVariance, nextRunningMean, and nextRunningVariance");
+
+        // Validate dimensions and layouts
+        const TensorProps inputTensorProps("input", input.dims, input.strides);
+        TensorProps outputTensorProps("output", output.dims, output.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        affineTensorProps.emplace_back("bias", bias.dims, bias.strides);
+
+        if(mean != nullptr)
+        {
+            affineTensorProps.emplace_back("mean", mean->dims, mean->strides);
+        }
+        if(invVariance != nullptr)
+        {
+            affineTensorProps.emplace_back("invVariance", invVariance->dims, invVariance->strides);
+        }
+        if(prevRunningMean != nullptr)
+        {
+            affineTensorProps.emplace_back(
+                "prevRunningMean", prevRunningMean->dims, prevRunningMean->strides);
+        }
+        if(prevRunningVariance != nullptr)
+        {
+            affineTensorProps.emplace_back(
+                "prevRunningVariance", prevRunningVariance->dims, prevRunningVariance->strides);
+        }
+        if(nextRunningMean != nullptr)
+        {
+            affineTensorProps.emplace_back(
+                "nextRunningMean", nextRunningMean->dims, nextRunningMean->strides);
+        }
+        if(nextRunningVariance != nullptr)
+        {
+            affineTensorProps.emplace_back(
+                "nextRunningVariance", nextRunningVariance->dims, nextRunningVariance->strides);
+        }
+
+        validateConsistentDimensions(inputTensorProps, outputTensorProps, affineTensorProps);
+        affineTensorProps.push_back(std::move(outputTensorProps));
+        validateConsistentLayouts(inputTensorProps, affineTensorProps);
+    }
+
+    static void validateBwdShapes(const BatchnormDeviceTensor& dy,
+                                  const BatchnormDeviceTensor& x,
+                                  const BatchnormDeviceTensor& scale,
+                                  const BatchnormDeviceTensor& dx,
+                                  const BatchnormDeviceTensor& dscale,
+                                  const BatchnormDeviceTensor& dbias,
+                                  const BatchnormDeviceTensor* mean,
+                                  const BatchnormDeviceTensor* invVariance)
+    {
+        if((mean == nullptr) != (invVariance == nullptr))
+        {
+            throw std::invalid_argument(
+                "Batchnorm backward requires mean and invVariance to be provided together.");
+        }
+
+        const TensorProps inputTensorProps("input", x.dims, x.strides);
+        TensorProps outputTensorProps("dx", dx.dims, dx.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        affineTensorProps.emplace_back("dscale", dscale.dims, dscale.strides);
+        affineTensorProps.emplace_back("dbias", dbias.dims, dbias.strides);
+        if(mean != nullptr)
+        {
+            affineTensorProps.emplace_back("mean", mean->dims, mean->strides);
+            affineTensorProps.emplace_back("invVariance", invVariance->dims, invVariance->strides);
+        }
+
+        validateConsistentDimensions(inputTensorProps, outputTensorProps, affineTensorProps);
+        if(dy.dims != x.dims)
+        {
+            throw std::invalid_argument(
+                "Batchnorm backward requires dy and input tensors to have the same shape.");
+        }
+
+        affineTensorProps.emplace_back("dy", dy.dims, dy.strides);
+        affineTensorProps.push_back(std::move(outputTensorProps));
+        validateConsistentLayouts(inputTensorProps, affineTensorProps);
+    }
+
     template <typename InputDataType,
               typename ScaleBiasDataType,
               typename MeanVarianceDataType,
               typename OutputDataType,
               typename ComputeDataType>
-    static void validateFwdInfInput(
-        const hipdnn_data_sdk::utilities::TensorBase<InputDataType>& input,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& scale,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& bias,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>& estMean,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>& invVar,
-        const hipdnn_data_sdk::utilities::TensorBase<OutputDataType>& output)
+    static constexpr void assertFwdInfTypes()
     {
-        const auto& inputDims = input.dims();
-        const auto& scaleDims = scale.dims();
-        const auto& biasDims = bias.dims();
-        const auto& estMeanDims = estMean.dims();
-        const auto& invVarDims = invVar.dims();
-        const auto& outputDims = output.dims();
-
-        const TensorProps inputTensorProps("input", inputDims, input.strides());
-        TensorProps outputTensorProps("output", outputDims, output.strides());
-        std::vector<TensorProps> affineTensorProps;
-        affineTensorProps.emplace_back("scale", scaleDims, scale.strides());
-        affineTensorProps.emplace_back("bias", biasDims, bias.strides());
-        affineTensorProps.emplace_back("estimatedMean", estMeanDims, estMean.strides());
-        affineTensorProps.emplace_back("invVariance", invVarDims, invVar.strides());
-
-        validateConsistentDimensions(inputTensorProps, outputTensorProps, affineTensorProps);
-        affineTensorProps.push_back(std::move(outputTensorProps));
-        validateConsistentLayouts(inputTensorProps, affineTensorProps);
-
-        // Validate data types
         static_assert(
             IS_SUPPORTED_DATA_TYPE<InputDataType>,
             "Batchnorm forward supports only double, float, half, and bfloat16 input data types.");
@@ -466,78 +912,8 @@ private:
               typename MeanVarianceDataType,
               typename OutputDataType,
               typename ComputeDataType>
-    static void validateFwdTrainingInput(
-        const hipdnn_data_sdk::utilities::TensorBase<InputDataType>& input,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& scale,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& bias,
-        const hipdnn_data_sdk::utilities::TensorBase<OutputDataType>& output,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* mean,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* invVariance,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* prevRunningMean,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* prevRunningVariance,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningMean,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* nextRunningVariance)
+    static constexpr void assertFwdTrainingTypes()
     {
-        // Check that either all or none of the optional mean/invVariance and running stats are provided
-        const auto requireAllOrNone = [](std::initializer_list<const void*> ptrs,
-                                         const std::string& names) {
-            const auto anyNull
-                = std::any_of(ptrs.begin(), ptrs.end(), [](const void* p) { return p == nullptr; });
-            const auto anySet
-                = std::any_of(ptrs.begin(), ptrs.end(), [](const void* p) { return p != nullptr; });
-            if(anyNull && anySet)
-            {
-                throw std::invalid_argument(std::string("Batchnorm forward training requires ")
-                                            + names + " to be provided together.");
-            }
-        };
-        requireAllOrNone({mean, invVariance}, "mean and invVariance");
-        requireAllOrNone(
-            {prevRunningMean, prevRunningVariance, nextRunningMean, nextRunningVariance},
-            "prevRunningMean, prevRunningVariance, nextRunningMean, and nextRunningVariance");
-
-        // Validate dimensions and layouts
-        const TensorProps inputTensorProps("input", input.dims(), input.strides());
-        TensorProps outputTensorProps("output", output.dims(), output.strides());
-        std::vector<TensorProps> affineTensorProps;
-        affineTensorProps.emplace_back("scale", scale.dims(), scale.strides());
-        affineTensorProps.emplace_back("bias", bias.dims(), bias.strides());
-
-        if(mean != nullptr)
-        {
-            affineTensorProps.emplace_back("mean", mean->dims(), mean->strides());
-        }
-        if(invVariance != nullptr)
-        {
-            affineTensorProps.emplace_back(
-                "invVariance", invVariance->dims(), invVariance->strides());
-        }
-        if(prevRunningMean != nullptr)
-        {
-            affineTensorProps.emplace_back(
-                "prevRunningMean", prevRunningMean->dims(), prevRunningMean->strides());
-        }
-        if(prevRunningVariance != nullptr)
-        {
-            affineTensorProps.emplace_back(
-                "prevRunningVariance", prevRunningVariance->dims(), prevRunningVariance->strides());
-        }
-        if(nextRunningMean != nullptr)
-        {
-            affineTensorProps.emplace_back(
-                "nextRunningMean", nextRunningMean->dims(), nextRunningMean->strides());
-        }
-        if(nextRunningVariance != nullptr)
-        {
-            affineTensorProps.emplace_back(
-                "nextRunningVariance", nextRunningVariance->dims(), nextRunningVariance->strides());
-        }
-
-        validateConsistentDimensions(inputTensorProps, outputTensorProps, affineTensorProps);
-        affineTensorProps.push_back(std::move(outputTensorProps));
-        validateConsistentLayouts(inputTensorProps, affineTensorProps);
-
-        // Validate data types
         static_assert(IS_SUPPORTED_DATA_TYPE<InputDataType>,
                       "Batchnorm forward training supports only double, float, half, and bfloat16 "
                       "input data types.");
@@ -561,46 +937,8 @@ private:
               typename MeanVarianceDataType,
               typename DxDataType,
               typename ComputeDataType>
-    static void validateBwdInput(
-        const hipdnn_data_sdk::utilities::TensorBase<DyDataType>& dy,
-        const hipdnn_data_sdk::utilities::TensorBase<XDataType>& x,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& scale,
-        const hipdnn_data_sdk::utilities::TensorBase<DxDataType>& dx,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& dscale,
-        const hipdnn_data_sdk::utilities::TensorBase<ScaleBiasDataType>& dbias,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* mean,
-        const hipdnn_data_sdk::utilities::TensorBase<MeanVarianceDataType>* invVariance)
+    static constexpr void assertBwdTypes()
     {
-        if((mean == nullptr) != (invVariance == nullptr))
-        {
-            throw std::invalid_argument(
-                "Batchnorm backward requires mean and invVariance to be provided together.");
-        }
-
-        const TensorProps inputTensorProps("input", x.dims(), x.strides());
-        TensorProps outputTensorProps("dx", dx.dims(), dx.strides());
-        std::vector<TensorProps> affineTensorProps;
-        affineTensorProps.emplace_back("scale", scale.dims(), scale.strides());
-        affineTensorProps.emplace_back("dscale", dscale.dims(), dscale.strides());
-        affineTensorProps.emplace_back("dbias", dbias.dims(), dbias.strides());
-        if(mean != nullptr)
-        {
-            affineTensorProps.emplace_back("mean", mean->dims(), mean->strides());
-            affineTensorProps.emplace_back(
-                "invVariance", invVariance->dims(), invVariance->strides());
-        }
-
-        validateConsistentDimensions(inputTensorProps, outputTensorProps, affineTensorProps);
-        if(dy.dims() != x.dims())
-        {
-            throw std::invalid_argument(
-                "Batchnorm backward requires dy and input tensors to have the same shape.");
-        }
-
-        affineTensorProps.emplace_back("dy", dy.dims(), dy.strides());
-        affineTensorProps.push_back(std::move(outputTensorProps));
-        validateConsistentLayouts(inputTensorProps, affineTensorProps);
-
         static_assert(IS_SUPPORTED_DATA_TYPE<DyDataType>,
                       "Batchnorm backward supports only double, float, half, and bfloat16 dy data "
                       "types.");
@@ -616,9 +954,9 @@ private:
         static_assert(IS_SUPPORTED_DATA_TYPE<DxDataType>,
                       "Batchnorm backward supports only double, float, half, and bfloat16 dx data "
                       "types.");
-        static_assert(std::is_same_v<ComputeDataType, float>
-                          || std::is_same_v<ComputeDataType, double>,
-                      "Batchnorm backward requires float or double compute data types.");
+        static_assert(IS_SUPPORTED_DATA_TYPE<ComputeDataType>,
+                      "Batchnorm backward supports only double, float, half, and bfloat16 compute "
+                      "data types.");
     }
 
     // --- Kernel launchers (defined in GpuFpReferenceBatchnorm.cpp) ---

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from pathlib import Path
 
 from rocke.core.ir_golden import (
@@ -16,6 +17,11 @@ from rocke.core.ir_golden import (
     write_golden_shards,
 )
 from rocke.core.ir_golden import check_golden as _check_golden
+from rocke.core.llvm_profile import LlvmProfileRefusal
+
+#: This corpus's name in the golden index (``python tools/golden.py list``), which
+#: a failing check prints in its re-record command.
+GOLDEN_NAME = "representative"
 
 
 def safe(name: str) -> str:
@@ -257,14 +263,16 @@ def build_attention_reduce_own_module(
     dtype,
     num_segments,
     emit_lse=False,
+    use_scalar_reduce=False,
 ):
     """Split-KV reduce built from ``arch``'s own module (``build_attention_reduce``
-    above always builds the gfx950 module), with or without the LSE output."""
+    above always builds the gfx950 module), with or without LSE / scalar reduce."""
 
     def _build():
         import importlib
 
         mod = importlib.import_module(f"kernels.{arch}.attention_tiled_3d")
+        extra = {"use_scalar_reduce": True} if use_scalar_reduce else {}
         spec = mod.UnifiedAttentionReduceTiledSpec(
             head_size=head_size,
             num_query_heads=num_query_heads,
@@ -272,6 +280,7 @@ def build_attention_reduce_own_module(
             dtype=dtype,
             num_segments=num_segments,
             emit_lse=emit_lse,
+            **extra,
         )
         return mod.build_unified_attention_reduce_tiled(spec, arch=arch)
 
@@ -1446,6 +1455,36 @@ def cases():
             emit_lse=True,
         ),
     )
+    add(
+        "attention",
+        "attention/gfx950/reduce_scalar_bf16_d128",
+        "gfx950",
+        build_attention_reduce_own_module(
+            "irhash_attn_950_reduce_scalar_bf16",
+            "gfx950",
+            head_size=128,
+            num_query_heads=4,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=16,
+            use_scalar_reduce=True,
+        ),
+    )
+    add(
+        "attention",
+        "attention/gfx950/reduce_scalar_bf16_d256_seg64",
+        "gfx950",
+        build_attention_reduce_own_module(
+            "irhash_attn_950_reduce_scalar_bf16_d256_seg64",
+            "gfx950",
+            head_size=256,
+            num_query_heads=16,
+            num_kv_heads=2,
+            dtype="bf16",
+            num_segments=64,
+            use_scalar_reduce=True,
+        ),
+    )
     # Tiled 2D with LSE output, one case per epilogue branch (each branch has
     # its own LSE store site).
     for _branch, _branch_kw in (
@@ -2432,21 +2471,30 @@ def cases():
 # writer and command line are rocke.core.ir_golden's, shared with the library
 # corpora; the functions below bind them to cases().
 
+# The refusal this corpus pins: an op the LLVM flavor's emission profile does
+# not carry (the lowerer's LlvmProfileRefusal). Any other exception fails the
+# check and the bless.
+EXPECTED_FAILURES = (LlvmProfileRefusal,)
+
 
 def run(
     ir_dir: Path | None = None,
     *,
     flavor: str,
     shards: set[str] | None = None,
+    owns_case: Callable[[str], bool] | None = None,
 ):
-    """Lower every case (or only those in ``shards``) at ``flavor``."""
+    """Lower every case (or only those in ``shards``, and only those whose id
+    ``owns_case`` accepts) at ``flavor``."""
     return run_golden_cases(
         cases(),
         flavor,
+        expected_failures=EXPECTED_FAILURES,
         lower=lower_case,
         shards=shards,
         ir_dir=ir_dir,
         ir_name=safe,
+        owns_case=owns_case,
     )
 
 
@@ -2469,17 +2517,29 @@ def write_golden(golden_dir: Path, shards: set[str] | None = None) -> dict:
     return doc
 
 
-def check_golden(golden_path: Path, flavor: str | None = None) -> list[str]:
+def check_golden(
+    golden_path: Path,
+    flavor: str | None = None,
+    owns_case: Callable[[str], bool] | None = None,
+) -> list[str]:
     """Compare a fresh run against the golden sub-doc(s). Empty list == OK.
 
     With no ``flavor``, every flavor in :data:`GOLDEN_FLAVORS` is checked, not
-    just the one this host autodetects; see :func:`rocke.core.ir_golden.check_golden`.
+    just the one this host autodetects. With ``owns_case``, only the cases
+    whose id it accepts are lowered and compared; see
+    :func:`rocke.core.ir_golden.check_golden`.
     """
-    return _check_golden(golden_path, lambda fl: run(flavor=fl), flavor)
+    return _check_golden(
+        golden_path,
+        lambda fl: run(flavor=fl, owns_case=owns_case),
+        flavor,
+        owns_case,
+    )
 
 
 def main():
     golden_main(
+        golden_name=GOLDEN_NAME,
         cases=cases,
         write_golden=write_golden,
         check_golden=check_golden,

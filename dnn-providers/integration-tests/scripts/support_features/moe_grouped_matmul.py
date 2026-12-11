@@ -13,8 +13,8 @@ row ``token_index * top_k + token_ks``. The features come from
 (``utilities/json/MoeGroupedMatmulAttributes.hpp``) writes the ports under
 ``inputs`` and ``outputs``, leaving an unset index or ks out, and ``mode``
 and ``top_k`` at the top of the node, both always: its reader requires
-them. No provider implements the op, so the dtypes are those the CPU
-reference executor registers (``MoeGroupedMatmulSignatureKey``): ``token``
+them. No provider implements the op, so the dtypes are a subset of those the
+CPU reference executor accepts (``reference_rules/MatmulRules.hpp``): ``token``
 and ``weight`` of one float dtype, ``output`` in that dtype or, with the
 other fp32, in another. By group:
 
