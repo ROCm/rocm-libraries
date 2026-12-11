@@ -568,6 +568,37 @@ inline std::optional<int64_t> elementCount(const Problem& problem)
     return count;
 }
 
+/// n*c*h*w in decimal, exact even past int64 (the adapter prints a Python int). Extents are
+/// positive here (problemRefusal checks them first).
+inline std::string elementCountText(const Problem& problem)
+{
+    std::vector<uint32_t> digits{0}; // little-endian base 1e9 limbs
+    digits[0] = 1;
+    for(const int64_t extent : {problem.n, problem.c, problem.h, problem.w})
+    {
+        uint64_t carry = 0;
+        const auto factor = static_cast<unsigned __int128>(static_cast<uint64_t>(extent));
+        for(auto& limb : digits)
+        {
+            const unsigned __int128 cur = static_cast<unsigned __int128>(limb) * factor + carry;
+            limb = static_cast<uint32_t>(cur % 1000000000u);
+            carry = static_cast<uint64_t>(cur / 1000000000u);
+        }
+        while(carry != 0)
+        {
+            digits.push_back(static_cast<uint32_t>(carry % 1000000000u));
+            carry /= 1000000000u;
+        }
+    }
+    std::string text = std::to_string(digits.back());
+    for(auto it = digits.rbegin() + 1; it != digits.rend(); ++it)
+    {
+        const std::string limb = std::to_string(*it);
+        text += std::string(9 - limb.size(), '0') + limb;
+    }
+    return text;
+}
+
 /// Why no instance serves @p problem (problem_refusal: the engine contract's refusals --
 /// element count >= 2**31, training over one value per channel, unsupported dtype
 /// combinations), else "". The texts are the adapter's.
@@ -596,7 +627,7 @@ inline std::string problemRefusal(const Problem& problem)
     }
     if(!i32IndexFits(elementCount(problem)))
     {
-        return "n*c*h*w must be below 2**31 (flat i32 element indexes)";
+        return "n*c*h*w " + elementCountText(problem) + " > 2**31-1; i32 addressing would wrap";
     }
     if(problem.op == Op::FWD_TRAIN && problem.n * problem.h * problem.w < 2)
     {

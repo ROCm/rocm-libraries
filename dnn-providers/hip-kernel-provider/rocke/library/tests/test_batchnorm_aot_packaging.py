@@ -212,7 +212,7 @@ def test_instance_ids_are_stable():
         channels_per_block=2,
         n_groups=1,
     )
-    assert spec.label == "rocke_batchnorm2d_fwd_f16_N1C2H1W1_b512_v8_cpb2_dyn"
+    assert spec.label == "rocke_batchnorm2d_fwd_f16_b512_v8_cpb2_dyn"
     import hashlib
 
     text = f"gfx950|infer|llvm22|{dsp.BATCHNORM_ABI_VERSION}|{spec.label}"
@@ -335,7 +335,10 @@ def test_fold_spatial():
         ),
         (dict(running=True), "running statistics belong to forward training"),
         (dict(n=0), "n must be positive"),
-        (dict(n=2**20, c=2**9, h=2**5, w=2**5), "below 2**31"),
+        (
+            dict(n=2**20, c=2**9, h=2**5, w=2**5),
+            "n*c*h*w 549755813888 > 2**31-1; i32 addressing would wrap",
+        ),
         (dict(op="fwd_train", n=1, h=1, w=1), "N * spatial > 1"),
     ],
 )
@@ -362,7 +365,7 @@ def test_refused_problems_get_no_plan(op, specs):
     plan, why = bn.batchnorm_aot_plan(
         spec, _problem(op, dtype=spec.dtype, n=2**20, c=2**9, h=2**5, w=2**5)
     )
-    assert plan is None and "below 2**31" in why
+    assert plan is None and "> 2**31-1; i32 addressing would wrap" in why
 
 
 def test_helpers_never_serve(op, specs):

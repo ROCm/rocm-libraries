@@ -149,7 +149,7 @@ def test_the_rendering_states_every_instance_and_problem(op, specs, problems, re
         f"namespace hip_kernel_provider::kernel_ingestor_engine::gfx950_batchnorm_{op}_test_vectors"
         in rendered
     )
-    assert "n*c*h*w must be below 2**31" in rendered
+    assert "i32 addressing would wrap" in rendered
     assert f"RO_CAPACITY = {tool.RO_CAPACITY};" in rendered
 
 
