@@ -318,7 +318,7 @@ void FileHandle::close() noexcept
     }
 }
 
-FileError makeDirectory(const std::filesystem::path& directory) noexcept
+FileError makeDirectory(const std::filesystem::path& directory, Access /*access*/) noexcept
 {
     // The directory inherits the parent's ACL. The cache root is a per-user directory (the
     // placement component sets its access), so its subdirectories are private as well.
@@ -333,7 +333,8 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
     });
 }
 
-FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
+FileError
+    createExclusive(const std::filesystem::path& file, FileHandle& out, Access /*access*/) noexcept
 {
     return createClassified(file, [&file, &out]() -> DWORD {
         const auto target = extendedPath(file);

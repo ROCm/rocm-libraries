@@ -170,5 +170,26 @@ TEST(TestCacheEntryFraming, TheDigestSeparatesEveryAddressField)
     EXPECT_EQ(cacheEntryDigest("ns", 1, KEY), cacheEntryDigest("ns", 1, KEY));
 }
 
+TEST(TestCacheEntryFraming, ParsingWithoutTheKeyReturnsEveryFieldOfAWholeEntry)
+{
+    // Publish and import read entries without knowing their keys (RFC 0026 §8.6).
+    const auto framed = frame(CACHE_ENTRY_PINNED | CACHE_ENTRY_REPLACEABLE);
+    const auto fields = parseFramedCacheEntry(framed);
+    ASSERT_EQ(fields.check, FrameCheck::OK);
+    EXPECT_EQ(fields.flags, CACHE_ENTRY_PINNED | CACHE_ENTRY_REPLACEABLE);
+    EXPECT_EQ(fields.schemaVersion, 3U);
+    EXPECT_EQ(fields.nameSpace, "plugins/test/code");
+    EXPECT_EQ(std::vector<uint8_t>(fields.key.data, fields.key.data + fields.key.size), KEY);
+    EXPECT_EQ(std::vector<uint8_t>(fields.value.data, fields.value.data + fields.value.size),
+              VALUE);
+
+    // The last value byte, just before the 32-byte checksum.
+    auto damaged = framed;
+    damaged[damaged.size() - 33] ^= 0x10U;
+    EXPECT_EQ(parseFramedCacheEntry(damaged).check, FrameCheck::BAD_CHECKSUM);
+    EXPECT_EQ(parseFramedCacheEntry(ConstBytes(framed.data(), framed.size() - 1)).check,
+              FrameCheck::TRUNCATED);
+}
+
 } // namespace
 } // namespace hipdnn_data_sdk::utilities::cache

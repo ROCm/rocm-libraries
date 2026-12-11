@@ -47,6 +47,7 @@
 #include "HipdnnBackendAttributeName.h"
 #include "HipdnnBackendAttributeType.h"
 #include "HipdnnBackendBehaviorNote.h"
+#include "HipdnnBackendCacheReport.h"
 #include "HipdnnBackendCallbackTypes.h"
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnBackendHeuristicType.h"
@@ -1073,6 +1074,178 @@ HIPDNN_BACKEND_DEPRECATED_EXPORT hipdnnStatus_t hipdnnGetVersion_ext(const char*
  * @return A string in the format "MAJOR.MINOR.PATCH.TWEAK". The returned value has a static lifetime
  */
 HIPDNN_BACKEND_EXPORT const char* hipdnnVersionString_ext();
+
+/**
+ * @brief Copies unified cache entries from one store into another, such as a shared (L2) cache.
+ *
+ * Run it at the end of a job so that later jobs on any node find this job's results. Stores
+ * are named as in HIPDNN_CACHE_L2: a directory path, a `file://` URL, or a `postgresql://` URL
+ * in builds with the PostgreSQL store. A missing destination directory is created, readable by
+ * its group. Every entry is verified first. A write-once entry already in the destination is
+ * kept (a different one is counted as a conflict), a record goes through its namespace's merge
+ * rule, and an entry whose bytes the destination already holds is not rewritten, so publishing
+ * twice changes nothing. An interrupted publish leaves only whole entries; run it again to
+ * complete it.
+ *
+ * @param[in]  source       Store to copy from; NULL or "" for this process's node-local cache.
+ * @param[in]  destination  Store to copy into; NULL or "" for the shared cache root the
+ *                          node-local cache was moved off, when the configured root is on
+ *                          shared storage.
+ * @param[in]  namespaces   Namespaces to copy, separated by ';', for example
+ *                          "selection;plugins/hip_kernel/code"; NULL or "" for every namespace
+ *                          this process registered or used.
+ * @param[in]  usedOnly     Nonzero to copy only entries this process read or wrote.
+ * @param[out] report       What was copied; may be NULL. If not NULL, the caller sets
+ *                          report->structSize to sizeof(hipdnnCacheReport_ext_t) first; when
+ *                          structSize is valid, fields within structSize are zeroed or populated
+ *                          with partial progress even if the call returns a non-SUCCESS status.
+ *
+ * @since 0.6.0
+ * @retval HIPDNN_STATUS_SUCCESS        The copy ran; @p report counts entries that failed.
+ * @retval HIPDNN_STATUS_BAD_PARAM      A URL no store handles, no namespaces, no default
+ *                                      destination, the same store twice, or a @p report
+ *                                      whose structSize is smaller than the first version of
+ *                                      hipdnnCacheReport_ext_t. Nothing was copied.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED  A store that is missing, read-only or cannot list its
+ *                                      entries, or caching is disabled.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCachePublish_ext(const char* source,
+                                                                   const char* destination,
+                                                                   const char* namespaces,
+                                                                   int usedOnly,
+                                                                   hipdnnCacheReport_ext_t* report);
+
+/**
+ * @brief Publishes several stores, in order, into one destination.
+ *
+ * For a job on several nodes: each node publishes into its own staging directory, and one
+ * merge writes the shared cache, so no two nodes write the same entry. Behaves as
+ * hipdnnBackendCachePublish_ext() once per source.
+ *
+ * @param[in]  numSources   Number of entries in @p sources; at least 1.
+ * @param[in]  sources      Stores to copy from.
+ * @param[in]  destination  As for hipdnnBackendCachePublish_ext().
+ * @param[in]  namespaces   As for hipdnnBackendCachePublish_ext().
+ * @param[out] report       What was copied, over all sources; may be NULL. As for
+ *                          hipdnnBackendCachePublish_ext(), set report->structSize first.
+ *
+ * @since 0.6.0
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 Every source was merged.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  @p sources or one of its entries is NULL.
+ * @retval HIPDNN_STATUS_BAD_PARAM               As for hipdnnBackendCachePublish_ext(), or no
+ *                                               sources.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           As for hipdnnBackendCachePublish_ext(); sources
+ *                                               before the failing one stay merged.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCacheMerge_ext(size_t numSources,
+                                                                 const char* const* sources,
+                                                                 const char* destination,
+                                                                 const char* namespaces,
+                                                                 hipdnnCacheReport_ext_t* report);
+
+/**
+ * @brief Copies entries from a shared store into this node's cache before work starts.
+ *
+ * Namespaces whose mode keeps nothing on the node are skipped, and so is code where the node's
+ * cache may not hold it. The node's cache is pruned to its limits afterwards.
+ *
+ * @param[in]  source      Store to copy from; NULL or "" for every shared source, in lookup
+ *                         order.
+ * @param[in]  namespaces  As for hipdnnBackendCachePublish_ext().
+ * @param[out] report      What was copied; may be NULL. As for
+ *                         hipdnnBackendCachePublish_ext(), set report->structSize first.
+ *
+ * @since 0.6.0
+ *
+ * @retval HIPDNN_STATUS_SUCCESS        The copy ran.
+ * @retval HIPDNN_STATUS_BAD_PARAM      A URL no store handles, no namespaces, or a @p report
+ *                                      as for hipdnnBackendCachePublish_ext().
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED  No usable node-local cache, or a source that cannot list
+ *                                      its entries.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCachePrewarm_ext(const char* source,
+                                                                   const char* namespaces,
+                                                                   hipdnnCacheReport_ext_t* report);
+
+/**
+ * @brief Writes the entries of a store to a package file.
+ *
+ * The package carries the hipDNN version it was written by and every entry with its checksum.
+ * It replaces @p packagePath as a whole.
+ *
+ * @param[in]  source       Store to read; NULL or "" for this process's node-local cache.
+ * @param[in]  packagePath  File to write.
+ * @param[in]  namespaces   As for hipdnnBackendCachePublish_ext().
+ * @param[out] report       report->added counts the entries written; may be NULL. As for
+ *                          hipdnnBackendCachePublish_ext(), set report->structSize first.
+ *
+ * @since 0.6.0
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 The package was written.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  @p packagePath is NULL.
+ * @retval HIPDNN_STATUS_BAD_PARAM               A URL no store handles, no namespaces, or a
+ *                                               @p report as for
+ *                                               hipdnnBackendCachePublish_ext().
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           The store cannot list its entries, or the file
+ *                                               cannot be written.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCacheExport_ext(const char* source,
+                                                                  const char* packagePath,
+                                                                  const char* namespaces,
+                                                                  hipdnnCacheReport_ext_t* report);
+
+/**
+ * @brief Copies the entries of a package file into a store.
+ *
+ * Every entry is verified before any reaches the destination, so a damaged package adds
+ * nothing, and importing the same package twice changes nothing. To make a package's entries
+ * appear all at once, import it into a new directory and then add that directory to
+ * HIPDNN_CACHE_L2.
+ *
+ * @param[in]  packagePath  Package written by hipdnnBackendCacheExport_ext().
+ * @param[in]  destination  As for hipdnnBackendCachePublish_ext().
+ * @param[out] report       What was copied; may be NULL. As for
+ *                          hipdnnBackendCachePublish_ext(), set report->structSize first.
+ *
+ * @since 0.6.0
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 The package was imported.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  @p packagePath is NULL.
+ * @retval HIPDNN_STATUS_BAD_PARAM               The package is missing or damaged, a URL no
+ *                                               store handles, or a @p report as for
+ *                                               hipdnnBackendCachePublish_ext().
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           As for hipdnnBackendCachePublish_ext().
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCacheImport_ext(const char* packagePath,
+                                                                  const char* destination,
+                                                                  hipdnnCacheReport_ext_t* report);
+
+/**
+ * @brief Removes least recently used entries from a store until it is within the given limits.
+ *
+ * Rotating entries (code objects and the like) go first. Pinned records (selections and tuning
+ * results) go only beyond a quarter of each limit. A shared cache is never pruned while
+ * processes run; this call is how it is kept in bounds.
+ *
+ * @param[in]  store       Store to prune; NULL or "" for this process's node-local cache.
+ * @param[in]  maxBytes    Size limit; 0 for the node-local cache's limit (2 GiB by default).
+ * @param[in]  maxEntries  Entry limit; 0 for the node-local cache's limit (100,000 by default).
+ * @param[out] report      report->removedEntries and report->removedBytes; may be NULL. As for
+ *                         hipdnnBackendCachePublish_ext(), set report->structSize first.
+ *
+ * @since 0.6.0
+ *
+ * @retval HIPDNN_STATUS_SUCCESS        The store is within the limits, pinned entries aside.
+ * @retval HIPDNN_STATUS_BAD_PARAM      A URL no store handles, or a @p report as for
+ *                                      hipdnnBackendCachePublish_ext().
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED  The store is read-only, cannot list its entries, or is
+ *                                      being pruned by another process.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCachePrune_ext(const char* store,
+                                                                 uint64_t maxBytes,
+                                                                 uint64_t maxEntries,
+                                                                 hipdnnCacheReport_ext_t* report);
 
 #ifdef __cplusplus
 }

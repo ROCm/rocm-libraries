@@ -86,6 +86,8 @@ subtrees:
             title: Attribute
           - file: reference/backend-api/backend-attribute-type.rst
             title: Attribute type
+          - file: reference/backend-api/backend-cache-report.rst
+            title: Cache report
           - file: reference/backend-api/backend-callback-type.rst
             title: Callback type
           - file: reference/backend-api/backend-descriptor-type.rst

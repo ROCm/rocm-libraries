@@ -1,9 +1,14 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "cache/BackoffCacheStore.hpp"
+#include "cache/CodeIdentity.hpp"
+#include "cache/FileCacheStore.hpp"
 #include "cache/MemoryCacheStore.hpp"
 #include "cache/UnifiedCache.hpp"
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
 
 #include <gtest/gtest.h>
@@ -11,11 +16,21 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 /// @file TestUnifiedCache.cpp
 /// @brief RFC 0026 §8, §12: the core's tiers, framing, write rules, limits and failure handling,
@@ -41,6 +56,16 @@ struct StoreFaults
     bool failGets = false;
     /// prune() fails.
     bool failPrune = false;
+    /// get() reports TIMEOUT, as an unreachable server does.
+    bool timeoutGets = false;
+    /// The store does not claim shared_read_safe, so it may not be an L2 source (§9.2).
+    bool notSharedReadSafe = false;
+    /// The store claims shared_write_safe, as a networked store does.
+    bool sharedWriteSafe = false;
+    /// The store is read-only: it says so and refuses writes (C6).
+    bool readOnly = false;
+    /// The store cannot list its entries.
+    bool notEnumerable = false;
 };
 
 /// Forwards to a shared store, so two caches (two "processes") can share one L1, and records
@@ -62,13 +87,34 @@ public:
     {
         auto capabilities = _inner->capabilities();
         capabilities.atomicMerge = capabilities.atomicMerge && !_faults.noAtomicMerge;
+        // Stands in for a persistent store that other nodes may read.
+        capabilities.persistent = true;
+        capabilities.sharedReadSafe = !_faults.notSharedReadSafe;
+        capabilities.sharedWriteSafe = _faults.sharedWriteSafe;
+        capabilities.writable = capabilities.writable && !_faults.readOnly;
+        capabilities.enumerable = capabilities.enumerable && !_faults.notEnumerable;
         return capabilities;
     }
     StoreStatus get(const CacheAddress& address, std::vector<uint8_t>& out) override
     {
         ++gets;
-        return _faults.failEverything || _faults.failGets ? StoreStatus::FAILED
-                                                          : _inner->get(address, out);
+        if(_faults.timeoutGets)
+        {
+            return StoreStatus::TIMEOUT;
+        }
+        if(_faults.failEverything || _faults.failGets)
+        {
+            return StoreStatus::FAILED;
+        }
+        const auto status = _inner->get(address, out);
+        if(status == StoreStatus::MISS && onMiss)
+        {
+            // Runs once, as another process writing between this read and the next.
+            const auto action = std::move(onMiss);
+            onMiss = nullptr;
+            action();
+        }
+        return status;
     }
     StoreStatus put(const CacheAddress& address, ConstBytes framed, PutMode mode) override
     {
@@ -77,10 +123,15 @@ public:
         {
             return StoreStatus::UNSUPPORTED;
         }
+        if(_faults.readOnly)
+        {
+            return StoreStatus::READ_ONLY;
+        }
         return _faults.failEverything ? StoreStatus::FAILED : _inner->put(address, framed, mode);
     }
     StoreStatus merge(const CacheAddress& address, const MergeResolver& resolve) override
     {
+        ++merges;
         if(_faults.noAtomicMerge)
         {
             return StoreStatus::UNSUPPORTED;
@@ -89,6 +140,7 @@ public:
     }
     StoreStatus remove(const CacheAddress& address) override
     {
+        ++removes;
         return _faults.failEverything ? StoreStatus::FAILED : _inner->remove(address);
     }
     void touch(const CacheAddress& address) override
@@ -128,9 +180,13 @@ public:
 
     std::atomic<int> gets{0};
     std::atomic<int> puts{0};
+    std::atomic<int> merges{0};
+    std::atomic<int> removes{0};
     std::atomic<int> prunes{0};
     std::atomic<int> touches{0};
     std::atomic<int> usages{0};
+    /// Called once on the next get() that misses.
+    std::function<void()> onMiss;
 
 private:
     std::shared_ptr<ICacheStore> _inner;
@@ -154,6 +210,20 @@ struct Harness
     /// The `relocated` argument of each root preparation; merges may prepare concurrently.
     std::mutex preparedMutex;
     std::vector<bool> preparedRelocated;
+    /// L2 sources by URL; a URL not listed here has no store.
+    std::map<std::string, std::shared_ptr<ICacheStore>> sources;
+    std::map<std::string, StoreFaults> sourceFaults;
+    /// Wraps a source's test store, for example in a BackoffCacheStore.
+    std::function<std::unique_ptr<ICacheStore>(std::unique_ptr<ICacheStore>)> wrapSource;
+    std::map<std::string, SharedStore*> lastSources;
+    /// The runtime writer's writable instances, by URL.
+    std::map<std::string, SharedStore*> lastWriters;
+    /// When set, opens L2 sources instead of the test stores above.
+    UnifiedCache::SourceFactory realSources;
+    /// What preparing a root finds, by path; rootState for any other path.
+    std::map<std::string, DirectoryState> rootStates;
+    /// The roots prepared for writing, in order.
+    std::vector<std::string> preparedRoots;
 
     Harness()
     {
@@ -175,12 +245,38 @@ struct Harness
                 lastStore = store.get();
                 return std::unique_ptr<ICacheStore>(std::move(store));
             },
-            [this](const std::filesystem::path&, bool, bool relocated) {
+            [this](const std::filesystem::path& root, bool, bool relocated) {
                 const std::lock_guard<std::mutex> lock(preparedMutex);
                 preparedRelocated.push_back(relocated);
-                return rootState;
+                preparedRoots.push_back(root.u8string());
+                const auto found = rootStates.find(root.u8string());
+                return found == rootStates.end() ? rootState : found->second;
+            },
+            [this](const std::string& url, bool writable) -> std::unique_ptr<ICacheStore> {
+                if(realSources)
+                {
+                    return realSources(url, writable);
+                }
+                const auto found = sources.find(url);
+                if(found == sources.end())
+                {
+                    return nullptr;
+                }
+                auto store = std::make_unique<SharedStore>(found->second, sourceFaults[url]);
+                (writable ? lastWriters : lastSources)[url] = store.get();
+                std::unique_ptr<ICacheStore> result = std::move(store);
+                return wrapSource ? wrapSource(std::move(result)) : std::move(result);
             },
             tuning);
+    }
+
+    /// Adds an empty L2 source at @p url, in HIPDNN_CACHE_L2 order.
+    std::shared_ptr<ICacheStore> addSource(const std::string& url)
+    {
+        auto store = std::make_shared<MemoryCacheStore>(url);
+        sources[url] = store;
+        config.l2Sources.push_back(url);
+        return store;
     }
 };
 
@@ -198,6 +294,15 @@ NamespaceSpec recordSpec()
     spec.name = "selection";
     spec.pinned = true;
     spec.replaceable = true;
+    return spec;
+}
+
+/// A registered namespace whose entries describe this node only (§8.5).
+NamespaceSpec localOnlySpec()
+{
+    NamespaceSpec spec;
+    spec.name = "plugins/test/local";
+    spec.localOnly = true;
     return spec;
 }
 
@@ -1192,6 +1297,1351 @@ TEST(TestUnifiedCache, LargeWritesTriggerUsageResyncBeforeWriteCountThreshold)
     ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
     EXPECT_LE(usage.rotatingBytes, 800U);
 }
+
+// L2: the shared tier (RFC 0026 §8.5, §11.2).
+
+/// Writes @p value into @p store as the cache does, so the store can act as an L2 source.
+void seed(const std::shared_ptr<ICacheStore>& store,
+          const NamespaceSpec& spec,
+          const std::vector<uint8_t>& key,
+          const std::string& value)
+{
+    Harness writer;
+    writer.l1 = store;
+    ASSERT_EQ(writer.makeCache()->put(spec, key, bytesOf(value)), CacheWrite::STORED);
+}
+
+CacheAddress addressOf(const NamespaceSpec& spec, const std::vector<uint8_t>& key)
+{
+    return {spec.name,
+            hipdnn_data_sdk::utilities::cache::cacheEntryDigest(spec.name, spec.schemaVersion, key),
+            spec.pinned};
+}
+
+RecordMergeRule longerWinsRule()
+{
+    return [](const std::optional<ConstBytes>& existing,
+              ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        if(existing && existing->size >= incoming.size)
+        {
+            return std::nullopt;
+        }
+        return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+    };
+}
+
+int writesTo(const SharedStore& store)
+{
+    return store.puts.load() + store.merges.load() + store.removes.load();
+}
+
+/// A directory removed at the end of the test.
+struct ScopedDirectory
+{
+    std::filesystem::path path;
+
+    ScopedDirectory()
+    {
+        std::random_device device;
+        path = std::filesystem::temp_directory_path()
+               / ("hipdnn_TestUnifiedCache_" + std::to_string(device()) + std::to_string(device()));
+        std::filesystem::create_directories(path);
+    }
+    ~ScopedDirectory()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+    ScopedDirectory(const ScopedDirectory&) = delete;
+    ScopedDirectory& operator=(const ScopedDirectory&) = delete;
+};
+
+/// Every file under @p root with its size and modification time.
+std::map<std::string, std::pair<uintmax_t, std::filesystem::file_time_type>>
+    snapshot(const std::filesystem::path& root)
+{
+    std::map<std::string, std::pair<uintmax_t, std::filesystem::file_time_type>> files;
+    for(const auto& entry : std::filesystem::recursive_directory_iterator(root))
+    {
+        files[entry.path().u8string()]
+            = {entry.is_regular_file() ? entry.file_size() : 0, entry.last_write_time()};
+    }
+    return files;
+}
+
+TEST(TestUnifiedCache, L2SourcesAreReadInOrderAfterAnL1Miss)
+{
+    Harness harness;
+    const auto first = harness.addSource("file:///l2/first");
+    const auto second = harness.addSource("file:///l2/second");
+
+    seed(second, codeSpec(), KEY, "from second");
+    auto cache = harness.makeCache();
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "from second");
+    EXPECT_EQ(cache->counters("plugins/test/code").hitsL2, 1U);
+    EXPECT_EQ(cache->counters("plugins/test/code").misses, 0U);
+
+    const auto inBoth = bytesOf("in both sources");
+    seed(first, codeSpec(), inBoth, "from first");
+    seed(second, codeSpec(), inBoth, "from second");
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), inBoth)), "from first");
+
+    const auto inL1 = bytesOf("in L1 too");
+    seed(first, codeSpec(), inL1, "from L2");
+    seed(harness.l1, codeSpec(), inL1, "from L1");
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), inL1)), "from L1");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL2, 0U);
+}
+
+TEST(TestUnifiedCache, L2LookupOrderIsEnvironmentRelocatedRootSiteShipped)
+{
+    Harness harness;
+    harness.placement.relocatedFrom = std::filesystem::path("/shared/root");
+    // Two shipped sources: one per visible device arch, in device order.
+    const std::vector<std::string> order{"file:///env",
+                                         "file:///shared/root",
+                                         "file:///site",
+                                         "file:///shipped/gfx942",
+                                         "file:///shipped/gfx90a"};
+    for(const auto& url : order)
+    {
+        harness.sources[url] = std::make_shared<MemoryCacheStore>(url);
+    }
+    harness.config.l2Sources = {order[0]};
+    harness.config.l2SiteSources = {order[2]};
+    harness.config.l2ShippedSources = {order[3], order[4]};
+
+    // Key i is held by source i and every source after it, so source i must answer.
+    for(size_t i = 0; i < order.size(); ++i)
+    {
+        const auto key = bytesOf("key" + std::to_string(i));
+        for(size_t j = i; j < order.size(); ++j)
+        {
+            seed(harness.sources[order[j]], codeSpec(), key, order[j]);
+        }
+        EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), key)), order[i]);
+    }
+
+    const auto info = harness.makeCache()->info();
+    ASSERT_EQ(info.l2Sources.size(), order.size());
+    const std::vector<L2Origin> origins{L2Origin::ENVIRONMENT,
+                                        L2Origin::RELOCATED_ROOT,
+                                        L2Origin::SITE,
+                                        L2Origin::SHIPPED,
+                                        L2Origin::SHIPPED};
+    for(size_t i = 0; i < order.size(); ++i)
+    {
+        EXPECT_EQ(info.l2Sources[i].url, order[i]);
+        EXPECT_EQ(info.l2Sources[i].origin, origins[i]);
+        EXPECT_TRUE(info.l2Sources[i].opened);
+    }
+}
+
+TEST(TestUnifiedCache, ASourceNamedTwiceIsReadOnce)
+{
+    Harness harness;
+    const std::string url = "file:///l2/shared";
+    harness.addSource(url);
+    harness.config.l2Sources.push_back(url);
+    harness.config.l2SiteSources = {url};
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(harness.lastSources.at(url)->gets.load(), 1);
+    EXPECT_EQ(cache->info().l2Sources.size(), 1U);
+}
+
+TEST(TestUnifiedCache, AnL2HitIsCopiedIntoL1AndL2IsNotWritten)
+{
+    Harness harness;
+    const std::string url = "file:///l2";
+    const auto source = harness.addSource(url);
+    seed(source, codeSpec(), KEY, "code object");
+    seed(source, recordSpec(), KEY, "record");
+
+    auto first = harness.makeCache();
+    EXPECT_EQ(textOf(first->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(textOf(first->get(recordSpec(), KEY)), "record");
+    EXPECT_EQ(writesTo(*harness.lastSources.at(url)), 0) << "the lookup wrote to L2";
+
+    // Another process on the node now finds both in L1.
+    auto second = harness.makeCache();
+    EXPECT_EQ(textOf(second->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(textOf(second->get(recordSpec(), KEY)), "record");
+    for(const auto* name : {"plugins/test/code", "selection"})
+    {
+        EXPECT_EQ(second->counters(name).hitsL1, 1U) << name;
+        EXPECT_EQ(second->counters(name).hitsL2, 0U) << name;
+    }
+}
+
+TEST(TestUnifiedCache, AnL2CopyNeverReplacesABetterRecordInL1)
+{
+    Harness harness;
+    auto spec = recordSpec();
+    spec.mergeRule = longerWinsRule();
+    seed(harness.addSource("file:///l2"), spec, KEY, "narrow");
+
+    auto cache = harness.makeCache();
+    ASSERT_FALSE(cache->get(spec, bytesOf("unrelated")).has_value());
+    // Another process writes a wider record to L1 just after this lookup misses there.
+    harness.lastStore->onMiss = [&harness, &spec] { seed(harness.l1, spec, KEY, "wider sweep"); };
+
+    EXPECT_EQ(textOf(cache->get(spec, KEY)), "wider sweep");
+    EXPECT_EQ(textOf(harness.makeCache()->get(spec, KEY)), "wider sweep");
+}
+
+TEST(TestUnifiedCache, AnL2CopyKeepsAWriteOnceEntryAlreadyInL1)
+{
+    Harness harness;
+    seed(harness.addSource("file:///l2"), codeSpec(), KEY, "from L2");
+
+    auto cache = harness.makeCache();
+    ASSERT_FALSE(cache->get(codeSpec(), bytesOf("unrelated")).has_value());
+    // Another process compiles the same key into L1 just after this lookup misses there.
+    harness.lastStore->onMiss = [&harness] { seed(harness.l1, codeSpec(), KEY, "compiled"); };
+
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "from L2");
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), KEY)), "compiled");
+}
+
+TEST(TestUnifiedCache, AnInvalidRecordFallsThroughToTheNextTier)
+{
+    const auto startsWithValid = [](ConstBytes value) {
+        const std::string text(value.data, value.data + value.size);
+        return text.rfind("valid", 0) == 0;
+    };
+    Harness harness;
+    auto spec = recordSpec();
+    spec.isValid = startsWithValid;
+    // A valid record replaces an invalid one (§7.4, merge rule 1).
+    spec.mergeRule = [startsWithValid](const std::optional<ConstBytes>& existing,
+                                       ConstBytes incoming) -> std::optional<std::vector<uint8_t>> {
+        if(existing && startsWithValid(*existing))
+        {
+            return std::nullopt;
+        }
+        return std::vector<uint8_t>(incoming.data, incoming.data + incoming.size);
+    };
+    seed(harness.l1, spec, KEY, "invalid in L1");
+    seed(harness.addSource("file:///l2/first"), spec, KEY, "invalid in first");
+    seed(harness.addSource("file:///l2/second"), spec, KEY, "valid in second");
+
+    EXPECT_EQ(textOf(harness.makeCache()->get(spec, KEY)), "valid in second");
+
+    // The copy replaced the invalid record in L1.
+    harness.config.l2Sources.clear();
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(spec, KEY)), "valid in second");
+    EXPECT_EQ(reader->counters("selection").hitsL1, 1U);
+}
+
+TEST(TestUnifiedCache, ADamagedOrForeignL2EntryIsAMissAndStaysInPlace)
+{
+    Harness harness;
+    const std::string damagedUrl = "file:///l2/damaged";
+    const std::string foreignUrl = "file:///l2/foreign";
+    const auto damaged = harness.addSource(damagedUrl);
+    const auto foreign = harness.addSource(foreignUrl);
+    seed(harness.addSource("file:///l2/good"), codeSpec(), KEY, "good copy");
+    const auto code = codeSpec();
+    const auto address = addressOf(code, KEY);
+
+    // Flip one byte of the entry in the first source.
+    seed(damaged, codeSpec(), KEY, "code object");
+    std::vector<uint8_t> damagedBytes;
+    ASSERT_EQ(damaged->get(address, damagedBytes), StoreStatus::OK);
+    damagedBytes[damagedBytes.size() / 2] ^= 0x40U;
+    ASSERT_EQ(damaged->put(address, damagedBytes, PutMode::REPLACE), StoreStatus::OK);
+
+    // Plant another key's entry at this key's address in the second, as a collision would.
+    const auto otherKey = bytesOf("other key");
+    seed(foreign, codeSpec(), otherKey, "other value");
+    std::vector<uint8_t> foreignBytes;
+    ASSERT_EQ(foreign->get(addressOf(codeSpec(), otherKey), foreignBytes), StoreStatus::OK);
+    ASSERT_EQ(foreign->put(address, foreignBytes, PutMode::REPLACE), StoreStatus::OK);
+
+    auto cache = harness.makeCache();
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "good copy");
+    EXPECT_EQ(cache->counters("plugins/test/code").badEntries, 2U);
+    EXPECT_EQ(writesTo(*harness.lastSources.at(damagedUrl)), 0);
+    EXPECT_EQ(writesTo(*harness.lastSources.at(foreignUrl)), 0);
+    std::vector<uint8_t> after;
+    ASSERT_EQ(damaged->get(address, after), StoreStatus::OK) << "the damaged entry was removed";
+    EXPECT_EQ(after, damagedBytes);
+    ASSERT_EQ(foreign->get(address, after), StoreStatus::OK) << "the foreign entry was removed";
+    EXPECT_EQ(after, foreignBytes);
+}
+
+TEST(TestUnifiedCache, AnL2EntryOverTheNamespaceLimitIsAMiss)
+{
+    Harness harness;
+    seed(harness.addSource("file:///l2"), codeSpec(), KEY, "too large for the reader");
+    auto spec = codeSpec();
+    spec.maxEntryBytes = 4;
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(spec, KEY).has_value());
+    EXPECT_EQ(cache->counters(spec.name).oversize, 1U);
+}
+
+TEST(TestUnifiedCache, AFailingL2SourceNeitherBlocksL1NorLaterSourcesAndIsBackedOff)
+{
+    Harness harness;
+    const std::string down = "postgresql://down.example/cache";
+    harness.addSource(down);
+    harness.sourceFaults[down].timeoutGets = true;
+    seed(harness.addSource("file:///l2/up"), codeSpec(), KEY, "from the next source");
+    // As openSharedSource() wraps every networked source (C9).
+    harness.wrapSource = [](std::unique_ptr<ICacheStore> store) -> std::unique_ptr<ICacheStore> {
+        BackoffOptions options;
+        options.firstBackoff = std::chrono::minutes(1);
+        return std::make_unique<BackoffCacheStore>(std::move(store), std::move(options));
+    };
+
+    auto cache = harness.makeCache();
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "from the next source");
+    for(int i = 0; i < 10; ++i)
+    {
+        EXPECT_FALSE(cache->get(codeSpec(), bytesOf("missing " + std::to_string(i))).has_value());
+    }
+    // Three timeouts in a row start the back-off; later lookups skip the source.
+    EXPECT_EQ(harness.lastSources.at(down)->gets.load(), 3);
+
+    EXPECT_EQ(cache->put(codeSpec(), bytesOf("local"), bytesOf("value")), CacheWrite::STORED);
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), bytesOf("local"))), "value");
+}
+
+TEST(TestUnifiedCache, OnlyNamespacesInModeFullReadL2)
+{
+    Harness harness;
+    const std::string url = "file:///l2";
+    seed(harness.addSource(url), codeSpec(), KEY, "shared");
+
+    harness.config.namespaceModes = {{"plugins/test/code", NamespaceMode::LOCAL}};
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(harness.lastSources.count(url), 0U) << "a local namespace opened an L2 source";
+
+    harness.config.namespaceModes = {};
+    harness.config.persistenceDisabled = true;
+    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(harness.lastSources.count(url), 0U) << "HIPDNN_DISABLE_CACHE still read L2";
+
+    harness.config.persistenceDisabled = false;
+    harness.config.namespaceModes = {{"plugins/test/code", NamespaceMode::FULL}};
+    EXPECT_EQ(textOf(harness.makeCache()->get(codeSpec(), KEY)), "shared");
+}
+
+TEST(TestUnifiedCache, ALocalOnlyNamespaceNeverReadsL2)
+{
+    Harness harness;
+    const std::string url = "file:///l2";
+    const auto source = harness.addSource(url);
+    seed(source, localOnlySpec(), KEY, "another node's");
+    seed(source, codeSpec(), KEY, "shared");
+
+    // Even configured FULL, it stops at L1.
+    harness.config.namespaceModes = {{"plugins/test/local", NamespaceMode::FULL}};
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(localOnlySpec(), KEY).has_value());
+    EXPECT_EQ(cache->counters("plugins/test/local").hitsL2, 0U);
+    EXPECT_EQ(cache->counters("plugins/test/local").misses, 1U);
+    EXPECT_EQ(harness.lastSources.count(url), 0U) << "a local-only namespace opened an L2 source";
+
+    // An ordinary namespace in the same process still reads it.
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "shared");
+    ASSERT_EQ(harness.lastSources.count(url), 1U);
+    EXPECT_EQ(harness.lastSources[url]->gets, 1);
+}
+
+TEST(TestUnifiedCache, TurningL2DefaultsOffDropsTheSiteAndShippedSources)
+{
+    Harness harness;
+    const std::string site = "file:///site";
+    const std::string shipped = "file:///shipped";
+    harness.sources[site] = std::make_shared<MemoryCacheStore>(site);
+    harness.sources[shipped] = std::make_shared<MemoryCacheStore>(shipped);
+    harness.config.l2SiteSources = {site};
+    harness.config.l2ShippedSources = {shipped};
+    const auto shippedKey = bytesOf("shipped key");
+    seed(harness.sources[site], codeSpec(), KEY, "site");
+    seed(harness.sources[shipped], codeSpec(), shippedKey, "shipped");
+
+    harness.config.l2Defaults = false;
+    auto off = harness.makeCache();
+    EXPECT_FALSE(off->get(codeSpec(), KEY).has_value());
+    EXPECT_FALSE(off->get(codeSpec(), shippedKey).has_value());
+    EXPECT_TRUE(off->info().l2Sources.empty());
+
+    harness.config.l2Defaults = true;
+    auto on = harness.makeCache();
+    EXPECT_EQ(textOf(on->get(codeSpec(), KEY)), "site");
+    EXPECT_EQ(textOf(on->get(codeSpec(), shippedKey)), "shipped");
+}
+
+TEST(TestUnifiedCache, UnderSecureExecutionCodeIsNotReadFromTheRelocatedRoot)
+{
+    // HIPDNN_CACHE_L2 is read with getSecureEnv, so under secure execution the core sees no
+    // environment sources. The relocated root comes from HOME, so code skips it too (§9.3).
+    Harness harness;
+    harness.placement.relocatedFrom = std::filesystem::path("/shared/root");
+    harness.placement.codeAllowed = false;
+    const std::string relocated = "file:///shared/root";
+    const std::string site = "file:///site";
+    harness.sources[relocated] = std::make_shared<MemoryCacheStore>(relocated);
+    harness.sources[site] = std::make_shared<MemoryCacheStore>(site);
+    harness.config.l2SiteSources = {site};
+    const auto siteKey = bytesOf("site key");
+    seed(harness.sources[relocated], codeSpec(), KEY, "user code");
+    seed(harness.sources[relocated], recordSpec(), KEY, "user record");
+    seed(harness.sources[site], codeSpec(), siteKey, "site code");
+
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(textOf(cache->get(recordSpec(), KEY)), "user record");
+    EXPECT_EQ(textOf(cache->get(codeSpec(), siteKey)), "site code");
+}
+
+TEST(TestUnifiedCache, AnL2StoreThatIsNotSharedReadSafeIsRejected)
+{
+    Harness harness;
+    const std::string url = "file:///l2";
+    seed(harness.addSource(url), codeSpec(), KEY, "shared");
+    harness.sourceFaults[url].notSharedReadSafe = true;
+
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    const auto info = cache->info();
+    ASSERT_EQ(info.l2Sources.size(), 1U);
+    EXPECT_FALSE(info.l2Sources[0].opened);
+    EXPECT_NE(info.l2Sources[0].refusal.find("not safe to read"), std::string::npos);
+}
+
+TEST(TestUnifiedCache, InfoListsL2SourcesWithPasswordsRedacted)
+{
+    Harness harness;
+    // No store handles this URL in the harness, as in a build without PostgreSQL.
+    harness.config.l2Sources = {"postgresql://user:secret@db.example/cache"};
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    const auto info = cache->info();
+    ASSERT_EQ(info.l2Sources.size(), 1U);
+    EXPECT_EQ(info.l2Sources[0].url.find("secret"), std::string::npos);
+    EXPECT_NE(info.l2Sources[0].url.find("db.example"), std::string::npos);
+    EXPECT_FALSE(info.l2Sources[0].opened);
+    EXPECT_FALSE(info.l2Sources[0].refusal.empty());
+}
+
+TEST(TestUnifiedCache, WithoutL1AnL2HitStaysInProcessMemory)
+{
+    Harness harness;
+    harness.placement.l1Root.reset();
+    const std::string url = "file:///l2";
+    seed(harness.addSource(url), codeSpec(), KEY, "shared");
+    auto cache = harness.makeCache();
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "shared");
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "shared");
+    EXPECT_EQ(cache->counters("plugins/test/code").hitsL2, 1U);
+    EXPECT_EQ(cache->counters("plugins/test/code").hitsL0, 1U);
+    EXPECT_EQ(writesTo(*harness.lastSources.at(url)), 0);
+}
+
+TEST(TestUnifiedCache, AFileL2SourceIsReadWithoutCreatingOrChangingAnything)
+{
+    const ScopedDirectory directory;
+    const auto published = directory.path / "published";
+    const auto notYet = directory.path / "not yet published";
+    std::filesystem::create_directories(published);
+    {
+        FileStoreOptions options;
+        options.root = published;
+        seed(std::make_shared<FileCacheStore>(options), codeSpec(), KEY, "code object");
+    }
+    const auto before = snapshot(directory.path);
+
+    Harness harness;
+    harness.realSources = openSharedSource;
+    // A file:// URL for the missing root, a bare path for the published one.
+    harness.config.l2Sources
+        = {"file://" + notYet.u8string(), normalizeL2Source(published.u8string())};
+    auto cache = harness.makeCache();
+    EXPECT_EQ(textOf(cache->get(codeSpec(), KEY)), "code object");
+    EXPECT_FALSE(cache->get(codeSpec(), bytesOf("missing")).has_value());
+
+    EXPECT_FALSE(std::filesystem::exists(notYet)) << "reading a missing source created it (C3)";
+    EXPECT_EQ(snapshot(directory.path), before) << "reading L2 changed it";
+    auto next = harness.makeCache();
+    EXPECT_EQ(textOf(next->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(next->counters("plugins/test/code").hitsL1, 1U);
+}
+
+TEST(TestUnifiedCache, AnUnsupportedOrUnreachableL2SourceIsAMiss)
+{
+    Harness harness;
+    harness.realSources = openSharedSource;
+    // Port 1 refuses connections; a build without PostgreSQL has no store for the URL.
+    harness.config.l2Sources
+        = {"memcached://cache.example/", "postgresql://hipdnn@127.0.0.1:1/none?connect_timeout=1"};
+    auto cache = harness.makeCache();
+    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("v")), CacheWrite::STORED);
+    const auto info = cache->info();
+    ASSERT_EQ(info.l2Sources.size(), 2U);
+    EXPECT_FALSE(info.l2Sources[0].opened);
+    EXPECT_FALSE(info.l2Sources[1].opened);
+}
+
+// Runtime writer (RFC 0026 §8.6).
+
+/// The value @p store holds for @p key, verified as the core reads it, or "<miss>".
+std::string storedText(const std::shared_ptr<ICacheStore>& store,
+                       const NamespaceSpec& spec,
+                       const std::vector<uint8_t>& key)
+{
+    std::vector<uint8_t> framed;
+    if(store->get(addressOf(spec, key), framed) != StoreStatus::OK)
+    {
+        return "<miss>";
+    }
+    const auto entry = hipdnn_data_sdk::utilities::cache::readFramedCacheEntry(
+        framed, spec.name, spec.schemaVersion, key);
+    if(entry.check != hipdnn_data_sdk::utilities::cache::FrameCheck::OK)
+    {
+        return "<bad entry>";
+    }
+    return {entry.value.data, entry.value.data + entry.value.size};
+}
+
+TEST(TestUnifiedCache, NoProcessWritesL2UnlessNamedTheWriter)
+{
+    Harness harness;
+    const std::string url = "file:///l2";
+    const auto source = harness.addSource(url);
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(storedText(source, codeSpec(), KEY), "<miss>");
+    EXPECT_EQ(harness.lastWriters.count(url), 0U);
+    const auto info = cache->info();
+    EXPECT_EQ(info.l2Writer, L2WriterMode::OFF);
+    EXPECT_TRUE(info.l2WriterTarget.empty());
+}
+
+TEST(TestUnifiedCache, TheWriterWritesNewEntriesToTheFirstWritableSource)
+{
+    Harness harness;
+    const std::string readOnlyUrl = "file:///l2/read-only";
+    const std::string writableUrl = "file:///l2/writable";
+    const auto readOnly = harness.addSource(readOnlyUrl);
+    harness.sourceFaults[readOnlyUrl].readOnly = true;
+    const auto target = harness.addSource(writableUrl);
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+
+    auto writer = harness.makeCache();
+    EXPECT_EQ(writer->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(writer->counters("plugins/test/code").writesL2, 1U);
+    EXPECT_EQ(writer->info().l2WriterTarget, writableUrl);
+    EXPECT_EQ(storedText(readOnly, codeSpec(), KEY), "<miss>");
+
+    // A process on another node, with its own L1, finds it in L2.
+    Harness otherNode;
+    otherNode.sources[writableUrl] = target;
+    otherNode.config.l2Sources = {writableUrl};
+    auto reader = otherNode.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL2, 1U);
+}
+
+TEST(TestUnifiedCache, WithoutAWritableEnvironmentSourceTheWriterUsesTheRelocatedRoot)
+{
+    Harness harness;
+    harness.placement.relocatedFrom = std::filesystem::path("/shared/root");
+    const std::string relocated = "file:///shared/root";
+    harness.sources[relocated] = std::make_shared<MemoryCacheStore>(relocated);
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->info().l2WriterTarget, relocated);
+    EXPECT_TRUE(harness.preparedRoots.empty()) << "the info call created the writer's root";
+
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(storedText(harness.sources[relocated], codeSpec(), KEY), "code object");
+    EXPECT_EQ(
+        harness.preparedRoots,
+        (std::vector<std::string>{"/test/root", std::filesystem::path("/shared/root").u8string()}));
+}
+
+TEST(TestUnifiedCache, TheWriterSkipsASourceWhoseRootCannotBeUsed)
+{
+    Harness harness;
+    const auto blocked = std::filesystem::path("/l2/blocked");
+    harness.addSource("file://" + blocked.u8string());
+    const auto next = harness.addSource("file:///l2/next");
+    harness.rootStates[blocked.u8string()] = DirectoryState::NOT_A_DIRECTORY;
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+
+    auto cache = harness.makeCache();
+    cache->put(codeSpec(), KEY, bytesOf("code object"));
+    EXPECT_EQ(storedText(next, codeSpec(), KEY), "code object");
+    EXPECT_EQ(cache->info().l2WriterTarget, "file:///l2/next");
+}
+
+TEST(TestUnifiedCache, TheWriterNeverWritesSiteOrShippedSources)
+{
+    Harness harness;
+    const std::string site = "file:///site";
+    const std::string shipped = "file:///shipped";
+    harness.sources[site] = std::make_shared<MemoryCacheStore>(site);
+    harness.sources[shipped] = std::make_shared<MemoryCacheStore>(shipped);
+    harness.config.l2SiteSources = {site};
+    harness.config.l2ShippedSources = {shipped};
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(cache->counters("plugins/test/code").writesL2, 0U);
+    EXPECT_EQ(storedText(harness.sources[site], codeSpec(), KEY), "<miss>");
+    EXPECT_EQ(storedText(harness.sources[shipped], codeSpec(), KEY), "<miss>");
+    EXPECT_TRUE(harness.lastWriters.empty());
+    const auto info = cache->info();
+    EXPECT_TRUE(info.l2WriterTarget.empty());
+    EXPECT_FALSE(info.l2WriterRefusal.empty());
+}
+
+TEST(TestUnifiedCache, WriterModeAllNeedsASharedWriteSafeAtomicTarget)
+{
+    struct Case
+    {
+        bool sharedWriteSafe;
+        bool atomicMerge;
+    };
+    for(const auto& c : {Case{false, true}, Case{true, false}, Case{true, true}})
+    {
+        Harness harness;
+        const std::string url = "file:///l2";
+        const auto source = harness.addSource(url);
+        harness.sourceFaults[url].sharedWriteSafe = c.sharedWriteSafe;
+        harness.sourceFaults[url].noAtomicMerge = !c.atomicMerge;
+        harness.config.l2Writer = L2WriterMode::ALL;
+        const bool allowed = c.sharedWriteSafe && c.atomicMerge;
+
+        auto cache = harness.makeCache();
+        EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+        EXPECT_EQ(storedText(source, codeSpec(), KEY), allowed ? "code object" : "<miss>")
+            << c.sharedWriteSafe << c.atomicMerge;
+        EXPECT_EQ(cache->info().l2WriterRefusal.empty(), allowed);
+
+        // One named writer may write any writable target (§8.6).
+        harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+        EXPECT_EQ(harness.makeCache()->put(codeSpec(), bytesOf("k2"), bytesOf("v")),
+                  CacheWrite::STORED);
+        EXPECT_EQ(storedText(source, codeSpec(), bytesOf("k2")), "v");
+    }
+}
+
+TEST(TestUnifiedCache, TheWriterMergesRecordsThroughTheRule)
+{
+    for(const bool atomic : {true, false})
+    {
+        Harness harness;
+        auto spec = recordSpec();
+        spec.mergeRule = longerWinsRule();
+        const std::string url = "file:///l2";
+        const auto source = harness.addSource(url);
+        harness.sourceFaults[url].noAtomicMerge = !atomic;
+        seed(source, spec, KEY, "wider sweep");
+        harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+
+        auto cache = harness.makeCache();
+        // L1 has nothing, so L1 takes the narrow record; L2 keeps its wider one.
+        EXPECT_EQ(cache->merge(spec, KEY, bytesOf("narrow"), longerWinsRule()), CacheWrite::STORED);
+        EXPECT_EQ(storedText(source, spec, KEY), "wider sweep") << atomic;
+        // put() of a record also goes through the namespace's rule.
+        cache->put(spec, KEY, bytesOf("short"));
+        EXPECT_EQ(storedText(source, spec, KEY), "wider sweep") << atomic;
+
+        EXPECT_EQ(cache->merge(spec, KEY, bytesOf("the widest sweep"), longerWinsRule()),
+                  CacheWrite::STORED);
+        EXPECT_EQ(storedText(source, spec, KEY), "the widest sweep") << atomic;
+        EXPECT_EQ(cache->counters("selection").writesL2, 1U) << atomic;
+    }
+}
+
+TEST(TestUnifiedCache, TheWriterKeepsCodeOutOfTheRelocatedRootUnderSecureExecution)
+{
+    Harness harness;
+    harness.placement.relocatedFrom = std::filesystem::path("/shared/root");
+    harness.placement.codeAllowed = false;
+    const std::string relocated = "file:///shared/root";
+    harness.sources[relocated] = std::make_shared<MemoryCacheStore>(relocated);
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+
+    auto cache = harness.makeCache();
+    cache->put(codeSpec(), KEY, bytesOf("code object"));
+    cache->put(recordSpec(), KEY, bytesOf("record"));
+    EXPECT_EQ(storedText(harness.sources[relocated], codeSpec(), KEY), "<miss>");
+    EXPECT_EQ(storedText(harness.sources[relocated], recordSpec(), KEY), "record");
+}
+
+TEST(TestUnifiedCache, OnlyNamespacesInModeFullAreWrittenToL2)
+{
+    Harness harness;
+    const auto source = harness.addSource("file:///l2");
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+    harness.config.namespaceModes = {{"plugins/test/code", NamespaceMode::LOCAL}};
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(cache->put(recordSpec(), KEY, bytesOf("record")), CacheWrite::STORED);
+    EXPECT_EQ(storedText(source, codeSpec(), KEY), "<miss>");
+    EXPECT_EQ(storedText(source, recordSpec(), KEY), "record");
+}
+
+TEST(TestUnifiedCache, TheWriterNeverWritesALocalOnlyNamespaceToL2)
+{
+    Harness harness;
+    const auto source = harness.addSource("file:///l2");
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(localOnlySpec(), KEY, bytesOf("this node's")), CacheWrite::STORED);
+    EXPECT_EQ(cache->put(fileDigestSpec(), KEY, bytesOf("a digest")), CacheWrite::STORED);
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+
+    EXPECT_EQ(storedText(harness.l1, localOnlySpec(), KEY), "this node's");
+    EXPECT_EQ(storedText(harness.l1, fileDigestSpec(), KEY), "a digest");
+    EXPECT_EQ(storedText(source, localOnlySpec(), KEY), "<miss>");
+    EXPECT_EQ(storedText(source, fileDigestSpec(), KEY), "<miss>");
+    EXPECT_EQ(cache->counters("plugins/test/local").writesL2, 0U);
+    EXPECT_EQ(cache->counters("identity/files").writesL2, 0U);
+    EXPECT_EQ(storedText(source, codeSpec(), KEY), "code object");
+    EXPECT_EQ(cache->counters("plugins/test/code").writesL2, 1U);
+}
+
+TEST(TestUnifiedCache, AFailingWriterTargetLeavesL1AndTheCallerUnaffected)
+{
+    Harness harness;
+    const std::string url = "file:///l2";
+    harness.addSource(url);
+    harness.sourceFaults[url].failEverything = true;
+    harness.config.l2Writer = L2WriterMode::THIS_PROCESS;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(cache->merge(recordSpec(), KEY, bytesOf("record"), longerWinsRule()),
+              CacheWrite::STORED);
+    EXPECT_EQ(cache->counters("plugins/test/code").writeFailuresL2, 1U);
+    EXPECT_EQ(cache->counters("selection").writeFailuresL2, 1U);
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(textOf(reader->get(recordSpec(), KEY)), "record");
+}
+
+TEST(TestUnifiedCache, TheWriterPublishesToAFileSourceThatOtherNodesRead)
+{
+    const ScopedDirectory directory;
+    const auto url = normalizeL2Source(directory.path.u8string());
+    Harness writerNode;
+    writerNode.realSources = openSharedSource;
+    writerNode.config.l2Sources = {url};
+    writerNode.config.l2Writer = L2WriterMode::THIS_PROCESS;
+    auto writer = writerNode.makeCache();
+    EXPECT_EQ(writer->put(codeSpec(), KEY, bytesOf("code object")), CacheWrite::STORED);
+    EXPECT_EQ(writer->counters("plugins/test/code").writesL2, 1U);
+
+    Harness readerNode;
+    readerNode.realSources = openSharedSource;
+    readerNode.config.l2Sources = {url};
+    auto reader = readerNode.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL2, 1U);
+}
+
+// Maintenance calls: publish, merge, pre-warm, export, import, prune (RFC 0026 §8.6, §11.2).
+
+/// Adds an empty store at @p url that maintenance calls can name; not an L2 source.
+std::shared_ptr<ICacheStore> addStore(Harness& harness, const std::string& url)
+{
+    auto store = std::make_shared<MemoryCacheStore>(url);
+    harness.sources[url] = store;
+    return store;
+}
+
+size_t entryCount(const std::shared_ptr<ICacheStore>& store, const std::string& nameSpace)
+{
+    std::vector<Sha256Digest> digests;
+    EXPECT_EQ(store->enumerate(nameSpace, digests), StoreStatus::OK);
+    return digests.size();
+}
+
+const std::vector<std::string> BOTH_NAMESPACES{"plugins/test/code", "selection"};
+
+TEST(TestUnifiedCache, PublishCopiesL1AndPublishingTwiceChangesNothing)
+{
+    Harness harness;
+    const auto destination = addStore(harness, "test://shared");
+    seed(harness.l1, codeSpec(), KEY, "code object");
+    seed(harness.l1, recordSpec(), KEY, "record");
+    auto cache = harness.makeCache();
+
+    MaintenanceReport report;
+    ASSERT_EQ(cache->publish("", "test://shared", BOTH_NAMESPACES, false, report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 2U);
+    EXPECT_EQ(storedText(destination, codeSpec(), KEY), "code object");
+    EXPECT_EQ(storedText(destination, recordSpec(), KEY), "record");
+
+    ASSERT_EQ(cache->publish("", "test://shared", BOTH_NAMESPACES, false, report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 0U);
+    EXPECT_EQ(report.skipped, 2U);
+}
+
+TEST(TestUnifiedCache, PublishKeepsAWriteOnceEntryAndReplacesADamagedOne)
+{
+    Harness harness;
+    const auto destination = addStore(harness, "test://shared");
+    seed(destination, codeSpec(), KEY, "theirs");
+    seed(harness.l1, codeSpec(), KEY, "ours");
+    const auto damagedKey = bytesOf("damaged in the destination");
+    seed(harness.l1, codeSpec(), damagedKey, "good copy");
+    const auto code = codeSpec();
+    ASSERT_EQ(destination->put(addressOf(code, damagedKey), bytesOf("garbage"), PutMode::REPLACE),
+              StoreStatus::OK);
+
+    MaintenanceReport report;
+    auto cache = harness.makeCache();
+    ASSERT_EQ(cache->publish("", "test://shared", {"plugins/test/code"}, false, report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.conflicts, 1U);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(storedText(destination, codeSpec(), KEY), "theirs");
+    EXPECT_EQ(storedText(destination, codeSpec(), damagedKey), "good copy");
+}
+
+TEST(TestUnifiedCache, PublishMergesRecordsThroughTheRegisteredRule)
+{
+    for(const bool registered : {true, false})
+    {
+        Harness harness;
+        const auto destination = addStore(harness, "test://shared");
+        auto spec = recordSpec();
+        spec.mergeRule = longerWinsRule();
+        seed(destination, spec, KEY, "wider sweep");
+        seed(harness.l1, spec, KEY, "narrow");
+        auto cache = harness.makeCache();
+        if(registered)
+        {
+            cache->registerNamespace(spec);
+        }
+
+        MaintenanceReport report;
+        ASSERT_EQ(cache->publish("", "test://shared", {"selection"}, false, report).status,
+                  MaintenanceStatus::OK);
+        // Without a rule, last writer wins (§8.6).
+        EXPECT_EQ(storedText(destination, spec, KEY), registered ? "wider sweep" : "narrow");
+        EXPECT_EQ(report.added, registered ? 0U : 1U);
+    }
+}
+
+TEST(TestUnifiedCache, PublishSkipsDamagedAndMisfiledSourceEntries)
+{
+    Harness harness;
+    const auto destination = addStore(harness, "test://shared");
+    const auto code = codeSpec();
+    seed(harness.l1, codeSpec(), KEY, "code object");
+    std::vector<uint8_t> framed;
+    ASSERT_EQ(harness.l1->get(addressOf(code, KEY), framed), StoreStatus::OK);
+    framed[framed.size() / 2] ^= 0x40U;
+    ASSERT_EQ(harness.l1->put(addressOf(code, KEY), framed, PutMode::REPLACE), StoreStatus::OK);
+
+    // A whole entry filed under another key's address, as a digest collision would leave it.
+    const auto otherKey = bytesOf("other key");
+    seed(harness.l1, codeSpec(), otherKey, "other value");
+    std::vector<uint8_t> other;
+    ASSERT_EQ(harness.l1->get(addressOf(code, otherKey), other), StoreStatus::OK);
+    const auto misfiledKey = bytesOf("misfiled key");
+    ASSERT_EQ(harness.l1->put(addressOf(code, misfiledKey), other, PutMode::REPLACE),
+              StoreStatus::OK);
+
+    MaintenanceReport report;
+    ASSERT_EQ(harness.makeCache()
+                  ->publish("", "test://shared", {"plugins/test/code"}, false, report)
+                  .status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.failed, 2U);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(entryCount(destination, "plugins/test/code"), 1U);
+    EXPECT_EQ(storedText(destination, codeSpec(), otherKey), "other value");
+}
+
+TEST(TestUnifiedCache, PublishCanTakeOnlyTheEntriesThisProcessUsed)
+{
+    Harness harness;
+    const auto destination = addStore(harness, "test://shared");
+    const auto unused = bytesOf("another job's key");
+    seed(harness.l1, codeSpec(), KEY, "used");
+    seed(harness.l1, codeSpec(), unused, "unused");
+    auto cache = harness.makeCache();
+
+    MaintenanceReport report;
+    // Nothing used or registered yet: there is nothing to name.
+    EXPECT_EQ(cache->publish("", "test://shared", {}, true, report).status,
+              MaintenanceStatus::BAD_ARGUMENT);
+
+    ASSERT_EQ(textOf(cache->get(codeSpec(), KEY)), "used");
+    ASSERT_EQ(cache->publish("", "test://shared", {}, true, report).status, MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(storedText(destination, codeSpec(), KEY), "used");
+    EXPECT_EQ(storedText(destination, codeSpec(), unused), "<miss>");
+}
+
+TEST(TestUnifiedCache, PublishDefaultsToTheRelocatedRoot)
+{
+    Harness harness;
+    seed(harness.l1, codeSpec(), KEY, "code object");
+    MaintenanceReport report;
+    EXPECT_EQ(harness.makeCache()->publish("", "", {"plugins/test/code"}, false, report).status,
+              MaintenanceStatus::BAD_ARGUMENT)
+        << "a node-local root has no default publish target";
+
+    harness.placement.relocatedFrom = std::filesystem::path("/shared/root");
+    const auto relocated = addStore(harness, "file:///shared/root");
+    ASSERT_EQ(harness.makeCache()->publish("", "", {"plugins/test/code"}, false, report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(storedText(relocated, codeSpec(), KEY), "code object");
+}
+
+TEST(TestUnifiedCache, MaintenanceRefusesStoresThatCannotDoTheJob)
+{
+    Harness harness;
+    addStore(harness, "test://shared");
+    addStore(harness, "test://unlisted");
+    harness.sourceFaults["test://unlisted"].notEnumerable = true;
+    addStore(harness, "test://read-only");
+    harness.sourceFaults["test://read-only"].readOnly = true;
+    auto cache = harness.makeCache();
+    const std::vector<std::string> names{"plugins/test/code"};
+    MaintenanceReport report;
+
+    EXPECT_EQ(cache->publish("test://shared", "test://shared", names, false, report).status,
+              MaintenanceStatus::BAD_ARGUMENT);
+    EXPECT_EQ(cache->publish("", "memcached://x/", names, false, report).status,
+              MaintenanceStatus::BAD_ARGUMENT);
+    EXPECT_EQ(cache->publish("test://unlisted", "test://shared", names, false, report).status,
+              MaintenanceStatus::UNAVAILABLE);
+    EXPECT_EQ(cache->publish("", "test://read-only", names, false, report).status,
+              MaintenanceStatus::UNAVAILABLE);
+    EXPECT_EQ(cache->prune("test://read-only", 1, 1, report).status,
+              MaintenanceStatus::UNAVAILABLE);
+    EXPECT_EQ(cache->mergeSources({}, "test://shared", names, report).status,
+              MaintenanceStatus::BAD_ARGUMENT);
+
+    harness.config.persistenceDisabled = true;
+    EXPECT_EQ(harness.makeCache()->publish("", "test://shared", names, false, report).status,
+              MaintenanceStatus::UNAVAILABLE);
+}
+
+TEST(TestUnifiedCache, MergingStagingSourcesInEitherOrderGivesTheSameDestination)
+{
+    auto spec = recordSpec();
+    spec.mergeRule = longerWinsRule();
+    const auto otherKey = bytesOf("other graph");
+    std::vector<std::shared_ptr<ICacheStore>> results;
+    for(const bool reversed : {false, true})
+    {
+        Harness harness;
+        const auto nodeA = addStore(harness, "test://node-a");
+        const auto nodeB = addStore(harness, "test://node-b");
+        const auto shared = addStore(harness, "test://shared");
+        seed(nodeA, spec, KEY, "a wide sweep");
+        seed(nodeB, spec, KEY, "narrow");
+        seed(nodeA, codeSpec(), KEY, "code from a");
+        seed(nodeB, codeSpec(), otherKey, "code from b");
+        auto cache = harness.makeCache();
+        cache->registerNamespace(spec);
+
+        std::vector<std::string> sources{"test://node-a", "test://node-b"};
+        if(reversed)
+        {
+            std::swap(sources[0], sources[1]);
+        }
+        MaintenanceReport report;
+        ASSERT_EQ(cache->mergeSources(sources, "test://shared", BOTH_NAMESPACES, report).status,
+                  MaintenanceStatus::OK);
+        EXPECT_EQ(report.failed, 0U);
+        results.push_back(shared);
+    }
+    for(const auto& shared : results)
+    {
+        EXPECT_EQ(storedText(shared, spec, KEY), "a wide sweep");
+        EXPECT_EQ(storedText(shared, codeSpec(), KEY), "code from a");
+        EXPECT_EQ(storedText(shared, codeSpec(), otherKey), "code from b");
+    }
+}
+
+TEST(TestUnifiedCache, PrewarmFillsL1FromL2WithinItsModesAndCaps)
+{
+    Harness harness;
+    const auto source = harness.addSource("test://l2");
+    seed(source, codeSpec(), KEY, "code object");
+    seed(source, recordSpec(), KEY, "record");
+    NamespaceSpec memoryOnly;
+    memoryOnly.name = "plugins/test/memory";
+    seed(source, memoryOnly, KEY, "not for L1");
+    harness.config.namespaceModes = {{"plugins/test/memory", NamespaceMode::MEMORY}};
+    auto cache = harness.makeCache();
+
+    MaintenanceReport report;
+    ASSERT_EQ(cache->prewarm("", {"plugins/test/code", "selection", "plugins/test/memory"}, report)
+                  .status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 2U);
+    EXPECT_EQ(storedText(harness.l1, codeSpec(), KEY), "code object");
+    EXPECT_EQ(storedText(harness.l1, recordSpec(), KEY), "record");
+    EXPECT_EQ(storedText(harness.l1, memoryOnly, KEY), "<miss>");
+
+    auto reader = harness.makeCache();
+    EXPECT_EQ(textOf(reader->get(codeSpec(), KEY)), "code object");
+    EXPECT_EQ(reader->counters("plugins/test/code").hitsL1, 1U);
+}
+
+TEST(TestUnifiedCache, PrewarmKeepsCodeOutOfL1WhereItMayNotBe)
+{
+    Harness harness;
+    harness.placement.codeAllowed = false;
+    const auto source = harness.addSource("test://l2");
+    seed(source, codeSpec(), KEY, "code object");
+    seed(source, recordSpec(), KEY, "record");
+    auto cache = harness.makeCache();
+    cache->registerNamespace(codeSpec());
+    cache->registerNamespace(recordSpec());
+
+    MaintenanceReport report;
+    ASSERT_EQ(cache->prewarm("test://l2", {}, report).status, MaintenanceStatus::OK);
+    EXPECT_EQ(storedText(harness.l1, codeSpec(), KEY), "<miss>");
+    EXPECT_EQ(storedText(harness.l1, recordSpec(), KEY), "record");
+}
+
+TEST(TestUnifiedCache, PrewarmPrunesL1ToItsCaps)
+{
+    Harness harness;
+    harness.config.maxEntries = 4;
+    const auto source = harness.addSource("test://l2");
+    for(int i = 0; i < 10; ++i)
+    {
+        seed(source, codeSpec(), bytesOf("key" + std::to_string(i)), "value");
+    }
+    MaintenanceReport report;
+    ASSERT_EQ(harness.makeCache()->prewarm("", {"plugins/test/code"}, report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 10U);
+    StoreUsage usage;
+    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
+    EXPECT_LE(usage.rotatingEntries + usage.pinnedEntries, 4U);
+}
+
+TEST(TestUnifiedCache, ExportedPackagesImportWholeAndOnlyOnce)
+{
+    const ScopedDirectory directory;
+    const auto package = directory.path / "cache.hdnp";
+    Harness harness;
+    seed(harness.l1, codeSpec(), KEY, "code object");
+    seed(harness.l1, recordSpec(), KEY, "record");
+    const auto destination = addStore(harness, "test://imported");
+    auto cache = harness.makeCache();
+
+    MaintenanceReport report;
+    ASSERT_EQ(
+        cache->exportPackage("", package, BOTH_NAMESPACES, "hipdnn-version=test\n", report).status,
+        MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 2U);
+
+    ASSERT_EQ(cache->importPackage(package, "test://imported", report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 2U);
+    EXPECT_EQ(storedText(destination, codeSpec(), KEY), "code object");
+    EXPECT_EQ(storedText(destination, recordSpec(), KEY), "record");
+
+    ASSERT_EQ(cache->importPackage(package, "test://imported", report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 0U);
+    EXPECT_EQ(report.skipped, 2U);
+}
+
+// Local-only namespaces never cross between stores (§8.5): a registered one, and the core's
+// own file-digest memo, which a maintenance-only process never registers.
+
+const std::vector<std::string> WITH_LOCAL_ONLY{
+    "identity/files", "plugins/test/local", "plugins/test/code"};
+
+/// Seeds @p store with a registered local-only entry, a file digest and an ordinary entry.
+void seedWithLocalOnly(const std::shared_ptr<ICacheStore>& store)
+{
+    seed(store, localOnlySpec(), KEY, "this node's");
+    seed(store, fileDigestSpec(), KEY, "a digest");
+    seed(store, codeSpec(), KEY, "code object");
+}
+
+/// Expects @p store to hold the ordinary entry and nothing local-only.
+void expectOnlyTheOrdinaryEntry(const std::shared_ptr<ICacheStore>& store)
+{
+    EXPECT_EQ(entryCount(store, "plugins/test/local"), 0U);
+    EXPECT_EQ(entryCount(store, "identity/files"), 0U);
+    EXPECT_EQ(storedText(store, codeSpec(), KEY), "code object");
+}
+
+TEST(TestUnifiedCache, PublishAndMergeNeverCopyLocalOnlyNamespaces)
+{
+    Harness harness;
+    const auto staging = addStore(harness, "test://staging");
+    const auto published = addStore(harness, "test://published");
+    const auto merged = addStore(harness, "test://merged");
+    seedWithLocalOnly(harness.l1);
+    seedWithLocalOnly(staging);
+    auto cache = harness.makeCache();
+    cache->registerNamespace(localOnlySpec());
+
+    MaintenanceReport report;
+    ASSERT_EQ(cache->publish("", "test://published", WITH_LOCAL_ONLY, false, report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(report.failed, 0U);
+    expectOnlyTheOrdinaryEntry(published);
+
+    ASSERT_EQ(
+        cache->mergeSources({"test://staging"}, "test://merged", WITH_LOCAL_ONLY, report).status,
+        MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(report.failed, 0U);
+    expectOnlyTheOrdinaryEntry(merged);
+}
+
+TEST(TestUnifiedCache, PrewarmNeverReadsLocalOnlyNamespaces)
+{
+    Harness harness;
+    const std::string url = "test://l2";
+    seedWithLocalOnly(harness.addSource(url));
+    // Count reads under the source itself: prewarm opens the source for the call and drops
+    // it afterwards, so the per-open wrapper the harness records does not outlive the call.
+    const auto counted = std::make_shared<SharedStore>(harness.sources[url], StoreFaults{});
+    harness.sources[url] = counted;
+    auto cache = harness.makeCache();
+    cache->registerNamespace(localOnlySpec());
+
+    MaintenanceReport report;
+    ASSERT_EQ(cache->prewarm(url, WITH_LOCAL_ONLY, report).status, MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(report.failed, 0U);
+    expectOnlyTheOrdinaryEntry(harness.l1);
+    EXPECT_EQ(counted->gets.load(), 1) << "a local-only entry was read from L2";
+}
+
+/// Writes the package layout CacheMaintenance.cpp reads, holding @p entries: a package that a
+/// build exporting local-only namespaces could have written.
+void writePackage(const std::filesystem::path& path,
+                  const std::vector<std::vector<uint8_t>>& entries)
+{
+    // Magic, format version 1, and an empty header.
+    std::vector<uint8_t> bytes{'H', 'D', 'N', 'P', 1, 0, 0, 0, 0, 0};
+    const auto append = [&](uint64_t value, size_t size) {
+        for(size_t i = 0; i < size; ++i)
+        {
+            bytes.push_back(static_cast<uint8_t>(value >> (8 * i)));
+        }
+    };
+    for(const auto& framed : entries)
+    {
+        append(framed.size(), 4);
+        bytes.insert(bytes.end(), framed.begin(), framed.end());
+    }
+    append(0, 4);
+    append(entries.size(), 8);
+    hipdnn_data_sdk::utilities::Sha256 hasher;
+    hasher.update(bytes.data(), bytes.size());
+    const auto checksum = hasher.finish();
+    bytes.insert(bytes.end(), checksum.begin(), checksum.end());
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    ASSERT_TRUE(out.good());
+}
+
+TEST(TestUnifiedCache, PackagesNeverCarryLocalOnlyNamespaces)
+{
+    const ScopedDirectory directory;
+    const auto exported = directory.path / "exported.hdnp";
+    const auto foreign = directory.path / "foreign.hdnp";
+    Harness harness;
+    seedWithLocalOnly(harness.l1);
+    const auto fromExport = addStore(harness, "test://from-export");
+    const auto fromForeign = addStore(harness, "test://from-foreign");
+    auto cache = harness.makeCache();
+    cache->registerNamespace(localOnlySpec());
+
+    MaintenanceReport report;
+    ASSERT_EQ(cache->exportPackage("", exported, WITH_LOCAL_ONLY, "", report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(report.failed, 0U);
+    ASSERT_EQ(cache->importPackage(exported, "test://from-export", report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    expectOnlyTheOrdinaryEntry(fromExport);
+
+    // A package that does carry them imports only the ordinary entry.
+    std::vector<std::vector<uint8_t>> entries;
+    for(const auto& spec : {localOnlySpec(), fileDigestSpec(), codeSpec()})
+    {
+        std::vector<uint8_t> framed;
+        ASSERT_EQ(harness.l1->get(addressOf(spec, KEY), framed), StoreStatus::OK);
+        entries.push_back(std::move(framed));
+    }
+    writePackage(foreign, entries);
+    ASSERT_EQ(cache->importPackage(foreign, "test://from-foreign", report).status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.added, 1U);
+    EXPECT_EQ(report.failed, 0U);
+    expectOnlyTheOrdinaryEntry(fromForeign);
+}
+
+TEST(TestUnifiedCache, ADamagedPackageAddsNothing)
+{
+    const ScopedDirectory directory;
+    const auto package = directory.path / "cache.hdnp";
+    Harness harness;
+    for(int i = 0; i < 4; ++i)
+    {
+        seed(harness.l1, codeSpec(), bytesOf("key" + std::to_string(i)), "value");
+    }
+    auto cache = harness.makeCache();
+    MaintenanceReport report;
+    ASSERT_EQ(cache->exportPackage("", package, {"plugins/test/code"}, "", report).status,
+              MaintenanceStatus::OK);
+    std::vector<char> bytes;
+    {
+        std::ifstream in(package, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    ASSERT_GT(bytes.size(), 100U);
+
+    const auto write = [&package](const std::vector<char>& content) {
+        std::ofstream out(package, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    };
+    // A flipped byte in the last entry: the entries before it are whole, and still none is
+    // added.
+    auto flipped = bytes;
+    const auto inLastEntry = flipped.size() - 60;
+    flipped[inLastEntry] = static_cast<char>(flipped[inLastEntry] ^ 0x01);
+    const auto truncated = std::vector<char>(bytes.begin(), bytes.end() - 10);
+    for(const auto& damaged : {flipped, truncated, std::vector<char>{'n', 'o', 'p', 'e'}})
+    {
+        write(damaged);
+        const auto destination = addStore(harness, "test://imported");
+        EXPECT_EQ(cache->importPackage(package, "test://imported", report).status,
+                  MaintenanceStatus::BAD_ARGUMENT);
+        EXPECT_EQ(entryCount(destination, "plugins/test/code"), 0U);
+    }
+    EXPECT_EQ(
+        cache->importPackage(directory.path / "missing.hdnp", "test://imported", report).status,
+        MaintenanceStatus::BAD_ARGUMENT);
+}
+
+TEST(TestUnifiedCache, PruneTrimsAStoreToTheGivenLimits)
+{
+    Harness harness;
+    const auto shared = addStore(harness, "test://shared");
+    for(int i = 0; i < 10; ++i)
+    {
+        seed(shared, codeSpec(), bytesOf("key" + std::to_string(i)), "value");
+        seed(harness.l1, codeSpec(), bytesOf("key" + std::to_string(i)), "value");
+    }
+    auto cache = harness.makeCache();
+    MaintenanceReport report;
+    ASSERT_EQ(cache->prune("test://shared", 0, 4, report).status, MaintenanceStatus::OK);
+    EXPECT_EQ(report.removedEntries, 6U);
+    EXPECT_EQ(entryCount(shared, "plugins/test/code"), 4U);
+
+    ASSERT_EQ(cache->prune("", 0, 3, report).status, MaintenanceStatus::OK);
+    EXPECT_EQ(entryCount(harness.l1, "plugins/test/code"), 3U);
+}
+
+TEST(TestUnifiedCache, PublishPreservesNewerBuildUnsupportedFlagsAtDestination)
+{
+    Harness harness;
+    const auto destination = addStore(harness, "test://shared");
+    const auto spec = codeSpec();
+    seed(destination, spec, KEY, "newer compressed entry");
+
+    const auto address = addressOf(spec, KEY);
+    std::vector<uint8_t> newerFramed;
+    ASSERT_EQ(destination->get(address, newerFramed), StoreStatus::OK);
+    constexpr size_t FLAGS_OFFSET = 6;
+    newerFramed[FLAGS_OFFSET] = static_cast<uint8_t>(newerFramed[FLAGS_OFFSET] | (1U << 3U));
+    constexpr size_t CHECKSUM_BYTES = std::tuple_size_v<Sha256Digest>;
+    const auto checksum = hipdnn_data_sdk::utilities::sha256(newerFramed.data(),
+                                                             newerFramed.size() - CHECKSUM_BYTES);
+    std::copy(checksum.begin(), checksum.end(), newerFramed.end() - CHECKSUM_BYTES);
+    ASSERT_EQ(destination->put(address, newerFramed, PutMode::REPLACE), StoreStatus::OK);
+
+    seed(harness.l1, codeSpec(), KEY, "older uncompressed entry");
+    MaintenanceReport report;
+    ASSERT_EQ(harness.makeCache()
+                  ->publish("", "test://shared", {"plugins/test/code"}, false, report)
+                  .status,
+              MaintenanceStatus::OK);
+    EXPECT_EQ(report.skipped, 1U);
+    EXPECT_EQ(report.added, 0U);
+    EXPECT_EQ(report.conflicts, 0U);
+    std::vector<uint8_t> after;
+    ASSERT_EQ(destination->get(address, after), StoreStatus::OK);
+    EXPECT_EQ(after, newerFramed);
+}
+
+TEST(TestUnifiedCache, LocalOnlyNamespacesStayInMemoryUnderStoreUrl)
+{
+    Harness harness;
+    harness.config.storeUrl = "test://networked-l1";
+    harness.placement.l1Root.reset();
+    harness.placement.storeUrl = harness.config.storeUrl;
+    harness.placement.l1Kind = FilesystemKind::SHARED;
+
+    NamespaceSpec localSpec;
+    localSpec.name = "identity/files";
+    localSpec.localOnly = true;
+    auto cache = harness.makeCache();
+    EXPECT_EQ(cache->put(localSpec, KEY, bytesOf("digest")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(entryCount(harness.l1, "identity/files"), 0U);
+    EXPECT_EQ(textOf(cache->get(localSpec, KEY)), "digest");
+}
+
+#if defined(__linux__)
+TEST(TestUnifiedCache, PublishMakesANewFileDestinationReadableByItsGroup)
+{
+    const ScopedDirectory directory;
+    const auto team = directory.path / "team cache";
+    Harness harness;
+    harness.realSources = openSharedSource;
+    seed(harness.l1, codeSpec(), KEY, "code object");
+
+    const auto oldMask = ::umask(077);
+    MaintenanceReport report;
+    const auto result
+        = harness.makeCache()->publish("", team.u8string(), {"plugins/test/code"}, false, report);
+    ::umask(oldMask);
+    ASSERT_EQ(result.status, MaintenanceStatus::OK) << result.message;
+    ASSERT_EQ(report.added, 1U);
+
+    using std::filesystem::perms;
+    const auto groupRead = perms::group_read;
+    for(const auto& entry : std::filesystem::recursive_directory_iterator(team))
+    {
+        const auto permissions = entry.status().permissions();
+        EXPECT_NE(permissions & groupRead, perms::none) << entry.path();
+        if(entry.is_directory())
+        {
+            EXPECT_NE(permissions & perms::group_exec, perms::none) << entry.path();
+        }
+    }
+    EXPECT_NE(std::filesystem::status(team).permissions() & groupRead, perms::none);
+}
+#endif
 
 } // namespace
 } // namespace hipdnn_backend::cache

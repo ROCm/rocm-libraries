@@ -22,6 +22,8 @@ namespace
 
 constexpr mode_t DIRECTORY_MODE = 0700;
 constexpr mode_t FILE_MODE = 0600;
+constexpr mode_t GROUP_DIRECTORY_MODE = 0750;
+constexpr mode_t GROUP_FILE_MODE = 0640;
 
 FileError classifyErrno(int error) noexcept
 {
@@ -68,10 +70,17 @@ void FileHandle::close() noexcept
     }
 }
 
-FileError makeDirectory(const std::filesystem::path& directory) noexcept
+FileError makeDirectory(const std::filesystem::path& directory, Access access) noexcept
 {
-    if(::mkdir(directory.c_str(), DIRECTORY_MODE) == 0)
+    const bool group = access == Access::GROUP_READ;
+    if(::mkdir(directory.c_str(), group ? GROUP_DIRECTORY_MODE : DIRECTORY_MODE) == 0)
     {
+        // The umask may have removed the group bits. Best effort: the directory is usable
+        // either way.
+        if(group)
+        {
+            ::chmod(directory.c_str(), GROUP_DIRECTORY_MODE);
+        }
         return FileError::OK;
     }
     const auto error = errno;
@@ -82,16 +91,25 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept
     return classifyErrno(error);
 }
 
-FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept
+FileError
+    createExclusive(const std::filesystem::path& file, FileHandle& out, Access access) noexcept
 {
+    const bool group = access == Access::GROUP_READ;
     int fd = -1;
     do
     {
-        fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOCTTY, FILE_MODE);
+        fd = ::open(file.c_str(),
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOCTTY,
+                    group ? GROUP_FILE_MODE : FILE_MODE);
     } while(fd < 0 && errno == EINTR);
     if(fd < 0)
     {
         return lastError();
+    }
+    if(group)
+    {
+        // As for directories: past the umask, best effort.
+        ::fchmod(fd, GROUP_FILE_MODE);
     }
     out = FileHandle(fd);
     return FileError::OK;

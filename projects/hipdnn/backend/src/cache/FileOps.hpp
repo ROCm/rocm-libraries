@@ -111,12 +111,26 @@ private:
     NativeFileHandle _handle = invalidNativeFileHandle();
 };
 
-/// Creates one directory, mode 0700 on POSIX. Its parent must exist. An existing directory is
-/// OK; a missing parent is NOT_FOUND.
-FileError makeDirectory(const std::filesystem::path& directory) noexcept;
+/// Who may read the directories and files a store creates.
+enum class Access
+{
+    /// The owner only: 0700 directories and 0600 files on POSIX.
+    OWNER,
+    /// The owner and the directory's group may read: 0750 and 0640 on POSIX, whatever the
+    /// umask, so a published team or site cache can be read by its users (RFC 0026 §8.6). On
+    /// Windows the parent's ACL is inherited either way.
+    GROUP_READ,
+};
+
+/// Creates one directory, mode 0700 (or 0750 for GROUP_READ) on POSIX. Its parent must exist. An
+/// existing directory is OK and keeps its mode; a missing parent is NOT_FOUND.
+FileError makeDirectory(const std::filesystem::path& directory,
+                        Access access = Access::OWNER) noexcept;
 
 /// Creates @p file for writing, failing with EXISTS if the name exists (O_EXCL; CREATE_NEW).
-FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept;
+FileError createExclusive(const std::filesystem::path& file,
+                          FileHandle& out,
+                          Access access = Access::OWNER) noexcept;
 
 /// Writes every byte of @p bytes.
 FileError writeAll(const FileHandle& file,

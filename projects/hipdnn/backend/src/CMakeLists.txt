@@ -20,7 +20,9 @@ set(HIP_DNN_BACKEND_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_library(
     hipdnn_backend_private STATIC
+    cache/BackoffCacheStore.cpp
     cache/CacheConfig.cpp
+    cache/CacheMaintenance.cpp
     cache/CachePlacement.cpp
     $<$<BOOL:${WIN32}>:cache/CachePlacement.windows.cpp>
     $<$<BOOL:${UNIX}>:cache/CachePlacement.linux.cpp>

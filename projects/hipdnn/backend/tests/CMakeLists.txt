@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 
 add_executable(
     hipdnn_backend_tests
+    cache/TestBackoffCacheStore.cpp
     cache/TestCacheConfig.cpp
     cache/TestCachePlacement.cpp
     cache/TestCodeIdentity.cpp

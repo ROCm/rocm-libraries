@@ -105,7 +105,9 @@ struct Harness
             [this] { return config; },
             [this](const CacheConfig&) { return placement; },
             [this](const Placement&) { return std::make_unique<SharedStore>(l1); },
-            [](const std::filesystem::path&, bool, bool) { return DirectoryState::DIRECTORY; });
+            [](const std::filesystem::path&, bool, bool) { return DirectoryState::DIRECTORY; },
+            // No L2 sources: these tests are about the plugin table over L0 and L1.
+            [](const auto&...) { return std::unique_ptr<ICacheStore>(); });
     }
 
     /// Entries L1 holds in @p nameSpace.

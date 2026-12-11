@@ -3,7 +3,11 @@
 
 #include "cache/UnifiedCache.hpp"
 
+#include "cache/BackoffCacheStore.hpp"
+#include "cache/CodeIdentity.hpp"
 #include "cache/FileCacheStore.hpp"
+#include "cache/StoreMerge.hpp"
+#include "cache/UnifiedCacheState.hpp"
 #include "logging/Logging.hpp"
 
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
@@ -28,43 +32,6 @@ using hipdnn_data_sdk::utilities::cache::frameCacheEntry;
 using hipdnn_data_sdk::utilities::cache::FrameCheck;
 using hipdnn_data_sdk::utilities::cache::isCorruptFrameCheck;
 using hipdnn_data_sdk::utilities::cache::readFramedCacheEntry;
-
-/// The L1 store for one configured root, and what the core tracks about it.
-struct UnifiedCache::StoreState
-{
-    std::string identity;
-    /// The configuration this state was built from, to re-resolve placement once (§9.2).
-    CacheConfig config;
-    Placement placement;
-    std::unique_ptr<ICacheStore> store;
-    uint64_t maxBytes = 0;
-    uint64_t maxEntries = 0;
-
-    std::mutex mutex;
-    /// The root has been created for writing.
-    bool prepared = false;
-    /// Preparing the root failed; L1 is not used for this root in this process.
-    bool unusable = false;
-    /// Code may be read from and written to this root; false under secure execution (§9.3).
-    bool codeAllowed = true;
-    /// The root came from HIPDNN_CACHE_DIR and was not relocated, so it may be a symlink.
-    bool allowSymlink = false;
-    /// Usage estimate: read from the store, then advanced by each write and reduced by each
-    /// prune, and read again every so many writes or so much time, since other processes write
-    /// the same root (§8.7).
-    bool usageKnown = false;
-    uint64_t bytes = 0;
-    uint64_t entries = 0;
-    /// Writes and bytes since usage was last read from the store, and when it was read.
-    uint64_t writesSinceScan = 0;
-    uint64_t bytesSinceScan = 0;
-    std::chrono::steady_clock::time_point lastScan;
-    /// Writes left before pruning is attempted again after a prune that failed or timed out.
-    uint64_t pruneBackoff = 0;
-    /// When free space is next checked, and whether it was below the floor (§8.7).
-    std::chrono::steady_clock::time_point nextSpaceCheck;
-    bool belowFreeSpaceFloor = false;
-};
 
 /// One in-process production of a value, which concurrent callers wait for (§8.5).
 struct UnifiedCache::InFlight
@@ -98,13 +65,6 @@ uint64_t percentOf(uint64_t value, uint64_t percent)
     return value / 100 * percent + value % 100 * percent / 100;
 }
 
-/// The bytes pinned entries may keep under a byte cap of @p maxBytes (§8.7).
-uint64_t pinnedByteReserve(uint64_t maxBytes)
-{
-    return std::min(percentOf(maxBytes, CacheLimitDefaults::PINNED_PERCENT),
-                    CacheLimitDefaults::PINNED_MAX_BYTES_CEILING);
-}
-
 /// UTF-8 text of a path. `path::string()` converts through the ANSI code page on Windows and
 /// throws for characters it cannot map.
 std::string pathText(const std::filesystem::path& path)
@@ -135,6 +95,23 @@ uint16_t flagsFor(const NamespaceSpec& spec)
 std::shared_ptr<const std::vector<uint8_t>> copyBytes(ConstBytes bytes)
 {
     return std::make_shared<const std::vector<uint8_t>>(bytes.data, bytes.data + bytes.size);
+}
+
+/// Whether a record that verified may be used (§7.4). A throwing validator rejects the record.
+bool recordValid(const NamespaceSpec& spec, ConstBytes value)
+{
+    if(!spec.isValid)
+    {
+        return true;
+    }
+    try
+    {
+        return spec.isValid(value);
+    }
+    catch(...)
+    {
+        return false;
+    }
 }
 
 CacheAddress addressFor(const NamespaceSpec& spec, ConstBytes key)
@@ -220,18 +197,44 @@ const char* frameCheckName(FrameCheck check)
 
 Placement defaultPlacement(const CacheConfig& config)
 {
-    if(config.persistenceDisabled || config.root.empty())
+    if(config.persistenceDisabled)
     {
         Placement none;
-        none.summary = config.persistenceDisabled ? "persistence disabled by HIPDNN_DISABLE_CACHE"
-                                                  : "no cache root could be resolved";
+        none.summary = "persistence disabled by HIPDNN_DISABLE_CACHE";
+        return none;
+    }
+    if(!config.storeUrl.empty())
+    {
+        // A networked store has no directory to place, relocate or create.
+        Placement networked;
+        networked.storeUrl = config.storeUrl;
+        networked.l1Kind = FilesystemKind::SHARED;
+        networked.summary = "L1 is the networked store " + redactStoreUrl(config.storeUrl);
+        return networked;
+    }
+    if(config.root.empty())
+    {
+        Placement none;
+        none.summary = "no cache root could be resolved";
         return none;
     }
     return resolvePlacement(placementInputsFromEnvironment(config.root, config.explicitRoot));
 }
 
+std::unique_ptr<ICacheStore> networkedStore(const std::string& url)
+{
+    HIPDNN_BACKEND_LOG_WARN(
+        "unified cache: no store for {} in this build; caching in process memory only",
+        redactStoreUrl(url));
+    return nullptr;
+}
+
 std::unique_ptr<ICacheStore> defaultStore(const Placement& placement)
 {
+    if(!placement.storeUrl.empty())
+    {
+        return networkedStore(placement.storeUrl);
+    }
     FileStoreOptions options;
     options.root = *placement.l1Root;
     options.nodeLocal = placement.l1Kind != FilesystemKind::SHARED;
@@ -248,12 +251,141 @@ DirectoryState
 
 } // namespace
 
+namespace detail
+{
+
+MergeOutcome mergeIntoStore(ICacheStore& store,
+                            const CacheAddress& address,
+                            const NamespaceSpec& spec,
+                            ConstBytes key,
+                            ConstBytes value,
+                            const RecordMergeRule& rule,
+                            uint64_t limit)
+{
+    const auto flags = flagsFor(spec);
+    MergeOutcome outcome;
+    const MergeResolver resolver = [&](const std::optional<std::vector<uint8_t>>& existingFrame)
+        -> std::optional<std::vector<uint8_t>> {
+        std::optional<ConstBytes> existingValue;
+        if(existingFrame)
+        {
+            const auto existingEntry
+                = readFramedCacheEntry(*existingFrame, spec.name, spec.schemaVersion, key);
+            if(existingEntry.check == FrameCheck::OK)
+            {
+                existingValue = existingEntry.value;
+            }
+            else if(!isCorruptFrameCheck(existingEntry.check))
+            {
+                outcome.keptUnreadableExisting = true;
+                outcome.replaced = false;
+                return std::nullopt;
+            }
+        }
+        auto merged = rule(existingValue, value);
+        if(!merged || merged->size() > limit)
+        {
+            // Keep the existing record; an oversized result is not stored anywhere (§8.7).
+            outcome.oversized = merged.has_value();
+            outcome.finalValue = existingValue ? copyBytes(*existingValue) : nullptr;
+            outcome.replaced = false;
+            return std::nullopt;
+        }
+        auto framed = frameCacheEntry(spec.name, spec.schemaVersion, flags, key, *merged);
+        if(!framed)
+        {
+            outcome.framingFailed = true;
+            return std::nullopt;
+        }
+        outcome.finalValue = share(std::move(merged));
+        outcome.replaced = true;
+        outcome.framedBytes = framed->size();
+        return framed;
+    };
+
+    outcome.status = store.merge(address, resolver);
+    if(outcome.status == StoreStatus::UNSUPPORTED)
+    {
+        std::vector<uint8_t> existing;
+        const auto read = store.get(address, existing);
+        if(read == StoreStatus::OK || read == StoreStatus::MISS)
+        {
+            std::optional<std::vector<uint8_t>> existingFrame;
+            if(read == StoreStatus::OK)
+            {
+                existingFrame = std::move(existing);
+            }
+            auto toStore = resolver(existingFrame);
+            outcome.status
+                = toStore ? store.put(address, *toStore, PutMode::REPLACE) : StoreStatus::OK;
+        }
+        else
+        {
+            outcome.status = read;
+            outcome.replaced = false;
+        }
+    }
+    return outcome;
+}
+
+} // namespace detail
+
+using detail::mergeIntoStore;
+
+std::unique_ptr<ICacheStore> openSharedSource(const std::string& url, bool writable)
+{
+    try
+    {
+        if(const auto root = fileSourcePath(url))
+        {
+            // Read-only for lookups, so no write hazard of shared storage applies to them (§9);
+            // nothing is created until a read finds a file (C3). The runtime writer's target is
+            // shared, so it never takes a node-local lock (C5).
+            FileStoreOptions options;
+            options.root = *root;
+            options.nodeLocal = false;
+            options.readOnly = !writable;
+            // What the runtime writer writes is for other users of the source too (§8.6).
+            options.groupReadable = writable;
+            return std::make_unique<FileCacheStore>(std::move(options));
+        }
+        return nullptr;
+    }
+    catch(...)
+    {
+        return nullptr;
+    }
+}
+
+const std::vector<NamespaceSpec>& coreNamespaces()
+{
+    static const std::vector<NamespaceSpec> specs{fileDigestSpec()};
+    return specs;
+}
+
+const char* toString(L2Origin origin)
+{
+    switch(origin)
+    {
+    case L2Origin::ENVIRONMENT:
+        return "HIPDNN_CACHE_L2";
+    case L2Origin::RELOCATED_ROOT:
+        return "relocated cache root";
+    case L2Origin::SITE:
+        return "site";
+    case L2Origin::SHIPPED:
+        return "shipped";
+    default:
+        return "unknown";
+    }
+}
+
 UnifiedCache& UnifiedCache::instance()
 {
     // Intentionally leaked: a static destructor would run at exit before plugins and other
     // static destructors that may still use the cache are torn down.
-    static auto* s_cache
-        = new UnifiedCache(resolveCacheConfig, defaultPlacement, defaultStore, defaultPrepareRoot);
+    static auto* s_cache = new UnifiedCache(
+        resolveCacheConfig, defaultPlacement, defaultStore, defaultPrepareRoot, openSharedSource);
     return *s_cache;
 }
 
@@ -261,11 +393,13 @@ UnifiedCache::UnifiedCache(ConfigSource configSource,
                            PlacementResolver placementResolver,
                            StoreFactory storeFactory,
                            RootPreparer rootPreparer,
+                           SourceFactory sourceFactory,
                            CacheTuning tuning)
     : _configSource(std::move(configSource))
     , _placementResolver(std::move(placementResolver))
     , _storeFactory(std::move(storeFactory))
     , _rootPreparer(std::move(rootPreparer))
+    , _sourceFactory(std::move(sourceFactory))
     , _tuning(std::move(tuning))
 {
 }
@@ -280,7 +414,7 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
     state->placement = _placementResolver(config);
     state->codeAllowed = state->placement.codeAllowed;
     state->allowSymlink = config.explicitRoot && !state->placement.relocated;
-    if(state->placement.l1Root)
+    if(state->placement.l1Root || !state->placement.storeUrl.empty())
     {
         state->store = _storeFactory(state->placement);
     }
@@ -301,7 +435,11 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
 std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConfig& config)
 {
     std::string identity;
-    if(!config.persistenceDisabled && !config.root.empty())
+    if(!config.persistenceDisabled && !config.storeUrl.empty())
+    {
+        identity = "url|" + config.storeUrl;
+    }
+    else if(!config.persistenceDisabled && !config.root.empty())
     {
         identity = pathText(config.root) + (config.explicitRoot ? "|explicit" : "|default");
     }
@@ -333,7 +471,15 @@ UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstByte
 {
     Context context;
     context.config = _configSource();
+    // A local-only namespace never reaches L2, and stays in memory when L1 itself is a shared
+    // networked store (HIPDNN_CACHE_STORE_URL, §8.5).
     context.mode = context.config.modeFor(spec.name);
+    if(spec.localOnly)
+    {
+        context.mode = std::min(context.mode,
+                                context.config.storeUrl.empty() ? NamespaceMode::LOCAL
+                                                                : NamespaceMode::MEMORY);
+    }
     if(context.config.persistenceDisabled || spec.memoryOnly)
     {
         context.mode = std::min(context.mode, NamespaceMode::MEMORY);
@@ -411,6 +557,13 @@ bool UnifiedCache::prepareForWrite(const std::shared_ptr<StoreState>& statePtr)
         {
             return state.prepared;
         }
+    }
+    if(!state.placement.l1Root)
+    {
+        // A networked store has no directory to create.
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        state.prepared = true;
+        return true;
     }
 
     // The root is created on the first write only (C3).
@@ -639,8 +792,445 @@ std::optional<CachedValue> UnifiedCache::l1Get(const Context& context, const Nam
         }
         return std::nullopt;
     }
+
+    if(!recordValid(spec, entry.value))
+    {
+        // An invalid record is a miss at this tier; the next tier may hold a valid one (§7.4).
+        return std::nullopt;
+    }
+
     state.store->touch(address);
+    markUsed(spec.name, address.digest);
     return CachedValue{copyBytes(entry.value), entry.flags};
+}
+
+namespace
+{
+
+/// Why @p store cannot be an L2 source, or with @p writer the runtime writer's target; empty if
+/// it can.
+std::string sourceRefusal(const ICacheStore* store, bool writer)
+{
+    if(store == nullptr)
+    {
+        return "no store for this URL in this build";
+    }
+    const auto capabilities = store->capabilities();
+    if(!capabilities.sharedReadSafe)
+    {
+        // Every L2 store must be safe to read while other nodes write it (§9.2).
+        return "its store is not safe to read while other nodes write it";
+    }
+    if(!capabilities.persistent)
+    {
+        return "its store does not keep entries beyond the process";
+    }
+    if(writer && !capabilities.writable)
+    {
+        return "its store is read-only";
+    }
+    return {};
+}
+
+} // namespace
+
+std::shared_ptr<UnifiedCache::SharedSource> UnifiedCache::sharedSource(const std::string& url,
+                                                                       bool writer)
+{
+    const std::lock_guard<std::mutex> lock(_mutex);
+    auto& source = (writer ? _writers : _sources)[url];
+    if(!source)
+    {
+        source = std::make_shared<SharedSource>();
+        source->url = url;
+    }
+    return source;
+}
+
+std::vector<UnifiedCache::SourceSlot> UnifiedCache::sourcesFor(const CacheConfig& config,
+                                                               const StoreState& state)
+{
+    std::vector<SourceSlot> slots;
+    if(config.persistenceDisabled)
+    {
+        return slots;
+    }
+    const auto add = [&](const std::string& url, L2Origin origin, bool codeAllowed) {
+        if(url.empty())
+        {
+            return;
+        }
+        for(const auto& slot : slots)
+        {
+            if(slot.source->url == url)
+            {
+                return;
+            }
+        }
+        slots.push_back(SourceSlot{sharedSource(url, false), origin, codeAllowed});
+    };
+
+    // Lookup order (§11.2). HIPDNN_CACHE_L2 is empty under secure execution, and the relocated
+    // root is derived from HOME there, so code namespaces skip it (§9.3).
+    for(const auto& url : config.l2Sources)
+    {
+        add(url, L2Origin::ENVIRONMENT, true);
+    }
+    if(state.placement.relocatedFrom)
+    {
+        add("file://" + pathText(*state.placement.relocatedFrom),
+            L2Origin::RELOCATED_ROOT,
+            state.placement.codeAllowed);
+    }
+    if(config.l2Defaults)
+    {
+        for(const auto& url : config.l2SiteSources)
+        {
+            add(url, L2Origin::SITE, true);
+        }
+        const auto& shipped = (!config.l2ShippedSources.empty() || !config.resolveDefaultShipped)
+                                  ? config.l2ShippedSources
+                                  : defaultShippedL2Sources();
+        for(const auto& url : shipped)
+        {
+            add(url, L2Origin::SHIPPED, true);
+        }
+    }
+    return slots;
+}
+
+ICacheStore* UnifiedCache::openSource(SharedSource& source)
+{
+    std::string refusal;
+    ICacheStore* opened = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(source.mutex);
+        if(source.tried)
+        {
+            return source.store.get();
+        }
+        source.tried = true;
+        std::unique_ptr<ICacheStore> store;
+        try
+        {
+            store = _sourceFactory ? _sourceFactory(source.url, false) : nullptr;
+        }
+        catch(...)
+        {
+            store.reset();
+        }
+        refusal = sourceRefusal(store.get(), false);
+        if(refusal.empty())
+        {
+            source.store = std::move(store);
+            opened = source.store.get();
+        }
+        source.refusal = refusal;
+    }
+    if(opened == nullptr)
+    {
+        logOnce("l2-refused|" + source.url,
+                "unified cache: not using L2 source " + redactStoreUrl(source.url) + ": " + refusal,
+                true);
+    }
+    return opened;
+}
+
+ICacheStore* UnifiedCache::openWriter(SharedSource& source, bool allowSymlink, bool prepare)
+{
+    std::string problem;
+    ICacheStore* writable = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(source.mutex);
+        if(!source.tried)
+        {
+            source.tried = true;
+            std::unique_ptr<ICacheStore> store;
+            try
+            {
+                store = _sourceFactory ? _sourceFactory(source.url, true) : nullptr;
+            }
+            catch(...)
+            {
+                store.reset();
+            }
+            source.refusal = sourceRefusal(store.get(), true);
+            if(source.refusal.empty())
+            {
+                source.store = std::move(store);
+            }
+            problem = source.refusal;
+        }
+        // A store that met EROFS or EACCES since reports itself read-only (C6).
+        if(source.store != nullptr && !source.unusable && source.store->capabilities().writable)
+        {
+            const auto root = fileSourcePath(source.url);
+            if(root && !source.prepared && prepare)
+            {
+                // The root is created on the first write only (C3), as for L1. The writer's
+                // target is configured, never the relocated per-user root.
+                const auto directory = _rootPreparer(*root, allowSymlink, false);
+                source.prepared = directory == DirectoryState::DIRECTORY;
+                source.unusable = !source.prepared;
+                if(source.unusable)
+                {
+                    problem = std::string("cannot use its root (") + toString(directory) + ")";
+                }
+            }
+            if(!source.unusable)
+            {
+                writable = source.store.get();
+            }
+        }
+    }
+    if(!problem.empty())
+    {
+        logOnce("l2-writer-refused|" + source.url,
+                "unified cache: the runtime writer cannot write " + redactStoreUrl(source.url)
+                    + ": " + problem,
+                true);
+    }
+    return writable;
+}
+
+UnifiedCache::WriterTarget
+    UnifiedCache::writerTarget(const CacheConfig& config, const StoreState& state, bool prepare)
+{
+    WriterTarget target;
+    if(!config.l2WriterUnrecognized.empty())
+    {
+        logOnce("l2-writer-mode|" + config.l2WriterUnrecognized,
+                "unified cache: HIPDNN_CACHE_L2_WRITER=" + config.l2WriterUnrecognized
+                    + " is not off, this-process or all; this process does not write L2",
+                true);
+    }
+    if(config.l2Writer == L2WriterMode::OFF || config.persistenceDisabled)
+    {
+        return target;
+    }
+
+    // The first writable source in HIPDNN_CACHE_L2, else the relocated root; never a site or
+    // shipped source (§8.6, §11.2). Sources the user named may be symlinks.
+    for(const auto& url : config.l2Sources)
+    {
+        if(auto* store = openWriter(*sharedSource(url, true), true, prepare))
+        {
+            target.store = store;
+            target.url = url;
+            break;
+        }
+    }
+    if(target.store == nullptr && state.placement.relocatedFrom)
+    {
+        const auto url = "file://" + pathText(*state.placement.relocatedFrom);
+        if(auto* store = openWriter(*sharedSource(url, true), config.explicitRoot, prepare))
+        {
+            target.store = store;
+            target.url = url;
+            // Derived from HOME under secure execution (§9.3).
+            target.codeAllowed = state.placement.codeAllowed;
+        }
+    }
+    if(target.store == nullptr)
+    {
+        target.refusal
+            = "no writable source in HIPDNN_CACHE_L2 and no relocated cache root to write to";
+    }
+    else if(config.l2Writer == L2WriterMode::ALL
+            && !(target.store->capabilities().sharedWriteSafe
+                 && target.store->capabilities().atomicMerge))
+    {
+        target.refusal = "HIPDNN_CACHE_L2_WRITER=all needs a target that is shared_write_safe and "
+                         "atomic_merge, and "
+                         + redactStoreUrl(target.url) + " is not";
+        target.store = nullptr;
+    }
+    if(!target.refusal.empty())
+    {
+        logOnce("l2-writer|" + target.refusal,
+                "unified cache: runtime writer refused: " + target.refusal,
+                true);
+    }
+    return target;
+}
+
+void UnifiedCache::l2Write(const Context& context,
+                           const NamespaceSpec& spec,
+                           ConstBytes value,
+                           uint16_t flags,
+                           const RecordMergeRule* rule)
+{
+    if(context.mode != NamespaceMode::FULL)
+    {
+        return;
+    }
+    const auto target = writerTarget(context.config, *context.store, true);
+    if(target.store == nullptr || (spec.code && !target.codeAllowed))
+    {
+        return;
+    }
+
+    const auto key = effectiveKey(context.saltedKey, context.key);
+    const auto address = addressFor(spec, key);
+    auto status = StoreStatus::FAILED;
+    bool stored = false;
+    try
+    {
+        if(spec.replaceable && rule != nullptr && *rule)
+        {
+            const auto outcome
+                = mergeIntoStore(*target.store, address, spec, key, value, *rule, entryLimit(spec));
+            status = outcome.status;
+            stored = outcome.replaced;
+        }
+        else
+        {
+            const auto framed = frameCacheEntry(spec.name, spec.schemaVersion, flags, key, value);
+            if(!framed)
+            {
+                return;
+            }
+            const auto mode = spec.replaceable ? PutMode::REPLACE : PutMode::IF_ABSENT;
+            status = target.store->put(address, *framed, mode);
+            if(status == StoreStatus::UNSUPPORTED && mode == PutMode::IF_ABSENT)
+            {
+                // Without hard links a write-once entry is replaced: its bytes are equivalent.
+                status = target.store->put(address, *framed, PutMode::REPLACE);
+            }
+            stored = status == StoreStatus::OK;
+            if(status == StoreStatus::EXISTS)
+            {
+                status = StoreStatus::OK;
+            }
+        }
+    }
+    catch(...)
+    {
+        // A throwing merge rule is a failed write (§12).
+        status = StoreStatus::FAILED;
+        stored = false;
+    }
+
+    if(status != StoreStatus::OK)
+    {
+        count(spec.name, &CacheCounters::writeFailuresL2);
+        logOnce("l2-write|" + target.url + "|" + statusName(status),
+                "unified cache: the runtime writer's write to " + redactStoreUrl(target.url) + " "
+                    + statusName(status) + "; L1 and process memory are unaffected",
+                true);
+        return;
+    }
+    if(stored)
+    {
+        count(spec.name, &CacheCounters::writesL2);
+        trace(context.config, "write L2", spec, context);
+    }
+}
+
+std::optional<CachedValue> UnifiedCache::l2Get(const Context& context, const NamespaceSpec& spec)
+{
+    const auto key = effectiveKey(context.saltedKey, context.key);
+    const auto address = addressFor(spec, key);
+    for(const auto& slot : sourcesFor(context.config, *context.store))
+    {
+        if(spec.code && !slot.codeAllowed)
+        {
+            continue;
+        }
+        auto* store = openSource(*slot.source);
+        if(store == nullptr)
+        {
+            continue;
+        }
+        const auto& url = slot.source->url;
+
+        std::vector<uint8_t> framed;
+        const auto status = store->get(address, framed);
+        if(status == StoreStatus::MISS)
+        {
+            continue;
+        }
+        if(status != StoreStatus::OK)
+        {
+            logOnce("l2-read|" + url + "|" + statusName(status),
+                    "unified cache: reading L2 source " + redactStoreUrl(url) + " "
+                        + statusName(status) + "; trying the next source",
+                    true);
+            continue;
+        }
+
+        const auto entry = readFramedCacheEntry(framed, spec.name, spec.schemaVersion, key);
+        if(entry.check != FrameCheck::OK)
+        {
+            if(isCorruptFrameCheck(entry.check))
+            {
+                // L2 is read-only here, so the entry stays; whoever publishes the source replaces it.
+                count(spec.name, &CacheCounters::badEntries);
+                logOnce("l2-bad-entry|" + url + "|" + frameCheckName(entry.check),
+                        "unified cache: an entry in L2 source " + redactStoreUrl(url) + " in "
+                            + spec.name + " was refused (" + frameCheckName(entry.check) + ")",
+                        true);
+            }
+            continue;
+        }
+        if(entry.value.size > entryLimit(spec))
+        {
+            count(spec.name, &CacheCounters::oversize);
+            logOnce("l2-oversize|" + url + "|" + spec.name,
+                    "unified cache: an entry in L2 source " + redactStoreUrl(url) + " in "
+                        + spec.name + " is larger than the namespace's limit; skipped",
+                    true);
+            continue;
+        }
+        if(!recordValid(spec, entry.value))
+        {
+            continue;
+        }
+        markUsed(spec.name, address.digest);
+        return CachedValue{copyBytes(entry.value), entry.flags};
+    }
+    return std::nullopt;
+}
+
+CachedValue UnifiedCache::promote(const Context& context,
+                                  const NamespaceSpec& spec,
+                                  const CachedValue& value,
+                                  bool toL1)
+{
+    bool inL1 = false;
+    if(toL1 && value.bytes)
+    {
+        if(spec.replaceable && spec.mergeRule)
+        {
+            // Through the merge rule, so a better record that another process wrote to L1 in
+            // the meantime is kept, and served instead (§8.5).
+            try
+            {
+                const std::lock_guard<std::mutex> mergeLock(mergeLockFor(context.l0Key));
+                mergeLocked(context, spec, ConstBytes(*value.bytes), spec.mergeRule);
+                if(auto stored = l0Get(context.l0Key))
+                {
+                    return *stored;
+                }
+            }
+            catch(...)
+            {
+                // The copy failed; the hit is still served from process memory.
+                l0Put(context.l0Key, value);
+                return value;
+            }
+        }
+        else
+        {
+            // Keep whatever another process put in L1 in the meantime.
+            const auto written
+                = l1Put(context, spec, ConstBytes(*value.bytes), value.flags, PutMode::IF_ABSENT);
+            // L1 holds the entry now, so L0 hits keep it recent there (§8.7).
+            inL1 = written == CacheWrite::STORED || written == CacheWrite::KEPT_EXISTING;
+        }
+    }
+    l0Put(context.l0Key, value, inL1);
+    return value;
 }
 
 std::optional<CachedValue>
@@ -663,7 +1253,8 @@ std::optional<CachedValue>
         }
         return value;
     }
-    if(l1Usable(context, spec))
+    const bool l1 = l1Usable(context, spec);
+    if(l1)
     {
         if(auto value = l1Get(context, spec))
         {
@@ -675,6 +1266,19 @@ std::optional<CachedValue>
                 trace(context.config, "hit L1", spec, context);
             }
             return value;
+        }
+    }
+    if(context.mode == NamespaceMode::FULL)
+    {
+        if(auto value = l2Get(context, spec))
+        {
+            auto cached = promote(context, spec, *value, l1);
+            if(countIt)
+            {
+                count(spec.name, &CacheCounters::hitsL2);
+                trace(context.config, "hit L2", spec, context);
+            }
+            return cached;
         }
     }
     if(countIt)
@@ -730,9 +1334,10 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         state.bytesSinceScan += bytes;
     }
 
-    if(state.placement.l1Kind == FilesystemKind::SHARED)
+    if(state.placement.l1Kind == FilesystemKind::SHARED && state.placement.storeUrl.empty())
     {
-        // Never prune a HIPDNN_CACHE_SHARED_L1 root at runtime: only explicit prune does (§8.8).
+        // Never prune a HIPDNN_CACHE_SHARED_L1 file root at runtime: only explicit prune does
+        // (§8.8). A networked store (HIPDNN_CACHE_STORE_URL) prunes under its server lock (§8.7).
         return;
     }
     if(state.bytes <= state.maxBytes && state.entries <= state.maxEntries)
@@ -750,7 +1355,7 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
     PruneTarget target;
     target.maxBytes = percentOf(state.maxBytes, PRUNE_LOW_WATER_PERCENT);
     target.maxEntries = percentOf(state.maxEntries, PRUNE_LOW_WATER_PERCENT);
-    target.pinnedMaxBytes = pinnedByteReserve(state.maxBytes);
+    target.pinnedMaxBytes = CacheLimitDefaults::pinnedByteReserve(state.maxBytes);
     target.pinnedMaxEntries = percentOf(state.maxEntries, CacheLimitDefaults::PINNED_PERCENT);
     lock.unlock();
 
@@ -819,14 +1424,14 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
     const auto address = addressFor(spec, key);
 
     auto status = state.store->put(address, *framed, mode);
+    if(status == StoreStatus::UNSUPPORTED && mode == PutMode::IF_ABSENT && spec.replaceable)
+    {
+        // Without hard links a replaceable record stays in L0 rather than risk replacing another
+        // writer's record (§8.8).
+        return CacheWrite::MEMORY_ONLY;
+    }
     if(status == StoreStatus::UNSUPPORTED && mode == PutMode::IF_ABSENT)
     {
-        if(spec.replaceable)
-        {
-            // A replaceable plugin record written with IF_ABSENT cannot fall back to replacing
-            // another writer's record (§8.8).
-            return CacheWrite::SKIPPED;
-        }
         // A store that cannot keep-if-absent (no hard links) gets a replacing write: every
         // write of a write-once key carries equivalent bytes (§8.8).
         status = state.store->put(address, *framed, PutMode::REPLACE);
@@ -849,8 +1454,10 @@ CacheWrite UnifiedCache::l1Put(const Context& context,
     case StoreStatus::OK:
         count(spec.name, &CacheCounters::writes);
         afterWrite(state, framed->size());
+        markUsed(spec.name, address.digest);
         return CacheWrite::STORED;
     case StoreStatus::EXISTS:
+        markUsed(spec.name, address.digest);
         return CacheWrite::KEPT_EXISTING;
     default:
         count(spec.name, &CacheCounters::writeFailures);
@@ -949,35 +1556,40 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
             return CacheWrite::KEPT_EXISTING;
         }
         trace(context.config, "write", spec, context);
-        if(!l1Usable(context, spec))
+        auto result = CacheWrite::MEMORY_ONLY;
+        if(l1Usable(context, spec))
         {
-            l0Put(context.l0Key, CachedValue{copyBytes(value), flags});
-            return CacheWrite::MEMORY_ONLY;
-        }
-        const auto written = l1Put(context, spec, value, flags, mode);
-        if(written == CacheWrite::STORED)
-        {
-            l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, true);
-        }
-        else if(written == CacheWrite::KEPT_EXISTING)
-        {
-            if(spec.replaceable)
-            {
-                if(auto existing = l1Get(context, spec))
-                {
-                    l0Put(context.l0Key, *existing, true);
-                }
-            }
-            else
+            result = l1Put(context, spec, value, flags, mode);
+            if(result == CacheWrite::STORED)
             {
                 l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, true);
             }
+            else if(result == CacheWrite::KEPT_EXISTING)
+            {
+                if(spec.replaceable)
+                {
+                    if(auto existing = l1Get(context, spec))
+                    {
+                        l0Put(context.l0Key, *existing, true);
+                    }
+                }
+                else
+                {
+                    l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, true);
+                }
+            }
+            else if(result == CacheWrite::MEMORY_ONLY || result == CacheWrite::FAILED)
+            {
+                l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
+            }
         }
-        else if(written == CacheWrite::MEMORY_ONLY || written == CacheWrite::FAILED)
+        else
         {
             l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
         }
-        return written;
+        // A record goes through the namespace's merge rule when it has one (§8.6).
+        l2Write(context, spec, value, flags, spec.mergeRule ? &spec.mergeRule : nullptr);
+        return result;
     }
     catch(...)
     {
@@ -1006,148 +1618,88 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
             count(spec.name, &CacheCounters::oversize);
             return CacheWrite::SKIPPED;
         }
-        const auto flags = flagsFor(spec);
-        const auto limit = entryLimit(spec);
         // Another merge of this key in this process waits until this one has published its
         // result to L0, so a narrower result can never overwrite a wider one there (§7.4).
         const std::lock_guard<std::mutex> mergeLock(mergeLockFor(context.l0Key));
-
-        if(!l1Usable(context, spec) || !prepareForWrite(context.store)
-           || !writableNow(*context.store))
-        {
-            // Merge against the value in process memory.
-            const auto existing = l0Get(context.l0Key);
-            std::optional<ConstBytes> existingView;
-            if(existing && existing->bytes)
-            {
-                existingView = ConstBytes(*existing->bytes);
-            }
-            auto merged = rule(existingView, value);
-            if(!merged)
-            {
-                return CacheWrite::KEPT_EXISTING;
-            }
-            if(merged->size() > limit)
-            {
-                count(spec.name, &CacheCounters::oversize);
-                return CacheWrite::SKIPPED;
-            }
-            l0Put(context.l0Key, CachedValue{share(std::move(merged)), flags});
-            return CacheWrite::MEMORY_ONLY;
-        }
-
-        auto& state = *context.store;
-        const auto effective = effectiveKey(context.saltedKey, context.key);
-        const auto address = addressFor(spec, effective);
-
-        // What ends up stored, for L0: the merged value, or the existing one if kept.
-        std::shared_ptr<const std::vector<uint8_t>> finalValue;
-        bool replaced = false;
-        bool framingFailed = false;
-        bool oversized = false;
-        uint64_t framedBytes = 0;
-        bool keepUnreadableExisting = false;
-        const MergeResolver resolver = [&](const std::optional<std::vector<uint8_t>>& existingFrame)
-            -> std::optional<std::vector<uint8_t>> {
-            std::optional<ConstBytes> existingValue;
-            if(existingFrame)
-            {
-                const auto existingEntry = readFramedCacheEntry(
-                    *existingFrame, spec.name, spec.schemaVersion, effective);
-                if(existingEntry.check == FrameCheck::OK)
-                {
-                    existingValue = existingEntry.value;
-                }
-                else if(!isCorruptFrameCheck(existingEntry.check))
-                {
-                    keepUnreadableExisting = true;
-                    replaced = false;
-                    return std::nullopt;
-                }
-            }
-            auto merged = rule(existingValue, value);
-            if(!merged || merged->size() > limit)
-            {
-                // Keep the existing record; an oversized result is not stored anywhere (§8.7).
-                oversized = merged.has_value();
-                finalValue = existingValue ? copyBytes(*existingValue) : nullptr;
-                replaced = false;
-                return std::nullopt;
-            }
-            auto framed = frameCacheEntry(spec.name, spec.schemaVersion, flags, effective, *merged);
-            if(!framed)
-            {
-                framingFailed = true;
-                return std::nullopt;
-            }
-            finalValue = share(std::move(merged));
-            replaced = true;
-            framedBytes = framed->size();
-            return framed;
-        };
-
-        auto status = state.store->merge(address, resolver);
-        if(status == StoreStatus::UNSUPPORTED)
-        {
-            // No atomic merge on this store: read, resolve, write (§7.4). A record that cannot
-            // be read is not treated as absent, or the rule would overwrite a record it never
-            // saw.
-            std::vector<uint8_t> existing;
-            const auto read = state.store->get(address, existing);
-            if(read == StoreStatus::OK || read == StoreStatus::MISS)
-            {
-                std::optional<std::vector<uint8_t>> existingFrame;
-                if(read == StoreStatus::OK)
-                {
-                    existingFrame = std::move(existing);
-                }
-                auto toStore = resolver(existingFrame);
-                status = toStore ? state.store->put(address, *toStore, PutMode::REPLACE)
-                                 : StoreStatus::OK;
-            }
-            else
-            {
-                status = read;
-                replaced = false;
-            }
-        }
-
-        if(framingFailed || oversized)
-        {
-            count(spec.name, &CacheCounters::oversize);
-        }
-        if(status != StoreStatus::OK)
-        {
-            count(spec.name, &CacheCounters::writeFailures);
-            logOnce("merge|" + state.identity + "|" + statusName(status),
-                    "unified cache: merging into " + state.store->describe() + " "
-                        + statusName(status),
-                    true);
-            return CacheWrite::FAILED;
-        }
-        if(replaced)
-        {
-            count(spec.name, &CacheCounters::writes);
-            afterWrite(state, framedBytes);
-        }
-        if(finalValue)
-        {
-            l0Put(context.l0Key, CachedValue{finalValue, flags}, true);
-        }
-        else if(keepUnreadableExisting)
-        {
-            l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
-        }
-        if(oversized)
-        {
-            return CacheWrite::SKIPPED;
-        }
-        return replaced ? CacheWrite::STORED : CacheWrite::KEPT_EXISTING;
+        const auto result = mergeLocked(context, spec, value, rule);
+        l2Write(context, spec, value, flagsFor(spec), &rule);
+        return result;
     }
     catch(...)
     {
         return CacheWrite::FAILED;
     }
+}
+
+CacheWrite UnifiedCache::mergeLocked(const Context& context,
+                                     const NamespaceSpec& spec,
+                                     ConstBytes value,
+                                     const RecordMergeRule& rule)
+{
+    const auto flags = flagsFor(spec);
+    const auto limit = entryLimit(spec);
+
+    if(!l1Usable(context, spec) || !prepareForWrite(context.store) || !writableNow(*context.store))
+    {
+        // Merge against the value in process memory.
+        const auto existing = l0Get(context.l0Key);
+        std::optional<ConstBytes> existingView;
+        if(existing && existing->bytes)
+        {
+            existingView = ConstBytes(*existing->bytes);
+        }
+        auto merged = rule(existingView, value);
+        if(!merged)
+        {
+            return CacheWrite::KEPT_EXISTING;
+        }
+        if(merged->size() > limit)
+        {
+            count(spec.name, &CacheCounters::oversize);
+            return CacheWrite::SKIPPED;
+        }
+        l0Put(context.l0Key, CachedValue{share(std::move(merged)), flags});
+        return CacheWrite::MEMORY_ONLY;
+    }
+
+    auto& state = *context.store;
+    const auto effective = effectiveKey(context.saltedKey, context.key);
+    const auto address = addressFor(spec, effective);
+
+    const auto outcome
+        = mergeIntoStore(*state.store, address, spec, effective, value, rule, entryLimit(spec));
+    if(outcome.oversized || outcome.framingFailed)
+    {
+        count(spec.name, &CacheCounters::oversize);
+    }
+    if(outcome.status != StoreStatus::OK)
+    {
+        count(spec.name, &CacheCounters::writeFailures);
+        logOnce("merge|" + state.identity + "|" + statusName(outcome.status),
+                "unified cache: merging into " + state.store->describe() + " "
+                    + statusName(outcome.status),
+                true);
+        return CacheWrite::FAILED;
+    }
+    markUsed(spec.name, address.digest);
+    if(outcome.replaced)
+    {
+        count(spec.name, &CacheCounters::writes);
+        afterWrite(state, outcome.framedBytes);
+    }
+    if(outcome.finalValue)
+    {
+        l0Put(context.l0Key, CachedValue{outcome.finalValue, flags}, true);
+    }
+    else if(outcome.keptUnreadableExisting)
+    {
+        l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
+    }
+    if(outcome.oversized)
+    {
+        return CacheWrite::SKIPPED;
+    }
+    return outcome.replaced ? CacheWrite::STORED : CacheWrite::KEPT_EXISTING;
 }
 
 void UnifiedCache::remove(const NamespaceSpec& spec, ConstBytes key)
@@ -1328,6 +1880,22 @@ CacheInfo UnifiedCache::info()
                 info.usage = usage;
             }
         }
+        for(const auto& slot : sourcesFor(config, *state))
+        {
+            L2SourceInfo source;
+            source.url = redactStoreUrl(slot.source->url);
+            source.origin = slot.origin;
+            source.opened = openSource(*slot.source) != nullptr;
+            {
+                const std::lock_guard<std::mutex> lock(slot.source->mutex);
+                source.refusal = slot.source->refusal;
+            }
+            info.l2Sources.push_back(std::move(source));
+        }
+        const auto writer = writerTarget(config, *state, false);
+        info.l2Writer = config.l2Writer;
+        info.l2WriterTarget = writer.store != nullptr ? redactStoreUrl(writer.url) : std::string();
+        info.l2WriterRefusal = writer.refusal;
         const std::lock_guard<std::mutex> lock(_mutex);
         info.counters = _counters;
     }
@@ -1379,6 +1947,40 @@ CacheCounters UnifiedCache::counters(std::string_view nameSpace)
     {
         return {};
     }
+}
+
+void UnifiedCache::registerNamespace(const NamespaceSpec& spec)
+{
+    try
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _namespaces[spec.name] = spec;
+    }
+    catch(...)
+    {
+        // Publish then needs the namespace named; nothing else depends on it.
+        return;
+    }
+}
+
+bool UnifiedCache::isLocalOnly(const std::string& nameSpace) const
+{
+    const auto& core = coreNamespaces();
+    if(std::any_of(core.begin(), core.end(), [&](const NamespaceSpec& spec) {
+           return spec.localOnly && spec.name == nameSpace;
+       }))
+    {
+        return true;
+    }
+    const std::lock_guard<std::mutex> lock(_mutex);
+    const auto found = _namespaces.find(nameSpace);
+    return found != _namespaces.end() && found->second.localOnly;
+}
+
+void UnifiedCache::markUsed(const std::string& nameSpace, const Sha256Digest& digest)
+{
+    const std::lock_guard<std::mutex> lock(_mutex);
+    _used.emplace(nameSpace, digest);
 }
 
 void UnifiedCache::count(const std::string& nameSpace, uint64_t CacheCounters::*field)

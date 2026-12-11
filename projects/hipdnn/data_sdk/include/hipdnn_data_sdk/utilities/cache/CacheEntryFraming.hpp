@@ -101,6 +101,17 @@ struct FramedEntry
     ConstBytes value;
 };
 
+/// Every field of a framed entry, viewing into the framed buffer. Valid if check is OK.
+struct FramedEntryFields
+{
+    FrameCheck check = FrameCheck::TRUNCATED;
+    uint16_t flags = CACHE_ENTRY_FLAGS_NONE;
+    uint32_t schemaVersion = 0;
+    std::string_view nameSpace;
+    ConstBytes key;
+    ConstBytes value;
+};
+
 namespace detail
 {
 
@@ -146,17 +157,12 @@ inline std::optional<std::vector<uint8_t>> frameCacheEntry(std::string_view name
     return frame;
 }
 
-/// Checks @p frame and, if it holds the entry for @p nameSpace, @p schemaVersion and @p key,
-/// returns its flags and a view of its value.
-///
-/// Checks run from cheapest to most specific: length, magic, format, checksum, flags, then the
-/// namespace, schema and full key. Any failure is reported, and the caller treats it as a miss.
-inline FramedEntry readFramedCacheEntry(ConstBytes frame,
-                                        std::string_view nameSpace,
-                                        uint32_t schemaVersion,
-                                        ConstBytes key)
+/// Checks the length, magic, format, checksum and flags of @p frame and returns its fields, for a
+/// reader that does not know which key the entry holds (publish, import: RFC 0026 §8.6). The
+/// check is never a NAMESPACE, SCHEMA or KEY mismatch; the caller compares what it expects.
+inline FramedEntryFields parseFramedCacheEntry(ConstBytes frame)
 {
-    FramedEntry result;
+    FramedEntryFields result;
     constexpr size_t CHECKSUM_BYTES = std::tuple_size_v<Sha256Digest>;
     if(frame.size < CHECKSUM_BYTES)
     {
@@ -189,9 +195,9 @@ inline FramedEntry readFramedCacheEntry(ConstBytes frame,
         return result;
     }
     const auto flags = reader.read<uint16_t>();
-    const auto storedSchema = reader.read<uint32_t>();
-    const auto storedNamespace = reader.readBytes(reader.read<uint16_t>());
-    const auto storedKey = reader.readBytes(reader.read<uint32_t>());
+    const auto schemaVersion = reader.read<uint32_t>();
+    const auto nameSpace = reader.readBytes(reader.read<uint16_t>());
+    const auto key = reader.readBytes(reader.read<uint32_t>());
     const auto value = reader.readBytes(reader.read<uint32_t>());
     if(!reader.ok() || reader.remaining() != 0)
     {
@@ -212,25 +218,52 @@ inline FramedEntry readFramedCacheEntry(ConstBytes frame,
         result.check = FrameCheck::UNSUPPORTED_FLAGS;
         return result;
     }
-    if(!equalBytes(storedNamespace, nameSpace))
+
+    result.check = FrameCheck::OK;
+    result.flags = flags;
+    result.schemaVersion = schemaVersion;
+    result.nameSpace = {reinterpret_cast<const char*>(nameSpace.data), nameSpace.size};
+    result.key = key;
+    result.value = value;
+    return result;
+}
+
+/// Checks @p frame and, if it holds the entry for @p nameSpace, @p schemaVersion and @p key,
+/// returns its flags and a view of its value.
+///
+/// Checks run from cheapest to most specific: length, magic, format, checksum, flags, then the
+/// namespace, schema and full key. Any failure is reported, and the caller treats it as a miss.
+inline FramedEntry readFramedCacheEntry(ConstBytes frame,
+                                        std::string_view nameSpace,
+                                        uint32_t schemaVersion,
+                                        ConstBytes key)
+{
+    FramedEntry result;
+    const auto fields = parseFramedCacheEntry(frame);
+    if(fields.check != FrameCheck::OK)
+    {
+        result.check = fields.check;
+        return result;
+    }
+    if(fields.nameSpace != nameSpace)
     {
         result.check = FrameCheck::NAMESPACE_MISMATCH;
         return result;
     }
-    if(storedSchema != schemaVersion)
+    if(fields.schemaVersion != schemaVersion)
     {
         result.check = FrameCheck::SCHEMA_MISMATCH;
         return result;
     }
-    if(!equalBytes(storedKey, key))
+    if(!equalBytes(fields.key, key))
     {
         result.check = FrameCheck::KEY_MISMATCH;
         return result;
     }
 
     result.check = FrameCheck::OK;
-    result.flags = flags;
-    result.value = value;
+    result.flags = fields.flags;
+    result.value = fields.value;
     return result;
 }
 

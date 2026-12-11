@@ -30,6 +30,9 @@ struct FileStoreOptions
     /// Flush rotating entries to stable storage before rename, as for a publish destination.
     /// Pinned entries and shared roots are always flushed (§8.8).
     bool syncRotating = false;
+    /// Directories and entries the store creates are readable by the directory's group, as for
+    /// a shared source that publish or the runtime writer fills (§8.6). POSIX only.
+    bool groupReadable = false;
 };
 
 /// Stores each entry in its own file:

@@ -18,20 +18,20 @@
 namespace hipdnn_backend::cache
 {
 
-namespace
-{
-
-using hipdnn_data_sdk::utilities::Sha256;
-using hipdnn_data_sdk::utilities::cache::CacheKeyBuilder;
-
-/// Digests of files, by path and stamp. Pinned: a digest of comgr costs about half a second.
 NamespaceSpec fileDigestSpec()
 {
     NamespaceSpec spec;
     spec.name = "identity/files";
     spec.pinned = true;
+    spec.localOnly = true;
     return spec;
 }
+
+namespace
+{
+
+using hipdnn_data_sdk::utilities::Sha256;
+using hipdnn_data_sdk::utilities::cache::CacheKeyBuilder;
 
 std::optional<Sha256Digest> hashFile(const std::filesystem::path& file)
 {

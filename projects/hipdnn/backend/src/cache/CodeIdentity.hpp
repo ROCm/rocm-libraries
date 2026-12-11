@@ -25,6 +25,7 @@ namespace hipdnn_backend::cache
 using hipdnn_data_sdk::utilities::Sha256Digest;
 
 class UnifiedCache;
+struct NamespaceSpec;
 
 /// What a file is on its volume: the memo key for its digest. A file replaced or rewritten
 /// changes at least one of these.
@@ -45,9 +46,15 @@ struct FileStamp
 /// The stamp of @p file, following symlinks; nothing if it cannot be read.
 std::optional<FileStamp> stampOf(const std::filesystem::path& file);
 
-/// SHA-256 of @p file's bytes. Remembered in @p cache by the file's path and stamp, so a node
-/// hashes a large library (comgr is 164 MB) once per install rather than once per process.
-/// Nothing if the file cannot be read or changes while it is hashed.
+/// The memo of file digests, `identity/files`, keyed by a file's path and stamp. Pinned: a
+/// digest of comgr costs about half a second. Local-only: a path, inode and mtime mean nothing
+/// on another node, so its entries never reach a shared tier (RFC 0026 §8.5).
+NamespaceSpec fileDigestSpec();
+
+/// SHA-256 of @p file's bytes. Remembered in @p cache by the file's path and stamp
+/// (fileDigestSpec), in process memory and the node-local tier only, so a node hashes a large
+/// library (comgr is 164 MB) once per install rather than once per process. Nothing if the file
+/// cannot be read or changes while it is hashed.
 std::optional<Sha256Digest> fileDigest(UnifiedCache& cache, const std::filesystem::path& file);
 
 /// The GNU build ID of the ELF file @p file, from its PT_NOTE segments. Nothing if the file is

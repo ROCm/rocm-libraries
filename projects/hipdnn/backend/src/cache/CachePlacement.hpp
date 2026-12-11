@@ -102,6 +102,8 @@ struct Placement
     bool relocated = false; ///< L1 moved off a shared root.
     std::optional<std::filesystem::path> relocatedFrom; ///< The shared root, when relocated.
     bool codeAllowed = true; ///< Whether code namespaces may persist in L1 (§9.3).
+    /// L1 is the networked store at this URL instead of a directory (§8.3).
+    std::string storeUrl;
     std::vector<std::string> warnings; ///< Each fallback, for one warning log each.
     std::string summary; ///< One line for the info log and the info call.
 };

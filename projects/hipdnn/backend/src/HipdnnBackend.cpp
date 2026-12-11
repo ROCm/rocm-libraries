@@ -5,6 +5,7 @@
 #include "FlatbufferUtilities.hpp"
 #include "Helpers.hpp"
 #include "HipdnnException.hpp"
+#include "cache/UnifiedCache.hpp"
 #include "descriptors/BackendDescriptor.hpp"
 #include "descriptors/DescriptorFactory.hpp"
 #include "descriptors/ExecutionPlanDescriptor.hpp"
@@ -28,7 +29,9 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/SerializedGraphContainer.hpp>
 #include <hipdnn_plugin_sdk/FunctionNameMacro.hpp>
 
+#include <cstddef>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace hipdnn_backend;
@@ -65,6 +68,93 @@ void throwIfNull(T* value)
         throw hipdnn_backend::HipdnnException(HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
                                               "Null pointer provided to "
                                                   + std::string(HIPDNN_FUNCTION_NAME));
+    }
+}
+
+std::string textOrEmpty(const char* text)
+{
+    return text == nullptr ? std::string() : std::string(text);
+}
+
+/// Namespaces separated by ';', blanks trimmed and empty items skipped.
+std::vector<std::string> splitNamespaces(const char* text)
+{
+    std::vector<std::string> names;
+    const auto all = textOrEmpty(text);
+    size_t start = 0;
+    while(start < all.size())
+    {
+        const auto end = std::min(all.find(';', start), all.size());
+        auto name = hipdnn_data_sdk::utilities::trim(all.substr(start, end - start));
+        if(!name.empty())
+        {
+            names.push_back(std::move(name));
+        }
+        start = end + 1;
+    }
+    return names;
+}
+
+/// Bytes of the first hipdnnCacheReport_ext_t, the smallest report a caller may pass.
+constexpr size_t CACHE_REPORT_V1_SIZE
+    = offsetof(hipdnnCacheReport_ext_t, removedBytes) + sizeof(uint64_t);
+
+/// Refuses a report too small for the first version, before the call changes anything. NULL is
+/// allowed: the caller wants no report.
+void throwIfBadReport(const hipdnnCacheReport_ext_t* report)
+{
+    if(report != nullptr && report->structSize < CACHE_REPORT_V1_SIZE)
+    {
+        throw hipdnn_backend::HipdnnException(
+            HIPDNN_STATUS_BAD_PARAM,
+            "report->structSize is " + std::to_string(report->structSize) + ", below the "
+                + std::to_string(CACHE_REPORT_V1_SIZE)
+                + " bytes of the first hipdnnCacheReport_ext_t; set it to "
+                  "sizeof(hipdnnCacheReport_ext_t)");
+    }
+}
+
+/// Writes @p value to @p field, which lies at @p offset in @p out, only if the field fits within
+/// the caller's structSize: fields are only ever appended, so an older caller's struct ends
+/// before the newer fields.
+void setIfFits(const hipdnnCacheReport_ext_t& out, size_t offset, uint64_t& field, uint64_t value)
+{
+    if(offset + sizeof(field) <= out.structSize)
+    {
+        field = value;
+    }
+}
+
+/// Copies @p report out and throws for a call that did not complete. @p out was checked by
+/// throwIfBadReport(); structSize itself is never written.
+void finishMaintenance(const hipdnn_backend::cache::MaintenanceResult& result,
+                       const hipdnn_backend::cache::MaintenanceReport& report,
+                       hipdnnCacheReport_ext_t* out)
+{
+    if(out != nullptr)
+    {
+        setIfFits(*out, offsetof(hipdnnCacheReport_ext_t, added), out->added, report.added);
+        setIfFits(*out, offsetof(hipdnnCacheReport_ext_t, skipped), out->skipped, report.skipped);
+        setIfFits(
+            *out, offsetof(hipdnnCacheReport_ext_t, conflicts), out->conflicts, report.conflicts);
+        setIfFits(*out, offsetof(hipdnnCacheReport_ext_t, failed), out->failed, report.failed);
+        setIfFits(*out,
+                  offsetof(hipdnnCacheReport_ext_t, removedEntries),
+                  out->removedEntries,
+                  report.removedEntries);
+        setIfFits(*out,
+                  offsetof(hipdnnCacheReport_ext_t, removedBytes),
+                  out->removedBytes,
+                  report.removedBytes);
+    }
+    switch(result.status)
+    {
+    case hipdnn_backend::cache::MaintenanceStatus::OK:
+        return;
+    case hipdnn_backend::cache::MaintenanceStatus::BAD_ARGUMENT:
+        throw hipdnn_backend::HipdnnException(HIPDNN_STATUS_BAD_PARAM, result.message);
+    default:
+        throw hipdnn_backend::HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED, result.message);
     }
 }
 } // namespace
@@ -1189,4 +1279,120 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetVersion_ext(const char** version)
 HIPDNN_BACKEND_EXPORT const char* hipdnnVersionString_ext()
 {
     return HIPDNN_BACKEND_VERSION_STRING;
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCachePublish_ext(const char* source,
+                                                                   const char* destination,
+                                                                   const char* namespaces,
+                                                                   int usedOnly,
+                                                                   hipdnnCacheReport_ext_t* report)
+{
+    return hipdnn_backend::tryCatch(
+        [&]() {
+            throwIfBadReport(report);
+            cache::MaintenanceReport done;
+            const auto result = cache::UnifiedCache::instance().publish(textOrEmpty(source),
+                                                                        textOrEmpty(destination),
+                                                                        splitNamespaces(namespaces),
+                                                                        usedOnly != 0,
+                                                                        done);
+            finishMaintenance(result, done, report);
+        },
+        "hipdnnBackendCachePublish_ext: ");
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCacheMerge_ext(size_t numSources,
+                                                                 const char* const* sources,
+                                                                 const char* destination,
+                                                                 const char* namespaces,
+                                                                 hipdnnCacheReport_ext_t* report)
+{
+    return hipdnn_backend::tryCatch(
+        [&]() {
+            throwIfBadReport(report);
+            if(numSources > 0)
+            {
+                throwIfNull(sources);
+            }
+            std::vector<std::string> urls;
+            urls.reserve(numSources);
+            for(size_t i = 0; i < numSources; ++i)
+            {
+                throwIfNull(sources[i]);
+                urls.emplace_back(sources[i]);
+            }
+            cache::MaintenanceReport done;
+            const auto result = cache::UnifiedCache::instance().mergeSources(
+                urls, textOrEmpty(destination), splitNamespaces(namespaces), done);
+            finishMaintenance(result, done, report);
+        },
+        "hipdnnBackendCacheMerge_ext: ");
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCachePrewarm_ext(const char* source,
+                                                                   const char* namespaces,
+                                                                   hipdnnCacheReport_ext_t* report)
+{
+    return hipdnn_backend::tryCatch(
+        [&]() {
+            throwIfBadReport(report);
+            cache::MaintenanceReport done;
+            const auto result = cache::UnifiedCache::instance().prewarm(
+                textOrEmpty(source), splitNamespaces(namespaces), done);
+            finishMaintenance(result, done, report);
+        },
+        "hipdnnBackendCachePrewarm_ext: ");
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCacheExport_ext(const char* source,
+                                                                  const char* packagePath,
+                                                                  const char* namespaces,
+                                                                  hipdnnCacheReport_ext_t* report)
+{
+    return hipdnn_backend::tryCatch(
+        [&]() {
+            throwIfBadReport(report);
+            throwIfNull(packagePath);
+            cache::MaintenanceReport done;
+            const auto result = cache::UnifiedCache::instance().exportPackage(
+                textOrEmpty(source),
+                std::filesystem::u8path(packagePath),
+                splitNamespaces(namespaces),
+                std::string("hipdnn-version=") + HIPDNN_BACKEND_VERSION_STRING + "\n",
+                done);
+            finishMaintenance(result, done, report);
+        },
+        "hipdnnBackendCacheExport_ext: ");
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCacheImport_ext(const char* packagePath,
+                                                                  const char* destination,
+                                                                  hipdnnCacheReport_ext_t* report)
+{
+    return hipdnn_backend::tryCatch(
+        [&]() {
+            throwIfBadReport(report);
+            throwIfNull(packagePath);
+            cache::MaintenanceReport done;
+            const auto result = cache::UnifiedCache::instance().importPackage(
+                std::filesystem::u8path(packagePath), textOrEmpty(destination), done);
+            finishMaintenance(result, done, report);
+        },
+        "hipdnnBackendCacheImport_ext: ");
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCachePrune_ext(const char* store,
+                                                                 uint64_t maxBytes,
+                                                                 uint64_t maxEntries,
+                                                                 hipdnnCacheReport_ext_t* report)
+{
+    return hipdnn_backend::tryCatch(
+        [&]() {
+            throwIfBadReport(report);
+            cache::MaintenanceReport done;
+            const auto result = cache::UnifiedCache::instance().prune(
+                textOrEmpty(store), maxBytes, maxEntries, done);
+            finishMaintenance(result, done, report);
+        },
+        "hipdnnBackendCachePrune_ext: ");
 }

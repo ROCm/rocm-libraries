@@ -65,7 +65,8 @@ protected:
                 // Each cache gets its own handle on the shared store.
                 return std::unique_ptr<ICacheStore>(std::make_unique<ForwardingStore>(_l1));
             },
-            [](const fs::path&, bool, bool) { return DirectoryState::DIRECTORY; });
+            [](const fs::path&, bool, bool) { return DirectoryState::DIRECTORY; },
+            [](const std::string&, bool) { return std::unique_ptr<ICacheStore>(); });
     }
 
     fs::path writeFile(const std::string& name, const std::vector<uint8_t>& bytes) const
@@ -305,6 +306,18 @@ TEST_F(TestCodeIdentity, AFileIsHashedOncePerNode)
     EXPECT_EQ(second, first);
     EXPECT_EQ(other->counters("identity/files").hitsL1, 1U);
     EXPECT_EQ(other->counters("identity/files").produced, 0U);
+}
+
+TEST_F(TestCodeIdentity, TheFileDigestMemoStaysOnTheNode)
+{
+    // Keyed by path, inode and mtime, which mean nothing on another node (§8.5).
+    const auto spec = fileDigestSpec();
+    EXPECT_EQ(spec.name, "identity/files");
+    EXPECT_TRUE(spec.localOnly);
+    const auto& core = coreNamespaces();
+    EXPECT_TRUE(std::any_of(core.begin(), core.end(), [](const NamespaceSpec& known) {
+        return known.name == "identity/files" && known.localOnly;
+    }));
 }
 
 TEST_F(TestCodeIdentity, ARewrittenFileGetsANewDigest)

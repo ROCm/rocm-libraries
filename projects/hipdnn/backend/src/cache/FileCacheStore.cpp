@@ -249,6 +249,12 @@ bool scanFile(const fs::directory_entry& entry, ScannedFile& out)
     return true;
 }
 
+/// Who may read what the store creates (§8.6).
+file_ops::Access accessOf(const FileStoreOptions& options) noexcept
+{
+    return options.groupReadable ? file_ops::Access::GROUP_READ : file_ops::Access::OWNER;
+}
+
 } // namespace
 
 FileCacheStore::FileCacheStore(FileStoreOptions options)
@@ -419,7 +425,7 @@ StoreStatus FileCacheStore::createShardDirectories(const CacheAddress& address)
     auto next = relative.begin();
     while(true)
     {
-        switch(file_ops::makeDirectory(directory))
+        switch(file_ops::makeDirectory(directory, accessOf(_options)))
         {
         case FileError::OK:
             break;
@@ -468,7 +474,7 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
     {
         temp = entry;
         temp += tempSuffix();
-        switch(file_ops::createExclusive(temp, file))
+        switch(file_ops::createExclusive(temp, file, accessOf(_options)))
         {
         case FileError::OK:
             created = true;
