@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -135,22 +134,6 @@ private:
     Variant _kernel;
 };
 
-/// The bytes of an fp16/bf16 tensor of @p dims elements fit the kernels' i32 byte-size and
-/// offset arguments.
-inline bool fitsI32Bytes(std::initializer_list<int64_t> dims)
-{
-    int64_t bytes = 2;
-    for(const auto extent : dims)
-    {
-        if(extent < 1 || extent > I32_MAX / bytes)
-        {
-            return false;
-        }
-        bytes *= extent;
-    }
-    return true;
-}
-
 /// The adapter's `_problem_error` checks on @p problem's numbers
 /// (rocke/library/builders/common/convolution_forward.py): N, C and K positive i32, groups
 /// in [1, 65535] (grid z) dividing C and K, and each spatial axis's extent, stride, padding
@@ -185,9 +168,10 @@ inline bool wellFormed(const Problem& problem)
 /// z 65535.
 inline std::optional<Plan> servedPlan(const CatalogKernel& kernel, const Problem& problem)
 {
-    if(!wellFormed(problem) || !fitsI32Bytes({problem.n, problem.h, problem.w, problem.c})
-       || !fitsI32Bytes({problem.k, problem.y, problem.x, problem.cpg()})
-       || !fitsI32Bytes({problem.n, problem.ho(), problem.wo(), problem.k})
+    if(!wellFormed(problem)
+       || !conv_aot::tensorByteSize({problem.n, problem.h, problem.w, problem.c})
+       || !conv_aot::tensorByteSize({problem.k, problem.y, problem.x, problem.cpg()})
+       || !conv_aot::tensorByteSize({problem.n, problem.ho(), problem.wo(), problem.k})
        || kernel.refuse(problem).has_value())
     {
         return std::nullopt;
