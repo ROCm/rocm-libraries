@@ -94,6 +94,7 @@ common = [
     ".github/workflows/pr-org-label.yml",
     ".github/workflows/pre-commit.yml",
     ".github/workflows/shared-ctest-ci.yml",
+    ".github/workflows/therock-filtered-tests.yml",
     ".github/workflows/update-docs.yml",
     ".github/gfx1250-hw-ci-paths.toml",
     # Scripts only those workflows run.
@@ -101,7 +102,10 @@ common = [
     ".github/scripts/tests/test_component_ci*.py",
     ".github/scripts/configure_gfx1250_hw_ci.py",
     ".github/scripts/gfx1250_blas_tests.py",
+    ".github/scripts/filter_ctest_gtests.py",
+    ".github/scripts/filtered_tests_matrix.py",
     ".github/scripts/scrub_test_log.py",
+    ".github/scripts/tests/test_filter_ctest_gtests.py",
     ".github/scripts/tests/test_configure_gfx1250_hw_ci.py",
     ".github/scripts/tests/test_gfx1250_blas_tests.py",
 ]
