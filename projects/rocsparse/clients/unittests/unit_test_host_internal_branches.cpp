@@ -1592,6 +1592,30 @@ TEST_F(HostInternalBranches, copy_csrmv_info)
     ASSERT_NE(dest64.lrb.n_rows_bins, nullptr);
     EXPECT_EQ(read(dest64.adaptive.row_blocks, 4), pattern);
     EXPECT_EQ(read(dest64.lrb.n_rows_bins, n_rows_bins_bytes - sizeof(pattern)), pattern);
+
+    // 64-bit row offsets with 32-bit column indices, into a destination whose arrays have
+    // room past the copy. row_blocks is I_size * size = 8 bytes and n_rows_bins is
+    // J_size * lrb_num_bin_counters; the sentinels just past each copy must survive.
+    _rocsparse_csrmv_info src64_32;
+    _rocsparse_csrmv_info dest64_32;
+    fill(src64_32, rocsparse_indextype_i64, rocsparse_indextype_i32);
+    fill(dest64_32, rocsparse_indextype_i64, rocsparse_indextype_i32);
+    const size_t  n_rows_bins_32_bytes = sizeof(int32_t) * rocsparse::lrb_num_bin_counters;
+    const int32_t sentinel             = 0x0badf00d;
+    write(src64_32.adaptive.row_blocks, pattern, 4);
+    write(src64_32.adaptive.row_blocks, ~sentinel, 8);
+    write(src64_32.lrb.n_rows_bins, pattern, n_rows_bins_32_bytes - sizeof(pattern));
+    write(src64_32.lrb.n_rows_bins, ~sentinel, n_rows_bins_32_bytes);
+    write(dest64_32.adaptive.row_blocks, sentinel, 8);
+    write(dest64_32.lrb.n_rows_bins, sentinel, n_rows_bins_32_bytes);
+    void* const kept_n_rows_bins = dest64_32.lrb.n_rows_bins;
+    EXPECT_EQ(rocsparse::copy_csrmv_info(&dest64_32, &src64_32), rocsparse_status_success);
+    expect_scalars(dest64_32, src64_32);
+    EXPECT_EQ(dest64_32.lrb.n_rows_bins, kept_n_rows_bins);
+    EXPECT_EQ(read(dest64_32.adaptive.row_blocks, 4), pattern);
+    EXPECT_EQ(read(dest64_32.adaptive.row_blocks, 8), sentinel);
+    EXPECT_EQ(read(dest64_32.lrb.n_rows_bins, n_rows_bins_32_bytes - sizeof(pattern)), pattern);
+    EXPECT_EQ(read(dest64_32.lrb.n_rows_bins, n_rows_bins_32_bytes), sentinel);
 }
 
 // Each debug switch is a full hit only when the value both changes and does not.

@@ -72,15 +72,20 @@
 //
 #include "unit_test_utils.hpp"
 
+#include "rocsparse_csrmv_info.hpp"
 #include "rocsparse_handle.hpp"
+#include "rocsparse_mat_info.hpp"
+#include "rocsparse_spmat_descr.hpp"
 
 #include "rocsparse.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -588,17 +593,52 @@ namespace
         v2
     };
 
-    // SpMV preprocess with LRB on a matrix whose only row (CSR, 1 x len) or only
-    // column (CSC, len x 1) is full. The analysis reads only the row or column
-    // pointers, so one-element index, value and vector arrays are enough.
-    void check_lrb_preprocess_one_line(rocsparse_handle    handle,
-                                       rocsparse_format    format,
-                                       rocsparse_operation trans,
-                                       int64_t             len,
-                                       rocsparse_status    expected,
-                                       SpmvApi             api = SpmvApi::v1)
+    // Bytes in use in the default stream-ordered memory pool of the current device
+    // once the device is idle, or std::nullopt if the device has no such pool.
+    std::optional<uint64_t> pool_used_bytes()
     {
-        device_vector<int64_t> d_ptr(std::vector<int64_t>{0, len});
+        int device          = 0;
+        int pools_supported = 0;
+        if(hipGetDevice(&device) != hipSuccess
+           || hipDeviceGetAttribute(
+                  &pools_supported, hipDeviceAttributeMemoryPoolsSupported, device)
+                  != hipSuccess
+           || !pools_supported)
+        {
+            return std::nullopt;
+        }
+        hipMemPool_t pool = nullptr;
+        uint64_t     used = 0;
+        EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+        EXPECT_EQ(hipDeviceGetMemPool(&pool, device), hipSuccess);
+        EXPECT_EQ(hipMemPoolGetAttribute(pool, hipMemPoolAttrUsedMemCurrent, &used), hipSuccess);
+        return used;
+    }
+
+    // SpMV preprocess with LRB on a matrix whose row i (CSR, lens.size() x max
+    // len) or column i (CSC, max len x lens.size()) has lens[i] non-zeros. The
+    // analysis reads only the row or column pointers, so one-element index,
+    // value and vector arrays are enough. A rejected analysis must attach no
+    // info to the descriptor and return its device memory to the pool. After a
+    // successful rocsparse_spmv preprocess, inspect gets the matrix descriptor.
+    void check_lrb_preprocess(rocsparse_handle                                  handle,
+                              rocsparse_format                                  format,
+                              rocsparse_operation                               trans,
+                              const std::vector<int64_t>&                       lens,
+                              rocsparse_status                                  expected,
+                              SpmvApi                                           api = SpmvApi::v1,
+                              const std::function<void(rocsparse_spmat_descr)>& inspect = {})
+    {
+        std::vector<int64_t> h_ptr{0};
+        for(const int64_t len : lens)
+        {
+            h_ptr.push_back(h_ptr.back() + len);
+        }
+        const int64_t lines   = static_cast<int64_t>(lens.size());
+        const int64_t max_len = *std::max_element(lens.begin(), lens.end());
+        const int64_t nnz     = h_ptr.back();
+
+        device_vector<int64_t> d_ptr(h_ptr);
         device_vector<int64_t> d_ind(std::vector<int64_t>{0});
         device_vector<float>   d_val(std::vector<float>{1.0f});
         device_vector<float>   d_x(std::vector<float>{1.0f});
@@ -610,15 +650,15 @@ namespace
         ASSERT_NE(d_y.ptr, nullptr);
 
         const bool    csr  = (format == rocsparse_format_csr);
-        const int64_t rows = csr ? 1 : len;
-        const int64_t cols = csr ? len : 1;
+        const int64_t rows = csr ? lines : max_len;
+        const int64_t cols = csr ? max_len : lines;
 
         const auto create = csr ? rocsparse_create_csr_descr : rocsparse_create_csc_descr;
         SpmvDescrs descrs;
         ASSERT_EQ(create(&descrs.mat,
                          rows,
                          cols,
-                         len,
+                         nnz,
                          d_ptr.ptr,
                          d_ind.ptr,
                          d_val.ptr,
@@ -667,7 +707,7 @@ namespace
                                                nullptr),
                       rocsparse_status_success);
 
-            auto v2_spmv = [&](rocsparse_v2_spmv_stage stage) {
+            auto v2_spmv = [&](rocsparse_v2_spmv_stage stage, const float* a, const float* b) {
                 size_t buffer_size = 0;
                 EXPECT_EQ(
                     rocsparse_v2_spmv_buffer_size(
@@ -676,10 +716,10 @@ namespace
                 device_vector<char> buffer(buffer_size > 0 ? buffer_size : size_t(1));
                 return rocsparse_v2_spmv(handle,
                                          spmv,
-                                         &alpha,
+                                         a,
                                          descrs.mat,
                                          descrs.x,
-                                         &beta,
+                                         b,
                                          descrs.y,
                                          stage,
                                          buffer_size,
@@ -687,11 +727,20 @@ namespace
                                          nullptr);
             };
 
-            EXPECT_EQ(v2_spmv(rocsparse_v2_spmv_stage_analysis), expected);
-            if(expected != rocsparse_status_success)
+            const std::optional<uint64_t> pool_before = pool_used_bytes();
+            const rocsparse_status        analysis_status
+                = v2_spmv(rocsparse_v2_spmv_stage_analysis, &alpha, &beta);
+            EXPECT_EQ(analysis_status, expected);
+            if(analysis_status == rocsparse_status_not_implemented)
             {
+                EXPECT_EQ(pool_used_bytes(), pool_before);
+
                 // rocsparse_v2_spmv records the stage only after a successful analysis.
-                EXPECT_EQ(v2_spmv(rocsparse_v2_spmv_stage_compute), rocsparse_status_invalid_value);
+                // alpha = 0 and beta = 1 leave y alone if the compute stage runs anyway.
+                const float zero = 0.0f;
+                const float one  = 1.0f;
+                EXPECT_EQ(v2_spmv(rocsparse_v2_spmv_stage_compute, &zero, &one),
+                          rocsparse_status_invalid_value);
             }
             EXPECT_EQ(rocsparse_destroy_spmv_descr(spmv), rocsparse_status_success);
             return;
@@ -717,7 +766,20 @@ namespace
         device_vector<char> d_buffer(size > 0 ? size : size_t(1));
         ASSERT_NE(d_buffer.ptr, nullptr);
 
+        const std::optional<uint64_t> pool_before = pool_used_bytes();
         ASSERT_EQ(spmv(rocsparse_spmv_stage_preprocess, &size, d_buffer.ptr), expected);
+        if(expected == rocsparse_status_success)
+        {
+            if(inspect)
+            {
+                inspect(descrs.mat);
+            }
+        }
+        else
+        {
+            EXPECT_EQ(descrs.mat->info->get_csrmv_info(), nullptr);
+            EXPECT_EQ(pool_used_bytes(), pool_before);
+        }
     }
 
     using CsrmvLrbGrids      = HandleTest;
@@ -782,41 +844,70 @@ TEST_F(CsrmvLrbGrids, unclamped_grid_matches_host)
 
 TEST_F(CsrmvLrbAnalysis, rejects_row_longer_than_2_pow_31)
 {
-    check_lrb_preprocess_one_line(handle,
-                                  rocsparse_format_csr,
-                                  rocsparse_operation_none,
-                                  (int64_t(1) << 31) + 1,
-                                  rocsparse_status_not_implemented);
+    check_lrb_preprocess(handle,
+                         rocsparse_format_csr,
+                         rocsparse_operation_none,
+                         {(int64_t(1) << 31) + 1},
+                         rocsparse_status_not_implemented);
 }
 
 // INT64_MAX non-zeros is bin 63, the last of the lrb_num_bin_counters counters.
 TEST_F(CsrmvLrbAnalysis, rejects_row_in_bin_63)
 {
-    check_lrb_preprocess_one_line(handle,
-                                  rocsparse_format_csr,
-                                  rocsparse_operation_none,
-                                  std::numeric_limits<int64_t>::max(),
-                                  rocsparse_status_not_implemented);
+    check_lrb_preprocess(handle,
+                         rocsparse_format_csr,
+                         rocsparse_operation_none,
+                         {std::numeric_limits<int64_t>::max()},
+                         rocsparse_status_not_implemented);
 }
 
 TEST_F(CsrmvLrbAnalysis, v2_rejects_row_longer_than_2_pow_31)
 {
-    check_lrb_preprocess_one_line(handle,
-                                  rocsparse_format_csr,
-                                  rocsparse_operation_none,
-                                  (int64_t(1) << 31) + 1,
-                                  rocsparse_status_not_implemented,
-                                  SpmvApi::v2);
+    check_lrb_preprocess(handle,
+                         rocsparse_format_csr,
+                         rocsparse_operation_none,
+                         {(int64_t(1) << 31) + 1},
+                         rocsparse_status_not_implemented,
+                         SpmvApi::v2);
 }
 
 // A row of exactly 2^31 non-zeros is in bin 31, the last bin LRB processes.
+// Between two rows of bin 0, phase 2 starts bin 31 at index 2 of rows_bins and
+// phase 3 stores row 1 there.
 TEST_F(CsrmvLrbAnalysis, accepts_row_of_2_pow_31)
 {
-    check_lrb_preprocess_one_line(handle,
-                                  rocsparse_format_csr,
-                                  rocsparse_operation_none,
-                                  int64_t(1) << 31,
-                                  rocsparse_status_success);
+    check_lrb_preprocess(handle,
+                         rocsparse_format_csr,
+                         rocsparse_operation_none,
+                         {1, int64_t(1) << 31, 1},
+                         rocsparse_status_success,
+                         SpmvApi::v1,
+                         [](rocsparse_spmat_descr mat) {
+                             const rocsparse_csrmv_info info = mat->info->get_csrmv_info();
+                             ASSERT_NE(info, nullptr);
+                             ASSERT_NE(info->lrb.n_rows_bins, nullptr);
+                             ASSERT_NE(info->lrb.rows_bins, nullptr);
+                             EXPECT_EQ(info->lrb.nRowsBins[0], 2);
+                             EXPECT_EQ(info->lrb.nRowsBins[31], 1);
+
+                             std::vector<int64_t> n_rows_bins(rocsparse::lrb_num_bins);
+                             std::vector<int64_t> rows_bins(3);
+                             ASSERT_EQ(hipMemcpy(n_rows_bins.data(),
+                                                 info->lrb.n_rows_bins,
+                                                 sizeof(int64_t) * n_rows_bins.size(),
+                                                 hipMemcpyDeviceToHost),
+                                       hipSuccess);
+                             ASSERT_EQ(hipMemcpy(rows_bins.data(),
+                                                 info->lrb.rows_bins,
+                                                 sizeof(int64_t) * rows_bins.size(),
+                                                 hipMemcpyDeviceToHost),
+                                       hipSuccess);
+                             EXPECT_EQ(n_rows_bins[31], 2);
+                             EXPECT_EQ(rows_bins[2], 1);
+                             std::sort(rows_bins.begin(), rows_bins.begin() + 2);
+                             EXPECT_EQ(rows_bins[0], 0);
+                             EXPECT_EQ(rows_bins[1], 2);
+                         });
 }
 
 TEST_F(CsrmvLrbAnalysis, csc_transpose_rejects_column_longer_than_2_pow_31)
@@ -825,12 +916,22 @@ TEST_F(CsrmvLrbAnalysis, csc_transpose_rejects_column_longer_than_2_pow_31)
         {rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose})
     {
         SCOPED_TRACE(trans);
-        check_lrb_preprocess_one_line(handle,
-                                      rocsparse_format_csc,
-                                      trans,
-                                      (int64_t(1) << 31) + 1,
-                                      rocsparse_status_not_implemented);
+        check_lrb_preprocess(handle,
+                             rocsparse_format_csc,
+                             trans,
+                             {(int64_t(1) << 31) + 1},
+                             rocsparse_status_not_implemented);
     }
+}
+
+TEST_F(CsrmvLrbAnalysis, v2_csc_transpose_rejects_column_longer_than_2_pow_31)
+{
+    check_lrb_preprocess(handle,
+                         rocsparse_format_csc,
+                         rocsparse_operation_transpose,
+                         {(int64_t(1) << 31) + 1},
+                         rocsparse_status_not_implemented,
+                         SpmvApi::v2);
 }
 
 TEST_F(CsrmvLrbAnalysis, csr_transpose_accepts_row_longer_than_2_pow_31)
@@ -839,18 +940,21 @@ TEST_F(CsrmvLrbAnalysis, csr_transpose_accepts_row_longer_than_2_pow_31)
         {rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose})
     {
         SCOPED_TRACE(trans);
-        check_lrb_preprocess_one_line(
-            handle, rocsparse_format_csr, trans, (int64_t(1) << 31) + 1, rocsparse_status_success);
+        check_lrb_preprocess(handle,
+                             rocsparse_format_csr,
+                             trans,
+                             {(int64_t(1) << 31) + 1},
+                             rocsparse_status_success);
     }
 }
 
 TEST_F(CsrmvLrbAnalysis, csc_none_accepts_column_longer_than_2_pow_31)
 {
-    check_lrb_preprocess_one_line(handle,
-                                  rocsparse_format_csc,
-                                  rocsparse_operation_none,
-                                  (int64_t(1) << 31) + 1,
-                                  rocsparse_status_success);
+    check_lrb_preprocess(handle,
+                         rocsparse_format_csc,
+                         rocsparse_operation_none,
+                         {(int64_t(1) << 31) + 1},
+                         rocsparse_status_success);
 }
 
 // ---------------------------------------------------------------------------
