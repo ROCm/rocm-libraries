@@ -539,6 +539,105 @@ def test_emit_asm_supports_integer_or_arithmetic_shift_and_signed_min(target):
     ]
 
 
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_not_equal_signed_and_float_compares(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(
+        target,
+        32,
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": "v_cmp_ne_u32",
+                "dst": [Register("vcc_lo", 0, 1)],
+                "src": [vgpr(6), vgpr(2)],
+            },
+            {
+                "kind": "instruction",
+                "form": "gfx1250::v_cmp_le_i32::vop3",
+                "mnemonic": "v_cmp_le_i32",
+                "dst": [sgpr(12)],
+                "src": [vgpr(13), Register(0)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_cmp_le_i32",
+                "dst": [Register("vcc_lo", 0, 1)],
+                "src": [sgpr(13), vgpr(14)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_cmp_lt_f32",
+                "dst": [Register("vcc_lo", 0, 1)],
+                "src": [Register(0x410A9BFF), vgpr(8)],
+            },
+            {
+                "kind": "instruction",
+                "form": "gfx1250::v_cmp_lt_f32::vop3",
+                "mnemonic": "v_cmp_lt_f32",
+                "dst": [sgpr(0)],
+                "src": [Register(0x410A9BFF), vgpr(9)],
+            },
+        ],
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "v_cmp_ne_u32 vcc_lo, v6, v2",
+        "v_cmp_le_i32_e64 s12, v13, 0",
+        "v_cmp_le_i32 vcc_lo, s13, v14",
+        "v_cmp_lt_f32 vcc_lo, 1091214335, v8",
+        "v_cmp_lt_f32_e64 s0, 1091214335, v9",
+    ]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_64_bit_integer_compares(target):
+    _skip_unbuilt(target)
+    vcc = Register("vcc_lo", 0, 1)
+    records = []
+    for mnemonic in (
+        "v_cmp_eq_u64",
+        "v_cmp_ne_u64",
+        "v_cmp_lt_i64",
+        "v_cmp_le_i64",
+        "v_cmp_gt_i64",
+        "v_cmp_ge_i64",
+    ):
+        records.append(
+            {
+                "kind": "instruction",
+                "mnemonic": mnemonic,
+                "dst": [vcc],
+                "src": [vgpr(8, 2), vgpr(10, 2)],
+            }
+        )
+        records.append(
+            {
+                "kind": "instruction",
+                "form": f"gfx1250::{mnemonic}::vop3",
+                "mnemonic": mnemonic,
+                "dst": [sgpr(4)],
+                "src": [vgpr(8, 2), vgpr(10, 2)],
+            }
+        )
+    assembly = emit_asm(target, 32, records)
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "v_cmp_eq_u64 vcc_lo, v[8:9], v[10:11]",
+        "v_cmp_eq_u64_e64 s4, v[8:9], v[10:11]",
+        "v_cmp_ne_u64 vcc_lo, v[8:9], v[10:11]",
+        "v_cmp_ne_u64_e64 s4, v[8:9], v[10:11]",
+        "v_cmp_lt_i64 vcc_lo, v[8:9], v[10:11]",
+        "v_cmp_lt_i64_e64 s4, v[8:9], v[10:11]",
+        "v_cmp_le_i64 vcc_lo, v[8:9], v[10:11]",
+        "v_cmp_le_i64_e64 s4, v[8:9], v[10:11]",
+        "v_cmp_gt_i64 vcc_lo, v[8:9], v[10:11]",
+        "v_cmp_gt_i64_e64 s4, v[8:9], v[10:11]",
+        "v_cmp_ge_i64 vcc_lo, v[8:9], v[10:11]",
+        "v_cmp_ge_i64_e64 s4, v[8:9], v[10:11]",
+    ]
+
+
 def _skip_unbuilt(target):
     try:
         _raw_emit_asm(target, 32, [])
