@@ -120,6 +120,31 @@ def _needsPreLoopLocalReadDrain(kernel, numItersPLR, preLoopLocalReadDrainEmitte
               and not preLoopLocalReadDrainEmitted)
 
 
+def _loopReadsFeedOwnTrip(kernel, numItersPLR):
+  # Without local-read prefetch (numItersPLR == 0) every ds_load of a loop trip feeds the WMMAs
+  # of that trip: there is no next trip's read to hide behind them. CMS prefetches half of the
+  # reads before the loop even then, so it is left out.
+  return not numItersPLR and not kernel["UseCustomMainLoopSchedule"]
+
+
+def noDsSpreadModule(body):
+  # StinkyTofu's DsSpread does not pace a region whose ds_loads are all inside this module
+  # (kNoDsSpreadGroupName); the credit queue alone does.
+  noDsSpread = Module("noDsSpread")
+  noDsSpread.add(body)
+  return noDsSpread
+
+
+def moveIntoNoDsSpread(module):
+  # As noDsSpreadModule, but the module keeps its name and place: the StinkyTofu conversion
+  # finds the unroll loop by its top-level Module("loopBody") (the loopWithPrefetch group).
+  noDsSpread = Module("noDsSpread")
+  for item in module.items():
+    noDsSpread.add(item)
+  module.setItems([])
+  module.add(noDsSpread)
+
+
 def clusterBarrierSplitWaveLoop(kernel):
   # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
   # loop has to stay off or that clone cannot cover the accumulators.
@@ -4677,8 +4702,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                                skipBarrier=papPriorSync))
 
     # generate no Load Loop Body code
-    module.add(self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
-                                   NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr))
+    body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
+                               NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr)
+    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+      # Without local-read prefetch the NGLL and NLL ds_loads feed their own WMMAs, as in the
+      # unroll loop: there is no next trip to hide a held-back load, so StinkyTofu's DsSpread
+      # must not pace them. With local-read prefetch they stay spread, the NLL included.
+      body = noDsSpreadModule(body)
+    module.add(body)
 
     if self.do["executeToLoopEnd"] and isOptNLL:
       module.add(self.functionEnd(kernel, addLabel=False))
@@ -6642,6 +6673,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if self.states.dcpTokenGate:
               self._dcpAdvanceTokens("Read")
 
+      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+        # Each trip reads its own k-tile from LDS, so a ds_load DsSpread holds back is waited
+        # on by a WMMA of the same trip (an exposed s_wait_dscnt), as in the no-load loop.
+        moveIntoNoDsSpread(loop)
       module.add(loop)
       loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
       strNtab = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA%s_NTB%s" % (nta, ntb)

@@ -1,0 +1,117 @@
+# DsSpread is off in the unroll, no-global-load and no-load loops of kernels without local-read prefetch
+# (numItersPLR == 0: PLR0, or PLR1 with LoopIters 1 = DepthU 32 here); PLR1 DepthU 64 / 128 keep it.
+# K spans no loop (K <= DU), NGLL + NLL only, and 1..N unroll trips; PGR1 and PGR2; tail folding.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  KernelTime: true
+  BoundsCheck: 0
+  PrintSolutionRejectionReason: true
+  ValidationMaxToPrint: 4
+  ValidationPrintValids: false
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeBias: 3
+  DataInitTypeScaleAlphaVec: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 1
+  PrintLevel: 1
+  NumWarmups: 1
+  EnqueuesPerSync: 1
+  PrintWinnersOnly: false
+  Architecture: gfx1250
+
+BenchmarkProblems:
+- - OperationType: GEMM
+    DataType: b
+    DestDataType: b
+    ComputeDataType: s
+    HighPrecisionAccumulate: true
+    TransposeA: true
+    TransposeB: false
+    UseBeta: true
+    Batched: true
+    SupportUserArgs: true
+    UseBias: 1
+    BiasDataTypeList: [b]
+    UseScaleAlphaVec: 1
+    Activation: true
+    ActivationType: hipblaslt_all
+  - InitialSolutionParameters: null
+    BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters:
+    - LdsBlockSizePerPadA: [256]
+    - LdsBlockSizePerPadB: [256]
+    - ScheduleIterAlg: [4]
+    - TDMInst: [3]
+    - TransposeLDS: [1]
+    - LdsPadA: [8]
+    - LdsPadB: [8]
+    - GlobalReadVectorWidthA: [1]
+    - GlobalReadVectorWidthB: [1]
+    - LocalReadVectorWidth: [8]
+    - SourceSwap: [true]
+    - MIArchVgpr: [true]
+    - InitCIterWmma: [1]
+    - WavefrontSize: [32]
+    - ExpandPointerSwap: [false]
+    - PrefetchGL2: [0]
+    - PrefetchGL2SAddr: [false]
+    - WorkGroup:
+      - [16, 8, 1]
+    - ClusterDim:
+      - [1, 1]
+    - MatrixInstruction:
+      - [16, 16, 32, 1, 1, 5, 3, 1, 4]
+    - VectorWidthA: [1]
+    - VectorWidthB: [1]
+    - StoreVectorWidth: [1]
+    - PrefetchGlobalRead: [1, 2]
+    - PrefetchLocalRead: [0, 1]
+    - DepthU: [32, 64, 128]
+    BenchmarkFinalParameters:
+    - ProblemSizes:
+      - Exact: [720, 432, 1, 1]
+      - Exact: [720, 432, 1, 16]
+      - Exact: [720, 432, 1, 32]
+      - Exact: [720, 432, 1, 33]
+      - Exact: [720, 432, 1, 48]
+      - Exact: [720, 432, 1, 64]
+      - Exact: [720, 432, 1, 96]
+      - Exact: [720, 432, 1, 127]
+      - Exact: [720, 432, 1, 160]
+      - Exact: [720, 432, 1, 256]
+      - Exact: [720, 432, 1, 1248]
+      - Exact: [127, 129, 1, 1]
+      - Exact: [127, 129, 1, 16]
+      - Exact: [127, 129, 1, 32]
+      - Exact: [127, 129, 1, 33]
+      - Exact: [127, 129, 1, 48]
+      - Exact: [127, 129, 1, 64]
+      - Exact: [127, 129, 1, 96]
+      - Exact: [127, 129, 1, 127]
+      - Exact: [127, 129, 1, 160]
+      - Exact: [127, 129, 1, 256]
+      - Exact: [127, 129, 1, 1248]
+      - Exact: [80, 1000, 1, 1]
+      - Exact: [80, 1000, 1, 16]
+      - Exact: [80, 1000, 1, 32]
+      - Exact: [80, 1000, 1, 33]
+      - Exact: [80, 1000, 1, 48]
+      - Exact: [80, 1000, 1, 64]
+      - Exact: [80, 1000, 1, 96]
+      - Exact: [80, 1000, 1, 127]
+      - Exact: [80, 1000, 1, 160]
+      - Exact: [80, 1000, 1, 256]
+      - Exact: [80, 1000, 1, 1248]
+      - Exact: [255, 257, 2, 200]
+      - Exact: [33, 3000, 3, 129]
+    - BiasTypeArgs: [b]
+    - ActivationArgs:
+      - - Enum: none
+      - - Enum: relu

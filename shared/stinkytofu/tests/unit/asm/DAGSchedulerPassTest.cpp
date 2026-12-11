@@ -3911,6 +3911,36 @@ TEST_F(DAGSchedulerPassTest, DsSpread_SpreadsLoadsOverTheWmmas) {
     EXPECT_GE(shapes[1].find_last_of('d') + 10, shapes[1].size()) << shapes[1];
 }
 
+// NoDsSpreadData (TensileLite's noDsSpread group: the no-load loop runs once and feeds its own
+// WMMAs): a region whose ds_loads all carry it is scheduled as with DsSpread off, the credit queue
+// being the only pacing. One unmarked load keeps the region spread.
+TEST_F(DAGSchedulerPassTest, DsSpread_SkipsARegionWhoseLoadsAreAllMarkedNoDsSpread) {
+    enum Variant { Off, Spread, AllMarked, OneUnmarked };
+    std::string shapes[4];
+    for (int v = Off; v <= OneUnmarked; ++v) {
+        SetUp();
+        for (int i = 0; i < 8; i++) {
+            StinkyInstruction* ds = createMovableDsLoad(600 + i * 4, 80, i + 1);
+            if (v == AllMarked || (v == OneUnmarked && i != 3))
+                ds->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+        }
+        for (int i = 0; i < 48; i++) createWmmaF32_16x16x16_bf16(8 * (i % 8), 100 + 8 * i);
+        PassContext ctx;
+        ctx.setGemmTileConfig(config);
+        PassFeatureConfig pfc;
+        pfc.loopConfig.unrollGemm = true;
+        pfc.dagFeatures.dsReadQueueDepth = 16;
+        pfc.dagFeatures.wmmaQueueCoverCycles = 16;
+        pfc.dagFeatures.dsSpread = v != Off;
+        ctx.setPassFeatureConfig(pfc);
+        pass->run(*func, ctx, am);
+        shapes[v] = wdShape(mnemonicSequence(*bb));
+    }
+    EXPECT_NE(shapes[Spread], shapes[Off]) << shapes[Spread];
+    EXPECT_EQ(shapes[AllMarked], shapes[Off]) << shapes[AllMarked];
+    EXPECT_EQ(shapes[OneUnmarked], shapes[Spread]) << shapes[OneUnmarked];
+}
+
 // The plan counts WMMA positions in program order, so the scheduler must issue the WMMAs in that
 // order: a WMMA waiting for a load does not let a later, independent WMMA pass it (the ready queue
 // is first come first serve, so without the DAG edge it could).
