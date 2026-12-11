@@ -22,13 +22,14 @@ GlobalParameters:
   EnqueuesPerSync: 10
   MinFlopsPerSync: 150000000000000   # integer only (1.5e14 parses as a string); ~50 ms per sync
   MaxEnqueuesPerSync: 1000
-  SleepPercent: 50
-  # PrintWinnersOnly: True
+  SleepPercent: 25
+  PrintWinnersOnly: True
   Architecture: gfx1250
   # KeepBuildTmp: True
   PrintLevel: 2
   SkipSlowSolutionRatio: 0.75
   RotatingBufferSize: 384
+  CSVExportWinner: True
 
 
 BenchmarkProblems:
@@ -62,10 +63,8 @@ BenchmarkProblems:
         - ForceDisableShadowInit: [True]
         - TDMInst: [3]
         - TDMPlusLdsBuf: [-1]
-        - HalfPLR: [0, 1]
         - TDMIterateMode: [-1]
         - TDMSplit: [False]
-        - PrefetchGL2: [2]
         - LDSSegmentInterleave: [-1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -95,18 +94,30 @@ BenchmarkProblems:
         - StoreVectorWidth: [-1]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [False]
-        - CompactLoopStore: [False]
+        #
+        - DepthU: [128] # 64 never won
+        - HalfPLR: [0, 1, 2]
+        - PrefetchGL2: [0, 1, 2]
+        - PrefetchGL2SAddr: [False, True]
+        - CompactLoopStore: [True]
+        - TDMStoreInst: [True, False]
+        #
         - PreloadKernArgs: [True]
         # Every M in this file is a multiple of 16, and the Equality library
         # only serves these exact sizes.
         - AssertFree0ElementMultiple: [8]
-        # Group 1: the 10/23 winners' tiles, plus Origami kernels. The Origami
-        # entries copy the dev 10/27 library solutions (tile, HalfPLR,
+        # Group 1: the 10/23 winners' tiles, plus Origami kernels. The first two
+        # entries take DepthU, HalfPLR and PrefetchGL2 from the fork. The first
+        # also holds the OOTB 240x256 and 208x256 tiles, whose HalfPLR 2 entry is
+        # commented out below (240x256 builds only with HalfPLR 2 at DepthU 128).
+        # The second keeps the MAF template's A-only TDMIterateMode for 256x256.
+        # The Origami entries copy the dev 10/27 library solutions (tile, HalfPLR,
         # PrefetchGL2, SourceSwap, vector widths, LDS layout, mapping), so
         # Stream-K with each kernel's own mapping rebuilds the dev winners.
-        # Group 2: Stream-K, data parallel and split-K. WorkGroupMapping,
-        # WorkGroupMappingXCC (other than -1), StaggerU and GlobalSplitU are
-        # kernel arguments, so sweeping them adds benchmark time, not kernels.
+        # Group 2: Stream-K, data parallel (plain and persistent) and split-K.
+        # WorkGroupMapping, WorkGroupMappingXCC (other than -1), StaggerU and
+        # GlobalSplitU are kernel arguments, so sweeping them adds benchmark time,
+        # not kernels.
         - Groups:
           -
             - MatrixInstruction:
@@ -116,16 +127,18 @@ BenchmarkProblems:
               - [16, 16, 32, 1,  1,  7, 7,  2, 2]   # 224x224
               - [16, 16, 32, 1,  1, 13, 3,  1, 4]   # 208x192
               - [16, 16, 32, 1,  1,  3, 13, 4, 1]   # 192x208
-              DepthU: 128
-            - MatrixInstruction: [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
-              DepthU: 128
-              TDMIterateMode: 1
-              HalfPLR: 1
-            - MatrixInstruction:
               - [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
               - [16, 16, 32, 1,  1, 13, 4,  1, 4]   # 208x256
-              DepthU: 128
-              HalfPLR: 2
+              # DepthU: 128
+            - MatrixInstruction: [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
+              # DepthU: 128
+              TDMIterateMode: 1
+              # HalfPLR: 1
+            # - MatrixInstruction:
+            #   - [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
+            #   - [16, 16, 32, 1,  1, 13, 4,  1, 4]   # 208x256
+            #   DepthU: 128
+            #   HalfPLR: 2
             - <<: &origami   # style shared by every Origami big-tile kernel
                 DepthU: 128
                 TDMIterateMode: 0
@@ -234,7 +247,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadA: 256
               LdsBlockSizePerPadB: 256
               LDSSegmentInterleave: 0
-              TemporalHintA: 1
+              # TemporalHintA: 1
               WorkGroupMapping: 48
               WorkGroupMappingXCC: 4
             - <<: *origami   # 288x256: Origami library; 2304x7712 in one wave with a 2x2 cluster (94%)
@@ -280,7 +293,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 256
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintA: 1
+              # TemporalHintA: 1
               WorkGroupMapping: 4
               WorkGroupMappingXCC: 4
             - <<: *origami   # 384x224: Origami library; Stream-K with little edge waste on 4912x4032 and 1888x7216
@@ -295,7 +308,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 512
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintA: 1
+              # TemporalHintA: 1
               WorkGroupMapping: -16
               WorkGroupMappingXCC: 8
             - <<: *origami   # 256x352: Origami library; Stream-K with little edge waste on 2304x7712
@@ -338,7 +351,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 256
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintA: 1
+              # TemporalHintA: 1
               WorkGroupMapping: 2
               WorkGroupMappingXCC: 16
           -
@@ -374,23 +387,52 @@ BenchmarkProblems:
             # Data parallel; a 2x2 cluster shares A/B loads through TDM multicast.
             - GlobalSplitU: 1
               ClusterDim: [[1, 1], [2, 2]]
+            # Persistent data parallel, with and without a 2x2 cluster.
+            - &dpCluster
+              TileProcessingStrategy: DataParallel
+              WorkAssignment: StaticGrid
+              ClusterDim: [[1, 1], [2, 2]]
+            # Persistent data parallel with the tensilelite defaults Ray's cat04 winners use.
+            - &dpDefaults
+              TileProcessingStrategy: DataParallel
+              WorkAssignment: StaticGrid
+              WorkGroupMapping: 8
+              StaggerU: 32
+              StaggerUStride: 256
+              PrefetchGL2: [0, 1, 2]
+              ForceDisableShadowInit: False
+              UseSgprForGRO: -1
+            # The two above with PrefetchAcrossPersistent, which TDMStoreInst does not support.
+            # PAP 1 without TDMStoreInst never won: none of the 10 cat06 winners or the
+            # 6 cat08 8a winners of the DP vs Stream-K run (12/09 tunings) used it, so
+            # these are commented out.
+            # - <<: *dpCluster
+            #   PrefetchAcrossPersistent: 1
+            #   TDMStoreInst: False
+            # - <<: *dpDefaults
+            #   PrefetchAcrossPersistent: 1
+            #   TDMStoreInst: False
             # Split-K. These sizes have 30-330 output tiles for 256 CUs, so a split
             # of 2-8 fills the waves; GSU>1 and GSU=-1 stay off clusters.
             - GlobalSplitU: [-1, 2, 3, 4, 6, 8, 16]
               ClusterDim: [[1, 1]]
+              GlobalSplitUCoalesced: [False, True]
+              GlobalSplitUWorkGroupMappingRoundRobin: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [2304, 7712, 1, 830352] # -18.18%
-          - Exact: [2464, 3600, 1, 738624] # +42.32%
-          - Exact: [8064, 608, 1, 615504] # -19.76%
-          - Exact: [592, 8000, 1, 540688] # -7.48%
-          - Exact: [4912, 4032, 1, 535472] # -21.33%
-          - Exact: [1888, 7216, 1, 428720] # -1.41%
-          - Exact: [1392, 1680, 1, 319312] # -12.63%
+          - Exact: [2304, 7712, 1, 830352, 2304, 2304, 830464, 830464] # Winner SK last time
+          - Exact: [2464, 3600, 1, 738624, 2464, 2464, 738688, 738688]
+          - Exact: [8064, 608, 1, 615504, 8064, 8064, 615552, 615552] # Winner SK last time
+          - Exact: [592, 8000, 1, 540688, 592, 592, 540800, 540800] # Winner SK last time
+          - Exact: [4912, 4032, 1, 535472, 4912, 4912, 535552, 535552] # Winner SK last time
+          - Exact: [1888, 7216, 1, 428720, 1888, 1888, 428800, 428800] # Winner SK last time
+          - Exact: [1392, 1680, 1, 319312, 1392, 1392, 319360, 319360] # Winner SK last time
         - BiasTypeArgs: [s]
+        - UseNullBias: [True]
+        - UseNullScaleAlphaVec: [True]
 
     - # BenchmarkProblemSizeGroup - 8b. Large K, smaller M and N: K < 100k
       InitialSolutionParameters:
@@ -401,10 +443,8 @@ BenchmarkProblems:
         - ForceDisableShadowInit: [True]
         - TDMInst: [3]
         - TDMPlusLdsBuf: [-1]
-        - HalfPLR: [0, 1]
         - TDMIterateMode: [-1]
         - TDMSplit: [False]
-        - PrefetchGL2: [2]
         - LDSSegmentInterleave: [-1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -434,19 +474,28 @@ BenchmarkProblems:
         - StoreVectorWidth: [-1]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [False]
-        - CompactLoopStore: [False]
         - PreloadKernArgs: [True]
+        #
+        - DepthU: [128, 256] # 64 never won
+        - HalfPLR: [0, 1, 2]
+        - PrefetchGL2: [0, 1, 2]
+        - PrefetchGL2SAddr: [False, True]
+        - CompactLoopStore: [True]
+        - TDMStoreInst: [True, False]
+        #
         - AssertFree0ElementMultiple: [8]
         # Same layout as 8a. These problems run in 0.07-1.7 ms, so each solution
         # costs ~1.3 s for all three sizes and the list can be wider.
         # DepthU 256 only fits the 320KB LDS when MT0+MT1 <= ~304; 128x160 at
-        # DepthU 256 is the MAIDAS tile for 1472x3232.
+        # DepthU 256 is the MAIDAS tile for 1472x3232. The entries before the
+        # Origami kernels take DepthU from the fork, whose 256 is rejected for the
+        # larger tiles.
         - Groups:
           -
             - MatrixInstruction:
               - [16, 16, 32, 1,  1,  4, 5,  2, 2]   # 128x160
               - [16, 16, 32, 1,  1,  5, 4,  2, 2]   # 160x128
-              DepthU: [128, 256]
+              # DepthU: [128, 256]
             - MatrixInstruction:
               - [16, 16, 32, 1,  1,  6, 6,  2, 2]   # 192x192
               - [16, 16, 32, 1,  1,  6, 8,  2, 2]   # 192x256
@@ -456,16 +505,18 @@ BenchmarkProblems:
               - [16, 16, 32, 1,  1, 13, 3,  1, 4]   # 208x192
               - [16, 16, 32, 1,  1,  3, 13, 4, 1]   # 192x208
               - [16, 16, 32, 1,  1,  7, 7,  2, 2]   # 224x224
-              DepthU: 128
-            - MatrixInstruction: [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
-              DepthU: 128
-              TDMIterateMode: 1
-              HalfPLR: 1
-            - MatrixInstruction:
               - [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
               - [16, 16, 32, 1,  1, 13, 4,  1, 4]   # 208x256
-              DepthU: 128
-              HalfPLR: 2
+              # DepthU: 128
+            - MatrixInstruction: [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
+              # DepthU: 128
+              TDMIterateMode: 1
+              # HalfPLR: 1
+            # - MatrixInstruction:
+            #   - [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
+            #   - [16, 16, 32, 1,  1, 13, 4,  1, 4]   # 208x256
+            #   DepthU: 128
+            #   HalfPLR: 2
             - <<: *origami   # 256x192: dev 10/27 winner for 7104x1648
               MatrixInstruction: [16, 16, 32, 1, 1, 8, 6, 2, 2]
               HalfPLR: 1
@@ -524,7 +575,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 256
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintB: 1
+              # TemporalHintB: 1
               WorkGroupMapping: -6
               WorkGroupMappingXCC: 16
             - <<: *origami   # 352x256: dev 10/27 winner for 592x8000
@@ -594,51 +645,70 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 256
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintA: 1
+              # TemporalHintA: 1
               WorkGroupMapping: 2
               WorkGroupMappingXCC: 16
+          # Stream-K has not won an 8b size in earlier tunings, so its entries are
+          # commented out and 8b compares policy None with data parallel.
           -
-            - TileProcessingStrategy: StreamK
-              WorkAssignment: StaticGrid
-              StreamKFixupTreeReduction: [0, 1]
-              WorkGroupMapping: 0
-              WorkGroupMappingXCC: -1
-            - TileProcessingStrategy: StreamK
-              WorkAssignment: StaticGrid
-            - TileProcessingStrategy: StreamK
-              WorkAssignment: StaticGrid
-              StaggerU: 32
-              StaggerUStride: 256
-              PrefetchGL2: 0
-            - TileProcessingStrategy: StreamK
-              WorkAssignment: StaticGrid
-              WorkGroupMapping: 8
-              StaggerU: 32
-              StaggerUStride: 256
-              PrefetchGL2: 0
-              SourceSwap: False
-              ForceDisableShadowInit: False
-              UseSgprForGRO: -1
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            #   StreamKFixupTreeReduction: [0, 1]
+            #   WorkGroupMapping: 0
+            #   WorkGroupMappingXCC: -1
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            #   StaggerU: 32
+            #   StaggerUStride: 256
+            #   PrefetchGL2: 0
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            #   WorkGroupMapping: 8
+            #   StaggerU: 32
+            #   StaggerUStride: 256
+            #   PrefetchGL2: 0
+            #   SourceSwap: False
+            #   ForceDisableShadowInit: False
+            #   UseSgprForGRO: -1
             # 7104x1648 fits one wave with 256x192 and a 2x1 cluster, or 224x224
             # and a 2x2 cluster.
             - GlobalSplitU: 1
               ClusterDim: [[1, 1], [2, 2], [1, 2], [2, 1]]
+            # Persistent data parallel as in 8a, with the clusters of the entry above.
+            - <<: *dpCluster
+              ClusterDim: [[1, 1], [2, 2], [1, 2], [2, 1]]
+            - <<: *dpDefaults
+            # The two above with PrefetchAcrossPersistent, which TDMStoreInst does not support.
+            # PAP 1 without TDMStoreInst never won (see 8a), so these are commented out.
+            # - <<: *dpCluster
+            #   ClusterDim: [[1, 1], [2, 2], [1, 2], [2, 1]]
+            #   PrefetchAcrossPersistent: 1
+            #   TDMStoreInst: False
+            # - <<: *dpDefaults
+            #   PrefetchAcrossPersistent: 1
+            #   TDMStoreInst: False
             # MultipleBufferSingleKernel reduces inside the GEMM kernel, saving the
             # separate reduction kernel on the ~0.1 ms K=10448 problem.
             - GlobalSplitU: [-1, 2, 3, 4, 6]
-              GlobalSplitUAlgorithm: [MultipleBuffer, MultipleBufferSingleKernel]
+              GlobalSplitUAlgorithm: [MultipleBuffer]
               ClusterDim: [[1, 1]]
+              GlobalSplitUCoalesced: [False, True]
+              GlobalSplitUWorkGroupMappingRoundRobin: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [7104, 1648, 1, 80048] # +1.27%
-          - Exact: [6256, 2704, 1, 68128] # -21.25%
-          - Exact: [1472, 3232, 1, 10448] # +70.42%
+          - Exact: [7104, 1648, 1, 80048, 7104, 7104, 80128, 80128]
+          - Exact: [6256, 2704, 1, 68128, 6256, 6256, 68224, 68224]
+          - Exact: [1472, 3232, 1, 10448, 1472, 1472, 10496, 10496]
         - ActivationArgs:
           - [Enum: none]
         - BiasTypeArgs: [s]
+        - UseNullBias: [True]
+        - UseNullScaleAlphaVec: [True]
 
 LibraryLogic:
    ScheduleName: "gfx1250"

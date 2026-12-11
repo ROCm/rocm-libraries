@@ -22,13 +22,14 @@ GlobalParameters:
   EnqueuesPerSync: 10
   MinFlopsPerSync: 150000000000000   # integer only (1.5e14 parses as a string); ~50 ms per sync
   MaxEnqueuesPerSync: 1000
-  SleepPercent: 50
+  SleepPercent: 25
   PrintWinnersOnly: True
   Architecture: gfx1250
   # KeepBuildTmp: True
   PrintLevel: 2
   SkipSlowSolutionRatio: 0.75
   RotatingBufferSize: 384
+  CSVExportWinner: True
 
 
 BenchmarkProblems:
@@ -60,10 +61,8 @@ BenchmarkProblems:
         - DepthU: [64, 128]
         - TDMInst: [3]
         - TDMPlusLdsBuf: [-1]
-        - HalfPLR: [0, 1]
         - TDMIterateMode: [-1]
         - TDMSplit: [False]
-        - PrefetchGL2: [2]
         - LDSSegmentInterleave: [-1]
         - TransposeLDS: [-1]
         - LdsPadA: [-1]
@@ -94,19 +93,27 @@ BenchmarkProblems:
         - StoreVectorWidth: [-1]
         - WavefrontSize: [32]
         - ExpandPointerSwap: [False]
-        - CompactLoopStore: [False]
+        #
+        - HalfPLR: [0, 1, 2]
+        - PrefetchGL2: [0, 1, 2]
+        - PrefetchGL2SAddr: [False, True]
+        - CompactLoopStore: [True]
+        - TDMStoreInst: [True, False]
+        #
         - PreloadKernArgs: [True]
         # Entry 1: MT0 spread so each M (688..5920) has a low-padding fit; MT1 >= 256 for the huge N.
+        # The last two are the OOTB 224x256 (1x4 waves) and 256x240 tiles.
         # Entry 2: TDMIterateMode -1 resolves 256x256 to A+B iterate, so the MAF
         # template's A-only setting is added for that tile as-is.
-        # Entries 3-4: OOTB tile/HalfPLR pairs entry 1 cannot produce; 240x256 at
-        # DepthU 128 does not build with HalfPLR 0 or 1.
+        # Entries 3-4 (commented out): OOTB tile/HalfPLR pairs entry 1 could not produce while
+        # the fork had HalfPLR [0, 1]; entry 1 covers them now. 240x256 at DepthU 128 does
+        # not build with HalfPLR 0 or 1.
         # Entry 5: the kernel settings of Ray's cat04 (large M) winners, which beat
         # dev 10/27 by 7-41% as persistent data parallel.
+        # Entries 2 and 5 take HalfPLR from the fork.
         # Entries 6+: Origami kernels. They copy the dev 10/27 library solutions (tile,
         # HalfPLR, PrefetchGL2, SourceSwap, vector widths, LDS layout, activation
-        # inlining, mapping), so Stream-K with each kernel's own mapping rebuilds the
-        # dev winners.
+        # inlining, mapping). Dev runs them as Stream-K; in the 10/29 tuning they won as DP.
         - Groups:
           -
             - MatrixInstruction:
@@ -120,24 +127,26 @@ BenchmarkProblems:
               - [16, 16, 32, 1,  1, 13, 4,  1, 4]   # 208x256
               - [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
               - [16, 16, 32, 1,  1,  8, 8,  1, 4]   # 128x512
-            - MatrixInstruction: [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
-              DepthU: 128
-              TDMIterateMode: 1
-              HalfPLR: 1
-            - MatrixInstruction: [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
-              DepthU: 128
-              HalfPLR: 2
-            - MatrixInstruction:
               - [16, 16, 32, 1,  1, 14, 4,  1, 4]   # 224x256
               - [16, 16, 32, 1,  1,  4, 15, 4, 1]   # 256x240
-              DepthU: 128
-              HalfPLR: 1
+            - MatrixInstruction: [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
+              # DepthU: 128
+              TDMIterateMode: 1
+              # HalfPLR: 1
+            # - MatrixInstruction: [16, 16, 32, 1,  1, 15, 4,  1, 4]   # 240x256
+            #   DepthU: 128
+            #   HalfPLR: 2
+            # - MatrixInstruction:
+            #   - [16, 16, 32, 1,  1, 14, 4,  1, 4]   # 224x256
+            #   - [16, 16, 32, 1,  1,  4, 15, 4, 1]   # 256x240
+            #   DepthU: 128
+            #   HalfPLR: 1
             - MatrixInstruction:
               - [16, 16, 32, 1,  1,  8, 8,  2, 2]   # 256x256
               - [16, 16, 32, 1,  1,  8, 6,  2, 2]   # 256x192
               - [16, 16, 32, 1,  1,  8, 10, 2, 2]   # 256x320
-              DepthU: 128
-              HalfPLR: 2
+              # DepthU: 128
+              # HalfPLR: 2
               LDSSegmentInterleave: [0, 1]
               TDMIterateMode: 1
             - <<: &origami   # style shared by every Origami big-tile kernel
@@ -240,7 +249,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 1024
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintB: 1
+              # TemporalHintB: 1
               WorkGroupMapping: 2
               WorkGroupMappingXCC: 1
             - <<: *origami   # 192x512: Origami library; splits M of 2112x830928 exactly, 0.5% M padding on 5920x669952
@@ -307,7 +316,7 @@ BenchmarkProblems:
               LdsBlockSizePerPadB: 256
               LDSSegmentInterleave: 0
               SuppressNoLoadLoop: True
-              TemporalHintA: 1
+              # TemporalHintA: 1
               WorkGroupMapping: 16
               WorkGroupMappingXCC: 32
             - <<: *origami   # 304x256: Origami library; 0.5% M padding on 3024x452352
@@ -327,6 +336,7 @@ BenchmarkProblems:
               WorkGroupMapping: -4
               WorkGroupMappingXCC: 2
           # The ForkParameters settings vs. the ones the OOTB kernels use (tensilelite defaults).
+          # Stream-K never won a cat06 size in the 10/29 tuning, so its entries are commented out.
           -
             - ClusterDim: [[1,1], [2,2]]
             - WorkGroupMapping: 8
@@ -336,49 +346,66 @@ BenchmarkProblems:
               SourceSwap: False
               ForceDisableShadowInit: False
               UseSgprForGRO: -1
-              StreamK: [0, 3]
+              # StreamK: [0, 3]
               ClusterDim: [[1,1]]
-            # Stream-K with each kernel's own mapping.
-            - TileProcessingStrategy: StreamK
-              WorkAssignment: StaticGrid
-            # Stream-K with StaggerU 32. PrefetchGL2 > 0 turns StaggerU off, so
-            # PrefetchGL2 is 0 here too.
-            - TileProcessingStrategy: StreamK
-              WorkAssignment: StaticGrid
-              StaggerU: 32
-              StaggerUStride: 256
-              PrefetchGL2: 0
+            # # Stream-K with each kernel's own mapping.
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            # # Stream-K with StaggerU 32. PrefetchGL2 > 0 turns StaggerU off, so
+            # # PrefetchGL2 is 0 here too.
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            #   StaggerU: 32
+            #   StaggerUStride: 256
+            #   PrefetchGL2: 0
             # Persistent data parallel, with and without a 2x2 cluster.
-            - TileProcessingStrategy: DataParallel
+            - &dpCluster
+              TileProcessingStrategy: DataParallel
               WorkAssignment: StaticGrid
               ClusterDim: [[1,1], [2,2]]
             # Persistent data parallel with the tensilelite defaults Ray's cat04 winners use.
-            - TileProcessingStrategy: DataParallel
+            - &dpDefaults
+              TileProcessingStrategy: DataParallel
               WorkAssignment: StaticGrid
               WorkGroupMapping: 8
               StaggerU: 32
               StaggerUStride: 256
-              PrefetchGL2: [0, 1]
+              PrefetchGL2: [0, 1, 2]
               ForceDisableShadowInit: False
               UseSgprForGRO: -1
+            # The two above with PrefetchAcrossPersistent, which TDMStoreInst does not support.
+            - <<: *dpCluster
+              PrefetchAcrossPersistent: 1
+              TDMStoreInst: False
+            - <<: *dpDefaults
+              PrefetchAcrossPersistent: 1
+              TDMStoreInst: False
+            # # Stream-K with each kernel's own mapping and PrefetchAcrossPersistent. Stream-K
+            # # cannot combine PAP with HalfPLR, so only its HalfPLR 0 kernels build.
+            # - TileProcessingStrategy: StreamK
+            #   WorkAssignment: StaticGrid
+            #   PrefetchAcrossPersistent: 1
+            #   TDMStoreInst: False
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [688, 957600, 1, 384] # +109.99%
-          - Exact: [2112, 830928, 1, 4000] # -3.51%
-          - Exact: [5920, 669952, 1, 608] # -15.64%
-          - Exact: [704, 547328, 1, 2080] # -15.47%
-          - Exact: [5616, 517184, 1, 1888] # +16.25%
-          - Exact: [3024, 452352, 1, 3504] # -8.8%
-          - Exact: [1120, 268144, 1, 1968] # -5.98%
-          - Exact: [4944, 239104, 1, 192] # +47.06%
-          - Exact: [1696, 107104, 1, 928] # +16.51%
-          - Exact: [2896, 30256, 1, 4944] # +1.91%
+          - Exact: [688, 957600, 1, 384, 688, 688, 384, 384]
+          - Exact: [2112, 830928, 1, 4000, 2112, 2112, 4096, 4096]
+          - Exact: [5920, 669952, 1, 608, 5920, 5920, 640, 640]
+          - Exact: [704, 547328, 1, 2080, 704, 704, 2176, 2176]
+          - Exact: [5616, 517184, 1, 1888, 5616, 5616, 1920, 1920]
+          - Exact: [3024, 452352, 1, 3504, 3024, 3024, 3584, 3584]
+          - Exact: [1120, 268144, 1, 1968, 1120, 1120, 2048, 2048]
+          - Exact: [4944, 239104, 1, 192, 4944, 4944, 256, 256]
+          - Exact: [1696, 107104, 1, 928, 1696, 1696, 1024, 1024]
+          - Exact: [2896, 30256, 1, 4944, 2896, 2896, 4992, 4992]
         - ActivationArgs:
           - [Enum: none]
         - BiasTypeArgs: [s]
+        - UseNullBias: [True]
+        - UseNullScaleAlphaVec: [True]
 
 LibraryLogic:
    ScheduleName: "gfx1250"
