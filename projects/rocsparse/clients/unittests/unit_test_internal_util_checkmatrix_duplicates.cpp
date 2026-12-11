@@ -29,6 +29,7 @@
 
 #include "../../library/src/util/check_matrix_ell_unsorted.hpp"
 #include "rocsparse_hyb_mat.hpp"
+#include "unit_test_device_conv_common.hpp"
 #include "unit_test_grid_clamp.hpp"
 
 #include <algorithm>
@@ -39,7 +40,6 @@
 #include <random>
 #include <string>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -97,177 +97,10 @@ namespace
         }
     };
 
-    template <typename T>
-    rocsparse_status coo_buffer(rocsparse_handle       handle,
-                                rocsparse_int          m,
-                                rocsparse_int          n,
-                                rocsparse_int          nnz,
-                                const T*               val,
-                                const rocsparse_int*   row,
-                                const rocsparse_int*   col,
-                                rocsparse_index_base   base,
-                                rocsparse_matrix_type  type,
-                                rocsparse_fill_mode    uplo,
-                                rocsparse_storage_mode storage,
-                                size_t*                bytes)
-    {
-        if constexpr(std::is_same_v<T, float>)
-            return rocsparse_scheck_matrix_coo_buffer_size(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, bytes);
-        else if constexpr(std::is_same_v<T, double>)
-            return rocsparse_dcheck_matrix_coo_buffer_size(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, bytes);
-        else if constexpr(std::is_same_v<T, rocsparse_float_complex>)
-            return rocsparse_ccheck_matrix_coo_buffer_size(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, bytes);
-        else
-            return rocsparse_zcheck_matrix_coo_buffer_size(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, bytes);
-    }
-
-    template <typename T>
-    rocsparse_status coo_check(rocsparse_handle       handle,
-                               rocsparse_int          m,
-                               rocsparse_int          n,
-                               rocsparse_int          nnz,
-                               const T*               val,
-                               const rocsparse_int*   row,
-                               const rocsparse_int*   col,
-                               rocsparse_index_base   base,
-                               rocsparse_matrix_type  type,
-                               rocsparse_fill_mode    uplo,
-                               rocsparse_storage_mode storage,
-                               rocsparse_data_status* data,
-                               void*                  buffer)
-    {
-        if constexpr(std::is_same_v<T, float>)
-            return rocsparse_scheck_matrix_coo(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, data, buffer);
-        else if constexpr(std::is_same_v<T, double>)
-            return rocsparse_dcheck_matrix_coo(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, data, buffer);
-        else if constexpr(std::is_same_v<T, rocsparse_float_complex>)
-            return rocsparse_ccheck_matrix_coo(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, data, buffer);
-        else
-            return rocsparse_zcheck_matrix_coo(
-                handle, m, n, nnz, val, row, col, base, type, uplo, storage, data, buffer);
-    }
-
-    template <typename T>
-    rocsparse_status ell_buffer(rocsparse_handle       handle,
-                                rocsparse_int          m,
-                                rocsparse_int          n,
-                                rocsparse_int          width,
-                                const T*               val,
-                                const rocsparse_int*   col,
-                                rocsparse_index_base   base,
-                                rocsparse_matrix_type  type,
-                                rocsparse_fill_mode    uplo,
-                                rocsparse_storage_mode storage,
-                                size_t*                bytes)
-    {
-        if constexpr(std::is_same_v<T, float>)
-            return rocsparse_scheck_matrix_ell_buffer_size(
-                handle, m, n, width, val, col, base, type, uplo, storage, bytes);
-        else if constexpr(std::is_same_v<T, double>)
-            return rocsparse_dcheck_matrix_ell_buffer_size(
-                handle, m, n, width, val, col, base, type, uplo, storage, bytes);
-        else if constexpr(std::is_same_v<T, rocsparse_float_complex>)
-            return rocsparse_ccheck_matrix_ell_buffer_size(
-                handle, m, n, width, val, col, base, type, uplo, storage, bytes);
-        else
-            return rocsparse_zcheck_matrix_ell_buffer_size(
-                handle, m, n, width, val, col, base, type, uplo, storage, bytes);
-    }
-
-    template <typename T>
-    rocsparse_status ell_check(rocsparse_handle       handle,
-                               rocsparse_int          m,
-                               rocsparse_int          n,
-                               rocsparse_int          width,
-                               const T*               val,
-                               const rocsparse_int*   col,
-                               rocsparse_index_base   base,
-                               rocsparse_matrix_type  type,
-                               rocsparse_fill_mode    uplo,
-                               rocsparse_storage_mode storage,
-                               rocsparse_data_status* data,
-                               void*                  buffer)
-    {
-        if constexpr(std::is_same_v<T, float>)
-            return rocsparse_scheck_matrix_ell(
-                handle, m, n, width, val, col, base, type, uplo, storage, data, buffer);
-        else if constexpr(std::is_same_v<T, double>)
-            return rocsparse_dcheck_matrix_ell(
-                handle, m, n, width, val, col, base, type, uplo, storage, data, buffer);
-        else if constexpr(std::is_same_v<T, rocsparse_float_complex>)
-            return rocsparse_ccheck_matrix_ell(
-                handle, m, n, width, val, col, base, type, uplo, storage, data, buffer);
-        else
-            return rocsparse_zcheck_matrix_ell(
-                handle, m, n, width, val, col, base, type, uplo, storage, data, buffer);
-    }
-
-    template <typename T>
-    rocsparse_status csr2hyb(rocsparse_handle          handle,
-                             rocsparse_int             m,
-                             rocsparse_int             n,
-                             const rocsparse_mat_descr descr,
-                             const T*                  val,
-                             const rocsparse_int*      row,
-                             const rocsparse_int*      col,
-                             rocsparse_hyb_mat         hyb,
-                             rocsparse_int             ell_width,
-                             rocsparse_hyb_partition   part)
-    {
-        if constexpr(std::is_same_v<T, float>)
-            return rocsparse_scsr2hyb(handle, m, n, descr, val, row, col, hyb, ell_width, part);
-        else if constexpr(std::is_same_v<T, double>)
-            return rocsparse_dcsr2hyb(handle, m, n, descr, val, row, col, hyb, ell_width, part);
-        else if constexpr(std::is_same_v<T, rocsparse_float_complex>)
-            return rocsparse_ccsr2hyb(handle, m, n, descr, val, row, col, hyb, ell_width, part);
-        else
-            return rocsparse_zcsr2hyb(handle, m, n, descr, val, row, col, hyb, ell_width, part);
-    }
-
-    struct spmat_guard
-    {
-        rocsparse_spmat_descr p = nullptr;
-        ~spmat_guard()
-        {
-            if(p)
-                rocsparse_destroy_spmat_descr(p);
-        }
-    };
-
-    struct descr_guard
-    {
-        rocsparse_mat_descr p = nullptr;
-        descr_guard()
-        {
-            EXPECT_EQ(rocsparse_create_mat_descr(&p), rocsparse_status_success);
-        }
-        ~descr_guard()
-        {
-            if(p)
-                rocsparse_destroy_mat_descr(p);
-        }
-    };
-
-    struct hyb_guard
-    {
-        rocsparse_hyb_mat p = nullptr;
-        hyb_guard()
-        {
-            EXPECT_EQ(rocsparse_create_hyb_mat(&p), rocsparse_status_success);
-        }
-        ~hyb_guard()
-        {
-            if(p)
-                rocsparse_destroy_hyb_mat(p);
-        }
-    };
+    using convut::HybMat;
+    using convut::MatDescr;
+    using convut::pick;
+    using convut::Spmat;
 
     void set_spmat(rocsparse_spmat_descr  descr,
                    rocsparse_matrix_type  type,
@@ -327,13 +160,19 @@ namespace
         device_vector<rocsparse_int> col(cols);
         device_vector<T>             val(std::vector<T>(rows.size(), scalar<T>(1)));
         size_t                       bytes = 0;
-        ASSERT_EQ(
-            coo_buffer<T>(handle, m, n, nnz, val, row, col, base, type, uplo, storage, &bytes),
-            rocsparse_status_success);
+        ASSERT_EQ(pick<T>(rocsparse_scheck_matrix_coo_buffer_size,
+                          rocsparse_dcheck_matrix_coo_buffer_size,
+                          rocsparse_ccheck_matrix_coo_buffer_size,
+                          rocsparse_zcheck_matrix_coo_buffer_size)(
+                      handle, m, n, nnz, val, row, col, base, type, uplo, storage, &bytes),
+                  rocsparse_status_success);
         guarded_buffer        work(bytes);
         rocsparse_data_status data = k_fill;
         ASSERT_EQ(
-            coo_check<T>(
+            pick<T>(rocsparse_scheck_matrix_coo,
+                    rocsparse_dcheck_matrix_coo,
+                    rocsparse_ccheck_matrix_coo,
+                    rocsparse_zcheck_matrix_coo)(
                 handle, m, n, nnz, val, row, col, base, type, uplo, storage, &data, work.ptr()),
             rocsparse_status_success);
         EXPECT_EQ(data, expected);
@@ -360,8 +199,8 @@ namespace
         device_vector<I> drow(row_host);
         device_vector<I> dcol(col_host);
         device_vector<T> dval(val_host);
-        spmat_guard      descr;
-        ASSERT_EQ(rocsparse_create_coo_descr(&descr.p,
+        Spmat            descr;
+        ASSERT_EQ(rocsparse_create_coo_descr(&descr,
                                              m,
                                              n,
                                              static_cast<int64_t>(rows.size()),
@@ -372,7 +211,7 @@ namespace
                                              base,
                                              dt_of<T>()),
                   rocsparse_status_success);
-        EXPECT_EQ(run_spmat(handle, descr.p, type, uplo, storage), expected);
+        EXPECT_EQ(run_spmat(handle, descr, type, uplo, storage), expected);
     }
 
     std::vector<rocsparse_int>
@@ -506,32 +345,38 @@ namespace
         device_vector<rocsparse_int> dcol(cols);
         device_vector<T>             dval(vals);
         size_t                       bytes = 0;
-        ASSERT_EQ(ell_buffer<T>(handle,
-                                m,
-                                n,
-                                width,
-                                dval,
-                                dcol,
-                                base,
-                                rocsparse_matrix_type_general,
-                                rocsparse_fill_mode_lower,
-                                storage,
-                                &bytes),
+        ASSERT_EQ(pick<T>(rocsparse_scheck_matrix_ell_buffer_size,
+                          rocsparse_dcheck_matrix_ell_buffer_size,
+                          rocsparse_ccheck_matrix_ell_buffer_size,
+                          rocsparse_zcheck_matrix_ell_buffer_size)(handle,
+                                                                   m,
+                                                                   n,
+                                                                   width,
+                                                                   dval,
+                                                                   dcol,
+                                                                   base,
+                                                                   rocsparse_matrix_type_general,
+                                                                   rocsparse_fill_mode_lower,
+                                                                   storage,
+                                                                   &bytes),
                   rocsparse_status_success);
         guarded_buffer        work(bytes);
         rocsparse_data_status data = k_fill;
-        ASSERT_EQ(ell_check<T>(handle,
-                               m,
-                               n,
-                               width,
-                               dval,
-                               dcol,
-                               base,
-                               rocsparse_matrix_type_general,
-                               rocsparse_fill_mode_lower,
-                               storage,
-                               &data,
-                               work.ptr()),
+        ASSERT_EQ(pick<T>(rocsparse_scheck_matrix_ell,
+                          rocsparse_dcheck_matrix_ell,
+                          rocsparse_ccheck_matrix_ell,
+                          rocsparse_zcheck_matrix_ell)(handle,
+                                                       m,
+                                                       n,
+                                                       width,
+                                                       dval,
+                                                       dcol,
+                                                       base,
+                                                       rocsparse_matrix_type_general,
+                                                       rocsparse_fill_mode_lower,
+                                                       storage,
+                                                       &data,
+                                                       work.ptr()),
                   rocsparse_status_success);
         EXPECT_EQ(data, expected);
         work.expect_canary();
@@ -584,13 +429,13 @@ namespace
         std::vector<T>   val_host = vals.empty() ? std::vector<T>{scalar<T>(0)} : vals;
         device_vector<I> dcol(col_host);
         device_vector<T> dval(val_host);
-        spmat_guard      descr;
+        Spmat            descr;
         ASSERT_EQ(rocsparse_create_ell_descr(
-                      &descr.p, m, n, dcol.ptr, dval.ptr, width, it_of<I>(), base, dt_of<T>()),
+                      &descr, m, n, dcol.ptr, dval.ptr, width, it_of<I>(), base, dt_of<T>()),
                   rocsparse_status_success);
         EXPECT_EQ(
             run_spmat(
-                handle, descr.p, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage),
+                handle, descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage),
             expected);
     }
 
@@ -706,25 +551,26 @@ namespace
         device_vector<rocsparse_int> drow(hrow);
         device_vector<rocsparse_int> dcol(hcol);
         device_vector<T>             dval(vals);
-        descr_guard                  descr;
-        hyb_guard                    hyb;
-        ASSERT_NE(descr.p, nullptr);
-        ASSERT_NE(hyb.p, nullptr);
-        ASSERT_EQ(rocsparse_set_mat_index_base(descr.p, base), rocsparse_status_success);
+        MatDescr                     descr(base);
+        HybMat                       hyb;
+        ASSERT_NE(descr.get(), nullptr);
+        ASSERT_EQ(rocsparse_create_hyb_mat(&hyb), rocsparse_status_success);
+        ASSERT_NE(hyb.get(), nullptr);
         ASSERT_EQ(
-            csr2hyb<T>(handle, m, n, descr.p, dval.ptr, drow.ptr, dcol.ptr, hyb.p, ell_width, part),
+            pick<T>(rocsparse_scsr2hyb, rocsparse_dcsr2hyb, rocsparse_ccsr2hyb, rocsparse_zcsr2hyb)(
+                handle, m, n, descr, dval.ptr, drow.ptr, dcol.ptr, hyb, ell_width, part),
             rocsparse_status_success);
         for(const auto& poke : pokes)
         {
-            ASSERT_LT(poke.index, static_cast<int64_t>(hyb.p->m) * hyb.p->ell_width);
+            ASSERT_LT(poke.index, static_cast<int64_t>(hyb.get()->m) * hyb.get()->ell_width);
             const rocsparse_int value
                 = poke.col < 0 ? rocsparse_int(-1) : static_cast<rocsparse_int>(poke.col + b);
             UT_CHECK_HIP(hipMemcpy(
-                hyb.p->ell_col_ind + poke.index, &value, sizeof(value), hipMemcpyHostToDevice));
+                hyb.get()->ell_col_ind + poke.index, &value, sizeof(value), hipMemcpyHostToDevice));
         }
         size_t bytes = 0;
         ASSERT_EQ(rocsparse_check_matrix_hyb_buffer_size(handle,
-                                                         hyb.p,
+                                                         hyb,
                                                          base,
                                                          rocsparse_matrix_type_general,
                                                          rocsparse_fill_mode_lower,
@@ -734,7 +580,7 @@ namespace
         guarded_buffer        work(bytes);
         rocsparse_data_status data = k_fill;
         ASSERT_EQ(rocsparse_check_matrix_hyb(handle,
-                                             hyb.p,
+                                             hyb,
                                              base,
                                              rocsparse_matrix_type_general,
                                              rocsparse_fill_mode_lower,
@@ -1333,17 +1179,17 @@ TEST_F(CheckMatrixDefects, EllRejectsNonGeneral)
                                                       rocsparse_storage_mode_sorted,
                                                       &bytes),
               rocsparse_status_invalid_value);
-    EXPECT_EQ(ell_buffer<float>(handle,
-                                1,
-                                1,
-                                1,
-                                val.ptr,
-                                col.ptr,
-                                rocsparse_index_base_zero,
-                                rocsparse_matrix_type_general,
-                                rocsparse_fill_mode_upper,
-                                rocsparse_storage_mode_unsorted,
-                                &bytes),
+    EXPECT_EQ(rocsparse_scheck_matrix_ell_buffer_size(handle,
+                                                      1,
+                                                      1,
+                                                      1,
+                                                      val.ptr,
+                                                      col.ptr,
+                                                      rocsparse_index_base_zero,
+                                                      rocsparse_matrix_type_general,
+                                                      rocsparse_fill_mode_upper,
+                                                      rocsparse_storage_mode_unsorted,
+                                                      &bytes),
               rocsparse_status_success);
 }
 
