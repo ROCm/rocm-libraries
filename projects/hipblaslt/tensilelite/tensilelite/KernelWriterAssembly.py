@@ -11866,7 +11866,7 @@ class KernelWriterAssembly(KernelWriter):
       srcDwords = int(kernel["GlobalReadVectorWidthA"] * tPA["bpeGR"]) // self.states.bpr
       for load in loads:
         g2lIdx = load * pairs
-        module.add(self.blockScaleADequant(kernel, tPA, "G2LA", g2lIdx, g2lIdx, load, srcDwords))
+        module.add(self.blockScaleADequant(kernel, tPA, "G2LA", g2lIdx, load, srcDwords))
     return module
 
   def macIter(self, kernel, tPA, tPB, bufferIdx, iuiCount, useMacro, isTail=False, unrollIdx=None):
