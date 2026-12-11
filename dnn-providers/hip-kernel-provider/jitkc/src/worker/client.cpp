@@ -362,7 +362,8 @@ std::vector<std::filesystem::path> workerCandidates(const Config& c)
 {
     if(!c.workerPath.empty())
     {
-        return {c.workerPath}; // JITKC_WORKER_PATH, else the context's workerPath: nothing else
+        return {proc::pathFromUtf8(
+            c.workerPath)}; // JITKC_WORKER_PATH, else the context's workerPath: nothing else
     }
     std::vector<std::filesystem::path> out;
     const auto add = [&](const std::filesystem::path& dir) {
@@ -390,7 +391,7 @@ static std::filesystem::path findWorker(const Config& c, std::string& searched)
     searched.clear();
     for(const auto& p : list)
     {
-        searched += (searched.empty() ? "" : ", ") + p.string();
+        searched += (searched.empty() ? "" : ", ") + proc::pathToUtf8(p);
         std::error_code ec;
         if(std::filesystem::is_regular_file(p, ec))
         {
@@ -428,7 +429,7 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
         const proc::ExitStatus st = io == proc::Child::Io::TIMEOUT
                                         ? child->kill()
                                         : child->reap(std::chrono::milliseconds(2000));
-        err = "worker " + exe.string() + " did not say hello ("
+        err = "worker " + proc::pathToUtf8(exe) + " did not say hello ("
               + (io == proc::Child::Io::TIMEOUT
                      ? "no reply within " + std::to_string(_config.startupMs) + " ms"
                      : st.text)
@@ -442,7 +443,8 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
        !e.empty() || type != FrameType::HELLO)
     {
         child->kill();
-        err = "worker " + exe.string() + ": " + (e.empty() ? "first frame is not a hello" : e);
+        err = "worker " + proc::pathToUtf8(exe) + ": "
+              + (e.empty() ? "first frame is not a hello" : e);
         return nullptr;
     }
     std::vector<uint8_t> payload(len);
@@ -450,22 +452,23 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
        || fnv1a32(payload.data(), len) != sum)
     {
         child->kill();
-        err = "worker " + exe.string() + ": truncated or corrupt hello";
+        err = "worker " + proc::pathToUtf8(exe) + ": truncated or corrupt hello";
         return nullptr;
     }
     auto w = std::make_unique<Worker>();
     if(const auto e = decodeHello(payload, w->hello); !e.empty())
     {
         child->kill();
-        err = "worker " + exe.string() + ": " + e;
+        err = "worker " + proc::pathToUtf8(exe) + ": " + e;
         return nullptr;
     }
     if(w->hello.protocol != PROTOCOL_VERSION || w->hello.buildId != buildId())
     {
         child->kill();
-        err = "worker " + exe.string() + " speaks protocol " + std::to_string(w->hello.protocol)
-              + " build '" + w->hello.buildId + "'; this library needs protocol "
-              + std::to_string(PROTOCOL_VERSION) + " build '" + buildId() + "'";
+        err = "worker " + proc::pathToUtf8(exe) + " speaks protocol "
+              + std::to_string(w->hello.protocol) + " build '" + w->hello.buildId
+              + "'; this library needs protocol " + std::to_string(PROTOCOL_VERSION) + " build '"
+              + buildId() + "'";
         return nullptr;
     }
     w->child = std::move(child);
@@ -478,10 +481,11 @@ std::unique_ptr<Pool::Worker> Pool::spawnWorker(std::string& err)
         {
             _toolchain = w->hello.toolchain;
         }
-        _workerExe = exe.string();
+        _workerExe = proc::pathToUtf8(exe);
     }
     log(LOG_INFO,
-        "compile worker " + std::to_string(w->hello.pid) + " started (" + exe.string() + ")");
+        "compile worker " + std::to_string(w->hello.pid) + " started (" + proc::pathToUtf8(exe)
+            + ")");
     return w;
 }
 

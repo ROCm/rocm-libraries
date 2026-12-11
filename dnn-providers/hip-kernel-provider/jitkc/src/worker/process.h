@@ -65,11 +65,13 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
 
 // The worker's environment, as NAME=value entries, built from this process's environment. Only what
 // the worker needs passes: a process's essentials (PATH, HOME, temporary directories, locale; on
-// Windows also SystemRoot, USERPROFILE and the like), ROCM_PATH and HIP_PATH, every JITKC_* variable, and
-// the names listed in JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer
-// options). Everything else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker
-// finds its libraries through its RUNPATH (Linux) or its computed DLL directories (Windows). Then
-// adjustWorkerEnvironment() applies the code generator's own settings. Sorted by name.
+// Windows also SystemRoot, USERPROFILE and the like), ROCM_PATH and HIP_PATH, every JITKC_* variable
+// except JITKC_HOST_ROCM_PATH (which is stripped even if listed in JITKC_WORKER_ENV_PASS and populated
+// internally on Windows from the host's loaded HIP runtime), and the names listed in
+// JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer options). Everything
+// else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker finds its libraries
+// through its RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment()
+// applies the code generator's own settings. Sorted by name.
 std::vector<std::string> workerEnvironment();
 // The one place for settings the code generator needs in the worker's environment (set or remove
 // variables with setEnvironmentEntry); workerEnvironment() calls it last.
@@ -84,6 +86,12 @@ std::filesystem::path moduleDirectory();
 std::filesystem::path executableDirectory();
 // "jitkc-worker" or "jitkc-worker.exe".
 const char* workerFileName();
+// Converts a UTF-8 path string (e.g. from jitkc::getEnv) into std::filesystem::path (decoding UTF-8
+// on Windows with an ANSI fallback for legacy non-UTF-8 C API callers).
+std::filesystem::path pathFromUtf8(const std::string& s);
+// Converts std::filesystem::path into a UTF-8 string without throwing on Windows paths outside the
+// active ANSI code page.
+std::string pathToUtf8(const std::filesystem::path& p);
 
 // Lists of this process's live child processes (tests: leak checks). POSIX only; empty elsewhere.
 std::vector<uint64_t> childProcesses();
@@ -115,16 +123,24 @@ bool writeChannel(const uint8_t* p, size_t n);
 //   1. selfDir (DLLs shipped beside the executable win);
 //   2. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty root in envRoots;
 //   3. each pipe-separated relative path in relativeDirs, resolved against selfDir (relocated installs);
-//   4. each pipe-separated absolute path in defaultDirs (build-time SDK DLL directories).
+//   4. <sdk>/bin and <sdk>/lib/llvm/bin for each non-empty absolute root in fallbackRoots (host-loaded
+//      HIP SDK root for split layouts such as Windows Python wheels);
+//   5. each pipe-separated absolute path in defaultDirs (build-time SDK DLL directories).
 // Every returned path is an existing, normalized, absolute directory (never CWD-relative), deduplicated.
 std::vector<std::filesystem::path>
     resolveWorkerDllDirectories(const std::filesystem::path& selfDir,
                                 const std::vector<std::filesystem::path>& envRoots,
                                 const char* relativeDirs,
-                                const char* defaultDirs);
+                                const char* defaultDirs,
+                                const std::vector<std::filesystem::path>& fallbackRoots = {});
+// Derives the ROCm SDK root from an already-loaded Windows HIP runtime DLL path (e.g.
+// <sdk>\bin\amdhip64_7.dll -> <sdk>), accepting it only when the DLL sits in a `bin` directory and
+// <sdk>\lib\llvm\bin\LLVM-C.dll exists (rejecting System32 and app-local build-staged copies).
+std::filesystem::path sdkRootFromHipModulePath(const std::filesystem::path& hipDllPath);
 // Windows: where this executable loads its DLLs from (resolveWorkerDllDirectories with this
 // executable's directory, JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH from the environment, relativeDirs,
-// and the build-time SDK DLL directories). Empty elsewhere.
+// JITKC_HOST_ROCM_PATH forwarded from the host's loaded HIP runtime, and the build-time SDK DLL
+// directories). Empty elsewhere.
 std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs = nullptr);
 // Windows: restricts this process's DLL search to the system directories plus
 // workerDllDirectories(relativeDirs) (SetDefaultDllDirectories: no PATH, no current directory), then
@@ -135,6 +151,13 @@ std::vector<std::filesystem::path> workerDllDirectories(const char* relativeDirs
 // searched when one is missing. Call first thing in main (jitkc-worker, jitkc). Elsewhere a no-op: on
 // Linux RUNPATH does this.
 std::string loadWorkerLibraries(const char* names, const char* relativeDirs = nullptr);
+// Windows: core of loadWorkerLibraries() taking explicit upper-cased delay-import names and
+// already-resolved search directories (without modifying process DLL search directories).
+// Returns a diagnostic naming the missing DLL and searched directories when one is absent, or
+// LoadLibraryExW's error on load failure. Elsewhere a no-op.
+std::string loadWorkerLibrariesFrom(const char* names,
+                                    const std::vector<std::string>& imported,
+                                    const std::vector<std::filesystem::path>& dirs);
 // Ends the worker immediately (no static destructors: state may be corrupt after a recovered error).
 [[noreturn]] void quickExit(int code);
 // Peak resident set of this process in KiB (0 if unknown).

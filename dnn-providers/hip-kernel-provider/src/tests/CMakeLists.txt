@@ -240,6 +240,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # packs no production tree, so no dependency on hkp_packaging_product is added here.
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
+    if(HIPKERNELPROVIDER_ENABLE_JITKC)
+        # Offset from bin/ to the plugin engine directory where jitkc-worker ships, so main() can
+        # locate the worker in both build-tree and relocated installs.
+        target_compile_definitions(hip_kernel_provider_tests PRIVATE
+            HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}")
+    endif()
 
     # The same descriptor defines the ordinary binary carries, minus the kpack reldir, so
     # the shared main() resolves its root identically in both. The archive cases that read

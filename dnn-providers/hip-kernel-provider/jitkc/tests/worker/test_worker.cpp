@@ -30,6 +30,7 @@
 #include "core/env.h"
 #include "core/local_compiler.h"
 #include "jitkc/jitkc.h"
+#include "runtime/hip_runtime.h"
 #include "worker/client.h"
 #include "worker/process.h"
 
@@ -125,6 +126,7 @@ struct CtxOpts
     std::string workerPath;
     uint32_t pool = 0, deadlineMs = 0;
     uint64_t memoryCap = 0;
+    std::string stdDir; // UTF-8; empty = the embedded std
 };
 
 jitkcContext_t* makeCtx(const CtxOpts& o)
@@ -138,6 +140,7 @@ jitkcContext_t* makeCtx(const CtxOpts& o)
     // (JITKC_WORKER_PATH, as testUnavailable sets it) still overrides it.
     const std::string& path = (o.workerPath.empty() && !o.local) ? gWorker : o.workerPath;
     co.workerPath = path.empty() ? nullptr : path.c_str();
+    co.stdDir = o.stdDir.empty() ? nullptr : o.stdDir.c_str();
     jitkcContext_t* c = nullptr;
     if((o.local ? jitkc::api::contextCreate(&co, jitkc::localCompiler(), &c)
                 : jitkcContextCreate(&co, &c))
@@ -1347,6 +1350,7 @@ int testEnv()
     std::printf("== env\n");
     ::setenv("JITKC_TEST_ENV_MARK", "kept", 1);
     ::setenv("JITKC_TEST_SECRET_OTHER", "x", 1);
+    ::setenv("JITKC_HOST_ROCM_PATH", "/nonexistent/jitkc-stale-host-rocm", 1);
     ::setenv("SOME_HOST_SETTING", "host-only", 1);
     ::setenv("LD_LIBRARY_PATH", "/nonexistent/jitkc-test-lib", 1);
     ::setenv("AMD_COMGR_SAVE_TEMPS", "1", 1);
@@ -1355,7 +1359,7 @@ int testEnv()
     {
         if(pass == 1)
         {
-            ::setenv("JITKC_WORKER_ENV_PASS", "SOME_HOST_SETTING", 1);
+            ::setenv("JITKC_WORKER_ENV_PASS", "SOME_HOST_SETTING,JITKC_HOST_ROCM_PATH", 1);
         }
         jitkcContext_t* ctx = makeCtx({});
         const Res r
@@ -1377,6 +1381,9 @@ int testEnv()
         CHECK(env["AMD_COMGR_CACHE"] == "0", "AMD_COMGR_CACHE is not 0 in the worker");
         CHECK(!env.contains("LD_LIBRARY_PATH"), "LD_LIBRARY_PATH reached the worker");
         CHECK(!env.contains("AMD_COMGR_SAVE_TEMPS"), "AMD_COMGR_* reached the worker");
+        CHECK(!env.contains("JITKC_HOST_ROCM_PATH"),
+              "JITKC_HOST_ROCM_PATH reached the worker (pass %d)",
+              pass);
         CHECK(env.count("SOME_HOST_SETTING") == (pass == 1 ? 1u : 0u),
               "SOME_HOST_SETTING %s the worker",
               pass ? "did not reach" : "reached");
@@ -1394,6 +1401,7 @@ int testEnv()
     }
     for(const char* v : {"JITKC_TEST_ENV_MARK",
                          "JITKC_TEST_SECRET_OTHER",
+                         "JITKC_HOST_ROCM_PATH",
                          "SOME_HOST_SETTING",
                          "LD_LIBRARY_PATH",
                          "AMD_COMGR_SAVE_TEMPS",
@@ -1625,9 +1633,75 @@ int testDllDirs()
             "env precedence / dedup mismatch (got %zu dirs)",
             got.size());
     }
+    // 6. Fallback roots (host-loaded HIP SDK) sit strictly between relativeDirs and defaultDirs,
+    //    deduplicate against earlier entries, and ignore empty or relative roots (never leak CWD).
+    {
+        const fs::path hostSdk = root / "host-core-sdk";
+        const fs::path hostBin = hostSdk / "bin";
+        const fs::path hostLlvmBin = hostSdk / "lib" / "llvm" / "bin";
+        const fs::path splitPlugin = root / "split-libs" / "bin" / "hipdnn_plugins" / "engines";
+        fs::create_directories(hostBin);
+        fs::create_directories(hostLlvmBin);
+        fs::create_directories(splitPlugin);
+
+        // Relocated prefix has its own relativeDirs: relativeDirs precede fallbackRoots, which
+        // precede build-time defaultDirs.
+        const auto relocGot = proc::resolveWorkerDllDirectories(
+            relocBin, {}, "../lib/llvm/bin", stageDefaults.c_str(), {hostSdk, fs::path("cwd")});
+        CHECK(eqList(relocGot,
+                     {relocBin, relocLlvmBin, hostBin, hostLlvmBin, comgrStageBin, llvmStageBin}),
+              "fallback precedence mismatch on relocated SDK (got %zu dirs)",
+              relocGot.size());
+
+        // Split-wheel layout: relativeDirs exist only for split-libs/bin (not lib/llvm/bin), so
+        // host-core-sdk resolves before build-time defaultDirs.
+        const auto splitGot = proc::resolveWorkerDllDirectories(splitPlugin,
+                                                                {},
+                                                                "../..|../../../lib/llvm/bin",
+                                                                stageDefaults.c_str(),
+                                                                {hostSdk, hostSdk});
+        CHECK(eqList(splitGot,
+                     {splitPlugin,
+                      root / "split-libs" / "bin",
+                      hostBin,
+                      hostLlvmBin,
+                      comgrStageBin,
+                      llvmStageBin}),
+              "split-wheel fallback order mismatch (got %zu dirs)",
+              splitGot.size());
+    }
+
+    // 7. sdkRootFromHipModulePath accepts <sdk>/bin/amdhip64*.dll only when <sdk>/lib/llvm/bin/LLVM-C.dll
+    //    exists, rejecting System32, app-local build-tree copies without LLVM-C.dll, and relative paths.
+    {
+        const fs::path validSdk = root / "valid-core";
+        const fs::path validBin = validSdk / "bin";
+        const fs::path validLlvmBin = validSdk / "lib" / "llvm" / "bin";
+        const fs::path sys32 = root / "System32";
+        const fs::path appLocal = root / "app-local" / "bin";
+        fs::create_directories(validBin);
+        fs::create_directories(validLlvmBin);
+        fs::create_directories(sys32);
+        fs::create_directories(appLocal);
+        {
+            std::ofstream(validLlvmBin / "LLVM-C.dll") << "stub";
+        }
+        const fs::path gotValid = proc::sdkRootFromHipModulePath(validBin / "amdhip64_7.dll");
+        CHECK(!gotValid.empty() && fs::equivalent(gotValid, validSdk, ec),
+              "sdkRootFromHipModulePath failed to accept valid SDK root");
+        CHECK(proc::sdkRootFromHipModulePath(sys32 / "amdhip64_7.dll").empty(),
+              "sdkRootFromHipModulePath must reject System32");
+        CHECK(proc::sdkRootFromHipModulePath(appLocal / "amdhip64_7.dll").empty(),
+              "sdkRootFromHipModulePath must reject bin without lib/llvm/bin/LLVM-C.dll");
+        CHECK(proc::sdkRootFromHipModulePath(fs::path("bin") / "amdhip64_7.dll").empty(),
+              "sdkRootFromHipModulePath must reject relative paths");
+    }
+    // 7b. jitkc::getEnv rejects nullptr and empty variable names on every platform.
+    CHECK(!jitkc::getEnv(nullptr).has_value(), "jitkc::getEnv(nullptr) must return nullopt");
+    CHECK(!jitkc::getEnv("").has_value(), "jitkc::getEnv(\"\") must return nullopt");
 
 #if defined(_WIN32)
-    // 6. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
+    // 8. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
     {
         const auto live = proc::workerDllDirectories("../lib/llvm/bin");
         CHECK(!live.empty(), "workerDllDirectories() returned empty on Windows");
@@ -1645,6 +1719,436 @@ int testDllDirs()
                   "workerDllDirectories() returned non-absolute or missing dir: %s",
                   d.string().c_str());
         }
+    }
+
+    // 9. loadWorkerLibrariesFrom() returns a diagnostic naming the missing DLL and every searched
+    //    directory when a delay-imported DLL is absent, skips non-imported DLLs, and reports
+    //    LoadLibraryExW failures when a corrupt DLL is found.
+    {
+        const fs::path emptyA = root / "missing-search-a";
+        const fs::path emptyB = root / "missing-search-b";
+        fs::create_directories(emptyA);
+        fs::create_directories(emptyB);
+
+        const std::string missingDiag = proc::loadWorkerLibrariesFrom(
+            "jitkc_missing_test_999.dll", {"JITKC_MISSING_TEST_999.DLL"}, {emptyA, emptyB});
+        CHECK(!missingDiag.empty()
+                  && missingDiag.find("jitkc_missing_test_999.dll") != std::string::npos
+                  && missingDiag.find("not found") != std::string::npos
+                  && missingDiag.find(emptyA.string()) != std::string::npos
+                  && missingDiag.find(emptyB.string()) != std::string::npos,
+              "loadWorkerLibrariesFrom missing-DLL diagnostic wrong: %s",
+              missingDiag.c_str());
+
+        const std::string emptySearchDiag = proc::loadWorkerLibrariesFrom(
+            "jitkc_missing_test_999.dll", {"JITKC_MISSING_TEST_999.DLL"}, {});
+        CHECK(emptySearchDiag.find("not found (searched: nothing)") != std::string::npos,
+              "loadWorkerLibrariesFrom empty-dirs diagnostic wrong: %s",
+              emptySearchDiag.c_str());
+
+        const std::string skippedDiag
+            = proc::loadWorkerLibrariesFrom("jitkc_missing_test_999.dll", {"OTHER.DLL"}, {emptyA});
+        CHECK(skippedDiag.empty(),
+              "loadWorkerLibrariesFrom should skip non-imported DLL: %s",
+              skippedDiag.c_str());
+
+        const fs::path corruptDll = emptyA / "jitkc_corrupt_test_999.dll";
+        {
+            std::ofstream(corruptDll, std::ios::binary) << "x";
+        }
+        const std::string corruptDiag = proc::loadWorkerLibrariesFrom(
+            "jitkc_corrupt_test_999.dll", {"JITKC_CORRUPT_TEST_999.DLL"}, {emptyA});
+        CHECK(corruptDiag.find("LoadLibraryExW") != std::string::npos
+                  && corruptDiag.find("jitkc_corrupt_test_999.dll") != std::string::npos,
+              "loadWorkerLibrariesFrom corrupt-DLL diagnostic wrong: %s",
+              corruptDiag.c_str());
+    }
+
+    // 10. workerEnvironment() strips any inherited JITKC_HOST_ROCM_PATH (stale, empty, or named in
+    //     JITKC_WORKER_ENV_PASS) rather than forwarding unvalidated host values.
+    {
+        const std::optional<std::string> origPass = jitkc::getEnv("JITKC_WORKER_ENV_PASS");
+        struct RestoreEnv
+        {
+            std::optional<std::string> prevPass;
+            ~RestoreEnv()
+            {
+                SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", nullptr);
+                if(prevPass.has_value())
+                {
+                    const fs::path p = proc::pathFromUtf8(*prevPass);
+                    SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", p.wstring().c_str());
+                }
+                else
+                {
+                    SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", nullptr);
+                }
+            }
+        };
+        const RestoreEnv envGuard{.prevPass = origPass};
+        const auto hasHostRootEntry = [](const std::vector<std::string>& env) {
+            return std::ranges::any_of(env, [](const std::string& e) {
+                const size_t eq = e.find('=');
+                std::string k = eq == std::string::npos ? e : e.substr(0, eq);
+                for(char& c : k)
+                {
+                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                }
+                return k == "JITKC_HOST_ROCM_PATH";
+            });
+        };
+
+        const std::wstring staleSdk = (root / "stale-unvalidated-sdk").wstring();
+        SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", staleSdk.c_str());
+        SetEnvironmentVariableW(L"JITKC_WORKER_ENV_PASS", L"JITKC_HOST_ROCM_PATH");
+        CHECK(!hasHostRootEntry(proc::workerEnvironment()),
+              "workerEnvironment() must strip inherited stale JITKC_HOST_ROCM_PATH");
+
+        SetEnvironmentVariableW(L"JITKC_HOST_ROCM_PATH", L"");
+        CHECK(!hasHostRootEntry(proc::workerEnvironment()),
+              "workerEnvironment() must strip inherited empty JITKC_HOST_ROCM_PATH");
+    }
+
+    // 11. jitkc::getEnv() reads the Win32 process environment directly (observing SetEnvironmentVariableW
+    //     without requiring CRT _putenv_s).
+    {
+        constexpr const wchar_t* kVarW = L"JITKC_TEST_WIN32_ENV_SYNC";
+        constexpr const char* kVarA = "JITKC_TEST_WIN32_ENV_SYNC";
+        struct RestoreVar
+        {
+            ~RestoreVar()
+            {
+                SetEnvironmentVariableW(kVarW, nullptr);
+            }
+        };
+        const RestoreVar varGuard;
+
+        SetEnvironmentVariableW(kVarW, nullptr);
+        CHECK(!jitkc::getEnv(kVarA).has_value(),
+              "jitkc::getEnv must return nullopt when unset via SetEnvironmentVariableW");
+
+        SetEnvironmentVariableW(kVarW, L"from-win32-api");
+        const auto got = jitkc::getEnv(kVarA);
+        CHECK(got.has_value() && *got == "from-win32-api",
+              "jitkc::getEnv must observe value set via SetEnvironmentVariableW");
+
+        // Non-ASCII UTF-8 round-trip (Latin-1 U+00E9 + CJK U+65E5 U+672C).
+        SetEnvironmentVariableW(kVarW, L"caf\u00e9-\u65e5\u672c");
+        const auto utf8Got = jitkc::getEnv(kVarA);
+        CHECK(utf8Got.has_value() && *utf8Got == "caf\xC3\xA9-\xE6\x97\xA5\xE6\x9C\xAC",
+              "jitkc::getEnv must return UTF-8 for non-ASCII Windows values");
+
+        // Empty value read immediately after an unset lookup (which sets ERROR_ENVVAR_NOT_FOUND).
+        SetEnvironmentVariableW(kVarW, L"");
+        CHECK(!jitkc::getEnv("JITKC_TEST_DEFINITELY_UNSET_VAR_999").has_value(),
+              "unset lookup must return nullopt");
+        const auto emptyGot = jitkc::getEnv(kVarA);
+        CHECK(emptyGot.has_value() && emptyGot->empty(),
+              "jitkc::getEnv must distinguish empty string from stale ERROR_ENVVAR_NOT_FOUND");
+
+        SetEnvironmentVariableW(kVarW, nullptr);
+        CHECK(!jitkc::getEnv(kVarA).has_value(),
+              "jitkc::getEnv must observe unset via SetEnvironmentVariableW");
+    }
+
+    // 12. Non-ASCII Windows JITKC_WORKER_PATH round-trips from UTF-8 jitkc::getEnv() through
+    //     worker::withEnvironment() and worker::workerCandidates() to the exact filesystem path.
+    {
+        const fs::path nonAsciiDir = root / fs::path(L"caf\u00e9-\u65e5\u672c");
+        const fs::path nonAsciiWorker = nonAsciiDir / "jitkc-worker.exe";
+        fs::create_directories(nonAsciiDir);
+        {
+            std::ofstream(nonAsciiWorker, std::ios::binary) << "stub";
+        }
+        const std::optional<std::string> origWorker = jitkc::getEnv("JITKC_WORKER_PATH");
+        struct RestoreWorkerPath
+        {
+            std::optional<std::string> prev;
+            ~RestoreWorkerPath()
+            {
+                if(prev.has_value())
+                {
+                    const fs::path p = proc::pathFromUtf8(*prev);
+                    SetEnvironmentVariableW(L"JITKC_WORKER_PATH", p.wstring().c_str());
+                }
+                else
+                {
+                    SetEnvironmentVariableW(L"JITKC_WORKER_PATH", nullptr);
+                }
+            }
+        };
+        const RestoreWorkerPath workerGuard{.prev = origWorker};
+        SetEnvironmentVariableW(L"JITKC_WORKER_PATH", nonAsciiWorker.wstring().c_str());
+        const auto cfg = jitkc::worker::withEnvironment({});
+        const auto cands = jitkc::worker::workerCandidates(cfg);
+        std::error_code ce;
+        CHECK(cands.size() == 1 && fs::is_regular_file(cands[0], ce)
+                  && fs::equivalent(cands[0], nonAsciiWorker, ce),
+              "non-ASCII JITKC_WORKER_PATH did not resolve to the real file");
+        CHECK(proc::pathToUtf8(cands[0]) == cfg.workerPath,
+              "pathToUtf8 must round-trip non-CP_ACP UTF-8 worker paths without throwing");
+        CHECK(
+            proc::sdkRootFromHipModulePath(nonAsciiDir / "amdhip64_7.dll").empty(),
+            "sdkRootFromHipModulePath must handle non-CP_ACP parent directories without throwing");
+
+        // 13. The same non-CP_ACP directory through the C API and the HIP runtime loader.
+        //     JITKC_WORKER_PATH would override a context's workerPath, so it is cleared here (the
+        //     guard above restores it).
+        SetEnvironmentVariableW(L"JITKC_WORKER_PATH", nullptr);
+        // A runnable worker there starts, and jitkcContextJitAvailable returns its path as UTF-8.
+        // It goes in a subdirectory so the unrunnable stub above keeps its name.
+        const fs::path runnable = nonAsciiDir / "run" / tp::exeName("jitkc-worker");
+        fs::create_directories(runnable.parent_path());
+        fs::copy_file(
+            proc::pathFromUtf8(gWorker), runnable, fs::copy_options::overwrite_existing, ce);
+        CHECK(!ce, "copying %s: %s", gWorker.c_str(), ce.message().c_str());
+        const std::string runnableUtf8 = proc::pathToUtf8(runnable);
+        {
+            jitkcContext_t* c = makeCtx({.workerPath = runnableUtf8});
+            jitkcDiag_t* d = nullptr;
+            const char* got = nullptr;
+            const jitkcStatus_t st = jitkcContextJitAvailable(c, &got, &d);
+            CHECK(st == JITKC_STATUS_SUCCESS && got != nullptr && runnableUtf8 == got,
+                  "non-ASCII workerPath: %d '%s' %s",
+                  st,
+                  (got != nullptr) ? got : "",
+                  (d != nullptr) ? jitkcDiagMessage(d) : "");
+            jitkcDiagDestroy(d);
+            jitkcContextDestroy(c);
+        }
+        // An unrunnable file there is a spawn failure whose diagnostic names it, not an internal error.
+        {
+            const std::string stubUtf8 = proc::pathToUtf8(nonAsciiWorker);
+            jitkcContext_t* c = makeCtx({.workerPath = stubUtf8});
+            jitkcDiag_t* d = nullptr;
+            const char* got = nullptr;
+            const jitkcStatus_t st = jitkcContextJitAvailable(c, &got, &d);
+            const std::string msg = (d != nullptr) ? jitkcDiagMessage(d) : "";
+            CHECK(st == JITKC_STATUS_WORKER_ERROR && msg.find(stubUtf8) != std::string::npos,
+                  "unrunnable non-ASCII workerPath: %d %s",
+                  st,
+                  msg.c_str());
+            jitkcDiagDestroy(d);
+            jitkcContextDestroy(c);
+        }
+        // A descriptor there loads through the C API's UTF-8 descriptorPath, and its relative
+        // module_paths resolve under that directory (the module search decodes UTF-8 too).
+        {
+            const fs::path fixture = proc::pathFromUtf8(gKernels) / ".." / "diagnostics";
+            const fs::path modDir = nonAsciiDir / "mod";
+            fs::create_directories(modDir);
+            for(const char* f : {"mod.jitkcd.json", "mod.jitkc"})
+            {
+                fs::copy_file(fixture / f, modDir / f, fs::copy_options::overwrite_existing, ce);
+                CHECK(!ce, "copying %s: %s", f, ce.message().c_str());
+            }
+            fs::copy(fixture / "modules",
+                     modDir / "modules",
+                     fs::copy_options::recursive | fs::copy_options::overwrite_existing,
+                     ce);
+            CHECK(!ce, "copying modules: %s", ce.message().c_str());
+            jitkcContext_t* c = makeCtx({});
+            const Res r = compileDesc(c, proc::pathToUtf8(modDir / "mod.jitkcd.json"), "gfx1151");
+            CHECK(r.st == JITKC_STATUS_SUCCESS && r.md.find("diagmod.good") != std::string::npos,
+                  "non-ASCII descriptorPath with module_paths: %d %s",
+                  r.st,
+                  r.diag.c_str());
+            jitkcContextDestroy(c);
+        }
+        // A digest-pinned jitkc_modules bundle beside that descriptor is read: a pin that does not
+        // match the module is refused instead of the module being taken unpinned.
+        {
+            const fs::path modDir = nonAsciiDir / "mod";
+            const fs::path bundle = modDir / "jitkc_modules";
+            fs::create_directories(bundle / "diagmod");
+            fs::copy_file(modDir / "modules" / "diagmod" / "good.lua",
+                          bundle / "diagmod" / "good.lua",
+                          fs::copy_options::overwrite_existing,
+                          ce);
+            CHECK(!ce, "copying good.lua: %s", ce.message().c_str());
+            std::ofstream(bundle / "digests.json", std::ios::binary)
+                << R"({"modules":{"diagmod.good":"0000"}})";
+            jitkcContext_t* c = makeCtx({});
+            const Res r = compileDesc(c, proc::pathToUtf8(modDir / "mod.jitkcd.json"), "gfx1151");
+            CHECK(r.st != JITKC_STATUS_SUCCESS
+                      && r.diag.find("does not have the digest") != std::string::npos,
+                  "non-ASCII module bundle pin: %d %s",
+                  r.st,
+                  r.diag.c_str());
+            jitkcContextDestroy(c);
+            fs::remove_all(bundle, ce);
+        }
+        // A non-ASCII kernel file name and a non-ASCII context stdDir: "std.*" imports resolve
+        // under that directory, its VERSION is read, and every reported path is UTF-8.
+        {
+            const fs::path probeDir = nonAsciiDir / "stdprobe";
+            const fs::path stdDir = nonAsciiDir / "std";
+            fs::create_directories(probeDir);
+            fs::create_directories(stdDir);
+            std::ofstream(stdDir / "VERSION", std::ios::binary) << "9.9.9-nonascii\n";
+            std::ofstream(stdDir / "shadowtest.lua", std::ios::binary) << "return {}\n";
+            const std::string kernelName
+                = reinterpret_cast<const char*>(u8"k\u00e9rnel-\u65e5\u672c.jitkc");
+            std::ofstream(probeDir / proc::pathFromUtf8(kernelName), std::ios::binary)
+                << "kernel: stdprobe\nlanguage: jkl\ncode:\n"
+                   "  jitkc.import(\"std.shadowtest\")\n"
+                   "  x[jitkc.thread_id(0)] = 1.0\n";
+            const json descriptor
+                = {{"schema", "jitkc.descriptor/v0"},
+                   {"name", "stdprobe"},
+                   {"kernel", kernelName},
+                   {"params", json::array({{{"name", "x"}, {"type", "ptr<f32,global>"}}})},
+                   {"launch", {{"workgroup", json::array({64})}, {"grid", json::array({"1"})}}}};
+            std::ofstream(probeDir / "stdprobe.jitkcd.json", std::ios::binary) << descriptor.dump();
+            const std::string stdUtf8 = proc::pathToUtf8(stdDir);
+            jitkcContext_t* c = makeCtx({.stdDir = stdUtf8});
+            jitkcKernel_t* k = nullptr;
+            jitkcDiag_t* d = nullptr;
+            const jitkcStatus_t st = jitkcKernelLoadFile(
+                c, proc::pathToUtf8(probeDir / "stdprobe.jitkcd.json").c_str(), &k, &d);
+            CHECK(st == JITKC_STATUS_SUCCESS,
+                  "non-ASCII kernel file name: %d %s",
+                  st,
+                  (d != nullptr) ? jitkcDiagMessage(d) : "");
+            jitkcDiagDestroy(d);
+            d = nullptr;
+            if(st == JITKC_STATUS_SUCCESS)
+            {
+                const char* mj = nullptr;
+                const jitkcStatus_t ms = jitkcKernelModulesJson(c, k, &mj, &d);
+                const json mods = (ms == JITKC_STATUS_SUCCESS) ? json::parse(mj) : json();
+                const bool found
+                    = mods.contains("modules")
+                      && std::ranges::any_of(mods["modules"], [&](const json& m) {
+                             return m["name"] == "std.shadowtest"
+                                    && m["path"].get<std::string>().starts_with(stdUtf8);
+                         });
+                CHECK(found && mods["std_version"] == "9.9.9-nonascii",
+                      "non-ASCII stdDir: %d %s %s",
+                      ms,
+                      (mj != nullptr) ? mj : "",
+                      (d != nullptr) ? jitkcDiagMessage(d) : "");
+                jitkcDiagDestroy(d);
+                d = nullptr;
+                jitkcKernelDestroy(k);
+            }
+            // A missing non-ASCII kernel file is an I/O error that names the file in UTF-8.
+            json missing = descriptor;
+            missing["kernel"] = reinterpret_cast<const char*>(u8"m\u00e9ss-\u65e5\u672c.jitkc");
+            std::ofstream(probeDir / "missing.jitkcd.json", std::ios::binary) << missing.dump();
+            k = nullptr;
+            const jitkcStatus_t mst = jitkcKernelLoadFile(
+                c, proc::pathToUtf8(probeDir / "missing.jitkcd.json").c_str(), &k, &d);
+            const std::string msg = (d != nullptr) ? jitkcDiagMessage(d) : "";
+            CHECK(mst == JITKC_STATUS_IO_ERROR
+                      && msg.find(missing["kernel"].get<std::string>()) != std::string::npos,
+                  "missing non-ASCII kernel file: %d %s",
+                  mst,
+                  msg.c_str());
+            jitkcDiagDestroy(d);
+            jitkcKernelDestroy(k);
+            jitkcContextDestroy(c);
+        }
+        // An ANSI (CP_ACP) descriptorPath that is not valid UTF-8 still loads through the documented
+        // fallback. Needs a non-UTF-8 code page and a name it can represent whose bytes are not UTF-8.
+        if(GetACP() != CP_UTF8)
+        {
+            std::string ansiPath;
+            fs::path ansiDir;
+            for(const wchar_t* name :
+                {L"ansi-caf\u00e9", L"ansi-\u65e5\u672c", L"ansi-\u00fc\u00f1"})
+            {
+                const fs::path dir = root / name;
+                const std::wstring w = (dir / "mod.jitkcd.json").wstring();
+                BOOL lossy = FALSE;
+                const int n = WideCharToMultiByte(CP_ACP,
+                                                  WC_NO_BEST_FIT_CHARS,
+                                                  w.data(),
+                                                  static_cast<int>(w.size()),
+                                                  nullptr,
+                                                  0,
+                                                  nullptr,
+                                                  &lossy);
+                if(n <= 0 || lossy)
+                {
+                    continue;
+                }
+                std::string bytes(static_cast<size_t>(n), '\0');
+                WideCharToMultiByte(CP_ACP,
+                                    WC_NO_BEST_FIT_CHARS,
+                                    w.data(),
+                                    static_cast<int>(w.size()),
+                                    bytes.data(),
+                                    n,
+                                    nullptr,
+                                    nullptr);
+                if(MultiByteToWideChar(CP_UTF8,
+                                       MB_ERR_INVALID_CHARS,
+                                       bytes.data(),
+                                       static_cast<int>(bytes.size()),
+                                       nullptr,
+                                       0)
+                   > 0)
+                {
+                    continue; // these bytes would be read as UTF-8
+                }
+                ansiPath = std::move(bytes);
+                ansiDir = dir;
+                break;
+            }
+            if(ansiPath.empty())
+            {
+                std::printf(
+                    "  dll_dirs: no ANSI test name for code page %u; ANSI fallback not checked\n",
+                    GetACP());
+            }
+            else
+            {
+                const fs::path fixture = proc::pathFromUtf8(gKernels) / ".." / "diagnostics";
+                fs::create_directories(ansiDir);
+                for(const char* f : {"mod.jitkcd.json", "mod.jitkc"})
+                {
+                    fs::copy_file(
+                        fixture / f, ansiDir / f, fs::copy_options::overwrite_existing, ce);
+                    CHECK(!ce, "copying %s: %s", f, ce.message().c_str());
+                }
+                fs::copy(fixture / "modules",
+                         ansiDir / "modules",
+                         fs::copy_options::recursive | fs::copy_options::overwrite_existing,
+                         ce);
+                CHECK(!ce, "copying modules: %s", ce.message().c_str());
+                jitkcContext_t* c = makeCtx({});
+                const Res r = compileDesc(c, ansiPath, "gfx1151");
+                CHECK(r.st == JITKC_STATUS_SUCCESS
+                          && r.md.find("diagmod.good") != std::string::npos,
+                      "ANSI descriptorPath (code page %u): %d %s",
+                      GetACP(),
+                      r.st,
+                      r.diag.c_str());
+                jitkcContextDestroy(c);
+            }
+        }
+        // JITKC_HIP_RUNTIME naming a DLL there is loaded; it lacks the HIP entry points, so the error
+        // says so instead of "could not be loaded". The runtime is resolved once per process, and
+        // nothing else in this test binary loads it.
+        std::array<wchar_t, MAX_PATH> sysDir{};
+        const UINT sysLen = GetSystemDirectoryW(sysDir.data(), static_cast<UINT>(sysDir.size()));
+        const fs::path notHip = nonAsciiDir / "notahip.dll";
+        fs::copy_file(fs::path(std::wstring(sysDir.data(), sysLen)) / "version.dll",
+                      notHip,
+                      fs::copy_options::overwrite_existing,
+                      ce);
+        CHECK(!ce, "copying version.dll: %s", ce.message().c_str());
+        const std::optional<std::string> origHip = jitkc::getEnv("JITKC_HIP_RUNTIME");
+        SetEnvironmentVariableW(L"JITKC_HIP_RUNTIME", notHip.wstring().c_str());
+        std::string hipErr;
+        const jitkc::hip::Api* hipApi = jitkc::hip::api(hipErr);
+        CHECK(hipApi == nullptr && hipErr.find("lacks hipGetDevice") != std::string::npos
+                  && hipErr.find("could not be loaded") == std::string::npos,
+              "non-ASCII JITKC_HIP_RUNTIME: %s",
+              hipErr.c_str());
+        SetEnvironmentVariableW(L"JITKC_HIP_RUNTIME",
+                                origHip ? proc::pathFromUtf8(*origHip).wstring().c_str() : nullptr);
     }
 #endif
     return 0;

@@ -4,6 +4,7 @@
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_JITKC)
 
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include <hip/hip_runtime_api.h>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -322,6 +324,25 @@ TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
     EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
 }
 
+// The descriptor path goes to jitkc as UTF-8: a tree under a directory the Windows ANSI code page
+// cannot represent still loads.
+TEST(TestJitkcPrebuilt, NonAsciiDirectoryLoads)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
+    const std::filesystem::path tree
+        = scratch.path() / std::filesystem::path(u8"caf\u00e9-\u65e5\u672c");
+    ASSERT_NO_THROW(copyRmsnormBundle(directory, tree / "bundle"));
+
+    const Context context("gfx942");
+    auto kernel = aotDefinition(tree, 0x0F, "gfx942", defaultKnobs());
+    kernel.originDirectory = tree;
+    kernel.treeRoot = tree;
+    kernel.metadata["jitkc_descriptor"] = std::string("bundle/rmsnorm.jitkcd.json");
+    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
+}
+
 TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
 {
     const auto directory = rmsnormSourceDirectory();
@@ -463,23 +484,114 @@ TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
 }
 
 // When no compile worker is present, JIT-requiring and fused matches decline up front during
-// applicability, while unfused prebuilt AOT entries for the device target remain applicable.
+// applicability (via jitkcContextJitAvailable) and loadJitkcKernel declines with NOT_APPLICABLE,
+// while unfused prebuilt AOT entries for the device target remain applicable.
 TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
 {
     const auto directory = rmsnormSourceDirectory();
     SKIP_WITHOUT_RMSNORM_SOURCE(directory);
-    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
-        "JITKC_WORKER_PATH", (directory / "nonexistent-jitkc-worker").string());
+    const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
+    {
+        const std::string missingPath = (directory / "nonexistent-jitkc-worker").string();
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+            "JITKC_WORKER_PATH", missingPath);
+        const Context context("gfx942");
+        const auto problem = rmsnormProblem();
+        const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
+        const auto aotOtherArch = aotDefinition(directory, 0x21, "gfx950", defaultKnobs());
+        const auto jitOnly = jitDefinition(directory, 0x22);
+
+        const std::string unavailable = jitkcWorkerUnavailableReason();
+        EXPECT_NE(unavailable.find("nonexistent-jitkc-worker"), std::string::npos) << unavailable;
+        EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/false), "");
+        EXPECT_NE(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
+        EXPECT_NE(checkJitkcMatch(context.get(), aotOtherArch, *problem, /*requiresJit=*/false),
+                  "");
+        EXPECT_NE(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
+        EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+    }
+    if(hadWorkerBefore)
+    {
+        EXPECT_EQ(jitkcWorkerUnavailableReason(), "");
+    }
+}
+
+// Even when a file exists at JITKC_WORKER_PATH (and is executable on POSIX), jitkcContextJitAvailable
+// detects that it cannot start as a compile worker, so applicability and loadJitkcKernel both
+// decline JIT/fused entries while unfused prebuilt AOT entries remain applicable.
+TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcunrunnable");
+    const std::filesystem::path dummyWorker
+        = scratch.path() / hipdnn_data_sdk::utilities::getExecutableName("dummy-jitkc-worker");
+    {
+        std::ofstream out(dummyWorker);
+        ASSERT_TRUE(out.is_open());
+        out << "not a jitkc worker\n";
+    }
+#ifndef _WIN32
+    std::filesystem::permissions(
+        dummyWorker, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+#endif
+
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter badWorker(
+        "JITKC_WORKER_PATH", dummyWorker.string());
     const Context context("gfx942");
     const auto problem = rmsnormProblem();
-    const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
-    const auto aotOtherArch = aotDefinition(directory, 0x21, "gfx950", defaultKnobs());
-    const auto jitOnly = jitDefinition(directory, 0x22);
+    const auto aotSameArch = aotDefinition(directory, 0x23, "gfx942", defaultKnobs());
+    const auto aotOtherArch = aotDefinition(directory, 0x24, "gfx950", defaultKnobs());
+    const auto jitOnly = jitDefinition(directory, 0x25);
 
+    const std::string unavailable = jitkcWorkerUnavailableReason();
+    EXPECT_FALSE(unavailable.empty());
     EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/false), "");
     EXPECT_NE(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
     EXPECT_NE(checkJitkcMatch(context.get(), aotOtherArch, *problem, /*requiresJit=*/false), "");
     EXPECT_NE(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
+    EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
+// A worker spawn failure during loadJitkcKernel() records worker unavailability for the active
+// JITKC_WORKER_PATH without poisoning per-kernel failure state, so restoring JITKC_WORKER_PATH
+// leaves the unfused JIT compile key eligible again.
+TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningKey)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
+    const Context context("gfx942");
+    const auto problem = rmsnormProblem();
+    const auto jitOnly = jitDefinition(directory, 0x26);
+    {
+        const std::string missingPath
+            = (directory / "nonexistent-jitkc-worker-spawn-recovery").string();
+        const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+            "JITKC_WORKER_PATH", missingPath);
+
+        // Do not call jitkcWorkerUnavailableReason() first: compileEntry() must populate
+        // workerAvailability on JITKC_FAILURE_SPAWN without inserting into failed compile keys.
+        EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), jitOnly, nullptr); }),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+        EXPECT_FALSE(jitkcWorkerUnavailableReason().empty());
+        const std::string duringMatch
+            = checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false);
+        EXPECT_FALSE(duringMatch.empty());
+        EXPECT_EQ(duringMatch.find("an earlier JIT compile of this kernel failed"),
+                  std::string::npos)
+            << duringMatch;
+    }
+    const std::string afterMatch
+        = checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false);
+    EXPECT_EQ(afterMatch.find("an earlier JIT compile of this kernel failed"), std::string::npos)
+        << afterMatch;
+    if(hadWorkerBefore)
+    {
+        EXPECT_EQ(afterMatch, "");
+    }
 }
 
 #endif // HKP_JITKC_KERNELS_DIR
@@ -555,6 +667,22 @@ hipdnnPluginStatus_t tryLoad(const MatchContext& context,
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
+/// Checks that jitkc's compile worker can start. Fails loudly when JIT is unavailable unless
+/// JITKC_TEST_ALLOW_NO_JIT=1 is explicitly set (matching jitkc/tests/common/test_util.h).
+void requireJit()
+{
+    const std::string unavailable = jitkcWorkerUnavailableReason();
+    if(unavailable.empty())
+    {
+        return;
+    }
+    if(hipdnn_data_sdk::utilities::getEnv("JITKC_TEST_ALLOW_NO_JIT") == "1")
+    {
+        GTEST_SKIP() << "JIT unavailable (JITKC_TEST_ALLOW_NO_JIT=1): " << unavailable;
+    }
+    FAIL() << "JIT unavailable (set JITKC_TEST_ALLOW_NO_JIT=1 to skip): " << unavailable;
+}
+
 TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
 {
     const auto kernel = variant(0x01);
@@ -582,13 +710,13 @@ TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
 
 TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
 {
-    std::optional<JitkcLoadedKernel> loaded;
-    const auto status = tryLoad(context(), variant(0x02), RELU_FUSION, loaded);
-    if(status == HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE)
+    ASSERT_NO_FATAL_FAILURE(requireJit());
+    if(IsSkipped())
     {
-        GTEST_SKIP() << "JIT is unavailable here (no jitkc-worker)";
+        return;
     }
-    ASSERT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
+    std::optional<JitkcLoadedKernel> loaded;
+    ASSERT_EQ(tryLoad(context(), variant(0x02), RELU_FUSION, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_FALSE(loaded->prebuilt);
     const auto metadata = nlohmann::json::parse(jitkcArtifactMetadataJson(loaded->artifact.get()));
     EXPECT_EQ(metadata.at("knobs"), artifactKnobs());
@@ -596,20 +724,18 @@ TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
 
 TEST_F(TestJitkcPrebuiltOnDevice, AnotherTargetsArtifactIsNotPrebuilt)
 {
+    ASSERT_NO_FATAL_FAILURE(requireJit());
+    if(IsSkipped())
+    {
+        return;
+    }
     auto kernel = variant(0x03);
     auto artifact = nlohmann::json::parse(kernel.getStringMetadata("jitkc_artifact"));
     artifact["target"] = _arch == "gfx942" ? "gfx950" : "gfx942";
     kernel.metadata["jitkc_artifact"] = artifact.dump();
     std::optional<JitkcLoadedKernel> loaded;
-    const auto status = tryLoad(context(), kernel, nullptr, loaded);
-    if(status == HIPDNN_PLUGIN_STATUS_SUCCESS)
-    {
-        EXPECT_FALSE(loaded->prebuilt);
-    }
-    else
-    {
-        EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << "JIT is the only path left";
-    }
+    ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
+    EXPECT_FALSE(loaded->prebuilt);
 }
 
 TEST_F(TestJitkcPrebuiltOnDevice, CorruptObjectIsRefused)

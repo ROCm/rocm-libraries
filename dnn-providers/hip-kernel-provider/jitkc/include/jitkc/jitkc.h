@@ -9,7 +9,9 @@
  *
  * Conventions: every call returns jitkcStatus_t; objects are opaque and owned by the caller until
  * destroyed; strings returned through out-params stay valid for the life of their owning object.
- * Failing calls optionally return a diagnostic (jitkcDiag_t) that the caller destroys.
+ * Failing calls optionally return a diagnostic (jitkcDiag_t) that the caller destroys. File paths
+ * passed in or returned (descriptorPath, stdDir, modulePaths, workerPath, diagnostics) are UTF-8 on
+ * every platform; on Windows a path that is not valid UTF-8 is read in the ANSI code page instead.
  */
 #ifndef JITKC_JITKC_H
 #define JITKC_JITKC_H
@@ -33,7 +35,9 @@ extern "C" {
 
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may test it with #if */
 #define JITKC_API_VERSION \
-    7 /* 7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
+    8 /* 8: on Windows, file paths in and out of the API are UTF-8 (they were the ANSI code page);
+                              a path that is not valid UTF-8 is still read in the ANSI code page
+                              7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
                               install directory
                               6: names follow hipDNN's C API style: jitkcCamelCase functions, jitkc*_t types,
                               JITKC_STATUS_* status codes, camelCase option fields

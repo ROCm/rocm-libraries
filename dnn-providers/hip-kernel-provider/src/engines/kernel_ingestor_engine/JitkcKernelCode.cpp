@@ -9,19 +9,15 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <map>
 #include <mutex>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
-#ifndef _WIN32
-#include <unistd.h>
-#endif
-#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -54,6 +50,13 @@ constexpr std::string_view RESERVED_PREFIX = "jitkc_";
 /// The fusion component of an unfused compile's key.
 constexpr const char* UNFUSED = "none";
 
+struct ContextDeleter
+{
+    void operator()(jitkcContext_t* c) const
+    {
+        jitkcContextDestroy(c);
+    }
+};
 struct KernelDeleter
 {
     void operator()(jitkcKernel_t* k) const
@@ -112,30 +115,52 @@ struct ArtifactFacts
     std::string knobKey;
 };
 
-/// Process-lifetime compiler state: one context, loaded descriptors by path, JIT artifacts
-/// and failed compiles by compile key, prebuilt artifacts by (UKD id, target), and the
-/// parsed `jitkc_artifact` strings.
+/// Reads JITKC_WORKER_PATH from the process environment (matching jitkc::getEnv).
+std::string currentWorkerPathEnv()
+{
+    return hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH");
+}
+
+/// Process-lifetime compiler state: contexts keyed by JITKC_WORKER_PATH, memoized worker
+/// availability, loaded descriptors by path, JIT artifacts and failed compiles by compile key,
+/// prebuilt artifacts by (UKD id, target), and the parsed `jitkc_artifact` strings.
 struct Jit
 {
     std::mutex mutex;
-    jitkcContext_t* context = nullptr;
+    std::mutex probeMutex; // serializes jitkcContextJitAvailable without holding mutex
+    std::shared_ptr<jitkcContext_t> defaultContext;
+    std::unordered_map<std::string, std::shared_ptr<jitkcContext_t>> contextsByWorkerEnv;
+    // Keyed by currentWorkerPathEnv(): empty string means JIT is available; non-empty is the
+    // diagnostic from jitkcContextJitAvailable() or a JITKC_FAILURE_SPAWN compile error.
+    std::unordered_map<std::string, std::string> workerAvailability;
     std::map<std::string, std::shared_ptr<jitkcKernel_t>> kernels;
     std::map<std::string, std::shared_ptr<const jitkcArtifact_t>> artifacts;
     std::map<std::string, std::string> failed; // compile key -> diagnostic
     std::map<std::string, std::shared_ptr<const jitkcArtifact_t>> prebuilt;
     std::unordered_map<std::string, std::shared_ptr<const ArtifactFacts>> facts;
-    std::unordered_map<std::string, std::string> failedWorkers; // worker path -> spawn diagnostic
-    std::unordered_set<std::string> warnedMissingWorkers; // logged once per missing path
 
     Jit()
     {
         // No disk cache: hipDNN owns code-object caching (RFC 0023 I4). Compiles always run in a
-        // supervised jitkc-worker process found beside this plugin (or JITKC_WORKER_PATH); without
-        // one, a compile fails ("JIT unavailable") and the engine declines (FOUNDATION 4.2).
+        // supervised jitkc-worker process located by jitkc's worker search order
+        // (JITKC_WORKER_PATH, else beside this module, beside the executable, or in
+        // JITKC_INSTALL_WORKER_DIR); without one, JIT kernels decline (FOUNDATION 4.2).
         jitkcSetLogCallback(jitkcLog, nullptr);
+        defaultContext = createContext();
+        contextsByWorkerEnv.emplace(currentWorkerPathEnv(), defaultContext);
+    }
+
+    static std::shared_ptr<jitkcContext_t> createContext()
+    {
         jitkcContextOptions_t options{};
         options.structSize = sizeof(jitkcContextOptions_t);
-        jitkcContextCreate(&options, &context);
+        jitkcContext_t* raw = nullptr;
+        if(jitkcContextCreate(&options, &raw) != JITKC_STATUS_SUCCESS || raw == nullptr)
+        {
+            throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                        "jitkc: failed to create compiler context");
+        }
+        return {raw, ContextDeleter{}};
     }
 };
 
@@ -144,65 +169,18 @@ Jit& jit()
     static Jit s_jit;
     return s_jit;
 }
-/// Resolves the compile-worker path using the same rule as jitkc's client (JITKC_WORKER_PATH,
-/// else jitkc-worker[.exe] beside this module).
-std::filesystem::path resolveWorkerExecutablePath()
-{
-    std::filesystem::path envPath(hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH"));
-    if(!envPath.empty())
-    {
-        return envPath;
-    }
-    const std::filesystem::path dir
-        = hipdnn_data_sdk::utilities::getLoadedLibraryDirectoryForAddress(
-            reinterpret_cast<const void*>(&resolveWorkerExecutablePath));
-    if(dir.empty())
-    {
-        return {};
-    }
-    return dir / hipdnn_data_sdk::utilities::getExecutableName("jitkc-worker");
-}
 
-/// Empty when a compile worker is present and has not failed to start at that path, else the
-/// decline reason. Logs missing-worker warnings once per path.
-std::string workerUnavailableReason()
+std::shared_ptr<jitkcContext_t> contextForWorkerEnv(const std::string& workerEnv)
 {
-    const std::filesystem::path workerPath = resolveWorkerExecutablePath();
-    if(workerPath.empty())
-    {
-        return "jitkc: cannot locate the plugin directory to find the compile worker";
-    }
-    const std::string key = workerPath.string();
-    std::error_code ec;
-#ifdef _WIN32
-    const bool runnable = std::filesystem::is_regular_file(workerPath, ec) && !ec;
-#else
-    const bool runnable = std::filesystem::is_regular_file(workerPath, ec) && !ec
-                          && (::access(workerPath.c_str(), X_OK) == 0);
-#endif
-    if(!runnable)
-    {
-        auto& j = jit();
-        bool shouldLog = false;
-        {
-            const std::lock_guard<std::mutex> lock(j.mutex);
-            shouldLog = j.warnedMissingWorkers.insert(key).second;
-        }
-        if(shouldLog)
-        {
-            HIPDNN_PLUGIN_LOG_WARN("jitkc: compile worker not found at '"
-                                   << key << "'; JIT-requiring jitkc kernels will decline");
-        }
-        return "jitkc: compile worker unavailable (not found at '" + key + "')";
-    }
     auto& j = jit();
     const std::lock_guard<std::mutex> lock(j.mutex);
-    const auto it = j.failedWorkers.find(key);
-    if(it != j.failedWorkers.end())
+    const auto it = j.contextsByWorkerEnv.find(workerEnv);
+    if(it != j.contextsByWorkerEnv.end())
     {
-        return "jitkc: compile worker at '" + key + "' failed to start earlier: " + it->second;
+        return it->second;
     }
-    return {};
+    auto created = Jit::createContext();
+    return j.contextsByWorkerEnv.emplace(workerEnv, std::move(created)).first->second;
 }
 
 /// The module cache behind prebuiltLoader().
@@ -263,7 +241,9 @@ std::pair<std::shared_ptr<jitkcKernel_t>, std::string>
 {
     const auto path = resolveInsideDescriptorTree(
         kernel, relative, label(kernel) + ": jitkc descriptor '" + relative + "'", "descriptor");
-    std::string key = path.string();
+    // jitkc's C API takes UTF-8 paths; path::string() would be the ANSI code page on Windows.
+    const auto utf8 = path.u8string(); // std::string before C++20, std::u8string from C++20
+    std::string key(utf8.begin(), utf8.end());
     auto& j = jit();
     const std::lock_guard<std::mutex> lock(j.mutex);
     const auto it = j.kernels.find(key);
@@ -273,7 +253,8 @@ std::pair<std::shared_ptr<jitkcKernel_t>, std::string>
     }
     jitkcKernel_t* raw = nullptr;
     jitkcDiag_t* diag = nullptr;
-    if(jitkcKernelLoadFile(j.context, key.c_str(), &raw, &diag) != JITKC_STATUS_SUCCESS)
+    if(jitkcKernelLoadFile(j.defaultContext.get(), key.c_str(), &raw, &diag)
+       != JITKC_STATUS_SUCCESS)
     {
         throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                     "jitkc: cannot load '" + key + "': " + takeDiag(diag));
@@ -563,11 +544,13 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
             // not a broken plan.
             throw decline(e.what());
         }
+        const std::string workerEnv = currentWorkerPathEnv();
+        const auto ctx = contextForWorkerEnv(workerEnv);
         const jitkcCompileOptions_t options{sizeof(jitkcCompileOptions_t), 0, fusionJson};
         jitkcArtifact_t* raw = nullptr;
         jitkcDiag_t* diag = nullptr;
         const auto start = std::chrono::steady_clock::now();
-        if(const jitkcStatus_t s = jitkcCompile(jit().context,
+        if(const jitkcStatus_t s = jitkcCompile(ctx.get(),
                                                 entry.descriptor.get(),
                                                 knobs.get(),
                                                 target.c_str(),
@@ -588,13 +571,22 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
             }
             if(failure == JITKC_FAILURE_SPAWN)
             {
-                const std::string workerKey = resolveWorkerExecutablePath().string();
-                if(!workerKey.empty())
+                // Worker-level failure, not a kernel-specific compile failure: memoize against
+                // this worker configuration so checkJitkcMatch() declines subsequent JIT queries
+                // without poisoning this compile key if JITKC_WORKER_PATH later changes.
+                const std::string why = std::string(jitkcStatusString(s)) + " ("
+                                        + jitkcFailureString(failure) + ")"
+                                        + (cached ? " [remembered failure]" : "") + ": " + message;
                 {
                     auto& j = jit();
                     const std::lock_guard<std::mutex> lock(j.mutex);
-                    j.failedWorkers.emplace(workerKey, message);
+                    j.workerAvailability.insert_or_assign(workerEnv,
+                                                          message.empty() ? why : message);
                 }
+                HIPDNN_PLUGIN_LOG_WARN("jitkc JIT for " << name << " on " << target
+                                                        << " failed; kernel skipped: " << why);
+                throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                                            "jitkc JIT for " + name + " on " + target + ": " + why);
             }
             throw decline(std::string(jitkcStatusString(s))
                           + (failure != JITKC_FAILURE_NONE
@@ -612,6 +604,7 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
         auto& j = jit();
         const std::lock_guard<std::mutex> lock(j.mutex);
         j.artifacts.emplace(key, artifact);
+        j.workerAvailability.insert_or_assign(workerEnv, std::string{});
     }
     const void* bytes = nullptr;
     size_t size = 0;
@@ -755,6 +748,52 @@ std::string computeJitkcCompileKey(const KernelDefinition& kernel,
     return compileKey(resolveEntry(kernel), target, fusionJson);
 }
 
+std::string jitkcWorkerUnavailableReason()
+{
+    const std::string workerEnv = currentWorkerPathEnv();
+    auto& j = jit();
+    {
+        const std::lock_guard<std::mutex> lock(j.mutex);
+        const auto it = j.workerAvailability.find(workerEnv);
+        if(it != j.workerAvailability.end())
+        {
+            return it->second;
+        }
+    }
+
+    // Serialize probes separately from j.mutex so concurrent ApplicabilityPool threads do not
+    // race to spawn duplicate workers while unfused prebuilt and descriptor lookups stay unblocked.
+    const std::lock_guard<std::mutex> probeLock(j.probeMutex);
+    {
+        const std::lock_guard<std::mutex> lock(j.mutex);
+        const auto it = j.workerAvailability.find(workerEnv);
+        if(it != j.workerAvailability.end())
+        {
+            return it->second;
+        }
+    }
+
+    const auto ctx = contextForWorkerEnv(workerEnv);
+    jitkcDiag_t* diag = nullptr;
+    std::string reason;
+    if(jitkcContextJitAvailable(ctx.get(), nullptr, &diag) != JITKC_STATUS_SUCCESS)
+    {
+        reason = takeDiag(diag);
+        if(reason.empty())
+        {
+            reason = "jitkc: compile worker unavailable";
+        }
+    }
+    else
+    {
+        jitkcDiagDestroy(diag);
+    }
+
+    const std::lock_guard<std::mutex> lock(j.mutex);
+    j.workerAvailability.insert_or_assign(workerEnv, reason);
+    return reason;
+}
+
 std::string checkJitkcMatch(const MatchContext& context,
                             const KernelDefinition& kernel,
                             const jitkcArgs_t& problem,
@@ -794,7 +833,7 @@ std::string checkJitkcMatch(const MatchContext& context,
     }
     if(needsJit)
     {
-        if(const std::string unavailable = workerUnavailableReason(); !unavailable.empty())
+        if(const std::string unavailable = jitkcWorkerUnavailableReason(); !unavailable.empty())
         {
             return unavailable;
         }
