@@ -10,6 +10,8 @@
 #include "compilation/KernelCompileOptions.hpp"
 
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -73,15 +75,52 @@ inline int64_t strideAt(const data_objects::TensorAttributes* tensor, size_t ind
     return tensor->strides()->Get(static_cast<flatbuffers::uoffset_t>(index));
 }
 
+/// How a resample kernel stores a flattened input position in the index tensor.
+struct ResampleIndexType
+{
+    /// The kernel's HIP_PLUGIN_RESAMPLE_INDEX_TYPE.
+    const char* cType;
+    /// The largest input spatial extent (positions in one (n, c) plane) the type can hold.
+    int64_t maxPositions;
+};
+
+// Positions 0..254; 255 is "no element" (see getIndexTypeString).
+constexpr int64_t INT8_INDEX_MAX_POSITIONS = 255;
+
+/// The kernel index type for a graph index tensor's data type, or nullopt when the type is not
+/// served.
+inline std::optional<ResampleIndexType> resampleIndexType(data_objects::DataType type)
+{
+    switch(type)
+    {
+    case data_objects::DataType::INT32:
+        return ResampleIndexType{"int32_t", std::numeric_limits<int32_t>::max()};
+    // The graph carries MIOpen's unsigned 1-byte index as DataType::INT8: the bits are the same.
+    // A resample index is a position in the input plane and is never negative, so the kernel reads
+    // it as uint8_t. Positions 0..254 then stay positive, and -1 ("no element") becomes 255, which
+    // is why an INT8 index holds at most 255 positions.
+    // TODO(ALMIOPEN-3790): carry the index as DataType::UINT8 end to end (shim, MiopenResampleFwd,
+    // CPU reference) so the graph type matches the data, then drop this reinterpretation.
+    case data_objects::DataType::INT8:
+        return ResampleIndexType{"uint8_t", INT8_INDEX_MAX_POSITIONS};
+    default:
+        return std::nullopt;
+    }
+}
+
 inline const char* getIndexTypeString(const data_objects::TensorAttributes* index)
 {
-    if(index == nullptr || index->data_type() == data_objects::DataType::INT32)
+    if(index == nullptr)
     {
         return "int32_t";
     }
+    if(const auto indexType = resampleIndexType(index->data_type()))
+    {
+        return indexType->cType;
+    }
 
     throw hipdnn_plugin_sdk::HipdnnPluginException(
-        HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Resample index tensor must have INT32 data type.");
+        HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Resample index tensor must have INT32 or INT8 data type.");
 }
 
 inline void validateSpatialVector(const std::vector<int64_t>& values,

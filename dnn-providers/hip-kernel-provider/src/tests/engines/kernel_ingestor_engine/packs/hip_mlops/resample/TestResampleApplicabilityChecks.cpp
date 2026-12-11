@@ -680,3 +680,50 @@ TEST(TestResampleValidator, BwdInt8IndexBoundCountsTheDepthOfA3dInput)
         }
     }
 }
+
+TEST(TestResampleValidator, Int8IndexBoundCountsTheDepthOfA3dInput)
+{
+    for(const auto& [d, fits] : {std::pair{int64_t{5}, true}, std::pair{int64_t{6}, false}})
+    {
+        SCOPED_TRACE(d);
+        auto config = identityPoolFwd(7, 7, data_objects::DataType::INT8);
+        const std::vector<int64_t> dims{1, 1, d, 7, 7};
+        const std::vector<int64_t> strides{d * 49, d * 49, 49, 7, 1};
+        config.xDims = dims;
+        config.xStrides = strides;
+        config.yDims = dims;
+        config.yStrides = strides;
+        config.indexDims = dims;
+        config.indexStrides = strides;
+        config.window = {1, 1, 1};
+        config.stride = {1, 1, 1};
+        config.prePadding = {0, 0, 0};
+        config.postPadding = {0, 0, 0};
+        auto builder = createResampleFwdGraph(config);
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleGraph(builder), hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+// Only INT32 and the byte are index types; every other data type is declined, at any size.
+TEST(TestResampleValidator, IndexTypesOtherThanInt32AndInt8AreDeclined)
+{
+    for(const auto type : {data_objects::DataType::UINT8,
+                           data_objects::DataType::INT64,
+                           data_objects::DataType::FLOAT,
+                           data_objects::DataType::BOOLEAN})
+    {
+        SCOPED_TRACE(data_objects::EnumNameDataType(type));
+        auto fwd = createResampleFwdGraph(identityPoolFwd(4, 4, type));
+        EXPECT_THROW(validateResampleGraph(fwd), hipdnn_plugin_sdk::HipdnnPluginException);
+
+        auto bwd = createResampleBwdGraph(identityPoolBwd(4, 4, type));
+        EXPECT_THROW(validateResampleBwdGraph(bwd), hipdnn_plugin_sdk::HipdnnPluginException);
+    }
+}
