@@ -89,3 +89,5 @@ void from_json(const nlohmann::json& json, ActivationDescriptor& descriptor)
 }
 
 } // namespace miopen
+
+// CI probe: no-op comment to scope this PR to projects/miopen. DO NOT MERGE.
