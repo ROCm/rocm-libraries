@@ -151,12 +151,13 @@ class TiledSpecWrappers(unittest.TestCase):
         self.assertFalse(accepted)
         self.assertIn("gfx950 kernel", why)
 
-    def test_right_bound_capped_below_i32_far(self):
-        """right_bound >= 2**30 is past every key and overflows the i32 band
-        arithmetic (q + right_bound), so the problem and both gfx950 tiled specs
-        refuse it; -1 (unbounded) and I32_FAR - 1 stay accepted."""
+    def test_band_bounds_capped_below_i32_far(self):
+        """A right bound or window >= 2**30 is past every key and overflows the i32
+        band arithmetic (q + right_bound, the window literal), so the problem and
+        the gfx950 tiled specs refuse either, and the gfx942 tiled specs their
+        window; the unbounded spelling and I32_FAR - 1 stay accepted."""
         makers = {
-            "problem": lambda rb: UnifiedAttentionProblem(
+            "problem": lambda **band: UnifiedAttentionProblem(
                 total_q=1,
                 num_seqs=1,
                 num_query_heads=8,
@@ -166,29 +167,45 @@ class TiledSpecWrappers(unittest.TestCase):
                 max_seqlen_q=1,
                 max_seqlen_k=16,
                 dtype="bf16",
-                right_bound=rb,
+                **band,
             ),
-            "2d": lambda rb: gfx950_2d.UnifiedAttention2DTiledSpec(
-                head_size=128, **_PROBLEM, right_bound=rb
+            "2d": lambda **band: gfx950_2d.UnifiedAttention2DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}
             ),
-            "3d": lambda rb: gfx950_3d.UnifiedAttention3DTiledSpec(
-                head_size=128, **_PROBLEM, num_segments=16, right_bound=rb
+            "3d": lambda **band: gfx950_3d.UnifiedAttention3DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}, num_segments=16
             ),
         }
-        for name, make in makers.items():
-            for rb in (I32_FAR, 2**31 - 1):
-                with self.subTest(name=name, right_bound=rb):
-                    with self.assertRaises(ValueError) as cm:
-                        make(rb)
-                    self.assertEqual(
-                        str(cm.exception),
-                        "right_bound must be < 1073741824 (2**30): a larger bound "
-                        "is past every key and would overflow the i32 band "
-                        f"arithmetic; use -1 for unbounded, got {rb}",
-                    )
-            for rb in (-1, I32_FAR - 1):
-                with self.subTest(name=name, right_bound=rb):
-                    self.assertEqual(make(rb).right_bound, rb)
+        bounds = (
+            ("right_bound", "-1 for unbounded", -1),
+            ("sliding_window", "0 for no window", 0),
+        )
+        # The gfx942 tiled specs have no right bound; only their window is capped.
+        window_only = {
+            "gfx942 2d": lambda **band: gfx942_2d.UnifiedAttention2DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}
+            ),
+            "gfx942 3d": lambda **band: gfx942_3d.UnifiedAttention3DTiledSpec(
+                head_size=128, **{**_PROBLEM, **band}, num_segments=16
+            ),
+        }
+        cases = [(name, make, bounds) for name, make in makers.items()]
+        cases += [(name, make, bounds[1:]) for name, make in window_only.items()]
+        for name, make, fields in cases:
+            for field, unbounded, unbounded_value in fields:
+                for value in (I32_FAR, 2**31 - 1):
+                    with self.subTest(name=name, **{field: value}):
+                        with self.assertRaises(ValueError) as cm:
+                            make(**{field: value})
+                        self.assertEqual(
+                            str(cm.exception),
+                            f"{field} must be < 1073741824 (2**30): a larger bound "
+                            "is past every key and would overflow the i32 band "
+                            f"arithmetic; use {unbounded}, got {value}",
+                        )
+                for value in (unbounded_value, I32_FAR - 1):
+                    with self.subTest(name=name, **{field: value}):
+                        self.assertEqual(getattr(make(**{field: value}), field), value)
 
 
 if __name__ == "__main__":

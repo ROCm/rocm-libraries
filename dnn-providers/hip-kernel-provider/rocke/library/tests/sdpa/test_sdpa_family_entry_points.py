@@ -27,6 +27,7 @@ from dispatch.sdpa import (
 )
 from dispatch.sdpa.bind_dense import sdpa_dense_candidates
 from dispatch.sdpa.bind_unified import sdpa_unified_candidates
+from rocke.helpers.attention_band import I32_FAR
 
 from tests.sdpa.request_cases import make_request, packed, paged
 
@@ -134,6 +135,17 @@ def test_gfx950_padded_int_max_right_bound_is_served_as_unbounded():
     assert asked_band(req).right_bound is None
     assert keeps_asked_keys(req, attention_band(to_attention_request(req)))
     assert sdpa_unified_candidates(req)
+
+
+def test_left_bound_past_i32_far_is_declined_by_both_families():
+    """``left_bound >= 2**30`` would put the window past every key and overflow
+    the kernels' i32 window terms, so dispatch refuses it; no SDPA family serves
+    it, rather than a kernel that drops every key."""
+    for arch in ARCHES:
+        for left_bound in (I32_FAR, 2**31 - 1):
+            req = _request(arch=arch, left_bound=left_bound, right_bound=0)
+            assert _gate_names(req) == set(), (arch, left_bound)
+        assert _gate_names(_request(arch=arch, left_bound=I32_FAR - 1, right_bound=0))
 
 
 def test_lse_decode_shape_route_admits_only_split_kv():

@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from rocke.helpers.attention_band import I32_FAR
 from rocke.runtime.device_array import (
     ArrayInfo,
     array_info,
@@ -33,7 +32,7 @@ from rocke.runtime.device_array import (
 from rocke.runtime.torch_interop import resolve_stream
 
 from dispatch.attention import AttentionMaskType, AttentionRequest
-from dispatch.attention.common import Alignment, AttentionBand
+from dispatch.attention.common import Alignment, AttentionBand, band_right_bound
 
 if TYPE_CHECKING:
     from .common import SdpaRequest, SdpaTensor
@@ -140,12 +139,7 @@ def asked_band(req: SdpaRequest) -> AttentionBand:
     keeps L keys there, as in hipDNN)."""
     return AttentionBand(
         left_bound=None if req.left_bound < 0 else req.left_bound,
-        # >= I32_FAR is past every key: unbounded, as ``normalize_band`` folds it.
-        right_bound=(
-            None
-            if req.right_bound < 0 or req.right_bound >= I32_FAR
-            else req.right_bound
-        ),
+        right_bound=band_right_bound(req.right_bound),
         alignment=(
             Alignment.TOP_LEFT if req.diagonal == "top_left" else Alignment.BOTTOM_RIGHT
         ),

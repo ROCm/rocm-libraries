@@ -6,6 +6,7 @@
 #include "../common/attention_dense_spec_internal.h"
 #include "rocke/arch_target.h"
 #include "rocke/float_format.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
 #include "rocke/instance_gfx950_attention_dense.h"
 #include "rocke/intexpr.h"
 #include "rocke/sha256.h"
@@ -19,8 +20,6 @@
 
 namespace
 {
-static constexpr int kRightBoundLimit = 1 << 30;
-
 bool streq(const char* a, const char* b)
 {
     return a != NULL && b != NULL && strcmp(a, b) == 0;
@@ -147,15 +146,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                         cap,
                         "right_bound must be >= 0 (causal=False is the unbounded side), got %d",
                         s->right_bound);
-    // Mirrors rocke.helpers.attention_band.I32_FAR: bounds >= 2**30 are past
-    // every key and q + right_bound would overflow i32.
-    if(s->right_bound >= kRightBoundLimit)
-        ROCKE_SPEC_FAIL(reason,
-                        cap,
-                        "right_bound must be < 1073741824 (2**30): a larger bound is past every "
-                        "key and q + right_bound would overflow i32; use causal=False for an "
-                        "unbounded right side, got %d",
-                        s->right_bound);
+    if(!rocke_is_band_bound_below_i32_far(
+           "right_bound", s->right_bound, "causal=False for an unbounded right side", reason, cap))
+        return false;
     if(s->right_bound > 0)
     {
         if(!b.causal)

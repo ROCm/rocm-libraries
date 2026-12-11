@@ -45,7 +45,6 @@ from rocke.helpers.attention import (
     select_3d_config,
     use_2d_kernel,
 )
-from rocke.helpers.attention_band import I32_FAR
 from rocke.helpers.compile import compile_kernel
 from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division
 from rocke.helpers.spec import require_annotated_bool_fields
@@ -69,6 +68,7 @@ from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._lse_store import validate_unified_lse
+from .attention_mask_type import is_unified_band_below_i32_far
 
 __all__ = [
     "UNIFIED_BLOCK_SIZES",
@@ -202,15 +202,16 @@ class UnifiedAttentionProblem:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
-        # Past this cap, q + right_bound overflows i32 in _scalar_band_ok and the tiled
-        # builders (causal_lim + RIGHT, const_i32(bm1_div_nqk + 1 + RIGHT)). Relies on
-        # per-sequence KV lengths < I32_FAR, which nothing checks at runtime.
-        if self.right_bound >= I32_FAR:
-            raise ValueError(
-                "right_bound must be < 1073741824 (2**30): a larger bound is past "
-                "every key and would overflow the i32 band arithmetic; use -1 for "
-                f"unbounded, got {self.right_bound}"
-            )
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's d + right_bound (_scalar_band_ok, and the tiled builders'
+        # causal_lim + RIGHT and const_i32(bm1_div_nqk + 1 + RIGHT)) and the left
+        # side's window literal and d - sliding_window. Relies on per-sequence KV
+        # lengths < I32_FAR, which nothing checks at runtime.
+        ok, why = is_unified_band_below_i32_far(
+            sliding_window=self.sliding_window, right_bound=self.right_bound
+        )
+        if not ok:
+            raise ValueError(why)
 
     @property
     def causal(self) -> bool:
