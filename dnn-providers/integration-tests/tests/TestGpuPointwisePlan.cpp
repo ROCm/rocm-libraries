@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -14,7 +16,9 @@
 
 #include "RaggedGraphTestUtils.hpp"
 #include "harness/gpu-graph-executor/detail/GpuPointwisePlan.hpp"
+#include <hip/hip_runtime_api.h>
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
@@ -99,6 +103,53 @@ flatbuffers::FlatBufferBuilder createCompareGraph(PointwiseMode mode = Pointwise
     std::vector<flatbuffers::Offset<Node>> nodes;
     nodes.push_back(CreateNodeDirect(builder,
                                      "pointwise_node",
+                                     DataType::FLOAT,
+                                     NodeAttributes::PointwiseAttributes,
+                                     pointwiseAttrs.Union()));
+    builder.Finish(CreateGraphDirect(
+        builder, "TestGraph", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+    return builder;
+}
+
+// out = in_0 * in_1 with a FLOAT in_0 and out and a pass-by-value BFLOAT16 in_1 of value 0.5 (a
+// baked value, or a runtime one with that default): the scale node of the fused conv + scale +
+// bias + relu bundles.
+flatbuffers::FlatBufferBuilder createMulByBakedScalarGraph(bool runtimeWithDefault)
+{
+    const auto strides = generateStrides(DIMS);
+    const std::vector<int64_t> scalarDims(DIMS.size(), 1);
+    const std::vector<int64_t> scalarStrides(DIMS.size(), 1);
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, IN_0_UID, "in_0", DataType::FLOAT, &strides, &DIMS));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, OUT_UID, "out_0", DataType::FLOAT, &strides, &DIMS));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder,
+                                     IN_1_UID,
+                                     "scale",
+                                     DataType::BFLOAT16,
+                                     &scalarStrides,
+                                     &scalarDims,
+                                     /*virtual_=*/false,
+                                     TensorValue::BFloat16Value,
+                                     builder.CreateStruct(BFloat16Value(0.5f)).Union(),
+                                     runtimeWithDefault));
+    const auto pointwiseAttrs = CreatePointwiseAttributes(builder,
+                                                          PointwiseMode::MUL,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          flatbuffers::nullopt,
+                                                          IN_0_UID,
+                                                          IN_1_UID,
+                                                          flatbuffers::nullopt,
+                                                          OUT_UID);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "scale_node",
                                      DataType::FLOAT,
                                      NodeAttributes::PointwiseAttributes,
                                      pointwiseAttrs.Union()));
@@ -624,5 +675,78 @@ TEST(TestGpuPointwiseTernaryPlanDeviceFp32, ExecutePlanBinarySelect)
                                               : static_cast<float*>(input1Tensor.rawHostData())[i];
         EXPECT_EQ(expected, static_cast<float*>(outputTensor.rawHostData())[i])
             << "Mismatch at index " << i;
+    }
+}
+
+// A pass-by-value operand is staged from the graph in its own storage type; a tensor operand is not.
+TEST(TestGpuPointwisePassByValueOperand, StorageBytesComeFromTheGraphInTheOperandType)
+{
+    const auto builder = createMulByBakedScalarGraph(/*runtimeWithDefault=*/false);
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+    const auto& tensorMap = graph.getTensorMap();
+
+    const auto scale = passByValueStorageBytes(
+        hipdnn_test_sdk::detail::unpackTensorAttributes(*tensorMap.at(IN_1_UID)));
+    ASSERT_TRUE(scale.has_value());
+    ASSERT_EQ(scale->size(), sizeof(hipdnn_data_sdk::types::bfloat16));
+    hipdnn_data_sdk::types::bfloat16 value;
+    std::memcpy(&value, scale->data(), sizeof(value));
+    EXPECT_EQ(static_cast<float>(value), 0.5f);
+
+    EXPECT_FALSE(passByValueStorageBytes(
+                     hipdnn_test_sdk::detail::unpackTensorAttributes(*tensorMap.at(IN_0_UID)))
+                     .has_value());
+}
+
+// The scale node of the fused conv + scale + bias + relu bundles: the bundle harness fills every
+// input, the baked scalar's variant-pack slot included, so the slot holds a value other than the
+// graph's. The reference must multiply by the graph's 0.5, for a baked value and for a runtime
+// scalar with a default (the slot here is a device buffer, not a host scalar, as the harness binds it).
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, MulByPassByValueScalarReadsTheGraphNotThePackSlot)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const bool runtimeWithDefault : {false, true})
+    {
+        const auto builder = createMulByBakedScalarGraph(runtimeWithDefault);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        const GpuPointwisePlanBuilder patient;
+        if(runtimeWithDefault && !patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+        {
+            continue; // the builder declines runtime pass-by-value operands
+        }
+        ASSERT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+        const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+        Tensor<float> input0Tensor(DIMS);
+        Tensor<float> outputTensor(DIMS);
+        fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+        outputTensor.fillWithValue(0);
+        input0Tensor.memory().hostData();
+
+        const hipdnn_data_sdk::types::bfloat16 slotValue(7.0f);
+        void* slot = nullptr;
+        ASSERT_EQ(hipMalloc(&slot, sizeof(slotValue)), hipSuccess);
+        ASSERT_EQ(hipMemcpy(slot, &slotValue, sizeof(slotValue), hipMemcpyHostToDevice),
+                  hipSuccess);
+
+        std::unordered_map<int64_t, void*> variantPack;
+        variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+        variantPack[IN_1_UID] = slot;
+        variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+        plan->execute(variantPack);
+        outputTensor.markDeviceModified();
+        ASSERT_EQ(hipFree(slot), hipSuccess);
+
+        for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+        {
+            const float x = static_cast<float*>(input0Tensor.rawHostData())[i];
+            EXPECT_EQ(0.5f * x, static_cast<float*>(outputTensor.rawHostData())[i])
+                << "Mismatch at index " << i << " (runtime with default: " << runtimeWithDefault
+                << ")";
+        }
     }
 }

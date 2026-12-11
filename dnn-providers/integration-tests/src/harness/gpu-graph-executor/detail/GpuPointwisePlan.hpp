@@ -3,7 +3,12 @@
 
 #pragma once
 
+#include <cstdint>
+#include <cstring>
+#include <hip/hip_runtime_api.h>
 #include <hipdnn-gpu-ref/GpuReferencePointwise.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
+#include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
@@ -13,6 +18,10 @@
 #include <hipdnn_test_sdk/utilities/reference_rules/PointwiseRules.hpp>
 #include <limits>
 #include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
@@ -77,6 +86,99 @@ inline bool exceedsMaxRank(const hipdnn_flatbuffers_sdk::data_objects::TensorAtt
     return output.dims() != nullptr
            && output.dims()->size() > hipdnn_gpu_ref::GpuReferencePointwise::MAX_DIMS;
 }
+
+// The bytes a pass-by-value scalar operand (a baked value, or a runtime one with a default) holds
+// in its own storage type, as a one-element tensor of that type would; nullopt for a tensor operand.
+// Such an operand's value is in the graph, not behind its variant-pack slot, which may be absent or
+// hold anything: the bundle harness fills every input, a baked scalar's slot included. A pure
+// runtime operand has no value in the graph; the plan builder declines those.
+inline std::optional<std::vector<uint8_t>>
+    passByValueStorageBytes(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& operand)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(!hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(operand))
+    {
+        return std::nullopt;
+    }
+    if(operand.value.value == nullptr)
+    {
+        throw std::invalid_argument("pointwise pass-by-value operand " + std::to_string(operand.uid)
+                                    + " has no value in the graph");
+    }
+    const auto bytesOf = [&](auto typeTag) {
+        using StorageType = decltype(typeTag);
+        const auto value
+            = hipdnn_flatbuffers_sdk::utilities::extractValueFromTensorValue<StorageType>(
+                operand, "pointwise pass-by-value operand");
+        std::vector<uint8_t> bytes(sizeof(StorageType));
+        std::memcpy(bytes.data(), &value, sizeof(StorageType));
+        return bytes;
+    };
+    switch(operand.data_type)
+    {
+    case DataType::DOUBLE:
+        return bytesOf(double{});
+    case DataType::FLOAT:
+        return bytesOf(float{});
+    case DataType::HALF:
+        return bytesOf(hipdnn_data_sdk::types::half{});
+    case DataType::BFLOAT16:
+        return bytesOf(hipdnn_data_sdk::types::bfloat16{});
+    case DataType::INT32:
+        return bytesOf(int32_t{});
+    case DataType::INT64:
+        return bytesOf(int64_t{});
+    case DataType::BOOLEAN:
+        return bytesOf(bool{});
+    default:
+        throw std::invalid_argument(
+            "pointwise pass-by-value operand " + std::to_string(operand.uid) + " has data type "
+            + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(operand.data_type)
+            + ", which the GPU reference does not stage");
+    }
+}
+
+// Device copies of the pass-by-value operands of one execute, freed when it returns.
+class PassByValueOperandStaging
+{
+public:
+    PassByValueOperandStaging() = default;
+    PassByValueOperandStaging(const PassByValueOperandStaging&) = delete;
+    PassByValueOperandStaging& operator=(const PassByValueOperandStaging&) = delete;
+    PassByValueOperandStaging(PassByValueOperandStaging&&) = delete;
+    PassByValueOperandStaging& operator=(PassByValueOperandStaging&&) = delete;
+
+    ~PassByValueOperandStaging()
+    {
+        for(void* buffer : _buffers)
+        {
+            (void)hipFree(buffer);
+        }
+    }
+
+    /// The device pointer the kernel reads `operand` through: its variant-pack slot for a tensor,
+    /// a one-element device copy of the graph's value for a pass-by-value scalar.
+    const void* pointer(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& operand,
+                        const std::unordered_map<int64_t, void*>& variantPack)
+    {
+        const auto bytes = passByValueStorageBytes(operand);
+        if(!bytes.has_value())
+        {
+            return variantPack.at(operand.uid);
+        }
+        void* buffer = nullptr;
+        hipdnn_gpu_ref::detail::throwOnHipError(hipMalloc(&buffer, bytes->size()),
+                                                "pointwise pass-by-value operand: hipMalloc");
+        _buffers.push_back(buffer);
+        hipdnn_gpu_ref::detail::throwOnHipError(
+            hipMemcpy(buffer, bytes->data(), bytes->size(), hipMemcpyHostToDevice),
+            "pointwise pass-by-value operand: hipMemcpy");
+        return buffer;
+    }
+
+private:
+    std::vector<void*> _buffers;
+};
 
 struct GpuPointwiseParams
 {
@@ -147,6 +249,8 @@ public:
     {
         const auto& input0 = _params.input0Tensor;
         const auto& output = _params.outputTensor;
+        // A pass-by-value input is read from the graph, never from its variant-pack slot.
+        PassByValueOperandStaging staging;
 
         switch(hipdnn_test_sdk::utilities::reference_rules::pointwiseArity(_params.pointwiseMode))
         {
@@ -156,7 +260,7 @@ public:
                 input0.data_type,
                 output.data_type,
                 _params.computeType,
-                variantPack.at(input0.uid),
+                staging.pointer(input0, variantPack),
                 input0.dims,
                 input0.strides,
                 variantPack.at(output.uid),
@@ -178,10 +282,10 @@ public:
                 input1.data_type,
                 output.data_type,
                 _params.computeType,
-                variantPack.at(input0.uid),
+                staging.pointer(input0, variantPack),
                 input0.dims,
                 input0.strides,
-                variantPack.at(input1.uid),
+                staging.pointer(input1, variantPack),
                 input1.dims,
                 input1.strides,
                 variantPack.at(output.uid),
@@ -200,23 +304,24 @@ public:
                 throw std::runtime_error("Ternary pointwise operation requires an in2 tensor");
             }
             const auto& mask = _params.input2Tensor.value();
-            hipdnn_gpu_ref::GpuReferencePointwise::computeTernary(_params.pointwiseMode,
-                                                                  input0.data_type,
-                                                                  input1.data_type,
-                                                                  mask.data_type,
-                                                                  output.data_type,
-                                                                  variantPack.at(input0.uid),
-                                                                  input0.dims,
-                                                                  input0.strides,
-                                                                  variantPack.at(input1.uid),
-                                                                  input1.dims,
-                                                                  input1.strides,
-                                                                  variantPack.at(mask.uid),
-                                                                  mask.dims,
-                                                                  mask.strides,
-                                                                  variantPack.at(output.uid),
-                                                                  output.dims,
-                                                                  output.strides);
+            hipdnn_gpu_ref::GpuReferencePointwise::computeTernary(
+                _params.pointwiseMode,
+                input0.data_type,
+                input1.data_type,
+                mask.data_type,
+                output.data_type,
+                staging.pointer(input0, variantPack),
+                input0.dims,
+                input0.strides,
+                staging.pointer(input1, variantPack),
+                input1.dims,
+                input1.strides,
+                staging.pointer(mask, variantPack),
+                mask.dims,
+                mask.strides,
+                variantPack.at(output.uid),
+                output.dims,
+                output.strides);
             return;
         }
         default:

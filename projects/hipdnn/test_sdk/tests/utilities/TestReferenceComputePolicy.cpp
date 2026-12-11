@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -554,5 +555,164 @@ TEST(TestReferenceComputePolicy, RaggedSdpaInAContainerRunsAsDenseUnderTheDefaul
     EXPECT_EQ(fromWrapped.lse, fromBare.lse);
 }
 #endif
+
+// The fused convolution forward graph of the conv + scale + bias + relu bundles, with their type mix:
+// a float virtual chain, a bfloat16 per-channel bias, a baked bfloat16 scale, a bfloat16 output and a
+// bfloat16 compute type on the bias node. The scale is a pass-by-value scalar: its value is the
+// graph's (0.5), whatever its variant-pack slot holds, so the slot is filled with 7 here.
+TEST(TestReferenceComputePolicy, FusedConvScaleBiasReluWithMixedTypesMatchesFloat64)
+{
+    constexpr int64_t N = 2;
+    constexpr int64_t C = 4;
+    constexpr int64_t K = 3;
+    constexpr int64_t Q = 5;
+    enum : int64_t
+    {
+        CONV_Y = 0,
+        SCALED,
+        BIASED,
+        OUT,
+        SCALE,
+        BIAS,
+        WEIGHT,
+        INPUT
+    };
+    const std::vector<int64_t> yDims = {N, K, Q}, yStrides = {Q * K, 1, K};
+    const std::vector<int64_t> xDims = {N, C, Q}, xStrides = {Q * C, 1, C};
+    const std::vector<int64_t> wDims = {K, C, 1}, wStrides = {C, 1, C};
+    const std::vector<int64_t> bDims = {1, K, 1}, bStrides = {K, 1, K};
+    const std::vector<int64_t> sDims = {1, 1, 1}, sStrides = {1, 1, 1};
+    const std::vector<int64_t> zero = {0}, one = {1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    for(const int64_t uid : {CONV_Y, SCALED, BIASED})
+    {
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, uid, "chain", DataType::FLOAT, &yStrides, &yDims, /*virtual_=*/true));
+    }
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, OUT, "out", DataType::BFLOAT16, &yStrides, &yDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder,
+                                     SCALE,
+                                     "scale",
+                                     DataType::BFLOAT16,
+                                     &sStrides,
+                                     &sDims,
+                                     false,
+                                     TensorValue::BFloat16Value,
+                                     builder.CreateStruct(BFloat16Value(0.5F)).Union()));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, BIAS, "bias", DataType::BFLOAT16, &bStrides, &bDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, WEIGHT, "w", DataType::BFLOAT16, &wStrides, &wDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, INPUT, "x", DataType::BFLOAT16, &xStrides, &xDims));
+
+    const auto pointwise =
+        [&](PointwiseMode mode, int64_t in0, std::optional<int64_t> in1, int64_t out) {
+            return CreatePointwiseAttributes(builder,
+                                             mode,
+                                             flatbuffers::nullopt,
+                                             flatbuffers::nullopt,
+                                             flatbuffers::nullopt,
+                                             flatbuffers::nullopt,
+                                             in0,
+                                             in1.has_value() ? flatbuffers::Optional<int64_t>(*in1)
+                                                             : flatbuffers::nullopt,
+                                             flatbuffers::nullopt,
+                                             out)
+                .Union();
+        };
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder,
+        "conv",
+        DataType::FLOAT,
+        NodeAttributes::ConvolutionFwdAttributes,
+        CreateConvolutionFwdAttributesDirect(
+            builder, INPUT, WEIGHT, CONV_Y, &zero, &zero, &one, &one, ConvMode::CROSS_CORRELATION)
+            .Union()));
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "scale",
+                                     DataType::FLOAT,
+                                     NodeAttributes::PointwiseAttributes,
+                                     pointwise(PointwiseMode::MUL, CONV_Y, SCALE, SCALED)));
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "bias",
+                                     DataType::BFLOAT16,
+                                     NodeAttributes::PointwiseAttributes,
+                                     pointwise(PointwiseMode::ADD, SCALED, BIAS, BIASED)));
+    nodes.push_back(
+        CreateNodeDirect(builder,
+                         "relu",
+                         DataType::FLOAT,
+                         NodeAttributes::PointwiseAttributes,
+                         pointwise(PointwiseMode::RELU_FWD, BIASED, std::nullopt, OUT)));
+    builder.Finish(CreateGraphDirect(builder,
+                                     "fused_conv",
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     DataType::BFLOAT16,
+                                     &tensors,
+                                     &nodes));
+
+    // Values exact in bfloat16, so the float64 oracle sees what the executor sees.
+    std::vector<bfloat16> x(static_cast<size_t>(N * Q * C));
+    std::vector<bfloat16> w(static_cast<size_t>(K * C));
+    std::vector<bfloat16> bias(static_cast<size_t>(K));
+    for(size_t i = 0; i < x.size(); ++i)
+    {
+        x[i] = bfloat16(static_cast<float>(static_cast<int>(i % 7) - 3) * 0.25F);
+    }
+    for(size_t i = 0; i < w.size(); ++i)
+    {
+        w[i] = bfloat16(static_cast<float>(static_cast<int>(i % 5) - 2) * 0.5F);
+    }
+    for(size_t i = 0; i < bias.size(); ++i)
+    {
+        bias[i] = bfloat16(static_cast<float>(i) * 0.25F - 0.25F);
+    }
+    bfloat16 scaleSlot(7.0F);
+
+    for(const auto policy : {ReferenceComputePolicy::AT_LEAST_FLOAT, ReferenceComputePolicy::GRAPH})
+    {
+        std::vector<bfloat16> out(static_cast<size_t>(N * Q * K), bfloat16(-99.0F));
+        std::unordered_map<int64_t, void*> variantPack = {{INPUT, x.data()},
+                                                          {WEIGHT, w.data()},
+                                                          {BIAS, bias.data()},
+                                                          {SCALE, &scaleSlot},
+                                                          {OUT, out.data()}};
+        CpuReferenceGraphExecutor executor(policy);
+        executor.execute(builder.GetBufferPointer(), builder.GetSize(), variantPack);
+
+        for(int64_t n = 0; n < N; ++n)
+        {
+            for(int64_t q = 0; q < Q; ++q)
+            {
+                for(int64_t k = 0; k < K; ++k)
+                {
+                    double conv = 0.0;
+                    for(int64_t c = 0; c < C; ++c)
+                    {
+                        conv += static_cast<double>(static_cast<float>(
+                                    x[static_cast<size_t>(n * Q * C + q * C + c)]))
+                                * static_cast<double>(
+                                    static_cast<float>(w[static_cast<size_t>(k * C + c)]));
+                    }
+                    const double expected = std::max(
+                        0.5 * conv
+                            + static_cast<double>(static_cast<float>(bias[static_cast<size_t>(k)])),
+                        0.0);
+                    EXPECT_EQ(static_cast<float>(out[static_cast<size_t>(n * Q * K + q * K + k)]),
+                              static_cast<float>(bfloat16(static_cast<float>(expected))))
+                        << "policy " << toString(policy) << " at n " << n << " q " << q << " k "
+                        << k;
+                }
+            }
+        }
+    }
+}
 
 // NOLINTEND(readability-identifier-naming)
