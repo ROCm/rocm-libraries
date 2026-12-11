@@ -13,8 +13,9 @@
 namespace asm_sdpa_engine
 {
 
-SdpaFwdPlan::SdpaFwdPlan(std::unique_ptr<SdpaFwdKernels> kernels, SdpaFwdParams params)
-    : _kernels(std::move(kernels))
+SdpaFwdPlan::SdpaFwdPlan(CachedModule kernel, int deviceOrdinal, SdpaFwdParams params)
+    : _kernel(std::move(kernel))
+    , _deviceOrdinal(deviceOrdinal)
     , _params(std::move(params))
 {
 }
@@ -40,24 +41,21 @@ void SdpaFwdPlan::execute(const Handle& handle,
         _params.attnScale, deviceBuffers, numDeviceBuffers, "SdpaFwdPlan::execute");
     const auto launchParams = computeFwdLaunchParams(_params);
 
-    // Resolved from the handle this call was given, not the one the plan was built under:
-    // a plan may be executed under any handle, and its module must be the one loaded on
-    // the device the launch runs on.
-    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
-    const CachedModule kernel = _kernels->forOrdinal(deviceOrdinal);
-
-    // A module has to be launched from the device it was loaded on.
-    const hip_kernel_provider::device::ScopedDevice binding(deviceOrdinal);
+    // The module belongs to the device the plan was built on; it has to be launched from
+    // there, on a stream of that device.
+    hip_kernel_provider::device::requireLaunchOnPlanDevice(
+        _deviceOrdinal, handle.getStream(), "SdpaFwdPlan::execute");
+    const hip_kernel_provider::device::ScopedDevice binding(_deviceOrdinal);
     if(!binding.bound())
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                                                        "SdpaFwdPlan::execute: cannot make device "
-                                                           + std::to_string(deviceOrdinal)
+                                                           + std::to_string(_deviceOrdinal)
                                                            + " current to launch SDPA forward");
     }
 
     if(!launchKernel("fwd",
-                     kernel->function(),
+                     _kernel->function(),
                      &args,
                      sizeof(args),
                      launchParams.gridDimX,

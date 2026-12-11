@@ -53,11 +53,15 @@ namespace asm_sdpa_engine
 // Constructors
 // =============================================================================
 
-SdpaBwdPlan::SdpaBwdPlan(std::unique_ptr<SdpaBwdKernels> kernels,
-                         bool hasPostKernel,
+SdpaBwdPlan::SdpaBwdPlan(CachedModule odoKernel,
+                         CachedModule dqdkdvKernel,
+                         std::optional<CachedModule> postKernel,
+                         int deviceOrdinal,
                          SdpaBwdParams params)
-    : _kernels(std::move(kernels))
-    , _hasPostKernel(hasPostKernel)
+    : _odoKernel(std::move(odoKernel))
+    , _dqdkdvKernel(std::move(dqdkdvKernel))
+    , _postKernel(std::move(postKernel))
+    , _deviceOrdinal(deviceOrdinal)
     , _params(std::move(params))
 {
 }
@@ -73,7 +77,7 @@ size_t SdpaBwdPlan::getWorkspaceSize(const Handle& /*handle*/) const
                                 _params.seqLenQ,
                                 _params.headDimQk,
                                 _params.accumulatorType,
-                                _hasPostKernel);
+                                _postKernel.has_value());
 }
 
 // =============================================================================
@@ -116,7 +120,7 @@ void SdpaBwdPlan::execute(const Handle& handle,
     auto* dBufPtr = workspace;
     const size_t wsOffset
         = sdpaBwdDBufferSize(_params.batchSize, _params.numHeadsQ, _params.seqLenQ);
-    const bool needPostProcessing = _hasPostKernel;
+    const bool needPostProcessing = _postKernel.has_value();
     void* dqAccPtr = needPostProcessing ? static_cast<char*>(workspace) + wsOffset : nullptr;
 
     // 4. Resolve attention scale at execute time (runtime pass-by-value support).
@@ -146,25 +150,16 @@ void SdpaBwdPlan::execute(const Handle& handle,
     // explicit barriers.
     auto stream = handle.getStream();
 
-    // Resolved from the handle this call was given, not the one the plan was built under:
-    // a plan may be executed under any handle, and its modules must be the ones loaded on
-    // the device the launches run on.
-    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(stream);
-    const SdpaBwdModules modules = _kernels->forOrdinal(deviceOrdinal);
-    if(needPostProcessing && !modules.post)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "SdpaBwdPlan::execute: the plan has a post stage but no post kernel was resolved");
-    }
-
-    // A module has to be launched from the device it was loaded on.
-    const hip_kernel_provider::device::ScopedDevice binding(deviceOrdinal);
+    // The modules belong to the device the plan was built on; they have to be launched
+    // from there, on a stream of that device.
+    hip_kernel_provider::device::requireLaunchOnPlanDevice(
+        _deviceOrdinal, stream, "SdpaBwdPlan::execute");
+    const hip_kernel_provider::device::ScopedDevice binding(_deviceOrdinal);
     if(!binding.bound())
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                                                        "SdpaBwdPlan::execute: cannot make device "
-                                                           + std::to_string(deviceOrdinal)
+                                                           + std::to_string(_deviceOrdinal)
                                                            + " current to launch SDPA backward");
     }
 
@@ -174,7 +169,7 @@ void SdpaBwdPlan::execute(const Handle& handle,
     const auto odoLaunch = computeBwdLaunchParams(_params, SdpaBwdStage::ODO);
 
     if(!launchKernel("SDPA backward ODO",
-                     modules.odo->function(),
+                     _odoKernel->function(),
                      &odoArgs,
                      sizeof(odoArgs),
                      odoLaunch.gridDimX,
@@ -234,7 +229,7 @@ void SdpaBwdPlan::execute(const Handle& handle,
     }
 
     if(!launchKernel("SDPA backward DQDKDV",
-                     modules.dqdkdv->function(),
+                     _dqdkdvKernel->function(),
                      &dqdkdvArgs,
                      sizeof(dqdkdvArgs),
                      dqdkdvLaunch.gridDimX,
@@ -257,7 +252,7 @@ void SdpaBwdPlan::execute(const Handle& handle,
         const auto postLaunch = computeBwdLaunchParams(_params, SdpaBwdStage::POST);
 
         if(!launchKernel("SDPA backward post",
-                         (*modules.post)->function(),
+                         (*_postKernel)->function(),
                          &postArgs,
                          sizeof(postArgs),
                          postLaunch.gridDimX,

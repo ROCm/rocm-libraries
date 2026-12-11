@@ -2,12 +2,12 @@
 // SPDX-License-Identifier:  MIT
 
 #include "plans/SdpaFwdPlanBuilder.hpp"
+#include "asm/AsmKernelPath.hpp"
 #include "asm_fmha_v3_fwd_configs.hpp"
 #include "core/Utils.hpp"
 #include "device/LaunchDeviceOrdinal.hpp"
 #include "plans/SdpaFwdLaunchParams.hpp"
 #include "plans/SdpaFwdPlan.hpp"
-#include "plans/SdpaKernelResolvers.hpp"
 #include "plans/SdpaPlanUtils.hpp"
 
 #include <algorithm>
@@ -333,6 +333,21 @@ static bool kernelServesQTiles(const fmha_v3_fwdConfig& row,
 {
     return row.dtype != "fp8bf16" || row.mask == static_cast<int>(plan_utils::MaskType::NO_MASK)
            || q.dims()->Get(SDPA_SEQ_AXIS) <= static_cast<int64_t>(row.ts_qo);
+}
+
+static bool isMi308Device(int deviceId)
+{
+    int chipId;
+    const auto status = hipDeviceGetAttribute(&chipId, hipDeviceAttributePciChipId, deviceId);
+    if(status != hipSuccess)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "hipDeviceGetAttribute failed with error code: " + std::to_string(status));
+    }
+
+    HIPDNN_PLUGIN_LOG_INFO("pciDeviceID  = " << std::hex << std::to_string(chipId));
+    return chipId == 0x74a2 || chipId == 0x74a8 || chipId == 0x74b6 || chipId == 0x74bc;
 }
 
 // True when the SDPA attributes request stats (LSE) output.
@@ -1100,9 +1115,10 @@ void SdpaFwdPlanBuilder::buildPlan(
             "SdpaFwdPlanBuilder::buildPlan: failed to query device string");
     }
     const std::string& deviceString = *deviceStringOpt;
-    // The device the plan is built under; execute() resolves its own from the handle it
-    // is given, by the same rule.
+    // The device the plan is built on and bound to: its kernel is loaded there, and
+    // execute() refuses a stream from another device.
     const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
+    const bool isMi308 = isMi308Device(deviceOrdinal);
 
     // Extract SDPA attributes and tensor metadata
     auto& sdpaNode = opGraph.getNodeWrapper(0);
@@ -1304,14 +1320,23 @@ void SdpaFwdPlanBuilder::buildPlan(
 
     params.tileSizeQo = static_cast<unsigned int>(config.ts_qo);
 
-    // Load the kernel for the build device now, so a kernel that cannot load fails the
-    // build rather than the first execute, and that execute is a memo hit. Another device
-    // of this architecture loads its own module on first use.
-    auto kernels = std::make_unique<SdpaFwdKernelResolver>(
-        moduleCache(), deviceString, config.co_name, config.knl_name);
-    kernels->forOrdinal(deviceOrdinal);
+    // Load kernel module from kpack archive
+    const auto tocKey = asm_kernels::getFwdKernelTocKey(config.co_name, deviceString, isMi308);
 
-    executionContext.setPlan(std::make_unique<SdpaFwdPlan>(std::move(kernels), params));
+    HIPDNN_PLUGIN_LOG_INFO("Using kernel with tocKey: " << tocKey << " arch: " << deviceString);
+
+    auto kernel
+        = moduleCache().getOrLoad(tocKey, deviceString, deviceOrdinal, config.knl_name.c_str());
+    if(!kernel)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "SdpaFwdPlanBuilder::buildPlan: failed to load kernel tocKey='" + tocKey + "' arch='"
+                + deviceString + "'");
+    }
+
+    executionContext.setPlan(
+        std::make_unique<SdpaFwdPlan>(std::move(kernel), deviceOrdinal, params));
 }
 
 std::vector<hipdnn_flatbuffers_sdk::data_objects::KnobT> SdpaFwdPlanBuilder::getCustomKnobs(

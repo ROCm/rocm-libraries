@@ -2,7 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "engines/asm_sdpa_engine/plans/SdpaModuleCache.hpp"
-#include "tests/engines/asm_sdpa_engine/SdpaStagedArchive.hpp"
+#include "tests/engines/asm_sdpa_engine/SdpaTestArchive.hpp"
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -88,7 +88,7 @@ TEST(TestSdpaModuleCache, SeparateInstancesAreIsolated)
 constexpr const char* K_ODO_TOC_KEY = "fmha_v3_bwd/bwd_hd128_odo_bf16.co";
 constexpr const char* K_ODO_SYMBOL = "_ZN5aiter23fmha_bwd_hd128_odo_bf16E";
 
-// Device 0's feature-stripped architecture when its SDPA archive is staged, else empty.
+// Device 0's feature-stripped architecture when its SDPA archive is available, else empty.
 std::string supportedArchOfDeviceZero()
 {
     hipDeviceProp_t properties{};
@@ -97,75 +97,87 @@ std::string supportedArchOfDeviceZero()
         return {};
     }
     const std::string arch(hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName));
-    return (arch == "gfx942" || arch == "gfx950") && sdpaArchiveStaged(arch) ? arch : std::string{};
+    return (arch == "gfx942" || arch == "gfx950") && sdpaArchiveAvailable(arch) ? arch
+                                                                                : std::string{};
 }
 
-TEST(TestGpuSdpaModuleCache, LoadsOnTheRequestedOrdinalAndRestoresTheCaller)
+// Whether a load also goes to a second device of device 0's architecture.
+struct ModuleCacheDeviceCase
+{
+    const char* name;
+    bool secondDevice;
+};
+
+class TestGpuSdpaModuleCacheDevice : public ::testing::TestWithParam<ModuleCacheDeviceCase>
+{
+};
+
+// A module is loaded on the ordinal it is requested for and cached under it, without
+// moving the caller's device; a second ordinal of the same architecture loads its own.
+TEST_P(TestGpuSdpaModuleCacheDevice, LoadsOnTheRequestedOrdinal)
 {
     SKIP_IF_NO_DEVICES();
     const std::string arch = supportedArchOfDeviceZero();
     if(arch.empty())
     {
-        GTEST_SKIP()
-            << "device 0 is not an architecture the SDPA archives cover, or its archive is not "
-               "staged beside this executable";
+        GTEST_SKIP() << "device 0 is not an architecture the SDPA archives cover, or its "
+                        "archive is not under "
+                     << sdpaKpackDir();
     }
 
+    int peer = -1;
+    if(GetParam().secondDevice)
+    {
+        int devices = 0;
+        ASSERT_EQ(hipSuccess, hipGetDeviceCount(&devices));
+        for(int ordinal = 1; ordinal < devices && peer < 0; ++ordinal)
+        {
+            hipDeviceProp_t properties{};
+            if(hipGetDeviceProperties(&properties, ordinal) == hipSuccess
+               && hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName) == arch)
+            {
+                peer = ordinal;
+            }
+        }
+        if(peer < 0)
+        {
+            GTEST_SKIP() << "needs a second device of architecture " << arch;
+        }
+    }
+
+    const ScopedSdpaTestArchive archive;
     int before = -1;
     ASSERT_EQ(hipSuccess, hipGetDevice(&before));
 
     SdpaModuleCache cache;
-    const auto module = cache.getOrLoad(K_ODO_TOC_KEY, arch, 0, K_ODO_SYMBOL);
-    ASSERT_NE(module, nullptr);
-    EXPECT_EQ(module->deviceOrdinal(), 0);
-    EXPECT_NE(module->function(), nullptr);
+    const auto first = cache.getOrLoad(K_ODO_TOC_KEY, arch, 0, K_ODO_SYMBOL);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->deviceOrdinal(), 0);
+    EXPECT_NE(first->function(), nullptr);
+
+    if(peer >= 0)
+    {
+        const auto second = cache.getOrLoad(K_ODO_TOC_KEY, arch, peer, K_ODO_SYMBOL);
+        ASSERT_NE(second, nullptr);
+        // Not the first device's module handed to the second: each lives in its own
+        // device's context.
+        EXPECT_NE(first, second);
+        EXPECT_EQ(second->deviceOrdinal(), peer);
+    }
+    EXPECT_EQ(cache.size(), peer >= 0 ? 2u : 1u);
 
     int after = -1;
     ASSERT_EQ(hipSuccess, hipGetDevice(&after));
     EXPECT_EQ(before, after);
 }
 
-TEST(TestGpuSdpaModuleCache, ASecondOrdinalOfTheSameArchLoadsItsOwnModule)
-{
-    SKIP_IF_NO_DEVICES();
-    const std::string arch = supportedArchOfDeviceZero();
-    if(arch.empty())
-    {
-        GTEST_SKIP()
-            << "device 0 is not an architecture the SDPA archives cover, or its archive is not "
-               "staged beside this executable";
-    }
-
-    int devices = 0;
-    ASSERT_EQ(hipSuccess, hipGetDeviceCount(&devices));
-    int peer = -1;
-    for(int ordinal = 1; ordinal < devices && peer < 0; ++ordinal)
-    {
-        hipDeviceProp_t properties{};
-        if(hipGetDeviceProperties(&properties, ordinal) == hipSuccess
-           && hipdnn_plugin_sdk::stripArchFeatures(properties.gcnArchName) == arch)
-        {
-            peer = ordinal;
-        }
-    }
-    if(peer < 0)
-    {
-        GTEST_SKIP() << "needs a second device of architecture " << arch;
-    }
-
-    SdpaModuleCache cache;
-    const auto first = cache.getOrLoad(K_ODO_TOC_KEY, arch, 0, K_ODO_SYMBOL);
-    const auto second = cache.getOrLoad(K_ODO_TOC_KEY, arch, peer, K_ODO_SYMBOL);
-    ASSERT_NE(first, nullptr);
-    ASSERT_NE(second, nullptr);
-
-    // Not the first device's module handed to the second: each lives in its own device's
-    // context.
-    EXPECT_NE(first, second);
-    EXPECT_EQ(first->deviceOrdinal(), 0);
-    EXPECT_EQ(second->deviceOrdinal(), peer);
-    EXPECT_EQ(cache.size(), 2u);
-}
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuSdpaModuleCacheDevice,
+                         ::testing::Values(ModuleCacheDeviceCase{"OneDevice", false},
+                                           ModuleCacheDeviceCase{"SecondDevice", true}),
+                         [](const ::testing::TestParamInfo<ModuleCacheDeviceCase>& info) {
+                             return std::string(info.param.name);
+                         });
 
 } // namespace
 } // namespace asm_sdpa_engine

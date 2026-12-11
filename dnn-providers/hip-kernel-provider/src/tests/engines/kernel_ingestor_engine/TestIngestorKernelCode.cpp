@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <hip/hip_runtime_api.h>
 
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineConfigWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -25,6 +26,7 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_test_sdk/utilities/FileUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "compilation/ICompiledProgram.hpp"
 #include "compilation/IKernelCompiler.hpp"
@@ -1068,10 +1070,18 @@ public:
                 const std::vector<std::string>& /*options*/) const override
     {
         compiledFiles.push_back(kernelFileName);
+        // The device a real compiler would load the program on: the current one.
+        int current = -1;
+        if(hipGetDevice(&current) != hipSuccess)
+        {
+            current = -1;
+        }
+        compiledOnDevices.push_back(current);
         return std::make_unique<CountingProgram>(0);
     }
 
     mutable std::vector<std::string> compiledFiles;
+    mutable std::vector<int> compiledOnDevices;
 };
 
 KernelDefinition makeSourceKernel()
@@ -1123,6 +1133,78 @@ TEST(TestIngestorKernelCode, CompilesASourceKernelWhenThePackSuppliesACompiler)
     ASSERT_EQ(compiler.compiledFiles.size(), 1U);
     EXPECT_EQ(compiler.compiledFiles.front(), "kernels/PointwiseAdd.cpp");
 }
+
+// Which device an embedded-source compile runs on: the context's device is made current
+// for the compile, and the caller's device is restored afterwards.
+struct CompileDeviceCase
+{
+    const char* name;
+    // Whether the context names device 1, a real second device, rather than an ordinal one
+    // past the last device.
+    bool peerDevice;
+};
+
+class TestGpuIngestorKernelCodeCompileDevice : public ::testing::TestWithParam<CompileDeviceCase>
+{
+};
+
+TEST_P(TestGpuIngestorKernelCodeCompileDevice, CompilesOnTheContextDeviceOrFallsBack)
+{
+    SKIP_IF_NO_DEVICES();
+
+    int devices = 0;
+    ASSERT_EQ(hipSuccess, hipGetDeviceCount(&devices));
+    if(GetParam().peerDevice && devices < 2)
+    {
+        GTEST_SKIP() << "needs a second device";
+    }
+
+    int callerDevice = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&callerDevice));
+    ASSERT_EQ(hipSuccess, hipSetDevice(0));
+
+    const GraphFixture fixture{buildPointwiseGraph()};
+    const auto& tensors = fixture.context().graph.getTensorMap();
+    ASSERT_FALSE(tensors.empty());
+    ASSERT_NE(tensors.begin()->second, nullptr);
+    const compilation::KernelCompileOptions options(tensors.begin()->second,
+                                                    fixture.deviceProperties().gcnArchName);
+    const RecordingCompiler compiler;
+    compilation::KpackModuleCache cache;
+    const compilation::KpackKernelLoader loader{cache};
+
+    // Device 0 stays current, so only the build's own bind can move the compile.
+    auto context = fixture.context();
+    context.deviceId = GetParam().peerDevice ? 1 : devices;
+
+    static_cast<void>(buildIngestorKernelCode(
+        compiler, loader, context, makeSourceKernel(), options, threeBuffers()));
+    if(!GetParam().peerDevice)
+    {
+        // The refused bind leaves hipErrorInvalidDevice as HIP's last error; it is the
+        // expected outcome here, not a failure of this test.
+        static_cast<void>(hipGetLastError());
+    }
+
+    ASSERT_EQ(compiler.compiledOnDevices.size(), 1U);
+    // An ordinal that names no device cannot be made current: the compile still runs, on
+    // the caller's device.
+    EXPECT_EQ(compiler.compiledOnDevices.front(), GetParam().peerDevice ? 1 : 0);
+
+    int after = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&after));
+    EXPECT_EQ(after, 0) << "the compile's device switch leaked into the caller";
+
+    ASSERT_EQ(hipSuccess, hipSetDevice(callerDevice));
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuIngestorKernelCodeCompileDevice,
+                         ::testing::Values(CompileDeviceCase{"PeerDevice", true},
+                                           CompileDeviceCase{"OutOfRangeDevice", false}),
+                         [](const ::testing::TestParamInfo<CompileDeviceCase>& info) {
+                             return std::string(info.param.name);
+                         });
 
 // ---------------------------------------------------------------------------
 // Reading the code object for a save

@@ -201,7 +201,7 @@
   ],
   "features_hash": "sha256:46cedf171a2e2997",
   "trained_against": {
-    "selector_revision": "hip-kernel-provider/asm-sdpa/acec34c325006023",
+    "selector_revision": "hip-kernel-provider/asm-sdpa/5a563f31cbd22ca3",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -237,6 +237,24 @@
         "reason": "PR #15662 (ALMIOPEN-2550) loads each SDPA kernel module on the device that launches it and keys the module cache by device ordinal. The 7 changed host sources (SdpaKernelUtils.hpp, SdpaFwdPlan, SdpaBwdPlan, SdpaFwdPlanBuilder.cpp, SdpaBwdPlanBuilder.cpp) change module loading and ownership only: the CSV lookup, applicability, launch geometry and kernel arguments are unchanged, and no code object, CSV or codegen.py changed. The gfx942 MI300/MI308 binary is now chosen per device by the same getFwdKernelTocKey rule, which gives the same kernel on a single-board-type host. Measured parity was not collected: no gfx950 hardware was available.",
         "unproven": [
           "7 host source change(s) need measured parity: pass --rows-before (the engine's L1 corpus at the old revision) and --rows-after (at the new one, over the same graphs)"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "hip-kernel-provider/asm-sdpa/acec34c325006023",
+        "to": "hip-kernel-provider/asm-sdpa/5a563f31cbd22ca3",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "host source changed",
+            "rule": "measured-parity",
+            "count": 6
+          }
+        ],
+        "reason": "PR #15662 (ALMIOPEN-2550) review rework: SDPA plans are now bound to their build device. The changed host sources (SdpaFwdPlan, SdpaBwdPlan, SdpaFwdPlanBuilder.cpp, SdpaBwdPlanBuilder.cpp) load the same kernels on the build handle's device, record that device and refuse a stream from another one; the CSV lookup, applicability, the MI300/MI308 binary rule (getFwdKernelTocKey), launch geometry and kernel arguments are unchanged, and no code object, CSV or codegen.py changed. Measured parity was not collected: no gfx950 hardware was available.",
+        "unproven": [
+          "6 host source change(s) need measured parity: pass --rows-before (the engine's L1 corpus at the old revision) and --rows-after (at the new one, over the same graphs)"
         ]
       }
     ]

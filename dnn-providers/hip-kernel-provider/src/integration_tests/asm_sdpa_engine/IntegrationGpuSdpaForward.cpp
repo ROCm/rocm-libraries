@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -391,9 +392,10 @@ protected:
 using IntegrationGpuSdpaFwdBf16 = IntegrationSdpaFwd<bfloat16>;
 
 /// Runs a case on the current device and then, in the same process, on a second device of
-/// the same architecture under a handle of its own. The provider's module caches are
-/// process-wide and every device has its own HIP context, so the second device's plan must
-/// load that device's modules rather than be handed the first device's.
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. The provider's module caches are process-wide and
+/// every device has its own HIP context, so the second device's plan must load that
+/// device's modules rather than be handed the first device's, and bind its device itself.
 class IntegrationGpuSdpaFwdSecondDeviceBf16 : public IntegrationSdpaFwd<bfloat16>
 {
 };
@@ -673,6 +675,34 @@ std::vector<GraphTestCase> getGraphTestCasesByPrecision(bool fp8)
         {
             cases.push_back(configToTestCase(config));
         }
+    }
+    return cases;
+}
+
+// One no-mask batch-mode BF16 row per architecture, the first by table key: the second-device
+// run checks which device's module a plan loads and launches, which every row does alike.
+std::vector<GraphTestCase> getSecondDeviceTestCases()
+{
+    std::map<std::string, std::pair<std::string, const fmha_v3_fwdConfig*>> firstByArch;
+    for(const auto& [key, config] : cfg_fmha_fwd)
+    {
+        if(config.dtype == hip_kernel_provider_common::config::FP8BF16
+           || config.mode != hip_kernel_provider_common::BatchMode::BATCH
+           || static_cast<plan_utils::MaskType>(config.mask) != plan_utils::MaskType::NO_MASK)
+        {
+            continue;
+        }
+        auto& first = firstByArch[config.arch];
+        if(first.second == nullptr || key < first.first)
+        {
+            first = {key, &config};
+        }
+    }
+    std::vector<GraphTestCase> cases;
+    cases.reserve(firstByArch.size());
+    for(const auto& [arch, first] : firstByArch)
+    {
+        cases.push_back(configToTestCase(*first.second));
     }
     return cases;
 }
@@ -1096,9 +1126,9 @@ TEST_P(IntegrationGpuSdpaFwdSecondDeviceBf16, Correctness)
     runGraphTest(K_TOLERANCE);
 }
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuSdpaFwdSecondDeviceBf16,
-                         testing::ValuesIn(getGraphTestCasesByPrecision(/*fp8=*/false)),
+                         testing::ValuesIn(getSecondDeviceTestCases()),
                          GraphTestCase::getName);
 
 TEST_P(IntegrationGpuSdpaFwdShapeSweepBf16, Correctness)

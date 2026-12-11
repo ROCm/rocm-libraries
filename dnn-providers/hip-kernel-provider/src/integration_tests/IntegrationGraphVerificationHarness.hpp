@@ -154,6 +154,8 @@ protected:
 
     /// Replaces this fixture's handle and stream with new ones on @p ordinal, and leaves
     /// @p ordinal current so the tensors of the next verification are allocated there.
+    /// Plan builds and executes then run with the device the test started on current (see
+    /// otherDeviceForCalls()), so a plan has to bind its handle's device itself.
     ///
     /// For tests that run the same graph on a second device within one process: each
     /// device's plan must load its own modules, never another device's from a
@@ -176,6 +178,43 @@ protected:
         ASSERT_EQ(hipStreamCreate(&_stream), hipSuccess);
         ASSERT_EQ(hipdnnSetStream(_handle, _stream), HIPDNN_STATUS_SUCCESS);
     }
+
+    /// The device to make current around plan builds and executes, or -1 to leave the
+    /// current one: after rebindToDevice(), the device the test started on, which is not
+    /// the handle's.
+    int otherDeviceForCalls() const
+    {
+        return _deviceId != _initialDeviceId ? _initialDeviceId : -1;
+    }
+
+    /// Makes a device current while in scope; does nothing for a negative ordinal.
+    class ScopedCurrentDevice
+    {
+    public:
+        explicit ScopedCurrentDevice(int ordinal)
+        {
+            if(ordinal < 0)
+            {
+                return;
+            }
+            EXPECT_EQ(hipGetDevice(&_previous), hipSuccess);
+            EXPECT_EQ(hipSetDevice(ordinal), hipSuccess);
+        }
+        ~ScopedCurrentDevice()
+        {
+            if(_previous >= 0)
+            {
+                EXPECT_EQ(hipSetDevice(_previous), hipSuccess);
+            }
+        }
+        ScopedCurrentDevice(const ScopedCurrentDevice&) = delete;
+        ScopedCurrentDevice& operator=(const ScopedCurrentDevice&) = delete;
+        ScopedCurrentDevice(ScopedCurrentDevice&&) = delete;
+        ScopedCurrentDevice& operator=(ScopedCurrentDevice&&) = delete;
+
+    private:
+        int _previous = -1;
+    };
 
     /// Another device whose base architecture is the current device's, or -1 when there is
     /// none.
@@ -207,8 +246,11 @@ protected:
     /// Builds the context's graph and validates every current nonvirtual output.
     void verifyGraph(GraphVerificationContext& context, unsigned int seed)
     {
-        auto result = context._graph.build(_handle);
-        ASSERT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
+        {
+            const ScopedCurrentDevice callerDevice(otherDeviceForCalls());
+            auto result = context._graph.build(_handle);
+            ASSERT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
+        }
 
         ASSERT_NO_FATAL_FAILURE(verifyBuiltGraph(context, seed));
     }
@@ -228,6 +270,7 @@ protected:
                              int64_t engineId,
                              const std::vector<hipdnn_frontend::KnobSetting>& knobs)
     {
+        const ScopedCurrentDevice callerDevice(otherDeviceForCalls());
         auto result = graph.build_operation_graph(_handle);
         ASSERT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
         result = graph.create_execution_plan_ext(engineId, knobs);
@@ -642,7 +685,11 @@ private:
         }
 
         auto variantPack = bundle.toDeviceVariantPack();
-        result = graph.execute(handle, variantPack, workspace.get());
+        {
+            // The tensors and workspace are on the handle's device; the plan must bind it.
+            const ScopedCurrentDevice callerDevice(otherDeviceForCalls());
+            result = graph.execute(handle, variantPack, workspace.get());
+        }
         ASSERT_EQ(result.code, hipdnn_frontend::ErrorCode::OK) << result.err_msg;
 
         // execute() only enqueues. The readback copies on the tensor's own stream, which

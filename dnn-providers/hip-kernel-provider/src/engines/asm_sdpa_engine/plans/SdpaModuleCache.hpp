@@ -58,7 +58,7 @@ inline CachedModule loadSdpaModuleFromKpack(const std::string& tocKey,
 
 /// The loader SdpaModuleCache::load calls: loadSdpaModuleFromKpack in the product.
 /// FOR TESTS ONLY to replace, so a test can make load() return null (the path behind
-/// SdpaFwdPlanBuilder::buildPlan's "failed to load SDPA kernel" error) or a stub module.
+/// SdpaFwdPlanBuilder::buildPlan's "failed to load kernel" error) or a stub module.
 /// Swap it only while no other thread loads, and restore it before the test ends.
 inline SdpaModuleLoader& sdpaModuleLoaderForTesting()
 {

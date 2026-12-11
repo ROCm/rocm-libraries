@@ -118,21 +118,40 @@ TEST(TestHiprtcModuleCache, ValidEntries)
     EXPECT_EQ(cache.size(), 2u);
 }
 
-TEST(TestHiprtcModuleCache, LoadsOnTheRequestedDevice)
+// Which device a load is requested on: the first device or the last one.
+struct LoadDeviceCase
+{
+    const char* name;
+    bool lastDevice;
+};
+
+class TestGpuHiprtcModuleCacheDevice : public ::testing::TestWithParam<LoadDeviceCase>
+{
+};
+
+TEST_P(TestGpuHiprtcModuleCacheDevice, LoadsOnTheRequestedDevice)
 {
     SKIP_IF_NO_DEVICES();
 
     int deviceCount = 0;
     ASSERT_EQ(hipSuccess, hipGetDeviceCount(&deviceCount));
-    const int lastDevice = deviceCount - 1;
+    const int ordinal = GetParam().lastDevice ? deviceCount - 1 : 0;
 
     HiprtcModuleCache cache;
-    const auto program = cache.getOrLoad("vector_add.cpp", {"-O3", "-DFLOAT=float"}, lastDevice);
+    const auto program = cache.getOrLoad("vector_add.cpp", {"-O3", "-DFLOAT=float"}, ordinal);
     ASSERT_NE(program, nullptr);
-    EXPECT_EQ(program->deviceOrdinal(), lastDevice);
+    EXPECT_EQ(program->deviceOrdinal(), ordinal);
     EXPECT_EQ(cache.size(), 1u);
-    EXPECT_TRUE(cache.contains("vector_add.cpp", {"-O3", "-DFLOAT=float"}, lastDevice));
+    EXPECT_TRUE(cache.contains("vector_add.cpp", {"-O3", "-DFLOAT=float"}, ordinal));
 }
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuHiprtcModuleCacheDevice,
+                         ::testing::Values(LoadDeviceCase{"FirstDevice", false},
+                                           LoadDeviceCase{"LastDevice", true}),
+                         [](const ::testing::TestParamInfo<LoadDeviceCase>& info) {
+                             return std::string(info.param.name);
+                         });
 
 TEST(TestHiprtcModuleCache, SeparateInstancesAreIsolated)
 {

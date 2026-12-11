@@ -6,7 +6,7 @@
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
 #include "SdpaFwdParams.hpp"
-#include "SdpaKernelResolvers.hpp"
+#include "SdpaModuleCache.hpp"
 #include "core/Handle.hpp"
 
 #include <memory>
@@ -21,12 +21,12 @@ class SdpaFwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
 {
 public:
     /**
-     * @brief Construct a plan with its per-device kernels and precomputed metadata.
+     * @brief Construct a plan with kernel module and precomputed metadata.
      *
-     * @p kernels answers for the device each execute() runs on; plan build seeds it
-     * with the build device's module.
+     * @param deviceOrdinal The device @p kernel was loaded on. The plan executes only on
+     *                      that device and refuses a stream from another one.
      */
-    SdpaFwdPlan(std::unique_ptr<SdpaFwdKernels> kernels, SdpaFwdParams params);
+    SdpaFwdPlan(CachedModule kernel, int deviceOrdinal, SdpaFwdParams params);
 
     ~SdpaFwdPlan() override = default;
 
@@ -34,8 +34,7 @@ public:
     SdpaFwdPlan(const SdpaFwdPlan&) = delete;
     SdpaFwdPlan& operator=(const SdpaFwdPlan&) = delete;
 
-    // Move operations (defaulted — the resolver is held by pointer, HipModuleGuard
-    // handles resource cleanup)
+    // Move operations (defaulted — HipModuleGuard handles resource cleanup)
     SdpaFwdPlan(SdpaFwdPlan&&) noexcept = default;
     SdpaFwdPlan& operator=(SdpaFwdPlan&&) noexcept = default;
 
@@ -47,7 +46,8 @@ public:
                  void* workspace = nullptr) const override;
 
 private:
-    std::unique_ptr<SdpaFwdKernels> _kernels;
+    CachedModule _kernel;
+    int _deviceOrdinal;
     SdpaFwdParams _params;
 };
 

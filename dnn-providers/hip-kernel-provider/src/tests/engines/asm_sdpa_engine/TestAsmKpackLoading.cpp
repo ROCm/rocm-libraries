@@ -32,6 +32,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "AsmSdpaTestSupport.hpp"
+#include "SdpaTestArchive.hpp"
 #include "asm_fmha_v3_bwd_configs.hpp"
 #include "engines/asm_sdpa_engine/asm/AsmKernelPath.hpp"
 #include "engines/asm_sdpa_engine/asm/AsmKpackArchive.hpp"
@@ -83,30 +84,11 @@ void verifyKernelExtraction(const std::string& archivePath,
     kpack_close(archive);
 }
 
-/// Return the directory containing the per-arch kpack archives. Prefers the
-/// build-tree path; falls back to an exe-relative installed layout path so that
-/// TheRock CI (which runs from an install prefix) can locate the archives too.
+/// The directory containing the per-arch kpack archives: the build tree, or the
+/// installed layout so that TheRock CI (which runs from an install prefix) finds them too.
 std::string kpackDir()
 {
-    // Build-tree path (works for local developer builds)
-    if(std::error_code ec; std::filesystem::is_directory(ASM_KPACK_TEST_DIR, ec))
-    {
-        return ASM_KPACK_TEST_DIR;
-    }
-    // Installed layout: resolve relative to the test executable
-    //   <prefix>/bin/<exe> → <prefix>/<ASM_KPACK_INSTALL_DIR>
-    if(const std::string_view installDir{ASM_KPACK_INSTALL_DIR}; !installDir.empty())
-    {
-        const auto candidate = hipdnn_data_sdk::utilities::getCurrentExecutableDirectory() / ".."
-                               / std::string(installDir);
-        std::error_code ec;
-        if(std::filesystem::is_directory(candidate, ec))
-        {
-            return candidate.string();
-        }
-    }
-    // Return build-tree path so the assertion reports the expected location
-    return ASM_KPACK_TEST_DIR;
+    return sdpaKpackDir();
 }
 
 std::string kpackPath(const std::string& arch)

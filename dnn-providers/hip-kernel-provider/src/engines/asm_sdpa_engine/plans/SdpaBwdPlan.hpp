@@ -6,7 +6,7 @@
 #include <hipdnn_plugin_sdk/interfaces/IPlan.hpp>
 
 #include "SdpaBwdParams.hpp"
-#include "SdpaKernelResolvers.hpp"
+#include "SdpaModuleCache.hpp"
 #include "core/Handle.hpp"
 #include "core/Settings.hpp"
 
@@ -34,13 +34,14 @@ namespace asm_sdpa_engine
 class SdpaBwdPlan : public hipdnn_plugin_sdk::IPlan<Handle>
 {
 public:
-    /// @param kernels       Answers for the device each execute() runs on; plan build seeds
-    ///                      it with the build device's modules.
-    /// @param hasPostKernel Whether a post kernel writes dQ from dq_acc. The post stage
-    ///                      follows from the architecture, so it is the same on every device
-    ///                      @p kernels answers for, and their modules carry one exactly when
-    ///                      this is set.
-    SdpaBwdPlan(std::unique_ptr<SdpaBwdKernels> kernels, bool hasPostKernel, SdpaBwdParams params);
+    /// `postKernel` is std::nullopt when DQDKDV writes dQ directly.
+    /// `deviceOrdinal` is the device the kernels were loaded on. The plan executes only on
+    /// that device and refuses a stream from another one.
+    SdpaBwdPlan(CachedModule odoKernel,
+                CachedModule dqdkdvKernel,
+                std::optional<CachedModule> postKernel,
+                int deviceOrdinal,
+                SdpaBwdParams params);
 
     ~SdpaBwdPlan() override = default;
 
@@ -57,8 +58,10 @@ public:
                  void* workspace = nullptr) const override;
 
 private:
-    std::unique_ptr<SdpaBwdKernels> _kernels;
-    bool _hasPostKernel;
+    CachedModule _odoKernel;
+    CachedModule _dqdkdvKernel;
+    std::optional<CachedModule> _postKernel;
+    int _deviceOrdinal;
     SdpaBwdParams _params;
 };
 

@@ -45,4 +45,28 @@ inline int launchDeviceOrdinal(hipStream_t stream)
     return deviceOrdinal;
 }
 
+/// Refuses a launch on @p stream unless it runs on @p planOrdinal, the device a plan
+/// loaded its modules on at build.
+///
+/// A module belongs to the device it was loaded on, so a plan is bound to its build
+/// device. The backend already refuses a handle on another device than the plan's
+/// (validateExecutionDevice); this keeps a direct plugin caller from launching a
+/// module in another device's context. The launch device is resolved by the rule plan
+/// build used, so any handle on the build device passes, the one that built it included.
+///
+/// @param subject Names the plan in the failure message.
+/// @throws HipdnnPluginException with INVALID_VALUE when the stream is on another device.
+inline void requireLaunchOnPlanDevice(int planOrdinal, hipStream_t stream, const char* subject)
+{
+    const int launchOrdinal = launchDeviceOrdinal(stream);
+    if(launchOrdinal != planOrdinal)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            std::string(subject) + ": the plan was built on device " + std::to_string(planOrdinal)
+                + " but is being executed on device " + std::to_string(launchOrdinal)
+                + "; build a plan under a handle on the device it executes on");
+    }
+}
+
 } // namespace hip_kernel_provider::device

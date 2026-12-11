@@ -104,8 +104,9 @@ protected:
 };
 
 /// Runs a case on the current device and then, in the same process, on a second device of
-/// the same architecture under a handle of its own. Every device has its own HIP context,
-/// so the second device's plan must load that device's module.
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. Every device has its own HIP context, so the second
+/// device's plan must load that device's module, check its geometry and launch it there.
 class IntegrationGpuHipFlash2ForwardSecondDevice : public IntegrationGpuHipFlash2Forward
 {
 };
@@ -155,9 +156,11 @@ TEST_P(IntegrationGpuHipFlash2ForwardSecondDevice, Correctness)
     runFlash2Test(1e-2f);
 }
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+// One row: the second-device run checks which device's module a plan loads and launches,
+// which every row does alike.
+INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuHipFlash2ForwardSecondDevice,
-                         testing::ValuesIn(getFlash2TestConfigs()),
+                         testing::Values(getFlash2TestConfigs().front()),
                          [](const testing::TestParamInfo<Flash2TestConfig>& info) {
                              return info.param.name;
                          });

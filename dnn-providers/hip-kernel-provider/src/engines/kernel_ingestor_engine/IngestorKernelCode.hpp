@@ -42,10 +42,6 @@
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
-// Shared with the SDPA, flash2 and MLOps paths, which resolve their launch device by the
-// same rule.
-using device::launchDeviceOrdinal;
-
 /// The kpack module caches each pack's dispatch handler loads through,
 /// process-lifetime. Declared here rather than in IngestorPacks.hpp because they belong
 /// to the kernel-code path, and exposed at all so a test can assert that two dispatches
@@ -338,7 +334,7 @@ protected:
     /// test can prove this is not consulted for a program that runs anywhere.
     virtual int resolveLaunchOrdinal(hipStream_t stream) const
     {
-        return launchDeviceOrdinal(stream);
+        return device::launchDeviceOrdinal(stream);
     }
 
     /// The architecture @p deviceOrdinal reports, undecorated as HIP gives it.
@@ -770,9 +766,9 @@ inline IngestorKernelCode buildForSourceKind(
         // The compiler loads the program on the current device, and the options target the
         // architecture of the context's device -- the handle's. Make that device current for
         // the compile, so the plan is built for the device the handle names rather than
-        // whichever device the caller left current. Best effort: if it cannot be made
-        // current, the compile proceeds on the current device as before, and the kernels
-        // still resolve their device from the stream at every launch.
+        // whichever device the caller left current. The compiled kernels are bound to the
+        // device they were loaded on. Best effort: if the context's device cannot be made
+        // current, the compile proceeds on the current device as before.
         std::optional<device::ScopedDevice> binding;
         if(context.deviceId != hipdnn_plugin_sdk::ingestor::NO_DEVICE)
         {

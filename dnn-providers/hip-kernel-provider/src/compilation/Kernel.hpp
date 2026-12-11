@@ -21,8 +21,8 @@ public:
     static constexpr int NO_DEVICE = -1;
 
     /// Resolves @p kernelName from @p program. Launches rebind to the device the program
-    /// was loaded on, like any other device-bound kernel. A program that must follow the
-    /// launch device instead is served by DeviceResolvedKernel.
+    /// was loaded on, like any other device-bound kernel, and refuse a stream from another
+    /// device.
     ///
     /// The caller must keep @p program alive for this Kernel's lifetime.
     Kernel(const Program& program, const std::string& kernelName);

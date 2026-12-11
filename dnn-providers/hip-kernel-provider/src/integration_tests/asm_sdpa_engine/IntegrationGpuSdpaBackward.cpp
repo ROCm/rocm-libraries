@@ -871,9 +871,10 @@ using IntegrationGpuSdpaBwdBf16 = SdpaBackward<bfloat16>;
 using IntegrationGpuSdpaBwdFp16 = SdpaBackward<hipdnn_data_sdk::types::half>;
 
 /// Runs a case on the current device and then, in the same process, on a second device of
-/// the same architecture under a handle of its own. The provider's module caches are
-/// process-wide and every device has its own HIP context, so the second device's plan must
-/// load that device's modules rather than be handed the first device's.
+/// the same architecture under a handle of its own, with the first device current around
+/// the second plan's build and execute. The provider's module caches are process-wide and
+/// every device has its own HIP context, so the second device's plan must load that
+/// device's modules rather than be handed the first device's, and bind its device itself.
 class IntegrationGpuSdpaBwdSecondDeviceBf16 : public SdpaBackward<bfloat16>
 {
 };
@@ -965,9 +966,11 @@ TEST_P(IntegrationGpuSdpaBwdSecondDeviceBf16, Correctness)
     runGraphTest(a32, a16);
 }
 
-INSTANTIATE_TEST_SUITE_P(Smoke,
+// One row: the second-device run checks which device's modules a plan loads and launches,
+// which every row does alike. hd128 A32 without a mask runs on gfx942 and gfx950.
+INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuSdpaBwdSecondDeviceBf16,
-                         testing::ValuesIn(getSdpaBwdSmokeTestCases()));
+                         testing::Values(SdpaBwdTestCase({1, 1, 256, 128}, {1, 1, 256, 128})));
 
 // dQ/dK/dV depend on the sink only through the forward Stats, which the ASM kernels read from the
 // caller's buffer, so the engine serves a sink without a dSink. The Stats and O fed to the
