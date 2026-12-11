@@ -109,7 +109,7 @@ def _loop_syncs(src):
 
 @pytest.fixture(scope="module")
 def results():
-    results = emit_kernels_from_config(_CONFIG, limit=8, arch=_ARCH)
+    results = emit_kernels_from_config(_CONFIG, limit=12, arch=_ARCH)
     assert len(results) >= 1, f"Expected >=1 kernel, got {len(results)}"
     return results
 
@@ -121,12 +121,13 @@ def plain_results(tmp_path_factory):
     group = config["BenchmarkProblems"][0]
     group[0]["FusedA2A"] = "Disabled"
     group[1]["ForkParameters"] += [{"OptNoLoadLoop": [0]},
-                                   {"AssertSummationElementMultiple": [64]}]
+                                   {"AssertSummationElementMultiple": [64]},
+                                   {"ExpandPointerSwap": [False]}]
     for size in group[1]["BenchmarkFinalParameters"][0]["ProblemSizes"]:
         size["Exact"].pop("world", None)
     path = tmp_path_factory.mktemp("a2a_gemm_plain") / "plain.yaml"
     path.write_text(yaml.safe_dump(config))
-    return emit_kernels_from_config(str(path), limit=8, arch=_ARCH)
+    return emit_kernels_from_config(str(path), limit=12, arch=_ARCH)
 
 
 def test_a2a_gemm_gfx1250_emits_assembly(results):

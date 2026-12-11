@@ -3155,6 +3155,11 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason,
                  "HalfPLR and TDMSplit with FusedA2A=A2AGemm are not implemented on gfx1250")
           return
+        if state["ScheduleIterAlg"] == 2 or state["UnrollLoopSwapGlobalReadOrder"]:
+          reject(state, printRejectionReason,
+                 "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm "
+                 "are not implemented on gfx1250")
+          return
         if state["ClusterDim"] != [1, 1] or state["PrefetchGL2"]:
           reject(state, printRejectionReason,
                  "ClusterDim and PrefetchGL2 with FusedA2A=A2AGemm are not implemented on gfx1250")
@@ -4030,12 +4035,8 @@ class Solution(collections.abc.Mapping):
               or (state["ProblemType"]["Sparse"] and state["DirectToVgprSparseMetadata"]))):
         state["ExpandPointerSwap"] = False
 
-    if state["ProblemType"]["FusedA2A"] == "A2AGemm" and isa[:2] == (12, 5) and \
-       (state["ExpandPointerSwap"] or state["UnrollLoopSwapGlobalReadOrder"]):
-      reject(state, printRejectionReason,
-             "ExpandPointerSwap and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm "
-             "are not implemented on gfx1250")
-      return
+    if state["ProblemType"]["FusedA2A"] == "A2AGemm" and isa[:2] == (12, 5):
+      state["ExpandPointerSwap"] = False
 
     #################################################################
     # ForceUnrollSubIter requirements
@@ -4792,6 +4793,7 @@ class Solution(collections.abc.Mapping):
       if not isaInfoMap[isa].archCaps["HasSchedMode"]: return 0
       if state["ProblemType"]["Sparse"]: return 0
       if state["ProblemType"]["DataType"].isSingle(): return 0
+      if state["ProblemType"]["FusedA2A"] == "A2AGemm": return 0
 
       # parameters not tested yet:
       supportedParameters = {
