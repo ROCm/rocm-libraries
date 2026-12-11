@@ -149,6 +149,12 @@ extern "C" {
 *  Only the \ref rocsparse_spmv_stage_buffer_size stage and the \ref rocsparse_spmv_stage_compute stage
 *  support execution in a hipGraph context. The \ref rocsparse_spmv_stage_preprocess stage does not support hipGraph.
 *
+*  \note
+*  The \ref rocsparse_spmv_stage_preprocess stage stores its analysis in \p mat, and a later
+*  \ref rocsparse_spmv_stage_preprocess stage on the same \p mat keeps that analysis, even for a different \p alg.
+*  All stages on a matrix descriptor must therefore use the same \p alg. To switch to another algorithm, create a new
+*  matrix descriptor for the matrix and run the \ref rocsparse_spmv_stage_preprocess stage on it with the new \p alg.
+*
 *  @param[in]
 *  handle       handle to the rocSPARSE library context queue.
 *  @param[in]
