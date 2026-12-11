@@ -725,9 +725,9 @@ def _flavor_rank(flavor: str) -> int:
 def _require_packaged_flavor(target: BatchnormAotTarget) -> None:
     """Refuse to package under an LLVM older than the catalog's (see the conv
     adapters: an older COMGR compiles the same IR to different, slower code)."""
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
+    from kernels.conv.kernel_identity import current_llvm_flavor
 
-    flavor = _resolve_llvm_flavor()
+    flavor = current_llvm_flavor()
     if _flavor_rank(flavor) < _flavor_rank(target.llvm_flavor):
         raise ValueError(
             f"{target.arch} batchnorm engines package {target.llvm_flavor} kernels, but "
