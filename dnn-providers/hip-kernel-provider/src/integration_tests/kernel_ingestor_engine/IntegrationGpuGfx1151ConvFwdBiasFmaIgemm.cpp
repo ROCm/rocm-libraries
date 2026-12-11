@@ -264,6 +264,11 @@ const std::vector<BiasCase>& cases()
         {"F32NhwcTileN64",      F32, true,  1, 24,  56, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false},
         {"F16NhwcTileN64",      F16, true,  1, 16,  64, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false},
         {"Bf16NhwcTileN64",     BF16, true,  1, 24,  48, 1, {36, 36},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false},
+        {"F32NhwcTileN128K96",  F32, true,  2, 48,  96, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true},
+        {"F16TileN64C40",       F16, false, 2, 40,  48, 1, {26, 26},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false},
+        {"F16TileN128C72",      F16, false, 1, 72, 160, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true},
+        {"Bf16TileN64C40",      BF16, false, 2, 40,  48, 1, {26, 26},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false},
+        {"Bf16NhwcTileN128",    BF16, true,  1, 48, 160, 1, {28, 28},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true},
     };
     // clang-format on
     return s_cases;
@@ -447,11 +452,13 @@ private:
     size_t _yBytes = 0;
 };
 
-/// One case per kernel shape that a saved plan must reproduce: 2-D NCHW, 3-D, NHWC 16-bit.
+/// The cases a saved plan must reproduce: each kernel shape (2-D NCHW, 3-D, NHWC 16-bit) and
+/// each channel tile.
 bool savesThisCase(const BiasCase& biasCase)
 {
     return biasCase.name == "F32Groups2K96" || biasCase.name == "F32Conv3dS2Dil2"
-           || biasCase.name == "F16NhwcTileN128" || biasCase.name == "Bf16NdhwcConv3d";
+           || biasCase.name == "F16NhwcTileN128" || biasCase.name == "Bf16NdhwcConv3d"
+           || biasCase.name == "F32TileN64K200";
 }
 
 /// Whether the engine is among those offered for @p graph.
@@ -467,6 +474,12 @@ bool offered(Graph& graph, hipdnnHandle_t handle, int64_t engine)
 
 } // namespace
 
+// A name that no case carries would drop a saved-plan check without a failure.
+TEST(IntegrationGpuGfx1151ConvFwdBiasFmaIgemmSavedPlans, EveryNamedCaseExists)
+{
+    EXPECT_EQ(std::count_if(cases().begin(), cases().end(), savesThisCase), 5);
+}
+
 // The engine reports plan serialization, and a plan saved in either form, loaded into a fresh
 // handle, launches the same kernel on the same geometry: its output is bit-identical to the
 // output of the plan it was saved from.
@@ -475,7 +488,7 @@ TEST_P(IntegrationGpuGfx1151ConvFwdBiasFmaIgemm, SavedPlanReproducesTheOutput)
     const auto& biasCase = GetParam();
     if(!savesThisCase(biasCase))
     {
-        GTEST_SKIP() << "saved plans are checked on four representative graphs";
+        GTEST_SKIP() << "saved plans are checked on five representative graphs";
     }
     CaseBuffers buffers(biasCase);
 

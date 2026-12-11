@@ -30,11 +30,10 @@
 //
 // Each case pins the engine, builds one conv-forward graph, runs it on the device and
 // checks it against the CPU reference graph executor. The cases cover 1-D (rank 3, and as
-// H = 1), 2-D
-// and 3-D problems, both packed layouts, stride, padding, asymmetric padding, dilation,
-// non-square filters, groups, each channel tile width (32, 64 and 128, both as the tile that
-// holds a group and as the narrower one a launch of few workgroups splits a group over),
-// channel counts that leave a partial 16-channel chunk, and every dtype.
+// H = 1), 2-D and 3-D problems, both packed layouts, stride, padding, asymmetric padding,
+// dilation, non-square filters, groups, channel counts that leave a partial 16-channel chunk,
+// and each channel tile width (32, 64 and 128) in every dtype and layout, both holding a
+// whole group and splitting one (32 and 64 split a group when the launch has few workgroups).
 // Depthwise graphs must be declined.
 
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
@@ -215,6 +214,11 @@ const std::vector<ConvCase>& cases()
         {"F32NhwcTileN64",      F32, true,  1, 24,  56, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"F16NhwcTileN64",      F16, true,  1, 16,  64, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
         {"Bf16NhwcTileN64",     BF16, true,  1, 24,  48, 1, {36, 36},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F32NhwcTileN128K96",  F32, true,  2, 48,  96, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F16TileN64C40",       F16, false, 2, 40,  48, 1, {26, 26},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"F16TileN128C72",      F16, false, 1, 72, 160, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"Bf16TileN64C40",      BF16, false, 2, 40,  48, 1, {26, 26},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
+        {"Bf16NhwcTileN128",    BF16, true,  1, 48, 160, 1, {28, 28},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1}},
     };
     // clang-format on
     return s_cases;
@@ -399,14 +403,22 @@ private:
     size_t _yBytes = 0;
 };
 
-/// One case per kernel shape that a saved plan must reproduce: 2-D NCHW, 3-D, NHWC 16-bit.
+/// The cases a saved plan must reproduce: each kernel shape (2-D NCHW, 3-D, NHWC 16-bit) and
+/// each channel tile.
 bool savesThisCase(const ConvCase& convCase)
 {
     return convCase.name == "F32Groups2K96" || convCase.name == "F32Conv3dS2Dil2"
-           || convCase.name == "F16NhwcTileN128" || convCase.name == "Bf16NdhwcConv3d";
+           || convCase.name == "F16NhwcTileN128" || convCase.name == "Bf16NdhwcConv3d"
+           || convCase.name == "F32TileN64K200";
 }
 
 } // namespace
+
+// A name that no case carries would drop a saved-plan check without a failure.
+TEST(IntegrationGpuGfx1151ConvFwdFmaIgemmSavedPlans, EveryNamedCaseExists)
+{
+    EXPECT_EQ(std::count_if(cases().begin(), cases().end(), savesThisCase), 5);
+}
 
 // The engine reports plan serialization, and a plan saved in either form, loaded into a fresh
 // handle, launches the same kernel on the same geometry: its output is bit-identical to the
@@ -416,7 +428,7 @@ TEST_P(IntegrationGpuGfx1151ConvFwdFmaIgemm, SavedPlanReproducesTheOutput)
     const auto& convCase = GetParam();
     if(!savesThisCase(convCase))
     {
-        GTEST_SKIP() << "saved plans are checked on four representative graphs";
+        GTEST_SKIP() << "saved plans are checked on five representative graphs";
     }
     CaseBuffers buffers(convCase);
 

@@ -374,6 +374,12 @@ const std::vector<ResidualCase>& cases()
             {"F32NhwcTileN64",      F32, true,  1, 24,  56, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true,  {}, {}},
             {"F16NhwcTileN64",      F16, true,  1, 16,  64, 1, {36, 36},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true,  {}, {}},
             {"Bf16NhwcTileN64",     BF16, true,  1, 24,  48, 1, {36, 36},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true,  {}, {}},
+            {"F32NhwcTileN128K96",  F32, true,  2, 48,  96, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false, {}, {}},
+            {"F16TileN64C40",       F16, false, 2, 40,  48, 1, {26, 26},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true,  {}, {}},
+            {"F16TileN128C72",      F16, false, 1, 72, 160, 1, {28, 28},     {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false, {}, {}},
+            {"Bf16TileN64C40",      BF16, false, 2, 40,  48, 1, {26, 26},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true,  {}, {}},
+            {"Bf16NhwcTileN128",    BF16, true,  1, 48, 160, 1, {28, 28},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    false, {}, {}},
+            {"Bf16TileN128C72",     BF16, false, 1, 72, 160, 1, {28, 28},    {3, 3},    {1, 1},    {1, 1},    {1, 1},    {1, 1},    true,  {}, {}},
         };
         // clang-format on
         const auto& acts = activations();
@@ -617,14 +623,17 @@ private:
 };
 
 /// The cases a saved plan must reproduce: the kernel shapes (2-D NCHW, 3-D, NHWC / NDHWC
-/// 16-bit), the residual before and after the activation, with and without the bias.
+/// 16-bit) and channel tiles, the residual before and after the activation, with and without
+/// the bias.
 bool savesThisCase(const ResidualCase& residualCase)
 {
     return residualCase.name == "F32Groups2K96ResidualActTanh"
            || residualCase.name == "F32Conv3dS2Dil2Residual"
            || residualCase.name == "F16Conv1dNlcStride2ActResidualRelu6"
            || residualCase.name == "Bf16NdhwcConv3dBiasActResidualRelu6"
-           || residualCase.name == "SweepF16NhwcBiasResidualAct";
+           || residualCase.name == "SweepF16NhwcBiasResidualAct"
+           || residualCase.name == "F32TileN64K200Residual"
+           || residualCase.name == "F16NhwcTileN128BiasResidualActTanh";
 }
 
 /// Whether the engine is among those offered for @p graph.
@@ -640,6 +649,12 @@ bool offered(Graph& graph, hipdnnHandle_t handle, int64_t engine)
 
 } // namespace
 
+// A name that no case carries would drop a saved-plan check without a failure.
+TEST(IntegrationGpuGfx1151ConvFwdResidualFmaIgemmSavedPlans, EveryNamedCaseExists)
+{
+    EXPECT_EQ(std::count_if(cases().begin(), cases().end(), savesThisCase), 7);
+}
+
 // The engine reports plan serialization, and a plan saved in either form, loaded into a fresh
 // handle, launches the same kernel on the same geometry with the same epilogue: its output is
 // bit-identical to the output of the plan it was saved from.
@@ -648,7 +663,7 @@ TEST_P(IntegrationGpuGfx1151ConvFwdResidualFmaIgemm, SavedPlanReproducesTheOutpu
     const auto& residualCase = GetParam();
     if(!savesThisCase(residualCase))
     {
-        GTEST_SKIP() << "saved plans are checked on five representative graphs";
+        GTEST_SKIP() << "saved plans are checked on seven representative graphs";
     }
     CaseBuffers buffers(residualCase);
 
