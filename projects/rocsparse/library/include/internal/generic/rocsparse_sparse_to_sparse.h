@@ -57,7 +57,8 @@ extern "C" {
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval      rocsparse_status_invalid_value if any required enumeration is invalid.
+*  \retval      rocsparse_status_invalid_value \p stage or another required enumeration is
+*               invalid.
 *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, \p target, or
 *               \p buffer_size_in_bytes pointer is invalid.
 *  \retval      rocsparse_status_invalid_size if the size in bytes of an array of the
@@ -74,9 +75,16 @@ extern "C" {
 *               nonzero count does not fit in the index type that stores it, or the
 *               intermediate CSR matrix of a BSR to BSR conversion does not fit the 32-bit
 *               index types of \p source, see the BSR note of \ref rocsparse_sparse_to_sparse.
-*  \retval      rocsparse_status_not_implemented the conversion is not supported for the formats or data types of \p source and \p target,
-*               or a BSR to BSR conversion with another block dimension or direction is
-*               refused, see the BSR note of \ref rocsparse_sparse_to_sparse.
+*  \retval      rocsparse_status_not_implemented the conversion is not supported for the
+*               formats or data types of \p source and \p target, or a BSR to BSR conversion
+*               with another block dimension or direction is refused, see the BSR note of
+*               \ref rocsparse_sparse_to_sparse. A conversion that is not permissive (see
+*               \ref rocsparse_sparse_to_sparse) checks the data types only in
+*               \ref rocsparse_sparse_to_sparse. A permissive conversion converts
+*               \p source into its intermediate CSR matrix during this query for
+*               \ref rocsparse_sparse_to_sparse_stage_analysis, so this query returns
+*               the status when that conversion does not support the data type of
+*               \p source.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle                 handle,
@@ -93,6 +101,14 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *  \p rocsparse_sparse_to_sparse performs the conversion of a sparse matrix to a sparse matrix.
 *  \ref rocsparse_format_bell and \ref rocsparse_format_sell are not supported.
 *  See the table below for the supported format and data type combinations.
+*
+*  Some conversions are not done directly. They first convert \p source into an intermediate
+*  CSR matrix, and then convert that matrix into \p target. These are the permissive
+*  conversions, marked Permissive in the table below. The library allocates the intermediate
+*  matrix itself, outside of \p buffer, and the conversion makes an extra pass over the
+*  matrix. A permissive conversion runs only after \ref rocsparse_sparse_to_sparse_permissive
+*  has been called on \p descr. Otherwise it returns \ref rocsparse_status_not_implemented.
+*  Some BSR to BSR conversions are also permissive, see the BSR note below.
 *
 *  <table>
 *  <tr><th>source / target <th>CSR <th>CSC <th>COO <th>COO AoS <th>ELL <th>BSR
@@ -140,41 +156,66 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *      <td>\ref sparse_to_sparse_mixed_conversions "Mixed"
 *  </table>
 *
-*  Mixed copies every identical \ref rocsparse_datatype and converts different data types with
-*  the pairs listed in \ref sparse_to_sparse_mixed_conversions "Mixed conversions".
-*  Same (a), Same (b), and Same (c) keep the source data type and accept only that set.
-*  Any other data type returns \ref rocsparse_status_not_implemented.
+*  Mixed conversions accept any \ref rocsparse_datatype when the source and target matrix have
+*  the same data type, and the pairs of different data types listed in
+*  \ref sparse_to_sparse_mixed_conversions "Mixed conversions".
+*  Same (a), Same (b), and Same (c) require using the same data type for both the source and
+*  target matrix, and that data type must be listed in its table. Attempting to perform a
+*  conversion between a source and target matrix with different data types, or with a data
+*  type that is not listed, returns \ref rocsparse_status_not_implemented. Permissive (a),
+*  Permissive (b), and Permissive (c) follow the same rule with their own tables.
+*  \ref sparse_to_sparse_permissive_conversions "Permissive" lists the data types it accepts.
 *  \ref rocsparse_status_invalid_value is returned when the data type is not a valid
 *  \ref rocsparse_datatype.
 *
-*  The ELL to CSR and CSR to BSR conversions report an unsupported data type in the
-*  \ref rocsparse_sparse_to_sparse_stage_compute stage, after the
-*  \ref rocsparse_sparse_to_sparse_stage_analysis stage has written the row pointer array of
-*  \p target. A permissive conversion to BSR does the same when the conversion into the
-*  intermediate CSR matrix succeeds.
+*  The number of nonzeros does not change these rules. A matrix with no nonzeros returns
+*  \ref rocsparse_status_not_implemented for the same data types as any other matrix. The
+*  only exception is a BSR to BSR conversion with another block dimension or direction and a
+*  source without blocks, see the BSR note below.
 *
-*  A Mixed conversion of a matrix with zero nonzeros returns \ref rocsparse_status_success for
-*  any data type pair. The CSR to CSC and CSC to CSR conversions compare data types only when
-*  both value arrays are set, and otherwise dispatch on the source data type. BSR to CSR
-*  compares data types only when both value arrays are set and dispatches on the target data
-*  type. A dispatched type that the routine does not implement still returns an error.
+*  These rules apply when both \p source and \p target have a value array. When the value
+*  array of \p source or \p target is NULL, some conversions skip part of the data type check,
+*  and can return \ref rocsparse_status_success for a data type pair that the tables do not
+*  list.
 *
-*  Conversions to a single-precision type round each value (each real and imaginary part) to
-*  nearest. Values that overflow single precision become infinity of the same sign, NaN is
-*  preserved, and \ref rocsparse_status_success is returned.
+*  Most conversions report an unsupported data type from \ref rocsparse_sparse_to_sparse in the
+*  \ref rocsparse_sparse_to_sparse_stage_compute stage. These cases differ:
+*  - ELL to CSR, CSR to BSR, and the permissive conversions to BSR: the
+*    \ref rocsparse_sparse_to_sparse_stage_analysis stage has already written the row pointer
+*    array of \p target when the compute stage returns the error.
+*  - Permissive conversions: when the conversion of \p source into the intermediate CSR matrix
+*    does not support the data type of \p source, \ref rocsparse_sparse_to_sparse_buffer_size
+*    returns the error for the \ref rocsparse_sparse_to_sparse_stage_analysis stage.
+*  - BSR to BSR conversions with another block dimension or direction: see the BSR note below.
 *
 *  \section sparse_to_sparse_type_rules Data type rules
 *
 *  \subsection sparse_to_sparse_mixed_conversions Mixed conversions
 *  <table>
-*  <tr><th>source                   <th>target
-*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f64_r
-*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f32_r
-*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f32_c
-*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f32_c
-*  <tr><td>rocsparse_datatype_f32_c <td>rocsparse_datatype_f64_c
-*  <tr><td>rocsparse_datatype_f64_c <td>rocsparse_datatype_f32_c
+*  <tr><th>source                    <th>target                   <th>values
+*  <tr><td>rocsparse_datatype_f32_r  <td>rocsparse_datatype_f64_r <td>exact
+*  <tr><td>rocsparse_datatype_f64_r  <td>rocsparse_datatype_f32_r <td>rounded
+*  <tr><td>rocsparse_datatype_f32_r  <td>rocsparse_datatype_f32_c <td>exact
+*  <tr><td>rocsparse_datatype_f64_r  <td>rocsparse_datatype_f32_c <td>rounded
+*  <tr><td>rocsparse_datatype_f32_r  <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_f64_r  <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_f32_c  <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_f64_c  <td>rocsparse_datatype_f32_c <td>rounded
+*  <tr><td>rocsparse_datatype_f16_r  <td>rocsparse_datatype_f32_r <td>exact
+*  <tr><td>rocsparse_datatype_f16_r  <td>rocsparse_datatype_f64_r <td>exact
+*  <tr><td>rocsparse_datatype_f16_r  <td>rocsparse_datatype_f32_c <td>exact
+*  <tr><td>rocsparse_datatype_f16_r  <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_bf16_r <td>rocsparse_datatype_f32_r <td>exact
+*  <tr><td>rocsparse_datatype_bf16_r <td>rocsparse_datatype_f64_r <td>exact
+*  <tr><td>rocsparse_datatype_bf16_r <td>rocsparse_datatype_f32_c <td>exact
+*  <tr><td>rocsparse_datatype_bf16_r <td>rocsparse_datatype_f64_c <td>exact
 *  </table>
+*
+*  A real value stored in a complex target gets an imaginary part of zero. Exact means that
+*  every source value is representable in the target type. Rounded means that each value
+*  (each real and imaginary part) is rounded to the nearest single-precision value. Values
+*  that overflow single precision become infinity of the same sign, NaN stays NaN, and
+*  \ref rocsparse_status_success is returned.
 *
 *  \subsection sparse_to_sparse_same_a Same (a)
 *  <table>
@@ -209,21 +250,29 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *  </table>
 *
 *  \subsection sparse_to_sparse_permissive_conversions Permissive
-*  These pairs require \ref rocsparse_sparse_to_sparse_permissive. The conversion goes through
-*  an intermediate CSR matrix, which adds a pass over the matrix. The supported conversions are:
+*  These conversions are permissive. The source and target matrix can have the same data
+*  type if it is listed in \ref sparse_to_sparse_same_a "Same (a)" for a CSC source,
+*  \ref sparse_to_sparse_same_c "Same (c)" for an ELL source, or
+*  \ref sparse_to_sparse_same_b "Same (b)" for a BSR source. They can also have one of these
+*  pairs of different data types:
 *  <table>
-*  <tr><th>source                   <th>target
-*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f64_r
-*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f32_r
-*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f32_c
-*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f32_c
-*  <tr><td>rocsparse_datatype_f32_c <td>rocsparse_datatype_f64_c
-*  <tr><td>rocsparse_datatype_f64_c <td>rocsparse_datatype_f32_c
+*  <tr><th>source                   <th>target                   <th>values
+*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f64_r <td>exact
+*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f32_r <td>rounded
+*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f32_c <td>exact
+*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f32_c <td>rounded
+*  <tr><td>rocsparse_datatype_f32_r <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_f64_r <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_f32_c <td>rocsparse_datatype_f64_c <td>exact
+*  <tr><td>rocsparse_datatype_f64_c <td>rocsparse_datatype_f32_c <td>rounded
 *  </table>
 *
+*  The values column has the same meaning as in
+*  \ref sparse_to_sparse_mixed_conversions "Mixed conversions".
+*
 *  \subsection sparse_to_sparse_permissive_a Permissive (a)
-*  These pairs require \ref rocsparse_sparse_to_sparse_permissive. The conversion goes through
-*  an intermediate CSR matrix and keeps one of these source data types.
+*  These conversions are permissive. The source and target matrix must have the same data
+*  type, one of:
 *  <table>
 *  <tr><th>data type
 *  <tr><td>rocsparse_datatype_i8_r
@@ -237,8 +286,8 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *  </table>
 *
 *  \subsection sparse_to_sparse_permissive_b Permissive (b)
-*  These pairs require \ref rocsparse_sparse_to_sparse_permissive. The conversion goes through
-*  an intermediate CSR matrix and keeps one of these source data types.
+*  These conversions are permissive. The source and target matrix must have the same data
+*  type, one of:
 *  <table>
 *  <tr><th>data type
 *  <tr><td>rocsparse_datatype_i32_r
@@ -249,8 +298,8 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *  </table>
 *
 *  \subsection sparse_to_sparse_permissive_c Permissive (c)
-*  These pairs require \ref rocsparse_sparse_to_sparse_permissive. The conversion goes through
-*  an intermediate CSR matrix and keeps one of these source data types.
+*  These conversions are permissive. The source and target matrix must have the same data
+*  type, one of:
 *  <table>
 *  <tr><th>data type
 *  <tr><td>rocsparse_datatype_f32_r
@@ -314,13 +363,13 @@ rocsparse_status rocsparse_sparse_to_sparse_buffer_size(rocsparse_handle        
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval      rocsparse_status_invalid_value \p stage is invalid.
 *  \retval      rocsparse_status_invalid_pointer \p descr, \p source, or \p target pointer is
 *               invalid, \p buffer is null while \p buffer_size_in_bytes is not zero, or,
 *               when \p source and \p target use the same format, a source row, column, or
 *               index array is set and the corresponding target array is null. In that
 *               case nothing is written to \p target. A null target value array that
 *               requests a symbolic conversion is not an error.
+*  \retval      rocsparse_status_invalid_value \p stage is not a valid enumeration.
 *  \retval      rocsparse_status_invalid_size a conversion to the same format has a
 *               \p source and a \p target with different numbers of rows or columns.
 *  \retval      rocsparse_status_type_mismatch \p source and \p target differ in matrix type,

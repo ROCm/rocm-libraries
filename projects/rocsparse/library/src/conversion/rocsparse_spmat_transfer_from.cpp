@@ -110,10 +110,11 @@ rocsparse_status rocsparse::internal_spmat_transfer_from(rocsparse_handle       
     }
 
     //
-    // Index pointers are checked before any array is written. A null target value
-    // array is a symbolic conversion, so it is not an error. When both value
-    // arrays are set, the values are converted first: an unsupported data type
-    // pair is rejected before the index arrays are written.
+    // Every target index array that will be written is checked before anything is written.
+    // A null target value array is a symbolic conversion, so it is not an error. When both
+    // value arrays are set, the values are converted first: an unsupported value type pair
+    // is rejected before the index arrays are written. An index conversion can still fail
+    // after the values are written.
     //
     ROCSPARSE_CHECKARG(1,
                        target,

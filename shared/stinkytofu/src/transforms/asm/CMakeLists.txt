@@ -59,6 +59,7 @@ target_sources(stinkytofu_objs PRIVATE
     EpilogueStoreSinkPass.cpp
     StinkyWmmaVgprReorderPass.cpp
     FlattenCalleesPass.cpp
+    WmmaInPlaceAccumulationCheckPass.cpp
 )
 
 add_subdirectory(ra)
