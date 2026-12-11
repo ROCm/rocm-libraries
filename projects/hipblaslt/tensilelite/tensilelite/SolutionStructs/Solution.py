@@ -2358,7 +2358,10 @@ class Solution(collections.abc.Mapping):
     isa = tuple(state["ISA"])
     isgfx950 = isa[:2] == (9, 5)
     isgfx1250 = isa[:2] == (12, 5)
-    state["UseSubtileImpl"] = state["UseSubtileImpl"] and (isgfx950 or isgfx1250)
+    # bool(): archCaps values are ints (0/1); the old (isgfx950 or isgfx1250)
+    # literal was a Python bool, so keep the derived flag a bool for identity
+    # checks and byte-identical naming/serialization.
+    state["UseSubtileImpl"] = bool(state["UseSubtileImpl"] and isaInfoMap[isa].archCaps["SupportsSubtileImpl"])
 
     if isgfx950 and (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]) and not state["UseSubtileImpl"]:
         reject(state, printRejectionReason, "gfx950 MX requires UseSubtileImpl")

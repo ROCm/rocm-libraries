@@ -121,12 +121,17 @@ def test_subtile_branch_not_taken_truth_table(raw, subtile_arch, expected):
 
 def test_solution_usesubtileimpl_derivation_ast():
     """Pin that Solution.py still derives state['UseSubtileImpl'] as:
-        state['UseSubtileImpl'] = state['UseSubtileImpl'] and (isgfx950 or isgfx1250)
+        state['UseSubtileImpl'] = bool(state['UseSubtileImpl']
+                                       and isaInfoMap[isa].archCaps['SupportsSubtileImpl'])
 
-    The gate was widened from `isgfx950` alone to `(isgfx950 or isgfx1250)`; this
-    matcher pins the widened ANDed-with-(OR-of-arch-flags) form. If the derivation
-    changes again, this test will fail and the char classification for
-    KernelWriter.py:2611 must be re-evaluated.
+    The subtile-arch gate was first `isgfx950`, then widened to `(isgfx950 or
+    isgfx1250)`, and is now single-sourced on the `SupportsSubtileImpl` archCap
+    (positive-polarity on exactly gfx950 + gfx1250, so the derived value is
+    semantically identical: raw AND (ISA is a subtile-capable arch)). The bool()
+    keeps the flag a Python bool because archCaps values are ints. This matcher
+    pins the ANDed-with-(SupportsSubtileImpl-cap) form. If the derivation changes
+    again, this test will fail and the char classification for KernelWriter.py:2611
+    must be re-evaluated.
     CPU-only: reads source, no GPU access.
     """
     import ast
@@ -137,58 +142,64 @@ def test_solution_usesubtileimpl_derivation_ast():
 
     tree = ast.parse(source)
 
+    def _reads_subtile_impl_cap(node):
+        # Match any subscript chain ending in archCaps["SupportsSubtileImpl"],
+        # e.g. isaInfoMap[isa].archCaps["SupportsSubtileImpl"].
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.slice, ast.Constant)
+            and node.slice.value == "SupportsSubtileImpl"
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "archCaps"
+        )
+
+    def _is_state_subtile(node):
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "state"
+            and isinstance(node.slice, ast.Constant)
+            and node.slice.value == "UseSubtileImpl"
+        )
+
     # Look for:
-    #   state["UseSubtileImpl"] = state["UseSubtileImpl"] and (isgfx950 or isgfx1250)
+    #   state["UseSubtileImpl"] = bool(state["UseSubtileImpl"]
+    #                                  and isaInfoMap[isa].archCaps["SupportsSubtileImpl"])
     # i.e. an Assign where:
-    #   target is a Subscript: state["UseSubtileImpl"]
-    #   value is a BoolOp (And) with exactly 2 values:
+    #   target is a Subscript state["UseSubtileImpl"]
+    #   value is bool(...) wrapping a BoolOp(And) with exactly 2 values:
     #     left:  Subscript state["UseSubtileImpl"]
-    #     right: BoolOp (Or) of Name("isgfx950"), Name("isgfx1250")
+    #     right: an archCaps["SupportsSubtileImpl"] read
     found_derivation = False
     for node in ast.walk(tree):
         if not isinstance(node, ast.Assign):
             continue
         if len(node.targets) != 1:
             continue
-        target = node.targets[0]
-        # Target must be state["UseSubtileImpl"]
-        if not (
-            isinstance(target, ast.Subscript)
-            and isinstance(target.value, ast.Name)
-            and target.value.id == "state"
-            and isinstance(target.slice, ast.Constant)
-            and target.slice.value == "UseSubtileImpl"
-        ):
+        if not _is_state_subtile(node.targets[0]):
             continue
         val = node.value
-        # Value must be a BoolOp with And
+        # Unwrap an optional bool(...) coercion.
+        if (
+            isinstance(val, ast.Call)
+            and isinstance(val.func, ast.Name)
+            and val.func.id == "bool"
+            and len(val.args) == 1
+        ):
+            val = val.args[0]
+        # Value must be a BoolOp with And over exactly 2 values.
         if not (isinstance(val, ast.BoolOp) and isinstance(val.op, ast.And)):
             continue
-        # Must have exactly 2 values: state["UseSubtileImpl"] and (isgfx950 or isgfx1250)
         if len(val.values) != 2:
             continue
         lhs, rhs = val.values
-        lhs_ok = (
-            isinstance(lhs, ast.Subscript)
-            and isinstance(lhs.value, ast.Name)
-            and lhs.value.id == "state"
-            and isinstance(lhs.slice, ast.Constant)
-            and lhs.slice.value == "UseSubtileImpl"
-        )
-        # RHS must be an OR over the subtile-arch flags isgfx950, isgfx1250.
-        rhs_ok = (
-            isinstance(rhs, ast.BoolOp)
-            and isinstance(rhs.op, ast.Or)
-            and {n.id for n in rhs.values if isinstance(n, ast.Name)}
-            == {"isgfx950", "isgfx1250"}
-        )
-        if lhs_ok and rhs_ok:
+        if _is_state_subtile(lhs) and _reads_subtile_impl_cap(rhs):
             found_derivation = True
             break
 
     assert found_derivation, (
         "Solution.py no longer derives state['UseSubtileImpl'] = "
-        "state['UseSubtileImpl'] and (isgfx950 or isgfx1250); "
+        "bool(state['UseSubtileImpl'] and ...archCaps['SupportsSubtileImpl']); "
         "re-evaluate the solver-backed-under-assumptions classification for KernelWriter.py:2611 "
         "(branch_id 4944b8f577187e45cae6f9454baa75d19009c23d)."
     )
