@@ -72,6 +72,7 @@ try:
         select_grid_size,
         select_reduction,
         select_workgroup_mapping,
+        select_cluster_dim,
         compute_number_of_output_tiles,
         # Reduction functions
         int_to_reduction_t,
@@ -162,6 +163,7 @@ __all__ = [
     "select_grid_size",
     "select_reduction",
     "select_workgroup_mapping",
+    "select_cluster_dim",
     "compute_number_of_output_tiles",
     # Reduction functions
     "int_to_reduction_t",

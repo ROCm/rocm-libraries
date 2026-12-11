@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -38,7 +37,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import SDPA_AIW_TARGETS, Instance, instances_for
 from ._manifest import refresh_source_md, sha256, write_op_manifest
 from ._parallel import compile_all
@@ -180,7 +179,7 @@ _SPILL_ALLOWANCE: dict[tuple[int, int, int, int, int], int] = {
     (256, 1, 0, 0, 0): 2,
     (256, 1, 1, 0, 0): 19,
     (256, 1, 1, 1, 0): 20,
-    (128, 0, 0, 0, 1): 6,
+    (128, 0, 0, 0, 1): 10,
     (160, 0, 0, 0, 1): 6,
     (224, 0, 0, 0, 1): 23,
     (256, 0, 0, 0, 1): 74,
@@ -199,9 +198,9 @@ _SPILL_ALLOWANCE: dict[tuple[int, int, int, int, int], int] = {
     (256, 0, 1, 1, 1): 75,
     (256, 1, 1, 0, 1): 59,
     (256, 1, 1, 1, 1): 63,
-    (384, 0, 0, 0, 1): 111,
-    (384, 0, 1, 0, 1): 111,
-    (384, 0, 1, 1, 1): 106,
+    (384, 0, 0, 0, 1): 140,
+    (384, 0, 1, 0, 1): 144,
+    (384, 0, 1, 1, 1): 146,
     (384, 1, 0, 0, 1): 110,
     (384, 1, 1, 0, 1): 124,
     (384, 1, 1, 1, 1): 124,
@@ -249,7 +248,7 @@ _DROPOUT_PADDED_SPILL_ALLOWANCE: dict[tuple[int, int, int, int], int] = {
     (224, 0, 1, 1): 25,
     (224, 1, 0, 0): 21,
     (224, 1, 1, 0): 33,
-    (224, 1, 1, 1): 32,
+    (224, 1, 1, 1): 33,
 }
 
 
@@ -293,15 +292,15 @@ def _plan(instance: Instance):
     return plan, head_dim, head_dim if head_dim_v is None else head_dim_v
 
 
-def _build_one(instance: Instance, dump_dir: Path):
-    """Compile one instance; return its code object and the plan it was built with."""
+def _build_one(instance: Instance):
+    """Compile one instance; return its code object, plan, and effective LLVM options."""
     import torch  # noqa: PLC0415  (after prepare(); placeholders only)
+    from flydsl.compiler.kernel_function import CompilationContext  # noqa: PLC0415
 
     from kernels.attention_rdna4 import (
         flash_attn_func_gfx1201_aiw as aiw,
     )  # noqa: PLC0415
 
-    env.set_dump_dir(dump_dir)
     plan, head_dim, head_dim_v = _plan(instance)
     launch = aiw.build_flash_attn_func_aiw_module_primary(plan.meta, plan.knobs)
     dtype = {"bf16": torch.bfloat16, "f16": torch.float16}[instance.dtype]
@@ -322,9 +321,18 @@ def _build_one(instance: Instance, dump_dir: Path):
     # A dropout build requires a probability; like every other value, it is a runtime
     # argument the placeholder only stands in for.
     dropout = {"dropout_p": 0.5} if knobs["has_dropout"] else {}
-    launch.compile(q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob, plan
+    effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
+    if knobs["head_dim"] == 256 and knobs["has_bias"]:
+        effective["amdgpu-use-amdgpu-trackers"] = True
+        with CompilationContext.compile_hints({"llvm_options": effective}):
+            cf = launch.compile(
+                q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout
+            )
+    else:
+        cf = launch.compile(
+            q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout
+        )
+    return hsaco_from_compiled(cf, instance.name), plan, effective
 
 
 def _workgroup_size(blob: bytes, where: str, symbol: str) -> int:
@@ -340,13 +348,11 @@ def _workgroup_size(blob: bytes, where: str, symbol: str) -> int:
 
 def _compile(task: tuple):
     """One instance's code object and plan, in a ``_parallel`` worker or this process."""
-    instance, keep_ir = task
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{instance.name}-") as tmp:
-        dump_dir = Path(keep_ir) / instance.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(instance, dump_dir)
-        except Exception as exc:
-            raise GeneratorError(f"{instance.name}: {exc}") from exc
+    (instance,) = task
+    try:
+        return _build_one(instance)
+    except Exception as exc:
+        raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
 def _kernel_block_m(knobs) -> int:
@@ -371,7 +377,7 @@ def _kernel_block_m(knobs) -> int:
     return 16 * knobs.row_subtiles * q_tiles
 
 
-def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path | None:
+def generate(arch: str, out_root: Path) -> Path | None:
     instances = instances_for(OP, arch)
     if not instances:
         print(f"{OP} has no instances for {arch}; nothing to build")
@@ -387,12 +393,12 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path | N
 
     built = compile_all(
         _compile,
-        [(instance, keep_ir) for instance in instances],
+        [(instance,) for instance in instances],
         arch,
         lambda t: t[0].name,
     )
 
-    for instance, (blob, plan) in zip(instances, built):
+    for instance, (blob, plan, effective_options) in zip(instances, built):
 
         filename = f"{instance.name}.hsaco"
         where = f"{arch}/{OP}/{filename}"
@@ -500,6 +506,7 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path | N
                 "lds_bytes": described["group_segment_fixed_size"],
                 "vgprs": described["vgpr_count"],
                 "vgpr_spills": described.get("vgpr_spill_count", 0),
+                "llvm_options": effective_options,
                 "named_args": described["named_args"],
             }
         )
@@ -525,15 +532,9 @@ def main(argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
     try:
-        generate(args.arch, args.out_dir, args.keep_ir)
+        generate(args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

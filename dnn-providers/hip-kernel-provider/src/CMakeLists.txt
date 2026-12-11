@@ -842,10 +842,17 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             elseif(_name MATCHES "^conv_fwd_")
                 set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_CONV_FWD_INTEGRATION_CATEGORIES_YAML}")
+                # The gfx11 WMMA accumulation sits slightly outside the SDK's "sum in float, round
+                # once" allowance for long-K half outputs: the conv_fwd_igemm_wmma cases that
+                # fail with lambda 0 need about 0.04 eps sigma. An engine allowance of 1 covers
+                # it, far below MIOpen's 12. See integration-tests/docs/tolerances.md.
+                string(CONCAT _toml_trailer
+                    "\n[conv_fwd_tolerance.half]\n"
+                    "lambda = 1.0\n")
                 # Reference gap, not an engine defect (matches MIOPEN_ENGINE.toml): neither
                 # the GPU nor the CPU reference implements conv -> bias -> relu when the bias
                 # is the add's first operand with a half bias node. Remove when ALMIOPEN-3227 lands.
-                string(CONCAT _toml_trailer
+                string(APPEND _toml_trailer
                     "\n[[test_skips]]\n"
                     "filters = [\"*_ConvolutionFwdPointwise_Variant2.*_f25first_*\"]\n"
                     "reason  = \"conv -> bias -> relu with the bias as the add's first operand: "

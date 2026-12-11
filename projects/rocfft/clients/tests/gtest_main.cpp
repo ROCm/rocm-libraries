@@ -445,7 +445,7 @@ int main(int argc, char* argv[])
                 // should complete under 2 hours in the simulation environment (configuration parameters
                 // based on observations)
                 vramgb_limit     = 2;
-                emulation_prob   = 0.002;
+                emulation_prob   = 0.0554;
                 test_prob        = 0;
                 unittest_prob    = 0;
                 quick_tests_only = true;
@@ -454,7 +454,7 @@ int main(int argc, char* argv[])
             {
                 // 2GB vram limit, approx 1 minute GPU time with short tests.
                 vramgb_limit     = 2;
-                emulation_prob   = 0.005;
+                emulation_prob   = 0.1385;
                 test_prob        = 0;
                 unittest_prob    = 0;
                 quick_tests_only = true;
@@ -898,6 +898,9 @@ int main(int argc, char* argv[])
     return retval;
 }
 
+// TODO: align rocfft-test and hipfft-test: instantiate accuracy_test for the manual
+// test. A manual_test probability could be used as well, 0 by default and set to 1
+// iff some manual test option is used (e.g. "--token")
 TEST(manual, vs_fftw) // MANUAL TESTS HERE
 {
     rocfft_params params(manual_params);
