@@ -8,6 +8,14 @@
 #include <hip/hip_runtime.h>
 
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <hipdnn-gpu-ref/GpuReferenceValidationFactory.hpp>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
@@ -16,13 +24,6 @@
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMiopenRmsValidation.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
-#include <limits>
-#include <memory>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
 
 #include "BundleFixtureFiles.hpp"
 #include "harness/bundle/IntegrationTestBundle.hpp"
@@ -40,51 +41,54 @@ using hipdnn_integration_tests::bundle::ValidatorKind;
 
 // NOLINTBEGIN(readability-identifier-naming)
 
-namespace {
+namespace
+{
 
-constexpr int64_t K_UID_A = 5;  // named "y_out"
-constexpr int64_t K_UID_B = 4;  // unnamed
+constexpr int64_t K_UID_A = 5; // named "y_out"
+constexpr int64_t K_UID_B = 4; // unnamed
 // Not wired to a node: it exists so a test can ask what an integer output does when a
 // 'tensors' glob is wide enough to select RMS for it.
-constexpr int64_t K_UID_INT = 6;  // named "counts", INT32
+constexpr int64_t K_UID_INT = 6; // named "counts", INT32
 // Not wired to a node: a dense [B, H, S, 1] row statistic for the live-row tests.
-constexpr int64_t K_UID_STATS = 7;  // named "stats"
+constexpr int64_t K_UID_STATS = 7; // named "stats"
 
 // The batchnorm graph the other bundle tests use, with uid 5 given a name so both
 // label paths are reachable: uid 5 reports its name, uid 4 falls back to its uid.
-const std::string K_GRAPH =
-    R"({"nodes": [{"inputs": {"x_tensor_uid": 0, "mean_tensor_uid": 1, )"
-    R"("inv_variance_tensor_uid": 2, "scale_tensor_uid": 3, "bias_tensor_uid": 4}, )"
-    R"("outputs": {"y_tensor_uid": 5}, "type": "BatchnormInferenceAttributes", )"
-    R"("compute_data_type": "float", "name": ""}], "tensors": [)"
-    R"({"name": "", "uid": 0, "strides": [60, 20, 5, 1], "dims": [2, 3, 4, 5], )"
-    R"("data_type": "float", "virtual": false}, )"
-    R"({"name": "", "uid": 1, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
-    R"("data_type": "float", "virtual": false}, )"
-    R"({"name": "", "uid": 2, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
-    R"("data_type": "float", "virtual": false}, )"
-    R"({"name": "", "uid": 3, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
-    R"("data_type": "float", "virtual": false}, )"
-    R"({"name": "", "uid": 4, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
-    R"("data_type": "float", "virtual": false}, )"
-    R"({"name": "y_out", "uid": 5, "strides": [60, 20, 5, 1], "dims": [2, 3, 4, 5], )"
-    R"("data_type": "float", "virtual": false}, )"
-    R"({"name": "counts", "uid": 6, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
-    R"("data_type": "int32", "virtual": false}, )"
-    R"({"name": "stats", "uid": 7, "strides": [12, 4, 1, 1], "dims": [2, 3, 4, 1], )"
-    R"("data_type": "float", "virtual": false}], "io_data_type": "float", )"
-    R"("compute_data_type": "float", "intermediate_data_type": "float", "name": ""})";
+const std::string K_GRAPH
+    = R"({"nodes": [{"inputs": {"x_tensor_uid": 0, "mean_tensor_uid": 1, )"
+      R"("inv_variance_tensor_uid": 2, "scale_tensor_uid": 3, "bias_tensor_uid": 4}, )"
+      R"("outputs": {"y_tensor_uid": 5}, "type": "BatchnormInferenceAttributes", )"
+      R"("compute_data_type": "float", "name": ""}], "tensors": [)"
+      R"({"name": "", "uid": 0, "strides": [60, 20, 5, 1], "dims": [2, 3, 4, 5], )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "", "uid": 1, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "", "uid": 2, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "", "uid": 3, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "", "uid": 4, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "y_out", "uid": 5, "strides": [60, 20, 5, 1], "dims": [2, 3, 4, 5], )"
+      R"("data_type": "float", "virtual": false}, )"
+      R"({"name": "counts", "uid": 6, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
+      R"("data_type": "int32", "virtual": false}, )"
+      R"({"name": "stats", "uid": 7, "strides": [12, 4, 1, 1], "dims": [2, 3, 4, 1], )"
+      R"("data_type": "float", "virtual": false}], "io_data_type": "float", )"
+      R"("compute_data_type": "float", "intermediate_data_type": "float", "name": ""})";
 // Built the same way the bundle loader builds one, so these tests walk a real
 // flatbuffer graph rather than a hand-rolled attribute map.
-flatbuffers::DetachedBuffer makeGraphBuffer() {
+flatbuffers::DetachedBuffer makeGraphBuffer()
+{
     flatbuffers::DetachedBuffer buffer;
     EXPECT_TRUE(hipdnn_integration_tests::bundle::detail::buildGraphBuffer(
         nlohmann::json::parse(K_GRAPH), buffer));
     return buffer;
 }
 
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> floatTensor(
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs, float value) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    floatTensor(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs, float value)
+{
     auto tensor = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
     tensor->fillTensorWithValue(value);
     return tensor;
@@ -92,9 +96,12 @@ std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> floatTensor(
 
 // A [1, 3, 1, 1] tensor with the three values written individually, so a test can build
 // the magnitude spread that separates allclose from RMS.
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> floatTensor3(
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs, float v0, float v1,
-    float v2) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    floatTensor3(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs,
+                 float v0,
+                 float v1,
+                 float v2)
+{
     auto tensor = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
     hipdnn_data_sdk::utilities::TensorView<float> view(*tensor);
     view.getHostValue({0, 0, 0, 0}) = v0;
@@ -106,22 +113,27 @@ std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> floatTensor3(
 
 // An integer tensor, filled with one value. Integer outputs exist in this suite, and
 // the RMS validator has no implementation for them.
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> intTensor(
-    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs, int32_t value) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    intTensor(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& attrs, int32_t value)
+{
     auto tensor = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
     tensor->fillTensorWithValue(static_cast<float>(value));
     return tensor;
 }
 
-ComparisonTolerance exact() {
+ComparisonTolerance exact()
+{
     return ComparisonTolerance::allClose(0.0f, 0.0f);
 }
 
 // Leaves new values on the device only, the way an engine or a GPU reference does:
 // the host copy still holds the old fill until something reads it back.
-void overwriteOnDevice(hipdnn_data_sdk::utilities::ITensor& tensor, float value) {
+void overwriteOnDevice(hipdnn_data_sdk::utilities::ITensor& tensor, float value)
+{
     const std::vector<float> values(tensor.elementCount(), value);
-    ASSERT_EQ(hipMemcpy(tensor.rawDeviceData(), values.data(), values.size() * sizeof(float),
+    ASSERT_EQ(hipMemcpy(tensor.rawDeviceData(),
+                        values.data(),
+                        values.size() * sizeof(float),
                         hipMemcpyHostToDevice),
               hipSuccess);
     tensor.markDeviceModified();
@@ -132,22 +144,27 @@ constexpr float K_RMS_THRESHOLD = 1e-4f;
 constexpr float K_INF = std::numeric_limits<float>::infinity();
 constexpr float K_NAN = std::numeric_limits<float>::quiet_NaN();
 
-ComparisonTolerance exactMatchingInfinities() {
+ComparisonTolerance exactMatchingInfinities()
+{
     return ComparisonTolerance::allCloseMatchingInfinities(0.0f, 0.0f);
 }
 
 // A ragged [B, H, S, D] = [2, 3, 4, 5] tensor in the BSHD physical layout, holding 2 and 3
 // sequence rows, filled with one value.
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedFloatTensor(float value) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedFloatTensor(float value)
+{
     const std::vector<int32_t> offsets = {0, 30, 75};
     const auto offsetTensor = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
         std::vector<int64_t>{static_cast<int64_t>(offsets.size()), 1, 1, 1});
-    for (size_t i = 0; i < offsets.size(); ++i) {
+    for(size_t i = 0; i < offsets.size(); ++i)
+    {
         offsetTensor->setHostValue(offsets[i], static_cast<int64_t>(i), 0, 0, 0);
     }
     auto tensor = std::make_shared<hipdnn_data_sdk::utilities::RaggedTensor<float>>(
-        std::vector<int64_t>{2, 3, 4, 5}, std::vector<int64_t>{60, 5, 15, 1},
-        hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS, offsetTensor);
+        std::vector<int64_t>{2, 3, 4, 5},
+        std::vector<int64_t>{60, 5, 15, 1},
+        hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS,
+        offsetTensor);
     tensor->fillWithValue(value);
     return tensor;
 }
@@ -155,28 +172,38 @@ std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedFloatTensor(float val
 // The Stats (or head-major primary) tensor of a ragged SDPA case, holding the logical value
 // 100*b + 10*h + s at every in-block coordinate (d = 0), whatever the storage layout.
 // `perturb` adds 1 to the value at one coordinate.
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedLogicalTensor(
-    const hipdnn_integration_tests::bundle::fixtures::RaggedLayout& layout, bool perturb = false) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    raggedLogicalTensor(const hipdnn_integration_tests::bundle::fixtures::RaggedLayout& layout,
+                        bool perturb = false)
+{
     using hipdnn_data_sdk::utilities::Tensor;
     const auto int32Aux = [](const std::vector<int32_t>& values) {
         auto tensor = std::make_shared<Tensor<int32_t>>(
             std::vector<int64_t>{static_cast<int64_t>(values.size()), 1, 1, 1});
-        for (size_t i = 0; i < values.size(); ++i) {
+        for(size_t i = 0; i < values.size(); ++i)
+        {
             tensor->setHostValue(values[i], static_cast<int64_t>(i), 0, 0, 0);
         }
         return tensor;
     };
 
     auto tensor = std::make_shared<hipdnn_data_sdk::utilities::RaggedTensor<float>>(
-        layout.dims, layout.strides, hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS,
-        int32Aux(layout.offsets), std::nullopt, layout.offsetMultiplier);
+        layout.dims,
+        layout.strides,
+        hipdnn_data_sdk::utilities::SDPA_SEQ_AXIS,
+        int32Aux(layout.offsets),
+        std::nullopt,
+        layout.offsetMultiplier);
     tensor->fillWithValue(-1.0f);
 
     const auto info = tensor->raggedIterationInfo();
     const auto& lengths = info->lengths;
-    for (int64_t b = 0; b < layout.dims[0]; ++b) {
-        for (int64_t h = 0; h < layout.dims[1]; ++h) {
-            for (int64_t s = 0; s < lengths[static_cast<size_t>(b)]; ++s) {
+    for(int64_t b = 0; b < layout.dims[0]; ++b)
+    {
+        for(int64_t h = 0; h < layout.dims[1]; ++h)
+        {
+            for(int64_t s = 0; s < lengths[static_cast<size_t>(b)]; ++s)
+            {
                 const bool bump = perturb && b == 1 && h == 1 && s == 1;
                 tensor->setHostValue(
                     static_cast<float>(100 * b + 10 * h + s) + (bump ? 1.0f : 0.0f), b, h, s, 0);
@@ -188,14 +215,18 @@ std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> raggedLogicalTensor(
 
 // A dense [2, 3, 4, 1] float tensor with `strides`. Every position holds NaN except the
 // live rows s < lengths[b], which hold 10*b + h + s.
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> liveRowStats(
-    const std::vector<int64_t>& strides, const std::vector<int64_t>& lengths) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    liveRowStats(const std::vector<int64_t>& strides, const std::vector<int64_t>& lengths)
+{
     auto tensor = std::make_shared<hipdnn_data_sdk::utilities::Tensor<float>>(
         std::vector<int64_t>{2, 3, 4, 1}, strides);
     tensor->fillWithValue(K_NAN);
-    for (int64_t b = 0; b < 2; ++b) {
-        for (int64_t h = 0; h < 3; ++h) {
-            for (int64_t s = 0; s < lengths[static_cast<size_t>(b)]; ++s) {
+    for(int64_t b = 0; b < 2; ++b)
+    {
+        for(int64_t h = 0; h < 3; ++h)
+        {
+            for(int64_t s = 0; s < lengths[static_cast<size_t>(b)]; ++s)
+            {
                 tensor->setHostValue(static_cast<float>(10 * b + h + s), b, h, s, 0);
             }
         }
@@ -207,29 +238,40 @@ const std::vector<int64_t> K_STATS_STRIDES = {12, 4, 1, 1};
 // Token-major: the head index changes fastest.
 const std::vector<int64_t> K_STATS_TOKEN_MAJOR_STRIDES = {12, 1, 3, 1};
 
-std::vector<hipdnn_integration_tests::bundle::TensorMismatch> compareStats(
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
-    const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& expected,
-    const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& actual,
-    const hipdnn_integration_tests::bundle::LiveRowMap& liveRows,
-    ValidationSite site = ValidationSite::HOST,
-    std::optional<ValidationSite> liveRowSite = std::nullopt) {
+std::vector<hipdnn_integration_tests::bundle::TensorMismatch>
+    compareStats(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                 const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& expected,
+                 const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& actual,
+                 const hipdnn_integration_tests::bundle::LiveRowMap& liveRows,
+                 ValidationSite site = ValidationSite::HOST,
+                 std::optional<ValidationSite> liveRowSite = std::nullopt)
+{
     OutputTensors actualOutputs;
     actualOutputs[K_UID_STATS] = actual;
     return compareOutputs(
-        wrapper, {K_UID_STATS}, actualOutputs,
+        wrapper,
+        {K_UID_STATS},
+        actualOutputs,
         [&](int64_t) -> hipdnn_data_sdk::utilities::ITensor& { return *expected; },
-        [](const std::string&, auto) { return exact(); }, site, "Bundle: b", liveRows, liveRowSite);
+        [](const std::string&, auto) { return exact(); },
+        site,
+        "Bundle: b",
+        liveRows,
+        liveRowSite);
 }
 
 // liveRowStats with `pastValue` in place of NaN at every position past the lengths.
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> liveRowStatsPast(
-    const std::vector<int64_t>& lengths, float pastValue) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    liveRowStatsPast(const std::vector<int64_t>& lengths, float pastValue)
+{
     auto tensor = liveRowStats(K_STATS_STRIDES, lengths);
     hipdnn_data_sdk::utilities::TensorView<float> view(*tensor);
-    for (int64_t b = 0; b < 2; ++b) {
-        for (int64_t h = 0; h < 3; ++h) {
-            for (int64_t s = lengths[static_cast<size_t>(b)]; s < 4; ++s) {
+    for(int64_t b = 0; b < 2; ++b)
+    {
+        for(int64_t h = 0; h < 3; ++h)
+        {
+            for(int64_t s = lengths[static_cast<size_t>(b)]; s < 4; ++s)
+            {
                 view.getHostValue({b, h, s, 0}) = pastValue;
             }
         }
@@ -237,7 +279,8 @@ std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> liveRowStatsPast(
     return tensor;
 }
 
-hipdnn_integration_tests::bundle::LiveRowMap statsLiveRows(std::vector<int64_t> lengths) {
+hipdnn_integration_tests::bundle::LiveRowMap statsLiveRows(std::vector<int64_t> lengths)
+{
     hipdnn_integration_tests::bundle::LiveRowMap map;
     map[K_UID_STATS] = hipdnn_integration_tests::bundle::LiveRows{2, std::move(lengths)};
     return map;
@@ -246,14 +289,18 @@ hipdnn_integration_tests::bundle::LiveRowMap statsLiveRows(std::vector<int64_t> 
 // Same shape as liveRowStats(), templated on the element type so the "stats" output
 // can be built as something other than float.
 template <class T>
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> liveRowStatsT(
-    const std::vector<int64_t>& strides, const std::vector<int64_t>& lengths) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    liveRowStatsT(const std::vector<int64_t>& strides, const std::vector<int64_t>& lengths)
+{
     auto tensor = std::make_shared<hipdnn_data_sdk::utilities::Tensor<T>>(
         std::vector<int64_t>{2, 3, 4, 1}, strides);
     tensor->fillWithValue(static_cast<T>(K_NAN));
-    for (int64_t b = 0; b < 2; ++b) {
-        for (int64_t h = 0; h < 3; ++h) {
-            for (int64_t s = 0; s < lengths[static_cast<size_t>(b)]; ++s) {
+    for(int64_t b = 0; b < 2; ++b)
+    {
+        for(int64_t h = 0; h < 3; ++h)
+        {
+            for(int64_t s = 0; s < lengths[static_cast<size_t>(b)]; ++s)
+            {
                 tensor->setHostValue(static_cast<T>(10 * b + h + s), b, h, s, 0);
             }
         }
@@ -263,10 +310,13 @@ std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> liveRowStatsT(
 
 // makeGraphBuffer() with the "stats" tensor's data_type replaced, so a test can drive
 // makeLiveRowView() through a dtype other than FLOAT.
-flatbuffers::DetachedBuffer makeGraphBufferWithStatsType(const std::string& dataType) {
+flatbuffers::DetachedBuffer makeGraphBufferWithStatsType(const std::string& dataType)
+{
     auto json = nlohmann::json::parse(K_GRAPH);
-    for (auto& tensor : json.at("tensors")) {
-        if (tensor.at("uid").get<int64_t>() == K_UID_STATS) {
+    for(auto& tensor : json.at("tensors"))
+    {
+        if(tensor.at("uid").get<int64_t>() == K_UID_STATS)
+        {
             tensor["data_type"] = dataType;
         }
     }
@@ -275,13 +325,14 @@ flatbuffers::DetachedBuffer makeGraphBufferWithStatsType(const std::string& data
     return buffer;
 }
 
-}  // namespace
+} // namespace
 
 // ---------------------------------------------------------------------------
 // tensorLabel: named tensors report their name, unnamed ones their uid.
 // ---------------------------------------------------------------------------
 
-TEST(TestOutputComparison, LabelPrefersTheTensorName) {
+TEST(TestOutputComparison, LabelPrefersTheTensorName)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -289,7 +340,8 @@ TEST(TestOutputComparison, LabelPrefersTheTensorName) {
     EXPECT_EQ(tensorLabel(K_UID_A, *wrapper.getTensorMap().at(K_UID_A)), "y_out");
 }
 
-TEST(TestOutputComparison, LabelFallsBackToTheUid) {
+TEST(TestOutputComparison, LabelFallsBackToTheUid)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -301,7 +353,8 @@ TEST(TestOutputComparison, LabelFallsBackToTheUid) {
 // compareTensor: nullopt on a match, a formatted report on a mismatch.
 // ---------------------------------------------------------------------------
 
-TEST(TestOutputComparison, MatchingTensorReportsNothing) {
+TEST(TestOutputComparison, MatchingTensorReportsNothing)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -310,12 +363,13 @@ TEST(TestOutputComparison, MatchingTensorReportsNothing) {
     const auto expected = floatTensor(attrs, 3.5f);
     const auto actual = floatTensor(attrs, 3.5f);
 
-    EXPECT_FALSE(compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST,
-                               "Bundle: b")
+    EXPECT_FALSE(compareTensor(
+                     K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "Bundle: b")
                      .has_value());
 }
 
-TEST(TestOutputComparison, MismatchCarriesTheUidLabelAndDiff) {
+TEST(TestOutputComparison, MismatchCarriesTheUidLabelAndDiff)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -324,8 +378,8 @@ TEST(TestOutputComparison, MismatchCarriesTheUidLabelAndDiff) {
     const auto expected = floatTensor(attrs, 3.5f);
     const auto actual = floatTensor(attrs, 9.25f);
 
-    const auto mismatch = compareTensor(K_UID_A, attrs, *expected, *actual, exact(),
-                                        ValidationSite::HOST, "Bundle: my-bundle");
+    const auto mismatch = compareTensor(
+        K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "Bundle: my-bundle");
 
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_EQ(mismatch->uid, K_UID_A);
@@ -338,7 +392,8 @@ TEST(TestOutputComparison, MismatchCarriesTheUidLabelAndDiff) {
 }
 
 // Tolerance is the caller's to decide, and it decides the answer.
-TEST(TestOutputComparison, ToleranceDecidesWhetherADifferenceMatters) {
+TEST(TestOutputComparison, ToleranceDecidesWhetherADifferenceMatters)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -350,8 +405,13 @@ TEST(TestOutputComparison, ToleranceDecidesWhetherADifferenceMatters) {
     EXPECT_TRUE(
         compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::HOST, "b")
             .has_value());
-    EXPECT_FALSE(compareTensor(K_UID_A, attrs, *expected, *actual,
-                               ComparisonTolerance::allClose(0.1f, 0.1f), ValidationSite::HOST, "b")
+    EXPECT_FALSE(compareTensor(K_UID_A,
+                               attrs,
+                               *expected,
+                               *actual,
+                               ComparisonTolerance::allClose(0.1f, 0.1f),
+                               ValidationSite::HOST,
+                               "b")
                      .has_value());
 }
 
@@ -360,7 +420,8 @@ TEST(TestOutputComparison, ToleranceDecidesWhetherADifferenceMatters) {
 // mismatch — one failing test should name every tensor that drifted.
 // ---------------------------------------------------------------------------
 
-TEST(TestOutputComparison, AllOutputsMatchingYieldsNoMismatches) {
+TEST(TestOutputComparison, AllOutputsMatchingYieldsNoMismatches)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -375,14 +436,19 @@ TEST(TestOutputComparison, AllOutputsMatchingYieldsNoMismatches) {
     expected[K_UID_B] = floatTensor(*map.at(K_UID_B), 2.0f);
 
     const auto mismatches = compareOutputs(
-        wrapper, {K_UID_A, K_UID_B}, actual,
+        wrapper,
+        {K_UID_A, K_UID_B},
+        actual,
         [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& { return *expected.at(uid); },
-        [](const std::string&, auto) { return exact(); }, ValidationSite::HOST, "Bundle: b");
+        [](const std::string&, auto) { return exact(); },
+        ValidationSite::HOST,
+        "Bundle: b");
 
     EXPECT_TRUE(mismatches.empty());
 }
 
-TEST(TestOutputComparison, EveryDriftedTensorIsReportedNotJustTheFirst) {
+TEST(TestOutputComparison, EveryDriftedTensorIsReportedNotJustTheFirst)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -397,9 +463,13 @@ TEST(TestOutputComparison, EveryDriftedTensorIsReportedNotJustTheFirst) {
     expected[K_UID_B] = floatTensor(*map.at(K_UID_B), 99.0f);
 
     const auto mismatches = compareOutputs(
-        wrapper, {K_UID_A, K_UID_B}, actual,
+        wrapper,
+        {K_UID_A, K_UID_B},
+        actual,
         [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& { return *expected.at(uid); },
-        [](const std::string&, auto) { return exact(); }, ValidationSite::HOST, "Bundle: b");
+        [](const std::string&, auto) { return exact(); },
+        ValidationSite::HOST,
+        "Bundle: b");
 
     ASSERT_EQ(mismatches.size(), 2u);
     EXPECT_EQ(mismatches[0].uid, K_UID_A);
@@ -408,7 +478,8 @@ TEST(TestOutputComparison, EveryDriftedTensorIsReportedNotJustTheFirst) {
 
 // Only the uids asked for are compared: an output the bundle does not list is not
 // this comparison's business.
-TEST(TestOutputComparison, OnlyTheRequestedUidsAreCompared) {
+TEST(TestOutputComparison, OnlyTheRequestedUidsAreCompared)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -423,9 +494,13 @@ TEST(TestOutputComparison, OnlyTheRequestedUidsAreCompared) {
     expected[K_UID_B] = floatTensor(*map.at(K_UID_B), 99.0f);
 
     const auto mismatches = compareOutputs(
-        wrapper, {K_UID_A}, actual,
+        wrapper,
+        {K_UID_A},
+        actual,
         [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& { return *expected.at(uid); },
-        [](const std::string&, auto) { return exact(); }, ValidationSite::HOST, "Bundle: b");
+        [](const std::string&, auto) { return exact(); },
+        ValidationSite::HOST,
+        "Bundle: b");
 
     EXPECT_TRUE(mismatches.empty()) << "uid 4 drifted but was not in the list";
 }
@@ -441,16 +516,20 @@ TEST(TestOutputComparison, OnlyTheRequestedUidsAreCompared) {
 // migration, as they read a golden tensor under --validator gpu.
 // ---------------------------------------------------------------------------
 
-class TestOutputComparisonSite : public ::testing::TestWithParam<ValidationSite> {
-   protected:
-    void SetUp() override {
-        if (GetParam() == ValidationSite::DEVICE) {
+class TestOutputComparisonSite : public ::testing::TestWithParam<ValidationSite>
+{
+protected:
+    void SetUp() override
+    {
+        if(GetParam() == ValidationSite::DEVICE)
+        {
             SKIP_IF_NO_DEVICES();
         }
     }
 };
 
-INSTANTIATE_TEST_SUITE_P(BothSites, TestOutputComparisonSite,
+INSTANTIATE_TEST_SUITE_P(BothSites,
+                         TestOutputComparisonSite,
                          ::testing::Values(ValidationSite::HOST),
                          [](const ::testing::TestParamInfo<ValidationSite>& info) {
                              return std::string(info.param == ValidationSite::HOST ? "Host"
@@ -459,18 +538,23 @@ INSTANTIATE_TEST_SUITE_P(BothSites, TestOutputComparisonSite,
 
 // The DEVICE instantiation of the same tests is a separate suite so the device boundary
 // is visible in the suite name: it is the one that needs a device.
-class TestOutputComparisonSiteDevice : public TestOutputComparisonSite {};
+class TestOutputComparisonSiteDevice : public TestOutputComparisonSite
+{
+};
 
-INSTANTIATE_TEST_SUITE_P(BothSites, TestOutputComparisonSiteDevice,
+INSTANTIATE_TEST_SUITE_P(BothSites,
+                         TestOutputComparisonSiteDevice,
                          ::testing::Values(ValidationSite::DEVICE),
                          [](const ::testing::TestParamInfo<ValidationSite>& info) {
                              return std::string(info.param == ValidationSite::HOST ? "Host"
                                                                                    : "Device");
                          });
 
-namespace {
+namespace
+{
 
-void checkRmsAcceptsANearZeroElementThatAllcloseRejects(ValidationSite site) {
+void checkRmsAcceptsANearZeroElementThatAllcloseRejects(ValidationSite site)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -481,30 +565,44 @@ void checkRmsAcceptsANearZeroElementThatAllcloseRejects(ValidationSite site) {
     const auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
     const auto actual = floatTensor3(attrs, 1000.0f, 0.0011f, -1000.0f);
 
-    EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual,
-                              ComparisonTolerance::allClose(0.0f, 1e-4f), site, "b")
+    EXPECT_TRUE(compareTensor(K_UID_B,
+                              attrs,
+                              *expected,
+                              *actual,
+                              ComparisonTolerance::allClose(0.0f, 1e-4f),
+                              site,
+                              "b")
                     .has_value())
         << "allclose should reject: rtol*|ref| is 1e-7 against a 1e-4 drift";
 
-    EXPECT_FALSE(compareTensor(K_UID_B, attrs, *expected, *actual,
-                               ComparisonTolerance::rms(K_RMS_THRESHOLD), site, "b")
+    EXPECT_FALSE(compareTensor(K_UID_B,
+                               attrs,
+                               *expected,
+                               *actual,
+                               ComparisonTolerance::rms(K_RMS_THRESHOLD),
+                               site,
+                               "b")
                      .has_value())
         << "relative RMS is ~6e-8 against a 1e-4 threshold";
 }
 
-}  // namespace
+} // namespace
 
-TEST_P(TestOutputComparisonSite, RmsAcceptsANearZeroElementThatAllcloseRejects) {
+TEST_P(TestOutputComparisonSite, RmsAcceptsANearZeroElementThatAllcloseRejects)
+{
     checkRmsAcceptsANearZeroElementThatAllcloseRejects(GetParam());
 }
 
-TEST_P(TestOutputComparisonSiteDevice, RmsAcceptsANearZeroElementThatAllcloseRejects) {
+TEST_P(TestOutputComparisonSiteDevice, RmsAcceptsANearZeroElementThatAllcloseRejects)
+{
     checkRmsAcceptsANearZeroElementThatAllcloseRejects(GetParam());
 }
 
-namespace {
+namespace
+{
 
-void checkRmsStillRejectsDriftLargeAgainstTheTensorScale(ValidationSite site) {
+void checkRmsStillRejectsDriftLargeAgainstTheTensorScale(ValidationSite site)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -513,25 +611,34 @@ void checkRmsStillRejectsDriftLargeAgainstTheTensorScale(ValidationSite site) {
     const auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
     const auto actual = floatTensor3(attrs, 1000.0f, 0.001f, -900.0f);
 
-    EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual,
-                              ComparisonTolerance::rms(K_RMS_THRESHOLD), site, "b")
+    EXPECT_TRUE(compareTensor(K_UID_B,
+                              attrs,
+                              *expected,
+                              *actual,
+                              ComparisonTolerance::rms(K_RMS_THRESHOLD),
+                              site,
+                              "b")
                     .has_value())
         << "RMS is a real check, not a pass-through";
 }
 
-}  // namespace
+} // namespace
 
-TEST_P(TestOutputComparisonSite, RmsStillRejectsDriftLargeAgainstTheTensorScale) {
+TEST_P(TestOutputComparisonSite, RmsStillRejectsDriftLargeAgainstTheTensorScale)
+{
     checkRmsStillRejectsDriftLargeAgainstTheTensorScale(GetParam());
 }
 
-TEST_P(TestOutputComparisonSiteDevice, RmsStillRejectsDriftLargeAgainstTheTensorScale) {
+TEST_P(TestOutputComparisonSiteDevice, RmsStillRejectsDriftLargeAgainstTheTensorScale)
+{
     checkRmsStillRejectsDriftLargeAgainstTheTensorScale(GetParam());
 }
 
-namespace {
+namespace
+{
 
-void checkRmsFailureReportsItsThresholdNotAtolRtol(ValidationSite site) {
+void checkRmsFailureReportsItsThresholdNotAtolRtol(ValidationSite site)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -540,8 +647,8 @@ void checkRmsFailureReportsItsThresholdNotAtolRtol(ValidationSite site) {
     const auto expected = floatTensor3(attrs, 1000.0f, 0.001f, -1000.0f);
     const auto actual = floatTensor3(attrs, 1000.0f, 0.001f, -900.0f);
 
-    const auto mismatch = compareTensor(K_UID_B, attrs, *expected, *actual,
-                                        ComparisonTolerance::rms(K_RMS_THRESHOLD), site, "b");
+    const auto mismatch = compareTensor(
+        K_UID_B, attrs, *expected, *actual, ComparisonTolerance::rms(K_RMS_THRESHOLD), site, "b");
 
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_NE(mismatch->report.find("relative RMS"), std::string::npos);
@@ -549,20 +656,23 @@ void checkRmsFailureReportsItsThresholdNotAtolRtol(ValidationSite site) {
         << "atol/rtol did not decide this failure and must not be printed as if they had";
 }
 
-}  // namespace
+} // namespace
 
-TEST_P(TestOutputComparisonSite, RmsFailureReportsItsThresholdNotAtolRtol) {
+TEST_P(TestOutputComparisonSite, RmsFailureReportsItsThresholdNotAtolRtol)
+{
     checkRmsFailureReportsItsThresholdNotAtolRtol(GetParam());
 }
 
-TEST_P(TestOutputComparisonSiteDevice, RmsFailureReportsItsThresholdNotAtolRtol) {
+TEST_P(TestOutputComparisonSiteDevice, RmsFailureReportsItsThresholdNotAtolRtol)
+{
     checkRmsFailureReportsItsThresholdNotAtolRtol(GetParam());
 }
 
 // Equal verdicts at both sites are the point, which is also why the verdict tests above
 // cannot tell which validator ran. The site has to build its own site's validator: a
 // DEVICE comparison that quietly built a host validator would pass every one of them.
-TEST(TestOutputComparison, EachSiteBuildsItsOwnValidator) {
+TEST(TestOutputComparison, EachSiteBuildsItsOwnValidator)
+{
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
     const auto built = [](const ComparisonTolerance& tolerance, ValidationSite site) {
         auto selection = makeValidator(DataType::FLOAT, "y_out", tolerance, site);
@@ -594,7 +704,8 @@ TEST(TestOutputComparison, EachSiteBuildsItsOwnValidator) {
 
 // The point of the lookup taking a uid and a label: one graph, two outputs, two
 // validators. This is what an engine TOML [[validator_overrides]] entry drives.
-TEST(TestOutputComparison, ValidatorKindIsChosenPerTensor) {
+TEST(TestOutputComparison, ValidatorKindIsChosenPerTensor)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -611,14 +722,17 @@ TEST(TestOutputComparison, ValidatorKindIsChosenPerTensor) {
 
     std::vector<std::string> labelsSeen;
     const auto mismatches = compareOutputs(
-        wrapper, {K_UID_A, K_UID_B}, actual,
+        wrapper,
+        {K_UID_A, K_UID_B},
+        actual,
         [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& { return *expected.at(uid); },
         [&](const std::string& label, auto) {
             labelsSeen.push_back(label);
             return label == "uid=4" ? ComparisonTolerance::rms(K_RMS_THRESHOLD)
                                     : ComparisonTolerance::allClose(0.0f, 1e-4f);
         },
-        ValidationSite::HOST, "Bundle: b");
+        ValidationSite::HOST,
+        "Bundle: b");
 
     EXPECT_EQ(labelsSeen, (std::vector<std::string>{"y_out", "uid=4"}))
         << "the lookup must be given the label a TOML glob would match on";
@@ -632,11 +746,13 @@ TEST(TestOutputComparison, ValidatorKindIsChosenPerTensor) {
 // neither when the graph left the tensor unnamed.
 // ---------------------------------------------------------------------------
 
-TEST(TestOutputComparison, LabelFromANameKeepsTheName) {
+TEST(TestOutputComparison, LabelFromANameKeepsTheName)
+{
     EXPECT_EQ(tensorLabel(7, "LayernormBackward_0::DSCALE"), "LayernormBackward_0::DSCALE");
 }
 
-TEST(TestOutputComparison, LabelFromAnEmptyNameFallsBackToTheUid) {
+TEST(TestOutputComparison, LabelFromAnEmptyNameFallsBackToTheUid)
+{
     EXPECT_EQ(tensorLabel(7, ""), "uid=7");
 }
 
@@ -648,9 +764,11 @@ TEST(TestOutputComparison, LabelFromAnEmptyNameFallsBackToTheUid) {
 // test body.
 // ---------------------------------------------------------------------------
 
-namespace {
+namespace
+{
 
-void checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(ValidationSite site) {
+void checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(ValidationSite site)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -660,8 +778,12 @@ void checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(ValidationSite site) {
     const auto actual = intTensor(attrs, 7);
 
     std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
-    ASSERT_NO_THROW(mismatch = compareTensor(K_UID_INT, attrs, *expected, *actual,
-                                             ComparisonTolerance::rms(K_RMS_THRESHOLD), site,
+    ASSERT_NO_THROW(mismatch = compareTensor(K_UID_INT,
+                                             attrs,
+                                             *expected,
+                                             *actual,
+                                             ComparisonTolerance::rms(K_RMS_THRESHOLD),
+                                             site,
                                              "Bundle: b"));
 
     // Equal tensors, so this is not a numerical verdict: it reports that the override
@@ -674,20 +796,24 @@ void checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(ValidationSite site) {
         << "the operator has to be told which config section over-matched";
 }
 
-}  // namespace
+} // namespace
 
-TEST_P(TestOutputComparisonSite, RmsOnAnUnsupportedDataTypeIsReportedNotThrown) {
+TEST_P(TestOutputComparisonSite, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
+{
     checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(GetParam());
 }
 
-TEST_P(TestOutputComparisonSiteDevice, RmsOnAnUnsupportedDataTypeIsReportedNotThrown) {
+TEST_P(TestOutputComparisonSiteDevice, RmsOnAnUnsupportedDataTypeIsReportedNotThrown)
+{
     checkRmsOnAnUnsupportedDataTypeIsReportedNotThrown(GetParam());
 }
 
 // The guard is scoped to RMS: integer outputs still compare normally under the default.
-namespace {
+namespace
+{
 
-void checkAllcloseStillGradesIntegerOutputs(ValidationSite site) {
+void checkAllcloseStillGradesIntegerOutputs(ValidationSite site)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -703,22 +829,26 @@ void checkAllcloseStillGradesIntegerOutputs(ValidationSite site) {
         compareTensor(K_UID_INT, attrs, *expected, *drifted, exact(), site, "b").has_value());
 }
 
-}  // namespace
+} // namespace
 
-TEST_P(TestOutputComparisonSite, AllcloseStillGradesIntegerOutputs) {
+TEST_P(TestOutputComparisonSite, AllcloseStillGradesIntegerOutputs)
+{
     checkAllcloseStillGradesIntegerOutputs(GetParam());
 }
 
-TEST_P(TestOutputComparisonSiteDevice, AllcloseStillGradesIntegerOutputs) {
+TEST_P(TestOutputComparisonSiteDevice, AllcloseStillGradesIntegerOutputs)
+{
     checkAllcloseStillGradesIntegerOutputs(GetParam());
 }
 
 // An integer output nobody wrote still holds its sentinel fill (the type's maximum). If
 // neither the engine nor the reference wrote it, both sides hold the same value, and the
 // comparison must fail anyway, at either site.
-namespace {
+namespace
+{
 
-void checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(ValidationSite site) {
+void checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(ValidationSite site)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -733,13 +863,15 @@ void checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(ValidationSite site)
         compareTensor(K_UID_INT, attrs, *expected, *actual, exact(), site, "b").has_value());
 }
 
-}  // namespace
+} // namespace
 
-TEST_P(TestOutputComparisonSite, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch) {
+TEST_P(TestOutputComparisonSite, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch)
+{
     checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(GetParam());
 }
 
-TEST_P(TestOutputComparisonSiteDevice, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch) {
+TEST_P(TestOutputComparisonSiteDevice, UnwrittenIntegerOutputFailsEvenWhenBothSidesMatch)
+{
     checkUnwrittenIntegerOutputFailsEvenWhenBothSidesMatch(GetParam());
 }
 
@@ -747,12 +879,15 @@ TEST_P(TestOutputComparisonSiteDevice, UnwrittenIntegerOutputFailsEvenWhenBothSi
 // happens to fall through. Silently comparing a tensor with a validator nobody chose is
 // the failure mode this whole mechanism exists to prevent, so the unhandled kind is
 // refused outright rather than defaulted.
-TEST(TestOutputComparison, UnhandledValidatorKindIsRefused) {
+TEST(TestOutputComparison, UnhandledValidatorKindIsRefused)
+{
     ComparisonTolerance bogus = ComparisonTolerance::allClose(0.0f, 0.0f);
     bogus.kind = static_cast<ValidatorKind>(99);
 
-    EXPECT_THROW(makeValidator(hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, "y_out",
-                               bogus, ValidationSite::HOST),
+    EXPECT_THROW(makeValidator(hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                               "y_out",
+                               bogus,
+                               ValidationSite::HOST),
                  std::invalid_argument);
 }
 
@@ -763,7 +898,8 @@ TEST(TestOutputComparison, UnhandledValidatorKindIsRefused) {
 // the host — has to read those same values back rather than the stale fill.
 // ---------------------------------------------------------------------------
 
-TEST(TestGpuOutputComparisonDevice, DeviceSiteComparesTheValuesLeftOnTheDevice) {
+TEST(TestGpuOutputComparisonDevice, DeviceSiteComparesTheValuesLeftOnTheDevice)
+{
     SKIP_IF_NO_DEVICES();
 
     const auto buffer = makeGraphBuffer();
@@ -777,8 +913,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteComparesTheValuesLeftOnTheDevice) 
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*expected, 3.5f));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*actual, 9.25f));
 
-    const auto mismatch = compareTensor(K_UID_A, attrs, *expected, *actual, exact(),
-                                        ValidationSite::DEVICE, "Bundle: my-bundle");
+    const auto mismatch = compareTensor(
+        K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "Bundle: my-bundle");
 
     ASSERT_TRUE(mismatch.has_value()) << "the device values differ; the stale host fill does not";
     EXPECT_EQ(mismatch->label, "y_out");
@@ -786,7 +922,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteComparesTheValuesLeftOnTheDevice) 
         << "the report must show the device values, not the stale host fill";
 }
 
-TEST(TestGpuOutputComparisonDevice, DeviceSiteAcceptsMatchingDeviceValues) {
+TEST(TestGpuOutputComparisonDevice, DeviceSiteAcceptsMatchingDeviceValues)
+{
     SKIP_IF_NO_DEVICES();
 
     const auto buffer = makeGraphBuffer();
@@ -800,14 +937,16 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteAcceptsMatchingDeviceValues) {
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*expected, 1.0f));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*actual, 1.0f));
 
-    EXPECT_FALSE(compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE,
-                               "Bundle: b")
-                     .has_value());
+    EXPECT_FALSE(
+        compareTensor(
+            K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "Bundle: b")
+            .has_value());
 }
 
 // The device site grades a floating-point allclose tensor by the host rule: two infinities
 // of the same sign match. Both kinds are checked, because an engine TOML can select either.
-TEST(TestGpuOutputComparisonDevice, DeviceSiteMatchesSameSignedInfinities) {
+TEST(TestGpuOutputComparisonDevice, DeviceSiteMatchesSameSignedInfinities)
+{
     SKIP_IF_NO_DEVICES();
 
     const auto buffer = makeGraphBuffer();
@@ -815,13 +954,16 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteMatchesSameSignedInfinities) {
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    for (const auto& tolerance : {exact(), exactMatchingInfinities()}) {
-        for (const float inf : {-K_INF, K_INF}) {
+    for(const auto& tolerance : {exact(), exactMatchingInfinities()})
+    {
+        for(const float inf : {-K_INF, K_INF})
+        {
             const auto expected = floatTensor3(attrs, inf, 1.0f, inf);
             const auto actual = floatTensor3(attrs, inf, 1.0f, inf);
-            EXPECT_FALSE(compareTensor(K_UID_B, attrs, *expected, *actual, tolerance,
-                                       ValidationSite::DEVICE, "b")
-                             .has_value())
+            EXPECT_FALSE(
+                compareTensor(
+                    K_UID_B, attrs, *expected, *actual, tolerance, ValidationSite::DEVICE, "b")
+                    .has_value())
                 << "both sides hold " << inf << " and both are right";
         }
     }
@@ -832,13 +974,15 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteMatchesSameSignedInfinities) {
     const auto& halfAttrs = *halfWrapper.getTensorMap().at(K_UID_STATS);
     const auto expected = floatTensor(halfAttrs, -K_INF);
     const auto actual = floatTensor(halfAttrs, -K_INF);
-    EXPECT_FALSE(compareTensor(K_UID_STATS, halfAttrs, *expected, *actual, exact(),
-                               ValidationSite::DEVICE, "b")
-                     .has_value())
+    EXPECT_FALSE(
+        compareTensor(
+            K_UID_STATS, halfAttrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b")
+            .has_value())
         << "a HALF output follows the same rule";
 }
 
-TEST(TestGpuOutputComparisonDevice, DeviceSiteStillRejectsWhatTheHostRejects) {
+TEST(TestGpuOutputComparisonDevice, DeviceSiteStillRejectsWhatTheHostRejects)
+{
     SKIP_IF_NO_DEVICES();
 
     const auto buffer = makeGraphBuffer();
@@ -846,7 +990,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteStillRejectsWhatTheHostRejects) {
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    struct Case {
+    struct Case
+    {
         const char* name;
         float expected0;
         float actual0;
@@ -859,21 +1004,28 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteStillRejectsWhatTheHostRejects) {
         {"infinite versus finite", 1.0f, K_INF, 1.0f},
         {"a drifted finite element beside matched infinities", -K_INF, -K_INF, 1.1f},
     };
-    for (const auto& c : cases) {
-        for (const auto& tolerance : {exact(), exactMatchingInfinities()}) {
+    for(const auto& c : cases)
+    {
+        for(const auto& tolerance : {exact(), exactMatchingInfinities()})
+        {
             const auto expected = floatTensor3(attrs, c.expected0, 1.0f, 2.0f);
             const auto actual = floatTensor3(attrs, c.actual0, c.actual1, 2.0f);
-            EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual, tolerance,
-                                      ValidationSite::DEVICE, "b")
-                            .has_value())
+            EXPECT_TRUE(
+                compareTensor(
+                    K_UID_B, attrs, *expected, *actual, tolerance, ValidationSite::DEVICE, "b")
+                    .has_value())
                 << c.name;
         }
     }
 
     const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 2.0f);
     const auto actual = floatTensor3(attrs, -K_INF, 1.1f, 2.0f);
-    EXPECT_FALSE(compareTensor(K_UID_B, attrs, *expected, *actual,
-                               ComparisonTolerance::allClose(0.2f, 0.0f), ValidationSite::DEVICE,
+    EXPECT_FALSE(compareTensor(K_UID_B,
+                               attrs,
+                               *expected,
+                               *actual,
+                               ComparisonTolerance::allClose(0.2f, 0.0f),
+                               ValidationSite::DEVICE,
                                "b")
                      .has_value())
         << "atol still decides the finite elements";
@@ -881,7 +1033,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteStillRejectsWhatTheHostRejects) {
 
 // The host grading at the device site reads the values the engine and the reference left
 // on the device, not the stale host fill.
-TEST(TestGpuOutputComparisonDevice, DeviceSiteInfinityMatchReadsTheDeviceValues) {
+TEST(TestGpuOutputComparisonDevice, DeviceSiteInfinityMatchReadsTheDeviceValues)
+{
     SKIP_IF_NO_DEVICES();
 
     const auto buffer = makeGraphBuffer();
@@ -893,8 +1046,13 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteInfinityMatchReadsTheDeviceValues)
     const auto differingOnDeviceToo = floatTensor(attrs, -K_INF);
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*differingOnDevice, 1.0f));
     ASSERT_NO_FATAL_FAILURE(overwriteOnDevice(*differingOnDeviceToo, 9.25f));
-    EXPECT_TRUE(compareTensor(K_UID_A, attrs, *differingOnDevice, *differingOnDeviceToo, exact(),
-                              ValidationSite::DEVICE, "b")
+    EXPECT_TRUE(compareTensor(K_UID_A,
+                              attrs,
+                              *differingOnDevice,
+                              *differingOnDeviceToo,
+                              exact(),
+                              ValidationSite::DEVICE,
+                              "b")
                     .has_value())
         << "the device values differ; only the stale host fill holds matching infinities";
 
@@ -915,7 +1073,8 @@ TEST(TestGpuOutputComparisonDevice, DeviceSiteInfinityMatchReadsTheDeviceValues)
 // The kind relaxes exactly that element and nothing else.
 // ---------------------------------------------------------------------------
 
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesAcceptsSameSignedInfinities) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesAcceptsSameSignedInfinities)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -924,8 +1083,13 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesAcceptsSameSignedInfinities
     const auto expected = floatTensor3(attrs, -K_INF, 1.0f, -K_INF);
     const auto actual = floatTensor3(attrs, -K_INF, 1.0f, -K_INF);
 
-    EXPECT_FALSE(compareTensor(K_UID_B, attrs, *expected, *actual, exactMatchingInfinities(),
-                               ValidationSite::HOST, "b")
+    EXPECT_FALSE(compareTensor(K_UID_B,
+                               attrs,
+                               *expected,
+                               *actual,
+                               exactMatchingInfinities(),
+                               ValidationSite::HOST,
+                               "b")
                      .has_value())
         << "both sides are -inf and both are right";
 
@@ -935,7 +1099,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesAcceptsSameSignedInfinities
         << "on the host, plain allclose of a floating-point tensor matches them too";
 }
 
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsOppositeSignedInfinities) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsOppositeSignedInfinities)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -944,13 +1109,19 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsOppositeSignedI
     const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 1.0f);
     const auto actual = floatTensor3(attrs, K_INF, 1.0f, 1.0f);
 
-    EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual, exactMatchingInfinities(),
-                              ValidationSite::HOST, "b")
+    EXPECT_TRUE(compareTensor(K_UID_B,
+                              attrs,
+                              *expected,
+                              *actual,
+                              exactMatchingInfinities(),
+                              ValidationSite::HOST,
+                              "b")
                     .has_value())
         << "the sign is part of the match; +inf where -inf belongs is a real disagreement";
 }
 
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsNaN) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsNaN)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -959,13 +1130,19 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsNaN) {
     const auto expected = floatTensor3(attrs, K_NAN, 1.0f, 1.0f);
     const auto actual = floatTensor3(attrs, K_NAN, 1.0f, 1.0f);
 
-    EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual, exactMatchingInfinities(),
-                              ValidationSite::HOST, "b")
+    EXPECT_TRUE(compareTensor(K_UID_B,
+                              attrs,
+                              *expected,
+                              *actual,
+                              exactMatchingInfinities(),
+                              ValidationSite::HOST,
+                              "b")
                     .has_value())
         << "a NaN is not an infinity: matching NaNs stay a failure on both sides";
 }
 
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsFiniteVersusInfinite) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsFiniteVersusInfinite)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -974,13 +1151,19 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillRejectsFiniteVersusInf
     const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 1.0f);
     const auto actual = floatTensor3(attrs, -1e30f, 1.0f, 1.0f);
 
-    EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual, exactMatchingInfinities(),
-                              ValidationSite::HOST, "b")
+    EXPECT_TRUE(compareTensor(K_UID_B,
+                              attrs,
+                              *expected,
+                              *actual,
+                              exactMatchingInfinities(),
+                              ValidationSite::HOST,
+                              "b")
                     .has_value())
         << "a very large finite value is not an infinity, however large";
 }
 
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillGradesFiniteElementsByAtolRtol) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillGradesFiniteElementsByAtolRtol)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -989,20 +1172,30 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesStillGradesFiniteElementsBy
     const auto expected = floatTensor3(attrs, -K_INF, 1.0f, 2.0f);
     const auto actual = floatTensor3(attrs, -K_INF, 1.1f, 2.0f);
 
-    EXPECT_TRUE(compareTensor(K_UID_B, attrs, *expected, *actual, exactMatchingInfinities(),
-                              ValidationSite::HOST, "b")
+    EXPECT_TRUE(compareTensor(K_UID_B,
+                              attrs,
+                              *expected,
+                              *actual,
+                              exactMatchingInfinities(),
+                              ValidationSite::HOST,
+                              "b")
                     .has_value())
         << "the matched infinity must not carry the drifted element through with it";
 
-    EXPECT_FALSE(compareTensor(K_UID_B, attrs, *expected, *actual,
+    EXPECT_FALSE(compareTensor(K_UID_B,
+                               attrs,
+                               *expected,
+                               *actual,
                                ComparisonTolerance::allCloseMatchingInfinities(0.2f, 0.0f),
-                               ValidationSite::HOST, "b")
+                               ValidationSite::HOST,
+                               "b")
                      .has_value())
         << "atol still decides the finite elements";
 }
 
 // Both tensors hold -inf, so the kind alone decides which of them passes.
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesIsChosenPerTensor) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesIsChosenPerTensor)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1018,13 +1211,16 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesIsChosenPerTensor) {
 
     std::vector<std::string> labelsSeen;
     const auto mismatches = compareOutputs(
-        wrapper, {K_UID_A, K_UID_INT}, actual,
+        wrapper,
+        {K_UID_A, K_UID_INT},
+        actual,
         [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& { return *expected.at(uid); },
         [&](const std::string& label, auto) {
             labelsSeen.push_back(label);
             return label == "counts" ? exactMatchingInfinities() : exact();
         },
-        ValidationSite::HOST, "Bundle: b");
+        ValidationSite::HOST,
+        "Bundle: b");
 
     EXPECT_EQ(labelsSeen, (std::vector<std::string>{"y_out", "counts"}))
         << "the lookup must be given the label a TOML glob would match on";
@@ -1037,7 +1233,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesIsChosenPerTensor) {
 
 // Integers have no infinity, so this kind is undefined for them — the same shape of
 // over-matched glob RMS already has.
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesOnAnUnsupportedDataTypeIsReportedNotThrown) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesOnAnUnsupportedDataTypeIsReportedNotThrown)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1047,8 +1244,12 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesOnAnUnsupportedDataTypeIsRe
     const auto actual = intTensor(attrs, 7);
 
     std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
-    ASSERT_NO_THROW(mismatch = compareTensor(K_UID_INT, attrs, *expected, *actual,
-                                             exactMatchingInfinities(), ValidationSite::HOST,
+    ASSERT_NO_THROW(mismatch = compareTensor(K_UID_INT,
+                                             attrs,
+                                             *expected,
+                                             *actual,
+                                             exactMatchingInfinities(),
+                                             ValidationSite::HOST,
                                              "Bundle: b"));
 
     // Equal tensors, so this is not a numerical verdict: it reports that the override
@@ -1067,7 +1268,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesOnAnUnsupportedDataTypeIsRe
 
 // makeValidator() has no device validator for this kind. The C++ graph harness builds its
 // validators through it, so a device request is refused with a report.
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesValidatorIsRefusedOnTheDevice) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesValidatorIsRefusedOnTheDevice)
+{
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
     EXPECT_NE(
@@ -1075,8 +1277,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesValidatorIsRefusedOnTheDevi
             .validator,
         nullptr);
 
-    const auto selection =
-        makeValidator(DataType::FLOAT, "y_out", exactMatchingInfinities(), ValidationSite::DEVICE);
+    const auto selection = makeValidator(
+        DataType::FLOAT, "y_out", exactMatchingInfinities(), ValidationSite::DEVICE);
     EXPECT_EQ(selection.validator, nullptr);
     EXPECT_NE(selection.error.find("allclose_matching_infinities"), std::string::npos)
         << "the operator has to be told which validator could not be honoured";
@@ -1088,7 +1290,8 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesValidatorIsRefusedOnTheDevi
 
 // Unlike RMS, this kind does not replace what decided the verdict: atol and rtol are
 // exactly what graded every finite element, so the report keeps printing them.
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol) {
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1097,9 +1300,14 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol
     const auto expected = floatTensor3(attrs, 1.0f, 2.0f, 3.0f);
     const auto actual = floatTensor3(attrs, 1.0f, 2.5f, 3.0f);
 
-    const auto mismatch = compareTensor(
-        K_UID_B, attrs, *expected, *actual,
-        ComparisonTolerance::allCloseMatchingInfinities(1e-3f, 1e-3f), ValidationSite::HOST, "b");
+    const auto mismatch
+        = compareTensor(K_UID_B,
+                        attrs,
+                        *expected,
+                        *actual,
+                        ComparisonTolerance::allCloseMatchingInfinities(1e-3f, 1e-3f),
+                        ValidationSite::HOST,
+                        "b");
 
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_NE(mismatch->report.find("atol="), std::string::npos);
@@ -1110,15 +1318,17 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol
 // Ragged Stats compare within one storage layout: [H,T] (L7a) and [T,H] (L7b) each match the
 // same logical data and report a single differing in-block element. A pair whose layouts
 // differ (origins, lengths or strides) is reported as a ragged layout mismatch.
-TEST(TestOutputComparison, RaggedStatsCompareWithinEachStorageLayout) {
+TEST(TestOutputComparison, RaggedStatsCompareWithinEachStorageLayout)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
     using namespace hipdnn_integration_tests::bundle;
 
-    for (const auto& layout : {fixtures::raggedSdpaHeadTokenStatsCase().stats,
-                               fixtures::raggedSdpaTokenHeadStatsCase().stats}) {
+    for(const auto& layout : {fixtures::raggedSdpaHeadTokenStatsCase().stats,
+                              fixtures::raggedSdpaTokenHeadStatsCase().stats})
+    {
         const auto expected = raggedLogicalTensor(layout);
         const auto same = raggedLogicalTensor(layout);
         const auto different = raggedLogicalTensor(layout, /*perturb=*/true);
@@ -1133,15 +1343,16 @@ TEST(TestOutputComparison, RaggedStatsCompareWithinEachStorageLayout) {
 
     const auto headToken = raggedLogicalTensor(fixtures::raggedSdpaHeadTokenStatsCase().stats);
     const auto tokenHead = raggedLogicalTensor(fixtures::raggedSdpaTokenHeadStatsCase().stats);
-    const auto mismatch =
-        compareTensor(K_UID_A, attrs, *headToken, *tokenHead, exact(), ValidationSite::HOST, "b");
+    const auto mismatch
+        = compareTensor(K_UID_A, attrs, *headToken, *tokenHead, exact(), ValidationSite::HOST, "b");
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_NE(mismatch->report.find("ragged layout mismatch"), std::string::npos);
 }
 
 // A head-major output (L6, head pitch S_max*D) compares against itself and reports a
 // differing in-block element.
-TEST(TestOutputComparison, RaggedHeadMajorOutputCompares) {
+TEST(TestOutputComparison, RaggedHeadMajorOutputCompares)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1163,7 +1374,8 @@ TEST(TestOutputComparison, RaggedHeadMajorOutputCompares) {
 
 // The device allclose validator understands ragged layouts, so a device-site ragged
 // comparison is graded there rather than refused.
-TEST(TestGpuOutputComparisonDevice, RaggedAllCloseOutputComparesOnDevice) {
+TEST(TestGpuOutputComparisonDevice, RaggedAllCloseOutputComparesOnDevice)
+{
     SKIP_IF_NO_DEVICES();
 
     const auto buffer = makeGraphBuffer();
@@ -1179,8 +1391,8 @@ TEST(TestGpuOutputComparisonDevice, RaggedAllCloseOutputComparesOnDevice) {
             .has_value());
 
     overwriteOnDevice(*actual, 4.0f);
-    const auto mismatch =
-        compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b");
+    const auto mismatch
+        = compareTensor(K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "b");
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_EQ(mismatch->uid, K_UID_A);
     EXPECT_EQ(mismatch->report.find("NOT COMPARABLE"), std::string::npos);
@@ -1189,7 +1401,8 @@ TEST(TestGpuOutputComparisonDevice, RaggedAllCloseOutputComparesOnDevice) {
 // The device RMS validator indexes every padded position, which for a ragged tensor reads
 // other batches' rows, so a device-site ragged RMS comparison is refused with a pointer to
 // the host.
-TEST(TestOutputComparison, RaggedRmsOutputOnDeviceIsReportedNotThrown) {
+TEST(TestOutputComparison, RaggedRmsOutputOnDeviceIsReportedNotThrown)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1204,8 +1417,8 @@ TEST(TestOutputComparison, RaggedRmsOutputOnDeviceIsReportedNotThrown) {
         << "on the host a ragged pair compares normally";
 
     std::optional<hipdnn_integration_tests::bundle::TensorMismatch> mismatch;
-    ASSERT_NO_THROW(mismatch = compareTensor(K_UID_A, attrs, *expected, *actual, rms,
-                                             ValidationSite::DEVICE, "b"));
+    ASSERT_NO_THROW(mismatch = compareTensor(
+                        K_UID_A, attrs, *expected, *actual, rms, ValidationSite::DEVICE, "b"));
 
     ASSERT_TRUE(mismatch.has_value());
     EXPECT_EQ(mismatch->uid, K_UID_A);
@@ -1215,7 +1428,8 @@ TEST(TestOutputComparison, RaggedRmsOutputOnDeviceIsReportedNotThrown) {
 
 // A dense row statistic whose rows past each batch's live length are NaN in both
 // references compares only its live rows when the bundle declares them.
-TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLength) {
+TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLength)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1231,7 +1445,8 @@ TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLength) {
 
 // makeLiveRowView()'s dtype switch (LiveRows.hpp) is otherwise exercised only at
 // FLOAT; SDPA, the feature that introduced it, commonly produces HALF output.
-TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLengthHalf) {
+TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLengthHalf)
+{
     using hipdnn_data_sdk::types::half;
 
     const auto buffer = makeGraphBufferWithStatsType("half");
@@ -1247,7 +1462,8 @@ TEST(TestOutputComparison, LiveRowsSkipPositionsPastEachBatchLengthHalf) {
         << "without live rows the NaN positions fail the dense comparison";
 }
 
-TEST(TestOutputComparison, LiveRowMismatchStillFails) {
+TEST(TestOutputComparison, LiveRowMismatchStillFails)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1264,7 +1480,8 @@ TEST(TestOutputComparison, LiveRowMismatchStillFails) {
 }
 
 // A value past the live length may differ: it is not compared.
-TEST(TestOutputComparison, LiveRowPositionPastTheLengthIsNotCompared) {
+TEST(TestOutputComparison, LiveRowPositionPastTheLengthIsNotCompared)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1280,7 +1497,8 @@ TEST(TestOutputComparison, LiveRowPositionPastTheLengthIsNotCompared) {
 
 // With every length 0 no element is compared, and the comparison fails rather than
 // passing with nothing checked.
-TEST(TestOutputComparison, LiveRowAllZeroLengthsFailsBecauseNoElementIsCompared) {
+TEST(TestOutputComparison, LiveRowAllZeroLengthsFailsBecauseNoElementIsCompared)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1292,7 +1510,8 @@ TEST(TestOutputComparison, LiveRowAllZeroLengthsFailsBecauseNoElementIsCompared)
     EXPECT_EQ(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).size(), 1u);
 }
 
-TEST(TestOutputComparison, LiveRowTokenMajorStridesCompare) {
+TEST(TestOutputComparison, LiveRowTokenMajorStridesCompare)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1308,7 +1527,8 @@ TEST(TestOutputComparison, LiveRowTokenMajorStridesCompare) {
     EXPECT_EQ(compareStats(wrapper, expected, different, statsLiveRows(lengths)).size(), 1u);
 }
 
-TEST(TestOutputComparison, LiveRowOutputOnDeviceIsReportedNotThrown) {
+TEST(TestOutputComparison, LiveRowOutputOnDeviceIsReportedNotThrown)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1318,8 +1538,8 @@ TEST(TestOutputComparison, LiveRowOutputOnDeviceIsReportedNotThrown) {
     const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
 
     std::vector<hipdnn_integration_tests::bundle::TensorMismatch> mismatches;
-    ASSERT_NO_THROW(mismatches = compareStats(wrapper, expected, actual, statsLiveRows(lengths),
-                                              ValidationSite::DEVICE));
+    ASSERT_NO_THROW(mismatches = compareStats(
+                        wrapper, expected, actual, statsLiveRows(lengths), ValidationSite::DEVICE));
 
     ASSERT_EQ(mismatches.size(), 1u);
     EXPECT_EQ(mismatches[0].uid, K_UID_STATS);
@@ -1327,7 +1547,8 @@ TEST(TestOutputComparison, LiveRowOutputOnDeviceIsReportedNotThrown) {
     EXPECT_NE(mismatches[0].report.find("--validator cpu"), std::string::npos);
 }
 
-TEST(TestOutputComparison, LiveRowEntryThatDoesNotFitTheOutputThrows) {
+TEST(TestOutputComparison, LiveRowEntryThatDoesNotFitTheOutputThrows)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1344,20 +1565,23 @@ TEST(TestOutputComparison, LiveRowEntryThatDoesNotFitTheOutputThrows) {
 
 // Values that are not NaN past the lengths: only the lengths keep them out of the
 // comparison. Full lengths compare them, and no map compares them too.
-TEST(TestOutputComparison, LiveRowValuesPastTheLengthThatAreNotNaNAreNotCompared) {
+TEST(TestOutputComparison, LiveRowValuesPastTheLengthThatAreNotNaNAreNotCompared)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {1, 0};
 
-    struct PastValues {
+    struct PastValues
+    {
         const char* name;
         float expected;
         float actual;
     };
-    for (const auto& past : {PastValues{"inf_against_finite", -K_INF, 7.0f},
-                             PastValues{"inf_against_opposite_inf", -K_INF, K_INF},
-                             PastValues{"finite_against_finite", 5.0f, 6.0f}}) {
+    for(const auto& past : {PastValues{"inf_against_finite", -K_INF, 7.0f},
+                            PastValues{"inf_against_opposite_inf", -K_INF, K_INF},
+                            PastValues{"finite_against_finite", 5.0f, 6.0f}})
+    {
         SCOPED_TRACE(past.name);
         const auto expected = liveRowStatsPast(lengths, past.expected);
         const auto actual = liveRowStatsPast(lengths, past.actual);
@@ -1369,7 +1593,8 @@ TEST(TestOutputComparison, LiveRowValuesPastTheLengthThatAreNotNaNAreNotCompared
 }
 
 // The two sides may have different strides: the views report the same layout.
-TEST(TestOutputComparison, LiveRowSidesWithDifferentStridesCompare) {
+TEST(TestOutputComparison, LiveRowSidesWithDifferentStridesCompare)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1386,7 +1611,8 @@ TEST(TestOutputComparison, LiveRowSidesWithDifferentStridesCompare) {
 
 // A run that compares the other outputs on the device can still compare a live-row
 // output on the host.
-TEST(TestOutputComparison, LiveRowSiteOverridesTheDeviceSite) {
+TEST(TestOutputComparison, LiveRowSiteOverridesTheDeviceSite)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1397,22 +1623,35 @@ TEST(TestOutputComparison, LiveRowSiteOverridesTheDeviceSite) {
     const auto different = liveRowStats(K_STATS_STRIDES, lengths);
     hipdnn_data_sdk::utilities::TensorView<float>(*different).getHostValue({0, 1, 0, 0}) = 99.0f;
 
-    EXPECT_TRUE(compareStats(wrapper, expected, same, statsLiveRows(lengths),
-                             ValidationSite::DEVICE, ValidationSite::HOST)
+    EXPECT_TRUE(compareStats(wrapper,
+                             expected,
+                             same,
+                             statsLiveRows(lengths),
+                             ValidationSite::DEVICE,
+                             ValidationSite::HOST)
                     .empty());
-    EXPECT_EQ(compareStats(wrapper, expected, different, statsLiveRows(lengths),
-                           ValidationSite::DEVICE, ValidationSite::HOST)
+    EXPECT_EQ(compareStats(wrapper,
+                           expected,
+                           different,
+                           statsLiveRows(lengths),
+                           ValidationSite::DEVICE,
+                           ValidationSite::HOST)
                   .size(),
               1u);
-    const auto refused = compareStats(wrapper, expected, same, statsLiveRows(lengths),
-                                      ValidationSite::HOST, ValidationSite::DEVICE);
+    const auto refused = compareStats(wrapper,
+                                      expected,
+                                      same,
+                                      statsLiveRows(lengths),
+                                      ValidationSite::HOST,
+                                      ValidationSite::DEVICE);
     ASSERT_EQ(refused.size(), 1u);
     EXPECT_NE(refused[0].report.find("NOT COMPARABLE ON DEVICE"), std::string::npos);
 }
 
 // An output whose values are on the device is read back to the host before the live-row
 // view reads it. The host copy holds zeros, so a stale read fails the live rows.
-TEST(TestGpuOutputComparisonDevice, LiveRowDeviceResidentOutputComparesOnTheHost) {
+TEST(TestGpuOutputComparisonDevice, LiveRowDeviceResidentOutputComparesOnTheHost)
+{
     SKIP_IF_NO_DEVICES();
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
@@ -1421,24 +1660,32 @@ TEST(TestGpuOutputComparisonDevice, LiveRowDeviceResidentOutputComparesOnTheHost
 
     const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
     const auto source = liveRowStats(K_STATS_STRIDES, lengths);
-    const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> actual =
-        std::make_shared<hipdnn_data_sdk::utilities::Tensor<float>>(
+    const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> actual
+        = std::make_shared<hipdnn_data_sdk::utilities::Tensor<float>>(
             std::vector<int64_t>{2, 3, 4, 1}, K_STATS_STRIDES);
     actual->fillTensorWithValue(0.0f);
-    ASSERT_EQ(hipMemcpy(actual->rawDeviceData(), source->rawHostData(),
-                        source->elementSpace() * sizeof(float), hipMemcpyHostToDevice),
+    ASSERT_EQ(hipMemcpy(actual->rawDeviceData(),
+                        source->rawHostData(),
+                        source->elementSpace() * sizeof(float),
+                        hipMemcpyHostToDevice),
               hipSuccess);
     actual->markDeviceModified();
 
-    EXPECT_TRUE(compareStats(wrapper, expected, actual, statsLiveRows(lengths),
-                             ValidationSite::DEVICE, ValidationSite::HOST)
+    EXPECT_TRUE(compareStats(wrapper,
+                             expected,
+                             actual,
+                             statsLiveRows(lengths),
+                             ValidationSite::DEVICE,
+                             ValidationSite::HOST)
                     .empty());
 }
 
-TEST(TestOutputComparison, LiveRowViewRejectsATypeThatIsNotFloatingPoint) {
+TEST(TestOutputComparison, LiveRowViewRejectsATypeThatIsNotFloatingPoint)
+{
     hipdnn_data_sdk::utilities::Tensor<int32_t> tensor(std::vector<int64_t>{2, 3, 4, 1});
     EXPECT_THROW(hipdnn_integration_tests::bundle::detail::makeLiveRowView(
-                     tensor, hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
+                     tensor,
+                     hipdnn_flatbuffers_sdk::data_objects::DataType::INT32,
                      hipdnn_integration_tests::bundle::LiveRows{2, {1, 0}}),
                  std::invalid_argument);
 }
@@ -1447,19 +1694,23 @@ TEST(TestOutputComparison, LiveRowViewRejectsATypeThatIsNotFloatingPoint) {
 // resolveLiveRows: reads the lengths of a run, or takes them from a ragged tensor.
 // ---------------------------------------------------------------------------
 
-namespace {
+namespace
+{
 
-std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> int32Lengths(
-    const std::vector<int32_t>& values) {
+std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>
+    int32Lengths(const std::vector<int32_t>& values)
+{
     auto tensor = std::make_shared<hipdnn_data_sdk::utilities::Tensor<int32_t>>(
         std::vector<int64_t>{static_cast<int64_t>(values.size()), 1, 1, 1});
-    for (size_t i = 0; i < values.size(); ++i) {
+    for(size_t i = 0; i < values.size(); ++i)
+    {
         tensor->setHostValue(values[i], static_cast<int64_t>(i), 0, 0, 0);
     }
     return tensor;
 }
 
-hipdnn_integration_tests::OutputLiveRows statsByLengths(int64_t lengthsUid) {
+hipdnn_integration_tests::OutputLiveRows statsByLengths(int64_t lengthsUid)
+{
     hipdnn_integration_tests::OutputLiveRows entry;
     entry.uid = K_UID_STATS;
     entry.axis = 2;
@@ -1467,24 +1718,27 @@ hipdnn_integration_tests::OutputLiveRows statsByLengths(int64_t lengthsUid) {
     return entry;
 }
 
-}  // namespace
+} // namespace
 
-TEST(TestOutputComparison, LiveRowResolveReadsTheLengthsTensor) {
+TEST(TestOutputComparison, LiveRowResolveReadsTheLengthsTensor)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     auto lengths = int32Lengths({4, 0});
 
     const auto map = hipdnn_integration_tests::bundle::resolveLiveRows(
-        {statsByLengths(20)}, wrapper,
-        [&](int64_t uid) { return uid == 20 ? lengths.get() : nullptr; });
+        {statsByLengths(20)}, wrapper, [&](int64_t uid) {
+            return uid == 20 ? lengths.get() : nullptr;
+        });
 
     ASSERT_EQ(map.count(K_UID_STATS), 1u);
     EXPECT_EQ(map.at(K_UID_STATS).axis, 2);
     EXPECT_EQ(map.at(K_UID_STATS).lengths, (std::vector<int64_t>{4, 0}));
 }
 
-TEST(TestOutputComparison, LiveRowResolveReadsAnInt64LengthsTensor) {
+TEST(TestOutputComparison, LiveRowResolveReadsAnInt64LengthsTensor)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1500,7 +1754,8 @@ TEST(TestOutputComparison, LiveRowResolveReadsAnInt64LengthsTensor) {
 }
 
 // The axis is checked as a 64-bit value: 2^32 + 2 does not pass as axis 2.
-TEST(TestOutputComparison, LiveRowResolveRejectsAnAxisPastTheRank) {
+TEST(TestOutputComparison, LiveRowResolveRejectsAnAxisPastTheRank)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1508,18 +1763,22 @@ TEST(TestOutputComparison, LiveRowResolveRejectsAnAxisPastTheRank) {
     auto entry = statsByLengths(20);
     entry.axis = (int64_t{1} << 32) + 2;
 
-    try {
-        hipdnn_integration_tests::bundle::resolveLiveRows({entry}, wrapper,
-                                                          [&](int64_t) { return lengths.get(); });
+    try
+    {
+        hipdnn_integration_tests::bundle::resolveLiveRows(
+            {entry}, wrapper, [&](int64_t) { return lengths.get(); });
         ADD_FAILURE() << "an axis past the rank resolved";
-    } catch (const std::runtime_error& e) {
+    }
+    catch(const std::runtime_error& e)
+    {
         EXPECT_NE(std::string(e.what()).find("axis 4294967298 is not in the range 1 to 3"),
                   std::string::npos)
             << e.what();
     }
 }
 
-TEST(TestOutputComparison, LiveRowResolveTakesTheLayoutOfALikeTensor) {
+TEST(TestOutputComparison, LiveRowResolveTakesTheLayoutOfALikeTensor)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1536,24 +1795,30 @@ TEST(TestOutputComparison, LiveRowResolveTakesTheLayoutOfALikeTensor) {
     EXPECT_EQ(map.at(K_UID_STATS).lengths, (std::vector<int64_t>{2, 3}));
 }
 
-TEST(TestOutputComparison, LiveRowResolveRejectsALengthOutsideTheExtent) {
+TEST(TestOutputComparison, LiveRowResolveRejectsALengthOutsideTheExtent)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
-    for (const auto& values : {std::vector<int32_t>{5, 0}, std::vector<int32_t>{0, -1}}) {
+    for(const auto& values : {std::vector<int32_t>{5, 0}, std::vector<int32_t>{0, -1}})
+    {
         auto lengths = int32Lengths(values);
-        try {
+        try
+        {
             hipdnn_integration_tests::bundle::resolveLiveRows(
                 {statsByLengths(20)}, wrapper, [&](int64_t) { return lengths.get(); });
             ADD_FAILURE() << "a length outside 0 to 4 resolved";
-        } catch (const std::runtime_error& e) {
+        }
+        catch(const std::runtime_error& e)
+        {
             EXPECT_NE(std::string(e.what()).find("not in the range 0 to 4"), std::string::npos)
                 << e.what();
         }
     }
 }
 
-TEST(TestOutputComparison, LiveRowResolveRejectsATensorWithNoData) {
+TEST(TestOutputComparison, LiveRowResolveRejectsATensorWithNoData)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1577,14 +1842,18 @@ TEST(TestOutputComparison, LiveRowResolveRejectsATensorWithNoData) {
 // Ragged outputs at the host-only site, and same-signed infinities on the host.
 // ---------------------------------------------------------------------------
 
-namespace {
+namespace
+{
 
 // makeGraphBuffer() with y_out marked ragged, so compareOutputs() routes it as a ragged
 // output.
-flatbuffers::DetachedBuffer makeGraphBufferWithRaggedOutput() {
+flatbuffers::DetachedBuffer makeGraphBufferWithRaggedOutput()
+{
     auto json = nlohmann::json::parse(K_GRAPH);
-    for (auto& tensor : json.at("tensors")) {
-        if (tensor.at("uid").get<int64_t>() == K_UID_A) {
+    for(auto& tensor : json.at("tensors"))
+    {
+        if(tensor.at("uid").get<int64_t>() == K_UID_A)
+        {
             tensor["ragged_offset_tensor_uid"] = K_UID_INT;
         }
     }
@@ -1593,38 +1862,51 @@ flatbuffers::DetachedBuffer makeGraphBufferWithRaggedOutput() {
     return buffer;
 }
 
-std::vector<hipdnn_integration_tests::bundle::TensorMismatch> compareRagged(
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
-    const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& expected,
-    const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& actual, ValidationSite site,
-    std::optional<ValidationSite> hostOnlySite, const ComparisonTolerance& tolerance = exact()) {
+std::vector<hipdnn_integration_tests::bundle::TensorMismatch>
+    compareRagged(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                  const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& expected,
+                  const std::shared_ptr<hipdnn_data_sdk::utilities::ITensor>& actual,
+                  ValidationSite site,
+                  std::optional<ValidationSite> hostOnlySite,
+                  const ComparisonTolerance& tolerance = exact())
+{
     OutputTensors actualOutputs;
     actualOutputs[K_UID_A] = actual;
     return compareOutputs(
-        wrapper, {K_UID_A}, actualOutputs,
+        wrapper,
+        {K_UID_A},
+        actualOutputs,
         [&](int64_t) -> hipdnn_data_sdk::utilities::ITensor& { return *expected; },
-        [&](const std::string&, auto) { return tolerance; }, site, "Bundle: b", {}, hostOnlySite);
+        [&](const std::string&, auto) { return tolerance; },
+        site,
+        "Bundle: b",
+        {},
+        hostOnlySite);
 }
 
-struct InfinityPair {
+struct InfinityPair
+{
     const char* name;
     float expected;
     float actual;
     bool matches;
 };
 
-const std::vector<InfinityPair> K_INFINITY_PAIRS = {
-    {"+inf/+inf", K_INF, K_INF, true},   {"-inf/-inf", -K_INF, -K_INF, true},
-    {"+inf/-inf", K_INF, -K_INF, false}, {"-inf/+inf", -K_INF, K_INF, false},
-    {"inf/finite", -K_INF, 1.0f, false}, {"finite/inf", 1.0f, K_INF, false}};
+const std::vector<InfinityPair> K_INFINITY_PAIRS = {{"+inf/+inf", K_INF, K_INF, true},
+                                                    {"-inf/-inf", -K_INF, -K_INF, true},
+                                                    {"+inf/-inf", K_INF, -K_INF, false},
+                                                    {"-inf/+inf", -K_INF, K_INF, false},
+                                                    {"inf/finite", -K_INF, 1.0f, false},
+                                                    {"finite/inf", 1.0f, K_INF, false}};
 
-}  // namespace
+} // namespace
 
 // A GPU reference leaves a ragged output on the device. With the host-only site set
 // (what --validator auto and cpu give), the ragged output is compared on the host. The
 // device RMS validator is dense-only, so a ragged RMS output left at the device site is
 // refused.
-TEST(TestOutputComparison, RaggedOutputIsComparedAtTheHostOnlySite) {
+TEST(TestOutputComparison, RaggedOutputIsComparedAtTheHostOnlySite)
+{
     const auto buffer = makeGraphBufferWithRaggedOutput();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
@@ -1641,20 +1923,21 @@ TEST(TestOutputComparison, RaggedOutputIsComparedAtTheHostOnlySite) {
         1u);
 
     const auto rms = ComparisonTolerance::rms(K_RMS_THRESHOLD);
-    const auto refused =
-        compareRagged(wrapper, expected, same, ValidationSite::DEVICE, ValidationSite::DEVICE, rms);
+    const auto refused = compareRagged(
+        wrapper, expected, same, ValidationSite::DEVICE, ValidationSite::DEVICE, rms);
     ASSERT_EQ(refused.size(), 1u);
     EXPECT_NE(refused[0].report.find("Ragged output NOT COMPARABLE ON DEVICE"), std::string::npos);
 
-    const auto noHostOnlySite =
-        compareRagged(wrapper, expected, same, ValidationSite::DEVICE, std::nullopt, rms);
+    const auto noHostOnlySite
+        = compareRagged(wrapper, expected, same, ValidationSite::DEVICE, std::nullopt, rms);
     ASSERT_EQ(noHostOnlySite.size(), 1u)
         << "without a host-only site the ragged output stays at the device site";
 }
 
 // The engine output is on the device only, and its host copy holds stale values. The
 // comparison copies it to the host before the host validator reads it.
-TEST(TestGpuOutputComparisonDevice, RaggedDeviceResidentOutputComparesOnTheHost) {
+TEST(TestGpuOutputComparisonDevice, RaggedDeviceResidentOutputComparesOnTheHost)
+{
     SKIP_IF_NO_DEVICES();
     const auto buffer = makeGraphBufferWithRaggedOutput();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
@@ -1663,7 +1946,9 @@ TEST(TestGpuOutputComparisonDevice, RaggedDeviceResidentOutputComparesOnTheHost)
     const auto expected = raggedFloatTensor(3.5f);
     const auto actual = raggedFloatTensor(0.0f);
     const std::vector<float> values(actual->elementSpace(), 3.5f);
-    ASSERT_EQ(hipMemcpy(actual->rawDeviceData(), values.data(), values.size() * sizeof(float),
+    ASSERT_EQ(hipMemcpy(actual->rawDeviceData(),
+                        values.data(),
+                        values.size() * sizeof(float),
                         hipMemcpyHostToDevice),
               hipSuccess);
     actual->markDeviceModified();
@@ -1675,13 +1960,15 @@ TEST(TestGpuOutputComparisonDevice, RaggedDeviceResidentOutputComparesOnTheHost)
 
 // On the host, plain allclose matches two infinities of the same sign. Other pairs that
 // hold an infinity, and NaN against NaN, still fail.
-TEST(TestOutputComparison, HostAllcloseMatchesOnlySameSignedInfinities) {
+TEST(TestOutputComparison, HostAllcloseMatchesOnlySameSignedInfinities)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
 
-    for (const auto& pair : K_INFINITY_PAIRS) {
+    for(const auto& pair : K_INFINITY_PAIRS)
+    {
         SCOPED_TRACE(pair.name);
         const auto expected = floatTensor3(attrs, pair.expected, 1.0f, 2.0f);
         const auto actual = floatTensor3(attrs, pair.actual, 1.0f, 2.0f);
@@ -1701,20 +1988,22 @@ TEST(TestOutputComparison, HostAllcloseMatchesOnlySameSignedInfinities) {
 
 // The live-row comparison grades its live positions in the same way. An expected NaN at
 // a live position is not compared, so a NaN actual value is the failing case there.
-TEST(TestOutputComparison, LiveRowHostAllcloseMatchesOnlySameSignedInfinities) {
+TEST(TestOutputComparison, LiveRowHostAllcloseMatchesOnlySameSignedInfinities)
+{
     const auto buffer = makeGraphBuffer();
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
                                                                              buffer.size()};
     const std::vector<int64_t> lengths = {2, 1};
 
-    for (const auto& pair : K_INFINITY_PAIRS) {
+    for(const auto& pair : K_INFINITY_PAIRS)
+    {
         SCOPED_TRACE(pair.name);
         const auto expected = liveRowStats(K_STATS_STRIDES, lengths);
         const auto actual = liveRowStats(K_STATS_STRIDES, lengths);
-        hipdnn_data_sdk::utilities::TensorView<float>(*expected).getHostValue({0, 1, 1, 0}) =
-            pair.expected;
-        hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 1, 0}) =
-            pair.actual;
+        hipdnn_data_sdk::utilities::TensorView<float>(*expected).getHostValue({0, 1, 1, 0})
+            = pair.expected;
+        hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 1, 0})
+            = pair.actual;
         EXPECT_EQ(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).empty(),
                   pair.matches);
     }
