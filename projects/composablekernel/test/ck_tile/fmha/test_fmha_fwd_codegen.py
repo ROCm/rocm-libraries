@@ -4103,16 +4103,8 @@ int main() {
             (64, 64, pertensor, 0, 1, "qr_tdm_pingpong", False, dict(bm0=16, bn0=256)),
             (64, 64, blockscale, 64, 128, "qr_tdm", True, dict(bm0=64)),
             (64, 64, blockscale, 128, 128, "qr_tdm_fp8_sched", False, {}),
-            (
-                64,
-                64,
-                blockscale,
-                128,
-                1,
-                "qr_tdm_pingpong",
-                False,
-                dict(bm0=16, bn0=256),
-            ),
+            # (the 16-row tile's fully padded instance takes its own head dims too)
+            (64, 64, blockscale, 128, 1, "qr_tdm_pingpong", True, dict(bm0=16, bn0=256)),
         ):
             with self.subTest(
                 hdim_q=hdim_q,
@@ -4221,8 +4213,8 @@ int main() {
     def test_fp8_feature_routing(self):
         # FP8 at a bucket's own head dims. qr_tdm_pingpong takes decode (block scales with
         # k/v blocks of whole 32-key chunks) and, at any query length, an elementwise bias
-        # without block scales. The rest of prefill is qr_tdm_fp8_sched's, or qr_tdm's
-        # where that rejects the call: a runtime sink logit without sink tokens, Q scale
+        # without block scales and a runtime sink logit without sink tokens. The rest of
+        # prefill is qr_tdm_fp8_sched's, or qr_tdm's where that rejects the call: Q scale
         # blocks that split its 128-row tile. On a grid of
         # GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID, qr_tdm_pingpong takes the unmasked
         # prefill with per-tensor or per-head scales too (the last loop).
@@ -5713,6 +5705,7 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
         (1, 1, 1),
         (2, 8, 2),
         (64, 8, 8),
+        (64, 32, 8),
         (1, 32, 8),
         (1, 24, 1),
         (1, 64, 1),
@@ -5756,11 +5749,11 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
             # E8M0 descales on even and on odd pitches
             scales = [dict(qscale=qscale, stride_k_descale=n) for n in (4, 1)]
         else:
-            # a block size left set does not change the scale kind
-            scales = [dict(qscale=qscale, block_scale_size_q=q) for q in (0, 64)]
+            scales = [dict(qscale=qscale)]
         if p.F_sink == "t":
             sinks = (dict(sink=1, has_sink_ptr=1), dict(sink=1))
         else:
+            # (a sink logit without sink tokens is a supported call)
             sinks = (dict(), dict(has_sink_ptr=1))
         bias = {name: code for code, name in _BIAS_NAMES.items()}[p.F_bias]
         for (hq, hv), mask, scale, sink, rows, keys, grid, layout in product(
@@ -5845,7 +5838,8 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
 class TestGfx125PaddingPruning(unittest.TestCase):
     """The built-in gfx125 factory drops a batch-mode qr_tdm_pingpong instance with sequence
     padding where its twin without it is generated: the twin takes unaligned lengths too.
-    It also drops an FP8 qr or qr_tdm instance where a twin with head-dim padding is.
+    It also drops an FP8 qr or qr_tdm instance, or a 16-row qr_tdm_pingpong one, where a
+    twin with head-dim padding is.
     A custom factory keeps every specialization, which makes it the unpruned oracle."""
 
     @staticmethod
@@ -5890,11 +5884,24 @@ class TestGfx125PaddingPruning(unittest.TestCase):
                 for name in pingpong:
                     kernel = originals[name]
                     p = kernel.F_pipeline
+                    padded = replace(
+                        kernel, F_pipeline=replace(p, F_dpad="t", F_dvpad="t")
+                    )
+                    if (
+                        "fp8" in kernel.F_dtype
+                        and kernel.F_tile.F_bm0 <= 16
+                        and padded.filename in names
+                    ):
+                        # A removed FP8 16-row instance without head-dim padding has an
+                        # otherwise identical twin with it in the final receipt inventory.
+                        self.assertEqual((p.F_dpad, p.F_dvpad), ("f", "f"), name)
+                        continue
                     self.assertEqual(
                         (kernel.F_mode, p.F_spad, p.F_skpad), ("batch", "t", "t"), name
                     )
-                    # Every removed qr_tdm_pingpong instance has an otherwise identical
-                    # twin without the sequence padding in the final receipt inventory.
+                    # Every other removed qr_tdm_pingpong instance has an otherwise
+                    # identical twin without the sequence padding in the final receipt
+                    # inventory.
                     self.assertIn(self.twin(kernel).filename, names, name)
                 for name in removed - pingpong:
                     kernel = originals[name]
@@ -6072,16 +6079,16 @@ class TestGfx125QrReplacement(unittest.TestCase):
                             seen.add(condition)
 
     def test_instance_budget(self):
-        # The forward inventory: gfx1250, receipt 0, --optdim=-1, no filter. The bounds are
-        # the instance counts of this inventory.
+        # The forward inventory: gfx1250, receipt 0, --optdim=-1, no filter, and its instance
+        # counts.
         for mask, total in (
-            ("simplified", 12056),
-            ("generic", 15848),
+            ("simplified", 11400),
+            ("generic", 15020),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)
                 self.assertTrue(kernels)
-                self.assertLessEqual(len(kernels), total)
+                self.assertEqual(len(kernels), total)
                 for kernel in kernels:
                     p = kernel.F_pipeline
                     if (

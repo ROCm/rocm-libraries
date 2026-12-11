@@ -117,8 +117,10 @@ function(add_gtest_fwd test_group)
                         list(REMOVE_DUPLICATES scale_hdims)
                         if(NOT scale_hdims)
                             # Every test of the scale kind would skip. The default instance
-                            # list has to build it; a caller's own filter or receipt may not.
-                            if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
+                            # list has to build it; a caller's own filter, head dims or receipt
+                            # may not.
+                            if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_OPTDIM STREQUAL ""
+                               AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
                                 message(FATAL_ERROR "${name}: no ${type} ${scale} FMHA FWD instances in the default instance list")
                             else()
                                 message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, its ${scale} tests skip")

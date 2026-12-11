@@ -1116,7 +1116,7 @@ def qr_tdm_pingpong_pipelines(
     without and (skips) with group mode's skip_min_seqlen_q (the kernel's early exit; batch
     mode reuses the instances without it), with the head-dim pair's LDS read schedule
     (GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE)."""
-    sp, vbs = qr_tdm_pingpong_lds_read_schedule(hdim_pair, qscale)
+    sp, vbs = qr_tdm_pingpong_lds_read_schedule(hdim_pair)
     pad_variants = [
         pads
         for pads in ALL_PAD_VARIANTS
@@ -1220,8 +1220,8 @@ def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
       walk takes the QK warps on M: check_tile_owner) take the fallback tile only;
     - head-dim padding (where the tile's head dim is the call's) also takes the general
       decode tile (the 16-row one without a key-count guard);
-    - sink tokens and FP8's descales but per-tensor (none, per-head, block scale) also take
-      every decode tile;
+    - sink tokens (at 16 bits) and FP8's descales but per-tensor (none, per-head, block
+      scale) also take every decode tile;
     - bias or ALiBi, sink tokens and FP8's descales but per-tensor are generated with the
       sequence padding only (spad, skpad), which takes aligned lengths too;
     - head-dim padding without sequence padding is generated only where the tile pads the
@@ -1304,14 +1304,9 @@ def qr_tdm_pingpong_packgqa_pipelines(hdim_pair, mask_impl, qscales, lses=("f", 
     return pipelines
 
 
-def qr_tdm_pingpong_lds_read_schedule(hdim_pair, qscale):
-    """(F_pp_slice_prefetch, F_pp_v_before_softmax) configured for the head-dim pair: MX's own
-    table (GFX125_QR_TDM_PINGPONG_MX_LDS_READ_SCHEDULE), else the shared one."""
-    return (
-        GFX125_QR_TDM_PINGPONG_MX_LDS_READ_SCHEDULE
-        if qscale == "mx"
-        else GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE
-    ).get(hdim_pair, (0, 0))
+def qr_tdm_pingpong_lds_read_schedule(hdim_pair):
+    """(F_pp_slice_prefetch, F_pp_v_before_softmax) configured for the head-dim pair."""
+    return GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE.get(hdim_pair, (0, 0))
 
 
 def qr_tdm_pingpong_effective_schedule(
@@ -2778,19 +2773,11 @@ GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE = {
     (160, 160): (128, 128),
     (192, 128): (64, 128),
 }
-# MX: its scale operands and 128-key trips take the VGPRs reading V before the softmax needs
-# on d128's 128-row tile, which would spill with it.
-GFX125_QR_TDM_PINGPONG_MX_LDS_READ_SCHEDULE = {
-    **GFX125_QR_TDM_PINGPONG_LDS_READ_SCHEDULE,
-    (128, 128): (64, 0),
-}
 
 # MX head dims whose prefill tiles take 64-key trips, the PV warp gemms' K 64 (zero padded in
-# registers) instead of 128: the 128-key trip's 256-deep Q/K
-# rows drop their 128-row tile to one block a CU, the 64-key one keeps two. d128 (two blocks
-# either way) and d256 (its 64-key 128-row tile would spill at two blocks) keep 128-key
-# trips.
-GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS = ((160, 160), (192, 128))
+# registers) instead of 128: the 128-key trip's 256-deep Q/K rows drop their 128-row tile to
+# one block a CU, the 64-key one keeps two.
+GFX125_QR_TDM_PINGPONG_MX_64_KEY_TRIPS = ((192, 128),)
 
 # qr_tdm_pingpong runs 128-row tiles once there are 128 query rows to fill one, but under a
 # sliding window of fewer keys than this (left + right + 1), where the 64-row tile keeps
@@ -2965,14 +2952,12 @@ GFX125_QR_TDM_PINGPONG_DECODE = {
         (256, 256): (2, 64, 64), (512, 512): (1, 32, 32),
     },
     "fp8": {
-        (32, 32): (4, 256, 256), (64, 64): (4, 256, 256), (96, 96): (4, 256, 256),
-        (128, 128): (4, 256, 512), (160, 160): (4, 256, 256), (192, 128): (4, 256, 256),
-        (256, 256): (2, 128, 128), (512, 512): (1, 64, 64),
+        (64, 64): (4, 256, 256), (128, 128): (4, 256, 512), (192, 128): (4, 256, 256),
+        (256, 256): (2, 128, 128),
     },
     "mx": {
-        (32, 32): (4, 512, 512), (64, 64): (4, 512, 512), (96, 96): (4, 512, 512),
-        (128, 128): (4, 512, 512), (160, 160): (2, 256, 256), (192, 128): (2, 256, 256),
-        (256, 256): (2, 256, 256), (512, 512): (1, 128, 128),
+        (64, 64): (4, 512, 512), (128, 128): (4, 512, 512), (192, 128): (2, 256, 256),
+        (256, 256): (2, 256, 256),
     },
 }  # fmt: skip
 
@@ -3015,7 +3000,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     # A sliding window bounds the keys a block visits by the window, not by seqlen_k.
     m128 = (
         "a.max_seqlen_q >= 128"
-        if (mx and hdim > 64) or hdim_pair in GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW
+        if hdim_pair in GFX125_QR_TDM_PINGPONG_M128_ANY_WINDOW
         else "a.max_seqlen_q >= 128 && (t.mask_type == mask_enum::no_mask"
         " || a.window_size_left < 0 || a.window_size_right < 0"
         " || a.window_size_left >= "
@@ -3032,7 +3017,6 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
         )
 
     # The decode (short-query) tile: 16 rows, see GFX125_QR_TDM_PINGPONG_DECODE.
-    pv_k_min = widest_k if mx else wk
     width = "mx" if mx else ("fp8" if fp8 else "16bit")
     kw, min_trip, long_trip = GFX125_QR_TDM_PINGPONG_DECODE[width][hdim_pair]
     if kw == 1:
@@ -3041,7 +3025,7 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
         short_tiles = (
             _gfx125_qr_tdm_pingpong_tile(
                 hdim_pair, 16, min_trip, qk_k, short_q, (1, min(4, min_trip // 16)),
-                pv_slice=pv_k_min, k_row=k_row,
+                pv_slice=wk, k_row=k_row,
             ),
         )  # fmt: skip
         trip = min_trip
@@ -4583,6 +4567,20 @@ def get_fwd_blobs(
                     padded = replace(kernel, F_pipeline=replace(pipeline, **pads))
                     if padded.filename != kernel.filename:
                         padding_replacements[kernel.filename] = padded.filename
+                if (
+                    factory is KernelComponentFactoryGfx125
+                    and dtype in factory._DT_FP8_FP8BF16
+                    and pipeline.tag == "qr_tdm_pingpong"
+                    and tile.F_bm0 <= 16
+                    and pipeline.F_packgqa != "t"
+                    and pipeline.F_dpad == "f"
+                ):
+                    # The head-padded 16-row twin takes the tile's own head dims on the
+                    # same grids.
+                    padded = replace(
+                        kernel, F_pipeline=replace(pipeline, F_dpad="t", F_dvpad="t")
+                    )
+                    padding_replacements[kernel.filename] = padded.filename
                 gen.append(kernel)
                 generated_names.add(kernel.filename)
 

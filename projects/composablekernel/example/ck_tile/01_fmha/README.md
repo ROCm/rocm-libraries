@@ -88,14 +88,16 @@ FP16/BF16 d64, d128 and d192/128 have four more tiles for prefill:
   batch mode, except under windows of 256 keys or fewer; d192/128 in either
   mode);
 - head clusters (d128, masked batch-mode GQA whose `nhead_q / nhead_k` is a
-  multiple of 4): the query heads of a K/V head run in clusters of four and
-  share its K/V transfers;
+  multiple of 4, on a device whose cluster launch holds four workgroups): the
+  query heads of a K/V head run in clusters of four and share its K/V
+  transfers;
 - a persistent tile (d64 group mode without a mask or sink logit, a longest
   query of 128 rows, up to 960 keys a batch on average, six (batch, head)
   queries a CU and more): a workgroup runs several (batch, head) queries one
   after another.
 
-It supports masks and sink tokens at every data type. FP16/BF16 also has LSE,
+It supports masks at every data type, and sink tokens on every FP16/BF16 tile
+and on the FP8 and MX tiles of more than 16 rows. FP16/BF16 also has LSE,
 logits soft cap, elementwise bias, ALiBi, dropout and group-mode
 `skip_min_seqlen_q` (dropout with LSE only and not on the 16-row tile; D192/V128
 has neither dropout nor ALiBi, D512 no dropout, soft cap or group skip); FP8 also
@@ -111,10 +113,10 @@ pipeline"); the FP16/BF16 inventories hold no `qr_tdm`.
 For FP8 and MX the generated API tries its instances ahead of
 `qr_tdm_fp8_sched`, `qr_tdm` and the generic `qr`, and they take:
 
-- queries of 16 rows or fewer, at every scale kind (block scales with K/V blocks
-  of whole 32-key groups);
-- FP8 without scales or with per-tensor or per-head scales, from 17 query rows
-  on: calls with an elementwise bias; head dims below the bucket's (such as d96
+- queries of 16 rows or fewer without sink tokens, at every scale kind (block
+  scales with K/V blocks of whole 32-key groups);
+- FP8 without scales or with per-tensor or per-head scales, where the 16-row
+  tile does not take the call: calls with an elementwise bias; head dims below the bucket's (such as d96
   in the d128 bucket and d160 in the d256 one, where the build generates no
   bucket of their own) and a sink logit (`sink_ptr`) without sink tokens, in
   the d256 bucket both under a mask only; and unmasked calls and causal ones
