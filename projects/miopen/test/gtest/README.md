@@ -84,10 +84,13 @@ registers is checked by the runner against the binary itself.
 
 A test belongs to the hipDNN backend-swap surface if its full gtest name contains the
 token `HipdnnShim`. Every shim test carries it in its suite name, e.g.
-`INSTANTIATE_TEST_SUITE_P(Full, GPU_HipdnnShimBNFwdTrain_FP32, ...)` or
+`INSTANTIATE_TEST_SUITE_P(Quick, GPU_HipdnnShimConvTranslation_FP32, ...)`,
+`INSTANTIATE_TEST_SUITE_P(Full, GPU_HipdnnShimBNFwdTrain_FP32, ...)`, or
 `TEST_F(GPU_HipdnnShimConvFwdApi_FP32, ...)`. It cannot go in an instantiation's prefix, because
-`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`. The
-shim tests use `Full` and every tier excludes `*HipdnnShim*`, so no tier runs them a third time.
+`check_names.py` requires that prefix to be one of `Quick`/`Standard`/`Comprehensive`/`Full`.
+Parameterized shim tests use `Quick` (for the bounded `quick` parity subset) or `Full` (for
+`standard`/`comprehensive`/`full` parity), and every tier in `test_categories.yaml` excludes
+`*HipdnnShim*` so no tier suite runs them a third time.
 
 The token is deliberately specific: it is a filter, so a generic word like `Forwarding`
 would sooner or later pull in an unrelated test and silently double its runtime.

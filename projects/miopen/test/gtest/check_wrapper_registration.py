@@ -38,11 +38,19 @@ test list (`install_CTestTestfile.cmake`):
 import argparse
 import collections
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
 import sys
+
+import yaml
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parents[2] / "script")
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from miopen_wrapper_libs import parse_gtest_list  # noqa: E402
 
 CHECKS = (
     "wrapper_abi_check",
@@ -218,73 +226,15 @@ def matches_gtest_filter(test_name, gtest_filter):
     return True
 
 
-def parse_gtest_list(text):
-    """Return enabled full test names (`Suite.Test`) from `--gtest_list_tests` output."""
-    tests = []
-    current_suite = None
-    suite_disabled = False
-    for raw_line in text.splitlines():
-        body = raw_line.split("#", 1)[0].rstrip()
-        if not body.strip():
-            continue
-        if not raw_line[0].isspace():
-            token = body.strip()
-            if token.endswith(".") and " " not in token:
-                current_suite = token[:-1]
-                suite_disabled = (
-                    current_suite.startswith("DISABLED_")
-                    or "/DISABLED_" in current_suite
-                )
-            else:
-                current_suite = None
-                suite_disabled = False
-        elif current_suite is not None:
-            test_name = body.strip()
-            if not suite_disabled and not test_name.startswith("DISABLED_"):
-                tests.append(f"{current_suite}.{test_name}")
-    return tests
-
-
 def category_excludes_from_yaml(text):
     """Parse `test_categories.<tier>.exclude` lists from `test_categories.yaml`."""
-    excludes = {}
-    in_categories = False
-    current_tier = None
-    in_exclude = False
-    for raw_line in text.splitlines():
-        stripped = raw_line.split("#", 1)[0].rstrip()
-        if not stripped.strip():
-            continue
-        indent = len(stripped) - len(stripped.lstrip(" "))
-        content = stripped.strip()
-        if indent == 0:
-            in_categories = content == "test_categories:"
-            current_tier = None
-            in_exclude = False
-            continue
-        if not in_categories:
-            continue
-        if indent == 2 and content.endswith(":"):
-            current_tier = content[:-1]
-            excludes.setdefault(current_tier, [])
-            in_exclude = False
-            continue
-        if current_tier is None:
-            continue
-        if indent == 4:
-            if content == "exclude:":
-                in_exclude = True
-            elif content.startswith("exclude:"):
-                in_exclude = False
-            else:
-                in_exclude = False
-            continue
-        if in_exclude and indent >= 6 and content.startswith("- "):
-            item = content[2:].strip()
-            if len(item) >= 2 and item[0] == item[-1] and item[0] in ("'", '"'):
-                item = item[1:-1]
-            excludes[current_tier].append(item)
-    return excludes
+    data = yaml.safe_load(text) or {}
+    categories = data.get("test_categories") or {}
+    return {
+        tier: list((cfg or {}).get("exclude") or [])
+        for tier, cfg in categories.items()
+        if isinstance(cfg, dict)
+    }
 
 
 def test_categories_problems(yaml_text, where="test_categories.yaml"):

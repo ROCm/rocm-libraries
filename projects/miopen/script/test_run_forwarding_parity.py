@@ -580,6 +580,16 @@ class ShardHandlingTest(unittest.TestCase):
         self.assertEqual(compares, [])
         self.assertIn("out-of-range gtest shard environment", out)
 
+    def test_probe_listing_failure_exits_1_not_77(self):
+        code, out, probe_run, replays, compares = self._run_main_with_env(
+            {"GTEST_TOTAL_SHARDS": "4", "GTEST_SHARD_INDEX": "0"}, "", list_rc=1
+        )
+        self.assertEqual(code, 1, out)
+        self.assertEqual(probe_run.call_count, 1)
+        self.assertEqual(replays, [])
+        self.assertEqual(compares, [])
+        self.assertIn("listing tests for filter", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,11 @@ CHECKS = (
 SAMPLE_GTEST_LIST = """\
 Quick/GPU_HipdnnShimConvTranslation_FP32.
   MatchesCpuReference/Ncdhw  # GetParam() = Ncdhw
+  DISABLED_SkippedTranslationCase
+DISABLED_GPU_HipdnnShimDisabledSuite_FP32.
+  NeverExecuted
+Quick/DISABLED_GPU_HipdnnShimParamDisabled_FP32.
+  NeverExecutedEither
 GPU_HipdnnShimConvFwdApi_FP32.
   FindAndForwardMatchCpuReference
 Full/GPU_HipdnnShimBNFwdTrain_FP32.
@@ -360,6 +365,24 @@ class ProblemsTest(unittest.TestCase):
         found = registration.test_categories_problems(missing_quick)
         self.assertEqual(len(found), 1)
         self.assertIn("tier 'quick' does not exclude '*HipdnnShim*'", found[0])
+        flow_yaml = SAMPLE_CATEGORIES_YAML.replace(
+            '    exclude:\n      - "*HipdnnShim*"\n',
+            '    exclude: ["*HipdnnShim*"]\n',
+            1,
+        )
+        self.assertEqual(registration.test_categories_problems(flow_yaml), [])
+
+    def test_parse_gtest_list_skips_disabled_suites_and_cases(self):
+        parsed = registration.parse_gtest_list(SAMPLE_GTEST_LIST)
+        self.assertEqual(
+            parsed,
+            [
+                "Quick/GPU_HipdnnShimConvTranslation_FP32.MatchesCpuReference/Ncdhw",
+                "GPU_HipdnnShimConvFwdApi_FP32.FindAndForwardMatchCpuReference",
+                "Full/GPU_HipdnnShimBNFwdTrain_FP32.MatchesCpuReference/0",
+                "Quick/CPU_NonShimTest_NONE.PlainCase",
+            ],
+        )
 
 
 class LoadersTest(unittest.TestCase):

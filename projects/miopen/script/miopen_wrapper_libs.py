@@ -41,6 +41,33 @@ def parse_shard_env(env):
     return shard_index, total_shards
 
 
+def parse_gtest_list(text):
+    """Return enabled full test names (`Suite.Test`) from `--gtest_list_tests` output."""
+    tests = []
+    current_suite = None
+    suite_disabled = False
+    for raw_line in text.splitlines():
+        body = raw_line.split("#", 1)[0].rstrip()
+        if not body.strip():
+            continue
+        if not raw_line[0].isspace():
+            token = body.strip()
+            if token.endswith(".") and " " not in token:
+                current_suite = token[:-1]
+                suite_disabled = (
+                    current_suite.startswith("DISABLED_")
+                    or "/DISABLED_" in current_suite
+                )
+            else:
+                current_suite = None
+                suite_disabled = False
+        elif current_suite is not None:
+            test_name = body.strip()
+            if not suite_disabled and not test_name.startswith("DISABLED_"):
+                tests.append(f"{current_suite}.{test_name}")
+    return tests
+
+
 WRAPPER = "MIOpen"
 PRIVATE = "MIOpen_private"
 

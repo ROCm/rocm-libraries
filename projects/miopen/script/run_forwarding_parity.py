@@ -20,6 +20,7 @@ from miopen_wrapper_libs import (
     SKIP_RETURN_CODE,
     default_lib_dirs,
     loader_path_variable,
+    parse_gtest_list,
     parse_shard_env,
     resolve_pair,
 )
@@ -34,28 +35,7 @@ ENABLED_BANNER = "[MIOpen] MIOPEN_HIPDNN_FORWARDING="
 
 def count_matching_enabled_tests(list_output):
     """Count enabled tests in `gtest --gtest_list_tests` output."""
-    count = 0
-    suite_disabled = False
-    in_suite = False
-    for raw_line in list_output.splitlines():
-        body = raw_line.split("#", 1)[0].rstrip()
-        if not body.strip():
-            continue
-        if not raw_line[0].isspace():
-            token = body.strip()
-            if token.endswith(".") and " " not in token:
-                suite_name = token[:-1]
-                suite_disabled = (
-                    suite_name.startswith("DISABLED_") or "/DISABLED_" in suite_name
-                )
-                in_suite = True
-            else:
-                in_suite = False
-        elif in_suite:
-            test_name = body.strip()
-            if not suite_disabled and not test_name.startswith("DISABLED_"):
-                count += 1
-    return count
+    return len(parse_gtest_list(list_output))
 
 
 def probe_matching_test_count(gtest, gtest_filter, env):
