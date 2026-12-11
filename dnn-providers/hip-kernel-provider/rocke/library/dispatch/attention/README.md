@@ -36,6 +36,14 @@ AttentionRequest
          grid / block / signature / kernel_id
 ```
 
+To describe a problem without building an `AttentionRequest` by hand, write an
+attention spec (a small JSON file) and let
+[`../attention_spec/`](../attention_spec/README.md) tailor it into the requests:
+`rocke-attention-spec explain FILE --arch ARCH` shows which candidate each
+direction selects and why the others decline, `rocke-attention-spec run FILE
+--check` launches it, and [`FEATURES.md`](../attention_spec/FEATURES.md) lists
+what each arch serves.
+
 Call `candidate.admits(request)`, not the private `_supports` callback.
 `admits` always applies both the declared `Capability` and the residual support
 predicate.
