@@ -38,6 +38,8 @@
 #include "hip_device.hpp"
 #include "logger.hpp"
 
+#include "ck_tensor_limits.hpp"
+#include "elementwise/elementwise_type_support.hpp"
 #include "reduction_epilogue.hpp"
 #include "reduction_solution.hpp"
 #include "reduction_solution_instances.hpp"
@@ -396,7 +398,36 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
 
         auto const alphaValue = hiptensor::readVal<double>(alpha, typeCompute);
         auto const betaValue  = hiptensor::readVal<double>(beta, typeCompute);
-        auto const launch     = [&]() {
+
+        // The elementwise binary kernels compute D = alpha * opA(A) + beta * opC(C) for ranks 2
+        // to 6, faster than the epilogue when the output's modes are not in A's order. They read
+        // both inputs, so the epilogue computes the reductions with a zero scale (it doesn't read
+        // the input the scale multiplies), those of other ranks, and those the elementwise kernels
+        // don't serve: types they don't take, and f64 tensors beyond their limit for inputs laid
+        // out differently from the output (see ck_tensor_limits.hpp).
+        auto const rank = descD->mLengths.size();
+        if(rank >= 2 && rank <= 6 && alphaValue != 0.0 && betaValue != 0.0
+           && hiptensor::isSupportedElementwiseTypeCombination(
+               {descA->mType, descC->mType, descD->mType}, opDes->mScalarType))
+        {
+            // The operation as the elementwise kernels run it: the inputs are added. The plan's
+            // own descriptor keeps opReduce.
+            hiptensorOperationDescriptor elementwiseOp = *opDes;
+            elementwiseOp.mOpAC                        = HIPTENSOR_OP_ADD;
+
+            auto limitsOp           = elementwiseOp;
+            limitsOp.mOperationType = HIPTENSOR_ELEMENTWISE_BINARY;
+            if(!hiptensor::exceedsCkTensorLimits(limitsOp))
+            {
+                hiptensorPlan elementwisePlan{};
+                elementwisePlan.mRequiredWorkspace = plan->mRequiredWorkspace;
+                elementwisePlan.mOpDesc            = &elementwiseOp;
+                elementwisePlan.mPref              = plan->mPref;
+                return elementwiseBinary(handle, &elementwisePlan, alpha, A, beta, C, D, cfg);
+            }
+        }
+
+        auto const launch = [&]() {
             return hiptensor::reductionEpilogue(descD->mType,
                                                 descD->mLengths,
                                                 descD->mStrides,

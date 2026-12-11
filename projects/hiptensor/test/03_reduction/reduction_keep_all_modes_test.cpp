@@ -26,13 +26,13 @@
 
 // A reduction whose output D (and C) keeps every mode of A has nothing to reduce:
 // D = alpha * opA(A) + beta * opC(C), element by element, whatever the reduction operator. These
-// tests run such reductions of rank 0 and rank 1, which the elementwise kernels do not serve, and
-// of rank 8 with the output's modes in another order than A's, and check the result exactly: the
-// inputs are small integers and the scalars 2 and 3, so every value is exactly representable.
-// With beta 0, C is not read, as in the reduction kernels; with LOG_LEVEL_PERF_TRACE, the
-// reduction logs the time of its kernel. An output
-// of more than 8 modes, or a combination of data and compute types the reduction kernels don't
-// serve, is refused when the plan is created.
+// tests run such reductions of rank 0, 1 and 8, which the elementwise kernels do not serve (the
+// rank-8 one with the output's modes in another order than A's), and of rank 3, which they serve
+// unless a scale is 0, and check the result exactly: the inputs are small integers and the
+// scalars 2 and 3, so every value is exactly representable. With beta 0, C is not read, as in the
+// reduction kernels; with LOG_LEVEL_PERF_TRACE, the reduction logs the time of its kernel. An
+// output of more than 8 modes, or a combination of data and compute types the reduction kernels
+// don't serve, is refused when the plan is created.
 
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
@@ -244,6 +244,26 @@ TEST_F(ReductionKeepAllModesTest, Rank8WithReversedOutputModes)
 }
 
 // An output of nine modes is refused when the plan is created and its workspace estimated.
+// Rank 3 runs on the elementwise kernels, with the inputs added whatever the reduction operator.
+TEST_F(ReductionKeepAllModesTest, Rank3WithReversedOutputModesAndMaxOperator)
+{
+    checkKeepsEveryMode(
+        {4, 3, 5}, {'a', 'b', 'c'}, {'c', 'b', 'a'}, HIPTENSOR_OP_NEG, HIPTENSOR_OP_MAX);
+}
+
+// With beta 0, a rank-3 reduction doesn't read C either, though the elementwise kernels serve
+// rank 3.
+TEST_F(ReductionKeepAllModesTest, Rank3ZeroBetaDoesNotReadC)
+{
+    checkKeepsEveryMode({4, 3, 5},
+                        {'a', 'b', 'c'},
+                        {'c', 'b', 'a'},
+                        HIPTENSOR_OP_IDENTITY,
+                        HIPTENSOR_OP_ADD,
+                        0.0f,
+                        /*nanC=*/true);
+}
+
 TEST_F(ReductionKeepAllModesTest, Rank9IsNotSupported)
 {
     std::vector<int64_t> const lens(9, 2);
