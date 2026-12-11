@@ -127,9 +127,11 @@ def is_valid_spec(spec: LayerNorm2DBwdSpec, arch: str = "gfx950") -> Tuple[bool,
     """Return ``(ok, reason)`` for one LayerNorm2D backward kernel on ``arch``.
 
     Shape-free (every part is AOT-generic): only the I/O knob grid, the
-    per-arch thread / LDS caps and the per-part knob applicability are
-    checked. ``dx`` needs two ``block_size``-word f32 LDS buffers for its
-    twin reduction; the column-reduction parts use no LDS.
+    per-part knob applicability and, for ``dx``, that ``wave_size`` is the
+    arch's are checked. The grid's largest ``block_size`` (1024) and ``dx``'s
+    two ``block_size``-word f32 LDS twin-reduction buffers (8 KiB) fit every
+    known arch, so no per-arch thread or LDS cap is tested; the
+    column-reduction parts use no LDS.
     """
     from ...core.arch import ArchTarget
 
@@ -147,27 +149,21 @@ def is_valid_spec(spec: LayerNorm2DBwdSpec, arch: str = "gfx950") -> Tuple[bool,
     if not ok:
         return False, why
 
-    if spec.block_size > target.max_threads_per_block:
-        return False, (
-            f"block_size {spec.block_size} > max_threads_per_block "
-            f"{target.max_threads_per_block} on {arch}"
-        )
-
     if spec.unroll not in UNROLLS:
         return False, f"unroll {spec.unroll} not in {UNROLLS}"
 
     if spec.part == "dx":
         if spec.unroll != LayerNorm2DBwdSpec.unroll:
             return False, "unroll only applies to the dwdb / dwdb_reduce parts"
+        if spec.wave_size != target.wave_size:
+            return False, (
+                f"wave_size {spec.wave_size} != {target.wave_size}, the wave size "
+                f"of {arch}: the twin reduction's cross-wave step is built for it"
+            )
         if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
             return False, (
                 f"fast_reduce requires block_size {spec.block_size} divisible by "
                 f"wave_size {spec.wave_size}"
-            )
-        bytes_lds = 2 * spec.block_size * 4
-        if not target.fits_lds(bytes_lds):
-            return False, (
-                f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
             )
     elif spec.fast_reduce:
         return False, "fast_reduce only applies to the dx part"
@@ -517,8 +513,8 @@ def check_buffers(
     workspace_bytes: int,
 ) -> None:
     """Host-validate the buffer sizes whose device bounds the kernels trust:
-    ``Mean`` / ``Rstd`` hold one f32 per row, and ``WS`` holds ``P * 2 * N``
-    f32 partials when ``P > 1``."""
+    ``Mean`` / ``Rstd`` hold one element per row (of the kernels' I/O dtype,
+    like ``X``), and ``WS`` holds ``P * 2 * N`` f32 partials when ``P > 1``."""
     if int(mean_len) < int(rows) or int(rstd_len) < int(rows):
         raise ValueError(
             f"mean/rstd need >= rows={rows} elements "

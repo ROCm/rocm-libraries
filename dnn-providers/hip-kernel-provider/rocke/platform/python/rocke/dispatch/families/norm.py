@@ -492,9 +492,12 @@ def _make_bwd_candidate(
         ok, why = selector_matches(req, candidate)
         if not ok:
             return False, why
-        if part != "dx" and int(req.cols) % vec != 0:
-            return False, f"{part} needs cols % vec == 0 (cols={req.cols}, vec={vec})"
-        return _lnb.is_valid_spec(_spec(req), arch=req.arch)
+        spec = _spec(req)
+        try:
+            _lnb.check_launch(spec, rows=int(req.rows), cols=int(req.cols))
+        except ValueError as e:
+            return False, str(e)
+        return _lnb.is_valid_spec(spec, arch=req.arch)
 
     def select(req: OperatorRequest) -> _lnb.LayerNorm2DBwdSpec:
         ok, why = candidate.admits(req)

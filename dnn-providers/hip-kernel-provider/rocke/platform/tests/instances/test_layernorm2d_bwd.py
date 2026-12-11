@@ -152,6 +152,44 @@ class DispatchTest(unittest.TestCase):
         spec = dynamic_norm_bwd_candidates("dwdb")[0].select_spec(req)
         self.assertEqual((spec.part, spec.dtype), ("dwdb", "bf16"))
 
+    def test_odd_cols_refusal_is_the_launch_check_text(self):
+        odd = NormRequest(
+            rows=3200, cols=81, arch="gfx950", kind="layernorm", dtype="bf16"
+        )
+        for c in dynamic_norm_bwd_candidates("dwdb"):
+            with self.subTest(candidate=c.name):
+                ok, why = c.admits(odd)
+                self.assertFalse(ok)
+                self.assertRegex(why, r"dwdb needs cols % vec == 0 \(cols=81, vec=\d\)")
+
+
+class WaveSizeTest(unittest.TestCase):
+    """``dx``'s twin reduction is built for the arch's wave size."""
+
+    def test_dx_refuses_a_wave_size_other_than_the_archs(self):
+        spec = LayerNorm2DBwdSpec(part="dx", block_size=64, vec=4, wave_size=32)
+        ok, why = is_valid_spec(spec, arch="gfx950")
+        self.assertFalse(ok)
+        self.assertRegex(why, r"wave_size 32 != 64, the wave size of gfx950")
+        self.assertTrue(is_valid_spec(spec, arch="gfx1250")[0])
+        wave64 = LayerNorm2DBwdSpec(part="dx", block_size=64, vec=4, wave_size=64)
+        ok, why = is_valid_spec(wave64, arch="gfx1250")
+        self.assertFalse(ok)
+        self.assertRegex(why, r"wave_size 64 != 32, the wave size of gfx1250")
+
+    def test_fast_reduce_needs_block_size_divisible_by_wave_size(self):
+        spec = LayerNorm2DBwdSpec(
+            part="dx", block_size=64, vec=4, wave_size=64, fast_reduce=True
+        )
+        self.assertTrue(is_valid_spec(spec)[0])
+        ok, why = is_valid_spec(
+            LayerNorm2DBwdSpec(
+                part="dx", block_size=64, vec=4, wave_size=128, fast_reduce=True
+            )
+        )
+        self.assertFalse(ok)  # the wave-size refusal comes first
+        self.assertIn("wave_size 128 != 64", why)
+
 
 class LaunchValidationTest(unittest.TestCase):
     def _spec(self, part, vec=4):
