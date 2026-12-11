@@ -15,14 +15,14 @@
 #include <string>
 #include <vector>
 
+#include "../common/rocke_py.hpp"
+#include "../common/rocke_py_adapters.hpp"
 #include "rocke/arch_target.h"
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.grid.h"
 #include "rocke/helper_rocke.helpers.io.h"
 #include "rocke/helper_rocke.helpers.reduction.h"
 #include "rocke/ir_internal.h"
-#include "rocke_py.hpp"
-#include "rocke_py_adapters.hpp"
 
 const char* const ROCKE_GFX950_GDN_DECODE_GDN_DTYPES[ROCKE_GFX950_GDN_DECODE_GDN_DTYPES_N]
     = {"f16", "bf16"};
