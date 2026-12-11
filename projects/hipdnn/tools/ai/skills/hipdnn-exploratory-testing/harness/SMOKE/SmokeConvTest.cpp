@@ -2,24 +2,28 @@
 // SPDX-License-Identifier: MIT
 
 // Smoke lane: proves the pinned install is consumable like a user would (find_package, headers,
-// backend + plugins load) and that one conv fprop is correct against the CPU reference.
+// backend + plugins load), enumerates loaded engines, and checks one conv fprop against CPU ref.
 //
 //   HostConvGraphBuildsAndPlans        builds and plans a conv fprop graph
 //   DeviceConvFpropMatchesCpuReference executes it on the device and compares with the CPU reference
-
+//   DeviceListLoadedEngines            enumerates loaded backend engines and prints SMOKE_ENGINES
 #include <harness/Compare.hpp>
 #include <harness/DeviceBuffer.hpp>
 #include <harness/Fill.hpp>
 #include <harness/Handle.hpp>
 #include <harness/Skip.hpp>
 
+#include <hipdnn_backend.h>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_frontend.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceConvolution.hpp>
 
 #include <gtest/gtest.h>
 
+#include <iostream>
 #include <memory>
+#include <set>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -149,4 +153,73 @@ TEST(Smoke, DeviceConvFpropMatchesCpuReference)
     const auto impl = dy.toHost<float>();
     const auto ref = harness::toFloats(yRef.memory().hostData(), ny);
     EXPECT_TRUE(harness::allClose(ref, impl, harness::Dtype::FP32));
+}
+
+TEST(Smoke, DeviceListLoadedEngines)
+{
+    HARNESS_SKIP_IF_NO_DEVICE();
+
+    auto handle = harness::makeHandle();
+    size_t numEngines = 0;
+    ASSERT_EQ(hipdnnGetEngineCount_ext(*handle, &numEngines), HIPDNN_STATUS_SUCCESS);
+    ASSERT_GT(numEngines, 0u);
+
+    std::set<std::string> engines;
+    for(size_t i = 0; i < numEngines; ++i)
+    {
+        size_t engineNameLen = 0;
+        size_t pluginNameLen = 0;
+        size_t versionLen = 0;
+        size_t typeLen = 0;
+        ASSERT_EQ(hipdnnGetEngineInfo_ext(*handle,
+                                          i,
+                                          nullptr,
+                                          nullptr,
+                                          &engineNameLen,
+                                          nullptr,
+                                          &pluginNameLen,
+                                          nullptr,
+                                          &versionLen,
+                                          nullptr,
+                                          &typeLen),
+                  HIPDNN_STATUS_SUCCESS);
+        ASSERT_GT(engineNameLen, 0u);
+        ASSERT_GT(pluginNameLen, 0u);
+        ASSERT_GT(versionLen, 0u);
+        ASSERT_GT(typeLen, 0u);
+
+        std::vector<char> engineName(engineNameLen);
+        std::vector<char> pluginName(pluginNameLen);
+        std::vector<char> version(versionLen);
+        std::vector<char> type(typeLen);
+        ASSERT_EQ(hipdnnGetEngineInfo_ext(*handle,
+                                          i,
+                                          nullptr,
+                                          engineName.data(),
+                                          &engineNameLen,
+                                          pluginName.data(),
+                                          &pluginNameLen,
+                                          version.data(),
+                                          &versionLen,
+                                          type.data(),
+                                          &typeLen),
+                  HIPDNN_STATUS_SUCCESS);
+
+        const std::string name(engineName.data());
+        ASSERT_FALSE(name.empty());
+        engines.insert(name);
+    }
+
+    std::cout << "SMOKE_ENGINES: ";
+    bool first = true;
+    for(const auto& name : engines)
+    {
+        if(!first)
+        {
+            std::cout << ",";
+        }
+        std::cout << name;
+        first = false;
+    }
+    std::cout << "\n";
 }

@@ -15,7 +15,7 @@ Under `<evidence>`, each run directory is named `<YYYYMMDD>-<head12>-<n>` (`<YYY
     harness-common/  copy of $SKILL/harness/common/ at pin
     lanes/SMOKE/     copy of $SKILL/harness/SMOKE/ at pin
     lanes/<lane>/    COVERAGE.md, NOTES.md, harness project, drafts/, disposed/
-    c<N>/            envelope.json, REPORT.md, gate/reconcile-<runner>.txt, jobs/<job>/, out/
+    c<N>/            envelope.json, critical-review.md, REPORT.md, gate/reconcile-<runner>.txt, jobs/<job>/, out/
 ```
 
 ## JSON schemas (`schema_version: 2`)
@@ -33,6 +33,7 @@ Written by `xt_run.py` and `xt_runner.py describe --record`.
   "cycle_time": "6 h", "wave_time": "60 min", "grace": "15 min",
   "lanes_spec": [], "install": "", "install_flags": "", "therock_revision": "",
   "runners": {"<name>": ["<exe>", "<fixed-arg>"]},
+  "smoke_engines": {"<name>": ["<engine>"]},
   "describe": {"<name>": {"arch": "gfx942", "variants": "default,asan,tsan", "approval": "per-cycle", "limits": "jobs-at-once=2 walltime=04:00:00", "latency": "async"}},
   "known": [], "hazard_knowledge": null, "contract_knowledge": [],
   "evidence": "<evidence>", "scratch": "<scratch>", "terms": null,
@@ -44,7 +45,7 @@ Written by `xt_run.py` and `xt_runner.py describe --record`.
 }
 ```
 
-Valid `status.phase` values (13): `host-check`, `pin`, `awaiting-envelope`, `install`, `prepare`, `smoke`, `scope`, `regress`, `testing`, `gating`, `triage`, `awaiting-user`, `closed`. `describe.<name>.limits` preserves the runner's string verbatim.
+Valid `status.phase` values (14): `host-check`, `pin`, `awaiting-envelope`, `install`, `prepare`, `smoke`, `scope`, `regress`, `testing`, `gating`, `triage`, `critical-review`, `awaiting-user`, `closed`. `describe.<name>.limits` preserves the runner's string verbatim. `smoke_engines` (`dict[str, list[str]]`) records the sorted unique loaded engine names per device runner from `SMOKE/Smoke.DeviceListLoadedEngines`.
 
 ### `<run-dir>/c<N>/envelope.json` (lock: `<run-dir>/c<N>/jobs/.lock-envelope`)
 
@@ -79,9 +80,10 @@ Valid `status.phase` values (13): `host-check`, `pin`, `awaiting-envelope`, `ins
     {
       "id": "XT-001", "title": "...", "severity": "Critical|High|Medium|Low",
       "reachable": "yes|no", "lane": "<lane>",
-      "status": "OPEN|FIXED@<h12>|UNCONFIRMED|PENDING-DEVICE|UNVERIFIED",
+      "status": "OPEN|FIXED@<h12>|UNCONFIRMED|PENDING-DEVICE|UNVERIFIED|DISMISSED|MERGED:<XT-NNN>",
       "arches": [{"arch": "gfx942", "state": "OPEN|PASS|NOT-RUN", "reason": "", "head": "<h12>"}],
-      "introduced": "", "window": "", "test": "Issue_<lane>_<nn>_<slug>", "known_ref": ""
+      "introduced": "", "window": "", "test": "Issue_<lane>_<nn>_<slug>", "known_ref": "",
+      "component": "", "review_verdict": "", "review_note": ""
     }
   ]
 }
@@ -91,8 +93,8 @@ Valid `status.phase` values (13): `host-check`, `pin`, `awaiting-envelope`, `ins
 
 | File | Format / Columns | Writer / Notes |
 |---|---|---|
-| `$EVIDENCE/LEDGER.md` | 11-col table: `id title severity reachable lane status arches introduced window test known-ref` | `xt_ledger.py` on every write; starts with `<!-- Generated from ledger.json — do not edit by hand -->` |
-| `<run-dir>/known-blackbox.md` | 9-col table: `id title severity reachable lane status arches test known-ref` (omits `introduced`, `window`) | `xt_ledger.py render`; same generated header |
+| `$EVIDENCE/LEDGER.md` | 13-col table: `id title severity reachable lane status arches introduced window test known-ref component review` | `xt_ledger.py` on every write; starts with `<!-- Generated from ledger.json — do not edit by hand -->` |
+| `<run-dir>/known-blackbox.md` | 9-col table: `id title severity reachable lane status arches test known-ref` (omits `introduced`, `window`, `component`, `review`; `status` exposes `DISMISSED` and `MERGED:<XT-NNN>`) | `xt_ledger.py render`; same generated header |
 | `$EVIDENCE/RUNS.tsv` | 8-col TSV: `run head since window_start date cycles lanes_worked findings` | Append-only via `xt_ledger.py runs-append` |
 | `outcomes.tsv` | 7-col headerless TSV: `<lane>/<name>\t<head>\t<arch>\t<variant>\t<PASS\|FAIL\|SKIP\|ERROR>\t<seconds>\t<log>` | Produced by runner `fetch` (validated and summarized by `xt_runner.py fetch`); evaluated by `xt_ledger.py` (`update`, `verdict`, `diff-outcomes`); never parsed by `xt_run.py` |
 | `<lane>/COVERAGE.md` | Freeform Markdown checklist (`## Focus`, `## Checklist`, `- [ ]` / `- [x]`) | Tester-owned; never machine-parsed |
@@ -100,9 +102,10 @@ Valid `status.phase` values (13): `host-check`, `pin`, `awaiting-envelope`, `ins
 | `<run-dir>/CANDIDATES.md` | Table `lane entry_point observation arch` (public names only; unconfirmed rows start with `not confirmed:`) | Tester / orchestrator |
 | `<run-dir>/DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job` | Tester / orchestrator |
 | `$EVIDENCE/DECISIONS.md` | Table `id question ruling grounding lanes` | Orchestrator |
-| `<run-dir>/c<N>/REPORT.md` | Sections: `## Findings`, `## Coverage`, `## Waves`, `## Pending device work`, `## Decisions needed` | Orchestrator |
+| `<run-dir>/c<N>/critical-review.md` | Cold critical-review verdict table and per-entry `## Critical review` blocks | Orchestrator (persisted verbatim from Critical Reviewer before ledger/issue reconciliation) |
+| `<run-dir>/c<N>/REPORT.md` | Sections: `## Findings` (`### Actionable findings`, `### Culled and merged findings` sourced from `c<N>/critical-review.md` for cycle `N`, plus per-runner `smoke_engines`), `## Coverage`, `## Waves`, `## Pending device work`, `## Decisions needed` | Orchestrator |
 | `<run-dir>/c<N>/gate/reconcile-<runner>.txt` | `unlisted:`, `unreported:`, `unfetched:` lines, or `ok` | `xt_runner.py reconcile` |
-| `$EVIDENCE/issues/XT-NNN.md` | Sections from `$SKILL/harness/issues/TEMPLATE.md` | Orchestrator + triager |
+| `$EVIDENCE/issues/XT-NNN.md` | Sections from `$SKILL/harness/issues/TEMPLATE.md` | Orchestrator + triager (orchestrator writes `## Critical review` from `c<N>/critical-review.md`) |
 
 ## Runner CLI contract
 

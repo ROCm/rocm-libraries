@@ -1,17 +1,17 @@
 # Exploratory Testing Policy
 
-Every tester, gate reviewer, triager, and orchestrator follows these rules. A finding reaches `LEDGER.md` only with a deterministic failing test at the pinned `head` and a fresh reviewer's cold audit. Formats are in [report.md](report.md); tester harness rules are in `lanes/common.md`.
+Every tester, gate reviewer, critical reviewer, triager, and orchestrator follows these rules. A finding reaches `LEDGER.md` only with a deterministic failing test at the pinned `head` and a fresh reviewer's cold audit. Formats are in [report.md](report.md); tester harness rules are in `lanes/common.md`.
 
 ## Severity rubric
 
 | Severity | Definition |
 |---|---|
-| `Critical` | Reproducible crash, incorrect numeric/functional result, hang, or data corruption |
-| `High` | Behavior contradicts API documentation, expected API flow is unsupported, or cuDNN-frontend parity gap |
-| `Medium` | Internal-only issue or defect requiring extreme effort to trigger |
-| `Low` | Nitpick |
+| `Critical` | (a) Reproducible crash, hang, or memory corruption on **any** public-API call (except caller-side C UB such as dangling pointers); (b) silent `NaN`-swallowing (turning `NaN` inputs into finite outputs such as `0.0` in norm, conv, matmul, or pointwise); OR (c) silently wrong numeric/functional result on realistic inputs within the operation's documented domain (explicitly including `-inf` additive attention/softmax masks, `NaN` in masked-out/padding/unused KV-page slots, and `±inf` pointwise clip bounds) |
+| `High` | API contract or doc contradiction on supported workflows, expected API flow unsupported on a shipped full-engine build, or cuDNN-frontend parity gap |
+| `Medium` | Wrong numeric results limited to algorithmic `NaN` produced from `±inf` (or `0 * ±inf`) inputs in transform/GEMM algorithms (Winograd/FFT conv, GEMM matmul) where direct evaluation yields `±inf`/finite and matches cuDNN (unless the engine claims `STRICT_NAN_PROP`), extreme/pathological shapes (e.g., `> 2^31` pooling window volumes), non-crash misbehavior on invalid/extreme API use, or unreachable/internal-only paths |
+| `Low` | Diagnostic text, nitpicks, or doc typo/stale wording where behavior already matches the documented cuDNN/PyTorch contract |
 
-Each draft states a severity with a one-line reason. The gate reviewer re-derives severity from this rubric, and the reviewer's value wins.
+Each draft states a severity with a one-line reason. The gate reviewer re-derives severity from this rubric (reviewer value wins over the draft), and the critical reviewer's calibrated severity supersedes the gate reviewer's.
 
 ## Reachability cap
 
@@ -37,7 +37,7 @@ Black-box testers read public headers, `projects/hipdnn/docs/`, `projects/hipdnn
 
 ## Known-issue and dedup rule
 
-Known sources include `known:` files in `run.json`, `projects/hipdnn/docs/KNOWN_DIVERGENCES.md`, shim/testing-gap docs, open GitHub issues, `<run-dir>/known-blackbox.md`, and `$EVIDENCE/ledger.json` (`LEDGER.md`). A probe matching a known item stops without drafting. A finding is new only if its symptom, entry point, or operation differs, or its severity is worse; the draft must cite the prior item and state the difference. Entries with status `FIXED@<head>` are not known issues: they are re-tested and reopen if they fail at a descendant head.
+Known sources include `known:` files in `run.json`, `projects/hipdnn/docs/KNOWN_DIVERGENCES.md`, shim/testing-gap docs, open GitHub issues, `<run-dir>/known-blackbox.md`, and `$EVIDENCE/ledger.json` (`LEDGER.md`). A probe matching a known item stops without drafting. A finding is new only if its symptom, entry point, or operation differs, or its severity is worse; the draft must cite the prior item and state the difference. Entries with status `DISMISSED` or `MERGED:<XT-NNN>` in the rendered known-findings table are terminal dispositions: testers stop without re-drafting (including under "worse severity"). Only entries with status `FIXED@<head>` are re-tested and reopen if they fail at a descendant head.
 
 ## Freeform `COVERAGE.md` checklist discipline
 

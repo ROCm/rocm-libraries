@@ -6,7 +6,7 @@
 - Lane: <lane>
 - Severity: <Critical|High|Medium|Low>
 - Reachable via frontend / shim / Python: <which, or N>
-- Status: <OPEN|FIXED@<head>|UNCONFIRMED|PENDING-DEVICE|UNVERIFIED>
+- Status: <OPEN|FIXED@<head>|UNCONFIRMED|PENDING-DEVICE|UNVERIFIED|DISMISSED|MERGED:<XT-NNN>>
 
 A draft in `lanes/<lane>/drafts/<draft>.md` uses this layout with `<draft>` in place of `XT-NNN`.
 
@@ -56,3 +56,10 @@ at the pinned head. Crash: death test or subprocess check. Hang: a watchdog or d
 ## Introduced
 
 <`<sha> (#<PR>)` or `unknown: <reason>`; `n/a` in a general sweep.>
+
+## Critical review
+
+- Verdict: <confirmed|adjusted|dismissed|merged>
+- Component: <hipdnn-frontend|hipdnn-backend|hipdnn-sdk|hipdnn-python|miopen-provider|hip-kernel-provider|hipblaslt-provider|delegated-library|docs|other>
+- API use: <valid|invalid|extreme>
+- Reason: <code-verified root cause, decline feasibility, and severity calibration>

@@ -153,6 +153,7 @@ def test_issue_template_has_report_sections():
         "Evidence",
         "Dedup check",
         "Introduced",
+        "Critical review",
     ]
     assert "# XT-NNN" in text
 
@@ -163,6 +164,18 @@ def test_smoke_lane_covers_host_device_and_python():
     assert "HostConvGraphBuildsAndPlans" in cpp
     assert "DeviceConvFpropMatchesCpuReference" in cpp
     assert "CpuFpReferenceConvolution" in cpp
+    assert "TEST(Smoke, DeviceListLoadedEngines)" in cpp
+    engine_test = cpp.split("TEST(Smoke, DeviceListLoadedEngines)", 1)[1]
+    assert "SMOKE_ENGINES:" in engine_test
+    assert "*handle" in engine_test
+    assert "hipdnnGetEngineInfo_ext" in engine_test
+    for buf in (
+        "engineName.data()",
+        "pluginName.data()",
+        "version.data()",
+        "type.data()",
+    ):
+        assert buf in engine_test
     py = (smoke / "test_smoke_python.py").read_text(encoding="utf-8")
     assert "def test_python_import" in py
 

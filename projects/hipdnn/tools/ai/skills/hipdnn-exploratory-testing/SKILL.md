@@ -7,7 +7,7 @@ allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Task
 
 # hipDNN Exploratory Testing
 
-`$SKILL` is the directory containing this `SKILL.md`. As orchestrator, follow [RUNBOOK.md](RUNBOOK.md): pin a commit, dispatch waves of tester agents across hipDNN's public surface, gate findings, triage regressions, and report each cycle. Formats and schemas live in [report.md](report.md); testing and audit rules live in [policy.md](policy.md). Lane briefs live in `lanes/` (`lanes/common.md` plus 12 lane briefs), and role briefs live in [roles/scout.md](roles/scout.md), [roles/gate-reviewer.md](roles/gate-reviewer.md), and [roles/triager.md](roles/triager.md).
+`$SKILL` is the directory containing this `SKILL.md`. As orchestrator, follow [RUNBOOK.md](RUNBOOK.md): pin a commit, dispatch waves of tester agents across hipDNN's public surface, gate findings, triage regressions, run critical review, and report each cycle. Formats and schemas live in [report.md](report.md); testing and audit rules live in [policy.md](policy.md). Lane briefs live in `lanes/` (`lanes/common.md` plus 12 lane briefs), and role briefs live in [roles/scout.md](roles/scout.md), [roles/gate-reviewer.md](roles/gate-reviewer.md), [roles/triager.md](roles/triager.md), and [roles/critical-reviewer.md](roles/critical-reviewer.md).
 
 Three standalone scripts in `$SKILL/scripts/` manage run state, runners, and the ledger:
 
@@ -17,7 +17,7 @@ Three standalone scripts in `$SKILL/scripts/` manage run state, runners, and the
 
 On error, every script prints `<script> <command>: <message>` to stderr and exits `1`. The default build uses [hipdnn-superbuild](../hipdnn-superbuild/SKILL.md).
 
-A run proceeds in time-boxed cycles (`testing` waves → `gating` → `triage` → cycle report). The skill never declares itself done; after each report the user chooses to continue, expand, or stop.
+A run proceeds in time-boxed cycles (`testing` waves → `gating` → `triage` → `critical-review` → cycle report). The skill never declares itself done; after each report the user chooses to continue, expand, or stop.
 
 ## Prerequisites and host check
 
@@ -37,7 +37,7 @@ Ask the user for any missing required input and record all values in `<run-dir>/
 | `since:` | `since` | `null` (sweep) | Last-tested commit; non-ancestor resolves to `merge-base(since, head)` |
 | `black-box:` | `black_box` | `3` | Black-box tester slots per wave |
 | `white-box:` | `white_box` | `3` | White-box tester slots per wave |
-| `agents:` | `agents` | `7` | Concurrent subagent cap (scouts, testers, gate reviewers, triagers) |
+| `agents:` | `agents` | `7` | Concurrent subagent cap (scouts, testers, gate reviewers, triagers, critical reviewers) |
 | `cores:` | `cores` | `56` | Build CPU budget (Ninja + `HKP_PACK_JOBS` split 7:1 under `nice -n 19`) |
 | `cycle-time:` | `cycle_time` | `6 h` | Wall-clock budget per cycle (setup runs before cycle 1) |
 | `wave-time:` | `wave_time` | `60 min` | Wall-clock budget per tester wave |
