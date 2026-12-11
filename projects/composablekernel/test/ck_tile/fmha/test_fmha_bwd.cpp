@@ -349,10 +349,9 @@ TEST_P(DecodeD128NoMask, DataTypeConfig)
     fmha_bwd_test(GetParam(), true);
 }
 
-// gfx950 decode tiles run one workgroup per (batch, head), so they dispatch only from
-// batch * nhead_q >= 2.75 * CUs * clamp(seqlen_k - 128, 0, 640) / 640; smaller grids take
-// the generic tile. On 256 CUs the batch-mode rows straddle 704 at seqlen_k 768 and 352 at
-// 448 (with GQA), and the last row is a small grid at short seqlen_k that keeps decode.
+// gfx950 decode dispatches from b*h >= 2.75 * CUs * clamp(seqlen_k - 128, 0, 640) / 640. On 256
+// CUs the batch rows straddle 704 at seqlen_k 768 and 352 at 448 (GQA); the last row is a small
+// grid at short seqlen_k that keeps decode.
 const auto DecodeMinGridGfx950Dims = Values(std::tuple{704, 1, 1, 16, 768, "0"},
                                             std::tuple{703, 1, 1, 16, 768, "0"},
                                             std::tuple{44, 8, 2, 8, 448, "0"},
@@ -393,8 +392,9 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
                                  Values(std::tuple{true, true}),
                                  Values("n"),
                                  Values(false),
-                                 Values(0.0f, 0.123f),
-                                 Values(std::tuple{10, 123, true}),
+                                 Values(0.0f, 0.123f, 0.5f),
+                                 Values(std::tuple{10, 123, true},
+                                        std::tuple{34534564645, 7876878876864, false}),
                                  DecodeMinGridGfx950Dims,
                                  Values(false)));
 TEST_P(DecodeMinGridGfx950, DataTypeConfig) { decode_min_grid_gfx950_test(GetParam()); }
@@ -1652,9 +1652,9 @@ TEST_P(DeterministicSink, DataTypeConfig)
     ASSERT_EQ(result, bwd_result::success);
     EXPECT_TRUE(capture.runs_identical);
 
-    // The decode cases mirror DecodeDropout's shapes: b*h = 768 meets gfx1250's grid minimum,
-    // and seqlen_k <= 128 zeroes gfx950's threshold whatever the grid. Other archs run them
-    // through ConvertQGrad instead.
+    // The decode cases mirror DecodeDropout's shapes: b*h = 768 meets gfx1250's grid minimum and
+    // gfx950's (at most 704 on 256 CUs, whatever group mode draws for the other key lengths).
+    // Other archs run them through ConvertQGrad instead.
     if((is_gfx125() || ck_tile::is_gfx95_supported()) && hdim == 64 && seqlen_qs.front() <= 32)
         EXPECT_GT(capture.decode_max_seq, 0) << "expected a decode kernel set";
 }
