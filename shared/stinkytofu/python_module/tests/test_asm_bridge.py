@@ -296,6 +296,81 @@ def test_emit_asm_supports_audited_negated_vfma_src0():
     assert "v_fma_f32 v0, -v1, v2, v3" in assembly
 
 
+_ALL_TARGETS = ["gfx1250", "gfx1250v0", "gfx1250-strict"]
+
+
+@pytest.mark.parametrize(
+    ("mnemonic", "sources", "negated_index", "expected", "target"),
+    [
+        (mnemonic, sources, negated_index, expected, target)
+        for mnemonic, sources, negated_index, expected in (
+            ("v_add_f32", [1, 2], 0, "v_add_f32 v0, -v1, v2"),
+            ("v_add_f32", [1, 2], 1, "v_add_f32 v0, v1, -v2"),
+            ("v_mul_f32", [1, 2], 0, "v_mul_f32 v0, -v1, v2"),
+            ("v_mul_f32", [1, 2], 1, "v_mul_f32 v0, v1, -v2"),
+            ("v_max_num_f32", [1, 2], 0, "v_max_num_f32 v0, -v1, v2"),
+            ("v_max_num_f32", [1, 2], 1, "v_max_num_f32 v0, v1, -v2"),
+            ("v_fma_f32", [1, 2, 3], 1, "v_fma_f32 v0, v1, -v2, v3"),
+            ("v_exp_f32", [1], 0, "v_exp_f32 v0, -v1"),
+        )
+        # v_max_num_f32 is defined for gfx1250 only.
+        for target in (["gfx1250"] if mnemonic == "v_max_num_f32" else _ALL_TARGETS)
+    ],
+)
+def test_emit_asm_supports_negated_float_sources(
+    mnemonic, sources, negated_index, expected, target
+):
+    _skip_unbuilt(target)
+    registers = [vgpr(index) for index in sources]
+    registers[negated_index].set_minus(True)
+    assembly = emit_asm(
+        target,
+        32,
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": mnemonic,
+                "dst": [vgpr(0)],
+                "src": registers,
+            }
+        ],
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [expected]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_negated_vfma_src2(target):
+    _skip_unbuilt(target)
+    negated_first = vgpr(8)
+    negated_first.set_minus(True)
+    negated_second = vgpr(13)
+    negated_second.set_minus(True)
+    assembly = emit_asm(
+        target,
+        32,
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": "v_fma_f32",
+                "dst": [vgpr(86)],
+                "src": [vgpr(102), sgpr(36), negated_first],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_fma_f32",
+                "dst": [vgpr(230)],
+                "src": [sgpr(36), vgpr(154), negated_second],
+            },
+        ],
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "v_fma_f32 v86, v102, s36, -v8",
+        "v_fma_f32 v230, s36, v154, -v13",
+    ]
+
+
 def test_emit_asm_supports_fmha_bwd_signed_scalar_integer_forms():
     assembly = emit_asm(
         "gfx1250",
@@ -1084,7 +1159,7 @@ def test_emit_asm_rejects_invalid_selected_forms(item, message):
     ("mnemonic", "dst", "src", "negated_index"),
     [
         ("v_add_nc_u32", [vgpr(0)], [vgpr(1), vgpr(2)], 0),
-        ("v_fma_f32", [vgpr(0)], [vgpr(1), vgpr(2), vgpr(3)], 1),
+        ("v_sub_f32", [vgpr(0)], [vgpr(1), vgpr(2)], 1),
     ],
 )
 def test_emit_asm_rejects_unaudited_register_negate(mnemonic, dst, src, negated_index):
@@ -1106,6 +1181,25 @@ def test_emit_asm_rejects_unaudited_register_negate(mnemonic, dst, src, negated_
 
 def test_emit_asm_rejects_absolute_vfma_src0():
     source = vgpr(1)
+    source.set_abs(True)
+    with pytest.raises(ValueError, match="negate/absolute flags are unsupported"):
+        emit_asm(
+            "gfx1250",
+            32,
+            [
+                {
+                    "kind": "instruction",
+                    "mnemonic": "v_fma_f32",
+                    "dst": [vgpr(0)],
+                    "src": [source, vgpr(2), vgpr(3)],
+                }
+            ],
+        )
+
+
+def test_emit_asm_rejects_negated_absolute_vfma_src0():
+    source = vgpr(1)
+    source.set_minus(True)
     source.set_abs(True)
     with pytest.raises(ValueError, match="negate/absolute flags are unsupported"):
         emit_asm(
