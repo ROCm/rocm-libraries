@@ -1274,6 +1274,8 @@ struct DirectCase
     int max_seqlen_q        = -1;
     int lse_head_pad        = 0;
     std::vector<float> sink; // one logit per query head; empty for none
+    // When set, these replace the random Q/K/V (b*h*s*d order) and every descale is 1.
+    std::vector<float> q_in, k_in, v_in;
 };
 
 struct DirectResult
@@ -1305,7 +1307,16 @@ DirectResult RunDirect(const DirectCase& c)
             x = ck_tile::type_convert<QDataType>(value(gen));
         return t;
     };
-    const auto q = fill(b * h * sq * dq), k = fill(b * hk * sk * dq), v = fill(b * hk * sk * dv);
+    const auto pick = [&](const std::vector<float>& in, int n) {
+        if(in.empty())
+            return fill(n);
+        std::vector<QDataType> t(n);
+        for(int i = 0; i < n; ++i)
+            t[i] = ck_tile::type_convert<QDataType>(in.at(i));
+        return t;
+    };
+    const auto q = pick(c.q_in, b * h * sq * dq), k = pick(c.k_in, b * hk * sk * dq),
+               v = pick(c.v_in, b * hk * sk * dv);
     std::vector<float> q_val(b * h * nbqv), k_val(b * hk * nbval), v_val(b * hk * nbval);
     for(auto& x : q_val)
         x = scale(gen);
@@ -1314,6 +1325,9 @@ DirectResult RunDirect(const DirectCase& c)
     // The V descale must be a power of two.
     for(auto& x : v_val)
         x = std::ldexp(1.f, static_cast<int>(gen() % 3) - 1);
+    if(!c.q_in.empty())
+        for(auto* t : {&q_val, &k_val, &v_val})
+            std::fill(t->begin(), t->end(), 1.f);
     std::vector<float> q_ds(b * h * nbq), k_ds(b * hk * nbk), v_ds(b * hk * nbk);
     const int bq = c.bss_q > 0 ? c.bss_q : 128;
     for(int bh = 0; bh < b * h; ++bh)
@@ -1949,5 +1963,84 @@ TEST(TestCkTileFmhaFwd, QuantScaleLongRowNoGain)
         &kernel_name);
     CHECK_FP8_SCHED_RESULT(result, true);
     EXPECT_EQ(DecodeKernelOf(kernel_name), "sched") << kernel_name;
+}
+
+// Every decode row draws the stochastic-rounding seed of query row 0, which must not truncate P.
+class QuantScaleDecodePRounding
+    : public TestWithParam<std::tuple<std::tuple<int, int>, quant_scale_enum, int>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QuantScaleDecodePRounding);
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         QuantScaleDecodePRounding,
+                         Combine(ValuesIn(kDirectHdims),
+                                 Values(quant_scale_enum::pertensor,
+                                        quant_scale_enum::perhead,
+                                        quant_scale_enum::blockscale),
+                                 Values(8, 64))); // query heads per KV head
+
+TEST_P(QuantScaleDecodePRounding, DataTypeConfig)
+{
+    if(!ck_tile::is_gfx125_supported())
+        GTEST_SKIP() << "FP8 qr_tdm_sched is gfx125x only";
+    auto [hdims, qscale, ratio] = GetParam();
+    DirectCase c;
+    std::tie(c.hdim_q, c.hdim_v) = hdims;
+    SKIP_IF_HDIM_NOT_BUILT(c.hdim_q);
+    c.batch         = 16;
+    c.nhead         = ratio;
+    c.nhead_k       = 1;
+    c.seqlen_q      = 1;
+    c.seqlen_k      = 128;
+    c.qscale        = qscale;
+    using QDataType = typename FmhaFwdTypeConfig<DataTypeConfig>::QDataType;
+    const int b = c.batch, sk = c.seqlen_k, dq = c.hdim_q, dv = c.hdim_v;
+    const float scale_s = 1.f / std::sqrt(static_cast<float>(dq));
+    // Q = 1 and K = 1 make key 0 the row max (P = 1); only it has V = 1, so O = 1 / (1 + sum P).
+    c.q_in.assign(b * c.nhead * dq, 1.f);
+    c.k_in.assign(b * sk * dq, 1.f);
+    c.v_in.assign(b * sk * dv, 0.f);
+    std::mt19937 gen(7);
+    std::uniform_real_distribution<float> unit(0.f, 1.f), gap(0.05f, 4.f);
+    std::vector<double> p_sum(b, 0.0), p_trunc(b, 0.0);
+    for(int i = 0; i < b; ++i)
+    {
+        std::fill_n(c.v_in.begin() + i * sk * dv, dv, 1.f);
+        for(int j = 1; j < sk; ++j)
+        {
+            // Logit gaps of about 0.05 to 4 below key 0 keep 256 P a normal e4m3.
+            const float depth = 2.f * gap(gen) * scale_s;
+            float dot         = 0.f;
+            for(int d = 0; d < dq; ++d)
+            {
+                float& x = c.k_in[(i * sk + j) * dq + d];
+                x        = ck_tile::type_convert<float>(
+                    ck_tile::type_convert<QDataType>(1.f - depth * unit(gen)));
+                dot += x;
+            }
+            const double y   = 256.0 * std::exp(static_cast<double>(dot - dq) * scale_s);
+            const double ulp = std::ldexp(1.0, std::max(std::ilogb(y), -6) - 3);
+            p_sum[i] += y / 256;
+            p_trunc[i] += std::floor(y / ulp) * ulp / 256;
+        }
+    }
+    const auto r = RunDirect(c);
+    ASSERT_GE(r.rc, 0) << r.kernel;
+    ExpectFp8Pipeline(dq, r.kernel, true);
+    EXPECT_EQ(DecodeKernelOf(r.kernel), ExpectedDecodeKernel(c.nhead, c.nhead_k, 1, true))
+        << r.kernel;
+    double kept = 0, dropped = 0;
+    for(int i = 0; i < b; ++i)
+    {
+        for(int h = 0; h < c.nhead; ++h)
+        {
+            kept += 1.0 / r.o[(i * c.nhead + h) * dv] - 1.0 - p_trunc[i];
+            dropped += p_sum[i] - p_trunc[i];
+        }
+    }
+    // Share of truncated mass kept: 0 truncating, ~2 rounding up, 1 +- 0.3 for one random seed.
+    RecordProperty("kept_share", std::to_string(kept / dropped));
+    EXPECT_NEAR(kept / dropped, 1.0, 0.75) << r.kernel;
 }
 #endif

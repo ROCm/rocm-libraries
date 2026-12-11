@@ -52,11 +52,11 @@ struct FmhaTdmSchedFp8QuantScale
     // Neutral scale operand, four E8M0 1.0 bytes; a zeroed one decodes to 2^-127.
     static constexpr int32_t kE8m0One = 0x7f7f7f7f;
 
-    // Stochastic-rounding seed: a mixed query-row hash plus a Weyl step per KV tile.
+    // Stochastic-rounding seed: nonzero query-row hash (0 would truncate) plus a KV-tile Weyl step.
     static constexpr uint32_t kPSeedStep = 0x9e3779b9u;
     CK_TILE_DEVICE static uint32_t PSeed(index_t row, index_t kv_tile)
     {
-        auto x = static_cast<uint32_t>(row);
+        auto x = static_cast<uint32_t>(row) ^ kPSeedStep;
         x      = (x ^ (x >> 16)) * 0x85ebca6bu;
         x      = (x ^ (x >> 13)) * 0xc2b2ae35u;
         return (x ^ (x >> 16)) + static_cast<uint32_t>(kv_tile) * kPSeedStep;
