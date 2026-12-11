@@ -68,8 +68,8 @@ namespace
                     testing_kernel_select_source(arg);
                 else if(!strcmp(arg.function, "kernel_select_gemv"))
                     testing_kernel_select_gemv(arg);
-                else if(!strcmp(arg.function, "kernel_select_tensile"))
-                    testing_kernel_select_tensile(arg);
+                else if(!strcmp(arg.function, "kernel_select_non_hipblaslt"))
+                    testing_kernel_select_non_hipblaslt(arg);
                 else if(!strcmp(arg.function, "kernel_select_check_only"))
                     testing_kernel_select_check_only(arg);
                 else

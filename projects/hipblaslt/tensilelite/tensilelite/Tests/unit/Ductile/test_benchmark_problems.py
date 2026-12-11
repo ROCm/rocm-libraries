@@ -9,6 +9,7 @@ pass-through, _generate_ga_solutions alignment/deduplication.
 """
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -414,9 +415,18 @@ def test_benchmark_problem_type_passes_backend_config_and_runner(monkeypatch, tm
     monkeypatch.setattr(BP, "_computeCacheKey", lambda *_a: "abc123")
     monkeypatch.setattr(BP, "_resetCacheDir", lambda _d: None)
     monkeypatch.setattr(BP, "runClient", run_client)
-    monkeypatch.setattr(BP, "writeBenchmarkFiles", lambda *_a, **_kw: (["k.co"], "lib.yaml"))
+
+    def kernel_stages(_kernels):
+        return (yield BP.BuildStage(BP.Phase.ASSEMBLE, str, ["k.co"]))
+
+    def prepare_files(*_args, **_kwargs):
+        kernels = types.SimpleNamespace(finish=lambda: None, rocisaData=None)
+        return BP.BenchmarkFilesBuild(kernels, lambda objects: (objects, "lib.yaml"))
+
+    monkeypatch.setattr(BP, "prepareBenchmarkFiles", prepare_files)
+    monkeypatch.setattr(BP, "benchmarkKernelStages", kernel_stages)
     monkeypatch.setattr(BP.LibraryIO, "writeYAML", lambda *_a, **_kw: None)
-    monkeypatch.setattr(BP.LibraryIO, "writeSolutions", lambda *_a, **_kw: None)
+    monkeypatch.setattr(BP.LibraryIO, "writeSolutions", lambda path, *_a, **_kw: Path(path).touch())
     monkeypatch.setattr(BP, "getSolutionNameMin", lambda *_a, **_kw: "s")
     monkeypatch.setattr(BP, "getKernelNameMin", lambda *_a, **_kw: "k")
     monkeypatch.setattr(BP, "startTime", 0.0)
@@ -556,7 +566,6 @@ def test_main_backend_config_none_is_normalized(monkeypatch, tmp_path):
     monkeypatch.setitem(BP.globalParameters, "ForceRedoBenchmarkProblems", True)
     monkeypatch.setitem(BP.globalParameters, "CSVExportWinner", False)
     monkeypatch.setitem(BP.globalParameters, "ExitOnFails", False)
-    monkeypatch.setattr(BP, "writeBenchmarkFiles", lambda *args, **kwargs: None)
 
     cfg = [[{"OperationType": "GEMM", "DataType": "s", "DestDataType": "s"}, _minimal_problem_size_group_cfg()]]
 

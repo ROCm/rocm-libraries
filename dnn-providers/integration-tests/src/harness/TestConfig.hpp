@@ -464,7 +464,8 @@ public:
         return _benchmark;
     }
 
-    /// Set by --graph-capture: capture and replay each verified graph. Empty when off.
+    /// Set by --graph-capture or --graph-capture-first-execute: capture and replay each
+    /// verified graph. Empty when off.
     const std::optional<CaptureSettings>& graphCaptureSettings() const
     {
         throwIfNotInitialized();
