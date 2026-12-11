@@ -114,6 +114,8 @@ void GpuFpReferenceSdpaRagged::launchSdpaRaggedFwd(const RaggedLaunchTensors& te
     args.seqLenKv = static_cast<const int*>(tensors.seqLenKv);
     args.seqLenQStride = static_cast<long long>(tensors.seqLenQStride);
     args.seqLenKvStride = static_cast<long long>(tensors.seqLenKvStride);
+    args.seqLenQIsCumulative = tensors.seqLenQIsCumulative ? 1 : 0;
+    args.seqLenKvIsCumulative = tensors.seqLenKvIsCumulative ? 1 : 0;
     args.seqMaxQ = static_cast<long long>(seqMaxQ);
     args.seqMaxKv = static_cast<long long>(seqMaxKv);
     args.descaleQ = static_cast<const float*>(descaleQPtr);
