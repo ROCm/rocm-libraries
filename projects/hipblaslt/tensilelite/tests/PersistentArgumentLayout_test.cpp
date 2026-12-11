@@ -1184,6 +1184,41 @@ namespace
     }
 }
 
+// StreamK kernels read the pure-gemm bit too. It rides in gemm_count and leaves
+// the grid and every StreamK argument unchanged.
+TEST(PersistentArgumentLayout, PureGemmArgBitStreamKOnlyChangesGemmCount)
+{
+    ContractionSolution solution;
+    configureStaticStreamK(solution);
+    solution.problemType.useBias          = 1;
+    solution.problemType.useScaleAlphaVec = 1;
+    solution.problemType.activationType   = ActivationType::Relu;
+    // 1024x512 with 128x128 tiles -> 32 tiles on a grid of 7: split tiles.
+    auto       problem = clusterProblem(1024, 512, 1024, 1);
+    const auto device  = persistentDevice(7);
+    auto       inputs  = clusterInputs();
+    inputs.beta        = 0.0f;
+    const auto launch  = solution.resolvePersistentSettings(problem, device);
+
+    auto call = [&]() {
+        return solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+    };
+    const auto off = call();
+    solution.internalArgsSupport.pureGemmArgBit = true;
+    const auto on = call();
+    EXPECT_EQ(value<uint32_t>(off.args, "gemm_count"), 1u);
+    EXPECT_EQ(value<uint32_t>(on.args, "gemm_count"), 1u | ContractionSolution::PureGemmArgBit);
+
+    const size_t count = offset(on.args, "gemm_count");
+    ASSERT_EQ(off.args.size(), on.args.size());
+    EXPECT_EQ(bytes(off.args, 0, count), bytes(on.args, 0, count));
+    EXPECT_EQ(bytes(off.args, count + 4, off.args.size()), bytes(on.args, count + 4, on.args.size()));
+    EXPECT_EQ(on.numWorkGroups.x, off.numWorkGroups.x);
+
+    inputs.beta = 1.0f;
+    EXPECT_EQ(value<uint32_t>(call().args, "gemm_count"), 1u) << "beta != 0";
+}
+
 // Under uniform summation order a static StreamK grid below the tile count used
 // to snap up to one tile per workgroup, which drops the persistent loop. It now
 // keeps the grid and packs skTiles = 0 (all data-parallel), and every host site

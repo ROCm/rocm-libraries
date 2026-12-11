@@ -140,6 +140,13 @@ def test_capability_derivation():
     assert not sol._supportPureGemmArgBit(state(problem={"UseE": True}))
     assert not sol._supportPureGemmArgBit(state(InternalSupportParams={"UseUniversalArgs": False}))
     assert not sol._supportPureGemmArgBit(state(_GlobalAccumulation="MultipleBufferSingleKernel"))
+    # Persistent kernels run with GlobalSplitU 0.
+    assert sol._supportPureGemmArgBit(state(GlobalSplitU=0, TileProcessingStrategy="StreamK"))
+    assert sol._supportPureGemmArgBit(state(GlobalSplitU=0, TileProcessingStrategy="StreamK",
+                                            WorkAssignment="DynamicWorkQueue"))
+    assert sol._supportPureGemmArgBit(state(GlobalSplitU=0, TileProcessingStrategy="DataParallel"))
+    assert not sol._supportPureGemmArgBit(state(GlobalSplitU=0, TileProcessingStrategy="StreamK",
+                                                CompactLoopStore=False))
 
 
 @pytest.mark.parametrize("gsu", [1, -1])
@@ -180,14 +187,14 @@ def test_bit_only_adds_code(tmp_path, monkeypatch):
     assert len(added) <= 40, added
 
 
-@pytest.mark.parametrize("case", ["cls0_fused", "cls1_pure_problem", "cls1_srvw", "cls1_data_parallel"])
+@pytest.mark.parametrize("case", ["cls0_fused", "cls1_pure_problem", "cls1_srvw", "cls0_stream_k"])
 def test_other_kernels_identical(tmp_path, monkeypatch, case):
     # Even with the capability forced on, a kernel without the pure pass emits no bit code.
     config = {
         "cls0_fused": lambda: _config(cls=False),
         "cls1_pure_problem": lambda: _config(fused=False),
         "cls1_srvw": lambda: _config(extra=[("StoreRemapVectorWidth", 4)]),
-        "cls1_data_parallel": lambda: _config(extra=[("TileProcessingStrategy", "DataParallel")]),
+        "cls0_stream_k": lambda: _config(cls=False, extra=_persistent("StreamK")),
     }[case]()
     _capability(monkeypatch, True)
     forced = _emit(tmp_path, config, "pgab_forced.yaml")
@@ -195,6 +202,119 @@ def test_other_kernels_identical(tmp_path, monkeypatch, case):
     off = _emit(tmp_path, config, "pgab_off.yaml")
     assert BIT_CMP not in forced and PRO_AND not in forced
     assert _code(forced) == _code(off)
+
+
+# ---- Persistent kernels: the store kernargs are reloaded on every tile, so the bit saves the
+# load and its wait per tile. ArgType keeps the bit across the persistent loop. ----
+
+ZERO_LABEL = "label_PureBitZeroStoreSgpr"
+
+
+def _persistent(strategy, assignment="StaticGrid"):
+    return [("TileProcessingStrategy", strategy), ("WorkAssignment", assignment), ("ClusterDim", [1, 1])]
+
+
+def _dp_pure_pass(monkeypatch, enabled):
+    """Give DataParallel kernels the pure pass or take it away (develop has none; PR #16943 adds
+    it with this gate), leaving every other kernel alone."""
+    from tensilelite.ExecutionPolicy import isPersistentDataParallel
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+
+    terms = KernelWriterAssembly.pureGemmEpilogueTerms
+
+    def gated(self, kernel, gsuLimit, gsuBackup):
+        if not isPersistentDataParallel(kernel):
+            return terms(self, kernel, gsuLimit, gsuBackup)
+        return terms(self, kernel, gsuLimit, 1) if enabled else None
+
+    monkeypatch.setattr(KernelWriterAssembly, "pureGemmEpilogueTerms", gated)
+
+
+def _diff(base, bit):
+    """Removed / added lines, ignoring the instruction prefetches whose PC offsets move."""
+    removed, added = [], []
+    for line in difflib.ndiff(base, bit):
+        if line[2:].startswith("s_prefetch_inst_pc_rel"):
+            continue
+        if line.startswith("- "):
+            removed.append(line[2:])
+        elif line.startswith("+ "):
+            added.append(line[2:])
+    return removed, added
+
+
+def _skip_target(asm, at):
+    """Label the s_cbranch_scc1 after the endSummation bit test at *at* jumps to."""
+    return re.match(r"\s*s_cbranch_scc1 (label_\w+)", asm[asm.index("\n", at) + 1:]).group(1)
+
+
+@pytest.mark.parametrize("assignment", ["StaticGrid", "DynamicWorkQueue"])
+def test_stream_k_zeroes_the_store_kernargs(tmp_path, assignment):
+    asm = _emit(tmp_path, _config(extra=_persistent("StreamK", assignment)), "pgab_sk.yaml")
+    assert "GW_Pure" in asm and "label_SK_Store:" in asm
+    assert asm.count(PRO_AND) == 1
+    ends = [m.start() for m in re.finditer(re.escape(BIT_CMP), asm)]
+    assert ends
+    for at in ends:
+        # endSummation: a set bit jumps over the loads to the zeroing block.
+        assert _skip_target(asm, at) == ZERO_LABEL
+    zero = asm.index(ZERO_LABEL + ":")
+    block = asm[zero:asm.index("label_SkipStoreSgprLoad:", zero)].splitlines()[1:]
+    assert block and all(re.match(r"s_mov_b(32|64) s\[sgpr\w+", l) and l.split("//")[0].rstrip().endswith(", 0")
+                         for l in block), block
+    for name in ("AddressBias", "AddressScaleAlphaVec", "ActivationType"):
+        assert any("sgpr%s+0" % name in l for l in block), name
+    # No branch before the prelude: the flag computed from the zeroed kernargs selects the pure
+    # pass after the StreamK store branches (fixup / partials), as for a pure call without the bit.
+    assert "GW_NoPureBit" not in asm
+    assert asm.index("label_SK_Store:") < asm.index("pure-gemm flag == 1 ?") < asm.index("label_GW_Pure:")
+
+
+def test_stream_k_bit_only_adds_code(tmp_path, monkeypatch):
+    config = _config(extra=_persistent("StreamK"))
+    bit = _code(_emit(tmp_path, config, "pgab_sk_on.yaml"))
+    _capability(monkeypatch, False)
+    base = _code(_emit(tmp_path, config, "pgab_sk_off.yaml"))
+    removed, added = _diff(base, bit)
+    assert len(removed) == 1 and removed[0].startswith("s_mov_b32 s[sgprArgType]"), removed
+    assert sum(BIT_CMP in l for l in added) >= 1 and sum(PRO_AND in l for l in added) == 1
+    assert all(l.startswith(("s_", "label_PureBitZeroStoreSgpr", "label_SkipStoreSgprLoad")) for l in added), added
+    assert len(added) <= 40, added
+
+
+def test_data_parallel_without_pure_pass_ignores_the_bit(tmp_path, monkeypatch):
+    # The capability is a superset: a DataParallel kernel without the pure pass emits no bit code.
+    _dp_pure_pass(monkeypatch, False)
+    config = _config(extra=_persistent("DataParallel"))
+    _capability(monkeypatch, True)
+    forced = _emit(tmp_path, config, "pgab_dp_forced.yaml")
+    _capability(monkeypatch, False)
+    off = _emit(tmp_path, config, "pgab_dp_off.yaml")
+    assert "GW_Pure" not in forced and BIT_CMP not in forced and PRO_AND not in forced
+    assert _code(forced) == _code(off)
+
+
+def test_data_parallel_branches_before_the_prelude(tmp_path, monkeypatch):
+    # DataParallel has no store branches, so (with the pure pass) a set bit skips the loads and
+    # enters the pure pass before the bias / ScaleAlphaVec prelude, like a non-persistent kernel.
+    _dp_pure_pass(monkeypatch, True)
+    config = _config(extra=_persistent("DataParallel"))
+    asm = _emit(tmp_path, config, "pgab_dp.yaml")
+    assert "GW_Pure" in asm and ZERO_LABEL not in asm
+    assert asm.count(PRO_AND) == 1
+    first = asm.index(BIT_CMP)
+    target = _skip_target(asm, first)
+    assert target.startswith("label_SkipStoreSgprLoad")
+    join = asm.index(target + ":")
+    assert "s_load_b" in asm[first:join]
+    gw = asm.index("label_GW_NoPureBit:")
+    assert join < gw < asm.index("num_records = (Address == 0)", join)
+    assert gw < asm.index("pure-gemm flag == 1 ?")
+
+    _capability(monkeypatch, False)
+    removed, added = _diff(_code(_emit(tmp_path, config, "pgab_dp_off.yaml")), _code(asm))
+    assert len(removed) == 1 and removed[0].startswith("s_mov_b32 s[sgprArgType]"), removed
+    assert len(added) <= 40, added
 
 
 # ---- PureGemmCall client sweep: the tox yaml runs the same fused kernels as a pure call (bit 1),
@@ -258,3 +378,25 @@ def test_host_and_kernel_use_the_same_bit():
         pytest.skip("C++ headers are not part of this installation")
     m = re.search(r"PureGemmArgBit\s*=\s*1u\s*<<\s*(\d+)\s*;", header.read_text())
     assert m and int(m.group(1)) == KernelWriterAssembly.PureGemmArgBit
+
+
+def test_persistent_tox_yaml_kernels_take_the_bit():
+    # The GPU yaml must reach the new paths: every StreamK kernel zeroes the store kernargs; a
+    # DataParallel kernel takes the early branch once it has the pure pass and ignores the bit before.
+    path = pathlib.Path(__file__).resolve().parents[1] / "common/gemm/gfx12/pure_gemm_arg_bit_persistent_gfx1250.yaml"
+    results = emit_kernels_from_config(path, limit=None, arch="gfx1250")
+    assert len(results) == 6
+    kinds = []
+    for base, asm, error in results:
+        assert error == 0, base
+        assert asm.count(PRO_AND) <= 1
+        if "label_SK_Store:" in asm:
+            kinds.append("sk")
+            assert ZERO_LABEL + ":" in asm and "GW_NoPureBit" not in asm, base
+        elif "GW_Pure" in asm:
+            kinds.append("dp")
+            assert "label_GW_NoPureBit:" in asm and ZERO_LABEL not in asm, base
+        else:
+            kinds.append("dp")
+            assert BIT_CMP not in asm and PRO_AND not in asm, base
+    assert kinds.count("sk") == 4 and kinds.count("dp") == 2

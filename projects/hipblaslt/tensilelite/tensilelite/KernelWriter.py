@@ -585,6 +585,9 @@ class StateValues:
   # The host selects the pure-gemm store pass through ArgType bit 29
   # (KernelWriterAssembly.pureGemmArgBitEnabled).
   pureGemmArgBit: bool                   = False
+  # StreamK: a set bit makes endSummation zero the store kernargs instead of loading
+  # them; the pure pass is then entered after storeBranches (pureGemmArgBitEnabled).
+  pureGemmArgBitZeroArgs: bool           = False
   scheduleGROverBarrier: bool            = False
   numLDSBlk: int                         = 0
   # Loop bodies emitted per unroll-loop iteration. Each advances the LDS tokens
