@@ -16,7 +16,6 @@ run that exhausts its bound reports through ``Err`` and fails the test instead o
 hanging.  The exhaustive candidate sweeps are not part of this file.
 """
 
-import ctypes
 
 import numpy as np
 import pytest
@@ -33,6 +32,9 @@ from rocke.numeric.batchnorm_reference import (
 from rocke.runtime._norm_buffer import NormBuffer
 from rocke.runtime.hip_module import get_device_arch
 from rocke.runtime.launcher import KernelLauncher, LaunchConfig, synchronize_and_release
+
+# Every test launches kernels: they run in the GPU entry (tests/pytest.ini).
+pytestmark = pytest.mark.gpu
 
 DTYPES = ("f16", "bf16", "f32")
 EPS = 1e-5
@@ -1020,22 +1022,16 @@ def test_mcw_shipped(arch, mode, dtype, out, offset):
 
 def _resident_ctas(launcher, block_size):
     """CTAs of this kernel that can be co-resident on the device (occupancy x CUs)."""
-    from rocke.runtime.hip_module import _resolve_hip, get_device_num_cus
+    from rocke.runtime.hip_module import HipError, get_device_num_cus
 
-    fn = _resolve_hip().hipModuleOccupancyMaxActiveBlocksPerMultiprocessor
-    fn.argtypes = [
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_void_p,
-        ctypes.c_int,
-        ctypes.c_size_t,
-    ]
-    fn.restype = ctypes.c_int
-    blocks = ctypes.c_int(0)
-    rc = fn(ctypes.byref(blocks), launcher._live_fn().p, block_size, 0)
+    try:
+        blocks = launcher.max_active_blocks_per_cu(block_size)
+    except HipError:
+        blocks = 0
     cus = get_device_num_cus(0) or 0
-    if rc != 0 or blocks.value < 1 or cus <= 0:
+    if blocks < 1 or cus <= 0:
         pytest.skip("occupancy query unavailable")
-    return int(blocks.value) * cus
+    return blocks * cus
 
 
 _RO_GEOMS = ((256, 8, 4), (256, 4, 16), (512, 8, 2))  # block, vec, regs

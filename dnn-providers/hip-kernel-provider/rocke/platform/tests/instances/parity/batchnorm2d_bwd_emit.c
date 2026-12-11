@@ -4,8 +4,9 @@
  * tests/parity/batchnorm2d_bwd_emit.c -- C-side emitter for the dynamic NCHW batchnorm2d backward
  * kernels (single launch "bwd", split pair "reduce" / "apply").
  * Selects one config by argv[1] (the config index), builds the same kernel as
- * the Python emitter batchnorm2d_bwd_emit.py, lowers via rocke_lower_kernel_to_llvm (arch
- * gfx950, flavor AUTO) and prints the .ll to stdout for byte comparison.
+ * the Python emitter batchnorm2d_bwd_emit.py, lowers via rocke_lower_kernel_to_llvm (the
+ * config's arch, default gfx950; flavor AUTO) and prints the .ll to stdout for byte
+ * comparison.
  *
  * The config table MUST stay in lockstep with CONFIGS in batchnorm2d_bwd_emit.py.
  *
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rocke/helper_rocke.core.arch.h"
 #include "rocke/instance_batchnorm2d_bwd.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -36,6 +38,8 @@ typedef struct
     const char* out_dtype; /* dY dtype; NULL = "" (same as dtype) */
     bool recompute_stats;
     int reg_chunks;
+    bool ragged;
+    const char* arch; /* NULL => gfx950; the spec's wave_size is this target's */
 } bn_bwd_cfg_t;
 
 /* MUST match CONFIGS in batchnorm2d_bwd_emit.py (index for index). */
@@ -95,6 +99,17 @@ static const bn_bwd_cfg_t CONFIGS[] = {
     {"bwd", 512, 2, "bf16", 1, 1, false, "", false, 1},
     {"bwd", 256, 1, "f32", 1, 1, true, "", false, 8},
     {"bwd", 256, 4, "bf16", 1, 1, true, "f32", false, 16},
+    /* 47..50 ragged register-cached fused, 51..53 ragged register-cached saved */
+    {"bwd", 1024, 8, "f16", 1, 1, false, "", true, 8, true},
+    {"bwd", 512, 4, "bf16", 1, 1, true, "", true, 4, true},
+    {"bwd", 512, 8, "f16", 1, 1, true, "f32", true, 2, true},
+    {"bwd", 256, 2, "f32", 1, 1, false, "", true, 3, true},
+    {"bwd", 512, 4, "f16", 1, 1, true, "", false, 8, true},
+    {"bwd", 256, 8, "bf16", 1, 1, false, "f32", false, 16, true},
+    {"bwd", 256, 2, "f32", 1, 1, true, "", false, 1, true},
+    /* 54..55 wave32 targets */
+    {"bwd", 256, 4, "f16", 1, 1, true, "", true, 4, true, "gfx1100"},
+    {"bwd", 512, 8, "bf16", 1, 1, true, "", false, 2, false, "gfx1100"},
 };
 
 #define NCFG ((int)(sizeof(CONFIGS) / sizeof(CONFIGS[0])))
@@ -126,6 +141,13 @@ int main(int argc, char** argv)
         return 2;
     }
     const bn_bwd_cfg_t* cfg = &CONFIGS[idx];
+    const char* arch = cfg->arch != NULL ? cfg->arch : "gfx950";
+    const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
+    if(target == NULL)
+    {
+        fprintf(stderr, "unknown arch %s\n", arch);
+        return 2;
+    }
 
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel = NULL;
@@ -142,6 +164,8 @@ int main(int argc, char** argv)
             spec.out_dtype = cfg->out_dtype;
         spec.recompute_stats = cfg->recompute_stats;
         spec.reg_chunks = cfg->reg_chunks;
+        spec.ragged = cfg->ragged;
+        spec.wave_size = target->wave_size;
         kernel = rocke_build_batchnorm2d_bwd_dynamic_new(&b, &spec);
     }
     else
@@ -169,7 +193,7 @@ int main(int argc, char** argv)
     {
         char* llvm_text = NULL;
         rocke_status_t st
-            = rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &llvm_text);
+            = rocke_lower_kernel_to_llvm(kernel, ROCKE_LLVM_FLAVOR_AUTO, arch, &llvm_text);
         if(st != ROCKE_OK || !llvm_text)
         {
             fprintf(stderr, "lower failed: status=%d\n", (int)st);

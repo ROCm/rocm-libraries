@@ -84,12 +84,12 @@ class LayerNorm2DSpec:
 
     ``dynamic=True`` builds an AOT-generic kernel instead: the row width
     becomes the runtime ``N`` kernarg (``cols`` in the docstrings below),
-    read and used in the IR rather than left dead. ``n_per_block`` is then
-    reinterpreted as a *capacity* -- the largest row width this build's
-    register tiling supports -- and the caller/dispatcher must only launch
-    it against requests with ``cols <= n_per_block``; the kernel itself has
-    no way to check that at runtime. See :func:`build_layernorm2d`'s
-    dynamic branch.
+    read and used in the IR rather than left dead. ``n_per_block`` is then a
+    placeholder: it only sizes a view shape the dynamic body never indexes
+    by it, so it neither bounds ``cols`` nor changes the code, and is left
+    out of the kernel name (it must still be positive). Any runtime ``cols``
+    >= 1 is served: the body runs a runtime-trip-count main sweep plus a
+    masked tail. See :func:`_build_layernorm2d_dynamic`.
     """
 
     n_per_block: int
@@ -107,15 +107,11 @@ class LayerNorm2DSpec:
 
     def kernel_name(self) -> str:
         # ``dynamic=True`` compiles one binary that serves any runtime row
-        # width up to ``n_per_block``'s capacity (see the class docstring),
-        # so unlike the static path's exact row width, that capacity is not
-        # part of what the binary IS -- two builds that differ only in a
-        # capacity neither changes the body nor is ever read back out of the
-        # name would otherwise collide under many different names for the
-        # same compiled kernel (or worse, dedup logic keyed on the name
-        # would treat them as different kernels they are not). Leave the
-        # shape token out for dynamic builds; ``dyn`` in the flags already
-        # marks the kernel as capacity-based.
+        # width; its ``n_per_block`` is a placeholder that changes no code
+        # (see the class docstring), so it is not part of what the binary
+        # IS. Leaving the shape token out gives one kernel one name, instead
+        # of many names for the same compiled kernel; ``dyn`` in the flags
+        # marks the kernel as AOT-generic.
         return kernel_name_join(
             self.name,
             self.dtype,
@@ -155,13 +151,13 @@ def is_valid_spec(spec: LayerNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
         # The dynamic (AOT-generic) body always streams X twice (no
         # per-row register cache -- a runtime trip count can't back one
         # sized at build time, see build_layernorm2d's dynamic branch), so
-        # it carries no VGPR cap, and ``n_per_block`` is a capacity, not
+        # it carries no VGPR cap, and ``n_per_block`` is a placeholder, not
         # the real row width, so its exact-divisibility check doesn't
         # apply: the actual runtime ``cols`` is masked-tail-safe for any
         # value, not just one that divides ``block_size*vec``. It must
         # still be positive, though -- it is not divisibility-checked below
         # (unlike the non-dynamic branch's ``validate_io(n_per_block=...)``
-        # call), so a nonsensical capacity like a negative value would
+        # call), so a nonsensical placeholder like a negative value would
         # otherwise sail through unrejected.
         if spec.n_per_block <= 0:
             return False, "n_per_block must be positive"
@@ -220,8 +216,7 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
 
     ``spec.dynamic=True`` builds the AOT-generic variant instead (see
     :func:`_build_layernorm2d_dynamic`): one compiled binary serves any
-    runtime row width up to ``spec.n_per_block`` (now a capacity), rather
-    than being specialized to an exact ``N``.
+    runtime row width, rather than being specialized to an exact ``N``.
     """
     ok, why = is_valid_spec(spec)
     if not ok:
@@ -407,8 +402,8 @@ def build_layernorm2d(spec: LayerNorm2DSpec) -> KernelDef:
 
 def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
     """AOT-generic LayerNorm2D: one compiled binary serves any runtime row
-    width ``cols`` (the real ``N`` kernarg), up to ``spec.n_per_block``'s
-    capacity.
+    width ``cols`` (the real ``N`` kernarg); ``spec.n_per_block`` is a
+    placeholder that only sizes an unindexed view shape.
 
     The main vectorized sweep is a genuine runtime-trip-count loop
     (:func:`rocke.helpers.sweep.sweep_row_chunks_dynamic` /
@@ -424,7 +419,7 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
     """
     io_ty = io_ir_type(spec.dtype)
     BS, VEC = spec.block_size, spec.vec
-    cap = spec.n_per_block  # capacity; only used to size the dummy view shape
+    cap = spec.n_per_block  # placeholder; only sizes the dummy view shape
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = BS

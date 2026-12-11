@@ -25,8 +25,9 @@
 /// @file ConvDgradMatcherTestSupport.hpp
 /// What the dgrad AOT engines' matcher tests build their graphs and kernels from: a
 /// backward-data problem as hipDNN graph tensors and a node, and a catalog instance as
-/// the kpack kernel the descriptor loader delivers. Shared by the gfx950 and gfx1250
-/// suites; the arch-specific device properties and symbols stay in each.
+/// the kpack kernel the descriptor loader delivers, and the problems and catalog instances
+/// the suites pick. Shared by the gfx950, gfx942 and
+/// gfx1250 suites; the arch-specific device properties and symbols stay in each.
 namespace hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test
 {
 
@@ -207,9 +208,18 @@ inline DescriptorId idOf(uint32_t value, uint8_t tag)
     return id;
 }
 
+/// The dispatch of synthetic pack @p pack. The table-upload registry is process-wide and
+/// keyed on (archive, dispatch), and synthetic kernels have no archive, so two packs sharing
+/// a dispatch would collide there and the lookup would depend on test order.
+inline DescriptorId dispatchOf(uint8_t pack)
+{
+    return idOf(0, pack);
+}
+
 /// A kpack kernel carrying @p entry's complete metadata, as the descriptor loader delivers
 /// it (every field present, omitted ones completed from the KMD defaults), in pack @p pack,
-/// named @p namePrefix + dtype + variant + instance id.
+/// named @p namePrefix + dtype + variant + instance id. Its dispatch is @p pack's own
+/// (dispatchOf), so the process-wide helper registries never mix two tests' packs.
 inline KernelDefinition
     kernelOf(const catalog::Entry& entry, uint8_t pack, std::string_view namePrefix)
 {
@@ -217,6 +227,7 @@ inline KernelDefinition
     const auto& id = entry.text("instance_id");
     kernel.kernelId = idOf(static_cast<uint32_t>(std::hash<std::string>{}(id + entry.dtype)), pack);
     kernel.packId = idOf(0, pack);
+    kernel.dispatchId = dispatchOf(pack);
     kernel.source.kind = KernelSourceKind::KPACK;
     kernel.name
         = std::string(namePrefix) + entry.dtype + "_" + entry.text("direct_variant") + "_" + id;
@@ -231,6 +242,63 @@ inline KernelDefinition
             kernel.metadata[name] = std::get<std::string>(value);
         }
     }
+    return kernel;
+}
+
+/// @p target's table-upload kernel, in pack @p pack, with the metadata its bundle's
+/// <arch>_conv_dgrad_aot_table_upload.kdp.json gives it (omitted fields completed from the
+/// KMD defaults, as the descriptor loader completes them).
+inline KernelDefinition tableUploadKernelOf(const conv_dgrad_aot::Target& target, uint8_t pack)
+{
+    KernelDefinition kernel;
+    kernel.kernelId = idOf(0xFFFFFFFFU, pack);
+    kernel.packId = idOf(1, pack);
+    // The same dispatch as kernelOf's kernels of @p pack, which look it up by dispatch.
+    kernel.dispatchId = dispatchOf(pack);
+    kernel.source.kind = KernelSourceKind::KPACK;
+    kernel.name = std::string(target.arch) + "_conv_dgrad_aot_table_upload";
+    for(const auto* field : {"tile_m",
+                             "tile_n",
+                             "tile_k",
+                             "warp_m",
+                             "warp_n",
+                             "warp_tile_m",
+                             "warp_tile_n",
+                             "warp_tile_k",
+                             "vector_size_a",
+                             "vector_size_b",
+                             "vector_size_c",
+                             "lds_k_outer",
+                             "max_sub_gemms",
+                             "grouped",
+                             "dy_halo",
+                             "dy_halo_setprio",
+                             "dy_halo_kouter_pad",
+                             "halo_max_wo",
+                             "patch",
+                             "tap_outer_k",
+                             "uniform_k_decode",
+                             "filter_h",
+                             "filter_w",
+                             "stride_h",
+                             "stride_w",
+                             "pad_h",
+                             "pad_w",
+                             "dilation_h",
+                             "dilation_w",
+                             "cpg",
+                             "kpg"})
+    {
+        kernel.metadata[field] = int64_t{0};
+    }
+    kernel.metadata["dtype"] = std::string("fp16");
+    kernel.metadata["wave_size"] = target.waveSize;
+    kernel.metadata["pipeline"] = std::string("direct");
+    kernel.metadata["epilogue"] = std::string("direct");
+    kernel.metadata["instance_id"] = std::string("table_upload");
+    kernel.metadata["layout"] = std::string("NHWC");
+    kernel.metadata["kernel_family"] = int64_t{2};
+    kernel.metadata["direct_variant"] = std::string("table_upload");
     return kernel;
 }
 
@@ -265,6 +333,67 @@ inline std::vector<KernelDefinition> catalogPack(const std::string& dtype,
     }
     prepareKernels(kernels, kernelMatcher);
     return kernels;
+}
+
+/// The first @p dtype instance of @p target's catalog of variant @p variant that @p pick
+/// accepts.
+inline const catalog::Entry& variantEntry(
+    const conv_dgrad_aot::Target& target,
+    const std::string& variant,
+    const std::function<bool(const catalog::Entry&)>& pick
+    = [](const catalog::Entry&) { return true; },
+    const std::string& dtype = "fp16")
+{
+    return catalog::firstEntry(
+        dtype,
+        [&](const catalog::Entry& e) { return e.text("direct_variant") == variant && pick(e); },
+        target);
+}
+
+/// The MFMA weight-transform helpers of @p target's @p dtype catalog, in catalog order.
+inline std::vector<const catalog::Entry*> helperEntries(const conv_dgrad_aot::Target& target,
+                                                        const std::string& dtype = "fp16")
+{
+    std::vector<const catalog::Entry*> helpers;
+    for(const auto& entry : catalog::catalog(dtype, target))
+    {
+        if(entry.isHelper())
+        {
+            helpers.push_back(&entry);
+        }
+    }
+    return helpers;
+}
+
+/// A depthwise problem of @p channels channels.
+inline DgradShape depthwiseShape(int64_t channels = 96)
+{
+    DgradShape shape;
+    shape.c = shape.k = shape.groups = channels;
+    return shape;
+}
+
+/// A grouped problem tall enough for every fused row: an xcd_tiles row needs eight image
+/// row bands.
+inline DgradShape groupedShape(int64_t cpg, int64_t groups)
+{
+    DgradShape shape;
+    shape.n = 16;
+    shape.h = shape.w = 28;
+    shape.c = shape.k = cpg * groups;
+    shape.groups = groups;
+    return shape;
+}
+
+/// The dense c4k320 problem the MFMA rows serve.
+inline DgradShape mfmaShape()
+{
+    DgradShape shape;
+    shape.n = 1;
+    shape.c = 4;
+    shape.k = 320;
+    shape.h = shape.w = 32;
+    return shape;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test

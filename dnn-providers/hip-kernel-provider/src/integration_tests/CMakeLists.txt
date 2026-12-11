@@ -67,13 +67,6 @@ if(ENABLE_ASM_SDPA_ENGINE)
     endif()
 endif()
 
-if(ENABLE_HIP_MLOPS_ENGINE)
-    target_sources(hip_kernel_provider_integration_tests PRIVATE
-        hip_mlops_engine/IntegrationGpuPassByValue.cpp
-        hip_mlops_engine/IntegrationGpuLayernormBackwardPrecision.cpp
-    )
-endif()
-
 if(ENABLE_HIP_FLASH2_ENGINE)
     if(NOT HIPDNN_ENABLE_SDPA)
         message(WARNING
@@ -119,6 +112,37 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             )
         endif()
     endwhile()
+    # The HIP MLOps runtime suites, each a source and the comma-separated engines it runs on,
+    # on the same rule as the knob suites above: compiled whenever the product root offers
+    # every one of them, so a build whose root ships no HipMlops bundle (the superbuild CI's
+    # example descriptor tree) leaves them out rather than failing on a missing engine.
+    set(_hip_mlops_suites
+        IntegrationGpuPassByValue.cpp
+            BatchnormInference,BatchnormTraining,LayernormFwd,RmsNormFwd
+        IntegrationGpuLayernormBackwardPrecision.cpp LayernormBwd
+        IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup.cpp BatchnormTraining
+        IntegrationGpuBatchnorm.cpp
+            BatchnormInference,BatchnormTraining,BatchnormBackward
+    )
+    while(_hip_mlops_suites)
+        list(POP_FRONT _hip_mlops_suites _source _engines)
+        string(REPLACE "," ";" _engines "${_engines}")
+        set(_offered TRUE)
+        foreach(_engine IN LISTS _engines)
+            hkp_product_offers_engine(_offers "hipkernel:${_engine}")
+            if(NOT _offers)
+                set(_offered FALSE)
+            endif()
+        endforeach()
+        if(_offered)
+            target_sources(hip_kernel_provider_integration_tests PRIVATE
+                kernel_ingestor_engine/hip_mlops/${_source}
+            )
+        else()
+            message(STATUS "hkp: this configuration does not ship the HipMlops engines "
+                           "${_source} runs on, so it is not built.")
+        endif()
+    endwhile()
     # The packaged convolution suites follow the same rule as the knobs suite above, one
     # define per engine: the AOT-instance engine is its own product bundle. The AOT seed
     # is test content of this build's own integration root, so its gate is arch-aware
@@ -147,6 +171,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
             PRIVATE HKP_TEST_GFX950_CONV_DGRAD_AOT=1
+        )
+    endif()
+    hkp_product_offers_engine(_hkp_gfx942_conv_dgrad_aot_bundle "hipkernel:Gfx942ConvDgradAot")
+    if(_hkp_gfx942_conv_dgrad_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx942ConvDgrad.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX942_CONV_DGRAD_AOT=1
         )
     endif()
     # The three gfx950 batchnorm AOT-instance engines are product bundles of their own, each

@@ -126,14 +126,23 @@ def _engine_digest() -> str:
 
 
 def _llvm_flavor() -> str:
-    """The LLVM flavor lowering would pick now (``unresolved`` if it cannot be
-    determined, e.g. no COMGR and no ``ROCKE_LLVM_FLAVOR``)."""
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
+    """The LLVM flavor lowering would pick now: ``ROCKE_LLVM_FLAVOR`` when set,
+    else the flavor of the compiler rocKE's discovery loads (``unresolved`` if it
+    cannot be determined, e.g. no COMGR and no ``ROCKE_LLVM_FLAVOR``)."""
+    env = os.environ.get("ROCKE_LLVM_FLAVOR", "")
+    if env:
+        return env
+    from rocke.core.llvm_profile import measured_flavor_for_llvm
+    from rocke.runtime.comgr import loaded_compiler_info
 
     try:
-        return _resolve_llvm_flavor()
+        info = loaded_compiler_info()
     except Exception:  # noqa: BLE001 - key input only; compile reports the real error
         return "unresolved"
+    if info is None or info.llvm_version is None:
+        return "unresolved"
+    major = info.llvm_version[0]
+    return measured_flavor_for_llvm(major) or f"major{major}"
 
 
 _SOURCE_DIGEST: "str | None" = None

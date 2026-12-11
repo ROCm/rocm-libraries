@@ -319,12 +319,18 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! The resulting plan can be passed to the corresponding `hiptensor*Execute` function to perform the operation.
 //! The plan is created for the currently active HIP device.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
-//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Left unchanged when an argument is null; set to `nullptr` when plan creation fails otherwise.
+//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Written only when the call succeeds: a failed call leaves it unchanged, so a plan it held stays valid.
 //! @param[in] desc Opaque structure encoding the operation details.
 //! @param[in] pref Opaque structure limiting the applicable kernels. The plan keeps its own copy of it, so changing or destroying `pref` after this call doesn't affect the plan.
 //! @param[in] workspaceSizeLimit Maximum workspace size in bytes that the operation may use.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When a viable kernel is found.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found, or when a tensor,
+//! including the intermediate `A * B` of a trinary contraction, is too large for the Composable
+//! Kernel backend (the default; see `HIPTENSOR_BACKEND`) to address: its elements, from the lowest
+//! to the highest addressed by its lengths and strides, span 2^31 bytes or more (for complex
+//! types, per real or imaginary part), or, for an `HIPTENSOR_R_64F` permutation, elementwise
+//! binary or trinary operation, or reduction whose output keeps the rank of `A`, with an input
+//! laid out differently from the output, 2^29 bytes or more.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `plan`, `desc` or `pref` is null.
 //! @retval `HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE` When the provided workspace is too small.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).

@@ -3,6 +3,17 @@
 
 Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/projects/MIOpen/en/latest/)
 
+## (Unreleased) MIOpen 3.6.4 for ROCm 10.4.0
+
+### Resolved Issues
+* [BatchNorm] Fixed `miopenStatusUnknownError` from BatchNorm kernels that failed to compile at
+  runtime when the host C++ standard library could not be parsed by the device compiler.
+  Runtime-compiled kernels no longer include the host STL headers.
+* [Conv] The NHWC Winograd solvers (`TransposedConv*Wino*`) now report the same `IsDynamic()` as
+  the solver they wrap. They were skipped in the default `DYNAMIC_HYBRID` Find and in immediate
+  mode when a problem was missing from the find-db (for example deterministic convolutions), which
+  selected a 2-3 times slower GEMM or implicit-GEMM solver.
+
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
 ### Resolved Issues
@@ -69,8 +80,9 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   configuration (the CK grouped backward-weights solvers, `ConvHipConv`) this can be smaller than
   what `miopenConvolution*GetSolutionWorkspaceSize` returns, which covers every configuration.
 * [Conv] Fixed wrong workspace sizes in the system find-dbs for gfx908, gfx90a (104 CU), gfx942,
-  gfx950, gfx1100, gfx1151 and gfx1201, mostly for `GemmWrwUniversal`, the CK grouped solvers and
-  `TransposedConvBinWinoRxS`. DBSync now checks the workspace stored in each find-db record.
+  gfx950, gfx1100, gfx1102, gfx1151 and gfx1201, mostly for `GemmWrwUniversal`, the CK grouped
+  solvers and `TransposedConvBinWinoRxS`. DBSync now checks the workspace stored in each
+  find-db record.
 * [FP8] Fixed wrong FP8 and BF8 results on gfx942 from a library built for several targets that
   include gfx950 or gfx12 ([#14375](https://github.com/ROCm/rocm-libraries/issues/14375)). The
   FP8 exponent bias was picked once at build time from `GPU_TARGETS`. MIOpen now picks it at run
@@ -100,6 +112,10 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace `miopenFindSolutions` allocates when no workspace is preallocated, so it can now
   return GEMM solutions for dilated problems. When free memory cannot be read, no dilated GEMM
   workspace is reported.
+* [BatchNorm] Fixed spatial `miopenBatchNormBackwardActivation` with an activation other than
+  PASTHRU, RELU, CLIPPEDRELU or CLAMP, which ran the per-activation kernel, wrote `dscale` and
+  `dbias` past their per-channel buffers, ignored the activation and returned success. It now
+  returns `miopenStatusNotImplemented`.
 * [Conv] Fixed the default kernel pick on gfx950 for FP16 and BF16 3D forward convolutions with
   input depth of at least 3 and input width of at least 256 (for example Wan VAE layers). A
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for

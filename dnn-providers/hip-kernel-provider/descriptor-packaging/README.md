@@ -350,7 +350,13 @@ only rebuilds the bytes: it moves `sha256` and keeps `identity`, which the selec
 of a trained model hashes in its place. An LLVM-major bump that changes the IR flavor rocKE
 emits moves `identity` too (RFC 0019 §8.1). With `ROCKE_DEBUG_LOC` set the IR embeds absolute
 source paths, so `identity`, and an L1 trained on such a build, depends on the checkout path;
-CI never sets it. HIP and hsaco kernels carry none. A UKD whose kernel source (or any
+CI never sets it. A HIP kernel carries one too, digesting what its `--offload-device-only`
+compile was given: the compile options (arch, optimisation level, defines and authored
+flags, but not `--hip-path` or `--hip-device-lib-path`), the source's bytes and the bytes of
+every user header it includes, which clang lists in a dependency file during that same
+compile. The toolchain's own headers are system headers and are left out, so a compiler or
+HIP update keeps it while moving `sha256`; editing the source or a header it includes moves
+it. hsaco kernels carry none: their authored bytes are the kernel. A UKD whose kernel source (or any
 `sources` entry) carries `identity` reads at version 1.2: the packer raises an earlier
 version to 1.2, the packer and the loader refuse `identity` under an earlier one, and a
 runtime that predates the key skips a 1.2 file at its version gate.
@@ -578,7 +584,7 @@ Two `CACHE` variables, resolved once in `_hkp_resolve_rocke_args()` under
 | Variable | Forwarded as | Reaches | Effect |
 |---|---|---|---|
 | `HIPKERNELPROVIDER_ROCKE_COMGR_LIB` | `ROCKE_COMGR_LIB` | the pack step and the ctest entries | Explicit `libamd_comgr` for the rocKE producer to load. Empty by default (derived from the `amd_comgr` package); set it to override, e.g. on Windows where a System32 `amd_comgr.dll` can shadow the ROCm one. |
-| `HIPKERNELPROVIDER_ROCKE_LLVM_FLAVOR` | `ROCKE_LLVM_FLAVOR` | the pack step only | LLVM IR flavor rocKE lowers to (`llvm20`, `llvm22`, `llvm23`, `llvm24`). Empty by default (derived from the loaded COMGR's LLVM); set it to lower exactly as a catalog was swept -- the gfx950 conv AOT catalogs were measured as `llvm22`, the gfx1250 dgrad catalog as `llvm24`. The value applies to every catalog the pack step builds, and a catalog refuses an older flavor than its own, so a build that packs both architectures pins `llvm24` (or leaves it derived from an LLVM 24 COMGR). An unrecognized value is only rejected when the pack step runs, not at configure. |
+| `HIPKERNELPROVIDER_ROCKE_LLVM_FLAVOR` | `ROCKE_LLVM_FLAVOR` | the pack step only | LLVM IR flavor rocKE lowers to (`llvm20`, `llvm22`, `llvm23`, `llvm24`). Empty by default (derived from the loaded COMGR's LLVM); set it to lower exactly as a catalog was swept -- the gfx950 conv AOT catalogs and the gfx942 dgrad catalog were measured as `llvm22`, the gfx1250 dgrad catalog as `llvm24`. The value applies to every catalog the pack step builds, and a catalog refuses an older flavor than its own, so a build that packs gfx1250 with gfx950 or gfx942 pins `llvm24` (or leaves it derived from an LLVM 24 COMGR). An unrecognized value is only rejected when the pack step runs, not at configure. |
 
 Changing either repacks every rocKE-sourced catalog with a different lowering, so a silent
 loss of the forwarding would repack with whatever rocke derives instead, unnoticed.

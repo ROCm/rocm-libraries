@@ -1083,8 +1083,10 @@ void rocke_b_global_flag_wait_eq(rocke_ir_builder_t* b,
                                  rocke_value_t* expect,
                                  const char* scope);
 /* IRBuilder.global_flag_wait_ge_bounded: spin until ptr[idx] >= expect, at
- * most max_polls polls; returns the last value read (i32). NULL scope /
- * ordering select agent / acquire; ordering in {acquire, monotonic}. */
+ * most max_polls polls; returns the last value read (i32). The flag is
+ * always loaded at least once (do-while); a constant max_polls < 1 is refused.
+ * NULL scope / ordering select agent / acquire; ordering in {monotonic,
+ * acquire, seq_cst}. */
 rocke_value_t* rocke_b_global_flag_wait_ge_bounded(rocke_ir_builder_t* b,
                                                    rocke_value_t* ptr,
                                                    rocke_value_t* idx,
@@ -2005,6 +2007,9 @@ void rocke_b_s_setprio(rocke_ir_builder_t* b, int level);
  * of dsl_docs/reference/op_vocabulary.md. A taken trap does not let the process
  * carry on, so it is a last resort. */
 void rocke_b_trap(rocke_ir_builder_t* b);
+/* Python IRBuilder.iglp_opt. Level 1 needs ROCm 7.11 or newer, the 10.x
+ * releases included: see known issue 8 in
+ * dsl_docs/architecture/gfx_support_audit.md. */
 void rocke_b_iglp_opt(rocke_ir_builder_t* b, int level);
 void rocke_b_sched_barrier(rocke_ir_builder_t* b, int mask);
 void rocke_b_sched_group_barrier(rocke_ir_builder_t* b, int mask, int count, int group);

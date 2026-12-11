@@ -12,9 +12,16 @@ For an ``(N, C, H, W)`` activation tensor, computes, per channel ``c``:
 
 ``training=True`` computes ``mean``/``var`` from the batch (as above) and
 updates the running statistics (``RunningMean{In,Out}`` / ``RunningVar{In,Out}``,
-optional at run time) with the usual EMA:
+optional at run time) with the usual EMA, PyTorch's and MIOpen's convention:
+the running variance takes the *unbiased* batch variance, while normalization
+uses the biased ``var`` above:
 
-    running = (1 - momentum) * running + momentum * batch_stat
+    RunningMean = (1 - momentum) * RunningMean + momentum * mean
+    RunningVar  = (1 - momentum) * RunningVar
+                  + momentum * var * M / (M - 1),      M = N*H*W
+
+so training needs ``M > 1`` values per channel (``is_valid_spec`` refuses
+``M == 1``).
 
 ``training=False`` skips the reduction entirely and normalises with the
 ``Mean`` and ``VarOrInvVar`` (variance or inverse standard deviation, picked by
@@ -37,10 +44,12 @@ exactly what :func:`rocke.helpers.sweep.sweep_row_chunks` wants for coalesced
 vec-wide loads. In NHWC the same elements are strided by ``C``, which would
 force scalar/gather loads for a single-channel CTA.
 
-Reduction strategy -- an N-loop of per-row sweeps, no new reduction helper.
-There is no cross-CTA reduction primitive in this codebase (by design: every
-existing block reduction is intra-CTA), so the "one CTA owns all of this
-channel's data" design avoids ever needing one. In NCHW, channel ``c``'s data
+Reduction strategy -- an N-loop of per-row sweeps into one per-thread
+partial, then one block reduction. In the single-kernel path one CTA owns
+all of a channel's data, so it needs no cross-CTA step; the standalone
+two-kernel split path at the end of this module (not wired into dispatch)
+is the one that spreads a channel over several CTAs, through a workspace,
+for large-``H*W``/small-``C`` shapes. In NCHW, channel ``c``'s data
 for sample ``n`` is the contiguous row ``n*C + c`` of a packed ``(N*C, H*W)``
 view (see :func:`rocke.helpers.tensor_view.make_naive_tensor_view_packed`).
 The kernel therefore does, at Python *build* time (``N`` is a small compile-time
@@ -50,13 +59,17 @@ count -- a typical batch size, not a loop the hardware runs):
         sweep the (n, c) row's H*W elements, accumulating into
         the SAME per-thread sum_p / sumsq_p as every other n
 
-and only reduces once, across the workgroup, after the N-loop -- exactly
-:func:`rocke.helpers.reduction.welford_block_reduce_stable`, same as
-``layernorm2d``, just fed a sum of ``N`` rows' partials instead of one row's.
-No new function is needed in ``helpers/reduction.py`` or ``helpers/sweep.py``:
-``sweep_row_chunks`` already sweeps one row given a :class:`TileWindow`; this
-file just builds ``N`` of those windows (one per sample) and calls it ``N``
-times into shared accumulators.
+and only reduces once, across the workgroup, after the N-loop, with
+:func:`rocke.helpers.reduction.welford_block_reduce_stable` (as
+``layernorm2d`` does, fed ``N`` rows' partials instead of one row's) or, with
+``fast_reduce``, the wave-shuffle-first
+:func:`~rocke.helpers.reduction.welford_block_reduce_stable_wave_prologue`
+this family adds to ``helpers/reduction.py``. ``sweep_row_chunks`` sweeps one
+row given a :class:`TileWindow`; the static build makes ``N`` of those windows
+(one per sample) and calls it ``N`` times into shared accumulators. The
+dynamic build (``dynamic=True``) loops over the runtime ``N`` on the device
+instead, with the ``sweep_row_chunks_dynamic`` / ``pass2_row_chunks_dynamic``
+helpers this family adds to ``helpers/sweep.py``.
 
 Performance shape:
   - One CTA per channel, ``block_size`` threads
@@ -365,10 +378,8 @@ class BatchNorm2DSpec:
     """Default-off lever: how many channels one CTA reduces, run sequentially
     (not split across threads). ``=1`` (the default) reproduces the original
     one-CTA-per-channel emission byte-for-byte. ``>1`` trades a bigger CTA
-    body for fewer, bigger CTAs -- the fix for shapes whose grid (``C``
-    CTAs) is small enough that launch overhead dominates total runtime (see
-    the module docstring's "Grid lever" section for the measurements behind
-    this knob)."""
+    body for fewer, bigger CTAs -- for shapes whose grid (``C`` CTAs) is
+    small enough that launch overhead dominates total runtime."""
     n_groups: int = 1
     """Default-off lever: split one CTA's ``block_size`` threads into
     ``n_groups`` sub-groups of ``block_size // n_groups`` threads each,
@@ -456,10 +467,13 @@ class BatchNorm2DSpec:
         return self.n_per_channel // self.block_size
 
     def kernel_name(self) -> str:
+        # A dynamic kernel reads N/C/H/W at run time, so its n/c/h/w are
+        # placeholders that change no code: leaving them out of the name gives
+        # one binary one name (layernorm2d's dynamic names do the same).
         return kernel_name_join(
             self.name,
             self.dtype,
-            f"N{self.n}C{self.c}H{self.h}W{self.w}",
+            "" if self.dynamic else f"N{self.n}C{self.c}H{self.h}W{self.w}",
             f"b{self.block_size}",
             f"v{self.vec}",
             f"cpb{self.channels_per_block}" if self.channels_per_block != 1 else "",
@@ -493,6 +507,134 @@ def _wave_size_error(spec) -> str:
     w = spec.wave_size
     if w <= 0 or w & (w - 1):
         return "wave_size must be a positive power of two"
+
+
+_INT_FIELDS = (
+    "n",
+    "c",
+    "h",
+    "w",
+    "block_size",
+    "vec",
+    "channels_per_block",
+    "wave_size",
+)
+_I32_MAX = 2**31 - 1
+# A static kernel unrolls its N-loop at build time, so its body (and every
+# later pass that re-sweeps X) grows linearly with N. Past this batch size
+# the request belongs to the dynamic kernel, whose N is a runtime loop bound.
+# The C++ twin is BN_STATIC_N_MAX.
+STATIC_N_MAX = 128
+
+
+def _field_type_reason(
+    spec, int_fields: Tuple[str, ...], bool_fields: Tuple[str, ...]
+) -> str:
+    """Refuse a spec field of the wrong type instead of coercing it.
+
+    A spec is a trust boundary too (direct-spec callers bypass the
+    dispatcher's request check): ``training="false"`` is truthy and would
+    select the training kernel, and ``n=2.7`` would build a different shape,
+    so every int field must be exactly an ``int`` (not a bool, float, string
+    or numpy integer -- the spec is JSON-hashed into the kernel id) and every
+    flag a real ``bool``. The C++ spec struct is typed, so it has no twin of this
+    check.
+    """
+    for field in bool_fields:
+        value = getattr(spec, field)
+        if type(value) is not bool:
+            return f"{field} must be a bool, got {type(value).__name__}"
+    for field in int_fields:
+        value = getattr(spec, field)
+        if type(value) is not int:
+            return f"{field} must be an int, got {type(value).__name__}"
+    return ""
+
+
+def batchnorm2d_shape_reason(spec, *, bounded: bool) -> str:
+    """Positive ``n, c, h, w``; with ``bounded``, at most ``2**31 - 1``
+    elements, because every address the kernels compute is i32 and past that
+    the index wraps onto the wrong rows. ``spec`` is anything with ``n, c, h,
+    w``: both validators pass their spec, and the dispatcher's dynamic
+    candidates pass the request, whose runtime shape a dynamic spec does not
+    carry. The C++ twin is ``bn_shape_ok``."""
+    if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
+        return "n, c, h, w must all be positive"
+    elems = spec.n * spec.c * spec.h * spec.w
+    if bounded and elems > _I32_MAX:
+        return f"n*c*h*w {elems} > 2**31-1; i32 addressing would wrap"
+    return ""
+
+
+def batchnorm2d_static_n_reason(n: int) -> str:
+    """A static (build-time unrolled) kernel admits at most
+    :data:`STATIC_N_MAX` samples; the C++ twin is ``bn_static_n_ok``."""
+    if n > STATIC_N_MAX:
+        return (
+            f"n {n} > {STATIC_N_MAX}: the static kernel unrolls the N-loop at "
+            "build time (code size grows linearly with n)"
+        )
+    return ""
+
+
+def batchnorm2d_count_reason(n: int, h: int, w: int, *, training: bool) -> str:
+    """Training needs ``n*h*w > 1`` values per channel: the unbiased
+    (Bessel-corrected) RunningVar update multiplies by ``n*h*w / (n*h*w - 1)``,
+    which is undefined for one value (PyTorch refuses that shape in training
+    too). Shared by both validators and the dispatcher's dynamic candidates,
+    which pass the runtime shape; the C++ twin is ``bn_count_ok``."""
+    if training and n * h * w == 1:
+        return (
+            "training needs more than one value per channel (n*h*w == 1): the "
+            "unbiased running variance divides by n*h*w - 1"
+        )
+    return ""
+
+
+def _channels_reason(spec, *, divisible: bool) -> str:
+    """Positive ``channels_per_block``; with ``divisible``, dividing ``c``
+    (otherwise the last channels are never normalized)."""
+    if spec.channels_per_block <= 0:
+        return "channels_per_block must be positive"
+    if divisible and spec.c % spec.channels_per_block != 0:
+        return (
+            f"c {spec.c} not divisible by channels_per_block "
+            f"{spec.channels_per_block}"
+        )
+    return ""
+
+
+def _wave_reason(spec, target, arch: str) -> str:
+    """``wave_size`` a positive power of two equal to the target's, and, for
+    ``fast_reduce``, ``block_size`` a whole number of waves (the wave
+    prologue's own geometry rule). Shared by both validators."""
+    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
+        return f"wave_size {spec.wave_size} must be a positive power of two"
+    if spec.wave_size != target.wave_size:
+        return (
+            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
+            f"size {target.wave_size}"
+        )
+    if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
+        return (
+            f"fast_reduce requires block_size {spec.block_size} divisible by "
+            f"wave_size {spec.wave_size}"
+        )
+    return ""
+
+
+def _launch_reason(spec, target, arch: str, *, needs_lds: bool) -> str:
+    """``block_size`` within the target's thread limit and, when the kernel
+    reduces, the three f32 Welford LDS buffers within its LDS."""
+    if spec.block_size > target.max_threads_per_block:
+        return (
+            f"block_size {spec.block_size} > max_threads_per_block "
+            f"{target.max_threads_per_block} on {arch}"
+        )
+    if needs_lds:
+        bytes_lds = 3 * spec.block_size * 4
+        if not target.fits_lds(bytes_lds):
+            return f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
     return ""
 
 
@@ -525,33 +667,34 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     except KeyError as e:
         return False, str(e)
 
-    if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
-        return False, "n, c, h, w must all be positive"
+    why = _field_type_reason(
+        spec,
+        _INT_FIELDS + ("n_groups", "reg_chunks"),
+        ("training", "fast_reduce", "dynamic", "ragged"),
+    )
+    if why:
+        return False, why
 
     why = bn_out_dtype_error(spec.dtype, spec.out_dtype)
     if why:
         return False, why
-    # Every address this kernel computes (row/flat index math) is i32. Past
-    # 2^31-1 total elements the index wraps and the kernel reads/writes the
-    # wrong rows; refuse the shape here rather than silently corrupting data.
     # In dynamic mode n/h/w are compile-time capacity placeholders, not the
-    # real shape (see the channels_per_block note below), so this static
-    # bound does not apply -- the dispatcher is responsible for never
-    # admitting a dynamic candidate against a runtime shape that overflows
-    # i32 addressing either.
-    if not spec.dynamic and spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
-        return False, (
-            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
-            "i32 addressing would wrap"
+    # real shape (see the channels_per_block note below), so the i32 element
+    # bound does not apply here -- the dispatcher's dynamic candidates refuse
+    # a runtime shape that would overflow i32 addressing instead.
+    why = batchnorm2d_shape_reason(spec, bounded=not spec.dynamic)
+    if why:
+        return False, why
+    if not spec.dynamic:
+        why = batchnorm2d_static_n_reason(spec.n) or batchnorm2d_count_reason(
+            spec.n, spec.h, spec.w, training=spec.training
         )
+        if why:
+            return False, why
 
-    if spec.channels_per_block <= 0:
-        return False, "channels_per_block must be positive"
-    if not spec.dynamic and spec.c % spec.channels_per_block != 0:
-        return False, (
-            f"c {spec.c} not divisible by channels_per_block "
-            f"{spec.channels_per_block}"
-        )
+    why = _channels_reason(spec, divisible=not spec.dynamic)
+    if why:
+        return False, why
     # In dynamic mode spec.c is a capacity placeholder, not the real shape:
     # CPB needs no kernel-body change (C is never read in-kernel, only for
     # host-side grid sizing), so "CPB divides C" moves from a build-time
@@ -575,14 +718,6 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
     # body's og-loop (N // NG, computed at runtime) needs no masking for
     # it, it just must never be dispatched against an N it doesn't divide.
 
-    if spec.wave_size <= 0 or (spec.wave_size & (spec.wave_size - 1)) != 0:
-        return False, f"wave_size {spec.wave_size} must be a positive power of two"
-    if spec.wave_size != target.wave_size:
-        return False, (
-            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
-            f"size {target.wave_size}"
-        )
-
     if spec.reg_chunks:
         if spec.reg_chunks not in REG_CHUNKS:
             return False, "reg_chunks must be one of " + "/".join(map(str, REG_CHUNKS))
@@ -590,7 +725,8 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             return False, "register-cached forward is the dynamic training kind"
         if spec.channels_per_block != 1 or spec.n_groups != 1:
             return False, "register-cached forward is one channel per CTA, one group"
-        if spec.block_size % spec.wave_size != 0:
+        # A wave_size <= 0 is left to _wave_reason below.
+        if spec.wave_size > 0 and spec.block_size % spec.wave_size != 0:
             return False, "block_size must be a wave multiple"
     elif spec.ragged:
         return False, "ragged applies to the register-cached forward only"
@@ -599,11 +735,9 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
             False,
             "fast_reduce requires training=True (inference has no reduction to speed up)",
         )
-    if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
-        return False, (
-            f"fast_reduce requires block_size {spec.block_size} divisible by "
-            f"wave_size {spec.wave_size}"
-        )
+    why = _wave_reason(spec, target, arch)
+    if why:
+        return False, why
 
     # ``block_size`` is the real launch parameter (one CTA's thread count),
     # so it alone -- not ``hw_threads`` -- is what must come from the
@@ -654,23 +788,36 @@ def is_valid_spec(spec: BatchNorm2DSpec, arch: str = "gfx950") -> Tuple[bool, st
                 "pick a larger block_size or a multi-pass kernel"
             )
 
-    if spec.block_size > target.max_threads_per_block:
-        return False, (
-            f"block_size {spec.block_size} > max_threads_per_block "
-            f"{target.max_threads_per_block} on {arch}"
-        )
-
-    if spec.training:
-        # Three f32 Welford reduction buffers (mean + M2 + count),
-        # ``block_size`` words each. Inference does no reduction, so it
-        # allocates none of this and is exempt from the budget check.
-        bytes_lds = 3 * spec.block_size * 4
-        if not target.fits_lds(bytes_lds):
-            return False, (
-                f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
-            )
+    # Training reduces through three f32 Welford LDS buffers (mean + M2 +
+    # count), ``block_size`` words each. Inference does no reduction, so it
+    # allocates none of this and is exempt from the budget check.
+    why = _launch_reason(spec, target, arch, needs_lds=spec.training)
+    if why:
+        return False, why
 
     return True, ""
+
+
+def hw_row_split(hw: int, threads: int, vec: int) -> Tuple[int, int, int]:
+    """Split one ``H*W`` row over ``threads`` lanes into a vectorized main
+    sweep and a masked scalar tail: ``(ept_row, main_elems_per_row,
+    tail_chunks)``.
+
+    The main sweep covers whole ``threads * vec`` chunks (``ept_row``
+    elements per thread, ``main_elems_per_row`` in total); the remaining
+    ``0 <= hw - main_elems_per_row < threads * vec`` elements take
+    ``tail_chunks`` scalar passes of ``threads`` lanes, the last one masked.
+    ``tail_chunks == 0`` exactly when ``threads * vec`` divides ``hw``. The one
+    home of this rule: every builder path (``threads = block_size`` for
+    ``n_groups == 1`` and the split combine, ``block_size // n_groups``
+    otherwise) and the dispatcher's tail-free preference use it; the C++ twin
+    is ``bn_hw_row_split``.
+    """
+    ept_row = (hw // (threads * vec)) * vec
+    main_elems_per_row = ept_row * threads
+    tail_per_row = hw - main_elems_per_row
+    tail_chunks = (tail_per_row + threads - 1) // threads if tail_per_row else 0
+    return ept_row, main_elems_per_row, tail_chunks
 
 
 def _safe_mean_p(b: IRBuilder, sum_p, count_val) -> object:
@@ -683,7 +830,51 @@ def _safe_mean_p(b: IRBuilder, sum_p, count_val) -> object:
     return b.fdiv(sum_p, count_safe)
 
 
-def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
+def _reduce_channel_stats(
+    b: IRBuilder, spec, mean_p, m2_p, count, lds, tid, *, x0=None
+):
+    """Block-reduce one channel's per-thread Welford partials.
+
+    Picks the reducer ``spec.fast_reduce`` selects (the wave-shuffle-first
+    :func:`welford_block_reduce_stable_wave_prologue` or the flat
+    :func:`welford_block_reduce_stable` tree) over the ``(mean, M2, count)``
+    triple each lane hands in, and, given ``x0``, undoes the per-channel
+    shift the partials were accumulated around (``var`` is shift-invariant).
+    ``lds`` is the ``(mean, M2, count)`` buffer triple. Every reducing path
+    calls this; the C++ twin is ``bn_reduce_channel_stats``.
+    """
+    lds_mean, lds_m2, lds_count = lds
+    if spec.fast_reduce:
+        mean, var = welford_block_reduce_stable_wave_prologue(
+            b,
+            mean_p,
+            m2_p,
+            count,
+            lds_mean,
+            lds_m2,
+            lds_count,
+            tid,
+            block_size=spec.block_size,
+            wave_size=spec.wave_size,
+        )
+    else:
+        mean, var = welford_block_reduce_stable(
+            b,
+            mean_p,
+            m2_p,
+            count,
+            lds_mean,
+            lds_m2,
+            lds_count,
+            tid,
+            block_size=spec.block_size,
+        )
+    if x0 is not None:
+        mean = b.fadd(mean, x0)
+    return mean, var
+
+
+def build_batchnorm2d(spec: BatchNorm2DSpec, *, arch: str = "gfx950") -> KernelDef:
     """Build the IR for one BatchNorm2D forward instance.
 
     Kernel signature:
@@ -694,7 +885,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
       inference: ``(X, Gamma, Beta, Y, Mean, VarOrInvVar (ptr<f32>),
          N, C, H, W: i32, eps: f32, inv_var: i32)``
 
-    Grid layout: ``grid_x = C`` (one CTA per channel), ``block = (block_size, 1, 1)``.
+    Grid layout: :func:`batchnorm2d_grid`, ``grid_x = C // channels_per_block``
+    (one CTA per ``channels_per_block`` channels), ``block = (block_size, 1, 1)``.
     ``N``/``C``/``H``/``W`` are accepted as runtime params for ABI/manifest
     symmetry with the rest of the DSL's conventions (mirroring ``layernorm2d``'s
     unused ``M``), but the loop bounds baked into the IR are the compile-time
@@ -703,15 +895,21 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
 
     ``spec.dynamic=True`` builds the AOT-generic variant instead (see
     :func:`_build_batchnorm2d_dynamic`): one compiled binary serves any
-    runtime ``N/H/W`` (``channels_per_block``/``n_groups`` must both be 1).
+    runtime ``N/H/W``.
+
+    ``arch`` is the target the spec is validated against: the arch-bound
+    rules (``wave_size`` equal to the target's, ``max_threads_per_block``,
+    the LDS budget) must be checked against the arch the kernel will run on,
+    not a fixed baseline, or a wave32 spec the dispatcher picked for an RDNA
+    target would be refused here.
     """
-    ok, why = is_valid_spec(spec)
+    ok, why = is_valid_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid batchnorm2d spec: {why}")
 
     if spec.dynamic:
         if spec.reg_chunks:
-            return build_batchnorm2d_train_cached(spec)
+            return build_batchnorm2d_train_cached(spec, arch=arch)
         return _build_batchnorm2d_dynamic(spec)
 
     io_ty = io_ir_type(spec.dtype)
@@ -732,12 +930,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
     # ``tail_chunks == 0`` and every code path below collapses back to the
     # original byte-identical emission (see ``is_valid_spec``'s matching
     # NG==1 divisibility relaxation).
-    chunks_main = HW // (BS * VEC)
-    ept_row_main = chunks_main * VEC  # per-row vectorized elems/thread
-    main_elems_per_row = ept_row_main * BS
-    tail_per_row = HW - main_elems_per_row
-    tail_chunks = (tail_per_row + BS - 1) // BS if tail_per_row else 0
-    ept_row = ept_row_main  # kept as the historical name used below
+    ept_row, main_elems_per_row, tail_chunks = hw_row_split(HW, BS, VEC)
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = BS
@@ -875,9 +1068,7 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
 
             if spec.training:
                 if tail_chunks:
-                    count_val = b.fadd(
-                        b.const_f32(float(N * ept_row_main)), tail_count_p
-                    )
+                    count_val = b.fadd(b.const_f32(float(N * ept_row)), tail_count_p)
                     mean_p = _safe_mean_p(b, sum_p, count_val)
                 else:
                     # Byte-identical to the pre-tail-support emission: two
@@ -891,35 +1082,17 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     mean_p = b.fmul(sum_p, inv_count_p)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
-                if spec.fast_reduce:
-                    welford_count = count_val if tail_chunks else b.const_f32(count_p)
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        welford_count,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                    mean = b.fadd(mean, shift)
-                else:
-                    welford_count = count_val if tail_chunks else b.const_f32(count_p)
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        welford_count,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-                    mean = b.fadd(mean, shift)
+                welford_count = count_val if tail_chunks else b.const_f32(count_p)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    welford_count,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=shift,
+                )
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1013,14 +1186,8 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
             # When HW % (hw_threads*vec) == 0 (the old exact-divisibility
             # case), tail_chunks_ng == 0 and every path below collapses
             # back to the original emission.
-            chunks_main_ng = HW // (hw_threads * VEC)
-            ept_row_ng = chunks_main_ng * VEC  # per-thread vectorized elems/row
-            main_elems_per_row_ng = ept_row_ng * hw_threads
-            tail_per_row_ng = HW - main_elems_per_row_ng
-            tail_chunks_ng = (
-                (tail_per_row_ng + hw_threads - 1) // hw_threads
-                if tail_per_row_ng
-                else 0
+            ept_row_ng, main_elems_per_row_ng, tail_chunks_ng = hw_row_split(
+                HW, hw_threads, VEC
             )
 
             if spec.training:
@@ -1122,33 +1289,16 @@ def build_batchnorm2d(spec: BatchNorm2DSpec) -> KernelDef:
                     m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
                     count_val = b.const_f32(count_p)
 
-                if spec.fast_reduce:
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                    mean = b.fadd(mean, shift)
-                else:
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-                    mean = b.fadd(mean, shift)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    count_val,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=shift,
+                )
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1457,33 +1607,16 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
-                if spec.fast_reduce:
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                    mean = b.fadd(mean, shift)
-                else:
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-                    mean = b.fadd(mean, shift)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    count_val,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=shift,
+                )
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1644,33 +1777,16 @@ def _build_batchnorm2d_dynamic(spec: BatchNorm2DSpec) -> KernelDef:
                 mean_p = _safe_mean_p(b, sum_p, count_val)
                 m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
 
-                if spec.fast_reduce:
-                    mean, var = welford_block_reduce_stable_wave_prologue(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                        wave_size=spec.wave_size,
-                    )
-                    mean = b.fadd(mean, shift)
-                else:
-                    mean, var = welford_block_reduce_stable(
-                        b,
-                        mean_p,
-                        m2_p,
-                        count_val,
-                        lds_mean,
-                        lds_m2,
-                        lds_count,
-                        tid,
-                        block_size=BS,
-                    )
-                    mean = b.fadd(mean, shift)
+                mean, var = _reduce_channel_stats(
+                    b,
+                    spec,
+                    mean_p,
+                    m2_p,
+                    count_val,
+                    (lds_mean, lds_m2, lds_count),
+                    tid,
+                    x0=shift,
+                )
 
                 with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
                     bn_emit_stat_outputs(
@@ -1805,7 +1921,9 @@ def _train_block_sums2(b, spec, vals, lds, tid):
     )
 
 
-def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
+def build_batchnorm2d_train_cached(
+    spec: BatchNorm2DSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     """Register-cached single-pass training forward (dynamic ``N/H/W``): one CTA per
     channel, every thread loads its ``reg_chunks`` chunks of ``X`` up front (all loads in
     flight at once), the statistics come from the registers in one reduction round, and
@@ -1818,7 +1936,7 @@ def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
     ``var = max(sum(d^2) / M - (sum(d) / M)^2, 0)`` (biased). Same ABI as the dynamic
     training kernel; a null ``Y`` skips the write pass. With ``spec.ragged`` an ``H*W`` that
     is not a multiple of ``vec`` is covered by end-aligned last chunks per row."""
-    ok, why = is_valid_spec(spec)
+    ok, why = is_valid_spec(spec, arch=arch)
     if not ok or not spec.reg_chunks:
         raise ValueError(
             f"invalid batchnorm2d cached training spec: {why or 'reg_chunks == 0'}"
@@ -1857,8 +1975,8 @@ def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
         for nm in ("lds_s1", "lds_s2")
     )
     zero = b.const_f32(0.0)
-    in_bytes = {"f16": 2, "bf16": 2, "f32": 4}[spec.dtype]
-    out_bytes = {"f16": 2, "bf16": 2, "f32": 4}[out_dt]
+    in_bytes = {"f16": 2, "fp16": 2, "bf16": 2, "f32": 4}[spec.dtype]
+    out_bytes = {"f16": 2, "fp16": 2, "bf16": 2, "f32": 4}[out_dt]
 
     def load(flat):
         if VEC == 1:
@@ -1981,12 +2099,36 @@ def build_batchnorm2d_train_cached(spec: BatchNorm2DSpec) -> KernelDef:
     return b.kernel
 
 
+def _grid_channels(c: int, spec, *, static: bool) -> int:
+    """CTAs along x for a launch over ``c`` channels: ``c // channels_per_block``.
+
+    Refuses a ``c`` the kernel would not cover exactly. A static kernel bakes
+    ``spec.c`` into its NCHW row offset, so launching it for another ``c``
+    reads and writes out of bounds (or skips channels); and a ``c`` that
+    ``channels_per_block`` does not divide leaves the last channels
+    unnormalized. The C++ twin returns ``ROCKE_ERR_VALUE`` for the same cases.
+    """
+    if type(c) is not int or c <= 0:
+        raise ValueError(f"c must be a positive int, got {c!r}")
+    if static and c != spec.c:
+        raise ValueError(f"c {c} does not match the spec's c {spec.c}")
+    if c % spec.channels_per_block != 0:
+        raise ValueError(
+            f"c {c} not divisible by channels_per_block {spec.channels_per_block}"
+        )
+    return c // spec.channels_per_block
+
+
 def batchnorm2d_grid(
     c: int, spec: BatchNorm2DSpec, *, n: int = 0, h: int = 0, w: int = 0
 ) -> Tuple[int, int, int]:
+    """``(c // channels_per_block, 1, 1)``: one CTA per ``channels_per_block``
+    channels. ``c`` must be the spec's own ``c`` for a static spec (a dynamic
+    spec reads ``C`` at run time) and a multiple of ``channels_per_block``. A
+    flat inference spec takes its grid from the full ``n, c, h, w`` shape."""
     if isinstance(spec, BatchNorm2DFlatInferSpec):
         return batchnorm2d_flat_infer_grid(n, c, h, w, spec)
-    return (int(c) // spec.channels_per_block, 1, 1)
+    return (_grid_channels(c, spec, static=not spec.dynamic), 1, 1)
 
 
 def batchnorm2d_signature(spec: BatchNorm2DSpec):
@@ -2148,39 +2290,30 @@ def is_valid_split_spec(
     except KeyError as e:
         return False, str(e)
 
-    if spec.n <= 0 or spec.c <= 0 or spec.h <= 0 or spec.w <= 0:
-        return False, "n, c, h, w must all be positive"
-    # Same i32-addressing bound as BatchNorm2DSpec.is_valid_spec (see its
-    # matching comment).
-    if spec.n * spec.c * spec.h * spec.w > 2**31 - 1:
-        return False, (
-            f"n*c*h*w {spec.n * spec.c * spec.h * spec.w} > 2**31-1; "
-            "i32 addressing would wrap"
-        )
+    why = _field_type_reason(spec, _INT_FIELDS + ("split_hw",), ("fast_reduce",))
+    if why:
+        return False, why
+    why = batchnorm2d_shape_reason(spec, bounded=True)
+    if why:
+        return False, why
+    why = batchnorm2d_static_n_reason(spec.n) or batchnorm2d_count_reason(
+        spec.n, spec.h, spec.w, training=True
+    )
+    if why:
+        return False, why
     if spec.split_hw <= 1:
         return False, "split_hw must be > 1 (use the single-kernel path otherwise)"
-    if spec.channels_per_block <= 0:
-        return False, "channels_per_block must be positive"
-    if spec.c % spec.channels_per_block != 0:
-        return False, (
-            f"c {spec.c} not divisible by channels_per_block "
-            f"{spec.channels_per_block}"
-        )
+    why = _channels_reason(spec, divisible=True)
+    if why:
+        return False, why
     if spec.split_hw > spec.block_size:
         return False, (
             f"split_hw {spec.split_hw} > block_size {spec.block_size}: the "
             "combine kernel gives each thread at most one workspace slot"
         )
-    if spec.wave_size != target.wave_size:
-        return False, (
-            f"wave_size {spec.wave_size} does not match {arch}'s real wave "
-            f"size {target.wave_size}"
-        )
-    if spec.fast_reduce and spec.block_size % spec.wave_size != 0:
-        return False, (
-            f"fast_reduce requires block_size {spec.block_size} divisible by "
-            f"wave_size {spec.wave_size}"
-        )
+    why = _wave_reason(spec, target, arch)
+    if why:
+        return False, why
 
     ok, why = validate_io(
         IOSpecRule(
@@ -2193,17 +2326,9 @@ def is_valid_split_spec(
     if not ok:
         return False, why
 
-    if spec.block_size > target.max_threads_per_block:
-        return False, (
-            f"block_size {spec.block_size} > max_threads_per_block "
-            f"{target.max_threads_per_block} on {arch}"
-        )
-
-    bytes_lds = 3 * spec.block_size * 4
-    if not target.fits_lds(bytes_lds):
-        return False, (
-            f"LDS budget {bytes_lds} > {target.lds_capacity_bytes} cap on {arch}"
-        )
+    why = _launch_reason(spec, target, arch, needs_lds=True)
+    if why:
+        return False, why
 
     return True, ""
 
@@ -2211,10 +2336,12 @@ def is_valid_split_spec(
 def batchnorm2d_reduce_partial_grid(
     c: int, spec: BatchNorm2DSplitSpec
 ) -> Tuple[int, int, int]:
-    return (int(c) // spec.channels_per_block, int(spec.split_hw), 1)
+    return (_grid_channels(c, spec, static=True), int(spec.split_hw), 1)
 
 
-def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
+def build_batchnorm2d_reduce_partial(
+    spec: BatchNorm2DSplitSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     """Kernel A of the split-reduction pair.
 
     Grid ``(C // channels_per_block, split_hw, 1)``: ``block_id_x`` selects
@@ -2234,7 +2361,7 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
     new infrastructure, not yet perf-tuned the way the single-kernel path's
     fast path is.
     """
-    ok, why = is_valid_split_spec(spec)
+    ok, why = is_valid_split_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid batchnorm2d split spec: {why}")
 
@@ -2324,31 +2451,9 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
         )
         mean_p = b.select(is_empty, b.const_f32(0.0), mean_p)
 
-        if spec.fast_reduce:
-            mean, var = welford_block_reduce_stable_wave_prologue(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-                wave_size=spec.wave_size,
-            )
-        else:
-            mean, var = welford_block_reduce_stable(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-            )
+        mean, var = _reduce_channel_stats(
+            b, spec, mean_p, m2_p, count_p, (lds_mean, lds_m2, lds_count), tid
+        )
 
         with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
             slot = b.mul(
@@ -2373,10 +2478,12 @@ def build_batchnorm2d_reduce_partial(spec: BatchNorm2DSplitSpec) -> KernelDef:
 def batchnorm2d_combine_apply_grid(
     c: int, spec: BatchNorm2DSplitSpec
 ) -> Tuple[int, int, int]:
-    return (int(c) // spec.channels_per_block, 1, 1)
+    return (_grid_channels(c, spec, static=True), 1, 1)
 
 
-def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
+def build_batchnorm2d_combine_apply(
+    spec: BatchNorm2DSplitSpec, *, arch: str = "gfx950"
+) -> KernelDef:
     """Kernel B of the split-reduction pair.
 
     Grid ``(C // channels_per_block, 1, 1)`` -- same grid as the single-
@@ -2396,7 +2503,7 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
     The running-statistics update and the saved-statistics store are both
     optional at run time (null ``RunningMeanOut`` / ``SavedMean`` pointers).
     """
-    ok, why = is_valid_split_spec(spec)
+    ok, why = is_valid_split_spec(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid batchnorm2d split spec: {why}")
 
@@ -2408,12 +2515,7 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
     CPB = spec.channels_per_block
     split_hw = spec.split_hw
 
-    vec_bs = BS * VEC
-    chunks_main = HW // vec_bs
-    ept_row_main = chunks_main * VEC
-    main_elems_per_row = ept_row_main * BS
-    tail_per_row = HW - main_elems_per_row
-    tail_chunks = (tail_per_row + BS - 1) // BS if tail_per_row else 0
+    ept_row_main, main_elems_per_row, tail_chunks = hw_row_split(HW, BS, VEC)
 
     b = IRBuilder(spec.kernel_name("combine"))
     b.kernel.attrs["max_workgroup_size"] = BS
@@ -2462,31 +2564,9 @@ def build_batchnorm2d_combine_apply(spec: BatchNorm2DSplitSpec) -> KernelDef:
         m2_p = b.select(has_slot, m2_raw, b.const_f32(0.0))
         count_p = b.select(has_slot, count_raw, b.const_f32(0.0))
 
-        if spec.fast_reduce:
-            mean, var = welford_block_reduce_stable_wave_prologue(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-                wave_size=spec.wave_size,
-            )
-        else:
-            mean, var = welford_block_reduce_stable(
-                b,
-                mean_p,
-                m2_p,
-                count_p,
-                lds_mean,
-                lds_m2,
-                lds_count,
-                tid,
-                block_size=BS,
-            )
+        mean, var = _reduce_channel_stats(
+            b, spec, mean_p, m2_p, count_p, (lds_mean, lds_m2, lds_count), tid
+        )
 
         with b.scf_if(b.cmp_eq(tid, b.const_i32(0))):
             bn_emit_stat_outputs(
@@ -2930,31 +3010,7 @@ def is_valid_split_dyn_spec(
 
 
 def _split_dyn_block_reduce(b, spec, mean_p, m2_p, count_p, lds, tid):
-    lds_mean, lds_m2, lds_count = lds
-    if spec.fast_reduce:
-        return welford_block_reduce_stable_wave_prologue(
-            b,
-            mean_p,
-            m2_p,
-            count_p,
-            lds_mean,
-            lds_m2,
-            lds_count,
-            tid,
-            block_size=spec.block_size,
-            wave_size=spec.wave_size,
-        )
-    return welford_block_reduce_stable(
-        b,
-        mean_p,
-        m2_p,
-        count_p,
-        lds_mean,
-        lds_m2,
-        lds_count,
-        tid,
-        block_size=spec.block_size,
-    )
+    return _reduce_channel_stats(b, spec, mean_p, m2_p, count_p, lds, tid)
 
 
 def _split_dyn_geometry(b, p_n, p_nch, p_hwch, HW):
@@ -3681,32 +3737,10 @@ def _bwd_recompute_stats(
     count_safe = b.fmax(count_val, b.const_f32(1.0))
     mean_p = b.fdiv(sum_p, count_safe)
     m2_p = b.fsub(sumsq_p, b.fmul(mean_p, sum_p))
-    if spec.fast_reduce:
-        mean, var = welford_block_reduce_stable_wave_prologue(
-            b,
-            mean_p,
-            m2_p,
-            count_val,
-            lds_mean,
-            lds_m2,
-            lds_count,
-            tid,
-            block_size=spec.block_size,
-            wave_size=spec.wave_size,
-        )
-    else:
-        mean, var = welford_block_reduce_stable(
-            b,
-            mean_p,
-            m2_p,
-            count_val,
-            lds_mean,
-            lds_m2,
-            lds_count,
-            tid,
-            block_size=spec.block_size,
-        )
-    return b.fadd(mean, shift), b.rsqrt(b.fadd(var, eps))
+    mean, var = _reduce_channel_stats(
+        b, spec, mean_p, m2_p, count_val, (lds_mean, lds_m2, lds_count), tid, x0=shift
+    )
+    return mean, b.rsqrt(b.fadd(var, eps))
 
 
 def build_batchnorm2d_bwd_cached(spec: BatchNorm2DBwdSpec) -> KernelDef:

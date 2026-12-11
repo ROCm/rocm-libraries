@@ -395,7 +395,7 @@ RMSNorm removes the mean and beta path from LayerNorm, so it has less arithmetic
 File:
 
 ```text
-instances/batchnorm2d.py
+instances/common/batchnorm2d.py
 ```
 
 Main symbols:
@@ -445,7 +445,9 @@ Pass 1 (N-loop of per-sample row sweeps):
    variance = Welford-combined M2 / (N*H*W)
    inv_std = rsqrt(variance + epsilon)
 3. Update running stats (EMA): running = (1 - momentum) * running_in + momentum * batch_stat,
-   with the unbiased variance for the running variance (skipped when RunningMeanOut is null).
+   where RunningVar takes the unbiased batch variance var * M / (M - 1), M = N*H*W
+   (PyTorch's and MIOpen's convention; training refuses M == 1); skipped when
+   RunningMeanOut is null.
 4. Optionally store mean and invstd (skipped when SavedMean is null).
 
 Pass 2 (N-loop of per-sample row writes):
@@ -1080,7 +1082,8 @@ qy[m, n] = quantise(y[m, n], inv_scale=1/yscale[m])
 ```
 
 `out_dtype in {i8, fp8e4m3, bf8e5m2}` -- the only difference between
-the three is the `quant_max` clamp (`127` / `448` / `57344`) and the
+the three is the `quant_max` clamp (`127`, or the largest value of the
+target's fp8 / bf8 encoding: `240` / `448` / `57344`) and the
 trailing cast (`cvt_f32_to_i8_sat` / `cvt_f32_to_fp8` /
 `cvt_f32_to_bf8`). Two-pass row kernel: pass 1 streams `x`, computes
 the amax over `y = x * smscale`; pass 2 re-loads `smscale` and emits
@@ -1198,9 +1201,11 @@ Quantisation-specific failure modes :
 - `eps` clamp on `amax` is missing: an all-zero row produces `+inf`
  for `1/yscale`, and the `cvt_f32_to_<q>` of the scaled zero
  (NaN) is NaN: the fp8 / bf8 conversions do not saturate.
-- `quant_max` constant divergence vs CK Tile (`127.0f` for i8,
- `448.0f` for fp8e4m3, `57344.0f` for bf8e5m2). Use
- `helpers.quant.quant_max_abs(qdtype)` to stay aligned.
+- `quant_max` constant divergence from the target's encoding (`127.0f`
+ for i8; for fp8e4m3 `240.0f` on gfx942 (FNUZ) and `448.0f` on OCP
+ targets; `57344.0f` for bf8e5m2). A bound above the encoding's largest
+ value turns the largest outputs into NaN. Use
+ `helpers.quant.quant_max_abs(qdtype, arch=arch)` to stay aligned.
 - Integer round mode: i8 quant uses `llvm.rint.f32` (round-to-
  nearest-even). Truncation (`fptosi`) differs at `.5` boundaries.
 

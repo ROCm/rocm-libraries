@@ -11,10 +11,14 @@ cache-dir, and later filter that cache by shape. The norm-shaped families
 their own ``(block_size, vec)`` axis grid and their own validity predicate
 behind ``registered_norm_combos`` / ``registered_batchnorm_combos`` --
 ``CandidateRegistry.combos(req)`` under the hood -- so there is nothing to
-re-derive here: this module is a thin request-building wrapper around those,
-kept for the run's duration only (no cache-dir, no persistence across runs),
-which is the deliberately lightweight tier the two AOT benchmark scripts in
-this directory were built against.
+re-derive here: this module is a thin request-building wrapper around those.
+It only enumerates; persisting compiled artifacts across runs is
+``norm_kernel_cache.py``'s job.
+
+Both registries hold static (shape-specialised) and dynamic (AOT-generic,
+``opt_in``) candidates side by side; the static and dynamic helpers below split
+one registry query on ``spec.dynamic`` so a static sweep never times a dynamic
+kernel and vice versa.
 """
 
 from __future__ import annotations
@@ -35,7 +39,6 @@ from rocke.dispatch.families.batchnorm import (
 )
 from rocke.dispatch.families.norm import (
     NormRequest,
-    dynamic_norm_candidates,
     registered_norm_combos,
 )
 
@@ -43,12 +46,16 @@ from rocke.dispatch.families.norm import (
 Combo = Tuple[object, object]
 
 
+def _split(combos: Sequence[Combo], *, dynamic: bool) -> Sequence[Combo]:
+    return [(c, s) for c, s in combos if bool(getattr(s, "dynamic", False)) == dynamic]
+
+
 def norm_combos(
     *, rows: int, cols: int, dtype: str, arch: str, kind: str
 ) -> Sequence[Combo]:
-    """Every ``(candidate, spec)`` pair the norm2d family admits for this shape."""
+    """Every static ``(candidate, spec)`` pair the norm2d family admits for this shape."""
     req = NormRequest(rows=rows, cols=cols, arch=arch, kind=kind, dtype=dtype)
-    return registered_norm_combos(req)
+    return _split(registered_norm_combos(req), dynamic=False)
 
 
 def batchnorm_combos(
@@ -63,7 +70,7 @@ def batchnorm_combos(
     stat_form: str = "var_eps",
     out_dtype: str = "",
 ) -> Sequence[Combo]:
-    """Every ``(candidate, spec)`` pair the batchnorm2d family admits for this shape."""
+    """Every static ``(candidate, spec)`` pair the batchnorm2d family admits for this shape."""
     req = BatchNormRequest(
         n=n,
         c=c,
@@ -75,27 +82,16 @@ def batchnorm_combos(
         stat_form=stat_form,
         out_dtype=out_dtype,
     )
-    return registered_batchnorm_combos(req)
+    return _split(registered_batchnorm_combos(req), dynamic=False)
 
 
 def norm_dynamic_combos(
     *, rows: int, cols: int, dtype: str, arch: str, kind: str
 ) -> Sequence[Combo]:
-    """Every dynamic (AOT-generic) ``(candidate, spec)`` pair admitting this
-    shape -- the counterpart of :func:`norm_combos` for the shape-free
-    candidates ``dispatch/families/norm.py``'s ``dynamic_norm_candidates``
-    registers. Queried directly against the ungated candidate list (not
-    ``dynamic_norm_candidates_for``, which stays gated off for production
-    dispatch) since this AOT sweep tooling is an explicit, opt-in benchmark
-    path, not production traffic.
-    """
+    """Every dynamic (AOT-generic, ``opt_in``) ``(candidate, spec)`` pair
+    admitting this shape -- the counterpart of :func:`norm_combos`."""
     req = NormRequest(rows=rows, cols=cols, arch=arch, kind=kind, dtype=dtype)
-    out = []
-    for candidate in dynamic_norm_candidates():
-        ok, _why = candidate.admits(req)
-        if ok:
-            out.append((candidate, candidate.select_spec(req)))
-    return out
+    return _split(registered_norm_combos(req), dynamic=True)
 
 
 def batchnorm_dynamic_combos(
@@ -111,11 +107,10 @@ def batchnorm_dynamic_combos(
     out_dtype: str = "",
 ) -> Sequence[Combo]:
     """Every dynamic (AOT-generic) ``(candidate, spec)`` pair admitting this
-    shape -- the counterpart of :func:`batchnorm_combos` for the shape-free
-    candidates ``dispatch/families/batchnorm.py``'s
-    ``dynamic_batchnorm_candidates`` registers. See
-    :func:`norm_dynamic_combos` for why this queries the ungated list
-    directly.
+    shape -- the counterpart of :func:`batchnorm_combos`: the registry's
+    dynamic candidates and the flat inference ones
+    (``dynamic_batchnorm_candidates``), plus, for training, every
+    register-cached geometry.
     """
     req = BatchNormRequest(
         n=n,

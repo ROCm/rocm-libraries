@@ -25,12 +25,14 @@
  *******************************************************************************/
 
 // Argument handling of hiptensorCreatePlan, hiptensorEstimateWorkspaceSize and
-// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated and
-// leave the caller's plan handle untouched, and a plan creation that fails afterwards frees the
-// plan and returns no plan.
+// hiptensorCreatePlanPreference: null arguments are rejected before anything is allocated, a plan
+// creation whose kernel selection fails frees the plan it built, and either failure leaves the
+// caller's plan handle untouched.
 
 #include <gtest/gtest.h>
 #include <hiptensor/hiptensor.h>
+
+#include "api_test_helpers.hpp"
 
 namespace
 {
@@ -44,6 +46,10 @@ namespace
     class CreatePlanArgsTest : public ::testing::Test
     {
     protected:
+        // The kernel selection failure is the CK backend's, so the tests pin it.
+        hiptensor_test::ScopedEnvironmentVariable mBackend{"HIPTENSOR_BACKEND", "ck"};
+        hiptensor_test::ScopedEnvironmentVariable mBackendAb{"HIPTENSOR_BACKEND_AB", nullptr};
+
         void SetUp() override
         {
             ASSERT_EQ(hiptensorCreate(&mHandle), HIPTENSOR_STATUS_SUCCESS);
@@ -200,7 +206,7 @@ TEST_F(CreatePlanArgsTest, NullPreferenceLeavesPlanUnchanged)
 
 // The plan is allocated before kernel selection fails, so a failure from selection is the path
 // where the plan must be freed instead of returned.
-TEST_F(CreatePlanArgsTest, FailedSelectionReturnsNoPlan)
+TEST_F(CreatePlanArgsTest, FailedSelectionLeavesPlanUnchanged)
 {
     auto status = createContraction();
     if(status == HIPTENSOR_STATUS_ARCH_MISMATCH || status == HIPTENSOR_STATUS_NOT_SUPPORTED)
@@ -227,7 +233,7 @@ TEST_F(CreatePlanArgsTest, FailedSelectionReturnsNoPlan)
 
     mPlan = kSentinelPlan;
     EXPECT_NE(hiptensorCreatePlan(mHandle, &mPlan, mOpDesc, mPref, 0), HIPTENSOR_STATUS_SUCCESS);
-    EXPECT_EQ(mPlan, nullptr);
+    EXPECT_EQ(mPlan, kSentinelPlan);
 }
 
 TEST_F(CreatePlanArgsTest, EstimateWorkspaceSizeRejectsNullArguments)

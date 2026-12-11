@@ -234,19 +234,18 @@ typedef struct rocke_sweep_dynamic_result
     rocke_value_t* tail;
 } rocke_sweep_dynamic_result_t;
 
-rocke_sweep_dynamic_result_t
-    rocke_sweep_row_chunks_dynamic(rocke_ir_builder_t* b,
-                                   const rocke_tile_window_t* tile,
-                                   rocke_value_t* tid,
-                                   int block_size,
-                                   int vec,
-                                   rocke_value_t* length,
-                                   const rocke_iter_arg_t* iter_args,
-                                   int num_iter_args,
-                                   rocke_value_t* row,
-                                   rocke_sweep_row_dynamic_body_fn body,
-                                   void* user,
-                                   const char* iv_name /* NULL=>"k0" */);
+rocke_sweep_dynamic_result_t rocke_sweep_row_chunks_dynamic(rocke_ir_builder_t* b,
+                                                            const rocke_tile_window_t* tile,
+                                                            rocke_value_t* tid,
+                                                            int block_size,
+                                                            int vec,
+                                                            rocke_value_t* length,
+                                                            const rocke_iter_arg_t* iter_args,
+                                                            int num_iter_args,
+                                                            rocke_value_t* row,
+                                                            rocke_sweep_row_dynamic_body_fn body,
+                                                            void* user,
+                                                            const char* iv_name /* NULL=>"k0" */);
 
 /* ------------------------------------------------- pass2_row_chunks_dynamic */
 
@@ -258,11 +257,8 @@ rocke_sweep_dynamic_result_t
  * fill ``out`` with exactly ``vec`` f32 scalars to store back; the caller is
  * responsible for re-loading any input it needs (no cache).
  */
-typedef void (*rocke_pass2_row_dynamic_body_fn)(rocke_ir_builder_t* b,
-                                                rocke_value_t* n_off,
-                                                rocke_value_t** out,
-                                                int vec,
-                                                void* user);
+typedef void (*rocke_pass2_row_dynamic_body_fn)(
+    rocke_ir_builder_t* b, rocke_value_t* n_off, rocke_value_t** out, int vec, void* user);
 
 void rocke_pass2_row_chunks_dynamic(rocke_ir_builder_t* b,
                                     const rocke_tile_window_t* tile,

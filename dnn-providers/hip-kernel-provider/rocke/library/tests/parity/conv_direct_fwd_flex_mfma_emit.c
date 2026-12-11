@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_fwd_flex_mfma.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -125,7 +126,7 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         set_geom(&s->problem, 3, 3, 24, -1, 1, 24, 24);
         s->split_c = 8;
         return 0;
-    case 11: /* rejected by both engines: bk 192 */
+    case 11: /* bf16, 3x3 pad 1, bk 192 */
         s->problem = make_problem("bf16");
         s->bk = 192;
         return 0;
@@ -145,9 +146,135 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->problem = make_problem("bf16");
         s->split_c = 16;
         return 0;
-    case 16: /* rejected by both engines: 7x7 (more than 32 taps) */
+    case 16: /* rejected by both engines: 7x7 (its offset table outgrows the LDS) */
         s->problem = make_problem("bf16");
         set_geom(&s->problem, 7, 7, 3, -1, 1, 1, 1);
+        return 0;
+    case 17: /* rejected by both engines: bk 96 */
+        s->problem = make_problem("bf16");
+        s->bk = 96;
+        return 0;
+    case 18: /* bf16, 3x3 pad 1, bk 64 */
+        s->problem = make_problem("bf16");
+        s->bk = 64;
+        return 0;
+    case 19: /* fp16, 3x3 s2 pad 1, bx 128, bk 128 */
+        s->problem = make_problem("fp16");
+        s->problem.stride = 2;
+        s->bx = 128;
+        s->bk = 128;
+        return 0;
+    case 20: /* bf16, 3x3 pad 1, xcd, kmaj */
+        s->problem = make_problem("bf16");
+        s->xcd = true;
+        s->kmaj = true;
+        return 0;
+    case 21: /* fp16, 3x3 pad 1, C = 200, c_tail */
+        s->problem = make_problem("fp16");
+        s->problem.cpg = 200;
+        s->c_tail = true;
+        return 0;
+    case 22: /* bf16, 3x3 pad 1, K = 36, k_tail, bk 64, split_c 2 */
+        s->problem = make_problem("bf16");
+        s->problem.kpg = 36;
+        s->k_tail = true;
+        s->bk = 64;
+        s->split_c = 2;
+        return 0;
+    case 23: /* fp16, 3x3 pad 1, C = 48, flat, bk 128 */
+        s->problem = make_problem("fp16");
+        s->problem.cpg = 48;
+        s->flat = true;
+        s->bk = 128;
+        return 0;
+    case 24: /* bf16, 3x3 pad 1, xt8, bk 128 */
+        s->problem = make_problem("bf16");
+        s->xt8 = true;
+        s->bk = 128;
+        return 0;
+    case 25: /* fp16, 3x3 pad 1, groups 2 (C 64, K 72 per group), grp, bk 64 */
+        s->problem = make_problem("fp16");
+        s->problem.groups = 2;
+        s->problem.cpg = 64;
+        s->problem.kpg = 72;
+        s->grp = true;
+        s->bk = 64;
+        return 0;
+    case 26: /* bf16, 3x3 pad 1, sw */
+        s->problem = make_problem("bf16");
+        s->sw = true;
+        return 0;
+    case 27: /* fp16, 3x3 pad 1, wt, bk 192 */
+        s->problem = make_problem("fp16");
+        s->wt = true;
+        s->bk = 192;
+        return 0;
+    case 28: /* bf16, 3x3 pad 1, wt, sw */
+        s->problem = make_problem("bf16");
+        s->wt = true;
+        s->sw = true;
+        return 0;
+    case 29: /* bf16, 3x3 s2 pad 1 dgrad, C = K = 128, ds, wt, bk 128 */
+        s->problem = make_problem("bf16");
+        s->problem.stride = 2;
+        s->problem.cpg = 128;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bk = 128;
+        return 0;
+    case 30: /* fp16, 1x1 s2 dgrad, C = K = 128, ds, wt, zf, bk 128 */
+        s->problem = make_problem("fp16");
+        set_geom(&s->problem, 1, 1, 0, -1, 2, 1, 1);
+        s->problem.cpg = 128;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->zf = true;
+        s->bk = 128;
+        return 0;
+    case 31: /* bf16, 1x16 s8 pad 0x4 dgrad on a 1 x 64 dX, C = K = 128, ds, h1, wt, bk 128 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 1, 16, 0, 4, 8, 1, 1);
+        s->problem.H = 1;
+        s->problem.W = 64;
+        s->problem.cpg = 128;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->h1 = true;
+        s->wt = true;
+        s->bk = 128;
+        return 0;
+    case 32: /* bf16, 3x3 pad 1, cs 4 (bx 128, bk 128) */
+        s->problem = make_problem("bf16");
+        s->cs = 4;
+        s->bx = 128;
+        s->bk = 128;
+        return 0;
+    case 33: /* fp16, 3x3 pad 1, cs 4, wt, split_c 2 */
+        s->problem = make_problem("fp16");
+        s->cs = 4;
+        s->bx = 128;
+        s->bk = 128;
+        s->wt = true;
+        s->split_c = 2;
+        return 0;
+    case 34: /* bf16, 3x3 pad 1, cs 2 (bx 128, bk 256) */
+        s->problem = make_problem("bf16");
+        s->cs = 2;
+        s->bx = 128;
+        s->bk = 256;
+        return 0;
+    case 35: /* fp16, 3x3 pad 1, cs 2, wt */
+        s->problem = make_problem("fp16");
+        s->cs = 2;
+        s->bx = 128;
+        s->bk = 256;
+        s->wt = true;
+        return 0;
+    case 36: /* rejected by both engines: zf without ds */
+        s->problem = make_problem("bf16");
+        s->zf = true;
         return 0;
     default:
         return -1;
@@ -156,6 +283,7 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

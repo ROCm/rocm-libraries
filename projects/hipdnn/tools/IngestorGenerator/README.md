@@ -423,7 +423,11 @@ rankers are per slot. Without `engine.heuristics` every output is unchanged.
 
 The descriptor directory mirrors the authored root, so the emitted tree copies across
 verbatim. `direct_load` emits under `test_descriptors/<set>/<slug>/`, `<set>` being the
-`authored_subpath` the config must name; `packaged` emits under
+`authored_subpath` the config must name. A `direct_load` bundle the plugin ships instead
+names `authored_subpath: descriptors/<producer>/<bundle>` and emits there verbatim: the
+packer passes its `embedded_source` descriptors into the production shard unchanged, and
+its kernel sources must be embedded in `hip_kernel_provider_impl` under keys equal to each
+`source_file` (`hkp_verify_embedded_sources` checks both). `packaged` emits under
 `descriptors/<producer>/<bundle>/`, defaulting the subpath to `<kernel_source_kind>/<slug>`.
 `<slug>` is the engine slug, the snake_case of the engine's local name; it names the files.
 The folder is the `authored_subpath` and may differ from it:
@@ -433,7 +437,8 @@ The folder is the `authored_subpath` and may differ from it:
 ```
 <output-dir>/
   <descriptor-dir>/                 # test_descriptors/<set>/<slug>/ (direct_load)
-                                    # descriptors/<producer>/<bundle>/ (packaged)
+                                    # descriptors/<producer>/<bundle>/ (packaged, or
+                                    # direct_load shipped by the plugin)
     <slug>.kmd.json                 # KMD -- the engine's per-kernel metadata schema
     <slug>.ued.json                 # UED -- the engine descriptor
     <slug>.udd.json                 # UDD -- dispatch symbol (a slotted engine: one
@@ -630,7 +635,7 @@ namespace, declares it in `IngestorPacks.hpp` and names it in the spliced row.
 ## The generate -> validate round trip
 
 `hipdnn_validate_descriptors` requires a build configured with
-`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **OFF**) and the validator target built; a
+`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **ON**) and the validator target built; a
 missing binary means an unbuilt target, disabled capability or wrong build/install path.
 Feed it runtime descriptors -- authored direct-load output or packed per-architecture
 output, never unlowered rocKE authoring input.
@@ -989,7 +994,10 @@ kernel_source_kind: embedded_source   # direct-load example; packaged sources us
 authored_subpath: unit            # REQUIRED for direct_load, naming one of the four
                                     # authored sets: shared | unit | integration |
                                     # archive_fixture. Each is a separate pack target
-                                    # reaching a different binary. Optional for
+                                    # reaching a different binary. A direct_load
+                                    # bundle the plugin ships states
+                                    # descriptors/<producer>/<bundle> instead (relative,
+                                    # under descriptors/). Optional for
                                     # packaged, defaulting to <kernel_source_kind>/<slug>;
                                     # must be RELATIVE and stay under descriptors/.
 workspace_policy: none | fixed | derived
@@ -1029,8 +1037,17 @@ catalog change, retrain on the new catalog and record the new fingerprint:
 python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 ```
 
+A config with several packs passes every pack's KDP: one ranker serves them all, so the
+fingerprint, and the test's check, is over their kernels together (a KDP named twice counts
+once).
+
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
+
+The dgrad AOT engines commit no config, so `tests/test_trained_rankers.py` does not cover
+their rankers: `_TRAINED_CATALOG_SHA256` in `tests/test_make_conv_dgrad_aot_config.py`
+records each one's fingerprint instead, over every shard of its bundle
+(`python3 tools/catalog_fingerprint.py <bundle>/artifacts/*.kdp.json`).
 
 ### The engine manifest and `reduction:`
 

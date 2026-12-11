@@ -287,19 +287,18 @@ void rocke_pass2_row_chunks(rocke_ir_builder_t* b,
  * elems_per_thread, loop-carrying iter_args via scf_yield instead of a
  * host-side C loop's accumulation.
  * ------------------------------------------------------------------------ */
-rocke_sweep_dynamic_result_t
-    rocke_sweep_row_chunks_dynamic(rocke_ir_builder_t* b,
-                                   const rocke_tile_window_t* tile,
-                                   rocke_value_t* tid,
-                                   int block_size,
-                                   int vec,
-                                   rocke_value_t* length,
-                                   const rocke_iter_arg_t* iter_args,
-                                   int num_iter_args,
-                                   rocke_value_t* row,
-                                   rocke_sweep_row_dynamic_body_fn body,
-                                   void* user,
-                                   const char* iv_name)
+rocke_sweep_dynamic_result_t rocke_sweep_row_chunks_dynamic(rocke_ir_builder_t* b,
+                                                            const rocke_tile_window_t* tile,
+                                                            rocke_value_t* tid,
+                                                            int block_size,
+                                                            int vec,
+                                                            rocke_value_t* length,
+                                                            const rocke_iter_arg_t* iter_args,
+                                                            int num_iter_args,
+                                                            rocke_value_t* row,
+                                                            rocke_sweep_row_dynamic_body_fn body,
+                                                            void* user,
+                                                            const char* iv_name)
 {
     rocke_sweep_dynamic_result_t res;
     rocke_tile_window_t shifted;
@@ -323,25 +322,33 @@ rocke_sweep_dynamic_result_t
         t = &shifted;
     }
 
+    c_bs_vec = rocke_b_const_i32(b, block_size * vec);
     c_vec = rocke_b_const_i32(b, vec);
     c_bs = rocke_b_const_i32(b, block_size);
-    c_bs_vec = rocke_b_const_i32(b, block_size * vec);
     trip_count = rocke_b_div(b, length, c_bs_vec);
 
-    scratch = (rocke_value_t**)rocke_arena_alloc(&b->arena,
-                                                 (size_t)(vec > 0 ? vec : 1) * sizeof(rocke_value_t*));
+    scratch = (rocke_value_t**)rocke_arena_alloc(
+        &b->arena, (size_t)(vec > 0 ? vec : 1) * sizeof(rocke_value_t*));
     new_iter_vals = (rocke_value_t**)rocke_arena_alloc(
         &b->arena, (size_t)(num_iter_args > 0 ? num_iter_args : 1) * sizeof(rocke_value_t*));
 
-    f = rocke_b_scf_for_iter(b,
-                             rocke_b_const_i32(b, 0),
-                             trip_count,
-                             rocke_b_const_i32(b, 1),
-                             iter_args,
-                             num_iter_args,
-                             iv_name,
-                             /*unroll=*/false,
-                             /*elide_trailing_barrier=*/true);
+    {
+        /* Two side-effecting rocke_b_const_i32 calls as separate arguments to
+         * the same call have unspecified evaluation order in C; sequence them
+         * as separate statements so the emission order matches Python's
+         * (left-to-right) b.const_i32(0), b.const_i32(1). */
+        rocke_value_t* c_zero = rocke_b_const_i32(b, 0);
+        rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+        f = rocke_b_scf_for_iter(b,
+                                 c_zero,
+                                 trip_count,
+                                 c_one,
+                                 iter_args,
+                                 num_iter_args,
+                                 iv_name,
+                                 /*unroll=*/false,
+                                 /*elide_trailing_barrier=*/true);
+    }
     rocke_b_region_enter(b, f.body);
     {
         rocke_value_t* mul_k_bs = rocke_b_mul(b, f.iv, c_bs);
@@ -405,7 +412,13 @@ void rocke_pass2_row_chunks_dynamic(rocke_ir_builder_t* b,
     out = (rocke_value_t**)rocke_arena_alloc(&b->arena,
                                              (size_t)(vec > 0 ? vec : 1) * sizeof(rocke_value_t*));
 
-    f = rocke_b_scf_for(b, rocke_b_const_i32(b, 0), trip_count, rocke_b_const_i32(b, 1), iv_name);
+    {
+        /* Sequence these explicitly -- see rocke_sweep_row_chunks_dynamic's
+         * identical note on C's unspecified argument evaluation order. */
+        rocke_value_t* c_zero = rocke_b_const_i32(b, 0);
+        rocke_value_t* c_one = rocke_b_const_i32(b, 1);
+        f = rocke_b_scf_for(b, c_zero, trip_count, c_one, iv_name);
+    }
     rocke_b_region_enter(b, f.body);
     {
         rocke_value_t* mul_k_bs = rocke_b_mul(b, f.iv, c_bs);

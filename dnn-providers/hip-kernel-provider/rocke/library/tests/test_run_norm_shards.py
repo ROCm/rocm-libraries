@@ -291,38 +291,68 @@ def test_compile_candidate_cached_hits_cache_on_second_call(tmp_path, monkeypatc
 
 
 # -------------------------------------------------------------- dynamic dedup
-def test_dynamic_dtype_modes_dedupes_by_dtype_and_mode_first_seen():
-    bnorm_train_small = ParsedCase(
-        family="bnorm",
-        dims=(("c", 8), ("h", 4), ("n", 2), ("w", 4)),
-        dtype="fp16",
-        mode="training",
-    )
-    bnorm_train_other = ParsedCase(
-        family="bnorm",
-        dims=(("c", 16), ("h", 8), ("n", 4), ("w", 8)),
-        dtype="fp16",
-        mode="training",
-    )
-    bnorm_infer = ParsedCase(
-        family="bnorm",
-        dims=(("c", 8), ("h", 4), ("n", 2), ("w", 4)),
-        dtype="fp16",
-        mode="inference",
-    )
+def test_dynamic_cover_covers_the_union_per_dtype_and_mode():
+    def bn(n, c, mode="training"):
+        return ParsedCase(
+            family="bnorm",
+            dims=(("c", c), ("h", 4), ("n", n), ("w", 4)),
+            dtype="fp16",
+            mode=mode,
+        )
+
+    small, other, big, infer = bn(1, 3), bn(2, 4), bn(8, 64), bn(1, 3, "inference")
     lnorm = ParsedCase(
         family="lnorm", dims=(("cols", 4), ("rows", 4)), dtype="bf16", mode="forward"
     )
-
-    pairs = norm_compile_all.dynamic_dtype_modes(
-        [bnorm_train_small, bnorm_train_other, bnorm_infer, lnorm]
+    admitted = {
+        id(small): frozenset({"a"}),
+        id(other): frozenset({"a", "b"}),
+        id(big): frozenset({"a", "c"}),
+        id(infer): frozenset({"x"}),
+        id(lnorm): frozenset({"l"}),
+    }
+    plan = norm_compile_all.dynamic_cover(
+        [small, other, big, infer, lnorm],
+        arch="gfx950",
+        admitted=lambda case, _arch: admitted[id(case)],
     )
-    keys = [key for key, _rep in pairs]
-    assert keys == [("bf16", None), ("fp16", "inference"), ("fp16", "training")]
-    # The representative for (fp16, training) is the FIRST case seen with
-    # that key, not an invented shape.
-    rep_by_key = dict(pairs)
-    assert rep_by_key[("fp16", "training")] is bnorm_train_small
+    keys = [key for key, _case, _names in plan]
+    assert keys == [
+        ("bf16", None),
+        ("fp16", "inference"),
+        ("fp16", "training"),
+        ("fp16", "training"),
+    ]
+    training = [
+        (case, names) for key, case, names in plan if key == ("fp16", "training")
+    ]
+    # The union {a, b, c} needs two real cases; the first-seen (a)-only case
+    # alone, the old one-representative plan, would have missed b and c.
+    assert {n for _case, names in training for n in names} == {"a", "b", "c"}
+    assert [case for case, _names in training] == [other, big]
+
+
+def test_dynamic_cover_uses_the_dispatcher_admission():
+    # The real admission: C=3 admits fewer channels_per_block levers than
+    # C=64. Both shapes have the same N*H*W and H*W, so the register-cached
+    # candidates (admitted by capacity) are the same for both.
+    small = ParsedCase(
+        family="bnorm",
+        dims=(("c", 3), ("h", 7), ("n", 8), ("w", 7)),
+        dtype="fp16",
+        mode="training",
+    )
+    big = ParsedCase(
+        family="bnorm",
+        dims=(("c", 64), ("h", 7), ("n", 8), ("w", 7)),
+        dtype="fp16",
+        mode="training",
+    )
+    small_names = norm_compile_all._admitted_dynamic(small, "gfx950")
+    big_names = norm_compile_all._admitted_dynamic(big, "gfx950")
+    assert small_names < big_names
+    plan = norm_compile_all.dynamic_cover([small, big], arch="gfx950")
+    assert [case for _key, case, _names in plan] == [big]
 
 
 def test_compile_dynamic_one_passes_real_representative_shape(monkeypatch, tmp_path):
@@ -359,3 +389,20 @@ def test_compile_dynamic_one_passes_real_representative_shape(monkeypatch, tmp_p
     # The real case's shape, not an invented placeholder.
     assert argv[argv.index("--n") + 1] == "2"
     assert argv[argv.index("--c") + 1] == "8"
+
+
+def test_sweep_space_splits_static_and_dynamic_candidates():
+    # Both registries hold static and dynamic (opt_in) candidates; a static
+    # sweep must never time a dynamic kernel and vice versa.
+    from benchmarks.common import norm_sweep_space as nss
+
+    ln = dict(rows=8, cols=4096, dtype="fp16", arch="gfx950", kind="layernorm")
+    bn = dict(n=2, c=8, h=14, w=14, dtype="fp16", arch="gfx950", training=True)
+    for static, dynamic in (
+        (nss.norm_combos(**ln), nss.norm_dynamic_combos(**ln)),
+        (nss.batchnorm_combos(**bn), nss.batchnorm_dynamic_combos(**bn)),
+    ):
+        assert static and dynamic
+        assert not any(getattr(spec, "dynamic", False) for _c, spec in static)
+        assert all(spec.dynamic for _c, spec in dynamic)
+        assert all(c.opt_in for c, _spec in dynamic)

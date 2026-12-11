@@ -57,40 +57,74 @@ def compile_one(case: ParsedCase, *, arch: str, cache_dir: str, timeout: int) ->
 
 
 # --------------------------------------------------------------------- #
-# --dynamic: compile once per (dtype[, mode]), not once per case
+# --dynamic: compile the union of admitted dynamic candidates, not per case
 # --------------------------------------------------------------------- #
 #
-# A dynamic (AOT-generic) candidate's compiled kernel admits any runtime
-# shape, so the *candidate set itself* to compile for a given
-# (family, dtype[, mode]) is independent of which specific case asked for
-# it. Rather than spawn one subprocess per case and let most of them hit a
-# warm cache, this dedupes down to one ``--dynamic --compile-only``
-# subprocess per distinct (dtype[, mode]) pair up front -- each one sweeps
-# every dynamic candidate for that pair, so the shared --cache-dir ends up
-# covering every case in the file regardless of its individual N/C/H/W (or
-# rows/cols).
+# A dynamic (AOT-generic) candidate's compiled kernel serves any runtime shape
+# it admits, so a case does not need its own compile: the shared --cache-dir
+# only has to hold every dynamic candidate SOME case in the file admits. Which
+# candidates a case admits does depend on its shape, though -- batchnorm2d's
+# channels_per_block / n_groups candidates need C / N to divide evenly, so an
+# N=1, C=3 case admits far fewer than an N=8, C=64 one. One representative
+# case per (dtype[, mode]) therefore under-compiles.
 #
-# The shape passed to that one subprocess is a REAL case's shape (the first
-# one seen for that (dtype, mode) pair), not an invented placeholder: a
-# dynamic candidate's *admission* (``is_valid_spec``'s dynamic branch, the
-# dispatcher's ``admits()``) still runs against whatever shape is passed,
-# and an invented shape that happens to be rejected by some arch/dtype
-# combination silently under-compiles the set while this script still
-# reports "covers all N case(s)". Any real in-scope case's shape is
-# admissible by construction (parse_norm_miopen.py already restricted the
-# file to shapes these families serve), so using one is never less correct
-# than a placeholder and is always representative of real traffic.
+# dynamic_cover() asks the dispatcher, in process, which dynamic candidates
+# each case admits, takes the union per (dtype[, mode]), and picks a small set
+# of REAL cases (greedy set cover, first-seen order on ties) whose admitted
+# sets together cover that union. One ``--dynamic --compile-only`` subprocess
+# runs per chosen case; each compiles every dynamic candidate its shape
+# admits, so the cache ends up holding the whole union.
 
 
-def dynamic_dtype_modes(cases: list) -> list:
-    """One representative :class:`ParsedCase` per distinct ``(dtype, mode)``
-    pair across *cases* (``mode`` is ``None`` for ``lnorm``, which has no
-    training/inference axis), first-seen order."""
-    seen: dict = {}
+def _admitted_dynamic(case: ParsedCase, arch: str) -> frozenset:
+    """Names of the dynamic candidates the dispatcher admits for *case*."""
+    from benchmarks.common.norm_sweep_space import (
+        batchnorm_dynamic_combos,
+        norm_dynamic_combos,
+    )
+
+    d = case.dims_dict
+    if case.family == "bnorm":
+        combos = batchnorm_dynamic_combos(
+            n=d["n"],
+            c=d["c"],
+            h=d["h"],
+            w=d["w"],
+            dtype=case.dtype,
+            arch=arch,
+            training=case.mode == "training",
+        )
+    else:
+        combos = norm_dynamic_combos(
+            rows=d["rows"],
+            cols=d["cols"],
+            dtype=case.dtype,
+            arch=arch,
+            kind="layernorm",
+        )
+    return frozenset(cand.name for cand, _spec in combos)
+
+
+def dynamic_cover(cases: list, *, arch: str, admitted=_admitted_dynamic) -> list:
+    """``[(key, case, new_names)]``: per ``(dtype, mode)`` key (``mode`` is
+    ``None`` for ``lnorm``), real cases whose admitted dynamic candidates
+    together cover the union every case with that key admits. ``new_names``
+    are the candidates a chosen case adds to the cover. Keys come out sorted;
+    a key whose cases admit no dynamic candidate contributes nothing."""
+    by_key: dict = {}
     for case in cases:
         mode = case.mode if case.family == "bnorm" else None
-        seen.setdefault((case.dtype, mode), case)
-    return sorted(seen.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""))
+        by_key.setdefault((case.dtype, mode), []).append(case)
+    out = []
+    for key in sorted(by_key, key=lambda k: (k[0], k[1] or "")):
+        sets = [(case, admitted(case, arch)) for case in by_key[key]]
+        union = frozenset().union(*(names for _case, names in sets))
+        covered: set = set()
+        while covered != union:
+            case, names = max(sets, key=lambda cs: len(cs[1] - covered))
+            out.append((key, case, names - covered))
+            covered |= names
+    return out
 
 
 def compile_dynamic_one(
@@ -138,11 +172,10 @@ def make_parser() -> argparse.ArgumentParser:
         dest="dynamic",
         action="store_true",
         default=True,
-        help="compile the AOT-generic (dynamic=True) candidate set once per "
-        "distinct (dtype[, mode]) pair in the file (default) instead of once "
-        "per case -- every case then hits the same cached tuning-config "
-        "artifacts regardless of its N/C/H/W (or rows/cols); see the module "
-        "docstring",
+        help="compile the union of AOT-generic (dynamic=True) candidates the "
+        "file's cases admit (default), through a few real cases that cover it, "
+        "instead of once per case -- every case then hits cached artifacts "
+        "regardless of its N/C/H/W (or rows/cols); see dynamic_cover",
     )
     dyn.add_argument(
         "--static",
@@ -168,10 +201,11 @@ def main(argv=None) -> int:
     started = time.monotonic()
 
     if args.dynamic:
-        dtype_modes = dynamic_dtype_modes(cases)
+        plan = dynamic_cover(cases, arch=args.arch)
+        n_names = sum(len(names) for _key, _case, names in plan)
         print(
-            f"--dynamic: {len(cases)} case(s) collapse to {len(dtype_modes)} "
-            f"(dtype[, mode]) pair(s) to compile",
+            f"--dynamic: {len(cases)} case(s) admit {n_names} distinct dynamic "
+            f"candidate(s); {len(plan)} case(s) cover them",
             flush=True,
         )
         done = 0
@@ -180,13 +214,13 @@ def main(argv=None) -> int:
             futures = [
                 pool.submit(
                     compile_dynamic_one,
-                    key,
-                    rep_case,
+                    (key, dict(case.dims)),
+                    case,
                     arch=args.arch,
                     cache_dir=args.cache_dir,
                     timeout=args.timeout,
                 )
-                for key, rep_case in dtype_modes
+                for key, case, _names in plan
             ]
             for fut in as_completed(futures):
                 key, rc, tail = fut.result()
@@ -194,29 +228,30 @@ def main(argv=None) -> int:
                 if rc != 0:
                     failed.append((key, tail))
                     print(
-                        f"[{done}/{len(dtype_modes)}] FAIL rc={rc} {args.family}/{key}\n{tail}",
+                        f"[{done}/{len(plan)}] FAIL rc={rc} {args.family}/{key}\n{tail}",
                         flush=True,
                     )
                 else:
                     elapsed = time.monotonic() - started
                     print(
-                        f"[{done}/{len(dtype_modes)}] compiled {key} "
+                        f"[{done}/{len(plan)}] compiled {key} "
                         f"({elapsed / 60:.1f} min elapsed)",
                         flush=True,
                     )
 
         print(
-            f"\n{len(dtype_modes) - len(failed)}/{len(dtype_modes)} (dtype[, mode]) "
-            f"pair(s) cached in {(time.monotonic() - started) / 60:.1f} min "
-            f"-- covers all {len(cases)} case(s)",
+            f"\n{len(plan) - len(failed)}/{len(plan)} covering case(s) compiled in "
+            f"{(time.monotonic() - started) / 60:.1f} min",
             flush=True,
         )
         if failed:
             print(
-                f"{len(failed)} pair(s) failed to compile -- see FAIL lines above",
+                f"{len(failed)} covering case(s) failed to compile, so the cache "
+                "lacks some admitted candidates -- see FAIL lines above",
                 file=sys.stderr,
             )
             return 1
+        print(f"cache holds every dynamic candidate the {len(cases)} case(s) admit")
         return 0
 
     done = 0

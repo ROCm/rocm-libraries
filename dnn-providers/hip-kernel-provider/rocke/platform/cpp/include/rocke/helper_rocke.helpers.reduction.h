@@ -15,6 +15,7 @@
  *   - ReduceCombine                        (combiner enum: sum/max/min/prod)
  *   - row_norm_needs_two_pass              (pure host-side BUILD-time selector)
  *   - tree_reduce                          (balanced binary-tree fold)
+ *   - butterfly_allreduce                  (ascending XOR butterfly all-reduce)
  *   - block_lds_reduce                     (LDS tree reduce, broadcast)
  *   - block_lds_reduce_pair                (twin-channel, one barrier schedule)
  *   - block_lds_reduce_with_wave_prologue  (wave-XOR + cross-warp LDS)
@@ -102,6 +103,20 @@ rocke_value_t* rocke_warp_xor_reduce(rocke_ir_builder_t* b,
                                      rocke_reduce_combine_t combine,
                                      int wave_size);
 
+/* ---------------------------------------------------- butterfly_allreduce */
+
+/* butterfly_allreduce(b, value, combine, stages) analogue: reduce `value` across
+ * 2**stages lanes with an ascending XOR butterfly; every one of those lanes ends
+ * up holding the result. Stage k exchanges with lane l ^ 2**k and folds with
+ * combine(own, remote, user), which must be commutative. f32/i32 stages inside
+ * the 16-lane DPP row ride rocke_b_warp_shuffle_xor_dpp (masks 1 and 2 as
+ * themselves, 4 and 8 as DPP masks 7 and 15, whose partners hold the same
+ * value once the lower stages ran); masks 16 and up, and other types, take
+ * rocke_b_warp_shuffle_xor. An i64 value crosses lanes as its two i32 halves.
+ * stages outside 0..6 raises ROCKE_ERR_VALUE. */
+rocke_value_t* rocke_butterfly_allreduce(
+    rocke_ir_builder_t* b, rocke_value_t* value, rocke_combine_fn combine, void* user, int stages);
+
 /* --------------------------------------------------------- block_lds_reduce */
 
 /* block_lds_reduce(b, val, lds_buf, tid, block_size, combine) analogue.
@@ -182,8 +197,16 @@ int rocke_welford_block_reduce_stable(rocke_ir_builder_t* b,
  * triple inside each wavefront (no LDS, no sync), followed -- only when
  * block_size > wave_size -- by every lane redundantly folding the num_warps
  * per-warp partials out of a small LDS slice (one sync). Same contract as
- * rocke_welford_block_reduce_stable. Returns 1 on success, 0 (sticky error) on
- * non-f32 input or a non-power-of-two wave_size. */
+ * rocke_welford_block_reduce_stable. Returns 1 on success, 0 (sticky
+ * ROCKE_ERR_VALUE) on non-f32 input, a wave_size that is not a positive power
+ * of two, or a block_size that is not a whole number (at least one) of waves
+ * -- the same refusals and texts as the Python helper.
+ *
+ * No barrier follows the fold, so the helper returns with the num_warps LDS
+ * slots still being read. A caller that runs it again over the same buffers
+ * in one CTA (batchnorm2d's channels_per_block > 1 loop) must sync between
+ * the calls; batchnorm2d's builders do, at the top of every channel after the
+ * first. rocke_welford_block_reduce_stable has the same contract. */
 int rocke_welford_block_reduce_stable_wave_prologue(rocke_ir_builder_t* b,
                                                     rocke_value_t* mean_val,
                                                     rocke_value_t* m2_val,

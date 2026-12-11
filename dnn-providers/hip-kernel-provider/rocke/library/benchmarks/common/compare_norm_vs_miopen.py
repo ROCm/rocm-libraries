@@ -117,18 +117,12 @@ LAYERNORM_CASES = [
 # norm_sweep_space.batchnorm_combos); not exact ResNet dims, but the same
 # order of magnitude as a mid/late-stage conv feature map.
 #
-# N capped at 32: batchnorm2d's training-mode build Python-unrolls a loop
-# over range(N) (one sweep_row_chunks call per batch element, see
-# instances/common/batchnorm2d.py) and composes it with the two-pass
-# streaming path for small-vec/large-elems_per_thread candidates. At N=256
-# this combination made the small-vec candidates (observed:
-# b128_v2, elems_per_thread=2048) take minutes to compile -- real CPU-bound
-# time inside compile_kernel, not a hang, confirmed by isolating that one
-# candidate. At N=32 the full 9-candidate sweep compiles in well under a
-# second per candidate. This is a real scaling caveat of the current
-# batchnorm2d implementation worth fixing (e.g. a device-side loop over N
-# instead of a Python-unrolled one) -- flagged here, not silently worked
-# around.
+# N capped at 32: a static batchnorm2d build Python-unrolls its loop over
+# range(N) (one row sweep per batch element, see
+# instances/common/batchnorm2d.py), so its IR and compile time grow with N,
+# and with the two-pass streaming path of small-vec candidates a large N
+# makes compiling a sweep impractically slow. The dynamic (AOT-generic)
+# candidates loop over N on the device instead and do not have this cost.
 BATCHNORM_CASES = [
     (32, 64, 32, 32),
     (16, 128, 32, 32),

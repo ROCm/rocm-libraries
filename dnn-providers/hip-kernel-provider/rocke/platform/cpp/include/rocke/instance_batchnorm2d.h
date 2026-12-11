@@ -13,16 +13,20 @@
  *
  * training=true additionally updates the running statistics
  * (RunningMean{In,Out} / RunningVar{In,Out}, optional at run time) with the
- * usual EMA (running = (1-momentum)*running + momentum*batch_stat) and stores
- * the optional saved statistics; training=false skips the reduction and
- * normalises with the caller's Mean and VarOrInvVar (variance or inverse
- * standard deviation, picked by the runtime inv_var kernel argument). All
- * per-channel parameters and statistics are f32.
+ * usual EMA (running = (1-momentum)*running + momentum*batch_stat, where
+ * RunningVar takes the unbiased batch variance var*M/(M-1), M = N*H*W, and
+ * training refuses M == 1) and stores the optional saved statistics;
+ * training=false skips the reduction and normalises with the caller's Mean
+ * and VarOrInvVar (variance or inverse standard deviation, picked by the
+ * runtime inv_var kernel argument). All per-channel parameters and
+ * statistics are f32.
  *
  * See the Python module's docstring for why this is its own family (not a
  * third `kind` in dispatch/families/norm.py), why the layout is NCHW, and
- * why the reduction is an N-loop of per-row sweeps rather than a new
- * cross-CTA primitive.
+ * why the single-kernel reduction is an N-loop of per-row sweeps inside one
+ * CTA per channel group. The standalone two-kernel split path declared at
+ * the end of this header spreads one channel over several CTAs through a
+ * workspace.
  *
  * The build entry mirrors build_batchnorm2d(spec) -> KernelDef:
  *
@@ -30,7 +34,10 @@
  *   -----------------------------------    --------------------------------------
  *   class BatchNorm2DSpec                  rocke_batchnorm2d_spec_t
  *   is_valid_spec(spec, arch)              rocke_batchnorm2d_is_valid_spec(...)
+ *   train_cached_admits(spec, n, c, h, w)  rocke_batchnorm2d_train_cached_admits(...)
  *   build_batchnorm2d(spec)                rocke_build_batchnorm2d(b, spec)
+ *   build_batchnorm2d_train_cached(spec)   (dispatched by rocke_build_batchnorm2d
+ *                                           when dynamic and reg_chunks > 0)
  *   batchnorm2d_grid(c, spec)              rocke_batchnorm2d_grid(...)
  *   batchnorm2d_signature(spec)            rocke_batchnorm2d_signature(...)
  *   (+ convenience: build -> lower .ll)    rocke_batchnorm2d_lower_to_llvm(...)
@@ -79,6 +86,16 @@ typedef struct rocke_batchnorm2d_spec
                    * shape instead of a build-time one (see is_valid_spec /
                    * dispatch/families/batchnorm.py)                  */
     const char* name; /* default "rocke_batchnorm2d_fwd"  */
+    /* > 0 (dynamic training): register-cached single-pass form
+     * (build_batchnorm2d_train_cached): every thread keeps reg_chunks vector
+     * chunks of the CTA's channel of X in registers, all loads issued up
+     * front; channels_per_block and n_groups stay 1. Runtime admission:
+     * rocke_batchnorm2d_train_cached_admits. */
+    int reg_chunks; /* default 0 */
+    /* With reg_chunks: H*W need not be a multiple of vec. The last chunk of a
+     * row is loaded end-aligned and its overlapped lanes are masked out of
+     * the sums (their stores rewrite the same values). */
+    bool ragged; /* default false */
 } rocke_batchnorm2d_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). The
@@ -107,21 +124,41 @@ bool rocke_batchnorm2d_is_valid_spec(const rocke_batchnorm2d_spec_t* spec,
                                      char* reason,
                                      size_t reason_cap);
 
-/* build_batchnorm2d(spec). Builds the IR into the supplied (already
+/* train_cached_admits(spec, n, c, h, w): runtime-shape admission of a
+ * register-cached training instance (H*W % vec == 0, or H*W >= vec with
+ * ragged; the channel's chunks within reg_chunks * block_size; element count
+ * within i32). Same reason contract as rocke_batchnorm2d_is_valid_spec. */
+bool rocke_batchnorm2d_train_cached_admits(const rocke_batchnorm2d_spec_t* spec,
+                                           long long n,
+                                           long long c,
+                                           long long h,
+                                           long long w,
+                                           char* reason,
+                                           size_t reason_cap);
+
+/* build_batchnorm2d(spec, arch). Builds the IR into the supplied (already
  * rocke_ir_builder_init'd with spec.kernel_name()) builder `b`, exactly as the
  * Python build does, and returns the kernel (b->kernel) on success or NULL with
- * b's sticky error set. The caller owns `b`'s lifetime. */
+ * b's sticky error set. The caller owns `b`'s lifetime. The spec is validated
+ * against `arch` (NULL => "gfx950"), the target the kernel will run on, so the
+ * arch-bound rules (wave size, thread and LDS limits) see the real target. */
 rocke_kernel_def_t* rocke_build_batchnorm2d(rocke_ir_builder_t* b,
-                                            const rocke_batchnorm2d_spec_t* spec);
+                                            const rocke_batchnorm2d_spec_t* spec,
+                                            const char* arch);
 
-/* Convenience: init `b` with spec.kernel_name(), then build. The caller owns
- * `b` and frees it with rocke_ir_builder_free(). Returns the kernel or NULL. */
+/* Convenience: init `b` with spec.kernel_name(), then build for `arch`. The
+ * caller owns `b` and frees it with rocke_ir_builder_free(). Returns the
+ * kernel or NULL. */
 rocke_kernel_def_t* rocke_build_batchnorm2d_new(rocke_ir_builder_t* b,
-                                                const rocke_batchnorm2d_spec_t* spec);
+                                                const rocke_batchnorm2d_spec_t* spec,
+                                                const char* arch);
 
 /* batchnorm2d_grid(c, spec) -> (x, y, z). Returns
  * (c / spec->channels_per_block, 1, 1) -- one CTA per channels_per_block
- * channels (1, the default, is one CTA per channel). */
+ * channels (1, the default, is one CTA per channel). ROCKE_ERR_VALUE when
+ * the kernel would not cover `c` exactly: c not positive, c != spec->c for a
+ * static spec (it bakes spec->c into its row offset; a dynamic spec reads C
+ * at run time), or c not a multiple of channels_per_block. */
 rocke_status_t rocke_batchnorm2d_grid(int c, const rocke_batchnorm2d_spec_t* spec, int out[3]);
 
 /* batchnorm2d_signature(spec): build the {name,type} manifest into the
@@ -192,39 +229,39 @@ bool rocke_batchnorm2d_is_valid_split_spec(const rocke_batchnorm2d_split_spec_t*
                                            char* reason,
                                            size_t reason_cap);
 
-/* batchnorm2d_reduce_partial_grid(c, spec) -> (c/cpb, split_hw, 1). */
+/* batchnorm2d_reduce_partial_grid(c, spec) -> (c/cpb, split_hw, 1);
+ * ROCKE_ERR_VALUE unless c == spec->c and cpb divides it. */
 rocke_status_t rocke_batchnorm2d_reduce_partial_grid(int c,
                                                      const rocke_batchnorm2d_split_spec_t* spec,
                                                      int out[3]);
 
-/* batchnorm2d_combine_apply_grid(c, spec) -> (c/cpb, 1, 1). */
+/* batchnorm2d_combine_apply_grid(c, spec) -> (c/cpb, 1, 1);
+ * ROCKE_ERR_VALUE unless c == spec->c and cpb divides it. */
 rocke_status_t rocke_batchnorm2d_combine_apply_grid(int c,
                                                     const rocke_batchnorm2d_split_spec_t* spec,
                                                     int out[3]);
 
-/* build_batchnorm2d_reduce_partial(spec): kernel A of the split-reduction
+/* build_batchnorm2d_reduce_partial(spec, arch): kernel A of the split-reduction
  * pair. Builds into `b` (already rocke_ir_builder_init'd); returns b->kernel
  * or NULL with b's sticky error set. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_reduce_partial(rocke_ir_builder_t* b,
-                                           const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
-/* Convenience: init `b` with spec.kernel_name("reduce"), then build. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_reduce_partial_new(rocke_ir_builder_t* b,
-                                               const rocke_batchnorm2d_split_spec_t* spec);
+/* Convenience: init `b` with spec.kernel_name("reduce"), then build for
+ * `arch` (NULL => "gfx950"). */
+rocke_kernel_def_t* rocke_build_batchnorm2d_reduce_partial_new(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
-/* build_batchnorm2d_combine_apply(spec): kernel B of the split-reduction
+/* build_batchnorm2d_combine_apply(spec, arch): kernel B of the split-reduction
  * pair. Builds into `b` (already rocke_ir_builder_init'd); returns b->kernel
  * or NULL with b's sticky error set. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_combine_apply(rocke_ir_builder_t* b,
-                                          const rocke_batchnorm2d_split_spec_t* spec);
+rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
-/* Convenience: init `b` with spec.kernel_name("combine"), then build. */
-rocke_kernel_def_t*
-    rocke_build_batchnorm2d_combine_apply_new(rocke_ir_builder_t* b,
-                                              const rocke_batchnorm2d_split_spec_t* spec);
+/* Convenience: init `b` with spec.kernel_name("combine"), then build for
+ * `arch` (NULL => "gfx950"). */
+rocke_kernel_def_t* rocke_build_batchnorm2d_combine_apply_new(
+    rocke_ir_builder_t* b, const rocke_batchnorm2d_split_spec_t* spec, const char* arch);
 
 /* ------------------------------------------------ flat elementwise inference
  *

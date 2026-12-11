@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import ctypes
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
@@ -56,25 +55,13 @@ def resident_ctas(
     key = (launcher.kernel_name, block_size, device)
     if key in _occ_cache:
         return _occ_cache[key]
-    from rocke.runtime.hip_module import _resolve_hip
-
-    lib = _resolve_hip()
-    fn = lib.hipModuleOccupancyMaxActiveBlocksPerMultiprocessor
-    fn.argtypes = [
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_void_p,
-        ctypes.c_int,
-        ctypes.c_size_t,
-    ]
-    fn.restype = ctypes.c_int
-    nb = ctypes.c_int(0)
-    rc = fn(ctypes.byref(nb), launcher._live_fn().p, block_size, 0)
-    if rc != 0 or nb.value < 1:
-        raise RuntimeError(f"occupancy query failed rc={rc} blocks={nb.value}")
+    blocks = launcher.max_active_blocks_per_cu(block_size)
+    if blocks < 1:
+        raise RuntimeError(f"occupancy query failed: blocks={blocks}")
     cus = get_device_num_cus(device) or 0
     if cus <= 0:
         raise RuntimeError("CU count unavailable")
-    _occ_cache[key] = int(nb.value) * cus
+    _occ_cache[key] = blocks * cus
     return _occ_cache[key]
 
 

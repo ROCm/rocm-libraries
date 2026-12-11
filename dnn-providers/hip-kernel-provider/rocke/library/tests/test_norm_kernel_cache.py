@@ -100,9 +100,10 @@ def test_batchnorm_tooling_imports_without_torch():
 
 def test_key_misses_when_flavor_or_source_changes(monkeypatch):
     kn = _spec(True).kernel_name()
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
+    # the toolchain flavor is part of the key (stand-in names, no real pin)
+    monkeypatch.setattr(nkc, "_llvm_flavor", lambda: "flavor-a")
     k20 = _named_key(kn)
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm24")
+    monkeypatch.setattr(nkc, "_llvm_flavor", lambda: "flavor-b")
     k24 = _named_key(kn)
     assert k20 != k24
     # an edit to any rocke source (here simulated through the digest) is a miss
@@ -114,7 +115,7 @@ def test_key_misses_when_backend_or_engine_file_changes(monkeypatch, tmp_path):
     import importlib
 
     kn = _spec(True).kernel_name()
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
+    monkeypatch.setattr(nkc, "_llvm_flavor", lambda: "flavor-a")
 
     # the lowering backend is part of the key (default cpp vs python)
     monkeypatch.setenv("ROCKE_BACKEND", "python")

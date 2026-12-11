@@ -78,9 +78,9 @@ static int64_t ll_lds_natural_align(const rocke_op_t* op)
     {
     case ROCKE_OP_TILE_SMEM_STORE:
     {
-        /* One store of the whole value, which may be a vector: smem_store_vN
-         * routes n=1 here whatever the value's type. n=1 is the scalar store
-         * and records no align, so a vector stored whole promises nothing about
+        /* One store of the whole value: a scalar or a one-lane vector from
+         * smem_store_vN(n=1), or any vector in serialized IR.
+         * It records no align, so a vector stored whole promises nothing about
          * its index beyond element alignment, which is all it claims. */
         return rocke_i_type_bytes(rocke_i_elem_of(op->operands[op->num_operands - 1]->type));
     }
@@ -102,7 +102,12 @@ static int64_t ll_lds_natural_align(const rocke_op_t* op)
                                                 rocke_i_elem_of(op->results[0]->type));
     case ROCKE_OP_TILE_SMEM_STORE_VN_F32:
     case ROCKE_OP_TILE_SMEM_LOAD_VN_F32:
-        return rocke_i_vector_access_align(ll_attr_int(op, "vec", 0), rocke_f32());
+        if(op->num_operands == 0)
+        {
+            return 0;
+        }
+        return rocke_i_smem_vector_access_align(
+            op->operands[0]->type, ll_attr_int(op, "vec", 0), rocke_f32());
     case ROCKE_OP_TILE_SMEM_LOAD_V4:
         /* One scalar load per element. */
         return rocke_i_type_bytes(rocke_i_elem_of(op->results[0]->type));
@@ -251,6 +256,7 @@ static const char* const k_ll_sync_scopes[] = {"workgroup", "agent", "system", N
 static const char* const k_ll_fence_orderings[]
     = {"acquire", "release", "acq_rel", "seq_cst", NULL};
 static const char* const k_ll_flag_store_orderings[] = {"monotonic", "release", "seq_cst", NULL};
+static const char* const k_ll_flag_load_orderings[] = {"monotonic", "acquire", "seq_cst", NULL};
 
 /* Python ir._sync_attr: the lowerer may run on unverified IR, so a missing or
  * unknown scope / ordering is rejected rather than defaulted or rendered into
@@ -372,7 +378,7 @@ static void op_memref_global_flag_wait_ge_bounded(rocke_lower_t* L, const rocke_
     const rocke_value_t* max_polls = op->operands[3];
     rocke_ll_require_global_header_ptr(L, "global_flag_wait_ge_bounded", ptr, "ptr");
     const char* scope = ll_sync_attr(L, op, "scope", k_ll_sync_scopes);
-    const char* ordering = ll_attr_str(op, "ordering", "acquire");
+    const char* ordering = ll_sync_attr(L, op, "ordering", k_ll_flag_load_orderings);
     const char* gep = rocke_ll_fresh(L, "gep");
     rocke_ll_block_t* cur = rocke_ll_current(L);
     if(!cur)
@@ -756,6 +762,12 @@ static void op_tile_lds_atomic_add(rocke_lower_t* L, const rocke_op_t* op)
 
 static void op_tile_smem_store_vN(rocke_lower_t* L, const rocke_op_t* op)
 {
+    char lanes_error[ROCKE_ERR_MSG_CAP];
+    if(const char* error = rocke_i_smem_store_vN_op_error(op, lanes_error, sizeof lanes_error))
+    {
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", error);
+        return;
+    }
     const rocke_value_t* smem = op->operands[0];
     const rocke_value_t* value = op->operands[op->num_operands - 1];
     int64_t vec = ll_attr_int(op, "vec", 0);
@@ -926,6 +938,14 @@ static void op_tile_smem_store_distributed(rocke_lower_t* L, const rocke_op_t* o
 
 static void op_tile_smem_store_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
 {
+    char contract_error[ROCKE_ERR_MSG_CAP];
+    const rocke_status_t contract_status
+        = rocke_i_smem_store_vN_f32_op_error(op, contract_error, sizeof contract_error);
+    if(contract_status != ROCKE_OK)
+    {
+        rocke_ll_fail(L, contract_status, "%s", contract_error);
+        return;
+    }
     const rocke_value_t* smem = op->operands[0];
     const rocke_value_t* value = op->operands[op->num_operands - 1];
     int64_t vec = ll_attr_int(op, "vec", 0);
@@ -1181,6 +1201,7 @@ static void op_tile_buffer_rsrc(rocke_lower_t* L, const rocke_op_t* op)
         nb_text = rocke_arena_printf(&L->arena, "i32 %s", rocke_ll_operand(L, num_bytes));
     }
     word3 = L->backend->buffer_rsrc_word3;
+    rocke_ll_rsrc_name_add(L, ll_res(op));
     rocke_ll_emitf(L,
                    "  %s = call ptr addrspace(8) @%s("
                    "ptr addrspace(1) %s, i16 0, %s, i32 %d)",

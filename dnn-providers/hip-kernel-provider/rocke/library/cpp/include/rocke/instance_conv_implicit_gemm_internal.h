@@ -311,9 +311,6 @@ typedef struct rocke_conv_build_ctx
      * Distinct from k_out_group_base above, which the A/B loaders use --
      * Python builds a second one next to the D descriptor, before the K-loop. */
     rocke_value_t* d_k_out_group_base;
-    /* Pointwise d_addr validity: Python emits a single const_i32(1) next to
-     * the D descriptor and reuses it for every store. */
-    rocke_value_t* ir_always_valid_d;
     /* Pointwise D row pitch: p_kpg ungrouped (== K), p_K grouped, where a
      * group's kpg columns sit at g*kpg (d_k_out_group_base) in a row of K. */
     rocke_value_t* ir_d_pitch_pw;
@@ -591,6 +588,11 @@ typedef struct rocke_conv_build_ctx
     rocke_value_t* split_ystep; /* dH * A_stride_hi */
     rocke_value_t* split_xstep; /* dW * A_stride_wi */
     rocke_value_t* split_group_base; /* group_idx * cpg (c_gm merged), NULL when ungrouped */
+
+    /* spec.patch: the width-folded patch GEMM's A/B addressing (see
+     * ImplicitGemmConvSpec.patch); patch_kgemm = Y * cpg, B's bound. */
+    bool patch;
+    rocke_value_t* patch_kgemm;
 } rocke_conv_build_ctx_t;
 
 /* Python mul_u24: x * y with both operands masked to 24 bits so the backend
@@ -641,6 +643,18 @@ int rocke_conv_default_load_vec(const rocke_implicit_gemm_conv_spec_t* spec);
  * (the merged B tile is 1/Gm dense and its diagonal mask is per-element, which
  * a vector load cannot express). */
 int rocke_conv_default_load_vec_b(const rocke_implicit_gemm_conv_spec_t* spec);
+
+/* Python _fwd_prefetch_global_regs_conflict: true (reason filled) when
+ * spec->prefetch_global_regs cannot be honoured (async_dma, unroll_k, wavelet,
+ * or more than ROCKE_CTL_MAX_VECS_PER_THREAD loads per thread per operand). */
+/* Python is_fwd_patch_problem / _fwd_patch_conflict (ImplicitGemmConvSpec.patch). */
+bool rocke_conv_is_fwd_patch_problem(const rocke_conv_problem_t* p);
+bool rocke_conv_fwd_patch_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                                 char* reason,
+                                 size_t reason_cap);
+bool rocke_conv_fwd_prefetch_global_regs_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                                                char* reason,
+                                                size_t reason_cap);
 
 /* _emit_mfma(b, atom, a, bv, c): atom.emit MFMA dispatch. */
 rocke_value_t* rocke_conv_emit_mfma(rocke_ir_builder_t* b,
@@ -818,6 +832,13 @@ void rocke_conv_emit_kloop_unroll(rocke_conv_build_ctx_t* ctx);
  * Covers mem, compv3, compv4, and basic (basic now uses the same runtime loop). */
 void rocke_conv_emit_kloop_simple(rocke_conv_build_ctx_t* ctx);
 
+/* prefetch_global_regs branch (forward and wgrad): the register-prefetch form
+ * of the single-buffer synchronous loop. Tile k+1's global reads are issued
+ * after the LDS-only barrier that publishes tile k and are carried in VGPRs
+ * into the next iteration. Mirrors Python emit_prefetch_global_regs_kloop
+ * (_conv_implicit_gemm_common.py), which both builders call. */
+void rocke_conv_emit_kloop_prefetch_global_regs(rocke_conv_build_ctx_t* ctx);
+
 /* async_dma branch (lines 1320-1347): SoftwarePipeline.run_ping_pong over the
  * AsyncTileLoader path. (SoftwarePipeline is a peer port; the driver reproduces
  * its run_ping_pong sequencing inline against ctx until that port lands.) */
@@ -853,7 +874,6 @@ void rocke_conv_emit_direct_epilogue(rocke_ir_builder_t* b,
                                      const rocke_warp_grid_t* grid,
                                      rocke_value_t* d_rsrc,
                                      rocke_value_t* ir_d_pitch_pw,
-                                     rocke_value_t* always_valid_d,
                                      const rocke_tensor_descriptor_t* D_desc,
                                      rocke_value_t* k_out_group_base,
                                      rocke_value_t* slab_base,
@@ -890,7 +910,6 @@ void rocke_conv_emit_cshuffle_epilogue(rocke_ir_builder_t* b,
                                        const rocke_warp_grid_t* grid,
                                        rocke_value_t* d_rsrc,
                                        rocke_value_t* ir_d_pitch_pw,
-                                       rocke_value_t* always_valid_d,
                                        const rocke_mmaop_t* op,
                                        const rocke_tensor_descriptor_t* D_desc,
                                        rocke_value_t* k_out_group_base,

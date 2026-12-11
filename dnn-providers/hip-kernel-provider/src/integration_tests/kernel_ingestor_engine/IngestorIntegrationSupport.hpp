@@ -241,8 +241,9 @@ inline std::string setProviderBatchnormResidentCtas(int64_t ctas)
     return {};
 }
 
-// The loaded provider's count of hipkernel:Gfx950ConvDgradAot and hipkernel:Gfx1250ConvDgradAot
-// implicit-GEMM launches, one per batch slice (exported as
+// The loaded provider's count of implicit-GEMM launches by every dgrad AOT engine
+// (hipkernel:Gfx950ConvDgradAot, hipkernel:Gfx942ConvDgradAot and
+// hipkernel:Gfx1250ConvDgradAot) together, one per batch slice (exported as
 // hipdnnEnginePluginConvDgradAotImplicitLaunchCountForTesting). Writes a description of
 // the failure to error and returns -1 if the hook is not there.
 inline int64_t providerDgradImplicitLaunchCount(std::string& error)
