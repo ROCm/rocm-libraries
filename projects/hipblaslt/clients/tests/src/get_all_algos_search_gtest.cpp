@@ -5,8 +5,9 @@
 // problem size. A Matching table lists a solution once for every benchmarked size it won, and the
 // loader builds a separate leaf for each entry, so that search used to visit each solution tens of
 // times per table. On gfx942 that made every getAllAlgos() call cost 0.3 to 0.8 s whatever it
-// returned (ROCM-35853). These tests count the leaf searches a Matching table makes, so the cost
-// cannot come back without a test failing. They are host-only.
+// returned (ROCM-35853), and grouped getAllAlgos() the same (ROCM-35888). These tests count the
+// leaf searches a Matching table makes, so the cost cannot come back without a test failing. They
+// are host-only.
 //
 // The test names carry the "smoke" token so PR CI (--gtest_filter=*smoke*) runs them.
 
@@ -72,6 +73,15 @@ namespace
         SolutionSet<ContractionSolution> findAllSolutions(ContractionProblemGemm const&,
                                                           Hardware const&,
                                                           SolutionLibrarySearchType) const override
+        {
+            ++searches.at(solution->index);
+            return {solution};
+        }
+
+        SolutionSet<ContractionSolution>
+            findAllSolutionsGroupedGemm(std::vector<ContractionProblemGemm> const&,
+                                        Hardware const&,
+                                        SolutionLibrarySearchType) const override
         {
             ++searches.at(solution->index);
             return {solution};
@@ -210,6 +220,46 @@ TEST(GetAllAlgosSearch, smoke_DefaultSearchSearchesEveryMatchedEntry)
 
     auto solutions
         = library.findAllSolutions(makeProblem(128), makeGpu(), SolutionLibrarySearchType::DEFAULT);
+    EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
+    EXPECT_EQ(t.counts(), (std::map<int, int>{{7, 3}, {9, 2}}));
+}
+
+// The grouped search that ignores the size, as grouped getAllAlgos() runs it, also returns both
+// solutions and searches each once.
+TEST(GetAllAlgosSearch, smoke_GroupedSizeIndependentSearchVisitsEachSolutionOnce)
+{
+    CountingTable                     t({7, 9, 7, 7, 9});
+    ContractionProblemMatchingLibrary library;
+    library.table = t.table;
+    std::vector<ContractionProblemGemm> problems{makeProblem(1), makeProblem(1)};
+
+    for(auto searchType : kSizeIndependentSearches)
+    {
+        for(int repeat = 0; repeat < 2; ++repeat)
+        {
+            t.resetCounts();
+            auto solutions = library.findAllSolutionsGroupedGemm(problems, makeGpu(), searchType);
+            EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
+            EXPECT_EQ(t.counts(), (std::map<int, int>{{7, 1}, {9, 1}}))
+                << "search type " << static_cast<int>(searchType) << ", search " << repeat;
+        }
+    }
+}
+
+// The grouped DEFAULT search matches on the first problem's size and still searches every entry
+// the table returns for it.
+TEST(GetAllAlgosSearch, smoke_GroupedDefaultSearchSearchesEveryMatchedEntry)
+{
+    CountingTable                     t({7, 9, 7, 7, 9});
+    ContractionProblemMatchingLibrary library;
+    library.table = t.table;
+
+    library.findAllSolutionsGroupedGemm(
+        {makeProblem(1)}, makeGpu(), SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+    t.resetCounts();
+
+    auto solutions = library.findAllSolutionsGroupedGemm(
+        {makeProblem(128), makeProblem(64)}, makeGpu(), SolutionLibrarySearchType::DEFAULT);
     EXPECT_EQ(solutions, solutionsOf(t, {7, 9}));
     EXPECT_EQ(t.counts(), (std::map<int, int>{{7, 3}, {9, 2}}));
 }

@@ -136,16 +136,19 @@ namespace TensileLite
         {
             SolutionSet<MySolution> rv;
 
-            auto matches = searchType != SolutionLibrarySearchType::DEFAULT
-                               ? table->GetAll()
-                               : table->matchesInOrder(problems[0]);
+            auto search = [&](std::vector<Element> const& rows) {
+                for(auto const& row : rows)
+                {
+                    auto rowSolutions
+                        = row->findAllSolutionsGroupedGemm(problems, hardware, searchType);
+                    rv.insert(rowSolutions.begin(), rowSolutions.end());
+                }
+            };
 
-            for(auto const& row : matches)
-            {
-                auto rowSolutions
-                    = row->findAllSolutionsGroupedGemm(problems, hardware, searchType);
-                rv.insert(rowSolutions.begin(), rowSolutions.end());
-            }
+            if(searchType == SolutionLibrarySearchType::DEFAULT)
+                search(table->matchesInOrder(problems[0]));
+            else
+                search(*sizeIndependentRows());
 
             return rv;
         }
@@ -225,7 +228,9 @@ namespace TensileLite
         /// eager leaves, or (blobCache, index) for lazy leaves, without resolving
         /// lazy blobs). A table lists a solution at every size it won, often as a
         /// separate leaf per entry. Built on first use, because the table does not
-        /// change after loading.
+        /// change after loading. Grouped searches rely on
+        /// ensureRequiredHostWorkspaceSize() keeping the first value it stores, so one
+        /// search per solution gives the same host workspace size as one per entry.
         std::shared_ptr<std::vector<Element> const> sizeIndependentRows() const
         {
             std::lock_guard<std::mutex> lock(m_sizeIndependentRows.mutex);
