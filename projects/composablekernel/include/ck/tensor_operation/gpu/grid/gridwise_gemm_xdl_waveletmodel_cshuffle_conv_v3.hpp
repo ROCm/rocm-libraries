@@ -311,8 +311,7 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
     //   1. UseNamedBarrier = false:
     //        no ping-pong.
     //   2. UseNamedBarrier = true:
-    //        ping-pong of the math waves with one barrier, if the math waves can use it (see
-    //        NamedBarrierPossible), otherwise as 1. The load waves never use a barrier.
+    //        ping-pong of the math waves with one barrier. The load waves never use a barrier.
     //
     // MergeLoadWaves = true: no wave specialization, the workgroup has TileMath threads (needs
     //   DirectLoad and TileLoad <= TileMath): the first TileLoad threads also issue the loads of
@@ -322,7 +321,8 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
     //        (is_load_wave, always true if TileLoad == TileMath but the compiler does not know
     //        it). No ping-pong.
     //   4. UseNamedBarrier = true, TileLoad == TileMath:
-    //        as 3., with ping-pong of all the waves with one barrier (if possible).
+    //        as 3., with ping-pong of all the waves with one barrier (if the waves can use it, see
+    //        NamedBarrierPossible, otherwise as 3.).
     //   5. UseNamedBarrier = true, TileLoad < TileMath (UsePerGroupNamedBarrier):
     //        two loops, selected once by the wave outside of the loop (no branch on the group in
     //        the loop): the load waves (first TileLoad threads) run RunLoadAndMathWave with the
@@ -330,12 +330,12 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
     //        with the barrier of the compute group. Each group ping-pongs inside itself with its
     //        own barrier (see below).
     //
-    // The ping-pong named barrier of a group of waves is enabled only if the group has an even
-    // number of waves per SIMD (see NamedBarrierPossible); a group that cannot use it runs without
-    // ping-pong (the same GEMM with a disabled barrier). In configuration 5 the barrier ids are
-    // compile time constants (no branch per barrier wait) and are assigned in declaration order to
-    // the barriers that are used: the load barrier is first, so the compute barrier has id 2 only
-    // if the load barrier is enabled. See NamedBarrier.
+    // With merged waves, the ping-pong named barrier of a group of waves is enabled only if the
+    // group has an even number of waves per SIMD (see NamedBarrierPossible); a group that cannot
+    // use it runs without ping-pong (the same GEMM with a disabled barrier). In configuration 5 the
+    // barrier ids are compile time constants (no branch per barrier wait) and are assigned in
+    // declaration order to the barriers that are used: the load barrier is first, so the compute
+    // barrier has id 2 only if the load barrier is enabled. See NamedBarrier.
     static constexpr bool UsePerGroupNamedBarrier =
         MergeLoadWaves && UseNamedBarrier && TileLoadThreadGroupSize < TileMathThreadGroupSize;
     // The barriers of the groups of configuration 5: the load waves are the first ones of the
@@ -348,10 +348,11 @@ struct GridwiseGemm_xdl_waveletmodel_cshuffle_conv_v3
                      UseLoadBarrier ? 2 : 1,
                      TileLoadThreadGroup::GetNumWaves()>;
     using PerGroupNamedBarrierType = Tuple<LoadBarrierType, ComputeBarrierType>;
-    // configurations 1 - 4: one barrier for all the math waves, if it is requested and the math
-    // waves can use it
+    // configurations 1 - 4: one barrier for all the math waves, if it is requested (with merged
+    // waves, only if the math waves can use it)
     static constexpr bool UseSingleNamedBarrier =
-        UseNamedBarrier && NamedBarrierPossible(TileMathThreadGroup::GetNumWaves());
+        UseNamedBarrier &&
+        (!MergeLoadWaves || NamedBarrierPossible(TileMathThreadGroup::GetNumWaves()));
     using NamedBarrierType =
         std::conditional_t<UsePerGroupNamedBarrier,
                            PerGroupNamedBarrierType,
