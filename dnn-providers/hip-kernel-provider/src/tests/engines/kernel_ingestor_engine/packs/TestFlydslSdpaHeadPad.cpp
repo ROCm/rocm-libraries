@@ -8,6 +8,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -27,6 +29,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include "compilation/ICompiledProgram.hpp"
 #include "compilation/IRunnableKernel.hpp"
@@ -2581,6 +2584,40 @@ TEST(TestFlydslSdpaHeadPad, DeclinesStridesThatOverflowUnitScaling)
                                               tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
         EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
         EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+}
+
+/// A shard laid out as the packs are: `<root>/<op>/<target>/`, with the attention kernel's
+/// origin under sdpa_rdna and only the helper @p shipped staged beside it.
+KernelDefinition kernelInShardShipping(const std::filesystem::path& root,
+                                       std::string_view shipped,
+                                       std::string_view packFile)
+{
+    std::filesystem::create_directories(root / "sdpa_rdna" / "gfx1100");
+    std::filesystem::create_directories(root / shipped / "gfx1100");
+    std::ofstream(root / shipped / "gfx1100" / packFile) << "{}";
+    KernelDefinition kernel{};
+    kernel.originDirectory = root / "sdpa_rdna" / "gfx1100";
+    return kernel;
+}
+
+TEST(TestFlydslSdpaHeadPad, EachHelperIsAnsweredForItsOwnPackWhicheverIsAskedFirst)
+{
+    // One origin, one helper staged and the other not: the remembered answer for one helper
+    // must not answer for the other, in either order and when asked again.
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("flydsl_helper_pack");
+    const auto padOnly = kernelInShardShipping(
+        scratch.path() / "pad_only", flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE);
+    const auto writerOnly = kernelInShardShipping(scratch.path() / "writer_only",
+                                                  flydsl_sdpa::DROPOUT_MASK_OP,
+                                                  flydsl_sdpa::DROPOUT_MASK_PACK_FILE);
+
+    for(int ask = 0; ask < 2; ++ask)
+    {
+        EXPECT_TRUE(flydsl_sdpa::hasHeadPadKernel(padOnly)) << "ask " << ask;
+        EXPECT_FALSE(flydsl_sdpa::hasDropoutMaskWriter(padOnly)) << "ask " << ask;
+        EXPECT_TRUE(flydsl_sdpa::hasDropoutMaskWriter(writerOnly)) << "ask " << ask;
+        EXPECT_FALSE(flydsl_sdpa::hasHeadPadKernel(writerOnly)) << "ask " << ask;
     }
 }
 
