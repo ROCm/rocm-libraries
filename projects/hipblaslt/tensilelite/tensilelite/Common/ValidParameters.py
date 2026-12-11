@@ -1433,16 +1433,15 @@ validParameters = { # we need to make sure this matches develop
 def validParametersForArch(gfxName: str) -> dict:
     """validParameters, widened where an architecture needs it.
 
-    Only the WMMA_V3 targets (gfx1250, gfx1251) resolve LdsPad and
-    LdsBlockSizePerPad through a solver, and only a config targeting them may
-    name what that solver reports. Every other
+    Only gfx1250 resolves LdsPad and LdsBlockSizePerPad through a solver, and
+    only a config targeting it may name what that solver reports. Every other
     architecture reads the table above, so a yaml for one can still name only
     what it could before.
 
     Returns a new dict rather than editing the table, which is a module-level
     object every other reader shares.
     """
-    if not gfxName.startswith(("gfx1250", "gfx1251")):
+    if not gfxName.startswith("gfx1250"):
         return validParameters
     wider = dict(validParameters)
     pads = sorted(set(validLdsPad) | ldsPadValues())
