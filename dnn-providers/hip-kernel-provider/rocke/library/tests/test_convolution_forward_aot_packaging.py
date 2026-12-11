@@ -67,7 +67,10 @@ _SEED = 2026
 #: dtype's tests share a CI shard and the sweep is enumerated once per dtype.
 _DTYPES = ("fp16", "bf16")
 #: The dtypes whose whole-sweep cases are exhaustive: they run in the comprehensive
-#: tier (rocke_library_conv_exhaustive_pytest), and fp16's run in the standard tier.
+#: tier (rocke_library_conv_exhaustive_pytest), and fp16's run in the standard tier,
+#: except the three scans of the whole catalog marked ``exhaustive`` below (the
+#: costliest cases of this entry): the standard shards that hold it have no time left
+#: for them.
 _EXHAUSTIVE_SWEEP_DTYPES = frozenset({"bf16"})
 
 
@@ -683,6 +686,7 @@ def _rockes_selection(
     return compatible, [ident for ident, *_ in _widest_vector_sizes(compatible)]
 
 
+@pytest.mark.exhaustive
 @pytest.mark.rocke_shard_cost(13)
 @pytest.mark.parametrize("chunk", range(_SELECTION_CHUNKS))
 @pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
@@ -721,6 +725,7 @@ def test_rockes_runtime_selection_narrows_most_of_the_grid(forward_sweep, dtype)
     assert narrowed > len(_SELECTION_GRID) // 2 and kept_default > 0
 
 
+@pytest.mark.exhaustive
 @pytest.mark.rocke_shard_cost(9)
 @pytest.mark.parametrize("dtype", ["fp16"])
 def test_runtime_candidates_fall_back_to_every_serving_instance(forward_sweep, dtype):
@@ -767,6 +772,7 @@ def test_runtime_candidates_admit_each_instance_at_its_own_llvm_flavor(sweep_job
     assert conv_fwd_aot_runtime_candidates(problem, specs) == specs
 
 
+@pytest.mark.exhaustive
 @pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
 def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
     forward_sweep, direct_jobs, dtype
