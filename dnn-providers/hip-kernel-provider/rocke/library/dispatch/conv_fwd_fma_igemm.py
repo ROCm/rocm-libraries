@@ -12,9 +12,9 @@ in how they choose the tile:
 
 * ``conv_fwd_fma_igemm`` (``algorithm="fma_igemm"``) takes the narrowest tile
   that holds one group's output channels or, on an arch the kernel was timed
-  on, keeps the launch within the workgroup count whose time is flat there
-  (:func:`_fitted_tile`). It is the only candidate ``algorithm="auto"``
-  selects.
+  on, keeps the launch within as many workgroups as the device of the request
+  has multiprocessors (:func:`_fitted_tile`). It is the only candidate
+  ``algorithm="auto"`` selects.
 * ``conv_fwd_fma_igemm_n32`` / ``_n64`` / ``_n128``
   (``algorithm="fma_igemm_pinned_tile"``, ``spec_id`` ``n32`` / ``n64`` /
   ``n128``) run one tile width whatever the channel count. They are opt-in:
@@ -152,6 +152,10 @@ class ConvFwdFmaIgemmRequest(OperatorRequest):
     stride_d: int | None = None
     pad_d: int | None = None
     dilation_d: int | None = None
+    # Compute units of the device the kernel runs on, 0 when the caller does
+    # not know them. HIP reports the multiprocessors of these targets, two
+    # compute units each. The count only moves the fitted tile.
+    num_cus: int = 0
     op: str = "conv_fwd_fma_igemm"
     algorithm: str = "auto"
     spec_id: str = "auto"
@@ -241,7 +245,7 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
         missing = sorted(set(fields_3d) - set_3d)
         errors.append(f"3D fields must all be set or all be None; missing: {missing}")
     positive = _EXTENTS + _STEPS_2D
-    non_negative = _PADS_2D
+    non_negative = _PADS_2D + ("num_cus",)
     if set_3d == set(fields_3d):
         positive += ("Di", "Z", "stride_d", "dilation_d")
         non_negative += ("pad_d",)
@@ -279,22 +283,27 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 
 
-# The most workgroups of one launch whose time does not grow with their count,
-# per arch the kernel was timed on. A launch within it runs faster over more
-# workgroups of a narrower channel tile. An arch without an entry fits the
-# tile to the channel count alone. The native gfx1151 pack applies the gfx1151
-# value.
-_MAX_FLAT_TIME_WORKGROUPS: dict[str, int] = {"gfx1100": 48, "gfx1151": 20}
+# The arches the kernel was timed on. There the time of a launch does not grow
+# with its workgroups while there are no more of them than the device has
+# multiprocessors, so such a launch runs faster over more workgroups of a
+# narrower channel tile. Any other arch fits the tile to the channel count
+# alone. The native gfx1151 pack applies the same rule.
+_FLAT_TIME_ARCHES = ("gfx1100", "gfx1151")
 
 
-def _fitted_tile(problem: ConvProblem, arch: str) -> int:
-    """The narrowest tile that holds one group's output channels or keeps the
-    launch within ``arch``'s flat-time workgroup count, else the widest."""
-    flat_time_workgroups = _MAX_FLAT_TIME_WORKGROUPS.get(arch, 0)
+def _fitted_tile(problem: ConvProblem, arch: str, num_cus: int) -> int:
+    """The narrowest tile that holds one group's output channels or, on an arch
+    of ``_FLAT_TIME_ARCHES``, keeps the launch within as many workgroups as a
+    device of ``num_cus`` compute units has multiprocessors, else the widest.
+
+    An unknown count (0) fits the tile to the channel count alone.
+    """
+    # Two compute units per multiprocessor.
+    multiprocessors = num_cus // 2 if arch in _FLAT_TIME_ARCHES else 0
     grid_x = ceil_div(problem.M, TILE_M)
     for tile_n in TILE_N_CHOICES[:-1]:
         workgroups = grid_x * problem.groups * ceil_div(problem.kpg, tile_n)
-        if problem.kpg <= tile_n or workgroups <= flat_time_workgroups:
+        if problem.kpg <= tile_n or workgroups <= multiprocessors:
             return tile_n
     return TILE_N_CHOICES[-1]
 
@@ -348,7 +357,10 @@ def _make_candidate(
     """One candidate; ``pinned_tile`` of ``None`` fits the tile to the request."""
 
     def spec_for(req: ConvFwdFmaIgemmRequest, problem: ConvProblem):
-        tile_n = _fitted_tile(problem, req.arch) if pinned_tile is None else pinned_tile
+        if pinned_tile is None:
+            tile_n = _fitted_tile(problem, req.arch, int(req.num_cus))
+        else:
+            tile_n = pinned_tile
         return _spec(req, tile_n)
 
     def support(req: OperatorRequest) -> tuple[bool, str]:

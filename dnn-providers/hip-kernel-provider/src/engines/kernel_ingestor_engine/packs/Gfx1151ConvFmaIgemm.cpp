@@ -5,6 +5,7 @@
 
 #include "engines/kernel_ingestor_engine/packs/Gfx1151ConvFmaIgemm.hpp"
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <limits>
@@ -33,9 +34,8 @@ constexpr int64_t TILE_C = 16;
 constexpr int64_t MIN_OUT_CHANNELS_PER_GROUP = 16;
 constexpr int64_t MAX_GRID_X_BLOCKS = 0x7fffffff / BLOCK_SIZE;
 constexpr int64_t MAX_GRID_Y = 0xffff;
-// On gfx1151 the time of a launch does not grow with its workgroups up to this many, so a
-// launch within it runs faster over more workgroups of a narrower channel tile.
-constexpr int64_t MAX_FLAT_TIME_WORKGROUPS = 20;
+// The channel tiles the kernel is built with, narrowest first.
+constexpr std::array<int64_t, 3> TILE_N_CHOICES{32, 64, 128};
 
 constexpr std::string_view DTYPE_FIELD = "dtype";
 constexpr std::string_view CHANNELS_LAST_FIELD = "channels_last";
@@ -101,28 +101,31 @@ bool filterWalkFits(const ConvProblem& problem)
     return problem.channelsPerGroup() <= INT_LIMIT - (TILE_C - 1);
 }
 
-/// The workgroups @p problem launches with the channel tile @p tile, saturating past
-/// MAX_FLAT_TIME_WORKGROUPS.
-int64_t workgroups(const ConvProblem& problem, int64_t tile)
+/// The workgroups @p problem launches with the channel tile @p tile, saturating past @p cap.
+int64_t workgroups(const ConvProblem& problem, int64_t tile, int64_t cap)
 {
     const int64_t channelTiles = (problem.outChannelsPerGroup() + tile - 1) / tile;
-    return cappedProduct({gridXBlocks(problem), problem.groups, channelTiles},
-                         MAX_FLAT_TIME_WORKGROUPS);
+    return cappedProduct({gridXBlocks(problem), problem.groups, channelTiles}, cap);
 }
 
 } // namespace
 
-int64_t tileN(const ConvProblem& problem)
+int64_t tileN(const ConvProblem& problem, int64_t multiprocessors)
 {
+    // The time of a launch does not grow with its workgroups while there are no more of them
+    // than the device has multiprocessors, so such a launch runs faster over more workgroups
+    // of a narrower channel tile.
     const int64_t kPerGroup = problem.outChannelsPerGroup();
-    for(const int64_t tile : {int64_t{32}, int64_t{64}})
+    for(const int64_t tile : TILE_N_CHOICES)
     {
-        if(kPerGroup <= tile || workgroups(problem, tile) <= MAX_FLAT_TIME_WORKGROUPS)
+        if(kPerGroup <= tile
+           || (multiprocessors > 0
+               && workgroups(problem, tile, multiprocessors) <= multiprocessors))
         {
             return tile;
         }
     }
-    return 128;
+    return TILE_N_CHOICES.back();
 }
 
 /// ceil(N x Do x Ho x Wo / TILE_M). Saturates past MAX_GRID_X_BLOCKS, so extents near INT_MAX
@@ -134,31 +137,33 @@ int64_t gridXBlocks(const ConvProblem& problem)
     return (m + TILE_M - 1) / TILE_M;
 }
 
-int64_t gridY(const ConvProblem& problem)
+int64_t gridY(const ConvProblem& problem, int64_t tile)
 {
     const int64_t kPerGroup = problem.outChannelsPerGroup();
-    const int64_t tile = tileN(problem);
     return problem.groups * ((kPerGroup + tile - 1) / tile);
 }
 
-bool serves(const ConvProblem& problem)
+bool serves(const ConvProblem& problem, int64_t multiprocessors)
 {
     if(problem.groups > 1 && problem.outChannelsPerGroup() < MIN_OUT_CHANNELS_PER_GROUP)
     {
         return false;
     }
-    return gridXBlocks(problem) <= MAX_GRID_X_BLOCKS && gridY(problem) <= MAX_GRID_Y
-           && kLoopFits(problem) && filterWalkFits(problem);
+    return gridXBlocks(problem) <= MAX_GRID_X_BLOCKS
+           && gridY(problem, tileN(problem, multiprocessors)) <= MAX_GRID_Y && kLoopFits(problem)
+           && filterWalkFits(problem);
 }
 
-bool isVariantOf(const KernelDefinition& kernel, const ConvProblem& problem)
+bool isVariantOf(const KernelDefinition& kernel,
+                 const ConvProblem& problem,
+                 int64_t multiprocessors)
 {
     const int64_t channelsLast = problem.layout == Layout::CHANNELS_LAST ? 1 : 0;
-    return serves(problem)
+    return serves(problem, multiprocessors)
            && kernel.getStringMetadata(std::string(DTYPE_FIELD))
                   == data_objects::EnumNameDataType(problem.dtype)
            && kernel.getIntMetadata(std::string(CHANNELS_LAST_FIELD)) == channelsLast
-           && kernel.getIntMetadata(std::string(TILE_N_FIELD)) == tileN(problem);
+           && kernel.getIntMetadata(std::string(TILE_N_FIELD)) == tileN(problem, multiprocessors);
 }
 
 const std::vector<KernelArgument>&
@@ -296,7 +301,7 @@ void launch(const compilation::IRunnableKernel& kernel,
     }
 }
 
-void addProblemLaunchValues(MetadataValues& values, const ConvProblem& problem)
+void addProblemLaunchValues(MetadataValues& values, const ConvProblem& problem, int64_t tile)
 {
     values[std::string(N_VALUE)] = int64_t{problem.n};
     values[std::string(C_VALUE)] = int64_t{problem.c};
@@ -311,7 +316,7 @@ void addProblemLaunchValues(MetadataValues& values, const ConvProblem& problem)
         values[std::string(STRIDE_VALUES[axis])] = int64_t{problem.stride[axis]};
         values[std::string(DILATION_VALUES[axis])] = int64_t{problem.dilation[axis]};
     }
-    values[std::string(TILE_N_VALUE)] = tileN(problem);
+    values[std::string(TILE_N_VALUE)] = tile;
 }
 
 std::vector<std::string_view> problemLaunchValueNames()
@@ -326,14 +331,15 @@ std::vector<std::string_view> problemLaunchValueNames()
     return names;
 }
 
-ConvProblem readProblemLaunchValues(const SavedLaunchInputs& inputs)
+ProblemLaunchInputs readProblemLaunchValues(const SavedLaunchInputs& inputs)
 {
     constexpr int64_t INT_MAX_VALUE = std::numeric_limits<int>::max();
     const auto positive = [&inputs](std::string_view name) {
         return static_cast<int>(requireLaunchInt(inputs, name, 1, INT_MAX_VALUE));
     };
 
-    ConvProblem problem;
+    ProblemLaunchInputs launch;
+    auto& problem = launch.problem;
     problem.n = positive(N_VALUE);
     problem.c = positive(C_VALUE);
     problem.k = positive(K_VALUE);
@@ -349,10 +355,20 @@ ConvProblem readProblemLaunchValues(const SavedLaunchInputs& inputs)
         problem.dilation[axis] = positive(DILATION_VALUES[axis]);
     }
     problem.spatialRank = problem.in[0] == 1 && problem.filter[0] == 1 ? 2 : 3;
-    const int64_t savedTile = requireLaunchInt(inputs, TILE_N_VALUE, 1, INT_MAX_VALUE);
+    launch.tileN = requireLaunchInt(inputs, TILE_N_VALUE, 1, INT_MAX_VALUE);
 
+    // The grid is sized for the saved tile, the one the saved kernel was built for. No kernel
+    // is built for another width.
+    if(std::find(TILE_N_CHOICES.begin(), TILE_N_CHOICES.end(), launch.tileN)
+       == TILE_N_CHOICES.end())
+    {
+        serialization::refuseIngestorPlan(
+            serialization::IngestorPlanRefusal::INCOMPATIBLE,
+            "launch values of dispatch '" + inputs.dispatchSymbol + "' save channel tile "
+                + std::to_string(launch.tileN) + ", which no kernel is built for");
+    }
     if(problem.c % problem.groups != 0 || problem.k % problem.groups != 0
-       || gridXBlocks(problem) > MAX_GRID_X_BLOCKS || gridY(problem) > MAX_GRID_Y
+       || gridXBlocks(problem) > MAX_GRID_X_BLOCKS || gridY(problem, launch.tileN) > MAX_GRID_Y
        || !kLoopFits(problem) || !filterWalkFits(problem))
     {
         serialization::refuseIngestorPlan(
@@ -361,17 +377,7 @@ ConvProblem readProblemLaunchValues(const SavedLaunchInputs& inputs)
                 + "' give groups that do not divide 'c' and 'k', a grid beyond the launch limits, "
                   "or a K loop or filter walk beyond int");
     }
-    // The grid is sized for the tile of the current rule; a kernel saved for another tile
-    // would leave output channels unwritten or write into the next group's.
-    if(savedTile != tileN(problem))
-    {
-        serialization::refuseIngestorPlan(serialization::IngestorPlanRefusal::INCOMPATIBLE,
-                                          "launch values of dispatch '" + inputs.dispatchSymbol
-                                              + "' save channel tile " + std::to_string(savedTile)
-                                              + ", the problem now takes "
-                                              + std::to_string(tileN(problem)));
-    }
-    return problem;
+    return launch;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::gfx1151_conv::fma_igemm

@@ -196,9 +196,19 @@ KernelDefinition fmaKernel(const std::string& dtype, bool channelsLast, int64_t 
     return kernel;
 }
 
-bool admits(const GraphSpec& spec, const KernelDefinition& kernel)
+/// The test device with @p multiprocessors.
+hipdnn_plugin_sdk::ingestor::DeviceProperties deviceOf(int multiprocessors)
 {
-    const GraphFixture fixture(buildGraph(spec));
+    auto properties = testDeviceProperties();
+    properties.multiProcessorCount = multiprocessors;
+    return properties;
+}
+
+/// Whether the kernel matcher admits @p kernel for @p spec on a device of
+/// @p multiprocessors, 0 for a count that is not resolved.
+bool admits(const GraphSpec& spec, const KernelDefinition& kernel, int multiprocessors = 0)
+{
+    const GraphFixture fixture(buildGraph(spec), deviceOf(multiprocessors));
     return matchesKernel(GFX1151_CONV_FWD_FMA_IGEMM, fixture.context(), kernel);
 }
 
@@ -355,9 +365,11 @@ TEST(TestGfx1151ConvFwdFmaIgemmKernelMatcher, AdmitsOnlyTheGraphsDtypeLayoutAndT
     EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", false, 32)));
 }
 
-/// Output channels per group, groups, output tiles (of 128 outputs each) and the tile expected.
+/// The multiprocessors of the device (0 for a count that is not resolved), output channels per
+/// group, groups, output tiles (of 128 outputs each) and the tile expected.
 struct TileCase
 {
+    int multiprocessors;
     int64_t outChannelsPerGroup;
     int64_t groups;
     int64_t outputTiles;
@@ -369,7 +381,8 @@ class TestGfx1151ConvFwdFmaIgemmTile : public ::testing::TestWithParam<TileCase>
 };
 
 // The narrowest of 32, 64 and 128 that holds one group's output channels or keeps the launch
-// (output tiles x groups x channel tiles per group) within 20 workgroups, and exactly one.
+// (output tiles x groups x channel tiles per group) within as many workgroups as the device
+// has multiprocessors, and exactly one. A count that is not resolved narrows nothing.
 TEST_P(TestGfx1151ConvFwdFmaIgemmTile, PicksTheTileByGroupWidthAndWorkgroups)
 {
     const TileCase tileCase = GetParam();
@@ -381,9 +394,11 @@ TEST_P(TestGfx1151ConvFwdFmaIgemmTile, PicksTheTileByGroupWidthAndWorkgroups)
     spec.k = tileCase.outChannelsPerGroup * tileCase.groups;
     for(const int64_t tile : {32, 64, 128})
     {
-        EXPECT_EQ(admits(spec, fmaKernel("FLOAT", false, tile)), tile == tileCase.expectedTile)
-            << tileCase.outChannelsPerGroup << " output channels per group, " << tileCase.groups
-            << " groups, " << tileCase.outputTiles << " output tiles, tile " << tile;
+        EXPECT_EQ(admits(spec, fmaKernel("FLOAT", false, tile), tileCase.multiprocessors),
+                  tile == tileCase.expectedTile)
+            << tileCase.multiprocessors << " multiprocessors, " << tileCase.outChannelsPerGroup
+            << " output channels per group, " << tileCase.groups << " groups, "
+            << tileCase.outputTiles << " output tiles, tile " << tile;
     }
 }
 
@@ -391,27 +406,39 @@ INSTANTIATE_TEST_SUITE_P(,
                          TestGfx1151ConvFwdFmaIgemmTile,
                          ::testing::Values(
                              // A group fits the narrowest tile, however large the launch.
-                             TileCase{16, 2, 1, 32},
-                             TileCase{32, 2, 30, 32},
+                             TileCase{20, 16, 2, 1, 32},
+                             TileCase{20, 32, 2, 30, 32},
                              // Too many workgroups to narrow: the tile holding a group.
-                             TileCase{33, 2, 6, 64},
-                             TileCase{64, 2, 6, 64},
-                             TileCase{65, 2, 6, 128},
-                             TileCase{200, 2, 6, 128},
+                             TileCase{20, 33, 2, 6, 64},
+                             TileCase{20, 64, 2, 6, 64},
+                             TileCase{20, 65, 2, 6, 128},
+                             TileCase{20, 200, 2, 6, 128},
                              // Tile 32 while it takes at most 20 workgroups.
-                             TileCase{33, 2, 5, 32},
-                             TileCase{64, 1, 10, 32},
-                             TileCase{64, 1, 11, 64},
-                             TileCase{96, 1, 6, 32},
-                             TileCase{200, 1, 1, 32},
+                             TileCase{20, 33, 2, 5, 32},
+                             TileCase{20, 64, 1, 10, 32},
+                             TileCase{20, 64, 1, 11, 64},
+                             TileCase{20, 96, 1, 6, 32},
+                             TileCase{20, 200, 1, 1, 32},
                              // Else tile 64 while it takes at most 20 workgroups.
-                             TileCase{96, 1, 7, 64},
-                             TileCase{96, 1, 10, 64},
-                             TileCase{96, 1, 11, 128},
-                             TileCase{200, 1, 3, 64},
-                             TileCase{200, 1, 5, 64},
-                             TileCase{200, 1, 6, 128},
-                             TileCase{160, 1, 7, 128}));
+                             TileCase{20, 96, 1, 7, 64},
+                             TileCase{20, 96, 1, 10, 64},
+                             TileCase{20, 96, 1, 11, 128},
+                             TileCase{20, 200, 1, 3, 64},
+                             TileCase{20, 200, 1, 5, 64},
+                             TileCase{20, 200, 1, 6, 128},
+                             TileCase{20, 160, 1, 7, 128},
+                             // The count is the device's: 48 multiprocessors narrow up to 48
+                             // workgroups.
+                             TileCase{48, 64, 1, 24, 32},
+                             TileCase{48, 64, 1, 25, 64},
+                             TileCase{48, 200, 1, 6, 32},
+                             TileCase{48, 200, 1, 12, 64},
+                             TileCase{48, 200, 1, 13, 128},
+                             // A count that is not resolved: the tile holding a group.
+                             TileCase{0, 32, 1, 1, 32},
+                             TileCase{0, 33, 2, 1, 64},
+                             TileCase{0, 64, 1, 1, 64},
+                             TileCase{0, 200, 1, 1, 128}));
 
 // ---------------------------------------------------------------------------
 // Saved launch values
@@ -436,8 +463,9 @@ hip_kernel_provider::kernel_ingestor_engine::gfx1151_conv::ConvProblem distinctP
 
 SavedLaunchInputs savedValid()
 {
-    return SavedLaunchInputs{std::string(GFX1151_CONV_FWD_FMA_IGEMM_DISPATCH_SYMBOL_V1),
-                             gfx1151ConvFwdFmaIgemmLaunchValues({21, 22, 23}, distinctProblem())};
+    return SavedLaunchInputs{
+        std::string(GFX1151_CONV_FWD_FMA_IGEMM_DISPATCH_SYMBOL_V1),
+        gfx1151ConvFwdFmaIgemmLaunchValues({21, 22, 23}, distinctProblem(), 32)};
 }
 
 TEST(TestGfx1151ConvFwdFmaIgemmLaunchValues, RoundTripThroughTheirValues)
@@ -458,6 +486,20 @@ TEST(TestGfx1151ConvFwdFmaIgemmLaunchValues, RoundTripThroughTheirValues)
     EXPECT_EQ(read.problem.pad, expected.pad);
     EXPECT_EQ(read.problem.stride, expected.stride);
     EXPECT_EQ(read.problem.dilation, expected.dilation);
+    EXPECT_EQ(read.tileN, 32);
+}
+
+// A saved launch is read with the tile it was saved with: the device it is restored on
+// does not choose another.
+TEST(TestGfx1151ConvFwdFmaIgemmLaunchValues, KeepTheSavedTile)
+{
+    for(const int64_t tile : {32, 64, 128})
+    {
+        const SavedLaunchInputs saved{
+            std::string(GFX1151_CONV_FWD_FMA_IGEMM_DISPATCH_SYMBOL_V1),
+            gfx1151ConvFwdFmaIgemmLaunchValues({21, 22, 23}, distinctProblem(), tile)};
+        EXPECT_EQ(readGfx1151ConvFwdFmaIgemmLaunchInputs(saved).tileN, tile);
+    }
 }
 
 TEST(TestGfx1151ConvFwdFmaIgemmLaunchValues, SavesTheV1ValueNames)
@@ -494,10 +536,10 @@ TEST(TestGfx1151ConvFwdFmaIgemmLaunchValues, RefusesMalformedValues)
     extra.values["tile_m"] = int64_t{128};
     refused(extra, "a value outside the contract");
 
-    // The problem takes tile 32.
-    auto otherTile = savedValid();
-    otherTile.values["tile_n"] = int64_t{64};
-    refused(otherTile, "a channel tile other than the problem's");
+    // The kernel is built with the tiles 32, 64 and 128.
+    auto unbuiltTile = savedValid();
+    unbuiltTile.values["tile_n"] = int64_t{48};
+    refused(unbuiltTile, "a channel tile no kernel is built with");
 
     auto zeroExtent = savedValid();
     zeroExtent.values["in_w"] = int64_t{0};

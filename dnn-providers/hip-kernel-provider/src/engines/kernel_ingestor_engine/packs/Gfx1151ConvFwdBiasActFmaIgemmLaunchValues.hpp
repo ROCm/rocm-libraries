@@ -43,6 +43,8 @@ struct Gfx1151ConvFwdBiasActFmaIgemmLaunchInputs
 {
     Gfx1151ConvFwdBiasActFmaIgemmBinding binding;
     gfx1151_conv::ConvProblem problem;
+    /// The channel tile of the kernel, which the grid is sized for.
+    int64_t tileN = 0;
     gfx1151_conv::Activation activation;
 };
 
@@ -56,6 +58,7 @@ inline constexpr std::string_view GFX1151_CONV_FWD_BIAS_ACT_FMA_IGEMM_DISPATCH_S
 hipdnn_plugin_sdk::ingestor::MetadataValues
     gfx1151ConvFwdBiasActFmaIgemmLaunchValues(const Gfx1151ConvFwdBiasActFmaIgemmBinding& binding,
                                               const gfx1151_conv::ConvProblem& problem,
+                                              int64_t tileN,
                                               const gfx1151_conv::Activation& activation);
 
 /// Reads the values of the `hipkernel.gfx1151_conv_fwd_bias_act_fma_igemm.dispatch.v1`

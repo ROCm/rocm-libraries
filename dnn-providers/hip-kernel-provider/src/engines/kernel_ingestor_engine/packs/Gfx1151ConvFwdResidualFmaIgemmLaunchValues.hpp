@@ -44,6 +44,8 @@ struct Gfx1151ConvFwdResidualFmaIgemmLaunchInputs
 {
     Gfx1151ConvFwdResidualFmaIgemmBinding binding;
     gfx1151_conv::ConvProblem problem;
+    /// The channel tile of the kernel, which the grid is sized for.
+    int64_t tileN = 0;
     /// IDENTITY for a graph without an activation.
     gfx1151_conv::Activation activation;
     bool residualAfterActivation = false;
@@ -60,6 +62,7 @@ inline constexpr std::string_view GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM_DISPATCH_S
 hipdnn_plugin_sdk::ingestor::MetadataValues
     gfx1151ConvFwdResidualFmaIgemmLaunchValues(const Gfx1151ConvFwdResidualFmaIgemmBinding& binding,
                                                const gfx1151_conv::ConvProblem& problem,
+                                               int64_t tileN,
                                                const gfx1151_conv::Activation& activation,
                                                bool residualAfterActivation);
 

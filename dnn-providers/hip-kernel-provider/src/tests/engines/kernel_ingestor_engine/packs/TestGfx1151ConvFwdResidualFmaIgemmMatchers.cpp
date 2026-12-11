@@ -312,9 +312,19 @@ KernelDefinition fmaKernel(const std::string& dtype, bool channelsLast, int64_t 
     return kernel;
 }
 
-bool admits(const GraphSpec& spec, const KernelDefinition& kernel)
+/// The test device with @p multiprocessors.
+hipdnn_plugin_sdk::ingestor::DeviceProperties deviceOf(int multiprocessors)
 {
-    const GraphFixture fixture(buildGraph(spec));
+    auto properties = testDeviceProperties();
+    properties.multiProcessorCount = multiprocessors;
+    return properties;
+}
+
+/// Whether the kernel matcher admits @p kernel for @p spec on a device of
+/// @p multiprocessors, 0 for a count that is not resolved.
+bool admits(const GraphSpec& spec, const KernelDefinition& kernel, int multiprocessors = 0)
+{
+    const GraphFixture fixture(buildGraph(spec), deviceOf(multiprocessors));
     return matchesKernel(GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM, fixture.context(), kernel);
 }
 
@@ -483,9 +493,17 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmKernelMatcher, AdmitsOnlyTheGraphsDtypeLa
     nhwcHalf.channelsLast = true;
     nhwcHalf.dtype = data_objects::DataType::HALF;
     nhwcHalf.k = 100;
-    nhwcHalf.n = 16; // Enough workgroups that a narrower tile is not taken.
+    nhwcHalf.n = 16; // 13 output tiles: tiles 32 and 64 take more workgroups than 20.
+    EXPECT_TRUE(admits(nhwcHalf, fmaKernel("HALF", true, 128), 20));
+    EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", true, 64), 20));
+
+    // One output tile takes 4 workgroups of tile 32, which a device of 20 multiprocessors
+    // narrows to. A count that is not resolved leaves the tile that holds the channels.
+    nhwcHalf.n = 1;
+    EXPECT_TRUE(admits(nhwcHalf, fmaKernel("HALF", true, 32), 20));
+    EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", true, 128), 20));
     EXPECT_TRUE(admits(nhwcHalf, fmaKernel("HALF", true, 128)));
-    EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", true, 64)));
+    EXPECT_FALSE(admits(nhwcHalf, fmaKernel("HALF", true, 32)));
 
     EXPECT_FALSE(admits(withSteps({Step::BIAS, Step::ACTIVATION}), fmaKernel("FLOAT", false, 32)))
         << "a graph the graph matcher refuses";
@@ -536,7 +554,7 @@ SavedLaunchInputs savedValid(bool residualAfterActivation = true,
     return SavedLaunchInputs{
         std::string(GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM_DISPATCH_SYMBOL_V1),
         gfx1151ConvFwdResidualFmaIgemmLaunchValues(
-            binding, distinctProblem(), distinctActivation(), residualAfterActivation)};
+            binding, distinctProblem(), 32, distinctActivation(), residualAfterActivation)};
 }
 
 TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, RoundTripThroughTheirValues)
@@ -559,6 +577,7 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, RoundTripThroughTheirValues
     EXPECT_EQ(read.problem.pad, expected.pad);
     EXPECT_EQ(read.problem.stride, expected.stride);
     EXPECT_EQ(read.problem.dilation, expected.dilation);
+    EXPECT_EQ(read.tileN, 32);
     EXPECT_EQ(read.activation.mode, ActivationMode::RELU);
     EXPECT_EQ(read.activation.p0, 0.25F);
     EXPECT_EQ(read.activation.p1, 6.0F);
@@ -580,6 +599,20 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, RoundTripWithoutABias)
     const auto read = readGfx1151ConvFwdResidualFmaIgemmLaunchInputs(saved);
     EXPECT_FALSE(read.binding.b.has_value());
     EXPECT_EQ(read.binding.r, 25);
+}
+
+// A saved launch is read with the tile it was saved with: the device it is restored on
+// does not choose another.
+TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, KeepTheSavedTile)
+{
+    for(const int64_t tile : {32, 64, 128})
+    {
+        const SavedLaunchInputs saved{
+            std::string(GFX1151_CONV_FWD_RESIDUAL_FMA_IGEMM_DISPATCH_SYMBOL_V1),
+            gfx1151ConvFwdResidualFmaIgemmLaunchValues(
+                distinctBinding(), distinctProblem(), tile, distinctActivation(), true)};
+        EXPECT_EQ(readGfx1151ConvFwdResidualFmaIgemmLaunchInputs(saved).tileN, tile);
+    }
 }
 
 TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, SavesTheV1ValueNames)
@@ -657,10 +690,10 @@ TEST(TestGfx1151ConvFwdResidualFmaIgemmLaunchValues, RefusesMalformedValues)
     extra.values["tile_m"] = int64_t{128};
     refused(extra, "a value outside the contract");
 
-    // The problem takes tile 32.
-    auto otherTile = savedValid();
-    otherTile.values["tile_n"] = int64_t{64};
-    refused(otherTile, "a channel tile other than the problem's");
+    // The kernel is built with the tiles 32, 64 and 128.
+    auto unbuiltTile = savedValid();
+    unbuiltTile.values["tile_n"] = int64_t{48};
+    refused(unbuiltTile, "a channel tile no kernel is built with");
 
     auto zeroExtent = savedValid();
     zeroExtent.values["in_w"] = int64_t{0};

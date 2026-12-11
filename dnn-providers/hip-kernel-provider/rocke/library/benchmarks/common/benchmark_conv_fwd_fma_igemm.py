@@ -4,7 +4,8 @@
 
 One launch per kernel. The dispatcher (``dispatch.conv_fwd_fma_igemm``) decides
 what runs: ``--variants default`` times the kernel production dispatch selects,
-``--variants sweep`` one kernel per registered output-channel tile. ``--tail``
+``--variants sweep`` one kernel per registered output-channel tile. The request
+carries the compute units of device 0, which the launches run on. ``--tail``
 adds the fused tail: a bias, a bias and an activation, or a bias, a residual
 and an activation. The activation is a plain ReLU and the residual is added
 before it.
@@ -96,7 +97,7 @@ def parse_case(text: str) -> dict:
     return case
 
 
-def request_for(case: dict, args, arch: str) -> ConvFwdFmaIgemmRequest:
+def request_for(case: dict, args, arch: str, num_cus: int) -> ConvFwdFmaIgemmRequest:
     di, hi, wi = case["size"]
     z, y, x = case["f"]
     stride_d, stride_h, stride_w = case["stride"]
@@ -125,6 +126,7 @@ def request_for(case: dict, args, arch: str) -> ConvFwdFmaIgemmRequest:
         stride_d=stride_d,
         pad_d=pad_d,
         dilation_d=dilation_d,
+        num_cus=num_cus,
         **_TAILS[args.tail],
     )
 
@@ -166,7 +168,7 @@ def reference(host: dict, case: dict, req: ConvFwdFmaIgemmRequest) -> np.ndarray
     return ref
 
 
-def run_case(text: str, args, arch: str) -> list:
+def run_case(text: str, args, arch: str, num_cus: int) -> list:
     from rocke import compile_kernel
     from rocke.numeric import storage
     from rocke.numeric.compare import peak_relative_error
@@ -175,7 +177,7 @@ def run_case(text: str, args, arch: str) -> list:
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
 
     case = parse_case(text)
-    req = request_for(case, args, arch)
+    req = request_for(case, args, arch, num_cus)
     results = plan(req, args.variants)
     scalars = conv_fwd_fma_igemm_kernargs(req)
     dtype = req.dtype
@@ -272,6 +274,18 @@ def run_case(text: str, args, arch: str) -> list:
     return out
 
 
+def device_num_cus() -> int:
+    """Compute units of device 0, which the launches run on (0 if the query
+    fails). HIP reports the multiprocessors of these targets, two compute units
+    each."""
+    try:
+        from rocke.runtime.hip_module import get_device_num_cus
+
+        return 2 * (get_device_num_cus(0) or 0)
+    except Exception:  # noqa: BLE001 -- the count only moves the fitted tile
+        return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--case", action="append", help="repeatable; see the module doc")
@@ -291,10 +305,11 @@ def main(argv=None) -> int:
     from rocke.runtime.hip_module import get_device_arch
 
     arch = args.arch or get_device_arch(0)
+    num_cus = device_num_cus()
     rc = 0
     for text in args.case or _CASES:
         try:
-            res = run_case(text, args, arch)
+            res = run_case(text, args, arch, num_cus)
         except ValueError as e:
             # A requested case that cannot run is a failure under --verify (no
             # numeric check ran), a skip otherwise.

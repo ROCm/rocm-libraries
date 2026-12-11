@@ -38,6 +38,8 @@ struct Gfx1151ConvFwdFmaIgemmLaunchInputs
 {
     Gfx1151ConvFwdFmaIgemmBinding binding;
     gfx1151_conv::ConvProblem problem;
+    /// The channel tile of the kernel, which the grid is sized for.
+    int64_t tileN = 0;
 };
 
 inline constexpr std::string_view GFX1151_CONV_FWD_FMA_IGEMM_DISPATCH_SYMBOL_V1
@@ -48,14 +50,15 @@ inline constexpr std::string_view GFX1151_CONV_FWD_FMA_IGEMM_DISPATCH_SYMBOL_V1
 /// depth 1) `in_`, `filter_`, `out_`, `pad_`, `stride_`, `dilation_`, and `tile_n`.
 hipdnn_plugin_sdk::ingestor::MetadataValues
     gfx1151ConvFwdFmaIgemmLaunchValues(const Gfx1151ConvFwdFmaIgemmBinding& binding,
-                                       const gfx1151_conv::ConvProblem& problem);
+                                       const gfx1151_conv::ConvProblem& problem,
+                                       int64_t tileN);
 
 /// Reads the values of the `hipkernel.gfx1151_conv_fwd_fma_igemm.dispatch.v1` contract. Every extent,
 /// stride and dilation must be in [1, INT_MAX], every padding in [0, INT_MAX], C and K must
-/// split into the groups, the grid must fit the launch limits, the kernel's tap and
-/// K-iteration counts and its filter walk must fit in int, and `tile_n` must be the channel
-/// tile the problem takes. Dtype and layout are not saved: they are compiled into the saved
-/// kernel.
+/// split into the groups, `tile_n` must be a channel tile the kernel is built with, the grid
+/// of that tile must fit the launch limits, and the kernel's tap and K-iteration counts and its
+/// filter walk must fit in int. Dtype and layout are not saved: they are compiled into the
+/// saved kernel.
 ///
 /// @throws HipdnnPluginException with a load refusal when the dispatch name is not that
 ///         contract, or when a value is missing, extra, of another type or out of range.

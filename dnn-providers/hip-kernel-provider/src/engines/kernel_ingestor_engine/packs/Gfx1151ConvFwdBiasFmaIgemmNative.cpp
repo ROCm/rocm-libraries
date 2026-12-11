@@ -230,7 +230,8 @@ std::optional<MatchedConvBias> matchConvBias(const MatchContext& context)
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
 {
     const auto matched = matchConvBias(context);
-    if(!matched || !fma_igemm::serves(matched->problem))
+    if(!matched
+       || !fma_igemm::serves(matched->problem, context.deviceProperties.multiProcessorCount))
     {
         return std::nullopt;
     }
@@ -256,7 +257,9 @@ bool kernelMatches(const MatchContext& context,
                    const KernelDefinition& kernel)
 {
     const auto matched = matchConvBias(context);
-    return matched && fma_igemm::isVariantOf(kernel, matched->problem);
+    return matched
+           && fma_igemm::isVariantOf(
+               kernel, matched->problem, context.deviceProperties.multiProcessorCount);
 }
 
 /// The kernel matcher leaves a single candidate to rank.
@@ -292,10 +295,12 @@ class PreparedGfx1151ConvFwdBiasFmaIgemm : public IngestorPreparedDispatch
 public:
     PreparedGfx1151ConvFwdBiasFmaIgemm(IngestorKernelCode code,
                                        BiasBinding binding,
-                                       ConvProblem problem)
+                                       ConvProblem problem,
+                                       int64_t tileN)
         : _code(std::move(code))
         , _binding(binding)
         , _problem(problem)
+        , _tileN(tileN)
     {
     }
 
@@ -319,33 +324,43 @@ public:
         return _problem;
     }
 
+    /// The channel tile of the kernel, which the grid is sized for.
+    int64_t tileN() const
+    {
+        return _tileN;
+    }
+
 private:
     IngestorKernelCode _code;
     BiasBinding _binding;
     ConvProblem _problem;
+    int64_t _tileN;
 };
 
 /// Applies the launch geometry to @p code and builds the prepared dispatch. A plan built from
 /// a graph and a plan restored from a saved payload both come through here.
-std::unique_ptr<PreparedDispatch>
-    makePrepared(IngestorKernelCode code, const BiasBinding& binding, const ConvProblem& problem)
+std::unique_ptr<PreparedDispatch> makePrepared(IngestorKernelCode code,
+                                               const BiasBinding& binding,
+                                               const ConvProblem& problem,
+                                               int64_t tileN)
 {
     // Both grid dimensions were bounded by fma_igemm::serves or by readLaunchInputs.
     code.setBlockSize(fma_igemm::BLOCK_SIZE, 1, 1);
     code.setGridSize(static_cast<unsigned int>(fma_igemm::gridXBlocks(problem)),
-                     static_cast<unsigned int>(fma_igemm::gridY(problem)),
+                     static_cast<unsigned int>(fma_igemm::gridY(problem, tileN)),
                      1);
-    return std::make_unique<PreparedGfx1151ConvFwdBiasFmaIgemm>(std::move(code), binding, problem);
+    return std::make_unique<PreparedGfx1151ConvFwdBiasFmaIgemm>(
+        std::move(code), binding, problem, tileN);
 }
 
 /// @see gfx1151ConvFwdBiasFmaIgemmLaunchValues
-MetadataValues launchValues(const BiasBinding& binding, const ConvProblem& problem)
+MetadataValues launchValues(const BiasBinding& binding, const ConvProblem& problem, int64_t tileN)
 {
     MetadataValues values{{std::string(X_UID_VALUE), binding.x},
                           {std::string(W_UID_VALUE), binding.w},
                           {std::string(B_UID_VALUE), binding.b},
                           {std::string(Y_UID_VALUE), binding.y}};
-    fma_igemm::addProblemLaunchValues(values, problem);
+    fma_igemm::addProblemLaunchValues(values, problem, tileN);
     return values;
 }
 
@@ -363,7 +378,9 @@ LaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs)
     launch.binding.w = requireLaunchInt(inputs, W_UID_VALUE);
     launch.binding.b = requireLaunchInt(inputs, B_UID_VALUE);
     launch.binding.y = requireLaunchInt(inputs, Y_UID_VALUE);
-    launch.problem = fma_igemm::readProblemLaunchValues(inputs);
+    const auto saved = fma_igemm::readProblemLaunchValues(inputs);
+    launch.problem = saved.problem;
+    launch.tileN = saved.tileN;
     return launch;
 }
 
@@ -391,7 +408,8 @@ public:
     {
         const auto binding = biasBinding(bound);
         const auto matched = matchConvBias(context);
-        if(!matched || !fma_igemm::serves(matched->problem))
+        const int64_t multiprocessors = context.deviceProperties.multiProcessorCount;
+        if(!matched || !fma_igemm::serves(matched->problem, multiprocessors))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
@@ -402,7 +420,8 @@ public:
 
         auto code = buildIngestorKernelCode(
             _kpackLoader, context, kernel, fma_igemm::kernelSignature(/*hasBias=*/true));
-        return makePrepared(std::move(code), binding, problem);
+        return makePrepared(
+            std::move(code), binding, problem, fma_igemm::tileN(problem, multiprocessors));
     }
 
     std::unique_ptr<PreparedDispatch> restoreLaunch(const SavedLaunchInputs& inputs,
@@ -415,8 +434,10 @@ public:
                                                   fma_igemm::kernelSignature(/*hasBias=*/true),
                                                   &readLaunchInputs,
                                                   deviceOrdinal);
-        return makePrepared(
-            std::move(restored.code), restored.launch.binding, restored.launch.problem);
+        return makePrepared(std::move(restored.code),
+                            restored.launch.binding,
+                            restored.launch.problem,
+                            restored.launch.tileN);
     }
 
     std::optional<SavedLaunchInputs>
@@ -424,7 +445,7 @@ public:
     {
         const auto& conv = dynamic_cast<const PreparedGfx1151ConvFwdBiasFmaIgemm&>(prepared);
         return SavedLaunchInputs{std::string(DISPATCH_SYMBOL_V1),
-                                 launchValues(conv.binding(), conv.problem())};
+                                 launchValues(conv.binding(), conv.problem(), conv.tileN())};
     }
 
     bool supportsSaving() const override
@@ -476,9 +497,10 @@ const Gfx1151ConvFwdBiasFmaIgemmDispatchHandler& dispatchHandler()
 
 MetadataValues
     gfx1151ConvFwdBiasFmaIgemmLaunchValues(const Gfx1151ConvFwdBiasFmaIgemmBinding& binding,
-                                           const gfx1151_conv::ConvProblem& problem)
+                                           const gfx1151_conv::ConvProblem& problem,
+                                           int64_t tileN)
 {
-    return launchValues(binding, problem);
+    return launchValues(binding, problem, tileN);
 }
 
 Gfx1151ConvFwdBiasFmaIgemmLaunchInputs

@@ -234,7 +234,7 @@ class TestConvFwdFmaIgemmBenchmark(unittest.TestCase):
 
         args = argparse.Namespace(dtype="fp16", layout="NCHW", tail="bias")
         case = benchmark.parse_case("N=1 C=64 K=96 size=56x56 f=3x3 pad=1x1")
-        req = benchmark.request_for(case, args, "gfx1151")
+        req = benchmark.request_for(case, args, "gfx1151", 0)
         self.assertEqual(
             [r.spec.kernel_name() for r in benchmark.plan(req, "default")],
             ["conv_fwd_fma_igemm_n128_nchw_bias_fp16"],

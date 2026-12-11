@@ -99,7 +99,9 @@ std::optional<gfx1151_conv::ConvResidualMatch> matchConvResidual(const MatchCont
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
 {
     const auto matched = matchConvResidual(context);
-    if(!matched || !fma_igemm::serves(matched->epilogue.problem))
+    if(!matched
+       || !fma_igemm::serves(matched->epilogue.problem,
+                             context.deviceProperties.multiProcessorCount))
     {
         return std::nullopt;
     }
@@ -130,7 +132,9 @@ bool kernelMatches(const MatchContext& context,
                    const KernelDefinition& kernel)
 {
     const auto matched = matchConvResidual(context);
-    return matched && fma_igemm::isVariantOf(kernel, matched->epilogue.problem);
+    return matched
+           && fma_igemm::isVariantOf(
+               kernel, matched->epilogue.problem, context.deviceProperties.multiProcessorCount);
 }
 
 /// The kernel matcher leaves a single candidate to rank.
@@ -204,7 +208,7 @@ std::unique_ptr<PreparedDispatch> makePrepared(IngestorKernelCode code, const La
     // Both grid dimensions were bounded by fma_igemm::serves or by readLaunchInputs.
     code.setBlockSize(fma_igemm::BLOCK_SIZE, 1, 1);
     code.setGridSize(static_cast<unsigned int>(fma_igemm::gridXBlocks(launch.problem)),
-                     static_cast<unsigned int>(fma_igemm::gridY(launch.problem)),
+                     static_cast<unsigned int>(fma_igemm::gridY(launch.problem, launch.tileN)),
                      1);
     return std::make_unique<PreparedGfx1151ConvFwdResidualFmaIgemm>(std::move(code), launch);
 }
@@ -212,6 +216,7 @@ std::unique_ptr<PreparedDispatch> makePrepared(IngestorKernelCode code, const La
 /// @see gfx1151ConvFwdResidualFmaIgemmLaunchValues
 MetadataValues launchValues(const ResidualBinding& binding,
                             const ConvProblem& problem,
+                            int64_t tileN,
                             const Activation& activation,
                             bool residualAfterActivation)
 {
@@ -220,7 +225,7 @@ MetadataValues launchValues(const ResidualBinding& binding,
                           {std::string(Y_UID_VALUE), binding.y}};
     gfx1151_conv::addEpilogueLaunchValues(values, binding.b, activation);
     gfx1151_conv::addResidualLaunchValues(values, binding.r, residualAfterActivation);
-    fma_igemm::addProblemLaunchValues(values, problem);
+    fma_igemm::addProblemLaunchValues(values, problem, tileN);
     return values;
 }
 
@@ -241,7 +246,9 @@ LaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs)
     launch.binding.x = requireLaunchInt(inputs, X_UID_VALUE);
     launch.binding.w = requireLaunchInt(inputs, W_UID_VALUE);
     launch.binding.y = requireLaunchInt(inputs, Y_UID_VALUE);
-    launch.problem = fma_igemm::readProblemLaunchValues(inputs);
+    const auto saved = fma_igemm::readProblemLaunchValues(inputs);
+    launch.problem = saved.problem;
+    launch.tileN = saved.tileN;
     const auto epilogue = gfx1151_conv::readEpilogueLaunchValues(inputs);
     launch.binding.b = epilogue.bUid;
     launch.activation = epilogue.activation;
@@ -276,7 +283,8 @@ public:
         LaunchInputs launch;
         launch.binding = residualBinding(bound);
         const auto matched = matchConvResidual(context);
-        if(!matched || !fma_igemm::serves(matched->epilogue.problem))
+        const int64_t multiprocessors = context.deviceProperties.multiProcessorCount;
+        if(!matched || !fma_igemm::serves(matched->epilogue.problem, multiprocessors))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
@@ -284,6 +292,7 @@ public:
                 "admit");
         }
         launch.problem = matched->epilogue.problem;
+        launch.tileN = fma_igemm::tileN(launch.problem, multiprocessors);
         launch.activation = matched->epilogue.activation;
         launch.residualAfterActivation = matched->residualAfterActivation;
 
@@ -315,10 +324,12 @@ public:
     {
         const auto& conv = dynamic_cast<const PreparedGfx1151ConvFwdResidualFmaIgemm&>(prepared);
         const auto& launch = conv.launch();
-        return SavedLaunchInputs{
-            std::string(DISPATCH_SYMBOL_V1),
-            launchValues(
-                launch.binding, launch.problem, launch.activation, launch.residualAfterActivation)};
+        return SavedLaunchInputs{std::string(DISPATCH_SYMBOL_V1),
+                                 launchValues(launch.binding,
+                                              launch.problem,
+                                              launch.tileN,
+                                              launch.activation,
+                                              launch.residualAfterActivation)};
     }
 
     bool supportsSaving() const override
@@ -381,10 +392,11 @@ const Gfx1151ConvFwdResidualFmaIgemmDispatchHandler& dispatchHandler()
 MetadataValues
     gfx1151ConvFwdResidualFmaIgemmLaunchValues(const Gfx1151ConvFwdResidualFmaIgemmBinding& binding,
                                                const gfx1151_conv::ConvProblem& problem,
+                                               int64_t tileN,
                                                const gfx1151_conv::Activation& activation,
                                                bool residualAfterActivation)
 {
-    return launchValues(binding, problem, activation, residualAfterActivation);
+    return launchValues(binding, problem, tileN, activation, residualAfterActivation);
 }
 
 Gfx1151ConvFwdResidualFmaIgemmLaunchInputs

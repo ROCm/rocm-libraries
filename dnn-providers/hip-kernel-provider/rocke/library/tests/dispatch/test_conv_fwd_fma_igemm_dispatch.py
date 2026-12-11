@@ -5,8 +5,8 @@
 
 * what is registered, and the declared-coverage invariants of the registry;
 * ``algorithm="auto"`` picks the fitted-tile candidate and never a pinned tile;
-* the fitted tile follows one group's output channels and, on the arches with
-  a flat-time workgroup count, the workgroups of the launch;
+* the fitted tile follows one group's output channels and, on the arches the
+  kernel was timed on, the multiprocessors of the request's device;
 * the sweep entry points list the pinned tiles, and the pinned request of each
   sweep result selects the binary that ran;
 * the request reaches the spec, the grid, the block and the kernel arguments;
@@ -148,35 +148,50 @@ def test_auto_fits_the_tile_to_one_groups_output_channels(k, groups, tile_n):
 
 
 @pytest.mark.parametrize(
-    "arch, tile_n",
-    [("gfx1151", 64), ("gfx1100", 32), ("gfx1201", 128), ("gfx11-generic", 128)],
+    "arch, num_cus, tile_n",
+    [
+        # Two compute units per multiprocessor.
+        ("gfx1151", 42, 32),
+        ("gfx1151", 40, 64),
+        ("gfx1151", 28, 64),
+        ("gfx1151", 26, 128),
+        ("gfx1100", 96, 32),
+        # A count the request does not carry narrows nothing.
+        ("gfx1151", 0, 128),
+        ("gfx1100", 0, 128),
+        # Nor does one on an arch the kernel was not timed on.
+        ("gfx1201", 64, 128),
+        ("gfx11-generic", 96, 128),
+    ],
 )
-def test_auto_narrows_the_tile_of_a_launch_of_few_workgroups_per_arch(arch, tile_n):
+def test_auto_narrows_the_tile_of_a_launch_within_the_multiprocessors(
+    arch, num_cus, tile_n
+):
     # 7 workgroups along the output positions: 21 at tile 32, 14 at tile 64.
-    res = fd.dispatch_conv_fwd_fma_igemm(_req(N=1, arch=arch))
+    res = fd.dispatch_conv_fwd_fma_igemm(_req(N=1, arch=arch, num_cus=num_cus))
     assert res.candidate.name == "conv_fwd_fma_igemm"
     assert res.spec.tile_n == tile_n
     assert res.grid == (7, -(-96 // tile_n), 1)
 
 
 @pytest.mark.parametrize(
-    "arch, fields, tile_n",
+    "arch, num_cus, fields, tile_n",
     [
         # 10 and 11 workgroups along the output positions, 2 channel tiles.
-        ("gfx1151", dict(Hi=35, Wi=36), 32),
-        ("gfx1151", dict(Hi=36, Wi=36), 64),
+        ("gfx1151", 40, dict(Hi=35, Wi=36), 32),
+        ("gfx1151", 40, dict(Hi=36, Wi=36), 64),
         # 24 and 25.
-        ("gfx1100", dict(Hi=55, Wi=55), 32),
-        ("gfx1100", dict(Hi=56, Wi=56), 64),
+        ("gfx1100", 96, dict(Hi=55, Wi=55), 32),
+        ("gfx1100", 96, dict(Hi=56, Wi=56), 64),
         # 7 workgroups along the output positions, 2 groups of 2 channel tiles.
-        ("gfx1151", dict(K=128, G=2), 64),
-        ("gfx1100", dict(K=128, G=2), 32),
+        ("gfx1151", 40, dict(K=128, G=2), 64),
+        ("gfx1100", 96, dict(K=128, G=2), 32),
     ],
 )
-def test_the_flat_time_workgroup_count_is_inclusive_and_counts_the_groups(
-    arch, fields, tile_n
+def test_the_multiprocessor_count_is_inclusive_and_counts_the_groups(
+    arch, num_cus, fields, tile_n
 ):
-    req = _req(**{**dict(N=1, K=64, arch=arch), **fields})
+    req = _req(**{**dict(N=1, K=64, arch=arch, num_cus=num_cus), **fields})
     assert fd.dispatch_conv_fwd_fma_igemm(req).spec.tile_n == tile_n
 
 
@@ -254,8 +269,7 @@ def test_3d_request():
 def test_1d_request_is_a_2d_one_of_unit_height():
     req = _req(Hi=1, Y=1, pad_h=0)
     res = fd.dispatch_conv_fwd_fma_igemm(req)
-    # One workgroup along the output positions, so the narrowest tile.
-    assert res.grid == (-(-(2 * 28) // TILE_M), 3, 1)
+    assert res.grid == (-(-(2 * 28) // TILE_M), 1, 1)
     assert fd.conv_fwd_fma_igemm_kernargs(req)["p_Ho"] == 1
 
 
@@ -365,6 +379,7 @@ def test_a_narrow_group_is_served_ungrouped_only():
         (dict(stride_h=0), "stride_h must be positive"),
         (dict(dilation_w=0), "dilation_w must be positive"),
         (dict(pad_w=-1), "pad_w must not be negative"),
+        (dict(num_cus=-1), "num_cus must not be negative"),
         (dict(C=64, K=96, G=5), "must both be divisible by G=5"),
         (dict(Hi=2, Y=5, pad_h=0), "degenerate output spatial dims"),
         (dict(Di=4), "3D fields must all be set or all be None"),

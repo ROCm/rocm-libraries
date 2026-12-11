@@ -1736,9 +1736,11 @@ grid and `conv_fwd_fma_igemm_signature` the launch signature.
 `library/dispatch/conv_fwd_fma_igemm.py` selects the kernel on the gfx11 and
 gfx12 targets: `tile_n` is the narrowest of 32, 64 and 128 that holds the
 output channels of one group (128 past that). On gfx1151 and gfx1100 the time
-of a launch does not grow with its workgroups up to a count (20 and 48), so
-there a narrower tile is also taken when it keeps the launch within that
-count; the other targets have not been timed and fit the tile to the channel
+of a launch does not grow with its workgroups while there are no more of them
+than the device has multiprocessors, so there a narrower tile is also taken
+when it keeps the launch within that count. The request carries the count as
+`num_cus` (compute units, two per multiprocessor); without it, and on the
+other targets, which have not been timed, the tile is fitted to the channel
 count alone. A grouped problem with fewer than 16 output channels per group
 is refused. The three tile widths are also registered as opt-in candidates
 for sweeps. Not in the AOT kernel cache.
