@@ -31,6 +31,10 @@
 #include <limits>
 #include <utility>
 
+// Startup warning about XNACK / GPU target / address sanitizer combinations
+// that don't fit together; called at the top of main().
+#include "../xnack_config_check.hpp"
+
 namespace
 {
 __attribute__((noinline)) void* runtime_calloc(std::size_t count, std::size_t size)
@@ -41,6 +45,8 @@ __attribute__((noinline)) void* runtime_calloc(std::size_t count, std::size_t si
 
 int main()
 {
+  rocthrust_test::warn_on_xnack_config_mismatch();
+
   constexpr auto max_size = (std::numeric_limits<std::size_t>::max)();
 
   // An overflowing product must fail instead of allocating the wrapped size.

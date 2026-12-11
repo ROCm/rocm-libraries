@@ -24,8 +24,14 @@
 #include <functional>
 #include <vector>
 
+// Startup warning about XNACK / GPU target / address sanitizer combinations
+// that don't fit together; called at the top of main().
+#include "../xnack_config_check.hpp"
+
 int main()
 {
+  rocthrust_test::warn_on_xnack_config_mismatch();
+
   using namespace std;
 
   vector<int> v{};
