@@ -25,11 +25,12 @@ void add_device_grouped_conv2d_bwd_weight_two_stage_xdl_ngchw_gkcyx_ngkhw_f16_pi
     // 1. Default
     add_device_operation_instances(
         instances,
-        device_grouped_conv_bwd_weight_two_stage_ngchw_xdl_c_shuffle_f16_part2_instances<
+        device_grouped_conv_bwd_weight_two_stage_ngchw_xdl_c_shuffle_part2_instances<
             2,
             NGCHW,
             GKCYX,
             NGKHW,
+            F16,
             ConvBwdWeightDefault,
             BlockGemmPipelineScheduler::Intrawave,
             BlockGemmPipelineVersion::v1>{});
