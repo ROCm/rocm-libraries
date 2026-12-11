@@ -45,8 +45,8 @@
  * (HIPDNN_TEST_EXPECTED_ARCH) and which selects the inventory below; the descriptors never
  * choose their own expectation.
  *
- * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 955 dq (369,
- *   368, 218) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
+ * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 954 dq (369,
+ *   368, 217) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
  *   of their own: the twin and the dSink reduce kernel as two launches). The 297
  *   dq rows that serve a dB-storing bias name the dBias reduce kernel by symbol, a second
  *   entry point of the same code object: the fp32 one for an fp32 query or an f32 bias. Every
@@ -183,7 +183,7 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 955, 369, 368, 218}}},
+    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 954, 369, 368, 217}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},

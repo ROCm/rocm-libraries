@@ -58,7 +58,15 @@ project(hipRAND CXX)
 # Build options
 option(BUILD_ADDRESS_SANITIZER "Build with address sanitizer enabled" OFF)
 option(BUILD_BENCHMARK "Build benchmarks" OFF)
-option(BUILD_CODE_COVERAGE "Build with code coverage enabled" OFF)
+
+option(HIPRAND_ENABLE_COVERAGE "Build with code coverage enabled" OFF)
+if(DEFINED BUILD_CODE_COVERAGE)
+    message(DEPRECATION "BUILD_CODE_COVERAGE will be deprecated and will be removed soon; use HIPRAND_ENABLE_COVERAGE instead.")
+    set(HIPRAND_ENABLE_COVERAGE ${BUILD_CODE_COVERAGE} CACHE BOOL "" FORCE)
+    unset(BUILD_CODE_COVERAGE CACHE)
+    unset(BUILD_CODE_COVERAGE)
+endif()
+
 option(BUILD_FORTRAN_WRAPPER "Build Fortran wrapper" OFF)
 option(BUILD_TEST "Build tests (requires googletest)" OFF)
 option(EXTERNAL_DEPS_FORCE_DOWNLOAD "Download non-ROCm dependencies and do not search for packages" OFF)
@@ -246,7 +254,7 @@ else()
     set(package_name hiprand)
 endif()
 
-if(BUILD_CODE_COVERAGE)
+if(HIPRAND_ENABLE_COVERAGE)
   target_compile_options(hiprand PRIVATE
     -g
     -O0

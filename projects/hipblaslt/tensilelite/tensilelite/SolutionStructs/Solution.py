@@ -1853,6 +1853,19 @@ class Solution(collections.abc.Mapping):
       reject(state, printRejectionReason,
               "Currently ClusterDim = 16x1 and 1x16 are not supported")
 
+    # PGR0 has no prefetch prologue, so every tensor load sits inside the main
+    # loop and the cluster handshake that the run-up normally pairs (Rule 1
+    # arrival / Rule 2 first-load wait in InsertClusterBarrierPass) has no run-up
+    # to land in: the loop ends up waiting on a signal nobody posts and hangs from
+    # the second iteration. PGR0 already forgoes the load/compute overlap that
+    # clustering is meant to amortise, so the combination is not worth supporting.
+    # Subtile builds its own cluster barrier and handles PGR0 separately.
+    if clusterEnabled(state["ClusterDim"]) and state["PrefetchGlobalRead"] == 0 \
+        and not state.get("UseSubtileImpl", False):
+      reject(state, printRejectionReason,
+             "ClusterDim != [1, 1] requires PrefetchGlobalRead >= 1 "
+             "(PrefetchGlobalRead=0 is not supported with workgroup clusters)")
+
     # Persistent spatial clusters keep their peers on neighbouring Cs x Ck tiles.
     # DataParallel processes whole blocks and StreamK shares a K interval within
     # each block, so both preserve the physical peers used by multicast masks.
@@ -3834,6 +3847,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state["LDSSegmentBRotate"] == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][1] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -4058,6 +4073,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeB"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state["LDSSegmentBRotate"] == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][1] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][1] % optVW == 0:
             state["VectorWidthB"] = optVW
@@ -4583,6 +4600,13 @@ class Solution(collections.abc.Mapping):
                % (state["DepthU"], asem))
         return
       state["AssertSummationElementMultiple"] = state["DepthU"]
+      threadsPerRowB = state["DepthU"] // state["GlobalReadVectorWidthB"]
+      if state["UseGeneralizedNLCOneB"] and state["NumThreads"] % threadsPerRowB != 0:
+        reject(state, printRejectionReason,
+               "FusedA2A=A2AGemm requires NumThreads (%u) to be a multiple of "
+               "DepthU / GlobalReadVectorWidthB (%u) under UseGeneralizedNLCOneB"
+               % (state["NumThreads"], threadsPerRowB))
+        return
 
     # NoTailLoop parameter initialization.
     # If ASEM is multiple of DepthU TailLoop will not be used.
