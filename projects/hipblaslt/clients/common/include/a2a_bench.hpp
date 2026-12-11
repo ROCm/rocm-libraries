@@ -85,6 +85,8 @@ namespace hipblaslt_bench
     struct RankResources
     {
         Collective                              collective = Collective::GemmA2A;
+        hipblasLtExperimentalA2ACompletionMode_t completion
+            = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
         hipblasLtHandle_t                       handle     = nullptr;
         hipblasLtExperimentalFusionDescriptor_t fused      = nullptr;
         hipblasLtMatmulDesc_t                   mm         = nullptr;
@@ -113,6 +115,9 @@ namespace hipblaslt_bench
         void* flagPtrs[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 
         hipblasLtExperimentalSdmaQueue_t queues[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+        bool                             separateChannelQueues = false;
+        hipblasLtExperimentalSdmaQueue_t channelQueues[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD]
+            = {};
         std::vector<std::unique_ptr<TensileLite::Client::SdmaQueue>> ownedQueues;
         TcpRendezvous*                                               rendezvous = nullptr;
 
@@ -390,14 +395,18 @@ namespace hipblaslt_bench
     // Rank s hands peer p the feature shard [p*shard, (p+1)*shard) of all its
     // tokens, landing at recv_p[(s*tokens + t)*shard + fw] in slice
     // launchIndex % kRecvSlices. Both buffers are resized to one such block,
-    // laid out [token, feature].
+    // laid out [token, feature]. The gold is D, or dSource when given; the landed
+    // data is read from recvBases[p] instead of the receive slice when given.
     inline bool check_recv(const LauncherEnv&              env,
                            const Arguments&                arg,
                            RankResources&                  res,
                            int64_t                         launchIndex,
                            std::vector<hipblasLtBfloat16>& gold,
-                           std::vector<hipblasLtBfloat16>& landed)
+                           std::vector<hipblasLtBfloat16>& landed,
+                           const void*                     dSource   = nullptr,
+                           void* const*                    recvBases = nullptr)
     {
+        const void* const d = dSource != nullptr ? dSource : res.dD;
         const int64_t shard = shard_of(arg);
         const size_t  block = size_t(arg.N[0]) * shard;
         gold.resize(block);
@@ -419,17 +428,18 @@ namespace hipblaslt_bench
         {
             CHECK_HIP_RC(hipMemcpy2D(gold.data(),
                                      size_t(shard) * sizeof(hipblasLtBfloat16),
-                                     static_cast<const hipblasLtBfloat16*>(res.dD) + p * shard,
+                                     static_cast<const hipblasLtBfloat16*>(d) + p * shard,
                                      size_t(arg.M[0]) * sizeof(hipblasLtBfloat16),
                                      size_t(shard) * sizeof(hipblasLtBfloat16),
                                      size_t(arg.N[0]),
                                      hipMemcpyDeviceToHost));
-            CHECK_HIP_RC(hipMemcpy(
-                landed.data(),
-                static_cast<const hipblasLtBfloat16*>(res.recvPtrs[launchIndex % kRecvSlices][p])
-                    + size_t(env.rank) * block,
-                block * sizeof(hipblasLtBfloat16),
-                hipMemcpyDeviceToHost));
+            const void* const source
+                = recvBases != nullptr ? recvBases[p] : res.recvPtrs[launchIndex % kRecvSlices][p];
+            CHECK_HIP_RC(
+                hipMemcpy(landed.data(),
+                          static_cast<const hipblasLtBfloat16*>(source) + size_t(env.rank) * block,
+                          block * sizeof(hipblasLtBfloat16),
+                          hipMemcpyDeviceToHost));
 
             for(size_t i = 0; i < block; ++i)
                 if(float(gold[i]) != 0.0f)
@@ -513,18 +523,23 @@ namespace hipblaslt_bench
             for(uint32_t j = 0; j < arg.a2a_world; ++j)
                 ranks[j] = int(j);
             const size_t engines = TC::sdmaRecommendedEngineCount(int(env.local_rank), ranks);
-            for(const TC::SdmaQueuePlan& p :
-                TC::sdmaQueuePlan(ranks, int(env.rank), directMask, engines))
+            for(auto* set : {&res.queues, &res.channelQueues})
             {
-                const uint32_t dstNode
-                    = p.peer == env.rank ? srcNode : TC::sdmaNodeIdForDevice(int(p.peer));
-                res.ownedQueues.push_back(std::make_unique<TC::SdmaQueue>(
-                    srcNode, TC::sdmaPlanEngine(srcNode, dstNode, p, sdmaRotate)));
-                const HsaQueueResource& q = res.ownedQueues.back()->queueResource();
-                res.queues[p.peer]        = {res.ownedQueues.back()->ringBase(),
-                                             (void*)q.Queue_read_ptr_aql,
-                                             (void*)q.Queue_write_ptr_aql,
-                                             (void*)q.Queue_DoorBell_aql};
+                if(set == &res.channelQueues && !res.separateChannelQueues)
+                    break;
+                for(const TC::SdmaQueuePlan& p :
+                    TC::sdmaQueuePlan(ranks, int(env.rank), directMask, engines))
+                {
+                    const uint32_t dstNode
+                        = p.peer == env.rank ? srcNode : TC::sdmaNodeIdForDevice(int(p.peer));
+                    res.ownedQueues.push_back(std::make_unique<TC::SdmaQueue>(
+                        srcNode, TC::sdmaPlanEngine(srcNode, dstNode, p, sdmaRotate)));
+                    const HsaQueueResource& q = res.ownedQueues.back()->queueResource();
+                    (*set)[p.peer]            = {res.ownedQueues.back()->ringBase(),
+                                                 (void*)q.Queue_read_ptr_aql,
+                                                 (void*)q.Queue_write_ptr_aql,
+                                                 (void*)q.Queue_DoorBell_aql};
+                }
             }
         }
         catch(const std::exception& e)
@@ -635,10 +650,11 @@ namespace hipblaslt_bench
                                                     HIPBLASLT_EXPERIMENTAL_FUSION_A2A_EXTENT,
                                                     &arg.a2a_extent,
                                                     sizeof(arg.a2a_extent)));
-        const hipblasLtExperimentalA2ACompletionMode_t mode
-            = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
         CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
-            res.fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE, &mode, sizeof(mode)));
+            res.fused,
+            HIPBLASLT_EXPERIMENTAL_FUSION_A2A_COMPLETION_MODE,
+            &res.completion,
+            sizeof(res.completion)));
 
         CHECK_LT_RC(hipblasLtMatrixLayoutCreate(
             &res.lay[0], HIP_R_16BF, arg.K[0], arg.M[0], arg.K[0]));
@@ -711,7 +727,8 @@ namespace hipblaslt_bench
                                                &algoCount);
     }
 
-    // Successive launches alternate the communicator's flag regions.
+    // Successive launches alternate the communicator's flag regions. A deferred
+    // matmul is followed at once by its wait.
     inline auto make_launch(RankResources&                          res,
                             const hipblasLtMatmulHeuristicResult_t& heur,
                             uint32_t&                               launchCount,
@@ -747,7 +764,18 @@ namespace hipblaslt_bench
                                                            kWorkspaceSize,
                                                            res.stream);
             if(status != HIPBLAS_STATUS_SUCCESS)
+            {
                 lastStatus = status;
+                return;
+            }
+
+            if(res.completion == HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED)
+            {
+                const hipblasStatus_t waitStatus
+                    = hipblasLtExperimentalDeviceCommWait(res.handle, channel, 0, res.stream);
+                if(waitStatus != HIPBLAS_STATUS_SUCCESS)
+                    lastStatus = waitStatus;
+            }
         };
     }
 } // namespace hipblaslt_bench

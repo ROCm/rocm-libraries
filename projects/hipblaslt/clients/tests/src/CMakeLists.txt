@@ -43,6 +43,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_off_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_partitioned_gemm_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_deferred_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk5_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_multistream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
@@ -102,6 +103,7 @@ if(NOT WIN32)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set_source_files_properties(
             ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_deferred_gtest.cpp
             TARGET_DIRECTORY hipblaslt-test
             PROPERTIES COMPILE_OPTIONS
                 "-Xarch_host;-fsanitize=enum;-Xarch_host;-fsanitize-trap=enum"
