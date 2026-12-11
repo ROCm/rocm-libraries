@@ -1956,3 +1956,36 @@ TEST_F(PrecondItilu0, history_after_a_compute_rejected_for_its_buffer_size)
     EXPECT_EQ(niter, 5);
     EXPECT_EQ(after, before);
 }
+
+// A sweep that skips an update (here the division by the zero pivot D(0)) leaves the
+// factor unchanged, so its correction is zero: it does not count as converged. On
+// A = [[0, 0], [1, 1]] the update of L(1, 0) is skipped at every sweep and the iteration
+// runs to the sweep limit. On A = [[2, 0], [1, 1]] from D(0) = 0, only the first sweep can
+// skip it and the iteration converges to the factor.
+TEST_F(PrecondItilu0, correction_norm_with_a_skipped_update)
+{
+    const auto         alg = rocsparse_itilu0_alg_async_split;
+    csr_matrix<double> a;
+    a.n   = 2;
+    a.ptr = {0, 1, 3};
+    a.ind = {0, 0, 1};
+    {
+        a.val = {0.0, 1.0, 1.0};
+        itilu0_run<double> r;
+        r.prepare(handle, alg, a, nrm_correction | stopping, 10);
+        const run_out out = r.compute(handle, default_tol<double>());
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        EXPECT_EQ(out.nmaxiter, 10);
+        EXPECT_EQ(to_host(r.dilu), a.val);
+    }
+    {
+        a.val = {2.0, 1.0, 1.0};
+        itilu0_run<double> r;
+        r.prepare(handle, alg, a, nrm_correction | stopping, 10);
+        upload(r.dilu, std::vector<double>{0.0, 1.0, 1.0});
+        const run_out out = r.compute(handle, default_tol<double>());
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        EXPECT_LT(out.nmaxiter, 10);
+        expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, 2));
+    }
+}

@@ -37,6 +37,7 @@ namespace rocsparse
     // threads while written by others within the same launch, so they must NOT be
     // __restrict__ (clang lowers it to LLVM noalias, which excludes other-thread writes
     // and would let the compiler serve stale cross-thread reads).
+    // skipped_ (may be null) is set when an update is skipped because it is inf or NaN.
     ROCSPARSE_KERNEL(BLOCKSIZE) void kernel_correction_no_norm(const J m_,
                                                                const I nnz_,
                                                                const I* __restrict__ ptr_begin_,
@@ -56,7 +57,8 @@ namespace rocsparse
                                                                const J* __restrict__ uind_,
                                                                T*                         uval_,
                                                                const rocsparse_index_base ubase_,
-                                                               T*                         dval_)
+                                                               T*                         dval_,
+                                                               J*                         skipped_)
 
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
@@ -164,6 +166,10 @@ namespace rocsparse
                                 dval_[col] = s;
                             }
                         }
+                        else if(skipped_ != nullptr)
+                        {
+                            *skipped_ = 1;
+                        }
                     }
                 }
             }
@@ -263,7 +269,8 @@ namespace rocsparse
                                                        const rocsparse_index_base ubase_,
                                                        T*                         dval_,
                                                        floating_data_t<T>*        nrm_,
-                                                       const floating_data_t<T>*  nrm0_)
+                                                       const floating_data_t<T>*  nrm0_,
+                                                       J*                         skipped_)
 
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
@@ -381,6 +388,10 @@ namespace rocsparse
                             {
                                 dval_[col] = s;
                             }
+                        }
+                        else if(skipped_ != nullptr)
+                        {
+                            *skipped_ = 1;
                         }
                     }
                 }
@@ -706,6 +717,12 @@ public:
                 = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
 
             //
+            // A zero correction does not show convergence if the sweep skipped an update
+            // (inf or NaN, e.g. a division by a zero pivot).
+            //
+            J* p_skipped = (stopping_criteria && compute_nrm_corr) ? setup.info.skipped : nullptr;
+
+            //
             // L, U and D before the sweep, for the correction norm.
             //
             T* lval_prev = nullptr;
@@ -759,11 +776,13 @@ public:
                         uind_,
                         uval_,
                         ubase_, //
-                        dval_);
+                        dval_,
+                        static_cast<J*>(nullptr));
                 }
 
                 floating_data_t<T> nrm_corr     = static_cast<floating_data_t<T>>(0);
                 floating_data_t<T> nrm_residual = static_cast<floating_data_t<T>>(0);
+                J                  skipped      = 0;
 
                 if(compute_nrm_corr)
                 {
@@ -773,6 +792,11 @@ public:
                         uval_prev, uval_, sizeof(T) * unnz_, hipMemcpyDeviceToDevice, stream));
                     RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
                         dval_prev, dval_, sizeof(T) * m_, hipMemcpyDeviceToDevice, stream));
+                }
+
+                if(p_skipped != nullptr)
+                {
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(p_skipped, 0, sizeof(J), stream));
                 }
 
                 //
@@ -810,7 +834,8 @@ public:
                         ubase_, //
                         dval_,
                         p_nrm_residual,
-                        p_nrm_matrix);
+                        p_nrm_matrix,
+                        p_skipped);
 
                     if(convergence_history)
                     {
@@ -845,7 +870,8 @@ public:
                         uind_,
                         uval_,
                         ubase_, //
-                        dval_);
+                        dval_,
+                        p_skipped);
                 }
 
                 if(compute_nrm_corr)
@@ -887,6 +913,11 @@ public:
                         //
                         RETURN_IF_HIP_ERROR(
                             rocsparse::on_host(&nrm_residual, p_nrm_residual, stream));
+                    }
+
+                    if(p_skipped != nullptr)
+                    {
+                        RETURN_IF_HIP_ERROR(rocsparse::on_host(&skipped, p_skipped, stream));
                     }
 
                     RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
@@ -957,7 +988,7 @@ public:
                     }
                     else
                     {
-                        if((nrm_indicator <= tol_))
+                        if((nrm_indicator <= tol_) && (skipped == 0))
                         {
                             nmaxiter_[0] = iter + 1;
                             converged    = true;
@@ -980,7 +1011,7 @@ public:
                             if((iter > 3)
                                && (std::abs(nrm_indicator - nrm_indicator_previous)
                                    <= tol_increment * nrm_indicator)
-                               && nrm_indicator <= tol_ * 10)
+                               && nrm_indicator <= tol_ * 10 && (skipped == 0))
                             {
                                 nmaxiter_[0] = iter + 1;
                                 converged    = true;
