@@ -4251,7 +4251,9 @@ int main() {
         # k/v blocks of whole 32-key chunks) and, at any query length, an elementwise bias
         # without block scales. The rest of prefill is qr_tdm_fp8_sched's, or qr_tdm's
         # where that rejects the call: a runtime sink logit without sink tokens, Q scale
-        # blocks that split its 128-row tile.
+        # blocks that split its 128-row tile. On a grid of
+        # GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID, qr_tdm_pingpong takes the unmasked
+        # prefill with per-tensor or per-head scales too (the last loop).
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
             "fmha_fwd_d*_fp8_batch_*_nlogits_*_nmask_nlse_ndropout_nskip_*",
@@ -4306,9 +4308,49 @@ int main() {
                             sink=sink,
                             has_sink_ptr=has_sink_ptr,
                             nhead_k=8,
+                            num_cus=1024,
                         )
                         self.assertEqual(len(got), 1)
                         self.assertEqual(tag.get(got[0]), expected)
+        # 64 x 8 heads of seqlen_q rows on 256 CUs: 16 128-row blocks a CU at 1024 rows
+        # (d128 with as many keys as query rows, with descales)
+        perhead = 5
+        for hdim, seqlen_q, seqlen_k, scale, has_sink_ptr, expected in (
+            (128, 1024, 1024, pertensor, 0, pingpong),
+            (128, 1024, 1024, pertensor, 1, pingpong),
+            (128, 1024, 1024, perhead, 0, pingpong),
+            (128, 1024, 1024, 0, 0, sched),
+            (128, 1024, 2048, pertensor, 0, sched),
+            (128, 1024, 1024, blockscale, 0, sched),
+            (64, 1024, 1024, pertensor, 0, sched),
+            (64, 2048, 1024, pertensor, 0, pingpong),
+            (64, 2048, 1024, 0, 0, sched),
+        ):
+            block = 128 if scale == blockscale else 0
+            with self.subTest(
+                hdim=hdim,
+                seqlen_q=seqlen_q,
+                seqlen_k=seqlen_k,
+                scale=scale,
+                sink_ptr=has_sink_ptr,
+            ):
+                got = dispatch.run(
+                    dtype="fp8",
+                    hdim_q=hdim,
+                    hdim_v=hdim,
+                    seqlen_q=seqlen_q,
+                    max_seqlen_q=seqlen_q,
+                    seqlen_k=seqlen_k,
+                    batch=64,
+                    qscale=scale,
+                    block_scale_size_q=block,
+                    block_scale_size_kv=block,
+                    has_sink_ptr=has_sink_ptr,
+                    nhead_k=8,
+                    num_cus=256,
+                )
+                self.assertEqual(len(got), 1)
+                self.assertEqual(tag.get(got[0]), expected)
 
     def test_causal_takes_no_window(self):
         # Top-left/bottom-right masks also describe finite windows (`t:l,r`). With the
@@ -5159,15 +5201,18 @@ int main() {
         self.assertNotIn(full_run(**gqa, **causal, seqlen_q=100)[0], sched_ids)
 
     def check_d128_grid_dispatch(self, small):
-        # d128 at 1024 query rows: fp8 and MX run qr_tdm_fp8_sched on any grid; fp16/bf16
-        # qr_tdm_sched on the big grid (unmasked, below 2048 rows) and qr_tdm_pingpong's
-        # 64-row 128-key-trip tile on the small one (fewer 128-row blocks than CUs).
+        # d128 at 1024 query rows: MX runs qr_tdm_fp8_sched on any grid; fp8 on the small
+        # one, and on the big one qr_tdm_pingpong's 128-row tile at 1024 keys
+        # (GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID: 64 x 8 heads x 8 blocks are 16 a CU on
+        # 256 CUs); fp16/bf16 qr_tdm_sched on the big grid (unmasked, below 2048 rows) and
+        # qr_tdm_pingpong's 64-row 128-key-trip tile on the small one (fewer 128-row blocks
+        # than CUs).
         grid = dict(batch=1, nhead_q=8, nhead_k=8) if small else dict(batch=64)
         for dtype, qscale, qscale_name, sched_tag, sched_here in (
             ("bf16", 0, "no", "qr_tdm_sched", not small),
             ("fp16", 0, "no", "qr_tdm_sched", not small),
-            ("fp8", 1, "pertensor", "qr_tdm_fp8_sched", True),
-            ("fp8bf16", 1, "pertensor", "qr_tdm_fp8_sched", True),
+            ("fp8", 1, "pertensor", "qr_tdm_fp8_sched", small),
+            ("fp8bf16", 1, "pertensor", "qr_tdm_fp8_sched", small),
             ("mxfp8", 4, "mx", "qr_tdm_fp8_sched", True),
         ):
             with self.subTest(dtype=dtype, small=small):
@@ -5187,8 +5232,18 @@ int main() {
                     self, pool, kernels, filter_fn=lambda trait: True
                 )
                 features = dict(dtype=dtype, hdim=128, mode="batch", qscale=qscale_name)
+                square = None
                 if sched_here:
                     expected = dispatch.expected_id(pipeline=sched_tag, **features)
+                elif sched_tag == "qr_tdm_fp8_sched":
+                    expected = dispatch.expected_id(pipeline=sched_tag, **features)
+                    square = dispatch.expected_id(
+                        pipeline="qr_tdm_pingpong",
+                        bm0=128,
+                        dpad="f",
+                        spad="f",
+                        **features,
+                    )
                 else:
                     expected = dispatch.expected_id(
                         pipeline="qr_tdm_pingpong",
@@ -5211,7 +5266,7 @@ int main() {
                                 num_cus=num_cus,
                                 **grid,
                             ),
-                            [expected],
+                            [square if square and seqlen_k == 1024 else expected],
                             (seqlen_k, num_cus),
                         )
 
@@ -5679,8 +5734,10 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 self.assertEqual(used, {k.F_pipeline.tag for k in kernels} - {"qr"})
 
     # Reachability witnesses: query rows, keys and (batch, query heads, KV heads).
-    WITNESS_ROWS = (1, 16, 17, 24, 64, 128, 1024)
-    WITNESS_KEYS = (100, 512)
+    # (2048 rows: d64's fp8 prefill on GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID)
+    WITNESS_ROWS = (1, 16, 17, 24, 64, 128, 1024, 2048)
+    # (128 keys: d128's fp8 prefill of the grid above takes as many keys as query rows)
+    WITNESS_KEYS = (100, 128, 512)
     WITNESS_GRIDS = ((1, 1, 1), (2, 8, 2), (64, 8, 8), (1, 32, 8), (1, 64, 1))
     WITNESS_MASKS = {
         "no": (dict(mask=0),),
@@ -6040,8 +6097,8 @@ class TestGfx125QrReplacement(unittest.TestCase):
         # the current counts: pruning passes, and a bound moves up only with the change
         # that explains the growth.
         for mask, total in (
-            ("simplified", 12310),
-            ("generic", 16086),
+            ("simplified", 12334),
+            ("generic", 16118),
         ):
             with self.subTest(mask=mask):
                 _, kernels = get_fwd_blobs(["gfx1250"], None, 0, [-1], mask)

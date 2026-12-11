@@ -113,8 +113,11 @@ For FP8 and MX the generated API tries its instances ahead of
 - FP8 without scales or with per-tensor or per-head scales, from 17 query rows
   on: calls with an elementwise bias; head dims below the bucket's (such as d96
   in the d128 bucket and d160 in the d256 one, where the build generates no
-  bucket of their own); and at d256 unmasked calls and causal ones without a
-  window, from 128 query rows and two 128-row query blocks per CU on;
+  bucket of their own); and unmasked calls and causal ones without a window
+  whose grid fills the CUs with 128-row query blocks: at d256 from 128 query
+  rows and two blocks per CU on and, in batch mode with per-tensor or per-head
+  scales, at d128 from 128 rows and eight blocks per CU with as many keys as
+  query rows, at d64 from 2048 rows and eight blocks per CU;
 - MX at d192/128 from 17 query rows on, except 128 rows or more on fewer than
   two 128-row query blocks per CU.
 

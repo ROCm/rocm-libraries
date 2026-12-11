@@ -1586,7 +1586,7 @@ class FmhaFwdKernel:
             and self.F_pipeline.F_packgqa != "t"
         ):
             prefill = gfx125_qr_tdm_pingpong_fp8_prefill(
-                (int(self.F_hdim), self.F_tile.F_bn1), self.F_pipeline
+                (int(self.F_hdim), self.F_tile.F_bn1), self.F_pipeline, self.F_mode
             )
             if prefill != "true":
                 constraint &= CppConstraint(prefill)
@@ -2515,6 +2515,23 @@ GFX125_TDM_PIPELINES_WITH_SOFT_CAP_BIAS = ("qr_tdm_pingpong",)
 GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU = (
     "1LL * a.batch * a.nhead_q * a.max_seqlen_q >= 256LL * num_cus"
 )
+# Head dims whose own-width fp8 prefill qr_tdm_pingpong takes, unmasked or under the causal
+# mask's kernel (no window): (query rows, 128-row query blocks a CU, modes, scales, extra
+# condition) of the calls. Its tile keeps more blocks resident in a CU than
+# qr_tdm_fp8_sched's, which pays once the grid fills them several times over: at d64 on long
+# queries only, at d128 with keys of the query's length only, and with descales at both.
+# Group mode's packed grids take d256's rule alone.
+GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID = {
+    (64, 64): (2048, 8, ("batch",), ("pertensor", "perhead"), ""),
+    (128, 128): (
+        128,
+        8,
+        ("batch",),
+        ("pertensor", "perhead"),
+        " && a.seqlen_q == a.seqlen_k",
+    ),
+    (256, 256): (128, 2, ("batch", "group"), ("no", "pertensor", "perhead"), ""),
+}
 
 # Head dims qr_tdm_pingpong serves, at every input width.
 GFX125_QR_TDM_PINGPONG_HDIMS = (
@@ -2648,7 +2665,7 @@ GFX125_QR_TDM_PINGPONG_FP8_QSCALES = ("no", "pertensor", "perhead", "blockscale"
 GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS = ((192, 128),)
 
 
-def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
+def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[str]:
     """The calls an fp8-family qr_tdm_pingpong tile of more than 16 rows takes on an
     (unpacked) pipeline, as the instance's constraint; None: it has no such instance, and
     qr_tdm_fp8_sched or qr_tdm takes the call.
@@ -2657,8 +2674,9 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
     - fp8 without scales or with per-tensor or per-head ones (no block scales):
       - an elementwise bias;
       - head dims other than the tile's (the padded instances), at d256 under a mask;
-      - d256, unmasked or under the causal mask's kernel (no window), from 128 rows and two
-        blocks a CU on."""
+      - the head dims of GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID, unmasked or under the
+        causal mask's kernel (no window), on the grids, in the modes and with the scales
+        it names."""
     p = pipeline
     hdim, hdim_v = hdim_pair
     if p.F_qscale == "mx":
@@ -2673,8 +2691,14 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline) -> Optional[str]:
         if hdim_pair == (256, 256) and p.F_mask in ("no", "s_no"):
             return None
         return f"a.hdim_q != {hdim} || a.hdim_v != {hdim_v}"
-    if hdim_pair == (256, 256) and p.F_mask in ("no", "s_no", "causal"):
-        return f"a.max_seqlen_q >= 128 && {GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU}"
+    rows, blocks_a_cu, modes, qscales, extra = (
+        GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID.get(hdim_pair, (0, 0, (), (), ""))
+    )
+    if mode in modes and p.F_qscale in qscales and p.F_mask in ("no", "s_no", "causal"):
+        return (
+            f"a.max_seqlen_q >= {rows} && 1LL * a.batch * a.nhead_q * a.max_seqlen_q"
+            f" >= {128 * blocks_a_cu}LL * num_cus{extra}"
+        )
     return None
 
 
@@ -3484,7 +3508,9 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                     and kernel_ctx.tile.F_bm0 > 16
                     and kernel_ctx.pipeline.F_packgqa != "t"
                     and gfx125_qr_tdm_pingpong_fp8_prefill(
-                        (problem_ctx.hdim, problem_ctx.hdim_v), kernel_ctx.pipeline
+                        (problem_ctx.hdim, problem_ctx.hdim_v),
+                        kernel_ctx.pipeline,
+                        problem_ctx.mode,
                     )
                     is None
                 ):

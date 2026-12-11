@@ -747,6 +747,27 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         });
     }
 
+    // The fp8 128-row tiles to d128 rank a trip's four phases instead of its gemms against
+    // the rest (kGemmPriority below): the PV gemm first, then the QK gemm, the exps, the row
+    // maxima. An fp8 WMMA covers twice the keys of a 16-bit one, so the softmax between the
+    // gemms is the longer part of their trip, and a wave already at its exps is closer to its
+    // next WMMA than one still at its row maxima. Past d128 the gemms are the longer part
+    // again and the tile keeps kGemmPriority's two ranks.
+    static constexpr bool kPhasePriority = kFp8P && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 128;
+    enum class TripPhase : int16_t
+    {
+        RowMax = 0,
+        Exp    = 1,
+        QkGemm = 2,
+        PvGemm = 3
+    };
+    template <TripPhase kPhase>
+    CK_TILE_DEVICE static void SetPhasePriority()
+    {
+        if constexpr(kPhasePriority)
+            __builtin_amdgcn_s_setprio(static_cast<int16_t>(kPhase));
+    }
+
     // Each SIMD runs a wave of every resident block, with the blocks out of phase: one in
     // its gemms while another runs its softmax. The waves in their gemms take priority, so
     // their WMMAs issue back to back and the softmax's VALU work fills the gaps between them.
@@ -758,11 +779,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static constexpr bool kGemmPriority =
         kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking);
 
-    // Marks the start (kGemm) or end of a gemm phase of a trip: see kGemmPriority.
-    template <bool kGemm, bool kEdgeTrip>
+    // Marks the start (kGemm) or end of a gemm phase of a trip: see kGemmPriority; a
+    // kPhasePriority tile starts its gemm at the phase's rank.
+    template <bool kGemm, bool kEdgeTrip, TripPhase kPhase>
     CK_TILE_DEVICE static void SetGemmPriority()
     {
-        if constexpr(kGemmPriority<kEdgeTrip>)
+        if constexpr(kGemm && kPhasePriority)
+            SetPhasePriority<kPhase>();
+        else if constexpr(kGemmPriority<kEdgeTrip>)
             __builtin_amdgcn_s_setprio(kGemm ? 1 : 0);
     }
 
@@ -1860,7 +1884,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
 
             // STAGE 1, QK gemm
-            SetGemmPriority<true, kEdgeTrip>();
+            SetGemmPriority<true, kEdgeTrip, TripPhase::QkGemm>();
             clear_tile(s_acc); // initialize C
 
             // V stays in flight under this gemm until the wait before gemm_1.
@@ -1947,7 +1971,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                       kReadAheadWmma,
                                       kKReadsPerFragment>();
 
-            SetGemmPriority<false, kEdgeTrip>();
+            SetGemmPriority<false, kEdgeTrip, TripPhase::QkGemm>();
             if constexpr(kSingleK)
             {
                 // every wave has read K_i: its buffer takes K_{i+1} (the last trip has none)
@@ -2018,8 +2042,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }();
 
             const auto update_row_max = [&](const auto& s_in) {
-                // m_local = rowmax(S{j}). At 16 bits a row's elements are reduced pairwise: one
-                // chain over them leaves every maximum waiting for the one before it.
+                // m_local = rowmax(S{j}). At 16 bits and on the fp8 tiles that rank their
+                // phases (kPhasePriority) a row's elements are reduced pairwise: one chain
+                // over them leaves every maximum waiting for the one before it.
                 using STile            = remove_cvref_t<decltype(s_in)>;
                 constexpr auto s_spans = STile::get_distributed_spans();
                 auto m_local           = make_static_distributed_tensor<SMPLComputeDataType>(
@@ -2027,7 +2052,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                         ck_tile::detail::make_reduce_tile_distribution_encoding(
                             STile::get_tile_distribution().get_static_tile_distribution_encoding(),
                             sequence<1>{})));
-                if constexpr(kFp8P)
+                if constexpr(kFp8P && !kPhasePriority)
                 {
                     set_tile(m_local, -numeric<SMPLComputeDataType>::infinity());
                     block_tile_reduce(m_local, s_in, sequence<1>{}, f_max);
@@ -2151,8 +2176,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             using G1    = remove_cvref_t<decltype(gemm_1)>;
             using PTile = decltype(Base::template RepackPForGemm1<G1>(CastP(p_compute)));
             [[maybe_unused]] PTile p_tile_early{};
+            SetPhasePriority<TripPhase::RowMax>();
             update_row_max(s_new);
             rebase_rows();
+            SetPhasePriority<TripPhase::Exp>();
             compute_p(s_new);
             const auto make_p_tile = [&]() {
                 return Base::template RepackPForGemm1<G1>(CastP(p_compute));
@@ -2246,7 +2273,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
             if constexpr(!kReadVBeforeSoftmaxOn<kEdgeTrip>)
                 v_tile = load_tile_transpose(v_lds_read_window);
-            SetGemmPriority<true, kEdgeTrip>();
+            SetGemmPriority<true, kEdgeTrip, TripPhase::PvGemm>();
 
             // One kK1 slice of the PV gemm.
             const auto gemm_1_slice = [&](auto i_k1, const auto& v_slice) {
@@ -2312,7 +2339,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                       kWmmaPerPvSlice * k1_loops,
                                       kReadAheadWmma,
                                       kVReadsPerFragment>();
-            SetGemmPriority<false, kEdgeTrip>();
+            SetGemmPriority<false, kEdgeTrip, TripPhase::PvGemm>();
         };
 
         if constexpr(kSplitEdgeTrips)
