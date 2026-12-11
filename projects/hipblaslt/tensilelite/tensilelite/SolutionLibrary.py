@@ -697,14 +697,23 @@ class MasterSolutionLibrary:
         printIndexAssignmentInfo: bool,
         isaInfoMap
     ):
-        solutionObjs = list([Contractions.Solution.FromOriginalState(
-                                 s._state,
-                                 splitGSU,
-                                 printSolutionRejectionReason,
-                                 printIndexAssignmentInfo,
-                                 assembler,
-                                 isaInfoMap)
-                            for s in solutions])
+        solutionObjs = cls.BenchmarkingSolutions(
+            solutions, assembler, splitGSU, printSolutionRejectionReason,
+            printIndexAssignmentInfo, isaInfoMap,
+        )
+        return cls.FromBenchmarkingSolutions(solutionObjs)
+
+    @staticmethod
+    def BenchmarkingSolutions(solutions, assembler, splitGSU, printSolutionRejectionReason,
+                              printIndexAssignmentInfo, isaInfoMap):
+        return [Contractions.Solution.FromOriginalState(
+            s._state, splitGSU, printSolutionRejectionReason, printIndexAssignmentInfo,
+            assembler, isaInfoMap,
+        ) for s in solutions]
+
+    @classmethod
+    def FromBenchmarkingSolutions(cls, solutionObjs):
+        """Assemble one benchmark library from records in original solution order."""
         cls.FixSolutionIndices(solutionObjs)
 
         predRows = list([{
@@ -734,8 +743,12 @@ class MasterSolutionLibrary:
         return rv
 
     def applyNaming(self, splitGSU: bool):
+        self.ApplySolutionNaming(list(self.solutions.values()), splitGSU)
+
+    @staticmethod
+    def ApplySolutionNaming(solutions, splitGSU: bool):
         ptStrCache = {}
-        for s in list(self.solutions.values()):
+        for s in solutions:
             # Hydrated once per solution: naming reads hundreds of state keys,
             # which on a CompactSolution would otherwise each be a fallback.
             kernel = hydrateSolution(s.originalSolution).getKernels()[0]

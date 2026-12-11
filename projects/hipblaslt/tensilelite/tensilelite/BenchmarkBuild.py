@@ -41,6 +41,11 @@ class BuildStage:
     divides the phase's CPU budget across its concurrent items. When priorityKey
     is set, items are ordered highest-key-first across all groups in the phase as
     single-item parcels (ignoring batchLimit).
+
+    A WRITE stage can offer a splitWrite alternative, ranked by solution count.
+    The largest eligible group uses its alternative when a process pool is
+    available. finish combines that group's ordered results into one result on
+    the coordinator as soon as its jobs complete.
     """
 
     phase: Phase
@@ -50,6 +55,8 @@ class BuildStage:
     passThreads: bool = False
     timingCategory: Optional[str] = None
     priorityKey: Optional[Callable] = None
+    splitWrite: Optional[tuple[int, "BuildStage"]] = None
+    finish: Optional[Callable[[list], object]] = None
 
 
 class DeferredExit:
@@ -136,6 +143,7 @@ class _Step:
 def _runPhase(groups, executor, width, threads):
     """Drain one map. No workflow is resumed while work from this phase is in flight."""
     results = {g: [None] * len(g.stage.items) for g in groups}
+    remaining = {g: len(g.stage.items) for g in groups if g.stage.finish is not None}
     groupIndex = {g: idx for idx, g in enumerate(groups)}
     cutoff = len(groups)
 
@@ -146,6 +154,14 @@ def _runPhase(groups, executor, width, threads):
 
     def skipped(group):
         return group.outcome.done() or groupIndex[group] > cutoff
+
+    def storeResults(group, start, values):
+        results[group][start:start + len(values)] = values
+        if group in remaining:
+            remaining[group] -= len(values)
+            if remaining[group] == 0:
+                with benchmarkStepTimings():
+                    results[group] = [group.stage.finish(results[group])]
 
     def parcels():
         if any(g.stage.priorityKey is not None for g in groups):
@@ -187,7 +203,7 @@ def _runPhase(groups, executor, width, threads):
                 continue
             try:
                 values = _runBatch(*args, tagStepTimings=False)
-                results[group][start:start + len(values)] = values
+                storeResults(group, start, values)
             except (Exception, SystemExit) as error:
                 recordFailure(group, error)
     else:
@@ -212,7 +228,7 @@ def _runPhase(groups, executor, width, threads):
                     if not skipped(group):
                         try:
                             values = finished.result()
-                            results[group][start:start + len(values)] = values
+                            storeResults(group, start, values)
                         except (Exception, SystemExit) as error:
                             recordFailure(group, error)
                 for fut, (g, _) in list(pending.items()):
@@ -288,6 +304,14 @@ def _runStages(workflows, budget, *, timeCompilation=False):
                     width = target
                     executor = get_memmapping_executor(n_jobs=width, timeout=300, env=env)
             phaseExecutor = executor if count > 1 else None
+            if phase == Phase.WRITE and width > 1 and _isExecutorLive(executor):
+                group = max((g for g in groups if g.stage.splitWrite is not None),
+                            key=lambda g: g.stage.splitWrite[0], default=None)
+                if group is not None:
+                    count -= len(group.stage.items)
+                    group.stage = group.stage.splitWrite[1]
+                    count += len(group.stage.items)
+                    phaseExecutor = executor
             threads = max(1, budget // max(1, demand))
             print1(f"# Benchmark {phase.name.lower()}: {count} inputs across {len(groups)} groups")
             with ExitStack() as phaseStack:

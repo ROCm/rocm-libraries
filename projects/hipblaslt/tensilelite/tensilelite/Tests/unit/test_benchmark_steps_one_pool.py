@@ -1608,6 +1608,48 @@ def test_link_phase_schedules_largest_code_object_first_across_groups():
     assert out1.result() == ["medium.co", "large.co"]
 
 
+def test_write_splits_only_the_largest_group_and_finalizes_before_the_barrier(monkeypatch):
+    finalized = threading.Event()
+
+    def writePeer(item):
+        assert finalized.wait(10)
+        return item
+
+    def finalize(results):
+        assert results == [3, 1, 2]
+        finalized.set()
+        return tuple(results)
+
+    def workflow(size, write, finish):
+        yield Build.BuildStage(Build.Phase.DERIVE, abs, [1, 2])
+        split = Build.BuildStage(Build.Phase.WRITE, abs, [3, 1, 2], batchLimit=1, finish=finish)
+        return (yield Build.BuildStage(Build.Phase.WRITE, write, [size], splitWrite=(size, split)))
+
+    def unexpected(_):
+        pytest.fail("unexpected WRITE path")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        monkeypatch.setattr(Build, "get_memmapping_executor", lambda **kwargs: executor)
+        small, large = Build.runBuildStages(
+            [workflow(2048, writePeer, unexpected), workflow(4096, unexpected, finalize)], 2,
+        )
+    assert small.result() == [2048]
+    assert large.result() == [(3, 1, 2)]
+
+
+def test_single_write_group_does_not_start_a_pool_for_splitting(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("a single WRITE group started a pool")
+
+    def workflow():
+        split = Build.BuildStage(Build.Phase.WRITE, unexpected, [1, 2], finish=unexpected)
+        return (yield Build.BuildStage(Build.Phase.WRITE, abs, [-1], splitWrite=(4096, split)))
+
+    monkeypatch.setattr(Build, "get_memmapping_executor", unexpected)
+    result, = Build.runBuildStages([workflow()], 2)
+    assert result.result() == [1]
+
+
 def test_real_loky_serializes_derive_link_and_write_workers(tmp_path):
     """Verify real loky worker serialization for DERIVE closures (_candidateSolutionStages and
     _poolSolutionStages), LINK (_linkBenchmarkCodeObject), and WRITE (_writeBuiltSolutions)."""

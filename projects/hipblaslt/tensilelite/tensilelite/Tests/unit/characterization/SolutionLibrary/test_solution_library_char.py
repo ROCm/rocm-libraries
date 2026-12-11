@@ -310,8 +310,8 @@ def test_master_merge_reindexes_and_merges_library():
 
 
 def test_master_apply_naming(monkeypatch):
-    monkeypatch.setattr(M, "getSolutionNameMin", lambda k, split: "SNAME")
-    monkeypatch.setattr(M, "getKernelNameMin", lambda k, split: "KNAME")
+    monkeypatch.setattr(M, "getSolutionNameMin", lambda k, split, *, _ptStrCache: "SNAME")
+    monkeypatch.setattr(M, "getKernelNameMin", lambda k, split, *, _ptStrCache: "KNAME")
 
     class _Orig:
         def getKernels(self):

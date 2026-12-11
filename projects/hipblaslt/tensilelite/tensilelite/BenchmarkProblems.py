@@ -34,7 +34,7 @@ import time
 import rocisa
 
 from contextlib import contextmanager
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple, TypedDict
 
@@ -606,7 +606,8 @@ class BenchmarkFilesBuild(NamedTuple):
 
     kernels: BenchmarkKernelBuild
     # Write the step library and client INIs once the code objects are ready.
-    finish: Callable[[List[Path]], Tuple[List[str], str]]
+    finish: Callable[..., Tuple[List[str], str]]
+    prepareLibrary: Optional[Callable[..., list]] = None
 
 
 def writeBenchmarkFiles(*args, **kwargs):
@@ -726,7 +727,10 @@ def prepareBenchmarkFiles(
         cmdLineArchs=cmdLineArchs,
     )
     finish = functools.partial(_finishBenchmarkFiles, context)
-    return BenchmarkFilesBuild(kernelBuild, finish)
+    prepareLibrary = functools.partial(
+        _prepareBenchmarkLibraryChunk, asmToolchain.assembler, debugConfig, isaInfoMap,
+    )
+    return BenchmarkFilesBuild(kernelBuild, finish, prepareLibrary)
 
 
 def _indexAndWriteSolutions(solutions, filename, step, splitGSU):
@@ -760,7 +764,66 @@ def _writeBuiltSolutions(writeFiles, solutions, filename, step, splitGSU, data, 
     return files
 
 
-def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles):
+_WRITE_SOLUTIONS_PER_BATCH = 64
+# Limit splitting to large groups, where a second round of process transfers pays off.
+_MIN_SOLUTIONS_FOR_PARALLEL_WRITE = 2048
+
+
+def _prepareBenchmarkLibraryChunk(assembler, debugConfig, isaInfoMap, data, solutions):
+    """Construct and name one batch of library records in a worker."""
+    if data is not None:
+        rocisa.rocIsa.getInstance().setData(data)
+    with timing_context("python_write_prepare_benchmark_library"):
+        for solution in solutions:
+            solution["SolutionNameMin"] = getSolutionNameMin(solution, debugConfig.splitGSU)
+            solution["KernelNameMin"] = getKernelNameMin(solution, debugConfig.splitGSU)
+        master = SolutionLibrary.MasterSolutionLibrary
+        records = master.BenchmarkingSolutions(
+            solutions, assembler, debugConfig.splitGSU, debugConfig.printSolutionRejectionReason,
+            debugConfig.printIndexAssignmentInfo, isaInfoMap,
+        )
+        master.ApplySolutionNaming(records, debugConfig.splitGSU)
+        for record in records:
+            del record.originalSolution
+        return records
+
+
+def _finishParallelBenchmarkWrite(writeFiles, solutions, filename, step, splitGSU, objects, chunks):
+    """Finish writing on the coordinator using records collected in solution order."""
+    records = [record for chunk in chunks for record in chunk]
+    writeSolutions = []
+    for solution in solutions:
+        # The YAML writer updates solution state and converts ProblemType fields in place.
+        # Keep those changes on the write side of the former process boundary.
+        result = copy(solution)
+        problemType = copy(solution["ProblemType"])
+        problemType.state = problemType.state.copy()
+        result._state = {**solution._state, "ProblemType": problemType}
+        # Reserve the same YAML field order as initial naming followed by record construction.
+        result._state.setdefault("SolutionNameMin", None)
+        result._state.setdefault("KernelNameMin", None)
+        result._state.setdefault("CUCount", None)
+        writeSolutions.append(result)
+    finish = functools.partial(writeFiles, preparedSolutions=records)
+    return _writeBuiltSolutions(finish, writeSolutions, filename, step, splitGSU, None, objects)
+
+
+def _benchmarkWriteStage(filesBuild, solutions, filename, step, splitGSU, objects):
+    write = functools.partial(_writeBuiltSolutions, filesBuild.finish, solutions, filename, step,
+                              splitGSU, filesBuild.kernels.rocisaData)
+    stage = BuildStage(Phase.WRITE, write, [objects])
+    if filesBuild.prepareLibrary is not None and len(solutions) >= _MIN_SOLUTIONS_FOR_PARALLEL_WRITE:
+        size = _WRITE_SOLUTIONS_PER_BATCH
+        chunks = [solutions[i:i + size] for i in range(0, len(solutions), size)]
+        finish = functools.partial(_finishParallelBenchmarkWrite, filesBuild.finish,
+                                   solutions, filename, step, splitGSU, objects)
+        prepare = functools.partial(filesBuild.prepareLibrary, filesBuild.kernels.rocisaData)
+        split = BuildStage(Phase.WRITE, prepare, chunks, batchLimit=1, finish=finish)
+        stage.splitWrite = (len(solutions), split)
+    return stage
+
+
+def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles, *, preparedSolutions=None):
     """Write the benchmark library and configure its client with the linked code objects.
 
     Return (code object paths, library path) relative to context.sourcePath for use
@@ -768,9 +831,10 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles):
     """
     with timing_context("python_kernel_bench_postprocess"):
         with timing_context("python_benchpost_naming"):
-            for s in context.solutions:
-                s["SolutionNameMin"] = getSolutionNameMin(s, context.debugConfig.splitGSU)
-                s["KernelNameMin"]   = getKernelNameMin(s, context.debugConfig.splitGSU)
+            if preparedSolutions is None:
+                for s in context.solutions:
+                    s["SolutionNameMin"] = getSolutionNameMin(s, context.debugConfig.splitGSU)
+                    s["KernelNameMin"]   = getKernelNameMin(s, context.debugConfig.splitGSU)
 
             # Benchmark builds always target a single base arch; pick its subdir.
             newLibraryDir = ensurePath(libraryDir(context.sourcePath, context.cmdLineArchs[0]))
@@ -779,15 +843,16 @@ def _finishBenchmarkFiles(context: _BenchmarkFilesContext, codeObjectFiles):
             newLibraryFileFull = newLibraryFile + libraryExt
 
         with timing_context("python_benchpost_lib_construction"):
-            newLibrary = SolutionLibrary.MasterSolutionLibrary.BenchmarkingLibrary(
-                             context.solutions,
-                             context.asmToolchain.assembler,
-                             context.debugConfig.splitGSU,
-                             context.debugConfig.printSolutionRejectionReason,
-                             context.debugConfig.printIndexAssignmentInfo,
-                             context.isaInfoMap,
-                         )
-            newLibrary.applyNaming(context.debugConfig.splitGSU)
+            master = SolutionLibrary.MasterSolutionLibrary
+            if preparedSolutions is None:
+                newLibrary = master.BenchmarkingLibrary(
+                    context.solutions, context.asmToolchain.assembler, context.debugConfig.splitGSU,
+                    context.debugConfig.printSolutionRejectionReason,
+                    context.debugConfig.printIndexAssignmentInfo, context.isaInfoMap,
+                )
+                newLibrary.applyNaming(context.debugConfig.splitGSU)
+            else:
+                newLibrary = master.FromBenchmarkingSolutions(preparedSolutions)
 
         with timing_context("python_benchpost_library_write"):
             LibraryIO.write(newLibraryFile, state(newLibrary), globalParameters["LibraryFormat"])
@@ -1129,10 +1194,8 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                 # Data/<step>.yaml is also read and updated by cache hits. Publish it
                 # in order after the helper succeeds, together with the cache manifest.
                 stagedSolutions = os.path.join(cacheDir, "pending-solutions.yaml")
-                write = functools.partial(_writeBuiltSolutions, filesBuild.finish, solutions,
-                                          stagedSolutions, benchmarkStep, debugConfig.splitGSU,
-                                          filesBuild.kernels.rocisaData)
-                files, = yield BuildStage(Phase.WRITE, write, [objects])
+                files, = yield _benchmarkWriteStage(filesBuild, solutions, stagedSolutions,
+                                                    benchmarkStep, debugConfig.splitGSU, objects)
                 complete = filesBuild.kernels.finish
                 numSolutions = len(solutions)
                 print1("# Actual Solutions: {} / {} after KernelWriter".format(numSolutions, prevCount))
