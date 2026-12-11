@@ -144,24 +144,6 @@ ComparisonOptions allCloseComparisonOptions(double absoluteTolerance, double rel
     return options;
 }
 
-int ulpMantissaBits(ScalarType type) {
-    const auto& info = scalarTypeInfo(type);
-    if (detail::isIntegralCategory(info.category)) return 0;
-    return info.mantissaBits;
-}
-
-double ulpDistance(double exact, double approximation, int mantissaBits) {
-    if (exact == approximation) return 0.0;
-    if (!std::isfinite(exact) || !std::isfinite(approximation))
-        return std::numeric_limits<double>::infinity();
-    return detail::relativeSpacingDistance(std::abs(exact - approximation),
-                                           detail::spacingExponent(exact), mantissaBits);
-}
-
-double encodedUlpDistance(double exact, double approximation, ScalarType type) {
-    return detail::encodedUlpDistance(exact, approximation, type);
-}
-
 static ComparisonReport compareBound(const Tensor& observed, const Tensor& expected,
                                      const detail::ComparisonInvocation& options) {
     detail::validateComparisonOptions(options);
