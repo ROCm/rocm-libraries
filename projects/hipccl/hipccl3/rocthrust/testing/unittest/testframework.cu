@@ -32,6 +32,9 @@
 // #include backends' testframework.h, if they exist and are required for the build
 #include <unittest/hip/testframework.h>
 
+// Shared with the gtest-based tests in ../test/
+#include <xnack_config_check.hpp>
+
 void set_test_sizes(const std::string& val)
 {
   size_t threshold = 0;
@@ -508,6 +511,8 @@ int main(int argc, char** argv)
   {
     set_test_sizes(kwargs["sizes"]);
   }
+
+  rocthrust_test::warn_on_xnack_config_mismatch();
 
   bool passed = UnitTestDriver::s_driver().run_tests(args, kwargs);
 

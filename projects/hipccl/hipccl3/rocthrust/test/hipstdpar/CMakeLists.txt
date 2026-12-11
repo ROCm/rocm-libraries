@@ -18,7 +18,10 @@ function(add_hipstdpar_test TEST TEST_TYPE INTERPOSE_ALLOC)
         set(TEST_TARGET "${TEST}_${TEST_TYPE}.hip")
     endif()
 
-    add_executable(${TEST_TARGET} ${TEST_SOURCE})
+    # xnack_config_check_static.cpp warns at startup about XNACK / GPU target /
+    # address sanitizer combinations that don't fit together.
+    add_executable(${TEST_TARGET} ${TEST_SOURCE} xnack_config_check_static.cpp)
+    target_compile_definitions(${TEST_TARGET} PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
     target_compile_options(${TEST_TARGET} PRIVATE ${COMPILE_OPTIONS})
     target_compile_options(${TEST_TARGET}
         PRIVATE
