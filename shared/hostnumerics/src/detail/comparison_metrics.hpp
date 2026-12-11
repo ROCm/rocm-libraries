@@ -13,7 +13,6 @@ namespace roc::hostnumerics::detail {
 inline double valueMagnitude(const ComparisonValue& value) {
     return value.complex ? std::hypot(value.real, value.imaginary) : std::abs(value.real);
 }
-uint64_t orderedFloatingEncoding(uint64_t raw, uint32_t bitCount);
 double mixedRealDifference(double observed, double expected, double integerRemainder);
 int spacingExponent(double value);
 
@@ -48,7 +47,6 @@ struct ExactRealEvidence {
 };
 
 double relativeSpacingDistance(double difference, int exponent, int mantissaBits);
-double encodedUlpDistance(double exact, double approximation, ScalarType type);
 double ulpDistanceForType(double exact, double approximation, ScalarType type,
                           UlpComparisonMode mode);
 
@@ -80,6 +78,6 @@ double integerUlpDistance(Expected expected, Observed observed, double differenc
         }
         return static_cast<double>(value);
     };
-    return detail::encodedUlpDistance(source(expected), source(observed), type);
+    return roc::hostnumerics::encodedUlpDistance(source(expected), source(observed), type);
 }
 }  // namespace roc::hostnumerics::detail
