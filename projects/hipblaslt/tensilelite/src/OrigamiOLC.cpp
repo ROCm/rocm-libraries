@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -363,13 +364,69 @@ namespace TensileLite
             return true;
         }
 
+        std::string logicVariant(std::string const& logicStem, std::string* baseStem)
+        {
+            const std::string d      = "_Dijk";
+            const auto        archAt = logicStem.rfind('_');
+            const auto        dAt    = logicStem.rfind(d + "_");
+            if(baseStem)
+                *baseStem = logicStem;
+            if(archAt == std::string::npos || dAt == std::string::npos
+               || dAt + d.size() >= archAt)
+                return {};
+            const auto variantAt = dAt + d.size() + 1;
+            if(baseStem)
+                *baseStem = logicStem.substr(0, dAt + d.size()) + logicStem.substr(archAt);
+            return logicStem.substr(variantAt, archAt - variantAt);
+        }
+
+        std::string modelPathForLogic(std::string const& logicStem,
+                                      std::string const& libdir,
+                                      std::string*       how)
+        {
+            namespace nn = origami::nn;
+            std::string       baseStem;
+            const std::string variant = logicVariant(logicStem, &baseStem);
+            std::string path = nn::index_weights_path(logicStem, nn::backend_id_t::olc_v1, libdir);
+            std::string rule = "index entry of the logic file";
+            if(path.empty() && !variant.empty())
+            {
+                path = nn::index_weights_path(baseStem, nn::backend_id_t::olc_v1, libdir);
+                rule = "base model of " + variant + " (index entry of " + baseStem + ")";
+            }
+            if(path.empty())
+                return {};
+            const std::string ext = ".orr";
+            if(!variant.empty() && path.size() > ext.size()
+               && path.compare(path.size() - ext.size(), ext.size(), ext) == 0)
+            {
+                std::string suffix = variant;
+                std::transform(suffix.begin(), suffix.end(), suffix.begin(), [](unsigned char c) {
+                    return static_cast<char>(std::tolower(c));
+                });
+                const std::string tuned
+                    = path.substr(0, path.size() - ext.size()) + "_" + suffix + ext;
+                std::error_code ec;
+                if(std::filesystem::is_regular_file(tuned, ec))
+                {
+                    if(how)
+                        *how = "fine-tune for " + variant + " of "
+                               + std::filesystem::path(path).filename().string();
+                    return tuned;
+                }
+            }
+            if(how)
+                *how = rule;
+            return path;
+        }
+
         origami::nn::model_handle_t loadForLogic(std::string const& logicStem,
                                                  std::string const& libdir)
         {
             namespace nn = origami::nn;
             namespace olc = origami::nn::olc;
-            const std::string path
-                = nn::index_weights_path(logicStem, nn::backend_id_t::olc_v1, libdir);
+            std::string       how;
+            const std::string path = modelPathForLogic(logicStem, libdir, &how);
             if(path.empty())
                 return nn::invalid_handle;
 
@@ -399,12 +456,13 @@ namespace TensileLite
             if(handle >= 0)
             {
                 if(acceptedSlot())
-                    acceptedSlot()("Origami OLC " + cls + " model " + path + ": " + detail);
+                    acceptedSlot()("Origami OLC " + cls + " model " + path + ": " + detail
+                                   + "; for " + logicStem + " (" + how + ")");
             }
             else if(refusedSlot())
                 refusedSlot()("Origami OLC " + cls + " model rejected (" + olc::to_string(status)
                               + "): " + path + ": " + detail + "; using stock Origami ranking for "
-                              + cls);
+                              + cls + "; for " + logicStem + " (" + how + ")");
             loaded()[path] = handle;
             return handle;
         }
