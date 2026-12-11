@@ -212,7 +212,8 @@ def _after_loop_tensor_waits(src):
     begin = next(i for i, ln in enumerate(lines) if ln.startswith("label_LoopEndL:"))
     end = next(i for i in range(begin, len(lines))
                if lines[i].startswith("label_PrefetchGlobalLastIterEnd"))
-    return sum(ln.strip().startswith("s_wait_tensorcnt") for ln in lines[begin:end])
+    return [ln.split("//")[0].strip() for ln in lines[begin:end]
+            if ln.strip().startswith("s_wait_tensorcnt")]
 
 
 def test_a2a_gemm_gfx1250_no_load_loop_drains_like_plain_gemm(results, plain_results):
@@ -222,8 +223,8 @@ def test_a2a_gemm_gfx1250_no_load_loop_drains_like_plain_gemm(results, plain_res
             continue
         want = _after_loop_tensor_waits(plain[frozenset(_name_tokens(src))])
         got = _after_loop_tensor_waits(src)
-        assert got >= want, (
-            f"Kernel {base!r}: {got} tensor-count waits after the main loop, plain GEMM has {want}")
+        assert got == want, (
+            f"Kernel {base!r}: tensor-count waits after the main loop {got}, plain GEMM {want}")
 
 
 def test_a2a_gemm_gfx1250_switch_has_no_tdm_drain(results):
