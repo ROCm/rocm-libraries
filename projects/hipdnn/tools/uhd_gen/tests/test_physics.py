@@ -222,6 +222,36 @@ def test_a_corpus_with_three_d_graphs_keeps_the_depth_and_a_two_d_one_reads_none
     assert [row[0] for row in rows] == [56 * 56, 8 * 16 * 16]
 
 
+def test_a_one_d_convolution_beside_two_d_ones_resolves_every_feature(evaluator):
+    """corpus_gen draws 1-D convolutions ([N, C, W]) beside 2-D ones: a spatial dim the
+    graph's rank lacks reads 1, so no derived feature divides by a missing extent and
+    leaves the row unresolved, which refuses the whole recipe."""
+    frame = pd.DataFrame(
+        [
+            _conv("x", "w", "y", [2, 64, 56, 56], [128, 64, 3, 3], [2, 128, 56, 56]),
+            _conv("x", "w", "y", [4, 32, 1000], [64, 32, 5], [4, 64, 996]),
+            _conv("dx", "w", "dy", [4, 32, 1000], [64, 32, 5], [4, 64, 996]),
+            _conv("x", "dw", "dy", [4, 32, 1000], [64, 32, 5], [4, 64, 996]),
+        ]
+    )
+    features = derived_features(frame)
+    _, rows = evaluate_feature_rows(frame, list(features.values()), None, evaluator)
+    forward_1d = dict(zip(features, rows[1]))
+    assert forward_1d["conv.in_spatial"] == 1000
+    assert forward_1d["conv.filter_elems"] == 5
+    assert (
+        forward_1d["conv.gemm_m"],
+        forward_1d["conv.gemm_n"],
+        forward_1d["conv.gemm_k"],
+    ) == (4 * 996, 64, 32 * 5)
+    weights_1d = dict(zip(features, rows[3]))
+    assert (
+        weights_1d["conv.gemm_m"],
+        weights_1d["conv.gemm_n"],
+        weights_1d["conv.gemm_k"],
+    ) == (64, 32 * 5, 4 * 996)
+
+
 def test_generate_accepts_the_proposed_recipe_of_a_two_d_forward_convolution(evaluator):
     """generate refuses a recipe reading a field the engine does not publish; the derived
     convolution features of a 2-D forward corpus no longer read one."""

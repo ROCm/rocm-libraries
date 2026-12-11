@@ -60,8 +60,9 @@ def _guarded(guard: dict, features: dict) -> dict:
 def _convolution() -> dict:
     """Implicit-GEMM view of a convolution, for forward, backward-data and backward-weights.
 
-    Activations are [N, C, (D,) H, W] and the filter [K, C/groups, (T,) R, S]; a missing
-    depth reads 1, so one expression serves 2-D and 3-D.
+    Activations are [N, C, spatial...] and the filter [K, C/groups, spatial...], with one
+    to three spatial dims; a spatial dim a lower rank lacks reads 1, so one expression
+    serves 1-D, 2-D and 3-D.
     """
 
     def x(i, absent=0):
@@ -73,9 +74,9 @@ def _convolution() -> dict:
     def y(i, absent=0):
         return _dim("y", "dy", i, absent)
 
-    spatial_in = _product(x(2), x(3), x(4, 1))
-    spatial_out = _product(y(2), y(3), y(4, 1))
-    filter_elems = _product(w(2), w(3), w(4, 1))
+    spatial_in = _product(x(2), x(3, 1), x(4, 1))
+    spatial_out = _product(y(2), y(3, 1), y(4, 1))
+    filter_elems = _product(w(2), w(3, 1), w(4, 1))
     cin_per_group = w(1)
     groups = _ratio(x(1), cin_per_group)
     cout_per_group = _ratio(w(0), groups)
