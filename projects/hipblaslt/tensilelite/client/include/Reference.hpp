@@ -157,20 +157,6 @@ namespace TensileLite
             return AlmostEqual(a.real(), b.real()) && AlmostEqual(a.imag(), b.imag());
         }
 
-        template <>
-        inline bool AlmostEqual(ComplexHalf a, ComplexHalf b, double threshold)
-        {
-            return AlmostEqual(a.real, b.real, threshold)
-                && AlmostEqual(a.imag, b.imag, threshold);
-        }
-
-        template <>
-        inline bool AlmostEqual(ComplexBFloat16 a, ComplexBFloat16 b, double threshold)
-        {
-            return AlmostEqual(a.real, b.real, threshold)
-                && AlmostEqual(a.imag, b.imag, threshold);
-        }
-
         // EpilogueT is the type used for scaling and output arithmetic. InputMathT
         // controls input rounding before multiplication (for example, XFloat32).
         template <typename Inputs,

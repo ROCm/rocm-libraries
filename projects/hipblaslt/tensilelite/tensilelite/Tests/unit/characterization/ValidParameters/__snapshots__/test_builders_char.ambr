@@ -1942,7 +1942,7 @@
           patch=0,
         ),
       ]),
-      'len': 26,
+      'len': 25,
       'type': 'list',
     }),
     'InitCIterWmma': dict({

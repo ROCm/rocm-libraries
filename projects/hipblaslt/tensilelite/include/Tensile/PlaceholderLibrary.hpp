@@ -79,7 +79,6 @@ namespace TensileLite
         gfx1201,
         gfx1250,
         gfx1250_strict,
-        gfx1251,
         All
     };
 
@@ -155,8 +154,6 @@ namespace TensileLite
         // pattern above stops at the bare name and this one requires the suffix.
         case LazyLoadingInit::gfx1250_strict:
             return "TensileLibrary_*_gfx1250-strict";
-        case LazyLoadingInit::gfx1251:
-            return "TensileLibrary_*_gfx1251";
         case LazyLoadingInit::None:
             return "";
         }

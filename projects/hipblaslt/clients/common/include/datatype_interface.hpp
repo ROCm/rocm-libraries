@@ -123,52 +123,8 @@ inline std::size_t realDataTypeSize(hipDataType dtype)
         {HIP_R_8F_E4M3, 1},
         {HIP_R_8F_E5M2, 1},
         {HIP_C_32F, 8},
-        {HIP_C_64F, 16},
-        {HIP_C_16F, 4},
-        {HIP_C_16BF, 4}
+        {HIP_C_64F, 16}
     };
 
     return dtypeMap.at(dtype);
-}
-
-// Complex fp16/bf16 store two interleaved 16-bit components; host math uses complex-f32.
-namespace hipblaslt_complex
-{
-    inline bool is_lowp(hipDataType type)
-    {
-        return type == HIP_C_16F || type == HIP_C_16BF;
-    }
-
-    inline std::complex<float> load(const void* ptr, hipDataType type)
-    {
-        if(type == HIP_C_16F)
-        {
-            auto c = static_cast<const hipblasLtHalf*>(ptr);
-            return {float(c[0]), float(c[1])};
-        }
-        if(type == HIP_C_16BF)
-        {
-            auto c = static_cast<const hipblasLtBfloat16*>(ptr);
-            return {float(c[0]), float(c[1])};
-        }
-        return *static_cast<const std::complex<float>*>(ptr);
-    }
-
-    inline void store(void* ptr, hipDataType type, std::complex<float> value)
-    {
-        if(type == HIP_C_16F)
-        {
-            auto c = static_cast<hipblasLtHalf*>(ptr);
-            c[0]   = hipblasLtHalf(value.real());
-            c[1]   = hipblasLtHalf(value.imag());
-        }
-        else if(type == HIP_C_16BF)
-        {
-            auto c = static_cast<hipblasLtBfloat16*>(ptr);
-            c[0]   = hipblasLtBfloat16(value.real());
-            c[1]   = hipblasLtBfloat16(value.imag());
-        }
-        else
-            *static_cast<std::complex<float>*>(ptr) = value;
-    }
 }
