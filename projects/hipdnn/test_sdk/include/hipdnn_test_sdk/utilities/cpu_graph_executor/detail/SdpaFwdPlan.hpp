@@ -102,6 +102,8 @@ struct SdpaFwdParams
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> descaleVTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenQTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> seqLenKvTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenQTensor;
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> cuSeqLenKvTensor;
     // Paged KV cache: page tables for K and/or V and the logical key extent (0 = not paged).
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> pageTableKTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> pageTableVTensor;
@@ -208,15 +210,19 @@ public:
         const auto shallowDescaleV
             = bindOptionalHostFloatOperand(_params.descaleVTensor, variantPack, "SDPA descale");
 
-        // Padding lengths (INT32, one per batch). Applicability guarantees both or neither.
+        // Padding lengths (INT32, per-batch or cumulative). Applicability guarantees both sides
+        // when either is set.
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<int32_t>> shallowSeqLenQ;
         std::unique_ptr<hipdnn_data_sdk::utilities::TensorBase<int32_t>> shallowSeqLenKv;
-        if(_params.seqLenQTensor.has_value() && _params.seqLenKvTensor.has_value())
+        const auto& qLenAttr
+            = _params.cuSeqLenQTensor.has_value() ? _params.cuSeqLenQTensor : _params.seqLenQTensor;
+        const auto& kvLenAttr = _params.cuSeqLenKvTensor.has_value() ? _params.cuSeqLenKvTensor
+                                                                     : _params.seqLenKvTensor;
+        if(qLenAttr.has_value() && kvLenAttr.has_value())
         {
-            shallowSeqLenQ = createShallowTensor<int32_t>(
-                *_params.seqLenQTensor, variantPack.at(_params.seqLenQTensor->uid));
-            shallowSeqLenKv = createShallowTensor<int32_t>(
-                *_params.seqLenKvTensor, variantPack.at(_params.seqLenKvTensor->uid));
+            shallowSeqLenQ = createShallowTensor<int32_t>(*qLenAttr, variantPack.at(qLenAttr->uid));
+            shallowSeqLenKv
+                = createShallowTensor<int32_t>(*kvLenAttr, variantPack.at(kvLenAttr->uid));
         }
 
         // Paged KV cache: gather each paged container into a dense [B, H, maxSeqKv, D] tensor
@@ -298,7 +304,10 @@ public:
                   .setScale(effectiveScale)
                   .setMask(attnMask.has_value() ? &attnMask->tensor() : nullptr)
                   .setBand(_params.leftBound, _params.rightBound, _params.topLeftAlignment)
-                  .setSeqLens(rawPointer(shallowSeqLenQ), rawPointer(shallowSeqLenKv))
+                  .setSeqLens(rawPointer(shallowSeqLenQ),
+                              rawPointer(shallowSeqLenKv),
+                              _params.cuSeqLenQTensor.has_value(),
+                              _params.cuSeqLenKvTensor.has_value())
                   .setSink(sink.has_value() ? &sink->tensor() : nullptr)
                   .setDropout(rawPointer(shallowDropoutMask), dropoutScale)
                   .setAlibi(_params.alibi)
@@ -437,6 +446,16 @@ public:
                                  ? tensorMap.at(nodeAttributes->sink_token_tensor_uid().value())
                                  : nullptr);
         params.alibi = nodeAttributes->alibi_mask();
+        if(nodeAttributes->cu_seq_len_q_tensor_uid().has_value())
+        {
+            params.cuSeqLenQTensor = unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->cu_seq_len_q_tensor_uid().value()));
+        }
+        if(nodeAttributes->cu_seq_len_kv_tensor_uid().has_value())
+        {
+            params.cuSeqLenKvTensor = unpackTensorAttributes(
+                *tensorMap.at(nodeAttributes->cu_seq_len_kv_tensor_uid().value()));
+        }
         for(auto [uid, bound] :
             {std::pair{nodeAttributes->scale_s_tensor_uid(), &params.scaleSTensor},
              std::pair{nodeAttributes->descale_s_tensor_uid(), &params.descaleSTensor},

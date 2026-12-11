@@ -355,6 +355,20 @@ test_categories:
       - "ckc"
       - "hip-kernel-provider"
 
+  scalar-reduce-compiler-comprehensive:
+    description: "rocKE gfx950 3D scalar-reduce compiler and HSACO resource gate, comprehensive and full"
+    test_patterns:
+      - "rocke_library_scalar_reduce_compiler_gate"
+    labels:
+      - "comprehensive"
+      - "full"
+      - "host"
+      - "compiler"
+      - "attention"
+      - "python"
+      - "ckc"
+      - "hip-kernel-provider"
+
   comprehensive:
     description: "rocKE checks run by scheduled CI only"
     test_patterns:
