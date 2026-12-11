@@ -114,6 +114,9 @@ inline rocblaslt_status
                       int64_t                                    rowsA,
                       int64_t                                    lda)
 {
+    // int4 x int4 (W4A4) has its own checks in validateW4A4Args.
+    if(typeA == HIP_R_4I && typeB == HIP_R_4I)
+        return rocblaslt_status_continue;
     // int4 A and a group A-scale only make sense together.
     const bool int4A       = (typeA == HIP_R_4I);
     const bool blockScaleA = isW4A16ScaleFormat(scaleAType);
@@ -523,6 +526,64 @@ inline bool alphaForbidsNullAB(hipDataType            scalar_type,
     return !hostScalarIsZero(scalar_type, alpha);
 }
 
+/// int4 x int4 (W4A4): both operands signed int4, K-contiguous (A op T, B op N). Kernels
+/// read them as int8 bytes holding two K elements, so K, lda, ldb and the A/B batch
+/// strides and offsets must be even. Scales come from the A/B scale vectors (fp32).
+inline rocblaslt_status validateW4A4Args(hipDataType            type_a,
+                                         hipDataType            type_b,
+                                         hipDataType            type_c,
+                                         hipDataType            type_d,
+                                         rocblaslt_compute_type compute_type,
+                                         hipblasOperation_t     opA,
+                                         hipblasOperation_t     opB,
+                                         int64_t                k,
+                                         int64_t                lda,
+                                         int64_t                ldb,
+                                         int64_t                batch_stride_a,
+                                         int64_t                batch_stride_b,
+                                         int64_t                batch_offset_a,
+                                         int64_t                batch_offset_b,
+                                         hipDataType            scale_type)
+{
+    const bool int4A = type_a == HIP_R_4I, int4B = type_b == HIP_R_4I;
+    if(!int4A || !int4B)
+        return rocblaslt_status_continue;
+    if(type_d != HIP_R_16F || type_c != HIP_R_16F)
+    {
+        log_error(__func__, "int4 x int4 supports only HIP_R_16F C and D");
+        return rocblaslt_status_not_implemented;
+    }
+    if(compute_type != rocblaslt_compute_f32 && compute_type != rocblaslt_compute_i32)
+    {
+        log_error(__func__, "int4 x int4 needs HIPBLAS_COMPUTE_32I or HIPBLAS_COMPUTE_32F");
+        return rocblaslt_status_not_implemented;
+    }
+    // The kernels accumulate in int32 but scale in fp32, so alpha and beta are read as float.
+    if(alphaBetaScalarType(scale_type, compute_type, type_a) != HIP_R_32F)
+    {
+        log_error(__func__, "int4 x int4 needs a HIP_R_32F scale type (alpha, beta)");
+        return rocblaslt_status_not_implemented;
+    }
+    if(opA != HIPBLAS_OP_T || opB != HIPBLAS_OP_N)
+    {
+        log_error(__func__, "int4 x int4 needs K-contiguous operands (opA = T, opB = N)");
+        return rocblaslt_status_not_implemented;
+    }
+    if(k % 2 || lda % 2 || ldb % 2 || batch_stride_a % 2 || batch_stride_b % 2
+       || batch_offset_a % 2 || batch_offset_b % 2)
+    {
+        log_error(__func__,
+                  "int4 x int4 needs even k, lda, ldb and A/B batch strides/offsets; k",
+                  k,
+                  "lda",
+                  lda,
+                  "ldb",
+                  ldb);
+        return rocblaslt_status_invalid_value;
+    }
+    return rocblaslt_status_continue;
+}
+
 /*******************************************************************************
  * Validate Matmul Arguments
  ******************************************************************************/
@@ -577,7 +638,8 @@ inline rocblaslt_status validateMatmulArgs(int64_t                       m,
        && compute_type == rocblaslt_compute_f32_fast_xf32)
         status = rocblaslt_status_not_implemented;
     if(!((type_a == HIP_R_8I && type_b == HIP_R_8I && type_c == HIP_R_32I && type_d == HIP_R_32I)
-         || (type_a == HIP_R_8I && type_b == HIP_R_8I && type_c == HIP_R_8I && type_d == HIP_R_8I))
+         || (type_a == HIP_R_8I && type_b == HIP_R_8I && type_c == HIP_R_8I && type_d == HIP_R_8I)
+         || (type_a == HIP_R_4I && type_b == HIP_R_4I))
        && compute_type == rocblaslt_compute_i32)
         status = rocblaslt_status_not_implemented;
     /* Fixed-point emulated compute types require A/B/C/D all of the emulated
@@ -619,6 +681,24 @@ inline rocblaslt_status validateMatmulArgs(int64_t                       m,
 
     if(opA == HIPBLASLT_OPERATION_INVALID || opB == HIPBLASLT_OPERATION_INVALID)
         status = rocblaslt_status_not_implemented;
+
+    if(auto w4a4 = validateW4A4Args(type_a,
+                                    type_b,
+                                    type_c,
+                                    type_d,
+                                    compute_type,
+                                    opA,
+                                    opB,
+                                    k,
+                                    lda,
+                                    ldb,
+                                    batch_stride_a,
+                                    batch_stride_b,
+                                    batch_offset_a,
+                                    batch_offset_b,
+                                    scale_type);
+       w4a4 != rocblaslt_status_continue)
+        return w4a4;
 
     if(status != rocblaslt_status_continue)
     {

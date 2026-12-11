@@ -1361,12 +1361,28 @@ try
                 + std::to_string(static_cast<int>(arg.scaleB)));
 
         const bool int4A = (arg.a_type == HIP_R_4I);
-        if(int4A != isW4A16Scaling(arg.scaleA))
+        // int4 x int4 (W4A4): outer-vector (or no) A/B scales, no group scales.
+        const bool w4a4 = int4A && arg.b_type == HIP_R_4I;
+        if(w4a4)
+        {
+            if(arg.scaleA != hipblaslt_scaling_format::Vector
+               || arg.scaleB != hipblaslt_scaling_format::Vector)
+                throw std::invalid_argument(
+                    "int4 x int4 needs --scaleA 2 --scaleB 2 (fp32 outer-vector scales)");
+            if(verify || ulp || hipblaslt_bench_options::post_bench_verify_iters() > 0)
+                throw std::invalid_argument(
+                    "int4 x int4 has no CPU reference in hipblaslt-bench; run without -v/--ulp");
+            if(arg.compute_type != HIPBLAS_COMPUTE_32F)
+                throw std::invalid_argument(
+                    "int4 x int4 in hipblaslt-bench needs --compute_type f32_r (fp32 alpha and "
+                    "scale vectors)");
+        }
+        else if(int4A != isW4A16Scaling(arg.scaleA))
             throw std::invalid_argument(
                 "w4a16 needs --a_type i4_r together with --scaleA 1006..1017; got --a_type "s
                 + hip_datatype_to_string(arg.a_type) + " --scaleA "
                 + std::to_string(static_cast<int>(arg.scaleA)));
-        if(int4A)
+        if(int4A && !w4a4)
         {
             if(arg.b_type != HIP_R_16BF && arg.b_type != HIP_R_16F)
                 throw std::invalid_argument("w4a16 requires --b_type bf16_r or f16_r, got "s

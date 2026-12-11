@@ -50,6 +50,8 @@ namespace rocisa
             return DataType::Int8;
         case InstType::INST_U8:
             return DataType::Int8;
+        case InstType::INST_U4:
+            return DataType::Int4;
         case InstType::INST_I32:
             return DataType::Int32;
         case InstType::INST_XF32:

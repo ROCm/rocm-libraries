@@ -96,6 +96,7 @@
     'OperationType': 'GEMM',
     'OutputAmaxD': False,
     'OutputPeerD': False,
+    'PackedInt4AB': False,
     'ScaleBlockSizesA': list([
     ]),
     'ScaleZeroPointA': False,
@@ -229,6 +230,7 @@
     'OperationType': 'GEMM',
     'OutputAmaxD': False,
     'OutputPeerD': False,
+    'PackedInt4AB': False,
     'ScaleBlockSizesA': list([
     ]),
     'ScaleZeroPointA': False,
@@ -376,6 +378,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -511,6 +514,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -646,6 +650,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -781,6 +786,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -916,6 +922,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1052,6 +1059,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1187,6 +1195,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1322,6 +1331,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1457,6 +1467,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1592,6 +1603,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1731,6 +1743,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -1866,6 +1879,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2002,6 +2016,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2138,6 +2153,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2274,6 +2290,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2410,6 +2427,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2547,6 +2565,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2682,6 +2701,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2817,6 +2837,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -2952,6 +2973,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3087,6 +3109,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3222,6 +3245,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3357,6 +3381,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3493,6 +3518,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3628,6 +3654,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3763,6 +3790,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -3898,6 +3926,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4033,6 +4062,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4168,6 +4198,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4305,6 +4336,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4440,6 +4472,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4575,6 +4608,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4722,6 +4756,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4859,6 +4894,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': True,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -4994,6 +5030,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5129,6 +5166,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5264,6 +5302,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5399,6 +5438,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5534,6 +5574,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5671,6 +5712,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5809,6 +5851,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -5947,6 +5990,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -6085,6 +6129,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -6221,6 +6266,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -6356,6 +6402,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -6491,6 +6538,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -6626,6 +6674,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,
@@ -6761,6 +6810,7 @@
       'OperationType': 'GEMM',
       'OutputAmaxD': False,
       'OutputPeerD': False,
+      'PackedInt4AB': False,
       'ScaleBlockSizesA': list([
       ]),
       'ScaleZeroPointA': False,

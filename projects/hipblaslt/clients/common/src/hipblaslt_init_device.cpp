@@ -1435,6 +1435,20 @@ void hipblaslt_init_device(ABC_dims                 abc,
         hipblaslt_init_device<hipblasLtInt8>(
             abc, init, is_nan, static_cast<hipblasLtInt8*>(A), M, N, lda, stride, batch_count, norm_dist_one_special_type, batch_index);
         break;
+    case HIP_R_4I:
+        // Packed int4 pairs along the leading dimension: fill the bytes as int8 (two nibbles each).
+        hipblaslt_init_device<hipblasLtInt8>(abc,
+                                             init,
+                                             is_nan,
+                                             static_cast<hipblasLtInt8*>(A),
+                                             (M + 1) / 2,
+                                             N,
+                                             (lda + 1) / 2,
+                                             (stride + 1) / 2,
+                                             batch_count,
+                                             norm_dist_one_special_type,
+                                             batch_index);
+        break;
     case HIP_R_8F_UE8M0:
         hipblaslt_init_device<hipblaslt_e8>(
             abc, init, is_nan, static_cast<hipblaslt_e8*>(A), M, N, lda, stride, batch_count, norm_dist_one_special_type, batch_index);

@@ -254,7 +254,9 @@ namespace rocisa
         INST_E5M3       = 65,
         INST_TDM        = 66,
         INST_SWAIT      = 67,
-        INST_NOTYPE     = 68
+        INST_NOTYPE     = 68,
+        // Signed/unsigned 4-bit integer WMMA operand (gfx11 v_wmma_i32_16x16x16_iu4).
+        INST_U4         = 69
     };
 
     enum class SelectBit : int

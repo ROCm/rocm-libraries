@@ -200,6 +200,8 @@ namespace rocisa
                 return "i8";
             case InstType::INST_U8:
                 return "iu8";
+            case InstType::INST_U4:
+                return "iu4";
             case InstType::INST_I32:
                 return "i32";
             case InstType::INST_XF32:
@@ -1072,6 +1074,8 @@ namespace rocisa
                 return "i8";
             case InstType::INST_U8:
                 return "iu8";
+            case InstType::INST_U4:
+                return "iu4";
             case InstType::INST_I32:
                 return "i32";
             case InstType::INST_F8:

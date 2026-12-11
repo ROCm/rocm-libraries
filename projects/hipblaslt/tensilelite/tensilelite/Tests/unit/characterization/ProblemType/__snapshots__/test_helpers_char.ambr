@@ -43,6 +43,7 @@
     'OperationType',
     'OutputAmaxD',
     'OutputPeerD',
+    'PackedInt4AB',
     'ScaleBlockSizesA',
     'ScaleZeroPointA',
     'SetConstStrideA',
@@ -197,6 +198,9 @@
       'bool',
     ]),
     'OutputPeerD': list([
+      'bool',
+    ]),
+    'PackedInt4AB': list([
       'bool',
     ]),
     'ScaleBlockSizesA': list([

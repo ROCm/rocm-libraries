@@ -673,6 +673,7 @@ namespace TensileLite
             bool                                 scaleZeroPointA = false;
             ContractionProblemGemm::Int4Encoding int4EncodingA
                 = ContractionProblemGemm::Int4Encoding::Signed;
+            bool packedInt4AB = false;
         };
 
         // Contractions._operandIsPerInputMxType. FP8, BF8 (including fnuz),
@@ -949,6 +950,12 @@ namespace TensileLite
             record.computeInputTypeB = d.has("MacDataTypeB") ? d.dataType("MacDataTypeB") : srcType;
             record.aType = d.has("DataTypeA") ? d.dataType("DataTypeA") : record.computeInputTypeA;
             record.bType = d.has("DataTypeB") ? d.dataType("DataTypeB") : record.computeInputTypeB;
+            rv.packedInt4AB = d.truthy("PackedInt4AB", false);
+            if(rv.packedInt4AB)
+            {
+                record.computeInputTypeA = rocisa::DataType::Int4;
+                record.computeInputTypeB = rocisa::DataType::Int4;
+            }
 
             auto either = [&](rocisa::DataType type) {
                 return record.aType == type || record.bType == type;
@@ -1143,6 +1150,11 @@ namespace TensileLite
                 }
                 rv.push_back(withValue<ScaleZeroPointA>(pt.scaleZeroPointA));
                 rv.push_back(withValue<Int4EncodingA>(pt.int4EncodingA));
+            }
+            else if(pt.packedInt4AB)
+            {
+                rv.push_back(withValue<ScaleBlockSizeA>(0));
+                rv.push_back(withValue<Int4EncodingA>(ContractionProblemGemm::Int4Encoding::Signed));
             }
             rv.push_back(withValue<UseScaleCDCheck>(r.useScaleCD));
             rv.push_back(withValue<UseScaleAlphaVecCheck>(r.useScaleAlphaVec));
