@@ -11,6 +11,7 @@ import yaml
 
 from tensilelite import LibraryIO, TuneCustomKernels
 from tensilelite.Common.GlobalParameters import defaultAnalysisParameters, libraryLogicTypeOverrides
+from tensilelite.SolutionStructs.Problem import ProblemType
 
 
 pytestmark = pytest.mark.unit
@@ -114,6 +115,29 @@ def test_tuning_config_refuses_anything_but_a_config(config):
         TuneCustomKernels.tuningConfig([("a.yaml", _config(_group("kernel_a"))), ("b.yaml", config)], _LOGIC)
 
 
+def test_tuning_config_refuses_problem_types_that_share_a_logic_file():
+    other = _config(_group("kernel_b"))
+    other["BenchmarkProblems"][0][0]["SetConstStrideA"] = [[0, 1]]
+    fileName = str(ProblemType(copy.deepcopy(_PROBLEM_TYPE), False))
+
+    with pytest.raises(ValueError) as excinfo:
+        TuneCustomKernels.tuningConfig([("a.yaml", _config(_group("kernel_a"))), ("b.yaml", other)], _LOGIC)
+
+    assert str(excinfo.value) == (
+        "b.yaml and a.yaml have different ProblemTypes (SetConstStrideA) that LibraryLogic "
+        f"would write to the same file, {fileName}; tune them separately"
+    )
+
+
+def test_tuning_config_keeps_problem_types_with_their_own_logic_files():
+    other = _config(_group("kernel_b"))
+    other["BenchmarkProblems"][0][0]["DataType"] = "s"
+
+    tuning = TuneCustomKernels.tuningConfig([("a.yaml", _config(_group("kernel_a"))), ("b.yaml", other)], _LOGIC)
+
+    assert len(tuning["BenchmarkProblems"]) == 2
+
+
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
@@ -172,9 +196,24 @@ _EXACT_SIZES = [{"Exact": size} for size, _ in _EXACT_LOGIC]
 
 def test_problem_sizes_from_dict_format_logic(tmp_path):
     logic = tmp_path / "logic.yaml"
-    logic.write_text(yaml.safe_dump({"ScheduleName": "gfx950", "ExactLogic": _EXACT_LOGIC}))
+    logic.write_text(yaml.safe_dump(
+        {"ScheduleName": "gfx950", "ProblemType": {"FusedA2A": "Disabled"}, "ExactLogic": _EXACT_LOGIC}
+    ))
 
     assert TuneCustomKernels.problemSizesFromLogic(logic) == _EXACT_SIZES
+
+
+@pytest.mark.parametrize(
+    "fused",
+    [{"FusedA2A": "GemmA2A"}, {"FusedA2A": "A2AGemm"}, {"FusedGemmA2A": True}],
+    ids=["gemm-a2a", "a2a-gemm", "legacy-flag"],
+)
+def test_problem_sizes_from_logic_refuses_fused_logic(tmp_path, fused):
+    logic = tmp_path / "logic.yaml"
+    logic.write_text(yaml.safe_dump({"ProblemType": fused, "ExactLogic": _EXACT_LOGIC}))
+
+    with pytest.raises(ValueError, match=r"holds fused GEMM \+ all-to-all logic, whose sizes need a world size"):
+        TuneCustomKernels.problemSizesFromLogic(logic)
 
 
 def test_problem_sizes_from_list_format_logic(tmp_path):
@@ -236,14 +275,16 @@ def test_main_writes_the_tuning_config_and_passes_the_rest_to_tensile(tmp_path, 
     sizes.write_text("- Exact: [51200, 2, 1, 5120]\n")
     output = tmp_path / "tune"
 
+    tensileArgs = ["--gpu-targets", "gfx950", "--global-parameters", "SyncsPerBenchmark=10"]
+
     status = TuneCustomKernels.main([
         *configs, str(output), "--architecture", "gfx950", "--device-names", "Device 75a0",
-        "--problem-sizes", str(sizes), "--", "--global-parameters", "SyncsPerBenchmark=10",
+        "--problem-sizes", str(sizes), "--", *tensileArgs,
     ])
 
     configPath = str(output / TuneCustomKernels.TUNING_CONFIG_NAME)
     assert status == 0
-    assert calls == [[configPath, str(output), "--global-parameters", "SyncsPerBenchmark=10"]]
+    assert calls == [[configPath, str(output), *tensileArgs]]
     written = LibraryIO.readYAML(configPath)
     assert written["GlobalParameters"]["SyncsPerBenchmark"] == 1
     assert written["LibraryLogic"] == {
@@ -259,6 +300,7 @@ def test_main_writes_the_tuning_config_and_passes_the_rest_to_tensile(tmp_path, 
 
 def test_main_config_only_does_not_run_tensile(tmp_path, monkeypatch):
     monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: pytest.fail("ran Tensile"))
+    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: pytest.fail("looked for a GPU"))
     output = tmp_path / "tune"
 
     status = TuneCustomKernels.main([
@@ -283,6 +325,122 @@ def test_main_reports_a_config_problem_as_a_usage_error(tmp_path, monkeypatch, c
     assert excinfo.value.code == 2
     assert "set different GlobalParameters (Device); tune them separately" in capsys.readouterr().err
     assert not (tmp_path / "tune").exists()
+
+
+def _fake_tensile(calls):
+    """Stands in for Tensile: leaves one results CSV per group, as BenchmarkProblems does."""
+    def runTensile(argv):
+        calls.append(argv)
+        data = Path(argv[1]) / "2_BenchmarkData"
+        data.mkdir(parents=True, exist_ok=True)
+        for index, _ in enumerate(LibraryIO.readYAML(argv[0])["BenchmarkProblems"]):
+            (data / f"group_{index:02}.csv").write_text("")
+        return 0
+    return runTensile
+
+
+_ON_GFX950 = ["--architecture", "gfx950", "--", "--gpu-targets", "gfx950"]
+
+
+def test_main_refuses_to_rerun_into_earlier_results(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(TuneCustomKernels.run, "main", _fake_tensile(calls))
+    first, second = _write_configs(tmp_path, _config(_group("kernel_a")), _config(_group("kernel_b")))
+    output = str(tmp_path / "tune")
+    assert TuneCustomKernels.main([first, second, output, *_ON_GFX950]) == 0
+
+    # Rerun without kernel_b's YAML: LibraryLogic would still read kernel_b's results.
+    with pytest.raises(SystemExit) as excinfo:
+        TuneCustomKernels.main([first, output, *_ON_GFX950])
+
+    assert excinfo.value.code == 2
+    assert f"{output} holds 2_BenchmarkData from an earlier run" in capsys.readouterr().err
+    assert len(calls) == 1
+
+
+def test_main_runs_into_a_directory_without_earlier_results(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(TuneCustomKernels.run, "main", _fake_tensile(calls))
+    configs = _write_configs(tmp_path, _config(_group("kernel_a")))
+    output = tmp_path / "tune"
+    assert TuneCustomKernels.main([*configs, str(output), "--architecture", "gfx950", "--config-only"]) == 0
+    (output / "3_LibraryLogic").mkdir()
+
+    assert TuneCustomKernels.main([*configs, str(output), *_ON_GFX950]) == 0
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("tensileArgs", "target"),
+    [
+        pytest.param(["--gpu-targets", "gfx950"], "gfx950", id="gpu-targets"),
+        pytest.param([], "gfx950:sramecc+:xnack-", id="detected"),
+    ],
+)
+def test_main_refuses_an_architecture_tensile_does_not_benchmark_on(
+        tmp_path, monkeypatch, capsys, tensileArgs, target):
+    monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: pytest.fail("ran Tensile"))
+    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(TuneCustomKernels, "detectGlobalCurrentArch", lambda device, enumerator: target)
+    configs = _write_configs(tmp_path, _config(_group("kernel_a")))
+
+    with pytest.raises(SystemExit) as excinfo:
+        TuneCustomKernels.main([*configs, str(tmp_path / "tune"), "--architecture", "gfx942", "--", *tensileArgs])
+
+    assert excinfo.value.code == 2
+    assert f"--architecture gfx942 does not match {target}" in capsys.readouterr().err
+    assert not (tmp_path / "tune").exists()
+
+
+def test_main_benchmarks_on_a_detected_architecture_with_target_features(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(TuneCustomKernels, "detectGlobalCurrentArch", lambda device, enumerator: "gfx950:sramecc+:xnack-")
+    configs = _write_configs(tmp_path, _config(_group("kernel_a")))
+
+    assert TuneCustomKernels.main([*configs, str(tmp_path / "tune"), "--architecture", "gfx950"]) == 0
+    assert len(calls) == 1
+
+
+def test_main_reports_a_machine_it_cannot_benchmark_on(tmp_path, monkeypatch, capsys):
+    def noEnumerator(tool):
+        raise FileNotFoundError(f"{tool} is not on PATH")
+
+    monkeypatch.setattr(TuneCustomKernels.run, "main", lambda argv: pytest.fail("ran Tensile"))
+    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", noEnumerator)
+    configs = _write_configs(tmp_path, _config(_group("kernel_a")))
+
+    with pytest.raises(SystemExit) as excinfo:
+        TuneCustomKernels.main([*configs, str(tmp_path / "tune"), "--architecture", "gfx950"])
+
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "cannot tell which architecture Tensile would benchmark on" in err
+    assert "pass --config-only" in err
+
+
+_DEFAULT_ENUMERATOR = TuneCustomKernels.ToolchainDefaults.DEVICE_ENUMERATOR
+
+
+@pytest.mark.parametrize(
+    ("globalParameters", "tensileArgs", "expected"),
+    [
+        pytest.param({"Device": 3}, ["--gpu-targets", "gfx942; gfx950"], ["gfx942", "gfx950"], id="gpu-targets"),
+        pytest.param({"Device": 3, "ISA": [[9, 4, 2]]}, [], ["gfx942"], id="config-isa"),
+        pytest.param({"Device": 3}, ["--device", "1"], [f"device 3 via {_DEFAULT_ENUMERATOR}"], id="config-device"),
+        pytest.param({}, ["-d", "2", "--rocm-agent-enumerator", "enum"], ["device 2 via enum"], id="tensile-device"),
+        pytest.param({}, [], [f"device 0 via {_DEFAULT_ENUMERATOR}"], id="defaults"),
+    ],
+)
+def test_benchmark_architectures_follow_tensile(monkeypatch, globalParameters, tensileArgs, expected):
+    monkeypatch.setattr(TuneCustomKernels, "validateToolchain", lambda tool: tool)
+    monkeypatch.setattr(
+        TuneCustomKernels, "detectGlobalCurrentArch", lambda device, enumerator: f"device {device} via {enumerator}"
+    )
+
+    config = {"GlobalParameters": globalParameters}
+    assert TuneCustomKernels.benchmarkArchitectures(config, tensileArgs) == expected
 
 
 def test_skinny_mxfp8_forks_make_one_tuning_config(tmp_path):

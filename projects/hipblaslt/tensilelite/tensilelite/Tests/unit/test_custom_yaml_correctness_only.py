@@ -37,6 +37,13 @@ def _config_violations(config):
     if elements == 0:
         violations.append("GlobalParameters.NumElementsToValidate is 0, which turns validation off")
 
+    # BenchmarkProblems returns a failed validation to the test only when ExitOnFails is set.
+    exit_on_fails = global_parameters.get("ExitOnFails", defaultGlobalParameters["ExitOnFails"])
+    if not exit_on_fails:
+        violations.append(
+            f"GlobalParameters.ExitOnFails is {exit_on_fails!r}, so a failed validation passes"
+        )
+
     for section in ("LibraryLogic", "LibraryClient"):
         if section in config:
             violations.append(f"has a top-level {section} section")
@@ -65,8 +72,9 @@ def test_custom_yaml_files_are_correctness_only():
     if offenders:
         pytest.fail(
             "Tests/custom YAMLs build and validate custom kernels. Set "
-            "GlobalParameters.SyncsPerBenchmark: 0, keep validation on, and remove LibraryLogic "
-            "and LibraryClient. To time the kernels and write library logic, run "
+            "GlobalParameters.SyncsPerBenchmark: 0, keep validation on (neither "
+            "NumElementsToValidate nor ExitOnFails 0), and remove LibraryLogic and "
+            "LibraryClient. To time the kernels and write library logic, run "
             "python -m tensilelite.TuneCustomKernels (see tensilelite/CustomKernels/README.md).\n"
             + "\n".join(f"  {offender}" for offender in offenders),
             pytrace=False,
@@ -102,6 +110,21 @@ _CORRECTNESS_ONLY = {"SyncsPerBenchmark": 0, "NumElementsToValidate": -1}
             {"GlobalParameters": {**_CORRECTNESS_ONLY, "NumElementsToValidate": 0}},
             ["GlobalParameters.NumElementsToValidate is 0, which turns validation off"],
             id="validation-off",
+        ),
+        pytest.param(
+            {"GlobalParameters": {**_CORRECTNESS_ONLY, "ExitOnFails": 0}},
+            ["GlobalParameters.ExitOnFails is 0, so a failed validation passes"],
+            id="failures-ignored",
+        ),
+        pytest.param(
+            {"GlobalParameters": {**_CORRECTNESS_ONLY, "ExitOnFails": False}},
+            ["GlobalParameters.ExitOnFails is False, so a failed validation passes"],
+            id="failures-ignored-bool",
+        ),
+        pytest.param(
+            {"GlobalParameters": {**_CORRECTNESS_ONLY, "ExitOnFails": 2}},
+            [],
+            id="exit-during-run",
         ),
         pytest.param(
             {"GlobalParameters": _CORRECTNESS_ONLY, "LibraryLogic": {"ArchitectureName": "gfx950"}},

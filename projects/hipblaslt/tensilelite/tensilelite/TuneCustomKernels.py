@@ -8,7 +8,9 @@ result. They time nothing and write no library logic. This runner reuses them fo
 one tuning config from the given YAMLs that times every solution, exports the winners to the
 results CSVs and runs LibraryLogic, and then runs Tensile on it. The logic lands in
 OUTPUT_PATH/3_LibraryLogic, one file per ProblemType, so the kernels of YAMLs that share a
-ProblemType compete for each size in the same file.
+ProblemType compete for each size in the same file. Before it runs Tensile, the runner refuses an
+OUTPUT_PATH that holds results of an earlier run and an ARCH other than the one Tensile would
+benchmark on.
 
 Usage:
     python -m tensilelite.TuneCustomKernels CONFIG [CONFIG ...] OUTPUT_PATH --architecture ARCH
@@ -27,7 +29,11 @@ import sys
 
 from . import LibraryIO
 from . import run
-from .Common.Architectures import architectureMap
+from .Common.Architectures import architectureMap, baseArchName, detectGlobalCurrentArch, isaToGfx
+from .Common.Constants import BENCHMARK_DATA_DIR, LIBRARY_LOGIC_DIR
+from .Common.Types import IsaVersion
+from .SolutionStructs.Problem import ProblemType, isFusedA2A
+from .Toolchain.Validators import ToolchainDefaults, validateToolchain
 
 # The settings the test YAMLs leave out. The timing ones are those of the hipBLASLt tuning template,
 # Utilities/tensile_generator/tuning_template.yaml; a single cold launch per size measures skinny
@@ -91,11 +97,18 @@ def readProblemSizes(path):
 def problemSizesFromLogic(path):
     """The sizes of a library logic file's ExactLogic, as Exact ProblemSizes entries."""
     try:
-        exactLogic = LibraryIO.rawLibraryLogic(LibraryIO.readYAML(path))[7]
+        logic = LibraryIO.rawLibraryLogic(LibraryIO.readYAML(path))
+        problemType, exactLogic = logic[4], logic[7]
     except (IndexError, KeyError, TypeError):
-        exactLogic = None
+        problemType, exactLogic = None, None
     if not exactLogic:
         raise ValueError(f"{path} is not a library logic file with ExactLogic sizes")
+    # A fused key appends the world size and A2A extent, which an Exact list cannot carry.
+    if isinstance(problemType, dict) and (isFusedA2A(problemType) or problemType.get("FusedGemmA2A") is True):
+        raise ValueError(
+            f"{path} holds fused GEMM + all-to-all logic, whose sizes need a world size; "
+            "pass them with --problem-sizes instead"
+        )
     return [{"Exact": list(size)} for size, _ in exactLogic]
 
 
@@ -110,6 +123,33 @@ def _replaceProblemSizes(name, group, problemSizes):
     for entry in entries:
         # A copy per group, so the written YAML repeats the sizes instead of using an alias.
         entry["ProblemSizes"] = copy.deepcopy(problemSizes)
+
+
+def _checkLogicFileNames(problemTypes):
+    """Raise if two distinct problem types would land in one logic file.
+
+    LibraryLogic writes each problem type to a file named after str(ProblemType), and that name
+    leaves out some attributes (SetConstStrideA, for one), so the second type would replace the
+    first.
+
+    Args:
+        problemTypes: (name, raw ProblemType) pairs, one per BenchmarkProblems entry.
+    """
+    seen = {}
+    for name, rawProblemType in problemTypes:
+        try:
+            problemType = ProblemType(copy.deepcopy(rawProblemType), False)
+        except Exception as e:
+            raise ValueError(f"{name}: invalid ProblemType: {e}") from e
+        fileName = str(problemType)
+        otherName, other = seen.setdefault(fileName, (name, problemType))
+        if problemType != other:
+            ours, theirs = problemType.getAttributes(), other.getAttributes()
+            differing = sorted(k for k in set(ours) | set(theirs) if ours.get(k) != theirs.get(k))
+            raise ValueError(
+                f"{name} and {otherName} have different ProblemTypes ({', '.join(differing)}) "
+                f"that LibraryLogic would write to the same file, {fileName}; tune them separately"
+            )
 
 
 def tuningConfig(configs, libraryLogic, problemSizes=None):
@@ -128,7 +168,8 @@ def tuningConfig(configs, libraryLogic, problemSizes=None):
 
     Raises:
         ValueError: A config has no BenchmarkProblems, the configs set different
-            GlobalParameters, or problemSizes is given and a group has no ProblemSizes.
+            GlobalParameters, two distinct problem types would share a logic file, or
+            problemSizes is given and a group has no ProblemSizes.
     """
     for name, config in configs:
         if not isinstance(config, dict) or not config.get("BenchmarkProblems"):
@@ -148,6 +189,9 @@ def tuningConfig(configs, libraryLogic, problemSizes=None):
                 f"{name} and {firstName} set different GlobalParameters "
                 f"({', '.join(differing)}); tune them separately"
             )
+    _checkLogicFileNames(
+        (name, problem[0]) for name, config in configs for problem in config["BenchmarkProblems"]
+    )
 
     benchmarkProblems = []
     for name, config in configs:
@@ -163,6 +207,63 @@ def tuningConfig(configs, libraryLogic, problemSizes=None):
         "BenchmarkProblems": benchmarkProblems,
         "LibraryLogic": copy.deepcopy(libraryLogic),
     }
+
+
+def earlierResults(outputPath):
+    """The results directories of an earlier Tensile run in outputPath that hold files.
+
+    LibraryLogic reads every results CSV in the benchmark data directory, including those of
+    groups this run does not benchmark.
+    """
+    return [
+        directory
+        for directory in (BENCHMARK_DATA_DIR, LIBRARY_LOGIC_DIR)
+        if os.path.isdir(os.path.join(outputPath, directory))
+        and os.listdir(os.path.join(outputPath, directory))
+    ]
+
+
+def benchmarkArchitectures(config, tensileArgs):
+    """The architectures Tensile benchmarks the config on, chosen the way Tensile chooses them.
+
+    Its --gpu-targets come first, then the config's ISA list, then the architecture of the device
+    the config's Device names, or Tensile's --device when the config names none.
+    """
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--gpu-targets", dest="gpuTargets")
+    parser.add_argument("-d", "--device", type=int, default=0)
+    parser.add_argument("--rocm-agent-enumerator", dest="enumerator")
+    args, _ = parser.parse_known_args(tensileArgs)
+    if args.gpuTargets:
+        return [target.strip() for target in args.gpuTargets.split(";") if target.strip()]
+    globalParameters = config["GlobalParameters"]
+    if "ISA" in globalParameters:
+        return [isaToGfx(IsaVersion(*isa)) for isa in globalParameters["ISA"]]
+    enumerator = validateToolchain(args.enumerator or ToolchainDefaults.DEVICE_ENUMERATOR)
+    return [detectGlobalCurrentArch(globalParameters.get("Device", args.device), enumerator)]
+
+
+def _checkBenchmarkTarget(outputPath, architecture, config, tensileArgs):
+    """Raise unless Tensile can benchmark the config into outputPath for architecture."""
+    earlier = earlierResults(outputPath)
+    if earlier:
+        raise ValueError(
+            f"{outputPath} holds {' and '.join(earlier)} from an earlier run, which LibraryLogic "
+            "would read with this run's results; pass a new OUTPUT_PATH"
+        )
+    try:
+        targets = benchmarkArchitectures(config, tensileArgs)
+    except Exception as e:
+        raise ValueError(
+            f"cannot tell which architecture Tensile would benchmark on ({e}); "
+            "tune on a GPU, or pass --config-only"
+        ) from e
+    mismatched = [target for target in targets if baseArchName(target) != architecture]
+    if mismatched:
+        raise ValueError(
+            f"--architecture {architecture} does not match {', '.join(mismatched)}, "
+            "which Tensile would benchmark on"
+        )
 
 
 def main(argv=None):
@@ -199,7 +300,7 @@ def main(argv=None):
     sizes.add_argument("--problem-sizes-from-logic", metavar="FILE",
                        help="tune the ExactLogic sizes of this library logic file instead")
     parser.add_argument("--config-only", action="store_true",
-                        help="write the tuning config and stop")
+                        help="write the tuning config and stop; needs no GPU")
     args = parser.parse_args(argv)
 
     try:
@@ -213,6 +314,8 @@ def main(argv=None):
             args.architecture, args.schedule_name, args.device_names, args.library_type
         )
         config = tuningConfig(configs, libraryLogic, problemSizes)
+        if not args.config_only:
+            _checkBenchmarkTarget(args.outputPath, args.architecture, config, tensileArgs)
     except (OSError, ValueError) as e:
         parser.error(str(e))
 

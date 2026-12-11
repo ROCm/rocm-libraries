@@ -252,8 +252,8 @@ Two ways to validate:
 A kernel's test YAML under `Tests/custom/` is a correctness test. CI builds its
 kernels, runs each once per problem size and checks the result against the CPU
 reference; nothing in CI reads timings or library logic from it. So the YAML
-sets `SyncsPerBenchmark: 0`, leaves validation on (`NumElementsToValidate` is not
-0) and has no `LibraryLogic` or `LibraryClient` section.
+sets `SyncsPerBenchmark: 0`, leaves validation on (neither `NumElementsToValidate`
+nor `ExitOnFails` is 0) and has no `LibraryLogic` or `LibraryClient` section.
 `Tests/unit/test_custom_yaml_correctness_only.py` fails on a YAML that does not.
 
 To tune, pass the same YAMLs to the tuning runner on a GPU of the target
@@ -282,7 +282,15 @@ top of the YAMLs' `GlobalParameters` it sets:
 
 The logic lands in `<output-dir>/3_LibraryLogic/`, one file per `ProblemType`.
 The kernels of YAMLs that share a `ProblemType` compete for each size in the
-same file; YAMLs whose `GlobalParameters` differ must be tuned separately.
+same file. The runner refuses YAMLs whose `GlobalParameters` differ, and YAMLs
+whose distinct `ProblemType`s LibraryLogic would write to one file; tune those
+separately.
+
+Before it runs Tensile, the runner also refuses an `<output-dir>` that holds
+`2_BenchmarkData` or `3_LibraryLogic` from an earlier run, because LibraryLogic
+would read those results with the new ones, and an `--architecture` other than
+the one Tensile would benchmark on. `--config-only` skips both checks and needs
+no GPU.
 
 | Flag                                | Purpose                                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -291,7 +299,7 @@ same file; YAMLs whose `GlobalParameters` differ must be tuned separately.
 | `--device-names <name> ...`         | `DeviceNames`, for example `"Device 75a0"` (defaults to LibraryLogic's fallback)                 |
 | `--library-type <t>`                | `LibraryType` (defaults to `GridBased`)                                                          |
 | `--problem-sizes <file>`            | YAML list of `ProblemSizes` entries that replace every YAML's sizes                              |
-| `--problem-sizes-from-logic <file>` | Tune the `ExactLogic` sizes of an existing logic file instead                                    |
+| `--problem-sizes-from-logic <file>` | Tune the `ExactLogic` sizes of an existing logic file instead (not fused GEMM + all-to-all)      |
 | `--config-only`                     | Write the tuning config and stop                                                                 |
 
 Arguments after `--` go to Tensile, for example `--prebuilt-client <path>`, or
