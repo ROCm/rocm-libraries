@@ -89,7 +89,7 @@ void Grid::prepare_loads()
     };
     // num_records counts bytes. Emit its expression afresh for each resource;
     // sharing the equivalent K/V bounds changes SSA numbering in the golden IR.
-    auto make_resource = [&](V ptr) {
+    auto make_resource = [&](V ptr, V& out_bound) {
         V bound;
         if(spec.base.paged)
             bound = c(int64_t(spec.base.num_kv_blocks) * spec.base.block_size * Hkv * D * 2);
@@ -97,14 +97,18 @@ void Grid::prepare_loads()
             bound = DENSE_OP(mul, kv_seq1, row_bytes()); // End of this packed sequence.
         else
             bound = DENSE_OP(mul, DENSE_OP(mul, batch_p, seqlen_kv_p), row_bytes());
+        out_bound = bound;
         return rocke_b_buffer_rsrc(b, ptr, bound);
     };
     if(KV_FP8)
+    {
         k_rsrc = v_rsrc = nullptr;
+        k_num_records = v_num_records = nullptr;
+    }
     else
     {
-        k_rsrc = make_resource(k);
-        v_rsrc = make_resource(v);
+        k_rsrc = make_resource(k, k_num_records);
+        v_rsrc = make_resource(v, v_num_records);
     }
     // Dead in the Python body, but its IR nodes survive lowering.
     DENSE_OP(zext, DENSE_OP(to_sgpr_u32, DENSE_OP(mul, wave, c(64 * 16))), rocke_i64());
@@ -152,7 +156,12 @@ void Grid::load_tile(V buf_val, V tile_idx)
     }
 
     const int block_size = spec.base.block_size;
-    auto async_load = [&](V rsrc, V lds_base, int bytes_per_buf, int group_bytes) {
+    auto async_load = [&](V rsrc,
+                          V lds_base,
+                          int bytes_per_buf,
+                          int group_bytes,
+                          V base_ptr,
+                          V num_records) {
         V buf_off = DENSE_OP(
             mul, DENSE_OP(zext, buf_val, rocke_i64()), rocke_b_const_i64(b, bytes_per_buf));
         V phys_base = nullptr;
@@ -172,25 +181,101 @@ void Grid::load_tile(V buf_val, V tile_idx)
             sub_row = DENSE_OP(div, lane, c(D / 2));
             packed_col = DENSE_OP(mul, DENSE_OP(mod, lane, c(D / 2)), c(2));
         }
-        for(int it = 0; it < groups_per_wave; ++it)
+        if(spec.scalar_dma_offset)
         {
-            V row0 = DENSE_OP(add, DENSE_OP(mul, wave, c(ROWS_PER_WAVE)), c(it * ROWS_PER_INSTR));
-            V group = packed ? DENSE_OP(add, DENSE_OP(mul, wave, c(groups_per_wave)), c(it)) : row0;
-            V lds_off = DENSE_OP(
-                add, buf_off, DENSE_OP(zext, DENSE_OP(mul, group, c(group_bytes)), rocke_i64()));
-            V dst = rocke_b_smem_ptr_add(b, lds_base, lds_off);
-            V key = rocke_b_add(b, tk0, row0);
-            if(packed)
-                key = rocke_b_add(b, key, sub_row);
-            V col = packed ? packed_col : DENSE_OP(mul, lane, c(2));
-            if(spec.base.paged)
-                key = paged_kv_row(b, phys_base, key, block_size);
-            V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, key, stride_k())), col);
-            DENSE_OP(
-                async_buffer_load_lds_addr, rsrc, dst, DENSE_OP(mul, voff, c(2)), zero_soff, 1, 0);
+            V wave_s = DENSE_OP(to_sgpr_u32, wave);
+            if(!packed)
+            {
+                V voff_bytes = DENSE_OP(mul, DENSE_OP(mul, lane, c(2)), c(2));
+                V wave_row0 = DENSE_OP(mul, wave_s, c(ROWS_PER_WAVE));
+                V stride_bytes = DENSE_OP(mul, stride_k(), c(2));
+                V soff_base = DENSE_OP(add,
+                                       DENSE_OP(mul, k_base, c(2)),
+                                       DENSE_OP(mul, DENSE_OP(add, tk0, wave_row0), stride_bytes));
+                for(int r = 0; r < ROWS_PER_WAVE; ++r)
+                {
+                    V row = DENSE_OP(add, wave_row0, c(r));
+                    V lds_off
+                        = DENSE_OP(add,
+                                   buf_off,
+                                   DENSE_OP(zext, DENSE_OP(mul, row, c(group_bytes)), rocke_i64()));
+                    V dst = rocke_b_smem_ptr_add(b, lds_base, lds_off);
+                    V soff_bytes
+                        = r == 0 ? soff_base
+                                 : DENSE_OP(add, soff_base, DENSE_OP(mul, c(r), stride_bytes));
+                    V rebased_ptr = rocke_b_global_ptr_offset(
+                        b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), c(0));
+                    V wave_rsrc = rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
+                    DENSE_OP(
+                        async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
+                }
+            }
+            else
+            {
+                V voff_bytes = DENSE_OP(
+                    mul, DENSE_OP(add, DENSE_OP(mul, sub_row, stride_k()), packed_col), c(2));
+                V wave_row0 = DENSE_OP(mul, wave_s, c(ROWS_PER_WAVE));
+                V wave_grp0 = DENSE_OP(mul, wave_s, c(groups_per_wave));
+                V stride_bytes = DENSE_OP(mul, stride_k(), c(2));
+                V grp_stride_bytes = DENSE_OP(mul, stride_bytes, c(ROWS_PER_INSTR));
+                V soff_base = DENSE_OP(add,
+                                       DENSE_OP(mul, k_base, c(2)),
+                                       DENSE_OP(mul, DENSE_OP(add, tk0, wave_row0), stride_bytes));
+                for(int it = 0; it < groups_per_wave; ++it)
+                {
+                    V grp = DENSE_OP(add, wave_grp0, c(it));
+                    V lds_off
+                        = DENSE_OP(add,
+                                   buf_off,
+                                   DENSE_OP(zext, DENSE_OP(mul, grp, c(group_bytes)), rocke_i64()));
+                    V dst = rocke_b_smem_ptr_add(b, lds_base, lds_off);
+                    V soff_bytes
+                        = it == 0
+                              ? soff_base
+                              : DENSE_OP(add, soff_base, DENSE_OP(mul, c(it), grp_stride_bytes));
+                    V rebased_ptr = rocke_b_global_ptr_offset(
+                        b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), c(0));
+                    V wave_rsrc = rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
+                    DENSE_OP(
+                        async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
+                }
+            }
+        }
+        else
+        {
+            for(int it = 0; it < groups_per_wave; ++it)
+            {
+                V row0
+                    = DENSE_OP(add, DENSE_OP(mul, wave, c(ROWS_PER_WAVE)), c(it * ROWS_PER_INSTR));
+                V group
+                    = packed ? DENSE_OP(add, DENSE_OP(mul, wave, c(groups_per_wave)), c(it)) : row0;
+                V lds_off
+                    = DENSE_OP(add,
+                               buf_off,
+                               DENSE_OP(zext, DENSE_OP(mul, group, c(group_bytes)), rocke_i64()));
+                V dst = rocke_b_smem_ptr_add(b, lds_base, lds_off);
+                V key = rocke_b_add(b, tk0, row0);
+                if(packed)
+                    key = rocke_b_add(b, key, sub_row);
+                V col = packed ? packed_col : DENSE_OP(mul, lane, c(2));
+                if(spec.base.paged)
+                    key = paged_kv_row(b, phys_base, key, block_size);
+                V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, key, stride_k())), col);
+                DENSE_OP(async_buffer_load_lds_addr,
+                         rsrc,
+                         dst,
+                         DENSE_OP(mul, voff, c(2)),
+                         zero_soff,
+                         1,
+                         0);
+            }
         }
     };
-    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES);
-    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES);
+    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, k, k_num_records);
+    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, v, v_num_records);
 }
 } // namespace rocke_dense_gfx950::grid

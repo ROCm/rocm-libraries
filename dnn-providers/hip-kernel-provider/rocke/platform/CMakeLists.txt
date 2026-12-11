@@ -777,6 +777,11 @@ if(ROCKE_INSTALL_TESTS)
               DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/tools")
     endif()
 
+    # Minimal HSACO register report CLI: tests/tools/test_reg_report.py checks
+    # it in both the source checkout and the installed test tree.
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/dsl_docs/optimization/utilities/tools/utils/reg_report.py"
+            DESTINATION "${ROCKE_TEST_INSTALL_DIR}/tests/tools")
+
     # Test-only implementation shared by the installed support-policy units and
     # arch-domain reproduction gate. Keep it outside the production package:
     # CTest owns the compiler sweep; pytest checks the policy without one.
