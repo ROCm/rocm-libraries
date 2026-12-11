@@ -536,9 +536,19 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // slice prefetch.
     // The decode tile's registers are budgeted for two blocks a CU (see the codegen's decode
     // tile), qr_tdm's three to d64.
+    // An fp8 128-row tile with block scales (a descale per key block and PV slice), or d128's
+    // with a score bias, holds more live state than the waves below leave registers for: it
+    // takes a wave fewer, down to one block a CU past d192.
+    static constexpr bool kFp8WideTile =
+        kFp8P && BlockFmhaShape::kM0 >= 128 &&
+        (Base::QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE ||
+         (kQKHeaddim > 64 && kQKHeaddim <= 128 &&
+          BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS));
     static constexpr index_t kBlockPerCuTile = []() {
         if constexpr(BlockFmhaShape::kM0 <= 16)
             return max(index_t{2}, Base::kBlockPerCu);
+        else if constexpr(kFp8WideTile)
+            return kQKHeaddim <= 64 ? index_t{3} : kQKHeaddim <= 192 ? index_t{2} : index_t{1};
         else if constexpr(kPlainSoftmaxTile && BlockFmhaShape::kM0 >= 128 && kQKHeaddim <= 64 &&
                           (kQKHeaddim > 32 || !FmhaMask::IsMasking))
             return index_t{4};
