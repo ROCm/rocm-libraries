@@ -1,6 +1,9 @@
-{"schema":"jitkc.descriptor/v0","name":"lds_probe","kernel":"lds_probe.jitkc",
- "params":[{"name":"out","type":"ptr<f32,global>","writeonly":true},
-           {"name":"z","type":"i32","doc":"pass 0; hides the loop-invariance of the address from the compiler"}],
- "knobs":[{"name":"stride","type":"int","values":[1,2,4,8,16,32,64,33],"default":1,"doc":"lane stride in dwords"},
-          {"name":"width","type":"int","values":[1,2,4],"default":1,"doc":"dwords per lane load"}],
- "launch":{"workgroup":[256],"grid":[160]}}
+{"schema":"jitkc.descriptor/v0","name":"lds_probe","kernel":"lds_probe.jitkc","std":"1",
+ "params":[{"name":"out","type":"ptr<i32,global>","writeonly":true,"doc":"one i32 per thread: the address check"},
+           {"name":"addrs","type":"ptr<i32,global>","doc":"byte address of each lane of the wave (the access pattern)"},
+           {"name":"iters","type":"i32","doc":"loop iterations (16 instructions each)"}],
+ "knobs":[{"name":"cls","type":"enum","role":"semantic","default":"read_b32",
+           "values":["read_b32","read_b64","read_b96","read_b128","read2_b32","read_tr16_b64",
+                     "write_b32","write_b64","write_b96","write_b128","write2_b32"],
+           "doc":"LDS access class (kb/tools/jitkc_lds.py CLASSES)"}],
+ "launch":{"workgroup":[256],"grid":[1024]}}
