@@ -248,6 +248,15 @@ and use it as the compiler launcher. No additional configuration is needed.
 * `TENSILELITE_CLIENT_FORCE_RPATH`: Tags the client's library search path as DT_RPATH, so `LD_LIBRARY_PATH` cannot replace the libraries it was built against, HIP and HSA included. Needs `patchelf`; without it, configure warns and the client keeps DT_RUNPATH (default: `ON`)
 * `GPU_TARGETS:` Semicolon separated list of gfx targets to build
 
+## Verify Stinky instruction bytes in an ELF object
+
+The installed `tensilelite verify-stinky-elf-text kernel.s kernel.o` command
+replaces `TensileVerifyStinkyElfText`. It compares the
+`STINKY_TOTAL_INST_BYTES` marker in the assembly with the ELF `.text` size.
+It needs `llvm-readelf` or `readelf` on `PATH`, but does not require ROCm. Use
+the installed command on a host without ROCm: `python -m tensilelite` loads
+the generator package and validates ROCm before it dispatches any command.
+
 ## How to Rebuild Object Codes Directly from Assembly
 
 During the tuning process, it is of interest to modify an assembly file/s and rebuild the corresponding object file/s and then relink the corresponding co file. Currently, we generate additional source files and a script to provide this workflow.

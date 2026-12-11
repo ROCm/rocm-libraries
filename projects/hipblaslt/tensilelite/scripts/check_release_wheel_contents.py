@@ -155,6 +155,7 @@ def validate(
 
         for module in (
             "_tensilelite_client_binding.py",
+            "tensilelite_cli.py",
             "tensilelite_configure_client.py",
             "tensilelite_verify_stinky_elf_text.py",
         ):

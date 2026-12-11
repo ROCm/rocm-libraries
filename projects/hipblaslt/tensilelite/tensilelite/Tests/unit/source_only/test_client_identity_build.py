@@ -445,6 +445,8 @@ def test_fixed_revision_wheel_rebuilds_only_for_its_inputs(project):
     for path, rebuilds in [
         (package / "tensilelite/Tests/unit/test_KnownBugs.py", False),
         (package / "tensilelite/Utilities/archive/__init__.py", False),
+        (package / "tensilelite_cli.py", True),
+        (package / "tensilelite_verify_stinky_elf_text.py", True),
         (package / "packaging_backend/_tensilelite_build_backend.py", True),
         (package / "LICENSE.md", True),
     ]:

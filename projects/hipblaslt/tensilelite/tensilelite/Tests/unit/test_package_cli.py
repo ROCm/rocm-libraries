@@ -8,7 +8,7 @@ import sys
 import pytest
 
 import tensilelite
-from tensilelite import cli
+import tensilelite_cli as cli
 
 pytestmark = pytest.mark.unit
 

@@ -32,6 +32,7 @@ function(hipblaslt_add_tensilelite_release_wheel source_root)
     list(TRANSFORM _sources PREPEND "${source_root}/")
     set(_inputs ${_sources}
         "${source_root}/_tensilelite_client_binding.py"
+        "${source_root}/tensilelite_cli.py"
         "${source_root}/tensilelite_configure_client.py"
         "${source_root}/tensilelite_verify_stinky_elf_text.py"
         "${source_root}/VERSION" "${source_root}/LICENSE.md" "${source_root}/pyproject.toml"
