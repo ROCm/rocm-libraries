@@ -346,14 +346,42 @@ TYPED_TEST(BwdDataImageWritten, Dim3DTriples)
     }
 }
 
+namespace {
+
+// Batch, input channel and output channel counts. N is merged into the GEMM's M dimension and C
+// is the GEMM's N dimension, so both enter the C descriptor through their strides; K only affects
+// the A and B descriptors. G is not modeled: the descriptor is per group and the group only
+// enters as a batch pointer offset. None of them can change which pixels are written, so the
+// expected answer is the same for all combinations.
+struct NCK
+{
+    int N, C, K;
+
+    friend std::ostream& operator<<(std::ostream& os, const NCK& v)
+    {
+        return os << "{N=" << v.N << " C=" << v.C << " K=" << v.K << "}";
+    }
+};
+
+const std::vector<NCK> kNCKs = {
+    {1, 1, 1},  // baseline
+    {2, 3, 2},  // small batch and channels
+    {3, 1, 5},  // batch only
+    {1, 8, 4},  // channels only
+    {2, 70, 16} // C larger than the GEMM's N tile (64): exercises the descriptor's padding
+};
+
+} // namespace
+
 // Filter1x1Stride1Pad0 specialization. Ops only accept it for 1x1 filters with stride 1 and no
 // padding, where the output has the size of the input. It uses a different C descriptor (a plain
 // merge of N and the spatial dims), so it is checked against the predicate separately: every
 // pixel is written and the predicate must return true. Dilation is irrelevant for a 1x1 filter.
+// Runs for every (N, C, K) combination in kNCKs.
 TYPED_TEST(BwdDataImageWritten, Filter1x1Stride1Pad0)
 {
     std::vector<DimCfg> cfgs;
-    for(int input_len = 1; input_len <= 5; ++input_len)
+    for(int input_len = 1; input_len <= 4; ++input_len)
     {
         for(int dilation = 1; dilation <= 3; dilation += 2)
         {
@@ -361,78 +389,82 @@ TYPED_TEST(BwdDataImageWritten, Filter1x1Stride1Pad0)
         }
     }
 
-    for(const auto& H : cfgs)
+    for(const auto& nck : kNCKs)
     {
-        for(const auto& W : cfgs)
+        for(const auto& H : cfgs)
         {
-            const std::array<DimCfg, 2> cfg2{H, W};
-            ASSERT_TRUE(
-                AllWritten(GemmWrittenPixels<2, ConvSpec::Filter1x1Stride1Pad0, TypeParam>(cfg2)))
-                << "H" << H << " W" << W;
-            ASSERT_TRUE((ImageWritten<2, TypeParam>(cfg2))) << "H" << H << " W" << W;
-
-            for(const auto& D : cfgs)
+            for(const auto& W : cfgs)
             {
-                const std::array<DimCfg, 3> cfg3{D, H, W};
-                ASSERT_TRUE(AllWritten(
-                    GemmWrittenPixels<3, ConvSpec::Filter1x1Stride1Pad0, TypeParam>(cfg3)))
-                    << "D" << D << " H" << H << " W" << W;
-                ASSERT_TRUE((ImageWritten<3, TypeParam>(cfg3)))
-                    << "D" << D << " H" << H << " W" << W;
+                const std::array<DimCfg, 2> cfg2{H, W};
+                ASSERT_TRUE(
+                    AllWritten(GemmWrittenPixels<2, ConvSpec::Filter1x1Stride1Pad0, TypeParam>(
+                        cfg2, nck.N, nck.C, nck.K)))
+                    << nck << " H" << H << " W" << W;
+                ASSERT_TRUE((ImageWritten<2, TypeParam>(cfg2))) << nck << " H" << H << " W" << W;
+
+                for(const auto& D : cfgs)
+                {
+                    const std::array<DimCfg, 3> cfg3{D, H, W};
+                    ASSERT_TRUE(
+                        AllWritten(GemmWrittenPixels<3, ConvSpec::Filter1x1Stride1Pad0, TypeParam>(
+                            cfg3, nck.N, nck.C, nck.K)))
+                        << nck << " D" << D << " H" << H << " W" << W;
+                    ASSERT_TRUE((ImageWritten<3, TypeParam>(cfg3)))
+                        << nck << " D" << D << " H" << H << " W" << W;
+                }
             }
         }
     }
 }
 
-// The sweeps above use N = K = C = 1 (and one group). N is merged into the GEMM's M dimension
-// and C is the GEMM's N dimension, so both enter the C descriptor through their strides; this
-// checks that a larger batch and channel count do not change which pixels are written. K only
-// affects the A and B descriptors. G is not modeled: the descriptor is per group and the group
-// only enters as a batch pointer offset. The predicate does not depend on N, C or K, so the
-// expected answer is the same as for the single-channel case.
+// Default specialization with every (N, C, K) combination in kNCKs. Uses subsamples of the 2D
+// pairs and 3D triples so that the sweep stays small; the sample contains shapes with and
+// without gaps. The predicate does not depend on N, C or K.
 TYPED_TEST(BwdDataImageWritten, MultipleBatchesAndChannels)
 {
     const auto all = MakeCfgs(6, 3, 3, 2, 2, 1);
-    std::vector<DimCfg> cfgs;
+    std::vector<DimCfg> cfgs2, cfgs3;
     for(std::size_t i = 0; i < all.size(); i += 7)
     {
-        cfgs.push_back(all[i]);
+        cfgs2.push_back(all[i]);
     }
-
-    int num_cases = 0, num_gaps = 0;
-    for(const auto& H : cfgs)
-    {
-        for(const auto& W : cfgs)
-        {
-            const std::array<DimCfg, 2> cfg{H, W};
-            const bool expected = AllWritten(
-                GemmWrittenPixels<2, ConvSpec::Default, TypeParam>(cfg, /*N*/ 2, /*C*/ 3, /*K*/ 2));
-            const bool actual = ImageWritten<2, TypeParam>(cfg);
-            ASSERT_EQ(actual, expected) << "H" << H << " W" << W;
-            ++num_cases;
-            num_gaps += !expected;
-        }
-    }
-    EXPECT_GT(num_gaps, 0);
-    EXPECT_GT(num_cases - num_gaps, 0);
-
-    // 3D, a small subsample
-    std::vector<DimCfg> cfgs3;
     for(std::size_t i = 0; i < all.size(); i += 40)
     {
         cfgs3.push_back(all[i]);
     }
-    for(const auto& D : cfgs3)
+
+    for(const auto& nck : kNCKs)
     {
-        for(const auto& H : cfgs3)
+        int num_cases = 0, num_gaps = 0;
+        for(const auto& H : cfgs2)
         {
-            for(const auto& W : cfgs3)
+            for(const auto& W : cfgs2)
             {
-                const std::array<DimCfg, 3> cfg{D, H, W};
-                const bool expected = AllWritten(GemmWrittenPixels<3, ConvSpec::Default, TypeParam>(
-                    cfg, /*N*/ 2, /*C*/ 3, /*K*/ 2));
-                const bool actual   = ImageWritten<3, TypeParam>(cfg);
-                ASSERT_EQ(actual, expected) << "D" << D << " H" << H << " W" << W;
+                const std::array<DimCfg, 2> cfg{H, W};
+                const bool expected = AllWritten(
+                    GemmWrittenPixels<2, ConvSpec::Default, TypeParam>(cfg, nck.N, nck.C, nck.K));
+                const bool actual = ImageWritten<2, TypeParam>(cfg);
+                ASSERT_EQ(actual, expected) << nck << " H" << H << " W" << W;
+                ++num_cases;
+                num_gaps += !expected;
+            }
+        }
+        EXPECT_GT(num_gaps, 0) << nck;
+        EXPECT_GT(num_cases - num_gaps, 0) << nck;
+
+        for(const auto& D : cfgs3)
+        {
+            for(const auto& H : cfgs3)
+            {
+                for(const auto& W : cfgs3)
+                {
+                    const std::array<DimCfg, 3> cfg{D, H, W};
+                    const bool expected =
+                        AllWritten(GemmWrittenPixels<3, ConvSpec::Default, TypeParam>(
+                            cfg, nck.N, nck.C, nck.K));
+                    const bool actual = ImageWritten<3, TypeParam>(cfg);
+                    ASSERT_EQ(actual, expected) << nck << " D" << D << " H" << H << " W" << W;
+                }
             }
         }
     }
