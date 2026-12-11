@@ -87,6 +87,12 @@ def test_dense_fallback_boundary_is_refused() -> None:
         (dict(block_size=100), "not a multiple of wave_size"),
         (dict(block_size=2048), "outside (0, 1024]"),
         (dict(bits_per_pass=7), f"must divide {TOPK_KEY_BITS}"),
+        # Divides 32 and would lower, but nothing builds or runs it, so the
+        # validator must not hand dispatch a tile no gate has seen.
+        (dict(bits_per_pass=2), "NOT_YET_IMPLEMENTED: bits_per_pass 2"),
+        # A multiple of wave_size but not a power of two: it clears the wave
+        # check and used to be admitted.
+        (dict(block_size=192), "not a power of two"),
     ],
 )
 def test_validator_refusals(over: dict, needle: str) -> None:
@@ -120,8 +126,21 @@ def test_runtime_shape_is_not_in_the_kernel_name() -> None:
 
 
 def test_lds_fits_and_tracks_the_tile() -> None:
+    """The budget must charge every buffer the kernel allocates, not most.
+
+    This used to re-derive ``4 * (num_bins + block_size)``, the same expression
+    lds_bytes() computed, which is why it did not notice that the 2-slot
+    broadcast scratch was allocated but never charged. Counting the three
+    buffers by name is the point: a fourth one added without a matching term in
+    lds_bytes() fails here.
+    """
+    from kernels.common.dsa_topk import _LDS_MISC_SLOTS
+
     spec = _spec()
-    assert spec.lds_bytes() == 4 * (spec.tile.num_bins + spec.tile.block_size)
+    hist = spec.tile.num_bins
+    scan = spec.tile.block_size
+    misc = _LDS_MISC_SLOTS
+    assert spec.lds_bytes() == 4 * (hist + scan + misc)
     # The whole point of the counting algorithm: a few KB, not the ~16 KB per
     # query a streaming best-of-k set would hold against the 64 KB cap.
     assert spec.lds_bytes() < 8 * 1024
@@ -172,15 +191,14 @@ def test_key_mapping_normalises_negative_zero() -> None:
     assert keys[0] == keys[1]
 
 
-def test_nan_makes_the_two_sides_disagree_rather_than_agree_wrongly() -> None:
-    """NaN is out of contract, and the key and the oracle deliberately differ.
+def test_a_positive_nan_is_caught_by_the_exact_match_gate() -> None:
+    """NaN is out of contract, and a positive one makes the two sides differ.
 
     The key ranks a positive NaN above every real score (it is the kernel's own
     mapping), while the oracle sorts on the floats, where numpy puts NaN last.
-    Pinning the disagreement is the point: it is what makes a NaN reaching this
-    stage fail the exact-match gate instead of passing silently. If a later
-    change made the two agree, a NaN would start slipping through, so this test
-    failing is a signal to re-read the numerics contract, not to relax it.
+    That disagreement is what makes a positive NaN reaching this stage fail the
+    exact-match gate instead of passing silently. See the companion test below
+    for the half this does not cover.
     """
     keys = f32_to_sortable_u32(np.array([np.nan, 3.4e38, -3.4e38], dtype=np.float32))
     assert keys[0] > keys[1] > keys[2], keys
@@ -190,6 +208,34 @@ def test_nan_makes_the_two_sides_disagree_rather_than_agree_wrongly() -> None:
     assert cnt[0] == 2
     # The oracle takes 3.0 and 2.0 and leaves the NaN; the kernel's key would
     # have taken the NaN first.
+    assert np.array_equal(idx[0], np.array([2, 3], dtype=np.int32))
+
+
+def test_a_negative_nan_slips_through_the_exact_match_gate() -> None:
+    """The known blind spot, pinned so nobody claims this stage detects NaN.
+
+    A negative NaN takes the key mapping's sign-bit-set branch, so every bit is
+    inverted and it ranks *below* every real score. The oracle ranks any NaN
+    last as well. The two therefore agree, the gate passes, and the row quietly
+    drops a key it should have weighed. Scores being finite is the caller's
+    contract to keep, not something this kernel enforces.
+
+    This test documents the gap rather than closing it. Closing it would mean an
+    ``fcmp uno`` per score in the innermost loop, which the f32 numerics doc
+    reserves for a kernel that must keep or reject NaN by contract. If that
+    changes, this test is the one to invert.
+    """
+    keys = f32_to_sortable_u32(
+        np.array([np.nan, 3.4e38, -3.4e38, -np.nan], dtype=np.float32)
+    )
+    # Positive NaN ranks highest, negative NaN ranks lowest, both outside the
+    # range of any real score.
+    assert keys[0] > keys[1] > keys[2] > keys[3], keys
+
+    scores = np.array([[1.0, -np.nan, 3.0, 2.0]], dtype=np.float32)
+    idx, cnt = ref_topk_select(scores, 2, q_pos_base=4)
+    # Same answer the kernel's key order gives, which is why it is silent.
+    assert cnt[0] == 2
     assert np.array_equal(idx[0], np.array([2, 3], dtype=np.int32))
 
 

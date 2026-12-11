@@ -27,6 +27,7 @@ registering two identical candidates under different names.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from numbers import Integral
 
 from kernels.common.dsa_topk import (
     TOPK_SCORE_DTYPES,
@@ -119,13 +120,22 @@ def _request_errors(req: OperatorRequest) -> list[str]:
     errors: list[str] = []
     if req.op != "dsa_topk":
         errors.append(f"unsupported op {req.op!r}")
-    for field in ("seqlen_q", "seqlen_k", "k"):
+    # Types first, and return on any, because every rule below compares these
+    # fields and _spec copies them onto the spec. Reject, never coerce: the old
+    # int() accepted bool, so bits_per_pass=True became 1 and selected a
+    # 32-pass binary, and a float k was truncated instead of refused at the
+    # dispatch trust boundary. Integral rather than int so a numpy integer,
+    # which is a real integer, still passes. bool is an Integral subclass but a
+    # flag, never a count or a dim. Matches dispatch/gdn/common.py.
+    for field in ("seqlen_q", "seqlen_k", "k", "block_size", "bits_per_pass"):
+        value = getattr(req, field)
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            errors.append(f"{field} must be an int, got {value!r}")
+    if errors:
+        return errors
+    for field in ("seqlen_q", "seqlen_k", "k", "block_size", "bits_per_pass"):
         if int(getattr(req, field)) <= 0:
             errors.append(f"{field} must be positive")
-    if int(req.block_size) <= 0:
-        errors.append("block_size must be positive")
-    if int(req.bits_per_pass) <= 0:
-        errors.append("bits_per_pass must be positive")
     try:
         ArchTarget.from_gfx(req.arch)
     except KeyError as e:
@@ -138,6 +148,11 @@ _selector_matches = selector_matches
 
 def _spec(req: OperatorRequest) -> TopkSpec:
     assert isinstance(req, TopkRequest)
+    # No int() coercion: _request_errors runs first and refuses anything that
+    # is not an Integral, so a cast here could only hide a malformed request
+    # (True -> 1, 2.5 -> 2) that the trust boundary already rejected. int() is
+    # still applied to numpy integers, which are Integral and must narrow to a
+    # plain int for the spec to serialize.
     return TopkSpec(
         seqlen_q=int(req.seqlen_q),
         seqlen_k=int(req.seqlen_k),

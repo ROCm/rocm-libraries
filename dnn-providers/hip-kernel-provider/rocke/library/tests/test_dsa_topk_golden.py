@@ -10,8 +10,13 @@ codegen drift. Pure text lowering -- no GPU / no comgr required. Every flavor in
 ``rocke.core.ir_golden`` comparator, so a newly added flavor fails here until
 the fixture is re-recorded.
 
-The kernel is arch-neutral, but the lowered IR carries the arch target, so each
-case is recorded once per arch and the arch is part of the case id.
+Each case is recorded once per arch, and the arch is part of the case id. For
+this family the two recordings are expected to be byte-identical, because the
+body uses only the histogram, scan and atomic-add primitives both targets carry
+and nothing that makes the lowering arch-dependent. That is not a redundancy to
+delete: ``test_dsa_topk_golden_is_arch_neutral`` asserts the equality outright,
+which turns the second arch from a duplicate into the check that fails the day
+someone adds an arch-specific path to an instance documented as arch-neutral.
 
 This golden is library-owned rather than a family of the platform parity
 harness: the harness lives in ``platform/`` and may not grow a new import of a
@@ -162,6 +167,30 @@ def test_dsa_topk_golden_covers_every_case():
             f"{flavor}: golden case set differs from the case table; "
             f"missing={sorted(want - recorded)} stale={sorted(recorded - want)}"
         )
+
+
+def test_dsa_topk_golden_is_arch_neutral():
+    """gfx942 and gfx950 must lower every tile to the same bytes.
+
+    ``dsa_topk.md`` sells this instance as arch-neutral: the body uses only the
+    histogram, scan and atomic-add primitives both targets carry, and no matrix
+    cores. That claim had no check behind it, which left the per-arch dimension
+    of this golden recording the same hash twice and proving nothing. Asserting
+    the equality is what gives the second arch a job: an arch-specific path
+    added later fails here, naming the tile, rather than passing quietly.
+
+    If a future change makes the lowering legitimately arch-dependent, this test
+    is the place to record that, not something to delete.
+    """
+    golden = _golden()
+    for flavor, sub in golden["flavors"].items():
+        cases = sub["cases"]
+        for name in _TILES:
+            a, b = f"dsa_topk/gfx942/{name}", f"dsa_topk/gfx950/{name}"
+            assert cases[a]["sha256"] == cases[b]["sha256"], (
+                f"{flavor}/{name}: gfx942 and gfx950 lower to different IR, but "
+                f"this instance is documented as arch-neutral"
+            )
 
 
 def test_dsa_topk_ir_matches_golden():

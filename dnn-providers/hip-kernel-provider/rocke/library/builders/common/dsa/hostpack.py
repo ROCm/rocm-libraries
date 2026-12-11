@@ -165,11 +165,18 @@ def f32_to_sortable_u32(x: np.ndarray) -> np.ndarray:
     falls through to the position-order rule the compaction pass applies.
 
     NaN is out of contract: indexer scores are finite, and a NaN would already
-    have broken the ranking upstream. The two sides deliberately disagree about
-    it rather than both guessing. This mapping ranks a positive NaN above every
-    real score, exactly as the kernel's key does, while :func:`ref_topk_select`
-    sorts on the floats, where numpy puts any NaN last. So a NaN in the scores
-    makes the exact-match gate fail instead of passing silently.
+    have broken the ranking upstream. This mapping mirrors the kernel's key
+    exactly, including for NaN, so the test gate reflects what the device does
+    rather than a tidied-up version of it.
+
+    That means the gate catches only a positive NaN. The sign bit decides which
+    branch below a NaN takes: a positive one keeps its bits and ranks above
+    every real score, where :func:`ref_topk_select` sorts on the floats and
+    numpy puts any NaN last, so the two disagree and the exact-match gate
+    fails. A negative NaN has every bit inverted, ranks below every real score,
+    and the oracle also ranks it last, so the two agree and the gate passes
+    while the row silently drops a key. Do not describe this stage as a NaN
+    detector.
     """
     normalised = x.astype(np.float32) + np.float32(0.0)
     u = normalised.view(np.uint32)

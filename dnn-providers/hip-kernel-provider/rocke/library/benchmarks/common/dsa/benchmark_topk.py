@@ -40,6 +40,8 @@ Run (needs a gfx942 or gfx950 device; ``--arch`` defaults to that device)::
 
 from __future__ import annotations
 
+from .bench_common import add_arch_argument, resolve_arch
+
 import argparse
 import json
 import os
@@ -132,10 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         "passes over 16 bins. Pass count drives the score-row traffic",
     )
     ap.add_argument("--block-size", type=int, default=256)
-    # Default to the device the bench is running on. A hardcoded default
-    # compiles a code object for the wrong target and the launch fails with
-    # "no kernel image is available", which reads like a kernel bug.
-    ap.add_argument("--arch", default=None, choices=["gfx942", "gfx950"])
+    add_arch_argument(ap)
     ap.add_argument(
         "--q-pos-base",
         type=int,
@@ -168,12 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         "reported so a single noisy mean cannot mislead",
     )
     ns = ap.parse_args(argv)
-    if ns.arch is None:
-        from rocke.runtime.hip_module import get_device_arch
-
-        ns.arch = get_device_arch(0)
-        if ns.arch is None:
-            ap.error("no HIP device found; pass --arch gfx942 or --arch gfx950")
+    resolve_arch(ap, ns)
 
     print(
         f"# dsa top-k sweep ({ns.arch}), seqlen_q={ns.seqlen_q}, "

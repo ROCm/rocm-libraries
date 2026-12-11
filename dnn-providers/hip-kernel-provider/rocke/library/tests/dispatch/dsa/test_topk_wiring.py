@@ -138,6 +138,42 @@ class TestTopkSweepEntryPoints(unittest.TestCase):
 
 
 class TestTopkRefusals(unittest.TestCase):
+    def test_the_declared_relation_filters_before_support_runs(self):
+        """The DimRelation must do the filtering it is presented as doing.
+
+        ``is_valid_spec`` refuses seqlen_k <= k as well, so deleting the
+        relation left every wiring and spec test passing and the relation
+        pinned by nothing. The capability prefilter runs before ``support()``
+        and is what lets a request be rejected without building a spec, so it
+        is checked here on its own.
+        """
+        (cand,) = topk_candidates()
+        ok, why = cand.capability.check(_req(seqlen_k=256, k=256))
+        self.assertFalse(ok, "the capability relation must reject seqlen_k == k")
+        self.assertIn("seqlen_k", why)
+        ok, _ = cand.capability.check(_req(seqlen_k=257, k=256))
+        self.assertTrue(ok)
+
+    def test_non_integer_request_fields_are_rejected_not_coerced(self):
+        """bool and float must be refused at the trust boundary.
+
+        ``int()`` used to coerce them, so ``bits_per_pass=True`` became 1 and
+        silently selected a 32-pass binary, and a float dim was truncated into
+        a different launch than the caller asked for.
+        """
+        (cand,) = topk_candidates()
+        for field, bad in (
+            ("bits_per_pass", True),
+            ("block_size", True),
+            ("k", 2.5),
+            ("seqlen_k", 4096.0),
+        ):
+            with self.subTest(field=field, bad=bad):
+                ok, why = cand.admits(_req(**{field: bad}))
+                self.assertFalse(ok, f"{field}={bad!r} must be refused")
+                self.assertIn(field, why)
+                self.assertIn("must be an int", why)
+
     def test_dense_fallback_shape_is_refused(self):
         """seqlen_k <= k selects everything, so it routes to dense, not here."""
         (cand,) = topk_candidates()

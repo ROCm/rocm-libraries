@@ -63,14 +63,8 @@ def _gpu_arch() -> str:
         return ""
 
 
-@pytest.mark.parametrize("arch", _ARCHES)
-@pytest.mark.parametrize("Q,Sk,k,block,bits,q_pos_base,ties,label", _SHAPES)
-def test_topk_selection_matches_oracle(
-    arch, Q, Sk, k, block, bits, q_pos_base, ties, label
-):
-    if arch not in _gpu_arch():
-        pytest.skip(f"needs a {arch} GPU")
-
+def _launch(arch, Q, Sk, k, block, bits, q_pos_base, **manifest_kwargs):
+    """Compile, launch and grade one shape. Returns the run summary."""
     from rocke.helpers.compile import compile_kernel
     from rocke.run_manifest import run_manifest
 
@@ -97,7 +91,7 @@ def test_topk_selection_matches_oracle(
         args_signature=dsa_topk_signature(spec),
         q_pos_base=q_pos_base,
         default_shape=(Q, Sk, k),
-        ties=ties,
+        **manifest_kwargs,
     )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -106,11 +100,72 @@ def test_topk_selection_matches_oracle(
         hsaco_path = tmp / f"{spec.kernel_name()}.hsaco"
         man_path.write_text(json.dumps(manifest))
         hsaco_path.write_bytes(artifact.hsaco)
-        summary = run_manifest(man_path, hsaco_path, shape=None, verify=True)
+        return run_manifest(man_path, hsaco_path, shape=None, verify=True)
 
+
+@pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("Q,Sk,k,block,bits,q_pos_base,ties,label", _SHAPES)
+def test_topk_selection_matches_oracle(
+    arch, Q, Sk, k, block, bits, q_pos_base, ties, label
+):
+    if arch not in _gpu_arch():
+        pytest.skip(f"needs a {arch} GPU")
+    summary = _launch(arch, Q, Sk, k, block, bits, q_pos_base, ties=ties)
     assert summary.bad_count == 0, (
         f"{arch}/{label}: {summary.bad_count}/{summary.total} selected entries "
         f"differ from the oracle"
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_a_causal_base_before_the_sequence_start_selects_nothing(arch):
+    """The device clamp, exercised on the device rather than only in the oracle.
+
+    ``q_pos_base`` is a runtime argument that dispatch does not carry, so the
+    kernel clamps it rather than trusting it. Every other case here runs a base
+    the host validator would accept, which left that clamp with no GPU coverage
+    at all: the floor was reachable only through the numpy oracle. The manifest
+    flag drops the host's lower bound so the device sees the bad value.
+
+    Every row's bound falls before the start of the sequence, so the whole score
+    matrix is poison and the correct answer is a count of zero and an
+    all-sentinel row. The buffers are prefilled with a pattern the kernel never
+    writes, so a kernel that simply skipped the row would fail rather than
+    inherit a plausible-looking zero.
+    """
+    if arch not in _gpu_arch():
+        pytest.skip(f"needs a {arch} GPU")
+    summary = _launch(
+        arch, 4, 256, 32, 256, 8, -4096, allow_negative_q_pos_base=True
+    )
+    assert summary.bad_count == 0, (
+        f"{arch}: {summary.bad_count}/{summary.total} entries differ; a row whose "
+        f"causal bound precedes the sequence must report count 0 and all sentinel"
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_signed_zeros_astride_the_threshold_rank_together(arch):
+    """+0.0 and -0.0 are equal floats and must select as equal keys.
+
+    ``emit_sortable_key`` normalises negative zero on the integer bits before
+    the order-preserving map, because the map's branch is taken on the sign bit
+    and would otherwise rank -0.0 below every positive zero. Nothing in the
+    suite caught that: the tie fixture's thresholds are 1.0 or 1.5, so no case
+    ever put a signed zero at the k-th boundary and deleting the normalisation
+    still passed.
+
+    This shape rounds the scores to integers, so about a third of each row is
+    exactly zero, flips half of those to -0.0 and takes k near half the row,
+    which lands the threshold on zero with the signed zeros straddling it.
+    Removing the normalisation changes the selected set in every row.
+    """
+    if arch not in _gpu_arch():
+        pytest.skip(f"needs a {arch} GPU")
+    summary = _launch(arch, 4, 256, 128, 256, 8, 4096, signed_zeros=True)
+    assert summary.bad_count == 0, (
+        f"{arch}: {summary.bad_count}/{summary.total} entries differ; -0.0 and "
+        f"+0.0 must produce equal keys and tie-break on position"
     )
 
 

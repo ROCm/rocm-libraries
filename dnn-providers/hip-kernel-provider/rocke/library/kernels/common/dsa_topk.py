@@ -32,11 +32,20 @@ the ~16 KB per query a streaming best-of-k set would hold against the 64 KB cap.
 
 Numerics: scores are finite by contract, and the kernel neither rejects nor
 keeps NaN (it runs no ``fcmp uno`` test, see ``dsl_docs/numerics/datatype_f32.md``).
-The order-preserving key ranks a positive NaN above every real score, where the
-host oracle ranks any NaN last, so a NaN reaching this kernel fails the
-exact-match gate rather than passing silently. That divergence is the intended
-safety property, not an oversight: NaN is an upstream defect and this stage
-makes it visible.
+The contract is the caller's to keep. This stage detects only half of a breach
+of it, and the half it misses is silent:
+
+* A *positive* NaN has only its sign bit set by the key mapping, so it ranks
+  above every real score, while the host oracle ranks any NaN last. The two
+  disagree and the exact-match gate fails, which is the visible half.
+* A *negative* NaN has every bit inverted instead, which ranks it below every
+  real score. The oracle also ranks it last. The two now agree, the gate
+  passes, and the row quietly drops a key it should have considered.
+
+So a NaN is not reliably caught here, and nothing downstream of this kernel
+should be written as though it were. Rejecting NaN would mean an ``fcmp uno``
+per score in the innermost loop, which the f32 numerics doc says a kernel takes
+only when it must keep or reject NaN by contract. This one does not.
 
 Scope: this is the standalone form. It reads the score matrix the indexer already
 writes to memory. Fusing the selection onto the indexer's score loop, so the
@@ -59,14 +68,36 @@ from ._dsa_topk_body import (
 )
 
 # Fill value for ``topk_idx`` slots past ``topk_count``. Deliberately not a
-# plausible token position: a gather that forgets to honour ``topk_count`` reads
-# -1 and faults loudly, where an in-range-looking filler (0, or seqlen_k) would
-# silently gather a real key and corrupt the attention output instead.
+# plausible token position, so a consumer that range-checks its indices has
+# something to range-check against, where an in-range-looking filler (0, or
+# seqlen_k) would be indistinguishable from a real selected key.
+#
+# It does NOT fault. On CDNA3 and CDNA4 a buffer gather at -1 is out of range
+# and silently returns zero (ISA §9.1.5.1), and a raw global gather at
+# ``base - stride`` silently reads whatever lives before the allocation
+# (§3.11): the previous head or batch, or another block of a pooled allocator.
+# Both give a wrong answer with no signal.
+#
+# So the sentinel is a convention, not a guard, and the contract runs the other
+# way: a consumer of ``topk_idx`` MUST bound its gather by ``topk_count``, or
+# else mask on ``idx >= 0`` per element. This is the ABI contract for the
+# v1-experimental selected-index layout, and it binds the gather that has yet
+# to be written.
 TOPK_SENTINEL = -1
 # Declared coverage, exported so a dispatch candidate states what it serves by
 # importing this rather than transcribing it. The score matrix the indexer emits
 # is f32; the selection itself is dtype-neutral beyond reading those scores.
 TOPK_SCORE_DTYPES: Tuple[str, ...] = ("f32",)
+# Slots in the broadcast scratch buffer: the radix pass writes the settled
+# prefix and the remaining tie budget there for every lane to read back.
+# Named so lds_bytes() and the allocation cannot drift apart.
+_LDS_MISC_SLOTS = 2
+# Digit widths that are actually built, recorded in the golden and run on GPU.
+# 32 % w == 0 admits 1, 2, 16 and 32 as well, and the kernel would lower them,
+# but nothing compiles or runs those, so admitting them let dispatch hand back a
+# tile no gate had ever seen. Exported so a candidate states this rather than
+# transcribing it. Widen it by adding golden and numeric cases first.
+TOPK_BITS_PER_PASS: Tuple[int, ...] = (4, 8)
 # Width of the key the radix passes consume. f32 maps to a 32-bit
 # order-preserving unsigned key (see ``f32_to_sortable_u32`` in the host oracle).
 TOPK_KEY_BITS = 32
@@ -127,12 +158,83 @@ class TopkSpec:
         # shape. The spec still carries them to size the grid host-side.
         return kernel_name_join(self.name, self.dtype, self.tile.name_parts())
 
+    def identity(self) -> dict:
+        """What actually distinguishes one compiled binary from another.
+
+        ``seqlen_q``, ``seqlen_k`` and ``k`` are runtime kernel arguments, so
+        they must stay out: without this method the dispatch layer hashes every
+        dataclass field, which put the problem shape into ``compile_key``. That
+        key is documented as problem-independent, and a decode step that grows
+        the cache by one would have changed it every step, defeating the cache
+        for the one workload the runtime-argument design exists to serve.
+        """
+        return {
+            "name": self.name,
+            "dtype": self.dtype,
+            "block_size": self.tile.block_size,
+            "bits_per_pass": self.tile.bits_per_pass,
+        }
+
     def lds_bytes(self) -> int:
-        # Two i32 buffers: the radix histogram, which the bin scan also walks in
-        # place, and the per-chunk scan buffer the compaction pass uses to turn
-        # per-lane select predicates into output offsets. Both are i32 because
-        # the histogram and scan helpers are i32-only.
-        return 4 * (self.tile.num_bins + self.tile.block_size)
+        # Three i32 buffers, and all three are charged. The radix histogram,
+        # which the bin scan also walks in place; the per-chunk scan buffer the
+        # compaction turns per-lane predicates into output offsets with; and the
+        # 2-slot broadcast scratch (``topk_misc``) that carries the running
+        # totals between chunks. The scratch used to be left out of the total,
+        # which made every budget check 8 bytes optimistic. All three are i32
+        # because the histogram and scan helpers are i32-only.
+        return 4 * (self.tile.num_bins + self.tile.block_size + _LDS_MISC_SLOTS)
+
+
+def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, str]:
+    """Check the three dimensions that ride in as runtime kernel arguments.
+
+    Separate from :func:`is_valid_spec` because these three are the only gates a
+    *launch* can breach after the binary exists. One compiled kernel per
+    ``(block_size, bits_per_pass)`` serves every shape, so the tile gates are
+    settled at build time while these are not: a manifest with a ``--shape``,
+    or any caller that reuses a binary at a new sequence length, can hand the
+    device dimensions the spec never saw.
+
+    ``is_valid_spec`` calls this, and so does the manifest's launch path, which
+    is the point. Both used to carry their own transcription of the arithmetic,
+    and a fix to one would have missed the other.
+    """
+    seqlen_q, seqlen_k, k = int(seqlen_q), int(seqlen_k), int(k)
+    if k <= 0:
+        return False, f"k must be positive (got {k})"
+    if seqlen_q <= 0 or seqlen_k <= 0:
+        return (
+            False,
+            f"seqlen_q/seqlen_k must be positive (got {seqlen_q}, {seqlen_k})",
+        )
+    # Sk <= k is the dense-fallback boundary, not a top-k shape: selecting the
+    # top k of k or fewer candidates returns everything. Routing it here would
+    # emit a kernel that is a slow identity and would let a benchmark or a test
+    # silently measure the wrong path, so it is refused rather than tolerated
+    # (DESIGN.md 4.1).
+    if seqlen_k <= k:
+        return (
+            False,
+            f"seqlen_k ({seqlen_k}) <= k ({k}) takes the dense fallback, "
+            f"not top-k selection",
+        )
+    # Element offsets are i32. Reject shapes whose largest offset would overflow
+    # 2**31 (a silent wrap into an OOB load/store): the score read index is
+    # q*seqlen_k + s, and the output write index is q*k + slot.
+    if seqlen_q * seqlen_k >= 2**31:
+        return (
+            False,
+            f"NOT_YET_IMPLEMENTED: seqlen_q*seqlen_k ({seqlen_q * seqlen_k}) "
+            f"overflows the i32 score-matrix offset; 64-bit offsets are a later "
+            f"change, not a hardware limit",
+        )
+    if seqlen_q * k >= 2**31:
+        return False, (
+            "NOT_YET_IMPLEMENTED: seqlen_q*k overflows the i32 topk_idx offset; "
+            "64-bit offsets are a later change, not a hardware limit"
+        )
+    return True, ""
 
 
 def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
@@ -155,35 +257,9 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
         return False, f"dsa top-k supports gfx942/gfx950 (got {arch!r})"
     if spec.dtype not in TOPK_SCORE_DTYPES:
         return False, f"unsupported score dtype {spec.dtype!r} (only f32)"
-    if spec.k <= 0:
-        return False, f"k must be positive (got {spec.k})"
-    if spec.seqlen_q <= 0 or spec.seqlen_k <= 0:
-        return (
-            False,
-            f"seqlen_q/seqlen_k must be positive (got {spec.seqlen_q}, {spec.seqlen_k})",
-        )
-    # Sk <= k is the dense-fallback boundary, not a top-k shape: selecting the
-    # top k of k or fewer candidates returns everything. Routing it here would
-    # emit a kernel that is a slow identity and would let a benchmark or a test
-    # silently measure the wrong path, so it is refused at the spec rather than
-    # tolerated (DESIGN.md 4.1).
-    if spec.seqlen_k <= spec.k:
-        return (
-            False,
-            f"seqlen_k ({spec.seqlen_k}) <= k ({spec.k}) takes the dense fallback, "
-            f"not top-k selection",
-        )
-    # Element offsets are i32. Reject shapes whose largest offset would overflow
-    # 2**31 (a silent wrap into an OOB load/store): the score read index is
-    # q*seqlen_k + s, and the output write index is q*k + slot.
-    if spec.seqlen_q * spec.seqlen_k >= 2**31:
-        return (
-            False,
-            f"seqlen_q*seqlen_k ({spec.seqlen_q * spec.seqlen_k}) overflows the i32 "
-            f"score-matrix offset",
-        )
-    if spec.seqlen_q * spec.k >= 2**31:
-        return False, "seqlen_q*k overflows the i32 topk_idx offset"
+    ok, why = validate_runtime_dims(spec.seqlen_q, spec.seqlen_k, spec.k)
+    if not ok:
+        return False, why
     bs = spec.tile.block_size
     wave = target.wave_size
     if bs <= 0 or bs > 1024:
@@ -194,6 +270,20 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
         return (
             False,
             f"bits_per_pass {spec.tile.bits_per_pass} must divide {TOPK_KEY_BITS}",
+        )
+    if spec.tile.bits_per_pass not in TOPK_BITS_PER_PASS:
+        return (
+            False,
+            f"NOT_YET_IMPLEMENTED: bits_per_pass {spec.tile.bits_per_pass} divides "
+            f"{TOPK_KEY_BITS} but is not built or tested; supported widths are "
+            f"{TOPK_BITS_PER_PASS}",
+        )
+    if bs & (bs - 1) != 0:
+        return (
+            False,
+            f"NOT_YET_IMPLEMENTED: block_size {bs} is not a power of two; the "
+            f"compaction's chunk walk is only built and tested at power-of-two "
+            f"widths",
         )
     # The bin scan is single-block: block_exclusive_scan_i32 refuses a length
     # greater than block_size, and no multi-pass scan exists to fall back on.
@@ -248,7 +338,7 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
         "topk_count", PtrType(I32, "global"), noalias=True, writeonly=True, align=16
     )
     q_pos_base = b.param("q_pos_base", I32)
-    b.param("seqlen_q", I32)
+    seqlen_q = b.param("seqlen_q", I32)
     seqlen_k = b.param("seqlen_k", I32)
     k = b.param("k", I32)
 
@@ -264,13 +354,38 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
     # select among the keys at or before it, capped by the row length. k_eff is
     # the count this row can actually fill -- a row early in the sequence has
     # fewer than k candidates and selects all of them.
-    # The floor at zero is load-bearing, not defensive tidiness: q_pos_base is a
-    # runtime argument that nothing in dispatch validates (it is a launch
-    # offset, not a selection dimension), and a negative one would otherwise
-    # make k_eff negative. topk_count is read downstream as a gather length, so
-    # a negative value there is a memory-safety hazard rather than a wrong
-    # answer. Clamped, the row selects nothing and reports a count of zero.
-    n_valid = b.smax(c_zero, b.smin(seqlen_k, b.add(b.add(q_pos_base, q), c_one)))
+    # The clamp is load-bearing, not defensive tidiness: q_pos_base is a runtime
+    # argument that nothing in dispatch validates (it is a launch offset, not a
+    # selection dimension), and an out-of-range one would otherwise make k_eff
+    # negative. topk_count is read downstream as a gather length, so a negative
+    # value there is a memory-safety hazard rather than a wrong answer.
+    #
+    # The cap goes on q_pos_base BEFORE the add, not on the sum after it.
+    # ``b.add`` emits ``add nsw``, so ``q_pos_base + q + 1`` is poison the
+    # moment it overflows, and a floor applied to poison guarantees nothing.
+    # Capping the base at ``seqlen_k - 1 - q`` makes the sum at most seqlen_k,
+    # which is a valid i32 by construction, so the high side cannot overflow.
+    # The low side cannot either: adding a non-negative q and 1 to a negative
+    # base only moves it toward zero, where the floor catches it. That also
+    # makes the old outer ``smin(seqlen_k, ...)`` redundant, so it is gone.
+    base_capped = b.smin(q_pos_base, b.sub(b.sub(seqlen_k, c_one), q))
+    n_valid = b.smax(c_zero, b.add(b.add(base_capped, q), c_one))
+
+    # seqlen_q rides in the ABI and used to be declared and then discarded, so
+    # a grid launched wider than the extent (a padded or fused launch) had every
+    # surplus workgroup write a full row of topk_idx and a topk_count past the
+    # end of both tensors. dsa_topk_grid returns exactly seqlen_q workgroups, so
+    # no caller in tree can do that today, but the ABI does not say so and the
+    # next caller is the one that pads.
+    #
+    # Zeroing the two loop bounds is what disarms the row, not a branch around
+    # the body: the compaction walks to n_valid and the tail fill walks to k, so
+    # both run zero iterations and neither store is reached. The barriers stay
+    # on the all-lanes path, which a wrapped body would not have guaranteed. The
+    # predicate is workgroup-uniform, so there is no divergence either way.
+    in_grid = b.cmp_lt(q, seqlen_q)
+    n_valid = b.select(in_grid, n_valid, c_zero)
+    k = b.select(in_grid, k, c_zero)
     k_eff = b.smin(k, n_valid)
 
     row_base = b.mul(q, seqlen_k)
@@ -281,7 +396,7 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
     # and index pairs here instead.
     lds_hist = b.smem_alloc(I32, [num_bins], "topk_hist")
     lds_scan = b.smem_alloc(I32, [bs], "topk_scan")
-    lds_misc = b.smem_alloc(I32, [2], "topk_misc")
+    lds_misc = b.smem_alloc(I32, [_LDS_MISC_SLOTS], "topk_misc")
 
     threshold, tie_budget = emit_radix_select(
         b,
@@ -322,7 +437,9 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
         sentinel=TOPK_SENTINEL,
     )
 
-    with b.scf_if(b.cmp_eq(tid, c_zero)):
+    # The one store the zeroed bounds above do not cover: it is not inside a
+    # bounded loop, so a surplus workgroup would still write topk_count[q].
+    with b.scf_if(b.land(b.cmp_eq(tid, c_zero), in_grid)):
         b.global_store(topk_count, q, k_eff)
 
     b.ret()
