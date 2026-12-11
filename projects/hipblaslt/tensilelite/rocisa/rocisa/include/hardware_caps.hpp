@@ -725,6 +725,14 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     // Mirrors the old tuple(state["ISA"])[:2] == (12,0) literal in Solution.py's ESMRuntimeGate.
     rv["NeedsEsmRuntimeGate"]         = isaVersion[0] == 12 && isaVersion[1] == 0;
 
+    // gfx950 can emit the 16-bit subtile fused paired store (_emit16bitSubtilePairedStore: HPA on
+    // wave64 via ds_bpermute / permlane16). Other archs cannot, so PostLoopStoreInNll's structural
+    // eligibility requires it. Minor-wide (9,5). Distinct from HasPermlane16Swap (exact (9,5,0),
+    // GlobalWriteBatch's plsinStorePermlane16Active) -- related gfx950 store path but a different
+    // gate/arch-set. Mirrors the old isa[:2] == (9,5) literal in Solution.py's
+    // assignPostLoopStoreInNll.
+    rv["SupportsSubtilePairedStore"]  = isaVersion[0] == 9 && isaVersion[1] == 5;
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and

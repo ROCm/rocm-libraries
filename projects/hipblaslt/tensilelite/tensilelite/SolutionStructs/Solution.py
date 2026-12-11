@@ -2626,7 +2626,8 @@ class Solution(collections.abc.Mapping):
       # plsinStoreDataTypes). Block scheduling does not follow -- it hangs off
       # isMxf4SubtilePath, which stays fp4-only.
       isMxIn = plsinStoreDataTypes(state)
-      isgfx950 = isa[:2] == (9, 5)
+      import rocisa
+      supportsPairedStore = rocisa.archCapsForIsa(isa)["SupportsSubtilePairedStore"]
       # _emit16bitSubtilePairedStore needs HPA on wave64 and cannot run on the
       # StreamK workspace accumulation paths. The dest type goes through
       # plsinDataTypes rather than being spelled out, so this cannot drift from
@@ -2682,7 +2683,7 @@ class Solution(collections.abc.Mapping):
       structuralFail = ((not isMxIn)
                         or (state.get("LocalSplitU", 1) > 1)
                         or (not state["UseSubtileImpl"])
-                        or (not isgfx950)
+                        or (not supportsPairedStore)
                         or (not state["EnableMatrixInstruction"])
                         or (state["PrefetchGlobalRead"] < 1)
                         or (not state["BufferStore"])
