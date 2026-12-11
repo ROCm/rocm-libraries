@@ -15,14 +15,14 @@
 #include <string>
 #include <vector>
 
+#include "../common/rocke_py.hpp"
+#include "../common/rocke_py_adapters.hpp"
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.helpers.spec.h"
 #include "rocke/helper_rocke.helpers.activations.h"
 #include "rocke/helper_rocke.helpers.atoms.h"
 #include "rocke/helper_rocke.helpers.reduction.h"
 #include "rocke/ir_internal.h"
-#include "rocke_py.hpp"
-#include "rocke_py_adapters.hpp"
 
 const int ROCKE_GFX950_KDA_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_KDA_CHUNK_SIZES_N] = {16, 32};
 const char* const ROCKE_GFX950_KDA_KDA_DTYPES[ROCKE_GFX950_KDA_KDA_DTYPES_N] = {"bf16"};
