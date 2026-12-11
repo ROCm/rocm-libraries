@@ -5348,7 +5348,7 @@ class Solution(collections.abc.Mapping):
               state["VectorWidthMXS%s" % tc] = vw
 
       # Select the gfx1250 mapping after the ordinary iterate/VW policy resolves widths.
-      state["_WaveTileContiguousA"] = (tuple(state["ISA"]) == (12, 5, 0)
+      state["_WaveTileContiguousA"] = (isaInfoMap[isa].archCaps["UsesWaveTileContiguousAMapping"]
                                     and state["LDSSegmentInterleave"] != 0
                                     and state["EnableMatrixInstruction"]
                                     and state["MIWaveGroup"] == [2, 2]

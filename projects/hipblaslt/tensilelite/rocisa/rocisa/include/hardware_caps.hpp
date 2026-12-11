@@ -705,6 +705,14 @@ inline std::map<std::string, int> initArchCaps(const IsaVersion& isaVersion)
     rv["SupportsSubtileImpl"]         = (isaVersion[0] == 9 && isaVersion[1] == 5)
                                       || (isaVersion[0] == 12 && isaVersion[1] == 5);
 
+    // gfx1250's wave-tile-contiguous-A mapping assigns one M half per wave with consecutive A rows
+    // (see SolutionStructs/segment_interleave.py). depthUIteration selects it only on this arch,
+    // AND-ed with orthogonal shape params (LDSSegmentInterleave, MIWaveGroup==[2,2], not TDMSplit,
+    // MIWaveTile[0] > VectorWidthA). Exact (12,5,0); mirrors the old tuple(state["ISA"]) == (12,5,0)
+    // gate in Solution.py. The _WaveTileContiguousA reject() guards downstream read the derived
+    // flag, not the arch, so they are unaffected.
+    rv["UsesWaveTileContiguousAMapping"] = checkInList(isaVersion, {{12, 5, 0}});
+
     // gfx950 has v_permlane16_swap_b32, so its wave64 MI16 paired dwordx4 stores can assemble
     // the eight rows with two in-place permlane16 swaps instead of ds_bpermute x4 + s_waitcnt +
     // v_permlane32_swap x2. Other archs lack the instruction (or the matching lane layout) and
