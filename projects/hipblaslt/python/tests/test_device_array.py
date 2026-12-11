@@ -228,13 +228,12 @@ def test_round_trip_is_bytewise_exact(dtype, np_dtype):
     assert back.tobytes() == host.tobytes()
 
 
-@pytest.mark.gpu
-def test_uint8_stands_in_for_int8_buffers():
-    raw = np.arange(256, dtype=np.uint8)
-    dev = c.DeviceArray.from_numpy(raw, c.DataType.R_8I)
-    out = np.empty(256, np.uint8)
-    dev.copy_to_host(out)
-    assert out.tobytes() == raw.tobytes()
+def test_uint8_is_not_int8():
+    # 200 as uint8 would be read as -56.
+    with pytest.raises(ValueError, match="a uint8 array can't go into"):
+        c.DeviceArray.from_numpy(np.zeros(0, np.uint8), c.DataType.R_8I)
+    with pytest.raises(ValueError, match="a uint8 array can't go into"):
+        _empty(np.int8).copy_to_host(np.zeros(0, np.uint8))
 
 
 def test_size_mismatch_is_refused_both_ways():

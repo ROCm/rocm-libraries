@@ -131,12 +131,6 @@ namespace
         return t;
     }
 
-    // An R_8I buffer also takes uint8, for opaque byte buffers such as workspaces.
-    bool also_accepted(hipDataType dtype, const std::string& name)
-    {
-        return dtype == HIP_R_8I && name == "uint8";
-    }
-
     // The types that may arrive as an unsigned view plus a name.
     bool is_ml_dtypes_name(const std::string& name)
     {
@@ -256,7 +250,7 @@ namespace
                                           .c_str());
             got = *host_dtype;
         }
-        if(got != want.name && !also_accepted(dtype, got))
+        if(got != want.name)
             throw nb::value_error((std::string(what) + ": " + a_or_an(got) + " array can't go into "
                                    + a_or_an(type_name(dtype)) + " DeviceArray, which holds "
                                    + want.name)
