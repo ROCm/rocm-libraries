@@ -1278,6 +1278,78 @@ TEST(FmhaFwdWorkgroupMapping, UnmaskedNarrowHeadGroupKvHeadSwizzleCoalesces256BG
     EXPECT_EQ(htd_l1.head, 0);
 }
 
+TEST(FmhaFwdWorkgroupMapping, BatchCausalLargeBatchThresholdAndFallbacks)
+{
+    FmhaFwdWorkgroupFeatures uniform_bhsd{};
+    uniform_bhsd.is_bhsd         = true;
+    uniform_bhsd.uniform_lengths = true;
+    uniform_bhsd.square_causal   = true;
+
+    // 1. Exact upper bound BH = 512 (H=2, B=256, T=4) retains BatchCausal: L=2 advances tile 0->1
+    //    (q_tile 3 -> 2, head 0, batch 0).
+    const FmhaFwdWorkgroupGrid g_512{2, 4, 256, 1, false};
+    CheckCoverage(g_512, [&](auto grid, auto block) {
+        return MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, grid, block, 8);
+    });
+    const auto bc_l2 =
+        MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, g_512, PhysicalBlock(2, g_512), 8);
+    EXPECT_EQ(bc_l2.q_tile, 2);
+    EXPECT_EQ(bc_l2.head, 0);
+    EXPECT_EQ(bc_l2.batch, 0);
+
+    // 2. Above kMaxBh: BH = 514 (H=2, B=257, T=4) and LBSS BH = 2560 (H=2, B=1280, T=4) with
+    //    uniform_lengths && num_xcds == 8 && T > 1 fall through to Path::BhsdXcd, matching
+    //    EnableBatchCausal=false and balancing causal Q tiles across all 8 XCDs.
+    for(index_t batches : {index_t{257}, index_t{1280}})
+    {
+        const FmhaFwdWorkgroupGrid g_large{2, 4, batches, 1, false};
+        CheckCoverage(g_large, [&](auto grid, auto block) {
+            return MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, grid, block, 8);
+        });
+        std::array<int64_t, 8> xcd_work{};
+        for(index_t l = 0; l < 2 * 4 * batches; ++l)
+        {
+            const auto block = PhysicalBlock(l, g_large);
+            const auto got   = MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, g_large, block, 8);
+            const auto bhsd_xcd =
+                MapFmhaFwdWorkgroup<true, true, false>(uniform_bhsd, g_large, block, 8);
+            EXPECT_EQ(got.q_tile, bhsd_xcd.q_tile);
+            EXPECT_EQ(got.head, bhsd_xcd.head);
+            EXPECT_EQ(got.batch, bhsd_xcd.batch);
+            xcd_work[static_cast<std::size_t>(l % 8)] += (got.q_tile + 1);
+        }
+        if(batches == 1280)
+        {
+            for(std::size_t x = 1; x < 8; ++x)
+                EXPECT_EQ(xcd_work[x], xcd_work[0]);
+        }
+    }
+
+    // 3. When Path::BhsdXcd is unavailable (!uniform_lengths or num_xcds == 0) or T == 1,
+    //    BH = 2560 > 512 retains Path::BatchCausal rather than falling into unremapped HeadMajor.
+    FmhaFwdWorkgroupFeatures varlen_bhsd = uniform_bhsd;
+    varlen_bhsd.uniform_lengths          = false;
+    const FmhaFwdWorkgroupGrid g_lbss{2, 4, 1280, 1, false};
+    const auto varlen_l2 =
+        MapFmhaFwdWorkgroup<true, true, true>(varlen_bhsd, g_lbss, PhysicalBlock(2, g_lbss), 8);
+    EXPECT_EQ(varlen_l2.q_tile, 2);
+    EXPECT_EQ(varlen_l2.head, 0);
+    EXPECT_EQ(varlen_l2.batch, 0);
+
+    const auto xcd0_l2 =
+        MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, g_lbss, PhysicalBlock(2, g_lbss), 0);
+    EXPECT_EQ(xcd0_l2.q_tile, 2);
+    EXPECT_EQ(xcd0_l2.head, 0);
+    EXPECT_EQ(xcd0_l2.batch, 0);
+
+    const FmhaFwdWorkgroupGrid g_t1{2, 1, 1280, 1, false};
+    const auto t1_l1 =
+        MapFmhaFwdWorkgroup<true, true, true>(uniform_bhsd, g_t1, PhysicalBlock(1, g_t1), 8);
+    EXPECT_EQ(t1_l1.q_tile, 0);
+    EXPECT_EQ(t1_l1.head, 1);
+    EXPECT_EQ(t1_l1.batch, 0);
+}
+
 TEST(FmhaFwdWorkgroupMapping, PersistentDoubleQHostAndDeviceMappingGridSweep)
 {
     // Regression check for B=1, H=HKV=512 (R=1), q_tiles=2 (max_seqlen_q=256): compressed T=1

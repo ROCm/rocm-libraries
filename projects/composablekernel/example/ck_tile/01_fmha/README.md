@@ -138,8 +138,12 @@ the existing fallback candidates are used.
 WG indexing follows the existing shared kernel rules. For batch BHSD square
 causal attention with one V tile and no dropout, including top-left/bottom-right
 finite left windows with right window 0, `qr_tdm` and sched D64/D128 visit the
-longest Q tile across heads within each batch first, subject to the grouped XCD
-path described below. `qr_tdm_fp8_sched` visits the longest Q tile across all
+longest Q tile across heads within each batch first (`BatchCausal`) when `BH <=
+512`, `nQ == 1`, or `Path::BhsdXcd` is unavailable (varlen or `num_xcds == 0`),
+falling through to `Path::BhsdXcd` on larger uniform multi-Q-tile multi-XCD
+grids (subject to the grouped `XcdCausal` path described below) to prevent `tile
+% num_xcds` causal XCD starvation and cross-XCD K/V duplication. `qr_tdm_fp8_sched`
+visits the longest Q tile across all
 batches and heads first (`GlobalCausal`) when `BH <= 512`, `nQ <= 2`, unique
 K+V footprint `(BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v
 * sizeof(V)) <= 256 MiB`, merged-head (`packgqa`) decode is active, or

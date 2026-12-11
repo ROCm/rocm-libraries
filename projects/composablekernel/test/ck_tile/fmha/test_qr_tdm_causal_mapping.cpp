@@ -999,13 +999,23 @@ TEST(QrTdmCausalMapping, ScheduledFiniteLeftGqaRetainsItsFallbacks)
         GTEST_SKIP();
     if(compiled_xcd_count() != 8 || !compiled_xcd_causal_enabled())
         GTEST_SKIP();
-    // XCD grouping requires MHA. Finite-left GQA keeps batch-local order for BHSD
-    // and the contiguous head-major XCD segments for BSHD.
+    // XCD grouping requires MHA. Finite-left GQA keeps batch-local order for BHSD up to
+    // BH = 512 (batches = 256, heads = 2), falls through to BhsdXcd above BH = 512 on uniform
+    // multi-Q-tile grids while keeping BatchCausal for varlen / single-Q-tile, and keeps
+    // contiguous head-major XCD segments for BSHD.
     constexpr int tiles   = 4;
     constexpr int batches = 128;
     const auto mask       = ck_tile::GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT;
     EXPECT_EQ(capture_scheduled(true, tiles, 2, 0, batches, 127, mask),
               expected_batch_local(batches, tiles));
+    EXPECT_EQ(capture_scheduled(true, tiles, 2, 0, 256, 127, mask),
+              expected_batch_local(256, tiles));
+    EXPECT_EQ(capture_scheduled(true, tiles, 2, 0, 260, 127, mask),
+              expected_head_major_xcd_segments(260, tiles));
+    EXPECT_EQ(capture_scheduled(true, tiles, 2, 1, 260, 127, mask),
+              expected_batch_local(260, tiles));
+    EXPECT_EQ(capture_scheduled(true, 1, 2, 0, 260, 127, mask),
+              expected_batch_local(260, 1));
     EXPECT_EQ(capture_scheduled(false, tiles, 2, 0, batches, 127, mask),
               expected_head_major_xcd_segments(batches, tiles));
 }

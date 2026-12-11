@@ -184,9 +184,11 @@ struct FmhaFwdXcdCausalConfig
                   "group selection assumes three consecutive power-of-two sizes");
 };
 
-// Measured working-set thresholds for qr_tdm_fp8_sched GlobalCausal on 256-CU,
-// 8-XCD gfx1250 (256 MiB MALL). Sweeping all (batch, head) streams at each Q rank
-// evicts K/V before the next Q rank returns once BH > kMaxBh, nQ > kMaxQTiles,
+// Measured working-set thresholds for GlobalCausal and BatchCausal on 256-CU,
+// 8-XCD gfx1250 (256 MiB MALL). Above kMaxBh (512) with multiple Q tiles on uniform
+// multi-XCD BHSD launches, BatchCausal falls through to Path::BhsdXcd to avoid
+// tile % num_xcds causal starvation and cross-XCD KV scatter; qr_tdm_fp8_sched
+// GlobalCausal falls through to Path::BhsdXcd once BH > kMaxBh, nQ > kMaxQTiles,
 // and the unique K+V footprint exceeds kMaxKvBytes:
 //   (BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v * sizeof(V)) > kMaxKvBytes.
 // Revalidate before extrapolating to 96-CU partitions or gfx1251.
@@ -666,10 +668,19 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
             {
                 if(features.is_bhsd)
                 {
-                    // Preserve the batch-local causal override ahead of generic XCD remap.
+                    // Preserve the batch-local causal override ahead of generic XCD remap on
+                    // small/medium batches, or whenever Path::BhsdXcd is unavailable / single-Q.
+                    // Above kMaxBh (512) with multiple Q tiles on multi-XCD uniform launches,
+                    // un-remapped BatchCausal aliases block.tile with XCD = L % num_xcds and
+                    // scatters each KV stream across XCDs, so fall through to Path::BhsdXcd.
                     if constexpr(HasMask && EnableBatchCausal)
                     {
-                        if(features.square_causal && grid.num_v_tiles == 1)
+                        if(features.square_causal && grid.num_v_tiles == 1 &&
+                           (num_xcds <= 0 || !features.uniform_lengths || grid.num_qv_tiles <= 1 ||
+                            grid.num_heads <= 0 || grid.num_batches <= 0 ||
+                            static_cast<uint64_t>(grid.num_heads) *
+                                    static_cast<uint64_t>(grid.num_batches) <=
+                                static_cast<uint64_t>(FmhaFwdGlobalCausalConfig::kMaxBh)))
                             return Path::BatchCausal;
                     }
                     if constexpr(HasMask && EnableGroupKvHeadSwizzle)
