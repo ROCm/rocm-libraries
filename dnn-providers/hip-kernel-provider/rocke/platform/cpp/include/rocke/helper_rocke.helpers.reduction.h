@@ -169,6 +169,16 @@ int rocke_block_lds_reduce_pair_with_wave_prologue(rocke_ir_builder_t* b,
                                                    rocke_value_t** out_a,
                                                    rocke_value_t** out_c);
 
+/* naive_mean_var_clamped(...) analogue: (mean, var) of the naive (sum, sum_sq)
+ * form with ``inv_n`` = 1 / N, var = E[X^2] - E[X]^2 clamped at 0 (never NaN
+ * through rsqrt). Returns 1. */
+int rocke_naive_mean_var_clamped(rocke_ir_builder_t* b,
+                                 rocke_value_t* total_sum,
+                                 rocke_value_t* total_sumsq,
+                                 rocke_value_t* inv_n,
+                                 rocke_value_t** out_mean,
+                                 rocke_value_t** out_var);
+
 /* welford_block_reduce_wave_prologue(...) analogue: rocke_welford_block_reduce
  * with the pair fold routed through
  * rocke_block_lds_reduce_pair_with_wave_prologue (one cross-warp sync instead of

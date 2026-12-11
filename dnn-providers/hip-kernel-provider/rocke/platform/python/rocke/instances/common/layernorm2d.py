@@ -48,6 +48,7 @@ from ...helpers.reduction import (
     REGISTER_TILE_MAX_ELEMS_PER_THREAD,
     block_lds_reduce_pair,
     block_lds_reduce_pair_with_wave_prologue,
+    naive_mean_var_clamped,
     row_norm_needs_two_pass,
     tree_reduce,
     welford_block_reduce,
@@ -600,13 +601,8 @@ def _build_layernorm2d_dynamic(spec: LayerNorm2DSpec) -> KernelDef:
         one_f32 = b.const_f32(1.0)
         cols_f32 = b.sitofp_f32(cols)
         inv_cols = b.fdiv(one_f32, cols_f32)
-        mean = b.fmul(total_sum, inv_cols)
-        sq_mean = b.fmul(total_sumsq, inv_cols)
-        # E[X^2] - E[X]^2 can go slightly negative under f16 rounding
-        # (large mean, small true variance); clamp before rsqrt so that
-        # case reports var=0 instead of NaN.
-        var_raw = b.fsub(sq_mean, b.fmul(mean, mean))
-        var = b.fmax(var_raw, b.const_f32(0.0))
+        # Clamped at 0 (see the helper): NaN-free for a large-mean row.
+        mean, var = naive_mean_var_clamped(b, total_sum, total_sumsq, inv_cols)
     else:
         main_per_thread = b.div(main_elems, b.const_i32(BS))
         count_p = b.fadd(b.sitofp_f32(main_per_thread), tail_count_p)

@@ -588,6 +588,30 @@ int rocke_block_lds_reduce_pair_with_wave_prologue(rocke_ir_builder_t* b,
 
 /* ----------------------------------------------------- welford_block_reduce */
 
+/* naive_mean_var_clamped(b, total_sum, total_sumsq, inv_n): (mean, var) of the
+ * naive (sum, sum_sq) form, with var = E[X^2] - E[X]^2 clamped at 0 (rounding
+ * can push it negative, and rsqrt of a negative is NaN). Every cheap-reduction
+ * path takes its variance here. */
+int rocke_naive_mean_var_clamped(rocke_ir_builder_t* b,
+                                 rocke_value_t* total_sum,
+                                 rocke_value_t* total_sumsq,
+                                 rocke_value_t* inv_n,
+                                 rocke_value_t** out_mean,
+                                 rocke_value_t** out_var)
+{
+    rocke_value_t* mean = rocke_b_fmul(b, total_sum, inv_n);
+    rocke_value_t* sq_mean = rocke_b_fmul(b, total_sumsq, inv_n);
+    /* Sequential statements: C++ leaves the evaluation order of a call's
+     * arguments unspecified, unlike Python's left-to-right order, and an
+     * unlucky order here would assign SSA ids in a different sequence than the
+     * Python engine. */
+    rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
+    rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
+    *out_mean = mean;
+    *out_var = rocke_b_fmax(b, var_raw, var_zero);
+    return 1;
+}
+
 int rocke_welford_block_reduce(rocke_ir_builder_t* b,
                                rocke_value_t* sum_val,
                                rocke_value_t* sum_sq_val,
@@ -604,7 +628,6 @@ int rocke_welford_block_reduce(rocke_ir_builder_t* b,
     double n_total;
     rocke_value_t* inv_n;
     rocke_value_t* mean;
-    rocke_value_t* sq_mean;
     rocke_value_t* var;
 
     if(!rocke_block_lds_reduce_pair(b,
@@ -624,17 +647,7 @@ int rocke_welford_block_reduce(rocke_ir_builder_t* b,
 
     n_total = (double)((double)count_val * (double)block_size);
     inv_n = rocke_b_const_f32(b, 1.0 / n_total);
-    mean = rocke_b_fmul(b, total_sum, inv_n);
-    sq_mean = rocke_b_fmul(b, total_sumsq, inv_n);
-    {
-        /* Split into sequential statements: C++ leaves the evaluation order of
-         * rocke_b_fmax's two call arguments unspecified, unlike Python's
-         * guaranteed left-to-right order, and an unlucky order here would
-         * assign SSA ids in a different sequence than the Python engine. */
-        rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
-        rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
-        var = rocke_b_fmax(b, var_raw, var_zero);
-    }
+    rocke_naive_mean_var_clamped(b, total_sum, total_sumsq, inv_n, &mean, &var);
     *out_mean = mean;
     *out_var = var;
     return 1;
@@ -659,7 +672,6 @@ int rocke_welford_block_reduce_wave_prologue(rocke_ir_builder_t* b,
     double n_total;
     rocke_value_t* inv_n;
     rocke_value_t* mean;
-    rocke_value_t* sq_mean;
     rocke_value_t* var;
 
     if(!rocke_block_lds_reduce_pair_with_wave_prologue(b,
@@ -680,17 +692,7 @@ int rocke_welford_block_reduce_wave_prologue(rocke_ir_builder_t* b,
 
     n_total = (double)((double)count_val * (double)block_size);
     inv_n = rocke_b_const_f32(b, 1.0 / n_total);
-    mean = rocke_b_fmul(b, total_sum, inv_n);
-    sq_mean = rocke_b_fmul(b, total_sumsq, inv_n);
-    {
-        /* Split into sequential statements: C++ leaves the evaluation order of
-         * rocke_b_fmax's two call arguments unspecified, unlike Python's
-         * guaranteed left-to-right order, and an unlucky order here would
-         * assign SSA ids in a different sequence than the Python engine. */
-        rocke_value_t* var_raw = rocke_b_fsub(b, sq_mean, rocke_b_fmul(b, mean, mean));
-        rocke_value_t* var_zero = rocke_b_const_f32(b, 0.0);
-        var = rocke_b_fmax(b, var_raw, var_zero);
-    }
+    rocke_naive_mean_var_clamped(b, total_sum, total_sumsq, inv_n, &mean, &var);
     *out_mean = mean;
     *out_var = var;
     return 1;

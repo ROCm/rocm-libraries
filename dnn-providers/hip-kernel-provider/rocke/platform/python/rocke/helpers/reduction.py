@@ -44,6 +44,7 @@ __all__ = [
     "butterfly_allreduce",
     "block_lds_reduce_pair_with_wave_prologue",
     "tree_reduce",
+    "naive_mean_var_clamped",
     "welford_block_reduce",
     "welford_block_reduce_wave_prologue",
     "welford_block_reduce_stable",
@@ -485,6 +486,22 @@ def block_lds_reduce_pair_with_wave_prologue(
     return out_a, out_c
 
 
+def naive_mean_var_clamped(
+    b: IRBuilder, total_sum: Value, total_sumsq: Value, inv_n: Value
+) -> Tuple[Value, Value]:
+    """``(mean, var)`` of the naive ``(sum, sum_sq)`` form, ``inv_n = 1 / N``.
+
+    ``var = E[X^2] - E[X]^2`` can round slightly negative (large mean, small
+    true variance) and ``rsqrt`` of a negative is NaN, so the variance is
+    clamped at 0. Every cheap (naive) reduction path takes its variance here,
+    so a new one cannot miss the clamp.
+    """
+    mean = b.fmul(total_sum, inv_n)
+    sq_mean = b.fmul(total_sumsq, inv_n)
+    var = b.fmax(b.fsub(sq_mean, b.fmul(mean, mean)), b.const_f32(0.0))
+    return mean, var
+
+
 def welford_block_reduce(
     b: IRBuilder,
     sum_val: Value,
@@ -540,10 +557,7 @@ def welford_block_reduce(
     )
     n_total = float(count_val * block_size)
     inv_n = b.const_f32(1.0 / n_total)
-    mean = b.fmul(total_sum, inv_n)
-    sq_mean = b.fmul(total_sumsq, inv_n)
-    var = b.fmax(b.fsub(sq_mean, b.fmul(mean, mean)), b.const_f32(0.0))
-    return mean, var
+    return naive_mean_var_clamped(b, total_sum, total_sumsq, inv_n)
 
 
 def welford_block_reduce_wave_prologue(
@@ -583,10 +597,7 @@ def welford_block_reduce_wave_prologue(
     )
     n_total = float(count_val * block_size)
     inv_n = b.const_f32(1.0 / n_total)
-    mean = b.fmul(total_sum, inv_n)
-    sq_mean = b.fmul(total_sumsq, inv_n)
-    var = b.fmax(b.fsub(sq_mean, b.fmul(mean, mean)), b.const_f32(0.0))
-    return mean, var
+    return naive_mean_var_clamped(b, total_sum, total_sumsq, inv_n)
 
 
 def welford_block_reduce_stable(
