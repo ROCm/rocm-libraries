@@ -2678,18 +2678,21 @@ def _lower_kernel_python(kernel: KernelDef, *, arch: str) -> str:
     return lower_kernel_to_llvm(kernel, arch=arch, backend=BACKEND_PYTHON)
 
 
-def lower_kda_chunk_prep(
-    spec: KdaChunkPrepSpec,
+def _lower_kda_chunk_variant(
+    spec,
     *,
+    family: str,
+    builder,
+    spec_to_dict,
     arch: str = "gfx942",
     backend: Optional[str] = None,
     want_ir: bool = False,
 ):
-    """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    """Lower a KDA chunkwise spec through ``ROCKE_BACKEND`` (python|cpp|both)."""
     from rocke.core.backend import import_engine, lower_family, name_of
 
     def py_fn(wi: bool) -> Tuple[str, str]:
-        k = build_kda_chunk_prep(spec, arch=arch)
+        k = builder(spec, arch=arch)
         ll = _lower_kernel_python(k, arch=arch)
         ir = ""
         if wi:
@@ -2701,16 +2704,35 @@ def lower_kda_chunk_prep(
     def eng():
         return import_engine("rocke_library_engine")
 
-    sd = kda_chunk_prep_spec_to_dict(spec)
+    sd = spec_to_dict(spec)
     return lower_family(
-        family="gfx942_kda_chunk_prep",
+        family=family,
         arch=arch,
         backend=backend,
         want_ir=want_ir,
         py_fn=py_fn,
-        cpp_ll_fn=lambda: eng().gfx942_kda_chunk_prep_lower_llvm(sd, arch=arch),
-        cpp_ir_fn=lambda: eng().gfx942_kda_chunk_prep_serialize_ir(sd, arch=arch),
+        cpp_ll_fn=lambda: getattr(eng(), f"{family}_lower_llvm")(sd, arch=arch),
+        cpp_ir_fn=lambda: getattr(eng(), f"{family}_serialize_ir")(sd, arch=arch),
         spec_name=name_of(spec),
+    )
+
+
+def lower_kda_chunk_prep(
+    spec: KdaChunkPrepSpec,
+    *,
+    arch: str = "gfx942",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return _lower_kda_chunk_variant(
+        spec,
+        family="gfx942_kda_chunk_prep",
+        builder=build_kda_chunk_prep,
+        spec_to_dict=kda_chunk_prep_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
     )
 
 
@@ -2722,31 +2744,14 @@ def lower_kda_chunk_fused(
     want_ir: bool = False,
 ):
     """Lower a :class:`KdaChunkFusedSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
-    from rocke.core.backend import import_engine, lower_family, name_of
-
-    def py_fn(wi: bool) -> Tuple[str, str]:
-        k = build_kda_chunk_fused(spec, arch=arch)
-        ll = _lower_kernel_python(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
-
-    def eng():
-        return import_engine("rocke_library_engine")
-
-    sd = kda_chunk_fused_spec_to_dict(spec)
-    return lower_family(
+    return _lower_kda_chunk_variant(
+        spec,
         family="gfx942_kda_chunk_fused",
+        builder=build_kda_chunk_fused,
+        spec_to_dict=kda_chunk_fused_spec_to_dict,
         arch=arch,
         backend=backend,
         want_ir=want_ir,
-        py_fn=py_fn,
-        cpp_ll_fn=lambda: eng().gfx942_kda_chunk_fused_lower_llvm(sd, arch=arch),
-        cpp_ir_fn=lambda: eng().gfx942_kda_chunk_fused_serialize_ir(sd, arch=arch),
-        spec_name=name_of(spec),
     )
 
 
@@ -2758,31 +2763,14 @@ def lower_kda_chunk_scan(
     want_ir: bool = False,
 ):
     """Lower a :class:`KdaChunkScanSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
-    from rocke.core.backend import import_engine, lower_family, name_of
-
-    def py_fn(wi: bool) -> Tuple[str, str]:
-        k = build_kda_chunk_scan(spec, arch=arch)
-        ll = _lower_kernel_python(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
-
-    def eng():
-        return import_engine("rocke_library_engine")
-
-    sd = kda_chunk_scan_spec_to_dict(spec)
-    return lower_family(
+    return _lower_kda_chunk_variant(
+        spec,
         family="gfx942_kda_chunk_scan",
+        builder=build_kda_chunk_scan,
+        spec_to_dict=kda_chunk_scan_spec_to_dict,
         arch=arch,
         backend=backend,
         want_ir=want_ir,
-        py_fn=py_fn,
-        cpp_ll_fn=lambda: eng().gfx942_kda_chunk_scan_lower_llvm(sd, arch=arch),
-        cpp_ir_fn=lambda: eng().gfx942_kda_chunk_scan_serialize_ir(sd, arch=arch),
-        spec_name=name_of(spec),
     )
 
 

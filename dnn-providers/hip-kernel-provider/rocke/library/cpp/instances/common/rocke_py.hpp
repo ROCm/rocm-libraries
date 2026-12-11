@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdio>
 #include <functional>
 #include <mutex>
 #include <set>
@@ -329,6 +331,22 @@ inline std::string str(bool v)
 {
     return v ? "True" : "False";
 }
+inline std::string str(double v)
+{
+    if(std::isnan(v))
+        return "nan";
+    if(std::isinf(v))
+        return std::signbit(v) ? "-inf" : "inf";
+    char buf[64];
+    int n = std::snprintf(buf, sizeof(buf), "%.17g", v);
+    if(n < 0 || n >= static_cast<int>(sizeof(buf)))
+        throw ckc::ValueError("str(double): buffer overflow");
+    std::string out(buf, static_cast<size_t>(n));
+    if(out.find('.') == std::string::npos && out.find('e') == std::string::npos
+       && out.find('E') == std::string::npos)
+        out += ".0";
+    return out;
+}
 inline std::string str(const char* s)
 {
     return s ? std::string(s) : std::string("None");
@@ -336,6 +354,28 @@ inline std::string str(const char* s)
 inline std::string str(const std::string& s)
 {
     return s;
+}
+
+/* General float format (`:g`), matching Python's `f"{x:g}"`. */
+inline std::string fmt_g(double x)
+{
+    if(std::isnan(x))
+        return "nan";
+    char buf[64];
+    int n = std::snprintf(buf, sizeof(buf), "%.6g", x);
+    if(n < 0 || n >= static_cast<int>(sizeof(buf)))
+        throw ckc::ValueError("fmt_g: buffer overflow");
+    return std::string(buf, static_cast<size_t>(n));
+}
+
+/* Exact Python int64_t == double comparison (no lossy int64_t -> double cast above 2^53). */
+inline bool eq_int_f64(int64_t i, double d)
+{
+    if(std::isnan(d) || std::isinf(d) || std::floor(d) != d)
+        return false;
+    if(d < -9223372036854775808.0 || d >= 9223372036854775808.0)
+        return false;
+    return static_cast<int64_t>(d) == i;
 }
 
 inline std::string repr(const char* s)
@@ -368,6 +408,10 @@ inline std::string repr(int v)
     return str(v);
 }
 inline std::string repr(bool v)
+{
+    return str(v);
+}
+inline std::string repr(double v)
 {
     return str(v);
 }
@@ -983,6 +1027,17 @@ inline std::nullptr_t expect_null(const std::optional<T>& o)
     if(o.has_value())
         throw ckc::ValueError("unexpected non-None value");
     return nullptr;
+}
+struct slice_obj
+{
+    int64_t start;
+    int64_t stop;
+};
+
+template <class Seq>
+auto reversed(const Seq& s) -> std::vector<typename Seq::value_type>
+{
+    return std::vector<typename Seq::value_type>(s.rbegin(), s.rend());
 }
 
 } // namespace py
