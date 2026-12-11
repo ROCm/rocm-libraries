@@ -28,12 +28,13 @@ void add_device_grouped_conv3d_fwd_xdl_ngcdhw_gkczyx_ngkdhw_bf16_comp_2x_instanc
     {
         add_device_operation_instances(
             instances,
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_2x<3,
-                                                               NGCDHW,
-                                                               GKCZYX,
-                                                               Empty_Tuple,
-                                                               NGKDHW,
-                                                               ConvFwdDefault>{});
+            device_grouped_conv_fwd_xdl_comp_instances_2x<3,
+                                                          NGCDHW,
+                                                          GKCZYX,
+                                                          Empty_Tuple,
+                                                          NGKDHW,
+                                                          BF16,
+                                                          ConvFwdDefault>{});
     }
 }
 
