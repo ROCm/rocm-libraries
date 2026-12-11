@@ -462,6 +462,7 @@ def test_identities_off_the_sweep_or_with_unmodeled_fields_are_refused(sweep_job
     assert not ok and "is not the stable_hash()" in why, why
 
 
+@pytest.mark.rocke_shard_cost(9)
 def test_packaged_ir_is_the_sweep_kernel_up_to_its_symbol(sweep_jobs):
     for dtype, job in sweep_jobs:
         spec = _spec(job.identity)
@@ -815,6 +816,7 @@ def test_runtime_candidates_fall_back_to_every_serving_instance_on_a_sample(
     _assert_fallback_to_every_serving_instance(specs, dtype)
 
 
+@pytest.mark.rocke_shard_cost(10)
 def test_runtime_candidates_keep_every_serving_direct_instance(direct_jobs):
     specs = [_direct_spec(job.identity) for _, job in direct_jobs]
     problem = Gfx950ConvFwdSpec(
@@ -872,6 +874,7 @@ def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone(
     _assert_one_request_per_llvm_flavor(specs, dtype)
 
 
+@pytest.mark.rocke_shard_cost(25)
 @pytest.mark.parametrize("dtype", _SWEEP_DTYPE_PARAMS)
 def test_an_instance_asks_the_dispatcher_by_its_llvm_flavor_alone_on_a_sample(
     forward_sweep, direct_jobs, dtype
