@@ -68,11 +68,21 @@ class OptimizationBackend(ABC):
         """
         pass
 
-    def uses_benchmark_results(self) -> bool:
-        """Check if run() reads what benchmark_runner returns to choose what to benchmark next.
+    def planSolutions(self, benchmark_config, cacheValid):
+        """Return (workflow, isCached) if this backend can plan a step's candidates up front.
 
-        If not, BenchmarkProblems prepares the steps of all problem types first and generates
-        their kernels in one pool: benchmark_runner then only prepares its step and returns None.
+        The workflow yields BuildStage objects and returns the solutions for the
+        step, or None on a cache hit. The default return value of None tells the
+        benchmark driver to call run() for candidate generation and evaluation.
+        """
+        return None
+
+    def uses_benchmark_results(self) -> bool:
+        """Return whether run() needs a benchmark result to select its next candidates.
+
+        When False, BenchmarkProblems can batch independent steps across problem
+        types. Each CPU phase finishes across the batch before the next begins.
+        A call to benchmark_runner in this mode registers the step and returns None.
 
         Returns:
             True unless the backend says otherwise.

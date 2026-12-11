@@ -44,7 +44,7 @@ class SwizzledTdmGeometry:
     macroTile: int      # MacroTile along the free dim
     waveTile: int       # MIWaveTile along the free dim
     numWaves: int       # MIWaveGroup along the free dim
-    vw: int             # VectorWidth{A,B}
+    vw: int             # adjacent rows per lane
     padElems: int = 0   # LdsPad{A,B} (VW>1 per-nO-tile pad), elements
     stack: int = 1      # nO tiles one WMMA operand tile spans (MatrixInst{M,N} // mi; 2 for 32x16x128)
 
@@ -57,6 +57,7 @@ class SwizzledTdmGeometry:
         padElems = kernel["LdsPad%s" % tc] if kernel["LdsBlockSizePerPad%s" % tc] else 0
         miRows = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
         assert miRows % SWIZZLE_BLOCK_ROWS == 0, "the WMMA must span whole %d-row swizzle blocks" % SWIZZLE_BLOCK_ROWS
+        contiguous = tc == "A" and bool(kernel.get("_WaveTileContiguousA"))
         return cls(bpe=kernel["ProblemType"]["DataType%s" % tc].numBytes(),
                    mi=SWIZZLE_BLOCK_ROWS, stack=miRows // SWIZZLE_BLOCK_ROWS,
                    wave=kernel["WavefrontSize"],
@@ -67,7 +68,7 @@ class SwizzledTdmGeometry:
                    numWaves=kernel["MIWaveGroup"][tile01],
                    vw=kernel["VectorWidth%s" % tc],
                    padElems=int(padElems),
-                   contiguous=tc == "A" and bool(kernel.get("_WaveTileContiguousA")))
+                   contiguous=contiguous)
 
     # ---- swizzle block ------------------------------------------------------------------
     @property
@@ -217,7 +218,7 @@ class SwizzledTdmGeometry:
     def laneBase(self, lane: int) -> int:
         """Per-lane LDS element offset within a wave's tile (lraTileAssignmentSwizzledTDM)."""
         kMl, nIdx = divmod(lane % self.wave, self.mi)
-        nVW = (1 if self.contiguous else self.vw) * nIdx
+        nVW = self.vw * nIdx
         nOl, nIl = divmod(nVW, self.mi)
         return kMl * self.blockOff + nOl * self.nOTile + nIl * self.innerK
 
@@ -238,13 +239,11 @@ class SwizzledTdmGeometry:
         nt = vIdx*vw + eIdx; s < stack selects the nO tile within a stacked (32-row) WMMA tile. compNO (nO rows per LDS component) is given for
         LDSSegmentInterleave when B does not span its component: the vIdx group then
         selects the component. Otherwise the component is 0."""
-        if self.contiguous:
-            # Every MI tile stays within this M-wave's LDS component.
-            return 0, (nt * self.stack + s) * self.nOStridePadded + r * self.kOStride
         vIdx, eIdx = divmod(nt, self.vw)
         # A tile covers vw*stack nO rows; its row r (= 16*s + lane column) sits at vw*r + eIdx, so the sub-tile
         # s starts vw nO tiles in (the lane/eIdx parts are in laneBase and the immediate).
-        vNO = vIdx * self.vw * self.numWaves * self.stack + s * self.vw
+        waveStride = 1 if self.contiguous else self.numWaves
+        vNO = vIdx * self.vw * waveStride * self.stack + s * self.vw
         comp = 0
         if compNO is not None:
             assert compNO % (self.vw * self.numWaves * self.stack) == 0, "a vIdx group must not straddle a component"

@@ -160,7 +160,9 @@ typedef struct rocke_gemm_data_spec
     const char* layout; /* default "RCR"  */
 } rocke_gemm_data_spec_t;
 
-/* -------------------------------------------------------- UniversalGemmSpec */
+/* -------------------------------------------------------- UniversalGemmSpec *
+ *
+ * Which runtime K it accepts: dsl_docs/instances/gemm.md (Validation). */
 typedef struct rocke_gemm_universal_spec
 {
     const char* name;
