@@ -612,7 +612,7 @@ CSV row.
 | `--arch` | detected | `gfx950` or `gfx1250`. |
 | `--problems` | `example_problems.json` | Problem shapes. |
 | `--csv` | `mx_gemm_results.csv` | Results file. |
-| `--pad-k storage\|kernel` | `storage` | The K each kernel runs: the problem's K padded with zeros to whole storage elements, or further to the smallest K the kernel runs (kernels without the problem's K tail then run it too). |
+| `--pad-k storage\|kernel` | `storage` | The K each kernel runs: the problem's K padded with zeros to whole storage elements, or further to the smallest K the kernel runs (kernels without the problem's K tail then run it too). With `--shape-specialize` the fitted kernels already run the problem's K tail, so `kernel` only changes the configs that are not fitted (pipelines without shape traits). |
 | `--init grid\|trig\|random` | `grid` | Inputs. `grid`: random values exact in FP4, FP6 and FP8, E8M0 scales between 2^-3 and 2^2 (2^-5 and 2^0 for an FP8 C, which saturates at 448). `random` (FP6 only): example 56's FP6 timing data, random E2M3 codes with the exponent's top bit clear, scales between 2^-3 and 2^3. `trig` (FP4 only): example 56's `-data=trig`, the E2M1 code of sin (A) or cos (B) of each element's linear index, scales between 2^-3 and 2^3. Random codes switch more bits and draw more power, so `grid` times slower than `trig` on the same kernel. |
 | `--verify` | off | Compare each result with the numpy microscaled reference: within `--verify-tol`, and for an FP8 C also every element within one E4M3 step of the reference. A mismatch is a failure. |
 | `--verify-tol` | `2e-2` (`0.125` for an FP8 C) | Tolerance for `max\|out - ref\| / max\|ref\|`; for an FP8 C, one E4M3 step at the largest value. |

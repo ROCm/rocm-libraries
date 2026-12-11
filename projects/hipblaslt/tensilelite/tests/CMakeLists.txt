@@ -19,10 +19,15 @@ endforeach()
 target_sources(tensilelite-tests
     PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HostMiscCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/HipSolutionAdapterCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceDataInitCoverage_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/AlmostEqual_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/BenchmarkTimer_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/CachingLibrary_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSelectionLibrary_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionProblemCoverage_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/ContractionSolutionCoverage_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ClientProblemFactorySplit_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SplitPlacement_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/SliceAlignment_test.cpp"
@@ -35,6 +40,7 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/FusedA2AKernArg_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/FusedA2AProblem_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Float8ConversionArguments_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/FusedA2ATopology_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/HardwareMonitor_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/HelperKernelInvocation_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/HipUtilsCopyTensor_test.cpp"
@@ -57,6 +63,7 @@ target_sources(tensilelite-tests
         "${CMAKE_CURRENT_SOURCE_DIR}/PersistentExecutionPolicySerialization_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Predicates_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/W4A16Encoding_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/OrigamiOLC_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/PredictionLibrary_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceValidator_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/ReferenceFastPath_test.cpp"
@@ -121,6 +128,38 @@ endif()
 if(TENSILELITE_ENABLE_YAML)
     target_include_directories(tensilelite-tests PRIVATE ${LLVM_INCLUDE_DIRS})
     target_link_libraries(tensilelite-tests PRIVATE LLVMObjectYAML)
+endif()
+
+# OrigamiOLCLibrary.ShippedModelsAcceptBuiltLibrary: the shipped OLC models against the
+# kernel library device-library/ writes (HIPBLASLT_TENSILE_LIBPATH, default <build>/Tensile), or the
+# installed one.
+if(HIPBLASLT_TENSILE_LIBPATH)
+    set(_tensilelite_test_libpath "${HIPBLASLT_TENSILE_LIBPATH}")
+elseif(DEFINED hipblaslt_BINARY_DIR)
+    set(_tensilelite_test_libpath "${hipblaslt_BINARY_DIR}/Tensile")
+else()
+    set(_tensilelite_test_libpath "${CMAKE_BINARY_DIR}/Tensile")
+endif()
+if(DEFINED ROCM_LIBRARIES_ROOT)
+    set(_origami_olc_models "${ROCM_LIBRARIES_ROOT}/shared/origami/data/nn/olc")
+else()
+    set(_origami_olc_models "${CMAKE_CURRENT_SOURCE_DIR}/../../../../shared/origami/data/nn/olc")
+endif()
+get_filename_component(_origami_olc_models "${_origami_olc_models}" ABSOLUTE)
+# OrigamiOLCRow.FindTopSolutionsReRanksWithTheModel: Origami's small bf16 test model, copied
+# into TEST_DATA_DIR, where TestData::Instance() finds it in build and installed trees.
+get_filename_component(_origami_olc_fixture
+    "${_origami_olc_models}/../../../tests/data/olc/olc_model_bf16.orr" ABSOLUTE)
+file(COPY "${_origami_olc_fixture}" DESTINATION "${TEST_DATA_DIR}/origami-olc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_origami_olc_fixture}")
+target_compile_definitions(tensilelite-tests
+    PRIVATE
+        TENSILELITE_TEST_BUILT_LIBRARY_DIR="${_tensilelite_test_libpath}/library"
+        TENSILELITE_TEST_INSTALLED_LIBRARY_DIR="${CMAKE_INSTALL_LIBDIR}/hipblaslt/library"
+        ORIGAMI_OLC_SHIPPED_MODELS="${_origami_olc_models}"
+)
+if(HIPBLASLT_OLC_LIBRARY_CHECK_STRICT)
+    target_compile_definitions(tensilelite-tests PRIVATE ORIGAMI_OLC_LIBRARY_CHECK_STRICT)
 endif()
 
 target_include_directories(tensilelite-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")

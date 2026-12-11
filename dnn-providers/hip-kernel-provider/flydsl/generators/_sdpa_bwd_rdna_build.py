@@ -51,7 +51,7 @@ from ._codeobject import (
     verify_arch,
     verify_generic,
 )
-from ._extract_hsaco import HsacoExtractionError, extract_bin_attr
+from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import (
     SDPA_BWD_CDNA9_KNOBS,
     SDPA_BWD_CDNA9_TARGETS,
@@ -271,6 +271,38 @@ def _tuning(spec: Spec, kernel: str):
     return tuning
 
 
+# Per-Spec-hash LLVM option overrides for `dkdv` rows that hit LLVM
+# `InlineSpiller::rmRedundantSpills` under default `amdgpu-use-amdgpu-trackers=True`.
+_RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
+    # gfx942 (7 hashes)
+    "7bc331ec1fa6": {"amdgpu-use-amdgpu-trackers": False},
+    "ef1553176601": {"amdgpu-use-amdgpu-trackers": False},
+    "b9421ccc8b03": {"amdgpu-use-amdgpu-trackers": False},
+    "6d8f2e045fa5": {"amdgpu-use-amdgpu-trackers": False},
+    "a81276fe87b5": {"amdgpu-use-amdgpu-trackers": False},
+    "ce50458e5d84": {"amdgpu-use-amdgpu-trackers": False},
+    "8141201e9b6b": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx90a (9 hashes)
+    "93e9dd5eb016": {"amdgpu-use-amdgpu-trackers": False},
+    "9fab005f72cd": {"amdgpu-use-amdgpu-trackers": False},
+    "ae5486ffa0f9": {"amdgpu-use-amdgpu-trackers": False},
+    "fcf49232a8f1": {"amdgpu-use-amdgpu-trackers": False},
+    "9ca2e30eeb13": {"amdgpu-use-amdgpu-trackers": False},
+    "b78944e98537": {"amdgpu-use-amdgpu-trackers": False},
+    "4128d6e79adf": {"amdgpu-use-amdgpu-trackers": False},
+    "a0ab47d7ba33": {"amdgpu-use-amdgpu-trackers": False},
+    "40ac0cf4408c": {"amdgpu-use-amdgpu-trackers": False, "disable-machine-sink": True},
+    # gfx12-generic (2 hashes — eliminates live gfx1201 memory fault on f017e7f0070d)
+    "0e75280cf56f": {"amdgpu-use-amdgpu-trackers": False},
+    "f017e7f0070d": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx11-generic (4 d32/d48 bias hashes)
+    "3cc936ae2ce2": {"amdgpu-use-amdgpu-trackers": False},
+    "973637b759cb": {"amdgpu-use-amdgpu-trackers": False},
+    "b5d566b60d80": {"amdgpu-use-amdgpu-trackers": False},
+    "e25b7eef2ab1": {"amdgpu-use-amdgpu-trackers": False},
+}
+
+
 def build(spec: Spec) -> cdna.Built:
     """A fresh launcher for @p spec; nothing is compiled yet.
 
@@ -332,6 +364,13 @@ def build(spec: Spec) -> cdna.Built:
     if sched:
         # A dQ policy row's scheduler (``fmha_tuning_bwd_dq_gfx11``): the LLVM option reaches the backend where the function attribute does not.
         hints.setdefault("llvm_options", {})["amdgpu-sched-strategy"] = sched
+    override = _RMIR_LLVM_OPTION_OVERRIDES.get(spec.hash())
+    if override:
+        hints = dict(hints)
+        hints["llvm_options"] = {
+            **dict(hints.get("llvm_options") or {}),
+            **override,
+        }
     return cdna.Built(spec, cdna._single_jit(launch), mod, meta, knobs, hints)
 
 
@@ -375,8 +414,8 @@ def geometry_of(built: cdna.Built) -> dict:
 def _compile_one(task: tuple[str, ...]) -> cdna.Outcome:
     """Compile one spec. Never raises for a build failure.
 
-    @p task is ``(spec key,)`` or ``(spec key, scan)``. Cache mode, as the sweep built the pins: no IR dump is requested (FlyDSL skips
-    its disk cache when one is), and the object is read back from the one artifact this compile wrote to a fresh cache directory.
+    @p task is ``(spec key,)`` or ``(spec key, scan)``. Compiled in cache mode (no IR dump) with an isolated
+    ``FLYDSL_RUNTIME_CACHE_DIR`` so cache hits do not suppress ``print-after=greedy``; the object is extracted from ``cf``.
 
     R-MIR: a row of ``GATED_ARCHES`` is built with the SGPR greedy dump captured and goes through the CDNA gates (``Outcome.gate``).
     On another arch the dump is captured only when @p task asks to ``scan`` (a non-empty second element), and ``Outcome.gate`` then holds the
@@ -397,16 +436,25 @@ def _compile_one(task: tuple[str, ...]) -> cdna.Outcome:
             os.environ.pop("FLYDSL_DUMP_IR", None)
             os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = str(work / "cache")
             greedy = work / "greedy.txt"
+            import flydsl.compiler as flyc  # noqa: PLC0415
+
             if gated or scan:
                 with cdna._stderr_to(greedy):
                     cdna._print_after_greedy()
                     with cdna.hints_ctx(built):
-                        built.jf(*cdna.synth_compile_args(built.jf))
+                        cf = flyc.compile(
+                            built.jf,
+                            *cdna.synth_compile_args(built.jf),
+                            compile_only=True,
+                        )
             else:
                 with cdna.hints_ctx(built):
-                    built.jf(*cdna.synth_compile_args(built.jf))
-            ((_, artifact),) = built.jf._mem_cache.items()
-            blob = extract_bin_attr(artifact._ir_text, f"{spec.key()} cache artifact")
+                    cf = flyc.compile(
+                        built.jf,
+                        *cdna.synth_compile_args(built.jf),
+                        compile_only=True,
+                    )
+            blob = hsaco_from_compiled(cf, f"{spec.key()} compiled artifact")
             if blob[:4] != b"\x7fELF":
                 raise GeneratorError(
                     f"{spec.key()}: the extracted object is not an ELF"

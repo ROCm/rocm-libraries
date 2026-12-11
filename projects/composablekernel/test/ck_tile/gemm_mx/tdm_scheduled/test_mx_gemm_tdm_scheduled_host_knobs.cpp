@@ -4,8 +4,9 @@
 // Host-only checks of MxGemmPipelineAgBgCrCompTDMScheduled's FP6, GroupLdsReads and RegisterScales
 // rules: FP6 A pads, GroupLdsReads' L order, WMMA chunks and read groups, RegisterScales' scale
 // words and LDS layout, the GL2 prefetch's lines of rows that straddle 256 B lines and of FP6 K
-// below tile_k, WideA for the FP6 MAB instance, and the tile counts and tail numbers of FP6 K below
-// tile_k. Compiled into the host test binary with test_mx_gemm_tdm_scheduled_host.cpp.
+// below tile_k, its scale rows of a partial tile, WideA for the FP6 MAB instance, and the tile
+// counts and tail numbers of FP6 K below tile_k. Compiled into the host test binary with
+// test_mx_gemm_tdm_scheduled_host.cpp.
 
 #include <algorithm>
 #include <set>
@@ -23,6 +24,7 @@
 namespace {
 
 using ck_tile::index_t;
+using ck_tile::long_index_t;
 using ck_tile::MxTdmScheduledReason;
 using namespace mx_tdm_scheduled_host_test;
 
@@ -344,6 +346,104 @@ TEST(MxGemmTdmScheduledHost, Gl2LinesOfShortK)
     using Policy = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<2, true, false, false>;
     EXPECT_EQ(Policy::GetGl2DataOffset<P512>(0, 192, 0), 191);
     EXPECT_EQ(Policy::GetGl2DataOffset<P512>(0, 192, 1), 0);
+}
+
+// The GL2 prefetch of a K tile's scales takes its kKSteps scale rows (GetGl2ScaleRow), each at
+// byte offset row * row_bytes plus the offset of a lane's line in the scale row, in i32
+// (GetGl2ScaleOffset). ScaleSpan keeps the scales, ceil(K / 128) rows of the padded M or N times
+// 4 B, within 2^31, so only a row of K keeps that offset below 2^31. For each tile the pipeline
+// prefetches (those at multiples of tile_k below K and, past K, the tile ClampK loads: the last
+// tile_k values of K, or tile 0 when K < tile_k), each of its rows, and the first and the last
+// lane of a 1x1 cluster, whose lines run over the scale row padded to whole tiles: the row is the
+// tile's, or past K the last row, and the offset, in 64 bits before the clamp to the last byte,
+// is below 2^31 and, clamped, the helper's. Each row and offset is asserted before the helper
+// multiplies it. The tiles have want_past_k rows past K.
+template <typename P, typename Policy>
+void check_gl2_scale_rows(index_t M, index_t N, index_t K, index_t want_past_k)
+{
+    SCOPED_TRACE(std::to_string(M) + " x " + std::to_string(N) + " x " + std::to_string(K));
+    using Pipeline                 = PipelineOf<P, Policy>;
+    constexpr index_t tile_k       = Pipeline::kTileK;
+    constexpr index_t line         = Policy::kGl2LineBytes;
+    constexpr long_index_t i32_end = long_index_t{1} << 31;
+    const char* why                = Pipeline::GetUnsupportedReason(M, N, K);
+    EXPECT_EQ(why, nullptr) << why;
+    const index_t k_atoms = (K + Policy::kAtomK - 1) / Policy::kAtomK;
+    std::set<index_t> tiles{std::max(K - tile_k, index_t{0})};
+    for(index_t k0 = 0; k0 < K; k0 += tile_k)
+        tiles.insert(k0);
+    index_t past_k = 0;
+    for(const index_t k0 : tiles)
+        for(index_t step = 0; step < Pipeline::kKSteps; ++step)
+            past_k += k0 / Policy::kAtomK + step >= k_atoms ? 1 : 0;
+    EXPECT_EQ(past_k, want_past_k);
+    for(const bool is_a : {true, false})
+    {
+        SCOPED_TRACE(is_a ? "A scales" : "B scales");
+        const index_t mn               = is_a ? M : N;
+        const index_t tile_mn          = is_a ? Pipeline::kTileM : Pipeline::kTileN;
+        const index_t row_bytes        = mn * 4;
+        const index_t padded_row_bytes = (mn + tile_mn - 1) / tile_mn * tile_mn * 4;
+        // The prefetch takes the operand's scales: its cluster scale row is whole lines.
+        ASSERT_EQ(tile_mn * 4 % line, 0);
+        // The clamp's last byte, k_atoms * row_bytes - 1, is i32 too.
+        ASSERT_LT(long_index_t{k_atoms} * row_bytes, i32_end);
+        for(const index_t k0 : tiles)
+        {
+            const index_t k_step = k0 / Policy::kAtomK;
+            for(index_t step = 0; step < Pipeline::kKSteps; ++step)
+            {
+                const index_t row = Policy::template GetGl2ScaleRow<P>(k_step, k_atoms, step);
+                ASSERT_EQ(row, std::min(k_step + step, k_atoms - 1)) << k0 << " " << step;
+                for(const index_t lane : {index_t{0}, padded_row_bytes - line})
+                {
+                    const long_index_t offset = long_index_t{row} * row_bytes + lane;
+                    ASSERT_LT(offset, i32_end) << k0 << " " << step << " " << lane;
+                    EXPECT_EQ(Policy::GetGl2ScaleOffset(row, k_atoms, row_bytes, lane),
+                              std::min(offset, long_index_t{k_atoms} * row_bytes - 1))
+                        << k0 << " " << step << " " << lane;
+                }
+            }
+        }
+    }
+}
+
+// Accepted problems with B's scales near 2^31 B (M = 1: EdgeM, WideB and WideD) on GL2 distance 4
+// with 2 LDS buffers, whose prologue prefetches tiles 2 and 3. With a one-step K tail: FP6 K = 16,
+// whose K tail is tile 0 (the prologue's tiles are past K, and ClampK takes them to tile 0), one
+// scale row of 2^30 B, rows 1 to 3 past K (row 2 would be at 2^31); FP8 K = 640, whose K tail is
+// tile 2, row 5 past K (its last lane would be at 2576977664; N = 107374080 is the largest
+// multiple of 128 whose 5 scale rows of N * 4 B fit 2^31). A K tail among the first kLdsBuffers
+// tiles is loaded by the prologue and never prefetched. Without a K tail no tile has a row past
+// K, the partial tile of every K step included: FP6 K = 400, below tile_k, and FP8 K = 416, at
+// N = 2^27 - 128, whose 4 scale rows stay below 2^31 B.
+TEST(MxGemmTdmScheduledHost, Gl2ScaleRowsOfPartialTiles)
+{
+    using ck_tile::bf16_t;
+    using ck_tile::fp8_t;
+    using ck_tile::half_t;
+    using ck_tile::pk_fp6x16_t;
+    using Tail1     = ck_tile::MxTdmScheduledGemmTraits<true, false, false, true, true, 1>;
+    using NoTail    = ck_tile::MxTdmScheduledGemmTraits<true, false, false, true, true, 0>;
+    using Policy    = ck_tile::MxGemmPipelineAgBgCrCompTDMScheduledPolicy<4, true, false, false>;
+    using Fp6       = ProblemOf<pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16, 1, 1, Tail1>;
+    using Fp8       = ProblemOf<fp8_t, half_t, 128, 128, 256, 2, 2, 16, 1, 1, Tail1>;
+    using Fp6NoTail = ProblemOf<pk_fp6x16_t, bf16_t, 64, 128, 512, 2, 2, 16, 1, 1, NoTail>;
+    using Fp8NoTail = ProblemOf<fp8_t, half_t, 128, 128, 256, 2, 2, 16, 1, 1, NoTail>;
+    using Fp6Pipe   = PipelineOf<Fp6, Policy>;
+    using Fp8Pipe   = PipelineOf<Fp8, Policy>;
+    // The prologue prefetches tiles kLdsBuffers to kGl2Distance - 1: FP6's K tail through ClampK,
+    // and FP8's K tail, tile 2.
+    EXPECT_GT(Fp6Pipe::kGl2Distance, Fp6Pipe::kLdsBuffers);
+    EXPECT_EQ(Fp8Pipe::GetFullTiles(640), Fp8Pipe::kLdsBuffers);
+    EXPECT_TRUE(Policy::IsGl2ScaleRowPastK<Fp6>());
+    EXPECT_TRUE(Policy::IsGl2ScaleRowPastK<Fp8>());
+    check_gl2_scale_rows<Fp6, Policy>(1, index_t{1} << 28, 16, 3);
+    check_gl2_scale_rows<Fp8, Policy>(1, 107374080, 640, 1);
+    EXPECT_FALSE(Policy::IsGl2ScaleRowPastK<Fp6NoTail>());
+    EXPECT_FALSE(Policy::IsGl2ScaleRowPastK<Fp8NoTail>());
+    check_gl2_scale_rows<Fp6NoTail, Policy>(1, 134217600, 400, 0);
+    check_gl2_scale_rows<Fp8NoTail, Policy>(1, 134217600, 416, 0);
 }
 
 // The FP6 MAB instance on 65536 x 16 x 65536: A is 3 GiB, past 2^31 bytes, so

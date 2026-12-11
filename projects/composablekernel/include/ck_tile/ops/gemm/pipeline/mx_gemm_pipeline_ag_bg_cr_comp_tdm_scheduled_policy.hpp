@@ -503,6 +503,43 @@ struct MxGemmPipelineAgBgCrCompTDMScheduledPolicy : MxGemmPipelineAgBgCrTDMBaseP
             return min(k_byte + line * kGl2LineBytes, packed_k - 1);
     }
 
+    /// Whether the GL2 prefetch of a K tile's scales can reach rows past the last scale row of
+    /// K, ceil(K / kAtomK) - 1: only with a K tail (Traits::kHasTail), whose tail_steps K steps
+    /// are fewer than the tile_k / kAtomK rows prefetched. Every other tile the prefetch takes is
+    /// whole, a partial loop tile, which needs every K step (K mod tile_k above
+    /// tile_k - kAtomK), or past the end of K the tile where the pipeline's ClampK moves the K
+    /// window: the last tile_k values of K, or tile 0 with FP6's K below tile_k
+    /// (IsKShortAllowed), which without a K tail needs every K step too.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr bool IsGl2ScaleRowPastK()
+    {
+        return Problem::Traits::kHasTail;
+    }
+
+    /// The scale row of the GL2 prefetch's K step `step` of the tile at scale row k_step, of
+    /// k_atoms rows. With IsGl2ScaleRowPastK, a row past the last is the last row; no other
+    /// Problem prefetches one. Its byte offset, row * row_bytes, is i32 and stays below 2^31 only
+    /// for a row of K (the pipeline's ScaleSpan rule bounds k_atoms * row_bytes).
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t
+    GetGl2ScaleRow(index_t k_step, index_t k_atoms, index_t step)
+    {
+        if constexpr(IsGl2ScaleRowPastK<Problem>())
+            return min(k_step + step, k_atoms - 1);
+        else
+            return k_step + step;
+    }
+
+    /// The byte offset in an A or B scale tensor, k_atoms K-major rows of row_bytes, of the GL2
+    /// line at lane_offset bytes of scale row `row`, a row of K (GetGl2ScaleRow). A line past the
+    /// tensor's end, an edge tile's line past M or N in the last row, is clamped to its last byte;
+    /// in earlier rows such lines fall in the next row.
+    CK_TILE_HOST_DEVICE static constexpr index_t
+    GetGl2ScaleOffset(index_t row, index_t k_atoms, index_t row_bytes, index_t lane_offset)
+    {
+        return min(row * row_bytes + lane_offset, k_atoms * row_bytes - 1);
+    }
+
     /// The first compile-time rule the Problem and this policy break, or Ok. The rules that need
     /// M, N and K are the pipeline's GetUnsupportedReasonCode (GetUnsupportedReason gives its
     /// message).
