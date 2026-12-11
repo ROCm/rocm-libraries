@@ -78,6 +78,18 @@ namespace
         published.index = indices.front();
     }
 
+    // create_directories honors the umask, so under 0002 a library root comes out
+    // group-writable and JitLibrary refuses it. Make the root private, as the
+    // library requires.
+    void makePrivate(const fs::path& root)
+    {
+#ifndef _WIN32
+        JIT_REQUIRE("Cannot make the library root private", ::chmod(root.c_str(), 0700) == 0);
+#else
+        (void)root;
+#endif
+    }
+
     std::vector<int32_t> lookupIndices(hj::JitLibrary& library, const Published& published)
     {
         std::vector<int32_t> indices;
@@ -220,6 +232,7 @@ TEST_CASE("a rewritten content hash is not reused in this revision", "[jit-gpu]"
     const auto root    = base / "library";
     const auto scratch = base / "scratch";
     fs::create_directories(scratch);
+    makePrivate(root);
 
     Published published;
     {
@@ -249,6 +262,7 @@ TEST_CASE("an entry that lost AddressD is not reused in this revision", "[jit-gp
     const auto root    = base / "library";
     const auto scratch = base / "scratch";
     fs::create_directories(scratch);
+    makePrivate(root);
 
     Published published;
     {
