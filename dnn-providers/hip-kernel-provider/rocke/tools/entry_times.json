@@ -97,7 +97,6 @@
         "rocke_portable_ir_dom_decoders",
         "rocke_portable_ir_recipe_vm_replay",
         "rocke_pytest_core",
-        "rocke_pytest_runtime_tools",
         "rocke_python_import_smoke",
         "rocke_qk_scale_spec_validate",
         "rocke_reference_common_pytest",
@@ -134,13 +133,11 @@
         "rocke_library_attention_bwd_gpu_pytest"
       ],
       "Linux gfx942 run of the CI test job in emulation (CI container), 2026-12-04: one run of the four standard shards": [
-        "rocke_hip_source_identity",
         "rocke_library_attention_builds_pytest",
         "rocke_library_attention_cpu_pytest",
         "rocke_library_conv_ir_pytest",
         "rocke_library_gdn_pytest",
         "rocke_platform_gpu_pytest",
-        "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
       ],
       "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
@@ -158,6 +155,11 @@
       "Linux x86_64 local host run of the PR branch's built host tests (no CI log yet, no GPU needed), 2026-12-07: one ctest -V run of each entry": [
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
+      ],
+      "Linux gfx94X hipkernelprovider shards 1-4 of PR 16852 at 43c1b17032, 2026-12-10": [
+        "rocke_hip_source_identity",
+        "rocke_pytest_instances_dispatch",
+        "rocke_pytest_runtime_tools"
       ]
     },
     "seconds": {
@@ -209,7 +211,7 @@
       "rocke_golden_static": 30.12,
       "rocke_gpu_checked_value": 0.0,
       "rocke_hip_lowering_parity": 8.75,
-      "rocke_hip_source_identity": 39.6,
+      "rocke_hip_source_identity": 81.92,
       "rocke_intexpr": 0.0,
       "rocke_ir_serialize_roundtrip": 0.04,
       "rocke_ir_types": 0.0,
@@ -258,9 +260,9 @@
       "rocke_portable_ir_dom_decoders": 0.0,
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 51.59,
-      "rocke_pytest_instances_dispatch": 20.69,
+      "rocke_pytest_instances_dispatch": 56.53,
       "rocke_pytest_other": 43.82,
-      "rocke_pytest_runtime_tools": 21.43,
+      "rocke_pytest_runtime_tools": 24.37,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
       "rocke_reference_common_pytest": 14.72,
@@ -842,7 +844,6 @@
       "rocke_conv_reference_unit_pytest": 151,
       "rocke_ctest_shard_pytest": 100,
       "rocke_hip_lowering_parity": 832,
-      "rocke_hip_source_identity": 121,
       "rocke_library_attention_bias_gpu_pytest": 185,
       "rocke_library_attention_builds_pytest": 128,
       "rocke_library_attention_cache_key_pytest": 152,
@@ -864,9 +865,9 @@
       "rocke_oracle_free_pytest": 4,
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
-      "rocke_pytest_instances_dispatch": 869,
+      "rocke_pytest_instances_dispatch": 954,
       "rocke_pytest_other": 1756,
-      "rocke_pytest_runtime_tools": 1078,
+      "rocke_pytest_runtime_tools": 1095,
       "rocke_reference_common_pytest": 476,
       "rocke_sdpa_gpu_gfx942_pytest": 11,
       "rocke_sdpa_reference_unit_pytest": 129,
