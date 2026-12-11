@@ -31,6 +31,7 @@
 #include "rocsparse_csritilu0x_compute.hpp"
 #include "rocsparse_csritilu0x_history.hpp"
 #include "rocsparse_csritilu0x_preprocess.hpp"
+#include "rocsparse_grid.hpp"
 
 namespace rocsparse
 {
@@ -82,19 +83,18 @@ namespace rocsparse
     {
         static_assert(BLOCKSIZE > 0 && (BLOCKSIZE & (BLOCKSIZE - 1)) == 0,
                       "BLOCKSIZE must be a power of two.");
-        int    tid = hipThreadIdx_x;
-        size_t gid = tid + BLOCKSIZE * hipBlockIdx_x;
+        const uint32_t tid = hipThreadIdx_x;
 
         __shared__ floating_data_t<T> shared[BLOCKSIZE];
 
-        if(gid < nitems_)
+        floating_data_t<T> nrm = 0;
+        for(size_t gid = tid + size_t(BLOCKSIZE) * hipBlockIdx_x; gid < nitems_;
+            gid += size_t(BLOCKSIZE) * hipGridDim_x)
         {
-            shared[tid] = std::abs(x_[gid]);
+            const floating_data_t<T> v = std::abs(x_[gid]);
+            nrm                        = (nrm > v) ? nrm : v;
         }
-        else
-        {
-            shared[tid] = 0;
-        }
+        shared[tid] = nrm;
 
         __syncthreads();
 
@@ -124,11 +124,33 @@ namespace rocsparse
         static_assert(BLOCKSIZE > 0 && (BLOCKSIZE & (BLOCKSIZE - 1)) == 0,
                       "BLOCKSIZE must be a power of two.");
         const uint32_t tid = hipThreadIdx_x;
-        const uint32_t gid = tid + BLOCKSIZE * hipBlockIdx_x;
 
         __shared__ floating_data_t<T> shared[BLOCKSIZE];
 
-        shared[tid] = (gid < nitems_) ? std::abs(x_[gid] - y_[gid]) : 0;
+        //
+        // Each difference is divided by nrm0 before the reduction, so that a difference
+        // that overflows can be taken at half scale.
+        //
+        const floating_data_t<T> scale
+            = (nrm0_ != nullptr) ? nrm0_[0] : static_cast<floating_data_t<T>>(1);
+
+        floating_data_t<T> nrm = 0;
+        for(size_t gid = tid + size_t(BLOCKSIZE) * hipBlockIdx_x; gid < nitems_;
+            gid += size_t(BLOCKSIZE) * hipGridDim_x)
+        {
+            floating_data_t<T> v = std::abs(x_[gid] - y_[gid]);
+            if(std::isinf(v))
+            {
+                const T half = static_cast<T>(0.5);
+                v            = (std::abs(x_[gid] * half - y_[gid] * half) / scale) * 2;
+            }
+            else
+            {
+                v /= scale;
+            }
+            nrm = (nrm > v) ? nrm : v;
+        }
+        shared[tid] = nrm;
 
         __syncthreads();
 
@@ -136,14 +158,7 @@ namespace rocsparse
 
         if(tid == 0)
         {
-            if(nrm0_ != nullptr)
-            {
-                rocsparse::atomic_max(nrm_, shared[0] / nrm0_[0]);
-            }
-            else
-            {
-                rocsparse::atomic_max(nrm_, shared[0]);
-            }
+            rocsparse::atomic_max(nrm_, shared[0]);
         }
     }
 }
@@ -211,12 +226,18 @@ rocsparse_status rocsparse::nrminf(rocsparse_handle          handle_,
         RETURN_IF_HIP_ERROR(
             rocsparse_hipMemsetAsync(nrm_, 0, sizeof(floating_data_t<T>), handle_->stream));
     }
+
+    if(nitems_ == 0)
+    {
+        return rocsparse_status_success;
+    }
+
     //
     // Compute nrm max of the matrix.
     //
-    size_t nitems_nblocks = (nitems_ - 1) / BLOCKSIZE + 1;
-    dim3   blocks(nitems_nblocks);
-    dim3   threads(BLOCKSIZE);
+    dim3 blocks(rocsparse::get_grid_size_x(
+        handle_, rocsparse::ceil_div(static_cast<int64_t>(nitems_), BLOCKSIZE), BLOCKSIZE));
+    dim3 threads(BLOCKSIZE);
     RETURN_IF_HIPLAUNCHKERNELGGL_ERROR((rocsparse::kernel_nrminf<BLOCKSIZE, T>),
                                        blocks,
                                        threads,
@@ -240,12 +261,6 @@ rocsparse_status rocsparse::nrminf_diff(rocsparse_handle          handle_,
                                         bool                      MX)
 {
 
-    //
-    // Compute nrm max of the matrix.
-    //
-    size_t nitems_nblocks = (nitems_ - 1) / BLOCKSIZE + 1;
-    dim3   blocks(nitems_nblocks);
-    dim3   threads(BLOCKSIZE);
     if(!MX)
     {
         RETURN_IF_HIP_ERROR(
@@ -260,6 +275,12 @@ rocsparse_status rocsparse::nrminf_diff(rocsparse_handle          handle_,
         return rocsparse_status_success;
     }
 
+    //
+    // Compute nrm max of the difference.
+    //
+    dim3 blocks(rocsparse::get_grid_size_x(
+        handle_, rocsparse::ceil_div(static_cast<int64_t>(nitems_), BLOCKSIZE), BLOCKSIZE));
+    dim3 threads(BLOCKSIZE);
     RETURN_IF_HIPLAUNCHKERNELGGL_ERROR((rocsparse::kernel_nrminf_diff<BLOCKSIZE, T>),
                                        blocks,
                                        threads,

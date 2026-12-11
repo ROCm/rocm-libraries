@@ -30,7 +30,8 @@
 //    (rows), U (columns) and D structures for every nnz-per-row bucket of the
 //    sweep kernels;
 //  * the correction norm of the async_split and sync_split algorithms, including
-//    matrices with an empty triangle.
+//    matrices with an empty triangle, a skipped update, a difference that overflows and
+//    a buffer too small for the copy of the factor.
 
 #include "unit_test_device_precond_common.hpp"
 
@@ -1988,4 +1989,58 @@ TEST_F(PrecondItilu0, correction_norm_with_a_skipped_update)
         EXPECT_LT(out.nmaxiter, 10);
         expect_close(to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, 2));
     }
+}
+
+// The correction norm stays finite when the difference of two finite iterates overflows.
+// With A = [2^127] in single precision and the starting factor [-2^127], the first sweep
+// sets D to 2^127: the normalized correction is exactly 2 although the difference 2^128
+// overflows, and the second sweep's correction is 0.
+TEST_F(PrecondItilu0, correction_norm_of_an_overflowing_difference)
+{
+    const float       big = std::ldexp(1.0f, 127);
+    csr_matrix<float> a;
+    a.n   = 1;
+    a.ptr = {0, 1};
+    a.ind = {0};
+    a.val = {big};
+    for(const auto alg : {rocsparse_itilu0_alg_async_split, rocsparse_itilu0_alg_sync_split})
+    {
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        itilu0_run<float> r;
+        r.prepare(handle, alg, a, nrm_correction | stopping | history_opt, 10);
+        upload(r.dilu, std::vector<float>{-big});
+        const run_out out = r.compute(handle, default_tol<float>());
+        ASSERT_EQ(out.compute_status, rocsparse_status_success);
+        ASSERT_EQ(out.nmaxiter, 2);
+
+        rocsparse_int      niter = -1;
+        std::vector<float> hist(20, -1.0f);
+        ASSERT_EQ(history<float>(handle, alg, &niter, hist.data(), r.buffer_size, r.buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_EQ(niter, 2);
+        EXPECT_EQ(hist[0], 2.0f);
+        EXPECT_EQ(hist[1], 0.0f);
+        EXPECT_EQ(to_host(r.dilu), a.val);
+    }
+}
+
+// The norm reductions grid-stride over their entries, so a grid capped below one block per
+// BLOCKSIZE entries still reads all of them. With the grid capped to one block, the largest
+// entry of A and the largest correction are in the last row, past the first block (scaled
+// differently, so that neither reduction can miss them without changing the result).
+TEST_F(PrecondItilu0, correction_norm_with_a_capped_grid)
+{
+    ScopedOverride<int> cap(handle->properties.maxGridSize[0], 1);
+    csr_matrix<double>  a = lower_part(make_band_matrix<double>(400, 3));
+    ASSERT_GT(a.nnz(), 1024);
+    for(int32_t p = a.ptr[a.n - 1]; p < a.ptr[a.n]; ++p)
+        a.val[p] *= (a.ind[p] == a.n - 1) ? 100.0 : 10.0;
+    const double first = host_first_correction(a);
+
+    x_run<double> run;
+    ASSERT_NO_FATAL_FAILURE(
+        run_async_split_x(handle, a, x_options{nrm_correction | history_opt, 2}, run));
+    EXPECT_NEAR(run.corr[0], first, norm_tolerance<double>() * first);
+    EXPECT_EQ(run.corr[1], 0.0);
 }
